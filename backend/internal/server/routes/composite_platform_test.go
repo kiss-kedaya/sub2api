@@ -473,3 +473,53 @@ func TestCompositeLiveRouteDispatchesBySessionModelNotTopLevelAlias(t *testing.T
 	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
+
+func TestCompositeTargetPlatformMiddlewareSnapshotOnlyWarmupPrevents503OnVideos(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := compositeRouteRepoStub{
+		routes: []service.CompositeModelRoute{
+			{
+				ID:             1,
+				GroupID:        57,
+				PublicModel:    "h3-video",
+				MatchType:      service.CompositeRouteMatchExact,
+				TargetPlatform: service.PlatformMiniMax,
+				UpstreamModel:  "h3-video",
+				Endpoint:       service.CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			},
+		},
+	}
+	resolver := service.NewCompositeRouteResolver(repo)
+	require.NoError(t, resolver.WarmGroups(context.Background(), []int64{57}))
+
+	router := gin.New()
+	router.Use(gin.HandlerFunc(servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+		groupID := int64(57)
+		c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+			GroupID: &groupID,
+			Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+		})
+		c.Next()
+	})))
+	router.Use(compositeTargetPlatformMiddleware(resolver, true))
+	router.POST("/v1/videos", func(c *gin.Context) {
+		platform, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.Equal(t, service.PlatformMiniMax, platform)
+
+		upstreamModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context())
+		require.True(t, ok)
+		require.Equal(t, "h3-video", upstreamModel)
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"h3-video","prompt":"test"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusNoContent, w.Code, "warmed composite group must not return 503 on first snapshot-only /v1/videos request: %s", w.Body.String())
+}

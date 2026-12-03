@@ -658,6 +658,25 @@ func ProvideUserMessageQueueService(cache UserMsgQueueCache, rpmCache RPMCache, 
 	return svc
 }
 
+// ProvideCompositeRouteResolver creates CompositeRouteResolver and pre-warms
+// all active composite groups before the HTTP server starts serving traffic.
+// Gateway requests run in snapshot-only mode and return 503 on a cold route
+// cache, so pre-warming avoids a guaranteed first-request 503 after restart.
+func ProvideCompositeRouteResolver(
+	repo CompositeModelRouteRepository,
+	groupRepo GroupRepository,
+) *CompositeRouteResolver {
+	resolver := NewCompositeRouteResolver(repo)
+	if repo != nil && groupRepo != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := resolver.WarmActiveCompositeGroups(ctx, groupRepo); err != nil {
+			logger.LegacyPrintf("service.composite", "[CompositeRouteResolver] Startup warmup failed: %v", err)
+		}
+	}
+	return resolver
+}
+
 // ProvideSchedulerSnapshotService creates and starts SchedulerSnapshotService.
 func ProvideSchedulerSnapshotService(
 	cache SchedulerCache,
@@ -1178,7 +1197,7 @@ var ProviderSet = wire.NewSet(
 	ProvideAPIKeyAuthCacheInvalidator,
 	ProvideAuthCacheInvalidationWorker,
 	NewGroupService,
-	NewCompositeRouteResolver,
+	ProvideCompositeRouteResolver,
 	NewAccountService,
 	NewProxyService,
 	ProvideRedeemService,

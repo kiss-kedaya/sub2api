@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -252,6 +253,7 @@ func (r *CompositeRouteResolver) refreshGroupAsync(groupID int64) {
 		routes, err := r.repo.ListByGroup(ctx, groupID, false)
 		if err != nil {
 			r.recordRefreshFailure(groupID)
+			logger.LegacyPrintf("service.composite", "[CompositeRouteResolver] Async refresh failed: group_id=%d err=%v", groupID, err)
 			return nil, err
 		}
 		r.storeRoutesIfGeneration(groupID, generation, routes)
@@ -310,8 +312,12 @@ func (r *CompositeRouteResolver) clearRefreshFailure(groupID int64) {
 // InvalidateGroup drops a route projection after an admin mutation. It is
 // safe to call even when the resolver was constructed with a nil repository.
 func (r *CompositeRouteResolver) InvalidateGroup(groupID int64) {
+	r.invalidateGroup(groupID)
+}
+
+func (r *CompositeRouteResolver) invalidateGroup(groupID int64) uint64 {
 	if r == nil || groupID <= 0 {
-		return
+		return 0
 	}
 	r.mu.Lock()
 	delete(r.routesCache, groupID)
@@ -319,8 +325,84 @@ func (r *CompositeRouteResolver) InvalidateGroup(groupID int64) {
 		r.generations = make(map[int64]uint64)
 	}
 	r.generations[groupID]++
+	generation := r.generations[groupID]
 	r.mu.Unlock()
 	r.clearRefreshFailure(groupID)
+	return generation
+}
+
+// RefreshGroup invalidates any stale projection for groupID and immediately
+// reloads its enabled routes from the repository so snapshot-only gateway
+// requests do not observe a cold-cache 503 after startup or admin mutations.
+func (r *CompositeRouteResolver) RefreshGroup(ctx context.Context, groupID int64) error {
+	if r == nil || groupID <= 0 {
+		return nil
+	}
+	generation := r.invalidateGroup(groupID)
+	if r.repo == nil {
+		return nil
+	}
+
+	loadCtx := context.Background()
+	if ctx != nil {
+		loadCtx = context.WithoutCancel(ctx)
+	}
+	loadCtx, cancel := context.WithTimeout(loadCtx, 5*time.Second)
+	defer cancel()
+
+	routes, err := r.repo.ListByGroup(loadCtx, groupID, false)
+	if err != nil {
+		r.recordRefreshFailure(groupID)
+		return fmt.Errorf("refresh composite routes for group %d: %w", groupID, err)
+	}
+	r.storeRoutesIfGeneration(groupID, generation, routes)
+	r.clearRefreshFailure(groupID)
+	return nil
+}
+
+// WarmGroups preloads enabled composite routes for each unique positive groupID.
+// A single group failure does not prevent remaining groups from warming.
+func (r *CompositeRouteResolver) WarmGroups(ctx context.Context, groupIDs []int64) error {
+	if r == nil || r.repo == nil || len(groupIDs) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(groupIDs))
+	var errs []error
+	for _, groupID := range groupIDs {
+		if groupID <= 0 {
+			continue
+		}
+		if _, dup := seen[groupID]; dup {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		if err := r.RefreshGroup(ctx, groupID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// WarmActiveCompositeGroups discovers all active composite groups and preloads
+// their route projections (including groups with zero explicit routes).
+func (r *CompositeRouteResolver) WarmActiveCompositeGroups(ctx context.Context, groupRepo GroupRepository) error {
+	if r == nil || r.repo == nil || groupRepo == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	groups, err := groupRepo.ListActiveByPlatform(ctx, PlatformComposite)
+	if err != nil {
+		return fmt.Errorf("list active composite groups: %w", err)
+	}
+	groupIDs := make([]int64, 0, len(groups))
+	for _, group := range groups {
+		if group.ID > 0 {
+			groupIDs = append(groupIDs, group.ID)
+		}
+	}
+	return r.WarmGroups(ctx, groupIDs)
 }
 
 func cloneCompositeRoutes(routes []CompositeModelRoute) []CompositeModelRoute {

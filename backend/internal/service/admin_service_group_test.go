@@ -2344,3 +2344,70 @@ func TestAdminService_CreateGroup_CodexModelsManifestConfigDisabledAccepted(t *t
 	require.Equal(t, []int64{1, 2}, group.CodexModelsManifestConfig.AccountIDs)
 	require.False(t, repo.created.CodexModelsManifestConfig.Enabled)
 }
+
+func TestAdminService_CompositeMutationsKeepSnapshotOnlyCacheWarm(t *testing.T) {
+	groupRepo := &groupRepoStubForAdmin{
+		createID: 57,
+		getByID:  &Group{ID: 57, Name: "MiniMax H3", Platform: PlatformComposite, Status: StatusActive},
+	}
+	routeRepo := &compositeRouteRepoStubForAdmin{nextID: 1}
+	resolver := NewCompositeRouteResolver(routeRepo)
+	svc := &adminServiceImpl{
+		groupRepo:          groupRepo,
+		compositeRouteRepo: routeRepo,
+		compositeResolver:  resolver,
+	}
+
+	snapshotCtx := withSchedulerSnapshotOnly(context.Background())
+
+	// Creating a composite group warms its cache so snapshot-only lookup does not 503.
+	createdGroup, err := svc.CreateGroup(context.Background(), &CreateGroupInput{
+		Name:           "MiniMax H3",
+		Platform:       PlatformComposite,
+		RateMultiplier: 1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(57), createdGroup.ID)
+	initialDecision, err := resolver.Resolve(snapshotCtx, 57, "gpt-5", CompositeRouteEndpointResponses)
+	require.NoError(t, err)
+	require.True(t, initialDecision.Matched)
+
+	// Creating a composite route immediately refreshes the projection instead of leaving it cold.
+	route, err := svc.CreateCompositeRoute(context.Background(), 57, CompositeRouteInput{
+		PublicModel:    "h3-video",
+		MatchType:      CompositeRouteMatchExact,
+		TargetPlatform: PlatformMiniMax,
+		UpstreamModel:  "h3-video",
+		Endpoint:       CompositeRouteEndpointAny,
+		Priority:       100,
+		Enabled:        true,
+	})
+	require.NoError(t, err)
+	decision, err := resolver.Resolve(snapshotCtx, 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, err)
+	require.True(t, decision.Matched)
+	require.Equal(t, PlatformMiniMax, decision.TargetPlatform)
+	require.Equal(t, "h3-video", decision.UpstreamModel)
+
+	// Updating the route immediately refreshes the projection without a cold-cache 503.
+	_, err = svc.UpdateCompositeRoute(context.Background(), 57, route.ID, CompositeRouteInput{
+		PublicModel:    "h3-video",
+		MatchType:      CompositeRouteMatchExact,
+		TargetPlatform: PlatformMiniMax,
+		UpstreamModel:  "h3-video-v2",
+		Endpoint:       CompositeRouteEndpointAny,
+		Priority:       100,
+		Enabled:        true,
+	})
+	require.NoError(t, err)
+	updatedDecision, err := resolver.Resolve(snapshotCtx, 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, err)
+	require.True(t, updatedDecision.Matched)
+	require.Equal(t, "h3-video-v2", updatedDecision.UpstreamModel)
+
+	// Deleting the route keeps the cache warm (with 0 explicit routes) instead of 503.
+	require.NoError(t, svc.DeleteCompositeRoute(context.Background(), 57, route.ID))
+	afterDelete, err := resolver.Resolve(snapshotCtx, 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, err)
+	require.False(t, afterDelete.Matched)
+}
