@@ -113,12 +113,14 @@ const baseConfig = (): ContentModerationConfig => ({
     type: 'all',
     models: [],
   },
+  cyber_policy_exclude_from_ban_count: true,
 })
 
 const runtimeStatus = () => ({
   enabled: true,
   risk_control_enabled: true,
   mode: 'pre_block',
+  keyword_blocking_mode: 'keyword_and_api',
   worker_count: 4,
   max_workers: 32,
   active_workers: 0,
@@ -435,5 +437,177 @@ describe('admin RiskControlView', () => {
       'max-h-[280px]',
       'overflow-y-auto',
     ]))
+  })
+
+  it('supports observe + keyword_only without engineUnavailable false alarm or pre-block warning, and shows response pause notice', async () => {
+    getConfig.mockResolvedValue({
+      ...baseConfig(),
+      mode: 'observe',
+      keyword_blocking_mode: 'keyword_only',
+      blocked_keywords: ['secret-token'],
+    })
+    getStatus.mockResolvedValue({
+      ...runtimeStatus(),
+      mode: 'observe',
+      keyword_blocking_mode: 'keyword_only',
+      pre_block_api_key_available_count: 0,
+    })
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    // No false alarm about missing API keys when strategy is keyword_only.
+    expect(wrapper.text()).not.toContain('admin.riskControl.engineUnavailable')
+
+    await pressButtonByText(wrapper, 'admin.riskControl.openSettings')
+    await pressButtonByText(wrapper, 'admin.riskControl.tabs.keywords')
+    expect(wrapper.text()).toContain('admin.riskControl.keywordModeKeywordOnlyObserveNotice')
+    expect(wrapper.text()).not.toContain('admin.riskControl.blockedKeywordsModeWarning')
+
+    await pressButtonByText(wrapper, 'admin.riskControl.tabs.response')
+    expect(wrapper.get('[data-test="response-mode-notice"]').text()).toContain('admin.riskControl.responseObserveNoticeTitle')
+  })
+
+  it('renders hash_block and keyword observe logs distinctly and avoids legacyAuditSource on keyword observe detail', async () => {
+    listLogs.mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          request_id: 'req-kw-obs',
+          user_id: 10,
+          user_email: 'obs@example.com',
+          api_key_id: 2,
+          api_key_name: 'k1',
+          group_id: 109,
+          group_name: 'g109',
+          endpoint: '/v1/messages',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4',
+          mode: 'observe',
+          action: 'allow',
+          flagged: true,
+          highest_category: 'keyword',
+          highest_score: 1,
+          matched_keyword: 'secret-token',
+          category_scores: { keyword: 1 },
+          threshold_snapshot: {},
+          input_excerpt: 'please inspect secret-token',
+          upstream_latency_ms: null,
+          error: '',
+          violation_count: 0,
+          auto_banned: false,
+          email_sent: false,
+          user_status: 'active',
+          queue_delay_ms: 2,
+          created_at: '2026-12-03T10:00:00Z',
+        },
+        {
+          id: 2,
+          request_id: 'req-hash-blk',
+          user_id: 11,
+          user_email: 'hash@example.com',
+          api_key_id: 3,
+          api_key_name: 'k2',
+          group_id: 109,
+          group_name: 'g109',
+          endpoint: '/v1/messages',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4',
+          mode: 'pre_block',
+          action: 'hash_block',
+          flagged: true,
+          highest_category: 'hash',
+          highest_score: 1,
+          matched_keyword: '',
+          category_scores: { hash: 1 },
+          threshold_snapshot: {},
+          input_excerpt: 'hashed input',
+          upstream_latency_ms: null,
+          error: '',
+          violation_count: 0,
+          auto_banned: false,
+          email_sent: false,
+          user_status: 'active',
+          queue_delay_ms: 1,
+          created_at: '2026-12-03T10:01:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('admin.riskControl.action.keywordObserve')
+    expect(wrapper.text()).toContain('admin.riskControl.action.hashBlock')
+    expect(wrapper.text()).toContain('admin.riskControl.violationNotCounted')
+
+    // Open input detail dialog for the keyword observe log and verify audit source is local keyword, not legacy OpenAI.
+    await pressButtonByText(wrapper, 'please inspect secret-token')
+    await flushPromises()
+    const engineMeta = wrapper.get('[data-test="audit-engine-meta"]').text()
+    expect(engineMeta).toContain('admin.riskControl.localKeywordSource')
+    expect(engineMeta).not.toContain('admin.riskControl.legacyAuditSource')
+  })
+
+  it('defaults cyber_policy_exclude_from_ban_count to true when omitted by API', async () => {
+    const legacyCfg = { ...baseConfig() } as Partial<ContentModerationConfig>
+    delete legacyCfg.cyber_policy_exclude_from_ban_count
+    getConfig.mockResolvedValue(legacyCfg as ContentModerationConfig)
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    await pressButtonByText(wrapper, 'admin.riskControl.openSettings')
+    await pressButtonByText(wrapper, 'admin.riskControl.saveConfig')
+    await flushPromises()
+
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      cyber_policy_exclude_from_ban_count: true,
+    }))
   })
 })

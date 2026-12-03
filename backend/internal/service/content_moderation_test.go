@@ -102,6 +102,9 @@ func (r *contentModerationTestRepo) CountFlaggedByUserSince(ctx context.Context,
 		if log.UserID == nil || *log.UserID != userID || !log.Flagged || log.Action == ContentModerationActionHashBlock {
 			continue
 		}
+		if log.Mode == ContentModerationModeObserve || log.Mode == "cyber_log_only" || log.Mode == "risk_control_log_only" {
+			continue
+		}
 		if excludeCyberPolicy && log.Action == ContentModerationActionCyberPolicy {
 			continue
 		}

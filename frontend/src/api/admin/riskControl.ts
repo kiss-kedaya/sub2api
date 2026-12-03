@@ -45,6 +45,7 @@ export interface ContentModerationConfig {
   block_status: number
   block_message: string
   email_on_hit: boolean
+  email_cooldown_minutes?: number
   auto_ban_enabled: boolean
   ban_threshold: number
   violation_window_hours: number
@@ -133,6 +134,7 @@ export interface UpdateContentModerationConfig {
   block_status?: number
   block_message?: string
   email_on_hit?: boolean
+  email_cooldown_minutes?: number
   auto_ban_enabled?: boolean
   ban_threshold?: number
   violation_window_hours?: number
@@ -151,6 +153,7 @@ export interface ContentModerationRuntimeStatus {
   enabled: boolean
   risk_control_enabled: boolean
   mode: ModerationMode
+  keyword_blocking_mode?: KeywordBlockingMode
   worker_count: number
   max_workers: number
   active_workers: number

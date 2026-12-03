@@ -476,6 +476,7 @@ type ContentModerationRuntimeStatus struct {
 	Enabled                      bool                            `json:"enabled"`
 	RiskControlEnabled           bool                            `json:"risk_control_enabled"`
 	Mode                         string                          `json:"mode"`
+	KeywordBlockingMode          string                          `json:"keyword_blocking_mode"`
 	WorkerCount                  int                             `json:"worker_count"`
 	MaxWorkers                   int                             `json:"max_workers"`
 	ActiveWorkers                int                             `json:"active_workers"`
@@ -917,6 +918,8 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		"model", input.Model,
 		"enabled", cfg.Enabled,
 		"mode", cfg.Mode,
+		"keyword_blocking_mode", cfg.KeywordBlockingMode,
+		"blocked_keyword_count", len(cfg.BlockedKeywords),
 		"all_groups", cfg.AllGroups,
 		"configured_group_ids", cfg.GroupIDs,
 		"in_group_scope", inGroupScope,
@@ -991,9 +994,10 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		"text_runes", len([]rune(content.Text)),
 		"image_count", len(content.Images))
 	hashText := moderationDecisionHash(content.Hash(), cfg)
-	if cfg.Mode == ContentModerationModePreBlock {
-		if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
-			if keyword, hit := runtimeSnapshot.matchBlockedKeyword(extractContentModerationKeywordText(input.Protocol, input.Body)); hit {
+	if cfg.KeywordBlockingMode != ContentModerationKeywordModeAPIOnly && len(cfg.BlockedKeywords) > 0 {
+		if keyword, hit := runtimeSnapshot.matchBlockedKeyword(extractContentModerationKeywordText(input.Protocol, input.Body)); hit {
+			scores := map[string]float64{contentModerationKeywordCategory: 1.0}
+			if cfg.Mode == ContentModerationModePreBlock {
 				s.recordPreBlockSyncMetric(0, ContentModerationActionKeywordBlock)
 				slog.Info("content_moderation.keyword_block",
 					"user_id", input.UserID,
@@ -1003,7 +1007,6 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 					"protocol", input.Protocol,
 					"keyword_blocking_mode", cfg.KeywordBlockingMode,
 					"keyword", keyword)
-				scores := map[string]float64{contentModerationKeywordCategory: 1.0}
 				log := s.buildLog(input, cfg, ContentModerationActionKeywordBlock, true, contentModerationKeywordCategory, 1.0, scores, content.ExcerptText(), nil, nil, "")
 				log.MatchedKeyword = keyword
 				s.enqueueRecord(input, cfg, log, hashText, false, true)
@@ -1019,19 +1022,43 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 					Action:          ContentModerationActionKeywordBlock,
 				}, nil
 			}
-		}
-		if cfg.KeywordBlockingMode == ContentModerationKeywordModeKeywordOnly {
-			s.recordPreBlockSyncMetric(0, ContentModerationActionAllow)
-			slog.Info("content_moderation.skip_api_keyword_only",
+			// 仅观察模式命中关键词：只异步写入审核日志，不拦截请求、不计入封号、不发邮件、不写哈希缓存、不触发分层处罚。
+			slog.Info("content_moderation.keyword_observe",
 				"user_id", input.UserID,
 				"api_key_id", input.APIKeyID,
 				"group_id", contentModerationLogGroupID(input.GroupID),
 				"endpoint", input.Endpoint,
-				"protocol", input.Protocol)
-			return allow, nil
+				"protocol", input.Protocol,
+				"keyword_blocking_mode", cfg.KeywordBlockingMode,
+				"keyword", keyword)
+			log := s.buildLog(input, cfg, ContentModerationActionAllow, true, contentModerationKeywordCategory, 1.0, scores, content.ExcerptText(), nil, nil, "")
+			log.MatchedKeyword = keyword
+			s.enqueueRecord(input, cfg, log, hashText, false, false)
+			return &ContentModerationDecision{
+				Allowed:         true,
+				Blocked:         false,
+				Flagged:         true,
+				HighestCategory: contentModerationKeywordCategory,
+				HighestScore:    1.0,
+				CategoryScores:  scores,
+				Action:          ContentModerationActionAllow,
+			}, nil
 		}
 	}
-	if cfg.PreHashCheckEnabled && s.hashCache != nil {
+	if cfg.KeywordBlockingMode == ContentModerationKeywordModeKeywordOnly {
+		if cfg.Mode == ContentModerationModePreBlock {
+			s.recordPreBlockSyncMetric(0, ContentModerationActionAllow)
+		}
+		slog.Info("content_moderation.skip_api_keyword_only",
+			"user_id", input.UserID,
+			"api_key_id", input.APIKeyID,
+			"group_id", contentModerationLogGroupID(input.GroupID),
+			"endpoint", input.Endpoint,
+			"protocol", input.Protocol,
+			"mode", cfg.Mode)
+		return allow, nil
+	}
+	if cfg.Mode == ContentModerationModePreBlock && cfg.PreHashCheckEnabled && s.hashCache != nil {
 		matched, err := s.hashCache.HasFlaggedInputHash(ctx, hashText)
 		if err != nil {
 			slog.Warn("content_moderation.hash_check_failed", "user_id", input.UserID, "endpoint", input.Endpoint, "error", err)
@@ -1169,12 +1196,18 @@ func (s *ContentModerationService) checkSync(ctx context.Context, input ContentM
 		"latency_ms", latency,
 		"queue_delay_ms", queueDelay)
 	if flagged || cfg.RecordNonHits {
-		log := s.buildLog(input, cfg, action, flagged, highestCategory, highestScore, result.CategoryScores, content.ExcerptText(), &latency, queueDelay, "")
+		logCfg := cfg
+		if !allowBlock && cfg.Mode != ContentModerationModeObserve {
+			logCfg = cloneContentModerationConfig(cfg)
+			logCfg.Mode = ContentModerationModeObserve
+		}
+		log := s.buildLog(input, logCfg, action, flagged, highestCategory, highestScore, result.CategoryScores, content.ExcerptText(), &latency, queueDelay, "")
 		log.EngineMeta = moderationResultMeta(cfg, result)
+		applySideEffects := allowBlock && flagged && cfg.Mode == ContentModerationModePreBlock
 		if queueDelay == nil && cfg.Mode == ContentModerationModePreBlock {
-			s.enqueueRecord(input, cfg, log, hashText, flagged, flagged)
+			s.enqueueRecord(input, cfg, log, hashText, flagged, applySideEffects)
 		} else {
-			s.persistContentModerationLog(ctx, cfg, log, hashText, flagged, flagged)
+			s.persistContentModerationLog(ctx, logCfg, log, hashText, flagged, applySideEffects)
 		}
 	}
 	if blocked {
@@ -1320,7 +1353,7 @@ func (s *ContentModerationService) worker(id int) {
 				s.asyncProcessed.Add(1)
 				return
 			}
-			if !cfg.Enabled || cfg.Mode == ContentModerationModeOff || len(cfg.apiKeys()) == 0 {
+			if !cfg.Enabled || cfg.Mode == ContentModerationModeOff || cfg.KeywordBlockingMode == ContentModerationKeywordModeKeywordOnly || len(cfg.apiKeys()) == 0 {
 				return
 			}
 			if !cfg.includesGroup(task.input.GroupID) {
@@ -1484,6 +1517,7 @@ func (s *ContentModerationService) GetStatus(ctx context.Context) (*ContentModer
 		Enabled:                      cfg.Enabled,
 		RiskControlEnabled:           riskEnabled,
 		Mode:                         cfg.Mode,
+		KeywordBlockingMode:          cfg.KeywordBlockingMode,
 		WorkerCount:                  cfg.WorkerCount,
 		MaxWorkers:                   maxContentModerationWorkerCount,
 		ActiveWorkers:                active,
@@ -2198,18 +2232,22 @@ func (s *ContentModerationService) persistContentModerationLog(ctx context.Conte
 	if s == nil || log == nil {
 		return
 	}
+	isObserveOrOff := log.Mode == ContentModerationModeObserve || log.Mode == ContentModerationModeOff ||
+		(cfg != nil && (cfg.Mode == ContentModerationModeObserve || cfg.Mode == ContentModerationModeOff))
 	if log.UserID != nil && s.securityPenalties.OwnsLegacyEnforcement(ctx, *log.UserID, log.GroupID) {
 		cfg = cloneContentModerationConfig(cfg)
 		cfg.AutoBanEnabled = false
 	}
-	s.recordSecurityPenaltyFromModeration(ctx, log)
+	if applySideEffects && !isObserveOrOff {
+		s.recordSecurityPenaltyFromModeration(ctx, log)
+	}
 	if recordHash && s.hashCache != nil {
 		if err := s.hashCache.RecordFlaggedInputHash(ctx, hashText); err != nil {
 			slog.Warn("content_moderation.record_hash_failed", "user_id", contentModerationEmailUserID(log), "endpoint", log.Endpoint, "error", err)
 		}
 	}
 	autoBanJustApplied := false
-	if applySideEffects {
+	if applySideEffects && !isObserveOrOff {
 		autoBanJustApplied = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
 		s.sendFlaggedNotificationSideEffects(ctx, cfg, log, autoBanJustApplied)
 	}
@@ -2225,11 +2263,10 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 	if s == nil || cfg == nil || log == nil || !log.Flagged || log.UserID == nil || *log.UserID <= 0 {
 		return false
 	}
-	// 双保险之一：内容审核主开关关闭时不允许自动封禁（2026-11-24 事故，22 人误封）。
-	// 配置解析处已有归一化（normalizeEnabledGates），这里再挡一层是为了防止
-	// 调用方直接构造 ContentModerationConfig（测试、未来新增入口、误用 clone）绕过归一化。
+	// 双保险之一：内容审核主开关关闭、全局模式为仅观察/关闭、或本条日志为仅观察时，
+	// 一律不允许累计违规次数或自动封禁（含 2026-11-24 主开关关闭误封事故与仅观察模式防误封）。
 	// 注意必须放在统计违规次数之前：不封人就不该写 ViolationCount 影响后续判断。
-	if !cfg.Enabled {
+	if !cfg.Enabled || cfg.Mode == ContentModerationModeObserve || cfg.Mode == ContentModerationModeOff || log.Mode == ContentModerationModeObserve || log.Mode == ContentModerationModeOff {
 		return false
 	}
 	count := 1
@@ -2500,6 +2537,9 @@ func contentModerationEmailCooldownOverride(cfg *ContentModerationConfig) time.D
 
 func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx context.Context, cfg *ContentModerationConfig, log *ContentModerationLog, autoBanJustApplied bool) {
 	if s == nil || cfg == nil || log == nil || !log.Flagged {
+		return
+	}
+	if cfg.Mode == ContentModerationModeObserve || cfg.Mode == ContentModerationModeOff || log.Mode == ContentModerationModeObserve || log.Mode == ContentModerationModeOff {
 		return
 	}
 	if s.emailService == nil || strings.TrimSpace(log.UserEmail) == "" {

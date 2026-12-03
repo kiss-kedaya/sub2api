@@ -84,7 +84,7 @@
     },
     {
       "path": "backend/internal/service/content_moderation_test.go",
-      "sha256": "b70982b7d2ac975fea0ecc29794fbc6f200414771bd228fa5d0e3dbd605f5ffe",
+      "sha256": "5de15bacff661db18ed53b83939f99b9c0df4e38da9a3af2483f0030ff443f46",
       "reason": "Audited synthetic credentials used only in isolated database, HTTP, or redaction tests."
     },
     {

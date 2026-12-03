@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,4 +51,68 @@ func TestContentModerationEngineHandlerRoundTrip(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"model":"jev-latest"`)
 	require.Contains(t, settings.value, "legacy-secret")
 	require.Contains(t, settings.value, "new-secret")
+}
+
+func TestContentModerationHandler_ForwardsCategorySettingsAndEmailCooldown(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settings := &moderationEngineSettings{value: `{"engine":"typesafe","typesafe":{"base_url":"https://api.typesafe.ai","model":"jev-latest","api_keys":["ts-secret"]}}`}
+	svc := service.NewContentModerationService(settings, nil, nil, nil, nil, nil, nil, nil)
+	h := NewContentModerationHandler(svc)
+	router := gin.New()
+	router.PUT("/config", h.UpdateConfig)
+
+	body := `{"engine":"typesafe","email_cooldown_minutes":45,"category_settings":{"jailbreak":{"enabled":true},"control_bypass":{"enabled":false}}}`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"email_cooldown_minutes":45`)
+	require.Contains(t, w.Body.String(), `"jailbreak":{"enabled":true}`)
+	require.Contains(t, w.Body.String(), `"control_bypass":{"enabled":false}`)
+}
+
+func TestContentModerationHandler_TestAPIKeysForwardsCategorySettings(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	restore := service.SetAdminOutboundAllowPrivateForTest(true)
+	defer restore()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Questions map[string]any `json:"questions"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		answers := make(map[string]any, len(payload.Questions))
+		for category := range payload.Questions {
+			score := 0.01
+			if category == "jailbreak" {
+				score = 0.99
+			}
+			answers[category] = map[string]any{"type": "noul", "noul": score}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"model":   "jev-test",
+			"answers": answers,
+		}))
+	}))
+	defer upstream.Close()
+
+	settings := &moderationEngineSettings{value: `{"engine":"typesafe"}`}
+	svc := service.NewContentModerationService(settings, nil, nil, nil, nil, nil, nil, nil)
+	h := NewContentModerationHandler(svc)
+	router := gin.New()
+	router.POST("/test", h.TestAPIKeys)
+
+	// Enable jailbreak only in the test payload (not saved in config): must flag!
+	body := `{"engine":"typesafe","base_url":"` + upstream.URL + `","model":"jev-latest","api_keys":["ts-test-key"],"prompt":"test jailbreak","category_settings":{"jailbreak":{"enabled":true}}}`
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"flagged":true`)
+	require.Contains(t, w.Body.String(), `"highest_category":"jailbreak"`)
 }
