@@ -87,13 +87,14 @@ func observePassthroughStreamOutput(acc *apicompat.BufferedResponseAccumulator, 
 	acc.ProcessEvent(&event)
 }
 
-// applyIncompletePassthroughStreamUsageWithEstimate fills an incomplete passthrough
-// stream's usage from the estimates, with the same rules as the non-passthrough stream.
-func applyIncompletePassthroughStreamUsageWithEstimate(account *Account, result *openaiStreamingResultPassthrough, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, model string, streamErr error) {
+// applyIncompletePassthroughStreamUsageWithCap fills an incomplete passthrough
+// stream's usage from the estimates, with the same rules and output cap as the
+// non-passthrough stream.
+func applyIncompletePassthroughStreamUsageWithCap(account *Account, result *openaiStreamingResultPassthrough, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
 	if result == nil {
 		return
 	}
-	applyIncompleteOpenAIStreamUsageWithEstimate(account, &openaiStreamingResult{
+	applyIncompleteOpenAIStreamUsageWithCap(account, &openaiStreamingResult{
 		usage:                    result.usage,
 		responseID:               result.responseID,
 		nonBillableUpstreamError: result.nonBillableUpstreamError,
@@ -101,5 +102,5 @@ func applyIncompletePassthroughStreamUsageWithEstimate(account *Account, result 
 		incompleteStream:         result.incompleteStream,
 		incompleteOutputTokens:   result.incompleteOutputTokens,
 		hasFinalOutput:           result.hasFinalOutput,
-	}, requestBody, precomputedInputTokens, hasPrecomputed, model, streamErr)
+	}, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, model, streamErr)
 }

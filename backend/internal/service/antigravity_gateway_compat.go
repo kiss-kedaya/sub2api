@@ -460,6 +460,7 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 			streamResult.outputTokens,
 			call.request.originalBody,
 			streamResult.hasFinalOutput,
+			call.request.originalModel,
 		)
 	}
 

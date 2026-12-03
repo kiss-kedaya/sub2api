@@ -490,12 +490,14 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
+	var requestedMaxOutputTokens int
 	hasFinalOutput := false
 	if claudeReq.Stream {
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
 				estimatedInputTokens = estimateRequestInputTokens(body)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -553,7 +555,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithEstimate(event, account, billingModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+		applyIncompleteGeminiUsageWithCap(event, account, billingModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
 	}
 
 	return &ForwardResult{

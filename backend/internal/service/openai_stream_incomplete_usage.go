@@ -58,17 +58,25 @@ func fillIncompleteStreamUsage(usage *OpenAIUsage, outputEstimate int, requestBo
 // that when hasFinalOutput is true, a positive reported OutputTokens figure is
 // treated as authoritative final usage and preserved verbatim.
 func fillIncompleteStreamUsageWithFinal(usage *OpenAIUsage, outputEstimate int, requestBody []byte, hasFinalOutput bool) (filledOutput, filledInput int) {
-	return fillIncompleteStreamUsageWithEstimate(usage, outputEstimate, requestBody, 0, false, hasFinalOutput)
+	filledOutput, _, _, filledInput = fillIncompleteStreamUsageWithCap(usage, outputEstimate, requestBody, 0, false, 0, hasFinalOutput)
+	return filledOutput, filledInput
 }
 
-func fillIncompleteStreamUsageWithEstimate(usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, hasFinalOutput bool) (filledOutput, filledInput int) {
+func fillIncompleteStreamUsageWithCap(usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
-	if outputEstimate > 0 && usage.ImageOutputTokens == 0 &&
-		(usage.OutputTokens == 0 || (!hasFinalOutput && outputEstimate > usage.OutputTokens)) {
-		usage.OutputTokens = outputEstimate
-		filledOutput = outputEstimate
+	if outputEstimate > 0 && usage.ImageOutputTokens == 0 {
+		rawOutput = outputEstimate
+		effectiveCap = outputCap
+		if effectiveCap <= 0 {
+			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
+		}
+		clamped, _ := clampIncompleteOutputTokens(outputEstimate, effectiveCap)
+		if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
+			usage.OutputTokens = clamped
+			filledOutput = clamped
+		}
 	}
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
 		usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
@@ -88,11 +96,12 @@ func fillIncompleteStreamUsageWithEstimate(usage *OpenAIUsage, outputEstimate in
 			filledInput = split.Total
 		}
 	}
-	return filledOutput, filledInput
+	return filledOutput, rawOutput, effectiveCap, filledInput
 }
 
-// applyIncompleteOpenAIStreamUsageWithEstimate fills the stream result's usage from
-// the estimates when the stream ended without a terminal frame.
+// applyIncompleteOpenAIStreamUsageWithCap fills the stream result's usage from
+// the estimates when the stream ended without a terminal frame, bounding output by
+// outputCap (falling back to request/default output caps).
 //
 // Input is billed once the upstream accepted the request, even when no output was
 // produced: an abnormal end does not refund the prompt (new-api bills the merged
@@ -102,7 +111,7 @@ func fillIncompleteStreamUsageWithEstimate(usage *OpenAIUsage, outputEstimate in
 // StreamEndedWithoutTerminal: there the upstream accepted the request and then
 // closed the stream without a terminal frame, so it may already have billed it, and
 // the handler bills the estimate only if no retry succeeds (issue #456).
-func applyIncompleteOpenAIStreamUsageWithEstimate(account *Account, result *openaiStreamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, model string, streamErr error) {
+func applyIncompleteOpenAIStreamUsageWithCap(account *Account, result *openaiStreamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
 	if streamErr == nil || result == nil || result.usage == nil || !result.incompleteStream {
 		return
 	}
@@ -117,8 +126,8 @@ func applyIncompleteOpenAIStreamUsageWithEstimate(account *Account, result *open
 	// no output was produced: an abnormal upstream end does not refund the prompt
 	// (new-api bills the merged prompt at the plain input price), so treating it as
 	// free would leave the operator absorbing the cost (issue #456). Output is billed
-	// only for what was really produced.
-	outputTokens, inputTokens := fillIncompleteStreamUsageWithEstimate(result.usage, result.incompleteOutputTokens, requestBody, precomputedInputTokens, hasPrecomputed, result.hasFinalOutput)
+	// only for what was really produced, bounded by request/model output ceilings.
+	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCap(result.usage, result.incompleteOutputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, result.hasFinalOutput)
 	if outputTokens == 0 && inputTokens == 0 {
 		return
 	}
@@ -126,7 +135,7 @@ func applyIncompleteOpenAIStreamUsageWithEstimate(account *Account, result *open
 	if account != nil {
 		accountID = account.ID
 	}
-	logger.L().With(
+	fields := []zap.Field{
 		zap.String("component", "service.openai_gateway"),
 		zap.Int64("account_id", accountID),
 		zap.String("model", strings.TrimSpace(model)),
@@ -137,5 +146,12 @@ func applyIncompleteOpenAIStreamUsageWithEstimate(account *Account, result *open
 		zap.Int("estimated_input_tokens", inputTokens),
 		zap.Int("estimated_cache_read_tokens", openAIIncompleteCacheReadTokens(inputTokens)),
 		zap.Error(streamErr),
-	).Warn("openai_usage.incomplete_stream_estimated")
+	}
+	if outputTokens > 0 && rawOutput > outputTokens && effectiveCap > 0 {
+		fields = append(fields,
+			zap.Int("estimated_output_tokens_raw", rawOutput),
+			zap.Int("estimated_output_tokens_cap", effectiveCap),
+		)
+	}
+	logger.L().With(fields...).Warn("openai_usage.incomplete_stream_estimated")
 }

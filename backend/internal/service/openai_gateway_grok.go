@@ -98,9 +98,11 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	inGrokStream := false
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
+	requestedMaxOutputTokens := 0
 	ctx, releaseGrokSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if inGrokStream && !hasEstimatedInputTokens && len(patchedBody) > 0 {
 			estimatedInputTokens, _ = estimateIncompleteResponsesInput(patchedBody)
+			requestedMaxOutputTokens = extractRequestedMaxOutputTokens(patchedBody)
 			hasEstimatedInputTokens = true
 		}
 		body = nil
@@ -320,7 +322,12 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 		}
 		if err != nil {
-			applyIncompleteOpenAIStreamUsageWithEstimate(account, streamResult, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, upstreamModel, err)
+			reqMaxOut := requestedMaxOutputTokens
+			if reqMaxOut <= 0 && len(patchedBody) > 0 {
+				reqMaxOut = extractRequestedMaxOutputTokens(patchedBody)
+			}
+			outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
+			applyIncompleteOpenAIStreamUsageWithCap(account, streamResult, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
 			return preserveOpenAIStreamingResultOnError(buildForwardResult(), err)
 		}
 	} else {
@@ -333,7 +340,8 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 				if usage == nil {
 					usage = &OpenAIUsage{}
 				}
-				fillIncompleteStreamUsage(usage, nonStreamResult.incompleteOutputTokens, patchedBody)
+				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(patchedBody), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
+				fillIncompleteStreamUsageWithCap(usage, nonStreamResult.incompleteOutputTokens, patchedBody, 0, false, outputCap, false)
 				return buildForwardResult(), err
 			}
 			if clientErr := clientCtx.Err(); clientErr != nil {

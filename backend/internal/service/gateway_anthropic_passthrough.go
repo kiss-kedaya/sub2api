@@ -322,6 +322,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		// 上游已经确认 200 + SSE，现在才允许向下游写心跳（之前保持静默，
 		// 保证上游 4xx/5xx 能按真实状态码返回）。
 		ArmOpenAIStreamSSEKeepalive(c)
+		modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, input.RequestModel, input.OriginalModel)
+		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(sentBody), modelMaxOutputTokens)
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
 		var popRelease func()
@@ -334,13 +336,13 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			input.Body = nil
 			input.Parsed.ReleaseBody()
 		})
-		streamResult, err := s.handleStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.StartTime, input.RequestModel)
+		streamResult, err := s.handleStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.StartTime, input.RequestModel, input.OriginalModel)
 		popRelease()
 		if err != nil {
 			// 流中断时保留已观测到的 usage 与错误一起返回，避免上游已计量的请求
 			// 完全漏记漏计费（issue #5148）。上游没有 usage 上报的部分按已产出内容
-			// 和请求体估算。
-			applyIncompleteAnthropicStreamUsageWithEstimate(account, streamResult, sentBody, estimatedInputTokens, hasEstimatedInputTokens, input.OriginalModel, resp.Header.Get("x-request-id"), err)
+			// 和请求体估算，并按模型与请求 max_tokens 上限钳制防止上游异常狂吐天价计费。
+			applyIncompleteAnthropicStreamUsageWithCap(account, streamResult, sentBody, estimatedInputTokens, hasEstimatedInputTokens, incompleteOutputCap, input.OriginalModel, resp.Header.Get("x-request-id"), err)
 			if partial := partialStreamUsageResult(c, resp, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {
 				return partial, err
 			}
@@ -476,6 +478,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	account *Account,
 	startTime time.Time,
 	model string,
+	originalModels ...string,
 ) (result *streamingResult, err error) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -517,6 +520,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	pendingTerminalHeader := false
 	pendingTerminalHasData := false
 	progress := &anthropicStreamProgress{}
+	modelCandidates := append([]string{model}, originalModels...)
+	runawayOutputLimit := resolveRunawayStreamOutputLimit(resolveModelMaxOutputTokens(s.billingService, account, modelCandidates...))
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 	clientWatch := newAnthropicClientWatch(ctx, c, resp.Body)
 	defer clientWatch.stop()
@@ -831,6 +836,30 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				}
 				parseSSEUsagePassthrough(data, usage)
 				observedBytes = progress.observeData(trimmed)
+				if runawayOutputLimit > 0 && !progress.outputReported && progress.bpeApproxTokens() > runawayOutputLimit {
+					discardOrClosePartialEvent()
+					_ = resp.Body.Close()
+					accountID := int64(0)
+					if account != nil {
+						accountID = account.ID
+					}
+					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Aborting runaway upstream stream: account=%d model=%s bpe_approx_tokens=%d limit=%d", accountID, model, progress.bpeApproxTokens(), runawayOutputLimit)
+					// Mark runaway reason before finishStreamError because MarkOpsStreamFailure is first-wins.
+					setOpsUpstreamError(c, http.StatusBadGateway, anthropicRunawayStreamErrorMessage, "")
+					MarkOpsStreamFailure(c, "upstream_stream_runaway", "", anthropicRunawayStreamErrorMessage, http.StatusBadGateway)
+					res, streamErr := finishStreamError(anthropicRunawayStreamErrorPayload, "event: error\ndata: "+anthropicRunawayStreamErrorPayload+"\n\n")
+					if res != nil {
+						res.nonBillableUpstreamError = true
+					}
+					if clientDisconnected {
+						MarkResponseCommitted(c)
+						var ptErr *AnthropicPassthroughStreamError
+						if errors.As(streamErr, &ptErr) {
+							ptErr.ResponseWritten = true
+						}
+					}
+					return res, streamErr
+				}
 			} else if line == "" {
 				if pendingTerminalHeader && !pendingTerminalHasData {
 					sawTerminalEvent = true

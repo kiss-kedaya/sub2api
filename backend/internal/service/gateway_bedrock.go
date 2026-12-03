@@ -155,6 +155,8 @@ func (s *GatewayService) forwardBedrock(
 	var clientDisconnect bool
 	var nonBillableUpstreamError bool
 	if reqStream {
+		modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, reqModel)
+		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(body), modelMaxOutputTokens)
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
 		var popRelease func()
@@ -170,7 +172,7 @@ func (s *GatewayService) forwardBedrock(
 		popRelease()
 		// 没有终帧就结束的流：上游没报的部分按已产出内容和请求体估算（Bedrock 上游
 		// 请求体已去掉 model，估算用客户端原始请求体）。
-		outputTokens, inputTokens := applyIncompleteAnthropicStreamUsageWithEstimate(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, reqModel, resp.Header.Get("x-request-id"), err)
+		outputTokens, inputTokens := applyIncompleteAnthropicStreamUsageWithCap(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, incompleteOutputCap, reqModel, resp.Header.Get("x-request-id"), err)
 		if err != nil {
 			// 估算出了东西、上游显式报错保留诊断用量、或流式预扣补扣中止时带结果返回；其余读错误保持原行为。
 			if outputTokens > 0 || inputTokens > 0 || isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.nonBillableUpstreamError) {

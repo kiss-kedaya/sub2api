@@ -58,6 +58,7 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 		// Pricing service initialization failure should not block startup, use fallback prices
 		println("[Service] Warning: Pricing service initialization failed:", err.Error())
 	}
+	SetDefaultOutputCapPricingService(svc)
 	return svc, nil
 }
 
