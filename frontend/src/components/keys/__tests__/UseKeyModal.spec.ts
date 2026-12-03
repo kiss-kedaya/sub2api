@@ -9,7 +9,8 @@ const { copyToClipboardMock, saveAsMock } = vi.hoisted(() => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
-    t: (key: string) => key
+    t: (key: string, params?: Record<string, unknown>) =>
+      params && typeof params.envKey === 'string' ? `${key}[envKey=${params.envKey}]` : key
   })
 }))
 
@@ -1387,6 +1388,12 @@ describe('UseKeyModal no-group warning', () => {
       expect(grokCodexCode).toContain('env_key = "PARTNER_CLOUD_AI_API_KEY"')
       expect(grokCodexCode).toContain('base_url = "https://partner.example.test/v1"')
       expect(grokCodexCode).not.toMatch(/sub2api/i)
+      expect(grokWrapper.text()).toContain('keys.useKeyModal.grok.codexNote[envKey=PARTNER_CLOUD_AI_API_KEY]')
+
+      const windowsCodexTab = grokWrapper.findAll('button').find((b) => b.text().trim() === 'Windows')!
+      await windowsCodexTab.trigger('click')
+      await nextTick()
+      expect(grokWrapper.text()).toContain('keys.useKeyModal.grok.codexNoteWindows[envKey=PARTNER_CLOUD_AI_API_KEY]')
 
       // OpenCode tab
       const opencodeTab = grokWrapper.findAll('button').find((b) =>
@@ -1434,7 +1441,41 @@ describe('UseKeyModal no-group warning', () => {
       expect(dsCodexCode).toContain('env_key = "RELAY_PARTNER_TEST_API_KEY"')
       expect(dsCodexCode).toContain('base_url = "https://relay.partner.test/v1"')
       expect(dsCodexCode).not.toMatch(/sub2api/i)
+      expect(deepseekWrapper.text()).toContain('keys.useKeyModal.deepseek.codexNote[envKey=RELAY_PARTNER_TEST_API_KEY]')
       deepseekWrapper.unmount()
+
+      for (const [platform, noteKey] of [
+        ['minimax', 'keys.useKeyModal.minimax.codexNote'],
+        ['composite', 'keys.useKeyModal.composite.codexNote'],
+        ['anthropic', 'keys.useKeyModal.routedCodex.note'],
+      ] as const) {
+        const w = mount(UseKeyModal, {
+          props: {
+            show: true,
+            apiKey: `test-key-partner-${platform}`,
+            baseUrl: '',
+            siteName: 'Sub2API',
+            platform,
+            isSubsite: true,
+          },
+          global: {
+            stubs: {
+              BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+              Icon: { template: '<span />' },
+              Select: SelectStub,
+            },
+          },
+        })
+        const tab = w.findAll('button').find((b) =>
+          b.text().includes('keys.useKeyModal.cliTabs.codexCli'),
+        )!
+        await tab.trigger('click')
+        await nextTick()
+        const code = w.findAll('pre code').map((el) => el.text()).join('\n')
+        expect(code).toContain('env_key = "RELAY_PARTNER_TEST_API_KEY"')
+        expect(w.text()).toContain(`${noteKey}[envKey=RELAY_PARTNER_TEST_API_KEY]`)
+        w.unmount()
+      }
 
       // OpenAI & Antigravity normalize /v1 cleanly on subsites whether baseUrl has /v1 or not
       windowAny.__APP_CONFIG__ = {

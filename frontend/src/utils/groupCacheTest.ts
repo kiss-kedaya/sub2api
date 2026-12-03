@@ -150,6 +150,7 @@ export function billFromUsage(log: AdminUsageLog): CacheBill {
   }
 }
 const HISTORY_PREFIX = 'app-group-cache-tests:v1:'
+const LEGACY_HISTORY_PREFIX = 'sub2api-group-cache-tests:v1:'
 const tokenFields = ['input', 'output', 'read', 'write'] as const
 const roundFields = ['index', 'status', 'startedAt', 'requestId', 'responseModel', 'serviceTier', 'firstTextMs', 'durationMs', 'error', 'httpStatus', 'billingState'] as const
 const billFields = ['id', 'requestId', 'groupId', 'accountId', 'model', 'upstreamModel', 'serviceTier', 'reasoningEffort', 'inputCost', 'outputCost', 'readCost', 'writeCost', 'totalCost', 'actualCost', 'multiplier', 'firstTokenMs', 'durationMs'] as const
@@ -192,11 +193,35 @@ function validStoredRound(round: CacheRound): boolean {
 }
 export function loadCacheHistory(userId: number, storage?: Storage): CacheTestRun[] {
   try {
-    const raw = (storage ?? localStorage).getItem(HISTORY_PREFIX + userId)
-    if (!raw || raw.length > 1000000) return []
-    const items = JSON.parse(raw)
-    if (!Array.isArray(items)) return []
-    return items.slice(0, 20).filter((r): r is CacheTestRun =>
+    const store = storage ?? localStorage
+    const currentKey = HISTORY_PREFIX + userId
+    const legacyKey = LEGACY_HISTORY_PREFIX + userId
+    let raw = store.getItem(currentKey)
+    let fromLegacy = false
+    if (raw === null) {
+      raw = store.getItem(legacyKey)
+      fromLegacy = raw !== null
+    }
+    const dropLegacy = () => {
+      if (!fromLegacy) return
+      try { store.removeItem(legacyKey) } catch { /* ignore */ }
+    }
+    if (!raw || raw.length > 1000000) {
+      dropLegacy()
+      return []
+    }
+    let items: unknown
+    try {
+      items = JSON.parse(raw)
+    } catch {
+      dropLegacy()
+      return []
+    }
+    if (!Array.isArray(items)) {
+      dropLegacy()
+      return []
+    }
+    const runs = items.slice(0, 20).filter((r): r is CacheTestRun =>
       r && r.version === 1 && typeof r.id === 'string' && typeof r.startedAt === 'string' &&
       typeof r.groupName === 'string' && typeof r.keyName === 'string' && Number.isInteger(r.groupId) &&
       Number.isInteger(r.keyId) && r.settings && validCacheSettings(r.settings) &&
@@ -208,11 +233,24 @@ export function loadCacheHistory(userId: number, storage?: Storage): CacheTestRu
       safe.rounds.forEach(round => { if (round.status === 'running') { round.status = 'stopped'; round.error = 'aborted' } })
       return safe
     })
+    if (fromLegacy) {
+      try {
+        if (runs.length > 0) {
+          store.setItem(currentKey, JSON.stringify(runs))
+        }
+        store.removeItem(legacyKey)
+      } catch {
+        // Best-effort migration when storage is full or unavailable.
+      }
+    }
+    return runs
   } catch { return [] }
 }
 export function saveCacheHistory(userId: number, runs: CacheTestRun[], storage?: Storage): boolean {
   try {
-    (storage ?? localStorage).setItem(HISTORY_PREFIX + userId, JSON.stringify(runs.slice(0, 20).map(safeCacheRun)))
+    const store = storage ?? localStorage
+    store.setItem(HISTORY_PREFIX + userId, JSON.stringify(runs.slice(0, 20).map(safeCacheRun)))
+    try { store.removeItem(LEGACY_HISTORY_PREFIX + userId) } catch { /* ignore */ }
     return true
   } catch { return false }
 }

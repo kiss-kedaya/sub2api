@@ -18,6 +18,20 @@ func RegisterUserRoutes(
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
 ) {
+	// Main-site-only user routes: mount NewMainSiteOnlyMiddleware BEFORE jwtAuth so
+	// unauthenticated requests on subsite hosts return a neutral 404 instead of 401.
+	if h.Subsite != nil {
+		mainSiteUser := v1.Group("/user")
+		mainSiteUser.Use(middleware.NewMainSiteOnlyMiddleware())
+		mainSiteUser.Use(gin.HandlerFunc(jwtAuth))
+		mainSiteUser.Use(middleware.BackendModeUserGuard(settingService))
+		mainSiteUser.Use(panelRateLimiter.Global())
+		mainSiteUser.Use(middleware.TablePagination(settingService))
+		mainSiteUser.Use(gin.HandlerFunc(auditLog))
+		mainSiteUser.GET("/subsite-application", h.Subsite.GetMyApplication)
+		mainSiteUser.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+	}
+
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
@@ -140,9 +154,6 @@ func RegisterUserRoutes(
 			}
 
 			if h.Subsite != nil {
-				mainSiteOnly := middleware.NewMainSiteOnlyMiddleware()
-				user.GET("/subsite-application", mainSiteOnly, h.Subsite.GetMyApplication)
-				user.POST("/subsite-application", mainSiteOnly, panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
 				user.GET("/bonus-wallet", h.Subsite.GetMySubsiteBonus)
 				user.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
 			}

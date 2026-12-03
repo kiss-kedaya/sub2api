@@ -620,33 +620,52 @@ func TestSubsiteZeroTraceWhiteLabel_EndUserHTTPMatrix(t *testing.T) {
 		require.Contains(t, string(sanBytes), `"new_bonus_balance":32.5`)
 	})
 
-	// 6. Main-site-only routes return neutral 404 NOT_FOUND on subsite host
+	// 6. Main-site-only routes return neutral 404 NOT_FOUND on subsite host (both authenticated & unauthenticated)
 	t.Run("main_site_only_routes_return_neutral_404", func(t *testing.T) {
 		subH := NewSubsiteHandler(subSvc, cfg)
 		subH.SetConsoleService(subConsoleSvc)
-		r := gin.New()
-		r.Use(func(c *gin.Context) {
-			c.Request = withTenant(c.Request)
+
+		rejectUnauth := func(c *gin.Context) {
+			if c.GetHeader("Authorization") == "" {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": "UNAUTHORIZED", "message": "User not authenticated"})
+				return
+			}
 			c.Set("auth_method", service.AuditAuthMethodJWT)
 			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: subUser.ID})
 			c.Next()
+		}
+
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Request = withTenant(c.Request)
+			c.Next()
 		})
-		r.GET("/api/v1/user/subsite-application", middleware2.NewMainSiteOnlyMiddleware(), subH.GetMyApplication)
-		r.POST("/api/v1/user/subsite-application", middleware2.NewMainSiteOnlyMiddleware(), subH.SubmitMyApplication)
-		r.GET("/api/v1/subsite-admin/overview", middleware2.NewMainSiteOnlyMiddleware(), func(c *gin.Context) {
+		// mainSiteOnly MUST run before jwtAuth so unauthenticated probes on subsite hosts receive 404, not 401.
+		r.GET("/api/v1/user/subsite-application", middleware2.NewMainSiteOnlyMiddleware(), rejectUnauth, subH.GetMyApplication)
+		r.POST("/api/v1/user/subsite-application", middleware2.NewMainSiteOnlyMiddleware(), rejectUnauth, subH.SubmitMyApplication)
+		r.GET("/api/v1/subsite-admin/overview", middleware2.NewMainSiteOnlyMiddleware(), rejectUnauth, func(c *gin.Context) {
 			c.Status(http.StatusOK)
 		})
 
-		for _, tc := range []struct{ method, path string }{
-			{http.MethodGet, "/api/v1/user/subsite-application"},
-			{http.MethodPost, "/api/v1/user/subsite-application"},
-			{http.MethodGet, "/api/v1/subsite-admin/overview"},
+		for _, tc := range []struct {
+			method, path string
+			withAuth     bool
+		}{
+			{http.MethodGet, "/api/v1/user/subsite-application", false},
+			{http.MethodPost, "/api/v1/user/subsite-application", false},
+			{http.MethodGet, "/api/v1/user/subsite-application", true},
+			{http.MethodPost, "/api/v1/user/subsite-application", true},
+			{http.MethodGet, "/api/v1/subsite-admin/overview", false},
+			{http.MethodGet, "/api/v1/subsite-admin/overview", true},
 		} {
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(`{}`))
 			req.Header.Set("Content-Type", "application/json")
+			if tc.withAuth {
+				req.Header.Set("Authorization", "Bearer dummy-subsite-token")
+			}
 			r.ServeHTTP(w, req)
-			require.Equal(t, http.StatusNotFound, w.Code, "%s %s", tc.method, tc.path)
+			require.Equal(t, http.StatusNotFound, w.Code, "%s %s (auth=%v)", tc.method, tc.path, tc.withAuth)
 			require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
 			assertZeroTraceWhiteLabelBody(t, tc.method+" "+tc.path, w.Body.String())
 		}

@@ -62,7 +62,7 @@ describe('subsite zero-trace white-label frontend contract', () => {
   })
 
   it('hydrates stores/app.ts cleanly from neutral tenant_isolated settings without any subsite_* fields', () => {
-    ;(window as Window & { __APP_CONFIG__?: unknown }).__APP_CONFIG__ = {
+    (window as Window & { __APP_CONFIG__?: unknown }).__APP_CONFIG__ = {
       site_name: 'Alpha AI',
       tenant_isolated: true,
       site_footer_text: 'Alpha Legal Footer',

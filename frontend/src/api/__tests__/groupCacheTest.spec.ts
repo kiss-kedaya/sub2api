@@ -261,11 +261,37 @@ describe('billing and history', () => {
     expect(loadCacheHistory(1)[0].rounds[0].status).toBe('stopped')
     expect(JSON.stringify(loadCacheHistory(1))).not.toContain('SECRET')
   })
+  it('migrates valid legacy cache history to the current key and cleans up the legacy key', () => {
+    const legacyRun = run()
+    localStorage.setItem('sub2api-group-cache-tests:v1:1', JSON.stringify([legacyRun]))
+
+    const loaded = loadCacheHistory(1)
+    expect(loaded).toHaveLength(1)
+    expect(loaded[0].id).toBe('synthetic-run')
+    expect(loaded[0].status).toBe('stopped')
+    expect(localStorage.getItem('sub2api-group-cache-tests:v1:1')).toBeNull()
+    expect(localStorage.getItem('app-group-cache-tests:v1:1')).toContain('synthetic-run')
+  })
+  it('prefers the current cache history key over any legacy key', () => {
+    const currentRun = { ...run(), id: 'current-run' }
+    const legacyRun = { ...run(), id: 'legacy-run' }
+    localStorage.setItem('app-group-cache-tests:v1:1', JSON.stringify([currentRun]))
+    localStorage.setItem('sub2api-group-cache-tests:v1:1', JSON.stringify([legacyRun]))
+
+    const loaded = loadCacheHistory(1)
+    expect(loaded).toHaveLength(1)
+    expect(loaded[0].id).toBe('current-run')
+  })
   it('rejects malformed nested billing data in otherwise valid history', () => {
     const test = run(); test.rounds = [{ ...newCacheRound(1), bill: billFromUsage(usageLog()) }]
     Object.assign(test.rounds[0].bill!, { actualCost: 'invalid-number' })
+    localStorage.setItem('app-group-cache-tests:v1:1', JSON.stringify([test]))
+    expect(loadCacheHistory(1)).toEqual([])
+    localStorage.clear()
     localStorage.setItem('sub2api-group-cache-tests:v1:1', JSON.stringify([test]))
     expect(loadCacheHistory(1)).toEqual([])
+    expect(localStorage.getItem('app-group-cache-tests:v1:1')).toBeNull()
+    expect(localStorage.getItem('sub2api-group-cache-tests:v1:1')).toBeNull()
   })
   it('tolerates an unavailable browser storage object', () => {
     vi.stubGlobal('localStorage', undefined)
@@ -273,8 +299,12 @@ describe('billing and history', () => {
     expect(saveCacheHistory(1, [run()])).toBe(false)
   })
   it('handles corrupt history and full storage without breaking results', () => {
+    localStorage.setItem('app-group-cache-tests:v1:1', '{bad')
+    expect(loadCacheHistory(1)).toEqual([])
+    localStorage.clear()
     localStorage.setItem('sub2api-group-cache-tests:v1:1', '{bad')
     expect(loadCacheHistory(1)).toEqual([])
+    expect(localStorage.getItem('sub2api-group-cache-tests:v1:1')).toBeNull()
     expect(saveCacheHistory(1, [run()], { setItem() { throw new Error('full') } } as unknown as Storage)).toBe(false)
   })
 })

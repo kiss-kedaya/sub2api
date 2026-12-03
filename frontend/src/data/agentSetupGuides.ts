@@ -175,6 +175,7 @@ export function getAgentSetupCatalog(
   })
   const routedEnvKey = resolveSiteEnvKeyName(providerSlug)
   const keyCheckPath = options.isSubsite ? '/v1/account/key' : '/v1/sub2api/key'
+  const accountSummaryPath = options.isSubsite ? '/v1/account/summary' : '/v1/sub2api/account'
 
   const claudeModel = customModel
   const claudeConcreteModel = pickModel('claude-sonnet-4-6')
@@ -1216,9 +1217,9 @@ export function getAgentSetupCatalog(
         },
       ],
       verifyCommands: {
-        unix: `curl ${v1Base}/sub2api/account \\\n  -H "Authorization: Bearer ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${v1Base}/sub2api/account" \`\n  -Headers @{ Authorization = "Bearer ${apiKey}" }`,
-        cmd: `curl ${v1Base}/sub2api/account -H "Authorization: Bearer ${apiKey}"`,
+        unix: `curl ${origin}${accountSummaryPath} \\\n  -H "Authorization: Bearer ${apiKey}"`,
+        powershell: `Invoke-RestMethod -Uri "${origin}${accountSummaryPath}" \`\n  -Headers @{ Authorization = "Bearer ${apiKey}" }`,
+        cmd: `curl ${origin}${accountSummaryPath} -H "Authorization: Bearer ${apiKey}"`,
       },
       examplePrompts: [
         l('检查我当前目录的 git 状态，总结未提交的改动。', 'Check git status in this folder and summarize uncommitted changes.'),

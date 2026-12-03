@@ -448,12 +448,15 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 		Data map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &redeemResp))
-	require.Equal(t, service.RedeemTypeSubsiteBonus, redeemResp.Data["type"])
+	require.Equal(t, "bonus", redeemResp.Data["type"])
 	require.InDelta(t, 12.5, redeemResp.Data["value"], 1e-9)
-	require.InDelta(t, 12.5, redeemResp.Data["new_subsite_bonus_balance"], 1e-9)
-	require.InDelta(t, float64(subID), redeemResp.Data["subsite_id"], 1e-9)
+	require.InDelta(t, 12.5, redeemResp.Data["new_bonus_balance"], 1e-9)
+	_, hasLegacyBonusBal := redeemResp.Data["new_subsite_bonus_balance"]
+	require.False(t, hasLegacyBonusBal, "new_subsite_bonus_balance must be omitted under zero-trace contract")
+	_, hasSubID := redeemResp.Data["subsite_id"]
+	require.False(t, hasSubID, "subsite_id must be omitted under zero-trace contract")
 	_, hasNewBal := redeemResp.Data["new_balance"]
-	require.False(t, hasNewBal, "new_balance must be omitted for subsite_bonus redeem")
+	require.False(t, hasNewBal, "new_balance must be omitted for bonus redeem")
 	require.InDelta(t, 5.0, userRepo.users[101].Balance, 1e-9)
 
 	// 3. GET /api/v1/user/subsite-bonus
@@ -462,7 +465,7 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 	require.Equal(t, http.StatusOK, w.Code)
 	var bonusOverviewResp struct {
 		Data struct {
-			SubsiteID     int64   `json:"subsite_id"`
+			SubsiteID     *int64  `json:"subsite_id"`
 			Balance       float64 `json:"balance"`
 			TotalRedeemed float64 `json:"total_redeemed"`
 			TotalConsumed float64 `json:"total_consumed"`
@@ -475,14 +478,14 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &bonusOverviewResp))
-	require.Equal(t, subID, bonusOverviewResp.Data.SubsiteID)
+	require.Nil(t, bonusOverviewResp.Data.SubsiteID)
 	require.InDelta(t, 12.5, bonusOverviewResp.Data.Balance, 1e-9)
 	require.InDelta(t, 12.5, bonusOverviewResp.Data.TotalRedeemed, 1e-9)
 	require.InDelta(t, 0.0, bonusOverviewResp.Data.TotalConsumed, 1e-9)
 	require.Equal(t, int64(1), bonusOverviewResp.Data.Ledger.Total)
 	require.Len(t, bonusOverviewResp.Data.Ledger.Items, 1)
 
-	// 4. GET /api/v1/auth/me includes subsite_bonus_balance for subsite user & omits for main user
+	// 4. GET /api/v1/auth/me includes neutral bonus_balance for subsite user & omits for main user
 	userSvc := service.NewUserService(userRepo, nil, nil, nil)
 	authHandler := NewAuthHandler(&config.Config{}, nil, userSvc, nil, nil, nil, nil, nil)
 	authHandler.subsiteService = subSvc
@@ -505,7 +508,10 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 		Data map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meResp))
-	require.InDelta(t, 12.5, meResp.Data["subsite_bonus_balance"], 1e-9)
+	require.InDelta(t, 12.5, meResp.Data["bonus_balance"], 1e-9)
+	require.Equal(t, true, meResp.Data["tenant_isolated"])
+	_, hasLegacyMeBonus := meResp.Data["subsite_bonus_balance"]
+	require.False(t, hasLegacyMeBonus)
 
 	// Cache hit reflects updated live bonus balance!
 	_, _ = bonusRepo.CreditFromRedeemAtomic(context.Background(), service.SubsiteBonusCreditInput{
@@ -518,9 +524,9 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 	rAuth.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/me", nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meResp))
-	require.InDelta(t, 15.0, meResp.Data["subsite_bonus_balance"], 1e-9)
+	require.InDelta(t, 15.0, meResp.Data["bonus_balance"], 1e-9)
 
-	// Main-site user omits subsite_bonus_balance
+	// Main-site user omits bonus_balance and subsite_bonus_balance
 	w = httptest.NewRecorder()
 	rAuth.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/auth/me?main=1", nil))
 	require.Equal(t, http.StatusOK, w.Code)
@@ -528,8 +534,10 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 		Data map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &meRespMain))
-	_, hasBonus := meRespMain.Data["subsite_bonus_balance"]
+	_, hasBonus := meRespMain.Data["bonus_balance"]
 	require.False(t, hasBonus)
+	_, hasLegacyBonus := meRespMain.Data["subsite_bonus_balance"]
+	require.False(t, hasLegacyBonus)
 }
 
 func TestWrapUsageRecordTaskContext_PropagatesSelfOperatedSnapshot(t *testing.T) {

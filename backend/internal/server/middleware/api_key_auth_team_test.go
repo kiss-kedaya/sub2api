@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,7 +118,8 @@ func TestTeamAPIKeyAuth_StandardMiddleware(t *testing.T) {
 		k := buildTeamMiddlewareTestKey(service.TeamStatusActive, service.TeamMemberStatusActive, &sub1, &sub2, service.SubscriptionTypeStandard, 50, 0, 0, 0, nil, 0)
 		w, _ := run(t, stdCfg, k, "/v1/messages")
 		require.Equal(t, http.StatusForbidden, w.Code)
-		require.Contains(t, w.Body.String(), "TEAM_SUBSITE_MISMATCH")
+		require.Contains(t, w.Body.String(), "TEAM_SITE_MISMATCH")
+		require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 	})
 
 	t.Run("rejects subscription group on team key", func(t *testing.T) {

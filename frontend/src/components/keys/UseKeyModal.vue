@@ -767,13 +767,14 @@ const platformDescription = computed(() => {
 })
 
 const platformNote = computed(() => {
+  const envKeyParams = { envKey: envKeyName.value }
   if (activeClientTab.value === 'codex' &&
     props.platform !== 'openai' &&
     props.platform !== 'grok' &&
     props.platform !== 'deepseek' &&
     props.platform !== 'minimax' &&
     props.platform !== 'composite') {
-    return t('keys.useKeyModal.routedCodex.note')
+    return t('keys.useKeyModal.routedCodex.note', envKeyParams)
   }
   switch (props.platform) {
     case 'openai':
@@ -795,8 +796,8 @@ const platformNote = computed(() => {
       }
       if (activeClientTab.value === 'codex') {
         return activeTab.value === 'windows'
-          ? t('keys.useKeyModal.grok.codexNoteWindows')
-          : t('keys.useKeyModal.grok.codexNote')
+          ? t('keys.useKeyModal.grok.codexNoteWindows', envKeyParams)
+          : t('keys.useKeyModal.grok.codexNote', envKeyParams)
       }
       // Grok CLI: shell-specific path guidance (env + ~/.grok/config.toml).
       if (activeClientTab.value === 'grok' && (activeTab.value === 'cmd' || activeTab.value === 'powershell')) {
@@ -808,15 +809,15 @@ const platformNote = computed(() => {
       return t('keys.useKeyModal.grok.note')
     case 'deepseek':
       return activeClientTab.value === 'codex'
-        ? t('keys.useKeyModal.deepseek.codexNote')
+        ? t('keys.useKeyModal.deepseek.codexNote', envKeyParams)
         : t('keys.useKeyModal.note')
     case 'minimax':
       return activeClientTab.value === 'codex'
-        ? t('keys.useKeyModal.minimax.codexNote')
+        ? t('keys.useKeyModal.minimax.codexNote', envKeyParams)
         : t('keys.useKeyModal.note')
     case 'composite':
       return activeClientTab.value === 'codex'
-        ? t('keys.useKeyModal.composite.codexNote')
+        ? t('keys.useKeyModal.composite.codexNote', envKeyParams)
         : t('keys.useKeyModal.note')
     default:
       return t('keys.useKeyModal.note')
