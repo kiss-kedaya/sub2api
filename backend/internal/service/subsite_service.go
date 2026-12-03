@@ -736,14 +736,15 @@ type cachedSubsiteBrandEntry struct {
 // SubsiteService manages subsite tenant resolution, domain lifecycle, TLS-ask
 // enforcement, user attribution, and cross-instance cache invalidation.
 type SubsiteService struct {
-	repo            SubsiteRepository
-	bonusRepo       SubsiteBonusRepository
-	cfg             *config.Config
-	settingService  *SettingService
-	dnsResolver     SubsiteDNSResolver
-	cacheBus        SubsiteCacheBus
-	tlsRateLimiter  SubsiteTLSRateLimiter
-	affiliateBinder SubsiteAffiliateBinder
+	repo                 SubsiteRepository
+	bonusRepo            SubsiteBonusRepository
+	cfg                  *config.Config
+	settingService       *SettingService
+	dnsResolver          SubsiteDNSResolver
+	cacheBus             SubsiteCacheBus
+	tlsRateLimiter       SubsiteTLSRateLimiter
+	affiliateBinder      SubsiteAffiliateBinder
+	authCacheInvalidator APIKeyAuthCacheInvalidator
 
 	tenantByDomainCache *gocache.Cache
 	tenantByIDCache     *gocache.Cache
@@ -835,6 +836,15 @@ func (s *SubsiteService) SetAffiliateBinder(binder SubsiteAffiliateBinder) {
 		return
 	}
 	s.affiliateBinder = binder
+}
+
+// SetAuthCacheInvalidator attaches an optional APIKeyAuthCacheInvalidator so
+// membership changes (e.g. clearing prior owner subsite_id) evict stale gateway auth caches.
+func (s *SubsiteService) SetAuthCacheInvalidator(invalidator APIKeyAuthCacheInvalidator) {
+	if s == nil {
+		return
+	}
+	s.authCacheInvalidator = invalidator
 }
 
 func (s *SubsiteService) Repository() SubsiteRepository {
@@ -1836,6 +1846,11 @@ func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, o
 				return err
 			}
 			slog.Warn("subsite: failed to clear prior owner subsite_id", "owner_user_id", ownerUserID, "error", err)
+		} else {
+			s.InvalidateUserSubsiteCache(ownerUserID)
+			if s.authCacheInvalidator != nil {
+				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, ownerUserID)
+			}
 		}
 	}
 	return nil

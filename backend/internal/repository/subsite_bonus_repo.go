@@ -489,13 +489,23 @@ func lookupExistingBonusLedgerByRequest(ctx context.Context, exec bonusSQLExecut
 	var (
 		id                          int64
 		amtStr, beforeStr, afterStr string
+		err                         error
 	)
-	err := bonusQueryRowScan(ctx, exec, `
-		SELECT id, amount::text, balance_before::text, balance_after::text
-		FROM subsite_bonus_ledger
-		WHERE subsite_id = $1 AND user_id = $2 AND request_id = $3 AND action = $4
-		LIMIT 1
-	`, []any{subsiteID, userID, requestID, action}, &id, &amtStr, &beforeStr, &afterStr)
+	if action == service.SubsiteBonusActionConsume || action == service.SubsiteBonusActionClampConsume {
+		err = bonusQueryRowScan(ctx, exec, `
+			SELECT id, amount::text, balance_before::text, balance_after::text
+			FROM subsite_bonus_ledger
+			WHERE subsite_id = $1 AND user_id = $2 AND request_id = $3 AND action IN ($4, $5)
+			LIMIT 1
+		`, []any{subsiteID, userID, requestID, service.SubsiteBonusActionConsume, service.SubsiteBonusActionClampConsume}, &id, &amtStr, &beforeStr, &afterStr)
+	} else {
+		err = bonusQueryRowScan(ctx, exec, `
+			SELECT id, amount::text, balance_before::text, balance_after::text
+			FROM subsite_bonus_ledger
+			WHERE subsite_id = $1 AND user_id = $2 AND request_id = $3 AND action = $4
+			LIMIT 1
+		`, []any{subsiteID, userID, requestID, action}, &id, &amtStr, &beforeStr, &afterStr)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}

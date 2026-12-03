@@ -1835,7 +1835,7 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderByCumulativeRatioAtomic
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(SUM(reversed_amount), 0)::text
 			   FROM subsite_commission_ledger
-			  WHERE subsite_id = $1 AND user_id = $2 AND order_id = $3 AND source_type = $4`,
+			  WHERE subsite_id = $1 AND user_id = $2 AND order_id = $3 AND source_type = $4 AND funding_scope = 'personal'`,
 			subsiteID, userID, orderID, service.SubsiteLedgerSourceRefundReversal,
 		).Scan(&priorRevRaw); err != nil {
 			return decimal.Zero, err
@@ -1867,6 +1867,414 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderByCumulativeRatioAtomic
 		RETURNING id`,
 		subsiteID, service.SubsiteLedgerSourceRefundReversal, refID, userID, orderIDArg,
 		delta.Neg().StringFixed(8), delta.StringFixed(8), service.SubsiteLedgerStatusReversed, note,
+	).Scan(&reversalID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return decimal.Zero, nil
+		}
+		return decimal.Zero, err
+	}
+
+	remaining := delta
+	reversedFromFrozen := decimal.Zero
+	for _, row := range frozenList {
+		if remaining.LessThanOrEqual(decimal.Zero) {
+			break
+		}
+		avail := row.spread.Sub(row.reversed)
+		take := decimal.Min(avail, remaining)
+		newRev := subsiteTrunc8(row.reversed.Add(take))
+		newStatus := service.SubsiteLedgerStatusFrozen
+		if newRev.GreaterThanOrEqual(row.spread) {
+			newStatus = service.SubsiteLedgerStatusReversed
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE subsite_commission_ledger SET reversed_amount = $1, status = $2 WHERE id = $3`,
+			newRev.StringFixed(8), newStatus, row.id,
+		); err != nil {
+			return decimal.Zero, err
+		}
+		reversedFromFrozen = reversedFromFrozen.Add(take)
+		remaining = remaining.Sub(take)
+	}
+
+	reversedFromThawed := decimal.Zero
+	for _, row := range thawedList {
+		if remaining.LessThanOrEqual(decimal.Zero) {
+			break
+		}
+		avail := row.spread.Sub(row.reversed)
+		take := decimal.Min(avail, remaining)
+		newRev := subsiteTrunc8(row.reversed.Add(take))
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE subsite_commission_ledger SET reversed_amount = $1 WHERE id = $2`,
+			newRev.StringFixed(8), row.id,
+		); err != nil {
+			return decimal.Zero, err
+		}
+		reversedFromThawed = reversedFromThawed.Add(take)
+		remaining = remaining.Sub(take)
+	}
+
+	totalReversed := subsiteTrunc8(reversedFromFrozen.Add(reversedFromThawed))
+	if totalReversed.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, nil
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
+		subsiteID,
+	); err != nil {
+		return decimal.Zero, err
+	}
+
+	var frozenRaw, availRaw, debtRaw string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT frozen_commission::text, available_commission::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
+		subsiteID,
+	).Scan(&frozenRaw, &availRaw, &debtRaw); err != nil {
+		return decimal.Zero, err
+	}
+
+	frozen := subsiteParseDecimal(frozenRaw)
+	deductFrozen := decimal.Min(frozen, reversedFromFrozen)
+	frozen = frozen.Sub(deductFrozen)
+
+	avail := subsiteParseDecimal(availRaw)
+	availOffset := decimal.Min(avail, reversedFromThawed)
+	avail = avail.Sub(availOffset)
+	debt := subsiteParseDecimal(debtRaw).Add(reversedFromThawed.Sub(availOffset))
+	if avail.GreaterThan(decimal.Zero) && debt.GreaterThan(decimal.Zero) {
+		settle := decimal.Min(avail, debt)
+		avail = avail.Sub(settle)
+		debt = debt.Sub(settle)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE subsite_wallets SET frozen_commission = $1, available_commission = $2, debt_balance = $3, updated_at = NOW() WHERE subsite_id = $4`,
+		subsiteTrunc8(frozen).StringFixed(8), subsiteTrunc8(avail).StringFixed(8), subsiteTrunc8(debt).StringFixed(8), subsiteID,
+	); err != nil {
+		return decimal.Zero, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return decimal.Zero, err
+	}
+	return totalReversed, nil
+}
+
+type teamInjectionCutoff struct {
+	teamID     int64
+	earliestAt time.Time
+}
+
+func queryUserTeamInjectionsInSubsite(
+	ctx context.Context,
+	q interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	},
+	subsiteID, userID int64,
+	since time.Time,
+) ([]teamInjectionCutoff, decimal.Decimal, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if !since.IsZero() {
+		rows, err = q.QueryContext(ctx,
+			`SELECT l.team_id,
+			        COALESCE(SUM(l.amount), 0)::text AS net_injected,
+			        MIN(CASE WHEN l.action = 'deposit' THEN l.created_at END) AS earliest_deposit
+			   FROM team_wallet_ledger l
+			   INNER JOIN teams t ON t.id = l.team_id
+			  WHERE l.actor_user_id = $1
+			    AND l.action IN ('deposit', 'withdraw')
+			    AND t.subsite_id = $2
+			    AND l.created_at >= $3
+			  GROUP BY l.team_id
+			 HAVING COALESCE(SUM(l.amount), 0) > 0
+			  ORDER BY l.team_id ASC`,
+			userID, subsiteID, since.UTC(),
+		)
+	} else {
+		rows, err = q.QueryContext(ctx,
+			`SELECT l.team_id,
+			        COALESCE(SUM(l.amount), 0)::text AS net_injected,
+			        MIN(CASE WHEN l.action = 'deposit' THEN l.created_at END) AS earliest_deposit
+			   FROM team_wallet_ledger l
+			   INNER JOIN teams t ON t.id = l.team_id
+			  WHERE l.actor_user_id = $1
+			    AND l.action IN ('deposit', 'withdraw')
+			    AND t.subsite_id = $2
+			  GROUP BY l.team_id
+			 HAVING COALESCE(SUM(l.amount), 0) > 0
+			  ORDER BY l.team_id ASC`,
+			userID, subsiteID,
+		)
+	}
+	if err != nil {
+		return nil, decimal.Zero, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var (
+		cutoffs  []teamInjectionCutoff
+		totalNet = decimal.Zero
+	)
+	for rows.Next() {
+		var (
+			teamID      int64
+			netRaw      string
+			earliestCol sql.NullTime
+		)
+		if scanErr := rows.Scan(&teamID, &netRaw, &earliestCol); scanErr != nil {
+			return nil, decimal.Zero, scanErr
+		}
+		netDec := subsiteTrunc8(subsiteParseDecimal(netRaw))
+		if teamID <= 0 || !netDec.IsPositive() {
+			continue
+		}
+		cutoff := time.Time{}
+		if earliestCol.Valid {
+			cutoff = earliestCol.Time.UTC()
+		}
+		if !since.IsZero() && (cutoff.IsZero() || cutoff.Before(since.UTC())) {
+			cutoff = since.UTC()
+		}
+		cutoffs = append(cutoffs, teamInjectionCutoff{
+			teamID:     teamID,
+			earliestAt: cutoff,
+		})
+		totalNet = totalNet.Add(netDec)
+	}
+	if rErr := rows.Err(); rErr != nil {
+		return nil, decimal.Zero, rErr
+	}
+	return cutoffs, subsiteTrunc8(totalNet), nil
+}
+
+// ReverseTeamInjectedCommissionForUserOrderAtomic traces personal funds injected
+// by userID into teams belonging to subsiteID via team_wallet_ledger and reverses
+// matching funding_scope = 'team' spread commissions on personal refund/revocation,
+// strictly bounded by per-team deposit cutoffs, combined personal+team refund cap,
+// and total net injected principal across all orders.
+func (r *subsiteRepository) ReverseTeamInjectedCommissionForUserOrderAtomic(
+	ctx context.Context,
+	subsiteID, userID, orderID int64,
+	ratio decimal.Decimal,
+	refundCap decimal.Decimal,
+	since time.Time,
+	refID, note string,
+	cumulative bool,
+) (decimal.Decimal, error) {
+	if strings.TrimSpace(refID) == "" {
+		return decimal.Zero, errors.New("reversal ref_id is required")
+	}
+	if r == nil || r.db == nil || subsiteID <= 0 || userID <= 0 {
+		return decimal.Zero, nil
+	}
+	ratio = subsiteTrunc8(ratio)
+	refundCap = subsiteTrunc8(refundCap)
+	if ratio.LessThanOrEqual(decimal.Zero) || refundCap.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, nil
+	}
+	if ratio.GreaterThan(decimal.NewFromInt(1)) {
+		ratio = decimal.NewFromInt(1)
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM subsite_commission_ledger WHERE source_type = $1 AND source_ref_id = $2`,
+		service.SubsiteLedgerSourceRefundReversal, refID,
+	).Scan(&exists)
+	if err == nil {
+		return decimal.Zero, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return decimal.Zero, err
+	}
+
+	// Subtract any already-persisted personal reversal for the same refund event so
+	// replays and partial-failure retries cannot exceed refundCap across personal+team.
+	effectiveRefundCap := refundCap
+	if baseRefID := strings.TrimSuffix(refID, ":team"); baseRefID != "" && baseRefID != refID {
+		var persistedPersonalRaw string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(reversed_amount), 0)::text
+			   FROM subsite_commission_ledger
+			  WHERE source_type = $1 AND source_ref_id = $2`,
+			service.SubsiteLedgerSourceRefundReversal, baseRefID,
+		).Scan(&persistedPersonalRaw); err != nil {
+			return decimal.Zero, err
+		}
+		persistedPersonal := subsiteTrunc8(subsiteParseDecimal(persistedPersonalRaw))
+		effectiveRefundCap = subsiteTrunc8(refundCap.Sub(persistedPersonal))
+		if effectiveRefundCap.LessThanOrEqual(decimal.Zero) {
+			return decimal.Zero, nil
+		}
+	}
+
+	cutoffs, totalNetInjected, err := queryUserTeamInjectionsInSubsite(ctx, tx, subsiteID, userID, since)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if len(cutoffs) == 0 || !totalNetInjected.IsPositive() {
+		return decimal.Zero, nil
+	}
+
+	teamIDs := make([]int64, len(cutoffs))
+	teamCutoffs := make([]time.Time, len(cutoffs))
+	for i, c := range cutoffs {
+		teamIDs[i] = c.teamID
+		teamCutoffs[i] = c.earliestAt.UTC()
+	}
+
+	// Lock matching team-funded ledger rows in ascending ID order BEFORE locking
+	// subsite_wallets (matches ThawDueCommissionsAtomic lock order).
+	// Per-team cutoffs prevent a deposit into team A from pulling in older usage
+	// from team B; matching the structured note tag `team:<id>` removes dependence
+	// on usage_logs visibility while keeping usage_logs fallback for legacy rows.
+	rows, err := tx.QueryContext(ctx,
+		`SELECT l.id, l.status, l.spread_amount::text, l.reversed_amount::text
+		   FROM subsite_commission_ledger l
+		  WHERE l.subsite_id = $1
+		    AND l.funding_scope = 'team'
+		    AND l.spread_amount > 0
+		    AND l.status IN ('frozen', 'thawed')
+		    AND l.spread_amount > l.reversed_amount
+		    AND EXISTS (
+		        SELECT 1
+		          FROM unnest($2::bigint[], $3::timestamptz[]) AS ti(team_id, cutoff)
+		         WHERE l.created_at >= ti.cutoff
+		           AND (
+		               l.note = ('team:' || ti.team_id::text)
+		               OR l.note LIKE ('team:' || ti.team_id::text || ';%')
+		               OR EXISTS (
+		                   SELECT 1 FROM usage_logs ul
+		                    WHERE ul.team_id = ti.team_id
+		                      AND ul.created_at >= ti.cutoff
+		                      AND ul.request_id = l.source_ref_id
+		               )
+		           )
+		    )
+		  ORDER BY l.id ASC
+		  FOR UPDATE`,
+		subsiteID, pq.Array(teamIDs), pq.Array(teamCutoffs),
+	)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	type lockedTeamSpreadRow struct {
+		id       int64
+		status   string
+		spread   decimal.Decimal
+		reversed decimal.Decimal
+	}
+	var frozenList, thawedList []lockedTeamSpreadRow
+	unreversedSpread := decimal.Zero
+	for rows.Next() {
+		var row lockedTeamSpreadRow
+		var sRaw, rRaw string
+		if scanErr := rows.Scan(&row.id, &row.status, &sRaw, &rRaw); scanErr != nil {
+			_ = rows.Close()
+			return decimal.Zero, scanErr
+		}
+		row.spread = subsiteParseDecimal(sRaw)
+		row.reversed = subsiteParseDecimal(rRaw)
+		avail := row.spread.Sub(row.reversed)
+		if avail.LessThanOrEqual(decimal.Zero) {
+			continue
+		}
+		unreversedSpread = unreversedSpread.Add(avail)
+		if row.status == service.SubsiteLedgerStatusFrozen {
+			frozenList = append(frozenList, row)
+		} else {
+			thawedList = append(thawedList, row)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return decimal.Zero, rErr
+	}
+	_ = rows.Close()
+
+	if unreversedSpread.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, nil
+	}
+
+	// Match the exact `since` deposit scope used by queryUserTeamInjectionsInSubsite
+	// so prior reversals from older orders/deposits before `since` cannot zero out
+	// principal injected for a later order, while overlapping earlier orders sharing
+	// the same deposit window still share one combined net-injected principal cap.
+	var priorTotalRaw, priorOrderRaw string
+	if !since.IsZero() {
+		err = tx.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(CASE WHEN created_at >= $5 THEN reversed_amount ELSE 0 END), 0)::text,
+			        COALESCE(SUM(CASE WHEN $4 > 0 AND order_id = $4 THEN reversed_amount ELSE 0 END), 0)::text
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1 AND user_id = $2 AND source_type = $3 AND funding_scope = 'team'`,
+			subsiteID, userID, service.SubsiteLedgerSourceRefundReversal, orderID, since.UTC(),
+		).Scan(&priorTotalRaw, &priorOrderRaw)
+	} else {
+		err = tx.QueryRowContext(ctx,
+			`SELECT COALESCE(SUM(reversed_amount), 0)::text,
+			        COALESCE(SUM(CASE WHEN $4 > 0 AND order_id = $4 THEN reversed_amount ELSE 0 END), 0)::text
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1 AND user_id = $2 AND source_type = $3 AND funding_scope = 'team'`,
+			subsiteID, userID, service.SubsiteLedgerSourceRefundReversal, orderID,
+		).Scan(&priorTotalRaw, &priorOrderRaw)
+	}
+	if err != nil {
+		return decimal.Zero, err
+	}
+	alreadyReversedTotal := subsiteTrunc8(subsiteParseDecimal(priorTotalRaw))
+	alreadyReversedForOrder := subsiteTrunc8(subsiteParseDecimal(priorOrderRaw))
+	remainingPrincipal := subsiteTrunc8(totalNetInjected.Sub(alreadyReversedTotal))
+	if remainingPrincipal.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, nil
+	}
+
+	var delta decimal.Decimal
+	if cumulative {
+		originalBase := unreversedSpread.Add(alreadyReversedForOrder)
+		targetCumulative := subsiteTrunc8(originalBase.Mul(ratio))
+		delta = subsiteTrunc8(targetCumulative.Sub(alreadyReversedForOrder))
+		injectionCap := subsiteTrunc8(totalNetInjected.Mul(ratio)).Sub(alreadyReversedForOrder)
+		delta = decimal.Min(delta, injectionCap)
+	} else {
+		proportional := subsiteTrunc8(unreversedSpread.Mul(ratio))
+		injectionCap := subsiteTrunc8(totalNetInjected.Mul(ratio))
+		delta = decimal.Min(proportional, injectionCap)
+	}
+	delta = decimal.Min(delta, remainingPrincipal)
+	delta = decimal.Min(delta, effectiveRefundCap)
+	delta = decimal.Min(delta, unreversedSpread)
+	delta = subsiteTrunc8(delta)
+	if delta.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero, nil
+	}
+
+	var orderIDArg any
+	if orderID > 0 {
+		orderIDArg = orderID
+	}
+	var reversalID int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO subsite_commission_ledger (
+			subsite_id, source_type, source_ref_id, user_id, order_id,
+			funding_scope, spread_amount, reversed_amount, status, note
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (source_type, source_ref_id) DO NOTHING
+		RETURNING id`,
+		subsiteID, service.SubsiteLedgerSourceRefundReversal, refID, userID, orderIDArg,
+		service.SubsiteCommissionFundingScopeTeam, delta.Neg().StringFixed(8), delta.StringFixed(8),
+		service.SubsiteLedgerStatusReversed, note,
 	).Scan(&reversalID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -2078,7 +2486,7 @@ func debitSubsiteOwnerTx(ctx context.Context, tx *sql.Tx, subsiteID, ownerUserID
 		)
 		return err
 	case "", "balance":
-		// Default funding source: owner's live users.balance minus frozen_balance.
+		// Default funding source: users.balance already reflects frozen_balance holds.
 		var balRaw, frozenRaw string
 		if err := tx.QueryRowContext(ctx,
 			`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
@@ -2089,15 +2497,22 @@ func debitSubsiteOwnerTx(ctx context.Context, tx *sql.Tx, subsiteID, ownerUserID
 			}
 			return err
 		}
-		spendable := subsiteParseDecimal(balRaw).Sub(subsiteParseDecimal(frozenRaw))
+		_ = frozenRaw
+		spendable := subsiteParseDecimal(balRaw)
 		if spendable.LessThan(amount) {
 			return service.ErrSubsiteInsufficientBalance
 		}
-		_, err := tx.ExecContext(ctx,
-			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`,
+		res, err := tx.ExecContext(ctx,
+			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND balance >= $1`,
 			amount.StringFixed(8), ownerUserID,
 		)
-		return err
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return service.ErrSubsiteInsufficientBalance
+		}
+		return nil
 	default:
 		return fmt.Errorf("invalid subsite funding source: %q", fundingSource)
 	}
@@ -4887,19 +5302,20 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 		return nil, service.ErrSubsiteApplyTermsChanged
 	}
 	if qualType == service.SubsiteQualificationBalanceFee && feeDec.IsPositive() {
-		spendable := subsiteParseDecimal(balRaw).Sub(subsiteParseDecimal(frozenRaw))
+		_ = frozenRaw
+		spendable := subsiteParseDecimal(balRaw)
 		if spendable.LessThan(feeDec) {
 			return nil, service.ErrSubsiteInsufficientBalance
 		}
 		res, updErr := tx.ExecContext(ctx,
-			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`,
+			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND balance >= $1`,
 			feeDec.StringFixed(8), input.UserID,
 		)
 		if updErr != nil {
 			return nil, fmt.Errorf("debit subsite application fee: %w", updErr)
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
-			return nil, service.ErrUserNotFound
+			return nil, service.ErrSubsiteInsufficientBalance
 		}
 		now := time.Now().UTC()
 		ref := strings.TrimSpace(input.FeeRefID)

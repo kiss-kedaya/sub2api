@@ -264,4 +264,24 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 		"smtp_port": 587,
 	})
 	require.Equal(t, http.StatusTooManyRequests, w.Code)
+
+	// 4. NEW-A1: All 8 self-operated group write mutations enforce step-up!
+	allowStepUp = false
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/subsite-admin/self-operated/groups"},
+		{http.MethodPut, "/api/v1/subsite-admin/self-operated/groups/1"},
+		{http.MethodPatch, "/api/v1/subsite-admin/self-operated/groups/1/status"},
+		{http.MethodPut, "/api/v1/subsite-admin/self-operated/groups/1/status"},
+		{http.MethodPatch, "/api/v1/subsite-admin/self-operated/groups/1/funding-mode"},
+		{http.MethodPut, "/api/v1/subsite-admin/self-operated/groups/1/funding-mode"},
+		{http.MethodPut, "/api/v1/subsite-admin/self-operated/groups/1/accounts"},
+		{http.MethodDelete, "/api/v1/subsite-admin/self-operated/groups/1"},
+	} {
+		w = doReq(tc.method, tc.path, map[string]any{})
+		require.Equal(t, http.StatusForbidden, w.Code, "%s %s should require step-up", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), "STEP_UP_REQUIRED")
+	}
 }

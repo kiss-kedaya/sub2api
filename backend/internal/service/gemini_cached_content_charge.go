@@ -207,6 +207,7 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:                  cmd.UserID,
 			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
+			TeamID:                  cloneInt64Pointer(cmd.TeamID),
 			TeamSubsiteID:           cloneInt64Pointer(intent.TeamSubsiteID),
 			GroupID:                 intent.Usage.GroupID,
 			SourceType:              SubsiteLedgerSourceUsage,

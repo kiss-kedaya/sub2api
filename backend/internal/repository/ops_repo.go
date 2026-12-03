@@ -1207,8 +1207,11 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 			clauses = append(clauses, "COALESCE(e.requested_model, e.model, '') = $"+itoa(len(args)))
 		}
 	}
-	if filter.ExcludeCountTokens {
+	if filter != nil && filter.ExcludeCountTokens {
 		clauses = append(clauses, "COALESCE(e.is_count_tokens, false) = false")
+	}
+	if filter != nil && filter.ExcludeTeamKeys {
+		clauses = append(clauses, "(e.api_key_id IS NULL OR EXISTS (SELECT 1 FROM api_keys ak WHERE ak.id = e.api_key_id AND ak.team_id IS NULL))")
 	}
 	if len(filter.ErrorPhasesAny) > 0 {
 		args = append(args, pq.Array(filter.ErrorPhasesAny))

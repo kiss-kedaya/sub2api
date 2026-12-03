@@ -5,6 +5,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -108,4 +109,56 @@ func TestStripeRefundUsesCustomInstallmentIdempotencyKey(t *testing.T) {
 	require.Equal(t, *backend.params[0].IdempotencyKey, *backend.params[1].IdempotencyKey)
 	require.Equal(t, "re-rf-789-inst2", *backend.params[2].IdempotencyKey)
 	require.NotEqual(t, *backend.params[0].IdempotencyKey, *backend.params[2].IdempotencyKey)
+}
+
+type stripeRefundStatusBackend struct {
+	stripeRefundBackend
+	status stripe.RefundStatus
+}
+
+func (b *stripeRefundStatusBackend) Call(method, path, key string, params stripe.ParamsContainer, v stripe.LastResponseSetter) error {
+	p, ok := params.(*stripe.RefundCreateParams)
+	if !ok {
+		return fmt.Errorf("unexpected params type %T", params)
+	}
+	b.params = append(b.params, p)
+	refund, ok := v.(*stripe.Refund)
+	if !ok {
+		return fmt.Errorf("unexpected response type %T", v)
+	}
+	refund.ID = "re_status"
+	refund.Status = b.status
+	return nil
+}
+
+func TestStripeRefundMapsProviderStatus(t *testing.T) {
+	cases := []struct {
+		name   string
+		status stripe.RefundStatus
+		want   string
+	}{
+		{name: "succeeded", status: stripe.RefundStatusSucceeded, want: payment.ProviderStatusSuccess},
+		{name: "pending", status: stripe.RefundStatusPending, want: payment.ProviderStatusPending},
+		{name: "failed", status: stripe.RefundStatusFailed, want: payment.ProviderStatusFailed},
+		{name: "canceled", status: stripe.RefundStatusCanceled, want: payment.ProviderStatusFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			backend := &stripeRefundStatusBackend{status: tc.status}
+			client := stripe.NewClient("sk_test", stripe.WithBackends(&stripe.Backends{API: backend}))
+			provider := &Stripe{
+				config:      map[string]string{"currency": "CNY"},
+				initialized: true,
+				sc:          client,
+			}
+			resp, err := provider.Refund(context.Background(), payment.RefundRequest{
+				TradeNo:        "pi_999",
+				OrderID:        "sub2_ord_999",
+				Amount:         "10.00",
+				IdempotencyKey: "rf-" + tc.name,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resp.Status)
+		})
+	}
 }

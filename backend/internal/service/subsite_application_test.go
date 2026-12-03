@@ -183,7 +183,7 @@ func (r *appTestSubsiteRepo) CreateSubsiteApplicationAtomic(_ context.Context, i
 		return nil, ErrSubsiteApplyTermsChanged
 	}
 	if qualType == SubsiteQualificationBalanceFee && feeDec.IsPositive() {
-		spendable := decimal.NewFromFloat(u.Balance).Sub(decimal.NewFromFloat(u.FrozenBalance))
+		spendable := decimal.NewFromFloat(u.Balance)
 		if spendable.LessThan(feeDec) {
 			return nil, ErrSubsiteInsufficientBalance
 		}
@@ -410,7 +410,7 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 		users: map[int64]*User{
 			101: {ID: 101, Email: "vip@example.test", Username: "vip", Status: StatusActive, Balance: 10, TotalRecharged: 1000},
 			102: {ID: 102, Email: "bal@example.test", Username: "bal", Status: StatusActive, Balance: 300, FrozenBalance: 50, TotalRecharged: 200},
-			103: {ID: 103, Email: "poor@example.test", Username: "poor", Status: StatusActive, Balance: 200, FrozenBalance: 50, TotalRecharged: 100},
+			103: {ID: 103, Email: "poor@example.test", Username: "poor", Status: StatusActive, Balance: 150, FrozenBalance: 50, TotalRecharged: 100},
 			104: {ID: 104, Email: "sub@example.test", Username: "sub", Status: StatusActive, Balance: 500, TotalRecharged: 2000, SubsiteID: appTestPtrInt64(9)},
 		},
 	}
@@ -445,10 +445,10 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	_, err = consoleSvc.AdminCreateSubsite(ctx, 1, AdminCreateSubsiteInput{OwnerUserID: 101, SiteName: "Direct"})
 	require.ErrorIs(t, err, ErrSubsiteApplicationPending)
 
-	// 2. Insufficient spendable balance (200 - 50 = 150 < 188) fails closed without overdraft.
+	// 2. Insufficient balance (150 < 188) fails closed without overdraft.
 	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 103, "PoorSite", "Need subsite", appTestPtrFloat64(188))
 	require.ErrorIs(t, err, ErrSubsiteInsufficientBalance)
-	require.InDelta(t, 200.0, userRepo.users[103].Balance, 1e-9)
+	require.InDelta(t, 150.0, userRepo.users[103].Balance, 1e-9)
 
 	// 3. Downstream subsite user (subsite_id != nil) is blocked.
 	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 104, "SubUser", "Need subsite", nil)
@@ -801,4 +801,21 @@ func TestSubsiteConsole_SelfApply_AutoApproveImmediateActivationAndConcurrency(t
 	sub302, err := repo.GetSubsiteByOwnerUserID(ctx, 302)
 	require.NoError(t, err)
 	require.Equal(t, SubsiteStatusActive, sub302.Status)
+
+	// P1-6: balance=50 with frozen_balance=40 must allow a 45 fee (no double-deduction).
+	userRepo.users[304] = &User{ID: 304, Email: "bal50@example.test", Username: "bal50", Status: StatusActive, Balance: 50, FrozenBalance: 40, TotalRecharged: 100}
+	appSettingSvc := NewSettingService(&stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySubsiteApplyAutoApprove:       "false",
+		SettingKeySubsiteApplyBalanceFee:        "45",
+		SettingKeySubsiteApplyMinTotalRecharged: "1000",
+	}}, &config.Config{})
+	appSubSvc := NewSubsiteService(repo, &config.Config{}, appSettingSvc, nil, nil, nil)
+	appConsole := NewSubsiteConsoleService(appSubSvc, userRepo, nil, nil, nil, nil, nil, billingCache, authCache, appSettingSvc)
+	st304, err := appConsole.GetMySubsiteApplicationStatus(ctx, 304)
+	require.NoError(t, err)
+	require.True(t, st304.CanApply)
+	res304, err := appConsole.SubmitSubsiteApplication(ctx, 304, "FrozenOKSite", "enough balance", appTestPtrFloat64(45))
+	require.NoError(t, err)
+	require.NotNil(t, res304.Application)
+	require.InDelta(t, 5.0, userRepo.users[304].Balance, 1e-9)
 }

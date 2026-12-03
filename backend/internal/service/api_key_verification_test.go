@@ -514,3 +514,24 @@ func TestAPIKeyVerificationAuditExtraNeverContainsSecrets(t *testing.T) {
 		require.NotContains(t, text, "123456")
 	}
 }
+
+func TestAPIKeyVerification_RejectsTeamAPIKeyForEditAndReveal(t *testing.T) {
+	ctx := context.Background()
+	user := apiKeyVerifyTestUser(t, "correct-password")
+	teamID := int64(88)
+	teamKey := &APIKey{ID: 55, UserID: user.ID, TeamID: &teamID}
+	secret := apiKeyVerifyTestSecret(APIKeyFactorPassword)
+	svc, _, _ := newAPIKeyVerificationTestService(t, user, teamKey, secret, "")
+
+	_, err := svc.VerifyForKeyEdit(ctx, user.ID, teamKey.ID, &APIKeyVerificationInput{
+		Method:   APIKeyFactorPassword,
+		Password: "correct-password",
+	})
+	require.ErrorIs(t, err, ErrAPIKeyNotFound)
+
+	_, err = svc.AuthorizeReveal(ctx, user.ID, teamKey.ID, APIKeyVerificationInput{
+		Method:   APIKeyFactorPassword,
+		Password: "correct-password",
+	})
+	require.ErrorIs(t, err, ErrAPIKeyNotFound)
+}

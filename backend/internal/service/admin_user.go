@@ -428,6 +428,20 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 		return errors.New("cannot delete admin user")
 	}
 
+	if s.teamRepo != nil {
+		if checker, ok := s.teamRepo.(interface {
+			HasActiveOrFundedOwnedTeams(context.Context, int64) (bool, error)
+		}); ok {
+			ownsTeam, checkErr := checker.HasActiveOrFundedOwnedTeams(ctx, id)
+			if checkErr != nil {
+				return checkErr
+			}
+			if ownsTeam {
+				return infraerrors.Conflict("USER_OWNS_TEAMS", "cannot delete user while they still own active teams; dissolve or transfer ownership first")
+			}
+		}
+	}
+
 	apiKeys, err := s.listUserAPIKeysForDeletion(ctx, id)
 	if err != nil {
 		return err
@@ -466,6 +480,16 @@ func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
 func (s *adminServiceImpl) listUserAPIKeysForDeletion(ctx context.Context, userID int64) ([]APIKey, error) {
 	if s.apiKeyRepo == nil {
 		return nil, nil
+	}
+
+	if allLister, ok := s.apiKeyRepo.(interface {
+		ListAllOwnedKeysForDeletion(context.Context, int64) ([]APIKey, error)
+	}); ok {
+		keys, err := allLister.ListAllOwnedKeysForDeletion(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("list user api keys for deletion: %w", err)
+		}
+		return keys, nil
 	}
 
 	const pageSize = 1000

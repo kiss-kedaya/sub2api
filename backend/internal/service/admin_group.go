@@ -1700,16 +1700,75 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		if group.Status != StatusActive {
 			return nil, infraerrors.BadRequest("GROUP_NOT_ACTIVE", "target group is not active")
 		}
-		// 订阅类型分组：用户须持有该分组的有效订阅才可绑定
-		if group.IsSubscriptionType() {
-			if s.userSubRepo == nil {
-				return nil, infraerrors.InternalServer("SUBSCRIPTION_REPOSITORY_UNAVAILABLE", "subscription repository is not configured")
+
+		isTeamKey := apiKey.TeamID != nil && *apiKey.TeamID > 0
+		var creator *User
+		if s.userRepo != nil && (isTeamKey || group.IsSelfOperated() || s.subsiteService != nil) {
+			u, uErr := s.userRepo.GetByID(ctx, apiKey.UserID)
+			if uErr != nil {
+				return nil, uErr
 			}
-			if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, *groupID); err != nil {
-				if errors.Is(err, ErrSubscriptionNotFound) {
-					return nil, infraerrors.BadRequest("SUBSCRIPTION_REQUIRED", "user does not have an active subscription for this group")
+			creator = u
+		}
+
+		if isTeamKey {
+			if group.IsSubscriptionType() {
+				return nil, ErrTeamSubscriptionNotSupported
+			}
+			if group.IsSelfOperated() {
+				return nil, ErrTeamSelfOperatedNotSupported
+			}
+			if group.IsExclusive && (creator == nil || !creator.CanBindGroup(group.ID, true)) {
+				return nil, ErrGroupNotAllowed
+			}
+			if s.subsiteService != nil {
+				var teamSubsiteID *int64
+				if s.teamRepo != nil {
+					team, tErr := s.teamRepo.GetTeamByID(ctx, *apiKey.TeamID)
+					if tErr != nil {
+						return nil, tErr
+					}
+					teamSubsiteID = team.SubsiteID
+				} else if creator != nil {
+					teamSubsiteID = creator.SubsiteID
 				}
-				return nil, err
+				if teamSubsiteID != nil && *teamSubsiteID > 0 {
+					var checkUser User
+					if creator != nil {
+						checkUser = *creator
+					} else {
+						checkUser = User{ID: apiKey.UserID}
+					}
+					checkUser.SubsiteID = cloneInt64Pointer(teamSubsiteID)
+					if !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, &checkUser, group) {
+						return nil, ErrGroupNotAllowed
+					}
+				}
+			}
+		} else {
+			if group.IsSelfOperated() {
+				if creator == nil || creator.SubsiteID == nil || *creator.SubsiteID != *group.SubsiteID {
+					return nil, infraerrors.BadRequest("SELF_OPERATED_GROUP_SUBSITE_MISMATCH", "self-operated group can only be bound to users of the same subsite")
+				}
+			} else if s.subsiteService != nil && creator != nil && creator.SubsiteID != nil && *creator.SubsiteID > 0 {
+				if !group.SubsiteDistributable {
+					return nil, ErrGroupNotAllowed
+				}
+				if !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, creator, group) {
+					return nil, ErrGroupNotAllowed
+				}
+			}
+			// 订阅类型分组：用户须持有该分组的有效订阅才可绑定
+			if group.IsSubscriptionType() {
+				if s.userSubRepo == nil {
+					return nil, infraerrors.InternalServer("SUBSCRIPTION_REPOSITORY_UNAVAILABLE", "subscription repository is not configured")
+				}
+				if _, err := s.userSubRepo.GetActiveByUserIDAndGroupID(ctx, apiKey.UserID, *groupID); err != nil {
+					if errors.Is(err, ErrSubscriptionNotFound) {
+						return nil, infraerrors.BadRequest("SUBSCRIPTION_REQUIRED", "user does not have an active subscription for this group")
+					}
+					return nil, err
+				}
 			}
 		}
 
@@ -1717,8 +1776,8 @@ func (s *adminServiceImpl) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID i
 		apiKey.GroupID = &gid
 		apiKey.Group = group
 
-		// 专属标准分组：使用事务保证「添加分组权限」与「更新 API Key」的原子性
-		if group.IsExclusive && !group.IsSubscriptionType() {
+		// 专属标准分组（仅个人 Key）：使用事务保证「添加分组权限」与「更新 API Key」的原子性
+		if !isTeamKey && group.IsExclusive && !group.IsSubscriptionType() {
 			opCtx := ctx
 			var tx *dbent.Tx
 			if s.entClient == nil {

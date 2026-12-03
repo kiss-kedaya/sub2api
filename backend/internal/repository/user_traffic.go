@@ -75,6 +75,10 @@ func (r *usageLogRepository) RecordTrafficBatch(ctx context.Context, events []se
 }
 
 func (r *usageLogRepository) TrafficKeyOptions(ctx context.Context, userID int64, query string) ([]service.TrafficKeyOption, error) {
+	return r.TrafficKeyOptionsScoped(ctx, userID, query, false)
+}
+
+func (r *usageLogRepository) TrafficKeyOptionsScoped(ctx context.Context, userID int64, query string, personalOnly bool) ([]service.TrafficKeyOption, error) {
 	if r.sql == nil {
 		return nil, errors.New("traffic database unavailable")
 	}
@@ -91,6 +95,9 @@ func (r *usageLogRepository) TrafficKeyOptions(ctx context.Context, userID int64
 	if userID > 0 {
 		scope = " AND user_id=$2"
 		args = append(args, userID)
+	}
+	if personalOnly {
+		scope += " AND team_id IS NULL"
 	}
 	rows, err := r.sql.QueryContext(ctx, `SELECT id,name,deleted_at IS NOT NULL FROM api_keys WHERE `+match+scope+` ORDER BY (deleted_at IS NOT NULL),name,id LIMIT 30`, args...)
 	if err != nil {
@@ -118,6 +125,9 @@ func trafficScope(f service.TrafficFilter, args []any) (string, []any) {
 			args = append(args, v.id)
 			conditions = append(conditions, fmt.Sprintf("%s=$%d", v.name, len(args)))
 		}
+	}
+	if f.PersonalOnly {
+		conditions = append(conditions, "EXISTS (SELECT 1 FROM api_keys ak WHERE ak.id = api_key_id AND ak.team_id IS NULL)")
 	}
 	if len(conditions) == 0 {
 		return "", args

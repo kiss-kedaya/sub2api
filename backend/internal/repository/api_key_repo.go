@@ -767,6 +767,28 @@ func (r *apiKeyRepository) ListAllByUserIDIncludingTeams(ctx context.Context, us
 	return outKeys, nil
 }
 
+// ListAllOwnedKeysForDeletion returns every non-deleted API key created by userID
+// across personal keys and all teams (including disabled teams / suspended memberships)
+// so DeleteUser revokes and cache-invalidates all credentials tied to the deleted user.
+func (r *apiKeyRepository) ListAllOwnedKeysForDeletion(ctx context.Context, userID int64) ([]service.APIKey, error) {
+	keys, err := r.activeQuery().
+		Where(apikey.UserIDEQ(userID)).
+		WithGroup().
+		Order(dbent.Asc(apikey.FieldID)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	outKeys := make([]service.APIKey, 0, len(keys))
+	for i := range keys {
+		outKeys = append(outKeys, *apiKeyEntityToService(keys[i]))
+	}
+	if err := r.attachRoutesAndLastUsedIPs(ctx, outKeys); err != nil {
+		return nil, err
+	}
+	return outKeys, nil
+}
+
 func (r *apiKeyRepository) filterActiveTeamIDsForUser(ctx context.Context, userID int64, teamIDSet map[int64]struct{}) (result map[int64]struct{}, err error) {
 	teamIDs := make([]int64, 0, len(teamIDSet))
 	for id := range teamIDSet {

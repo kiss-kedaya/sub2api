@@ -644,6 +644,111 @@ func sumUnsettledPersonalSettlementsTx(ctx context.Context, tx *sql.Tx, userID i
 	return teamTrunc8(teamParseDecimal(unsettledRaw)), nil
 }
 
+func ensureNoUnsettledPersonalBillingForTeamDepositTx(ctx context.Context, tx *sql.Tx, userID int64) error {
+	var marker int
+	err := tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM media_billing_jobs j
+		   INNER JOIN api_keys k ON k.id = j.api_key_id
+		  WHERE j.user_id = $1
+		    AND k.team_id IS NULL
+		    AND j.status IN ('creating', 'submitted', 'reconciliation', 'ready', 'billed')
+		  LIMIT 1`,
+		userID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamUnsettledPersonalBilling
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled personal media billing jobs: %w", err)
+	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM gemini_cached_contents c
+		   INNER JOIN api_keys k ON k.id = c.api_key_id
+		  WHERE c.user_id = $1
+		    AND k.team_id IS NULL
+		    AND c.deleted_at IS NULL
+		    AND (c.charge_intent IS NOT NULL OR NOT c.billing_ready)
+		  LIMIT 1`,
+		userID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamUnsettledPersonalBilling
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled personal gemini cached contents: %w", err)
+	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM batch_image_jobs
+		  WHERE user_id = $1
+		    AND team_id IS NULL
+		    AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+		  LIMIT 1`,
+		userID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamUnsettledPersonalBilling
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check unsettled personal batch image jobs: %w", err)
+	}
+
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM deposit_transactions d
+		   INNER JOIN payment_orders o ON o.id = d.order_id
+		  WHERE o.user_id = $1
+		    AND d.provisional = TRUE
+		    AND d.status = 'credited'
+		    AND d.revoked_at IS NULL
+		  LIMIT 1`,
+		userID,
+	).Scan(&marker)
+	if err == nil {
+		return service.ErrTeamProvisionalDepositPending
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check provisional deposits for team deposit: %w", err)
+	}
+	return nil
+}
+
+func sumOwnerWithdrawableTeamCapTx(ctx context.Context, tx *sql.Tx, teamID, ownerUserID int64) (decimal.Decimal, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `
+		WITH last_zero AS (
+			SELECT COALESCE(MAX(CASE WHEN team_balance_after <= 0 THEN id ELSE 0 END), 0) AS after_zero_id,
+			       COALESCE(MAX(CASE WHEN team_balance_after - amount <= 0 THEN id ELSE 0 END), 0) AS before_zero_id
+			  FROM team_wallet_ledger
+			 WHERE team_id = $1
+		)
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN l.action = 'deposit' AND l.actor_user_id = $2 THEN l.amount
+				WHEN l.action = 'withdraw' AND l.actor_user_id = $2 THEN l.amount
+				WHEN l.action = 'admin_adjust' THEN l.amount
+				ELSE 0
+			END
+		), 0)::text
+		  FROM team_wallet_ledger l, last_zero z
+		 WHERE l.team_id = $1
+		   AND l.id > z.after_zero_id
+		   AND l.id >= z.before_zero_id
+	`, teamID, ownerUserID).Scan(&raw)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("compute owner withdrawable team cap: %w", err)
+	}
+	capDec := teamTrunc8(teamParseDecimal(raw))
+	if capDec.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return capDec, nil
+}
+
 func revokePendingInvitationsByInviterTx(ctx context.Context, tx *sql.Tx, teamID, inviterUserID int64) error {
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE team_invitations
@@ -727,6 +832,14 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 	var refundedFloat float64
 
 	if balDec.IsPositive() {
+		ownerCap, err := sumOwnerWithdrawableTeamCapTx(ctx, tx, teamID, ownerUserID)
+		if err != nil {
+			return nil, err
+		}
+		if balDec.GreaterThan(ownerCap) {
+			return nil, service.ErrTeamNonOwnerBalanceRemaining
+		}
+
 		var lockedUID int64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
@@ -984,6 +1097,9 @@ func (r *teamRepository) DepositToTeamAtomic(
 	if userAvail.LessThan(amtDec) {
 		return nil, service.ErrTeamUserInsufficientFunds
 	}
+	if err := ensureNoUnsettledPersonalBillingForTeamDepositTx(ctx, tx, actorUserID); err != nil {
+		return nil, err
+	}
 
 	var newUserBalRaw string
 	if err := tx.QueryRowContext(ctx,
@@ -1119,6 +1235,23 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 	// Subtract unsettled team settlement charges/holds using the same status set as
 	// GetTeamEffectiveBalance. teams.balance already reflects direct-PG frozen_balance
 	// holds, so do not subtract frozen_balance a second time.
+	// Also block withdrawal while refundable team batch-image jobs are active so
+	// withdrawing down to zero cannot create a ledger zero-boundary before a hold releases.
+	var batchJobMarker int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1
+		   FROM batch_image_jobs
+		  WHERE team_id = $1
+		    AND status IN ('created', 'uploading', 'submitted', 'running', 'indexing', 'settling')
+		  LIMIT 1`,
+		teamID,
+	).Scan(&batchJobMarker)
+	if err == nil {
+		return nil, service.ErrTeamFrozenBalanceNonZero
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("check unsettled team batch image jobs for withdraw: %w", err)
+	}
 	unsettledDec, err := sumUnsettledTeamSettlementsTx(ctx, tx, teamID)
 	if err != nil {
 		return nil, fmt.Errorf("sum unsettled team settlements for withdraw: %w", err)
@@ -1126,6 +1259,13 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 
 	teamAvail := teamTrunc8(teamParseDecimal(teamBalRaw)).Sub(unsettledDec)
 	if teamAvail.LessThan(amtDec) {
+		return nil, service.ErrTeamInsufficientBalance
+	}
+	ownerCap, err := sumOwnerWithdrawableTeamCapTx(ctx, tx, teamID, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if amtDec.GreaterThan(ownerCap) {
 		return nil, service.ErrTeamInsufficientBalance
 	}
 
@@ -2688,4 +2828,22 @@ func (r *teamRepository) GetTeamUsageSummary(
 	summary.TotalCost, _ = teamTrunc8(totalCostDec).Float64()
 	summary.ActualCost, _ = teamTrunc8(actualCostDec).Float64()
 	return summary, nil
+}
+
+func (r *teamRepository) HasActiveOrFundedOwnedTeams(ctx context.Context, ownerUserID int64) (bool, error) {
+	if r == nil || r.db == nil || ownerUserID <= 0 {
+		return false, nil
+	}
+	var marker int
+	err := r.db.QueryRowContext(ctx,
+		`SELECT 1 FROM teams WHERE owner_user_id = $1 AND deleted_at IS NULL LIMIT 1`,
+		ownerUserID,
+	).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check owned teams for user: %w", err)
+	}
+	return true, nil
 }

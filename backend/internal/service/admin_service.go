@@ -784,6 +784,16 @@ type adminServiceImpl struct {
 	groupPriceChangeNotifier GroupPriceChangeNotifier
 	// 专属分组权限/属性变更后联动分站授权回收与缓存失效；可为 nil
 	subsiteService *SubsiteService
+	// 团队仓库，用于校验团队 Key 分组绑定与用户删号前名下团队防护；可为 nil
+	teamRepo TeamRepository
+}
+
+// SetTeamRepository wires optional TeamRepository for team-scoped admin validations.
+func (s *adminServiceImpl) SetTeamRepository(repo TeamRepository) {
+	if s == nil {
+		return
+	}
+	s.teamRepo = repo
 }
 
 // SetGroupPriceChangeNotifier wires optional group price-change watch notifications.

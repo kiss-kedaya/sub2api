@@ -2564,7 +2564,7 @@ func (s *SubsiteConsoleService) GetMySubsiteApplicationStatus(ctx context.Contex
 		return nil, appErr
 	}
 
-	spendableDec := decimal.NewFromFloat(user.Balance).Sub(decimal.NewFromFloat(user.FrozenBalance)).Truncate(8)
+	spendableDec := decimal.NewFromFloat(user.Balance).Truncate(8)
 	if spendableDec.IsNegative() {
 		spendableDec = decimal.Zero
 	}
@@ -3055,7 +3055,7 @@ func (s *SubsiteConsoleService) GetOwnerAffiliateConfig(ctx context.Context, sub
 		if owner != nil {
 			ownerBalance = owner.Balance
 			ownerFrozen = owner.FrozenBalance
-			spendDec := decimal.NewFromFloat(owner.Balance).Sub(decimal.NewFromFloat(owner.FrozenBalance)).Truncate(8)
+			spendDec := decimal.NewFromFloat(owner.Balance).Truncate(8)
 			if spendDec.IsNegative() {
 				spendDec = decimal.Zero
 			}

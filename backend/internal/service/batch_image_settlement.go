@@ -286,6 +286,7 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 		settleInput := SubsiteSpreadSettlementInput{
 			UserID:                  job.UserID,
 			IsTeamScope:             job.TeamID != nil && *job.TeamID > 0,
+			TeamID:                  cloneInt64Pointer(job.TeamID),
 			TeamSubsiteID:           teamSubsiteID,
 			Group:                   selfOpGroup,
 			GroupID:                 groupID,

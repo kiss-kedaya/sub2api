@@ -876,7 +876,7 @@ func TestSubsiteR1_RatePrecedence_SplitAndOwnerConfig(t *testing.T) {
 	require.InDelta(t, 4.25, cfg.DebtBalance, 1e-9)
 	require.InDelta(t, 25.0, cfg.OwnerBalance, 1e-9)
 	require.InDelta(t, 7.5, cfg.OwnerFrozenBalance, 1e-9)
-	require.InDelta(t, 17.5, cfg.OwnerSpendableBalance, 1e-9)
+	require.InDelta(t, 25.0, cfg.OwnerSpendableBalance, 1e-9)
 
 	// Reject out-of-range rates
 	_, err = consoleSvc.UpdateOwnerAffiliateConfig(ctx, subRepo.subsites[10], nil, r1r2PtrF64(101), false)

@@ -65,6 +65,17 @@ type TrafficKeyOption struct {
 }
 
 func (s *UsageService) TrafficKeyOptions(ctx context.Context, userID int64, query string) ([]TrafficKeyOption, error) {
+	return s.TrafficKeyOptionsForScope(ctx, userID, query, false)
+}
+
+func (s *UsageService) TrafficKeyOptionsForScope(ctx context.Context, userID int64, query string, personalOnly bool) ([]TrafficKeyOption, error) {
+	if personalOnly {
+		if r, ok := s.usageRepo.(interface {
+			TrafficKeyOptionsScoped(context.Context, int64, string, bool) ([]TrafficKeyOption, error)
+		}); ok {
+			return r.TrafficKeyOptionsScoped(ctx, userID, query, true)
+		}
+	}
 	r, ok := s.usageRepo.(interface {
 		TrafficKeyOptions(context.Context, int64, string) ([]TrafficKeyOption, error)
 	})
@@ -76,6 +87,7 @@ func (s *UsageService) TrafficKeyOptions(ctx context.Context, userID int64, quer
 
 type TrafficFilter struct {
 	UserID, APIKeyID    int64
+	PersonalOnly        bool
 	Start, End          time.Time
 	Period, Granularity string
 	Page, PageSize      int

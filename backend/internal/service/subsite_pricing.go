@@ -54,6 +54,7 @@ type SubsiteSpreadSettlementInput struct {
 	User                    *User
 	UserID                  int64
 	IsTeamScope             bool
+	TeamID                  *int64
 	TeamSubsiteID           *int64
 	Group                   *Group
 	GroupID                 *int64
@@ -937,8 +938,17 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			gidPtr = &g
 		}
 		fundingScope := SubsiteCommissionFundingScopePersonal
+		ledgerNote := strings.TrimSpace(input.Note)
 		if isTeamAttribution {
 			fundingScope = SubsiteCommissionFundingScopeTeam
+			if input.TeamID != nil && *input.TeamID > 0 {
+				teamTag := fmt.Sprintf("team:%d", *input.TeamID)
+				if ledgerNote == "" {
+					ledgerNote = teamTag
+				} else if ledgerNote != teamTag && !strings.HasPrefix(ledgerNote, teamTag+";") {
+					ledgerNote = teamTag + "; " + ledgerNote
+				}
+			}
 		}
 		inserted, err := s.repo.CreditFrozenCommissionAtomic(settleCtx, SubsiteCommissionCreditInput{
 			SubsiteID:    *subsiteID,
@@ -951,7 +961,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			PlatformCost: platformDec,
 			SpreadAmount: spreadDec,
 			FreezeDays:   res.FreezeDays,
-			Note:         input.Note,
+			Note:         ledgerNote,
 		})
 		if err != nil {
 			slog.Warn("subsite spread commission credit failed",
@@ -1089,26 +1099,51 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 		return 0, nil
 	}
 
+	refundCap := decimal.NewFromFloat(refundAmount).Truncate(8)
+	ratioDec := decimal.NewFromFloat(refundRatio).Truncate(8)
+
+	personalReversed := decimal.Zero
 	earnedSpread, err := s.repo.SumUserEarnedSpreadSince(ctx, *subsiteID, userID, orderCreatedAt)
 	if err != nil {
 		return 0, err
 	}
-	if earnedSpread.LessThanOrEqual(decimal.Zero) {
-		return 0, nil
+	if earnedSpread.IsPositive() {
+		proportional := earnedSpread.Mul(ratioDec).Truncate(8)
+		maxReverse := decimal.Min(proportional, refundCap).Truncate(8)
+		if maxReverse.IsPositive() {
+			rev, revErr := s.repo.ReverseCommissionForUserOrderAtomic(ctx, *subsiteID, userID, orderID, maxReverse, orderCreatedAt, refID, note)
+			if revErr != nil {
+				return 0, revErr
+			}
+			personalReversed = rev
+		}
 	}
 
-	proportional := earnedSpread.Mul(decimal.NewFromFloat(refundRatio)).Truncate(8)
-	refundCap := decimal.NewFromFloat(refundAmount).Truncate(8)
-	maxReverse := decimal.Min(proportional, refundCap).Truncate(8)
-	if maxReverse.LessThanOrEqual(decimal.Zero) {
-		return 0, nil
+	totalReversed := personalReversed
+	remainingCap := refundCap.Sub(personalReversed).Truncate(8)
+	if remainingCap.IsPositive() {
+		if teamRepo, ok := s.repo.(subsiteTeamInjectedReversalRepository); ok {
+			// Pass the full refundCap (not remainingCap) so the repository atomically
+			// subtracts the persisted personal reversal for refID on both first run and replay.
+			teamReversed, teamErr := teamRepo.ReverseTeamInjectedCommissionForUserOrderAtomic(
+				ctx,
+				*subsiteID,
+				userID,
+				orderID,
+				ratioDec,
+				refundCap,
+				orderCreatedAt,
+				refID+":team",
+				note,
+				false,
+			)
+			if teamErr != nil {
+				return 0, teamErr
+			}
+			totalReversed = totalReversed.Add(teamReversed)
+		}
 	}
-
-	reversed, err := s.repo.ReverseCommissionForUserOrderAtomic(ctx, *subsiteID, userID, orderID, maxReverse, orderCreatedAt, refID, note)
-	if err != nil {
-		return 0, err
-	}
-	val, _ := reversed.Float64()
+	val, _ := totalReversed.Float64()
 	return val, nil
 }
 
@@ -1120,6 +1155,18 @@ type subsiteCumulativeReversalRepository interface {
 		refundCap decimal.Decimal,
 		since time.Time,
 		refID, note string,
+	) (decimal.Decimal, error)
+}
+
+type subsiteTeamInjectedReversalRepository interface {
+	ReverseTeamInjectedCommissionForUserOrderAtomic(
+		ctx context.Context,
+		subsiteID, userID, orderID int64,
+		ratio decimal.Decimal,
+		refundCap decimal.Decimal,
+		since time.Time,
+		refID, note string,
+		cumulative bool,
 	) (decimal.Decimal, error)
 }
 
@@ -1161,13 +1208,15 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 		if subsiteID == nil || *subsiteID <= 0 {
 			return 0, nil
 		}
-		reversed, err := atomicRepo.ReverseCommissionForUserOrderByCumulativeRatioAtomic(
+		ratioDec := decimal.NewFromFloat(cumulativeRatio).Truncate(8)
+		refundCap := decimal.NewFromFloat(refundAmount).Truncate(8)
+		personalReversed, err := atomicRepo.ReverseCommissionForUserOrderByCumulativeRatioAtomic(
 			ctx,
 			*subsiteID,
 			userID,
 			orderID,
-			decimal.NewFromFloat(cumulativeRatio).Truncate(8),
-			decimal.NewFromFloat(refundAmount).Truncate(8),
+			ratioDec,
+			refundCap,
 			orderCreatedAt,
 			refID,
 			note,
@@ -1175,7 +1224,31 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 		if err != nil {
 			return 0, err
 		}
-		val, _ := reversed.Float64()
+		totalReversed := personalReversed
+		remainingCap := refundCap.Sub(personalReversed).Truncate(8)
+		if remainingCap.IsPositive() {
+			if teamRepo, ok := s.repo.(subsiteTeamInjectedReversalRepository); ok {
+				// Pass the full refundCap so the repository atomically enforces
+				// persisted(personal) + team <= refundCap even on retries/replays.
+				teamReversed, teamErr := teamRepo.ReverseTeamInjectedCommissionForUserOrderAtomic(
+					ctx,
+					*subsiteID,
+					userID,
+					orderID,
+					ratioDec,
+					refundCap,
+					orderCreatedAt,
+					refID+":team",
+					note,
+					true,
+				)
+				if teamErr != nil {
+					return 0, teamErr
+				}
+				totalReversed = totalReversed.Add(teamReversed)
+			}
+		}
+		val, _ := totalReversed.Float64()
 		return val, nil
 	}
 	return s.ReverseCommissionForRefundOrder(ctx, userID, orderSubsiteID, orderID, remainingRatio, refundAmount, orderCreatedAt, refID, note)

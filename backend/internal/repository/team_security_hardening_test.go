@@ -363,6 +363,18 @@ func TestTeamRepo_DepositToTeamAtomic_DisabledDebtRepaymentAndPersonalUnsettled(
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM media_billing_jobs j`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM gemini_cached_contents c`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM batch_image_jobs`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM deposit_transactions d`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(regexp.QuoteMeta(`UPDATE users`)).
 			WithArgs("15.00000000", int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("35.00000000"))
@@ -1399,4 +1411,143 @@ func TestTeamRepository_GetWalletLedgerByRef(t *testing.T) {
 	require.Nil(t, entry)
 	require.True(t, amtDec.IsZero())
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTeamRepo_P1_1_DepositAsyncProvisionalGuardsAndOwnerWithdrawCap(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deposit_blocked_by_unsettled_personal_media_job", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, balance::text FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "balance"}).AddRow(service.TeamStatusActive, "0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(5), int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"role", "status"}).AddRow(service.TeamRoleOwner, service.TeamMemberStatusActive))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
+			WithArgs(int64(5), "dep-media").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM media_billing_jobs j`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		mock.ExpectRollback()
+
+		_, err = repo.DepositToTeamAtomic(ctx, 5, 11, decimal.NewFromInt(10), "dep-media", "")
+		require.ErrorIs(t, err, service.ErrTeamUnsettledPersonalBilling)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("deposit_blocked_by_provisional_zero_conf_deposit", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, balance::text FROM teams WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "balance"}).AddRow(service.TeamStatusActive, "0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT role, status FROM team_members WHERE team_id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(5), int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"role", "status"}).AddRow(service.TeamRoleOwner, service.TeamMemberStatusActive))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
+			WithArgs(int64(5), "dep-prov").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM media_billing_jobs j`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM gemini_cached_contents c`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM batch_image_jobs`)).
+			WithArgs(int64(11)).
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM deposit_transactions d`)).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		mock.ExpectRollback()
+
+		_, err = repo.DepositToTeamAtomic(ctx, 5, 11, decimal.NewFromInt(10), "dep-prov", "")
+		require.ErrorIs(t, err, service.ErrTeamProvisionalDepositPending)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("withdraw_and_dissolve_capped_by_owner_net_deposits_blocking_admin_launder", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewTeamRepository(db)
+
+		// Withdraw 25 when team.balance=100 (10 from owner, 90 from admin) -> ErrTeamInsufficientBalance
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+			WithArgs(teamBalanceWithdrawLockKey(5)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance"}).AddRow(int64(11), "100.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
+			WithArgs(int64(5), "wd-launder").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM batch_image_jobs`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
+		mock.ExpectQuery(`(?s)NOT LIKE 'pg-direct-hold:%'.*FROM billing_balance_settlements AS s`).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
+		mock.ExpectQuery(`(?s)WITH last_zero AS.*FROM team_wallet_ledger`).
+			WithArgs(int64(5), int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("10.00000000"))
+		mock.ExpectRollback()
+
+		_, err = repo.WithdrawFromTeamAtomic(ctx, 5, 11, decimal.NewFromInt(25), "wd-launder", "")
+		require.ErrorIs(t, err, service.ErrTeamInsufficientBalance)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// Dissolve when ownerCap=10 < team.balance=100 -> ErrTeamNonOwnerBalanceRemaining
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1::bigint)`)).
+			WithArgs(teamBalanceWithdrawLockKey(5)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT owner_user_id, balance::text, frozen_balance::text`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"owner_user_id", "balance", "frozen_balance"}).AddRow(int64(11), "100.00000000", "0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM billing_balance_settlements`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM media_billing_jobs`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM gemini_cached_contents`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT 1 FROM batch_image_jobs`)).
+			WithArgs(int64(5)).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
+		mock.ExpectQuery(`(?s)WITH last_zero AS.*FROM team_wallet_ledger`).
+			WithArgs(int64(5), int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("10.00000000"))
+		mock.ExpectRollback()
+
+		_, err = repo.DissolveTeamAtomic(ctx, 5, 11, "dissolve:5:launder", nil)
+		require.ErrorIs(t, err, service.ErrTeamNonOwnerBalanceRemaining)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

@@ -497,7 +497,7 @@ func (s *APIKeyVerificationService) VerifyForKeyEdit(
 	if err != nil {
 		return nil, err
 	}
-	if key == nil || key.UserID != userID {
+	if key == nil || key.UserID != userID || key.TeamID != nil {
 		return nil, ErrAPIKeyNotFound
 	}
 	return s.VerifyForCreate(ctx, userID, in)
@@ -679,7 +679,7 @@ func (s *APIKeyVerificationService) AuthorizeReveal(
 	if err != nil {
 		return nil, err
 	}
-	if key == nil || key.UserID != userID {
+	if key == nil || key.UserID != userID || key.TeamID != nil {
 		return nil, ErrAPIKeyNotFound
 	}
 	secret, err := s.secretRepo.GetByAPIKeyID(ctx, key.ID, userID)

@@ -278,6 +278,62 @@ func TestKeySelfServiceEndpointsAreRateLimitedPerKeyPerEndpoint(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, other.Code)
 }
 
+func TestKeySelfService_TeamKeyGroupsIsolatesPersonalSubsiteAndSubscription(t *testing.T) {
+	ownerSubsiteID := int64(10)
+	teamSubsiteID := int64(20)
+	teamID := int64(55)
+	stdTeam := service.Group{ID: 1, Name: "TeamStd", Status: service.StatusActive, Hydrated: true, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard}
+	subGrp := service.Group{ID: 2, Name: "PersonalSub", Status: service.StatusActive, Hydrated: true, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeSubscription}
+	selfOpGrp := service.Group{ID: 3, Name: "SelfOp", Status: service.StatusActive, Hydrated: true, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, SubsiteID: &teamSubsiteID}
+	otherSubsiteGrp := service.Group{ID: 4, Name: "OtherSubsiteStd", Status: service.StatusActive, Hydrated: true, Platform: service.PlatformOpenAI, SubscriptionType: service.SubscriptionTypeStandard, SubsiteID: &ownerSubsiteID}
+
+	user := &service.User{ID: 707, Role: service.RoleUser, Status: service.StatusActive, SubsiteID: &teamSubsiteID}
+	gid1 := stdTeam.ID
+	teamKey := &service.APIKey{
+		ID: 101, UserID: user.ID, TeamID: &teamID,
+		Team:       &service.APIKeyTeamContext{ID: teamID, Status: service.TeamStatusActive, SubsiteID: &teamSubsiteID},
+		TeamMember: &service.APIKeyTeamMemberContext{ID: 1, Role: service.TeamRoleMember, Status: service.TeamMemberStatusActive},
+		Key:        "team-key-info-test", KeyPrefix: "team-key", Name: "team-key",
+		Status: service.StatusActive, User: user, GroupID: &gid1, Group: &stdTeam,
+		RouteGroupIDs: []int64{stdTeam.ID},
+	}
+
+	cfg := &config.Config{RunMode: config.RunModeStandard}
+	repo := &keyInfoRouteAPIKeyRepo{apiKey: teamKey}
+	groupRepo := &keyInfoRouteGroupRepo{groups: []service.Group{stdTeam, subGrp, selfOpGrp, otherSubsiteGrp}}
+	apiKeyService := service.NewAPIKeyService(repo, &keyInfoRouteUserRepo{user: user}, groupRepo, keyInfoRouteSubRepo{}, keyInfoRouteRateRepo{}, nil, cfg)
+	gatewayService := service.NewGatewayService(
+		nil, nil, nil, nil, nil, nil, keyInfoRouteRateRepo{}, nil, cfg, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	openAIGatewayService := service.NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, keyInfoRouteRateRepo{}, nil, cfg, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	gatewayHandler := handler.NewGatewayHandler(
+		gatewayService, openAIGatewayService, nil, nil, nil, nil, nil, service.NewUsageService(&keyInfoRouteUsageRepo{}, nil, nil, nil),
+		apiKeyService, nil, nil, nil, nil, cfg, nil,
+	)
+	router := gin.New()
+	RegisterGatewayRoutes(
+		router,
+		&handler.Handlers{Gateway: gatewayHandler, OpenAIGateway: &handler.OpenAIGatewayHandler{}},
+		servermiddleware.NewAPIKeyAuthMiddleware(apiKeyService, nil, cfg),
+		apiKeyService, nil, nil, nil, nil, cfg,
+	)
+
+	w := keyInfoGet(router, "/v1/sub2api/groups", teamKey.Key)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Groups []struct {
+			ID int64 `json:"id"`
+		} `json:"groups"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Groups, 1)
+	require.Equal(t, int64(1), body.Groups[0].ID)
+}
+
 func TestKeySelfServiceRateLimitDoesNotTouchOtherGatewayEndpoints(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})

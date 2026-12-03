@@ -703,6 +703,10 @@ func (s *TeamService) ListWalletLedger(
 		if items[i].ActorUserID != callerUserID {
 			items[i].UserBalanceAfter = nil
 		}
+		if items[i].Action == TeamWalletActionAdminAdjust {
+			items[i].ActorEmail = ""
+			items[i].ActorUsername = "admin"
+		}
 	}
 	return items, pageRes, nil
 }
