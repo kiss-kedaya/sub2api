@@ -193,9 +193,9 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	// to the resolved upstream model. The downstream codex OAuth transform will
 	// still normalize store/stream/instructions/etc.
 	var (
-		responsesReq  *apicompat.ResponsesRequest
-		responsesBody []byte
-		err           error
+		requestedReasoningEffort string
+		responsesBody            []byte
+		err                      error
 	)
 	if isResponsesShape {
 		responsesBody, err = sjson.SetBytes(body, "model", upstreamModel)
@@ -212,31 +212,30 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 				responsesBody = stripped
 			}
 		}
-		var normalizedServiceTier string
-		responsesBody, normalizedServiceTier, err = normalizeResponsesBodyServiceTier(responsesBody)
+		responsesBody, _, err = normalizeResponsesBodyServiceTier(responsesBody)
 		if err != nil {
 			return nil, fmt.Errorf("normalize service_tier in responses-shape body: %w", err)
 		}
-		// Minimal stub populated from the raw body so downstream billing
-		// propagation (ServiceTier, ReasoningEffort) keeps working.
-		responsesReq = &apicompat.ResponsesRequest{
-			Model:       upstreamModel,
-			ServiceTier: normalizedServiceTier,
-		}
-		if effort := gjson.GetBytes(responsesBody, "reasoning.effort").String(); effort != "" {
-			responsesReq.Reasoning = &apicompat.ResponsesReasoning{Effort: effort}
-		}
+		requestedReasoningEffort = gjson.GetBytes(responsesBody, "reasoning.effort").String()
 	} else {
 		// Normal path: convert Chat Completions → Responses.
 		// ChatCompletionsToResponses always sets Stream=true (upstream always streams).
-		responsesReq, err = apicompat.ChatCompletionsToResponsesWithOptions(&chatReq, &apicompat.ChatCompletionsToResponsesOptions{
+		responsesReq, convErr := apicompat.ChatCompletionsToResponsesWithOptions(&chatReq, &apicompat.ChatCompletionsToResponsesOptions{
 			PreserveReasoningContent: account.Platform == PlatformDeepseek,
 		})
-		if err != nil {
-			return nil, fmt.Errorf("convert chat completions to responses: %w", err)
+		if convErr != nil {
+			return nil, fmt.Errorf("convert chat completions to responses: %w", convErr)
 		}
 		responsesReq.Model = upstreamModel
 		normalizeResponsesRequestServiceTier(responsesReq)
+		if account.Type == AccountTypeAPIKey && !account.UsesOpenAICodexProtocol() {
+			if trimmedKey := strings.TrimSpace(promptCacheKey); trimmedKey != "" && strings.TrimSpace(responsesReq.PromptCacheKey) == "" {
+				responsesReq.PromptCacheKey = trimmedKey
+			}
+		}
+		if responsesReq.Reasoning != nil {
+			requestedReasoningEffort = responsesReq.Reasoning.Effort
+		}
 		responsesBody, err = json.Marshal(responsesReq)
 		if err != nil {
 			return nil, fmt.Errorf("marshal responses request: %w", err)
@@ -295,17 +294,13 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	// record the final slug immediately before policy/auth/upstream dispatch.
 	SetOpsUpstreamModel(c, upstreamModel)
 
-	if account.Type == AccountTypeAPIKey {
+	if account.Type == AccountTypeAPIKey && (isResponsesShape || account.UsesOpenAICodexProtocol()) {
 		if trimmedKey := strings.TrimSpace(promptCacheKey); trimmedKey != "" {
-			var reqBody map[string]any
-			if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
-				return nil, fmt.Errorf("unmarshal for prompt cache key injection: %w", err)
-			}
-			if existing, ok := reqBody["prompt_cache_key"].(string); !ok || strings.TrimSpace(existing) == "" {
-				reqBody["prompt_cache_key"] = trimmedKey
-				responsesBody, err = json.Marshal(reqBody)
+			existing := parseRawJSONView(responsesBody).Get("prompt_cache_key")
+			if existing.Type != gjson.String || strings.TrimSpace(existing.Str) == "" {
+				responsesBody, err = sjson.SetBytes(responsesBody, "prompt_cache_key", trimmedKey)
 				if err != nil {
-					return nil, fmt.Errorf("remarshal after prompt cache key injection: %w", err)
+					return nil, fmt.Errorf("inject prompt cache key: %w", err)
 				}
 			}
 		}
@@ -364,8 +359,8 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 				return nil, clientErr
 			}
 			var re *string
-			if responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
-				v := responsesReq.Reasoning.Effort
+			if requestedReasoningEffort != "" {
+				v := requestedReasoningEffort
 				re = &v
 			}
 			return newClientGoneOpenAIForwardResult(
@@ -422,12 +417,13 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	// billed for the input it really sent (see applyCompatIncompleteUsage).
 	stashCompatUpstreamRequestBody(c, account, responsesBody)
 	serviceTier := extractOpenAIServiceTierFromBody(c, responsesBody)
+	// responsesBody is no longer referenced below (and not captured by releaseCC),
+	// so Go's liveness analysis releases it before streaming/buffered handling.
 	var result *OpenAIForwardResult
 	var handleErr error
 	if clientStream {
 		_, releaseCC := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			body = nil
-			responsesBody = nil
 		})
 		defer releaseCC()
 		result, handleErr = s.handleChatStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime, len(body))
@@ -452,8 +448,8 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		if tier := resolvedOpenAIUpstreamServiceTier(c, serviceTier); tier != nil {
 			result.ServiceTier = tier
 		}
-		if responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
-			re := responsesReq.Reasoning.Effort
+		if requestedReasoningEffort != "" {
+			re := requestedReasoningEffort
 			result.ReasoningEffort = &re
 		}
 	}

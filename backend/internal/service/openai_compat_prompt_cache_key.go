@@ -286,6 +286,10 @@ func appendCompatSeedJSON(dst []byte, raw string, scratch *canonScratch) []byte 
 // On already-canonical strings and compatSeedMemo hits it returns a direct view
 // without copying into dst or growing dst; callers must not mutate the returned
 // slice and must thread nextDst back into their scratch buffer.
+// Unlike appendCompatSeedJSON, misses do not insert into compatSeedMemo: this
+// function serves multi-turn transcript scanners (up to 256 items/request) that
+// would otherwise churn the shared memo every few seconds and evict hot
+// session-seed entries.
 func compatSeedJSONSlice(dst []byte, raw string, scratch *canonScratch) (slice []byte, nextDst []byte) {
 	if raw == "" {
 		return nil, dst
@@ -295,17 +299,6 @@ func compatSeedJSONSlice(dst []byte, raw string, scratch *canonScratch) (slice [
 		if out, ok := compatSeedMemo.get(b); ok {
 			return unsafe.Slice(unsafe.StringData(out), len(out)), dst
 		}
-		if isPlainCanonicalJSONString(raw) {
-			compatSeedMemo.putBytes(b, b)
-			return b, dst
-		}
-		next, ok := appendNormalizedCompatSeedJSON(dst[:0], raw, scratch)
-		if ok {
-			compatSeedMemo.putBytes(b, next)
-		} else {
-			compatSeedMemo.putBytes(b, b)
-		}
-		return next, next
 	}
 	if isPlainCanonicalJSONString(raw) {
 		return unsafe.Slice(unsafe.StringData(raw), len(raw)), dst

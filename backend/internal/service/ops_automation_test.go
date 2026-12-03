@@ -60,3 +60,19 @@ func TestWithinGroupRankingKeepsUnknownSlotsPriorityAndDisabledOrder(t *testing.
 	require.Equal(t, []int64{3, 2, 1, 4}, []int64{ordered[0].ID, ordered[1].ID, ordered[2].ID, ordered[3].ID})
 	require.Equal(t, accounts, s.RankAccounts(10, "model", accounts))
 }
+
+func TestOpsAutomationNeedsObservation(t *testing.T) {
+	var nilSvc *OpsAutomationService
+	require.False(t, nilSvc.NeedsObservation())
+
+	s := NewOpsAutomationService(nil, nil, nil, nil)
+	require.False(t, s.NeedsObservation())
+
+	c := DefaultOpsAutomationConfig()
+	c.Ramp.Enabled = true
+	s.config.Store(c)
+	require.True(t, s.NeedsObservation())
+
+	s.blocked.Store(true)
+	require.False(t, s.NeedsObservation())
+}

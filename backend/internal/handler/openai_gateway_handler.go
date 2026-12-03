@@ -627,7 +627,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
 		return
 	}
-	if _, err := service.ValidateOpenAIServiceTierField(c, body); err != nil {
+	validatedServiceTier, err := service.ValidateOpenAIServiceTierField(c, body)
+	if err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
@@ -816,7 +817,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		pricingCtx, h.balancePreauthorizer, h.gatewayService,
 		apiKey, subscription, forwardBody,
 		service.BalancePreauthorizationBillingModel(reqModel, channelMapping),
-		pricingAt, gjson.GetBytes(forwardBody, "service_tier").String(),
+		pricingAt, validatedServiceTier,
 	)
 	if err != nil {
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -849,7 +850,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	defer stopStreamHeaderKeepalive()
 	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(c.Request.Context()))
 
-	var attemptBody []byte
 	var precomputedCyberPlan cyberSessionBlockWritePlan
 	var precomputedCyberLastUserTurn string
 	var hasPrecomputedCyber bool
@@ -876,7 +876,6 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		body = nil
 		sessionHashBody = nil
 		forwardBody = nil
-		attemptBody = nil
 	})
 	c.Request = c.Request.WithContext(hookCtx)
 	defer releaseHook.Clear(c)
@@ -1039,7 +1038,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 粘性会话 / previous_response 归属命中是“目标账号可 hydrate 这些加密项”的唯一
 		// 可靠证据；没有该证据的换号 attempt 在发送前剥离账号绑定的加密内容。
 		encryptedHistoryOwnerMatched := scheduleDecision.StickySessionHit || scheduleDecision.StickyPreviousHit
-		attemptBody = h.deriveOpenAIForwardAttemptBody(reqLog, forwardBody, account, &passthroughFailoverState, encryptedHistoryOwnerMatched)
+		attemptBody := h.deriveOpenAIForwardAttemptBody(reqLog, forwardBody, account, &passthroughFailoverState, encryptedHistoryOwnerMatched)
 		if len(failedAccountIDs) > 0 {
 			attemptBody = service.RemovePreviousResponseIDFromBody(attemptBody)
 		}
@@ -1047,21 +1046,22 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
-		result, err := func() (*service.OpenAIForwardResult, error) {
+		result, err := func(fwdBody []byte) (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
 			}()
-			return h.gatewayService.Forward(forwardCtx, c, account, attemptBody)
-		}()
+			return h.gatewayService.Forward(forwardCtx, c, account, fwdBody)
+		}(attemptBody)
 		var cyberBlockBodyHTTP []byte
+		cyberPayloadHash := precomputedRequestPayloadHash
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyHTTP = sessionHashBody
-		}
-		cyberPayloadHash := precomputedRequestPayloadHash
-		if cyberPayloadHash == "" && len(body) > 0 {
-			cyberPayloadHash = service.HashUsageRequestPayload(body)
+			if cyberPayloadHash == "" && len(body) > 0 {
+				cyberPayloadHash = service.HashUsageRequestPayload(body)
+				precomputedRequestPayloadHash = cyberPayloadHash
+			}
 		}
 		h.recordCyberPolicyIfMarkedWithPrecomputed(c, apiKey, account, subscription, reqModel, shouldRecordStandaloneCyberUsage(err, result != nil), cyberBlockBodyHTTP, precomputedCyberPlan, hasPrecomputedCyber, body, precomputedCyberLastUserTurn, clientRequestedUsageFields(c, channelMapping, reqModel, ""), cyberPayloadHash)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -1087,6 +1087,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			requestPayloadHash := precomputedRequestPayloadHash
 			if requestPayloadHash == "" && len(body) > 0 {
 				requestPayloadHash = service.HashUsageRequestPayload(body)
+				precomputedRequestPayloadHash = requestPayloadHash
 			}
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)
@@ -1864,12 +1865,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return h.gatewayService.ForwardAsAnthropic(forwardCtx, c, account, currentForwardBody, promptCacheKey, defaultMappedModel)
 		}()
 		var cyberBlockBodyMsg []byte
+		msgCyberPayloadHash := precomputedMsgPayloadHash
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyMsg = body
-		}
-		msgCyberPayloadHash := precomputedMsgPayloadHash
-		if msgCyberPayloadHash == "" && len(body) > 0 {
-			msgCyberPayloadHash = service.HashUsageRequestPayload(body)
+			if msgCyberPayloadHash == "" && len(body) > 0 {
+				msgCyberPayloadHash = service.HashUsageRequestPayload(body)
+				precomputedMsgPayloadHash = msgCyberPayloadHash
+			}
 		}
 		h.recordCyberPolicyIfMarkedWithPrecomputed(c, apiKey, account, subscription, reqModel, shouldRecordStandaloneCyberUsage(err, result != nil), cyberBlockBodyMsg, precomputedMsgCyberPlan, hasPrecomputedMsgCyber, body, precomputedMsgCyberLastUserTurn, clientRequestedUsageFields(c, channelMappingMsg, reqModel, ""), msgCyberPayloadHash)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
@@ -1896,6 +1898,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			requestPayloadHash := precomputedMsgPayloadHash
 			if requestPayloadHash == "" && len(body) > 0 {
 				requestPayloadHash = service.HashUsageRequestPayload(body)
+				precomputedMsgPayloadHash = requestPayloadHash
 			}
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)

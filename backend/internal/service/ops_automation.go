@@ -137,6 +137,18 @@ func (s *OpsAutomationService) SaveConfig(ctx context.Context, c OpsAutomationCo
 	s.mu.Unlock()
 	return c, nil
 }
+
+// NeedsObservation reports whether live gateway response observation is
+// currently consumed by the automation engine. ObserveOutcome drops all events
+// whenever Ramp is disabled or the queue is blocked, so the HTTP middleware can
+// skip wrapping response writers on the common disabled path.
+func (s *OpsAutomationService) NeedsObservation() bool {
+	if s == nil || s.blocked.Load() {
+		return false
+	}
+	c, ok := s.config.Load().(OpsAutomationConfig)
+	return ok && c.Ramp.Enabled
+}
 func (s *OpsAutomationService) ObserveOutcome(e AutomationOutcome) {
 	if s == nil || s.blocked.Load() || e.AccountID <= 0 {
 		return

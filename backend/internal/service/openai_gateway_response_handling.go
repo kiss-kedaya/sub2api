@@ -1395,7 +1395,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					switch frame.payloadEventType {
 					case "response.output_text.delta":
 						eventExpectsTerminal = true
-						if (bytes.Contains(frame.trimmed, []byte(`"error"`)) || bytes.Contains(frame.trimmed, []byte(`"status"`))) &&
+						if (bytes.Contains(frame.trimmed, []byte(`"error"`)) || bytes.Contains(frame.trimmed, []byte(`"status"`)) || bytes.Contains(frame.trimmed, []byte(`\u`))) &&
 							openAIStreamFrameStatusOrErrorFailed(frame.root) {
 							frameFailed = true
 						} else if !directTextReported && !eventHasTextDelta {
@@ -1421,7 +1421,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						if strings.HasPrefix(frame.payloadEventType, "response.") {
 							eventExpectsTerminal = true
 						}
-						if openAIStreamFrameStatusOrErrorFailed(frame.root) {
+						if (bytes.Contains(frame.trimmed, []byte(`"error"`)) || bytes.Contains(frame.trimmed, []byte(`"status"`)) || bytes.Contains(frame.trimmed, []byte(`\u`))) &&
+							openAIStreamFrameStatusOrErrorFailed(frame.root) {
 							frameFailed = true
 						}
 					}

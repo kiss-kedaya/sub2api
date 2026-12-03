@@ -1065,9 +1065,14 @@ func SanitizeOpenAIAccountFailoverEncryptedContent(body []byte) (sanitized []byt
 	return out, true, nil
 }
 
+var openAIEncryptedContentNeedle = []byte("encrypted_content")
+
 // openAIRequestBodyHasAccountBoundEncryptedContent reports whether any input item
 // carries account-bound encrypted payload, avoiding a decode on the common path.
 func openAIRequestBodyHasAccountBoundEncryptedContent(body []byte) bool {
+	if !containsASCIIFold(body, openAIEncryptedContentNeedle) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
 	input := parseRawJSONView(body).Get("input")
 	if !input.Exists() {
 		return false

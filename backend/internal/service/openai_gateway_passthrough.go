@@ -36,7 +36,10 @@ func adaptOpenAIResponsesClientTools(body []byte) ([]byte, apicompat.ResponsesCl
 	if !needsOpenAIResponsesClientToolAdaptation(body) {
 		return body, apicompat.ResponsesClientToolMapping{}, nil
 	}
+	return adaptOpenAIResponsesClientToolsAlreadyChecked(body)
+}
 
+func adaptOpenAIResponsesClientToolsAlreadyChecked(body []byte) ([]byte, apicompat.ResponsesClientToolMapping, error) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	var requestBody map[string]any
@@ -61,17 +64,128 @@ func adaptOpenAIResponsesClientTools(body []byte) ([]byte, apicompat.ResponsesCl
 	return rebuilt, mapping, nil
 }
 
+func isOpenAIResponsesClientToolAdaptableType(typ string) bool {
+	switch strings.TrimSpace(typ) {
+	case "custom", "custom_tool_call", "custom_tool_call_output",
+		"tool_search", "tool_search_call", "tool_search_output":
+		return true
+	default:
+		return false
+	}
+}
+
 func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
+	if !bytes.Contains(body, []byte("custom")) &&
+		!bytes.Contains(body, []byte("tool_search")) &&
+		!bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
+	root := parseRawJSONView(body)
+	// apicompat.AdaptResponsesClientTools decodes into map[string]any (where the
+	// last duplicate top-level key wins) and returns changed=false whenever
+	// top-level tools is absent or an empty array. Scan all top-level members so
+	// duplicate "tools" keys match decoder semantics; if top-level scanning
+	// cannot complete (e.g. escaped keys or malformed JSON), fall through.
+	if len(root.Raw) > 0 && root.Raw[0] == '{' {
+		lastToolsRaw := ""
+		if jsonForEachMember(root.Raw, func(key, val string) bool {
+			if key == "tools" {
+				lastToolsRaw = val
+			}
+			return true
+		}) {
+			if len(lastToolsRaw) == 0 || lastToolsRaw[0] != '[' {
+				return false
+			}
+			hasTools := false
+			if jsonForEachElement(lastToolsRaw, func(_ string) bool {
+				hasTools = true
+				return false
+			}) && !hasTools {
+				return false
+			}
+		}
+	}
+
+	// Zero-allocation raw JSON walk: avoids gjson.ForEach eagerly unescaping
+	// multi-KB prompt/reasoning strings while falling back to gjson on malformed
+	// JSON, escaped keys, or deep nesting.
+	const maxRawWalkDepth = 128
+	var walkRaw func(raw string, depth int) (found bool, ok bool)
+	walkRaw = func(raw string, depth int) (bool, bool) {
+		if len(raw) == 0 {
+			return false, true
+		}
+		if depth > maxRawWalkDepth {
+			return false, false
+		}
+		switch raw[0] {
+		case '{':
+			found := false
+			innerOK := true
+			walkOK := jsonForEachMember(raw, func(key, val string) bool {
+				if key == "type" && len(val) >= 2 && val[0] == '"' {
+					typ, plain := jsonPlainString(val)
+					if !plain {
+						typ = gjson.Parse(val).String()
+					}
+					if isOpenAIResponsesClientToolAdaptableType(typ) {
+						found = true
+						return false
+					}
+				}
+				if len(val) > 0 && (val[0] == '{' || val[0] == '[') {
+					f, ok := walkRaw(val, depth+1)
+					if !ok {
+						innerOK = false
+						return false
+					}
+					if f {
+						found = true
+						return false
+					}
+				}
+				return true
+			})
+			if found {
+				return true, true
+			}
+			return false, walkOK && innerOK
+		case '[':
+			found := false
+			innerOK := true
+			walkOK := jsonForEachElement(raw, func(elem string) bool {
+				if len(elem) > 0 && (elem[0] == '{' || elem[0] == '[') {
+					f, ok := walkRaw(elem, depth+1)
+					if !ok {
+						innerOK = false
+						return false
+					}
+					if f {
+						found = true
+						return false
+					}
+				}
+				return true
+			})
+			if found {
+				return true, true
+			}
+			return false, walkOK && innerOK
+		default:
+			return false, true
+		}
+	}
+	if found, ok := walkRaw(root.Raw, 0); ok {
+		return found
+	}
+
 	needsAdaptation := false
 	var visit func(gjson.Result) bool
 	visit = func(value gjson.Result) bool {
-		if value.IsObject() {
-			switch strings.TrimSpace(value.Get("type").String()) {
-			case "custom", "custom_tool_call", "custom_tool_call_output",
-				"tool_search", "tool_search_call", "tool_search_output":
-				needsAdaptation = true
-				return false
-			}
+		if value.IsObject() && isOpenAIResponsesClientToolAdaptableType(value.Get("type").String()) {
+			needsAdaptation = true
+			return false
 		}
 		if value.IsObject() || value.IsArray() {
 			value.ForEach(func(_, child gjson.Result) bool {
@@ -80,7 +194,7 @@ func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
 		}
 		return !needsAdaptation
 	}
-	visit(gjson.ParseBytes(body))
+	visit(root)
 	return needsAdaptation
 }
 
@@ -237,7 +351,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	if account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey &&
 		!account.IsCopilotSDKEnabled() && !isOpenAIResponsesCompactPath(c) && needsOpenAIResponsesClientToolAdaptation(body) {
-		adaptedBody, mapping, adaptErr := adaptOpenAIResponsesClientTools(body)
+		adaptedBody, mapping, adaptErr := adaptOpenAIResponsesClientToolsAlreadyChecked(body)
 		if adaptErr != nil {
 			return nil, adaptErr
 		}

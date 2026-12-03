@@ -386,12 +386,13 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, currentForwardBody, promptCacheKey, "")
 		}()
 		var cyberBlockBodyChat []byte
+		payloadHash := precomputedRequestPayloadHash
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyChat = body
-		}
-		payloadHash := precomputedRequestPayloadHash
-		if payloadHash == "" && len(body) > 0 {
-			payloadHash = service.HashUsageRequestPayload(body)
+			if payloadHash == "" && len(body) > 0 {
+				payloadHash = service.HashUsageRequestPayload(body)
+				precomputedRequestPayloadHash = payloadHash
+			}
 		}
 		h.recordCyberPolicyIfMarkedWithPrecomputed(c, apiKey, account, subscription, reqModel, shouldRecordStandaloneCyberUsage(err, result != nil), cyberBlockBodyChat, precomputedCyberPlan, hasPrecomputedCyber, body, precomputedCyberLastUserTurn, clientRequestedUsageFields(c, channelMapping, reqModel, ""), payloadHash)
 

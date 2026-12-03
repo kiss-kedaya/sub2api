@@ -941,14 +941,13 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 					})
 				}
 				observedBytes = tally.AddRoot(root, payload)
-				usageOnlyChunk := isOpenAIChatUsageOnlyStreamRoot(root, payload)
 				if u := extractCCStreamUsageFromRootWithBuckets(root, streamCacheFiveMinute, streamCacheOneHour, streamCacheBucketsOK); u != nil {
 					usage = *u
 					if (terminal.sawFinishReason || rootType == "response.completed" || rootType == "response.done") && u.OutputTokens > 0 {
 						sawFinalOutput = true
 					}
 				}
-				if firstTokenMs == nil && !usageOnlyChunk {
+				if firstTokenMs == nil && !isOpenAIChatUsageOnlyStreamRoot(root, payload) {
 					elapsed := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &elapsed
 				}
@@ -1428,7 +1427,15 @@ func isOpenAIChatUsageOnlyStreamRoot(root gjson.Result, payload string) bool {
 		return false
 	}
 	choices := lookup("choices")
-	return choices.Exists() && choices.IsArray() && len(choices.Array()) == 0
+	if !choices.Exists() || !choices.IsArray() {
+		return false
+	}
+	empty := true
+	choices.ForEach(func(_, _ gjson.Result) bool {
+		empty = false
+		return false
+	})
+	return empty
 }
 
 type rawCCLineOutcome struct {
