@@ -223,9 +223,7 @@ func (s *adminServiceImpl) CreateCompositeRoute(ctx context.Context, groupID int
 	if err := s.compositeRouteRepo.Create(ctx, route); err != nil {
 		return nil, err
 	}
-	if s.compositeResolver != nil {
-		s.compositeResolver.InvalidateGroup(groupID)
-	}
+	s.refreshCompositeRouteCache(ctx, groupID)
 	return route, nil
 }
 
@@ -252,9 +250,7 @@ func (s *adminServiceImpl) UpdateCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.compositeRouteRepo.Update(ctx, route); err != nil {
 		return nil, err
 	}
-	if s.compositeResolver != nil {
-		s.compositeResolver.InvalidateGroup(groupID)
-	}
+	s.refreshCompositeRouteCache(ctx, groupID)
 	return route, nil
 }
 
@@ -276,10 +272,26 @@ func (s *adminServiceImpl) DeleteCompositeRoute(ctx context.Context, groupID, ro
 	if err := s.compositeRouteRepo.Delete(ctx, routeID); err != nil {
 		return err
 	}
-	if s.compositeResolver != nil {
-		s.compositeResolver.InvalidateGroup(groupID)
-	}
+	s.refreshCompositeRouteCache(ctx, groupID)
 	return nil
+}
+
+func (s *adminServiceImpl) refreshCompositeRouteCache(ctx context.Context, groupID int64) {
+	if s.compositeResolver == nil || groupID <= 0 {
+		return
+	}
+	if err := s.compositeResolver.RefreshGroup(ctx, groupID); err != nil {
+		logger.LegacyPrintf("service.admin", "[CompositeRouteResolver] Refresh failed after mutation: group_id=%d err=%v", groupID, err)
+	}
+}
+
+func (s *adminServiceImpl) warmCompositeRouteCacheIfCold(ctx context.Context, groupID int64) {
+	if s.compositeResolver == nil || groupID <= 0 {
+		return
+	}
+	if err := s.compositeResolver.WarmGroupIfCold(ctx, groupID); err != nil {
+		logger.LegacyPrintf("service.admin", "[CompositeRouteResolver] Warm-if-cold failed after group update: group_id=%d err=%v", groupID, err)
+	}
 }
 
 func (s *adminServiceImpl) PreviewCompositeRoute(ctx context.Context, groupID int64, input CompositeRoutePreviewRequest) (*CompositeRouteDecision, error) {
@@ -824,6 +836,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 			return nil, fmt.Errorf("failed to bind accounts to new group: %w", err)
 		}
 		group.AccountCount = int64(len(accountIDsToCopy))
+	}
+
+	if group.Platform == PlatformComposite {
+		s.refreshCompositeRouteCache(ctx, group.ID)
 	}
 
 	return group, nil
@@ -1483,6 +1499,16 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 		}
 	}
 
+	if group.Platform == PlatformComposite {
+		if previousPlatform != PlatformComposite {
+			s.refreshCompositeRouteCache(ctx, id)
+		} else {
+			s.warmCompositeRouteCacheIfCold(ctx, id)
+		}
+	} else if previousPlatform == PlatformComposite && s.compositeResolver != nil {
+		s.compositeResolver.InvalidateGroup(id)
+	}
+
 	return group, nil
 }
 
@@ -1568,6 +1594,9 @@ func (s *adminServiceImpl) deleteGroup(ctx context.Context, id int64, requireEmp
 				}
 			}
 		}()
+	}
+	if s.compositeResolver != nil {
+		s.compositeResolver.InvalidateGroup(id)
 	}
 	if s.authCacheInvalidator != nil {
 		for _, hash := range groupKeyHashes {

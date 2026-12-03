@@ -441,3 +441,290 @@ func TestCompositeRouteResolverExplicitRoutesCoverBucketTwoProviders(t *testing.
 		})
 	}
 }
+
+type compositeRouteErroringRepo struct {
+	routesByGroup map[int64][]CompositeModelRoute
+	errByGroup    map[int64]error
+	onList        func(ctx context.Context, groupID int64) error
+	calls         atomic.Int64
+}
+
+func (r *compositeRouteErroringRepo) ListByGroup(ctx context.Context, groupID int64, includeDisabled bool) ([]CompositeModelRoute, error) {
+	r.calls.Add(1)
+	if r.onList != nil {
+		if err := r.onList(ctx, groupID); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.errByGroup[groupID]; err != nil {
+		return nil, err
+	}
+	routes := r.routesByGroup[groupID]
+	out := make([]CompositeModelRoute, 0, len(routes))
+	for _, route := range routes {
+		if includeDisabled || route.Enabled {
+			out = append(out, route)
+		}
+	}
+	return out, nil
+}
+func (*compositeRouteErroringRepo) Create(context.Context, *CompositeModelRoute) error { return nil }
+func (*compositeRouteErroringRepo) Update(context.Context, *CompositeModelRoute) error { return nil }
+func (*compositeRouteErroringRepo) Delete(context.Context, int64) error                { return nil }
+func (*compositeRouteErroringRepo) DeleteByGroup(context.Context, int64) error         { return nil }
+
+type compositeWarmupGroupRepoStub struct {
+	GroupRepository
+	groups []Group
+	err    error
+}
+
+func (s *compositeWarmupGroupRepoStub) ListActiveByPlatform(_ context.Context, platform string) ([]Group, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	var out []Group
+	for _, g := range s.groups {
+		if g.Platform == platform {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+func TestCompositeRouteResolverWarmActiveCompositeGroupsServesSnapshotOnlyWithout503(t *testing.T) {
+	routeRepo := &compositeRouteErroringRepo{
+		routesByGroup: map[int64][]CompositeModelRoute{
+			57: {{
+				ID:             1,
+				GroupID:        57,
+				PublicModel:    "h3-video",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformMiniMax,
+				UpstreamModel:  "h3-video",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			}},
+		},
+	}
+	groupRepo := &compositeWarmupGroupRepoStub{
+		groups: []Group{
+			{ID: 57, Name: "MiniMax H3", Platform: PlatformComposite, Status: StatusActive},
+			{ID: 58, Name: "Empty Composite", Platform: PlatformComposite, Status: StatusActive},
+			{ID: 59, Name: "OpenAI Only", Platform: PlatformOpenAI, Status: StatusActive},
+		},
+	}
+
+	resolver := NewCompositeRouteResolver(routeRepo)
+	require.NoError(t, resolver.WarmActiveCompositeGroups(context.Background(), groupRepo))
+	require.Equal(t, int64(2), routeRepo.calls.Load())
+
+	snapshotCtx := withSchedulerSnapshotOnly(context.Background())
+
+	decision, err := resolver.Resolve(snapshotCtx, 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, err)
+	require.True(t, decision.Matched)
+	require.Equal(t, CompositeRouteSourceExplicit, decision.Source)
+	require.Equal(t, PlatformMiniMax, decision.TargetPlatform)
+	require.Equal(t, "h3-video", decision.UpstreamModel)
+
+	emptyDecision, err := resolver.Resolve(snapshotCtx, 58, "gpt-5", CompositeRouteEndpointResponses)
+	require.NoError(t, err)
+	require.True(t, emptyDecision.Matched)
+	require.Equal(t, CompositeRouteSourceDetector, emptyDecision.Source)
+	require.Equal(t, PlatformOpenAI, emptyDecision.TargetPlatform)
+
+	require.Equal(t, int64(2), routeRepo.calls.Load(), "warm snapshot-only lookups must not hit DB")
+}
+
+func TestCompositeRouteResolverRefreshGroupReplacesProjectionWithoutColdWindow(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	routeRepo := &compositeRouteErroringRepo{
+		routesByGroup: map[int64][]CompositeModelRoute{
+			57: {{
+				ID:             1,
+				GroupID:        57,
+				PublicModel:    "h3-video",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformOpenAI,
+				UpstreamModel:  "old-model",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			}},
+		},
+	}
+	resolver := NewCompositeRouteResolver(routeRepo)
+	require.NoError(t, resolver.RefreshGroup(context.Background(), 57))
+
+	routeRepo.routesByGroup[57] = []CompositeModelRoute{{
+		ID:             1,
+		GroupID:        57,
+		PublicModel:    "h3-video",
+		MatchType:      CompositeRouteMatchExact,
+		TargetPlatform: PlatformMiniMax,
+		UpstreamModel:  "h3-video-v2",
+		Endpoint:       CompositeRouteEndpointAny,
+		Priority:       100,
+		Enabled:        true,
+	}}
+	routeRepo.onList = func(ctx context.Context, _ int64) error {
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- resolver.RefreshGroup(context.Background(), 57)
+	}()
+
+	<-started
+	// While DB reload is in flight, snapshot-only traffic must still hit the warm cache (no 503 gap).
+	midDecision, midErr := resolver.Resolve(withSchedulerSnapshotOnly(context.Background()), 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, midErr)
+	require.True(t, midDecision.Matched)
+	require.Equal(t, "old-model", midDecision.UpstreamModel)
+
+	close(release)
+	require.NoError(t, <-done)
+
+	decision, err := resolver.Resolve(withSchedulerSnapshotOnly(context.Background()), 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, err)
+	require.True(t, decision.Matched)
+	require.Equal(t, PlatformMiniMax, decision.TargetPlatform)
+	require.Equal(t, "h3-video-v2", decision.UpstreamModel)
+}
+
+func TestCompositeRouteResolverRefreshGroupFailureClearsStaleProjection(t *testing.T) {
+	routeRepo := &compositeRouteErroringRepo{
+		routesByGroup: map[int64][]CompositeModelRoute{
+			57: {{
+				ID:             1,
+				GroupID:        57,
+				PublicModel:    "h3-video",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformMiniMax,
+				UpstreamModel:  "h3-video",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			}},
+		},
+		errByGroup: map[int64]error{},
+	}
+	resolver := NewCompositeRouteResolver(routeRepo)
+	require.NoError(t, resolver.RefreshGroup(context.Background(), 57))
+
+	routeRepo.errByGroup[57] = errors.New("db unavailable")
+	err := resolver.RefreshGroup(context.Background(), 57)
+	require.Error(t, err)
+
+	// Fail closed: stale projection must not be served after a failed refresh.
+	_, resolveErr := resolver.Resolve(withSchedulerSnapshotOnly(context.Background()), 57, "h3-video", CompositeRouteEndpointAny)
+	require.ErrorIs(t, resolveErr, ErrCompositeRouteCacheNotReady)
+}
+
+func TestCompositeRouteResolverWarmGroupsRespectsParentDeadline(t *testing.T) {
+	routeRepo := &compositeRouteErroringRepo{
+		onList: func(ctx context.Context, _ int64) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	resolver := NewCompositeRouteResolver(routeRepo)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := resolver.WarmGroups(ctx, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	elapsed := time.Since(start)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, elapsed, time.Second, "WarmGroups must honor parent startup deadline instead of running N x 5s")
+	require.Equal(t, int64(1), routeRepo.calls.Load(), "must stop iterating once startup deadline expires")
+}
+
+func TestCompositeRouteResolverWarmGroupsContinuesAfterSingleGroupError(t *testing.T) {
+	routeRepo := &compositeRouteErroringRepo{
+		routesByGroup: map[int64][]CompositeModelRoute{
+			57: {{
+				ID:             1,
+				GroupID:        57,
+				PublicModel:    "h3-video",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformMiniMax,
+				UpstreamModel:  "h3-video",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			}},
+		},
+		errByGroup: map[int64]error{
+			10: errors.New("temporary db error"),
+		},
+	}
+	resolver := NewCompositeRouteResolver(routeRepo)
+	err := resolver.WarmGroups(context.Background(), []int64{10, 57, 57, 0})
+	require.Error(t, err)
+
+	require.Equal(t, int64(2), routeRepo.calls.Load())
+	decision, resolveErr := resolver.Resolve(withSchedulerSnapshotOnly(context.Background()), 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, resolveErr)
+	require.True(t, decision.Matched)
+	require.Equal(t, PlatformMiniMax, decision.TargetPlatform)
+}
+
+func TestCompositeRouteResolverStaleGenerationFailureDoesNotPoisonCurrentBackoff(t *testing.T) {
+	resolver := NewCompositeRouteResolver(nil)
+	gen1 := resolver.advanceGeneration(57)
+	gen2 := resolver.advanceGeneration(57)
+	require.Greater(t, gen2, gen1)
+
+	resolver.recordRefreshFailure(57, gen1)
+	require.True(t, resolver.refreshRetryAllowed(57, time.Now()), "stale generation failure must not trigger backoff for current generation")
+
+	resolver.recordRefreshFailure(57, gen2)
+	require.False(t, resolver.refreshRetryAllowed(57, time.Now()), "current generation failure must trigger backoff")
+
+	gen3 := resolver.advanceGeneration(57)
+	require.Greater(t, gen3, gen2)
+	require.True(t, resolver.refreshRetryAllowed(57, time.Now()), "advancing generation must clear previous backoff")
+}
+
+func TestProvideCompositeRouteResolverWarmsActiveCompositeGroups(t *testing.T) {
+	routeRepo := &compositeRouteErroringRepo{
+		routesByGroup: map[int64][]CompositeModelRoute{
+			57: {{
+				ID:             1,
+				GroupID:        57,
+				PublicModel:    "h3-video",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformMiniMax,
+				UpstreamModel:  "h3-video",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			}},
+		},
+	}
+	groupRepo := &compositeWarmupGroupRepoStub{
+		groups: []Group{
+			{ID: 57, Name: "MiniMax H3", Platform: PlatformComposite, Status: StatusActive},
+		},
+	}
+
+	resolver := ProvideCompositeRouteResolver(routeRepo, groupRepo)
+	decision, err := resolver.Resolve(withSchedulerSnapshotOnly(context.Background()), 57, "h3-video", CompositeRouteEndpointAny)
+	require.NoError(t, err)
+	require.True(t, decision.Matched)
+	require.Equal(t, PlatformMiniMax, decision.TargetPlatform)
+	require.Equal(t, "h3-video", decision.UpstreamModel)
+}
