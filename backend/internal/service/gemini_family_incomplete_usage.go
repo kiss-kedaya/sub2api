@@ -253,16 +253,25 @@ func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requ
 	if usage == nil {
 		return 0, 0, 0, 0
 	}
-	if outputTokens > 0 && usage.ImageOutputTokens == 0 {
-		rawOutput = outputTokens
+	if usage.ImageOutputTokens == 0 && (outputTokens > 0 || (!hasFinalOutput && usage.OutputTokens > 0)) {
 		effectiveCap = outputCap
 		if effectiveCap <= 0 {
 			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
 		}
-		clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
-		if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
-			usage.OutputTokens = clamped
-			filledOutput = clamped
+		if !hasFinalOutput && usage.OutputTokens > effectiveCap {
+			rawOutput = usage.OutputTokens
+			usage.OutputTokens = effectiveCap
+			filledOutput = effectiveCap
+		}
+		if outputTokens > 0 {
+			if outputTokens > rawOutput {
+				rawOutput = outputTokens
+			}
+			clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
+			if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
+				usage.OutputTokens = clamped
+				filledOutput = clamped
+			}
 		}
 	}
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {

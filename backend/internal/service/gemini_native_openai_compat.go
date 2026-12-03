@@ -151,9 +151,13 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		var requestedMaxOutputTokens int
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
+			if len(chatBody) > 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(chatBody)
+			} else if len(body) > 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
+			}
 			if len(body) > 0 {
 				estimatedInputTokens = estimateRequestInputTokens(body)
-				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
 				hasEstimatedInputTokens = true
 			}
 			body = nil

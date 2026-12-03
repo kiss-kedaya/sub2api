@@ -403,9 +403,10 @@ func extractRequestedMaxOutputTokens(body []byte) int {
 }
 
 // resolveModelMaxOutputTokens looks up the physical max_output_tokens of a model
-// deterministically from PricingService (exact/known-variant/version-stripped,
-// never fuzzy family matching) and falls back to account-level
-// upstream_model_metadata. Returns 0 when unknown.
+// deterministically per candidate: for each candidate model (typically upstreamModel
+// followed by originalModel), it checks PricingService.GetIdentifiedModelPricing
+// first and then account-level upstream_model_metadata before advancing to the next
+// fallback candidate. Returns 0 when unknown.
 func resolveModelMaxOutputTokens(billing *BillingService, account *Account, models ...string) int {
 	var ps *PricingService
 	if billing != nil && billing.pricingService != nil {
@@ -413,12 +414,14 @@ func resolveModelMaxOutputTokens(billing *BillingService, account *Account, mode
 	} else {
 		ps = defaultOutputCapPricingService.Load()
 	}
-	if ps != nil {
-		for _, raw := range models {
-			m := strings.TrimSpace(raw)
-			if m == "" {
-				continue
-			}
+	var snapshot *UpstreamModelMetadataSnapshot
+	snapshotLoaded := false
+	for _, raw := range models {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if ps != nil {
 			if p := ps.GetIdentifiedModelPricing(m); p != nil && p.MaxOutputTokens > 0 {
 				if p.MaxOutputTokens > maxIncompleteOutputTokensHardCap {
 					return maxIncompleteOutputTokensHardCap
@@ -426,14 +429,12 @@ func resolveModelMaxOutputTokens(billing *BillingService, account *Account, mode
 				return p.MaxOutputTokens
 			}
 		}
-	}
-	if account != nil {
-		if snapshot := account.GetUpstreamModelMetadataSnapshot(); snapshot != nil {
-			for _, raw := range models {
-				m := strings.TrimSpace(raw)
-				if m == "" {
-					continue
-				}
+		if account != nil {
+			if !snapshotLoaded {
+				snapshot = account.GetUpstreamModelMetadataSnapshot()
+				snapshotLoaded = true
+			}
+			if snapshot != nil {
 				if meta, ok := snapshot.Models[m]; ok && meta.MaxOutputTokens > 0 {
 					if meta.MaxOutputTokens > int64(maxIncompleteOutputTokensHardCap) {
 						return maxIncompleteOutputTokensHardCap

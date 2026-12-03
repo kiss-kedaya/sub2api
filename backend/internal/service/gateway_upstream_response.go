@@ -1364,7 +1364,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 					return nil, err
 				}
-				if runawayOutputLimit > 0 && !progress.outputReported && progress.bpeApproxTokens() > runawayOutputLimit {
+				if runawayOutputLimit > 0 && !sawTerminalEvent && progress.bpeApproxTokens() > runawayOutputLimit {
 					_ = resp.Body.Close()
 					logger.LegacyPrintf("service.gateway", "[Anthropic] Aborting runaway upstream stream: account=%d model=%s bpe_approx_tokens=%d limit=%d", accountID, originalModel, progress.bpeApproxTokens(), runawayOutputLimit)
 					setOpsUpstreamError(c, http.StatusBadGateway, anthropicRunawayStreamErrorMessage, "")
@@ -1379,17 +1379,19 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if clientDisconnected {
 						MarkResponseCommitted(c)
 					}
-					return &streamingResult{
-							usage:                    usage,
-							firstTokenMs:             firstTokenMs,
-							clientDisconnect:         clientDisconnected,
-							nonBillableUpstreamError: true,
-						}, &AnthropicPassthroughStreamError{
-							StatusCode:      http.StatusBadGateway,
-							ErrorType:       "upstream_error",
-							Message:         anthropicRunawayStreamErrorMessage,
-							ResponseWritten: wroteErr || clientDisconnected,
-						}
+					res := &streamingResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         clientDisconnected,
+						nonBillableUpstreamError: true,
+					}
+					streamErr := &AnthropicPassthroughStreamError{
+						StatusCode:      http.StatusBadGateway,
+						ErrorType:       "upstream_error",
+						Message:         anthropicRunawayStreamErrorMessage,
+						ResponseWritten: wroteErr || clientDisconnected,
+					}
+					return res, streamErr
 				}
 
 				for _, block := range outputBlocks {

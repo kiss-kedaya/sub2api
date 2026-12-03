@@ -143,6 +143,7 @@ func TestResolveModelMaxOutputTokens(t *testing.T) {
 	}
 
 	require.Equal(t, 64_000, resolveModelMaxOutputTokens(billing, account, "claude-haiku-4-5-20251001"), "pricing catalog takes priority over account metadata")
+	require.Equal(t, 24_000, resolveModelMaxOutputTokens(billing, account, "custom-upstream-model", "claude-haiku-4-5-20251001"), "actual upstream model metadata wins over fallback originalModel catalog")
 	require.Equal(t, 64_000, resolveModelMaxOutputTokens(billing, account, "unknown-alias", "claude-haiku-4-5-20251001"), "falls through candidate model list")
 	require.Equal(t, 64_000, resolveModelMaxOutputTokens(billing, account, "vendor-haiku-99", "claude-haiku-4-5-20251001"), "must not fuzzy-match claude-3-haiku (4096) and short-circuit originalModel")
 	require.Equal(t, 96_000, resolveModelMaxOutputTokens(billing, account, "custom-haiku-alias"), "must not fuzzy-match claude-3-haiku and short-circuit account metadata")
@@ -513,5 +514,96 @@ func TestAnthropicStreaming_MixedLanguageLegitimateCompletionDoesNotFalseAbort(t
 		require.NotNil(t, sr)
 		require.False(t, sr.nonBillableUpstreamError)
 		require.Equal(t, 4075, sr.usage.OutputTokens)
+	})
+}
+
+func TestCodeRabbitRegressions_EarlyMessageDeltaNonNumericAndProvisionalCap(t *testing.T) {
+	t.Run("non-numeric message_delta output_tokens does not mark outputReported", func(t *testing.T) {
+		p := &anthropicStreamProgress{}
+		p.observeData(`{"type":"message_delta","usage":{"output_tokens":"unknown"}}`)
+		require.False(t, p.outputReported)
+		p.observeData(`{"type":"message_delta","usage":{"output_tokens":42}}`)
+		require.True(t, p.outputReported)
+	})
+
+	t.Run("early message_delta without message_stop cannot bypass runaway abort", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		const model = "claude-haiku-4-5-test"
+		var b strings.Builder
+		b.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_early_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"" + model + "\",\"content\":[],\"usage\":{\"input_tokens\":500,\"output_tokens\":1}}}\n\n")
+		b.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\n")
+		deltaLine := fmt.Sprintf("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", strings.Repeat("a", 400))
+		for i := 0; i < 400; i++ {
+			b.WriteString(deltaLine)
+		}
+		sse := b.String()
+		account := &Account{ID: 103, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+
+		for _, mode := range []string{"passthrough", "standard"} {
+			t.Run(mode, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sse)),
+				}
+				svc := newRunawayTestGatewayService(model, 4096)
+				var sr *streamingResult
+				var err error
+				if mode == "passthrough" {
+					sr, err = svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, account, time.Now(), model)
+				} else {
+					sr, err = svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), model, model, false)
+				}
+				var streamErr *AnthropicPassthroughStreamError
+				require.ErrorAs(t, err, &streamErr)
+				require.NotNil(t, sr)
+				require.True(t, sr.nonBillableUpstreamError)
+			})
+		}
+	})
+
+	t.Run("gemini clamps runaway provisional output to cap without lowering valid hidden-thinking count", func(t *testing.T) {
+		runaway := &ClaudeUsage{InputTokens: 100, OutputTokens: 500_000}
+		filled, raw, capUsed, _ := fillIncompleteGeminiUsageWithCap(runaway, 50, nil, 100, true, 8_192, false)
+		require.Equal(t, 8_192, filled)
+		require.Equal(t, 500_000, raw)
+		require.Equal(t, 8_192, capUsed)
+		require.Equal(t, 8_192, runaway.OutputTokens)
+
+		// Legitimate provisional count (500 including hidden thinking) <= cap (8192) must NOT be lowered to visible-only 50.
+		thinking := &ClaudeUsage{InputTokens: 100, OutputTokens: 500}
+		filled, _, _, _ = fillIncompleteGeminiUsageWithCap(thinking, 50, nil, 100, true, 8_192, false)
+		require.Zero(t, filled)
+		require.Equal(t, 500, thinking.OutputTokens)
+	})
+
+	t.Run("openai compat uses upstream model metadata before client model", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		acct := &Account{
+			ID: 56,
+			Extra: map[string]any{
+				UpstreamModelMetadataExtraKey: map[string]any{
+					"models": map[string]any{
+						"mapped-small-model": map[string]any{"max_output_tokens": 1024},
+					},
+				},
+			},
+		}
+		stashCompatUpstreamRequestBody(c, acct, []byte(`{"model":"mapped-small-model","max_tokens":8192,"messages":[{"role":"user","content":"hi"}]}`))
+		usage := &OpenAIUsage{InputTokens: 100}
+		applyCompatIncompleteUsage(c, usage, compatIncompleteUsage{
+			Path:           "messages_stream",
+			Account:        acct,
+			Model:          "claude-opus-4-6",
+			UpstreamModel:  "mapped-small-model",
+			RequestID:      "req_compat_up_model",
+			Cause:          errors.New("missing terminal event"),
+			OutputEstimate: 5000,
+		})
+		require.Equal(t, 1024, usage.OutputTokens)
 	})
 }

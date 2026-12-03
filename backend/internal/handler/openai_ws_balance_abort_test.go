@@ -265,7 +265,7 @@ func TestOpenAIWSResponsesWebSocket_BalanceTopUpAbortSettlesPartialAndSkipsAffin
 
 	logs := usageLogs.snapshot()
 	require.Len(t, logs, 1)
-	require.Greater(t, logs[0].OutputTokens, 100, "partial output delivered before abort must be billed")
+	require.Equal(t, 100, logs[0].OutputTokens, "partial output delivered before abort must be billed and bounded by max_output_tokens")
 	require.Greater(t, logs[0].ActualCost, 0.0)
 	require.Empty(t, ledger.refundedSnapshot(), "delivered output must be finalized, never 100%% refunded")
 	require.Zero(t, ledger.activeHoldCount())

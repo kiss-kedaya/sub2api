@@ -138,7 +138,7 @@ func (p *anthropicStreamProgress) observeData(data string) int {
 			return len(partial)
 		}
 	case "message_delta":
-		if v := parsed.Get("usage.output_tokens"); v.Exists() && v.Type != gjson.Null {
+		if v := parsed.Get("usage.output_tokens"); v.Type == gjson.Number {
 			p.outputReported = true
 		}
 	}

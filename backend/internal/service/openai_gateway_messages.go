@@ -681,7 +681,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 				Duration:                      time.Since(startTime),
 			}
 			applyCompatIncompleteUsage(c, &base.Usage, compatIncompleteUsage{
-				Path: "messages_buffered", Account: account, Model: originalModel, RequestID: requestID,
+				Path: "messages_buffered", Account: account, Model: originalModel, UpstreamModel: upstreamModel, RequestID: requestID,
 				Cause: err, OutputEstimate: estimateIncompleteStreamOutputTokens(acc),
 				ReplaceOutputUpTo: base.Usage.OutputTokens,
 			})
@@ -998,6 +998,7 @@ type compatRequestStash struct {
 	accountID                int64
 	estimatedInputTokens     int
 	requestedMaxOutputTokens int
+	upstreamModel            string
 }
 
 const compatUpstreamRequestBodyKey = "openai_compat_upstream_request_body"
@@ -1009,6 +1010,7 @@ func stashCompatUpstreamRequestBody(c *gin.Context, account *Account, body []byt
 	stash := compatRequestStash{
 		estimatedInputTokens:     estimateRequestInputTokens(body),
 		requestedMaxOutputTokens: extractRequestedMaxOutputTokens(body),
+		upstreamModel:            strings.Clone(strings.TrimSpace(gjson.GetBytes(body, "model").String())),
 	}
 	if account != nil {
 		stash.accountID = account.ID
@@ -1016,19 +1018,19 @@ func stashCompatUpstreamRequestBody(c *gin.Context, account *Account, body []byt
 	c.Set(compatUpstreamRequestBodyKey, stash)
 }
 
-func compatUpstreamStashFor(c *gin.Context, account *Account) (estimatedInputTokens, requestedMaxOutputTokens int, accountID int64) {
+func compatUpstreamStashFor(c *gin.Context, account *Account) compatRequestStash {
 	if c == nil {
-		return 0, 0, 0
+		return compatRequestStash{}
 	}
 	value, ok := c.Get(compatUpstreamRequestBodyKey)
 	if !ok {
-		return 0, 0, 0
+		return compatRequestStash{}
 	}
 	stash, ok := value.(compatRequestStash)
 	if !ok || (account != nil && stash.accountID != account.ID) {
-		return 0, 0, 0
+		return compatRequestStash{}
 	}
-	return stash.estimatedInputTokens, stash.requestedMaxOutputTokens, stash.accountID
+	return stash
 }
 
 // compatIncompleteUsage describes a request that ended without a usage report.
@@ -1036,6 +1038,7 @@ type compatIncompleteUsage struct {
 	Path           string
 	Account        *Account
 	Model          string
+	UpstreamModel  string
 	RequestID      string
 	ClientGone     bool
 	Cause          error
@@ -1072,11 +1075,12 @@ func applyCompatIncompleteUsage(c *gin.Context, usage *OpenAIUsage, in compatInc
 	// (new-api bills the merged prompt at the plain input price), so treating it as
 	// free would leave the operator absorbing the cost (issue #456). Output is billed
 	// only for what was really produced.
-	estimatedInput, stashedReqMaxOut, stashedAccountID := compatUpstreamStashFor(c, in.Account)
+	stash := compatUpstreamStashFor(c, in.Account)
+	estimatedInput, stashedReqMaxOut, stashedAccountID := stash.estimatedInputTokens, stash.requestedMaxOutputTokens, stash.accountID
 	filledOutput, rawOutput, effectiveCap, filledInput := 0, 0, 0, 0
 	if in.OutputEstimate > 0 && usage.OutputTokens <= in.ReplaceOutputUpTo && usage.ImageOutputTokens == 0 {
 		rawOutput = in.OutputEstimate
-		effectiveCap = resolveIncompleteOutputTokenCap(stashedReqMaxOut, resolveModelMaxOutputTokens(nil, in.Account, in.Model))
+		effectiveCap = resolveIncompleteOutputTokenCap(stashedReqMaxOut, resolveModelMaxOutputTokens(nil, in.Account, in.UpstreamModel, stash.upstreamModel, in.Model))
 		clamped, _ := clampIncompleteOutputTokens(rawOutput, effectiveCap)
 		if clamped > usage.OutputTokens {
 			usage.OutputTokens = clamped
@@ -1138,7 +1142,7 @@ func compatBufferedGoneResult(
 	base.Usage = usage
 	base.ClientDisconnect = true
 	applyCompatIncompleteUsage(c, &base.Usage, compatIncompleteUsage{
-		Path: path, Account: account, Model: base.Model, RequestID: base.RequestID,
+		Path: path, Account: account, Model: base.Model, UpstreamModel: base.UpstreamModel, RequestID: base.RequestID,
 		ClientGone: true, Cause: cause, OutputEstimate: estimateIncompleteStreamOutputTokens(acc),
 		ReplaceOutputUpTo: base.Usage.OutputTokens,
 	})
@@ -1728,7 +1732,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				replaceUpTo = usage.OutputTokens
 			}
 			applyCompatIncompleteUsage(c, &usage, compatIncompleteUsage{
-				Path: "messages_stream", Account: account, Model: originalModel, RequestID: requestID,
+				Path: "messages_stream", Account: account, Model: originalModel, UpstreamModel: upstreamModel, RequestID: requestID,
 				ClientGone: clientDisconnected || watch.Gone(), Cause: streamBalanceAbortErr,
 				OutputEstimate:    estimateIncompleteStreamOutputTokens(streamAcc),
 				ReplaceOutputUpTo: replaceUpTo,
@@ -1793,7 +1797,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			replaceUpTo = usage.OutputTokens
 		}
 		applyCompatIncompleteUsage(c, &usage, compatIncompleteUsage{
-			Path: "messages_stream", Account: account, Model: originalModel, RequestID: requestID,
+			Path: "messages_stream", Account: account, Model: originalModel, UpstreamModel: upstreamModel, RequestID: requestID,
 			ClientGone: gone, Cause: cause, OutputEstimate: estimateIncompleteStreamOutputTokens(streamAcc),
 			ReplaceOutputUpTo: replaceUpTo,
 		})

@@ -836,7 +836,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				}
 				parseSSEUsagePassthrough(data, usage)
 				observedBytes = progress.observeData(trimmed)
-				if runawayOutputLimit > 0 && !progress.outputReported && progress.bpeApproxTokens() > runawayOutputLimit {
+				if runawayOutputLimit > 0 && !sawTerminalEvent && progress.bpeApproxTokens() > runawayOutputLimit {
 					discardOrClosePartialEvent()
 					_ = resp.Body.Close()
 					accountID := int64(0)
