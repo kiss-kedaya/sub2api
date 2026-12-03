@@ -1483,9 +1483,9 @@ const overviewItems = computed<OverviewItem[]>(() => [
     key: 'status',
     label: t('admin.riskControl.overview.status'),
     value: configForm.enabled ? t('admin.riskControl.overview.enabled') : t('admin.riskControl.overview.disabled'),
-    meta: configForm.mode === 'off'
-      ? modeLabel(configForm.mode)
-      : `${modeLabel(configForm.mode)} · ${keywordBlockingModeLabel(configForm.keyword_blocking_mode)}`,
+    meta: runtimeMode.value === 'off'
+      ? modeLabel(runtimeMode.value)
+      : `${modeLabel(runtimeMode.value)} · ${keywordBlockingModeLabel(activeKeywordBlockingMode.value)}`,
     icon: 'i-lucide-shield',
     badge: runtimeBadgeText.value,
     badgeColor: runtimeBadgeColor.value,

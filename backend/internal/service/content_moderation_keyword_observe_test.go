@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +17,25 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
+
+type countingPenaltyConnector struct {
+	calls *atomic.Int64
+}
+
+func (c countingPenaltyConnector) Connect(context.Context) (driver.Conn, error) {
+	c.calls.Add(1)
+	return nil, errors.New("unexpected security penalty database call")
+}
+
+func (c countingPenaltyConnector) Driver() driver.Driver { return nil }
+
+func countingPenaltyTestService(t *testing.T, cfg SecurityPenaltyConfig) (*SecurityPenaltyService, *atomic.Int64) {
+	t.Helper()
+	var calls atomic.Int64
+	db := sql.OpenDB(countingPenaltyConnector{calls: &calls})
+	t.Cleanup(func() { _ = db.Close() })
+	return &SecurityPenaltyService{db: db, cached: cfg, expires: time.Now().Add(time.Hour)}, &calls
+}
 
 func startModerationSMTPDialCounter(t *testing.T) (*atomic.Int64, int) {
 	t.Helper()
@@ -81,7 +103,7 @@ func TestContentModerationCheck_ObserveKeywordOnlyHitLogsWithoutBlockingBanningO
 	notifier := newAutobanNotifyRecorder()
 
 	penaltyCfg := penaltyTestConfig()
-	penalties, penaltyMock := penaltyTestService(t, penaltyCfg)
+	penalties, penaltyCalls := countingPenaltyTestService(t, penaltyCfg)
 
 	svc := NewContentModerationService(settingRepo, repo, hashCache, nil, userRepo, nil, invalidator, emailSvc)
 	svc.SetSecurityPenalties(penalties)
@@ -121,7 +143,7 @@ func TestContentModerationCheck_ObserveKeywordOnlyHitLogsWithoutBlockingBanningO
 	require.Empty(t, invalidator.userIDs)
 	require.Zero(t, smtpDials.Load(), "observe hit must not dial SMTP")
 	require.Empty(t, notifier.snapshot())
-	require.NoError(t, penaltyMock.ExpectationsWereMet(), "observe hit must not record a security penalty strike")
+	require.Zero(t, penaltyCalls.Load(), "observe hit must not attempt to record a security penalty strike")
 }
 
 func TestContentModerationCheck_ObserveKeywordOnlyMissSkipsHashBlockAndAPI(t *testing.T) {
@@ -229,7 +251,7 @@ func TestContentModerationCheck_ObserveNeverBlocksOnPreHashAndNeverAutoBansOnAPI
 		user: &User{ID: userID, Email: "observe@example.com", Role: RoleUser, Status: StatusActive},
 	}}
 	invalidator := &contentModerationTestAuthCacheInvalidator{}
-	penalties, penaltyMock := penaltyTestService(t, penaltyTestConfig())
+	penalties, penaltyCalls := countingPenaltyTestService(t, penaltyTestConfig())
 
 	svc := NewContentModerationService(settingRepo, repo, hashCache, nil, userRepo, nil, invalidator, emailSvc)
 	svc.SetSecurityPenalties(penalties)
@@ -264,7 +286,7 @@ func TestContentModerationCheck_ObserveNeverBlocksOnPreHashAndNeverAutoBansOnAPI
 	require.Equal(t, StatusActive, userRepo.user.Status)
 	require.Empty(t, invalidator.userIDs)
 	require.Zero(t, smtpDials.Load())
-	require.NoError(t, penaltyMock.ExpectationsWereMet(), "observe API hit must not record a security penalty strike")
+	require.Zero(t, penaltyCalls.Load(), "observe API hit must not attempt to record a security penalty strike")
 }
 
 func TestContentModerationCheck_ObserveKeywordAndAPIShortCircuitsOnKeywordHit(t *testing.T) {
@@ -461,7 +483,7 @@ func TestContentModeration_AsyncObserveTaskNeverBansEvenAfterModeSwitchesToPreBl
 }
 
 func TestContentModeration_HashBlockNeverTriggersSecurityPenalty(t *testing.T) {
-	penalties, penaltyMock := penaltyTestService(t, penaltyTestConfig())
+	penalties, penaltyCalls := countingPenaltyTestService(t, penaltyTestConfig())
 	repo := &contentModerationTestRepo{}
 	svc := NewContentModerationService(nil, repo, nil, nil, nil, nil, nil, nil)
 	svc.SetSecurityPenalties(penalties)
@@ -481,7 +503,7 @@ func TestContentModeration_HashBlockNeverTriggersSecurityPenalty(t *testing.T) {
 	svc.persistContentModerationLog(context.Background(), cfg, log, "hash", false, false)
 	// Also test direct call defense-in-depth
 	svc.recordSecurityPenaltyFromModeration(context.Background(), log)
-	require.NoError(t, penaltyMock.ExpectationsWereMet(), "hash_block must never record a security penalty")
+	require.Zero(t, penaltyCalls.Load(), "hash_block must never attempt to record a security penalty")
 	require.Len(t, repo.snapshotLogs(), 1)
 }
 

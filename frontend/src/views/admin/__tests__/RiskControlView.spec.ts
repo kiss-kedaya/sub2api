@@ -610,4 +610,37 @@ describe('admin RiskControlView', () => {
       cyber_policy_exclude_from_ban_count: true,
     }))
   })
+
+  it('uses runtime status mode and strategy on overview card instead of stale configForm values', async () => {
+    getConfig.mockResolvedValue({
+      ...baseConfig(),
+      mode: 'pre_block',
+      keyword_blocking_mode: 'keyword_and_api',
+    })
+    getStatus.mockResolvedValue({
+      ...runtimeStatus(),
+      mode: 'observe',
+      keyword_blocking_mode: 'keyword_only',
+    })
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('admin.riskControl.modeObserve · admin.riskControl.keywordModeKeywordOnly')
+    expect(wrapper.text()).not.toContain('admin.riskControl.modePreBlock · admin.riskControl.keywordModeKeywordAndApi')
+  })
 })
