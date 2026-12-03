@@ -3,13 +3,10 @@
 package repository
 
 import (
-	"context"
 	"math"
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -164,52 +161,4 @@ func cloneStringMap(input map[string]string) map[string]string {
 		clone[key] = value
 	}
 	return clone
-}
-
-func TestBillingCache_DeductUserBalanceOnce(t *testing.T) {
-	ctx := context.Background()
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = rdb.Close() })
-
-	cache := &billingCache{rdb: rdb}
-
-	// 1. Cached balance deducts once per eventID; replay with same eventID is a no-op.
-	require.NoError(t, cache.SetUserBalance(ctx, 101, 50.0))
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 101, "subsite_clawback:10:target:cb-1", 15.0))
-	bal, err := cache.GetUserBalance(ctx, 101)
-	require.NoError(t, err)
-	require.InDelta(t, 35.0, bal, 1e-9)
-
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 101, "subsite_clawback:10:target:cb-1", 15.0))
-	bal, err = cache.GetUserBalance(ctx, 101)
-	require.NoError(t, err)
-	require.InDelta(t, 35.0, bal, 1e-9, "replaying the same eventID must not double-deduct")
-
-	// 2. Distinct eventID deducts normally.
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 101, "subsite_clawback:10:target:cb-2", 10.0))
-	bal, err = cache.GetUserBalance(ctx, 101)
-	require.NoError(t, err)
-	require.InDelta(t, 25.0, bal, 1e-9)
-
-	// 3. Cache-miss initial call still writes dedup marker so a replay after reload does not double-deduct.
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 202, "subsite_clawback:10:target:cb-miss", 12.0))
-	_, err = cache.GetUserBalance(ctx, 202)
-	require.ErrorIs(t, err, redis.Nil, "cache miss must not fabricate a balance cache key")
-	require.NoError(t, cache.SetUserBalance(ctx, 202, 38.0))
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 202, "subsite_clawback:10:target:cb-miss", 12.0))
-	bal, err = cache.GetUserBalance(ctx, 202)
-	require.NoError(t, err)
-	require.InDelta(t, 38.0, bal, 1e-9, "replay after cache warm must not deduct already-recorded eventID")
-
-	// 4. Simulated crash before initial Redis sync: replay sees no marker and applies debit once.
-	require.NoError(t, cache.SetUserBalance(ctx, 303, 50.0))
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 303, "subsite_clawback:10:target:cb-crash-replay", 20.0))
-	bal, err = cache.GetUserBalance(ctx, 303)
-	require.NoError(t, err)
-	require.InDelta(t, 30.0, bal, 1e-9)
-	require.NoError(t, cache.DeductUserBalanceOnce(ctx, 303, "subsite_clawback:10:target:cb-crash-replay", 20.0))
-	bal, err = cache.GetUserBalance(ctx, 303)
-	require.NoError(t, err)
-	require.InDelta(t, 30.0, bal, 1e-9)
 }

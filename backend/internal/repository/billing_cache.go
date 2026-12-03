@@ -2,8 +2,6 @@ package repository
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -18,15 +16,13 @@ import (
 )
 
 const (
-	billingBalanceKeyPrefix           = "billing:balance:"
-	billingBalanceDeductOnceKeyPrefix = "billing:balance:deduct_once:"
-	billingSubKeyPrefix               = "billing:sub:"
-	billingRateLimitKeyPrefix         = "apikey:rate:"
-	subCacheInvalidateChannel         = "subscription:cache:invalidate"
-	billingCacheTTL                   = 5 * time.Minute
-	billingCacheJitter                = 30 * time.Second
-	billingBalanceDeductOnceTTL       = 48 * time.Hour
-	rateLimitCacheTTL                 = 7 * 24 * time.Hour // 7 days matches the longest window
+	billingBalanceKeyPrefix   = "billing:balance:"
+	billingSubKeyPrefix       = "billing:sub:"
+	billingRateLimitKeyPrefix = "apikey:rate:"
+	subCacheInvalidateChannel = "subscription:cache:invalidate"
+	billingCacheTTL           = 5 * time.Minute
+	billingCacheJitter        = 30 * time.Second
+	rateLimitCacheTTL         = 7 * 24 * time.Hour // 7 days matches the longest window
 
 	// Rate limit window durations — must match service.RateLimitWindow* constants.
 	rateLimitWindow5h = 5 * time.Hour
@@ -47,11 +43,6 @@ func jitteredTTL() time.Duration {
 // billingBalanceKey generates the Redis key for user balance cache.
 func billingBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceKeyPrefix, userID)
-}
-
-func billingBalanceDeductOnceKey(userID int64, eventID string) string {
-	digest := sha256.Sum256([]byte(eventID))
-	return fmt.Sprintf("%s%d:%s", billingBalanceDeductOnceKeyPrefix, userID, hex.EncodeToString(digest[:]))
 }
 
 // billingSubKey generates the Redis key for subscription cache.
@@ -96,26 +87,6 @@ var (
 		local current = redis.call('GET', KEYS[1])
 		if current == false then
 			return 0
-		end
-		local newVal = tonumber(current) - tonumber(ARGV[1])
-		redis.call('SET', KEYS[1], newVal)
-		redis.call('EXPIRE', KEYS[1], ARGV[2])
-		return 1
-	`)
-
-	// deductBalanceOnceScript atomically claims a per-event dedup marker (KEYS[2])
-	// and deducts from the legacy short-lived balance cache (KEYS[1]) at most once.
-	// If KEYS[1] is absent when the marker is claimed, the marker is still written
-	// so a later replay after the cache reloads from the post-commit DB row will not
-	// double-deduct.
-	deductBalanceOnceScript = redis.NewScript(`
-		local claimed = redis.call('SET', KEYS[2], '1', 'EX', ARGV[3], 'NX')
-		if not claimed then
-			return 0
-		end
-		local current = redis.call('GET', KEYS[1])
-		if current == false then
-			return 2
 		end
 		local newVal = tonumber(current) - tonumber(ARGV[1])
 		redis.call('SET', KEYS[1], newVal)
@@ -218,31 +189,6 @@ func (c *billingCache) DeductUserBalance(ctx context.Context, userID int64, amou
 	_, err := deductBalanceScript.Run(ctx, c.rdb, []string{key}, amount, int(jitteredTTL().Seconds())).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		log.Printf("Warning: deduct balance cache failed for user %d: %v", userID, err)
-		return err
-	}
-	return nil
-}
-
-func (c *billingCache) DeductUserBalanceOnce(ctx context.Context, userID int64, eventID string, amount float64) error {
-	if amount <= 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-		return nil
-	}
-	trimmedEventID := strings.TrimSpace(eventID)
-	if trimmedEventID == "" {
-		return c.DeductUserBalance(ctx, userID, amount)
-	}
-	key := billingBalanceKey(userID)
-	markerKey := billingBalanceDeductOnceKey(userID, trimmedEventID)
-	_, err := deductBalanceOnceScript.Run(
-		ctx,
-		c.rdb,
-		[]string{key, markerKey},
-		amount,
-		int(jitteredTTL().Seconds()),
-		int(billingBalanceDeductOnceTTL.Seconds()),
-	).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		log.Printf("Warning: idempotent deduct balance cache failed for user %d event %q: %v", userID, trimmedEventID, err)
 		return err
 	}
 	return nil

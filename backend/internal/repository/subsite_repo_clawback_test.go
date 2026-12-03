@@ -227,10 +227,71 @@ func TestSubsiteRepoClawback_BalanceAtomic_LockOrderAndDebtFirst(t *testing.T) {
 	require.InDelta(t, 15.0, res.DeductedAmount, 1e-9)
 	require.InDelta(t, 50.0, res.BeforeBalance, 1e-9)
 	require.InDelta(t, 35.0, res.AfterBalance, 1e-9)
+	// Target spendable after clawback = max(0, afterBal(35) - unsettled(10)) = 25.
+	require.InDelta(t, 25.0, res.TargetSpendableBalance, 1e-9)
 	require.InDelta(t, 5.0, res.DebtOffset, 1e-9)
 	require.InDelta(t, 10.0, res.OwnerRefunded, 1e-9)
 	// ownerNetFunded = 35 - 15 = 20; withdrawable = 40; min = 20
 	require.InDelta(t, 20.0, res.OwnerNetFundedRemaining, 1e-9)
 	require.InDelta(t, 20.0, res.MaxDeductibleRemaining, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepoClawback_BalanceAtomic_ReplayReturnsCurrentTargetSpendableBalance(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+	ctx := context.Background()
+
+	// Replay 48h later after target user topped up +$100 (users.balance = $135, unsettled = $10):
+	// TargetSpendableBalance MUST reflect current spendable balance ($125), never stale post-clawback $25!
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("0.00000000"))
+	mock.ExpectQuery(`SELECT id, balance::text, subsite_id, role\s+FROM users\s+WHERE id IN \(\$1, \$2\) AND deleted_at IS NULL\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(int64(10), int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "balance", "subsite_id", "role"}).
+			AddRow(int64(10), "210.00000000", nil, "user").
+			AddRow(int64(101), "135.00000000", int64(7), "user"))
+	mock.ExpectQuery(regexp.QuoteMeta(`FROM subsite_offline_clawbacks`)).
+		WithArgs(int64(7), "k-bal-1").
+		WillReturnRows(sqlmock.NewRows([]string{
+			"channel", "user_id", "zero_out", "requested_amount", "amount", "debt_offset", "owner_refunded", "reason",
+		}).AddRow("balance", int64(101), false, "15.00000000", "15.00000000", "5.00000000", "10.00000000", "offline clawback"))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1`).
+		WithArgs(int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("10.00000000"))
+	mock.ExpectQuery(`(?s)FROM subsite_commission_ledger`).
+		WithArgs(int64(7), int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"transfer"}).AddRow("30.00000000"))
+	mock.ExpectQuery(`(?s)FROM redeem_codes`).
+		WithArgs(int64(7), int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"redeem"}).AddRow("5.00000000"))
+	mock.ExpectQuery(`(?s)FROM subsite_offline_clawbacks`).
+		WithArgs(int64(7), int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"clawback"}).AddRow("15.00000000"))
+	mock.ExpectRollback()
+
+	res, err := repo.ClawbackUserBalanceAtomic(ctx, service.SubsiteBalanceClawbackAtomicInput{
+		SubsiteID:      7,
+		OwnerUserID:    10,
+		ActorUserID:    10,
+		TargetUserID:   101,
+		Amount:         decimal.NewFromInt(15),
+		Reason:         "offline clawback",
+		IdempotencyKey: "k-bal-1",
+	})
+	require.NoError(t, err)
+	require.True(t, res.IdempotentReplay)
+	require.InDelta(t, 15.0, res.DeductedAmount, 1e-9)
+	require.InDelta(t, 135.0, res.AfterBalance, 1e-9)
+	require.InDelta(t, 125.0, res.TargetSpendableBalance, 1e-9)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

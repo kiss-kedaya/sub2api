@@ -574,9 +574,9 @@ async function openCreateDialog() {
   showDialog.value = true
 }
 
-async function openEditDialog(channel: Channel) {
+async function openEditDialog(channel: Channel, reservedSeq?: number) {
   if (props.readOnly) return
-  const seq = ++dialogOpenSeq
+  const seq = reservedSeq ?? ++dialogOpenSeq
   const [groupsOk] = await Promise.all([
     loadGroups({ notifyOnError: true }),
     loadAllChannelsForConflict(),
@@ -602,6 +602,7 @@ async function consumeChannelEditQuery() {
   if (!props.adapter.handleRouteDeepLink || !route) return
   const id = parseChannelQueryId(route.query.channel)
   if (!id) return
+  const seq = ++dialogOpenSeq
   const query = { ...route.query }
   delete query.channel
   void router?.replace({ path: route.path, query })
@@ -610,8 +611,10 @@ async function consumeChannelEditQuery() {
       channels.value.find(item => item.id === id) ||
       allChannelsForConflict.value.find(item => item.id === id)
     const channel = known || (await props.adapter.getChannelById(id))
-    await openEditDialog(channel)
+    if (seq !== dialogOpenSeq) return
+    await openEditDialog(channel, seq)
   } catch (error) {
+    if (seq !== dialogOpenSeq) return
     appStore.showError(formatAdapterError(error, t('admin.channels.loadError', 'Failed to load channels')))
   }
 }

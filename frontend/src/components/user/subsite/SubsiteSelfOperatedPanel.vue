@@ -554,6 +554,7 @@
                 :account="toBillingCellAccount(row)"
                 :now="upstreamBillingNow"
                 :probing="probingUpstreamBilling.has(row.id)"
+                :read-only="readOnly"
                 @probe="handleProbeUpstreamBilling(row)"
               />
               <div
@@ -1707,9 +1708,6 @@ function patchUpstreamBillingSnapshot(
     else delete nextExtra.upstream_billing_probe
     return {
       ...acc,
-      ...(typeof snapshot?.synced_rate_multiplier === 'number'
-        ? { rate_multiplier: snapshot.synced_rate_multiplier }
-        : {}),
       extra: nextExtra,
     }
   })
@@ -1778,7 +1776,7 @@ async function handleProbeUpstreamBilling(
   account: SubsiteSelfOperatedAccount,
   override?: { confirmRateAnomaly: true; expectedRateMultiplier: number },
 ) {
-  if (probingUpstreamBilling.has(account.id)) return
+  if (props.readOnly || probingUpstreamBilling.has(account.id)) return
   if (override && (!Number.isFinite(override.expectedRateMultiplier) || override.expectedRateMultiplier <= 0)) {
     return
   }
@@ -1969,27 +1967,34 @@ async function refreshUpstreamBillingRates() {
       }
       const byId = new Map(result.data.items.map(item => [item.account_id, item]))
       let changed = false
+      let syncedRateChanged = false
       const nextAccounts = accounts.value.map((acc) => {
         const item = byId.get(acc.id)
         if (!item) return acc
         const nextSnapshot = item.snapshot ?? null
         const prevSnapshot = acc.extra?.upstream_billing_probe ?? null
         if (JSON.stringify(prevSnapshot) === JSON.stringify(nextSnapshot)) return acc
+        if (
+          acc.extra?.upstream_billing_rate_sync_enabled === true &&
+          nextSnapshot?.synced_rate_multiplier !== prevSnapshot?.synced_rate_multiplier
+        ) {
+          syncedRateChanged = true
+        }
         const nextExtra = { ...(acc.extra ?? {}) }
         if (nextSnapshot) nextExtra.upstream_billing_probe = nextSnapshot
         else delete nextExtra.upstream_billing_probe
         changed = true
         return {
           ...acc,
-          ...(typeof nextSnapshot?.synced_rate_multiplier === 'number'
-            ? { rate_multiplier: nextSnapshot.synced_rate_multiplier }
-            : {}),
           extra: nextExtra,
         }
       })
       if (changed) {
         accounts.value = nextAccounts
         upstreamBillingNow.value = Date.now()
+        if (syncedRateChanged) {
+          await loadAccounts()
+        }
       }
     }
   } catch {
@@ -2235,6 +2240,8 @@ async function openBindAccountsDialog(group: SubsiteSelfOperatedGroup) {
     ])
     if (requestToken !== bindDialogRequestToken || bindingGroup.value?.id !== group.id) return
     bindingGroup.value = groupDetail ? { ...group, ...groupDetail } : group
+    const hasAuthoritativeBoundList =
+      Array.isArray(groupDetail?.bound_accounts) || Array.isArray(groupDetail?.account_groups)
     const boundList = groupDetail?.bound_accounts ?? groupDetail?.account_groups ?? []
     const accountMap = new Map<number, SubsiteSelfOperatedAccount>()
     for (const acc of accounts) {
@@ -2260,7 +2267,7 @@ async function openBindAccountsDialog(group: SubsiteSelfOperatedGroup) {
     }
     const mergedAccounts = Array.from(accountMap.values())
     bindableAccounts.value = mergedAccounts
-    if (boundList.length > 0) {
+    if (hasAuthoritativeBoundList) {
       selectedBindAccountIds.value = boundList.map((b) => b.account_id)
     } else {
       selectedBindAccountIds.value = mergedAccounts

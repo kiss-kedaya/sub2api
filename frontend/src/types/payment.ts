@@ -115,6 +115,7 @@ export interface PaymentOrder {
   refund_amount: number
   settled_refund_amount?: number
   refund_decision?: 'pending' | 'approved' | 'rejected' | ''
+  active_refund_request_audit_id?: number
   refund_rejected_at?: string | null
   refund_reject_reason?: string | null
   refund_reason?: string

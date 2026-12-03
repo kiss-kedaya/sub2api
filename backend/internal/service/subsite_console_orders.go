@@ -290,6 +290,7 @@ func (s *SubsiteConsoleService) SubmitOwnerOrderRefundRequest(
 	fallbackOrder.RefundDecision = "pending"
 	fallbackOrder.RefundRejectedAt = nil
 	fallbackOrder.RefundRejectReason = nil
+	fallbackOrder.ActiveRequestAuditID = outcome.RequestAuditID
 	sanitizeSubsiteOrderSummaryForOwner(&fallbackOrder)
 	return &SubsiteOrderRefundRequestResult{
 		Order:            fallbackOrder,

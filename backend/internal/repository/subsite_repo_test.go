@@ -1882,10 +1882,10 @@ func TestSubsiteRepo_ListSubsitePaymentOrders_FiltersAndCommissionReversal(t *te
 		WithArgs(int64(9), service.SubsiteLedgerSourceRefundReversal, pq.Array([]int64{501})).
 		WillReturnRows(sqlmock.NewRows([]string{"order_id", "reversed"}).AddRow(int64(501), 12.5))
 
-	mock.ExpectQuery(`(?s)SELECT order_id, action, detail, created_at\s+FROM payment_audit_logs`).
+	mock.ExpectQuery(`(?s)SELECT id, order_id, action, detail, created_at\s+FROM payment_audit_logs`).
 		WithArgs(pq.Array([]string{"501"})).
-		WillReturnRows(sqlmock.NewRows([]string{"order_id", "action", "detail", "created_at"}).
-			AddRow("501", "REFUND_SUCCESS", `{"refundAmount":40}`, now))
+		WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail", "created_at"}).
+			AddRow(int64(7001), "501", "REFUND_SUCCESS", `{"refundAmount":40}`, now))
 
 	items, page, err := repo.ListSubsitePaymentOrders(ctx, 9, service.SubsiteOrderFilter{
 		Status:           "partially_refunded",
@@ -1971,10 +1971,10 @@ func TestSubsiteRepo_GetSubsitePaymentOrderByID_TenantIsolationAndDetails(t *tes
 			WithArgs(int64(9), service.SubsiteLedgerSourceRefundReversal, int64(501)).
 			WillReturnRows(sqlmock.NewRows([]string{"reversed"}).AddRow(4.75))
 
-		mock.ExpectQuery(`(?s)SELECT order_id, action, detail, created_at\s+FROM payment_audit_logs`).
+		mock.ExpectQuery(`(?s)SELECT id, order_id, action, detail, created_at\s+FROM payment_audit_logs`).
 			WithArgs(pq.Array([]string{"501"})).
-			WillReturnRows(sqlmock.NewRows([]string{"order_id", "action", "detail", "created_at"}).
-				AddRow("501", "REFUND_REJECTED", `{"reason":"not eligible"}`, now))
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail", "created_at"}).
+				AddRow(int64(7002), "501", "REFUND_REJECTED", `{"reason":"not eligible"}`, now))
 
 		got, err := repo.GetSubsitePaymentOrderByID(ctx, 9, 10, 501)
 		require.NoError(t, err)

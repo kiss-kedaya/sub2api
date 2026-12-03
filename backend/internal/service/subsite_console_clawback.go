@@ -79,6 +79,7 @@ type SubsiteBalanceClawbackResult struct {
 	DeductedAmount          float64 `json:"deducted_amount"`
 	BeforeBalance           float64 `json:"before_balance"`
 	AfterBalance            float64 `json:"after_balance"`
+	TargetSpendableBalance  float64 `json:"-"`
 	DebtOffset              float64 `json:"debt_offset"`
 	OwnerRefunded           float64 `json:"owner_refunded"`
 	OwnerNetFundedRemaining float64 `json:"owner_net_funded_remaining"`
@@ -253,18 +254,35 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 
 	// Sync target legacy balance cache:
 	// - In merge-settlement mode, do NOT invalidate billing:balance:{uid} (which
-	//   could resurrect unsettled queued charges); instead apply an idempotent
-	//   per-clawback relative deduction guarded by eventID so both the initial
-	//   commit and any crash-recovery replay apply the debit at most once.
+	//   could resurrect unsettled queued charges) and do NOT apply relative
+	//   deductions (which could double-deduct across cache fills or replays).
+	//   Instead publish the target user's current authoritative spendable balance
+	//   monotonically via SetBalanceCacheAtMost on both initial commit and replay.
 	// - Outside merge-settlement mode, idempotent invalidation is always safe on
 	//   both initial commit and replay.
-	if !res.IdempotentReplay || (s.billingCache != nil && (!s.billingCache.mergeSettlementEnabled() || s.billingCache.supportsIdempotentBalanceDeduct())) {
-		syncCommittedLiveBalanceAdjustment(
-			s.billingCache,
-			targetUserID,
-			fmt.Sprintf("subsite_clawback:%d:target:%s", subsite.ID, idempKey),
-			-res.DeductedAmount,
-		)
+	if s.billingCache != nil {
+		targetEventID := fmt.Sprintf("subsite_clawback:%d:target:%s", subsite.ID, idempKey)
+		if s.billingCache.mergeSettlementEnabled() {
+			targetSpendable := res.TargetSpendableBalance
+			if targetSpendable < 0 {
+				targetSpendable = 0
+			}
+			syncCommittedLiveBalanceAdjustmentWith(
+				func(syncCtx context.Context) error {
+					return s.billingCache.SetBalanceCacheAtMost(syncCtx, targetUserID, targetSpendable)
+				},
+				targetUserID,
+				targetEventID,
+				-res.DeductedAmount,
+			)
+		} else {
+			syncCommittedLiveBalanceAdjustment(
+				s.billingCache,
+				targetUserID,
+				targetEventID,
+				-res.DeductedAmount,
+			)
+		}
 	}
 	if res.OwnerRefunded > 0 {
 		syncCommittedLiveBalanceAdjustment(

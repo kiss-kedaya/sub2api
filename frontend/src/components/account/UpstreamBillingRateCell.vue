@@ -69,6 +69,7 @@
       {{ statusLabel }}
     </span>
     <UButton
+      v-if="!readOnly"
       color="neutral"
       variant="ghost"
       size="xs"
@@ -98,8 +99,10 @@ const props = withDefaults(defineProps<{
   now: number
   probing?: boolean
   globalProbeEnabled?: boolean
+  readOnly?: boolean
 }>(), {
-  globalProbeEnabled: true
+  globalProbeEnabled: true,
+  readOnly: false
 })
 
 defineEmits<{

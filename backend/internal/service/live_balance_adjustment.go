@@ -261,7 +261,7 @@ func syncCommittedLiveBalanceAdjustment(cache *BillingCacheService, userID int64
 	if cache.mergeSettlementEnabled() && delta < 0 {
 		syncCommittedLiveBalanceAdjustmentWith(
 			func(ctx context.Context) error {
-				return cache.DeductBalanceCacheOnce(ctx, userID, eventID, -delta)
+				return cache.DeductBalanceCache(ctx, userID, -delta)
 			},
 			userID,
 			eventID,

@@ -147,12 +147,12 @@ export const adminPaymentAPI = {
   },
 
   /** Process a refund */
-  refundOrder(id: number, data: { amount: number; reason: string; deduct_balance?: boolean; force?: boolean }) {
+  refundOrder(id: number, data: { amount: number; reason: string; deduct_balance?: boolean; force?: boolean; expected_request_audit_id?: number }) {
     return apiClient.post<RefundResult>(`/admin/payment/orders/${id}/refund`, data)
   },
 
   /** Reject a pending refund request */
-  rejectRefund(id: number, data: { reason: string }) {
+  rejectRefund(id: number, data: { reason: string; expected_request_audit_id?: number }) {
     return apiClient.post<RejectRefundResult>(`/admin/payment/orders/${id}/refund/reject`, data)
   },
 

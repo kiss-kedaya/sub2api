@@ -25,6 +25,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"401_channels_subsite_id.sql",
 		"402_subsite_offline_clawbacks.sql",
 		"404_channels_subsite_id_validate_fk.sql",
+		"405_channels_subsite_id_reconcile.sql",
 	}
 
 	for _, name := range txFiles {
@@ -36,9 +37,9 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 			require.NotEqual(t, -1, lockIdx, "%s must declare SET LOCAL lock_timeout = '5s';", name)
 			require.NotContains(t, strings.ToUpper(sql), "CONCURRENTLY", "%s is transactional and must not use CONCURRENTLY", name)
 
-			firstDDL := firstDDLOffset(strings.ToUpper(sql))
-			require.NotEqual(t, -1, firstDDL, "%s must contain DDL", name)
-			require.Less(t, lockIdx, firstDDL, "%s must set lock_timeout before DDL", name)
+			firstStmt := firstDDLOrDMLOffset(strings.ToUpper(sql))
+			require.NotEqual(t, -1, firstStmt, "%s must contain DDL or DML", name)
+			require.Less(t, lockIdx, firstStmt, "%s must set lock_timeout before DDL/DML", name)
 		})
 	}
 
@@ -256,14 +257,15 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
 	})
 
-	t.Run("401_403_404_channels_subsite_id_split", func(t *testing.T) {
+	t.Run("401_403_404_405_channels_subsite_id_split", func(t *testing.T) {
 		raw401, err := FS.ReadFile("401_channels_subsite_id.sql")
 		require.NoError(t, err)
 		sql401 := strings.Join(strings.Fields(string(raw401)), " ")
 		upper401 := strings.ToUpper(sql401)
 		require.Contains(t, sql401, "ADD COLUMN IF NOT EXISTS subsite_id BIGINT NULL;")
 		require.Contains(t, sql401, "ADD CONSTRAINT fk_channels_subsite_id FOREIGN KEY (subsite_id) REFERENCES subsites(id) ON DELETE RESTRICT NOT VALID;")
-		require.Contains(t, sql401, "DELETE FROM channel_groups cg USING channels c, groups g")
+		require.NotContains(t, upper401, "DELETE FROM", "401 must not run cross-table reconciliation DML while holding ACCESS EXCLUSIVE on channels")
+		require.NotContains(t, upper401, "UPDATE ", "401 must not run cross-table reconciliation DML while holding ACCESS EXCLUSIVE on channels")
 		require.NotContains(t, upper401, "CREATE INDEX", "401 must not build blocking indexes")
 		require.NotContains(t, upper401, "CREATE UNIQUE INDEX", "401 must not build blocking unique indexes")
 		require.NotContains(t, upper401, "DROP INDEX", "401 must not drop indexes while holding ACCESS EXCLUSIVE")
@@ -287,6 +289,16 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		sql404 := strings.Join(strings.Fields(string(raw404)), " ")
 		require.Contains(t, sql404, "SET LOCAL lock_timeout = '5s';")
 		require.Contains(t, sql404, "ALTER TABLE channels VALIDATE CONSTRAINT fk_channels_subsite_id;")
+
+		raw405, err := FS.ReadFile("405_channels_subsite_id_reconcile.sql")
+		require.NoError(t, err)
+		sql405 := strings.Join(strings.Fields(string(raw405)), " ")
+		upper405 := strings.ToUpper(sql405)
+		require.Contains(t, sql405, "SET LOCAL lock_timeout = '5s';")
+		require.Contains(t, sql405, "DELETE FROM channel_groups cg USING channels c, groups g")
+		require.Contains(t, sql405, "UPDATE channel_account_stats_pricing_rules r")
+		require.NotContains(t, upper405, "ALTER TABLE")
+		require.NotContains(t, upper405, "CONCURRENTLY")
 	})
 
 	t.Run("402_subsite_offline_clawbacks", func(t *testing.T) {
@@ -303,7 +315,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		}
 	})
 
-	t.Run("400_to_404_unique_numeric_prefixes", func(t *testing.T) {
+	t.Run("400_to_405_unique_numeric_prefixes", func(t *testing.T) {
 		entries, err := FS.ReadDir(".")
 		require.NoError(t, err)
 		seen := make(map[string]string)
@@ -326,12 +338,13 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Equal(t, "402_subsite_offline_clawbacks.sql", seen["402"])
 		require.Equal(t, "403_channels_subsite_id_indexes_notx.sql", seen["403"])
 		require.Equal(t, "404_channels_subsite_id_validate_fk.sql", seen["404"])
+		require.Equal(t, "405_channels_subsite_id_reconcile.sql", seen["405"])
 	})
 }
 
-func firstDDLOffset(upperSQL string) int {
+func firstDDLOrDMLOffset(upperSQL string) int {
 	best := -1
-	for _, kw := range []string{"CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX"} {
+	for _, kw := range []string{"CREATE TABLE", "ALTER TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX", "DELETE FROM", "UPDATE "} {
 		if idx := strings.Index(upperSQL, kw); idx != -1 && (best == -1 || idx < best) {
 			best = idx
 		}

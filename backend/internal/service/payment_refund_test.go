@@ -2613,3 +2613,296 @@ func TestPaymentRefund_RejectBlockedByUnresolvedAmbiguousGatewayAttempt(t *testi
 	require.Error(t, err)
 	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 }
+
+func TestPaymentRefund_SubmitSubsiteRefundRequestBlockedByUnresolvedGatewayAttempt(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("sub-req-ambig@example.com").
+		SetPasswordHash("hash").
+		SetUsername("sub-req-ambig").
+		SetSubsiteID(7).
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-sub-req-ambig").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("SUB-REQ-AMBIG-1").
+		SetOutTradeNo("sub2_sub_req_ambig_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_sub_req_ambig_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	prov := &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{
+			nil,
+			{Status: payment.ProviderStatusFailed},
+		},
+		errs: []error{
+			errors.New("context deadline exceeded after send"),
+			nil,
+		},
+	}
+	restore := replacePaymentProviderFactoryForTest(t, prov)
+	defer restore()
+
+	svc := &PaymentService{
+		entClient:    client,
+		userRepo:     &m3AvailableBalanceUserRepo{transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client}},
+		loadBalancer: &captureLoadBalancer{},
+	}
+
+	// 1. Standalone admin refund hits an ambiguous transport error; local rollback
+	//    restores COMPLETED, leaving an unresolved REFUND_ATTEMPT audit row.
+	p1, early, err := svc.PrepareRefund(ctx, order.ID, 40, "standalone ambig", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res1, err := svc.ExecuteRefund(ctx, p1)
+	require.NoError(t, err)
+	require.False(t, res1.Success)
+
+	afterAmbig, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, afterAmbig.Status)
+
+	// 2. Replacement subsite refund request MUST be blocked with 409 REFUND_UNRESOLVED_GATEWAY_ATTEMPT!
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "replacement request", "key-ambig-rep-1")
+	require.Error(t, err)
+	require.Equal(t, "REFUND_UNRESOLVED_GATEWAY_ATTEMPT", infraerrors.Reason(err))
+
+	stillCompleted, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, stillCompleted.Status)
+	reqCount, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REQUESTED")).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, reqCount)
+
+	// 3. Reconcile the unresolved attempt: provider confirms FAILED (providerFailed=true).
+	p2, early, err := svc.PrepareRefund(ctx, order.ID, 40, "retry ambig", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res2, err := svc.ExecuteRefund(ctx, p2)
+	require.NoError(t, err)
+	require.False(t, res2.Success)
+	require.Len(t, prov.requests, 2)
+	require.Equal(t, prov.requests[0].IdempotencyKey, prov.requests[1].IdempotencyKey)
+
+	// 4. Clean rollback with confirmed provider failure MUST allow a new subsite refund request!
+	outOK, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "fresh request after confirmed failure", "key-ambig-rep-2")
+	require.NoError(t, err)
+	require.False(t, outOK.IdempotentReplay)
+	require.Equal(t, OrderStatusRefundRequested, outOK.Order.Status)
+	require.Greater(t, outOK.RequestAuditID, int64(0))
+
+	// 5. Unconsumed REFUND_ROLLBACK_FAILED marker on a COMPLETED order also blocks new requests.
+	order2, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(80).
+		SetPayAmount(80).
+		SetFeeRate(0).
+		SetRechargeCode("SUB-REQ-RB-1").
+		SetOutTradeNo("sub2_sub_req_rb_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_sub_req_rb_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(order2.ID, 10)).
+		SetAction("REFUND_ROLLBACK_FAILED_1").
+		SetDetail(`{"attemptID":"rf-rb-1","refundAmount":20,"gatewayAmount":20,"balanceDeducted":20}`).
+		SetOperator("admin").
+		Save(ctx)
+	require.NoError(t, err)
+
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order2.ID, 20, "blocked by rollback marker", "key-rb-1")
+	require.Error(t, err)
+	require.Equal(t, "REFUND_UNRESOLVED_GATEWAY_ATTEMPT", infraerrors.Reason(err))
+}
+
+func TestPaymentRefund_ExpectedRequestAuditIDBinding(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("exp-audit-bind@example.com").
+		SetPasswordHash("hash").
+		SetUsername("exp-audit-bind").
+		SetSubsiteID(7).
+		SetBalance(200).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-exp-audit").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("EXP-AUDIT-1").
+		SetOutTradeNo("sub2_exp_audit_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_exp_audit_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	prov := &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{
+			{Status: payment.ProviderStatusSuccess, RefundID: "re_exp_B"},
+			{Status: payment.ProviderStatusSuccess, RefundID: "re_exp_standalone"},
+		},
+	}
+	restore := replacePaymentProviderFactoryForTest(t, prov)
+	defer restore()
+
+	svc := &PaymentService{
+		entClient:    client,
+		userRepo:     &m3AvailableBalanceUserRepo{transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client}},
+		loadBalancer: &captureLoadBalancer{},
+	}
+
+	// 1. Submit request A ($30) and verify OrderRefundMeta exposes active_refund_request_audit_id == auditA.
+	outA, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "same reason", "key-exp-A")
+	require.NoError(t, err)
+	require.Greater(t, outA.RequestAuditID, int64(0))
+	auditA := outA.RequestAuditID
+
+	metaMapA, err := svc.GetOrdersRefundMeta(ctx, []*dbent.PaymentOrder{outA.Order})
+	require.NoError(t, err)
+	require.Equal(t, auditA, metaMapA[order.ID].ActiveRequestAuditID)
+
+	// 2. Reject request A using its exact audit ID, then submit replacement request B with identical amount & reason.
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "reject A cleanly", 1, auditA)
+	require.NoError(t, err)
+
+	afterRejA, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	metaMapAfterRej, err := svc.GetOrdersRefundMeta(ctx, []*dbent.PaymentOrder{afterRejA})
+	require.NoError(t, err)
+	require.Zero(t, metaMapAfterRej[order.ID].ActiveRequestAuditID, "non-pending order must not expose active_refund_request_audit_id")
+
+	// Stale expected_request_audit_id when order is COMPLETED (no longer REFUND_REQUESTED) -> 409 REFUND_REQUEST_CHANGED.
+	_, _, err = svc.PrepareRefund(ctx, order.ID, 30, "stale approve on completed", false, true, auditA)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_REQUEST_CHANGED", infraerrors.Reason(err))
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "stale reject on completed", 1, auditA)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_REQUEST_CHANGED", infraerrors.Reason(err))
+
+	outB, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "same reason", "key-exp-B")
+	require.NoError(t, err)
+	auditB := outB.RequestAuditID
+	require.Greater(t, auditB, auditA)
+
+	// 3. Stale approval & rejection dialogs targeting replaced request A MUST fail with 409 REFUND_REQUEST_CHANGED!
+	_, _, err = svc.PrepareRefund(ctx, order.ID, 30, "stale approve A", false, true, auditA)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_REQUEST_CHANGED", infraerrors.Reason(err))
+
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "stale reject A", 1, auditA)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_REQUEST_CHANGED", infraerrors.Reason(err))
+
+	// Negative expected audit ID is rejected with 400 INVALID_REQUEST.
+	_, _, err = svc.PrepareRefund(ctx, order.ID, 30, "negative audit", false, true, -1)
+	require.Error(t, err)
+	require.Equal(t, "INVALID_REQUEST", infraerrors.Reason(err))
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "negative audit", 1, -1)
+	require.Error(t, err)
+	require.Equal(t, "INVALID_REQUEST", infraerrors.Reason(err))
+
+	// 4. Targeting active request B succeeds end-to-end!
+	planB, early, err := svc.PrepareRefund(ctx, order.ID, 30, "approve active B", false, true, auditB)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	require.Equal(t, auditB, planB.ActiveRequestAuditID)
+	require.Equal(t, auditB, planB.ExpectedRequestAuditID)
+	require.True(t, planB.RequireRequestAuditMatch)
+
+	execB, err := svc.ExecuteRefund(ctx, planB)
+	require.NoError(t, err)
+	require.True(t, execB.Success)
+
+	// 5. Standalone admin refund on PARTIALLY_REFUNDED with expected_request_audit_id == 0 still works!
+	planStandalone, early, err := svc.PrepareRefund(ctx, order.ID, 20, "standalone partial", false, true, 0)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	execStandalone, err := svc.ExecuteRefund(ctx, planStandalone)
+	require.NoError(t, err)
+	require.True(t, execStandalone.Success)
+
+	// 6. Mid-flight replacement between PrepareRefund(..., auditC) and ExecuteRefund returns 409 REFUND_REQUEST_CHANGED.
+	outC, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 20, "req C", "key-exp-C")
+	require.NoError(t, err)
+	planC, early, err := svc.PrepareRefund(ctx, order.ID, 20, "approve C", false, false, outC.RequestAuditID)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "reject C before exec", 1, outC.RequestAuditID)
+	require.NoError(t, err)
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 20, "req C", "key-exp-D")
+	require.NoError(t, err)
+
+	_, err = svc.ExecuteRefund(ctx, planC)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_REQUEST_CHANGED", infraerrors.Reason(err))
+}

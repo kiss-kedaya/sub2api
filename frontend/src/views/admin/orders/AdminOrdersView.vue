@@ -404,7 +404,13 @@ async function handleRejectRefund() {
   rejectSubmitting.value = true
   try {
     const orderID = rejectTargetOrder.value.id
-    await stepUp.run(() => adminPaymentAPI.rejectRefund(orderID, { reason }))
+    const expectedAuditID = rejectTargetOrder.value.active_refund_request_audit_id
+    await stepUp.run(() =>
+      adminPaymentAPI.rejectRefund(orderID, {
+        reason,
+        ...(expectedAuditID && expectedAuditID > 0 ? { expected_request_audit_id: expectedAuditID } : {}),
+      }),
+    )
     appStore.showSuccess(t('payment.admin.rejectRefundSuccess'))
     closeRejectRefundDialog()
     await loadOrders()
@@ -433,7 +439,19 @@ async function handleRefund(data: { amount: number; reason: string; deduct_balan
   refundSubmitting.value = true
   try {
     const orderID = selectedOrder.value.id
-    const res = await stepUp.run(() => adminPaymentAPI.refundOrder(orderID, { amount: data.amount, reason: data.reason, deduct_balance: data.deduct_balance, force: data.force }))
+    const expectedAuditID =
+      selectedOrder.value.status === 'REFUND_REQUESTED'
+        ? selectedOrder.value.active_refund_request_audit_id
+        : undefined
+    const res = await stepUp.run(() =>
+      adminPaymentAPI.refundOrder(orderID, {
+        amount: data.amount,
+        reason: data.reason,
+        deduct_balance: data.deduct_balance,
+        force: data.force,
+        ...(expectedAuditID && expectedAuditID > 0 ? { expected_request_audit_id: expectedAuditID } : {}),
+      }),
+    )
     if (res.data.success) {
       appStore.showSuccess(t('payment.admin.refundSuccess'))
       closeRefundDialog()

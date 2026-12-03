@@ -156,6 +156,7 @@ func (r *m3OrdersSubsiteRepo) GetSubsitePaymentOrderByID(ctx context.Context, su
 		RefundDecision:            meta.RefundDecision,
 		RefundRejectedAt:          meta.RefundRejectedAt,
 		RefundRejectReason:        meta.RefundRejectReason,
+		ActiveRequestAuditID:      meta.ActiveRequestAuditID,
 		RefundReason:              o.RefundReason,
 		RefundAt:                  o.RefundAt,
 		ForceRefund:               o.ForceRefund,
@@ -358,6 +359,7 @@ func (r *m3OrdersSubsiteRepo) ClawbackUserBalanceAtomic(ctx context.Context, inp
 		dedF, _ := rec.Amount.Float64()
 		debtF, _ := rec.DebtOffset.Float64()
 		ownerRefF, _ := rec.OwnerRefunded.Float64()
+		targetSpendF, _ := avail.Float64()
 		netF, _ := netFunded.Float64()
 		maxRemF, _ := maxRem.Float64()
 		return &SubsiteBalanceClawbackResult{
@@ -365,6 +367,7 @@ func (r *m3OrdersSubsiteRepo) ClawbackUserBalanceAtomic(ctx context.Context, inp
 			DeductedAmount:          dedF,
 			BeforeBalance:           u.Balance,
 			AfterBalance:            u.Balance,
+			TargetSpendableBalance:  targetSpendF,
 			DebtOffset:              debtF,
 			OwnerRefunded:           ownerRefF,
 			OwnerNetFundedRemaining: netF,
@@ -422,10 +425,15 @@ func (r *m3OrdersSubsiteRepo) ClawbackUserBalanceAtomic(ctx context.Context, inp
 	}
 
 	afterBal := targetBal.Sub(reqAmt).Truncate(8)
+	targetSpend := afterBal.Sub(r.unsettledByUser[input.TargetUserID]).Truncate(8)
+	if targetSpend.IsNegative() {
+		targetSpend = decimal.Zero
+	}
 	netRem := netFunded.Sub(reqAmt).Truncate(8)
 	maxRem := maxDed.Sub(reqAmt).Truncate(8)
 	beforeF, _ := targetBal.Float64()
 	afterF, _ := afterBal.Float64()
+	targetSpendF, _ := targetSpend.Float64()
 	netRemF, _ := netRem.Float64()
 	maxRemF, _ := maxRem.Float64()
 	return &SubsiteBalanceClawbackResult{
@@ -433,6 +441,7 @@ func (r *m3OrdersSubsiteRepo) ClawbackUserBalanceAtomic(ctx context.Context, inp
 		DeductedAmount:          dedF,
 		BeforeBalance:           beforeF,
 		AfterBalance:            afterF,
+		TargetSpendableBalance:  targetSpendF,
 		DebtOffset:              debtOffF,
 		OwnerRefunded:           ownerRefF,
 		OwnerNetFundedRemaining: netRemF,
@@ -1037,7 +1046,11 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	}, "198.51.100.11")
 	require.Equal(t, "CLAWBACK_EXCEEDS_MAX_DEDUCTIBLE", infraerrors.Reason(err))
 
-	// Clawback 15 -> debt_offset=5, owner_refunded=10; target 50->35, owner 200->210.
+	// Seed stale pre-clawback legacy balance cache ($40 = $50 balance - $10 unsettled)
+	// before clawback so we verify SetUserBalanceIfLower monotonically lowers it to $25.
+	require.NoError(t, h.billingCache.SetUserBalance(ctx, h.customer.ID, 40.0))
+
+	// Clawback 15 -> debt_offset=5, owner_refunded=10; target 50->35 (spendable 40->25), owner 200->210.
 	res1, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         15,
 		Reason:         "wrong transfer",
@@ -1048,12 +1061,13 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.InDelta(t, 15.0, res1.DeductedAmount, 1e-9)
 	require.InDelta(t, 50.0, res1.BeforeBalance, 1e-9)
 	require.InDelta(t, 35.0, res1.AfterBalance, 1e-9)
+	require.InDelta(t, 25.0, res1.TargetSpendableBalance, 1e-9)
 	require.InDelta(t, 5.0, res1.DebtOffset, 1e-9)
 	require.InDelta(t, 10.0, res1.OwnerRefunded, 1e-9)
 	require.InDelta(t, 20.0, res1.OwnerNetFundedRemaining, 1e-9)
 	require.InDelta(t, 20.0, res1.MaxDeductibleRemaining, 1e-9)
 
-	// Verify DB balances, billing cache relative deduct + owner invalidation, auth invalidation, audit log.
+	// Verify DB balances, monotonic billing cache lowering + owner invalidation, auth invalidation, audit log.
 	custAfter, err := h.client.User.Get(ctx, h.customer.ID)
 	require.NoError(t, err)
 	require.InDelta(t, 35.0, custAfter.Balance, 1e-9)
@@ -1061,16 +1075,20 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.NoError(t, err)
 	require.InDelta(t, 210.0, ownerAfter.Balance, 1e-9)
 
-	require.Equal(t, 1, h.billingCache.deductCalls)
-	require.Equal(t, h.customer.ID, h.billingCache.deductUserID)
-	require.InDelta(t, 15.0, h.billingCache.deductAmount, 1e-9)
+	require.Zero(t, h.billingCache.deductCalls, "merge-settlement clawback must use monotonic SetUserBalanceIfLower instead of relative deduct")
+	require.Equal(t, 1, h.billingCache.setLowerCalls)
+	require.Equal(t, h.customer.ID, h.billingCache.setLowerUserID)
+	require.InDelta(t, 25.0, h.billingCache.setLowerBalance, 1e-9)
+	cachedBal, err := h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 25.0, cachedBal, 1e-9, "fresh commit must lower stale $40 cache to spendable $25")
 	require.Equal(t, 1, h.billingCache.invalidateCalls)
 	require.Contains(t, h.authInvalidator.invalidatedUserIDs, h.customer.ID)
 	require.Len(t, h.subRepo.auditLogs, 1)
 	require.Equal(t, "user_balance_clawback", h.subRepo.auditLogs[0].Action)
 
-	// Idempotent replay does NOT double-deduct relative cache, but safely re-runs idempotent
-	// owner balance cache + auth cache invalidations to heal any interrupted post-commit sync.
+	// Scenario 2 (post-commit cache already at $25): idempotent replay must NOT double-deduct (stays $25),
+	// and safely re-runs idempotent owner balance cache + auth cache invalidations.
 	replay, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         15,
 		Reason:         "wrong transfer",
@@ -1078,16 +1096,49 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	}, "198.51.100.11")
 	require.NoError(t, err)
 	require.True(t, replay.IdempotentReplay)
-	require.Equal(t, 1, h.billingCache.deductCalls)
+	require.InDelta(t, 25.0, replay.TargetSpendableBalance, 1e-9)
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 25.0, cachedBal, 1e-9, "post-commit cache fill/replay must stay at $25 without double deduction")
 	require.Equal(t, 2, h.billingCache.invalidateCalls, "owner balance cache invalidation is idempotent and runs on replay")
 	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID, "merge-settlement mode must never invalidate target legacy balance cache")
 	require.Len(t, h.subRepo.auditLogs, 1, "idempotent replay must not duplicate audit log")
 
-	// Crash-recovery replay in merge-settlement mode: if DB commits a clawback but initial
-	// cache sync fails before applying, replay MUST apply the target legacy debit exactly once
-	// without invalidating the target balance cache (which would resurrect unsettled charges).
+	// Scenario 3 (cache miss racing pre-commit fill): delete cache key, replay writes $25 so a lagging
+	// pre-commit SetUserBalanceIfAbsent($50) cannot overwrite it!
 	h.billingCache.mu.Lock()
-	h.billingCache.deductErr = fmt.Errorf("simulated post-commit redis outage")
+	delete(h.billingCache.cachedBalances, h.customer.ID)
+	h.billingCache.mu.Unlock()
+	_, err = h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         15,
+		Reason:         "wrong transfer",
+		IdempotencyKey: "bal-cb-1",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	require.NoError(t, h.billingCache.SetUserBalanceIfAbsent(ctx, h.customer.ID, 50.0))
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 25.0, cachedBal, 1e-9, "SetUserBalanceIfLower on cache miss must block stale SetUserBalanceIfAbsent($50)")
+
+	// Scenario 4 (post-commit usage drops cache lower to $15): replay with TargetSpendableBalance=$25
+	// MUST NOT resurrect $15 back to $25!
+	require.NoError(t, h.billingCache.SetUserBalance(ctx, h.customer.ID, 15.0))
+	_, err = h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         15,
+		Reason:         "wrong transfer",
+		IdempotencyKey: "bal-cb-1",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 15.0, cachedBal, 1e-9, "monotonic lowering must never resurrect lower post-commit usage balance")
+
+	// Scenario 5 (crash-recovery replay in merge-settlement mode): if DB commits a clawback ($5 ->
+	// users.balance 35->30, spendable 25->20) while Redis is down and cache holds stale $25,
+	// replay after Redis recovery lowers cache to $20 cleanly without invalidating!
+	require.NoError(t, h.billingCache.SetUserBalance(ctx, h.customer.ID, 25.0))
+	h.billingCache.mu.Lock()
+	h.billingCache.setLowerErr = fmt.Errorf("simulated post-commit redis outage")
 	h.billingCache.mu.Unlock()
 	crashRes, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         5,
@@ -1096,12 +1147,15 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	}, "198.51.100.11")
 	require.NoError(t, err)
 	require.False(t, crashRes.IdempotentReplay)
-	require.Equal(t, 1, h.billingCache.deductCalls, "failed initial sync did not apply legacy debit yet")
+	require.InDelta(t, 20.0, crashRes.TargetSpendableBalance, 1e-9)
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 25.0, cachedBal, 1e-9, "failed initial sync left stale $25 in cache")
 	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID)
 
-	// Redis recovers; client retries the same idempotency key -> target debit applies once.
+	// Redis recovers; client retries the same idempotency key -> cache lowers $25 -> $20!
 	h.billingCache.mu.Lock()
-	h.billingCache.deductErr = nil
+	h.billingCache.setLowerErr = nil
 	h.billingCache.mu.Unlock()
 	crashReplay1, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         5,
@@ -1110,12 +1164,12 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	}, "198.51.100.11")
 	require.NoError(t, err)
 	require.True(t, crashReplay1.IdempotentReplay)
-	require.Equal(t, 2, h.billingCache.deductCalls, "replay must recover missed target legacy cache debit")
-	require.Equal(t, h.customer.ID, h.billingCache.deductUserID)
-	require.InDelta(t, 5.0, h.billingCache.deductAmount, 1e-9)
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 20.0, cachedBal, 1e-9, "replay must recover missed monotonic target balance sync")
 	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID, "merge-settlement replay must not invalidate target cache")
 
-	// Second replay after recovery must NOT double-deduct.
+	// Second replay after recovery remains idempotent at $20.
 	crashReplay2, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         5,
 		Reason:         "crash before cache sync",
@@ -1123,9 +1177,33 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	}, "198.51.100.11")
 	require.NoError(t, err)
 	require.True(t, crashReplay2.IdempotentReplay)
-	require.Equal(t, 2, h.billingCache.deductCalls, "subsequent replay must remain idempotent")
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 20.0, cachedBal, 1e-9)
 
-	// With BalanceMergeSettlementEnabled=false, replay also re-invalidates target legacy balance cache safely.
+	// Scenario 6 (replay 48h later after +$100 top-up): DB balance is $130 (spendable $120) and cache
+	// is $120 -> replaying old idempotency key computes current TargetSpendableBalance=$120 and NEVER
+	// lowers $120 back to $20 or double-deducts!
+	_, err = h.client.User.UpdateOneID(h.customer.ID).AddBalance(100).Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, h.billingCache.SetUserBalance(ctx, h.customer.ID, 120.0))
+	topupReplay, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         5,
+		Reason:         "crash before cache sync",
+		IdempotencyKey: "bal-cb-crash",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	require.True(t, topupReplay.IdempotentReplay)
+	require.InDelta(t, 120.0, topupReplay.TargetSpendableBalance, 1e-9)
+	cachedBal, err = h.billingCache.GetUserBalance(ctx, h.customer.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 120.0, cachedBal, 1e-9, "replay after top-up must never clobber new balance or double-deduct")
+
+	// Restore customer balance back to 30 before concurrent race below.
+	_, err = h.client.User.UpdateOneID(h.customer.ID).AddBalance(-100).Save(ctx)
+	require.NoError(t, err)
+
+	// With BalanceMergeSettlementEnabled=false, replay invalidates both target and owner caches safely.
 	legacyCacheStub := &liveBalanceAdjustmentCacheStub{}
 	legacyBillingCfg := &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: false}}
 	legacyConsoleSvc := NewSubsiteConsoleService(
@@ -1144,6 +1222,7 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.NoError(t, err)
 	require.True(t, legacyReplay.IdempotentReplay)
 	require.Zero(t, legacyCacheStub.deductCalls)
+	require.Zero(t, legacyCacheStub.setLowerCalls)
 	require.Equal(t, 2, legacyCacheStub.invalidateCalls, "legacy mode replay invalidates both target and owner balance caches")
 
 	// Concurrent clawback race on remaining 20: two concurrent calls of 15 -> only 1 succeeds!

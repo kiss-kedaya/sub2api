@@ -290,7 +290,7 @@ type refundPrepareSnapshot struct {
 // refund request audit, and rollback marker inside ONE consistent REPEATABLE READ
 // read-only transaction so request A's order row can never be paired with a
 // replacement request B's audit ID.
-func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid int64) (*refundPrepareSnapshot, error) {
+func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid, expectedRequestAuditID int64) (*refundPrepareSnapshot, error) {
 	tx, err := s.entClient.BeginTx(ctx, &stdsql.TxOptions{
 		Isolation: stdsql.LevelRepeatableRead,
 		ReadOnly:  true,
@@ -308,6 +308,9 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid int6
 			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 		}
 		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to load order for refund").WithCause(err)
+	}
+	if expectedRequestAuditID > 0 && o.Status != OrderStatusRefundRequested {
+		return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed or is no longer pending")
 	}
 	ok := []string{OrderStatusCompleted, OrderStatusPartiallyRefunded, OrderStatusRefundRequested, OrderStatusRefundFailed}
 	if !psSliceContains(ok, o.Status) {
@@ -338,6 +341,9 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid int6
 		if reqErr != nil {
 			return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect active refund request").WithCause(reqErr)
 		}
+		if expectedRequestAuditID > 0 && (activeReq == nil || activeReq.AuditID != expectedRequestAuditID) {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed; refresh the order and review the latest request before approving")
+		}
 		if activeReq != nil {
 			if activeReq.PriorRefundedAmount > snap.PriorRefunded {
 				snap.PriorRefunded = activeReq.PriorRefundedAmount
@@ -366,8 +372,15 @@ func (s *PaymentService) loadRefundPrepareSnapshot(ctx context.Context, oid int6
 	return snap, nil
 }
 
-func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float64, reason string, force, deduct bool) (*RefundPlan, *RefundResult, error) {
-	snap, err := s.loadRefundPrepareSnapshot(ctx, oid)
+func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float64, reason string, force, deduct bool, expectedRequestAuditID ...int64) (*RefundPlan, *RefundResult, error) {
+	var expectedAuditID int64
+	if len(expectedRequestAuditID) > 0 {
+		expectedAuditID = expectedRequestAuditID[0]
+	}
+	if expectedAuditID < 0 {
+		return nil, nil, infraerrors.BadRequest("INVALID_REQUEST", "expected_request_audit_id must be non-negative")
+	}
+	snap, err := s.loadRefundPrepareSnapshot(ctx, oid, expectedAuditID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -422,6 +435,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		RefundAmount:             amt,
 		PriorRefundedAmount:      priorRefunded,
 		ActiveRequestAuditID:     activeRequestAuditID,
+		ExpectedRequestAuditID:   expectedAuditID,
 		RequireRequestAuditMatch: requireRequestAuditMatch,
 		GatewayAmount:            ga,
 		Reason:                   rr,
@@ -957,6 +971,9 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 			return fmt.Errorf("lock: %w", err)
 		}
 		if c == 0 {
+			if p.ExpectedRequestAuditID > 0 {
+				return infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request changed")
+			}
 			return infraerrors.Conflict("CONFLICT", "order status changed")
 		}
 		if p.RequireRequestAuditMatch {
@@ -969,6 +986,9 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 				currentAuditID = activeReq.AuditID
 			}
 			if currentAuditID != p.ActiveRequestAuditID {
+				if p.ExpectedRequestAuditID > 0 {
+					return infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request changed")
+				}
 				return infraerrors.Conflict("CONFLICT", "refund request changed")
 			}
 		}
@@ -2309,6 +2329,7 @@ func latestActiveRefundRequestAuditWithClient(ctx context.Context, client *dbent
 type SubsiteRefundRequestOutcome struct {
 	Order            *dbent.PaymentOrder
 	IdempotentReplay bool
+	RequestAuditID   int64
 }
 
 // SubmitSubsiteRefundRequest transitions an eligible subsite customer order into
@@ -2413,6 +2434,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 		return &SubsiteRefundRequestOutcome{
 			Order:            o,
 			IdempotentReplay: true,
+			RequestAuditID:   entry.ID,
 		}, nil
 	}
 
@@ -2421,6 +2443,29 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	}
 	if o.Status != OrderStatusCompleted && o.Status != OrderStatusPartiallyRefunded {
 		return nil, infraerrors.Conflict("REFUND_STATUS_NOT_ELIGIBLE", "order status is not eligible for refund request")
+	}
+
+	// Reject new refund requests while an earlier gateway attempt has an
+	// unresolved/ambiguous outcome or an unconsumed deduction rollback marker,
+	// so a replacement request can never reuse an earlier unresolved attempt.
+	unresolvedAttempt, hasUnresolvedAttempt, unresolvedErr := findUnresolvedRefundAttemptWithClient(txCtx, tx.Client(), orderID)
+	if unresolvedErr != nil {
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund attempt history").WithCause(unresolvedErr)
+	}
+	if hasUnresolvedAttempt {
+		msg := "an unresolved gateway refund attempt exists for this order; reconcile with the payment provider before submitting a new refund request"
+		if unresolvedAttempt.RefundAmount > 0 {
+			msg = fmt.Sprintf("an unresolved gateway refund attempt for %.2f exists for this order; reconcile with the payment provider before submitting a new refund request", unresolvedAttempt.RefundAmount)
+		}
+		return nil, infraerrors.Conflict("REFUND_UNRESOLVED_GATEWAY_ATTEMPT", msg)
+	}
+	if _, hasRollbackMarker, markerErr := s.activeRefundRollbackMarkerWithClient(txCtx, tx.Client(), orderID); markerErr != nil {
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund rollback state").WithCause(markerErr)
+	} else if hasRollbackMarker {
+		return nil, infraerrors.Conflict(
+			"REFUND_UNRESOLVED_GATEWAY_ATTEMPT",
+			"a previous refund attempt still holds an unconsumed deduction rollback marker; reconcile with the payment provider before submitting a new refund request",
+		)
 	}
 
 	settled, settledErr := s.settledRefundSummaryWithClient(txCtx, tx.Client(), orderID)
@@ -2480,13 +2525,14 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if err != nil {
 		return nil, fmt.Errorf("marshal refund request audit: %w", err)
 	}
-	if _, err := tx.PaymentAuditLog.Create().
+	createdAudit, err := tx.PaymentAuditLog.Create().
 		SetOrderID(strconv.FormatInt(orderID, 10)).
 		SetAction(action).
 		SetDetail(string(auditPayload)).
 		SetOperator(fmt.Sprintf("subsite_owner:%d", ownerUserID)).
 		SetCreatedAt(now).
-		Save(txCtx); err != nil {
+		Save(txCtx)
+	if err != nil {
 		return nil, fmt.Errorf("write refund request audit: %w", err)
 	}
 
@@ -2501,6 +2547,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	return &SubsiteRefundRequestOutcome{
 		Order:            updatedOrder,
 		IdempotentReplay: false,
+		RequestAuditID:   createdAudit.ID,
 	}, nil
 }
 
@@ -2515,12 +2562,19 @@ type RejectRefundResult struct {
 
 // RejectRefundRequest rejects a pending REFUND_REQUESTED order and restores its
 // prior COMPLETED or PARTIALLY_REFUNDED status and settled refund amount.
-func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, reason string, adminID int64) (*RejectRefundResult, error) {
+func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, reason string, adminID int64, expectedRequestAuditID ...int64) (*RejectRefundResult, error) {
 	if s == nil || s.entClient == nil {
 		return nil, ErrServiceUnavailable
 	}
 	if oid <= 0 {
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	var expectedAuditID int64
+	if len(expectedRequestAuditID) > 0 {
+		expectedAuditID = expectedRequestAuditID[0]
+	}
+	if expectedAuditID < 0 {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "expected_request_audit_id must be non-negative")
 	}
 	cleanReason := SanitizeSubsitePlainText(reason, 500)
 	if cleanReason == "" {
@@ -2547,6 +2601,9 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		return nil, fmt.Errorf("load order for reject: %w", err)
 	}
 	if o.Status != OrderStatusRefundRequested {
+		if expectedAuditID > 0 {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed or is no longer pending")
+		}
 		return nil, infraerrors.Conflict("CONFLICT", "order is not in REFUND_REQUESTED status")
 	}
 
@@ -2557,6 +2614,9 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 	activeReq, reqErr := latestActiveRefundRequestAuditWithClient(txCtx, tx.Client(), oid)
 	if reqErr != nil {
 		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect active refund request").WithCause(reqErr)
+	}
+	if expectedAuditID > 0 && (activeReq == nil || activeReq.AuditID != expectedAuditID) {
+		return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request has changed; refresh the order and review the latest request before rejecting")
 	}
 	unresolvedAttempt, hasUnresolvedAttempt, unresolvedErr := findUnresolvedRefundAttemptWithClient(txCtx, tx.Client(), oid)
 	if unresolvedErr != nil {
@@ -2616,6 +2676,9 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		return nil, fmt.Errorf("restore order on reject: %w", err)
 	}
 	if affected == 0 {
+		if expectedAuditID > 0 {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request changed")
+		}
 		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
 	}
 	// Verify the active request audit ID is still bound to the exact request
@@ -2629,6 +2692,9 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 		currentActiveAuditID = currentActiveReq.AuditID
 	}
 	if currentActiveAuditID != expectedActiveAuditID {
+		if expectedAuditID > 0 {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request changed")
+		}
 		return nil, infraerrors.Conflict("CONFLICT", "refund request changed")
 	}
 
@@ -2677,10 +2743,11 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 // PaymentOrderRefundMeta holds hydrated refund decision and settled total derived
 // from payment_audit_logs without altering payment_orders.
 type PaymentOrderRefundMeta struct {
-	SettledRefundAmount float64
-	RefundDecision      string
-	RefundRejectedAt    *time.Time
-	RefundRejectReason  *string
+	SettledRefundAmount  float64    `json:"settled_refund_amount"`
+	RefundDecision       string     `json:"refund_decision,omitempty"`
+	RefundRejectedAt     *time.Time `json:"refund_rejected_at,omitempty"`
+	RefundRejectReason   *string    `json:"refund_reject_reason,omitempty"`
+	ActiveRequestAuditID int64      `json:"active_refund_request_audit_id,omitempty"`
 }
 
 // BuildOrderRefundMetaFromAuditLogs computes PaymentOrderRefundMeta for a single order.
@@ -2702,12 +2769,13 @@ func BuildOrderRefundMetaFromAuditLogs(order *dbent.PaymentOrder, logs []*dbent.
 	})
 
 	var (
-		sumSettled         float64
-		maxCumulative      float64
-		activeRequestPrior float64
-		decision           string
-		rejectedAt         *time.Time
-		rejectReason       *string
+		sumSettled           float64
+		maxCumulative        float64
+		activeRequestPrior   float64
+		activeRequestAuditID int64
+		decision             string
+		rejectedAt           *time.Time
+		rejectReason         *string
 	)
 	for _, entry := range ordered {
 		switch {
@@ -2730,6 +2798,7 @@ func BuildOrderRefundMetaFromAuditLogs(order *dbent.PaymentOrder, logs []*dbent.
 		case isRefundActionFamily(entry.Action, "REFUND_REQUESTED"):
 			if decision == "" {
 				decision = "pending"
+				activeRequestAuditID = entry.ID
 				var detail struct {
 					PriorRefundedAmount float64 `json:"priorRefundedAmount"`
 				}
@@ -2769,18 +2838,22 @@ func BuildOrderRefundMetaFromAuditLogs(order *dbent.PaymentOrder, logs []*dbent.
 		decision = "pending"
 		rejectedAt = nil
 		rejectReason = nil
-	} else if decision == "" && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) {
-		decision = "approved"
+	} else {
+		activeRequestAuditID = 0
+		if decision == "" && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) {
+			decision = "approved"
+		}
 	}
 	if decision != "rejected" {
 		rejectedAt = nil
 		rejectReason = nil
 	}
 	return PaymentOrderRefundMeta{
-		SettledRefundAmount: settled,
-		RefundDecision:      decision,
-		RefundRejectedAt:    rejectedAt,
-		RefundRejectReason:  rejectReason,
+		SettledRefundAmount:  settled,
+		RefundDecision:       decision,
+		RefundRejectedAt:     rejectedAt,
+		RefundRejectReason:   rejectReason,
+		ActiveRequestAuditID: activeRequestAuditID,
 	}
 }
 

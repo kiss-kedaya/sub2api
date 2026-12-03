@@ -4438,7 +4438,7 @@ func (r *subsiteRepository) hydrateSubsiteOrderRefundMeta(ctx context.Context, o
 	}
 
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT order_id, action, detail, created_at
+		`SELECT id, order_id, action, detail, created_at
 		   FROM payment_audit_logs
 		  WHERE order_id = ANY($1)
 		    AND (
@@ -4457,15 +4457,17 @@ func (r *subsiteRepository) hydrateSubsiteOrderRefundMeta(ctx context.Context, o
 	sumSettled := make(map[int64]float64, len(orderIDs))
 	maxCumulative := make(map[int64]float64, len(orderIDs))
 	latestDecision := make(map[int64]string, len(orderIDs))
+	activeReqAuditIDMap := make(map[int64]int64, len(orderIDs))
 	rejectedAtMap := make(map[int64]time.Time, len(orderIDs))
 	rejectReasonMap := make(map[int64]string, len(orderIDs))
 
 	for rows.Next() {
 		var (
+			auditID                int64
 			oidStr, action, detail string
 			createdAt              time.Time
 		)
-		if scanErr := rows.Scan(&oidStr, &action, &detail, &createdAt); scanErr != nil {
+		if scanErr := rows.Scan(&auditID, &oidStr, &action, &detail, &createdAt); scanErr != nil {
 			return scanErr
 		}
 		oid, parseErr := strconv.ParseInt(strings.TrimSpace(oidStr), 10, 64)
@@ -4492,6 +4494,7 @@ func (r *subsiteRepository) hydrateSubsiteOrderRefundMeta(ctx context.Context, o
 		case action == "REFUND_REQUESTED" || strings.HasPrefix(action, "REFUND_REQUESTED_"):
 			if _, ok := latestDecision[oid]; !ok {
 				latestDecision[oid] = "pending"
+				activeReqAuditIDMap[oid] = auditID
 			}
 		case action == "REFUND_REJECTED" || strings.HasPrefix(action, "REFUND_REJECTED_"):
 			if _, ok := latestDecision[oid]; !ok {
@@ -4523,8 +4526,12 @@ func (r *subsiteRepository) hydrateSubsiteOrderRefundMeta(ctx context.Context, o
 		decision := latestDecision[oid]
 		if orders[i].Status == service.OrderStatusRefundRequested {
 			decision = "pending"
-		} else if decision == "" && (orders[i].Status == service.OrderStatusPartiallyRefunded || orders[i].Status == service.OrderStatusRefunded) {
-			decision = "approved"
+			orders[i].ActiveRequestAuditID = activeReqAuditIDMap[oid]
+		} else {
+			orders[i].ActiveRequestAuditID = 0
+			if decision == "" && (orders[i].Status == service.OrderStatusPartiallyRefunded || orders[i].Status == service.OrderStatusRefunded) {
+				decision = "approved"
+			}
 		}
 		orders[i].RefundDecision = decision
 		if decision == "rejected" {

@@ -620,6 +620,7 @@ const detailOrder = ref<SubsiteOrderItem | null>(null)
 const detailUserBalance = ref<number | null>(null)
 const detailAuditLogs = ref<SubsiteOrderAuditLog[]>([])
 let detailLookupSeq = 0
+let listLoadSeq = 0
 
 const requestDialogOpen = ref(false)
 const requestTargetOrder = ref<SubsiteOrderItem | null>(null)
@@ -831,6 +832,7 @@ function copyValue(value: string) {
 }
 
 async function loadOrders() {
+  const seq = ++listLoadSeq
   loading.value = true
   try {
     const search = query.search.trim()
@@ -841,13 +843,17 @@ async function loadOrders() {
       ...(query.status ? { status: query.status } : {}),
       ...(query.payment_type ? { payment_type: query.payment_type } : {}),
     })
+    if (seq !== listLoadSeq) return
     orders.value = res.items || []
     total.value = res.total ?? orders.value.length
     loaded.value = true
   } catch (error) {
+    if (seq !== listLoadSeq) return
     appStore.showError(extractOrderErrorMessage(error, t('common.unknownError')))
   } finally {
-    loading.value = false
+    if (seq === listLoadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -981,6 +987,7 @@ function closeRefundRequestDialog() {
 }
 
 onUnmounted(() => {
+  listLoadSeq++
   detailLookupSeq++
   requestLookupSeq++
 })

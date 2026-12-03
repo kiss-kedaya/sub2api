@@ -264,6 +264,7 @@ type subsiteOrderDTO struct {
 	RefundDecision            string     `json:"refund_decision,omitempty"`
 	RefundRejectedAt          *time.Time `json:"refund_rejected_at,omitempty"`
 	RefundRejectReason        *string    `json:"refund_reject_reason,omitempty"`
+	ActiveRequestAuditID      int64      `json:"active_refund_request_audit_id,omitempty"`
 	RefundReason              *string    `json:"refund_reason,omitempty"`
 	RefundAt                  *time.Time `json:"refund_at,omitempty"`
 	ForceRefund               bool       `json:"force_refund,omitempty"`
@@ -1476,6 +1477,7 @@ func toSubsiteOrderDTO(o service.SubsitePaymentOrderSummary) subsiteOrderDTO {
 		RefundDecision:            o.RefundDecision,
 		RefundRejectedAt:          o.RefundRejectedAt,
 		RefundRejectReason:        o.RefundRejectReason,
+		ActiveRequestAuditID:      o.ActiveRequestAuditID,
 		RefundReason:              o.RefundReason,
 		RefundAt:                  o.RefundAt,
 		ForceRefund:               o.ForceRefund,

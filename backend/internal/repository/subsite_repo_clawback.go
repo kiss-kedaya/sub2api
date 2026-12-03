@@ -516,6 +516,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		debtOffsetF, _ := subsiteTrunc8(subsiteParseDecimal(storedDebtStr)).Float64()
 		ownerRefundedF, _ := subsiteTrunc8(subsiteParseDecimal(storedRefundStr)).Float64()
 		balF, _ := targetBal.Float64()
+		targetSpendableF, _ := withdrawable.Float64()
 		netFundedRemF, _ := netFunded.Float64()
 		maxRemF, _ := maxRemaining.Float64()
 		return &service.SubsiteBalanceClawbackResult{
@@ -523,6 +524,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 			DeductedAmount:          deductedF,
 			BeforeBalance:           balF,
 			AfterBalance:            balF,
+			TargetSpendableBalance:  targetSpendableF,
 			DebtOffset:              debtOffsetF,
 			OwnerRefunded:           ownerRefundedF,
 			OwnerNetFundedRemaining: netFundedRemF,
@@ -615,6 +617,10 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	}
 
 	afterBal := subsiteTrunc8(targetBal.Sub(reqAmt))
+	targetSpendable := subsiteTrunc8(afterBal.Sub(unsettledPersonal))
+	if targetSpendable.IsNegative() {
+		targetSpendable = decimal.Zero
+	}
 	netFundedRem := subsiteTrunc8(ownerNetFunded.Sub(reqAmt))
 	if netFundedRem.IsNegative() {
 		netFundedRem = decimal.Zero
@@ -627,6 +633,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	deductF, _ := reqAmt.Float64()
 	beforeF, _ := targetBal.Float64()
 	afterF, _ := afterBal.Float64()
+	targetSpendableF, _ := targetSpendable.Float64()
 	debtOffsetF, _ := debtOffset.Float64()
 	ownerRefundedF, _ := ownerRefunded.Float64()
 	netFundedRemF, _ := netFundedRem.Float64()
@@ -637,6 +644,7 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 		DeductedAmount:          deductF,
 		BeforeBalance:           beforeF,
 		AfterBalance:            afterF,
+		TargetSpendableBalance:  targetSpendableF,
 		DebtOffset:              debtOffsetF,
 		OwnerRefunded:           ownerRefundedF,
 		OwnerNetFundedRemaining: netFundedRemF,

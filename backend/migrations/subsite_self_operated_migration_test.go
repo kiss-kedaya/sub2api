@@ -23,6 +23,7 @@ func TestSubsiteSelfOperatedMigrationsInvariants(t *testing.T) {
 		"401_channels_subsite_id.sql",
 		"402_subsite_offline_clawbacks.sql",
 		"404_channels_subsite_id_validate_fk.sql",
+		"405_channels_subsite_id_reconcile.sql",
 	}
 
 	hotTables := []string{

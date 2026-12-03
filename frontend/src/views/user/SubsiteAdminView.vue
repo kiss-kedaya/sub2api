@@ -8842,8 +8842,13 @@ async function confirmBatchDisableUserApiKeys() {
   if (!user || ids.length === 0 || isSubsiteReadOnly.value) return
   batchRunningUserKeys.value = true
   try {
-    const activeSet = new Set(managingUserKeys.value.filter((k) => k.status === 'active').map((k) => k.id))
-    const targetIds = ids.filter((id) => activeSet.has(id))
+    const revocableSet = new Set(
+      managingUserKeys.value.filter((k) => k.status !== 'disabled').map((k) => k.id),
+    )
+    const alreadyDisabledSet = new Set(
+      managingUserKeys.value.filter((k) => k.status === 'disabled').map((k) => k.id),
+    )
+    const targetIds = ids.filter((id) => revocableSet.has(id))
     const settled = await Promise.allSettled(
       targetIds.map(async (keyId) => {
         await subsiteAdminAPI.disableUserApiKey(user.id, keyId)
@@ -8863,7 +8868,11 @@ async function confirmBatchDisableUserApiKeys() {
       }
     })
     for (const id of ids) {
-      if (!activeSet.has(id)) successIds.push(id)
+      if (alreadyDisabledSet.has(id)) {
+        successIds.push(id)
+      } else if (!revocableSet.has(id)) {
+        failedIds.push(id)
+      }
     }
     notifySubsiteBatchResult(
       {

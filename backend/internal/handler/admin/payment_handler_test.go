@@ -256,3 +256,140 @@ func TestAdminPaymentHandler_RejectRefundAndMetaHydration(t *testing.T) {
 	require.Contains(t, wDetail.Body.String(), `"refund_reject_reason":"不符合退款条件"`)
 	require.Contains(t, wDetail.Body.String(), `"settled_refund_amount":0`)
 }
+
+func TestAdminPaymentHandler_RequestAuditIDBinding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	client := newAdminPaymentTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("adm-audit-bind@example.com").
+		SetPasswordHash("hash").
+		SetUsername("adm-audit-bind").
+		SetSubsiteID(7).
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeAlipay).
+		SetName("alipay-audit-bind").
+		SetConfig("{}").
+		SetSupportedTypes("alipay").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("ADM-AUDIT-BIND").
+		SetOutTradeNo("sub2_adm_audit_bind").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(service.OrderStatusCompleted).
+		SetExpiresAt(now.Add(time.Hour)).
+		SetPaidAt(now).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(fmt.Sprintf("%d", inst.ID)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	paySvc := service.NewPaymentService(client, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewPaymentHandler(paySvc, nil)
+
+	doPost := func(path string, fn gin.HandlerFunc, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", order.ID)}}
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 999})
+		fn(c)
+		return w
+	}
+
+	// 1. Submit request A ($30) and verify both ListOrders & GetOrderDetail expose active_refund_request_audit_id.
+	outA, err := paySvc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "req A", "key-h-A")
+	require.NoError(t, err)
+	auditA := outA.RequestAuditID
+	require.Greater(t, auditA, int64(0))
+
+	wList := httptest.NewRecorder()
+	cList, _ := gin.CreateTestContext(wList)
+	cList.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/payment/orders?page=1&page_size=20", nil)
+	h.ListOrders(cList)
+	require.Equal(t, http.StatusOK, wList.Code)
+	require.Contains(t, wList.Body.String(), fmt.Sprintf(`"active_refund_request_audit_id":%d`, auditA))
+
+	wDetail := httptest.NewRecorder()
+	cDetail, _ := gin.CreateTestContext(wDetail)
+	cDetail.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/admin/payment/orders/%d", order.ID), nil)
+	cDetail.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", order.ID)}}
+	h.GetOrderDetail(cDetail)
+	require.Equal(t, http.StatusOK, wDetail.Code)
+	require.Contains(t, wDetail.Body.String(), fmt.Sprintf(`"active_refund_request_audit_id":%d`, auditA))
+
+	// 2. Reject request A with matching expected_request_audit_id -> 200; then submit replacement request B ($30).
+	wRejA := doPost(fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund/reject", order.ID), h.RejectRefund, map[string]any{
+		"reason":                    "reject A",
+		"expected_request_audit_id": auditA,
+	})
+	require.Equal(t, http.StatusOK, wRejA.Code)
+
+	outB, err := paySvc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "req B", "key-h-B")
+	require.NoError(t, err)
+	auditB := outB.RequestAuditID
+	require.Greater(t, auditB, auditA)
+
+	// 3. Stale reject dialog targeting A -> 409 REFUND_REQUEST_CHANGED.
+	wStaleRej := doPost(fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund/reject", order.ID), h.RejectRefund, map[string]any{
+		"reason":                    "stale reject A",
+		"expected_request_audit_id": auditA,
+	})
+	require.Equal(t, http.StatusConflict, wStaleRej.Code)
+	require.Contains(t, wStaleRej.Body.String(), "REFUND_REQUEST_CHANGED")
+
+	// 4. Stale approval dialog targeting A -> 409 REFUND_REQUEST_CHANGED.
+	wStaleApprove := doPost(fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund", order.ID), h.ProcessRefund, map[string]any{
+		"amount":                    30,
+		"reason":                    "stale approve A",
+		"force":                     false,
+		"deduct_balance":            false,
+		"expected_request_audit_id": auditA,
+	})
+	require.Equal(t, http.StatusConflict, wStaleApprove.Code)
+	require.Contains(t, wStaleApprove.Body.String(), "REFUND_REQUEST_CHANGED")
+
+	// 5. Approval dialog targeting active request B -> 200 OK!
+	wApproveB := doPost(fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund", order.ID), h.ProcessRefund, map[string]any{
+		"amount":                    30,
+		"reason":                    "approve active B",
+		"force":                     false,
+		"deduct_balance":            false,
+		"expected_request_audit_id": auditB,
+	})
+	require.Equal(t, http.StatusOK, wApproveB.Code)
+	require.Contains(t, wApproveB.Body.String(), `"success":true`)
+
+	// 6. After approval, GetOrderDetail no longer emits active_refund_request_audit_id.
+	wAfter := httptest.NewRecorder()
+	cAfter, _ := gin.CreateTestContext(wAfter)
+	cAfter.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/admin/payment/orders/%d", order.ID), nil)
+	cAfter.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", order.ID)}}
+	h.GetOrderDetail(cAfter)
+	require.Equal(t, http.StatusOK, wAfter.Code)
+	require.NotContains(t, wAfter.Body.String(), `"active_refund_request_audit_id"`)
+}

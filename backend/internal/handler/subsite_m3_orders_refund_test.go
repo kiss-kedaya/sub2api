@@ -178,6 +178,7 @@ func (r *m3HandlerOrderRepo) ClawbackUserBalanceAtomic(_ context.Context, input 
 			DeductedAmount:          15,
 			BeforeBalance:           p.UserBalance,
 			AfterBalance:            p.UserBalance,
+			TargetSpendableBalance:  p.AvailableBalance,
 			DebtOffset:              5,
 			OwnerRefunded:           10,
 			OwnerNetFundedRemaining: p.OwnerNetFunded,
@@ -206,6 +207,7 @@ func (r *m3HandlerOrderRepo) ClawbackUserBalanceAtomic(_ context.Context, input 
 		DeductedAmount:          amt,
 		BeforeBalance:           before,
 		AfterBalance:            p.UserBalance,
+		TargetSpendableBalance:  p.AvailableBalance,
 		DebtOffset:              debtOff,
 		OwnerRefunded:           ownerRef,
 		OwnerNetFundedRemaining: p.OwnerNetFunded,
@@ -268,6 +270,7 @@ func (p *m3HandlerPaymentStub) SubmitSubsiteRefundRequest(ctx context.Context, s
 	ord.RefundRequestedAt = &now
 	ord.RefundRequestReason = &reason
 	ord.RefundRequestedBy = &by
+	ord.ActiveRequestAuditID = 9001
 	p.seenReqKeys[idempotencyKey] = amount
 	return &service.SubsiteRefundRequestOutcome{
 		Order: &dbent.PaymentOrder{
@@ -279,6 +282,7 @@ func (p *m3HandlerPaymentStub) SubmitSubsiteRefundRequest(ctx context.Context, s
 			RefundRequestedBy:   ord.RefundRequestedBy,
 		},
 		IdempotentReplay: false,
+		RequestAuditID:   9001,
 	}, nil
 }
 
@@ -553,6 +557,7 @@ func TestSubsiteOrders_SubmitOrderRefundRequestHandler(t *testing.T) {
 	require.Equal(t, http.StatusOK, wOK.Code)
 	require.Equal(t, "no-store", wOK.Header().Get("Cache-Control"))
 	require.Contains(t, wOK.Body.String(), `"status":"REFUND_REQUESTED"`)
+	require.Contains(t, wOK.Body.String(), `"active_refund_request_audit_id":9001`)
 	require.Contains(t, wOK.Body.String(), `"idempotent_replay":false`)
 
 	// 4. Replay same key -> 200 idempotent_replay=true
