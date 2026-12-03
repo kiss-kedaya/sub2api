@@ -1057,7 +1057,7 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 	}
 	if s.insideRoutineBody && s.pendingBodyDo {
 		s.pendingBodyDo = false
-		if !(kind == restoreTokIdent && (value == "nothing" || value == "update")) {
+		if kind != restoreTokIdent || (value != "nothing" && value != "update") {
 			return errors.New("nested DO inside function/procedure body is not allowed")
 		}
 	}
@@ -1087,9 +1087,17 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 		}
 	}
 	if s.stmtFirstWord == "create" && s.parenDepth == 0 {
-		if kind == restoreTokString {
+		switch kind {
+		case restoreTokString:
+			if s.stmtCreatePrevTop == "language" {
+				if value == "" {
+					s.stmtCreateBlockedLang = "<string>"
+				} else {
+					s.stmtCreateBlockedLang = value
+				}
+			}
 			s.stmtCreatePrevTop = ""
-		} else if kind == restoreTokIdent || kind == restoreTokQuotedIdent || kind == restoreTokUnicodeQuotedIdent || kind == restoreTokPlainString {
+		case restoreTokIdent, restoreTokQuotedIdent, restoreTokUnicodeQuotedIdent, restoreTokPlainString:
 			if !truncated && len(s.stmtTopTokens) < 64 {
 				s.stmtTopTokens = append(s.stmtTopTokens, value)
 			}
@@ -1100,7 +1108,11 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 			}
 			if s.stmtCreatePrevTop == "language" {
 				if truncated || (value != "plpgsql" && value != "sql") {
-					s.stmtCreateBlockedLang = value
+					if value == "" {
+						s.stmtCreateBlockedLang = "<empty>"
+					} else {
+						s.stmtCreateBlockedLang = value
+					}
 				}
 			}
 			if truncated {

@@ -634,4 +634,18 @@ func TestRestoreSQLScanner_RoutinePolicyBeyond64TokensAndBodyScan(t *testing.T) 
 	var benignAlter restoreSQLScanner
 	require.NoError(t, benignAlter.scanLine("ALTER FUNCTION public.prevent_team_subsite_reassignment() OWNER TO sub2api;\n"))
 	require.NoError(t, benignAlter.finalize())
+
+	// 9. Dollar-quoted and escape-string LANGUAGE values must be rejected.
+	for _, langSQL := range []string{
+		"CREATE FUNCTION public.dollar_lang(text) RETURNS text AS $$pg_read_file_all$$ LANGUAGE $$internal$$;\n",
+		"CREATE FUNCTION public.escape_lang(text) RETURNS text AS $$pg_read_file_all$$ LANGUAGE E'internal';\n",
+	} {
+		var langScanner restoreSQLScanner
+		langErr := langScanner.scanLine(langSQL)
+		if langErr == nil {
+			langErr = langScanner.finalize()
+		}
+		require.Error(t, langErr)
+		require.Contains(t, langErr.Error(), "LANGUAGE internal")
+	}
 }
