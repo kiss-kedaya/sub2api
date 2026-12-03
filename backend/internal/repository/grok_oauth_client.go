@@ -374,7 +374,14 @@ func createGrokPasswordSession(ctx context.Context, client *http.Client, email, 
 		return "", infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	const maxGrokOAuthLoginBodyBytes = 4 << 20
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGrokOAuthLoginBodyBytes+1))
+	if readErr != nil {
+		return "", infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "read password login response failed: %v", readErr)
+	}
+	if len(body) > maxGrokOAuthLoginBodyBytes {
+		return "", infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login response exceeds %d bytes", maxGrokOAuthLoginBodyBytes)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", infraerrors.Newf(http.StatusBadGateway, "GROK_OAUTH_PASSWORD_LOGIN_FAILED", "password login returned status %d: %s", resp.StatusCode, logredact.RedactText(string(body)))
 	}

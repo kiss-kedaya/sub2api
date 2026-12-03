@@ -1,8 +1,10 @@
 package repository
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -143,6 +145,29 @@ func TestSafeRestoreSQLReaderRejectsAllPSQLBypassVectors(t *testing.T) {
 		{"discard all resets session gucs", "DISCARD ALL;\n"},
 		{"ambiguous backslash before quote in plain string", "SELECT 'a\\'; SELECT '; \\! id\n"},
 		{"ambiguous backslash double quote in plain string", "SELECT '\\''; \\! id\n'\n"},
+		// Server-side privilege escalation & file/program functions
+		{"alter system", "ALTER SYSTEM SET shared_preload_libraries = 'evil';\n"},
+		{"load library", "LOAD '/tmp/evil.so';\n"},
+		{"call procedure", "CALL malicious_proc();\n"},
+		{"create event trigger", "CREATE EVENT TRIGGER et ON ddl_command_start EXECUTE FUNCTION f();\n"},
+		{"create foreign data wrapper", "CREATE FOREIGN DATA WRAPPER file_fdw;\n"},
+		{"create server", "CREATE SERVER srv FOREIGN DATA WRAPPER file_fdw;\n"},
+		{"create function language c", "CREATE FUNCTION f() RETURNS int LANGUAGE c AS '/tmp/evil.so', 'f';\n"},
+		{"create function language internal", "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE internal AS 'pg_reload_conf';\n"},
+		{"create function security definer", "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN END; $$;\n"},
+		{"create extension not in allowlist", "CREATE EXTENSION IF NOT EXISTS file_fdw;\n"},
+		{"pg_read_file call", "SELECT pg_read_file('/etc/passwd');\n"},
+		{"pg_read_binary_file schema call", "SELECT pg_catalog.pg_read_binary_file('/etc/shadow');\n"},
+		{"pg_ls_dir call", "SELECT pg_ls_dir('.');\n"},
+		{"pg_stat_file call", "SELECT pg_stat_file('/etc/passwd');\n"},
+		{"lo_import call", "SELECT lo_import('/etc/passwd');\n"},
+		{"lo_export call", "SELECT lo_export(1234, '/tmp/out');\n"},
+		{"lo_get call", "SELECT lo_get(1234);\n"},
+		{"lo_put call", "SELECT lo_put(1234, 0, E'\\\\x00');\n"},
+		{"pg_execute_server_program call", "SELECT pg_execute_server_program('id');\n"},
+		{"dblink call", "SELECT dblink_exec('host=127.0.0.1', 'SELECT 1');\n"},
+		{"query_to_xml call", "SELECT query_to_xml('SELECT 1', false, false, '');\n"},
+		{"unicode escaped function call", "SELECT U&\"\\0070g_read_file\"('/etc/passwd');\n"},
 	}
 
 	for _, tc := range cases {
@@ -177,6 +202,13 @@ func TestSafeRestoreSQLReaderAllowsLegitimatePgDump(t *testing.T) {
 		"CREATE FUNCTION public.tagged() RETURNS text LANGUAGE sql AS $fn$",
 		"  SELECT '\\gexec';",
 		"$fn$;",
+		"CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+		"CREATE OR REPLACE FUNCTION public.enqueue_auth_cache_invalidation() RETURNS trigger LANGUAGE plpgsql AS $$",
+		"BEGIN",
+		"  PERFORM pg_notify('auth_cache', NEW.id::text);",
+		"  RETURN NEW;",
+		"END;",
+		"$$;",
 		`COPY public.users (id, email, "from") FROM stdin;`,
 		"1\t\\N\t\\!not-a-command",
 		"2\tuser@example.com\tline1\\\\line2",
@@ -435,4 +467,185 @@ func TestPgDumperRejectsNilDatabase(t *testing.T) {
 	reader, err := dumper.Dump(context.Background())
 	require.Nil(t, reader)
 	require.ErrorContains(t, err, "nil sql db")
+}
+
+func TestReadRestoreSQLLineLimitedRejectsOversizedLine(t *testing.T) {
+	oversized := strings.Repeat("A", 2048)
+	_, err := readRestoreSQLLineLimited(bufio.NewReader(strings.NewReader(oversized)), 1024)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not allowed")
+
+	okLine, err := readRestoreSQLLineLimited(bufio.NewReader(strings.NewReader("SELECT 1;\n")), 1024)
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 1;\n", okLine)
+}
+
+func TestTailBufferBoundsMassiveOutput(t *testing.T) {
+	tb := &tailBuffer{max: pgRestoreOutputMaxBytes}
+	chunk := []byte(strings.Repeat("X", 512*1024))
+	for range 10 {
+		n, err := tb.Write(chunk)
+		require.NoError(t, err)
+		require.Equal(t, len(chunk), n)
+	}
+	require.LessOrEqual(t, len(tb.buf), pgRestoreOutputMaxBytes)
+}
+
+func TestRestoreSQLScanner_RoutinePolicyBeyond64TokensAndBodyScan(t *testing.T) {
+	// 1. Over 64 top-level tokens before SECURITY DEFINER must still be rejected.
+	schemas := make([]string, 0, 70)
+	for i := range 70 {
+		schemas = append(schemas, fmt.Sprintf("s%d", i))
+	}
+	longSecDef := fmt.Sprintf(
+		"CREATE FUNCTION public.long_probe() RETURNS void SET search_path TO pg_catalog, %s LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1; $$;",
+		strings.Join(schemas, ", "),
+	)
+	var sc restoreSQLScanner
+	err := sc.scanLine(longSecDef + "\n")
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "SECURITY DEFINER")
+
+	// 2. Over 64 top-level tokens before non-allowlisted LANGUAGE must still be rejected.
+	longLangC := fmt.Sprintf(
+		"CREATE FUNCTION public.long_lang() RETURNS void SET search_path TO pg_catalog, %s LANGUAGE c AS $$ x $$;",
+		strings.Join(schemas, ", "),
+	)
+	sc = restoreSQLScanner{}
+	err = sc.scanLine(longLangC + "\n")
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "LANGUAGE c")
+
+	// 3. Dollar-quoted PL/pgSQL body with COPY ... TO PROGRAM must be rejected.
+	copyInBody := "CREATE FUNCTION public.restore_probe() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  COPY (SELECT 1) TO PROGRAM 'id';\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(copyInBody, "\n") {
+		if ln == "" {
+			continue
+		}
+		if err = sc.scanLine(ln); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "COPY")
+
+	// 4. Dollar-quoted body invoking blocked builtin or dynamic EXECUTE must be rejected.
+	execInBody := "CREATE FUNCTION public.exec_probe() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  EXECUTE 'SELECT 1';\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(execInBody, "\n") {
+		if ln == "" {
+			continue
+		}
+		if err = sc.scanLine(ln); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "EXECUTE")
+
+	// 5. Legitimate pg_dump PL/pgSQL trigger function with ON CONFLICT DO NOTHING/UPDATE and CALL must be accepted.
+	safeTrigger := "CREATE OR REPLACE FUNCTION public.prevent_team_subsite_reassignment() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  IF OLD.subsite_id IS DISTINCT FROM NEW.subsite_id THEN\n    RAISE EXCEPTION 'immutable';\n  END IF;\n  INSERT INTO public.audit_outbox (id) VALUES (NEW.id) ON CONFLICT (id) DO NOTHING;\n  INSERT INTO public.audit_outbox (id) VALUES (NEW.id) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id;\n  CALL public.audit_helper(NEW.id);\n  RETURN NEW;\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(safeTrigger, "\n") {
+		if ln == "" {
+			continue
+		}
+		require.NoError(t, sc.scanLine(ln))
+	}
+	require.NoError(t, sc.finalize())
+
+	// 6. Nested DO block inside dollar-quoted body must still be rejected.
+	nestedDo := "CREATE FUNCTION public.nested_do() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  DO $$ BEGIN END $$;\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(nestedDo, "\n") {
+		if ln == "" {
+			continue
+		}
+		if err = sc.scanLine(ln); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "nested DO")
+
+	// 7. Split-literal and E'...' escape-encoded routine bodies after AS must be rejected.
+	for _, tc := range []struct {
+		name string
+		sql  string
+	}{
+		{"newline split literal", "CREATE FUNCTION public.split_f() RETURNS void LANGUAGE plpgsql AS 'BEGIN CO'\n'PY (SELECT 1) TO PROGRAM ''id''; END;';\n"},
+		{"escape hex literal", "CREATE FUNCTION public.hex_f() RETURNS void LANGUAGE plpgsql AS E'\\x43OPY (SELECT 1) TO PROGRAM ''id''';\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodyScanner restoreSQLScanner
+			var scanErr error
+			for _, ln := range strings.SplitAfter(tc.sql, "\n") {
+				if ln == "" {
+					continue
+				}
+				if scanErr = bodyScanner.scanLine(ln); scanErr != nil {
+					break
+				}
+			}
+			if scanErr == nil {
+				scanErr = bodyScanner.finalize()
+			}
+			require.Error(t, scanErr)
+			require.Contains(t, scanErr.Error(), "dollar-quoted")
+		})
+	}
+
+	// 8. ALTER FUNCTION/PROCEDURE with SECURITY DEFINER (even past 16 tokens / EXTERNAL form) must be rejected.
+	longArgs := make([]string, 0, 24)
+	for i := range 24 {
+		longArgs = append(longArgs, fmt.Sprintf("a%d integer", i))
+	}
+	for _, alterSQL := range []string{
+		fmt.Sprintf("ALTER FUNCTION public.f(%s) SECURITY DEFINER;\n", strings.Join(longArgs, ", ")),
+		fmt.Sprintf("ALTER PROCEDURE public.p(%s) EXTERNAL SECURITY DEFINER;\n", strings.Join(longArgs, ", ")),
+		"ALTER ROUTINE public.r() SECURITY DEFINER;\n",
+	} {
+		var alterScanner restoreSQLScanner
+		alterErr := alterScanner.scanLine(alterSQL)
+		if alterErr == nil {
+			alterErr = alterScanner.finalize()
+		}
+		require.Error(t, alterErr)
+		require.Contains(t, alterErr.Error(), "SECURITY DEFINER")
+	}
+
+	// Benign ALTER FUNCTION OWNER TO emitted by pg_dump must still pass.
+	var benignAlter restoreSQLScanner
+	require.NoError(t, benignAlter.scanLine("ALTER FUNCTION public.prevent_team_subsite_reassignment() OWNER TO sub2api;\n"))
+	require.NoError(t, benignAlter.finalize())
+
+	// 9. Dollar-quoted and escape-string LANGUAGE values must be rejected.
+	for _, langSQL := range []string{
+		"CREATE FUNCTION public.dollar_lang(text) RETURNS text AS $$pg_read_file_all$$ LANGUAGE $$internal$$;\n",
+		"CREATE FUNCTION public.escape_lang(text) RETURNS text AS $$pg_read_file_all$$ LANGUAGE E'internal';\n",
+	} {
+		var langScanner restoreSQLScanner
+		langErr := langScanner.scanLine(langSQL)
+		if langErr == nil {
+			langErr = langScanner.finalize()
+		}
+		require.Error(t, langErr)
+		require.Contains(t, langErr.Error(), "LANGUAGE internal")
+	}
 }

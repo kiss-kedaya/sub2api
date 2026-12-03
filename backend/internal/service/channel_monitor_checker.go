@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/urljoin"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/tidwall/gjson"
 )
 
@@ -25,7 +26,39 @@ var monitorHTTPClient = newSSRFSafeHTTPClient(monitorRequestTimeout)
 // monitorPingHTTPClient 用于 endpoint origin 的 HEAD ping，超时更短。
 var monitorPingHTTPClient = newSSRFSafeHTTPClient(monitorPingTimeout)
 
-// newSSRFSafeHTTPClient 返回一个使用 safeDialContext 的 http.Client。
+var monitorBaseRedirectGuard = urlvalidator.NewRedirectGuard(urlvalidator.OutboundPolicy{
+	AllowPrivate:      false,
+	AllowInsecureHTTP: true,
+})
+
+func monitorRedirectGuard(req *http.Request, via []*http.Request) error {
+	if req == nil || req.URL == nil || isBlockedHostname(req.URL.Hostname()) {
+		return urlvalidator.ErrOutboundTargetNotAllowed
+	}
+	if err := monitorBaseRedirectGuard(req, via); err != nil {
+		return err
+	}
+	if len(via) > 0 {
+		nextOrigin := urlvalidator.CanonicalOrigin(req.URL)
+		for _, prev := range via {
+			if prev != nil && prev.URL != nil && urlvalidator.CanonicalOrigin(prev.URL) != nextOrigin {
+				urlvalidator.StripCrossOriginRedirectCredentials(req)
+				// 跨源重定向同时剥离除标准内容协商/版本头以外的自定义 ExtraHeaders，防止自定义凭据头泄露。
+				for k := range req.Header {
+					switch strings.ToLower(strings.TrimSpace(k)) {
+					case "content-type", "accept", "accept-encoding", "user-agent", "anthropic-version":
+					default:
+						delete(req.Header, k)
+					}
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// newSSRFSafeHTTPClient 返回一个使用 safeDialContext 与 CheckRedirect 守卫的 http.Client。
 // 仅供监控模块对外发起请求使用——所有目标都应是公网 endpoint。
 func newSSRFSafeHTTPClient(timeout time.Duration) *http.Client {
 	tr := &http.Transport{
@@ -36,7 +69,11 @@ func newSSRFSafeHTTPClient(timeout time.Duration) *http.Client {
 		TLSHandshakeTimeout:   monitorTLSHandshakeTimeout,
 		ResponseHeaderTimeout: monitorResponseHeaderTimeout,
 	}
-	return &http.Client{Timeout: timeout, Transport: servertiming.WrapRoundTripper(tr)}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     servertiming.WrapRoundTripper(tr),
+		CheckRedirect: monitorRedirectGuard,
+	}
 }
 
 // CheckOptions 承载一次检测的自定义入参。

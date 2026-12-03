@@ -903,3 +903,34 @@ func TestSettingService_StalePasskeyTrueWithoutConfigReportsDisabled(t *testing.
 	require.NoError(t, err)
 	require.False(t, settings.PasskeyEnabled)
 }
+
+func TestSettingService_UpdateSettings_SiteLogoRejectsSVGAndAcceptsValidPNG(t *testing.T) {
+	for _, badLogo := range []string{
+		"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==",
+		"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
+		"data:image/png;base64,aGVsbG8=",
+		"https://cdn.example.com/logo.svg",
+		"/uploads/logo.svg",
+		"javascript:alert(1)",
+	} {
+		repo := &settingUpdateRepoStub{}
+		svc := NewSettingService(repo, &config.Config{})
+		err := svc.UpdateSettings(context.Background(), &SystemSettings{SiteLogo: badLogo})
+		require.Error(t, err, "expected site_logo %q to be rejected", badLogo)
+		require.Nil(t, repo.updates)
+	}
+
+	validPNGDataURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	for _, goodLogo := range []string{
+		"",
+		"/logo.png",
+		"https://cdn.example.com/logo.png",
+		validPNGDataURL,
+	} {
+		repo := &settingUpdateRepoStub{}
+		svc := NewSettingService(repo, &config.Config{})
+		err := svc.UpdateSettings(context.Background(), &SystemSettings{SiteLogo: goodLogo})
+		require.NoError(t, err, "expected site_logo %q to be accepted", goodLogo)
+		require.Equal(t, goodLogo, repo.updates[SettingKeySiteLogo])
+	}
+}

@@ -123,11 +123,12 @@ func (s *OpenAIGatewayService) backfillOpenAIImagesB64JSON(
 // 再无条件拒绝回环、私网、链路本地等目的地（含重定向的每一跳），经账户代理下载，
 // 大小上限与 OAuth 路径的单图下载一致，且前 512 字节须嗅探为 png/jpeg/webp/gif。
 func (s *OpenAIGatewayService) fetchOpenAIImageURLBase64(ctx context.Context, account *Account, rawURL string) (string, error) {
-	if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
-		if encoded := normalizeOpenAIImageBase64(rawURL); encoded != "" {
-			return encoded, nil
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "data:") {
+		_, decoded, err := DecodeAndValidateRasterDataURL(rawURL, int(openAIImageMaxDownloadBytes))
+		if err != nil {
+			return "", fmt.Errorf("invalid image data url: %w", err)
 		}
-		return "", errors.New("data url payload is not valid base64")
+		return base64.StdEncoding.EncodeToString(decoded), nil
 	}
 	if s == nil || s.httpUpstream == nil {
 		return "", errors.New("http upstream is not configured")
@@ -170,7 +171,7 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBase64(ctx context.Context, ac
 	if len(data) == 0 {
 		return "", errors.New("download image: empty body")
 	}
-	if !isBackfillImageContent(data) {
+	if _, err := validateImageBytes(data); err != nil {
 		return "", errors.New("download image: content is not an allowed image format")
 	}
 	return base64.StdEncoding.EncodeToString(data), nil
@@ -190,16 +191,8 @@ func rejectPrivateImageHost(downloadURL string) error {
 	return nil
 }
 
-// openAIImageBackfillContentTypes 是允许回填的图片格式，以字节嗅探结果为准，响应头不作为依据。
-var openAIImageBackfillContentTypes = map[string]struct{}{
-	"image/png":  {},
-	"image/jpeg": {},
-	"image/webp": {},
-	"image/gif":  {},
-}
-
-// isBackfillImageContent 报告 data 的前 512 字节是否嗅探为允许回填的图片格式。
+// isBackfillImageContent 报告 data 是否通过真实光栅图像魔数嗅探与完整解码校验。
 func isBackfillImageContent(data []byte) bool {
-	_, ok := openAIImageBackfillContentTypes[detectedImageContentType(data)]
-	return ok
+	_, err := validateImageBytes(data)
+	return err == nil
 }

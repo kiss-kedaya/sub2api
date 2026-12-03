@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -136,4 +139,96 @@ func TestStripUnsupportedDeepSeekResponseFormat(t *testing.T) {
 	// json_object is supported and must survive.
 	keep := []byte(`{"model":"deepseek-flash","response_format":{"type":"json_object"},"input":[]}`)
 	require.True(t, gjson.GetBytes(stripUnsupportedDeepSeekResponseFormat(keep), "response_format").Exists())
+}
+
+func TestWriteUpstreamFailureDump_StrictOptInAndFullRedactionAndQuota(t *testing.T) {
+	// 1. Even with a DeepSeek diagnostic marker, unset SUB2API_DEBUG_DUMP_DIR must not write anywhere.
+	t.Setenv(DebugDumpDirEnv, "")
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	WriteUpstreamFailureDump(c, &Account{ID: 1, Platform: PlatformDeepseek}, []byte(`{}`), &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Request:    httptest.NewRequest(http.MethodPost, "https://relay.example/v1/responses", nil),
+	}, []byte(`{"error":{"message":"reasoning_text must be passed back"}}`))
+
+	// 2. When enabled, mask x-goog-api-key & other auth headers plus URL userinfo & query secrets.
+	dir := t.TempDir()
+	t.Setenv(DebugDumpDirEnv, dir)
+	upstream := httptest.NewRequest(http.MethodPost, "https://user:pass@generativelanguage.googleapis.com/v1beta/models/gemini:generateContent?key=AIzaSecretValue123456&token=tok_secret_999&safe=ok", nil)
+	upstream.Header.Set("x-goog-api-key", "AIzaGoogHeaderSecret12345")
+	upstream.Header.Set("proxy-authorization", "Basic c2VjcmV0OnBhc3M=")
+	upstream.Header.Set("x-api-token", "tok_api_secret_12345")
+	upstream.Header.Set("x-access-token", "tok_access_secret_12345")
+	upstream.Header.Set("x-session-token", "tok_session_secret_12345")
+	upstream.Header.Set("x-auth-token", "tok_auth_secret_12345")
+	upstream.Header.Set("x-amz-security-token", "aws_session_secret_12345")
+	upstream.Header.Set("ocp-apim-subscription-key", "apim_secret_key_12345")
+	upstream.Header.Set("set-cookie", "session=supersecretcookie12345")
+
+	acc := &Account{
+		ID:       99,
+		Name:     "gemini-acc",
+		Platform: PlatformGemini,
+		Credentials: map[string]any{
+			"base_url": "https://relay.example.com/v1?api_key=base_url_secret_999",
+		},
+	}
+	WriteUpstreamFailureDump(c, acc, []byte(`{}`), &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Request:    upstream,
+		Header:     http.Header{"Set-Cookie": []string{"sid=respsecretcookie12345"}},
+	}, []byte(`{"error":"bad"}`))
+
+	files, err := ListDebugDumps()
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	raw, err := ReadDebugDump(files[0])
+	require.NoError(t, err)
+	text := string(raw)
+
+	for _, leaked := range []string{
+		"user:pass",
+		"AIzaSecretValue123456",
+		"tok_secret_999",
+		"base_url_secret_999",
+		"AIzaGoogHeaderSecret12345",
+		"c2VjcmV0OnBhc3M=",
+		"tok_api_secret_12345",
+		"tok_access_secret_12345",
+		"tok_session_secret_12345",
+		"tok_auth_secret_12345",
+		"aws_session_secret_12345",
+		"apim_secret_key_12345",
+		"supersecretcookie12345",
+		"respsecretcookie12345",
+	} {
+		require.NotContains(t, text, leaked)
+	}
+	require.Contains(t, text, "safe=ok")
+
+	// 3. Directory quota pruning removes expired & excess oldest files.
+	quotaDir := t.TempDir()
+	now := time.Now()
+	oldFile := filepath.Join(quotaDir, "old.txt")
+	newerFile1 := filepath.Join(quotaDir, "newer1.txt")
+	newerFile2 := filepath.Join(quotaDir, "newer2.txt")
+	require.NoError(t, os.WriteFile(oldFile, []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(newerFile1, make([]byte, 50), 0o600))
+	require.NoError(t, os.WriteFile(newerFile2, make([]byte, 50), 0o600))
+	require.NoError(t, os.Chtimes(oldFile, now.Add(-48*time.Hour), now.Add(-48*time.Hour)))
+	require.NoError(t, os.Chtimes(newerFile1, now.Add(-2*time.Minute), now.Add(-2*time.Minute)))
+	require.NoError(t, os.Chtimes(newerFile2, now.Add(-1*time.Minute), now.Add(-1*time.Minute)))
+
+	pruneDebugDumpDirWithLimits(quotaDir, now, 30, 2, 90, 24*time.Hour)
+	_, errOld := os.Stat(oldFile)
+	require.True(t, os.IsNotExist(errOld), "expired dump file should be removed")
+	_, errNew1 := os.Stat(newerFile1)
+	require.True(t, os.IsNotExist(errNew1), "oldest file exceeding quota should be evicted")
+	_, errNew2 := os.Stat(newerFile2)
+	require.NoError(t, errNew2, "newest file within quota should remain")
+
+	// 4. Malformed query string (e.g. unescaped ';') must fail closed instead of leaking credentials.
+	sanitized := sanitizeDumpURL("https://relay.example/v1?key=live-secret-999;safe=ok")
+	require.NotContains(t, sanitized, "live-secret-999")
+	require.Contains(t, sanitized, "redacted=invalid_query")
 }

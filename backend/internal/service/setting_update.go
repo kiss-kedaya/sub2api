@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -367,8 +369,11 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 
 	// OEM设置
+	if err := validateSiteLogoSetting(settings.SiteLogo); err != nil {
+		return nil, err
+	}
 	updates[SettingKeySiteName] = settings.SiteName
-	updates[SettingKeySiteLogo] = settings.SiteLogo
+	updates[SettingKeySiteLogo] = strings.TrimSpace(settings.SiteLogo)
 	updates[SettingKeySiteSubtitle] = settings.SiteSubtitle
 	updates[SettingKeyAPIBaseURL] = settings.APIBaseURL
 	updates[SettingKeyContactInfo] = settings.ContactInfo
@@ -892,5 +897,45 @@ func (s *SettingService) validateDefaultSubscriptionGroups(ctx context.Context, 
 		}
 	}
 
+	return nil
+}
+
+func validateSiteLogoSetting(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f || trimmed[i] == '\\' {
+			return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo contains invalid characters")
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "data:") {
+		if _, _, err := DecodeAndValidateRasterDataURL(trimmed, 2*1024*1024); err != nil {
+			return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must be a valid PNG, JPEG, WebP, or GIF image")
+		}
+		return nil
+	}
+	hasDisallowedExt := func(p string) bool {
+		ext := strings.ToLower(path.Ext(strings.TrimSpace(p)))
+		switch ext {
+		case ".svg", ".svgz", ".html", ".htm", ".xml":
+			return true
+		default:
+			return false
+		}
+	}
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		u, err := url.Parse(trimmed)
+		if err != nil || hasDisallowedExt(u.Path) {
+			return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must not reference SVG or HTML assets")
+		}
+		return nil
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" || hasDisallowedExt(u.Path) {
+		return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must be a valid HTTP(S) URL, relative raster path, or PNG/JPEG/WebP/GIF data URL")
+	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const defaultGeminiBatchRequeueAfter = 30 * time.Second
@@ -472,9 +473,15 @@ func NewGeminiBatchHTTPClient(baseURL string, client *http.Client) *GeminiBatchH
 func batchImageDefaultHTTPClient() *http.Client {
 	client, err := httpclient.GetClient(httpclient.Options{
 		ResponseHeaderTimeout: 60 * time.Second,
+		ValidateResolvedIP:    true,
 	})
 	if err != nil {
-		return http.DefaultClient
+		return urlvalidator.NewSafeHTTPClient(urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: true,
+		}, urlvalidator.HTTPClientOptions{
+			ResponseHeaderTimeout: 60 * time.Second,
+		})
 	}
 	return client
 }

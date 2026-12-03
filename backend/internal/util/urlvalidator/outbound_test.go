@@ -250,3 +250,53 @@ func TestRedirectGuardBlocksNonHTTPSchemesAndHTTPSDowngrade(t *testing.T) {
 	require.ErrorIs(t, allowHTTP(httpNext, []*http.Request{httpsStart, httpsNext}), ErrOutboundTargetNotAllowed)
 	require.ErrorIs(t, permissive(httpNext, []*http.Request{httpsStart}), ErrOutboundTargetNotAllowed)
 }
+
+func TestRedirectGuardStripsCrossOriginCredentials(t *testing.T) {
+	t.Parallel()
+
+	publicCtx := fakeResolverContext(t, "93.184.216.34")
+	originReq := httptest.NewRequest(http.MethodGet, "https://api.example.com/v1/models", nil).WithContext(publicCtx)
+
+	guard := NewRedirectGuard(OutboundPolicy{})
+
+	// Same-origin redirect keeps credentials.
+	sameOrigin := httptest.NewRequest(http.MethodGet, "https://api.example.com:443/v2/models", nil).WithContext(publicCtx)
+	sameOrigin.Header.Set("Authorization", "Bearer tok")
+	sameOrigin.Header.Set("x-goog-api-key", "goog-key")
+	sameOrigin.Header.Set("x-api-key", "ant-key")
+	require.NoError(t, guard(sameOrigin, []*http.Request{originReq}))
+	require.Equal(t, "Bearer tok", sameOrigin.Header.Get("Authorization"))
+	require.Equal(t, "goog-key", sameOrigin.Header.Get("x-goog-api-key"))
+	require.Equal(t, "ant-key", sameOrigin.Header.Get("x-api-key"))
+
+	// Cross-origin redirect strips all sensitive headers while keeping non-credential headers.
+	crossOrigin := httptest.NewRequest(http.MethodGet, "https://other.example.net/v2/models", nil).WithContext(publicCtx)
+	for k, v := range map[string]string{
+		"Authorization":             "Bearer tok",
+		"Proxy-Authorization":       "Basic abc",
+		"x-api-key":                 "ant-key",
+		"x-goog-api-key":            "goog-key",
+		"api-key":                   "azure-key",
+		"x-api-token":               "api-tok",
+		"x-access-token":            "acc-tok",
+		"x-session-token":           "sess-tok",
+		"x-auth-token":              "auth-tok",
+		"Cookie":                    "sid=123",
+		"x-amz-security-token":      "aws-tok",
+		"ocp-apim-subscription-key": "apim-key",
+		"X-Subscription-Token":      "brave-key",
+		"Accept":                    "application/json",
+	} {
+		crossOrigin.Header.Set(k, v)
+	}
+	require.NoError(t, guard(crossOrigin, []*http.Request{originReq}))
+	for _, stripped := range []string{
+		"Authorization", "Proxy-Authorization", "x-api-key", "x-goog-api-key",
+		"api-key", "x-api-token", "x-access-token", "x-session-token",
+		"x-auth-token", "Cookie", "x-amz-security-token",
+		"ocp-apim-subscription-key", "X-Subscription-Token",
+	} {
+		require.Empty(t, crossOrigin.Header.Get(stripped), "expected %s to be stripped", stripped)
+	}
+	require.Equal(t, "application/json", crossOrigin.Header.Get("Accept"))
+}

@@ -463,6 +463,10 @@ type BackupService struct {
 	// explicit backup.max_archive_bytes; tests inject a smaller value.
 	criticalMaxArchiveBytes int64
 
+	// maxRestoreBytes bounds gzip decompression during restore (default 64 GiB);
+	// tests inject a smaller value to verify decompression-bomb rejection.
+	maxRestoreBytes int64
+
 	// createArchiveFile creates the staged archive; tests swap it to make Close fail.
 	createArchiveFile func(pattern string) (backupArchiveFile, error)
 }
@@ -1893,14 +1897,11 @@ func createStagedArchive(pattern string) (backupArchiveFile, error) {
 	return file, nil
 }
 
-// recordedDigestForMode is the digest a record stores. Only a non-default
-// backup records one, so a default whole-database record stays byte-identical
-// to before.
-func recordedDigestForMode(mode resolvedBackupMode, digest string) string {
-	if mode.nonDefault {
-		return digest
-	}
-	return ""
+// recordedDigestForMode returns the archive SHA256 digest to store in the
+// backup record so every backup (including default whole-database dumps) is
+// integrity-checked on restore.
+func recordedDigestForMode(_ resolvedBackupMode, digest string) string {
+	return digest
 }
 
 // writeBackupArchiveForScope streams src through gzip into dst, with an age
@@ -2480,6 +2481,35 @@ func (s *BackupService) downloadBackupPartsWithDigest(ctx context.Context, objec
 	return path, nil
 }
 
+const defaultBackupMaxRestoreBytes int64 = 64 << 30
+
+var errBackupDecompressLimitExceeded = errors.New("backup SQL exceeds maximum decompressed size")
+
+type restoreDecompressLimitReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *restoreDecompressLimitReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, errBackupDecompressLimitExceeded
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
 func (s *BackupService) restoreArchive(ctx context.Context, archivePath string) error {
 	archive, err := os.Open(archivePath)
 	if err != nil {
@@ -2492,7 +2522,12 @@ func (s *BackupService) restoreArchive(ctx context.Context, archivePath string) 
 		return fmt.Errorf("gzip reader: %w", err)
 	}
 	defer func() { _ = gzReader.Close() }()
-	if err := s.dumper.Restore(ctx, gzReader); err != nil {
+	maxBytes := s.maxRestoreBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultBackupMaxRestoreBytes
+	}
+	limited := &restoreDecompressLimitReader{r: gzReader, remaining: maxBytes}
+	if err := s.dumper.Restore(ctx, limited); err != nil {
 		return fmt.Errorf("pg restore: %w", err)
 	}
 	return nil

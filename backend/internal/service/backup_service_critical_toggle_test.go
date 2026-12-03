@@ -290,7 +290,7 @@ func TestBackupService_RunScheduledBackup_RespectsCriticalOnlyToggle(t *testing.
 		require.Equal(t, "completed", rec.Status)
 		require.Empty(t, rec.Scope)
 		require.False(t, rec.Encrypted)
-		require.Empty(t, rec.SHA256)
+		require.Len(t, rec.SHA256, 64)
 		require.False(t, strings.Contains(rec.FileName, ".critical.sql.gz"))
 		require.True(t, strings.HasSuffix(rec.FileName, ".sql.gz"))
 

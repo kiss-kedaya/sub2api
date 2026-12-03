@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -406,13 +407,23 @@ func (m *Manager) getOrCreateHTTPClient(proxyURL string) (*http.Client, error) {
 // (HTTP/HTTPS/SOCKS5/SOCKS5H).
 // Returns error if proxyURL is invalid — never falls back to direct connection.
 func newHTTPClient(proxyURL string) (*http.Client, error) {
+	policy := urlvalidator.OutboundPolicy{
+		AllowPrivate:      false,
+		AllowInsecureHTTP: false,
+	}
 	transport := &http.Transport{
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		DialContext:           (&net.Dialer{Timeout: proxyDialTimeout}).DialContext,
 		TLSHandshakeTimeout:   proxyTLSTimeout,
 		ResponseHeaderTimeout: searchDataTimeout,
 	}
 	if proxyURL != "" {
+		// Proxy mode dials the configured proxy endpoint (which may legitimately live
+		// on loopback or a private network); keep URL validation and redirect guards on
+		// the target request without blocking the proxy hop itself.
+		transport.DialContext = (&net.Dialer{
+			Timeout:   proxyDialTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
 		parsed, err := url.Parse(proxyURL)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy URL %q: %w", proxyURL, err)
@@ -420,8 +431,14 @@ func newHTTPClient(proxyURL string) (*http.Client, error) {
 		if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
 			return nil, fmt.Errorf("configure proxy: %w", err)
 		}
+	} else {
+		transport.DialContext = urlvalidator.NewSafeDialContext(policy)
 	}
-	return &http.Client{Transport: transport, Timeout: searchRequestTimeout}, nil
+	return &http.Client{
+		Transport:     transport,
+		Timeout:       searchRequestTimeout,
+		CheckRedirect: urlvalidator.NewRedirectGuard(policy),
+	}, nil
 }
 
 // GetUsage returns the current usage count for the given provider.

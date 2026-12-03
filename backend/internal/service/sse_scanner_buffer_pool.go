@@ -2,8 +2,26 @@ package service
 
 import (
 	"bufio"
+	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 )
+
+// sseActivityReader updates lastReadAt whenever bytes arrive from the upstream
+// body, before any frame-buffering wrapper can hold partial SSE frames.
+type sseActivityReader struct {
+	r          io.Reader
+	lastReadAt *int64
+}
+
+func (a *sseActivityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 && a.lastReadAt != nil {
+		atomic.StoreInt64(a.lastReadAt, time.Now().UnixNano())
+	}
+	return n, err
+}
 
 const sseScannerBuf64KSize = 64 * 1024
 
@@ -11,8 +29,50 @@ const sseScannerBuf64KSize = 64 * 1024
 // routes can carry media, including passthrough and client-tool restoration.
 const sseScannerTokenMax = 16 * 1024 * 1024
 
+// openAIImagesSSELineMaxBytes bounds single-line SSE reads for OpenAI image
+// streams (32 MiB accommodates multi-image base64 JSON frames while preventing OOM).
+const openAIImagesSSELineMaxBytes = 32 * 1024 * 1024
+
 // OpenAI /v1/responses 首包之后允许大于 8MiB 的图片 delta，但不能跟 500MiB max_line_size 扩。
 const sseScannerTokenMaxOpenAI = sseScannerTokenMax
+
+// readSSELineLimited reads a single '\n'-terminated SSE line up to maxBytes.
+// Unlike bufio.Reader.ReadString/ReadBytes, it loops ReadSlice('\n') and fails
+// immediately with bufio.ErrTooLong once accumulated bytes exceed maxBytes.
+func readSSELineLimited(reader *bufio.Reader, maxBytes int) ([]byte, error) {
+	if reader == nil {
+		return nil, io.EOF
+	}
+	if maxBytes <= 0 {
+		maxBytes = sseScannerTokenMax
+	}
+	var buf []byte
+	for {
+		frag, err := reader.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			return nil, bufio.ErrTooLong
+		}
+		if len(frag) > 0 {
+			if err != bufio.ErrBufferFull && len(buf) == 0 {
+				out := make([]byte, len(frag))
+				copy(out, frag)
+				return out, err
+			}
+			buf = append(buf, frag...)
+		}
+		if err != bufio.ErrBufferFull {
+			return buf, err
+		}
+	}
+}
+
+func readSSELineStringLimited(reader *bufio.Reader, maxBytes int) (string, error) {
+	line, err := readSSELineLimited(reader, maxBytes)
+	if len(line) == 0 {
+		return "", err
+	}
+	return string(line), err
+}
 
 func attachSSEScannerBuffer(scanner *bufio.Scanner, scratch []byte, maxToken int) {
 	attachSSEScannerBufferCapped(scanner, scratch, maxToken, sseScannerTokenMax)

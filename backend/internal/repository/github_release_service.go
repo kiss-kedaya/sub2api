@@ -242,5 +242,13 @@ func (c *githubReleaseClient) FetchChecksumFile(ctx context.Context, url string)
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
-	return io.ReadAll(resp.Body)
+	const maxChecksumFileBytes = 4 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxChecksumFileBytes {
+		return nil, fmt.Errorf("checksum file exceeds %d bytes limit", maxChecksumFileBytes)
+	}
+	return data, nil
 }

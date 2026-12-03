@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const (
@@ -29,7 +31,12 @@ type BraveProvider struct {
 // The caller is responsible for configuring the http.Client with proxy/timeouts.
 func NewBraveProvider(apiKey string, httpClient *http.Client) *BraveProvider {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = urlvalidator.NewSafeHTTPClient(urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: false,
+		}, urlvalidator.HTTPClientOptions{
+			Timeout: searchRequestTimeout,
+		})
 	}
 	return &BraveProvider{apiKey: apiKey, httpClient: httpClient}
 }

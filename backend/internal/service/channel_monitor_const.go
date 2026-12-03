@@ -139,11 +139,6 @@ const (
 	monitorResponseHeaderTimeout = 30 * time.Second
 	// monitorPingDiscardMaxBytes ping 时丢弃响应体的最大字节数。
 	monitorPingDiscardMaxBytes = 1024
-
-	// monitorDialTimeout 自定义 dialer 单次连接超时。
-	monitorDialTimeout = 10 * time.Second
-	// monitorDialKeepAlive 自定义 dialer keep-alive 间隔。
-	monitorDialKeepAlive = 30 * time.Second
 )
 
 // 业务错误（统一在此声明，避免散落）。

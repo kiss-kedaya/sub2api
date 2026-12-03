@@ -1,7 +1,6 @@
 package repository
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -38,26 +37,44 @@ func NewS3BackupStoreFactory() service.BackupObjectStoreFactory {
 	}
 }
 
+const maxS3BufferedUploadBytes int64 = 64 << 20
+
 func (s *S3BackupStore) Upload(ctx context.Context, key string, body io.Reader, contentType string) (int64, error) {
-	// 读取全部内容以获取大小（S3 PutObject 需要知道内容长度）
-	// 注意：阿里云 OSS 不兼容 s3manager 分片上传的签名方式，因此使用 PutObject
-	data, err := io.ReadAll(body)
+	// 通过临时文件流式落盘后再交由 PutObject 上传（获取准确 ContentLength 兼容阿里云 OSS，同时避免大流 OOM）。
+	tmpFile, err := os.CreateTemp("", "sub2api-s3-upload-*")
+	if err != nil {
+		return 0, fmt.Errorf("create upload temp file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	written, err := io.Copy(tmpFile, io.LimitReader(body, maxS3BufferedUploadBytes+1))
 	if err != nil {
 		return 0, fmt.Errorf("read body: %w", err)
+	}
+	if written > maxS3BufferedUploadBytes {
+		return 0, fmt.Errorf("upload body exceeds %d bytes limit (use UploadFile for large objects)", maxS3BufferedUploadBytes)
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return 0, fmt.Errorf("rewind upload temp file: %w", err)
 	}
 
 	finish := servertiming.ObserveDependency(ctx, "s3")
 	_, err = s.client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket:      &s.bucket,
-		Key:         &key,
-		Body:        bytes.NewReader(data),
-		ContentType: &contentType,
+		Bucket:        &s.bucket,
+		Key:           &key,
+		Body:          tmpFile,
+		ContentLength: &written,
+		ContentType:   &contentType,
 	})
 	finish()
 	if err != nil {
 		return 0, fmt.Errorf("S3 PutObject: %w", err)
 	}
-	return int64(len(data)), nil
+	return written, nil
 }
 
 func (s *S3BackupStore) UploadFile(ctx context.Context, key string, filePath string, contentType string) (int64, error) {

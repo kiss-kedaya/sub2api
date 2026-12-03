@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const defaultFetchAvailableModelsBodyLimit int64 = 8 << 20
@@ -283,6 +285,10 @@ func mustNewClient(t *testing.T, proxyURL string) *Client {
 	if err != nil {
 		t.Fatalf("NewClient(%q) failed: %v", proxyURL, err)
 	}
+	if proxyURL == "" && len(BaseURLs) > 0 && (strings.HasPrefix(BaseURLs[0], "http://127.0.0.1") || strings.HasPrefix(BaseURLs[0], "http://[::1]")) {
+		localPolicy := urlvalidator.OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true}
+		client.httpClient = urlvalidator.NewSafeHTTPClient(localPolicy, urlvalidator.HTTPClientOptions{Timeout: clientTimeout})
+	}
 	return client
 }
 
@@ -300,9 +306,15 @@ func TestNewClient_无代理(t *testing.T) {
 	if client.httpClient.Timeout != clientTimeout {
 		t.Errorf("Timeout 不匹配: got %v, want %v", client.httpClient.Timeout, clientTimeout)
 	}
-	// 无代理时 Transport 应为 nil（使用默认）
-	if client.httpClient.Transport != nil {
-		t.Error("无代理时 Transport 应为 nil")
+	if client.httpClient.Transport == nil {
+		t.Error("无代理时也应配置带 SafeDialContext 的 Transport")
+	}
+	if client.httpClient.CheckRedirect == nil {
+		t.Error("无代理时也应配置 CheckRedirect 守卫")
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/test", nil)
+	if err := client.httpClient.CheckRedirect(req, []*http.Request{{URL: req.URL}}); err == nil {
+		t.Error("CheckRedirect 应拒绝跳往私网/HTTP 目标")
 	}
 }
 
@@ -317,6 +329,9 @@ func TestNewClient_有代理(t *testing.T) {
 	if client.httpClient.Transport == nil {
 		t.Fatal("有代理时 Transport 不应为 nil")
 	}
+	if client.httpClient.CheckRedirect == nil {
+		t.Fatal("有代理时也应配置 CheckRedirect 守卫")
+	}
 }
 
 func TestNewClient_空格代理(t *testing.T) {
@@ -327,9 +342,12 @@ func TestNewClient_空格代理(t *testing.T) {
 	if client == nil {
 		t.Fatal("NewClient 返回 nil")
 	}
-	// 空格代理应等同于无代理
-	if client.httpClient.Transport != nil {
-		t.Error("空格代理 Transport 应为 nil")
+	// 空格代理应等同于无代理（直连安全 Transport + CheckRedirect）
+	if client.httpClient.Transport == nil {
+		t.Error("空格代理 Transport 不应为 nil")
+	}
+	if client.httpClient.CheckRedirect == nil {
+		t.Error("空格代理 CheckRedirect 不应为 nil")
 	}
 }
 
@@ -341,6 +359,20 @@ func TestNewClient_无效代理URL(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid proxy URL") {
 		t.Errorf("错误信息应包含 'invalid proxy URL': got %s", err.Error())
+	}
+}
+
+func TestNewClientWithHTTPClient_NilFallsBackToStrictClient(t *testing.T) {
+	client, err := NewClientWithHTTPClient(nil)
+	if err != nil {
+		t.Fatalf("NewClientWithHTTPClient(nil) 返回错误: %v", err)
+	}
+	if client == nil || client.httpClient == nil || client.httpClient.CheckRedirect == nil {
+		t.Fatal("NewClientWithHTTPClient(nil) 应返回配置完整的默认安全客户端")
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/test", nil)
+	if err := client.httpClient.CheckRedirect(req, []*http.Request{{URL: req.URL}}); err == nil {
+		t.Error("回退的默认客户端 CheckRedirect 应拒绝跳往私网/HTTP 目标")
 	}
 }
 

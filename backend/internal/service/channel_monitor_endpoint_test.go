@@ -4,10 +4,13 @@ package service
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -189,4 +192,47 @@ func TestChannelMonitorServiceUpdateRefusesStoredAPIKeyReuseOnOriginChange(t *te
 		require.Len(t, repo.updated, 1)
 		require.Equal(t, "NEW:fresh-monitor-key", repo.updated[0].APIKey)
 	})
+}
+
+func TestChannelMonitorSSRF_BlocksBenchmarkRangeAndRedirects(t *testing.T) {
+	t.Parallel()
+
+	// 198.18.0.0/15 benchmarking range and 100.64.0.0/10 CGNAT must be rejected by both isPrivateIP and validateEndpoint.
+	require.True(t, isPrivateIP(net.ParseIP("198.18.0.1")))
+	require.True(t, isPrivateIP(net.ParseIP("100.100.100.200")))
+	require.ErrorIs(t, validateEndpoint("https://198.18.0.1/v1"), ErrChannelMonitorEndpointPrivate)
+
+	client := newSSRFSafeHTTPClient(monitorRequestTimeout)
+	require.NotNil(t, client.CheckRedirect)
+
+	publicCtx := urlvalidator.WithResolver(context.Background(), func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	originReq := httptest.NewRequest(http.MethodPost, "https://api.example.com/v1/messages", nil).WithContext(publicCtx)
+
+	// 302 to 198.18.0.1 or 127.0.0.1 must be blocked.
+	for _, target := range []string{"https://198.18.0.1/steal", "https://127.0.0.1/steal", "https://metadata.google.internal/computeMetadata/v1/"} {
+		redirReq := httptest.NewRequest(http.MethodPost, target, nil).WithContext(publicCtx)
+		require.ErrorIs(t, client.CheckRedirect(redirReq, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed, target)
+	}
+
+	// 302 https -> http downgrade must be blocked.
+	downgradeReq := httptest.NewRequest(http.MethodPost, "http://api.example.com/v1/messages", nil).WithContext(publicCtx)
+	require.ErrorIs(t, client.CheckRedirect(downgradeReq, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
+
+	// Cross-origin 302 to public HTTPS host strips x-api-key, x-goog-api-key, Authorization, and custom ExtraHeaders.
+	crossReq := httptest.NewRequest(http.MethodPost, "https://other.example.net/v1/messages", nil).WithContext(publicCtx)
+	crossReq.Header.Set("x-api-key", "secret-ant")
+	crossReq.Header.Set("x-goog-api-key", "secret-goog")
+	crossReq.Header.Set("Authorization", "Bearer secret-tok")
+	crossReq.Header.Set("X-Custom-Extra-Auth", "secret-custom")
+	crossReq.Header.Set("Content-Type", "application/json")
+	crossReq.Header.Set("Accept", "application/json")
+	require.NoError(t, client.CheckRedirect(crossReq, []*http.Request{originReq}))
+	require.Empty(t, crossReq.Header.Get("x-api-key"))
+	require.Empty(t, crossReq.Header.Get("x-goog-api-key"))
+	require.Empty(t, crossReq.Header.Get("Authorization"))
+	require.Empty(t, crossReq.Header.Get("X-Custom-Extra-Auth"))
+	require.Equal(t, "application/json", crossReq.Header.Get("Content-Type"))
+	require.Equal(t, "application/json", crossReq.Header.Get("Accept"))
 }

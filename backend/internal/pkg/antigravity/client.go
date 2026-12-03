@@ -4,6 +4,7 @@ package antigravity
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // ForbiddenError 表示上游返回 403 Forbidden
@@ -255,11 +257,32 @@ const (
 	proxyTLSHandshakeTimeout = 5 * time.Second
 	// clientTimeout 整体请求超时（含连接、发送、等待响应、读取 body）
 	clientTimeout = 10 * time.Second
+	// directIdleConnTimeout 直连连接池空闲连接存活上限
+	directIdleConnTimeout = 90 * time.Second
+)
+
+var (
+	sharedDirectPolicy = urlvalidator.OutboundPolicy{
+		AllowPrivate:      false,
+		AllowInsecureHTTP: false,
+	}
+	sharedDirectTransport = &http.Transport{
+		Proxy:               nil,
+		DialContext:         urlvalidator.NewSafeDialContext(sharedDirectPolicy),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     directIdleConnTimeout,
+		TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+	}
 )
 
 func NewClient(proxyURL string) (*Client, error) {
+	policy := sharedDirectPolicy
 	client := &http.Client{
-		Timeout: clientTimeout,
+		Timeout:       clientTimeout,
+		CheckRedirect: urlvalidator.NewRedirectGuard(policy),
 	}
 
 	_, parsed, err := proxyurl.Parse(proxyURL)
@@ -271,15 +294,30 @@ func NewClient(proxyURL string) (*Client, error) {
 			DialContext: (&net.Dialer{
 				Timeout: proxyDialTimeout,
 			}).DialContext,
+			MaxIdleConns:        16,
+			IdleConnTimeout:     directIdleConnTimeout,
 			TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
 		}
 		if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
 			return nil, fmt.Errorf("configure proxy: %w", err)
 		}
 		client.Transport = transport
+	} else {
+		client.Transport = sharedDirectTransport
 	}
 	return &Client{
 		httpClient: client,
+	}, nil
+}
+
+// NewClientWithHTTPClient 使用调用方提供的 http.Client 构造客户端；
+// 当 httpClient 为 nil 时回退到默认严格策略的 NewClient("")。
+func NewClientWithHTTPClient(httpClient *http.Client) (*Client, error) {
+	if httpClient == nil {
+		return NewClient("")
+	}
+	return &Client{
+		httpClient: httpClient,
 	}, nil
 }
 

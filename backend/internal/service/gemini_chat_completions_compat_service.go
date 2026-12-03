@@ -721,7 +721,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		if geminiClientGone(c) {
 			return disconnectedResult(), nil
 		}
-		line, err := reader.ReadString('\n')
+		line, err := readSSELineStringLimited(reader, sseScannerTokenMax)
 		if len(line) > 0 {
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, "data:") {

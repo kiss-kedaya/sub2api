@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const (
@@ -25,7 +27,12 @@ type TavilyProvider struct {
 // The caller is responsible for configuring the http.Client with proxy/timeouts.
 func NewTavilyProvider(apiKey string, httpClient *http.Client) *TavilyProvider {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = urlvalidator.NewSafeHTTPClient(urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: false,
+		}, urlvalidator.HTTPClientOptions{
+			Timeout: searchRequestTimeout,
+		})
 	}
 	return &TavilyProvider{apiKey: apiKey, httpClient: httpClient}
 }
