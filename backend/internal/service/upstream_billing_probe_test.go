@@ -122,6 +122,9 @@ func (r *upstreamBillingProbeAccountRepo) UpdateUpstreamBillingProbeSnapshot(
 	if account == nil || account.Platform != expected.Platform || account.Type != expected.Type || !reflect.DeepEqual(account.Credentials, expected.Credentials) {
 		return ErrUpstreamBillingProbeIdentityChanged
 	}
+	if snapshot.Status == UpstreamBillingProbeStatusOK && rateMultiplier != nil && account.BillingRateMultiplier() != expected.BillingRateMultiplier() {
+		return ErrUpstreamBillingProbeIdentityChanged
+	}
 	if account.Extra == nil {
 		account.Extra = make(map[string]any)
 	}

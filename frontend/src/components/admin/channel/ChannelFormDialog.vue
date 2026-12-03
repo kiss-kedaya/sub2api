@@ -244,10 +244,10 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  :loading="syncingPlatform === section.platform"
-                  :disabled="syncingPlatform === section.platform"
-                  :label="syncingPlatform === section.platform ? t('admin.channels.form.syncingModels') : t('admin.channels.form.syncLatestModels')"
-                  @click="syncLatestModels(sIdx)"
+                  :loading="syncingSectionUids.has(section._uid)"
+                  :disabled="syncingSectionUids.has(section._uid)"
+                  :label="syncingSectionUids.has(section._uid) ? t('admin.channels.form.syncingModels') : t('admin.channels.form.syncLatestModels')"
+                  @click="syncLatestModels(section._uid)"
                 />
                 <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addPricingEntry(sIdx)" />
               </div>
@@ -257,15 +257,15 @@
             </p>
             <div v-else class="space-y-2">
               <PricingEntryCard
-                v-for="(entry, idx) in section.model_pricing"
-                :key="idx"
+                v-for="entry in section.model_pricing"
+                :key="entry._uid"
                 :entry="entry"
                 :platform="section.platform"
                 :fetch-model-default-pricing="adapter.getModelDefaultPricing"
                 enable-time-pricing
                 enable-tier-multipliers
-                @update="updatePricingEntry(sIdx, idx, $event)"
-                @remove="removePricingEntry(sIdx, idx)"
+                @update="updatePricingEntry(section._uid, entry._uid!, $event)"
+                @remove="removePricingEntry(section._uid, entry._uid!)"
               />
             </div>
           </section>
@@ -288,8 +288,8 @@
               </p>
 
               <div
-                v-for="(rule, ruleIndex) in section.account_stats_pricing_rules"
-                :key="ruleIndex"
+                v-for="rule in section.account_stats_pricing_rules"
+                :key="rule._uid"
                 class="space-y-4 rounded-lg p-4 ring ring-inset ring-default"
               >
                 <div class="flex items-center justify-between gap-2">
@@ -306,7 +306,7 @@
                     variant="ghost"
                     size="xs"
                     :label="t('common.delete')"
-                    @click="removeAccountStatsRule(sIdx, ruleIndex)"
+                    @click="removeAccountStatsRule(section._uid, rule._uid)"
                   />
                 </div>
 
@@ -356,30 +356,30 @@
                   </div>
                   <!-- Account search input -->
                   <div
-                    :ref="(el) => setRuleAccountContainerRef(`${section.platform}-${ruleIndex}`, el)"
+                    :ref="(el) => setRuleAccountContainerRef(ruleAccountKey(section.platform, rule._uid), el)"
                     class="relative rule-account-search-container"
                   >
                     <UInput
-                      :model-value="ruleAccountSearchKeyword[`${section.platform}-${ruleIndex}`]"
+                      :model-value="ruleAccountSearchKeyword[ruleAccountKey(section.platform, rule._uid)]"
                       icon="i-lucide-search"
                       type="text"
                       size="sm"
                       class="w-full"
                       :placeholder="t('admin.channels.form.searchAccountPlaceholder')"
-                      @update:model-value="updateRuleAccountSearch(section.platform, ruleIndex, $event)"
-                      @focus="onRuleAccountSearchFocus(section.platform, ruleIndex)"
+                      @update:model-value="updateRuleAccountSearch(section.platform, rule._uid, $event)"
+                      @focus="onRuleAccountSearchFocus(section.platform, rule._uid)"
                     />
                     <!-- Search results dropdown -->
-                    <Teleport :to="ruleAccountTeleportTargets[`${section.platform}-${ruleIndex}`] || 'body'">
+                    <Teleport :to="ruleAccountTeleportTargets[ruleAccountKey(section.platform, rule._uid)] || 'body'">
                       <div
-                        v-if="showRuleAccountDropdown[`${section.platform}-${ruleIndex}`] && (ruleAccountSearchResults[`${section.platform}-${ruleIndex}`]?.length ?? 0) > 0"
-                        :ref="(el) => setRuleAccountDropdownRef(`${section.platform}-${ruleIndex}`, el)"
+                        v-if="showRuleAccountDropdown[ruleAccountKey(section.platform, rule._uid)] && (ruleAccountSearchResults[ruleAccountKey(section.platform, rule._uid)]?.length ?? 0) > 0"
+                        :ref="(el) => setRuleAccountDropdownRef(ruleAccountKey(section.platform, rule._uid), el)"
                         data-rule-account-dropdown
                         class="fixed z-50 max-h-48 overflow-auto rounded-md bg-default p-1 shadow-lg ring ring-default"
-                        :style="ruleAccountDropdownStyles[`${section.platform}-${ruleIndex}`]"
+                        :style="ruleAccountDropdownStyles[ruleAccountKey(section.platform, rule._uid)]"
                       >
                         <UButton
-                          v-for="account in ruleAccountSearchResults[`${section.platform}-${ruleIndex}`]"
+                          v-for="account in ruleAccountSearchResults[ruleAccountKey(section.platform, rule._uid)]"
                           :key="account.id"
                           color="neutral"
                           variant="ghost"
@@ -387,7 +387,7 @@
                           block
                           class="justify-start"
                           :disabled="rule.account_ids.includes(account.id)"
-                          @click="selectRuleAccount(rule, account, section.platform, ruleIndex)"
+                          @click="selectRuleAccount(rule, account, section.platform, rule._uid)"
                         >
                           <span>{{ account.name }}</span>
                           <span class="text-xs tabular-nums text-dimmed">#{{ account.id }}</span>
@@ -400,20 +400,20 @@
                 <div class="space-y-2">
                   <div class="flex items-center justify-between">
                     <span class="text-xs font-medium text-muted">{{ t('admin.channels.form.ruleModelPricing') }}</span>
-                    <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add')" @click="addRulePricingEntry(sIdx, ruleIndex)" />
+                    <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add')" @click="addRulePricingEntry(section._uid, rule._uid)" />
                   </div>
                   <p v-if="rule.pricing.length === 0" class="text-xs text-muted">
                     {{ t('admin.channels.form.noPricingRules') }}
                   </p>
                   <div v-else class="space-y-2">
                     <PricingEntryCard
-                      v-for="(entry, pIdx) in rule.pricing"
-                      :key="pIdx"
+                      v-for="entry in rule.pricing"
+                      :key="entry._uid"
                       :entry="entry"
                       :platform="section.platform"
                       :fetch-model-default-pricing="adapter.getModelDefaultPricing"
-                      @update="rule.pricing.splice(pIdx, 1, $event)"
-                      @remove="removeRulePricingEntry(sIdx, ruleIndex, pIdx)"
+                      @update="updateRulePricingEntry(section._uid, rule._uid, entry._uid!, $event)"
+                      @remove="removeRulePricingEntry(section._uid, rule._uid, entry._uid!)"
                     />
                   </div>
                 </div>
@@ -522,6 +522,7 @@ function formatAdapterError(error: unknown, fallback: string): string {
 }
 
 interface FormPricingRule {
+  _uid: string
   name: string
   group_ids: number[]
   account_ids: number[]
@@ -529,6 +530,7 @@ interface FormPricingRule {
 }
 
 interface PlatformSection {
+  _uid: string
   platform: GroupPlatform
   enabled: boolean
   collapsed: boolean
@@ -539,6 +541,15 @@ interface PlatformSection {
   codex_image_generation_bridge: boolean
   bedrock_cc_compat: boolean
   account_stats_pricing_rules: FormPricingRule[]
+}
+
+let nextDraftUid = 0
+function createDraftUid(prefix: string): string {
+  return `${prefix}-${++nextDraftUid}`
+}
+
+function ruleAccountKey(platform: string, ruleUid: string): string {
+  return `${platform}-${ruleUid}`
 }
 
 const toggleFieldUi = { root: 'items-center gap-6', description: 'text-xs', container: 'shrink-0' }
@@ -559,7 +570,11 @@ const billingModelSourceOptions = computed(() => [
 const platformOrder: GroupPlatform[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax']
 const compositePlatforms: GroupPlatform[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax']
 
-const submitting = ref(false)
+const dialogSessionToken = ref(0)
+const submittingSessionToken = ref<number | null>(null)
+const submitting = computed(
+  () => submittingSessionToken.value !== null && submittingSessionToken.value === dialogSessionToken.value,
+)
 const nameInputRef = ref<{ input?: HTMLInputElement; $el?: HTMLElement } | null>(null)
 const activeTab = ref<string>('basic')
 
@@ -589,6 +604,7 @@ const dialogTabs = computed<(TabsItem & { platform?: GroupPlatform })[]>(() => [
 
 function addPlatformSection(platform: GroupPlatform) {
   form.platforms.push({
+    _uid: createDraftUid('section'),
     platform,
     enabled: true,
     collapsed: false,
@@ -654,6 +670,7 @@ function toggleGroupInSection(sectionIdx: number, groupId: number) {
 
 function addPricingEntry(sectionIdx: number) {
   form.platforms[sectionIdx].model_pricing.push({
+    _uid: createDraftUid('pricing'),
     models: [],
     billing_mode: 'token',
     input_price: null,
@@ -664,6 +681,7 @@ function addPricingEntry(sectionIdx: number) {
     cache_read_price: null,
     fast_multiplier: null,
     flex_multiplier: null,
+    ultrafast_multiplier: null,
     max_reasoning_effort_multiplier: null,
     image_input_price: null,
     image_output_price: null,
@@ -673,16 +691,23 @@ function addPricingEntry(sectionIdx: number) {
   })
 }
 
-const syncingPlatform = ref<string | null>(null)
+const syncingSectionUids = reactive(new Set<string>())
 
-async function syncLatestModels(sectionIdx: number) {
-  const platform = form.platforms[sectionIdx].platform
-  if (syncingPlatform.value) return
-  syncingPlatform.value = platform
+async function syncLatestModels(sectionUid: string) {
+  const targetSection = form.platforms.find(s => s._uid === sectionUid)
+  if (!targetSection || !targetSection.enabled || syncingSectionUids.has(sectionUid)) return
+  const sessionToken = dialogSessionToken.value
+  const platform = targetSection.platform
+  syncingSectionUids.add(sectionUid)
   try {
     const result = await props.adapter.syncPricingModels(platform)
+    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    const currentSection = form.platforms.find(
+      s => s._uid === sectionUid && s.platform === platform && s.enabled,
+    )
+    if (!currentSection) return
     const existingModels = new Set<string>()
-    for (const entry of form.platforms[sectionIdx].model_pricing) {
+    for (const entry of currentSection.model_pricing) {
       for (const m of entry.models) existingModels.add(m)
     }
     const newModels = result.models.filter(m => !existingModels.has(m))
@@ -690,7 +715,8 @@ async function syncLatestModels(sectionIdx: number) {
       appStore.showSuccess(t('admin.channels.form.syncModelsAlreadyUpToDate'))
       return
     }
-    form.platforms[sectionIdx].model_pricing.push({
+    currentSection.model_pricing.push({
+      _uid: createDraftUid('pricing'),
       models: newModels,
       billing_mode: 'token',
       input_price: null,
@@ -701,6 +727,7 @@ async function syncLatestModels(sectionIdx: number) {
       cache_read_price: null,
       fast_multiplier: null,
       flex_multiplier: null,
+      ultrafast_multiplier: null,
       max_reasoning_effort_multiplier: null,
       image_input_price: null,
       image_output_price: null,
@@ -710,18 +737,34 @@ async function syncLatestModels(sectionIdx: number) {
     })
     appStore.showSuccess(t('admin.channels.form.syncModelsSuccess', { count: newModels.length }))
   } catch (error) {
+    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    const currentSection = form.platforms.find(
+      s => s._uid === sectionUid && s.platform === platform && s.enabled,
+    )
+    if (!currentSection) return
     appStore.showError(formatAdapterError(error, t('admin.channels.form.syncModelsError')))
   } finally {
-    syncingPlatform.value = null
+    if (sessionToken === dialogSessionToken.value) {
+      syncingSectionUids.delete(sectionUid)
+    }
   }
 }
 
-function updatePricingEntry(sectionIdx: number, idx: number, updated: PricingFormEntry) {
-  form.platforms[sectionIdx].model_pricing.splice(idx, 1, updated)
+function updatePricingEntry(sectionUid: string, entryUid: string, updated: PricingFormEntry) {
+  const section = form.platforms.find(s => s._uid === sectionUid)
+  if (!section) return
+  const idx = section.model_pricing.findIndex(entry => entry._uid === entryUid)
+  if (idx === -1) return
+  section.model_pricing.splice(idx, 1, { ...updated, _uid: entryUid })
 }
 
-function removePricingEntry(sectionIdx: number, idx: number) {
-  form.platforms[sectionIdx].model_pricing.splice(idx, 1)
+function removePricingEntry(sectionUid: string, entryUid: string) {
+  const section = form.platforms.find(s => s._uid === sectionUid)
+  if (!section) return
+  const idx = section.model_pricing.findIndex(entry => entry._uid === entryUid)
+  if (idx !== -1) {
+    section.model_pricing.splice(idx, 1)
+  }
 }
 
 function addMappingEntry(sectionIdx: number) {
@@ -751,6 +794,7 @@ function renameMappingKey(sectionIdx: number, oldKey: string, newKey: string) {
 
 function addAccountStatsRule(sectionIdx: number) {
   form.platforms[sectionIdx].account_stats_pricing_rules.push({
+    _uid: createDraftUid('rule'),
     name: '',
     group_ids: [],
     account_ids: [],
@@ -758,8 +802,12 @@ function addAccountStatsRule(sectionIdx: number) {
   })
 }
 
-function addRulePricingEntry(sectionIdx: number, ruleIndex: number) {
-  form.platforms[sectionIdx].account_stats_pricing_rules[ruleIndex].pricing.push({
+function addRulePricingEntry(sectionUid: string, ruleUid: string) {
+  const section = form.platforms.find(s => s._uid === sectionUid)
+  const rule = section?.account_stats_pricing_rules.find(r => r._uid === ruleUid)
+  if (!rule) return
+  rule.pricing.push({
+    _uid: createDraftUid('pricing'),
     models: [],
     billing_mode: 'token',
     input_price: null,
@@ -776,14 +824,39 @@ function addRulePricingEntry(sectionIdx: number, ruleIndex: number) {
   })
 }
 
-function removeAccountStatsRule(sectionIdx: number, ruleIndex: number) {
-  form.platforms[sectionIdx].account_stats_pricing_rules.splice(ruleIndex, 1)
+function updateRulePricingEntry(
+  sectionUid: string,
+  ruleUid: string,
+  entryUid: string,
+  updated: PricingFormEntry,
+) {
+  const section = form.platforms.find(s => s._uid === sectionUid)
+  const rule = section?.account_stats_pricing_rules.find(r => r._uid === ruleUid)
+  if (!rule) return
+  const idx = rule.pricing.findIndex(entry => entry._uid === entryUid)
+  if (idx === -1) return
+  rule.pricing.splice(idx, 1, { ...updated, _uid: entryUid })
+}
+
+function removeAccountStatsRule(sectionUid: string, ruleUid: string) {
+  const section = form.platforms.find(s => s._uid === sectionUid)
+  if (!section) return
+  const ruleIndex = section.account_stats_pricing_rules.findIndex(r => r._uid === ruleUid)
+  if (ruleIndex !== -1) {
+    section.account_stats_pricing_rules.splice(ruleIndex, 1)
+  }
   ruleAccountSearchRunner.clearAll()
   clearAllRuleAccountSearchState()
 }
 
-function removeRulePricingEntry(sectionIdx: number, ruleIndex: number, pricingIndex: number) {
-  form.platforms[sectionIdx].account_stats_pricing_rules[ruleIndex].pricing.splice(pricingIndex, 1)
+function removeRulePricingEntry(sectionUid: string, ruleUid: string, entryUid: string) {
+  const section = form.platforms.find(s => s._uid === sectionUid)
+  const rule = section?.account_stats_pricing_rules.find(r => r._uid === ruleUid)
+  if (!rule) return
+  const pricingIndex = rule.pricing.findIndex(entry => entry._uid === entryUid)
+  if (pricingIndex !== -1) {
+    rule.pricing.splice(pricingIndex, 1)
+  }
 }
 
 function getGroupNameById(groupId: number): string {
@@ -889,20 +962,20 @@ const ruleAccountSearchRunner = useKeyedDebouncedSearch<ChannelAccountOption[]>(
   onError: (key) => { ruleAccountSearchResults.value[key] = [] },
 })
 
-function updateRuleAccountSearch(platform: string, ruleIndex: number, value: string | number | null | undefined) {
-  ruleAccountSearchKeyword.value[`${platform}-${ruleIndex}`] = String(value ?? '')
-  onRuleAccountSearchInput(platform, ruleIndex)
+function updateRuleAccountSearch(platform: string, ruleUid: string, value: string | number | null | undefined) {
+  ruleAccountSearchKeyword.value[ruleAccountKey(platform, ruleUid)] = String(value ?? '')
+  onRuleAccountSearchInput(platform, ruleUid)
 }
 
-function onRuleAccountSearchInput(platform: string, ruleIndex: number) {
-  const key = `${platform}-${ruleIndex}`
+function onRuleAccountSearchInput(platform: string, ruleUid: string) {
+  const key = ruleAccountKey(platform, ruleUid)
   showRuleAccountDropdown.value[key] = true
   syncRuleAccountDropdown(key)
   ruleAccountSearchRunner.trigger(key, ruleAccountSearchKeyword.value[key] || '')
 }
 
-function onRuleAccountSearchFocus(platform: string, ruleIndex: number) {
-  const key = `${platform}-${ruleIndex}`
+function onRuleAccountSearchFocus(platform: string, ruleUid: string) {
+  const key = ruleAccountKey(platform, ruleUid)
   showRuleAccountDropdown.value[key] = true
   syncRuleAccountDropdown(key)
   if (!ruleAccountSearchResults.value[key]?.length) {
@@ -914,13 +987,13 @@ function selectRuleAccount(
   rule: { account_ids: number[] },
   account: ChannelAccountOption,
   platform: string,
-  ruleIndex: number,
+  ruleUid: string,
 ) {
   if (!rule.account_ids.includes(account.id)) {
     rule.account_ids.push(account.id)
     ruleAccountNameCache.value[account.id] = account.name
   }
-  const key = `${platform}-${ruleIndex}`
+  const key = ruleAccountKey(platform, ruleUid)
   ruleAccountSearchKeyword.value[key] = ''
   showRuleAccountDropdown.value[key] = false
 }
@@ -1021,6 +1094,9 @@ function formToAPI(): {
         cache_read_price: mTokToPerToken(entry.cache_read_price),
         fast_multiplier: entry.fast_multiplier != null && entry.fast_multiplier !== '' ? Number(entry.fast_multiplier) : null,
         flex_multiplier: entry.flex_multiplier != null && entry.flex_multiplier !== '' ? Number(entry.flex_multiplier) : null,
+        ...(entry.ultrafast_multiplier != null && entry.ultrafast_multiplier !== ''
+          ? { ultrafast_multiplier: Number(entry.ultrafast_multiplier) }
+          : {}),
         max_reasoning_effort_multiplier: entry.max_reasoning_effort_multiplier != null && entry.max_reasoning_effort_multiplier !== '' ? Number(entry.max_reasoning_effort_multiplier) : null,
         image_input_price: mTokToPerToken(entry.image_input_price),
         image_output_price: mTokToPerToken(entry.image_output_price),
@@ -1059,15 +1135,11 @@ function formToAPI(): {
       delete featuresConfig.codex_image_generation_bridge
     }
 
-    const bedrockCCCompat: Record<string, boolean> = {}
-    for (const section of form.platforms) {
-      if (!section.enabled) continue
-      if (section.platform === 'anthropic') {
-        bedrockCCCompat[section.platform] = !!section.bedrock_cc_compat
-      }
-    }
-    if (Object.keys(bedrockCCCompat).length > 0) {
-      featuresConfig.bedrock_cc_compat = bedrockCCCompat
+    const bedrockCCCompat = form.platforms.some(
+      section => section.enabled && section.platform === 'anthropic' && section.bedrock_cc_compat,
+    )
+    if (bedrockCCCompat) {
+      featuresConfig.bedrock_cc_compat = true
     } else {
       delete featuresConfig.bedrock_cc_compat
     }
@@ -1115,6 +1187,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
     const pricing = (channel.model_pricing || [])
       .filter(p => (p.platform || 'anthropic') === platform)
       .map(p => ({
+        _uid: createDraftUid('pricing'),
         models: p.models || [],
         billing_mode: p.billing_mode,
         input_price: perTokenToMTok(p.input_price),
@@ -1125,6 +1198,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
         cache_read_price: perTokenToMTok(p.cache_read_price),
         fast_multiplier: p.fast_multiplier,
         flex_multiplier: p.flex_multiplier,
+        ultrafast_multiplier: p.ultrafast_multiplier,
         max_reasoning_effort_multiplier: p.max_reasoning_effort_multiplier,
         image_input_price: perTokenToMTok(p.image_input_price),
         image_output_price: perTokenToMTok(p.image_output_price),
@@ -1141,6 +1215,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
     const bedrockCCCompatEnabled = fc?.bedrock_cc_compat === true
 
     sections.push({
+      _uid: createDraftUid('section'),
       platform,
       enabled: true,
       collapsed: false,
@@ -1149,7 +1224,7 @@ function apiToForm(channel: Channel): PlatformSection[] {
       model_pricing: pricing,
       web_search_emulation: webSearchEnabled,
       codex_image_generation_bridge: codexImageGenerationBridgeEnabled,
-      bedrock_cc_compat: bedrockCCCompatEnabled,
+      bedrock_cc_compat: platform === 'anthropic' && bedrockCCCompatEnabled,
       account_stats_pricing_rules: [],
     })
   }
@@ -1180,10 +1255,12 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
     if (!section) continue
 
     const formRule: FormPricingRule = {
+      _uid: createDraftUid('rule'),
       name: apiRule.name || '',
       group_ids: [...(apiRule.group_ids || [])],
       account_ids: [...(apiRule.account_ids || [])],
       pricing: (apiRule.pricing || []).map(p => ({
+        _uid: createDraftUid('pricing'),
         models: [...(p.models || [])],
         billing_mode: p.billing_mode,
         input_price: perTokenToMTok(p.input_price),
@@ -1203,7 +1280,7 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
   }
 }
 
-async function populateRuleAccountNameCache() {
+async function populateRuleAccountNameCache(sessionToken: number) {
   if (!props.adapter.getAccountLabel) return
   const allAccountIds = new Set<number>()
   for (const section of form.platforms) {
@@ -1219,6 +1296,7 @@ async function populateRuleAccountNameCache() {
   const results = await Promise.allSettled(
     ids.map(id => props.adapter.getAccountLabel!(id)),
   )
+  if (sessionToken !== dialogSessionToken.value) return
   for (let i = 0; i < ids.length; i++) {
     const result = results[i]
     if (result.status === 'fulfilled' && result.value) {
@@ -1228,6 +1306,8 @@ async function populateRuleAccountNameCache() {
 }
 
 function resetForm() {
+  dialogSessionToken.value++
+  syncingSectionUids.clear()
   form.name = ''
   form.description = ''
   form.status = 'active'
@@ -1245,6 +1325,7 @@ function resetForm() {
 async function initFormFromChannel(channel: Channel | null) {
   resetForm()
   if (!channel) return
+  const sessionToken = dialogSessionToken.value
   form.name = channel.name
   form.description = channel.description || ''
   form.status = channel.status
@@ -1255,7 +1336,7 @@ async function initFormFromChannel(channel: Channel | null) {
   form.platforms = apiToForm(channel)
   if (allowAccountStatsRules.value) {
     distributeRulesToPlatforms(channel.account_stats_pricing_rules || [])
-    await populateRuleAccountNameCache()
+    await populateRuleAccountNameCache(sessionToken)
   }
 }
 
@@ -1349,6 +1430,7 @@ async function handleSubmit() {
     for (const entry of section.model_pricing) {
       if (!isValidPositiveMultiplier(entry.fast_multiplier) ||
           !isValidPositiveMultiplier(entry.flex_multiplier) ||
+          !isValidPositiveMultiplier(entry.ultrafast_multiplier) ||
           !isValidPositiveMultiplier(entry.max_reasoning_effort_multiplier)) {
         const platformLabel = t('admin.groups.platforms.' + section.platform, section.platform)
         const modelLabel = entry.models.join(', ') || t('admin.channels.form.unnamed')
@@ -1382,10 +1464,12 @@ async function handleSubmit() {
   }
 
   const { group_ids, model_pricing, model_mapping, features_config } = formToAPI()
+  const saveSessionToken = dialogSessionToken.value
+  const targetChannel = props.channel
 
-  submitting.value = true
+  submittingSessionToken.value = saveSessionToken
   try {
-    if (props.channel) {
+    if (targetChannel) {
       const req: UpdateChannelRequest = {
         name: form.name.trim(),
         description: form.description.trim() || undefined,
@@ -1403,7 +1487,7 @@ async function handleSubmit() {
             }
           : {}),
       }
-      await props.adapter.updateChannel(props.channel.id, req)
+      await props.adapter.updateChannel(targetChannel.id, req)
       appStore.showSuccess(t('admin.channels.updateSuccess', 'Channel updated'))
     } else {
       const req: CreateChannelRequest = {
@@ -1426,16 +1510,20 @@ async function handleSubmit() {
       appStore.showSuccess(t('admin.channels.createSuccess', 'Channel created'))
     }
     emit('saved')
-    emit('close')
+    if (saveSessionToken === dialogSessionToken.value && props.show) {
+      emit('close')
+    }
   } catch (error: unknown) {
     appStore.showError(formatAdapterError(
       error,
-      props.channel
+      targetChannel
         ? t('admin.channels.updateError', 'Failed to update channel')
         : t('admin.channels.createError', 'Failed to create channel'),
     ))
   } finally {
-    submitting.value = false
+    if (submittingSessionToken.value === saveSessionToken) {
+      submittingSessionToken.value = null
+    }
   }
 }
 
@@ -1446,6 +1534,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  dialogSessionToken.value++
+  syncingSectionUids.clear()
   document.removeEventListener('click', handleRuleAccountClickOutside)
   window.removeEventListener('resize', updateAllOpenRuleAccountDropdowns)
   window.removeEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)

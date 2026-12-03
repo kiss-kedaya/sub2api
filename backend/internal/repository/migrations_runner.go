@@ -96,6 +96,10 @@ const groupsSubsiteIDIndexMigration = "390_groups_subsite_id_index_notx.sql"
 const groupsSubsiteIDIndex = "idx_groups_subsite_id"
 const accountsSubsiteIDIndexMigration = "392_accounts_subsite_id_index_notx.sql"
 const accountsSubsiteIDIndex = "idx_accounts_subsite_id"
+const channelsSubsiteIDIndexesMigration = "402_channels_subsite_id_indexes_notx.sql"
+const channelsMainNameUniqueIndex = "idx_channels_main_name_unique"
+const channelsSubsiteNameUniqueIndex = "idx_channels_subsite_name_unique"
+const channelsSubsiteIDIndex = "idx_channels_subsite_id"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -550,6 +554,17 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return dropInvalidIndexIfPresent(ctx, db, groupsSubsiteIDIndex)
 	case accountsSubsiteIDIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, accountsSubsiteIDIndex)
+	case channelsSubsiteIDIndexesMigration:
+		for _, indexName := range []string{
+			channelsMainNameUniqueIndex,
+			channelsSubsiteNameUniqueIndex,
+			channelsSubsiteIDIndex,
+		} {
+			if err := dropInvalidIndexIfPresent(ctx, db, indexName); err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return nil
 	}

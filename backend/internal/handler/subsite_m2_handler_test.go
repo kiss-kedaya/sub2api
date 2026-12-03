@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -422,6 +423,9 @@ func (r *m2HandlerAccountRepo) UpdateUpstreamBillingProbeSnapshot(
 	if acc == nil || acc.Platform != expected.Platform || acc.Type != expected.Type {
 		return service.ErrUpstreamBillingProbeIdentityChanged
 	}
+	if snapshot != nil && snapshot.Status == service.UpstreamBillingProbeStatusOK && rateMultiplier != nil && acc.BillingRateMultiplier() != expected.BillingRateMultiplier() {
+		return service.ErrUpstreamBillingProbeIdentityChanged
+	}
 	if acc.Extra == nil {
 		acc.Extra = make(map[string]any)
 	}
@@ -574,6 +578,18 @@ func TestSubsiteHandlerM2_R4EndpointsIsolationAndETag(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "SUBSITE_ACCOUNT_SSRF_REJECTED")
 	require.Zero(t, testUpstream.calls.Load(), "SSRF-rejected preview must not issue outbound HTTP requests")
+
+	// Finding 7: cleartext http:// public target is also rejected before outbound dial.
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/models/sync-upstream-preview", map[string]any{
+		"platform": "openai",
+		"type":     "apikey",
+		"base_url": "http://93.184.216.34/v1",
+		"api_key":  "test-key-must-not-leak",
+	}, subsite, 101)
+	h.SyncSelfOperatedAccountUpstreamModelsPreview(c)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "SUBSITE_ACCOUNT_SSRF_REJECTED")
+	require.Zero(t, testUpstream.calls.Load(), "cleartext http preview must not transmit credentials")
 
 	// 4. GetSelfOperatedAccountUpstreamBillingRates returns ONLY subsite 77 accounts + supports ETag 304.
 	accRepo.accounts[10].Extra = map[string]any{
@@ -746,21 +762,22 @@ func TestSubsiteHandlerM2_UpdateAccountRateSyncAndBillingProbeAnomalyOverride(t 
 			service.UpstreamBillingRateSyncEnabledExtraKey: true,
 		},
 	}
+	upstreamRate := 0.8
 	testUpstream.do = func(req *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(req.URL.Path, "/v1/sub2api/billing") {
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body: io.NopCloser(strings.NewReader(`{
+				Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{
 					"object":"sub2api.key_billing",
 					"schema_version":1,
 					"billing_scope":"token",
-					"group_rate_multiplier":0.8,
-					"resolved_rate_multiplier":0.8,
+					"group_rate_multiplier":%.4f,
+					"resolved_rate_multiplier":%.4f,
 					"peak_rate_enabled":false,
-					"effective_rate_multiplier":0.8,
+					"effective_rate_multiplier":%.4f,
 					"observed_at":"2026-12-03T01:00:00Z"
-				}`)),
+				}`, upstreamRate, upstreamRate, upstreamRate))),
 			}, nil
 		}
 		if strings.HasSuffix(req.URL.Path, "/v1/usage") {
@@ -787,14 +804,49 @@ func TestSubsiteHandlerM2_UpdateAccountRateSyncAndBillingProbeAnomalyOverride(t 
 	require.Contains(t, w.Body.String(), `"rate_sync_rejected_reason":"spike_too_high"`)
 	require.Equal(t, 0.25, *accRepo.accounts[11].RateMultiplier)
 
-	// confirm_rate_anomaly: true MUST override spike protection and apply 0.8.
+	// #17: confirm_rate_anomaly: true WITHOUT expected_rate_multiplier MUST fail 400 BadRequest.
 	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/11/upstream-billing-probe", map[string]any{
 		"confirm_rate_anomaly": true,
 	}, subsite, 101)
 	c.Params = gin.Params{{Key: "id", Value: "11"}}
 	h.ProbeSelfOperatedAccountUpstreamBilling(c)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "EXPECTED_RATE_MULTIPLIER_REQUIRED")
+	require.Equal(t, 0.25, *accRepo.accounts[11].RateMultiplier)
+
+	// #17: confirm_rate_anomaly: true with <=0 expected_rate_multiplier MUST fail 400 BadRequest.
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/11/upstream-billing-probe", map[string]any{
+		"confirm_rate_anomaly":     true,
+		"expected_rate_multiplier": 0,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "11"}}
+	h.ProbeSelfOperatedAccountUpstreamBilling(c)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "EXPECTED_RATE_MULTIPLIER_REQUIRED")
+
+	// #17: if freshly probed upstream rate changed (0.8 -> 1.5) from expected_rate_multiplier (0.8),
+	// DO NOT write it; return confirmed_rate_changed with fresh candidate 1.5.
+	upstreamRate = 1.5
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/11/upstream-billing-probe", map[string]any{
+		"confirm_rate_anomaly":     true,
+		"expected_rate_multiplier": 0.8,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "11"}}
+	h.ProbeSelfOperatedAccountUpstreamBilling(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"rate_sync_rejected_reason":"confirmed_rate_changed"`)
+	require.Contains(t, w.Body.String(), `"rate_sync_rejected_value":1.5`)
+	require.Equal(t, 0.25, *accRepo.accounts[11].RateMultiplier)
+
+	// #17: confirming the fresh candidate rate (1.5) applies it cleanly.
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/11/upstream-billing-probe", map[string]any{
+		"confirm_rate_anomaly":     true,
+		"expected_rate_multiplier": 1.5,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "11"}}
+	h.ProbeSelfOperatedAccountUpstreamBilling(c)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NotContains(t, w.Body.String(), `"rate_sync_rejected_reason"`)
-	require.Contains(t, w.Body.String(), `"synced_rate_multiplier":0.8`)
-	require.Equal(t, 0.8, *accRepo.accounts[11].RateMultiplier)
+	require.Contains(t, w.Body.String(), `"synced_rate_multiplier":1.5`)
+	require.Equal(t, 1.5, *accRepo.accounts[11].RateMultiplier)
 }

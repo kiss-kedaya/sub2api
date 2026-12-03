@@ -155,9 +155,30 @@ describe('local demo API contracts', () => {
     expect(api.handle('GET', '/api/v1/admin/users/910002', query())).toMatchObject({ id: 910002, notes: expect.stringContaining('本地预览') })
     expect(api.handle('GET', '/api/v1/admin/users/910002/api-keys', query())).toMatchObject({ items: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/admin/accounts/920001', query())).toMatchObject({ id: 920001, groups: expect.any(Array) })
-    expect(api.handle('GET', '/api/v1/admin/payment/orders/51000', query())).toMatchObject({
-      order: { id: 51000, status: 'REFUND_REQUESTED' },
-      auditLogs: expect.any(Array),
+    const adminOrderDetail = api.handle('GET', '/api/v1/admin/payment/orders/51000', query()) as {
+      order: PaymentOrder
+      auditLogs: Array<{ action: string; detail: string; operator: string }>
+    }
+    expect(adminOrderDetail).toMatchObject({
+      order: { id: 51000, status: 'REFUND_REQUESTED', refund_amount: 10 },
+      auditLogs: expect.arrayContaining([
+        expect.objectContaining({
+          action: 'REFUND_REQUESTED',
+          operator: 'subsite_owner:101',
+        }),
+      ]),
+    })
+    const refundRequestedAudit = adminOrderDetail.auditLogs.find(log => log.action === 'REFUND_REQUESTED')
+    expect(refundRequestedAudit).toBeDefined()
+    expect(JSON.parse(refundRequestedAudit!.detail)).toMatchObject({
+      requestedAmount: 10,
+    })
+    expect(() => api.handle('GET', '/api/v1/payment/orders/51000', query())).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+    expect(api.handle('GET', '/api/v1/payment/orders/51005', query())).toMatchObject({
+      id: 51005,
+      user_id: api.user.id,
     })
     for (const [method, path] of [
       ['POST', '/api/v1/admin/users/910002/balance'],
@@ -1307,8 +1328,25 @@ describe('local custom usage fixtures', () => {
         synced_rate_multiplier: 1,
       }),
     })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+        confirm_rate_anomaly: true,
+      }),
+    ).toThrow('预期倍率')
     expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
       confirm_rate_anomaly: true,
+      expected_rate_multiplier: 6.0,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({
+        rate_sync_rejected_reason: expect.any(String),
+        rate_sync_rejected_value: 8.5,
+        synced_rate_multiplier: 1,
+      }),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 8.5,
     })).toMatchObject({
       account_id: 9103,
       snapshot: expect.objectContaining({ synced_rate_multiplier: 8.5 }),

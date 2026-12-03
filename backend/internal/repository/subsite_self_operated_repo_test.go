@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/stretchr/testify/require"
 )
 
@@ -159,20 +160,38 @@ func TestPrepareNonTransactionalMigration_SubsiteSelfOperatedIndexes(t *testing.
 	defer func() { _ = db.Close() }()
 
 	for _, tc := range []struct {
-		migration string
-		indexName string
+		migration  string
+		indexNames []string
 	}{
-		{migration: groupsSubsiteIDIndexMigration, indexName: groupsSubsiteIDIndex},
-		{migration: accountsSubsiteIDIndexMigration, indexName: accountsSubsiteIDIndex},
+		{migration: groupsSubsiteIDIndexMigration, indexNames: []string{groupsSubsiteIDIndex}},
+		{migration: accountsSubsiteIDIndexMigration, indexNames: []string{accountsSubsiteIDIndex}},
+		{migration: channelsSubsiteIDIndexesMigration, indexNames: []string{channelsMainNameUniqueIndex, channelsSubsiteNameUniqueIndex, channelsSubsiteIDIndex}},
 	} {
-		mock.ExpectQuery(regexp.QuoteMeta(`FROM pg_class idx`)).
-			WithArgs(tc.indexName).
-			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		mock.ExpectExec(regexp.QuoteMeta(`DROP INDEX CONCURRENTLY IF EXISTS ` + tc.indexName)).
-			WillReturnResult(sqlmock.NewResult(0, 0))
+		for _, idxName := range tc.indexNames {
+			mock.ExpectQuery(regexp.QuoteMeta(`FROM pg_class idx`)).
+				WithArgs(idxName).
+				WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			mock.ExpectExec(regexp.QuoteMeta(`DROP INDEX CONCURRENTLY IF EXISTS ` + idxName)).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+		}
 		require.NoError(t, prepareNonTransactionalMigration(context.Background(), db, tc.migration))
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
+
+	for _, tc := range []struct {
+		file      string
+		wantNonTx bool
+	}{
+		{file: "400_channels_subsite_id.sql", wantNonTx: false},
+		{file: channelsSubsiteIDIndexesMigration, wantNonTx: true},
+		{file: "403_channels_subsite_id_validate_fk.sql", wantNonTx: false},
+	} {
+		raw, readErr := migrations.FS.ReadFile(tc.file)
+		require.NoError(t, readErr, "read %s", tc.file)
+		nonTx, modeErr := validateMigrationExecutionMode(tc.file, string(raw))
+		require.NoError(t, modeErr, "validate execution mode for %s", tc.file)
+		require.Equal(t, tc.wantNonTx, nonTx, "execution mode mismatch for %s", tc.file)
+	}
 }
 
 func TestAPIKeyRepository_GetByKeyForAuth_PreservesSelfOperatedGroup_SQLite(t *testing.T) {

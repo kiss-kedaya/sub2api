@@ -1117,13 +1117,11 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 			return nil, fmt.Errorf("create duplicate self-operated account: %w", err)
 		}
 	} else {
+		if len(ownedGroupIDs) > 0 {
+			return nil, ErrServiceUnavailable
+		}
 		if err := s.accountRepo.Create(ctx, duplicate); err != nil {
 			return nil, err
-		}
-		if len(ownedGroupIDs) > 0 {
-			if err := s.accountRepo.BindGroups(ctx, duplicate.ID, ownedGroupIDs); err != nil {
-				return nil, err
-			}
 		}
 	}
 	duplicate.AccountGroups = ownedGroups
@@ -1647,21 +1645,12 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedGroup(
 		if dupRepo, ok := s.groupRepo.(SubsiteSelfOperatedDuplicateGroupRepository); ok {
 			return dupRepo.CreateFromSourceForSubsite(ctx, duplicate, source.ID, subsite.ID)
 		}
-		if err := s.groupRepo.Create(ctx, duplicate); err != nil {
-			return err
-		}
-		ownedAccountIDs := make([]int64, 0, len(source.AccountGroups))
 		for _, ag := range source.AccountGroups {
 			if ag.AccountID > 0 {
-				ownedAccountIDs = append(ownedAccountIDs, ag.AccountID)
+				return ErrServiceUnavailable
 			}
 		}
-		if len(ownedAccountIDs) > 0 {
-			if err := s.groupRepo.BindAccountsToGroup(ctx, duplicate.ID, ownedAccountIDs); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.groupRepo.Create(ctx, duplicate)
 	}
 
 	if trimmed := strings.TrimSpace(customName); trimmed != "" {
@@ -2018,7 +2007,7 @@ func (s *SubsiteConsoleService) PreviewOwnerSelfOperatedAccountUpstreamModels(
 		"api_key": apiKey,
 	}
 	if rawBase := strings.TrimSpace(input.BaseURL); rawBase != "" {
-		normalizedBase, err := validateAdminOutboundTarget(ctx, rawBase)
+		normalizedBase, err := validateAdminHTTPSOutboundTarget(ctx, rawBase)
 		if err != nil {
 			return nil, infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
 		}
@@ -2031,7 +2020,7 @@ func (s *SubsiteConsoleService) PreviewOwnerSelfOperatedAccountUpstreamModels(
 			if trimmed == "" {
 				continue
 			}
-			normalized, err := validateAdminOutboundTarget(ctx, trimmed)
+			normalized, err := validateAdminHTTPSOutboundTarget(ctx, trimmed)
 			if err != nil {
 				return nil, infraerrors.BadRequest("SUBSITE_ACCOUNT_SSRF_REJECTED", err.Error())
 			}
@@ -2071,17 +2060,30 @@ func (s *SubsiteConsoleService) ProbeOwnerSelfOperatedAccountBilling(
 	actorUserID int64,
 	accountID int64,
 	confirmRateAnomaly bool,
+	expectedRateMultiplier *float64,
 	clientIP string,
 ) (*UpstreamBillingProbeSnapshot, error) {
 	if s == nil || subsite == nil || s.upstreamBillingProbeSvc == nil {
 		return nil, ErrUpstreamBillingProbeUnavailable
+	}
+	if confirmRateAnomaly {
+		if expectedRateMultiplier == nil ||
+			math.IsNaN(*expectedRateMultiplier) ||
+			math.IsInf(*expectedRateMultiplier, 0) ||
+			*expectedRateMultiplier <= 0 {
+			return nil, infraerrors.BadRequest(
+				"EXPECTED_RATE_MULTIPLIER_REQUIRED",
+				"expected_rate_multiplier must be a positive number when confirm_rate_anomaly is true",
+			)
+		}
 	}
 	acc, err := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, accountID)
 	if err != nil {
 		return nil, err
 	}
 	snapshot, err := s.upstreamBillingProbeSvc.ProbeAccountWithOptions(ctx, acc.ID, UpstreamBillingProbeOptions{
-		ConfirmRateAnomaly: confirmRateAnomaly,
+		ConfirmRateAnomaly:     confirmRateAnomaly,
+		ExpectedRateMultiplier: expectedRateMultiplier,
 	})
 	if err != nil {
 		return nil, err
@@ -2091,12 +2093,16 @@ func (s *SubsiteConsoleService) ProbeOwnerSelfOperatedAccountBilling(
 		if snapshot.RateSyncRejectedValue != nil {
 			rejectedVal = *snapshot.RateSyncRejectedValue
 		}
-		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "subsite.self_operated_account.rate_sync_rejected", "account", strconv.FormatInt(acc.ID, 10), map[string]any{
+		detail := map[string]any{
 			"reason":                  snapshot.RateSyncRejectedReason,
 			"rejected_value":          rejectedVal,
 			"current_rate_multiplier": acc.BillingRateMultiplier(),
 			"confirm_rate_anomaly":    confirmRateAnomaly,
-		}, clientIP)
+		}
+		if expectedRateMultiplier != nil {
+			detail["expected_rate_multiplier"] = *expectedRateMultiplier
+		}
+		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "subsite.self_operated_account.rate_sync_rejected", "account", strconv.FormatInt(acc.ID, 10), detail, clientIP)
 		slog.Warn("subsite_upstream_billing_rate_sync_rejected",
 			"subsite_id", subsite.ID,
 			"account_id", acc.ID,

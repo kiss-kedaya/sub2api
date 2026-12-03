@@ -72,33 +72,48 @@ const UpstreamBillingProbeMaxBatchSize = upstreamBillingProbeMaxPerCycle
 // absurd or hostile one cannot reach the quota control plane unattended.
 // It only constrains the automatic path; manual edits keep their old range.
 const (
-	upstreamBillingRateSyncMaxMultiplier = 100.0
-	upstreamBillingRateSyncMinDeltaRatio = 0.25
-	upstreamBillingRateSyncMaxDeltaRatio = 3.0
+	upstreamBillingRateSyncMaxMultiplier          = 100.0
+	upstreamBillingRateSyncMinDeltaRatio          = 0.25
+	upstreamBillingRateSyncMaxDeltaRatio          = 3.0
+	upstreamBillingRateSyncConfirmTolerance       = 1e-6
+	upstreamBillingRateSyncRejectConfirmedChanged = "confirmed_rate_changed"
 )
 
 type UpstreamBillingProbeOptions struct {
-	ConfirmRateAnomaly bool
+	ConfirmRateAnomaly     bool
+	ExpectedRateMultiplier *float64
 }
 
 type upstreamBillingRateSyncConfirmContextKey struct{}
 
+type upstreamBillingRateSyncConfirmation struct {
+	confirmed    bool
+	expectedRate *float64
+}
+
 // WithUpstreamBillingRateSyncConfirmAnomaly marks an explicit manual probe as
-// having operator confirmation to bypass the relative delta anomaly guard
-// (never bypassing the hard legal (0, 100.0] bounds).
-func WithUpstreamBillingRateSyncConfirmAnomaly(ctx context.Context) context.Context {
+// having operator confirmation for expectedRate to bypass the relative delta
+// anomaly guard (never bypassing the hard legal (0, 100.0] bounds).
+func WithUpstreamBillingRateSyncConfirmAnomaly(ctx context.Context, expectedRate float64) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, upstreamBillingRateSyncConfirmContextKey{}, true)
+	rate := expectedRate
+	return context.WithValue(ctx, upstreamBillingRateSyncConfirmContextKey{}, upstreamBillingRateSyncConfirmation{
+		confirmed:    true,
+		expectedRate: &rate,
+	})
 }
 
-func upstreamBillingRateSyncConfirmAnomaly(ctx context.Context) bool {
+func upstreamBillingRateSyncConfirmAnomaly(ctx context.Context) (bool, *float64) {
 	if ctx == nil {
-		return false
+		return false, nil
 	}
-	confirmed, _ := ctx.Value(upstreamBillingRateSyncConfirmContextKey{}).(bool)
-	return confirmed
+	state, ok := ctx.Value(upstreamBillingRateSyncConfirmContextKey{}).(upstreamBillingRateSyncConfirmation)
+	if !ok || !state.confirmed {
+		return false, nil
+	}
+	return true, state.expectedRate
 }
 
 var (
@@ -532,7 +547,16 @@ func (s *UpstreamBillingProbeService) ProbeAccount(ctx context.Context, accountI
 // anomaly-rate confirmation.
 func (s *UpstreamBillingProbeService) ProbeAccountWithOptions(ctx context.Context, accountID int64, opts UpstreamBillingProbeOptions) (*UpstreamBillingProbeSnapshot, error) {
 	if opts.ConfirmRateAnomaly {
-		ctx = WithUpstreamBillingRateSyncConfirmAnomaly(ctx)
+		if opts.ExpectedRateMultiplier == nil ||
+			math.IsNaN(*opts.ExpectedRateMultiplier) ||
+			math.IsInf(*opts.ExpectedRateMultiplier, 0) ||
+			*opts.ExpectedRateMultiplier <= 0 {
+			return nil, infraerrors.BadRequest(
+				"EXPECTED_RATE_MULTIPLIER_REQUIRED",
+				"expected_rate_multiplier must be a positive number when confirm_rate_anomaly is true",
+			)
+		}
+		ctx = WithUpstreamBillingRateSyncConfirmAnomaly(ctx, *opts.ExpectedRateMultiplier)
 	}
 	return s.ProbeAccount(ctx, accountID)
 }
@@ -570,6 +594,9 @@ func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context,
 
 func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, accountID int64, intervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
 	key := strconv.FormatInt(accountID, 10)
+	if confirmed, expectedRate := upstreamBillingRateSyncConfirmAnomaly(ctx); confirmed && expectedRate != nil {
+		key = fmt.Sprintf("%d:confirm:%.6f", accountID, *expectedRate)
+	}
 	value, err, _ := s.probeGroup.Do(key, func() (any, error) {
 		select {
 		case s.probeSlots <- struct{}{}:
@@ -764,8 +791,9 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 			buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing"), upstreamBillingProbeMaxBodyBytes)
 	}
 	previousRate := account.BillingRateMultiplier()
+	allowAnomalyOverride, expectedRate := upstreamBillingRateSyncConfirmAnomaly(ctx)
 	snapshot, syncRate := upstreamBillingRateSnapshotFromResultWithOptions(
-		account, intervalMinutes, now, rateResult, previousRate, upstreamBillingRateSyncConfirmAnomaly(ctx),
+		account, intervalMinutes, now, rateResult, previousRate, allowAnomalyOverride, expectedRate,
 	)
 	if previous != nil {
 		snapshot.UpstreamKind = normalizeUpstreamKind(previous.UpstreamKind)
@@ -783,7 +811,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	}
 	if syncRate != nil && previousRate != *syncRate {
 		// 写回是后台任务的裸 SQL，不经过管理端路由，因此不会产生 audit_logs 行。
-		// old_rate_multiplier 是本次探测开始时读到的值（写回的 CAS 不比对该列）。
+		// old_rate_multiplier 是本次探测开始时读到的值，并已纳入写回 SQL 的 CAS 校验。
 		slog.Info("upstream_billing_rate_sync_applied",
 			"source", "upstream_billing_probe",
 			"account_id", account.ID,
@@ -1551,6 +1579,7 @@ func upstreamBillingRateSnapshotFromResultWithOptions(
 	result upstreamBillingProbeHTTPResult,
 	previousRate float64,
 	allowAnomalyOverride bool,
+	expectedRateMultiplier *float64,
 ) (*UpstreamBillingProbeSnapshot, *float64) {
 	reason := result.failure
 	if reason == "" {
@@ -1588,7 +1617,7 @@ func upstreamBillingRateSnapshotFromResultWithOptions(
 	// 指数退避——探测本身成功了，原始声明照常存进快照供展示。
 	var syncRate *float64
 	if upstreamBillingRateSyncEnabled(account) {
-		if value, rejectReason, declaredRounded, valid := validateUpstreamBillingProbeSyncRate(data, previousRate, allowAnomalyOverride); valid {
+		if value, rejectReason, declaredRounded, valid := validateUpstreamBillingProbeSyncRate(data, previousRate, allowAnomalyOverride, expectedRateMultiplier); valid {
 			syncRate = &value
 			snapshot.SyncedRateMultiplier = &value
 		} else {
@@ -1805,14 +1834,22 @@ func upstreamBillingRateAt(data map[string]any, now time.Time) (float64, bool) {
 // A rejected declaration leaves the current multiplier untouched; the probe
 // still records an OK snapshot carrying the raw declaration for display.
 func upstreamBillingProbeSyncRate(data map[string]any) (float64, bool) {
-	rate, _, _, ok := validateUpstreamBillingProbeSyncRate(data, 0, true)
-	return rate, ok
+	value, ok := resolveAccountExtraNumber(data, "resolved_rate_multiplier")
+	if !ok || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+	rounded := math.Round(value*upstreamBillingProbeAccountRateScale) / upstreamBillingProbeAccountRateScale
+	if rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
+		return 0, false
+	}
+	return rounded, true
 }
 
 func validateUpstreamBillingProbeSyncRate(
 	data map[string]any,
 	previousRate float64,
 	allowAnomalyOverride bool,
+	expectedRateMultiplier *float64,
 ) (float64, string, *float64, bool) {
 	value, ok := resolveAccountExtraNumber(data, "resolved_rate_multiplier")
 	if !ok || math.IsNaN(value) || math.IsInf(value, 0) {
@@ -1823,17 +1860,25 @@ func validateUpstreamBillingProbeSyncRate(
 	if rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
 		return 0, "out_of_range", &declared, false
 	}
-	if !allowAnomalyOverride {
-		baseline := previousRate
-		if baseline <= 0 {
-			baseline = 1.0
+	if allowAnomalyOverride {
+		if expectedRateMultiplier == nil ||
+			math.IsNaN(*expectedRateMultiplier) ||
+			math.IsInf(*expectedRateMultiplier, 0) ||
+			*expectedRateMultiplier <= 0 ||
+			math.Abs(rounded-*expectedRateMultiplier) > upstreamBillingRateSyncConfirmTolerance {
+			return 0, upstreamBillingRateSyncRejectConfirmedChanged, &declared, false
 		}
-		if rounded > baseline*upstreamBillingRateSyncMaxDeltaRatio+1e-9 {
-			return 0, "spike_too_high", &declared, false
-		}
-		if rounded < baseline*upstreamBillingRateSyncMinDeltaRatio-1e-9 {
-			return 0, "drop_too_steep", &declared, false
-		}
+		return rounded, "", &declared, true
+	}
+	baseline := previousRate
+	if baseline <= 0 {
+		baseline = 1.0
+	}
+	if rounded > baseline*upstreamBillingRateSyncMaxDeltaRatio+1e-9 {
+		return 0, "spike_too_high", &declared, false
+	}
+	if rounded < baseline*upstreamBillingRateSyncMinDeltaRatio-1e-9 {
+		return 0, "drop_too_steep", &declared, false
 	}
 	return rounded, "", &declared, true
 }

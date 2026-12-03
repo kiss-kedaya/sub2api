@@ -278,7 +278,7 @@
                 :label="t('subsiteAdmin.selfOperated.groups.duplicate')"
                 icon="copy"
                 tone="neutral"
-                :disabled="readOnly || duplicatingGroupId === row.id"
+                :disabled="readOnly || duplicatingGroupIds.has(row.id)"
                 :data-testid="`duplicate-self-operated-group-${row.id}`"
                 @click="handleDuplicateGroup(row)"
               />
@@ -571,14 +571,14 @@
                   ({{ formatMultiplier(row.extra.upstream_billing_probe.rate_sync_rejected_value ?? 0) }}x)
                 </UBadge>
                 <UButton
-                  v-if="!readOnly"
+                  v-if="!readOnly && resolveAnomalyCandidateRate(row.extra?.upstream_billing_probe) !== null"
                   size="xs"
                   color="warning"
                   variant="link"
                   class="p-0 text-xs"
                   :label="t('subsiteAdmin.selfOperated.accounts.rateSyncAnomalyOverrideButton')"
                   :data-testid="`self-operated-account-rate-override-${row.id}`"
-                  @click="pendingAnomalyOverride = row"
+                  @click="openAnomalyOverrideDialog(row)"
                 />
               </div>
             </div>
@@ -641,7 +641,7 @@
                 :label="t('subsiteAdmin.selfOperated.accounts.duplicate')"
                 icon="copy"
                 tone="neutral"
-                :disabled="readOnly || duplicatingAccountId === row.id"
+                :disabled="readOnly || duplicatingAccountIds.has(row.id)"
                 :data-testid="`duplicate-self-operated-account-${row.id}`"
                 @click="handleDuplicateAccount(row)"
               />
@@ -822,7 +822,7 @@
       :show="Boolean(bindingGroup)"
       width="normal"
       :title="bindingGroup ? t('subsiteAdmin.selfOperated.groups.bindAccountsTitle', { name: bindingGroup.name }) : ''"
-      @close="bindingGroup = null"
+      @close="closeBindAccountsDialog"
     >
       <div v-if="bindingGroup" class="space-y-4">
         <UAlert
@@ -918,10 +918,11 @@
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="bindingGroup = null" />
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeBindAccountsDialog" />
           <UButton
             color="primary"
             :loading="savingBindings"
+            :disabled="!bindingSelectionReady || savingBindings || readOnly"
             :label="t('common.save')"
             data-testid="self-operated-bind-accounts-save-btn"
             @click="handleSaveAccountBindings"
@@ -1180,10 +1181,10 @@
       :show="Boolean(pendingAnomalyOverride)"
       :title="t('subsiteAdmin.selfOperated.accounts.rateSyncAnomalyConfirmTitle')"
       :message="pendingAnomalyOverride ? t('subsiteAdmin.selfOperated.accounts.rateSyncAnomalyConfirmMessage', {
-        name: pendingAnomalyOverride.name,
-        value: formatMultiplier(pendingAnomalyOverride.extra?.upstream_billing_probe?.rate_sync_rejected_value ?? 0),
-        reason: pendingAnomalyOverride.extra?.upstream_billing_probe?.rate_sync_rejected_reason ?? '',
-        current: formatMultiplier(pendingAnomalyOverride.rate_multiplier ?? 1),
+        name: pendingAnomalyOverride.account.name,
+        value: formatMultiplier(pendingAnomalyOverride.expectedRateMultiplier),
+        reason: pendingAnomalyOverride.reason,
+        current: formatMultiplier(pendingAnomalyOverride.currentRateMultiplier),
       }) : ''"
       :confirm-text="t('subsiteAdmin.selfOperated.accounts.rateSyncAnomalyOverrideButton')"
       :cancel-text="t('common.cancel')"
@@ -1293,13 +1294,22 @@ const previewSyncedModels = ref<string[]>([])
 const upstreamBillingNow = ref(Date.now())
 const upstreamBillingRateETag = ref<string | null>(null)
 const upstreamBillingRateRefreshing = ref(false)
+interface PendingAnomalyOverride {
+  account: SubsiteSelfOperatedAccount
+  expectedRateMultiplier: number
+  reason: string
+  currentRateMultiplier: number
+}
+
 const probingUpstreamBilling = reactive(new Set<number>())
 const batchProbingBilling = ref(false)
-const pendingAnomalyOverride = ref<SubsiteSelfOperatedAccount | null>(null)
+const pendingAnomalyOverride = ref<PendingAnomalyOverride | null>(null)
 const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
 const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
 let upstreamBillingAbortController: AbortController | null = null
 let upstreamBillingTimer: ReturnType<typeof setInterval> | null = null
+let upstreamBillingEpoch = 0
+let accountsLoadSeq = 0
 
 const subsiteChannelsAdapter: ChannelsAdapter = {
   listChannels: (page, pageSize, filters, options) =>
@@ -1400,6 +1410,8 @@ const bindingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const bindableAccounts = ref<SubsiteSelfOperatedAccount[]>([])
 const selectedBindAccountIds = ref<number[]>([])
 const bindAccountSearch = ref('')
+const bindingSelectionReady = ref(false)
+let bindDialogRequestToken = 0
 
 const groupSelection = useTableSelection({
   rows: groups,
@@ -1410,8 +1422,8 @@ const accountSelection = useTableSelection({
   getId: (row) => row.id,
 })
 const batchRunning = ref(false)
-const duplicatingGroupId = ref<number | null>(null)
-const duplicatingAccountId = ref<number | null>(null)
+const duplicatingGroupIds = reactive(new Set<number>())
+const duplicatingAccountIds = reactive(new Set<number>())
 
 interface PendingSelfOperatedBatchConfirm {
   scope: 'groups' | 'accounts'
@@ -1579,7 +1591,21 @@ async function loadGroups() {
   }
 }
 
+function invalidateUpstreamBillingPolls(resetETag = false) {
+  upstreamBillingEpoch++
+  if (upstreamBillingAbortController) {
+    upstreamBillingAbortController.abort()
+    upstreamBillingAbortController = null
+    upstreamBillingRateRefreshing.value = false
+  }
+  if (resetETag) {
+    upstreamBillingRateETag.value = null
+  }
+}
+
 async function loadAccounts() {
+  invalidateUpstreamBillingPolls(true)
+  const seq = ++accountsLoadSeq
   accountsLoading.value = true
   try {
     const res = await subsiteAdminAPI.listSelfOperatedAccounts({
@@ -1590,13 +1616,17 @@ async function loadAccounts() {
       status: accountsQuery.status || undefined,
       search: accountsQuery.search.trim() || undefined,
     })
+    if (seq !== accountsLoadSeq) return
     accounts.value = res.items ?? []
     accountsTotal.value = res.total ?? 0
     accountsLoaded.value = true
   } catch (error) {
+    if (seq !== accountsLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    accountsLoading.value = false
+    if (seq === accountsLoadSeq) {
+      accountsLoading.value = false
+    }
   }
 }
 
@@ -1682,25 +1712,166 @@ function patchUpstreamBillingSnapshot(
   upstreamBillingNow.value = Date.now()
 }
 
-async function handleProbeUpstreamBilling(account: SubsiteSelfOperatedAccount, confirmOverride = false) {
+type UpstreamBillingSnapshot = NonNullable<SubsiteSelfOperatedAccount['extra']>['upstream_billing_probe']
+
+function resolveAnomalyCandidateRate(probe: UpstreamBillingSnapshot | null | undefined): number | null {
+  const candidate = probe?.rate_sync_rejected_value
+  return typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0 ? candidate : null
+}
+
+function openAnomalyOverrideDialog(row: SubsiteSelfOperatedAccount) {
+  if (props.readOnly) return
+  const probe = row.extra?.upstream_billing_probe
+  const expectedRateMultiplier = resolveAnomalyCandidateRate(probe)
+  if (expectedRateMultiplier === null) return
+  pendingAnomalyOverride.value = {
+    account: row,
+    expectedRateMultiplier,
+    reason: probe?.rate_sync_rejected_reason ?? '',
+    currentRateMultiplier: row.rate_multiplier ?? 1,
+  }
+}
+
+function extractErrorAnomalySnapshot(error: unknown): UpstreamBillingSnapshot | null {
+  if (!error || typeof error !== 'object') return null
+  const errObj = error as {
+    snapshot?: UpstreamBillingSnapshot
+    details?: Record<string, unknown>
+    response?: { data?: Record<string, unknown> }
+  }
+  const errData = (errObj.response?.data ?? errObj) as Record<string, unknown> | undefined
+  const candidate = (errData?.snapshot ??
+    (errData?.details as Record<string, unknown> | undefined)?.snapshot) as
+    | UpstreamBillingSnapshot
+    | undefined
+  if (candidate && typeof candidate === 'object') return candidate
+  return null
+}
+
+function extractErrorAnomalyCandidate(error: unknown): { value: number; reason: string } | null {
+  if (!error || typeof error !== 'object') return null
+  const errObj = error as {
+    details?: Record<string, unknown>
+    response?: { data?: Record<string, unknown> }
+  }
+  const errData = (errObj.response?.data ?? errObj) as Record<string, unknown> | undefined
+  const details = (errData?.details ?? errData) as Record<string, unknown> | undefined
+  if (!details || typeof details !== 'object') return null
+  const rawValue =
+    details.resolved_rate_multiplier ??
+    details.rate_sync_rejected_value ??
+    details.actual_rate_multiplier
+  const value = typeof rawValue === 'number' ? rawValue : Number(rawValue)
+  if (!Number.isFinite(value) || value <= 0) return null
+  const rawReason = details.rate_sync_rejected_reason ?? details.reason ?? errData?.message ?? ''
+  return {
+    value,
+    reason: typeof rawReason === 'string' ? rawReason : '',
+  }
+}
+
+async function handleProbeUpstreamBilling(
+  account: SubsiteSelfOperatedAccount,
+  override?: { confirmRateAnomaly: true; expectedRateMultiplier: number },
+) {
   if (probingUpstreamBilling.has(account.id)) return
+  if (override && (!Number.isFinite(override.expectedRateMultiplier) || override.expectedRateMultiplier <= 0)) {
+    return
+  }
+  invalidateUpstreamBillingPolls(true)
   probingUpstreamBilling.add(account.id)
   try {
     const res = await subsiteAdminAPI.probeSelfOperatedUpstreamBilling(
       account.id,
-      confirmOverride ? { confirm_rate_anomaly: true } : undefined,
+      override
+        ? {
+            confirm_rate_anomaly: true,
+            expected_rate_multiplier: override.expectedRateMultiplier,
+          }
+        : undefined,
     )
     if (res?.snapshot) {
       patchUpstreamBillingSnapshot(account.id, res.snapshot)
     }
     await loadAccounts()
+    if (override && res?.snapshot?.rate_sync_rejected_reason) {
+      const freshCandidate = resolveAnomalyCandidateRate(res.snapshot)
+      const refreshedAccount = accounts.value.find((acc) => acc.id === account.id) ?? {
+        ...account,
+        extra: {
+          ...(account.extra ?? {}),
+          upstream_billing_probe: res.snapshot,
+        },
+      }
+      if (freshCandidate !== null) {
+        pendingAnomalyOverride.value = {
+          account: refreshedAccount,
+          expectedRateMultiplier: freshCandidate,
+          reason: res.snapshot.rate_sync_rejected_reason,
+          currentRateMultiplier: refreshedAccount.rate_multiplier ?? account.rate_multiplier ?? 1,
+        }
+      }
+      appStore.showWarning(
+        rateAnomalyTooltip(refreshedAccount) ||
+          t('subsiteAdmin.selfOperated.accounts.rateSyncAnomalyBadge'),
+      )
+      return
+    }
     appStore.showSuccess(
-      confirmOverride
+      override
         ? t('subsiteAdmin.selfOperated.accounts.rateSyncOverrideSuccess', { name: account.name })
         : t('subsiteAdmin.selfOperated.accounts.probeTriggered'),
     )
   } catch (error) {
     if (isStepUpCancelled(error)) return
+    if (override) {
+      const errSnapshot = extractErrorAnomalySnapshot(error)
+      const errCandidate = extractErrorAnomalyCandidate(error)
+      if (errSnapshot) {
+        patchUpstreamBillingSnapshot(account.id, errSnapshot)
+      }
+      try {
+        await loadAccounts()
+      } catch {
+        // Ignore secondary refresh error while surfacing original probe error
+      }
+      const refreshedAccount = accounts.value.find((acc) => acc.id === account.id) ?? (
+        errSnapshot
+          ? {
+              ...account,
+              extra: {
+                ...(account.extra ?? {}),
+                upstream_billing_probe: errSnapshot,
+              },
+            }
+          : account
+      )
+      const snapshotCandidate = resolveAnomalyCandidateRate(errSnapshot ?? refreshedAccount.extra?.upstream_billing_probe)
+      const snapshotReason =
+        errSnapshot?.rate_sync_rejected_reason ??
+        refreshedAccount.extra?.upstream_billing_probe?.rate_sync_rejected_reason ??
+        ''
+      const hasNewSnapshotAnomaly =
+        Boolean(errSnapshot?.rate_sync_rejected_reason) ||
+        (snapshotCandidate !== null &&
+          Boolean(snapshotReason) &&
+          Math.abs(snapshotCandidate - override.expectedRateMultiplier) > 1e-9)
+      if (hasNewSnapshotAnomaly && snapshotCandidate !== null) {
+        pendingAnomalyOverride.value = {
+          account: refreshedAccount,
+          expectedRateMultiplier: snapshotCandidate,
+          reason: snapshotReason,
+          currentRateMultiplier: refreshedAccount.rate_multiplier ?? account.rate_multiplier ?? 1,
+        }
+      } else if (errCandidate !== null) {
+        pendingAnomalyOverride.value = {
+          account: refreshedAccount,
+          expectedRateMultiplier: errCandidate.value,
+          reason: errCandidate.reason,
+          currentRateMultiplier: refreshedAccount.rate_multiplier ?? account.rate_multiplier ?? 1,
+        }
+      }
+    }
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
     probingUpstreamBilling.delete(account.id)
@@ -1710,13 +1881,19 @@ async function handleProbeUpstreamBilling(account: SubsiteSelfOperatedAccount, c
 async function confirmAnomalyRateOverride() {
   const target = pendingAnomalyOverride.value
   if (!target || props.readOnly) return
+  const { account, expectedRateMultiplier } = target
+  if (!Number.isFinite(expectedRateMultiplier) || expectedRateMultiplier <= 0) return
   pendingAnomalyOverride.value = null
-  await handleProbeUpstreamBilling(target, true)
+  await handleProbeUpstreamBilling(account, {
+    confirmRateAnomaly: true,
+    expectedRateMultiplier,
+  })
 }
 
 async function handleBatchProbeUpstreamBilling() {
   const ids = accountSelection.selectedIds.value
   if (props.readOnly || ids.length === 0 || batchProbingBilling.value) return
+  invalidateUpstreamBillingPolls(true)
   batchProbingBilling.value = true
   try {
     const results = await subsiteAdminAPI.probeSelfOperatedUpstreamBillingBatch(ids)
@@ -1748,6 +1925,7 @@ async function refreshUpstreamBillingRates() {
     accountsLoading.value ||
     accounts.value.length === 0 ||
     probingUpstreamBilling.size > 0 ||
+    batchProbingBilling.value ||
     accountDialogOpen.value ||
     Boolean(testingAccount.value) ||
     batchTestModalOpen.value ||
@@ -1758,6 +1936,7 @@ async function refreshUpstreamBillingRates() {
     return
   }
 
+  const pollEpoch = upstreamBillingEpoch
   const ctrl = new AbortController()
   upstreamBillingAbortController = ctrl
   upstreamBillingRateRefreshing.value = true
@@ -1773,6 +1952,9 @@ async function refreshUpstreamBillingRates() {
       },
       { etag: upstreamBillingRateETag.value, signal: ctrl.signal },
     )
+    if (pollEpoch !== upstreamBillingEpoch || ctrl.signal.aborted || activeSubtab.value !== 'accounts') {
+      return
+    }
     if (result.etag) upstreamBillingRateETag.value = result.etag
     if (!result.notModified && result.data) {
       const nextIDs = result.data.items.map(item => item.account_id)
@@ -1811,12 +1993,15 @@ async function refreshUpstreamBillingRates() {
   } finally {
     if (upstreamBillingAbortController === ctrl) {
       upstreamBillingAbortController = null
+      upstreamBillingRateRefreshing.value = false
     }
-    upstreamBillingRateRefreshing.value = false
   }
 }
 
 async function switchSubtab(next: SelfOperatedSubtab) {
+  if (activeSubtab.value !== next) {
+    invalidateUpstreamBillingPolls(false)
+  }
   activeSubtab.value = next
   if (next === 'groups' && !groupsLoaded.value) await loadGroups()
   else if (next === 'accounts' && !accountsLoaded.value) await loadAccounts()
@@ -1859,11 +2044,13 @@ function handleGroupsPageSizeChange(pageSize: number) {
 }
 
 function handleAccountsFilter() {
+  invalidateUpstreamBillingPolls(true)
   accountsQuery.page = 1
   void loadAccounts()
 }
 
 function handleAccountsSearch() {
+  invalidateUpstreamBillingPolls(true)
   if (accountsSearchTimer) clearTimeout(accountsSearchTimer)
   accountsSearchTimer = setTimeout(() => {
     accountsQuery.page = 1
@@ -1872,11 +2059,13 @@ function handleAccountsSearch() {
 }
 
 function handleAccountsPageChange(page: number) {
+  invalidateUpstreamBillingPolls(true)
   accountsQuery.page = page
   void loadAccounts()
 }
 
 function handleAccountsPageSizeChange(pageSize: number) {
+  invalidateUpstreamBillingPolls(true)
   accountsQuery.page_size = pageSize
   accountsQuery.page = 1
   void loadAccounts()
@@ -2008,15 +2197,27 @@ async function confirmDeleteGroup() {
   }
 }
 
+function closeBindAccountsDialog() {
+  bindDialogRequestToken++
+  bindingGroup.value = null
+  bindableAccounts.value = []
+  selectedBindAccountIds.value = []
+  bindAccountSearch.value = ''
+  bindingAccountsLoading.value = false
+  bindingSelectionReady.value = false
+}
+
 async function openBindAccountsDialog(group: SubsiteSelfOperatedGroup) {
+  const requestToken = ++bindDialogRequestToken
   bindingGroup.value = group
   bindableAccounts.value = []
   selectedBindAccountIds.value = []
   bindAccountSearch.value = ''
+  bindingSelectionReady.value = false
   bindingAccountsLoading.value = true
   try {
     const [groupDetail, accounts] = await Promise.all([
-      subsiteAdminAPI.getSelfOperatedGroup(group.id).catch(() => group),
+      subsiteAdminAPI.getSelfOperatedGroup(group.id),
       fetchPaginatedItems(
         (page, page_size) =>
           subsiteAdminAPI.listSelfOperatedAccounts({
@@ -2028,6 +2229,7 @@ async function openBindAccountsDialog(group: SubsiteSelfOperatedGroup) {
         1000,
       ),
     ])
+    if (requestToken !== bindDialogRequestToken || bindingGroup.value?.id !== group.id) return
     bindingGroup.value = groupDetail ? { ...group, ...groupDetail } : group
     const boundList = groupDetail?.bound_accounts ?? groupDetail?.account_groups ?? []
     const accountMap = new Map<number, SubsiteSelfOperatedAccount>()
@@ -2061,10 +2263,15 @@ async function openBindAccountsDialog(group: SubsiteSelfOperatedGroup) {
         .filter((acc) => Array.isArray(acc.group_ids) && acc.group_ids.includes(group.id))
         .map((acc) => acc.id)
     }
+    bindingSelectionReady.value = true
   } catch (error) {
+    if (requestToken !== bindDialogRequestToken) return
+    bindingSelectionReady.value = false
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    bindingAccountsLoading.value = false
+    if (requestToken === bindDialogRequestToken) {
+      bindingAccountsLoading.value = false
+    }
   }
 }
 
@@ -2084,11 +2291,15 @@ function toggleBindAccountSelection(accountId: number, checked: boolean) {
 }
 
 async function handleSaveAccountBindings() {
-  if (!bindingGroup.value || props.readOnly) return
+  if (!bindingGroup.value || !bindingSelectionReady.value || savingBindings.value || props.readOnly) return
+  const targetGroupId = bindingGroup.value.id
+  const saveToken = bindDialogRequestToken
   savingBindings.value = true
   try {
-    await subsiteAdminAPI.bindSelfOperatedGroupAccounts(bindingGroup.value.id, selectedBindAccountIds.value)
-    bindingGroup.value = null
+    await subsiteAdminAPI.bindSelfOperatedGroupAccounts(targetGroupId, selectedBindAccountIds.value)
+    if (saveToken === bindDialogRequestToken) {
+      closeBindAccountsDialog()
+    }
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.bindAccountsSaved'))
     await Promise.all([loadGroups(), accountsLoaded.value ? loadAccounts() : Promise.resolve()])
   } catch (error) {
@@ -2294,8 +2505,8 @@ async function confirmDeleteAccount() {
 }
 
 async function handleDuplicateGroup(group: SubsiteSelfOperatedGroup) {
-  if (props.readOnly || duplicatingGroupId.value === group.id) return
-  duplicatingGroupId.value = group.id
+  if (props.readOnly || duplicatingGroupIds.has(group.id)) return
+  duplicatingGroupIds.add(group.id)
   try {
     const created = await subsiteAdminAPI.duplicateSelfOperatedGroup(group.id)
     appStore.showSuccess(
@@ -2306,13 +2517,13 @@ async function handleDuplicateGroup(group: SubsiteSelfOperatedGroup) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    duplicatingGroupId.value = null
+    duplicatingGroupIds.delete(group.id)
   }
 }
 
 async function handleDuplicateAccount(account: SubsiteSelfOperatedAccount) {
-  if (props.readOnly || duplicatingAccountId.value === account.id) return
-  duplicatingAccountId.value = account.id
+  if (props.readOnly || duplicatingAccountIds.has(account.id)) return
+  duplicatingAccountIds.add(account.id)
   try {
     const created = await subsiteAdminAPI.duplicateSelfOperatedAccount(account.id)
     appStore.showSuccess(
@@ -2323,7 +2534,7 @@ async function handleDuplicateAccount(account: SubsiteSelfOperatedAccount) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    duplicatingAccountId.value = null
+    duplicatingAccountIds.delete(account.id)
   }
 }
 
@@ -2488,6 +2699,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  bindDialogRequestToken++
+  accountsLoadSeq++
+  invalidateUpstreamBillingPolls(false)
   if (groupsSearchTimer) {
     clearTimeout(groupsSearchTimer)
     groupsSearchTimer = null
@@ -2500,7 +2714,6 @@ onUnmounted(() => {
     clearInterval(upstreamBillingTimer)
     upstreamBillingTimer = null
   }
-  upstreamBillingAbortController?.abort()
 })
 
 defineExpose({

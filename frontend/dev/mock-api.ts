@@ -635,6 +635,11 @@ export function createMockApi(now = new Date()) {
     if (!order) throw new PreviewError(404, '本地演示订单不存在')
     return order
   }
+  function findUserOrder(id: number) {
+    const order = findOrder(id)
+    if (order.user_id !== data.user.id) throw new PreviewError(404, '本地演示订单不存在')
+    return order
+  }
   function orderByTradeNo(value: unknown) {
     if (typeof value !== 'string' || !value) throw new PreviewError(422, '缺少演示订单号')
     const order = data.paymentOrders.find(item => item.out_trade_no === value)
@@ -2347,7 +2352,7 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/payment/orders/refund-eligible-providers') return { provider_instance_ids: ['local-demo-alipay', 'local-demo-wxpay'] }
         const paymentOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)$/)
-        if (paymentOrder) return findOrder(Number(paymentOrder[1]))
+        if (paymentOrder) return findUserOrder(Number(paymentOrder[1]))
         if (path === '/api/v1/subscriptions') return data.subscriptions
         if (path === '/api/v1/subscriptions/active') return data.subscriptions.filter(item => item.status === 'active')
         if (path === '/api/v1/subscriptions/progress') return data.subscriptionProgress
@@ -2671,14 +2676,14 @@ export function createMockApi(now = new Date()) {
       }
       const cancelOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)\/cancel$/)
       if (method === 'POST' && cancelOrder) {
-        const order = findOrder(Number(cancelOrder[1]))
+        const order = findUserOrder(Number(cancelOrder[1]))
         if (order.status !== 'PENDING') throw new PreviewError(409, '只有待支付的本地演示订单可以取消')
         order.status = 'CANCELLED'
         return { message: '本地演示订单已取消' }
       }
       const refundOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)\/refund-request$/)
       if (method === 'POST' && refundOrder) {
-        const order = findOrder(Number(refundOrder[1]))
+        const order = findUserOrder(Number(refundOrder[1]))
         if (order.status !== 'COMPLETED') throw new PreviewError(409, '只有已完成的本地演示订单可以申请退款')
         if (typeof body.reason !== 'string' || !body.reason.trim()) throw new PreviewError(422, '请输入本地演示退款原因')
         order.status = 'REFUND_REQUESTED'

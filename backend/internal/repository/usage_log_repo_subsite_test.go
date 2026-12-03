@@ -88,15 +88,41 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NotEqual(t, mainKey, sub77Key)
 		require.NotEqual(t, sub77Key, sub88Key)
 
-		repo := newUsageLogRepositoryWithSQL(nil, nil)
-		stats, covered, err := repo.GetStatsWithRollups(context.Background(), usagestats.UsageLogFilters{
-			UserSubsiteID: 77,
-			StartTime:     &start,
-			EndTime:       &end,
-		})
+		repo, mock := newRollupReaderMock(t)
+
+		rollupStart := floorLocalHour(time.Now().Add(-6 * time.Hour))
+		rollupEnd := rollupStart.Add(4 * time.Hour)
+		metricCols := []string{
+			"bucket_start", "dimension_key", "user_id", "group_id", "endpoint_type",
+			"total_requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
+			"total_cost", "actual_cost", "account_cost", "duration_count", "total_duration_ms",
+		}
+		expectRollupBounds(mock, rollupStart, rollupEnd, "user_endpoint", 7)
+		mock.ExpectQuery("FROM usage_dashboard_hourly_dimensions").
+			WithArgs("user", instant(rollupStart), instant(rollupEnd), int64(7)).
+			WillReturnRows(sqlmock.NewRows(metricCols).AddRow(rollupStart, "7", int64(7), int64(0), "", int64(4), int64(10), int64(20), int64(2), int64(1), 0.5, 0.4, 0.6, int64(4), int64(400)))
+
+		baseFilters := usagestats.UsageLogFilters{
+			UserID:          7,
+			StartTime:       &rollupStart,
+			EndTime:         &rollupEnd,
+			OmitAccountCost: true,
+			StatsScope:      usagestats.StatsScopeSummary,
+		}
+		controlStats, controlCovered, err := repo.GetStatsWithRollups(context.Background(), baseFilters)
 		require.NoError(t, err)
-		require.False(t, covered)
+		require.True(t, controlCovered, "unscoped eligible request must be served by rollups")
+		require.NotNil(t, controlStats)
+		require.EqualValues(t, 4, controlStats.TotalRequests)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		subsiteFilters := baseFilters
+		subsiteFilters.UserSubsiteID = 77
+		stats, covered, err := repo.GetStatsWithRollups(context.Background(), subsiteFilters)
+		require.NoError(t, err)
+		require.False(t, covered, "tenant-scoped UserSubsiteID request must bypass rollups")
 		require.Nil(t, stats)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
 

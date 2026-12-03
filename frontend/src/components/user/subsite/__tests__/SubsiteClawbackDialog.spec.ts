@@ -234,4 +234,80 @@ describe('SubsiteClawbackDialog (Channels A & B)', () => {
     expect((wrapper.get('[data-testid="clawback-submit-btn"]').element as HTMLButtonElement).disabled).toBe(true)
     wrapper.unmount()
   })
+
+  it('reuses the same idempotency_key when returning to an unchanged draft across tab switches, and rotates on edits or after success', async () => {
+    apiMock.clawbackUserBalance
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        user_id: 910002,
+        deducted_amount: 10,
+        before_balance: 18.2,
+        after_balance: 8.2,
+        debt_offset: 4,
+        owner_refunded: 6,
+        owner_net_funded_remaining: 0,
+        max_deductible_remaining: 0,
+      })
+      .mockRejectedValueOnce(new Error('second draft timeout'))
+      .mockResolvedValueOnce({
+        user_id: 910002,
+        deducted_amount: 8,
+        before_balance: 18.2,
+        after_balance: 10.2,
+        debt_offset: 4,
+        owner_refunded: 4,
+        owner_net_funded_remaining: 2,
+        max_deductible_remaining: 2,
+      })
+
+    const wrapper = mountDialog()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="clawback-channel-balance"]').trigger('click')
+    await wrapper.get('[data-testid="clawback-balance-amount-input"]').setValue('10')
+    await wrapper.get('[data-testid="clawback-reason-input"]').setValue('Lost response retry')
+
+    // First attempt fails (response lost after backend commit)
+    await wrapper.get('#subsite-clawback-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.clawbackUserBalance).toHaveBeenCalledTimes(1)
+    const firstKey = apiMock.clawbackUserBalance.mock.calls[0][1].idempotency_key
+
+    // Switch to Bonus tab and back to Balance tab without changing draft
+    await wrapper.get('[data-testid="clawback-channel-bonus"]').trigger('click')
+    await wrapper.get('[data-testid="clawback-channel-balance"]').trigger('click')
+
+    // Retry unchanged $10 draft must keep exact same idempotency_key
+    await wrapper.get('#subsite-clawback-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.clawbackUserBalance).toHaveBeenCalledTimes(2)
+    expect(apiMock.clawbackUserBalance.mock.calls[1][1]).toEqual({
+      amount: 10,
+      reason: 'Lost response retry',
+      idempotency_key: firstKey,
+    })
+
+    // Reopen dialog for a genuinely new operation with identical amount/reason -> fresh key
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="clawback-channel-balance"]').trigger('click')
+    await wrapper.get('[data-testid="clawback-balance-amount-input"]').setValue('10')
+    await wrapper.get('[data-testid="clawback-reason-input"]').setValue('Lost response retry')
+    await wrapper.get('#subsite-clawback-form').trigger('submit')
+    await flushPromises()
+    const freshAfterSuccessKey = apiMock.clawbackUserBalance.mock.calls[2][1].idempotency_key
+    expect(freshAfterSuccessKey).not.toBe(firstKey)
+
+    // Editing amount generates a brand new idempotency_key
+    await wrapper.get('[data-testid="clawback-balance-amount-input"]').setValue('8')
+    await wrapper.get('#subsite-clawback-form').trigger('submit')
+    await flushPromises()
+    const editedDraftKey = apiMock.clawbackUserBalance.mock.calls[3][1].idempotency_key
+    expect(editedDraftKey).not.toBe(freshAfterSuccessKey)
+    expect(editedDraftKey).not.toBe(firstKey)
+    wrapper.unmount()
+  })
 })

@@ -480,6 +480,27 @@ func TestSubsitePreviewUpstreamModels_EnforcesSSRFAndSubsiteScope(t *testing.T) 
 	require.Error(t, err)
 	require.Equal(t, "SUBSITE_ACCOUNT_SSRF_REJECTED", infraerrors.Reason(err))
 
+	// Finding 7 (CWE-319): cleartext http:// URLs are rejected even for public hosts on credential-bearing preview requests.
+	_, err = consoleSvc.PreviewOwnerSelfOperatedAccountUpstreamModels(context.Background(), subsite, SubsiteUpstreamModelPreviewInput{
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		BaseURL:  "http://relay.partner.test/v1",
+		APIKey:   "test-key-must-not-leak",
+	})
+	require.Error(t, err)
+	require.Equal(t, "SUBSITE_ACCOUNT_SSRF_REJECTED", infraerrors.Reason(err))
+	require.Nil(t, rec.lastReq)
+
+	_, err = consoleSvc.PreviewOwnerSelfOperatedAccountUpstreamModels(context.Background(), subsite, SubsiteUpstreamModelPreviewInput{
+		Platform:    PlatformDeepseek,
+		Type:        AccountTypeAPIKey,
+		APIKey:      "test-key-must-not-leak",
+		APIBaseURLs: map[string]string{"openai": "http://relay.partner.test/v1"},
+	})
+	require.Error(t, err)
+	require.Equal(t, "SUBSITE_ACCOUNT_SSRF_REJECTED", infraerrors.Reason(err))
+	require.Nil(t, rec.lastReq)
+
 	// Public host succeeds with public-only + no-redirect outbound guards.
 	catalog, err := consoleSvc.PreviewOwnerSelfOperatedAccountUpstreamModels(context.Background(), subsite, SubsiteUpstreamModelPreviewInput{
 		Platform: PlatformOpenAI,
@@ -497,11 +518,13 @@ func TestSubsitePreviewUpstreamModels_EnforcesSSRFAndSubsiteScope(t *testing.T) 
 // --- R4 Rate Anomaly Validation & Safe Probe Tests ---
 
 func TestValidateUpstreamBillingProbeSyncRate_BoundsAndRelativeDelta(t *testing.T) {
+	ptrFloat := func(v float64) *float64 { return &v }
 	tests := []struct {
 		name                 string
 		data                 map[string]any
 		prevRate             float64
 		allowAnomalyOverride bool
+		expectedRate         *float64
 		wantOK               bool
 		wantReason           string
 		wantRate             float64
@@ -535,12 +558,31 @@ func TestValidateUpstreamBillingProbeSyncRate_BoundsAndRelativeDelta(t *testing.
 			wantReason: "spike_too_high",
 		},
 		{
-			name:                 "0.25 to 0.8 accepted with manual anomaly override",
+			name:                 "0.25 to 0.8 accepted with matching expected_rate_multiplier",
 			data:                 map[string]any{"resolved_rate_multiplier": 0.8},
 			prevRate:             0.25,
 			allowAnomalyOverride: true,
+			expectedRate:         ptrFloat(0.8),
 			wantOK:               true,
 			wantRate:             0.8,
+		},
+		{
+			name:                 "override rejected when freshly probed rate changed from expected_rate_multiplier",
+			data:                 map[string]any{"resolved_rate_multiplier": 1.5},
+			prevRate:             0.25,
+			allowAnomalyOverride: true,
+			expectedRate:         ptrFloat(0.8),
+			wantOK:               false,
+			wantReason:           "confirmed_rate_changed",
+		},
+		{
+			name:                 "override rejected when expected_rate_multiplier is nil",
+			data:                 map[string]any{"resolved_rate_multiplier": 0.8},
+			prevRate:             0.25,
+			allowAnomalyOverride: true,
+			expectedRate:         nil,
+			wantOK:               false,
+			wantReason:           "confirmed_rate_changed",
 		},
 		{
 			name:       "drop below 0.25x rejected",
@@ -561,6 +603,7 @@ func TestValidateUpstreamBillingProbeSyncRate_BoundsAndRelativeDelta(t *testing.
 			data:                 map[string]any{"resolved_rate_multiplier": 100.0001},
 			prevRate:             50.0,
 			allowAnomalyOverride: true,
+			expectedRate:         ptrFloat(100.0001),
 			wantOK:               false,
 			wantReason:           "out_of_range",
 		},
@@ -569,6 +612,7 @@ func TestValidateUpstreamBillingProbeSyncRate_BoundsAndRelativeDelta(t *testing.
 			data:                 map[string]any{"resolved_rate_multiplier": 0.0},
 			prevRate:             1.0,
 			allowAnomalyOverride: true,
+			expectedRate:         ptrFloat(1.0),
 			wantOK:               false,
 			wantReason:           "out_of_range",
 		},
@@ -576,7 +620,7 @@ func TestValidateUpstreamBillingProbeSyncRate_BoundsAndRelativeDelta(t *testing.
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rate, reason, _, ok := validateUpstreamBillingProbeSyncRate(tc.data, tc.prevRate, tc.allowAnomalyOverride)
+			rate, reason, _, ok := validateUpstreamBillingProbeSyncRate(tc.data, tc.prevRate, tc.allowAnomalyOverride, tc.expectedRate)
 			require.Equal(t, tc.wantOK, ok)
 			require.Equal(t, tc.wantReason, reason)
 			if tc.wantOK {
@@ -631,7 +675,7 @@ func TestSubsiteProbeAccountBilling_AnomalyRejectionAuditAndManualConfirm(t *tes
 	consoleSvc.SetSelfOperatedR4Deps(nil, probeSvc, nil)
 
 	// 1. Without confirmation: 0.25 -> 0.8 (3.2x) is rejected; rate_multiplier stays 0.25, audit log emitted.
-	snap, err := consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, false, "1.2.3.4")
+	snap, err := consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, false, nil, "1.2.3.4")
 	require.NoError(t, err)
 	require.Equal(t, UpstreamBillingProbeStatusOK, snap.Status)
 	require.Nil(t, snap.SyncedRateMultiplier)
@@ -643,14 +687,54 @@ func TestSubsiteProbeAccountBilling_AnomalyRejectionAuditAndManualConfirm(t *tes
 	require.NotEmpty(t, subRepo.auditLogs)
 	require.Equal(t, "subsite.self_operated_account.rate_sync_rejected", subRepo.auditLogs[len(subRepo.auditLogs)-1].Action)
 
-	// 2. With confirm_rate_anomaly=true: 0.8 is accepted and rejection fields are cleared.
-	snap, err = consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, true, "1.2.3.4")
+	// 2a. With confirm_rate_anomaly=true and missing/invalid expected_rate_multiplier -> 400 BadRequest.
+	_, err = consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, true, nil, "1.2.3.4")
+	require.Error(t, err)
+	require.Equal(t, "EXPECTED_RATE_MULTIPLIER_REQUIRED", infraerrors.Reason(err))
+	zeroExpected := 0.0
+	_, err = consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, true, &zeroExpected, "1.2.3.4")
+	require.Error(t, err)
+	require.Equal(t, "EXPECTED_RATE_MULTIPLIER_REQUIRED", infraerrors.Reason(err))
+
+	// 2b. With confirm_rate_anomaly=true and mismatched expected_rate_multiplier (0.9 != freshly probed 0.8) -> NOT written, returns confirmed_rate_changed + fresh candidate 0.8.
+	wrongExpected := 0.9
+	snap, err = consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, true, &wrongExpected, "1.2.3.4")
+	require.NoError(t, err)
+	require.Nil(t, snap.SyncedRateMultiplier)
+	require.Equal(t, "confirmed_rate_changed", snap.RateSyncRejectedReason)
+	require.NotNil(t, snap.RateSyncRejectedValue)
+	require.Equal(t, 0.8, *snap.RateSyncRejectedValue)
+	require.Equal(t, 0.25, *repo.accounts[acc.ID].RateMultiplier)
+
+	// 2c. With confirm_rate_anomaly=true and matching expected_rate_multiplier=0.8 -> accepted and rejection fields cleared.
+	expected08 := 0.8
+	snap, err = consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, true, &expected08, "1.2.3.4")
 	require.NoError(t, err)
 	require.NotNil(t, snap.SyncedRateMultiplier)
 	require.Equal(t, 0.8, *snap.SyncedRateMultiplier)
 	require.Empty(t, snap.RateSyncRejectedReason)
 	require.Nil(t, snap.RateSyncRejectedValue)
 	require.Equal(t, 0.8, *repo.accounts[acc.ID].RateMultiplier)
+
+	// 2d. Finding 8: if stored rate_multiplier changes while probe is in flight, write-back fails with ErrUpstreamBillingProbeIdentityChanged.
+	concurrentRate := 0.5
+	repo.accounts[acc.ID].RateMultiplier = &concurrentRate
+	httpStubWithRace := &upstreamBillingProbeHTTPStub{
+		beforeResponse: func() {
+			repo.mu.Lock()
+			changed := 0.1
+			repo.accounts[acc.ID].RateMultiplier = &changed
+			repo.mu.Unlock()
+		},
+	}
+	raceProbeSvc := newUpstreamBillingProbeTestService(repo.upstreamBillingProbeAccountRepo, httpStubWithRace, &upstreamBillingProbeSettingRepo{})
+	consoleSvc.SetSelfOperatedR4Deps(nil, raceProbeSvc, nil)
+	_, err = consoleSvc.ProbeOwnerSelfOperatedAccountBilling(context.Background(), subsite, 101, acc.ID, false, nil, "1.2.3.4")
+	require.ErrorIs(t, err, ErrUpstreamBillingProbeIdentityChanged)
+	require.Equal(t, 0.1, *repo.accounts[acc.ID].RateMultiplier)
+	consoleSvc.SetSelfOperatedR4Deps(nil, probeSvc, nil)
+	restoreRate := 0.8
+	repo.accounts[acc.ID].RateMultiplier = &restoreRate
 
 	// 3. Batch probe strictly rejects/filters unowned account ID without probing it.
 	results, err := consoleSvc.ProbeOwnerSelfOperatedAccountsBillingBatch(context.Background(), subsite, 101, []int64{acc.ID, otherAcc.ID, 9999}, "1.2.3.4")
@@ -1092,6 +1176,60 @@ func TestChannelMonitorV2Service_SubsiteSnapshotPreservesOwnGroupsAndNeverLeaksC
 	require.Nil(t, snap.Config.UpdatedBy)
 	require.Nil(t, snap.Config.IgnoredErrorCategories)
 	require.Nil(t, snap.Config.Platforms[0].Models)
+}
+
+func TestSubsiteSelfOperatedDuplicate_FailsClosedWhenBindingsPresentWithoutAtomicRepo(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(77)
+	subsite := &Subsite{ID: subID, OwnerUserID: 101, Status: SubsiteStatusActive}
+
+	accRepo := newR1R2AccountRepo()
+	grpRepo := newR1R2GroupRepo()
+	grpRepo.groups[101] = &Group{
+		ID:        101,
+		Name:      "OwnedGroup",
+		Platform:  PlatformOpenAI,
+		Status:    StatusActive,
+		SubsiteID: &subID,
+		AccountGroups: []AccountGroup{
+			{AccountID: 10, GroupID: 101, Priority: 1},
+		},
+	}
+	accRepo.accounts[10] = &Account{
+		ID:          10,
+		Name:        "OwnedAccount",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		SubsiteID:   &subID,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+		GroupIDs:    []int64{101},
+		AccountGroups: []AccountGroup{
+			{AccountID: 10, GroupID: 101, Priority: 1},
+		},
+	}
+
+	consoleSvc := NewSubsiteConsoleService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+
+	// Account copy with bindings fails closed when atomic AccountDuplicateRepository is unavailable,
+	// leaving ZERO persisted partial copy for a keyed retry to replay.
+	_, err := consoleSvc.DuplicateOwnerSelfOperatedAccount(ctx, subsite, 101, 10, "CopyAcc", "dup-acc-key-1")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+	require.Len(t, accRepo.accounts, 1)
+	_, err = consoleSvc.DuplicateOwnerSelfOperatedAccount(ctx, subsite, 101, 10, "CopyAcc", "dup-acc-key-1")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+	require.Len(t, accRepo.accounts, 1)
+
+	// Group copy with bindings fails closed when atomic SubsiteSelfOperatedDuplicateGroupRepository is unavailable,
+	// leaving ZERO persisted partial copy for a keyed retry to replay.
+	_, err = consoleSvc.DuplicateOwnerSelfOperatedGroup(ctx, subsite, 101, "CopyGrp", "dup-grp-key-1")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+	require.Len(t, grpRepo.groups, 1)
+	_, err = consoleSvc.DuplicateOwnerSelfOperatedGroup(ctx, subsite, 101, "CopyGrp", "dup-grp-key-1")
+	require.ErrorIs(t, err, ErrServiceUnavailable)
+	require.Len(t, grpRepo.groups, 1)
 }
 
 // Keep unused imports (fmt, io, http, httptest) bound cleanly if needed or verify compile.

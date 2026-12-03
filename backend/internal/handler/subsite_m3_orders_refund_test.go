@@ -475,17 +475,28 @@ func TestSubsiteOrders_ListOrdersFiltersAndRedaction(t *testing.T) {
 }
 
 func TestSubsiteOrders_GetOrderDetailAndCrossTenant404(t *testing.T) {
-	h, _, _, _, sub := newM3HandlerTestSetup(t)
+	h, orderRepo, _, _, sub := newM3HandlerTestSetup(t)
+	rawErr := "pq: deadlock detected; easypay merchant_key=secret999 dial tcp 10.254.0.2:443"
+	orderRepo.orders[801].FailedReason = &rawErr
 
 	w := runM3SubsiteHandlerReqWithParams(h.GetOrderDetail, sub, http.MethodGet, "/api/v1/subsite-admin/orders/801", nil, gin.Params{{Key: "id", Value: "801"}})
 	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	body := w.Body.String()
 	require.Contains(t, body, `"user_balance":120.5`)
 	require.Contains(t, body, `"operator":"provider"`)
 	require.Contains(t, body, `"operator":"platform_admin"`)
-	for _, secret := range []string{"ali_secret_trade_801", "expectedProvider", "inviterID", "adminId", "raw err"} {
+	require.Contains(t, body, `"failed_reason":"Order processing failed"`)
+	for _, secret := range []string{"ali_secret_trade_801", "expectedProvider", "inviterID", "adminId", "raw err", "secret999", "10.254.0.2", "deadlock"} {
 		require.NotContains(t, body, secret)
 	}
+	// ListOrders also redacts failed_reason.
+	wList := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders", nil)
+	require.Equal(t, http.StatusOK, wList.Code)
+	require.Contains(t, wList.Body.String(), `"failed_reason":"Order processing failed"`)
+	require.NotContains(t, wList.Body.String(), "secret999")
+	require.NotContains(t, wList.Body.String(), "10.254.0.2")
+
 	var detailResp struct {
 		Data struct {
 			AuditLogs []service.SubsiteOrderAuditLogItem `json:"auditLogs"`

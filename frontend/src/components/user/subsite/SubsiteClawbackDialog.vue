@@ -364,7 +364,7 @@ const bonusAmount = ref<number>(0)
 const zeroOut = ref(false)
 const balanceAmount = ref<number>(0)
 const reason = ref('')
-const idempotencyKey = ref('')
+const draftIdempotencyKeys = new Map<string, string>()
 const submitting = ref(false)
 
 const formState = reactive({
@@ -418,6 +418,33 @@ const submitDisabled = computed(() => {
 
 function generateIdempotencyKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `cb-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function buildClawbackPayloadSignature(uid: number, trimmedReason: string): string {
+  if (channel.value === 'bonus') {
+    return JSON.stringify({
+      uid,
+      channel: 'bonus',
+      zero_out: Boolean(zeroOut.value),
+      amount: zeroOut.value ? null : Number(bonusAmount.value),
+      reason: trimmedReason,
+    })
+  }
+  return JSON.stringify({
+    uid,
+    channel: 'balance',
+    amount: Number(balanceAmount.value),
+    reason: trimmedReason,
+  })
+}
+
+function resolveDraftIdempotencyKey(signature: string): string {
+  let key = draftIdempotencyKeys.get(signature)
+  if (!key) {
+    key = generateIdempotencyKey()
+    draftIdempotencyKeys.set(signature, key)
+  }
+  return key
 }
 
 function extractClawbackError(error: unknown, fallback: string): string {
@@ -494,8 +521,6 @@ function refreshPreview() {
 function selectChannel(next: 'bonus' | 'balance') {
   if (channel.value === next) return
   channel.value = next
-  idempotencyKey.value = generateIdempotencyKey()
-  zeroOut.value = false
 }
 
 function applyZeroOut() {
@@ -529,7 +554,7 @@ function resetState() {
   zeroOut.value = false
   balanceAmount.value = 0
   reason.value = ''
-  idempotencyKey.value = generateIdempotencyKey()
+  draftIdempotencyKeys.clear()
 }
 
 watch(
@@ -552,7 +577,6 @@ watch(
 
 watch(selectedUserId, (uid) => {
   if (!props.show || props.user || !uid) return
-  idempotencyKey.value = generateIdempotencyKey()
   void loadPreview(uid)
 })
 
@@ -564,17 +588,17 @@ async function handleSubmit() {
   if (submitDisabled.value || !effectiveUserId.value) return
   const uid = effectiveUserId.value
   const trimmedReason = reason.value.trim()
-  if (!idempotencyKey.value) {
-    idempotencyKey.value = generateIdempotencyKey()
-  }
+  const payloadSignature = buildClawbackPayloadSignature(uid, trimmedReason)
+  const requestIdempotencyKey = resolveDraftIdempotencyKey(payloadSignature)
   submitting.value = true
   try {
     if (channel.value === 'bonus') {
       const res = await subsiteAdminAPI.clawbackUserBonus(uid, {
         ...(zeroOut.value ? { zero_out: true } : { amount: Number(bonusAmount.value), zero_out: false }),
         reason: trimmedReason,
-        idempotency_key: idempotencyKey.value,
+        idempotency_key: requestIdempotencyKey,
       })
+      draftIdempotencyKeys.clear()
       appStore.showSuccess(
         t('subsiteAdmin.users.clawbackSuccessBonus', {
           amount: formatSubsiteUsd(res.deducted_amount, 2),
@@ -592,8 +616,9 @@ async function handleSubmit() {
     const res = await subsiteAdminAPI.clawbackUserBalance(uid, {
       amount: Number(balanceAmount.value),
       reason: trimmedReason,
-      idempotency_key: idempotencyKey.value,
+      idempotency_key: requestIdempotencyKey,
     })
+    draftIdempotencyKeys.clear()
     appStore.showSuccess(
       t('subsiteAdmin.users.clawbackSuccessBalance', {
         amount: formatSubsiteUsd(res.deducted_amount, 2),

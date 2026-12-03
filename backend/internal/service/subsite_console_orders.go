@@ -138,6 +138,32 @@ func (s *SubsiteConsoleService) loadOwnedCustomerOrder(ctx context.Context, subs
 	return order, nil
 }
 
+// SanitizeSubsiteOrderFailedReason replaces raw provider/platform/SQL error text
+// stored in payment_orders.failed_reason with a fixed tenant-safe message so
+// subsite owners never see upstream or internal diagnostic details (CWE-200).
+func SanitizeSubsiteOrderFailedReason(status string, raw *string) *string {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil
+	}
+	var msg string
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case OrderStatusRefundFailed:
+		msg = "Refund processing failed"
+	case OrderStatusFailed:
+		msg = "Payment processing failed"
+	default:
+		msg = "Order processing failed"
+	}
+	return &msg
+}
+
+func sanitizeSubsiteOrderSummaryForOwner(order *SubsitePaymentOrderSummary) {
+	if order == nil {
+		return
+	}
+	order.FailedReason = SanitizeSubsiteOrderFailedReason(order.Status, order.FailedReason)
+}
+
 // ListOwnerPaymentOrders returns paginated customer payment orders strictly scoped to subsite.ID.
 func (s *SubsiteConsoleService) ListOwnerPaymentOrders(
 	ctx context.Context,
@@ -149,7 +175,14 @@ func (s *SubsiteConsoleService) ListOwnerPaymentOrders(
 		return nil, nil, ErrServiceUnavailable
 	}
 	filter.Search = SanitizeSubsitePlainText(filter.Search, 128)
-	return repo.ListSubsitePaymentOrders(ctx, subsite.ID, filter)
+	items, pageRes, err := repo.ListSubsitePaymentOrders(ctx, subsite.ID, filter)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range items {
+		sanitizeSubsiteOrderSummaryForOwner(&items[i])
+	}
+	return items, pageRes, nil
 }
 
 // GetOwnerPaymentOrderDetail returns a single tenant-owned customer order, current customer balance,
@@ -163,6 +196,7 @@ func (s *SubsiteConsoleService) GetOwnerPaymentOrderDetail(
 	if err != nil {
 		return nil, err
 	}
+	sanitizeSubsiteOrderSummaryForOwner(order)
 	auditItems := make([]SubsiteOrderAuditLogItem, 0)
 	if s.paymentSvc != nil {
 		rawLogs, logErr := s.paymentSvc.GetOrderAuditLogs(ctx, orderID)
@@ -241,6 +275,7 @@ func (s *SubsiteConsoleService) SubmitOwnerOrderRefundRequest(
 
 	updatedOrder, reloadErr := s.loadOwnedCustomerOrder(ctx, subsite, orderID)
 	if reloadErr == nil && updatedOrder != nil {
+		sanitizeSubsiteOrderSummaryForOwner(updatedOrder)
 		return &SubsiteOrderRefundRequestResult{
 			Order:            *updatedOrder,
 			IdempotentReplay: outcome.IdempotentReplay,
@@ -255,6 +290,7 @@ func (s *SubsiteConsoleService) SubmitOwnerOrderRefundRequest(
 	fallbackOrder.RefundDecision = "pending"
 	fallbackOrder.RefundRejectedAt = nil
 	fallbackOrder.RefundRejectReason = nil
+	sanitizeSubsiteOrderSummaryForOwner(&fallbackOrder)
 	return &SubsiteOrderRefundRequestResult{
 		Order:            fallbackOrder,
 		IdempotentReplay: outcome.IdempotentReplay,

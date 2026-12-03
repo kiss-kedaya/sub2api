@@ -395,4 +395,96 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     expect(apiMock.listOrders).toHaveBeenLastCalledWith({ page: 1, page_size: 20 })
     wrapper.unmount()
   })
+
+  it('discards stale detail drawer and refund request lookups when selected order changes or dialog closes', async () => {
+    let resolveDetail701!: (value: unknown) => void
+    let rejectDetail701!: (err: unknown) => void
+    let resolveRefund701!: (value: unknown) => void
+
+    apiMock.getOrder
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveDetail701 = resolve
+            rejectDetail701 = reject
+          }),
+      )
+      .mockResolvedValueOnce({
+        order: sampleOrders[2],
+        user_balance: 99.5,
+        auditLogs: [
+          {
+            id: 9706,
+            action: 'REFUND_REJECTED',
+            detail: JSON.stringify({ reason: 'Insufficient customer balance' }),
+            operator: 'platform_admin',
+            created_at: '2026-10-03T00:00:00Z',
+          },
+        ],
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefund701 = resolve
+          }),
+      )
+      .mockResolvedValueOnce({
+        order: sampleOrders[2],
+        user_balance: 88.25,
+        auditLogs: [],
+      })
+      .mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // 1. Detail drawer: open 701 (slow), immediately open 703 (fast), then reject stale 701
+    await wrapper.get('[data-testid="view-order-701"]').trigger('click')
+    await wrapper.get('[data-testid="view-order-703"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="subsite-order-detail-dialog"]').text()).toContain('#703')
+    expect(wrapper.get('[data-testid="subsite-order-detail-dialog"]').text()).toContain('$99.50')
+
+    rejectDetail701(new Error('stale 701 failure'))
+    resolveDetail701({
+      order: { ...sampleOrders[0], out_trade_no: 'STALE-701' },
+      user_balance: 1.11,
+      auditLogs: [],
+    })
+    await flushPromises()
+
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="subsite-order-detail-dialog"]').text()).toContain('#703')
+    expect(wrapper.get('[data-testid="subsite-order-detail-dialog"]').text()).toContain('$99.50')
+    expect(wrapper.get('[data-testid="subsite-order-detail-dialog"]').text()).not.toContain('STALE-701')
+
+    // 2. Refund request dialog: open 701 (slow), switch to 703 (fast), then resolve stale 701
+    await wrapper.get('[data-testid="request-refund-order-701"]').trigger('click')
+    await wrapper.get('[data-testid="request-refund-order-703"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="subsite-refund-request-dialog"]').text()).toContain('#703')
+    expect((wrapper.get('[data-testid="refund-request-amount-input"]').element as HTMLInputElement).value).toBe('20')
+
+    resolveRefund701({
+      order: { ...sampleOrders[0], amount: 14, settled_refund_amount: 0 },
+      user_balance: 5.55,
+      auditLogs: [],
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="subsite-refund-request-dialog"]').text()).toContain('#703')
+    expect((wrapper.get('[data-testid="refund-request-amount-input"]').element as HTMLInputElement).value).toBe('20')
+    expect(wrapper.get('[data-testid="subsite-refund-request-dialog"]').text()).toContain('$88.25')
+
+    // 3. Active lookup failure still preserves cached row fallback
+    await wrapper.get('[data-testid="request-refund-order-701"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="subsite-refund-request-dialog"]').text()).toContain('#701')
+    expect((wrapper.get('[data-testid="refund-request-amount-input"]').element as HTMLInputElement).value).toBe('14')
+
+    wrapper.unmount()
+  })
 })

@@ -442,9 +442,12 @@ const deletingChannel = ref<Channel | null>(null)
 
 const allGroups = ref<ChannelGroupOption[]>([])
 const groupsLoading = ref(false)
+const groupsLoaded = ref(false)
+const groupsLoadError = ref('')
 const allChannelsForConflict = ref<Channel[]>([])
 
 let abortController: AbortController | null = null
+let dialogOpenSeq = 0
 
 function formatDate(value: string): string {
   if (!value) return '-'
@@ -489,12 +492,25 @@ async function loadChannels() {
   }
 }
 
-async function loadGroups() {
+async function loadGroups(options?: { notifyOnError?: boolean }): Promise<boolean> {
   groupsLoading.value = true
   try {
     allGroups.value = await props.adapter.listGroups()
+    groupsLoaded.value = true
+    groupsLoadError.value = ''
+    return true
   } catch (error) {
+    groupsLoaded.value = false
+    const message = formatAdapterError(
+      error,
+      t('admin.channels.loadGroupsError', 'Failed to load groups, please try again'),
+    )
+    groupsLoadError.value = message
     console.error('Error loading groups:', error)
+    if (options?.notifyOnError) {
+      appStore.showError(message)
+    }
+    return false
   } finally {
     groupsLoading.value = false
   }
@@ -541,19 +557,30 @@ function handleSort(key: string, order: 'asc' | 'desc') {
 
 async function openCreateDialog() {
   if (props.readOnly) return
+  const seq = ++dialogOpenSeq
+  const [groupsOk] = await Promise.all([
+    loadGroups({ notifyOnError: true }),
+    loadAllChannelsForConflict(),
+  ])
+  if (seq !== dialogOpenSeq || !groupsOk) return
   editingChannel.value = null
-  await Promise.all([loadGroups(), loadAllChannelsForConflict()])
   showDialog.value = true
 }
 
 async function openEditDialog(channel: Channel) {
   if (props.readOnly) return
+  const seq = ++dialogOpenSeq
+  const [groupsOk] = await Promise.all([
+    loadGroups({ notifyOnError: true }),
+    loadAllChannelsForConflict(),
+  ])
+  if (seq !== dialogOpenSeq || !groupsOk) return
   editingChannel.value = channel
-  await Promise.all([loadGroups(), loadAllChannelsForConflict()])
   showDialog.value = true
 }
 
 function closeDialog() {
+  dialogOpenSeq++
   showDialog.value = false
   editingChannel.value = null
 }
@@ -626,6 +653,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  dialogOpenSeq++
   clearTimeout(searchTimeout)
   abortController?.abort()
 })

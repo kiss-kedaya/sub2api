@@ -1906,4 +1906,186 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.NoError(t, err)
 		require.Equal(t, 1, rejCount)
 	})
+
+	t.Run("Finding 1: stale rejected key A cannot replay active request B", func(t *testing.T) {
+		order, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetSubsiteID(7).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("REQ-STALE-KEY-1").
+			SetOutTradeNo("sub2_req_stale_key_1").
+			SetPaymentType(payment.TypeStripe).
+			SetPaymentTradeNo("pi_req_stale_key_1").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusCompleted).
+			SetExpiresAt(time.Now().Add(time.Hour)).
+			SetPaidAt(time.Now()).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("sub7.example.com").
+			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Submit A -> Reject A -> Submit B
+		outA, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "req A", "key-A")
+		require.NoError(t, err)
+		require.False(t, outA.IdempotentReplay)
+
+		_, err = svc.RejectRefundRequest(ctx, order.ID, "reject A", 1)
+		require.NoError(t, err)
+
+		outB, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "req B", "key-B")
+		require.NoError(t, err)
+		require.False(t, outB.IdempotentReplay)
+		require.InDelta(t, 40.0, outB.Order.RefundAmount, 1e-9)
+
+		// Retrying A while B owns REFUND_REQUESTED MUST return conflict (NOT replay B!).
+		_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "req A", "key-A")
+		require.Error(t, err)
+		require.Equal(t, "REFUND_REQUEST_IDEMPOTENCY_CONFLICT", infraerrors.Reason(err))
+
+		// Retrying active key B still succeeds as idempotent replay.
+		replayB, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "req B", "key-B")
+		require.NoError(t, err)
+		require.True(t, replayB.IdempotentReplay)
+		require.InDelta(t, 40.0, replayB.Order.RefundAmount, 1e-9)
+	})
+
+	t.Run("Finding 2: preserve legacy PARTIALLY_REFUNDED baseline across reject and approve without REFUND_SUCCESS audit", func(t *testing.T) {
+		order, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetSubsiteID(7).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("REQ-LEGACY-PART-1").
+			SetOutTradeNo("sub2_req_legacy_part_1").
+			SetPaymentType(payment.TypeStripe).
+			SetPaymentTradeNo("pi_req_legacy_part_1").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPartiallyRefunded).
+			SetRefundAmount(40).
+			SetExpiresAt(time.Now().Add(time.Hour)).
+			SetPaidAt(time.Now()).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("sub7.example.com").
+			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Submit request for $30 (order row refund_amount becomes 30, audit records priorRefundedAmount=40).
+		req1, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "need 30 more", "key-legacy-1")
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefundRequested, req1.Order.Status)
+		require.InDelta(t, 30.0, req1.Order.RefundAmount, 1e-9)
+
+		// BuildOrderRefundMetaFromAuditLogs reflects baseline 40 while pending.
+		metaMap, err := svc.GetOrdersRefundMeta(ctx, []*dbent.PaymentOrder{req1.Order})
+		require.NoError(t, err)
+		require.InDelta(t, 40.0, metaMap[order.ID].SettledRefundAmount, 1e-9)
+
+		// Reject restores PARTIALLY_REFUNDED with $40 (NOT COMPLETED with $0).
+		rej, err := svc.RejectRefundRequest(ctx, order.ID, "reject first", 1)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusPartiallyRefunded, rej.RestoredStatus)
+		require.InDelta(t, 40.0, rej.RestoredRefundAmount, 1e-9)
+
+		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusPartiallyRefunded, reloaded.Status)
+		require.InDelta(t, 40.0, reloaded.RefundAmount, 1e-9)
+
+		// Resubmit $30 and approve -> cumulative refunded MUST be $70 ($40 + $30), NOT $30.
+		_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "retry 30 more", "key-legacy-2")
+		require.NoError(t, err)
+		prov.responses = append(prov.responses, &payment.RefundResponse{Status: payment.ProviderStatusSuccess, RefundID: "re_legacy_70"})
+		plan, early, err := svc.PrepareRefund(ctx, order.ID, 30, "approve 30", false, false)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		require.InDelta(t, 40.0, plan.PriorRefundedAmount, 1e-9)
+
+		execRes, err := svc.ExecuteRefund(ctx, plan)
+		require.NoError(t, err)
+		require.True(t, execRes.Success)
+
+		afterApprove, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusPartiallyRefunded, afterApprove.Status)
+		require.InDelta(t, 70.0, afterApprove.RefundAmount, 1e-9)
+	})
+
+	t.Run("Finding 3: stale RefundPlan for rejected request A cannot claim replacement request B of same amount", func(t *testing.T) {
+		require.NoError(t, client.User.UpdateOneID(user.ID).SetBalance(100).Exec(ctx))
+		order, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetSubsiteID(7).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("REQ-STALE-PLAN-1").
+			SetOutTradeNo("sub2_req_stale_plan_1").
+			SetPaymentType(payment.TypeStripe).
+			SetPaymentTradeNo("pi_req_stale_plan_1").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusCompleted).
+			SetExpiresAt(time.Now().Add(time.Hour)).
+			SetPaidAt(time.Now()).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("sub7.example.com").
+			SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Submit A ($30) and prepare plan A.
+		_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "same reason", "key-plan-A")
+		require.NoError(t, err)
+		planA, early, err := svc.PrepareRefund(ctx, order.ID, 30, "approve A", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		require.True(t, planA.RequireRequestAuditMatch)
+		require.Greater(t, planA.ActiveRequestAuditID, int64(0))
+
+		// While plan A waits: reject A and submit B with the SAME amount ($30) and reason!
+		_, err = svc.RejectRefundRequest(ctx, order.ID, "reject A before exec", 1)
+		require.NoError(t, err)
+		_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "same reason", "key-plan-B")
+		require.NoError(t, err)
+
+		balBefore, err := client.User.Get(ctx, user.ID)
+		require.NoError(t, err)
+		callsBefore := len(prov.requests)
+
+		// Executing stale plan A MUST fail with CONFLICT and cause ZERO side effects!
+		_, err = svc.ExecuteRefund(ctx, planA)
+		require.Error(t, err)
+		require.Equal(t, "CONFLICT", infraerrors.Reason(err))
+		require.Equal(t, callsBefore, len(prov.requests), "stale plan must not call payment gateway")
+
+		balAfterStale, err := client.User.Get(ctx, user.ID)
+		require.NoError(t, err)
+		require.InDelta(t, balBefore.Balance, balAfterStale.Balance, 1e-9, "stale plan must not deduct balance")
+
+		stillB, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefundRequested, stillB.Status)
+
+		// Fresh plan for B succeeds cleanly.
+		prov.responses = append(prov.responses, &payment.RefundResponse{Status: payment.ProviderStatusSuccess, RefundID: "re_plan_B"})
+		planB, early, err := svc.PrepareRefund(ctx, order.ID, 30, "approve B", false, false)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		require.Greater(t, planB.ActiveRequestAuditID, planA.ActiveRequestAuditID)
+
+		resB, err := svc.ExecuteRefund(ctx, planB)
+		require.NoError(t, err)
+		require.True(t, resB.Success)
+	})
 }

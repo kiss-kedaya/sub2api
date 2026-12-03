@@ -234,7 +234,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import IntervalRow from './IntervalRow.vue'
@@ -337,7 +337,17 @@ function removeInterval(idx: number) {
   emit('update', { ...props.entry, intervals })
 }
 
+let isUnmounted = false
+let defaultPricingLookupSeq = 0
+
+onUnmounted(() => {
+  isUnmounted = true
+  defaultPricingLookupSeq++
+})
+
 async function onModelsUpdate(newModels: string[]) {
+  const seq = ++defaultPricingLookupSeq
+  const expectedUid = props.entry._uid
   const oldModels = props.entry.models
   emit('update', { ...props.entry, models: newModels })
 
@@ -355,9 +365,17 @@ async function onModelsUpdate(newModels: string[]) {
   try {
     const fetchPricing = props.fetchModelDefaultPricing ?? channelsAPI.getModelDefaultPricing
     const result = await fetchPricing(addedModels[0])
+    if (isUnmounted || seq !== defaultPricingLookupSeq) return
+    if (expectedUid !== undefined && props.entry._uid !== expectedUid) return
+    const current = props.entry
+    const currentHasPrice =
+      current.input_price != null || current.output_price != null ||
+      current.cache_write_price != null || current.cache_write_1h_price != null ||
+      current.cache_write_12h_price != null || current.cache_read_price != null
+    if (currentHasPrice) return
     if (result.found) {
       emit('update', {
-        ...props.entry,
+        ...current,
         models: newModels,
         input_price: perTokenToMTok(result.input_price ?? null),
         output_price: perTokenToMTok(result.output_price ?? null),

@@ -39,6 +39,19 @@ func validateAdminOutboundTarget(ctx context.Context, raw string) (string, error
 	return normalized, nil
 }
 
+// validateAdminHTTPSOutboundTarget 校验携带凭据的出站 URL：除禁止内网外强制要求 HTTPS，
+// 防止 API Key 等凭据经明文 HTTP 发出（CWE-319）。
+func validateAdminHTTPSOutboundTarget(ctx context.Context, raw string) (string, error) {
+	normalized, err := urlvalidator.ValidateOutboundURL(ctx, raw, urlvalidator.OutboundPolicy{
+		AllowInsecureHTTP: false,
+		AllowPrivate:      adminOutboundAllowPrivateForTest.Load(),
+	})
+	if err != nil {
+		return "", ErrAdminOutboundTargetRejected
+	}
+	return normalized, nil
+}
+
 // newAdminOutboundHTTPClient 构造管理面出站校验用的安全客户端：
 // 连接前按解析后的 IP 校验、重定向每一跳都校验。
 func newAdminOutboundHTTPClient() *http.Client {

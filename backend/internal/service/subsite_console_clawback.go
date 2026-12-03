@@ -251,22 +251,32 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		return nil, err
 	}
 
-	if !res.IdempotentReplay {
+	// On initial commit, sync target balance cache (relative deduct in merge-settlement
+	// mode or legacy invalidation otherwise). On idempotent replay, skip relative
+	// deduction when merge settlement is enabled so retries never double-deduct
+	// (the DB trigger + outbox handles durable live-wallet delivery), while still
+	// performing safe idempotent invalidations to heal any interrupted post-commit sync.
+	if !res.IdempotentReplay || (s.billingCache != nil && !s.billingCache.mergeSettlementEnabled()) {
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCache,
 			targetUserID,
 			fmt.Sprintf("subsite_clawback:%d:target:%s", subsite.ID, idempKey),
 			-res.DeductedAmount,
 		)
-		if res.OwnerRefunded > 0 {
-			syncCommittedLiveBalanceAdjustment(
-				s.billingCache,
-				subsite.OwnerUserID,
-				fmt.Sprintf("subsite_clawback:%d:owner:%s", subsite.ID, idempKey),
-				res.OwnerRefunded,
-			)
-		}
-		s.invalidateAuthCache(ctx, targetUserID)
+	}
+	if res.OwnerRefunded > 0 {
+		syncCommittedLiveBalanceAdjustment(
+			s.billingCache,
+			subsite.OwnerUserID,
+			fmt.Sprintf("subsite_clawback:%d:owner:%s", subsite.ID, idempKey),
+			res.OwnerRefunded,
+		)
+	}
+	s.invalidateAuthCache(ctx, targetUserID)
+	if res.OwnerRefunded > 0 {
+		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
+	}
+	if !res.IdempotentReplay {
 		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "user_balance_clawback", "user", strconv.FormatInt(targetUserID, 10), map[string]any{
 			"user_id":         targetUserID,
 			"deducted_amount": res.DeductedAmount,

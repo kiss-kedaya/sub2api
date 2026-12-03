@@ -1,0 +1,432 @@
+import { defineComponent } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Channel, CreateChannelRequest, ModelDefaultPricing, UpdateChannelRequest } from '@/api/admin/channels'
+import ChannelFormDialog from '../ChannelFormDialog.vue'
+import PricingEntryCard from '../PricingEntryCard.vue'
+import type { ChannelsAdapter, ChannelGroupOption } from '../channelAdapter'
+
+const { showSuccess, showError } = vi.hoisted(() => ({
+  showSuccess: vi.fn(),
+  showError: vi.fn(),
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess,
+    showError,
+  }),
+}))
+
+vi.mock('vue-i18n', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('vue-i18n')>()),
+  useI18n: () => ({
+    t: (key: string, fallbackOrParams?: unknown) =>
+      typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
+  }),
+}))
+
+const sampleGroups: ChannelGroupOption[] = [
+  { id: 11, name: 'Anthropic Main', platform: 'anthropic', rate_multiplier: 1, account_count: 2 },
+  { id: 22, name: 'OpenAI Main', platform: 'openai', rate_multiplier: 1, account_count: 3 },
+]
+
+function makeChannel(overrides: Partial<Channel> = {}): Channel {
+  return {
+    id: 1,
+    name: 'Channel Alpha',
+    description: '',
+    status: 'active',
+    billing_model_source: 'channel_mapped',
+    restrict_models: false,
+    features_config: {},
+    group_ids: [11],
+    model_pricing: [],
+    model_mapping: {},
+    apply_pricing_to_account_stats: false,
+    account_stats_pricing_rules: [],
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    ...overrides,
+  }
+}
+
+function createAdapter(overrides: Partial<ChannelsAdapter> = {}): ChannelsAdapter {
+  return {
+    listChannels: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    getChannelById: vi.fn(),
+    createChannel: vi.fn().mockResolvedValue(makeChannel({ id: 99 })),
+    updateChannel: vi.fn().mockResolvedValue(makeChannel()),
+    deleteChannel: vi.fn().mockResolvedValue(undefined),
+    getModelDefaultPricing: vi.fn().mockResolvedValue({ found: false } satisfies ModelDefaultPricing),
+    syncPricingModels: vi.fn().mockResolvedValue({ models: [] }),
+    listGroups: vi.fn().mockResolvedValue(sampleGroups),
+    allowCompositeGroups: true,
+    allowPlatformFeatureToggles: true,
+    allowAccountStatsRules: true,
+    ...overrides,
+  }
+}
+
+const BaseDialogStub = defineComponent({
+  props: ['show', 'title'],
+  emits: ['close'],
+  template: '<section v-if="show" data-testid="channel-dialog"><slot /><slot name="footer" /></section>',
+})
+
+const UCollapsibleStub = defineComponent({
+  props: ['open'],
+  emits: ['update:open'],
+  template: '<div data-testid="pricing-collapsible"><slot /><slot name="content" /></div>',
+})
+
+const ModelTagInputStub = defineComponent({
+  name: 'ModelTagInput',
+  props: ['models', 'platform', 'placeholder'],
+  emits: ['update:models'],
+  template: '<div data-testid="model-tag-input-stub" :data-models="(models || []).join(\',\')" />',
+})
+
+function mountDialog(options: {
+  show?: boolean
+  channel?: Channel | null
+  adapter?: ChannelsAdapter
+  groups?: ChannelGroupOption[]
+  realPricingCard?: boolean
+} = {}) {
+  const adapter = options.adapter ?? createAdapter()
+  return {
+    adapter,
+    wrapper: mount(ChannelFormDialog, {
+      props: {
+        show: options.show ?? true,
+        channel: options.channel ?? null,
+        adapter,
+        groups: options.groups ?? sampleGroups,
+        allChannelsForConflict: [],
+      },
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Select: true,
+          Icon: true,
+          PlatformIcon: true,
+          ...(options.realPricingCard
+            ? {
+                UCollapsible: UCollapsibleStub,
+                ModelTagInput: ModelTagInputStub,
+                TimePricingSection: true,
+              }
+            : {
+                PricingEntryCard: true,
+              }),
+        },
+      },
+    }),
+  }
+}
+
+describe('ChannelFormDialog regressions', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('round-trips ultrafast_multiplier, validates positive numbers, and keeps unset values omitted', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const adapter = createAdapter({ updateChannel })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['claude-sonnet-4-5'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            fast_multiplier: 2,
+            flex_multiplier: 0.5,
+            ultrafast_multiplier: 4.5,
+            max_reasoning_effort_multiplier: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+          {
+            platform: 'anthropic',
+            models: ['claude-haiku-4-5'],
+            billing_mode: 'token',
+            input_price: 1e-6,
+            output_price: 5e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            fast_multiplier: null,
+            flex_multiplier: null,
+            max_reasoning_effort_multiplier: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+      realPricingCard: true,
+    })
+    await flushPromises()
+
+    const cards = wrapper.findAllComponents(PricingEntryCard)
+    expect(cards).toHaveLength(2)
+    expect(cards[0].props('entry').ultrafast_multiplier).toBe(4.5)
+    expect(cards[1].props('entry').ultrafast_multiplier).toBeUndefined()
+
+    // Invalid non-positive ultrafast_multiplier must be rejected before submission
+    cards[0].vm.$emit('update', {
+      ...cards[0].props('entry'),
+      ultrafast_multiplier: '0',
+    })
+    await flushPromises()
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(showError).toHaveBeenCalled()
+    expect(updateChannel).not.toHaveBeenCalled()
+
+    // Valid edit round-trips as number, while unset entry stays omitted and _uid is stripped
+    showError.mockClear()
+    cards[0].vm.$emit('update', {
+      ...cards[0].props('entry'),
+      ultrafast_multiplier: '6.25',
+    })
+    await flushPromises()
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).not.toHaveBeenCalled()
+    expect(updateChannel).toHaveBeenCalledOnce()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing?.[0].ultrafast_multiplier).toBe(6.25)
+    expect(payload.model_pricing?.[1].ultrafast_multiplier).toBeUndefined()
+    expect('ultrafast_multiplier' in (payload.model_pricing?.[1] ?? {})).toBe(false)
+    expect('_uid' in (payload.model_pricing?.[0] ?? {})).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('discards stale model sync results after dialog switches channels or closes', async () => {
+    let resolveSyncA!: (value: { models: string[] }) => void
+    const syncPricingModels = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ models: string[] }>((resolve) => {
+          resolveSyncA = resolve
+        }),
+    )
+    const adapter = createAdapter({ syncPricingModels })
+    const channelA = makeChannel({ id: 1, name: 'Channel A', group_ids: [11] })
+    const channelB = makeChannel({ id: 2, name: 'Channel B', group_ids: [11] })
+
+    const { wrapper } = mountDialog({ channel: channelA, adapter })
+    await flushPromises()
+
+    const syncBtn = wrapper
+      .findAll('button')
+      .find((btn) => btn.text().includes('admin.channels.form.syncLatestModels'))
+    expect(syncBtn).toBeDefined()
+    await syncBtn!.trigger('click')
+    expect(syncPricingModels).toHaveBeenCalledWith('anthropic')
+
+    // Switch dialog to Channel B before Channel A sync resolves
+    await wrapper.setProps({ show: false, channel: null })
+    await wrapper.setProps({ show: true, channel: channelB })
+    await flushPromises()
+
+    resolveSyncA({ models: ['claude-from-channel-a'] })
+    await flushPromises()
+
+    // Channel B must remain untouched and no stale toast should appear
+    expect(showSuccess).not.toHaveBeenCalled()
+    expect(wrapper.findAllComponents({ name: 'PricingEntryCard' })).toHaveLength(0)
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const req = (adapter.updateChannel as ReturnType<typeof vi.fn>).mock.calls[0][1] as UpdateChannelRequest
+    expect(req.model_pricing).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('does not close a newly opened channel dialog when an earlier save finishes', async () => {
+    let resolveSaveA!: (value: Channel) => void
+    const updateChannel = vi.fn().mockImplementation(
+      () =>
+        new Promise<Channel>((resolve) => {
+          resolveSaveA = resolve
+        }),
+    )
+    const adapter = createAdapter({ updateChannel })
+    const channelA = makeChannel({ id: 1, name: 'Channel A', group_ids: [11] })
+    const channelB = makeChannel({ id: 2, name: 'Channel B', group_ids: [11] })
+
+    const { wrapper } = mountDialog({ channel: channelA, adapter })
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    expect(updateChannel).toHaveBeenCalledWith(1, expect.objectContaining({ name: 'Channel A' }))
+
+    // Close Channel A and open Channel B while Channel A's save is still in-flight
+    await wrapper.setProps({ show: false, channel: null })
+    await wrapper.setProps({ show: true, channel: channelB })
+    await flushPromises()
+
+    const submitBtn = wrapper.find('button[type="submit"]')
+    expect((submitBtn.element as HTMLButtonElement).disabled).toBe(false)
+
+    resolveSaveA(channelA)
+    await flushPromises()
+
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keys pricing rows by stable _uid and discards pending default-price lookups for removed rows', async () => {
+    let resolveDefaultPricing!: (value: ModelDefaultPricing) => void
+    const getModelDefaultPricing = vi.fn().mockImplementation(
+      () =>
+        new Promise<ModelDefaultPricing>((resolve) => {
+          resolveDefaultPricing = resolve
+        }),
+    )
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const adapter = createAdapter({ getModelDefaultPricing, updateChannel })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: [],
+            billing_mode: 'token',
+            input_price: null,
+            output_price: null,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+          {
+            platform: 'anthropic',
+            models: ['claude-row-b'],
+            billing_mode: 'token',
+            input_price: 9e-6,
+            output_price: 27e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+      realPricingCard: true,
+    })
+    await flushPromises()
+
+    const cardsBefore = wrapper.findAllComponents(PricingEntryCard)
+    expect(cardsBefore).toHaveLength(2)
+    expect(cardsBefore[0].props('entry')._uid).toBeTruthy()
+    expect(cardsBefore[1].props('entry')._uid).toBeTruthy()
+    expect(cardsBefore[0].props('entry')._uid).not.toBe(cardsBefore[1].props('entry')._uid)
+
+    // Trigger pending default pricing lookup on Row A
+    const rowAModelInput = cardsBefore[0].findComponent(ModelTagInputStub)
+    rowAModelInput.vm.$emit('update:models', ['claude-row-a'])
+    await flushPromises()
+    expect(getModelDefaultPricing).toHaveBeenCalledWith('claude-row-a')
+
+    // Remove Row A while its lookup is still pending
+    cardsBefore[0].vm.$emit('remove')
+    await flushPromises()
+    expect(wrapper.findAllComponents(PricingEntryCard)).toHaveLength(1)
+
+    // Resolve Row A's pending lookup: Row B must stay intact
+    resolveDefaultPricing({
+      found: true,
+      input_price: 1e-6,
+      output_price: 2e-6,
+    })
+    await flushPromises()
+
+    const remainingCard = wrapper.findAllComponents(PricingEntryCard)[0]
+    expect(remainingCard.props('entry').models).toEqual(['claude-row-b'])
+    expect(remainingCard.props('entry').input_price).toBe(9)
+    expect(remainingCard.props('entry').output_price).toBe(27)
+
+    // Submit and verify serialized payload strips _uid and keeps Row B intact
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing).toHaveLength(1)
+    expect(payload.model_pricing?.[0].models).toEqual(['claude-row-b'])
+    expect(payload.model_pricing?.[0].input_price).toBe(9e-6)
+    expect('_uid' in (payload.model_pricing?.[0] ?? {})).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('serializes bedrock_cc_compat as channel-level boolean true and deletes it when disabled', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const createChannel = vi.fn().mockResolvedValue(makeChannel({ id: 2 }))
+    const adapter = createAdapter({ updateChannel, createChannel })
+
+    // 1. Load channel with bedrock_cc_compat: true and save -> stays boolean true (never { anthropic: true })
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        features_config: { bedrock_cc_compat: true },
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel).toHaveBeenCalledTimes(1)
+    const firstPayload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(firstPayload.features_config?.bedrock_cc_compat).toBe(true)
+    expect(typeof firstPayload.features_config?.bedrock_cc_compat).toBe('boolean')
+
+    // 2. Toggle bedrock_cc_compat OFF -> deletes features_config.bedrock_cc_compat
+    const switches = wrapper.findAll('[role="switch"]')
+    expect(switches.length).toBeGreaterThan(0)
+    const bedrockSwitch = switches[switches.length - 1]
+    expect(bedrockSwitch.attributes('aria-checked')).toBe('true')
+    await bedrockSwitch.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    expect(updateChannel).toHaveBeenCalledTimes(2)
+    const secondPayload = updateChannel.mock.calls[1][1] as UpdateChannelRequest
+    expect(secondPayload.features_config?.bedrock_cc_compat).toBeUndefined()
+    expect('bedrock_cc_compat' in (secondPayload.features_config ?? {})).toBe(false)
+
+    // 3. Channel without bedrock_cc_compat enabled omits key on create/update
+    await wrapper.setProps({
+      channel: makeChannel({ group_ids: [11], features_config: {} }),
+    })
+    await flushPromises()
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const thirdPayload = updateChannel.mock.calls[2][1] as CreateChannelRequest
+    expect(thirdPayload.features_config?.bedrock_cc_compat).toBeUndefined()
+    wrapper.unmount()
+  })
+})

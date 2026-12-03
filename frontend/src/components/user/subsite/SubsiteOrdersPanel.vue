@@ -554,7 +554,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -618,12 +618,14 @@ const detailLoading = ref(false)
 const detailOrder = ref<SubsiteOrderItem | null>(null)
 const detailUserBalance = ref<number | null>(null)
 const detailAuditLogs = ref<SubsiteOrderAuditLog[]>([])
+let detailLookupSeq = 0
 
 const requestDialogOpen = ref(false)
 const requestTargetOrder = ref<SubsiteOrderItem | null>(null)
 const requestUserBalance = ref<number | null>(null)
 const requestSubmitting = ref(false)
 const requestIdempotencyKey = ref('')
+let requestLookupSeq = 0
 const requestForm = reactive({
   amount: 0,
   reason: '',
@@ -885,30 +887,44 @@ function handlePageSizeChange(pageSize: number) {
 }
 
 async function openDetailDialog(row: SubsiteOrderItem) {
+  const seq = ++detailLookupSeq
+  const targetOrderId = row.id
   detailOrder.value = row
   detailUserBalance.value = null
   detailAuditLogs.value = []
   detailDialogOpen.value = true
   detailLoading.value = true
   try {
-    const detail = await subsiteAdminAPI.getOrder(row.id)
+    const detail = await subsiteAdminAPI.getOrder(targetOrderId)
+    if (seq !== detailLookupSeq || !detailDialogOpen.value || detailOrder.value?.id !== targetOrderId) {
+      return
+    }
     if (detail?.order) {
       detailOrder.value = detail.order
     }
     detailUserBalance.value = detail?.user_balance ?? null
     detailAuditLogs.value = detail?.auditLogs ?? detail?.audit_logs ?? []
   } catch (error) {
+    if (seq !== detailLookupSeq || !detailDialogOpen.value || detailOrder.value?.id !== targetOrderId) {
+      return
+    }
     appStore.showError(extractOrderErrorMessage(error, t('common.unknownError')))
   } finally {
-    detailLoading.value = false
+    if (seq === detailLookupSeq && detailOrder.value?.id === targetOrderId) {
+      detailLoading.value = false
+    }
   }
 }
 
 function closeDetailDialog() {
+  detailLookupSeq++
   detailDialogOpen.value = false
+  detailLoading.value = false
 }
 
 async function openRefundRequestDialog(row: SubsiteOrderItem) {
+  const seq = ++requestLookupSeq
+  const targetOrderId = row.id
   requestTargetOrder.value = row
   requestUserBalance.value = null
   requestIdempotencyKey.value = generateIdempotencyKey()
@@ -916,7 +932,10 @@ async function openRefundRequestDialog(row: SubsiteOrderItem) {
   requestForm.reason = ''
   requestDialogOpen.value = true
   try {
-    const detail = await subsiteAdminAPI.getOrder(row.id)
+    const detail = await subsiteAdminAPI.getOrder(targetOrderId)
+    if (seq !== requestLookupSeq || !requestDialogOpen.value || requestTargetOrder.value?.id !== targetOrderId) {
+      return
+    }
     if (detail?.order) {
       requestTargetOrder.value = detail.order
       requestForm.amount = remainingRefundable(detail.order)
@@ -925,9 +944,15 @@ async function openRefundRequestDialog(row: SubsiteOrderItem) {
       requestUserBalance.value = detail.user_balance
     } else {
       const userRes = await subsiteAdminAPI.getUser(row.user_id)
+      if (seq !== requestLookupSeq || !requestDialogOpen.value || requestTargetOrder.value?.id !== targetOrderId) {
+        return
+      }
       requestUserBalance.value = userRes?.balance ?? null
     }
   } catch {
+    if (seq !== requestLookupSeq || !requestDialogOpen.value || requestTargetOrder.value?.id !== targetOrderId) {
+      return
+    }
     // Keep cached row when detail lookup is unavailable
   }
 }
@@ -935,17 +960,24 @@ async function openRefundRequestDialog(row: SubsiteOrderItem) {
 function openRequestFromDetail() {
   if (!detailOrder.value) return
   const target = detailOrder.value
-  detailDialogOpen.value = false
+  closeDetailDialog()
   void openRefundRequestDialog(target)
 }
 
 function closeRefundRequestDialog() {
+  requestLookupSeq++
   requestDialogOpen.value = false
   requestTargetOrder.value = null
+  requestUserBalance.value = null
   requestIdempotencyKey.value = ''
   requestForm.amount = 0
   requestForm.reason = ''
 }
+
+onUnmounted(() => {
+  detailLookupSeq++
+  requestLookupSeq++
+})
 
 async function handleRefundRequestSubmit() {
   if (!requestTargetOrder.value || requestSubmitDisabled.value) return

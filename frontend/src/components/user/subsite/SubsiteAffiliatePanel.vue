@@ -789,7 +789,12 @@ function openBatchRateDialog() {
 
 async function handleBatchSetRate() {
   if (props.readOnly || userSelection.selectedCount.value === 0) return
-  const rateNum = Number(String(batchRateInput.value ?? '').trim())
+  const raw = String(batchRateInput.value ?? '').trim()
+  if (raw === '') {
+    appStore.showError(t('subsiteAdmin.affiliate.invalidRate'))
+    return
+  }
+  const rateNum = Number(raw)
   if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100) {
     appStore.showError(t('subsiteAdmin.affiliate.invalidRate'))
     return

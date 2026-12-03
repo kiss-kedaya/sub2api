@@ -938,7 +938,8 @@ func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountUpstreamBilling(c *gin.Con
 		return
 	}
 	var req struct {
-		ConfirmRateAnomaly bool `json:"confirm_rate_anomaly"`
+		ConfirmRateAnomaly     bool     `json:"confirm_rate_anomaly"`
+		ExpectedRateMultiplier *float64 `json:"expected_rate_multiplier,omitempty"`
 	}
 	if c.Request != nil && c.Request.Body != nil {
 		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
@@ -952,6 +953,7 @@ func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountUpstreamBilling(c *gin.Con
 		actorID,
 		accountID,
 		req.ConfirmRateAnomaly,
+		req.ExpectedRateMultiplier,
 		ip.GetClientIP(c),
 	)
 	if err != nil {

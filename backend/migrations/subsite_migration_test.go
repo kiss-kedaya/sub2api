@@ -22,7 +22,9 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"384_subsite_default_rebate_mode_hybrid.sql",
 		"398_subsites_model_plaza_description.sql",
 		"400_subsite_security_smtp_cloudflare.sql",
+		"400_channels_subsite_id.sql",
 		"401_subsite_offline_clawbacks.sql",
+		"403_channels_subsite_id_validate_fk.sql",
 	}
 
 	for _, name := range txFiles {
@@ -244,6 +246,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
 	})
 
+<<<<<<< HEAD
 	t.Run("400_subsite_security_smtp_cloudflare", func(t *testing.T) {
 		raw, err := FS.ReadFile("400_subsite_security_smtp_cloudflare.sql")
 		require.NoError(t, err)
@@ -252,6 +255,39 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS smtp_provider VARCHAR(24) NOT NULL DEFAULT 'smtp'")
 		require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS smtp_cloudflare_account_id VARCHAR(64) NOT NULL DEFAULT ''")
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
+=======
+	t.Run("400_402_403_channels_subsite_id_split", func(t *testing.T) {
+		raw400, err := FS.ReadFile("400_channels_subsite_id.sql")
+		require.NoError(t, err)
+		sql400 := strings.Join(strings.Fields(string(raw400)), " ")
+		upper400 := strings.ToUpper(sql400)
+		require.Contains(t, sql400, "ADD COLUMN IF NOT EXISTS subsite_id BIGINT NULL;")
+		require.Contains(t, sql400, "ADD CONSTRAINT fk_channels_subsite_id FOREIGN KEY (subsite_id) REFERENCES subsites(id) ON DELETE RESTRICT NOT VALID;")
+		require.Contains(t, sql400, "DELETE FROM channel_groups cg USING channels c, groups g")
+		require.NotContains(t, upper400, "CREATE INDEX", "400 must not build blocking indexes")
+		require.NotContains(t, upper400, "CREATE UNIQUE INDEX", "400 must not build blocking unique indexes")
+		require.NotContains(t, upper400, "DROP INDEX", "400 must not drop indexes while holding ACCESS EXCLUSIVE")
+		require.NotContains(t, upper400, "VALIDATE CONSTRAINT", "400 must defer FK validation to 403")
+
+		raw402, err := FS.ReadFile("402_channels_subsite_id_indexes_notx.sql")
+		require.NoError(t, err)
+		sql402 := strings.Join(strings.Fields(string(raw402)), " ")
+		upper402 := strings.ToUpper(sql402)
+		require.Contains(t, sql402, "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_channels_main_name_unique ON channels (name) WHERE subsite_id IS NULL;")
+		require.Contains(t, sql402, "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_channels_subsite_name_unique ON channels (subsite_id, name) WHERE subsite_id IS NOT NULL;")
+		require.Contains(t, sql402, "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_channels_subsite_id ON channels (subsite_id) WHERE subsite_id IS NOT NULL;")
+		require.Contains(t, sql402, "DROP INDEX CONCURRENTLY IF EXISTS idx_channels_name;")
+		require.NotContains(t, upper402, "SET LOCAL")
+		require.NotContains(t, upper402, "BEGIN")
+		require.NotContains(t, upper402, "COMMIT")
+		require.NotContains(t, upper402, "ALTER TABLE")
+
+		raw403, err := FS.ReadFile("403_channels_subsite_id_validate_fk.sql")
+		require.NoError(t, err)
+		sql403 := strings.Join(strings.Fields(string(raw403)), " ")
+		require.Contains(t, sql403, "SET LOCAL lock_timeout = '5s';")
+		require.Contains(t, sql403, "ALTER TABLE channels VALIDATE CONSTRAINT fk_channels_subsite_id;")
+>>>>>>> d74ba92524 (fix(subsite): resolve all CodeRabbit Major findings across refund state machine, channel migrations, probe CAS, and UI races)
 	})
 
 	t.Run("401_subsite_offline_clawbacks", func(t *testing.T) {

@@ -1530,9 +1530,14 @@ export async function setSelfOperatedUpstreamBillingProbeConfig(
   return data
 }
 
+export interface ProbeSelfOperatedUpstreamBillingPayload {
+  confirm_rate_anomaly?: boolean
+  expected_rate_multiplier?: number
+}
+
 export async function probeSelfOperatedUpstreamBilling(
   accountId: number,
-  payload?: { confirm_rate_anomaly?: boolean },
+  payload?: ProbeSelfOperatedUpstreamBillingPayload,
 ): Promise<UpstreamBillingProbeResult> {
   const { data } = await apiClient.post<UpstreamBillingProbeResult>(
     `/subsite-admin/self-operated/accounts/${accountId}/upstream-billing-probe`,

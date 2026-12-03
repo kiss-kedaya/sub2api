@@ -59,6 +59,7 @@ export default {
       noChannelsYet: 'No Channels Yet',
       createFirstChannel: 'Create your first channel to manage model pricing',
       loadError: 'Failed to load channels',
+      loadGroupsError: 'Failed to load groups, please try again',
       createSuccess: 'Channel created',
       updateSuccess: 'Channel updated',
       deleteSuccess: 'Channel deleted',

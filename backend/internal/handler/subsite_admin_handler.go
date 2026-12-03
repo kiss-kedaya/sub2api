@@ -1489,7 +1489,7 @@ func toSubsiteOrderDTO(o service.SubsitePaymentOrderSummary) subsiteOrderDTO {
 		PaidAt:                    o.PaidAt,
 		CompletedAt:               o.CompletedAt,
 		FailedAt:                  o.FailedAt,
-		FailedReason:              o.FailedReason,
+		FailedReason:              service.SanitizeSubsiteOrderFailedReason(o.Status, o.FailedReason),
 		CreatedAt:                 o.CreatedAt,
 		SubsiteCommissionReversed: o.SubsiteCommissionReversed,
 	}
@@ -1568,6 +1568,7 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 
 // GetOrderDetail GET /api/v1/subsite-admin/orders/:id
 func (h *SubsiteAdminHandler) GetOrderDetail(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	subsite, _, ok := h.requireSubsite(c)
 	if !ok {
 		return

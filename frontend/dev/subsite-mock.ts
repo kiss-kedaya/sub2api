@@ -3810,31 +3810,56 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           const nextIso = new Date(Date.now() + 600_000).toISOString()
           const prev = acc.extra?.upstream_billing_probe
           const confirmRateAnomaly = body.confirm_rate_anomaly === true
-          if (prev?.rate_sync_rejected_reason && confirmRateAnomaly) {
-            const overrideVal = prev.rate_sync_rejected_value ?? 1
-            acc.rate_multiplier = overrideVal
-            const snap = {
-              status: 'ok' as const,
-              received_at: nowIso,
-              fresh_until: nextIso,
-              last_attempt_at: nowIso,
-              next_probe_at: nextIso,
-              synced_rate_multiplier: overrideVal,
-              upstream_kind: 'sub2api' as const,
-              data: {
-                object: 'sub2api.key_billing' as const,
-                schema_version: 1 as const,
-                billing_scope: 'token' as const,
-                group_rate_multiplier: overrideVal,
-                resolved_rate_multiplier: overrideVal,
-                peak_rate_enabled: false,
-                effective_rate_multiplier: overrideVal,
-                observed_at: nowIso,
-              },
+          if (confirmRateAnomaly) {
+            const expectedRate =
+              typeof body.expected_rate_multiplier === 'number'
+                ? body.expected_rate_multiplier
+                : Number.NaN
+            if (!Number.isFinite(expectedRate) || expectedRate <= 0) {
+              throw new PreviewError(
+                400,
+                '确认覆盖异常倍率时必须提供预期倍率',
+                'INVALID_REQUEST',
+              )
             }
-            acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: snap }
-            acc.updated_at = nowIso
-            return { account_id: acc.id, snapshot: clone(snap) } satisfies UpstreamBillingProbeResult
+            if (prev?.rate_sync_rejected_reason) {
+              const overrideVal = prev.rate_sync_rejected_value ?? 1
+              if (Math.abs(expectedRate - overrideVal) <= 1e-6) {
+                acc.rate_multiplier = overrideVal
+                const snap = {
+                  status: 'ok' as const,
+                  received_at: nowIso,
+                  fresh_until: nextIso,
+                  last_attempt_at: nowIso,
+                  next_probe_at: nextIso,
+                  synced_rate_multiplier: overrideVal,
+                  upstream_kind: 'sub2api' as const,
+                  data: {
+                    object: 'sub2api.key_billing' as const,
+                    schema_version: 1 as const,
+                    billing_scope: 'token' as const,
+                    group_rate_multiplier: overrideVal,
+                    resolved_rate_multiplier: overrideVal,
+                    peak_rate_enabled: false,
+                    effective_rate_multiplier: overrideVal,
+                    observed_at: nowIso,
+                  },
+                }
+                acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: snap }
+                acc.updated_at = nowIso
+                return { account_id: acc.id, snapshot: clone(snap) } satisfies UpstreamBillingProbeResult
+              }
+              const rejectedSnap = {
+                ...clone(prev),
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                received_at: nowIso,
+                rate_sync_rejected_value: overrideVal,
+                rate_sync_rejected_at: nowIso,
+              }
+              acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: rejectedSnap }
+              return { account_id: acc.id, snapshot: clone(rejectedSnap) } satisfies UpstreamBillingProbeResult
+            }
           }
           const snap = prev
             ? { ...clone(prev), last_attempt_at: nowIso, next_probe_at: nextIso, received_at: nowIso }

@@ -767,6 +767,19 @@ func TestSubsiteM3_ChannelC_RefundRequestTenantIsolationAndValidation(t *testing
 	for _, secret := range []string{"2026secretTradeNo", "expectedProvider", "RC-SECRET", "adminId", "raw gateway err", "pi_secret_"} {
 		require.NotContains(t, string(rawJSON), secret)
 	}
+
+	// 5. Raw provider/SQL failed_reason is redacted to a standardized safe message for subsite owners (CWE-200).
+	_, err = h.client.PaymentOrder.UpdateOneID(ownedOrder.ID).
+		SetStatus(OrderStatusRefundFailed).
+		SetFailedReason("pq: relation payment_orders error; stripe merchant acct_secret_12345 failed on 10.254.0.1:5432").
+		Save(ctx)
+	require.NoError(t, err)
+	failedDetail, err := h.consoleSvc.GetOwnerPaymentOrderDetail(ctx, h.subsite, ownedOrder.ID)
+	require.NoError(t, err)
+	require.NotNil(t, failedDetail.Order.FailedReason)
+	require.Equal(t, "Refund processing failed", *failedDetail.Order.FailedReason)
+	require.NotContains(t, *failedDetail.Order.FailedReason, "acct_secret_12345")
+	require.NotContains(t, *failedDetail.Order.FailedReason, "10.254.0.1")
 }
 
 func TestSubsiteM3_ChannelC_RequestApproveRejectPartialAndIdempotency(t *testing.T) {
@@ -1056,7 +1069,8 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.Len(t, h.subRepo.auditLogs, 1)
 	require.Equal(t, "user_balance_clawback", h.subRepo.auditLogs[0].Action)
 
-	// Idempotent replay does NOT re-deduct or re-invalidate.
+	// Idempotent replay does NOT double-deduct relative cache, but safely re-runs idempotent
+	// owner balance cache + auth cache invalidations to heal any interrupted post-commit sync.
 	replay, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
 		Amount:         15,
 		Reason:         "wrong transfer",
@@ -1065,6 +1079,29 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.NoError(t, err)
 	require.True(t, replay.IdempotentReplay)
 	require.Equal(t, 1, h.billingCache.deductCalls)
+	require.Equal(t, 2, h.billingCache.invalidateCalls, "owner balance cache invalidation is idempotent and runs on replay")
+	require.Len(t, h.subRepo.auditLogs, 1, "idempotent replay must not duplicate audit log")
+
+	// With BalanceMergeSettlementEnabled=false, replay also re-invalidates target legacy balance cache safely.
+	legacyCacheStub := &liveBalanceAdjustmentCacheStub{}
+	legacyBillingCfg := &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: false}}
+	legacyConsoleSvc := NewSubsiteConsoleService(
+		h.consoleSvc.subsiteService,
+		h.consoleSvc.userRepo,
+		nil, nil, nil, nil, nil,
+		&BillingCacheService{cache: legacyCacheStub, cfg: legacyBillingCfg},
+		h.authInvalidator,
+		nil,
+	)
+	legacyReplay, err := legacyConsoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         15,
+		Reason:         "wrong transfer",
+		IdempotencyKey: "bal-cb-1",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	require.True(t, legacyReplay.IdempotentReplay)
+	require.Zero(t, legacyCacheStub.deductCalls)
+	require.Equal(t, 2, legacyCacheStub.invalidateCalls, "legacy mode replay invalidates both target and owner balance caches")
 
 	// Concurrent clawback race on remaining 20: two concurrent calls of 15 -> only 1 succeeds!
 	type cbOut struct {
