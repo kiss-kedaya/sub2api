@@ -288,7 +288,28 @@ func automationVerdictLiteralAt(s []byte) bool {
 	}
 	for _, literal := range candidates {
 		if len(s) >= len(literal) && string(s[:len(literal)]) == literal {
+			// All non-"error" verdict literals (terminal event types and finish
+			// reasons) are matched exclusively as JSON string values, never as
+			// object keys. In valid JSON a string immediately followed by ':'
+			// (after optional whitespace) is always an object key — e.g.
+			// "tool_calls":[...] on every Chat Completions tool-call delta.
+			if !automationFollowedByColon(s[len(literal):]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func automationFollowedByColon(rest []byte) bool {
+	for _, b := range rest {
+		switch b {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case ':':
 			return true
+		default:
+			return false
 		}
 	}
 	return false
@@ -297,7 +318,7 @@ func automationVerdictLiteralAt(s []byte) bool {
 func OpsAutomationObserver(engine *service.OpsAutomationService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
-		if engine == nil || c.Request.Method != http.MethodPost || (!strings.HasSuffix(path, "/responses") && !strings.HasSuffix(path, "/messages") && !strings.HasSuffix(path, "/chat/completions") && !strings.Contains(path, ":generateContent") && !strings.Contains(path, ":streamGenerateContent")) {
+		if engine == nil || !engine.NeedsObservation() || c.Request.Method != http.MethodPost || (!strings.HasSuffix(path, "/responses") && !strings.HasSuffix(path, "/messages") && !strings.HasSuffix(path, "/chat/completions") && !strings.Contains(path, ":generateContent") && !strings.Contains(path, ":streamGenerateContent")) {
 			c.Next()
 			return
 		}

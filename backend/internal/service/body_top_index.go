@@ -431,8 +431,7 @@ func topSkipValue(b []byte, i int) (end int, ok bool) {
 	n := len(s)
 	switch c := s[i]; {
 	case c == '"':
-		end, _, ok = jsonSkipString(s, i)
-		return end, ok
+		return jsonSkipStringNoEsc(s, i)
 	case c == '{' || c == '[':
 		for depth := 0; i < n; {
 			switch topSquashClass[s[i]] {
@@ -446,7 +445,7 @@ func topSkipValue(b []byte, i int) (end int, ok bool) {
 					return i, true
 				}
 			case 2:
-				if i, _, ok = jsonSkipString(s, i); !ok {
+				if i, ok = jsonSkipStringNoEsc(s, i); !ok {
 					return n, false
 				}
 			default:

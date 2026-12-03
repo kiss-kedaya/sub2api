@@ -23,15 +23,14 @@ func jsonSkipValueStrict(b []byte, i int) (int, bool) {
 	s := jsonView(b)
 	switch b[i] {
 	case '"':
-		end, _, ok := jsonSkipString(s, i)
-		return end, ok
+		return jsonSkipStringNoEsc(s, i)
 	case '{', '[':
 		depth := 0
 		for i < len(b) {
 			switch b[i] {
 			case '"':
 				var ok bool
-				i, _, ok = jsonSkipString(s, i)
+				i, ok = jsonSkipStringNoEsc(s, i)
 				if !ok {
 					return len(b), false
 				}

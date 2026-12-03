@@ -194,12 +194,18 @@ func hasDeepSeekNativeReasoningText(content gjson.Result) bool {
 	if !content.IsArray() {
 		return false
 	}
-	for _, part := range content.Array() {
-		if part.Get("type").String() == "reasoning_text" && part.Get("text").Type == gjson.String && part.Get("text").String() != "" {
-			return true
+	found := false
+	content.ForEach(func(_, part gjson.Result) bool {
+		if part.Get("type").String() == "reasoning_text" {
+			text := part.Get("text")
+			if text.Type == gjson.String && text.Str != "" {
+				found = true
+				return false
+			}
 		}
-	}
-	return false
+		return true
+	})
+	return found
 }
 
 type deepSeekNativeReasoningItem struct {

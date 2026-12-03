@@ -68,6 +68,29 @@ func jsonSkipString(s string, i int) (end int, esc bool, ok bool) {
 	}
 }
 
+// jsonSkipStringNoEsc advances past a JSON string starting at the opening quote
+// s[i] without scanning the interior for backslashes when callers do not need
+// the escape flag.
+func jsonSkipStringNoEsc(s string, i int) (end int, ok bool) {
+	start := i + 1
+	j := start
+	for {
+		k := strings.IndexByte(s[j:], '"')
+		if k < 0 {
+			return len(s), false
+		}
+		q := j + k
+		backslashes := 0
+		for p := q - 1; p >= start && s[p] == '\\'; p-- {
+			backslashes++
+		}
+		if backslashes&1 == 0 {
+			return q + 1, true
+		}
+		j = q + 1
+	}
+}
+
 // jsonSkipValue returns the end of the value starting at or after s[i].
 func jsonSkipValue(s string, i int) (end int, ok bool) {
 	i = jsonSkipSpace(s, i)
@@ -76,14 +99,13 @@ func jsonSkipValue(s string, i int) (end int, ok bool) {
 	}
 	switch s[i] {
 	case '"':
-		end, _, ok = jsonSkipString(s, i)
-		return end, ok
+		return jsonSkipStringNoEsc(s, i)
 	case '{', '[':
 		depth := 0
 		for i < len(s) {
 			switch s[i] {
 			case '"':
-				end, _, ok = jsonSkipString(s, i)
+				end, ok = jsonSkipStringNoEsc(s, i)
 				if !ok {
 					return end, false
 				}
