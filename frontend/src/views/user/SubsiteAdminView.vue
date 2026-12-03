@@ -3810,7 +3810,7 @@
                         </div>
                       </template>
                       <UInput
-                        v-model="smtpForm.smtp_password"
+                        v-model="smtpForm.cloudflare_api_token"
                         type="password"
                         autocomplete="new-password"
                         autocapitalize="off"
@@ -7956,6 +7956,7 @@ const smtpForm = reactive({
   smtp_from_name: '',
   smtp_use_tls: true,
   smtp_password: '',
+  cloudflare_api_token: '',
   test_email: '',
 })
 
@@ -8026,6 +8027,7 @@ function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
   smtpForm.smtp_from_name = dto.smtp_from_name || ''
   smtpForm.smtp_use_tls = dto.smtp_use_tls ?? true
   smtpForm.smtp_password = ''
+  smtpForm.cloudflare_api_token = ''
 }
 
 async function loadSecurityConfig() {
@@ -8155,7 +8157,7 @@ async function handleSaveSecuritySMTP() {
             smtp_cloudflare_account_id: smtpForm.smtp_cloudflare_account_id,
             smtp_from_email: smtpForm.smtp_from_email,
             smtp_from_name: smtpForm.smtp_from_name,
-            ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
+            ...(smtpForm.cloudflare_api_token ? { smtp_password: smtpForm.cloudflare_api_token } : {}),
           }
         : {
             smtp_mode: smtpForm.smtp_mode,
@@ -8190,7 +8192,7 @@ async function handleTestSecuritySMTP() {
             smtp_cloudflare_account_id: smtpForm.smtp_cloudflare_account_id,
             smtp_from_email: smtpForm.smtp_from_email,
             smtp_from_name: smtpForm.smtp_from_name,
-            ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
+            ...(smtpForm.cloudflare_api_token ? { smtp_password: smtpForm.cloudflare_api_token } : {}),
             ...(smtpForm.test_email ? { to_email: smtpForm.test_email } : {}),
           }
         : {

@@ -1721,6 +1721,20 @@ describe('SubsiteAdminView', () => {
       }),
     )
 
+    // Typing an unsaved Cloudflare API token and switching back to SMTP must never send that token as smtp_password
+    await wrapper.get('[data-testid="security-smtp-password"]').setValue('unsaved-cf-token-do-not-leak')
+    wrapper.getComponent('[data-testid="security-smtp-provider-select"]').vm.$emit('update:modelValue', 'smtp')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="security-smtp-password"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.get('[data-testid="security-smtp-host"]').setValue('smtp.partner.example.test')
+    await wrapper.get('[data-testid="security-smtp-card"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSecuritySMTP).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({
+        smtp_password: 'unsaved-cf-token-do-not-leak',
+      }),
+    )
+
     // Admin disabled flags show banners & disable saves
     apiMock.getSecurityConfig.mockResolvedValueOnce({
       ...sampleSecurity,

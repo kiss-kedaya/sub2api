@@ -10426,8 +10426,10 @@ async function sendTestEmail() {
           smtp_password: selectedRelay.password_dirty
             ? selectedRelay.password
             : "",
-          smtp_from_email: selectedRelay.from.trim(),
-          smtp_from_name: selectedRelay.from_name.trim(),
+          smtp_from_email:
+            selectedRelay.from.trim() || form.smtp_from_email.trim(),
+          smtp_from_name:
+            selectedRelay.from_name.trim() || form.smtp_from_name.trim(),
           smtp_use_tls: selectedRelay.use_tls,
         });
       }

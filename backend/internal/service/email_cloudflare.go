@@ -130,10 +130,11 @@ func IsValidCloudflareAccountID(raw string) bool {
 
 // cloudflareEmailAPIError captures structured failures returned by Cloudflare Email Service.
 type cloudflareEmailAPIError struct {
-	HTTPStatus    int
-	Code          int
-	Message       string
-	RecipientOnly bool
+	HTTPStatus       int
+	Code             int
+	Message          string
+	RecipientOnly    bool
+	SenderSuppressed bool
 }
 
 func (e *cloudflareEmailAPIError) Error() string {
@@ -200,13 +201,21 @@ func classifyCloudflareEmailAPIError(apiErr *cloudflareEmailAPIError) (class str
 	if apiErr == nil {
 		return "", false, 0
 	}
+	if apiErr.SenderSuppressed {
+		return "sender_suppressed", false, 10 * time.Minute
+	}
 	if apiErr.RecipientOnly {
 		return "recipient_invalid", true, 0
 	}
 	msg := strings.ToLower(strings.TrimSpace(apiErr.Message))
 
-	// Suppressed recipient (code 10205): only treat as recipient-only when it is not a sender suppression.
-	if apiErr.Code == 10205 && !strings.Contains(msg, "sender") {
+	// Code 10205 can indicate either a suppressed recipient or a suppressed sender.
+	// Callers that resolved sender suppression set SenderSuppressed=true above;
+	// fallback string check handles direct error construction.
+	if apiErr.Code == 10205 {
+		if strings.Contains(msg, "sender") {
+			return "sender_suppressed", false, 10 * time.Minute
+		}
 		return "recipient_invalid", true, 0
 	}
 
@@ -414,13 +423,83 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 	}
 
 	code, msg := firstCloudflareAPIError(parsed.Errors, resp.StatusCode)
-	recipientOnly := code == 10205 && !strings.Contains(strings.ToLower(msg), "sender")
+	senderSuppressed := code == 10205 && (strings.Contains(strings.ToLower(msg), "sender") ||
+		s.isCloudflareSenderSuppressed(reqCtx, accountID, apiToken, fromAddress.Address))
+	recipientOnly := code == 10205 && !senderSuppressed
 	return &cloudflareEmailAPIError{
-		HTTPStatus:    resp.StatusCode,
-		Code:          code,
-		Message:       msg,
-		RecipientOnly: recipientOnly,
+		HTTPStatus:       resp.StatusCode,
+		Code:             code,
+		Message:          msg,
+		RecipientOnly:    recipientOnly,
+		SenderSuppressed: senderSuppressed,
 	}
+}
+
+type cloudflareSuppressionEntry struct {
+	Address   string `json:"address"`
+	Email     string `json:"email"`
+	Direction string `json:"direction"`
+}
+
+type cloudflareSuppressionsListResponse struct {
+	Success bool                         `json:"success"`
+	Result  []cloudflareSuppressionEntry `json:"result"`
+}
+
+// isCloudflareSenderSuppressed disambiguates Cloudflare's 10205 error code
+// (which uses the same message for both suppressed senders and suppressed recipients)
+// by checking the account's suppression list for the configured sender address.
+func (s *EmailService) isCloudflareSenderSuppressed(ctx context.Context, accountID, apiToken, senderAddress string) bool {
+	sender := strings.ToLower(strings.TrimSpace(senderAddress))
+	if sender == "" || !IsValidCloudflareAccountID(accountID) || strings.TrimSpace(apiToken) == "" {
+		return false
+	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+	defer cancel()
+
+	endpoint := fmt.Sprintf(
+		"%s/accounts/%s/email/sending/suppressions?direction=from&per_page=10&search=%s",
+		getCloudflareEmailAPIBaseURL(),
+		url.PathEscape(accountID),
+		url.QueryEscape(sender),
+	)
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+apiToken)
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := cloudflareEmailHTTPClient().Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, cloudflareEmailMaxResponseBytes))
+	if err != nil {
+		return false
+	}
+	var parsed cloudflareSuppressionsListResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil || !parsed.Success {
+		return false
+	}
+	for _, entry := range parsed.Result {
+		if entry.Direction != "" && !strings.EqualFold(strings.TrimSpace(entry.Direction), "from") {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(entry.Address), sender) ||
+			strings.EqualFold(strings.TrimSpace(entry.Email), sender) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *EmailService) testCloudflareEmailConnection(ctx context.Context, config *SMTPConfig) error {

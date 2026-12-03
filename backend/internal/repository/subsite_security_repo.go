@@ -252,7 +252,10 @@ func (r *subsiteSecurityRepository) GetSMTPSettingsBySubsiteID(
 		return service.SubsiteSMTPModeInheritPlatform, nil, false, nil
 	}
 	provider := service.NormalizeEmailRelayProvider(smtpProvider)
-	if provider == service.EmailRelayProviderCloudflare {
+	// Mixed-version safety: new Cloudflare writers always store an empty smtp_host;
+	// if a pre-upgrade SMTP writer overwrote smtp_host + smtp_password_enc without
+	// resetting smtp_provider, never send that SMTP password as a Cloudflare Bearer token.
+	if provider == service.EmailRelayProviderCloudflare && strings.TrimSpace(smtpHost) == "" {
 		accountID := strings.ToLower(strings.TrimSpace(smtpCloudflareAccountID))
 		if !service.IsValidCloudflareAccountID(accountID) || strings.TrimSpace(smtpFromEmail) == "" {
 			return service.SubsiteSMTPModeInheritPlatform, nil, false, nil

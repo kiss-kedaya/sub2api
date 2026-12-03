@@ -141,12 +141,12 @@ func (s SubsiteOAuthProviderSecret) IsEmpty() bool {
 }
 
 type SubsiteSecurityConfig struct {
-	SubsiteID            int64
-	CaptchaProvider      string
-	CaptchaPublic        SubsiteCaptchaPublicConfig
-	CaptchaSecrets       SubsiteCaptchaSecrets
-	OAuthConfigs         map[string]SubsiteOAuthProviderConfig
-	OAuthSecrets         map[string]SubsiteOAuthProviderSecret
+	SubsiteID               int64
+	CaptchaProvider         string
+	CaptchaPublic           SubsiteCaptchaPublicConfig
+	CaptchaSecrets          SubsiteCaptchaSecrets
+	OAuthConfigs            map[string]SubsiteOAuthProviderConfig
+	OAuthSecrets            map[string]SubsiteOAuthProviderSecret
 	SMTPMode                string
 	SMTPProvider            string
 	SMTPCloudflareAccountID string
@@ -157,13 +157,13 @@ type SubsiteSecurityConfig struct {
 	SMTPFromName            string
 	SMTPUseTLS              bool
 	SMTPPassword            string
-	AdminDisabledCaptcha bool
-	AdminDisabledOAuth   bool
-	AdminDisabledSMTP    bool
-	AdminResetReason     string
-	AdminUpdatedBy       *int64
-	CreatedAt            time.Time
-	UpdatedAt            time.Time
+	AdminDisabledCaptcha    bool
+	AdminDisabledOAuth      bool
+	AdminDisabledSMTP       bool
+	AdminResetReason        string
+	AdminUpdatedBy          *int64
+	CreatedAt               time.Time
+	UpdatedAt               time.Time
 }
 
 // SubsitePublicSecurity holds public-facing security metadata for a subsite.
@@ -999,7 +999,10 @@ func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID in
 		return mode, nil, false, nil
 	}
 	provider := NormalizeEmailRelayProvider(cfg.SMTPProvider)
-	if provider == EmailRelayProviderCloudflare {
+	// Mixed-version safety: new Cloudflare writers always clear SMTPHost; a non-empty
+	// SMTPHost means a pre-upgrade SMTP writer replaced smtp_password_enc with an SMTP
+	// password while leaving smtp_provider untouched, so never treat it as a Cloudflare token.
+	if provider == EmailRelayProviderCloudflare && strings.TrimSpace(cfg.SMTPHost) == "" {
 		accountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 		if !IsValidCloudflareAccountID(accountID) || strings.TrimSpace(cfg.SMTPPassword) == "" || strings.TrimSpace(cfg.SMTPFromEmail) == "" {
 			return SubsiteSMTPModeInheritPlatform, nil, false, nil

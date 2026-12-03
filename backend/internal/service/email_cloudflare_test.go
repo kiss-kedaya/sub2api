@@ -265,3 +265,69 @@ func TestEmailService_CloudflareAtRestEncryptionRoundTrip(t *testing.T) {
 	require.Equal(t, 443, parsed[0].Port)
 	require.True(t, parsed[0].UseTLS)
 }
+
+func TestEmailService_Cloudflare10205SenderSuppressionTriggersFailover(t *testing.T) {
+	var primarySendCalls, backupSendCalls, suppressionsProbeCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/accounts/dddddddddddddddddddddddddddddddd/email/sending/send":
+			primarySendCalls.Add(1)
+			w.WriteHeader(http.StatusBadRequest)
+			// Cloudflare uses the same 10205 code/message for suppressed senders without "sender" in the message.
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10205,"message":"email.sending.error.email.recipient_suppressed"}],"result":null}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/accounts/dddddddddddddddddddddddddddddddd/email/sending/suppressions":
+			suppressionsProbeCalls.Add(1)
+			_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":[{"address":"blocked-sender@example.test","direction":"from"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/accounts/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee/email/sending/send":
+			backupSendCalls.Add(1)
+			_, _ = w.Write([]byte(`{"success":true,"errors":[],"result":{"message_id":"<ok-backup@example.test>","delivered":["user@example.test"],"queued":[],"permanent_bounces":[],"suppressed_recipients":[]}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	withCloudflareTestEnv(t, srv.URL)
+
+	relaysJSON, err := json.Marshal([]SMTPRelayConfig{
+		{
+			ID:        "cf-suppressed-sender",
+			Name:      "CF Primary",
+			Provider:  EmailRelayProviderCloudflare,
+			AccountID: "dddddddddddddddddddddddddddddddd",
+			Enabled:   true,
+			Priority:  0,
+			Weight:    1,
+			Password:  "cf-tok-d",
+			From:      "blocked-sender@example.test",
+		},
+		{
+			ID:        "cf-healthy-backup",
+			Name:      "CF Backup",
+			Provider:  EmailRelayProviderCloudflare,
+			AccountID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+			Enabled:   true,
+			Priority:  10,
+			Weight:    1,
+			Password:  "cf-tok-e",
+			From:      "healthy-sender@example.test",
+		},
+	})
+	require.NoError(t, err)
+
+	svc := NewEmailService(&countingSMTPSettingRepo{values: map[string]string{
+		SettingKeySMTPRelays: string(relaysJSON),
+	}}, nil)
+
+	err = svc.SendEmail(context.Background(), "user@example.test", "Code", "<p>999999</p>")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), primarySendCalls.Load())
+	require.Equal(t, int32(1), suppressionsProbeCalls.Load())
+	require.Equal(t, int32(1), backupSendCalls.Load(), "suppressed sender must fail over to backup relay")
+
+	statuses := svc.GetSMTPRelayStatuses(context.Background())
+	require.Len(t, statuses, 2)
+	require.False(t, statuses[0].Healthy, "suppressed sender relay must enter cooldown")
+	require.Equal(t, "sender_suppressed", statuses[0].LastErrorClass)
+	require.True(t, statuses[1].Healthy)
+}
