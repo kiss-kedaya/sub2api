@@ -120,7 +120,7 @@ type UsageLog struct {
 	// ResponseMsgID records the Claude/Anthropic response body message id (e.g. msg_...)
 	// when the group has save_response_msg_id enabled.
 	ResponseMsgID *string
-	Model string
+	Model         string
 	// RequestedModel is the client-requested model name recorded for stable user/admin display.
 	// Empty should be treated as Model for backward compatibility with historical rows.
 	RequestedModel string
