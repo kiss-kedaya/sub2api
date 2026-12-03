@@ -42,6 +42,8 @@ const {
     getSelfOperatedChannel: vi.fn(),
     createSelfOperatedChannel: vi.fn(),
     updateSelfOperatedChannel: vi.fn(),
+    duplicateSelfOperatedChannel: vi.fn(),
+    batchSelfOperatedChannels: vi.fn(),
     deleteSelfOperatedChannel: vi.fn(),
     getSelfOperatedChannelModelPricing: vi.fn(),
     syncSelfOperatedChannelPricingModels: vi.fn(),
@@ -148,7 +150,7 @@ function mountPanel() {
           name: 'ModelWhitelistSelector',
           props: ['modelValue', 'platform', 'accountId', 'syncCredentials', 'syncOnly', 'syncUpstreamModelsFn', 'syncUpstreamPreviewFn'],
           emits: ['update:modelValue', 'upstream-models'],
-          template: '<div data-testid="model-whitelist-selector-stub" :data-has-preview-fn="String(Boolean(syncUpstreamPreviewFn))" :data-has-account-fn="String(Boolean(syncUpstreamModelsFn))" />',
+          template: '<div data-testid="model-whitelist-selector-stub" :data-sync-only="String(Boolean(syncOnly))" :data-has-preview-fn="String(Boolean(syncUpstreamPreviewFn))" :data-has-account-fn="String(Boolean(syncUpstreamModelsFn))"><button type="button" data-testid="select-demo-models" @click="$emit(\'update:modelValue\', [\'claude-sonnet-4-5\', \'claude-opus-4-6\'])">pick</button></div>',
         },
         ChannelManagementPanel: {
           name: 'ChannelManagementPanel',
@@ -994,6 +996,141 @@ describe('SubsiteSelfOperatedPanel', () => {
       expected_rate_multiplier: 12.5,
     })
     expect(showSuccessMock).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('persists model_mapping on create, opens test modal on Save & Test, and supports batch_update', async () => {
+    const createdAcc = {
+      id: 9200,
+      name: 'New Claude Key',
+      platform: 'anthropic',
+      type: 'apikey',
+      credentials: { base_url: 'https://api.anthropic.com', model_mapping: { 'claude-sonnet-4-5': 'claude-sonnet-4-5', 'claude-opus-4-6': 'claude-opus-4-6' } },
+      concurrency: 10,
+      priority: 50,
+      rate_multiplier: 1,
+      status: 'active',
+      schedulable: true,
+      group_ids: [],
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    }
+    apiMock.createSelfOperatedAccount.mockResolvedValue(createdAcc)
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-create-self-operated-account-btn"]').trigger('click')
+    await flushPromises()
+
+    // ModelWhitelistSelector is NO LONGER sync-only
+    expect(wrapper.get('[data-testid="model-whitelist-selector-stub"]').attributes('data-sync-only')).toBe('false')
+    await wrapper.get('[data-testid="self-operated-account-name-input"]').setValue('New Claude Key')
+    await wrapper.get('[data-testid="self-operated-account-apikey-input"]').setValue('test-key-must-not-leak')
+    await wrapper.get('[data-testid="select-demo-models"]').trigger('click')
+    await flushPromises()
+
+    // Click "Save & Test Connection" -> persists model_mapping AND opens AccountTestModal + shows post-create banner
+    await wrapper.get('[data-testid="self-operated-account-save-and-test-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.createSelfOperatedAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'New Claude Key',
+        model_mapping: {
+          'claude-sonnet-4-5': 'claude-sonnet-4-5',
+          'claude-opus-4-6': 'claude-opus-4-6',
+        },
+      }),
+    )
+    expect(wrapper.find('[data-testid="subsite-account-test-modal"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="subsite-account-test-modal"]').attributes('data-account-id')).toBe('9200')
+    expect(wrapper.find('[data-testid="self-operated-account-post-create-banner"]').exists()).toBe(true)
+
+    // Batch edit allowlist flow -> calls batchSelfOperatedAccounts with action: 'batch_update'
+    await wrapper.get('[data-testid="select-row-9101"]').setValue(true)
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-accounts-batch-edit"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="batch-edit-toggle-priority"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="batch-edit-priority-input"]').setValue(77)
+    await wrapper.get('#self-operated-accounts-batch-edit-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.batchSelfOperatedAccounts).toHaveBeenCalledWith({
+      ids: [9101],
+      action: 'batch_update',
+      updates: { priority: 77 },
+    })
+    wrapper.unmount()
+  })
+
+  it('shows margin loss warning in bind-accounts dialog and links group modal to channels subtab', async () => {
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9101,
+          name: 'Safe Account',
+          platform: 'anthropic',
+          type: 'apikey',
+          concurrency: 10,
+          priority: 50,
+          rate_multiplier: 1.25,
+          status: 'active',
+          schedulable: true,
+          group_ids: [8101],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 9109,
+          name: 'Expensive Account',
+          platform: 'anthropic',
+          type: 'apikey',
+          concurrency: 10,
+          priority: 40,
+          rate_multiplier: 2.2,
+          status: 'active',
+          schedulable: true,
+          group_ids: [],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Bind accounts dialog flags 9109 (rate 2.2 > group rate 1.5) with loss warning badge, not 9101 (1.25 <= 1.5)
+    await wrapper.get('[data-testid="bind-self-operated-group-accounts-8101"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bind-account-loss-warning-9109"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="bind-account-loss-warning-9101"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="bind-accounts-loss-summary"]').exists()).toBe(false)
+
+    // Selecting expensive account 9109 displays summary warning alert
+    await wrapper.get('[data-testid="bind-account-checkbox-9109"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="bind-accounts-loss-summary"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="base-dialog-close"]').trigger('click')
+    await flushPromises()
+
+    // Group modal "Configure Time Pricing" button switches to Channels subtab
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="group-modal-goto-channels-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-channels-panel-stub"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

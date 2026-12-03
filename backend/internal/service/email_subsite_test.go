@@ -462,6 +462,13 @@ func (r *resetTempPassSubsiteRepo) GetSubsiteUserByID(_ context.Context, subsite
 	return nil, ErrSubsiteUserNotMember
 }
 
+func (r *resetTempPassSubsiteRepo) GetPrimaryActiveDomain(_ context.Context, subsiteID int64) (string, error) {
+	if subsiteID == 21 {
+		return "sub21.example.com", nil
+	}
+	return "", nil
+}
+
 type resetTempPassUserRepo struct {
 	userRepoStub
 	users map[int64]*User
@@ -534,11 +541,22 @@ func TestResetOwnerUserPassword_TempPasswordUsesSubsiteSMTP(t *testing.T) {
 	}
 	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, emailSvc, nil, nil, nil, NewSettingService(settingRepo, &config.Config{}))
 
-	// Invoked from main-site owner console (plain ctx without SubsiteTenant) MUST still use subsite SMTP!
-	res, err := consoleSvc.ResetOwnerUserPassword(ctx, subsite, subUserID, "temp_password", "user lost 2FA", "en")
+	// Account-takeover hardening: temp_password mode MUST be rejected for subsite owners
+	// and never send email or issue plaintext passwords.
+	_, err = consoleSvc.ResetOwnerUserPassword(ctx, subsite, subUserID, "temp_password", "user lost 2FA", "en")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "only reset_link mode is supported")
+	require.Equal(t, int64(0), subSrv.conns.Load())
+	require.Equal(t, int64(0), platSrv.conns.Load())
+
+	// Invoked from main-site owner console (plain ctx without SubsiteTenant) MUST still use subsite SMTP
+	// for reset_link and NEVER return plaintext TempPassword or ResetURL!
+	res, err := consoleSvc.ResetOwnerUserPassword(ctx, subsite, subUserID, "reset_link", "user lost 2FA", "en")
 	require.NoError(t, err)
 	require.True(t, res.EmailSent)
-	require.NotEmpty(t, res.TempPassword)
+	require.True(t, res.SessionsRevoked)
+	require.Empty(t, res.TempPassword)
+	require.Empty(t, res.ResetURL)
 	require.GreaterOrEqual(t, subSrv.conns.Load(), int64(1))
 	require.True(t, subSrv.sawCommand("DATA"))
 	require.Equal(t, int64(0), platSrv.conns.Load())

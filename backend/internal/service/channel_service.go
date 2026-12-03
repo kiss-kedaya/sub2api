@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -1522,6 +1523,223 @@ func (s *ChannelService) DeleteForSubsite(ctx context.Context, subsiteID, id int
 	s.invalidateCache()
 	s.invalidateAuthCacheForGroups(ctx, groupIDs)
 	return nil
+}
+
+func truncateChannelNameRunes(name string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(name) <= maxRunes {
+		return name
+	}
+	runes := []rune(name)
+	return strings.TrimSpace(string(runes[:maxRunes]))
+}
+
+func (s *ChannelService) channelNameExistsInScope(ctx context.Context, subsiteID *int64, name string) (bool, error) {
+	if scoped := s.scopedRepo(); scoped != nil {
+		return scoped.ExistsByNameInScope(ctx, subsiteID, name, 0)
+	}
+	return s.repo.ExistsByName(ctx, name)
+}
+
+func (s *ChannelService) resolveDuplicateChannelName(ctx context.Context, subsiteID *int64, sourceName, customName string) (string, error) {
+	const maxLen = 100
+	if trimmed := strings.TrimSpace(customName); trimmed != "" {
+		if subsiteID != nil {
+			trimmed = SanitizeSubsitePlainText(trimmed, maxLen)
+		} else if utf8.RuneCountInString(trimmed) > maxLen {
+			return "", infraerrors.BadRequest("VALIDATION_ERROR", "channel name must not exceed 100 characters")
+		}
+		if trimmed == "" {
+			return "", infraerrors.BadRequest("VALIDATION_ERROR", "channel name is required")
+		}
+		exists, err := s.channelNameExistsInScope(ctx, subsiteID, trimmed)
+		if err != nil {
+			return "", fmt.Errorf("check channel exists: %w", err)
+		}
+		if exists {
+			return "", ErrChannelExists
+		}
+		return trimmed, nil
+	}
+
+	base := strings.TrimSpace(sourceName)
+	if base == "" {
+		base = "Channel"
+	}
+	for i := 1; i <= 50; i++ {
+		suffix := " (Copy)"
+		if i > 1 {
+			suffix = fmt.Sprintf(" (Copy %d)", i)
+		}
+		candidateBase := truncateChannelNameRunes(base, maxLen-utf8.RuneCountInString(suffix))
+		candidate := candidateBase + suffix
+		exists, err := s.channelNameExistsInScope(ctx, subsiteID, candidate)
+		if err != nil {
+			return "", fmt.Errorf("check channel exists: %w", err)
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", ErrChannelExists
+}
+
+// DuplicateChannel clones an existing channel within its tenant scope (nil for
+// platform admin, positive subsiteID for subsite self-operated channels).
+// Copies start disabled with empty group_ids so they never conflict with the
+// source channel's exclusive group bindings; subsite copies strip FeaturesConfig.
+func (s *ChannelService) DuplicateChannel(ctx context.Context, id int64, subsiteID *int64, customName string) (*Channel, error) {
+	if id <= 0 {
+		return nil, ErrChannelNotFound
+	}
+	var (
+		source *Channel
+		err    error
+	)
+	if subsiteID != nil {
+		if *subsiteID <= 0 {
+			return nil, ErrSubsiteSelfOperatedIsolation
+		}
+		source, err = s.GetByIDForSubsite(ctx, *subsiteID, id)
+	} else {
+		source, err = s.GetByID(ctx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, ErrChannelNotFound
+	}
+
+	name, err := s.resolveDuplicateChannelName(ctx, subsiteID, source.Name, customName)
+	if err != nil {
+		return nil, err
+	}
+
+	dup := source.Clone()
+	dup.ID = 0
+	dup.Name = name
+	dup.Status = StatusDisabled
+	dup.GroupIDs = []int64{}
+	dup.CreatedAt = time.Time{}
+	dup.UpdatedAt = time.Time{}
+	if subsiteID != nil {
+		subID := *subsiteID
+		dup.SubsiteID = &subID
+		dup.FeaturesConfig = nil
+	} else {
+		dup.SubsiteID = nil
+	}
+	for i := range dup.ModelPricing {
+		dup.ModelPricing[i].ID = 0
+		dup.ModelPricing[i].ChannelID = 0
+		for j := range dup.ModelPricing[i].Intervals {
+			dup.ModelPricing[i].Intervals[j].ID = 0
+			dup.ModelPricing[i].Intervals[j].PricingID = 0
+		}
+	}
+	for i := range dup.AccountStatsPricingRules {
+		dup.AccountStatsPricingRules[i].ID = 0
+		dup.AccountStatsPricingRules[i].ChannelID = 0
+		dup.AccountStatsPricingRules[i].SortOrder = i
+		for j := range dup.AccountStatsPricingRules[i].Pricing {
+			dup.AccountStatsPricingRules[i].Pricing[j].ID = 0
+			dup.AccountStatsPricingRules[i].Pricing[j].ChannelID = 0
+			for k := range dup.AccountStatsPricingRules[i].Pricing[j].Intervals {
+				dup.AccountStatsPricingRules[i].Pricing[j].Intervals[k].ID = 0
+				dup.AccountStatsPricingRules[i].Pricing[j].Intervals[k].PricingID = 0
+			}
+		}
+	}
+	dup.normalizeBillingModelSource()
+
+	if err := s.validateChannelTenantBindings(ctx, dup.SubsiteID, dup.GroupIDs, dup.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+	if err := validateChannelConfig(dup.ModelPricing, dup.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateAccountStatsPricingRules(dup.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+
+	if err := s.repo.Create(ctx, dup); err != nil {
+		return nil, fmt.Errorf("duplicate channel: %w", err)
+	}
+	s.invalidateCache()
+	if dup.SubsiteID != nil {
+		return s.GetByIDForSubsite(ctx, *dup.SubsiteID, dup.ID)
+	}
+	return s.GetByID(ctx, dup.ID)
+}
+
+// BatchForSubsite executes bounded tenant-scoped enable/disable/delete mutations
+// on self-operated channels owned by subsiteID.
+func (s *ChannelService) BatchForSubsite(ctx context.Context, subsiteID int64, rawIDs []int64, action string) (*SubsiteBatchUpdateResult, error) {
+	if subsiteID <= 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	ids, err := NormalizeSubsiteBatchIDs(rawIDs, subsiteMaxBatchIDs)
+	if err != nil {
+		return nil, err
+	}
+	act := strings.TrimSpace(strings.ToLower(action))
+	switch act {
+	case "enable", "disable", "delete":
+	default:
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "action must be enable, disable, or delete")
+	}
+
+	subID := subsiteID
+	res := &SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]SubsiteBatchItemResult, 0, len(ids)),
+	}
+	var affectedGroups []int64
+	for _, cid := range ids {
+		ch, gErr := scoped.GetByIDForScope(ctx, cid, &subID)
+		if gErr != nil || ch == nil {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, cid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: cid, Success: false, Error: "channel not found"})
+			continue
+		}
+		var opErr error
+		switch act {
+		case "enable":
+			ch.Status = StatusActive
+			ch.SubsiteID = &subID
+			ch.FeaturesConfig = nil
+			opErr = s.repo.Update(ctx, ch)
+		case "disable":
+			ch.Status = StatusDisabled
+			ch.SubsiteID = &subID
+			ch.FeaturesConfig = nil
+			opErr = s.repo.Update(ctx, ch)
+		case "delete":
+			opErr = scoped.DeleteForScope(ctx, cid, &subID)
+		}
+		if opErr != nil {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, cid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: cid, Success: false, Error: opErr.Error()})
+			continue
+		}
+		affectedGroups = append(affectedGroups, ch.GroupIDs...)
+		res.SuccessCount++
+		res.SuccessIDs = append(res.SuccessIDs, cid)
+		res.Results = append(res.Results, SubsiteBatchItemResult{ID: cid, Success: true})
+	}
+	if res.SuccessCount > 0 {
+		s.invalidateCache()
+		s.invalidateAuthCacheForGroups(ctx, affectedGroups)
+	}
+	return res, nil
 }
 
 // modelEntry 表示一个模型模式条目（用于冲突检测）

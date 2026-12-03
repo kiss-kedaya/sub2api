@@ -109,6 +109,15 @@
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-0.5">
               <AdminRowAction
+                v-if="adapter.duplicateChannel"
+                :label="t('admin.channels.duplicateChannel', 'Duplicate')"
+                icon="copy"
+                tone="neutral"
+                :disabled="readOnly || duplicatingChannelIds.has(row.id)"
+                :data-testid="`channel-duplicate-${row.id}`"
+                @click="handleDuplicate(row)"
+              />
+              <AdminRowAction
                 :label="t('common.edit', 'Edit')"
                 icon="edit"
                 tone="primary"
@@ -195,14 +204,55 @@
         </div>
       </div>
 
+      <SubsiteBatchBar
+        v-if="canBatchChannels"
+        :count="channelSelection.selectedCount.value"
+        @clear="channelSelection.clear"
+      >
+        <UButton
+          size="xs"
+          color="success"
+          variant="subtle"
+          icon="i-lucide-check-circle-2"
+          :loading="batchRunning"
+          :label="t('subsiteAdmin.batch.enable')"
+          data-testid="channels-batch-enable"
+          @click="requestBatchAction('enable')"
+        />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-pause-circle"
+          :loading="batchRunning"
+          :label="t('subsiteAdmin.batch.disable')"
+          data-testid="channels-batch-disable"
+          @click="requestBatchAction('disable')"
+        />
+        <UButton
+          size="xs"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-trash-2"
+          :loading="batchRunning"
+          :label="t('subsiteAdmin.batch.delete')"
+          data-testid="channels-batch-delete"
+          @click="requestBatchAction('delete')"
+        />
+      </SubsiteBatchBar>
+
       <DataTable
         :columns="columns"
         :data="channels"
         :loading="loading"
         :server-side-sort="true"
+        :selectable="canBatchChannels"
+        :selected-keys="canBatchChannels ? channelSelection.selectedIds.value : undefined"
+        row-key="id"
         default-sort-key="created_at"
         default-sort-order="desc"
         @sort="handleSort"
+        @update:selected-keys="(keys) => channelSelection.setSelectedIds(keys.map(Number))"
       >
         <template #cell-name="{ value }">
           <span class="font-medium text-highlighted">{{ value }}</span>
@@ -243,6 +293,15 @@
 
         <template #cell-actions="{ row }">
           <div class="flex items-center gap-0.5">
+            <AdminRowAction
+              v-if="adapter.duplicateChannel"
+              :label="t('admin.channels.duplicateChannel', 'Duplicate')"
+              icon="copy"
+              tone="neutral"
+              :disabled="readOnly || duplicatingChannelIds.has(row.id)"
+              :data-testid="`channel-duplicate-${row.id}`"
+              @click="handleDuplicate(row)"
+            />
             <AdminRowAction
               :label="t('common.edit', 'Edit')"
               icon="edit"
@@ -303,6 +362,17 @@
       @confirm="confirmDelete"
       @cancel="showDeleteDialog = false"
     />
+
+    <ConfirmDialog
+      :show="Boolean(pendingBatchAction)"
+      :title="batchConfirmTitle"
+      :message="batchConfirmMessage"
+      :confirm-text="batchConfirmButtonText"
+      :cancel-text="t('common.cancel', 'Cancel')"
+      :danger="pendingBatchAction === 'delete'"
+      @confirm="confirmBatchAction"
+      @cancel="pendingBatchAction = null"
+    />
   </div>
 </template>
 
@@ -314,7 +384,10 @@ import type { DropdownMenuItem } from '@nuxt/ui'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useTableSelection } from '@/composables/useTableSelection'
 import type { Channel } from '@/api/admin/channels'
 import type { Column } from '@/components/common/types'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -327,7 +400,12 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import ChannelFormDialog from '@/components/admin/channel/ChannelFormDialog.vue'
-import type { ChannelGroupOption, ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
+import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+import type {
+  ChannelBatchAction,
+  ChannelGroupOption,
+  ChannelsAdapter,
+} from '@/components/admin/channel/channelAdapter'
 
 const props = withDefaults(defineProps<{
   adapter: ChannelsAdapter
@@ -439,6 +517,38 @@ const showDialog = ref(false)
 const editingChannel = ref<Channel | null>(null)
 const showDeleteDialog = ref(false)
 const deletingChannel = ref<Channel | null>(null)
+const duplicatingChannelIds = reactive(new Set<number>())
+const batchRunning = ref(false)
+const pendingBatchAction = ref<ChannelBatchAction | null>(null)
+
+const canBatchChannels = computed(() => Boolean(props.adapter.batchChannels) && !props.readOnly)
+const channelSelection = useTableSelection({
+  rows: channels,
+  getId: (row) => row.id,
+})
+
+const batchConfirmTitle = computed(() => {
+  if (pendingBatchAction.value === 'enable') return t('subsiteAdmin.batch.confirmEnableTitle')
+  if (pendingBatchAction.value === 'disable') return t('subsiteAdmin.batch.confirmDisableTitle')
+  return t('subsiteAdmin.batch.confirmDeleteTitle')
+})
+
+const batchConfirmMessage = computed(() => {
+  const count = channelSelection.selectedCount.value
+  if (pendingBatchAction.value === 'enable') {
+    return t('subsiteAdmin.batch.confirmEnableMessage', { count })
+  }
+  if (pendingBatchAction.value === 'disable') {
+    return t('subsiteAdmin.batch.confirmDisableMessage', { count })
+  }
+  return t('subsiteAdmin.batch.confirmDeleteMessage', { count })
+})
+
+const batchConfirmButtonText = computed(() => {
+  if (pendingBatchAction.value === 'enable') return t('subsiteAdmin.batch.enable')
+  if (pendingBatchAction.value === 'disable') return t('subsiteAdmin.batch.disable')
+  return t('common.delete', 'Delete')
+})
 
 const allGroups = ref<ChannelGroupOption[]>([])
 const groupsLoading = ref(false)
@@ -641,6 +751,50 @@ function handleDelete(channel: Channel) {
   if (props.readOnly) return
   deletingChannel.value = channel
   showDeleteDialog.value = true
+}
+
+async function handleDuplicate(channel: Channel) {
+  if (props.readOnly || !props.adapter.duplicateChannel || duplicatingChannelIds.has(channel.id)) return
+  duplicatingChannelIds.add(channel.id)
+  try {
+    const created = await props.adapter.duplicateChannel(channel.id)
+    appStore.showSuccess(
+      t('admin.channels.duplicateSuccess', { name: created.name }, `Channel duplicated as "${created.name}"`),
+    )
+    await loadChannels()
+  } catch (error: unknown) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(formatAdapterError(error, t('admin.channels.duplicateError', 'Failed to duplicate channel')))
+  } finally {
+    duplicatingChannelIds.delete(channel.id)
+  }
+}
+
+function requestBatchAction(action: ChannelBatchAction) {
+  if (!canBatchChannels.value || channelSelection.selectedCount.value === 0) return
+  pendingBatchAction.value = action
+}
+
+async function confirmBatchAction() {
+  const action = pendingBatchAction.value
+  if (!action || !props.adapter.batchChannels || props.readOnly) return
+  pendingBatchAction.value = null
+  const ids = channelSelection.selectedIds.value
+  if (ids.length === 0) return
+  batchRunning.value = true
+  try {
+    const result = await props.adapter.batchChannels(ids, action)
+    notifySubsiteBatchResult(result, appStore, t)
+    if (result.success_ids.length > 0) {
+      channelSelection.removeMany(result.success_ids)
+    }
+    await loadChannels()
+  } catch (error: unknown) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(formatAdapterError(error, t('admin.channels.updateError', 'Failed to update channel')))
+  } finally {
+    batchRunning.value = false
+  }
 }
 
 async function confirmDelete() {

@@ -55,10 +55,18 @@ function mountPanel(adapter: ChannelsAdapter) {
     global: {
       stubs: {
         DataTable: defineComponent({
-          props: ['data'],
+          props: ['data', 'selectable', 'selectedKeys'],
+          emits: ['update:selectedKeys'],
           template: `
             <div data-testid="table-stub">
               <div v-for="row in data" :key="row.id" :data-testid="'channel-row-' + row.id">
+                <input
+                  v-if="selectable"
+                  type="checkbox"
+                  :data-testid="'channel-select-' + row.id"
+                  :checked="(selectedKeys || []).includes(row.id)"
+                  @change="$emit('update:selectedKeys', ($event.target.checked ? [...(selectedKeys || []), row.id] : (selectedKeys || []).filter((id) => id !== row.id)))"
+                />
                 <slot name="cell-actions" :row="row" />
               </div>
             </div>
@@ -75,7 +83,16 @@ function mountPanel(adapter: ChannelsAdapter) {
           emits: ['close', 'saved'],
           template: '<div v-if="show" data-testid="channel-form-dialog-stub" :data-channel-id="channel?.id ?? \'new\'" :data-group-count="groups?.length ?? 0" />',
         }),
-        ConfirmDialog: true,
+        ConfirmDialog: defineComponent({
+          props: ['show', 'title', 'message'],
+          emits: ['confirm', 'cancel'],
+          template: '<div v-if="show" data-testid="confirm-dialog"><button data-testid="confirm-yes" @click="$emit(\'confirm\')">yes</button></div>',
+        }),
+        SubsiteBatchBar: defineComponent({
+          props: ['count'],
+          emits: ['clear'],
+          template: '<div v-if="count > 0" data-testid="subsite-batch-bar"><slot /></div>',
+        }),
         Pagination: true,
         EmptyState: true,
         Select: true,
@@ -144,6 +161,48 @@ describe('ChannelManagementPanel group loading guard', () => {
     expect(dialog.exists()).toBe(true)
     expect(dialog.attributes('data-channel-id')).toBe('1')
     expect(dialog.attributes('data-group-count')).toBe('1')
+    wrapper.unmount()
+  })
+
+  it('duplicates a channel and executes batch operations when adapter supports them', async () => {
+    const duplicateChannel = vi.fn().mockResolvedValue({ ...sampleChannel, id: 2, name: 'Primary Channel (Copy)', status: 'disabled' })
+    const batchChannels = vi.fn().mockResolvedValue({
+      total: 1,
+      success_count: 1,
+      failed_count: 0,
+      success_ids: [1],
+      failed_ids: [],
+    })
+    const adapter: ChannelsAdapter = {
+      listChannels: vi.fn().mockResolvedValue({ items: [sampleChannel], total: 1 }),
+      getChannelById: vi.fn().mockResolvedValue(sampleChannel),
+      createChannel: vi.fn(),
+      updateChannel: vi.fn(),
+      duplicateChannel,
+      batchChannels,
+      deleteChannel: vi.fn(),
+      getModelDefaultPricing: vi.fn(),
+      syncPricingModels: vi.fn(),
+      listGroups: vi.fn().mockResolvedValue([]),
+    }
+
+    const wrapper = mountPanel(adapter)
+    await flushPromises()
+
+    await wrapper.get('[data-testid="channel-duplicate-1"]').trigger('click')
+    await flushPromises()
+    expect(duplicateChannel).toHaveBeenCalledWith(1)
+    expect(showSuccess).toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="channel-select-1"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-batch-bar"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="channels-batch-disable"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(batchChannels).toHaveBeenCalledWith([1], 'disable')
     wrapper.unmount()
   })
 })

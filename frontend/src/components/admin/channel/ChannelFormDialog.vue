@@ -406,11 +406,15 @@
                     {{ t('admin.channels.form.noPricingRules') }}
                   </p>
                   <div v-else class="space-y-2">
+                    <!-- Account-stats override pricing does not persist time_pricing in DB
+                         (backend validateAccountStatsPricingRules rejects time_pricing with
+                         ACCOUNT_STATS_TIME_PRICING_UNSUPPORTED); keep explicitly disabled. -->
                     <PricingEntryCard
                       v-for="entry in rule.pricing"
                       :key="entry._uid"
                       :entry="entry"
                       :platform="section.platform"
+                      :enable-time-pricing="false"
                       :fetch-model-default-pricing="adapter.getModelDefaultPricing"
                       @update="updateRulePricingEntry(section._uid, rule._uid, entry._uid!, $event)"
                       @remove="removeRulePricingEntry(section._uid, rule._uid, entry._uid!)"

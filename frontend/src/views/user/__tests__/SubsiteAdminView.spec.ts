@@ -1015,10 +1015,11 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
-  it('supports 2FA-gated password reset with receipt and masked API key disable for downstream users', async () => {
+  it('supports 2FA-gated password reset via email link only and masked API key disable for downstream users', async () => {
     apiMock.resetUserPassword.mockResolvedValue({
       message: 'ok',
-      temp_password: 'TempOnce#99',
+      email_sent: true,
+      sessions_revoked: true,
     })
     apiMock.disableUserApiKey.mockResolvedValue({ message: 'disabled' })
 
@@ -1031,6 +1032,7 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('demo-key-****1001')
+    expect(wrapper.find('[data-testid="reset-password-link-only-hint"]').exists()).toBe(true)
 
     await wrapper.get('[data-testid="reset-password-reason-input"]').setValue('User lost access')
     await wrapper.get('[data-testid="reset-password-submit"]').trigger('click')
@@ -1040,6 +1042,7 @@ describe('SubsiteAdminView', () => {
       reason: 'User lost access',
     })
     expect(wrapper.find('[data-testid="reset-password-receipt"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="reset-password-email-sent"]').exists()).toBe(true)
 
     await wrapper.get('[data-testid="disable-user-key-401"]').trigger('click')
     await wrapper.get('[data-testid="confirm-yes"]').trigger('click')

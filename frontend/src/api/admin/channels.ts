@@ -168,6 +168,14 @@ export async function update(id: number, req: UpdateChannelRequest): Promise<Cha
 }
 
 /**
+ * Duplicate a channel
+ */
+export async function duplicate(id: number, req?: { name?: string }): Promise<Channel> {
+  const { data } = await apiClient.post<Channel>(`/admin/channels/${id}/duplicate`, req ?? {})
+  return data
+}
+
+/**
  * Delete a channel
  */
 export async function remove(id: number): Promise<void> {
@@ -208,5 +216,5 @@ export async function syncPricingModels(platform: string): Promise<SyncPricingMo
   return data
 }
 
-const channelsAPI = { list, getById, create, update, remove, getModelDefaultPricing, syncPricingModels }
+const channelsAPI = { list, getById, create, update, duplicate, remove, getModelDefaultPricing, syncPricingModels }
 export default channelsAPI

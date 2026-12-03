@@ -4490,7 +4490,7 @@
                     v-model="managingAllowedGroups"
                     multiple
                     :disabled="!managingRestrictGroups"
-                    :options="groupSelectOptions"
+                    :options="assignableGroupSelectOptions"
                     :placeholder="managingRestrictGroups ? t('subsiteAdmin.users.allowedGroupsPlaceholder') : t('subsiteAdmin.users.allGroupsLabel')"
                     data-testid="allowed-groups-select"
                   />
@@ -4520,14 +4520,16 @@
             <div class="min-w-0 flex-1">
               <Select
                 v-model="newUserRateGroupId"
-                :options="groupSelectOptions"
+                :options="assignableGroupSelectOptions"
                 :placeholder="t('subsiteAdmin.users.selectGroupPlaceholder')"
+                data-testid="user-exclusive-rate-group-select"
               />
             </div>
             <UInput
               v-model.number="newUserRateValue"
               type="number"
-              :min="selectedUserRateGroup?.floor_rate_multiplier"
+              :min="selectedUserRateGroup?.is_self_operated ? 0.0001 : selectedUserRateGroup?.floor_rate_multiplier"
+              :max="selectedUserRateGroup?.is_self_operated ? 999999 : undefined"
               step="any"
               class="w-full sm:w-32"
               :placeholder="t('subsiteAdmin.users.exclusiveRatePlaceholder')"
@@ -4543,11 +4545,13 @@
               @click="handleSetUserGroupRate"
             />
           </div>
-          <p v-if="selectedUserRateGroup" class="text-xs tabular-nums text-muted">
+          <p v-if="selectedUserRateGroup" class="text-xs tabular-nums text-muted" data-testid="user-exclusive-rate-hint">
             {{
-              t('subsiteAdmin.users.exclusiveRateRangeHint', {
-                floor: selectedUserRateGroup.floor_rate_multiplier
-              })
+              selectedUserRateGroup.is_self_operated
+                ? t('subsiteAdmin.users.exclusiveRateSelfOperatedHint')
+                : t('subsiteAdmin.users.exclusiveRateRangeHint', {
+                    floor: selectedUserRateGroup.floor_rate_multiplier
+                  })
             }}
           </p>
 
@@ -4657,20 +4661,18 @@
           <!-- Trigger Password Reset -->
           <div class="space-y-3 rounded-lg border border-default bg-default p-3.5">
             <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.resetPasswordTitle') }}</h4>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <UFormField :label="t('subsiteAdmin.users.resetModeLabel')">
-                <Select v-model="resetPasswordForm.mode" :options="resetPasswordModeOptions" :searchable="false" />
-              </UFormField>
-              <UFormField :label="t('subsiteAdmin.users.resetReasonPlaceholder')" required>
-                <UInput
-                  v-model.trim="resetPasswordForm.reason"
-                  class="w-full"
-                  maxlength="240"
-                  :placeholder="t('subsiteAdmin.users.resetReasonPlaceholder')"
-                  data-testid="reset-password-reason-input"
-                />
-              </UFormField>
-            </div>
+            <p class="text-xs text-muted" data-testid="reset-password-link-only-hint">
+              {{ t('subsiteAdmin.users.resetLinkOnlyHint') }}
+            </p>
+            <UFormField :label="t('subsiteAdmin.users.resetReasonPlaceholder')" required>
+              <UInput
+                v-model.trim="resetPasswordForm.reason"
+                class="w-full"
+                maxlength="240"
+                :placeholder="t('subsiteAdmin.users.resetReasonPlaceholder')"
+                data-testid="reset-password-reason-input"
+              />
+            </UFormField>
             <UButton
               color="warning"
               variant="soft"
@@ -4688,11 +4690,7 @@
               data-testid="reset-password-receipt"
             >
               <p class="font-semibold text-primary">{{ t('subsiteAdmin.users.resetReceiptTitle') }}</p>
-              <div v-if="resetPasswordReceipt.temp_password" class="flex items-center justify-between gap-2">
-                <code class="font-mono text-sm font-semibold text-highlighted">{{ resetPasswordReceipt.temp_password }}</code>
-                <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('common.copy')" @click="copyValue(resetPasswordReceipt.temp_password)" />
-              </div>
-              <div v-else-if="resetPasswordReceipt.reset_url" class="flex items-center justify-between gap-2">
+              <div v-if="resetPasswordReceipt.reset_url" class="flex items-center justify-between gap-2">
                 <code class="min-w-0 flex-1 truncate font-mono text-highlighted">{{ resetPasswordReceipt.reset_url }}</code>
                 <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('common.copy')" @click="copyValue(resetPasswordReceipt.reset_url)" />
               </div>
@@ -5214,7 +5212,7 @@
           <Select
             v-model="usersBatchAllowedGroups"
             multiple
-            :options="groupSelectOptions"
+            :options="assignableGroupSelectOptions"
             :placeholder="t('subsiteAdmin.batch.setAllowedGroupsPlaceholder')"
             data-testid="users-batch-allowed-groups-select"
           />
@@ -5355,6 +5353,7 @@ import {
   type CreateSubsiteBalanceTransferRequest,
   type ResetSubsiteUserPasswordResponse,
   type SubsiteAnnouncement,
+  type SubsiteAssignableGroup,
   type SubsiteAuditLogItem,
   type SubsiteBrandConfig,
   type SubsiteCaptchaProvider,
@@ -6833,12 +6832,59 @@ const groupRateError = computed(() => {
   return ''
 })
 
-const groupSelectOptions = computed(() =>
-  groups.value.map((g) => ({
-    value: g.group_id,
-    label: `${g.display_name || g.group_name} (${formatSubsiteRate(g.rate_multiplier)})`,
-  })),
+const assignableGroups = ref<SubsiteAssignableGroup[]>([])
+const assignableGroupsLoaded = ref(false)
+
+const effectiveAssignableGroups = computed<SubsiteAssignableGroup[]>(() => {
+  if (assignableGroups.value.length > 0) {
+    return assignableGroups.value
+  }
+  return groups.value.map((g) => ({
+    group_id: g.group_id,
+    group_name: g.group_name,
+    display_name: g.display_name,
+    platform: g.platform,
+    floor_rate_multiplier: g.floor_rate_multiplier,
+    rate_multiplier: g.rate_multiplier,
+    enabled: g.enabled,
+    is_self_operated: false,
+  }))
+})
+
+const assignableGroupSelectOptions = computed(() =>
+  effectiveAssignableGroups.value.map((g) => {
+    const baseName = g.display_name || g.group_name
+    const label = g.is_self_operated
+      ? `${baseName} [${t('subsiteAdmin.users.selfOperatedGroupBadge')}] (${formatSubsiteRate(g.rate_multiplier)})`
+      : `${baseName} (${formatSubsiteRate(g.rate_multiplier)})`
+    return {
+      value: g.group_id,
+      label,
+    }
+  }),
 )
+
+async function loadAssignableGroups(force = false) {
+  if (assignableGroupsLoaded.value && !force) return
+  if (typeof subsiteAdminAPI.listAssignableGroups !== 'function') {
+    if (!groupsLoaded.value) {
+      await loadGroups()
+    }
+    return
+  }
+  try {
+    const res = await subsiteAdminAPI.listAssignableGroups()
+    assignableGroups.value = res.items
+    assignableGroupsLoaded.value = true
+  } catch (error) {
+    // Fallback to already-loaded distributable groups when assignable-groups endpoint fails transiently
+    if (!groupsLoaded.value) {
+      await loadGroups()
+    } else {
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
+  }
+}
 
 async function loadGroups() {
   groupsLoading.value = true
@@ -7129,27 +7175,28 @@ const resettingPassword = ref(false)
 const resetPasswordReceipt = ref<ResetSubsiteUserPasswordResponse | null>(null)
 const pendingDisableKey = ref<SubsiteDownstreamUserApiKey | null>(null)
 const resetPasswordForm = reactive({
-  mode: 'reset_link' as 'reset_link' | 'temp_password',
   reason: '',
 })
-
-const resetPasswordModeOptions = computed(() => [
-  { value: 'reset_link', label: t('subsiteAdmin.users.resetModes.reset_link') },
-  { value: 'temp_password', label: t('subsiteAdmin.users.resetModes.temp_password') },
-])
 
 const managingUserRatesList = computed(() => {
   const rates = managingUser.value?.group_rates || {}
   return Object.entries(rates).map(([gid, rate]) => {
     const groupId = Number(gid)
-    const found = groups.value.find((g) => g.group_id === groupId)
-    return { groupId, groupName: found?.display_name || found?.group_name || `#${groupId}`, rate: Number(rate) }
+    const found = effectiveAssignableGroups.value.find((g) => g.group_id === groupId)
+    const label = found?.display_name || found?.group_name || `#${groupId}`
+    return {
+      groupId,
+      groupName: found?.is_self_operated
+        ? `${label} [${t('subsiteAdmin.users.selfOperatedGroupBadge')}]`
+        : label,
+      rate: Number(rate),
+    }
   })
 })
 
 const selectedUserRateGroup = computed(() =>
   newUserRateGroupId.value != null
-    ? groups.value.find((g) => g.group_id === newUserRateGroupId.value) ?? null
+    ? effectiveAssignableGroups.value.find((g) => g.group_id === newUserRateGroupId.value) ?? null
     : null,
 )
 
@@ -7160,7 +7207,7 @@ watch(newUserRateGroupId, (gid) => {
     newUserRateValue.value = Number(existing)
     return
   }
-  const group = groups.value.find((g) => g.group_id === gid)
+  const group = effectiveAssignableGroups.value.find((g) => g.group_id === gid)
   if (group) {
     newUserRateValue.value = group.rate_multiplier
   }
@@ -7243,7 +7290,6 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
   managingAllowedGroups.value = Array.isArray(user.allowed_groups) ? [...user.allowed_groups] : []
   managingUserKeys.value = []
   managingUserKeysLoading.value = true
-  resetPasswordForm.mode = 'reset_link'
   resetPasswordForm.reason = ''
   resetPasswordReceipt.value = null
   managingUserAffiliateRateInput.value = ''
@@ -7254,8 +7300,8 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     await loadGroups()
     if (reqSeq !== manageUserRequestSeq) return
   }
-  newUserRateGroupId.value = groups.value[0]?.group_id ?? null
-  newUserRateValue.value = groups.value[0]?.rate_multiplier ?? 1
+  newUserRateGroupId.value = effectiveAssignableGroups.value[0]?.group_id ?? null
+  newUserRateValue.value = effectiveAssignableGroups.value[0]?.rate_multiplier ?? 1
 
   try {
     const [detail, keys, affiliateRatesResult] = await Promise.all([
@@ -7267,8 +7313,13 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
             .then((data) => ({ ok: true as const, data }))
             .catch(() => ({ ok: false as const, data: null }))
         : Promise.resolve({ ok: true as const, data: null }),
+      loadAssignableGroups(true),
     ])
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
+    if (newUserRateGroupId.value == null && effectiveAssignableGroups.value.length > 0) {
+      newUserRateGroupId.value = effectiveAssignableGroups.value[0].group_id
+      newUserRateValue.value = effectiveAssignableGroups.value[0].rate_multiplier
+    }
     managingUser.value = { ...detail, group_rates: { ...(detail.group_rates || {}) } }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
@@ -7413,9 +7464,14 @@ async function handleSetUserGroupRate() {
   const targetUserId = managingUser.value.id
   const targetGroupId = newUserRateGroupId.value
   const targetRateValue = Number(newUserRateValue.value)
-  const group = groups.value.find((g) => g.group_id === targetGroupId)
+  const group = effectiveAssignableGroups.value.find((g) => g.group_id === targetGroupId)
   if (group) {
-    if (
+    if (group.is_self_operated) {
+      if (!Number.isFinite(targetRateValue) || targetRateValue <= 0 || targetRateValue > 999999) {
+        appStore.showError(t('subsiteAdmin.users.exclusiveRateSelfOperatedInvalid'))
+        return
+      }
+    } else if (
       !Number.isFinite(targetRateValue) ||
       targetRateValue <= 0 ||
       targetRateValue < group.floor_rate_multiplier
@@ -7479,7 +7535,7 @@ async function handleResetUserPassword() {
   resettingPassword.value = true
   try {
     const res = await subsiteAdminAPI.resetUserPassword(targetUserId, {
-      mode: resetPasswordForm.mode,
+      mode: 'reset_link',
       reason: resetPasswordForm.reason.trim(),
     })
     if (managingUser.value?.id === targetUserId) {
@@ -7487,7 +7543,7 @@ async function handleResetUserPassword() {
       resetPasswordForm.reason = ''
     }
     appStore.showSuccess(
-      res.email_sent && !res.temp_password && !res.reset_url
+      res.email_sent && !res.reset_url
         ? t('subsiteAdmin.users.resetEmailSentNotice')
         : t('subsiteAdmin.users.resetPasswordSuccess'),
     )
@@ -8800,9 +8856,10 @@ async function confirmUsersBatchDisable() {
 
 async function openUsersBatchGroupsDialog() {
   if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
-  if (!groupsLoaded.value) {
-    await loadGroups()
-  }
+  await Promise.all([
+    !groupsLoaded.value ? loadGroups() : Promise.resolve(),
+    loadAssignableGroups(true),
+  ])
   usersBatchAllowedGroups.value = []
   usersBatchGroupsDialogOpen.value = true
 }

@@ -203,4 +203,50 @@ describe('TimePricingSection', () => {
     expect(ids).toHaveLength(6)
     expect(new Set(ids).size).toBe(ids.length)
   })
+
+  it('applies domestic peak/valley presets and supports clearing periods', async () => {
+    const value = createDefaultTimePricingForm()
+    const wrapper = mount(TimePricingSection, {
+      props: { modelValue: value },
+      global: { stubs: { Select: SelectStub, Icon: true } },
+    })
+
+    await wrapper.get('[data-testid="time-pricing-preset-deepseek"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: '0.50' }],
+    })
+
+    await wrapper.get('[data-testid="time-pricing-preset-zhipu"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.[1]?.[0]).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [
+        { start_time: '00:00:00', end_time: '08:00:00', multiplier: '0.50' },
+        { start_time: '14:00:00', end_time: '18:00:00', multiplier: '1.20' },
+      ],
+    })
+
+    await wrapper.get('[data-testid="time-pricing-preset-qwen"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.[2]?.[0]).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '00:00:00', end_time: '08:00:00', multiplier: '0.50' }],
+    })
+
+    await wrapper.setProps({
+      modelValue: {
+        timezone: 'Asia/Shanghai',
+        weekdays_only: false,
+        periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: '0.50' }],
+      },
+    })
+    await wrapper.get('[data-testid="time-pricing-clear-periods"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.[3]?.[0]).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [],
+    })
+  })
 })

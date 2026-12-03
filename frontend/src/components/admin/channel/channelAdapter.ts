@@ -6,7 +6,10 @@ import type {
   SyncPricingModelsResult,
   UpdateChannelRequest,
 } from '@/api/admin/channels'
+import type { SubsiteBatchResult } from '@/api/subsiteAdmin'
 import type { GroupPlatform } from '@/types'
+
+export type ChannelBatchAction = 'enable' | 'disable' | 'delete'
 
 export interface ChannelGroupOption {
   id: number
@@ -37,6 +40,8 @@ export interface ChannelsAdapter {
   getChannelById: (id: number) => Promise<Channel>
   createChannel: (req: CreateChannelRequest) => Promise<Channel>
   updateChannel: (id: number, req: UpdateChannelRequest) => Promise<Channel>
+  duplicateChannel?: (id: number, req?: { name?: string }) => Promise<Channel>
+  batchChannels?: (ids: number[], action: ChannelBatchAction) => Promise<SubsiteBatchResult>
   deleteChannel: (id: number) => Promise<void>
   getModelDefaultPricing: (model: string) => Promise<ModelDefaultPricing>
   syncPricingModels: (platform: string) => Promise<SyncPricingModelsResult>
@@ -63,6 +68,7 @@ export function createAdminChannelsAdapter(): ChannelsAdapter {
     getChannelById: (id) => adminAPI.channels.getById(id),
     createChannel: (req) => adminAPI.channels.create(req),
     updateChannel: (id, req) => adminAPI.channels.update(id, req),
+    duplicateChannel: (id, req) => adminAPI.channels.duplicate(id, req),
     deleteChannel: (id) => adminAPI.channels.remove(id),
     getModelDefaultPricing: (model) => adminAPI.channels.getModelDefaultPricing(model),
     syncPricingModels: (platform) => adminAPI.channels.syncPricingModels(platform),

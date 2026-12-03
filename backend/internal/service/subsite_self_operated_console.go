@@ -27,6 +27,7 @@ type SubsiteSelfOperatedAccountCreateInput struct {
 	Platform           string
 	Type               string
 	Credentials        map[string]any
+	ModelMapping       map[string]string
 	Extra              map[string]any
 	Concurrency        int
 	Priority           int
@@ -44,6 +45,7 @@ type SubsiteSelfOperatedAccountUpdateInput struct {
 	Notes              *string
 	Type               *string
 	Credentials        map[string]any
+	ModelMapping       *map[string]string
 	Extra              map[string]any
 	Concurrency        *int
 	Priority           *int
@@ -56,6 +58,14 @@ type SubsiteSelfOperatedAccountUpdateInput struct {
 	AutoPauseOnExpired *bool
 	ProbeEnabled       *bool
 	RateSyncEnabled    *bool
+}
+
+type SubsiteSelfOperatedAccountBatchUpdateFields struct {
+	RateMultiplier *float64
+	Concurrency    *int
+	Priority       *int
+	GroupIDs       *[]int64
+	Schedulable    *bool
 }
 
 type SubsiteSelfOperatedGroupCreateInput struct {
@@ -90,6 +100,79 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	ModelRouting                map[string][]int64
 	CopyAccountsFromGroupIDs    []int64
 	SubscriptionType            *string
+}
+
+const (
+	subsiteMaxAccountModelMappingEntries = 500
+	subsiteMaxAccountModelNameRunes      = 200
+)
+
+func isValidSelfOperatedModelName(s string) bool {
+	if s == "" || utf8.RuneCountInString(s) > subsiteMaxAccountModelNameRunes {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeSelfOperatedModelMapping(raw map[string]string) (map[string]any, error) {
+	if len(raw) > subsiteMaxAccountModelMappingEntries {
+		return nil, infraerrors.BadRequest("INVALID_MODEL_MAPPING", fmt.Sprintf("model_mapping cannot exceed %d entries", subsiteMaxAccountModelMappingEntries))
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]any, len(raw))
+	for rawSrc, rawDst := range raw {
+		src := strings.TrimSpace(rawSrc)
+		dst := strings.TrimSpace(rawDst)
+		if !isValidSelfOperatedModelName(src) || !isValidSelfOperatedModelName(dst) {
+			return nil, infraerrors.BadRequest("INVALID_MODEL_MAPPING", "model_mapping keys and values must be non-empty printable model names")
+		}
+		out[src] = dst
+	}
+	return out, nil
+}
+
+func normalizeSelfOperatedModelMappingInCredentials(creds map[string]any) error {
+	if creds == nil {
+		return nil
+	}
+	rawVal, exists := creds["model_mapping"]
+	if !exists || rawVal == nil {
+		delete(creds, "model_mapping")
+		return nil
+	}
+	var pairs map[string]string
+	switch typed := rawVal.(type) {
+	case map[string]string:
+		pairs = typed
+	case map[string]any:
+		pairs = make(map[string]string, len(typed))
+		for k, v := range typed {
+			sv, ok := v.(string)
+			if !ok {
+				return infraerrors.BadRequest("INVALID_MODEL_MAPPING", "model_mapping values must be strings")
+			}
+			pairs[k] = sv
+		}
+	default:
+		return infraerrors.BadRequest("INVALID_MODEL_MAPPING", "model_mapping must be a string map")
+	}
+	normalized, err := normalizeSelfOperatedModelMapping(pairs)
+	if err != nil {
+		return err
+	}
+	if len(normalized) == 0 {
+		delete(creds, "model_mapping")
+		return nil
+	}
+	creds["model_mapping"] = normalized
+	return nil
 }
 
 func isValidSelfOperatedPlatform(raw string) bool {
@@ -509,6 +592,23 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 	if err != nil {
 		return nil, infraerrors.BadRequest("INVALID_CREDENTIALS", "invalid credentials format")
 	}
+	creds = StripCustomUsageManaged(creds, CustomUsageCredentialsKey)
+	if len(creds) == 0 {
+		return nil, infraerrors.BadRequest("INVALID_CREDENTIALS", "credentials are required")
+	}
+	if len(input.ModelMapping) > 0 {
+		normalizedMM, mmErr := normalizeSelfOperatedModelMapping(input.ModelMapping)
+		if mmErr != nil {
+			return nil, mmErr
+		}
+		if len(normalizedMM) > 0 {
+			creds["model_mapping"] = normalizedMM
+		}
+	} else if _, hasMM := creds["model_mapping"]; hasMM {
+		if mmErr := normalizeSelfOperatedModelMappingInCredentials(creds); mmErr != nil {
+			return nil, mmErr
+		}
+	}
 	if err := validateSelfOperatedAccountCredentialsOutbound(ctx, creds); err != nil {
 		return nil, err
 	}
@@ -526,6 +626,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err != nil {
 			return nil, infraerrors.BadRequest("INVALID_EXTRA", "invalid extra format")
 		}
+		extra = StripCustomUsageManaged(extra, CustomUsageExtraKey)
 		if err := validateSelfOperatedAccountExtraOutbound(ctx, extra); err != nil {
 			return nil, err
 		}
@@ -676,8 +777,11 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if cErr != nil {
 			return nil, infraerrors.BadRequest("INVALID_CREDENTIALS", "invalid credentials format")
 		}
-		if err := validateSelfOperatedAccountCredentialsOutbound(ctx, incomingCreds); err != nil {
-			return nil, err
+		incomingCreds = StripCustomUsageManaged(incomingCreds, CustomUsageCredentialsKey)
+		if len(incomingCreds) > 0 {
+			if err := validateSelfOperatedAccountCredentialsOutbound(ctx, incomingCreds); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var clonedExtra map[string]any
@@ -687,6 +791,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if eErr != nil {
 			return nil, infraerrors.BadRequest("INVALID_EXTRA", "invalid extra format")
 		}
+		clonedExtra = StripCustomUsageManaged(clonedExtra, CustomUsageExtraKey)
 		if err := validateSelfOperatedAccountExtraOutbound(ctx, clonedExtra); err != nil {
 			return nil, err
 		}
@@ -708,6 +813,16 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			merged = incomingCreds
 		} else {
 			merged = MergePreservingSensitiveCreds(account.Credentials, incomingCreds)
+			if _, hasIncomingMM := incomingCreds["model_mapping"]; !hasIncomingMM && input.ModelMapping == nil {
+				if existingMM, ok := account.Credentials["model_mapping"]; ok && existingMM != nil {
+					merged["model_mapping"] = existingMM
+				}
+			}
+		}
+		if _, hasMM := merged["model_mapping"]; hasMM && input.ModelMapping == nil {
+			if mmErr := normalizeSelfOperatedModelMappingInCredentials(merged); mmErr != nil {
+				return nil, mmErr
+			}
 		}
 		if err := validateSelfOperatedAccountCredentialsOutbound(ctx, merged); err != nil {
 			return nil, err
@@ -719,6 +834,25 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 		account.Credentials = SanitizeStoredCredentials(account.Platform, merged)
+	}
+	if input.ModelMapping != nil {
+		normalizedMM, mmErr := normalizeSelfOperatedModelMapping(*input.ModelMapping)
+		if mmErr != nil {
+			return nil, mmErr
+		}
+		nextCreds, cloneErr := cloneAccountJSONMap(account.Credentials)
+		if cloneErr != nil {
+			return nil, infraerrors.BadRequest("INVALID_CREDENTIALS", "invalid credentials format")
+		}
+		if nextCreds == nil {
+			nextCreds = make(map[string]any)
+		}
+		if len(normalizedMM) == 0 {
+			delete(nextCreds, "model_mapping")
+		} else {
+			nextCreds["model_mapping"] = normalizedMM
+		}
+		account.Credentials = nextCreds
 	}
 	requestedProbeEnabledUpdate := input.ProbeEnabled
 	requestedRateSyncEnabledUpdate := input.RateSyncEnabled
@@ -1244,6 +1378,138 @@ func (s *SubsiteConsoleService) BatchOwnerSelfOperatedAccounts(
 		} else {
 			s.notifySelfOperatedAccountChanged(ctx, acc, acc.GroupIDs...)
 		}
+		res.SuccessCount++
+		res.SuccessIDs = append(res.SuccessIDs, aid)
+		res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: true})
+	}
+	return res, nil
+}
+
+// BatchUpdateOwnerSelfOperatedAccounts applies strictly allowlisted fields
+// (rate_multiplier, concurrency, priority, group_ids, schedulable) to owned
+// self-operated accounts in bounded batches while preserving tenant/platform boundaries.
+func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
+	ctx context.Context,
+	subsite *Subsite,
+	rawIDs []int64,
+	fields SubsiteSelfOperatedAccountBatchUpdateFields,
+) (*SubsiteBatchUpdateResult, error) {
+	if s == nil || s.accountRepo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	ids, err := NormalizeSubsiteBatchIDs(rawIDs, subsiteMaxBatchIDs)
+	if err != nil {
+		return nil, err
+	}
+	if fields.RateMultiplier == nil && fields.Concurrency == nil && fields.Priority == nil &&
+		fields.GroupIDs == nil && fields.Schedulable == nil {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "at least one batch_update field is required")
+	}
+	if fields.RateMultiplier != nil && (math.IsNaN(*fields.RateMultiplier) || math.IsInf(*fields.RateMultiplier, 0) ||
+		*fields.RateMultiplier < 0 || *fields.RateMultiplier > subsiteMaxDBRateMultiplier) {
+		return nil, infraerrors.BadRequest("INVALID_RATE_MULTIPLIER", "rate_multiplier must be between 0 and 999999")
+	}
+	if fields.Concurrency != nil || fields.Priority != nil {
+		if err := ValidateAccountSchedulingFields(fields.Concurrency, fields.Priority); err != nil {
+			return nil, err
+		}
+	}
+
+	var validatedGroupIDs []int64
+	var groupPlatforms map[int64]string
+	if fields.GroupIDs != nil {
+		validatedGroupIDs = make([]int64, 0, len(*fields.GroupIDs))
+		groupPlatforms = make(map[int64]string, len(*fields.GroupIDs))
+		seen := make(map[int64]struct{}, len(*fields.GroupIDs))
+		for _, gid := range *fields.GroupIDs {
+			if gid <= 0 {
+				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			if _, dup := seen[gid]; dup {
+				continue
+			}
+			seen[gid] = struct{}{}
+			grp, gErr := s.getOwnedSelfOperatedGroup(ctx, subsite.ID, gid)
+			if gErr != nil {
+				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			validatedGroupIDs = append(validatedGroupIDs, gid)
+			groupPlatforms[gid] = strings.TrimSpace(grp.Platform)
+		}
+	}
+
+	res := &SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]SubsiteBatchItemResult, 0, len(ids)),
+	}
+	subID := subsite.ID
+	for _, aid := range ids {
+		acc, gErr := s.getOwnedSelfOperatedAccount(ctx, subsite.ID, aid)
+		if gErr != nil {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, aid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: "account not found"})
+			continue
+		}
+		if fields.RateMultiplier != nil && upstreamBillingRateSyncEnabled(acc) {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, aid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: "rate_multiplier is locked by upstream billing rate sync"})
+			continue
+		}
+		if fields.GroupIDs != nil {
+			platformMismatch := false
+			for _, gid := range validatedGroupIDs {
+				if !strings.EqualFold(groupPlatforms[gid], strings.TrimSpace(acc.Platform)) {
+					platformMismatch = true
+					break
+				}
+			}
+			if platformMismatch {
+				res.FailedCount++
+				res.FailedIDs = append(res.FailedIDs, aid)
+				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: "bound self-operated group platform must match account platform"})
+				continue
+			}
+		}
+
+		prevGroupIDs := append([]int64(nil), acc.GroupIDs...)
+		if fields.RateMultiplier != nil {
+			rm := *fields.RateMultiplier
+			acc.RateMultiplier = &rm
+		}
+		if fields.Concurrency != nil {
+			acc.Concurrency = *fields.Concurrency
+		}
+		if fields.Priority != nil {
+			acc.Priority = *fields.Priority
+		}
+		if fields.Schedulable != nil {
+			acc.Schedulable = *fields.Schedulable
+		}
+		acc.SubsiteID = &subID
+
+		if err := s.accountRepo.Update(ctx, acc); err != nil {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, aid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: err.Error()})
+			continue
+		}
+		if fields.GroupIDs != nil {
+			if err := s.accountRepo.BindGroups(ctx, acc.ID, validatedGroupIDs); err != nil {
+				res.FailedCount++
+				res.FailedIDs = append(res.FailedIDs, aid)
+				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: err.Error()})
+				continue
+			}
+			acc.GroupIDs = append([]int64(nil), validatedGroupIDs...)
+		}
+		affectedGroups := make([]int64, 0, len(prevGroupIDs)+len(acc.GroupIDs))
+		affectedGroups = append(affectedGroups, prevGroupIDs...)
+		affectedGroups = append(affectedGroups, acc.GroupIDs...)
+		s.notifySelfOperatedAccountChanged(ctx, acc, affectedGroups...)
 		res.SuccessCount++
 		res.SuccessIDs = append(res.SuccessIDs, aid)
 		res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: true})
@@ -2233,27 +2499,45 @@ func (s *SubsiteConsoleService) ListOwnerSelfOperatedAccountBillingRates(
 
 // ListOwnerSelfOperatedGroupIDs returns all self-operated group IDs owned by subsite.
 func (s *SubsiteConsoleService) ListOwnerSelfOperatedGroupIDs(ctx context.Context, subsite *Subsite) ([]int64, error) {
+	ids, _, err := s.ListOwnerSelfOperatedMonitorScope(ctx, subsite)
+	return ids, err
+}
+
+// ListOwnerSelfOperatedMonitorScope returns all self-operated group IDs owned by subsite
+// along with the distinct normalized platforms of its active self-operated groups.
+func (s *SubsiteConsoleService) ListOwnerSelfOperatedMonitorScope(ctx context.Context, subsite *Subsite) ([]int64, []string, error) {
 	if s == nil || subsite == nil {
-		return nil, ErrServiceUnavailable
+		return nil, nil, ErrServiceUnavailable
 	}
 	scoped := s.scopedGroupRepo()
 	if scoped == nil {
-		return nil, ErrServiceUnavailable
+		return nil, nil, ErrServiceUnavailable
 	}
 	var ids []int64
+	platformSet := make(map[string]struct{})
 	page := 1
 	for {
 		groups, pageRes, err := scoped.ListBySubsiteID(ctx, subsite.ID, pagination.PaginationParams{Page: page, PageSize: 100}, "", "", "")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for i := range groups {
-			ids = append(ids, groups[i].ID)
+			g := groups[i]
+			ids = append(ids, g.ID)
+			if g.Status == StatusActive {
+				if p := strings.ToLower(strings.TrimSpace(g.Platform)); p != "" {
+					platformSet[p] = struct{}{}
+				}
+			}
 		}
 		if pageRes == nil || len(groups) == 0 || int64(len(ids)) >= pageRes.Total || page >= pageRes.Pages {
 			break
 		}
 		page++
 	}
-	return ids, nil
+	platforms := make([]string, 0, len(platformSet))
+	for p := range platformSet {
+		platforms = append(platforms, p)
+	}
+	return ids, platforms, nil
 }

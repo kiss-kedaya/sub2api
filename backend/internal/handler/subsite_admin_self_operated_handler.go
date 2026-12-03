@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -126,21 +127,22 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedAccount(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name               string         `json:"name" binding:"required"`
-		Notes              *string        `json:"notes"`
-		Platform           string         `json:"platform" binding:"required"`
-		Type               string         `json:"type" binding:"required"`
-		Credentials        map[string]any `json:"credentials" binding:"required"`
-		Extra              map[string]any `json:"extra"`
-		Concurrency        int            `json:"concurrency"`
-		Priority           int            `json:"priority"`
-		RateMultiplier     *float64       `json:"rate_multiplier"`
-		LoadFactor         *int           `json:"load_factor"`
-		GroupIDs           []int64        `json:"group_ids"`
-		ExpiresAt          *int64         `json:"expires_at"`
-		AutoPauseOnExpired *bool          `json:"auto_pause_on_expired"`
-		ProbeEnabled       *bool          `json:"probe_enabled"`
-		RateSyncEnabled    *bool          `json:"rate_sync_enabled"`
+		Name               string            `json:"name" binding:"required"`
+		Notes              *string           `json:"notes"`
+		Platform           string            `json:"platform" binding:"required"`
+		Type               string            `json:"type" binding:"required"`
+		Credentials        map[string]any    `json:"credentials" binding:"required"`
+		ModelMapping       map[string]string `json:"model_mapping"`
+		Extra              map[string]any    `json:"extra"`
+		Concurrency        int               `json:"concurrency"`
+		Priority           int               `json:"priority"`
+		RateMultiplier     *float64          `json:"rate_multiplier"`
+		LoadFactor         *int              `json:"load_factor"`
+		GroupIDs           []int64           `json:"group_ids"`
+		ExpiresAt          *int64            `json:"expires_at"`
+		AutoPauseOnExpired *bool             `json:"auto_pause_on_expired"`
+		ProbeEnabled       *bool             `json:"probe_enabled"`
+		RateSyncEnabled    *bool             `json:"rate_sync_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -152,6 +154,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedAccount(c *gin.Context) {
 		Platform:           req.Platform,
 		Type:               req.Type,
 		Credentials:        req.Credentials,
+		ModelMapping:       req.ModelMapping,
 		Extra:              req.Extra,
 		Concurrency:        req.Concurrency,
 		Priority:           req.Priority,
@@ -186,22 +189,23 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name               *string        `json:"name"`
-		Notes              *string        `json:"notes"`
-		Type               *string        `json:"type"`
-		Credentials        map[string]any `json:"credentials"`
-		Extra              map[string]any `json:"extra"`
-		Concurrency        *int           `json:"concurrency"`
-		Priority           *int           `json:"priority"`
-		RateMultiplier     *float64       `json:"rate_multiplier"`
-		LoadFactor         *int           `json:"load_factor"`
-		Status             *string        `json:"status"`
-		Schedulable        *bool          `json:"schedulable"`
-		GroupIDs           *[]int64       `json:"group_ids"`
-		ExpiresAt          *int64         `json:"expires_at"`
-		AutoPauseOnExpired *bool          `json:"auto_pause_on_expired"`
-		ProbeEnabled       *bool          `json:"probe_enabled"`
-		RateSyncEnabled    *bool          `json:"rate_sync_enabled"`
+		Name               *string            `json:"name"`
+		Notes              *string            `json:"notes"`
+		Type               *string            `json:"type"`
+		Credentials        map[string]any     `json:"credentials"`
+		ModelMapping       *map[string]string `json:"model_mapping"`
+		Extra              map[string]any     `json:"extra"`
+		Concurrency        *int               `json:"concurrency"`
+		Priority           *int               `json:"priority"`
+		RateMultiplier     *float64           `json:"rate_multiplier"`
+		LoadFactor         *int               `json:"load_factor"`
+		Status             *string            `json:"status"`
+		Schedulable        *bool              `json:"schedulable"`
+		GroupIDs           *[]int64           `json:"group_ids"`
+		ExpiresAt          *int64             `json:"expires_at"`
+		AutoPauseOnExpired *bool              `json:"auto_pause_on_expired"`
+		ProbeEnabled       *bool              `json:"probe_enabled"`
+		RateSyncEnabled    *bool              `json:"rate_sync_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -212,6 +216,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		Notes:              req.Notes,
 		Type:               req.Type,
 		Credentials:        req.Credentials,
+		ModelMapping:       req.ModelMapping,
 		Extra:              req.Extra,
 		Concurrency:        req.Concurrency,
 		Priority:           req.Priority,
@@ -656,22 +661,94 @@ func (h *SubsiteAdminHandler) BatchSelfOperatedAccounts(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var req struct {
-		IDs         []int64 `json:"ids" binding:"required"`
-		Action      string  `json:"action" binding:"required"`
-		Schedulable *bool   `json:"schedulable"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil {
+	var raw map[string]json.RawMessage
+	if err := c.ShouldBindJSON(&raw); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	res, err := h.consoleSvc.BatchOwnerSelfOperatedAccounts(c.Request.Context(), subsite, req.IDs, req.Action, req.Schedulable)
+	var req struct {
+		IDs            []int64                    `json:"ids"`
+		Action         string                     `json:"action"`
+		Schedulable    *bool                      `json:"schedulable"`
+		RateMultiplier *float64                   `json:"rate_multiplier"`
+		Concurrency    *int                       `json:"concurrency"`
+		Priority       *int                       `json:"priority"`
+		GroupIDs       *[]int64                   `json:"group_ids"`
+		Updates        map[string]json.RawMessage `json:"updates"`
+	}
+	rawBytes, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(rawBytes, &req) != nil || len(req.IDs) == 0 || strings.TrimSpace(req.Action) == "" {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+
+	act := strings.TrimSpace(strings.ToLower(req.Action))
+	var res *service.SubsiteBatchUpdateResult
+	if act == "batch_update" {
+		for _, forbidden := range []string{"subsite_id", "proxy_id", "parent_account_id", "type"} {
+			if _, hasTop := raw[forbidden]; hasTop {
+				response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+forbidden+" is not allowed in batch_update"))
+				return
+			}
+			if _, hasNested := req.Updates[forbidden]; hasNested {
+				response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+forbidden+" is not allowed in batch_update"))
+				return
+			}
+		}
+		var nested struct {
+			RateMultiplier *float64 `json:"rate_multiplier"`
+			Concurrency    *int     `json:"concurrency"`
+			Priority       *int     `json:"priority"`
+			GroupIDs       *[]int64 `json:"group_ids"`
+			Schedulable    *bool    `json:"schedulable"`
+		}
+		if len(req.Updates) > 0 {
+			for k := range req.Updates {
+				switch k {
+				case "rate_multiplier", "concurrency", "priority", "group_ids", "schedulable":
+				default:
+					response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+k+" is not allowed in batch_update"))
+					return
+				}
+			}
+			updBytes, mErr := json.Marshal(req.Updates)
+			if mErr != nil || json.Unmarshal(updBytes, &nested) != nil {
+				response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+				return
+			}
+		}
+		fields := service.SubsiteSelfOperatedAccountBatchUpdateFields{
+			RateMultiplier: nested.RateMultiplier,
+			Concurrency:    nested.Concurrency,
+			Priority:       nested.Priority,
+			GroupIDs:       nested.GroupIDs,
+			Schedulable:    nested.Schedulable,
+		}
+		if fields.RateMultiplier == nil {
+			fields.RateMultiplier = req.RateMultiplier
+		}
+		if fields.Concurrency == nil {
+			fields.Concurrency = req.Concurrency
+		}
+		if fields.Priority == nil {
+			fields.Priority = req.Priority
+		}
+		if fields.GroupIDs == nil {
+			fields.GroupIDs = req.GroupIDs
+		}
+		if fields.Schedulable == nil {
+			fields.Schedulable = req.Schedulable
+		}
+		res, err = h.consoleSvc.BatchUpdateOwnerSelfOperatedAccounts(c.Request.Context(), subsite, req.IDs, fields)
+	} else {
+		res, err = h.consoleSvc.BatchOwnerSelfOperatedAccounts(c.Request.Context(), subsite, req.IDs, req.Action, req.Schedulable)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_account.batch", "account", "batch", map[string]any{
-		"action":        strings.TrimSpace(strings.ToLower(req.Action)),
+		"action":        act,
 		"total":         res.Total,
 		"success_count": res.SuccessCount,
 		"failed_count":  res.FailedCount,

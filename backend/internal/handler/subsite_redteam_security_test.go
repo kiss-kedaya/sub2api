@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -732,7 +733,7 @@ func mountFullSubsiteAdminRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 	return r
 }
 
-func newRedTeamSubsiteAdminFixture() (
+func newRedTeamSubsiteAdminFixtureWithEmail(emailSvc *service.EmailService) (
 	*gin.Engine,
 	*rtSubsiteRepo,
 	*rtUserRepo,
@@ -853,10 +854,14 @@ func newRedTeamSubsiteAdminFixture() (
 			"_kedaya-verify.sub-b.example.test": {"kv-bbb"},
 		},
 	})
-	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, apiKeyRepo, annSvc, authSvc, nil, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, apiKeyRepo, annSvc, authSvc, emailSvc, nil, nil, nil, nil)
 	h := NewSubsiteAdminHandler(consoleSvc)
 	r := mountFullSubsiteAdminRouter(h, subA)
 	return r, repo, userRepo, apiKeyRepo, annRepo, refreshCache, keyRevoker, consoleSvc
+}
+
+func newRedTeamSubsiteAdminFixture() (*gin.Engine, *rtSubsiteRepo, *rtUserRepo, *rtAPIKeyRepo, *rtAnnouncementRepo, *rtRefreshTokenCache, *rtPersonalKeyRevoker, *service.SubsiteConsoleService) {
+	return newRedTeamSubsiteAdminFixtureWithEmail(nil)
 }
 
 // 1. Cross-Tenant IDOR Matrix
@@ -895,8 +900,8 @@ func TestRedTeamSubsite_CrossTenantIDORMatrix(t *testing.T) {
 		{"PUT Main group-rate", http.MethodPut, "/api/v1/subsite-admin/users/301/group-rates/5", `{"rate_multiplier":2.0}`},
 		{"DELETE Subsite B group-rate", http.MethodDelete, "/api/v1/subsite-admin/users/201/group-rates/5", ""},
 		{"DELETE Main group-rate", http.MethodDelete, "/api/v1/subsite-admin/users/301/group-rates/5", ""},
-		{"POST Subsite B reset-password", http.MethodPost, "/api/v1/subsite-admin/users/201/reset-password", `{"mode":"temp_password","reason":"idor"}`},
-		{"POST Main reset-password", http.MethodPost, "/api/v1/subsite-admin/users/301/reset-password", `{"mode":"temp_password","reason":"idor"}`},
+		{"POST Subsite B reset-password", http.MethodPost, "/api/v1/subsite-admin/users/201/reset-password", `{"mode":"reset_link","reason":"idor"}`},
+		{"POST Main reset-password", http.MethodPost, "/api/v1/subsite-admin/users/301/reset-password", `{"mode":"reset_link","reason":"idor"}`},
 		{"GET Subsite B api-keys", http.MethodGet, "/api/v1/subsite-admin/users/201/api-keys", ""},
 		{"GET Main api-keys", http.MethodGet, "/api/v1/subsite-admin/users/301/api-keys", ""},
 		{"POST disable Subsite B api-key directly", http.MethodPost, "/api/v1/subsite-admin/users/201/api-keys/502/disable", `{"reason":"idor"}`},
@@ -980,7 +985,7 @@ func TestRedTeamSubsite_PrivilegeEscalation(t *testing.T) {
 
 	t.Run("owner cannot reset own password", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/100/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"self"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/100/reset-password", bytes.NewBufferString(`{"mode":"reset_link","reason":"self"}`))
 		req.Header.Set("Content-Type", "application/json")
 		r.ServeHTTP(w, req)
 		require.True(t, w.Code == http.StatusForbidden || w.Code == http.StatusNotFound, "got %d %s", w.Code, w.Body.String())
@@ -988,7 +993,7 @@ func TestRedTeamSubsite_PrivilegeEscalation(t *testing.T) {
 
 	t.Run("owner cannot reset password of platform admin even if admin has subsite_id", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/102/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"escalate"}`))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/102/reset-password", bytes.NewBufferString(`{"mode":"reset_link","reason":"escalate"}`))
 		req.Header.Set("Content-Type", "application/json")
 		r.ServeHTTP(w, req)
 		require.True(t, w.Code == http.StatusForbidden || w.Code == http.StatusNotFound, "got %d %s", w.Code, w.Body.String())
@@ -1044,7 +1049,21 @@ func TestRedTeamSubsite_PrivilegeEscalation(t *testing.T) {
 
 // 3. API Key & Password Hygiene
 func TestRedTeamSubsite_APIKeyAndPasswordHygiene(t *testing.T) {
-	r, repo, userRepo, _, _, refreshCache, keyRevoker, consoleSvc := newRedTeamSubsiteAdminFixture()
+	service.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { service.SetSMTPAllowPrivateTargetsForTest(false) })
+	smtpPort, smtpConns := startHandlerFakeSMTPServer(t)
+	emailSettingRepo := &oauthPendingFlowSettingRepoStub{
+		values: map[string]string{
+			service.SettingKeySMTPHost:     "127.0.0.1",
+			service.SettingKeySMTPPort:     strconv.Itoa(smtpPort),
+			service.SettingKeySMTPUsername: "rt-smtp-user",
+			service.SettingKeySMTPPassword: "rt-smtp-pass",
+			service.SettingKeySMTPFrom:     "noreply@sub-a.example.test",
+			service.SettingKeySMTPUseTLS:   "false",
+		},
+	}
+	emailSvc := service.NewEmailService(emailSettingRepo, &waveAEmailCache{})
+	r, repo, _, _, _, refreshCache, keyRevoker, consoleSvc := newRedTeamSubsiteAdminFixtureWithEmail(emailSvc)
 
 	// 1. GET /users/:id/api-keys NEVER exposes plaintext key or KeyHash
 	w := httptest.NewRecorder()
@@ -1054,26 +1073,38 @@ func TestRedTeamSubsite_APIKeyAndPasswordHygiene(t *testing.T) {
 	require.NotContains(t, w.Body.String(), "test-live-key-never-expose-999")
 	require.NotContains(t, w.Body.String(), "hash-member-a-secret")
 
-	// 2. POST /users/:id/reset-password revokes refresh sessions, access tokens, AND uak_, sends Cache-Control: no-store,
-	// and writes ZERO plaintext password/token to audit logs.
+	// 2a. POST /users/:id/reset-password MUST reject temp_password mode (account-takeover hardening)
 	w = httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/101/reset-password",
 		bytes.NewBufferString(`{"mode":"temp_password","reason":"account recovery"}`))
 	req.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_RESET_MODE")
+	require.Equal(t, int32(0), smtpConns.Load())
+
+	// 2b. POST /users/:id/reset-password with reset_link revokes refresh sessions, access tokens, AND uak_,
+	// sends Cache-Control: no-store, NEVER returns temp_password/reset_url, and writes ZERO secrets to audit logs.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/101/reset-password",
+		bytes.NewBufferString(`{"mode":"reset_link","reason":"account recovery"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.NotContains(t, w.Body.String(), `"temp_password"`)
+	require.NotContains(t, w.Body.String(), `"reset_url"`)
 
 	var resetResp struct {
 		Data struct {
-			TempPassword    string `json:"temp_password"`
-			SessionsRevoked bool   `json:"sessions_revoked"`
+			EmailSent       bool `json:"email_sent"`
+			SessionsRevoked bool `json:"sessions_revoked"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resetResp))
-	require.GreaterOrEqual(t, len(resetResp.Data.TempPassword), 12)
+	require.True(t, resetResp.Data.EmailSent)
 	require.True(t, resetResp.Data.SessionsRevoked)
-	require.True(t, userRepo.users[101].CheckPassword(resetResp.Data.TempPassword))
+	require.GreaterOrEqual(t, smtpConns.Load(), int32(1))
 	require.Contains(t, refreshCache.deletedUsers, int64(101), "refresh sessions MUST be revoked")
 	require.False(t, refreshCache.revokedAccessBeforeBy[101].IsZero(), "stateless access tokens MUST be revoked")
 	require.Contains(t, keyRevoker.revokedUsers, int64(101), "personal uak_ API key MUST be revoked")
@@ -1107,7 +1138,6 @@ func TestRedTeamSubsite_APIKeyAndPasswordHygiene(t *testing.T) {
 	require.NoError(t, err)
 	auditStr := string(auditJSON)
 	for _, secret := range []string{
-		resetResp.Data.TempPassword,
 		repo.issuedCodes[0].Code,
 		repo.issuedCodes[1].Code,
 		"raw-pw-leak",

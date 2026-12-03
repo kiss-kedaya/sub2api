@@ -90,6 +90,7 @@
     "PUT /admin/channel-monitor-templates/${id} :: src/api/admin/channelMonitorTemplate.ts#update",
     "POST /admin/channels/${id}/operations :: src/api/admin/channelOperations.ts#mutate",
     "POST /admin/channels :: src/api/admin/channels.ts#create",
+    "POST /admin/channels/${id}/duplicate :: src/api/admin/channels.ts#duplicate",
     "DELETE /admin/channels/${id} :: src/api/admin/channels.ts#remove",
     "PUT /admin/channels/${id} :: src/api/admin/channels.ts#update",
     "POST /admin/accounts/${id}/claude/reset-credits/redeem :: src/api/admin/claudeResetCredits.ts#redeemClaudeResetCredit",

@@ -504,9 +504,15 @@ func TestSubsiteSecurity_SharedContract_H5_B1_InvalidRequest(t *testing.T) {
 	require.NotNil(t, annRepo.items[5].EndsAt)
 	require.True(t, annRepo.items[5].EndsAt.Equal(origEnd))
 
-	// 7. H-3: ResetUserPassword targeting another subsite's owner (102) MUST be denied
+	// 7. H-3: ResetUserPassword targeting another subsite's owner (102) MUST be denied,
+	// and plaintext temp_password mode MUST be rejected with 400 INVALID_RESET_MODE.
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/102/reset-password", bytes.NewBufferString(`{"mode":"temp_password","reason":"support"}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_RESET_MODE")
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/users/102/reset-password", bytes.NewBufferString(`{"mode":"reset_link","reason":"support"}`)))
 	require.Equal(t, http.StatusNotFound, w.Code)
 
 	// 8. Structured INVALID_REQUEST without raw Go validator leak
