@@ -256,7 +256,7 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 		}
 	}
 
-	return s.asyncSessionWrites.DispatchOrSync(ctx, "openai_set_sticky_session", func(writeCtx context.Context) error {
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, primaryKey), "openai_set_sticky_session", func(writeCtx context.Context) error {
 		if legacyKey != "" {
 			if batch, ok := s.cache.(gatewayStickySessionBatchWriteCache); ok {
 				if err := batch.SetSessionAccountIDsWithTTLs(writeCtx, gid, []GatewaySessionTTLBinding{
@@ -301,7 +301,7 @@ func (s *OpenAIGatewayService) refreshStickySessionTTL(ctx context.Context, grou
 		}
 	}
 
-	return s.asyncSessionWrites.DispatchOrSync(ctx, "openai_refresh_sticky_ttl", func(writeCtx context.Context) error {
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, primaryKey), "openai_refresh_sticky_ttl", func(writeCtx context.Context) error {
 		if legacyKey != "" {
 			if batch, ok := s.cache.(gatewayStickySessionBatchWriteCache); ok {
 				return batch.RefreshSessionTTLs(writeCtx, gid, []GatewaySessionTTLRefresh{
@@ -333,16 +333,20 @@ func (s *OpenAIGatewayService) deleteStickySessionAccountID(ctx context.Context,
 	}
 	if legacyKey != "" {
 		invalidatePrefetchedStickyKeys(ctx, gid, primaryKey, legacyKey)
-		if batch, ok := s.cache.(gatewayStickySessionBatchWriteCache); ok {
-			return batch.DeleteSessionAccountIDs(ctx, gid, []string{primaryKey, legacyKey})
-		}
 	} else {
 		invalidatePrefetchedStickyKeys(ctx, gid, primaryKey)
 	}
 
-	err := s.cache.DeleteSessionAccountID(ctx, gid, primaryKey)
-	if legacyKey != "" {
-		_ = s.cache.DeleteSessionAccountID(ctx, gid, legacyKey)
-	}
-	return err
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, primaryKey), "openai_delete_sticky_session", func(writeCtx context.Context) error {
+		if legacyKey != "" {
+			if batch, ok := s.cache.(gatewayStickySessionBatchWriteCache); ok {
+				return batch.DeleteSessionAccountIDs(writeCtx, gid, []string{primaryKey, legacyKey})
+			}
+		}
+		err := s.cache.DeleteSessionAccountID(writeCtx, gid, primaryKey)
+		if legacyKey != "" {
+			_ = s.cache.DeleteSessionAccountID(writeCtx, gid, legacyKey)
+		}
+		return err
+	})
 }

@@ -80,11 +80,14 @@ func TestGatewayCacheCrossRegionBatchOps(t *testing.T) {
 	require.True(t, ok)
 	ctx := context.Background()
 
-	// Independent TTL batch write.
+	// Independent TTL batch write (sub-millisecond entries must be skipped cleanly).
 	require.NoError(t, cache.SetSessionAccountIDsWithTTLs(ctx, 10, []service.GatewaySessionTTLBinding{
 		{SessionHash: "openai:primary", AccountID: 101, TTL: time.Hour},
 		{SessionHash: "openai:legacy", AccountID: 101, TTL: 10 * time.Minute},
+		{SessionHash: "openai:subms", AccountID: 101, TTL: 500 * time.Microsecond},
 	}))
+	_, err := cache.GetSessionAccountID(ctx, 10, "openai:subms")
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
 
 	// Record failed accounts across two candidate groups.
 	require.NoError(t, cache.InvalidateFailedSession(ctx, 10, 500, "other:sess", 201))
@@ -137,4 +140,112 @@ func TestGatewayCacheCrossRegionBatchOps(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
 	_, err = cache.GetSessionAccountID(ctx, 10, "openai:k2")
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+func TestBillingCacheUserPlatformQuotaConditionalOps(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { require.NoError(t, rdb.Close()) })
+
+	cache, ok := NewBillingCache(rdb).(*billingCache)
+	require.True(t, ok)
+	ctx := context.Background()
+
+	oldDay := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	newDay := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	weekStart := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	dailyLimit := 10.0
+
+	// 1. IfAbsent writes when missing, and does NOT clobber existing V1 key + accrued usage.
+	written, err := cache.SetUserPlatformQuotaCacheIfAbsent(ctx, 50, "openai", &service.UserPlatformQuotaCacheEntry{
+		DailyUsageUSD:     2.0,
+		WeeklyUsageUSD:    5.0,
+		SchemaVersion:     service.UserPlatformQuotaCacheSchemaV1,
+		DailyLimitUSD:     &dailyLimit,
+		DailyWindowStart:  &oldDay,
+		WeeklyWindowStart: &weekStart,
+	}, time.Hour)
+	require.NoError(t, err)
+	require.True(t, written)
+
+	require.NoError(t, cache.IncrUserPlatformQuotaUsageCache(ctx, 50, "openai", 1.5, time.Hour, false))
+
+	// A stale sentinel or concurrent backfill must NOT overwrite the existing V1 entry.
+	written, err = cache.SetUserPlatformQuotaCacheIfAbsent(ctx, 50, "openai", &service.UserPlatformQuotaCacheEntry{
+		SchemaVersion:    service.UserPlatformQuotaCacheSchemaV1,
+		DailyWindowStart: &newDay,
+	}, time.Minute)
+	require.NoError(t, err)
+	require.False(t, written)
+
+	got, found, err := cache.GetUserPlatformQuotaCache(ctx, 50, "openai")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.InDelta(t, 3.5, got.DailyUsageUSD, 1e-9)
+	require.InDelta(t, 6.5, got.WeeklyUsageUSD, 1e-9)
+	require.NotNil(t, got.DailyLimitUSD)
+	require.InDelta(t, 10.0, *got.DailyLimitUSD, 1e-9)
+
+	// 2. Conditional expired-window refresh resets ONLY expired daily window, preserving weekly_usage & limits.
+	refreshed, err := cache.RefreshExpiredUserPlatformQuotaCache(ctx, 50, "openai", service.UserPlatformQuotaWindowRefresh{
+		ResetDaily:         true,
+		ExpectedDailyStart: &oldDay,
+		NewDailyStart:      &newDay,
+	}, time.Hour)
+	require.NoError(t, err)
+	require.True(t, refreshed)
+
+	got, found, err = cache.GetUserPlatformQuotaCache(ctx, 50, "openai")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.InDelta(t, 0.0, got.DailyUsageUSD, 1e-9)
+	require.InDelta(t, 6.5, got.WeeklyUsageUSD, 1e-9)
+	require.NotNil(t, got.DailyWindowStart)
+	require.Equal(t, newDay.Unix(), got.DailyWindowStart.Unix())
+
+	// Concurrent request incrementing new daily window must NOT be clobbered by a stale second refresh.
+	require.NoError(t, cache.IncrUserPlatformQuotaUsageCache(ctx, 50, "openai", 2.25, time.Hour, false))
+	refreshed, err = cache.RefreshExpiredUserPlatformQuotaCache(ctx, 50, "openai", service.UserPlatformQuotaWindowRefresh{
+		ResetDaily:         true,
+		ExpectedDailyStart: &oldDay,
+		NewDailyStart:      &newDay,
+	}, time.Hour)
+	require.NoError(t, err)
+	require.False(t, refreshed)
+
+	got, found, err = cache.GetUserPlatformQuotaCache(ctx, 50, "openai")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.InDelta(t, 2.25, got.DailyUsageUSD, 1e-9)
+
+	// 3. Deleted key must NOT be resurrected by RefreshExpiredUserPlatformQuotaCache.
+	require.NoError(t, cache.DeleteUserPlatformQuotaCache(ctx, 50, "openai"))
+	refreshed, err = cache.RefreshExpiredUserPlatformQuotaCache(ctx, 50, "openai", service.UserPlatformQuotaWindowRefresh{
+		ResetDaily:         true,
+		ExpectedDailyStart: &newDay,
+		NewDailyStart:      &newDay,
+	}, time.Hour)
+	require.NoError(t, err)
+	require.False(t, refreshed)
+	_, found, err = cache.GetUserPlatformQuotaCache(ctx, 50, "openai")
+	require.NoError(t, err)
+	require.False(t, found)
+
+	// 4. Old schema (version 0) IS upgraded atomically by SetUserPlatformQuotaCacheIfAbsent.
+	require.NoError(t, cache.SetUserPlatformQuotaCache(ctx, 51, "openai", &service.UserPlatformQuotaCacheEntry{
+		DailyUsageUSD: 4.0,
+		SchemaVersion: 0,
+	}, time.Hour))
+	written, err = cache.SetUserPlatformQuotaCacheIfAbsent(ctx, 51, "openai", &service.UserPlatformQuotaCacheEntry{
+		DailyUsageUSD:    4.0,
+		SchemaVersion:    service.UserPlatformQuotaCacheSchemaV1,
+		DailyLimitUSD:    &dailyLimit,
+		DailyWindowStart: &newDay,
+	}, time.Hour)
+	require.NoError(t, err)
+	require.True(t, written)
+	got51, found, err := cache.GetUserPlatformQuotaCache(ctx, 51, "openai")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, int64(service.UserPlatformQuotaCacheSchemaV1), got51.SchemaVersion)
 }

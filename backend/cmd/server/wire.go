@@ -353,10 +353,6 @@ func provideCleanup(
 				emailQueue.Stop()
 				return nil
 			}},
-			{"BillingCacheService", func() error {
-				billingCache.Stop()
-				return nil
-			}},
 			{"UsageRecordWorkerPool", func() error {
 				if usageRecordWorkerPool != nil {
 					usageRecordWorkerPool.Stop()
@@ -406,15 +402,6 @@ func provideCleanup(
 			{"OpenAIWSPool", func() error {
 				if openAIGateway != nil {
 					openAIGateway.CloseOpenAIWSPool()
-				}
-				return nil
-			}},
-			{"OpenAIAsyncResponseBindings", func() error {
-				if openAIGateway != nil {
-					openAIGateway.DrainAsyncResponseBindings(ctx)
-					openAIGateway.DrainAsyncSessionWrites(ctx)
-					openAIGateway.DrainAsyncSlotReleases()
-					openAIGateway.DrainAsyncRateLimitResets()
 				}
 				return nil
 			}},
@@ -510,6 +497,25 @@ func provideCleanup(
 			}},
 		}
 
+		// Downstream async write pools drained AFTER UsageRecordWorkerPool and
+		// OpenAIWSPool stop producing so queued billing/403/sticky writes are
+		// never dropped before Redis closes.
+		postDrainSteps := []cleanupStep{
+			{"BillingCacheService", func() error {
+				billingCache.Stop()
+				return nil
+			}},
+			{"OpenAIAsyncDrains", func() error {
+				if openAIGateway != nil {
+					openAIGateway.DrainAsyncResponseBindings(ctx)
+					openAIGateway.DrainAsyncSessionWrites(ctx)
+					openAIGateway.DrainAsyncSlotReleases()
+					openAIGateway.DrainAsyncRateLimitResets(ctx)
+				}
+				return nil
+			}},
+		}
+
 		infraSteps := []cleanupStep{
 			{"Redis", func() error {
 				if rdb == nil {
@@ -554,6 +560,7 @@ func provideCleanup(
 		}
 
 		runParallel(parallelSteps)
+		runParallel(postDrainSteps)
 		runSequential(infraSteps)
 
 		// Check if context timed out

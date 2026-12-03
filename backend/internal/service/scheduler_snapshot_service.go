@@ -178,6 +178,8 @@ type SchedulerSnapshotService struct {
 	// snapshots (enabled in production Wire bootstrap; disabled by default so
 	// unit tests observe direct cache mutations immediately).
 	accountSnapshotCacheTTL atomic.Int64
+	accountSnapshotCacheGen atomic.Uint64
+	accountSnapshotCacheMu  sync.Mutex
 	accountSnapshotCache    sync.Map // int64(accountID) -> *schedulerAccountSnapshotCacheEntry
 	accountSnapshotSF       singleflight.Group
 
@@ -245,22 +247,30 @@ func (s *SchedulerSnapshotService) EnableAccountSnapshotLocalCache(ttl time.Dura
 	s.accountSnapshotCacheTTL.Store(int64(ttl))
 }
 
-// InvalidateAccountLocalCache evicts one account from the local L1 snapshot cache.
+// InvalidateAccountLocalCache evicts one account from the local L1 snapshot cache
+// and advances the generation fence so an in-flight singleflight read cannot
+// store a stale snapshot after this invalidation.
 func (s *SchedulerSnapshotService) InvalidateAccountLocalCache(accountID int64) {
 	if s == nil || accountID <= 0 {
 		return
 	}
+	s.accountSnapshotCacheMu.Lock()
+	s.accountSnapshotCacheGen.Add(1)
 	s.accountSnapshotCache.Delete(accountID)
+	s.accountSnapshotCacheMu.Unlock()
 }
 
 func (s *SchedulerSnapshotService) invalidateAccountSnapshotLocalCacheAll() {
 	if s == nil {
 		return
 	}
+	s.accountSnapshotCacheMu.Lock()
+	s.accountSnapshotCacheGen.Add(1)
 	s.accountSnapshotCache.Range(func(key, _ any) bool {
 		s.accountSnapshotCache.Delete(key)
 		return true
 	})
+	s.accountSnapshotCacheMu.Unlock()
 }
 
 type schedulerGroupCacheEntry struct {
@@ -950,6 +960,8 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 			// full GetByID + proxy/groups hydration query.
 			if cacheErr := setSchedulerAccountCacheBestEffort(s.cache, fallbackCtx, account); cacheErr != nil {
 				slog.Debug("scheduler account fallback cache write failed", "account_id", accountID, "err", cacheErr)
+			} else {
+				s.InvalidateAccountLocalCache(account.ID)
 			}
 		}
 		return account, err
@@ -1005,6 +1017,7 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 					return &entry.account, nil
 				}
 			}
+			genBefore := s.accountSnapshotCacheGen.Load()
 			readCtx, cancel := context.WithTimeout(context.Background(), accountSnapshotReadTimeout)
 			defer cancel()
 			account, err := s.cache.GetAccount(readCtx, accountID)
@@ -1012,14 +1025,18 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 				return nil, err
 			}
 			if account == nil {
-				s.accountSnapshotCache.Delete(accountID)
+				s.InvalidateAccountLocalCache(accountID)
 				return nil, ErrSchedulerCacheNotReady
 			}
 			stored := cloneSnapshotAccount(account)
-			s.accountSnapshotCache.Store(accountID, &schedulerAccountSnapshotCacheEntry{
-				account: stored,
-				exp:     time.Now().Add(ttl),
-			})
+			s.accountSnapshotCacheMu.Lock()
+			if s.accountSnapshotCacheGen.Load() == genBefore && time.Duration(s.accountSnapshotCacheTTL.Load()) > 0 {
+				s.accountSnapshotCache.Store(accountID, &schedulerAccountSnapshotCacheEntry{
+					account: stored,
+					exp:     time.Now().Add(ttl),
+				})
+			}
+			s.accountSnapshotCacheMu.Unlock()
 			return &stored, nil
 		})
 		select {
@@ -1688,6 +1705,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 				if err := s.cache.DeleteAccount(ctx, *accountID); err != nil {
 					return err
 				}
+				s.InvalidateAccountLocalCache(*accountID)
 			}
 			return s.rebuildByGroupIDs(ctx, groupIDs, "account_miss", seen)
 		}
@@ -1697,6 +1715,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 		if err := s.cache.SetAccount(ctx, account); err != nil {
 			return err
 		}
+		s.InvalidateAccountLocalCache(account.ID)
 	}
 	if len(groupIDs) == 0 {
 		groupIDs = account.GroupIDs

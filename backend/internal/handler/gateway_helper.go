@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -359,6 +360,12 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userI
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.Error("parallel api key slot track panic", "api_key_id", apiKeyID, "panic", recovered)
+					trackRel = func() {}
+				}
+			}()
 			trackRel, keyErr = h.withAPIKeySlot(ctx, apiKeyID, 0, nil)
 		}()
 		releaseFunc, acquired, err = h.TryAcquireUserSlot(ctx, userID, maxConcurrency)

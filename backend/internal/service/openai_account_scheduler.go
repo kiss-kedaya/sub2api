@@ -2451,7 +2451,8 @@ func (s *OpenAIGatewayService) RefreshSchedulerRequestContext(ctx context.Contex
 		ctx = resetSchedulerHydratedCache(ctx)
 		ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
 	}
-	return withUserPlatformQuotaRequestContext(ctx)
+	resetPrefetchedStickyCache(ctx)
+	return resetUserPlatformQuotaRequestContext(ctx)
 }
 
 // RefreshSchedulerAccountFreshness reapplies the durable scheduler projection

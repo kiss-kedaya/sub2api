@@ -1114,8 +1114,22 @@ func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, 
 	}
 	gid := derefGroupID(groupID)
 	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
-	return s.asyncSessionWrites.DispatchOrSync(ctx, "bind_sticky_session", func(writeCtx context.Context) error {
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "bind_sticky_session", func(writeCtx context.Context) error {
 		return s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL)
+	})
+}
+
+// deleteStickySession clears the request-scoped sticky cache immediately and
+// serializes the Redis delete behind any pending async writes for the same
+// (groupID, sessionHash).
+func (s *GatewayService) deleteStickySession(ctx context.Context, groupID *int64, sessionHash string) {
+	if s == nil || s.cache == nil || sessionHash == "" {
+		return
+	}
+	gid := derefGroupID(groupID)
+	invalidatePrefetchedStickyKeys(ctx, gid, sessionHash)
+	_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "delete_sticky_session", func(writeCtx context.Context) error {
+		return s.cache.DeleteSessionAccountID(writeCtx, gid, sessionHash)
 	})
 }
 
@@ -1133,7 +1147,7 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
 		replaceableCopy := append([]int64(nil), replaceableAccountIDs...)
-		return s.asyncSessionWrites.DispatchOrSync(ctx, "compare_and_bind_sticky_session", func(writeCtx context.Context) error {
+		return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "compare_and_bind_sticky_session", func(writeCtx context.Context) error {
 			_, err := cache.CompareAndBindSessionAccountID(writeCtx, gid, sessionHash, accountID, replaceableCopy, stickySessionTTL)
 			return err
 		})
@@ -1166,7 +1180,7 @@ func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Conte
 		return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 	}
 	gid := derefGroupID(groupID)
-	return s.asyncSessionWrites.DispatchOrSync(ctx, "bind_sticky_after_profit_admission", func(writeCtx context.Context) error {
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "bind_sticky_after_profit_admission", func(writeCtx context.Context) error {
 		existingAccountID, err := s.cache.GetSessionAccountID(writeCtx, gid, sessionHash)
 		if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
 			// 读失败时无法判断既有绑定，保守跳过而不是冒着覆盖健康绑定的风险写入。
@@ -1176,7 +1190,11 @@ func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Conte
 		if existingAccountID > 0 && existingAccountID != accountID {
 			return nil
 		}
-		return s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL)
+		if err := s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL); err != nil {
+			return err
+		}
+		setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
+		return nil
 	})
 }
 

@@ -3,9 +3,12 @@ package service
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cespare/xxhash/v2"
 )
 
 const (
@@ -14,6 +17,13 @@ const (
 	gatewayAsyncWriteTimeout          = 2 * time.Second
 	gatewayAsyncDropLogInterval       = 5 * time.Second
 )
+
+func stickySessionShardKey(groupID int64, sessionHash string) string {
+	if sessionHash == "" {
+		return ""
+	}
+	return strconv.FormatInt(groupID, 10) + ":" + sessionHash
+}
 
 // GatewaySessionTTLBinding describes one sticky-session key and its TTL for
 // pipelined multi-key writes (e.g. OpenAI primary + legacy dual-write).
@@ -55,24 +65,27 @@ type gatewayPrefetchCache interface {
 }
 
 // gatewayAsyncWritePool runs best-effort gateway cache writes (sticky session
-// TTL refresh, sticky bindings, failed-affinity markers) on a bounded worker
-// pool so cross-region Redis RTTs never stall request forwarding or HTTP/2
-// stream completion.
+// TTL refresh, sticky bindings, deletes, failed-affinity markers) on a bounded
+// sharded worker pool so cross-region Redis RTTs never stall request forwarding
+// or HTTP/2 stream completion, while writes sharing the same shard key execute
+// strictly in FIFO order.
 //
 // Zero-value safe: when Enable has not been called (unit tests), DispatchOrSync
-// executes inline so assertions stay deterministic.
+// and DispatchOrSyncKeyed execute inline so assertions stay deterministic.
 type gatewayAsyncWritePool struct {
-	mu      sync.RWMutex
-	queue   chan func()
-	started bool
-	stopped bool
-	wg      sync.WaitGroup
+	mu        sync.RWMutex
+	lanes     []chan func()
+	drainDone chan struct{}
+	started   bool
+	stopped   bool
+	wg        sync.WaitGroup
 
+	rr            atomic.Uint64
 	droppedCount  atomic.Uint64
 	lastDropLogNs atomic.Int64
 }
 
-// Enable starts the bounded background worker pool. Safe to call multiple times.
+// Enable starts the bounded sharded background worker pool. Safe to call multiple times.
 func (p *gatewayAsyncWritePool) Enable(workers, queueSize int) {
 	if p == nil {
 		return
@@ -83,19 +96,23 @@ func (p *gatewayAsyncWritePool) Enable(workers, queueSize int) {
 	if queueSize <= 0 {
 		queueSize = defaultGatewayAsyncWriteQueueSize
 	}
+	laneCap := queueSize / workers
+	if laneCap < 64 {
+		laneCap = 64
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.started || p.stopped {
 		return
 	}
-	q := make(chan func(), queueSize)
-	p.queue = q
-	p.started = true
-	for range workers {
+	lanes := make([]chan func(), workers)
+	for i := range workers {
+		q := make(chan func(), laneCap)
+		lanes[i] = q
 		p.wg.Add(1)
-		go func() {
+		go func(lane <-chan func()) {
 			defer p.wg.Done()
-			for fn := range q {
+			for fn := range lane {
 				if fn == nil {
 					continue
 				}
@@ -108,16 +125,24 @@ func (p *gatewayAsyncWritePool) Enable(workers, queueSize int) {
 					fn()
 				}()
 			}
-		}()
+		}(q)
 	}
+	p.lanes = lanes
+	p.drainDone = make(chan struct{})
+	p.started = true
 }
 
 // DispatchOrSync executes fn synchronously using callerCtx when the async pool
 // has not been enabled (unit tests), returning its error. Once enabled, fn is
-// queued non-blockingly and runs with a detached bounded timeout context; when
-// the queue is full, best-effort writes are dropped with throttled logging
-// rather than stalling the request hot path.
+// queued non-blockingly onto a round-robin lane.
 func (p *gatewayAsyncWritePool) DispatchOrSync(callerCtx context.Context, label string, fn func(context.Context) error) error {
+	return p.DispatchOrSyncKeyed(callerCtx, "", label, fn)
+}
+
+// DispatchOrSyncKeyed routes operations sharing the same non-empty shardKey
+// onto the same single-consumer FIFO lane so Set/Refresh/Delete/Invalidate for
+// one sticky session can never execute out of order.
+func (p *gatewayAsyncWritePool) DispatchOrSyncKeyed(callerCtx context.Context, shardKey, label string, fn func(context.Context) error) error {
 	if fn == nil {
 		return nil
 	}
@@ -127,15 +152,22 @@ func (p *gatewayAsyncWritePool) DispatchOrSync(callerCtx context.Context, label 
 	p.mu.RLock()
 	started := p.started
 	stopped := p.stopped
-	q := p.queue
+	lanes := p.lanes
 	if !started {
 		p.mu.RUnlock()
 		return fn(callerCtx)
 	}
-	if stopped || q == nil {
+	if stopped || len(lanes) == 0 {
 		p.mu.RUnlock()
 		return nil
 	}
+	var idx uint64
+	if shardKey != "" {
+		idx = xxhash.Sum64String(shardKey) % uint64(len(lanes))
+	} else {
+		idx = (p.rr.Add(1) - 1) % uint64(len(lanes))
+	}
+	q := lanes[idx]
 	task := func() {
 		bgCtx, cancel := context.WithTimeout(context.Background(), gatewayAsyncWriteTimeout)
 		defer cancel()
@@ -172,32 +204,35 @@ func (p *gatewayAsyncWritePool) logDrop(label string) {
 	}
 }
 
-// Stop closes the queue and waits for in-flight writes to drain, bounded by ctx.
+// Stop closes all worker lanes and waits for in-flight writes to drain, bounded
+// by ctx. Concurrent Stop callers all wait on the shared drainDone channel.
 func (p *gatewayAsyncWritePool) Stop(ctx context.Context) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
-	if p.stopped {
-		p.mu.Unlock()
-		return
-	}
-	p.stopped = true
-	q := p.queue
-	p.queue = nil
-	if q != nil {
-		close(q)
+	done := p.drainDone
+	if !p.stopped {
+		p.stopped = true
+		lanes := p.lanes
+		p.lanes = nil
+		for _, q := range lanes {
+			if q != nil {
+				close(q)
+			}
+		}
+		if done != nil {
+			go func() {
+				p.wg.Wait()
+				close(done)
+			}()
+		}
 	}
 	p.mu.Unlock()
 
-	if q == nil {
+	if done == nil {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		p.wg.Wait()
-		close(done)
-	}()
 	if ctx == nil {
 		<-done
 		return

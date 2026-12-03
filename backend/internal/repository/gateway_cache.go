@@ -164,12 +164,16 @@ func (c *gatewayCache) SetSessionAccountIDsWithTTLs(ctx context.Context, groupID
 		if entry.SessionHash == "" || entry.AccountID <= 0 || entry.TTL <= 0 {
 			continue
 		}
+		ttlMs := entry.TTL.Milliseconds()
+		if ttlMs <= 0 {
+			continue
+		}
 		key := buildSessionKey(groupID, entry.SessionHash)
 		items = append(items, binding{
 			key:       key,
 			failedKey: fmt.Sprintf("%s:failed:%d", key, entry.AccountID),
 			accountID: entry.AccountID,
-			ttlMs:     entry.TTL.Milliseconds(),
+			ttlMs:     ttlMs,
 		})
 	}
 	if len(items) == 0 {

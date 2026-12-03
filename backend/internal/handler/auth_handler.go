@@ -1126,6 +1126,12 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("auth.me_profile_identities_panic", "user_id", subject.UserID, "panic", recovered)
+				identitiesErr = infraerrors.InternalServer("INTERNAL_ERROR", "failed to load user profile")
+			}
+		}()
 		identities, identitiesErr = h.userService.GetProfileIdentitySummaries(reqCtx, subject.UserID, user)
 	}()
 
@@ -1137,6 +1143,11 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						slog.Error("auth.me_subsite_bonus_panic", "user_id", uid, "subsite_id", sid, "panic", recovered)
+					}
+				}()
 				if balDec, bErr := bonusRepo.GetBalance(reqCtx, sid, uid); bErr == nil {
 					bal, _ := balDec.Float64()
 					bonusBalance = &bal
@@ -1149,6 +1160,11 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.Error("auth.me_owned_subsite_panic", "user_id", subject.UserID, "panic", recovered)
+				}
+			}()
 			if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(reqCtx, subject.UserID); subErr == nil {
 				ownedSubsiteID = ownedID
 				ownedSubsiteOK = true

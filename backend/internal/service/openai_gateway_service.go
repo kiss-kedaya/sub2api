@@ -815,7 +815,6 @@ func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 	if s != nil {
 		drainCtx, cancel := context.WithTimeout(context.Background(), openAIWSStateStoreRedisTimeout+time.Second)
 		s.DrainAsyncResponseBindings(drainCtx)
-		s.DrainAsyncSessionWrites(drainCtx)
 		cancel()
 	}
 	if s != nil && s.mediaBillingCancel != nil {
@@ -837,9 +836,9 @@ func (s *OpenAIGatewayService) DrainAsyncSlotReleases() {
 
 // DrainAsyncRateLimitResets stops and drains coalesced background OpenAI 403
 // counter resets before Redis closes during graceful shutdown.
-func (s *OpenAIGatewayService) DrainAsyncRateLimitResets() {
+func (s *OpenAIGatewayService) DrainAsyncRateLimitResets(ctx context.Context) {
 	if s != nil && s.rateLimitService != nil {
-		s.rateLimitService.StopAsync403Reset()
+		s.rateLimitService.StopAsync403Reset(ctx)
 	}
 }
 

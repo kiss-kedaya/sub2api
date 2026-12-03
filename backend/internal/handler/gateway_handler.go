@@ -445,7 +445,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			zap.String("session_key", sessionKey),
 			zap.Int64("bound_account_id", sessionBoundAccountID),
 		)
-		if stickyErr == nil || errors.Is(stickyErr, service.ErrStickySessionNotFound) {
+		if stickyErr == nil && sessionBoundAccountID > 0 {
 			prefetchedGroupID := int64(0)
 			if apiKey.GroupID != nil {
 				prefetchedGroupID = *apiKey.GroupID

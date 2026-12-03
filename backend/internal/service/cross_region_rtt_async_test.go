@@ -453,9 +453,246 @@ func TestRateLimitService_Async403ResetCoalescingAndDrain(t *testing.T) {
 	}
 	require.Less(t, time.Since(start), 30*time.Millisecond, "async 403 reset must not block caller")
 
-	svc.StopAsync403Reset()
+	svc.StopAsync403Reset(context.Background())
 	require.GreaterOrEqual(t, counter.resetCalls.Load(), int32(1))
 	require.LessOrEqual(t, counter.resetCalls.Load(), int32(3), "burst resets for the same account must coalesce")
+}
+
+func TestBillingCacheService_QuotaBackfillSyncForRealLimitAndNoWriteAfterStop(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Billing.UserPlatformQuotaCacheTTLSeconds = 300
+	cfg.Billing.UserPlatformQuotaSentinelTTLSeconds = 300
+
+	dailyLimit := 20.0
+	now := time.Now().UTC()
+	cache := &prefetchStubBillingCache{
+		setQuotaDelay: 40 * time.Millisecond,
+		prefetchRes: BillingEligibilityPrefetchResult{
+			Balance:        100.0,
+			BalanceFetched: true,
+			QuotaFound:     false,
+			QuotaFetched:   true,
+		},
+	}
+
+	// Real-limit MISS backfill must complete synchronously before admission returns
+	// so Flusher EXISTS-gated increments never lose usage.
+	svc := NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, &fakeQuotaRepo{
+		rec: &UserPlatformQuotaRecord{
+			UserID:           15,
+			Platform:         "openai",
+			DailyLimitUSD:    &dailyLimit,
+			DailyWindowStart: &now,
+		},
+	})
+	t.Cleanup(svc.Stop)
+
+	err := svc.CheckBillingEligibility(context.Background(), &User{ID: 15}, &APIKey{ID: 25, UserID: 15}, nil, nil, "openai")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), cache.setQuotaCalls.Load(), "real-limit MISS backfill must be written before admission returns")
+
+	// After Stop(), sentinel backfill must NOT fall back to synchronous writes.
+	sentinelCache := &prefetchStubBillingCache{
+		prefetchRes: BillingEligibilityPrefetchResult{
+			Balance:        100.0,
+			BalanceFetched: true,
+			QuotaFound:     false,
+			QuotaFetched:   true,
+		},
+	}
+	stoppedSvc := NewBillingCacheService(sentinelCache, nil, nil, nil, nil, nil, cfg, &fakeQuotaRepo{rec: nil})
+	stoppedSvc.Stop()
+	err = stoppedSvc.CheckBillingEligibility(context.Background(), &User{ID: 16}, &APIKey{ID: 26, UserID: 16}, nil, nil, "openai")
+	require.NoError(t, err)
+	require.Equal(t, int32(0), sentinelCache.setQuotaCalls.Load(), "stopped service must not issue synchronous sentinel writes")
+}
+
+func TestUserPlatformQuotaContext_WSResetAndImmutableSnapshot(t *testing.T) {
+	turn1Ctx := withUserPlatformQuotaRequestContext(context.Background())
+	userPlatformQuotaRequestStateFromContext(turn1Ctx).rememberLimit(11, "openai", false)
+
+	// Detached worker snapshot captures turn1 state immutably.
+	workerCtx := WithUserPlatformQuotaContext(turn1Ctx, context.Background())
+
+	// Mutating turn1 state later must not affect the detached worker snapshot.
+	userPlatformQuotaRequestStateFromContext(turn1Ctx).rememberLimit(11, "openai", true)
+	hasLimit, ok := userPlatformQuotaRequestStateFromContext(workerCtx).limit(11, "openai")
+	require.True(t, ok)
+	require.False(t, hasLimit)
+
+	// Resetting for a new WS turn discards previous turn's remembered decision.
+	turn2Ctx := resetUserPlatformQuotaRequestContext(turn1Ctx)
+	_, ok = userPlatformQuotaRequestStateFromContext(turn2Ctx).limit(11, "openai")
+	require.False(t, ok)
+}
+
+func TestGatewayAsyncWritePool_ShardedFIFOAndConcurrentStop(t *testing.T) {
+	var pool gatewayAsyncWritePool
+	pool.Enable(8, 512)
+
+	var (
+		mu    sync.Mutex
+		order []string
+	)
+	startedFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	shardKey := stickySessionShardKey(10, "sess-fifo")
+
+	require.NoError(t, pool.DispatchOrSyncKeyed(context.Background(), shardKey, "op1", func(context.Context) error {
+		close(startedFirst)
+		<-releaseFirst
+		mu.Lock()
+		order = append(order, "set-A")
+		mu.Unlock()
+		return nil
+	}))
+	require.NoError(t, pool.DispatchOrSyncKeyed(context.Background(), shardKey, "op2", func(context.Context) error {
+		mu.Lock()
+		order = append(order, "delete")
+		mu.Unlock()
+		return nil
+	}))
+	require.NoError(t, pool.DispatchOrSyncKeyed(context.Background(), shardKey, "op3", func(context.Context) error {
+		mu.Lock()
+		order = append(order, "set-B")
+		mu.Unlock()
+		return nil
+	}))
+
+	<-startedFirst
+
+	// Two concurrent Stop callers must BOTH wait until the lane fully drains.
+	stopDone1 := make(chan struct{})
+	stopDone2 := make(chan struct{})
+	go func() {
+		pool.Stop(context.Background())
+		close(stopDone1)
+	}()
+	go func() {
+		pool.Stop(context.Background())
+		close(stopDone2)
+	}()
+
+	select {
+	case <-stopDone1:
+		t.Fatal("first Stop returned before in-flight write finished")
+	case <-stopDone2:
+		t.Fatal("second concurrent Stop returned early while in-flight write was running")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(releaseFirst)
+	<-stopDone1
+	<-stopDone2
+
+	mu.Lock()
+	require.Equal(t, []string{"set-A", "delete", "set-B"}, order)
+	mu.Unlock()
+}
+
+func TestSchedulerSnapshotService_LocalCacheGenFenceRejectsStaleFlight(t *testing.T) {
+	inFlightEntered := make(chan struct{})
+	releaseFlight := make(chan struct{})
+	cache := &blockingAccountSchedulerCache{
+		account: &Account{ID: 89, Name: "v1"},
+		onGet: func(call int32) {
+			if call == 1 {
+				close(inFlightEntered)
+				<-releaseFlight
+			}
+		},
+	}
+	svc := NewSchedulerSnapshotService(cache, nil, nil, nil, &config.Config{})
+	svc.EnableAccountSnapshotLocalCache(5 * time.Second)
+
+	flightDone := make(chan *Account, 1)
+	go func() {
+		acc, err := svc.GetAccountSnapshot(context.Background(), 89)
+		require.NoError(t, err)
+		flightDone <- acc
+	}()
+
+	<-inFlightEntered
+	// Invalidate with newer v2 while v1 read is still in flight.
+	require.NoError(t, svc.UpdateAccountInCache(context.Background(), &Account{ID: 89, Name: "v2"}))
+	close(releaseFlight)
+
+	gotV1 := <-flightDone
+	require.Equal(t, "v1", gotV1.Name)
+
+	// Next read MUST NOT observe stale v1 from L1; it must fetch v2.
+	gotV2, err := svc.GetAccountSnapshot(context.Background(), 89)
+	require.NoError(t, err)
+	require.Equal(t, "v2", gotV2.Name)
+	require.Equal(t, int32(2), cache.reads.Load())
+}
+
+type blockingAccountSchedulerCache struct {
+	SchedulerCache
+	mu      sync.Mutex
+	account *Account
+	reads   atomic.Int32
+	onGet   func(call int32)
+}
+
+func (c *blockingAccountSchedulerCache) GetAccount(_ context.Context, id int64) (*Account, error) {
+	call := c.reads.Add(1)
+	c.mu.Lock()
+	var cp Account
+	has := c.account != nil && c.account.ID == id
+	if has {
+		cp = cloneSnapshotAccount(c.account)
+	}
+	c.mu.Unlock()
+	if c.onGet != nil {
+		c.onGet(call)
+	}
+	if !has {
+		return nil, nil
+	}
+	return &cp, nil
+}
+
+func (c *blockingAccountSchedulerCache) SetAccount(_ context.Context, account *Account) error {
+	c.mu.Lock()
+	cp := cloneSnapshotAccount(account)
+	c.account = &cp
+	c.mu.Unlock()
+	return nil
+}
+
+func TestPrefetchStickyAndFailedAccounts_MergesCachedStickyWithMissingGroups(t *testing.T) {
+	cache := &batchStickyStubCache{
+		sessions: map[string]int64{"sess-1": 333},
+		failed:   map[int64][]int64{20: {901}},
+	}
+	ctx := withUpstreamAttempts(context.WithValue(context.Background(), ctxkey.UserID, int64(55)))
+
+	// Prime state.sticky with sess-1 for group 10.
+	setPrefetchedStickyAccount(ctx, 10, "sess-1", 333)
+
+	// Request prefetch for already-cached sess-1 plus uncached failed group 20.
+	sessions, used, err := prefetchStickyAndFailedAccounts(ctx, cache, 10, []string{"sess-1"}, []int64{20})
+	require.NoError(t, err)
+	require.True(t, used)
+	require.Equal(t, int64(333), sessions["sess-1"], "must preserve cached sticky session when only failed groups were missing")
+}
+
+func TestRateLimitService_Async403ResetSkipsWhenNewer403Arrives(t *testing.T) {
+	counter := &stub403CounterCache{}
+	svc := NewRateLimitService(nil, nil, &config.Config{}, nil, nil)
+	svc.SetOpenAI403CounterCache(counter)
+	svc.EnableAsync403Reset()
+
+	// Simulate a fresh 403 timestamp strictly newer than the enqueued reset task
+	// and verify the real EnableAsync403Reset worker skips wiping the counter.
+	svc.async403Mu.Lock()
+	svc.async403LastErrorNs = map[int64]int64{77: time.Now().Add(time.Minute).UnixNano()}
+	svc.async403Mu.Unlock()
+
+	svc.ResetOpenAI403CounterAsync(context.Background(), 77)
+	svc.StopAsync403Reset(context.Background())
+	require.Equal(t, int32(0), counter.resetCalls.Load(), "stale async reset must not wipe a newer 403 error")
 }
 
 type stubLastActiveUserRepo struct {

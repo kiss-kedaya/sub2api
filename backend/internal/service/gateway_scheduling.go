@@ -183,21 +183,26 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 
 	var stickyAccountID int64
 	var stickySource string
-	if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
-		stickyAccountID = prefetch
-		stickySource = "prefetch"
-	} else if sessionHash != "" && s.cache != nil {
+	if sessionHash != "" {
 		gid := derefGroupID(groupID)
 		if cachedID, ok := lookupPrefetchedStickyAccount(ctx, gid, sessionHash); ok {
 			stickyAccountID = cachedID
 			stickySource = "prefetch"
-		} else if accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash); err == nil {
-			stickyAccountID = accountID
-			stickySource = "cache"
-			setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
-		} else if errors.Is(err, ErrStickySessionNotFound) {
-			setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
+		} else if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
+			stickyAccountID = prefetch
+			stickySource = "prefetch"
+		} else if s.cache != nil {
+			if accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash); err == nil {
+				stickyAccountID = accountID
+				stickySource = "cache"
+				setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
+			} else if errors.Is(err, ErrStickySessionNotFound) {
+				setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
+			}
 		}
+	} else if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
+		stickyAccountID = prefetch
+		stickySource = "prefetch"
 	}
 
 	// [DEBUG-STICKY] 调度器入口日志
@@ -494,7 +499,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 								stickyCacheMissReason, stickyAccountID, shortSessionHash(sessionHash), currentRPM, baseRPM)
 						}
 					} else {
-						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						s.deleteStickySession(ctx, groupID, sessionHash)
 						logger.LegacyPrintf("service.gateway", "[StickyCacheMiss] reason=account_cleared account_id=%d session=%s current_rpm=0 base_rpm=0",
 							stickyAccountID, shortSessionHash(sessionHash))
 					}
@@ -602,7 +607,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 						"reason", "should_clear_sticky_session",
 						"session", shortSessionHash(sessionHash),
 					)
-					_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+					s.deleteStickySession(ctx, groupID, sessionHash)
 				}
 
 				// 注意：不再检查 isAccountInGroup，因为 accountByID 已经从按分组过滤的
@@ -652,7 +657,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 							)
 							if s.cache != nil {
 								gid := derefGroupID(groupID)
-								_ = s.asyncSessionWrites.DispatchOrSync(ctx, "refresh_sticky_session_ttl", func(writeCtx context.Context) error {
+								_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "refresh_sticky_session_ttl", func(writeCtx context.Context) error {
 									return s.cache.RefreshSessionTTL(writeCtx, gid, sessionHash, stickySessionTTL)
 								})
 							}
@@ -2414,7 +2419,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 					if err == nil {
 						clearSticky := shouldClearStickySession(account, requestedModel)
 						if clearSticky {
-							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+							s.deleteStickySession(ctx, groupID, sessionHash)
 						}
 						if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && account.Platform == platform {
 							if s.debugModelRoutingEnabled() {
@@ -2544,7 +2549,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 				if err == nil {
 					clearSticky := shouldClearStickySession(account, requestedModel)
 					if clearSticky {
-						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						s.deleteStickySession(ctx, groupID, sessionHash)
 					}
 					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && account.Platform == platform {
 						return account, nil
@@ -2687,7 +2692,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 					if err == nil {
 						clearSticky := shouldClearStickySession(account, requestedModel)
 						if clearSticky {
-							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+							s.deleteStickySession(ctx, groupID, sessionHash)
 						}
 						if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && gatewayStickyMixedPlatformOK(account, nativePlatform) {
 							if s.debugModelRoutingEnabled() {
@@ -2812,7 +2817,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				if err == nil {
 					clearSticky := shouldClearStickySession(account, requestedModel)
 					if clearSticky {
-						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						s.deleteStickySession(ctx, groupID, sessionHash)
 					}
 					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && gatewayStickyMixedPlatformOK(account, nativePlatform) {
 						return account, nil

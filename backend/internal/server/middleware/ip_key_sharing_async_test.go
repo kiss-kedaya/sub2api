@@ -60,7 +60,23 @@ func TestIPKeySharingDetector_ObserveDedupAllowsDistinctUsersAndKeys(t *testing.
 
 	// Advancing clock past dedup TTL expires the cached entry cleanly.
 	now = now.Add(61 * time.Second)
-	require.False(t, detector.isRecentlyObserved(ip, 1, k1.ID, now))
+	require.False(t, detector.isRecentlyObserved(ip, 1, k1, now))
+
+	// Keyless entries (ID == 0) must isolate by masked prefix rather than colliding on keyID=0.
+	keylessA := &service.APIKey{ID: 0, UserID: 10, KeyPrefix: "pref-a", CreatedAt: sharingTestKeyCreatedAt}
+	keylessB := &service.APIKey{ID: 0, UserID: 10, KeyPrefix: "pref-b", CreatedAt: sharingTestKeyCreatedAt}
+	_, hit = detector.Observe(context.Background(), "203.0.113.56", 10, keylessA)
+	require.False(t, hit)
+	require.True(t, detector.isRecentlyObserved("203.0.113.56", 10, keylessA, now))
+	require.False(t, detector.isRecentlyObserved("203.0.113.56", 10, keylessB, now))
+
+	// Sliding window remainder cap: an entry near the end of its window must not
+	// be deduped past scoreMs + window.
+	window := settings.GatewayIPNoticeSnapshot().SharingWindow()
+	nearExpiryNow := now.Add(window - 10*time.Second)
+	detector.rememberObserved("203.0.113.57", 11, k1, nearExpiryNow, window, 10*time.Second)
+	require.True(t, detector.isRecentlyObserved("203.0.113.57", 11, k1, nearExpiryNow.Add(5*time.Second)))
+	require.False(t, detector.isRecentlyObserved("203.0.113.57", 11, k1, nearExpiryNow.Add(11*time.Second)))
 }
 
 func TestGatewayIPSharing_AsyncObserveDetectsAndDrainsCleanly(t *testing.T) {
@@ -78,7 +94,7 @@ func TestGatewayIPSharing_AsyncObserveDetectsAndDrainsCleanly(t *testing.T) {
 
 	// Drain async workers BEFORE closing miniredis/redis client.
 	t.Cleanup(func() {
-		detector.Stop()
+		detector.Stop(context.Background())
 		require.NoError(t, client.Close())
 	})
 
@@ -105,7 +121,7 @@ func TestGatewayIPSharing_AsyncObserveDetectsAndDrainsCleanly(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 	}
 
-	detector.Stop()
+	detector.Stop(context.Background())
 	policy := settings.GatewayIPNoticeSnapshot()
 	require.Len(t, policy.AutoEntries, 1)
 	require.Equal(t, "203.0.113.99", policy.AutoEntries[0].IP)

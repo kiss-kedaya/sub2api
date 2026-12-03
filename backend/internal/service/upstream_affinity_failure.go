@@ -85,12 +85,34 @@ func invalidatePrefetchedStickyKeys(ctx context.Context, groupID int64, keys ...
 		return
 	}
 	state.mu.Lock()
+	if state.sticky == nil {
+		state.sticky = make(map[stickyPrefetchKey]int64, len(keys))
+	}
 	for _, key := range keys {
 		if key == "" {
 			continue
 		}
-		delete(state.sticky, stickyPrefetchKey{groupID: groupID, key: key})
+		// Record explicit 0 (cleared) rather than deleting the entry so a retry
+		// within the same request neither falls back to stale immutable
+		// RequestMetadata nor re-reads a pre-delete binding from Redis while
+		// the asynchronous delete is still in flight.
+		state.sticky[stickyPrefetchKey{groupID: groupID, key: key}] = 0
 	}
+	state.mu.Unlock()
+}
+
+// resetPrefetchedStickyCache clears request-scoped sticky lookup cache entries
+// when starting a new turn on a long-lived WebSocket connection.
+func resetPrefetchedStickyCache(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	state, _ := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttempts)
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	clear(state.sticky)
 	state.mu.Unlock()
 }
 
@@ -166,6 +188,7 @@ func prefetchStickyAndFailedAccounts(
 	cancel()
 
 	if state != nil {
+		var merged map[string]int64
 		state.mu.Lock()
 		if err == nil {
 			if state.sticky == nil {
@@ -173,6 +196,15 @@ func prefetchStickyAndFailedAccounts(
 			}
 			for _, k := range missingSessions {
 				state.sticky[stickyPrefetchKey{groupID: stickyGroupID, key: k}] = sessions[k]
+			}
+			if len(sessionKeys) > 0 {
+				merged = make(map[string]int64, len(sessionKeys))
+				for _, k := range sessionKeys {
+					if k == "" {
+						continue
+					}
+					merged[k] = state.sticky[stickyPrefetchKey{groupID: stickyGroupID, key: k}]
+				}
 			}
 		}
 		if len(missingGroups) > 0 {
@@ -186,6 +218,9 @@ func prefetchStickyAndFailedAccounts(
 			}
 		}
 		state.mu.Unlock()
+		if err == nil && merged != nil {
+			return merged, true, nil
+		}
 	}
 	return sessions, true, err
 }
@@ -261,7 +296,11 @@ func invalidateUpstreamAffinityWithPool(ctx context.Context, cache GatewayCache,
 		}
 	}
 	if pool != nil {
-		_ = pool.DispatchOrSync(ctx, "invalidate_failed_session", func(opCtx context.Context) error {
+		shardKey := ""
+		if len(keysCopy) > 0 && keysCopy[0] != "" {
+			shardKey = stickySessionShardKey(gid, keysCopy[0])
+		}
+		_ = pool.DispatchOrSyncKeyed(ctx, shardKey, "invalidate_failed_session", func(opCtx context.Context) error {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(opCtx), gatewayAsyncWriteTimeout)
 			defer cancel()
 			runCleanup(cleanup)
@@ -343,10 +382,11 @@ func selectWithUpstreamPreferences(ctx context.Context, cache GatewayCache, key 
 					if state != nil {
 						state.mu.Lock()
 						for _, gid := range uncachedGroupIDs {
-							ids := batchResult[gid]
-							state.historical[gid] = ids
-							for _, id := range ids {
-								preferred[id] = struct{}{}
+							if ids, exists := batchResult[gid]; exists {
+								state.historical[gid] = ids
+								for _, id := range ids {
+									preferred[id] = struct{}{}
+								}
 							}
 						}
 						state.mu.Unlock()
