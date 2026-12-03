@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -52,6 +53,15 @@ type ChannelRepository interface {
 	UpdateModelPricing(ctx context.Context, pricing *ChannelModelPricing) error
 	DeleteModelPricing(ctx context.Context, id int64) error
 	ReplaceModelPricing(ctx context.Context, channelID int64, pricingList []ChannelModelPricing) error
+}
+
+// SubsiteScopedChannelRepository is optionally implemented by ChannelRepository
+// to enforce strict subsite_id isolation on channel CRUD and name uniqueness.
+type SubsiteScopedChannelRepository interface {
+	ListByScope(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, status, search string) ([]Channel, *pagination.PaginationResult, error)
+	GetByIDForScope(ctx context.Context, id int64, subsiteID *int64) (*Channel, error)
+	ExistsByNameInScope(ctx context.Context, subsiteID *int64, name string, excludeID int64) (bool, error)
+	DeleteForScope(ctx context.Context, id int64, subsiteID *int64) error
 }
 
 // channelModelKey 渠道缓存复合键（显式包含 platform 防止跨平台同名模型冲突）
@@ -161,6 +171,7 @@ type ChannelCachePubSub interface {
 type ChannelService struct {
 	repo                 ChannelRepository
 	groupRepo            GroupRepository
+	accountRepo          AccountRepository
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	pricingService       *PricingService // 用于「可用渠道」展示时回落到全局定价；可为 nil（测试场景）
 	cachePubSub          ChannelCachePubSub
@@ -176,6 +187,14 @@ type ChannelService struct {
 	refreshStateMu  sync.Mutex
 	refreshFailures int
 	refreshRetryAt  time.Time
+}
+
+// SetAccountRepository attaches AccountRepository for validating account_stats_pricing_rules
+// tenant ownership across main-site and subsite self-operated channels.
+func (s *ChannelService) SetAccountRepository(accountRepo AccountRepository) {
+	if s != nil {
+		s.accountRepo = accountRepo
+	}
 }
 
 // NewChannelService 创建渠道服务实例。
@@ -929,21 +948,161 @@ func formatMaxTokens(max *int) string {
 
 // --- CRUD ---
 
-// Create 创建渠道
-func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) (*Channel, error) {
-	exists, err := s.repo.ExistsByName(ctx, input.Name)
-	if err != nil {
-		return nil, fmt.Errorf("check channel exists: %w", err)
+func sameChannelSubsiteScope(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
 	}
-	if exists {
-		return nil, ErrChannelExists
+	if a != nil && b != nil {
+		return *a == *b
+	}
+	return false
+}
+
+func (s *ChannelService) scopedRepo() SubsiteScopedChannelRepository {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	scoped, _ := s.repo.(SubsiteScopedChannelRepository)
+	return scoped
+}
+
+func (s *ChannelService) validateChannelTenantBindings(
+	ctx context.Context,
+	subsiteID *int64,
+	groupIDs []int64,
+	rules []AccountStatsPricingRule,
+) error {
+	groupSet := make(map[int64]struct{}, len(groupIDs))
+	allGroupIDs := make([]int64, 0, len(groupIDs))
+	addGroupID := func(gid int64) {
+		if _, seen := groupSet[gid]; seen {
+			return
+		}
+		groupSet[gid] = struct{}{}
+		allGroupIDs = append(allGroupIDs, gid)
+	}
+	for _, gid := range groupIDs {
+		addGroupID(gid)
+	}
+	accountSet := make(map[int64]struct{})
+	allAccountIDs := make([]int64, 0)
+	for _, rule := range rules {
+		for _, gid := range rule.GroupIDs {
+			addGroupID(gid)
+		}
+		for _, aid := range rule.AccountIDs {
+			if _, seen := accountSet[aid]; seen {
+				continue
+			}
+			accountSet[aid] = struct{}{}
+			allAccountIDs = append(allAccountIDs, aid)
+		}
 	}
 
+	if len(allGroupIDs) > 0 {
+		if subsiteID != nil && *subsiteID <= 0 {
+			return ErrSubsiteSelfOperatedIsolation
+		}
+		if subsiteID != nil && s.groupRepo == nil {
+			return ErrServiceUnavailable
+		}
+		if s.groupRepo != nil {
+			for _, gid := range allGroupIDs {
+				if gid <= 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+				grp, err := s.groupRepo.GetByIDLite(ctx, gid)
+				if err != nil {
+					if errors.Is(err, ErrGroupNotFound) {
+						if subsiteID != nil {
+							return ErrSubsiteSelfOperatedIsolation
+						}
+						return err
+					}
+					return fmt.Errorf("validate channel group %d: %w", gid, err)
+				}
+				if subsiteID != nil {
+					if grp == nil || grp.SubsiteID == nil || *grp.SubsiteID != *subsiteID {
+						return ErrSubsiteSelfOperatedIsolation
+					}
+				} else if grp != nil && grp.SubsiteID != nil && *grp.SubsiteID > 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+			}
+		}
+	}
+
+	if len(allAccountIDs) > 0 {
+		if subsiteID != nil && *subsiteID <= 0 {
+			return ErrSubsiteSelfOperatedIsolation
+		}
+		if subsiteID != nil && s.accountRepo == nil {
+			return ErrServiceUnavailable
+		}
+		if s.accountRepo != nil {
+			for _, aid := range allAccountIDs {
+				if aid <= 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+				acc, err := s.accountRepo.GetByID(ctx, aid)
+				if err != nil {
+					if errors.Is(err, ErrAccountNotFound) {
+						if subsiteID != nil {
+							return ErrSubsiteSelfOperatedIsolation
+						}
+						return err
+					}
+					return fmt.Errorf("validate channel account %d: %w", aid, err)
+				}
+				if subsiteID != nil {
+					if acc == nil || acc.SubsiteID == nil || *acc.SubsiteID != *subsiteID {
+						return ErrSubsiteSelfOperatedIsolation
+					}
+				} else if acc != nil && acc.SubsiteID != nil && *acc.SubsiteID > 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// Create 创建渠道
+func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) (*Channel, error) {
+	if input == nil {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "channel input is required")
+	}
+	if input.SubsiteID != nil && *input.SubsiteID > 0 {
+		return s.CreateForSubsite(ctx, *input.SubsiteID, input)
+	}
+	if scoped := s.scopedRepo(); scoped != nil {
+		exists, err := scoped.ExistsByNameInScope(ctx, nil, input.Name, 0)
+		if err != nil {
+			return nil, fmt.Errorf("check channel exists: %w", err)
+		}
+		if exists {
+			return nil, ErrChannelExists
+		}
+	} else {
+		exists, err := s.repo.ExistsByName(ctx, input.Name)
+		if err != nil {
+			return nil, fmt.Errorf("check channel exists: %w", err)
+		}
+		if exists {
+			return nil, ErrChannelExists
+		}
+	}
+
+	if err := s.validateChannelTenantBindings(ctx, nil, input.GroupIDs, input.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
 	if err := s.checkGroupConflicts(ctx, 0, input.GroupIDs); err != nil {
 		return nil, err
 	}
 
 	channel := &Channel{
+		SubsiteID:                  nil,
 		Name:                       input.Name,
 		Description:                input.Description,
 		Status:                     StatusActive,
@@ -971,18 +1130,28 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 	}
 
 	s.invalidateCache()
-	created, err := s.repo.GetByID(ctx, channel.ID)
+	created, err := s.GetByID(ctx, channel.ID)
 	if err != nil {
 		return nil, err
 	}
-	created.normalizeBillingModelSource()
 	return created, nil
 }
 
 // GetByID 获取渠道详情。返回前统一把空 BillingModelSource 回填为 ChannelMapped，
 // 让所有 handler 无需重复处理历史空值。
 func (s *ChannelService) GetByID(ctx context.Context, id int64) (*Channel, error) {
-	ch, err := s.repo.GetByID(ctx, id)
+	var (
+		ch  *Channel
+		err error
+	)
+	if scoped := s.scopedRepo(); scoped != nil {
+		ch, err = scoped.GetByIDForScope(ctx, id, nil)
+	} else {
+		ch, err = s.repo.GetByID(ctx, id)
+		if err == nil && ch != nil && ch.SubsiteID != nil {
+			return nil, ErrChannelNotFound
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -992,12 +1161,15 @@ func (s *ChannelService) GetByID(ctx context.Context, id int64) (*Channel, error
 
 // Update 更新渠道
 func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChannelInput) (*Channel, error) {
-	channel, err := s.repo.GetByID(ctx, id)
+	channel, err := s.GetByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, ErrChannelNotFound) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("get channel: %w", err)
 	}
 
-	if err := s.applyUpdateInput(ctx, channel, input); err != nil {
+	if err := s.applyUpdateInputForScope(ctx, channel, input, nil); err != nil {
 		return nil, err
 	}
 
@@ -1017,18 +1189,25 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	s.invalidateCache()
 	s.invalidateAuthCacheForGroups(ctx, oldGroupIDs, channel.GroupIDs)
 
-	updated, err := s.repo.GetByID(ctx, id)
+	updated, err := s.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	updated.normalizeBillingModelSource()
 	return updated, nil
 }
 
-// applyUpdateInput 将更新请求的字段应用到渠道实体上。
-func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel, input *UpdateChannelInput) error {
+// applyUpdateInputForScope 将更新请求的字段应用到渠道实体上，并按租户作用域校验名称唯一性。
+func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *Channel, input *UpdateChannelInput, subsiteID *int64) error {
 	if input.Name != "" && input.Name != channel.Name {
-		exists, err := s.repo.ExistsByNameExcluding(ctx, input.Name, channel.ID)
+		var (
+			exists bool
+			err    error
+		)
+		if scoped := s.scopedRepo(); scoped != nil {
+			exists, err = scoped.ExistsByNameInScope(ctx, subsiteID, input.Name, channel.ID)
+		} else {
+			exists, err = s.repo.ExistsByNameExcluding(ctx, input.Name, channel.ID)
+		}
 		if err != nil {
 			return fmt.Errorf("check channel exists: %w", err)
 		}
@@ -1050,9 +1229,6 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 		channel.Features = *input.Features
 	}
 	if input.GroupIDs != nil {
-		if err := s.checkGroupConflicts(ctx, channel.ID, *input.GroupIDs); err != nil {
-			return err
-		}
 		channel.GroupIDs = *input.GroupIDs
 	}
 	if input.ModelPricing != nil {
@@ -1064,7 +1240,7 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 	if input.BillingModelSource != "" {
 		channel.BillingModelSource = input.BillingModelSource
 	}
-	if input.FeaturesConfig != nil {
+	if input.FeaturesConfig != nil && subsiteID == nil {
 		channel.FeaturesConfig = input.FeaturesConfig
 	}
 	if input.ApplyPricingToAccountStats != nil {
@@ -1072,6 +1248,17 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 	}
 	if input.AccountStatsPricingRules != nil {
 		channel.AccountStatsPricingRules = *input.AccountStatsPricingRules
+	}
+	// Validate tenant ownership BEFORE checking group conflicts in other channels so
+	// cross-tenant group IDs always fail with ErrSubsiteSelfOperatedIsolation (403)
+	// rather than leaking cross-tenant binding state via ErrGroupAlreadyInChannel (409).
+	if err := s.validateChannelTenantBindings(ctx, subsiteID, channel.GroupIDs, channel.AccountStatsPricingRules); err != nil {
+		return err
+	}
+	if input.GroupIDs != nil {
+		if err := s.checkGroupConflicts(ctx, channel.ID, channel.GroupIDs); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1123,13 +1310,25 @@ func (s *ChannelService) invalidateAuthCacheForGroups(ctx context.Context, group
 
 // Delete 删除渠道
 func (s *ChannelService) Delete(ctx context.Context, id int64) error {
+	scoped := s.scopedRepo()
+	if scoped != nil {
+		if _, err := scoped.GetByIDForScope(ctx, id, nil); err != nil {
+			return err
+		}
+	}
 	groupIDs, err := s.repo.GetGroupIDs(ctx, id)
 	if err != nil {
 		slog.Warn("failed to get group IDs before delete", "channel_id", id, "error", err)
 	}
 
-	if err := s.repo.Delete(ctx, id); err != nil {
-		return fmt.Errorf("delete channel: %w", err)
+	if scoped != nil {
+		if err := scoped.DeleteForScope(ctx, id, nil); err != nil {
+			return fmt.Errorf("delete channel: %w", err)
+		}
+	} else {
+		if err := s.repo.Delete(ctx, id); err != nil {
+			return fmt.Errorf("delete channel: %w", err)
+		}
 	}
 
 	s.invalidateCache()
@@ -1140,7 +1339,16 @@ func (s *ChannelService) Delete(ctx context.Context, id int64) error {
 
 // List 获取渠道列表
 func (s *ChannelService) List(ctx context.Context, params pagination.PaginationParams, status, search string) ([]Channel, *pagination.PaginationResult, error) {
-	channels, res, err := s.repo.List(ctx, params, status, search)
+	var (
+		channels []Channel
+		res      *pagination.PaginationResult
+		err      error
+	)
+	if scoped := s.scopedRepo(); scoped != nil {
+		channels, res, err = scoped.ListByScope(ctx, nil, params, status, search)
+	} else {
+		channels, res, err = s.repo.List(ctx, params, status, search)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1148,6 +1356,172 @@ func (s *ChannelService) List(ctx context.Context, params pagination.PaginationP
 		channels[i].normalizeBillingModelSource()
 	}
 	return channels, res, nil
+}
+
+// --- Subsite Self-Operated Channel CRUD ---
+
+func (s *ChannelService) ListForSubsite(
+	ctx context.Context,
+	subsiteID int64,
+	params pagination.PaginationParams,
+	status, search string,
+) ([]Channel, *pagination.PaginationResult, error) {
+	if subsiteID <= 0 {
+		return nil, nil, ErrSubsiteSelfOperatedIsolation
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	channels, res, err := scoped.ListByScope(ctx, &subID, params, status, search)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range channels {
+		channels[i].normalizeBillingModelSource()
+	}
+	return channels, res, nil
+}
+
+func (s *ChannelService) GetByIDForSubsite(ctx context.Context, subsiteID, id int64) (*Channel, error) {
+	if subsiteID <= 0 || id <= 0 {
+		return nil, ErrChannelNotFound
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	ch, err := scoped.GetByIDForScope(ctx, id, &subID)
+	if err != nil {
+		return nil, err
+	}
+	ch.normalizeBillingModelSource()
+	return ch, nil
+}
+
+func (s *ChannelService) CreateForSubsite(ctx context.Context, subsiteID int64, input *CreateChannelInput) (*Channel, error) {
+	if subsiteID <= 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
+	}
+	if input == nil {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "channel input is required")
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	exists, err := scoped.ExistsByNameInScope(ctx, &subID, input.Name, 0)
+	if err != nil {
+		return nil, fmt.Errorf("check channel exists: %w", err)
+	}
+	if exists {
+		return nil, ErrChannelExists
+	}
+
+	if err := s.validateChannelTenantBindings(ctx, &subID, input.GroupIDs, input.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+	if err := s.checkGroupConflicts(ctx, 0, input.GroupIDs); err != nil {
+		return nil, err
+	}
+
+	channel := &Channel{
+		SubsiteID:                  &subID,
+		Name:                       input.Name,
+		Description:                input.Description,
+		Status:                     StatusActive,
+		BillingModelSource:         input.BillingModelSource,
+		RestrictModels:             input.RestrictModels,
+		GroupIDs:                   input.GroupIDs,
+		ModelPricing:               input.ModelPricing,
+		ModelMapping:               input.ModelMapping,
+		Features:                   input.Features,
+		FeaturesConfig:             nil,
+		ApplyPricingToAccountStats: input.ApplyPricingToAccountStats,
+		AccountStatsPricingRules:   input.AccountStatsPricingRules,
+	}
+	channel.normalizeBillingModelSource()
+
+	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+
+	if err := s.repo.Create(ctx, channel); err != nil {
+		return nil, fmt.Errorf("create subsite channel: %w", err)
+	}
+
+	s.invalidateCache()
+	s.invalidateAuthCacheForGroups(ctx, channel.GroupIDs)
+	return s.GetByIDForSubsite(ctx, subID, channel.ID)
+}
+
+func (s *ChannelService) UpdateForSubsite(ctx context.Context, subsiteID, id int64, input *UpdateChannelInput) (*Channel, error) {
+	if subsiteID <= 0 || id <= 0 {
+		return nil, ErrChannelNotFound
+	}
+	if input == nil {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "channel input is required")
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	channel, err := scoped.GetByIDForScope(ctx, id, &subID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.applyUpdateInputForScope(ctx, channel, input, &subID); err != nil {
+		return nil, err
+	}
+	channel.SubsiteID = &subID
+	channel.FeaturesConfig = nil
+
+	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+
+	oldGroupIDs := s.getOldGroupIDs(ctx, id)
+
+	if err := s.repo.Update(ctx, channel); err != nil {
+		return nil, fmt.Errorf("update subsite channel: %w", err)
+	}
+
+	s.invalidateCache()
+	s.invalidateAuthCacheForGroups(ctx, oldGroupIDs, channel.GroupIDs)
+
+	return s.GetByIDForSubsite(ctx, subID, id)
+}
+
+func (s *ChannelService) DeleteForSubsite(ctx context.Context, subsiteID, id int64) error {
+	if subsiteID <= 0 || id <= 0 {
+		return ErrChannelNotFound
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return ErrServiceUnavailable
+	}
+	subID := subsiteID
+	if _, err := scoped.GetByIDForScope(ctx, id, &subID); err != nil {
+		return err
+	}
+	groupIDs := s.getOldGroupIDs(ctx, id)
+	if err := scoped.DeleteForScope(ctx, id, &subID); err != nil {
+		return fmt.Errorf("delete subsite channel: %w", err)
+	}
+	s.invalidateCache()
+	s.invalidateAuthCacheForGroups(ctx, groupIDs)
+	return nil
 }
 
 // modelEntry 表示一个模型模式条目（用于冲突检测）
@@ -1257,6 +1631,7 @@ func detectConflicts(entries []modelEntry, platform, errCode, label string) erro
 
 // CreateChannelInput 创建渠道输入
 type CreateChannelInput struct {
+	SubsiteID                  *int64
 	Name                       string
 	Description                string
 	GroupIDs                   []int64

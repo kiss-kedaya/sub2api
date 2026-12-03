@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import DataTable from '@/components/common/DataTable.vue'
 import SubsiteAffiliatePanel from '../SubsiteAffiliatePanel.vue'
 
 const {
@@ -8,6 +9,7 @@ const {
   listAffiliateUserRates,
   setUserAffiliateRate,
   deleteUserAffiliateRate,
+  batchUpdateAffiliateUserRates,
   showSuccess,
   showError,
   fetchPublicSettings,
@@ -17,6 +19,7 @@ const {
   listAffiliateUserRates: vi.fn(),
   setUserAffiliateRate: vi.fn(),
   deleteUserAffiliateRate: vi.fn(),
+  batchUpdateAffiliateUserRates: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
   fetchPublicSettings: vi.fn(),
@@ -29,6 +32,7 @@ vi.mock('@/api/subsiteAdmin', () => ({
     listAffiliateUserRates,
     setUserAffiliateRate,
     deleteUserAffiliateRate,
+    batchUpdateAffiliateUserRates,
   },
 }))
 
@@ -37,6 +41,20 @@ vi.mock('@/stores', () => ({
     showSuccess,
     showError,
     fetchPublicSettings,
+  }),
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess,
+    showError,
+    fetchPublicSettings,
+  }),
+}))
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copyToClipboard: vi.fn(),
   }),
 }))
 
@@ -225,5 +243,52 @@ describe('SubsiteAffiliatePanel', () => {
     expect(wrapper2.find('[data-testid="affiliate-debt-block-alert"]').exists()).toBe(false)
     expect(wrapper2.find('[data-testid="affiliate-liquidity-warning"]').exists()).toBe(true)
     wrapper2.unmount()
+  })
+
+  it('rejects empty batch rate input without converting to 0 while allowing explicit 0%', async () => {
+    batchUpdateAffiliateUserRates.mockResolvedValueOnce({
+      total: 2,
+      success_count: 2,
+      failed_count: 0,
+      success_ids: [1001, 1002],
+      failed_ids: [],
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    wrapper.findComponent(DataTable).vm.$emit('update:selectedKeys', [1001, 1002])
+    await flushPromises()
+
+    await wrapper.get('[data-testid="affiliate-batch-set-rate-btn"]').trigger('click')
+    await flushPromises()
+
+    // Empty input must fail validation instead of converting '' to 0
+    await wrapper.get('#subsite-affiliate-batch-rate-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('subsiteAdmin.affiliate.invalidRate')
+    expect(batchUpdateAffiliateUserRates).not.toHaveBeenCalled()
+
+    // Whitespace-only input must also fail validation
+    showError.mockClear()
+    await wrapper.get('[data-testid="affiliate-batch-rate-input"]').setValue('   ')
+    await wrapper.get('#subsite-affiliate-batch-rate-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).toHaveBeenCalledWith('subsiteAdmin.affiliate.invalidRate')
+    expect(batchUpdateAffiliateUserRates).not.toHaveBeenCalled()
+
+    // Explicit '0' remains valid and submits rate_percent: 0
+    showError.mockClear()
+    await wrapper.get('[data-testid="affiliate-batch-rate-input"]').setValue('0')
+    await wrapper.get('#subsite-affiliate-batch-rate-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(batchUpdateAffiliateUserRates).toHaveBeenCalledWith({
+      user_ids: [1001, 1002],
+      action: 'set',
+      rate_percent: 0,
+    })
+    wrapper.unmount()
   })
 })

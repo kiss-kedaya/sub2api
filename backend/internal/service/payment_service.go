@@ -134,6 +134,9 @@ type RefundPlan struct {
 	InstallmentID            string
 	PendingAuditID           int64
 	RequirePendingAuditMatch bool
+	ActiveRequestAuditID     int64
+	ExpectedRequestAuditID   int64
+	RequireRequestAuditMatch bool
 	ConsumedRollbackMarker   string
 	RetainedBalanceDeducted  float64
 	RetainedSubDaysDeducted  int

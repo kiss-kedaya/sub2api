@@ -19,11 +19,52 @@ import (
 
 // SubsiteAdminHandler serves the Subsite Owner Console (`/api/v1/subsite-admin/*`).
 type SubsiteAdminHandler struct {
-	consoleSvc *service.SubsiteConsoleService
+	consoleSvc          *service.SubsiteConsoleService
+	usageSvc            *service.UsageService
+	channelSvc          *service.ChannelService
+	billingSvc          *service.BillingService
+	pricingSvc          *service.PricingService
+	channelMonitorV2Svc *service.ChannelMonitorV2Service
+	settingSvc          *service.SettingService
 }
 
 func NewSubsiteAdminHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteAdminHandler {
 	return &SubsiteAdminHandler{consoleSvc: consoleSvc}
+}
+
+func (h *SubsiteAdminHandler) SetUsageService(svc *service.UsageService) {
+	if h != nil {
+		h.usageSvc = svc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetChannelDeps(
+	channelSvc *service.ChannelService,
+	billingSvc *service.BillingService,
+	pricingSvc *service.PricingService,
+) {
+	if h != nil {
+		h.channelSvc = channelSvc
+		h.billingSvc = billingSvc
+		h.pricingSvc = pricingSvc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetChannelMonitorV2Deps(
+	channelMonitorV2Svc *service.ChannelMonitorV2Service,
+	settingSvc *service.SettingService,
+) {
+	if h != nil {
+		h.channelMonitorV2Svc = channelMonitorV2Svc
+		h.settingSvc = settingSvc
+	}
+}
+
+func (h *SubsiteAdminHandler) SettingService() *service.SettingService {
+	if h == nil {
+		return nil
+	}
+	return h.settingSvc
 }
 
 // --- DTOs matching frontend/src/api/subsiteAdmin.ts 100% ---
@@ -173,19 +214,22 @@ type subsiteAnnouncementDTO struct {
 }
 
 type subsiteUserDTO struct {
-	ID             int64             `json:"id"`
-	Email          string            `json:"email"`
-	Username       string            `json:"username"`
-	Status         string            `json:"status"`
-	Balance        float64           `json:"balance"`
-	TotalSpent     float64           `json:"total_spent"`
-	TotalRecharged float64           `json:"total_recharged"`
-	TotalRequests  int64             `json:"total_requests"`
-	AllowedGroups  []int64           `json:"allowed_groups"`
-	GroupRates     map[int64]float64 `json:"group_rates,omitempty"`
-	APIKeysCount   int64             `json:"api_keys_count"`
-	LastActiveAt   *time.Time        `json:"last_active_at,omitempty"`
-	CreatedAt      time.Time         `json:"created_at"`
+	ID                 int64             `json:"id"`
+	Email              string            `json:"email"`
+	Username           string            `json:"username"`
+	Status             string            `json:"status"`
+	Balance            float64           `json:"balance"`
+	BonusBalance       float64           `json:"bonus_balance"`
+	OwnerNetFunded     float64           `json:"owner_net_funded"`
+	MaxBalanceClawback float64           `json:"max_balance_clawback"`
+	TotalSpent         float64           `json:"total_spent"`
+	TotalRecharged     float64           `json:"total_recharged"`
+	TotalRequests      int64             `json:"total_requests"`
+	AllowedGroups      []int64           `json:"allowed_groups"`
+	GroupRates         map[int64]float64 `json:"group_rates,omitempty"`
+	APIKeysCount       int64             `json:"api_keys_count"`
+	LastActiveAt       *time.Time        `json:"last_active_at,omitempty"`
+	CreatedAt          time.Time         `json:"created_at"`
 }
 
 type subsiteUserAPIKeyDTO struct {
@@ -203,17 +247,40 @@ type subsiteUserAPIKeyDTO struct {
 }
 
 type subsiteOrderDTO struct {
-	ID          int64      `json:"id"`
-	OutTradeNo  string     `json:"out_trade_no"`
-	UserID      int64      `json:"user_id"`
-	UserEmail   string     `json:"user_email"`
-	Amount      float64    `json:"amount"`
-	PayAmount   float64    `json:"pay_amount"`
-	Currency    string     `json:"currency"`
-	PaymentType string     `json:"payment_type"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"created_at"`
-	PaidAt      *time.Time `json:"paid_at,omitempty"`
+	ID                        int64      `json:"id"`
+	OutTradeNo                string     `json:"out_trade_no"`
+	UserID                    int64      `json:"user_id"`
+	UserEmail                 string     `json:"user_email"`
+	UserName                  string     `json:"user_name,omitempty"`
+	OrderType                 string     `json:"order_type"`
+	PaymentType               string     `json:"payment_type"`
+	Currency                  string     `json:"currency"`
+	Amount                    float64    `json:"amount"`
+	PayAmount                 float64    `json:"pay_amount"`
+	FeeRate                   float64    `json:"fee_rate"`
+	Status                    string     `json:"status"`
+	RefundAmount              float64    `json:"refund_amount"`
+	SettledRefundAmount       float64    `json:"settled_refund_amount"`
+	RefundDecision            string     `json:"refund_decision,omitempty"`
+	RefundRejectedAt          *time.Time `json:"refund_rejected_at,omitempty"`
+	RefundRejectReason        *string    `json:"refund_reject_reason,omitempty"`
+	ActiveRequestAuditID      int64      `json:"active_refund_request_audit_id,omitempty"`
+	RefundReason              *string    `json:"refund_reason,omitempty"`
+	RefundAt                  *time.Time `json:"refund_at,omitempty"`
+	ForceRefund               bool       `json:"force_refund,omitempty"`
+	RefundRequestedAt         *time.Time `json:"refund_requested_at,omitempty"`
+	RefundRequestReason       *string    `json:"refund_request_reason,omitempty"`
+	RefundRequestedBy         *string    `json:"refund_requested_by,omitempty"`
+	PlanID                    *int64     `json:"plan_id,omitempty"`
+	SubscriptionGroupID       *int64     `json:"subscription_group_id,omitempty"`
+	SubscriptionDays          *int       `json:"subscription_days,omitempty"`
+	ExpiresAt                 time.Time  `json:"expires_at"`
+	PaidAt                    *time.Time `json:"paid_at,omitempty"`
+	CompletedAt               *time.Time `json:"completed_at,omitempty"`
+	FailedAt                  *time.Time `json:"failed_at,omitempty"`
+	FailedReason              *string    `json:"failed_reason,omitempty"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	SubsiteCommissionReversed float64    `json:"subsite_commission_reversed"`
 }
 
 type subsiteCommissionLedgerDTO struct {
@@ -391,19 +458,22 @@ func toSubsiteUserDTO(u service.SubsiteUserSummary) subsiteUserDTO {
 		}
 	}
 	return subsiteUserDTO{
-		ID:             u.ID,
-		Email:          u.Email,
-		Username:       u.Username,
-		Status:         u.Status,
-		Balance:        u.Balance,
-		TotalSpent:     u.TotalSpent,
-		TotalRecharged: u.TotalRecharged,
-		TotalRequests:  u.TotalRequests,
-		AllowedGroups:  allowed,
-		GroupRates:     u.GroupRates,
-		APIKeysCount:   u.APIKeysCount,
-		LastActiveAt:   u.LastActiveAt,
-		CreatedAt:      u.CreatedAt,
+		ID:                 u.ID,
+		Email:              u.Email,
+		Username:           u.Username,
+		Status:             u.Status,
+		Balance:            u.Balance,
+		BonusBalance:       u.BonusBalance,
+		OwnerNetFunded:     u.OwnerNetFunded,
+		MaxBalanceClawback: u.MaxBalanceClawback,
+		TotalSpent:         u.TotalSpent,
+		TotalRecharged:     u.TotalRecharged,
+		TotalRequests:      u.TotalRequests,
+		AllowedGroups:      allowed,
+		GroupRates:         u.GroupRates,
+		APIKeysCount:       u.APIKeysCount,
+		LastActiveAt:       u.LastActiveAt,
+		CreatedAt:          u.CreatedAt,
 	}
 }
 
@@ -1384,6 +1454,49 @@ func (h *SubsiteAdminHandler) DisableUserAPIKey(c *gin.Context) {
 
 // --- 6. Orders, Commission Ledger & Wallet Transfers ---
 
+func toSubsiteOrderDTO(o service.SubsitePaymentOrderSummary) subsiteOrderDTO {
+	currency := o.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+	return subsiteOrderDTO{
+		ID:                        o.ID,
+		OutTradeNo:                o.OutTradeNo,
+		UserID:                    o.UserID,
+		UserEmail:                 o.UserEmail,
+		UserName:                  o.UserName,
+		OrderType:                 o.OrderType,
+		PaymentType:               o.PaymentType,
+		Currency:                  currency,
+		Amount:                    o.Amount,
+		PayAmount:                 o.PayAmount,
+		FeeRate:                   o.FeeRate,
+		Status:                    o.Status,
+		RefundAmount:              o.RefundAmount,
+		SettledRefundAmount:       o.SettledRefundAmount,
+		RefundDecision:            o.RefundDecision,
+		RefundRejectedAt:          o.RefundRejectedAt,
+		RefundRejectReason:        o.RefundRejectReason,
+		ActiveRequestAuditID:      o.ActiveRequestAuditID,
+		RefundReason:              o.RefundReason,
+		RefundAt:                  o.RefundAt,
+		ForceRefund:               o.ForceRefund,
+		RefundRequestedAt:         o.RefundRequestedAt,
+		RefundRequestReason:       o.RefundRequestReason,
+		RefundRequestedBy:         o.RefundRequestedBy,
+		PlanID:                    o.PlanID,
+		SubscriptionGroupID:       o.SubscriptionGroupID,
+		SubscriptionDays:          o.SubscriptionDays,
+		ExpiresAt:                 o.ExpiresAt,
+		PaidAt:                    o.PaidAt,
+		CompletedAt:               o.CompletedAt,
+		FailedAt:                  o.FailedAt,
+		FailedReason:              service.SanitizeSubsiteOrderFailedReason(o.Status, o.FailedReason),
+		CreatedAt:                 o.CreatedAt,
+		SubsiteCommissionReversed: o.SubsiteCommissionReversed,
+	}
+}
+
 // ListOrders GET /api/v1/subsite-admin/orders
 func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 	subsite, _, ok := h.requireSubsite(c)
@@ -1391,9 +1504,53 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
-	items, pageRes, err := h.consoleSvc.SubsiteService().Repository().ListSubsitePaymentOrders(c.Request.Context(), subsite.ID, service.SubsiteOrderFilter{
+	var userID *int64
+	if rawUID := strings.TrimSpace(c.Query("user_id")); rawUID != "" {
+		parsedUID, err := strconv.ParseInt(rawUID, 10, 64)
+		if err != nil || parsedUID <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid user_id", "INVALID_REQUEST", nil)
+			return
+		}
+		userID = &parsedUID
+	}
+	search := strings.TrimSpace(c.Query("search"))
+	if search == "" {
+		search = strings.TrimSpace(c.Query("keyword"))
+	}
+	if searchRunes := []rune(search); len(searchRunes) > 128 {
+		search = string(searchRunes[:128])
+	}
+	userTZ := strings.TrimSpace(c.Query("timezone"))
+	var startTime, endTime *time.Time
+	if raw := strings.TrimSpace(c.Query("start_date")); raw != "" {
+		t, err := parseSubsiteUsageDateBoundary(raw, userTZ, false)
+		if err != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid start_date format", "INVALID_DATE_RANGE", nil)
+			return
+		}
+		startTime = &t
+	}
+	if raw := strings.TrimSpace(c.Query("end_date")); raw != "" {
+		t, err := parseSubsiteUsageDateBoundary(raw, userTZ, true)
+		if err != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid end_date format", "INVALID_DATE_RANGE", nil)
+			return
+		}
+		endTime = &t
+	}
+	if startTime != nil && endTime != nil && !startTime.Before(*endTime) {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "start_date must not be after end_date", "INVALID_DATE_RANGE", nil)
+		return
+	}
+
+	items, pageRes, err := h.consoleSvc.ListOwnerPaymentOrders(c.Request.Context(), subsite, service.SubsiteOrderFilter{
 		Status:           strings.TrimSpace(c.Query("status")),
-		Search:           strings.TrimSpace(c.Query("search")),
+		PaymentType:      strings.TrimSpace(c.Query("payment_type")),
+		OrderType:        strings.TrimSpace(c.Query("order_type")),
+		UserID:           userID,
+		Search:           search,
+		StartTime:        startTime,
+		EndTime:          endTime,
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
 	})
 	if err != nil {
@@ -1402,29 +1559,130 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 	}
 	out := make([]subsiteOrderDTO, 0, len(items))
 	for _, o := range items {
-		currency := o.Currency
-		if currency == "" {
-			currency = "USD"
-		}
-		out = append(out, subsiteOrderDTO{
-			ID:          o.ID,
-			OutTradeNo:  o.OutTradeNo,
-			UserID:      o.UserID,
-			UserEmail:   o.UserEmail,
-			Amount:      o.Amount,
-			PayAmount:   o.PayAmount,
-			Currency:    currency,
-			PaymentType: o.PaymentType,
-			Status:      o.Status,
-			CreatedAt:   o.CreatedAt,
-			PaidAt:      o.PaidAt,
-		})
+		out = append(out, toSubsiteOrderDTO(o))
 	}
 	var total int64
 	if pageRes != nil {
 		total = pageRes.Total
 	}
 	response.Paginated(c, out, total, page, pageSize)
+}
+
+// GetOrderDetail GET /api/v1/subsite-admin/orders/:id
+func (h *SubsiteAdminHandler) GetOrderDetail(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	orderID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	detail, err := h.consoleSvc.GetOwnerPaymentOrderDetail(c.Request.Context(), subsite, orderID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"order":        toSubsiteOrderDTO(detail.Order),
+		"user_balance": detail.UserBalance,
+		"auditLogs":    detail.AuditLogs,
+	})
+}
+
+// SubmitOrderRefundRequest POST /api/v1/subsite-admin/orders/:id/refund-request
+func (h *SubsiteAdminHandler) SubmitOrderRefundRequest(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	orderID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteOrderRefundRequestInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.SubmitOwnerOrderRefundRequest(c.Request.Context(), subsite, actorID, orderID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"order":             toSubsiteOrderDTO(res.Order),
+		"idempotent_replay": res.IdempotentReplay,
+	})
+}
+
+// GetUserClawbackPreview GET /api/v1/subsite-admin/users/:id/clawback-preview
+func (h *SubsiteAdminHandler) GetUserClawbackPreview(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	preview, err := h.consoleSvc.GetOwnerUserClawbackPreview(c.Request.Context(), subsite, userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, preview)
+}
+
+// ClawbackUserBonus POST /api/v1/subsite-admin/users/:id/bonus-clawback
+func (h *SubsiteAdminHandler) ClawbackUserBonus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteBonusClawbackInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.ClawbackUserBonus(c.Request.Context(), subsite, actorID, userID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
+}
+
+// ClawbackUserBalance POST /api/v1/subsite-admin/users/:id/balance-clawback
+func (h *SubsiteAdminHandler) ClawbackUserBalance(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteBalanceClawbackInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.ClawbackUserBalance(c.Request.Context(), subsite, actorID, userID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
 
 // ListCommissionLedger GET /api/v1/subsite-admin/commission-ledger

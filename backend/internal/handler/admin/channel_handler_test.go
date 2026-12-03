@@ -689,3 +689,31 @@ func TestSyncPricingModels_ModelsDevCatalogReturnsAllPlatforms(t *testing.T) {
 		require.Equal(t, wantModels, body.Data.Models, "platform=%s", platform)
 	}
 }
+
+func TestPricingRequestToService_PreservesUltrafastMultiplierWhenAllowed(t *testing.T) {
+	reqs := []channelModelPricingRequest{
+		{
+			Platform:                     "openai",
+			Models:                       []string{"gpt-6.2-astra"},
+			BillingMode:                  "token",
+			FastMultiplier:               float64Ptr(1.5),
+			FlexMultiplier:               float64Ptr(0.5),
+			UltrafastMultiplier:          float64Ptr(4.5),
+			MaxReasoningEffortMultiplier: float64Ptr(2.0),
+		},
+	}
+
+	allowed := pricingRequestToService(reqs, true)
+	require.Len(t, allowed, 1)
+	require.Equal(t, float64Ptr(1.5), allowed[0].FastMultiplier)
+	require.Equal(t, float64Ptr(0.5), allowed[0].FlexMultiplier)
+	require.Equal(t, float64Ptr(4.5), allowed[0].UltrafastMultiplier)
+	require.Equal(t, float64Ptr(2.0), allowed[0].MaxReasoningEffortMultiplier)
+
+	disallowed := pricingRequestToService(reqs, false)
+	require.Len(t, disallowed, 1)
+	require.Nil(t, disallowed[0].FastMultiplier)
+	require.Nil(t, disallowed[0].FlexMultiplier)
+	require.Nil(t, disallowed[0].UltrafastMultiplier)
+	require.Nil(t, disallowed[0].MaxReasoningEffortMultiplier)
+}

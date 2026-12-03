@@ -85,6 +85,12 @@ type AnnouncementRepository interface {
 	ListActiveForScope(ctx context.Context, now time.Time, scope AnnouncementActiveScope) ([]Announcement, error)
 }
 
+// SubsiteBatchAnnouncementRepository atomically executes batch mutations on subsite-owned announcements.
+type SubsiteBatchAnnouncementRepository interface {
+	BatchUpdateStatusForSubsite(ctx context.Context, subsiteID, actorID int64, ids []int64, status string) ([]int64, error)
+	BatchDeleteForSubsite(ctx context.Context, subsiteID int64, ids []int64) ([]int64, error)
+}
+
 type AnnouncementReadRepository interface {
 	MarkRead(ctx context.Context, announcementID, userID int64, readAt time.Time) error
 	GetReadMapByUser(ctx context.Context, userID int64, announcementIDs []int64) (map[int64]time.Time, error)

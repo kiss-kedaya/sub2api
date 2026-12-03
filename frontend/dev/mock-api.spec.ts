@@ -155,12 +155,38 @@ describe('local demo API contracts', () => {
     expect(api.handle('GET', '/api/v1/admin/users/910002', query())).toMatchObject({ id: 910002, notes: expect.stringContaining('本地预览') })
     expect(api.handle('GET', '/api/v1/admin/users/910002/api-keys', query())).toMatchObject({ items: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/admin/accounts/920001', query())).toMatchObject({ id: 920001, groups: expect.any(Array) })
+    const adminOrderDetail = api.handle('GET', '/api/v1/admin/payment/orders/51000', query()) as {
+      order: PaymentOrder
+      auditLogs: Array<{ action: string; detail: string; operator: string }>
+    }
+    expect(adminOrderDetail).toMatchObject({
+      order: { id: 51000, status: 'REFUND_REQUESTED', refund_amount: 10 },
+      auditLogs: expect.arrayContaining([
+        expect.objectContaining({
+          action: 'REFUND_REQUESTED',
+          operator: 'subsite_owner:101',
+        }),
+      ]),
+    })
+    const refundRequestedAudit = adminOrderDetail.auditLogs.find(log => log.action === 'REFUND_REQUESTED')
+    expect(refundRequestedAudit).toBeDefined()
+    expect(JSON.parse(refundRequestedAudit!.detail)).toMatchObject({
+      requestedAmount: 10,
+    })
+    expect(() => api.handle('GET', '/api/v1/payment/orders/51000', query())).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+    expect(api.handle('GET', '/api/v1/payment/orders/51005', query())).toMatchObject({
+      id: 51005,
+      user_id: api.user.id,
+    })
     for (const [method, path] of [
       ['POST', '/api/v1/admin/users/910002/balance'],
       ['DELETE', '/api/v1/admin/users/910002'],
       ['PUT', '/api/v1/admin/groups/1'],
       ['POST', '/api/v1/admin/accounts/batch-delete'],
       ['POST', '/api/v1/admin/payment/orders/1/refund'],
+      ['POST', '/api/v1/admin/payment/orders/1/refund/reject'],
     ]) expect(() => api.handle(method, path, query(), {})).toThrow('演示不支持')
   })
 
@@ -1130,5 +1156,393 @@ describe('local custom usage fixtures', () => {
       status: 'disabled',
       reason: 'QA audit',
     })).toMatchObject({ status: 'disabled' })
+
+    const grpDetail = api.handle('GET', `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}`, query()) as {
+      bound_accounts: Array<{ account_id: number; rate_multiplier: number }>
+    }
+    expect(grpDetail.bound_accounts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ account_id: createdAcc.id, rate_multiplier: 1 })]),
+    )
+
+    const dupAcc = api.handle('POST', `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/duplicate`, query()) as {
+      id: number
+      status: string
+      schedulable: boolean
+      group_ids: number[]
+    }
+    expect(dupAcc.id).toBeGreaterThan(createdAcc.id)
+    expect(dupAcc.status).toBe('active')
+    expect(dupAcc.schedulable).toBe(false)
+    expect(dupAcc.group_ids).toEqual([createdGrp.id])
+
+    const idempotentAccFirst = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-acc-copy-1' },
+    ) as { id: number }
+    const idempotentAccSecond = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-acc-copy-1' },
+    ) as { id: number }
+    expect(idempotentAccSecond.id).toBe(idempotentAccFirst.id)
+
+    const idempotentGrpFirst = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-grp-copy-1' },
+    ) as { id: number; status: string }
+    const idempotentGrpSecond = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-grp-copy-1' },
+    ) as { id: number }
+    expect(idempotentGrpFirst.status).toBe('disabled')
+    expect(idempotentGrpSecond.id).toBe(idempotentGrpFirst.id)
+
+    const seededAccounts = api.handle('GET', '/api/v1/subsite-admin/self-operated/accounts', query()) as {
+      items: Array<{ id: number; extra?: { upstream_billing_rate_sync_enabled?: boolean } }>
+    }
+    expect(seededAccounts.items.find((a) => a.id === 9101)?.extra?.upstream_billing_rate_sync_enabled).toBe(true)
+
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/batch', query(), {
+      ids: [dupAcc.id],
+      action: 'enable',
+    })).toMatchObject({ success_count: 1, failed_count: 0, success_ids: [dupAcc.id] })
+
+    const usagePage = api.handle('GET', '/api/v1/subsite-admin/usage', query()) as { items: unknown[]; total: number }
+    expect(usagePage.total).toBeGreaterThan(0)
+    const compactionUsage = api.handle('GET', '/api/v1/subsite-admin/usage', query('native_compaction_v2=true&billing_type=1')) as {
+      items: Array<{ id: number; native_compaction_v2?: boolean; billing_type?: number }>
+      total: number
+    }
+    expect(compactionUsage.total).toBe(1)
+    expect(compactionUsage.items[0]).toMatchObject({ native_compaction_v2: true, billing_type: 1 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/users', query('q=sub-user-2'))).toEqual([
+      expect.objectContaining({ id: 910002, email: 'sub-user-2@example.test', deleted: false }),
+    ])
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/api-keys', query('q=开发'))).toEqual([
+      expect.objectContaining({ id: 402, user_id: 910002 }),
+    ])
+    expect(api.handle('POST', '/api/v1/subsite-admin/announcements/batch', query(), {
+      ids: [301],
+      action: 'status',
+      status: 'archived',
+    })).toMatchObject({ success_count: 1, failed_count: 0, success_ids: [301] })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/announcements/batch', query(), {
+        ids: [301],
+        action: 'status',
+        status: 'disabled',
+      }),
+    ).toThrow('announcement status is invalid')
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/stats', query())).toMatchObject({
+      total_requests: usagePage.total,
+      total_account_cost: 0,
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/groups', query())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: createdGrp.id })]),
+    )
+    const csv = api.exportSubsiteUsageCsv(query())
+    expect(csv.startsWith('\ufeffid,created_at,user_email')).toBe(true)
+
+    // R4 self-operated models, billing probe & anomaly override mocks
+    expect(api.handle('GET', `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/models`, query())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'claude-sonnet-4-6' })]),
+    )
+    expect(api.handle('POST', `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/models/sync-upstream`, query())).toEqual({
+      models: expect.arrayContaining(['claude-sonnet-4-6']),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview', query(), {
+      platform: 'openai',
+      type: 'apikey',
+      api_key: 'test-key-must-not-leak',
+    })).toEqual({
+      models: expect.arrayContaining(['gpt-5']),
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview', query(), {
+        platform: 'openai',
+        type: 'apikey',
+        api_key: 'test-key-must-not-leak',
+        base_url: 'http://127.0.0.1:8080',
+      }),
+    ).toThrow('安全策略拦截')
+    const pagedRates = api.handle('GET', '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates', query('platform=anthropic&page=1&page_size=1')) as {
+      items: unknown[]
+      total: number
+      page: number
+      page_size: number
+    }
+    expect(pagedRates.items).toHaveLength(1)
+    expect(pagedRates.page).toBe(1)
+    expect(pagedRates.page_size).toBe(1)
+    expect(pagedRates.total).toBeGreaterThanOrEqual(2)
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates', query('platform=anthropic&search=异常倍率&page=1&page_size=10'))).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ account_id: 9103 })]),
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    expect(api.handle('PUT', '/api/v1/subsite-admin/self-operated/accounts/9101/upstream-billing-probe', query(), {
+      enabled: true,
+      rate_sync_enabled: true,
+    })).toEqual({
+      account_id: 9101,
+      enabled: true,
+      rate_sync_enabled: true,
+    })
+    expect(() =>
+      api.handle('PUT', '/api/v1/subsite-admin/self-operated/accounts/9101', query(), {
+        rate_multiplier: 2.5,
+      }),
+    ).toThrow('请先关闭后再手动修改倍率')
+    expect(
+      api.handle('PUT', '/api/v1/subsite-admin/self-operated/accounts/9101', query(), {
+        probe_enabled: true,
+        rate_sync_enabled: false,
+        rate_multiplier: 2.5,
+      }),
+    ).toMatchObject({
+      id: 9101,
+      rate_multiplier: 2.5,
+      extra: expect.objectContaining({
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+      }),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_override: true,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({
+        rate_sync_rejected_reason: expect.any(String),
+        synced_rate_multiplier: 1,
+      }),
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+        confirm_rate_anomaly: true,
+      }),
+    ).toThrow('预期倍率')
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 6.0,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({
+        rate_sync_rejected_reason: 'confirmed_rate_changed',
+        rate_sync_rejected_value: 8.5,
+        synced_rate_multiplier: 1,
+      }),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 8.5,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({ synced_rate_multiplier: 8.5 }),
+    })
+
+    // Non-canonical IPv4 / IPv6 / api_base_urls / custom_base_url SSRF rejection
+    for (const ssrfUrl of [
+      'http://127.1/v1',
+      'http://2130706433/v1',
+      'http://0xa9fea9fe/latest/meta-data/',
+      'http://0177.0.0.1/v1',
+      'http://[::1]:8080/v1',
+      'http://[::ffff:127.0.0.1]/v1',
+      'https://user:pass@api.anthropic.com',
+      'https://svc.internal/v1',
+      'http://127.0.0.1../v1',
+    ]) {
+      expect(() =>
+        api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts', query(), {
+          name: 'SSRF Test',
+          platform: 'openai',
+          type: 'apikey',
+          credentials: { api_base_urls: { default: ssrfUrl } },
+        }),
+      ).toThrow('安全策略拦截')
+    }
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview', query(), {
+        platform: 'openai',
+        type: 'apikey',
+        api_base_urls: { default: 'http://10.0.0.5:8080' },
+      }),
+    ).toThrow('安全策略拦截')
+
+    // R5 self-operated channels & scoped monitor-v2 mocks
+    const selfChannels = api.handle('GET', '/api/v1/subsite-admin/self-operated/channels', query()) as {
+      items: Array<{ id: number; features_config?: unknown; model_pricing: Array<{ time_pricing: unknown }> }>
+    }
+    expect(selfChannels.items).toHaveLength(1)
+    expect(selfChannels.items[0].features_config).toBeUndefined()
+    expect(selfChannels.items[0].model_pricing[0].time_pricing).toBeTruthy()
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channels/model-pricing', query('model=claude-sonnet-4-6'))).toMatchObject({
+      found: true,
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channels/pricing/sync-models', query('platform=anthropic'))).toMatchObject({
+      models: expect.arrayContaining(['claude-sonnet-4-6']),
+    })
+    const createdChannel = api.handle('POST', '/api/v1/subsite-admin/self-operated/channels', query(), {
+      name: 'Self Channel #2',
+      group_ids: [createdGrp.id],
+      features_config: { expose_response_model: true },
+    }) as { id: number; features_config?: unknown }
+    expect(createdChannel.id).toBeGreaterThan(0)
+    expect(createdChannel.id).not.toBe(8501)
+    expect(createdChannel.features_config).toBeUndefined()
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/channels', query(), {
+        name: 'Conflict Channel',
+        group_ids: [createdGrp.id],
+      }),
+    ).toThrow('已绑定')
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/channels', query(), {
+        name: 'Foreign Channel',
+        group_ids: [99999],
+      }),
+    ).toThrow('仅允许绑定本分站自营分组')
+
+    const subsiteMonitorMatrix = api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/matrix', query('range=90m&group_by=platform_group')) as MonitorMatrixResponse
+    expect(subsiteMonitorMatrix.items.length).toBeGreaterThan(0)
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/matrix', query('range=90m&group_id=999999'))).toMatchObject({
+      items: [],
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/snapshot', query('range=90m&group_id=999999'))).toMatchObject({
+      metrics: { request_count: 0 },
+      trend: [],
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/quality-events', query('group_id=8101'))).toMatchObject({
+      group_id: 8101,
+      events: expect.arrayContaining([expect.objectContaining({ id: 7001 })]),
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/quality-events/7001/artwork', query('group_id=8101'))).toMatchObject({
+      id: 7001,
+      group_id: 8101,
+      response_text: expect.stringContaining('<svg'),
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/users', query())).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ user_id: 910001 })]),
+    })
+
+    // R6 Channel C (request-only + 404 on legacy direct refund) & Channels A/B offline clawbacks
+    const allOrders = api.handle('GET', '/api/v1/subsite-admin/orders', query()) as {
+      items: Array<{ id: number; status: string }>
+    }
+    expect(allOrders.items.length).toBeGreaterThanOrEqual(5)
+    const filteredOrders = api.handle(
+      'GET',
+      '/api/v1/subsite-admin/orders',
+      query('status=REFUND_REQUESTED&payment_type=stripe&search=002'),
+    ) as { items: Array<{ id: number; status: string }> }
+    expect(filteredOrders.items).toHaveLength(1)
+    expect(filteredOrders.items[0].id).toBe(702)
+
+    const order703Detail = api.handle('GET', '/api/v1/subsite-admin/orders/703', query()) as {
+      order: { id: number; status: string; settled_refund_amount?: number; refund_decision?: string }
+      user_balance: number
+      auditLogs: Array<{ action: string }>
+    }
+    expect(order703Detail.order.status).toBe('PARTIALLY_REFUNDED')
+    expect(order703Detail.order.settled_refund_amount).toBe(8)
+    expect(order703Detail.order.refund_decision).toBe('rejected')
+    expect(order703Detail.auditLogs.some((l) => l.action === 'REFUND_REJECTED')).toBe(true)
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/701/refund', query(), {
+        amount: 10,
+        reason: 'Legacy direct refund removed',
+      }),
+    ).toThrow('不支持直接发起支付网关退款')
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/704/refund/query', query(), {}),
+    ).toThrow('不支持直接发起支付网关退款')
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/703/refund-request', query(), {
+        amount: 25,
+        reason: 'Exceeds remaining 20',
+        idempotency_key: 'req-over-703',
+      }),
+    ).toThrow('超出剩余可退额度')
+
+    const reqRes = api.handle('POST', '/api/v1/subsite-admin/orders/701/refund-request', query(), {
+      amount: 14,
+      reason: 'Customer requested full refund',
+      idempotency_key: 'req-701-key-1',
+    }) as { order: { status: string; refund_amount: number }; idempotent_replay?: boolean }
+    expect(reqRes.order).toMatchObject({ status: 'REFUND_REQUESTED', refund_amount: 14 })
+    expect(reqRes.idempotent_replay).toBe(false)
+
+    // Replay with same idempotency_key succeeds idempotently
+    expect(
+      api.handle('POST', '/api/v1/subsite-admin/orders/701/refund-request', query(), {
+        amount: 14,
+        reason: 'Customer requested full refund',
+        idempotency_key: 'req-701-key-1',
+      }),
+    ).toMatchObject({ idempotent_replay: true })
+
+    // Conflict on different parameters with same idempotency_key
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/701/refund-request', query(), {
+        amount: 10,
+        reason: 'Tampered',
+        idempotency_key: 'req-701-key-1',
+      }),
+    ).toThrow('幂等')
+
+    // Channels A & B: clawback-preview, bonus-clawback & balance-clawback
+    const preview910002 = api.handle('GET', '/api/v1/subsite-admin/users/910002/clawback-preview', query()) as {
+      bonus_balance: number
+      available_balance: number
+      owner_net_funded: number
+      max_balance_clawback: number
+    }
+    expect(preview910002).toMatchObject({
+      bonus_balance: 12.5,
+      available_balance: 16.2,
+      owner_net_funded: 10,
+      max_balance_clawback: 10,
+    })
+
+    const bonusCb = api.handle('POST', '/api/v1/subsite-admin/users/910002/bonus-clawback', query(), {
+      zero_out: true,
+      reason: 'Reclaim promo bonus',
+      idempotency_key: 'cb-bonus-1',
+    }) as { deducted_amount: number; after_balance: number; zero_out: boolean }
+    expect(bonusCb).toMatchObject({ deducted_amount: 12.5, after_balance: 0, zero_out: true })
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/users/910002/balance-clawback', query(), {
+        amount: 11,
+        reason: 'Exceeds owner_net_funded 10',
+        idempotency_key: 'cb-bal-over',
+      }),
+    ).toThrow('上限')
+
+    const balCb = api.handle('POST', '/api/v1/subsite-admin/users/910002/balance-clawback', query(), {
+      amount: 6,
+      reason: 'Offline refund settlement',
+      idempotency_key: 'cb-bal-1',
+    }) as { deducted_amount: number; after_balance: number; owner_net_funded_remaining: number }
+    expect(balCb).toMatchObject({
+      deducted_amount: 6,
+      after_balance: 12.2,
+      owner_net_funded_remaining: 4,
+    })
   })
 })

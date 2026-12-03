@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -360,4 +364,85 @@ func TestOpenAIModelsCacheSeparatesRepresentationsForIdenticalRequests(t *testin
 	require.NoError(t, err)
 	require.JSONEq(t, manifestBody, string(manifest.Body))
 	require.EqualValues(t, 2, calls.Load())
+}
+
+func TestFetchOpenAIModelsList_SelfOperatedDNSFailureFailoverVsPrivateIPFailClosed(t *testing.T) {
+	prevAllowPrivate := accountTestAllowPrivateTargets.Swap(false)
+	t.Cleanup(func() { accountTestAllowPrivateTargets.Store(prevAllowPrivate) })
+
+	subID := int64(77)
+	var upstreamCalls atomic.Int32
+	s := newCodexModelsAPIKeyTestService(&codexModelsHTTPUpstreamStub{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		upstreamCalls.Add(1)
+		assert.Equal(t, "healthy.example", req.URL.Hostname())
+		return ordinaryModelsUpstreamResponse(`{"data":[{"id":"gpt-5-failover"}]}`), nil
+	}})
+
+	resolver := func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "flaky-dns.example":
+			return nil, &net.DNSError{Err: "no such host", Name: host}
+		case "private-dns.example":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		case "healthy.example":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		default:
+			return nil, &net.DNSError{Err: "unexpected host", Name: host}
+		}
+	}
+	ctx := urlvalidator.WithResolver(context.Background(), resolver)
+
+	flakyAcc := newCodexModelsAPIKeyTestAccount("https://flaky-dns.example/v1")
+	flakyAcc.ID = 101
+	flakyAcc.Priority = 1
+	flakyAcc.Status, flakyAcc.Schedulable = StatusActive, true
+	flakyAcc.SubsiteID = &subID
+
+	healthyAcc := newCodexModelsAPIKeyTestAccount("https://healthy.example/v1")
+	healthyAcc.ID = 102
+	healthyAcc.Priority = 2
+	healthyAcc.Status, healthyAcc.Schedulable = StatusActive, true
+	healthyAcc.SubsiteID = &subID
+
+	privateAcc := newCodexModelsAPIKeyTestAccount("https://private-dns.example/v1")
+	privateAcc.ID = 103
+	privateAcc.Priority = 1
+	privateAcc.Status, privateAcc.Schedulable = StatusActive, true
+	privateAcc.SubsiteID = &subID
+
+	// 1. DNS lookup failure is fail-closed (no upstream dial) AND retryable for scheduler failover.
+	_, err := s.FetchOpenAIModelsList(ctx, flakyAcc)
+	require.Error(t, err)
+	require.True(t, IsRetryableCodexModelsManifestError(err), "DNS lookup failure must stay retryable for failover")
+	require.Zero(t, upstreamCalls.Load())
+
+	// 2. Private IP resolution stays fail-closed AND non-retryable.
+	_, err = s.FetchOpenAIModelsList(ctx, privateAcc)
+	require.Error(t, err)
+	require.False(t, IsRetryableCodexModelsManifestError(err), "resolved private IP rejection must stay non-retryable")
+	require.Zero(t, upstreamCalls.Load())
+
+	// 3. Dial-time wrapped ErrOutboundDNSLookupFailed is retryable, bare ErrOutboundTargetNotAllowed is not.
+	require.True(t, isRetryableCodexModelsManifestTransportError(
+		fmt.Errorf("%w: %w", urlvalidator.ErrOutboundTargetNotAllowed, urlvalidator.ErrOutboundDNSLookupFailed),
+	))
+	require.False(t, isRetryableCodexModelsManifestTransportError(urlvalidator.ErrOutboundTargetNotAllowed))
+
+	// 4. fetchScheduledOpenAIModels fails over from flaky-dns account to healthy account.
+	s.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*flakyAcc, *healthyAcc}}
+	group := &Group{ID: 55, Platform: PlatformOpenAI, SubsiteID: &subID}
+	results, err := s.fetchScheduledOpenAIModels(ctx, group, 2, s.FetchOpenAIModelsList)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, healthyAcc.ID, results[0].account.ID)
+	require.Contains(t, string(results[0].response.Body), `"id":"gpt-5-failover"`)
+	require.EqualValues(t, 1, upstreamCalls.Load())
+
+	// 5. fetchScheduledOpenAIModels does NOT fail over when an account resolves to a private IP.
+	upstreamCalls.Store(0)
+	s.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*privateAcc, *healthyAcc}}
+	_, err = s.fetchScheduledOpenAIModels(ctx, group, 2, s.FetchOpenAIModelsList)
+	require.Error(t, err)
+	require.False(t, IsRetryableCodexModelsManifestError(err))
+	require.Zero(t, upstreamCalls.Load())
 }

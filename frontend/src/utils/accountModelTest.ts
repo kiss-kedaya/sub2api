@@ -1,6 +1,13 @@
 import { buildApiUrl } from '@/api/client'
 import { ADMIN_UI_REQUEST_HEADER } from '@/api/adminUIRequest'
 import { managementFetchHeaders } from '@/api/managementFetch'
+import { isStepUpHostAvailable, retryWithGlobalStepUp } from '@/composables/useStepUpGate'
+import {
+  STEP_UP_REQUIRED,
+  isStepUpCancelled,
+  localizeStepUpErrorCode,
+  stepUpMarkerOf
+} from '@/utils/stepUpErrors'
 
 export interface AccountModelTestEvent {
   type: string
@@ -37,6 +44,8 @@ export interface StreamAccountModelTestOptions {
   body: Record<string, unknown>
   signal?: AbortSignal
   onEvent: (event: AccountModelTestEvent) => void
+  /** 自定义测试端点 URL 构建器（不传默认走 `/admin/accounts/:id/test`）。 */
+  buildTestUrl?: (accountId: number) => string
 }
 
 /** 模型测试默认并发上限：一次最多同时打 3 个模型，避免点「测试全部」把上游和面板一起打爆。 */
@@ -112,6 +121,7 @@ export interface BatchTestAccount {
   name: string
   platform?: string
   type?: string
+  status?: string
 }
 
 const MEDIA_MODEL_RE = /image|video|whisper|tts|flux|diffusion|audio|realtime/i
@@ -275,29 +285,66 @@ export async function streamAccountModelTest(opts: StreamAccountModelTestOptions
     if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
   }
   checkAborted()
-  const url = buildApiUrl(`/admin/accounts/${opts.accountId}/test`)
-  const response = await fetch(url, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: managementFetchHeaders({ [ADMIN_UI_REQUEST_HEADER]: '1' }),
-    body: JSON.stringify(opts.body),
-    signal: opts.signal
-  })
+  const url = opts.buildTestUrl
+    ? opts.buildTestUrl(opts.accountId)
+    : buildApiUrl(`/admin/accounts/${opts.accountId}/test`)
+  const headers = opts.buildTestUrl
+    ? managementFetchHeaders()
+    : managementFetchHeaders({ [ADMIN_UI_REQUEST_HEADER]: '1' })
+  const executeFetch = () =>
+    fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(opts.body),
+      signal: opts.signal
+    })
+
+  let response = await executeFetch()
 
   if (!response.ok) {
-    let message = ''
-    try {
-      const payload = await response.json()
-      const detail = payload?.message || payload?.error?.message || payload?.error
-      if (typeof detail === 'string') message = detail
-    } catch {
-      message = ''
+    const parseErrorPayload = async (res: Response): Promise<{ message: string; marker: string }> => {
+      try {
+        const payload = await res.json()
+        const marker = res.status === 403 ? stepUpMarkerOf({ code: payload?.code, reason: payload?.reason }) : ''
+        const detail = payload?.message || payload?.error?.message || payload?.error
+        const localized = marker ? localizeStepUpErrorCode(marker) : null
+        return {
+          message: localized || (typeof detail === 'string' ? detail : ''),
+          marker
+        }
+      } catch {
+        return { message: '', marker: '' }
+      }
     }
-    checkAborted()
-    throw new AccountModelTestHTTPError(
-      response.status,
-      [`HTTP ${response.status}`, message].filter(Boolean).join(': ')
-    )
+
+    let parsed = await parseErrorPayload(response)
+    if (
+      response.status === 403 &&
+      parsed.marker === STEP_UP_REQUIRED &&
+      typeof window !== 'undefined' &&
+      isStepUpHostAvailable()
+    ) {
+      try {
+        response = await retryWithGlobalStepUp(executeFetch)
+        if (!response.ok) {
+          parsed = await parseErrorPayload(response)
+        }
+      } catch (err) {
+        if (isStepUpCancelled(err)) {
+          throw err
+        }
+        throw err
+      }
+    }
+
+    if (!response.ok) {
+      checkAborted()
+      throw new AccountModelTestHTTPError(
+        response.status,
+        [`HTTP ${response.status}`, parsed.message].filter(Boolean).join(': ')
+      )
+    }
   }
 
   const reader = response.body?.getReader()

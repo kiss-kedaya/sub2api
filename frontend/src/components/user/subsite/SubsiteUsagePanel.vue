@@ -1,0 +1,423 @@
+<template>
+  <div class="space-y-4">
+    <UsageStatsCards
+      :stats="usageStats"
+      :loading="statsLoading"
+      :show-account-cost="false"
+      :strike-standard-cost="false"
+    />
+
+    <section class="card rounded-xl overflow-visible">
+      <div class="overflow-visible rounded-t-xl border-b border-gray-200/70 dark:border-dark-700/70">
+        <UsageFilters
+          ref="usageFiltersRef"
+          v-model="draftFilters"
+          flat
+          mode="usage"
+          :start-date="startDate"
+          :end-date="endDate"
+          :exporting="exporting"
+          :model-options="modelOptions"
+          :column-menu-items="columnMenuItems"
+          :search-users-fn="subsiteAdminAPI.searchUsageUsers"
+          :search-api-keys-fn="subsiteAdminAPI.searchUsageApiKeys"
+          :load-groups-fn="subsiteAdminAPI.listUsageGroups"
+          :show-cleanup="false"
+          :show-account-filter="false"
+          :show-upstream-audit-filter="false"
+          :show-billing-mode-filter="false"
+          :show-excel-export="false"
+          @date-range-change="onDateRangeChange"
+          @query="applyFilters"
+          @refresh="refreshData"
+          @reset="resetFilters"
+          @export-csv="handleExportCsv"
+        >
+          <template #after-reset>
+            <UButton
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-file-down"
+              :loading="exporting"
+              :label="t('subsiteAdmin.usage.exportCsv')"
+              data-testid="subsite-usage-export-csv"
+              @click="handleExportCsv"
+            />
+          </template>
+        </UsageFilters>
+      </div>
+
+      <div class="rounded-b-xl">
+        <UsageTable
+          flat
+          :data="usageLogs"
+          :loading="loading"
+          :columns="visibleColumns"
+          :show-account-billing="false"
+          :show-upstream-endpoint="false"
+          :server-side-sort="true"
+          :default-sort-key="sortState.sort_by"
+          :default-sort-order="sortState.sort_order"
+          @sort="handleSort"
+          @user-click="handleUserClick"
+        />
+        <div
+          v-if="pagination.total > 0"
+          class="border-t border-gray-200/70 px-4 py-3 dark:border-dark-700/70"
+        >
+          <Pagination
+            :page="pagination.page"
+            :total="pagination.total"
+            :page-size="pagination.page_size"
+            @update:page="handlePageChange"
+            @update:page-size="handlePageSizeChange"
+          />
+        </div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import type { DropdownMenuItem } from '@nuxt/ui'
+import { useI18n } from 'vue-i18n'
+import { saveAs } from 'file-saver'
+import { subsiteAdminAPI, type SubsiteUsageQueryParams } from '@/api/subsiteAdmin'
+import type { AdminUsageStatsResponse } from '@/api/admin/usage'
+import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { useAppStore } from '@/stores'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
+import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
+import UsageTable from '@/components/admin/usage/UsageTable.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import type { AdminUsageLog } from '@/types'
+
+const emit = defineEmits<{
+  'view-user': [userId: number]
+}>()
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const formatLD = (d: Date): string => {
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const time = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map((v) => String(v).padStart(2, '0'))
+    .join(':')
+  return `${year}-${month}-${day}T${time}`
+}
+
+const getLast24HoursRangeDates = (): { start: string; end: string } => {
+  const end = new Date()
+  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
+  return {
+    start: formatLD(start),
+    end: formatLD(end),
+  }
+}
+
+const defaultRange = getLast24HoursRangeDates()
+const startDate = ref(defaultRange.start)
+const endDate = ref(defaultRange.end)
+
+const buildInitialFilters = (): SubsiteUsageQueryParams => ({
+  user_id: undefined,
+  api_key_id: undefined,
+  group_id: undefined,
+  model: undefined,
+  request_id: undefined,
+  request_type: undefined,
+  native_compaction_v2: null,
+  billing_type: null,
+  start_date: startDate.value,
+  end_date: endDate.value,
+})
+
+const filters = ref<SubsiteUsageQueryParams>(buildInitialFilters())
+const draftFilters = ref<SubsiteUsageQueryParams>(buildInitialFilters())
+const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
+
+const usageStats = ref<AdminUsageStatsResponse | null>(null)
+const usageLogs = ref<AdminUsageLog[]>([])
+const loading = ref(false)
+const statsLoading = ref(false)
+const exporting = ref(false)
+
+const modelOptions = computed<string[]>(() => {
+  const models = new Set<string>()
+  const rawStatsModels = (
+    usageStats.value as
+      | (AdminUsageStatsResponse & { models?: Record<string, unknown> | Array<string | { model?: string }> })
+      | null
+  )?.models
+  if (Array.isArray(rawStatsModels)) {
+    for (const item of rawStatsModels) {
+      const name = typeof item === 'string' ? item.trim() : String(item?.model || '').trim()
+      if (name) models.add(name)
+    }
+  } else if (rawStatsModels && typeof rawStatsModels === 'object') {
+    for (const key of Object.keys(rawStatsModels)) {
+      const name = key.trim()
+      if (name) models.add(name)
+    }
+  }
+  for (const row of usageLogs.value) {
+    const name = row.model?.trim()
+    if (name) models.add(name)
+  }
+  return Array.from(models).sort()
+})
+
+const pagination = reactive({
+  page: 1,
+  page_size: getPersistedPageSize(),
+  total: 0,
+})
+
+const sortState = reactive({
+  sort_by: 'created_at',
+  sort_order: 'desc' as 'asc' | 'desc',
+})
+
+const ALWAYS_VISIBLE = ['user', 'created_at']
+const DEFAULT_HIDDEN_COLUMNS = ['reasoning_effort', 'request_id', 'user_agent']
+const HIDDEN_COLUMNS_KEY = 'subsite-usage-hidden-columns'
+
+const loadInitialHiddenColumns = (): Set<string> => {
+  try {
+    const raw = localStorage.getItem(HIDDEN_COLUMNS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.map(String))
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set(DEFAULT_HIDDEN_COLUMNS)
+}
+
+const hiddenColumns = reactive<Set<string>>(loadInitialHiddenColumns())
+
+const allColumns = computed(() => [
+  { key: 'user', label: t('subsiteAdmin.usage.columns.user'), sortable: false },
+  { key: 'api_key', label: t('subsiteAdmin.usage.columns.apiKey'), sortable: false },
+  { key: 'model', label: t('subsiteAdmin.usage.columns.model'), sortable: true },
+  { key: 'reasoning_effort', label: t('usage.reasoningEffort'), sortable: false },
+  { key: 'endpoint', label: t('subsiteAdmin.usage.columns.endpoint'), sortable: false },
+  { key: 'group', label: t('subsiteAdmin.usage.columns.group'), sortable: false },
+  { key: 'stream', label: t('subsiteAdmin.usage.columns.type'), sortable: false },
+  { key: 'tokens', label: t('subsiteAdmin.usage.columns.tokens'), sortable: false },
+  { key: 'cost', label: t('subsiteAdmin.usage.columns.cost'), sortable: false },
+  { key: 'latency', label: t('subsiteAdmin.usage.columns.duration'), sortable: false },
+  { key: 'created_at', label: t('subsiteAdmin.usage.columns.createdAt'), sortable: true },
+  { key: 'request_id', label: t('admin.usage.requestId'), sortable: false },
+  { key: 'response_msg_id', label: t('admin.usage.responseMsgId'), sortable: false },
+  { key: 'user_agent', label: t('subsiteAdmin.usage.columns.userAgent'), sortable: false },
+  { key: 'ip_address', label: t('subsiteAdmin.usage.columns.ipAddress'), sortable: false },
+])
+
+const visibleColumns = computed(() =>
+  allColumns.value.filter(
+    (col) => ALWAYS_VISIBLE.includes(col.key) || !hiddenColumns.has(col.key),
+  ),
+)
+
+const isColumnVisible = (key: string) => !hiddenColumns.has(key)
+
+const toggleColumn = (key: string) => {
+  if (hiddenColumns.has(key)) hiddenColumns.delete(key)
+  else hiddenColumns.add(key)
+  try {
+    localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hiddenColumns]))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const columnMenuItems = computed<DropdownMenuItem[]>(() =>
+  allColumns.value
+    .filter((col) => !ALWAYS_VISIBLE.includes(col.key))
+    .map((col) => ({
+      label: col.label,
+      type: 'checkbox' as const,
+      checked: isColumnVisible(col.key),
+      onUpdateChecked: () => toggleColumn(col.key),
+    })),
+)
+
+const buildQueryParams = (includePagination = true): SubsiteUsageQueryParams => {
+  const requestType = filters.value.request_type
+  const legacyStream = requestType
+    ? requestTypeToLegacyStream(requestType)
+    : filters.value.stream
+  const base: SubsiteUsageQueryParams = {
+    start_date: filters.value.start_date || startDate.value,
+    end_date: filters.value.end_date || endDate.value,
+    user_id: filters.value.user_id,
+    api_key_id: filters.value.api_key_id,
+    group_id: filters.value.group_id,
+    model: filters.value.model?.trim() || undefined,
+    request_id: filters.value.request_id?.trim() || undefined,
+    request_type: requestType,
+    stream: legacyStream === null ? undefined : legacyStream,
+    native_compaction_v2: filters.value.native_compaction_v2,
+    billing_type: filters.value.billing_type,
+  }
+  if (!includePagination) return base
+  return {
+    ...base,
+    page: pagination.page,
+    page_size: pagination.page_size,
+    exact_total: false,
+    sort_by: sortState.sort_by,
+    sort_order: sortState.sort_order,
+  }
+}
+
+let logsSeq = 0
+let statsSeq = 0
+
+const loadLogs = async () => {
+  const seq = ++logsSeq
+  loading.value = true
+  try {
+    const res = await subsiteAdminAPI.listUsage(buildQueryParams(true))
+    if (seq !== logsSeq) return
+    usageLogs.value = res.items || []
+    pagination.total = res.total || 0
+  } catch (error: any) {
+    if (seq !== logsSeq) return
+    if (isStepUpCancelled(error)) return
+    appStore.showError(error?.message || t('subsiteAdmin.usage.loadFailed'))
+  } finally {
+    if (seq === logsSeq) loading.value = false
+  }
+}
+
+const loadStats = async () => {
+  const seq = ++statsSeq
+  statsLoading.value = true
+  try {
+    const stats = await subsiteAdminAPI.getUsageStats(buildQueryParams(false))
+    if (seq !== statsSeq) return
+    usageStats.value = stats
+  } catch (error: any) {
+    if (seq !== statsSeq) return
+    if (!isStepUpCancelled(error)) {
+      usageStats.value = null
+    }
+  } finally {
+    if (seq === statsSeq) statsLoading.value = false
+  }
+}
+
+const loadAll = async () => {
+  await Promise.all([loadLogs(), loadStats()])
+}
+
+const applyFilters = () => {
+  filters.value = {
+    ...draftFilters.value,
+    start_date: startDate.value,
+    end_date: endDate.value,
+  }
+  pagination.page = 1
+  void loadAll()
+}
+
+const refreshData = () => {
+  const refreshedRange = usageFiltersRef.value?.refreshActivePreset?.()
+  if (refreshedRange) {
+    startDate.value = refreshedRange.startDate
+    endDate.value = refreshedRange.endDate
+    filters.value.start_date = refreshedRange.startDate
+    filters.value.end_date = refreshedRange.endDate
+    draftFilters.value.start_date = refreshedRange.startDate
+    draftFilters.value.end_date = refreshedRange.endDate
+  }
+  void loadAll()
+}
+
+const resetFilters = () => {
+  const range = getLast24HoursRangeDates()
+  startDate.value = range.start
+  endDate.value = range.end
+  const defaults = buildInitialFilters()
+  filters.value = { ...defaults }
+  draftFilters.value = { ...defaults }
+  pagination.page = 1
+  void loadAll()
+}
+
+const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
+  startDate.value = range.startDate
+  endDate.value = range.endDate
+  filters.value = {
+    ...filters.value,
+    start_date: range.startDate,
+    end_date: range.endDate,
+  }
+  draftFilters.value = {
+    ...draftFilters.value,
+    start_date: range.startDate,
+    end_date: range.endDate,
+  }
+  pagination.page = 1
+  void loadAll()
+}
+
+const handlePageChange = (page: number) => {
+  pagination.page = page
+  void loadLogs()
+}
+
+const handlePageSizeChange = (pageSize: number) => {
+  pagination.page_size = pageSize
+  pagination.page = 1
+  void loadLogs()
+}
+
+const handleSort = (key: string, order: 'asc' | 'desc') => {
+  sortState.sort_by = key
+  sortState.sort_order = order
+  pagination.page = 1
+  void loadLogs()
+}
+
+const handleUserClick = (userId: number) => {
+  if (userId > 0) {
+    emit('view-user', userId)
+  }
+}
+
+const handleExportCsv = async () => {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const blob = await subsiteAdminAPI.exportUsageCsv(buildQueryParams(false))
+    const filename = `subsite_usage_${startDate.value}_to_${endDate.value}.csv`.replace(/:/g, '-')
+    saveAs(blob, filename)
+    appStore.showSuccess(t('subsiteAdmin.usage.exportSuccess'))
+  } catch (error: any) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(error?.message || t('subsiteAdmin.usage.exportFailed'))
+  } finally {
+    exporting.value = false
+  }
+}
+
+onMounted(() => {
+  void loadAll()
+})
+
+defineExpose({
+  reload: loadAll,
+})
+</script>

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -651,6 +652,21 @@ func (s *BillingCacheService) DeductBalanceCache(ctx context.Context, userID int
 		return nil
 	}
 	return s.cache.DeductUserBalance(ctx, userID, amount)
+}
+
+// SetBalanceCacheAtMost monotonically lowers the legacy short-lived balance
+// cache to at most balance (or seeds it if absent), returning any cache error.
+func (s *BillingCacheService) SetBalanceCacheAtMost(ctx context.Context, userID int64, balance float64) error {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	if math.IsNaN(balance) || math.IsInf(balance, 0) {
+		return nil
+	}
+	if setter, ok := s.cache.(balanceCacheSetIfLower); ok {
+		return setter.SetUserBalanceIfLower(ctx, userID, balance)
+	}
+	return s.cache.SetUserBalance(ctx, userID, balance)
 }
 
 // QueueDeductBalance 异步扣减余额缓存

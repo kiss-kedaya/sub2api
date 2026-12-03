@@ -150,7 +150,7 @@
               >
                 <span class="min-w-0 truncate" :title="u.email">{{ u.email }}</span>
                 <UBadge
-                  v-if="u.deleted"
+                  v-if="isUserDeleted(u)"
                   :label="t('admin.usage.userDeletedBadge')"
                   color="neutral"
                   variant="subtle"
@@ -324,7 +324,7 @@
 
               <!-- 用户排行的 user-breakdown 接口不支持计费模式维度 -->
               <UFormField
-                v-if="mode === 'usage'"
+                v-if="mode === 'usage' && showBillingModeFilter"
                 v-bind="{ 'data-testid': FIELD_TESTID }"
                 :label="t('admin.usage.billingMode')"
                 class="min-w-0"
@@ -333,7 +333,7 @@
               </UFormField>
 
               <UFormField
-                v-if="mode === 'usage'"
+                v-if="mode === 'usage' && showUpstreamAuditFilter"
                 v-bind="{ 'data-testid': FIELD_TESTID }"
                 :label="t('admin.usage.upstreamModelAudit')"
                 :hint="t('admin.usage.filters.upstreamModelAuditHint')"
@@ -345,7 +345,7 @@
             </template>
 
             <UFormField
-              v-if="!observer"
+              v-if="!observer && showAccountFilter"
               v-bind="{ 'data-testid': FIELD_TESTID, 'data-usage-dropdown': 'account' }"
               :label="t('admin.usage.account')"
               class="min-w-0"
@@ -471,7 +471,7 @@
         </UDropdownMenu>
         </span>
 
-        <div v-if="mode === 'usage' && !observer" class="ml-auto flex items-center gap-2">
+        <div v-if="mode === 'usage' && !observer && showCleanup" class="ml-auto flex items-center gap-2">
           <UButton
             color="error"
             variant="subtle"
@@ -525,10 +525,31 @@ import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
 import { COMMON_ERROR_STATUS_CODES, formatErrorStatusLabel } from '@/utils/errorBadges'
-import type { SimpleApiKey, SimpleUser } from '@/api/admin/usage'
+import type { SimpleApiKey } from '@/api/admin/usage'
 import type { GroupPlatform, SubscriptionType } from '@/types'
 
 type ModelValue = Record<string, any>
+
+export interface UsageFilterUserOption {
+  id: number
+  email: string
+  username?: string
+  deleted?: boolean
+  deleted_at?: string
+}
+
+interface SimpleAccount {
+  id: number
+  name: string
+}
+
+interface SimpleGroupItem {
+  id: number
+  name: string
+  platform?: string
+  subscription_type?: SubscriptionType | null
+  description?: string | null
+}
 
 interface Props {
   modelValue: ModelValue
@@ -549,6 +570,17 @@ interface Props {
   observer?: boolean
   /** 列设置菜单项（由页面注入，本组件只负责放到「更多」菜单里） */
   columnMenuItems?: DropdownMenuItem[]
+  /** 自定义数据源（分站后台等隔离视角复用筛选组件时传入） */
+  searchUsersFn?: (keyword: string) => Promise<UsageFilterUserOption[]>
+  searchApiKeysFn?: (userId?: number, keyword?: string) => Promise<SimpleApiKey[]>
+  loadGroupsFn?: () => Promise<SimpleGroupItem[]>
+  searchAccountsFn?: (keyword: string) => Promise<SimpleAccount[]>
+  /** 区块显隐开关（默认保持管理后台完整能力） */
+  showCleanup?: boolean
+  showAccountFilter?: boolean
+  showUpstreamAuditFilter?: boolean
+  showBillingModeFilter?: boolean
+  showExcelExport?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -557,7 +589,12 @@ const props = withDefaults(defineProps<Props>(), {
   flat: false,
   compact: false,
   observer: false,
-  columnMenuItems: () => []
+  columnMenuItems: () => [],
+  showCleanup: true,
+  showAccountFilter: true,
+  showUpstreamAuditFilter: true,
+  showBillingModeFilter: true,
+  showExcelExport: true
 })
 const emit = defineEmits([
   'update:modelValue',
@@ -619,7 +656,7 @@ const activeFilterCount = computed(() => {
     if (f.request_id?.trim?.()) count += 1
     if (f.user_id != null && f.user_id !== '') count += 1
     if (f.api_key_id != null && f.api_key_id !== '') count += 1
-    if (f.account_id != null && f.account_id !== '') count += 1
+    if (props.showAccountFilter && f.account_id != null && f.account_id !== '') count += 1
     if (f.group_id != null && f.group_id !== '') count += 1
   } else {
     for (const filter of observerIdFilters) {
@@ -630,8 +667,8 @@ const activeFilterCount = computed(() => {
   if (f.request_type != null && f.request_type !== '') count += 1
   if (f.native_compaction_v2 != null) count += 1
   if (f.billing_type != null) count += 1
-  if (f.billing_mode != null && f.billing_mode !== '') count += 1
-  if (f.upstream_model_mismatch != null) count += 1
+  if (props.showBillingModeFilter && f.billing_mode != null && f.billing_mode !== '') count += 1
+  if (props.showUpstreamAuditFilter && f.upstream_model_mismatch != null) count += 1
   if (f.error_phase) count += 1
   if (f.error_category) count += 1
   if (f.status_code != null) count += 1
@@ -643,13 +680,13 @@ const advancedFilterCount = computed(() => {
   const f = filters.value || {}
   let count = 0
   if (!props.observer && f.request_id?.trim?.()) count += 1
-  if (!props.observer && f.account_id != null && f.account_id !== '') count += 1
+  if (!props.observer && props.showAccountFilter && f.account_id != null && f.account_id !== '') count += 1
   if (!props.observer && f.group_id != null && f.group_id !== '') count += 1
   if (f.request_type != null && f.request_type !== '') count += 1
   if (f.native_compaction_v2 != null) count += 1
   if (f.billing_type != null) count += 1
-  if (f.billing_mode != null && f.billing_mode !== '') count += 1
-  if (f.upstream_model_mismatch != null) count += 1
+  if (props.showBillingModeFilter && f.billing_mode != null && f.billing_mode !== '') count += 1
+  if (props.showUpstreamAuditFilter && f.upstream_model_mismatch != null) count += 1
   if (f.error_phase) count += 1
   if (f.error_category) count += 1
   if (f.status_code != null) count += 1
@@ -666,11 +703,14 @@ const dateRangeRef = ref<InstanceType<typeof DateRangePicker> | null>(null)
 
 // --- 用户搜索 ---
 const userKeyword = ref('')
-const userResults = ref<SimpleUser[]>([])
+const userResults = ref<UsageFilterUserOption[]>([])
 const showUserDropdown = ref(false)
 const userSearching = ref(false)
 let userSearchTimeout: ReturnType<typeof setTimeout> | null = null
 let userSearchSequence = 0
+
+const isUserDeleted = (u: UsageFilterUserOption): boolean =>
+  Boolean(u.deleted || (u as { deleted_at?: string }).deleted_at)
 
 // --- API 密钥搜索 ---
 const apiKeyKeyword = ref('')
@@ -680,10 +720,6 @@ const apiKeySearching = ref(false)
 let apiKeySearchTimeout: ReturnType<typeof setTimeout> | null = null
 
 // --- 账户搜索 ---
-interface SimpleAccount {
-  id: number
-  name: string
-}
 const accountKeyword = ref('')
 const accountResults = ref<SimpleAccount[]>([])
 const showAccountDropdown = ref(false)
@@ -704,20 +740,22 @@ const moreMenuItems = computed<DropdownMenuItem[][]>(() => {
     groups.push(props.columnMenuItems)
   }
   if (props.mode === 'usage' && !props.observer) {
-    groups.push([
-      {
+    const exportItems: DropdownMenuItem[] = []
+    if (props.showExcelExport) {
+      exportItems.push({
         label: t('usage.exportExcel'),
         icon: 'i-lucide-file-spreadsheet',
         disabled: props.exporting,
         onSelect: () => emit('export')
-      },
-      {
-        label: t('usage.exportCsv'),
-        icon: 'i-lucide-file-down',
-        disabled: props.exporting,
-        onSelect: () => emit('export-csv')
-      }
-    ])
+      })
+    }
+    exportItems.push({
+      label: t('usage.exportCsv'),
+      icon: 'i-lucide-file-down',
+      disabled: props.exporting,
+      onSelect: () => emit('export-csv')
+    })
+    groups.push(exportItems)
   }
   return groups
 })
@@ -844,9 +882,11 @@ const debounceUserSearch = (value?: string | number | null) => {
   userSearchTimeout = setTimeout(async () => {
     userSearchTimeout = null
     try {
-      const results = await adminAPI.usage.searchUsers(query)
+      const results = props.searchUsersFn
+        ? await props.searchUsersFn(query)
+        : await adminAPI.usage.searchUsers(query)
       if (sequence === userSearchSequence) {
-        userResults.value = results.sort((a, b) => Number(a.deleted) - Number(b.deleted))
+        userResults.value = [...results].sort((a, b) => Number(isUserDeleted(a)) - Number(isUserDeleted(b)))
       }
     } catch {
       if (sequence === userSearchSequence) {
@@ -864,10 +904,9 @@ const debounceApiKeySearch = () => {
   apiKeySearching.value = true
   apiKeySearchTimeout = setTimeout(async () => {
     try {
-      apiKeyResults.value = await adminAPI.usage.searchApiKeys(
-        filters.value.user_id,
-        apiKeyKeyword.value || ''
-      )
+      apiKeyResults.value = props.searchApiKeysFn
+        ? await props.searchApiKeysFn(filters.value.user_id, apiKeyKeyword.value || '')
+        : await adminAPI.usage.searchApiKeys(filters.value.user_id, apiKeyKeyword.value || '')
     } catch {
       apiKeyResults.value = []
     } finally {
@@ -876,7 +915,7 @@ const debounceApiKeySearch = () => {
   }, 300)
 }
 
-const selectUser = async (u: SimpleUser) => {
+const selectUser = async (u: UsageFilterUserOption) => {
   clearPendingUserSearch()
   userKeyword.value = u.email
   showUserDropdown.value = false
@@ -886,7 +925,9 @@ const selectUser = async (u: SimpleUser) => {
 
   // 选定用户后自动带出该用户的 API 密钥候选
   try {
-    apiKeyResults.value = await adminAPI.usage.searchApiKeys(u.id, '')
+    apiKeyResults.value = props.searchApiKeysFn
+      ? await props.searchApiKeysFn(u.id, '')
+      : await adminAPI.usage.searchApiKeys(u.id, '')
   } catch {
     apiKeyResults.value = []
   }
@@ -931,8 +972,12 @@ const debounceAccountSearch = () => {
       return
     }
     try {
-      const res = await adminAPI.accounts.list(1, 20, { search: accountKeyword.value })
-      accountResults.value = res.items.map((a) => ({ id: a.id, name: a.name }))
+      if (props.searchAccountsFn) {
+        accountResults.value = await props.searchAccountsFn(accountKeyword.value)
+      } else {
+        const res = await adminAPI.accounts.list(1, 20, { search: accountKeyword.value })
+        accountResults.value = res.items.map((a) => ({ id: a.id, name: a.name }))
+      }
     } catch {
       accountResults.value = []
     } finally {
@@ -994,9 +1039,11 @@ onUnmounted(() => document.removeEventListener('pointerdown', closeSearchDropdow
 onMounted(async () => {
   if (props.observer) return
   try {
-    const groups = await fetchPaginatedItems(
-      (page, size) => adminAPI.groups.list(page, size), 1000, 1000
-    )
+    const groups = props.loadGroupsFn
+      ? await props.loadGroupsFn()
+      : await fetchPaginatedItems(
+          (page, size) => adminAPI.groups.list(page, size), 1000, 1000
+        )
     groupOptions.value.push(...groups.map((g) => ({ value: g.id, label: g.name })))
     emit('groups-loaded', groups.map((g) => ({ id: g.id, name: g.name })))
     const meta = new Map<number, GroupOptionMeta>()

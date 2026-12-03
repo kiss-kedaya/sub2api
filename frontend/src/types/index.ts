@@ -1401,6 +1401,11 @@ export interface UpstreamBillingProbeSnapshot {
   // Value this probe wrote into the account rate multiplier; absent when the
   // probe did not sync a rate.
   synced_rate_multiplier?: number
+  // Set when rate sync refused an anomalous upstream multiplier instead of
+  // overwriting the account's rate_multiplier.
+  rate_sync_rejected_reason?: string
+  rate_sync_rejected_value?: number
+  rate_sync_rejected_at?: string
   // What the probe recognised the upstream as. Absent until the upstream answered one of the known
   // endpoints; kept across failed probes (backend/internal/service/upstream_kind_probe.go).
   upstream_kind?: UpstreamKind

@@ -487,6 +487,30 @@ describe('UsageFilters — user search dropdown', () => {
     expect(wrapper.emitted('query')).toBeUndefined()
   })
 
+  it('treats users with deleted_at (and omitted deleted boolean) as soft-deleted in badge and sorting', async () => {
+    const customSearchUsers = vi.fn().mockResolvedValue([
+      { id: 20, email: 'soft-deleted@test.com', deleted_at: '2026-10-01T00:00:00Z' },
+      { id: 10, email: 'still-active@test.com' },
+    ])
+    const wrapper = mountFiltersExpanded(defaultFilters(), { searchUsersFn: customSearchUsers })
+
+    const userInput = fieldByLabel(wrapper, 'User').get('input[type="search"]')
+    await userInput.trigger('focus')
+    await userInput.setValue('test')
+    await userInput.trigger('input')
+
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    const buttons = wrapper.findAll('[data-testid="usage-filter-user-options"] button')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0].text()).toContain('still-active@test.com')
+    expect(buttons[0].text()).not.toContain('deleted')
+    expect(buttons[1].text()).toContain('soft-deleted@test.com')
+    expect(buttons[1].text()).toContain('deleted')
+    wrapper.unmount()
+  })
+
   it('keeps results from the latest user search when responses arrive out of order', async () => {
     const firstSearch = deferred<Array<{ id: number; email: string; deleted: boolean }>>()
     const secondSearch = deferred<Array<{ id: number; email: string; deleted: boolean }>>()
@@ -883,6 +907,64 @@ describe('UsageFilters — compact 嵌入模式（清理弹窗）', () => {
     await flushPromises()
     expect((wrapper.vm as any).advancedOpen).toBe(true)
     expect(wrapper.emitted('groups-loaded')).toEqual([[[{ id: 8, name: 'Grok Demo' }]]])
+    wrapper.unmount()
+  })
+})
+
+describe('UsageFilters — custom fetchers and scoped visibility props', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('uses custom searchUsersFn, searchApiKeysFn, loadGroupsFn, and hides admin-only fields when toggled off', async () => {
+    window.innerWidth = 1440
+    const customSearchUsers = vi.fn().mockResolvedValue([
+      { id: 77, email: 'subsite-customer@example.test', username: 'sub', deleted: false },
+    ])
+    const customSearchApiKeys = vi.fn().mockResolvedValue([
+      { id: 88, name: 'subsite-key-1', user_id: 77 },
+    ])
+    const customLoadGroups = vi.fn().mockResolvedValue([
+      { id: 12, name: 'Subsite Group A', platform: 'anthropic' },
+    ])
+
+    const wrapper = mountFilters(defaultFilters(), {
+      searchUsersFn: customSearchUsers,
+      searchApiKeysFn: customSearchApiKeys,
+      loadGroupsFn: customLoadGroups,
+      showCleanup: false,
+      showAccountFilter: false,
+      showUpstreamAuditFilter: false,
+      showBillingModeFilter: false,
+      showExcelExport: false,
+    })
+    await flushPromises()
+
+    expect(customLoadGroups).toHaveBeenCalledTimes(1)
+    expect(mockGroupsList).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="usage-filters-cleanup"]').exists()).toBe(false)
+    expect(wrapper.find('[data-usage-dropdown="account"]').exists()).toBe(false)
+
+    const userInput = fieldByLabel(wrapper, 'User').get('input')
+    await userInput.trigger('focus')
+    ;(userInput.element as HTMLInputElement).value = 'subsite'
+    await userInput.trigger('input')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    expect(customSearchUsers).toHaveBeenCalledWith('subsite')
+    expect(mockSearchUsers).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-testid="usage-filter-user-options"] button').trigger('click')
+    await flushPromises()
+    expect(customSearchApiKeys).toHaveBeenCalledWith(77, '')
+    expect(mockSearchApiKeys).not.toHaveBeenCalled()
+
     wrapper.unmount()
   })
 })

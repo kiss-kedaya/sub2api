@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,6 +41,11 @@ const {
     listUserApiKeys: vi.fn(),
     disableUserApiKey: vi.fn(),
     listOrders: vi.fn(),
+    getOrder: vi.fn(),
+    requestOrderRefund: vi.fn(),
+    getUserClawbackPreview: vi.fn(),
+    clawbackUserBonus: vi.fn(),
+    clawbackUserBalance: vi.fn(),
     listCommissionLedger: vi.fn(),
     transferCommissionToBalance: vi.fn(),
     listRedeemCodes: vi.fn(),
@@ -79,9 +85,40 @@ const {
     switchSelfOperatedGroupFundingMode: vi.fn(),
     bindSelfOperatedGroupAccounts: vi.fn(),
     deleteSelfOperatedGroup: vi.fn(),
+    getSelfOperatedAccountTestUrl: vi.fn((id: number) => `/api/v1/subsite-admin/self-operated/accounts/${id}/test`),
+    getSelfOperatedAccountModels: vi.fn(),
+    syncSelfOperatedAccountModels: vi.fn(),
+    syncSelfOperatedAccountModelsPreview: vi.fn(),
+    setSelfOperatedUpstreamBillingProbeConfig: vi.fn(),
+    probeSelfOperatedUpstreamBilling: vi.fn(),
+    probeSelfOperatedUpstreamBillingBatch: vi.fn(),
+    getSelfOperatedUpstreamBillingRatesWithEtag: vi.fn(),
+    listSelfOperatedChannels: vi.fn(),
+    getSelfOperatedChannel: vi.fn(),
+    createSelfOperatedChannel: vi.fn(),
+    updateSelfOperatedChannel: vi.fn(),
+    deleteSelfOperatedChannel: vi.fn(),
+    getSelfOperatedChannelModelPricing: vi.fn(),
+    syncSelfOperatedChannelPricingModels: vi.fn(),
     listBonusRedeemCodes: vi.fn(),
     createBonusRedeemCodes: vi.fn(),
     revokeBonusRedeemCode: vi.fn(),
+    duplicateSelfOperatedAccount: vi.fn(),
+    batchSelfOperatedAccounts: vi.fn(),
+    duplicateSelfOperatedGroup: vi.fn(),
+    batchSelfOperatedGroups: vi.fn(),
+    batchUpdateUsers: vi.fn(),
+    batchRevokeRedeemCodes: vi.fn(),
+    batchRevokeBonusRedeemCodes: vi.fn(),
+    batchUpdateTickets: vi.fn(),
+    batchUpdateAffiliateUserRates: vi.fn(),
+    batchUpdateAnnouncements: vi.fn(),
+    listUsage: vi.fn(),
+    getUsageStats: vi.fn(),
+    exportUsageCsv: vi.fn(),
+    searchUsageUsers: vi.fn(),
+    searchUsageApiKeys: vi.fn(),
+    listUsageGroups: vi.fn(),
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
@@ -102,6 +139,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string) =>
       key === 'subsiteAdmin.finance.auditTargets.wallet' ? 'LocalizedWallet' : key,
+    locale: ref('en'),
   }),
 }))
 
@@ -115,6 +153,16 @@ vi.mock('@/stores', () => ({
   }),
   useAuthStore: () => ({
     refreshUser: (...args: unknown[]) => refreshUserMock(...args),
+  }),
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess: (...args: unknown[]) => showSuccessMock(...args),
+    showError: (...args: unknown[]) => showErrorMock(...args),
+    showWarning: (...args: unknown[]) => showWarningMock(...args),
+    showInfo: (...args: unknown[]) => showInfoMock(...args),
+    fetchPublicSettings: (...args: unknown[]) => fetchPublicSettingsMock(...args),
   }),
 }))
 
@@ -318,6 +366,59 @@ describe('SubsiteAdminView', () => {
       },
     ])
     apiMock.listRedeemCodes.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.listOrders.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.getOrder.mockResolvedValue({
+      order: {
+        id: 701,
+        out_trade_no: 'SUB-DEMO-2026-001',
+        user_id: 910001,
+        user_email: 'sub-user-1@example.test',
+        order_type: 'balance',
+        amount: 14,
+        pay_amount: 100,
+        fee_rate: 0,
+        currency: 'CNY',
+        payment_type: 'alipay',
+        status: 'COMPLETED',
+        created_at: '2026-10-01T00:00:00Z',
+        refund_amount: 0,
+      },
+      user_balance: 64.5,
+      auditLogs: [],
+    })
+    apiMock.requestOrderRefund.mockResolvedValue({
+      order: { id: 701, status: 'REFUND_REQUESTED', refund_amount: 14 },
+      idempotent_replay: false,
+    })
+    apiMock.getUserClawbackPreview.mockResolvedValue({
+      user_id: 910001,
+      user_email: 'sub-user-1@example.test',
+      username: 'user1',
+      bonus_balance: 25,
+      user_balance: 20,
+      unsettled_balance: 0,
+      available_balance: 20,
+      owner_net_funded: 15,
+      max_balance_clawback: 15,
+      owner_debt_balance: 0,
+    })
+    apiMock.clawbackUserBonus.mockResolvedValue({
+      user_id: 910001,
+      deducted_amount: 10,
+      before_balance: 25,
+      after_balance: 15,
+      zero_out: false,
+    })
+    apiMock.clawbackUserBalance.mockResolvedValue({
+      user_id: 910001,
+      deducted_amount: 5,
+      before_balance: 20,
+      after_balance: 15,
+      debt_offset: 0,
+      owner_refunded: 5,
+      owner_net_funded_remaining: 10,
+      max_deductible_remaining: 10,
+    })
     apiMock.listTickets.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
     apiMock.getAffiliateConfig.mockResolvedValue({
       enabled: true,
@@ -374,6 +475,29 @@ describe('SubsiteAdminView', () => {
       page_size: 20,
       pages: 1,
     })
+    apiMock.getSelfOperatedGroup.mockResolvedValue({
+      id: 8101,
+      name: 'Self Claude Bonus',
+      platform: 'anthropic',
+      rate_multiplier: 1.0,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      account_count: 1,
+      active_account_count: 1,
+      bound_accounts: [
+        {
+          account_id: 9101,
+          name: 'Anthropic Key #1',
+          platform: 'anthropic',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          priority: 50,
+          rate_multiplier: 1,
+        },
+      ],
+    })
     apiMock.listSelfOperatedAccounts.mockResolvedValue({
       items: [
         {
@@ -413,6 +537,39 @@ describe('SubsiteAdminView', () => {
       page_size: 20,
       pages: 1,
     })
+    apiMock.batchSelfOperatedGroups.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [8101], failed_ids: [] })
+    apiMock.batchSelfOperatedAccounts.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [9101], failed_ids: [] })
+    apiMock.batchUpdateUsers.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [910001], failed_ids: [] })
+    apiMock.batchRevokeRedeemCodes.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [901], failed_ids: [], refunded_amount: 10 })
+    apiMock.batchRevokeBonusRedeemCodes.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [6201], failed_ids: [] })
+    apiMock.batchUpdateTickets.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [1001], failed_ids: [] })
+    apiMock.batchUpdateAffiliateUserRates.mockResolvedValue({ total: 1, success_count: 1, failed_count: 0, success_ids: [910001], failed_ids: [] })
+    apiMock.batchUpdateAnnouncements.mockResolvedValue({
+      total: 1,
+      success_count: 1,
+      failed_count: 0,
+      success_ids: [301],
+      failed_ids: [],
+      results: [{ id: 301, success: true }],
+    })
+    apiMock.listUsage.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+    apiMock.getUsageStats.mockResolvedValue({
+      total_requests: 0,
+      total_input_tokens: 0,
+      total_output_tokens: 0,
+      total_cache_tokens: 0,
+      total_cache_creation_tokens: 0,
+      total_cache_read_tokens: 0,
+      total_tokens: 0,
+      total_cost: 0,
+      total_actual_cost: 0,
+      total_account_cost: 0,
+      average_duration_ms: 0,
+    })
+    apiMock.exportUsageCsv.mockResolvedValue(new Blob(['\ufeffid\n'], { type: 'text/csv' }))
+    apiMock.searchUsageUsers.mockResolvedValue([])
+    apiMock.searchUsageApiKeys.mockResolvedValue([])
+    apiMock.listUsageGroups.mockResolvedValue([])
   })
 
   it('renders not-owner state strictly on SUBSITE_NOT_OWNER and retryable load error on generic 403', async () => {
@@ -2528,5 +2685,104 @@ describe('SubsiteAdminView', () => {
     } finally {
       window.matchMedia = origMatchMedia
     }
+  })
+
+  it('mounts Usage tab lazily and invokes subsite usage endpoints', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(apiMock.listUsage).not.toHaveBeenCalled()
+    expect(apiMock.getUsageStats).not.toHaveBeenCalled()
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.usage')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-panel-usage"]').exists()).toBe(true)
+    expect(apiMock.listUsage).toHaveBeenCalledTimes(1)
+    expect(apiMock.getUsageStats).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('supports copy buttons and batch actions across overview, tickets, and redeem codes', async () => {
+    apiMock.listTickets.mockResolvedValue({
+      items: [
+        {
+          id: 1001,
+          user_id: 910001,
+          user_email: 'sub-user-1@example.test',
+          subject: 'Need billing help',
+          status: 'open',
+          priority: 'normal',
+          unread_count: 1,
+          last_reply_at: '2026-10-02T00:00:00Z',
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listRedeemCodes.mockResolvedValue({
+      items: [
+        {
+          id: 901,
+          code: 'SUB-DEMO-CODE-901',
+          value: 10,
+          status: 'unused',
+          created_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="copy-overview-primary-domain"]').trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('partner.example.test')
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.tickets')
+    await wrapper.get('[data-testid="copy-ticket-id-1001"]').trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('1001')
+
+    const ticketCheckbox = wrapper.get('[data-testid="subsite-panel-tickets"] [data-test="select-row"]')
+    await ticketCheckbox.trigger('click')
+    await wrapper.get('[data-testid="tickets-batch-resolve"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchUpdateTickets).toHaveBeenCalledWith({ ids: [1001], action: 'resolve' })
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.finance')
+    await wrapper.get('[data-testid="copy-redeem-code-901"]').trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('SUB-DEMO-CODE-901')
+
+    const redeemCheckbox = wrapper.get('[data-testid="subsite-panel-finance"] [data-test="select-row"]')
+    await redeemCheckbox.trigger('click')
+    await wrapper.get('[data-testid="redeem-codes-batch-revoke"]').trigger('click')
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.batchRevokeRedeemCodes).toHaveBeenCalledWith([901])
+
+    const ordersTabBtn = wrapper.findAll('button').find((b) => b.text().includes('subsiteAdmin.finance.subtabs.orders'))
+    expect(ordersTabBtn).toBeTruthy()
+    await ordersTabBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="subsite-panel-orders"]').exists()).toBe(true)
+    expect(apiMock.listOrders).toHaveBeenCalled()
+
+    // Users tab & Manage User modal open SubsiteClawbackDialog
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+    await wrapper.get('[data-testid="clawback-user-910001"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.getUserClawbackPreview).toHaveBeenCalledWith(910001)
+    expect(wrapper.find('[data-testid="subsite-clawback-dialog"]').exists()).toBe(true)
+
+    wrapper.unmount()
   })
 })

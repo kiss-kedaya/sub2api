@@ -119,6 +119,7 @@ var (
 	ErrSubsiteFundingModeInvalid         = infraerrors.BadRequest("SUBSITE_FUNDING_MODE_INVALID", "invalid self-operated funding mode")
 	ErrSubsiteInviteRateInvalid          = infraerrors.BadRequest("SUBSITE_INVITE_RATE_INVALID", "invalid subsite invite rebate rate")
 	ErrSubsiteAffiliateCycle             = infraerrors.BadRequest("SUBSITE_AFFILIATE_CYCLE", "subsite owner cannot invite themselves or form a circular invite chain")
+	ErrSubsiteOrderNotFound              = infraerrors.NotFound("ORDER_NOT_FOUND", "order not found")
 )
 
 // IsSubsiteLoginForbiddenError reports whether err is a subsite-domain login

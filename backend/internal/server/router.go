@@ -299,7 +299,7 @@ func registerRoutes(
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, keyRotationGate, settingService, panelRateLimiter)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
-	routes.RegisterSubsiteAdminRoutes(v1, h, jwtAuth, auditLog, subsiteOwnerAuth, subsiteOwnerStepUp, panelRateLimiter)
+	routes.RegisterSubsiteAdminRoutesWithSettings(v1, h, jwtAuth, auditLog, subsiteOwnerAuth, subsiteOwnerStepUp, panelRateLimiter, settingService)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	// 管理端 401/403 探测告警：Redis 轻量计数 + 复用 ops_alert 事件/审计日志。
 	// 依赖不齐（无 Redis / 无设置服务）时保持 nil，鉴权路径完全不受影响。

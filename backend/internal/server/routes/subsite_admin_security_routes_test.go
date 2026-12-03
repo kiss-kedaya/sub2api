@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -166,7 +167,8 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 		c.Next()
 	})
 	ownerAuthMW := middleware.NewSubsiteOwnerAuthMiddleware(subSvc)
-	panelRateLimiter := middleware.NewPanelRateLimiter(rdb, nil)
+	rateLimitSettings := service.NewSettingService(&scopedPaymentRateSettings{}, nil)
+	panelRateLimiter := middleware.NewPanelRateLimiter(rdb, rateLimitSettings)
 
 	h := &handler.Handlers{
 		SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc),
@@ -283,5 +285,35 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 		w = doReq(tc.method, tc.path, map[string]any{})
 		require.Equal(t, http.StatusForbidden, w.Code, "%s %s should require step-up", tc.method, tc.path)
 		require.Contains(t, w.Body.String(), "STEP_UP_REQUIRED")
+	}
+
+	// 5. Self-operated outbound probe routes attach Heavy() rate limiter (static + runtime bucket check)
+	routeSrcBytes, readErr := os.ReadFile("subsite_admin.go")
+	require.NoError(t, readErr)
+	routeSrc := string(routeSrcBytes)
+	for _, needle := range []string{
+		`selfAccounts.POST("/models/sync-upstream-preview", stepUp, heavy,`,
+		`selfAccounts.POST("/upstream-billing-probe/batch", heavy,`,
+		`selfAccounts.POST("/:id/test", heavy,`,
+		`selfAccounts.POST("/:id/upstream-billing-probe", heavy,`,
+	} {
+		require.Contains(t, routeSrc, needle)
+	}
+	allowStepUp = true
+	wProbe := doReq(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview", map[string]any{})
+	require.NotEqual(t, http.StatusTooManyRequests, wProbe.Code)
+	wProbeLimit := doReq(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/1/test", map[string]any{})
+	require.Equal(t, http.StatusTooManyRequests, wProbeLimit.Code, "second Heavy() probe should hit heavy_rpm=1 rate limit")
+	heavyKeys, keyErr := rdb.Keys(context.Background(), "*heavy*").Result()
+	require.NoError(t, keyErr)
+	require.NotEmpty(t, heavyKeys, "self-operated outbound probes must hit panelRateLimiter.Heavy()")
+
+	// 6. Removed Channel C direct gateway refund routes MUST return 404 Not Found
+	for _, removedPath := range []string{
+		"/api/v1/subsite-admin/orders/801/refund",
+		"/api/v1/subsite-admin/orders/801/refund/query",
+	} {
+		wRemoved := doReq(http.MethodPost, removedPath, map[string]any{"amount": 10})
+		require.Equal(t, http.StatusNotFound, wRemoved.Code, "removed route %s MUST return 404", removedPath)
 	}
 }

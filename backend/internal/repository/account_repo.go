@@ -3609,6 +3609,7 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	if account.ProxyID != nil {
 		proxyID = *account.ProxyID
 	}
+	expectedRateMultiplier := account.BillingRateMultiplier()
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
 		SET
@@ -3629,8 +3630,9 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 			AND COALESCE(extra -> 'upstream_billing_probe', 'null'::jsonb) = $7::jsonb
 			AND COALESCE(extra -> 'upstream_billing_probe_enabled', 'null'::jsonb) = $8::jsonb
 			AND COALESCE(extra -> 'upstream_billing_rate_sync_enabled', 'null'::jsonb) = $9::jsonb
+			AND ($10::numeric IS NULL OR rate_multiplier = $11::numeric)
 			AND deleted_at IS NULL
-	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier)
+	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), proxyID, string(expectedSnapshotJSON), string(expectedEnabledJSON), string(expectedRateSyncEnabledJSON), rateMultiplier, expectedRateMultiplier)
 	if err != nil {
 		return err
 	}
@@ -5158,5 +5160,159 @@ func (r *accountRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID
 	if err != nil {
 		return nil, translatePersistenceError(err, service.ErrAccountNotFound, nil)
 	}
-	return accountEntityToService(m)
+	out, err := accountEntityToService(m)
+	if err != nil {
+		return nil, err
+	}
+	groupsByAccount, _, accountGroupsByAccount, err := r.loadAccountGroups(ctx, []int64{out.ID})
+	if err != nil {
+		return nil, err
+	}
+	if groups, ok := groupsByAccount[out.ID]; ok {
+		ownedGroups := make([]*service.Group, 0, len(groups))
+		for _, g := range groups {
+			if g != nil && g.SubsiteID != nil && *g.SubsiteID == subsiteID {
+				ownedGroups = append(ownedGroups, g)
+			}
+		}
+		out.Groups = ownedGroups
+	}
+	if ags, ok := accountGroupsByAccount[out.ID]; ok {
+		ownedAGs := make([]service.AccountGroup, 0, len(ags))
+		ownedGIDs := make([]int64, 0, len(ags))
+		for _, ag := range ags {
+			if ag.Group != nil && ag.Group.SubsiteID != nil && *ag.Group.SubsiteID == subsiteID {
+				ownedAGs = append(ownedAGs, ag)
+				ownedGIDs = append(ownedGIDs, ag.GroupID)
+			}
+		}
+		out.AccountGroups = ownedAGs
+		out.GroupIDs = ownedGIDs
+	}
+	return out, nil
+}
+
+func (r *accountRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action string, schedulable *bool) (*service.SubsiteBatchUpdateResult, error) {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.BatchUpdateForSubsite(ctx, subsiteID, ids, action, schedulable)
+	}
+	res := &service.SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]service.SubsiteBatchItemResult, 0, len(ids)),
+	}
+	if subsiteID <= 0 || len(ids) == 0 {
+		return res, nil
+	}
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return nil, err
+	}
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		txClient = r.client
+	}
+
+	for _, id := range ids {
+		owned, qErr := txClient.Account.Query().
+			Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+			Exist(ctx)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if !owned {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, id)
+			res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "account not found"})
+			continue
+		}
+
+		switch action {
+		case "enable":
+			if _, err := txClient.Account.Update().
+				Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusActive).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "disable":
+			if _, err := txClient.Account.Update().
+				Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusDisabled).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "set_schedulable":
+			if schedulable == nil {
+				return nil, errors.New("schedulable is required")
+			}
+			if _, err := txClient.Account.Update().
+				Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+				SetSchedulable(*schedulable).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "clear_error":
+			if _, err := txClient.Account.Update().
+				Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusActive).
+				SetErrorMessage("").
+				SetSchedulable(true).
+				ClearRateLimitedAt().
+				ClearRateLimitResetAt().
+				ClearOverloadUntil().
+				ClearTempUnschedulableUntil().
+				ClearTempUnschedulableReason().
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "delete":
+			if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.AccountIDEQ(id)).Exec(ctx); err != nil {
+				return nil, err
+			}
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM scheduled_test_plans WHERE account_id = $1", id); err != nil && !isMissingRelationError(err) {
+				return nil, err
+			}
+			if _, err := txClient.Account.Delete().Where(dbaccount.IDEQ(id), dbaccount.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("unsupported batch account action: %q", action)
+		}
+
+		res.SuccessCount++
+		res.SuccessIDs = append(res.SuccessIDs, id)
+		res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: true})
+	}
+
+	if r.sql != nil {
+		for _, aid := range res.SuccessIDs {
+			a := aid
+			if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventAccountChanged, &a, nil, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	if len(res.SuccessIDs) > 0 {
+		if action == "delete" {
+			for _, aid := range res.SuccessIDs {
+				r.deleteSchedulerAccountSnapshot(ctx, aid)
+			}
+		} else {
+			r.syncSchedulerAccountSnapshots(ctx, res.SuccessIDs)
+		}
+		r.invalidateModelAvailabilityCacheAfterCommit(ctx)
+	}
+	return res, nil
 }

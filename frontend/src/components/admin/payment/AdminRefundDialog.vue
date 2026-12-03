@@ -50,8 +50,17 @@
         <UCheckbox
           id="deduct-balance"
           v-model="form.deduct_balance"
+          :disabled="!allowSkipDeduct"
           :label="t('payment.admin.deductBalance')"
           :description="t('payment.admin.deductBalanceHint')"
+        />
+        <UAlert
+          v-if="clawbackNote"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-shield-alert"
+          :description="clawbackNote"
+          data-testid="refund-clawback-note"
         />
         <dl v-if="form.deduct_balance && userBalance != null" class="grid grid-cols-2 gap-3 text-sm">
           <div>
@@ -65,12 +74,13 @@
         </dl>
         <UAlert
           v-if="form.deduct_balance && balanceInsufficient"
-          color="warning"
+          :color="allowForce ? 'warning' : 'error'"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          :icon="allowForce ? 'i-lucide-triangle-alert' : 'i-lucide-ban'"
           :description="t('payment.admin.insufficientBalance')"
+          data-testid="refund-insufficient-balance-alert"
         />
-        <UAlert v-if="!form.deduct_balance" color="info" variant="subtle" icon="i-lucide-info" :description="t('payment.admin.noDeduction')" />
+        <UAlert v-if="allowSkipDeduct && !form.deduct_balance" color="info" variant="subtle" icon="i-lucide-info" :description="t('payment.admin.noDeduction')" />
       </div>
 
       <UFormField
@@ -87,9 +97,17 @@
         <UTextarea v-model="form.reason" :rows="3" required class="w-full" :placeholder="t('payment.admin.refundReasonPlaceholder')" />
       </UFormField>
 
-      <UAlert v-if="warning" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="warning" />
+      <UAlert v-if="warning" :color="allowForce ? 'warning' : 'error'" variant="subtle" icon="i-lucide-triangle-alert" :description="warning" data-testid="refund-warning-alert" />
 
-      <UCheckbox v-if="requireForce" id="force-refund" v-model="form.force" color="error" :label="t('payment.admin.forceRefund')" />
+      <UCheckbox v-if="allowForce && requireForce" id="force-refund" v-model="form.force" color="error" :label="t('payment.admin.forceRefund')" />
+      <UAlert
+        v-else-if="!allowForce && requireForce && !warning"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-ban"
+        :description="t('payment.admin.insufficientBalance')"
+        data-testid="refund-force-blocked"
+      />
     </UForm>
 
     <template #footer>
@@ -100,7 +118,7 @@
           form="refund-form"
           color="error"
           :loading="submitting"
-          :disabled="submitting || form.amount <= 0 || (requireForce && !form.force)"
+          :disabled="submitDisabled"
           :label="submitting ? t('common.processing') : t('payment.admin.confirmRefund')"
         />
       </div>
@@ -118,14 +136,20 @@ import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   show: boolean
   order: PaymentOrder | null
   submitting?: boolean
   userBalance?: number | null
   requireForce?: boolean
   warning?: string
-}>()
+  allowSkipDeduct?: boolean
+  allowForce?: boolean
+  clawbackNote?: string
+}>(), {
+  allowSkipDeduct: true,
+  allowForce: true,
+})
 
 const emit = defineEmits<{
   (e: 'confirm', data: { amount: number; reason: string; deduct_balance: boolean; force: boolean }): void
@@ -143,18 +167,23 @@ const form = reactive({
   force: false,
 })
 
-// In REFUND_REQUESTED / REFUND_PENDING status, refund_amount is requested/pending, not actually refunded.
-// Only PARTIALLY_REFUNDED / REFUNDED have real refund amounts.
+// In REFUND_REQUESTED / REFUND_PENDING / REFUND_FAILED status, refund_amount is requested/pending/failed, not actually refunded.
+// Use settled_refund_amount when present so partial-refund follow-ups compute maxRefundable accurately.
 const actuallyRefunded = computed(() => {
   if (!props.order) return 0
   const s = props.order.status
-  if (s === 'PARTIALLY_REFUNDED' || s === 'REFUNDED') return props.order.refund_amount || 0
+  if (s === 'PARTIALLY_REFUNDED' || s === 'REFUNDED') {
+    return props.order.refund_amount || props.order.settled_refund_amount || 0
+  }
+  if (s === 'REFUND_REQUESTED' || s === 'REFUND_PENDING' || s === 'REFUND_FAILED') {
+    return props.order.settled_refund_amount || 0
+  }
   return 0
 })
 
 const maxRefundable = computed(() => {
   if (!props.order) return 0
-  return props.order.amount - actuallyRefunded.value
+  return Math.max(0, Number((props.order.amount - actuallyRefunded.value).toFixed(2)))
 })
 
 const balanceInsufficient = computed(() => {
@@ -162,11 +191,23 @@ const balanceInsufficient = computed(() => {
   return props.userBalance < form.amount
 })
 
+const submitDisabled = computed(() => {
+  if (props.submitting || form.amount <= 0 || form.amount > maxRefundable.value) return true
+  if (!props.allowForce) {
+    if (props.requireForce) return true
+    if (form.deduct_balance && balanceInsufficient.value) return true
+    return false
+  }
+  return Boolean(props.requireForce && !form.force)
+})
+
 watch(() => props.show, (val) => {
   if (val && props.order) {
-    // For REFUND_REQUESTED, pre-fill with the requested amount
-    if (props.order.status === 'REFUND_REQUESTED' && props.order.refund_amount) {
-      form.amount = props.order.refund_amount
+    // For REFUND_REQUESTED / REFUND_FAILED, pre-fill with the requested/failed amount (clamped within remaining refundable)
+    if ((props.order.status === 'REFUND_REQUESTED' || props.order.status === 'REFUND_FAILED') && props.order.refund_amount) {
+      form.amount = maxRefundable.value > 0
+        ? Math.min(props.order.refund_amount, maxRefundable.value)
+        : props.order.refund_amount
     } else {
       form.amount = maxRefundable.value
     }
@@ -181,8 +222,11 @@ function formatDateTime(dateStr: string): string {
 }
 
 function handleSubmit() {
-  if (form.amount <= 0 || form.amount > maxRefundable.value) return
-  if (props.requireForce && !form.force) return
-  emit('confirm', { ...form })
+  if (submitDisabled.value) return
+  emit('confirm', {
+    ...form,
+    deduct_balance: props.allowSkipDeduct ? form.deduct_balance : true,
+    force: props.allowForce ? form.force : false,
+  })
 }
 </script>

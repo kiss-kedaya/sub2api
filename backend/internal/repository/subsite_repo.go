@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -3522,6 +3523,62 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		_ = rows.Close()
 	}
 
+	// 4. Bonus wallet balances + Channel B owner net-funded / max clawback caps.
+	bonusMap := r.queryDecimalMapByUserID(ctx,
+		`SELECT user_id, COALESCE(balance, 0)::text
+		   FROM subsite_bonus_wallets
+		  WHERE subsite_id = $1 AND user_id = ANY($2)`,
+		subsiteID, pq.Array(ids),
+	)
+	transferMap := r.queryDecimalMapByUserID(ctx,
+		`SELECT user_id, COALESCE(SUM(-spread_amount), 0)::text
+		   FROM subsite_commission_ledger
+		  WHERE subsite_id = $1
+		    AND user_id = ANY($2)
+		    AND source_type = 'sub_user_transfer'
+		    AND status = 'settled'
+		    AND spread_amount < 0
+		  GROUP BY user_id`,
+		subsiteID, pq.Array(ids),
+	)
+	redeemMap := r.queryDecimalMapByUserID(ctx,
+		`SELECT used_by, COALESCE(SUM(value), 0)::text
+		   FROM redeem_codes
+		  WHERE subsite_id = $1
+		    AND used_by = ANY($2)
+		    AND status = 'used'
+		    AND type = 'balance'
+		    AND value > 0
+		  GROUP BY used_by`,
+		subsiteID, pq.Array(ids),
+	)
+	clawbackMap := r.queryDecimalMapByUserID(ctx,
+		`SELECT user_id, COALESCE(SUM(amount), 0)::text
+		   FROM subsite_offline_clawbacks
+		  WHERE subsite_id = $1
+		    AND user_id = ANY($2)
+		    AND channel = 'balance'
+		  GROUP BY user_id`,
+		subsiteID, pq.Array(ids),
+	)
+	unsettledMap := r.queryDecimalMapByUserID(ctx,
+		`SELECT s.user_id,
+		        COALESCE(SUM(
+		            CASE
+		                WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+		                WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+		                WHEN s.status = 3 THEN s.amount_usd
+		                ELSE 0
+		            END
+		        ), 0)::text
+		   FROM billing_balance_settlements AS s
+		  WHERE s.user_id = ANY($1)
+		    AND s.team_id IS NULL
+		    AND s.status IN (0, 1, 2, 3)
+		  GROUP BY s.user_id`,
+		pq.Array(ids),
+	)
+
 	for i := range users {
 		uid := users[i].ID
 		if gids, ok := groupMap[uid]; ok {
@@ -3541,6 +3598,28 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 		} else {
 			users[i].GroupRates = map[int64]float64{}
 		}
+
+		bonusDec := subsiteTrunc8(bonusMap[uid])
+		if bonusDec.IsNegative() {
+			bonusDec = decimal.Zero
+		}
+		users[i].BonusBalance, _ = bonusDec.Float64()
+
+		netFunded := subsiteTrunc8(transferMap[uid].Add(redeemMap[uid]).Sub(clawbackMap[uid]))
+		if netFunded.IsNegative() {
+			netFunded = decimal.Zero
+		}
+		users[i].OwnerNetFunded, _ = netFunded.Float64()
+
+		withdrawable := subsiteTrunc8(decimal.NewFromFloat(users[i].Balance).Sub(unsettledMap[uid]))
+		if withdrawable.IsNegative() {
+			withdrawable = decimal.Zero
+		}
+		maxClawback := withdrawable
+		if netFunded.LessThan(maxClawback) {
+			maxClawback = netFunded
+		}
+		users[i].MaxBalanceClawback, _ = maxClawback.Float64()
 	}
 }
 
@@ -4175,21 +4254,42 @@ func (r *subsiteRepository) ListSubsiteAnnouncements(ctx context.Context, subsit
 }
 
 func (r *subsiteRepository) ListSubsitePaymentOrders(ctx context.Context, subsiteID int64, filter service.SubsiteOrderFilter) ([]service.SubsitePaymentOrderSummary, *pagination.PaginationResult, error) {
-	where := []string{"po.subsite_id = $1", "u.subsite_id = $1"}
+	where := []string{
+		"po.subsite_id = $1",
+		"u.subsite_id = $1",
+		"u.role <> 'admin'",
+		"po.user_id <> (SELECT owner_user_id FROM subsites WHERE id = $1)",
+	}
 	args := []any{subsiteID}
-	if st := strings.TrimSpace(filter.Status); st != "" {
+	if st := strings.ToUpper(strings.TrimSpace(filter.Status)); st != "" {
 		args = append(args, st)
 		where = append(where, fmt.Sprintf("po.status = $%d", len(args)))
+	}
+	if pt := strings.TrimSpace(filter.PaymentType); pt != "" {
+		args = append(args, pt)
+		where = append(where, fmt.Sprintf("po.payment_type = $%d", len(args)))
+	}
+	if ot := strings.TrimSpace(filter.OrderType); ot != "" {
+		args = append(args, ot)
+		where = append(where, fmt.Sprintf("po.order_type = $%d", len(args)))
 	}
 	if filter.UserID != nil && *filter.UserID > 0 {
 		args = append(args, *filter.UserID)
 		where = append(where, fmt.Sprintf("po.user_id = $%d", len(args)))
 	}
-	if search := strings.TrimSpace(filter.Search); search != "" {
+	if filter.StartTime != nil {
+		args = append(args, filter.StartTime.UTC())
+		where = append(where, fmt.Sprintf("po.created_at >= $%d", len(args)))
+	}
+	if filter.EndTime != nil {
+		args = append(args, filter.EndTime.UTC())
+		where = append(where, fmt.Sprintf("po.created_at < $%d", len(args)))
+	}
+	if search := truncateSubsiteTicketPreview(strings.TrimSpace(filter.Search), 128); search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
 		args = append(args, pattern)
 		p := len(args)
-		where = append(where, fmt.Sprintf(`(po.out_trade_no ILIKE $%d ESCAPE '\' OR po.user_email ILIKE $%d ESCAPE '\')`, p, p))
+		where = append(where, fmt.Sprintf(`(po.out_trade_no ILIKE $%d ESCAPE '\' OR po.user_email ILIKE $%d ESCAPE '\' OR COALESCE(po.user_name, '') ILIKE $%d ESCAPE '\')`, p, p, p))
 	}
 	whereSQL := strings.Join(where, " AND ")
 
@@ -4199,9 +4299,14 @@ func (r *subsiteRepository) ListSubsitePaymentOrders(ctx context.Context, subsit
 	}
 	args = append(args, filter.Limit(), filter.Offset())
 	rows, err := r.db.QueryContext(ctx,
-		fmt.Sprintf(`SELECT po.id, po.user_id, po.user_email, po.out_trade_no, po.order_type, po.payment_type,
+		fmt.Sprintf(`SELECT po.id, po.subsite_id, po.user_id, po.user_email, COALESCE(po.user_name, ''),
+		                    po.out_trade_no, po.order_type, po.payment_type,
 		                    COALESCE(NULLIF(po.provider_snapshot->>'currency', ''), ''),
-		                    po.amount::double precision, po.pay_amount::double precision, po.status, po.paid_at, po.created_at
+		                    po.amount::double precision, po.pay_amount::double precision, po.fee_rate::double precision,
+		                    po.status, po.refund_amount::double precision, po.refund_reason, po.refund_at,
+		                    po.force_refund, po.refund_requested_at, po.refund_request_reason, po.refund_requested_by,
+		                    po.plan_id, po.subscription_group_id, po.subscription_days,
+		                    po.expires_at, po.paid_at, po.completed_at, po.failed_at, po.failed_reason, po.created_at
 		               FROM payment_orders po
 		               JOIN users u ON u.id = po.user_id
 		              WHERE %s
@@ -4212,25 +4317,367 @@ func (r *subsiteRepository) ListSubsitePaymentOrders(ctx context.Context, subsit
 	if err != nil {
 		return nil, nil, err
 	}
-	defer func() { _ = rows.Close() }()
 
 	out := make([]service.SubsitePaymentOrderSummary, 0)
+	orderIDs := make([]int64, 0)
 	for rows.Next() {
-		var o service.SubsitePaymentOrderSummary
-		var paidAt sql.NullTime
-		if err := rows.Scan(&o.ID, &o.UserID, &o.UserEmail, &o.OutTradeNo, &o.OrderType, &o.PaymentType, &o.Currency, &o.Amount, &o.PayAmount, &o.Status, &paidAt, &o.CreatedAt); err != nil {
-			return nil, nil, err
-		}
-		if o.Currency == "" {
-			o.Currency = defaultOrderCurrencyFromPaymentType(o.PaymentType)
-		}
-		if paidAt.Valid {
-			t := paidAt.Time
-			o.PaidAt = &t
+		o, scanErr := scanSubsitePaymentOrderSummary(rows, false)
+		if scanErr != nil {
+			_ = rows.Close()
+			return nil, nil, scanErr
 		}
 		out = append(out, o)
+		orderIDs = append(orderIDs, o.ID)
 	}
-	return out, paginationResultFromTotal(total, filter.PaginationParams), rows.Err()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, nil, err
+	}
+	_ = rows.Close()
+
+	if len(orderIDs) > 0 {
+		revRows, revErr := r.db.QueryContext(ctx,
+			`SELECT order_id, COALESCE(SUM(reversed_amount), 0)::double precision
+			   FROM subsite_commission_ledger
+			  WHERE subsite_id = $1
+			    AND source_type = $2
+			    AND order_id = ANY($3)
+			  GROUP BY order_id`,
+			subsiteID, service.SubsiteLedgerSourceRefundReversal, pq.Array(orderIDs),
+		)
+		if revErr != nil {
+			return nil, nil, revErr
+		}
+		revMap := make(map[int64]float64, len(orderIDs))
+		for revRows.Next() {
+			var oid int64
+			var rev float64
+			if scanErr := revRows.Scan(&oid, &rev); scanErr != nil {
+				_ = revRows.Close()
+				return nil, nil, scanErr
+			}
+			revMap[oid] = rev
+		}
+		if err := revRows.Err(); err != nil {
+			_ = revRows.Close()
+			return nil, nil, err
+		}
+		_ = revRows.Close()
+		for i := range out {
+			out[i].SubsiteCommissionReversed = revMap[out[i].ID]
+		}
+		if err := r.hydrateSubsiteOrderRefundMeta(ctx, out, orderIDs); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return out, paginationResultFromTotal(total, filter.PaginationParams), nil
+}
+
+func (r *subsiteRepository) GetSubsitePaymentOrderByID(ctx context.Context, subsiteID, ownerUserID, orderID int64) (*service.SubsitePaymentOrderSummary, error) {
+	if subsiteID <= 0 || ownerUserID <= 0 || orderID <= 0 {
+		return nil, service.ErrSubsiteOrderNotFound
+	}
+	row := r.db.QueryRowContext(ctx,
+		`SELECT po.id, po.subsite_id, po.user_id, po.user_email, COALESCE(po.user_name, ''),
+		        po.out_trade_no, po.order_type, po.payment_type,
+		        COALESCE(NULLIF(po.provider_snapshot->>'currency', ''), ''),
+		        po.amount::double precision, po.pay_amount::double precision, po.fee_rate::double precision,
+		        po.status, po.refund_amount::double precision, po.refund_reason, po.refund_at,
+		        po.force_refund, po.refund_requested_at, po.refund_request_reason, po.refund_requested_by,
+		        po.plan_id, po.subscription_group_id, po.subscription_days,
+		        po.expires_at, po.paid_at, po.completed_at, po.failed_at, po.failed_reason, po.created_at,
+		        u.balance::double precision, u.role
+		   FROM payment_orders po
+		   JOIN users u ON u.id = po.user_id
+		  WHERE po.id = $1
+		    AND po.subsite_id = $2
+		    AND u.subsite_id = $2
+		    AND u.role <> 'admin'
+		    AND po.user_id <> $3`,
+		orderID, subsiteID, ownerUserID,
+	)
+	o, err := scanSubsitePaymentOrderSummary(row, true)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, service.ErrSubsiteOrderNotFound
+		}
+		return nil, err
+	}
+	var reversed float64
+	if revErr := r.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(reversed_amount), 0)::double precision
+		   FROM subsite_commission_ledger
+		  WHERE subsite_id = $1
+		    AND source_type = $2
+		    AND order_id = $3`,
+		subsiteID, service.SubsiteLedgerSourceRefundReversal, orderID,
+	).Scan(&reversed); revErr != nil {
+		return nil, revErr
+	}
+	o.SubsiteCommissionReversed = reversed
+	slice := []service.SubsitePaymentOrderSummary{o}
+	if err := r.hydrateSubsiteOrderRefundMeta(ctx, slice, []int64{o.ID}); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
+}
+
+func (r *subsiteRepository) hydrateSubsiteOrderRefundMeta(ctx context.Context, orders []service.SubsitePaymentOrderSummary, orderIDs []int64) error {
+	if r == nil || r.db == nil || len(orders) == 0 || len(orderIDs) == 0 {
+		return nil
+	}
+	orderIDStrs := make([]string, 0, len(orderIDs))
+	for _, id := range orderIDs {
+		if id > 0 {
+			orderIDStrs = append(orderIDStrs, strconv.FormatInt(id, 10))
+		}
+	}
+	if len(orderIDStrs) == 0 {
+		return nil
+	}
+
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, order_id, action, detail, created_at
+		   FROM payment_audit_logs
+		  WHERE order_id = ANY($1)
+		    AND (
+		      action = 'REFUND_REQUESTED' OR action LIKE 'REFUND_REQUESTED\_%' ESCAPE '\'
+		      OR action = 'REFUND_REJECTED' OR action LIKE 'REFUND_REJECTED\_%' ESCAPE '\'
+		      OR action = 'REFUND_SUCCESS' OR action LIKE 'REFUND_SUCCESS\_%' ESCAPE '\'
+		    )
+		  ORDER BY id DESC`,
+		pq.Array(orderIDStrs),
+	)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+
+	sumSettled := make(map[int64]float64, len(orderIDs))
+	maxCumulative := make(map[int64]float64, len(orderIDs))
+	latestDecision := make(map[int64]string, len(orderIDs))
+	activeReqAuditIDMap := make(map[int64]int64, len(orderIDs))
+	rejectedAtMap := make(map[int64]time.Time, len(orderIDs))
+	rejectReasonMap := make(map[int64]string, len(orderIDs))
+
+	for rows.Next() {
+		var (
+			auditID                int64
+			oidStr, action, detail string
+			createdAt              time.Time
+		)
+		if scanErr := rows.Scan(&auditID, &oidStr, &action, &detail, &createdAt); scanErr != nil {
+			return scanErr
+		}
+		oid, parseErr := strconv.ParseInt(strings.TrimSpace(oidStr), 10, 64)
+		if parseErr != nil || oid <= 0 {
+			continue
+		}
+		switch {
+		case action == "REFUND_SUCCESS" || strings.HasPrefix(action, "REFUND_SUCCESS_"):
+			var d struct {
+				RefundAmount           float64 `json:"refundAmount"`
+				CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
+			}
+			if json.Unmarshal([]byte(detail), &d) == nil {
+				if d.RefundAmount > 0 {
+					sumSettled[oid] += d.RefundAmount
+				}
+				if d.CumulativeRefundAmount > maxCumulative[oid] {
+					maxCumulative[oid] = d.CumulativeRefundAmount
+				}
+			}
+			if _, ok := latestDecision[oid]; !ok {
+				latestDecision[oid] = "approved"
+			}
+		case action == "REFUND_REQUESTED" || strings.HasPrefix(action, "REFUND_REQUESTED_"):
+			if _, ok := latestDecision[oid]; !ok {
+				latestDecision[oid] = "pending"
+				activeReqAuditIDMap[oid] = auditID
+			}
+		case action == "REFUND_REJECTED" || strings.HasPrefix(action, "REFUND_REJECTED_"):
+			if _, ok := latestDecision[oid]; !ok {
+				latestDecision[oid] = "rejected"
+				rejectedAtMap[oid] = createdAt
+				var d struct {
+					Reason string `json:"reason"`
+				}
+				if json.Unmarshal([]byte(detail), &d) == nil {
+					if clean := service.SanitizeSubsitePlainText(d.Reason, 500); clean != "" {
+						rejectReasonMap[oid] = clean
+					}
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for i := range orders {
+		oid := orders[i].ID
+		settled := math.Max(sumSettled[oid], maxCumulative[oid])
+		if settled == 0 && (orders[i].Status == service.OrderStatusPartiallyRefunded || orders[i].Status == service.OrderStatusRefunded) && orders[i].RefundAmount > 0 {
+			settled = orders[i].RefundAmount
+		}
+		orders[i].SettledRefundAmount = settled
+
+		decision := latestDecision[oid]
+		if orders[i].Status == service.OrderStatusRefundRequested {
+			decision = "pending"
+			orders[i].ActiveRequestAuditID = activeReqAuditIDMap[oid]
+		} else {
+			orders[i].ActiveRequestAuditID = 0
+			if decision == "" && (orders[i].Status == service.OrderStatusPartiallyRefunded || orders[i].Status == service.OrderStatusRefunded) {
+				decision = "approved"
+			}
+		}
+		orders[i].RefundDecision = decision
+		if decision == "rejected" {
+			if ts, ok := rejectedAtMap[oid]; ok {
+				t := ts
+				orders[i].RefundRejectedAt = &t
+			}
+			if rs, ok := rejectReasonMap[oid]; ok && rs != "" {
+				rCopy := rs
+				orders[i].RefundRejectReason = &rCopy
+			}
+		} else {
+			orders[i].RefundRejectedAt = nil
+			orders[i].RefundRejectReason = nil
+		}
+	}
+	return nil
+}
+
+type subsiteSQLRowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSubsitePaymentOrderSummary(scanner subsiteSQLRowScanner, withUserBalance bool) (service.SubsitePaymentOrderSummary, error) {
+	var (
+		o                   service.SubsitePaymentOrderSummary
+		subsiteID           sql.NullInt64
+		refundReason        sql.NullString
+		refundAt            sql.NullTime
+		refundRequestedAt   sql.NullTime
+		refundRequestReason sql.NullString
+		refundRequestedBy   sql.NullString
+		planID              sql.NullInt64
+		subscriptionGroupID sql.NullInt64
+		subscriptionDays    sql.NullInt64
+		paidAt              sql.NullTime
+		completedAt         sql.NullTime
+		failedAt            sql.NullTime
+		failedReason        sql.NullString
+		userBalance         sql.NullFloat64
+		userRole            sql.NullString
+	)
+	dest := []any{
+		&o.ID, &subsiteID, &o.UserID, &o.UserEmail, &o.UserName,
+		&o.OutTradeNo, &o.OrderType, &o.PaymentType, &o.Currency,
+		&o.Amount, &o.PayAmount, &o.FeeRate,
+		&o.Status, &o.RefundAmount, &refundReason, &refundAt,
+		&o.ForceRefund, &refundRequestedAt, &refundRequestReason, &refundRequestedBy,
+		&planID, &subscriptionGroupID, &subscriptionDays,
+		&o.ExpiresAt, &paidAt, &completedAt, &failedAt, &failedReason, &o.CreatedAt,
+	}
+	if withUserBalance {
+		dest = append(dest, &userBalance, &userRole)
+	}
+	if err := scanner.Scan(dest...); err != nil {
+		return service.SubsitePaymentOrderSummary{}, err
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		o.SubsiteID = &v
+	}
+	if o.Currency == "" {
+		o.Currency = defaultOrderCurrencyFromPaymentType(o.PaymentType)
+	}
+	if refundReason.Valid {
+		v := refundReason.String
+		o.RefundReason = &v
+	}
+	if refundAt.Valid {
+		t := refundAt.Time
+		o.RefundAt = &t
+	}
+	if refundRequestedAt.Valid {
+		t := refundRequestedAt.Time
+		o.RefundRequestedAt = &t
+	}
+	if refundRequestReason.Valid {
+		v := refundRequestReason.String
+		o.RefundRequestReason = &v
+	}
+	if refundRequestedBy.Valid {
+		v := refundRequestedBy.String
+		o.RefundRequestedBy = &v
+	}
+	if planID.Valid {
+		v := planID.Int64
+		o.PlanID = &v
+	}
+	if subscriptionGroupID.Valid {
+		v := subscriptionGroupID.Int64
+		o.SubscriptionGroupID = &v
+	}
+	if subscriptionDays.Valid {
+		v := int(subscriptionDays.Int64)
+		o.SubscriptionDays = &v
+	}
+	if paidAt.Valid {
+		t := paidAt.Time
+		o.PaidAt = &t
+	}
+	if completedAt.Valid {
+		t := completedAt.Time
+		o.CompletedAt = &t
+	}
+	if failedAt.Valid {
+		t := failedAt.Time
+		o.FailedAt = &t
+	}
+	if failedReason.Valid {
+		v := failedReason.String
+		o.FailedReason = &v
+	}
+	if withUserBalance {
+		if userBalance.Valid {
+			v := userBalance.Float64
+			o.UserBalance = &v
+		}
+		o.UserRole = strings.TrimSpace(userRole.String)
+	}
+	return o, nil
+}
+
+func (r *subsiteRepository) GetSubsiteUserUnsettledPersonalSettlements(ctx context.Context, subsiteID, userID int64) (float64, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 || userID <= 0 {
+		return 0, nil
+	}
+	var unsettled float64
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+				WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+				WHEN s.status = 3 THEN s.amount_usd
+				ELSE 0
+			END
+		), 0)::double precision
+		FROM billing_balance_settlements AS s
+		JOIN users AS u ON u.id = s.user_id
+		WHERE s.user_id = $1
+		  AND u.subsite_id = $2
+		  AND s.team_id IS NULL
+		  AND s.status IN (0, 1, 2, 3)
+	`, userID, subsiteID).Scan(&unsettled); err != nil {
+		return 0, err
+	}
+	return unsettled, nil
 }
 
 func defaultOrderCurrencyFromPaymentType(paymentType string) string {
@@ -5922,4 +6369,207 @@ func (r *subsiteRepository) DeleteSubsiteUserInviteRate(ctx context.Context, sub
 		return fmt.Errorf("delete subsite user invite rate: %w", err)
 	}
 	return nil
+}
+
+// --- M1 R1 Usage Filter Helpers & Ownership Checks ---
+
+func (r *subsiteRepository) SearchSubsiteUsageUsers(ctx context.Context, subsiteID int64, keyword string, limit int) ([]service.SubsiteUsageUserOption, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 {
+		return []service.SubsiteUsageUserOption{}, nil
+	}
+	if limit <= 0 || limit > 30 {
+		limit = 30
+	}
+	where := []string{"subsite_id = $1"}
+	args := []any{subsiteID}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		pattern := "%" + escapeSQLLike(kw) + "%"
+		args = append(args, pattern)
+		p := len(args)
+		if parsedID, err := strconv.ParseInt(kw, 10, 64); err == nil && parsedID > 0 {
+			args = append(args, parsedID)
+			where = append(where, fmt.Sprintf(`(email ILIKE $%d ESCAPE '\' OR COALESCE(username, '') ILIKE $%d ESCAPE '\' OR id = $%d)`, p, p, len(args)))
+		} else {
+			where = append(where, fmt.Sprintf(`(email ILIKE $%d ESCAPE '\' OR COALESCE(username, '') ILIKE $%d ESCAPE '\')`, p, p))
+		}
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`SELECT id, email, COALESCE(username, ''), deleted_at
+		FROM users
+		WHERE %s
+		ORDER BY id DESC
+		LIMIT $%d`, strings.Join(where, " AND "), len(args))
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.SubsiteUsageUserOption, 0)
+	for rows.Next() {
+		var item service.SubsiteUsageUserOption
+		var deletedAt sql.NullTime
+		if err := rows.Scan(&item.ID, &item.Email, &item.Username, &deletedAt); err != nil {
+			return nil, err
+		}
+		if deletedAt.Valid {
+			t := deletedAt.Time
+			item.DeletedAt = &t
+			item.Deleted = true
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *subsiteRepository) SearchSubsiteAPIKeys(ctx context.Context, subsiteID, userID, apiKeyID int64, keyword string, limit int) ([]service.SubsiteUsageAPIKeyOption, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 {
+		return []service.SubsiteUsageAPIKeyOption{}, nil
+	}
+	if limit <= 0 || limit > 30 {
+		limit = 30
+	}
+	where := []string{"u.subsite_id = $1"}
+	args := []any{subsiteID}
+	if userID > 0 {
+		args = append(args, userID)
+		where = append(where, fmt.Sprintf("k.user_id = $%d", len(args)))
+	}
+	if apiKeyID > 0 {
+		args = append(args, apiKeyID)
+		where = append(where, fmt.Sprintf("k.id = $%d", len(args)))
+	}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		pattern := "%" + escapeSQLLike(kw) + "%"
+		args = append(args, pattern)
+		p := len(args)
+		where = append(where, fmt.Sprintf(`(k.name ILIKE $%d ESCAPE '\' OR COALESCE(k.key_prefix, '') ILIKE $%d ESCAPE '\')`, p, p))
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`SELECT k.id, k.user_id, k.name, COALESCE(k.key_prefix, ''), k.status, k.deleted_at
+		FROM api_keys k
+		JOIN users u ON u.id = k.user_id
+		WHERE %s
+		ORDER BY k.id DESC
+		LIMIT $%d`, strings.Join(where, " AND "), len(args))
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.SubsiteUsageAPIKeyOption, 0)
+	for rows.Next() {
+		var item service.SubsiteUsageAPIKeyOption
+		var deletedAt sql.NullTime
+		if err := rows.Scan(&item.ID, &item.UserID, &item.Name, &item.KeyPrefix, &item.Status, &deletedAt); err != nil {
+			return nil, err
+		}
+		if deletedAt.Valid {
+			t := deletedAt.Time
+			item.DeletedAt = &t
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *subsiteRepository) VerifySubsiteUserBelongs(ctx context.Context, subsiteID, userID int64) (bool, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 || userID <= 0 {
+		return false, nil
+	}
+	var belongs bool
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND subsite_id = $2)`,
+		userID, subsiteID,
+	).Scan(&belongs); err != nil {
+		return false, err
+	}
+	return belongs, nil
+}
+
+func (r *subsiteRepository) VerifySubsiteAPIKeyBelongs(ctx context.Context, subsiteID, apiKeyID int64) (bool, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 || apiKeyID <= 0 {
+		return false, nil
+	}
+	var belongs bool
+	if err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.id = $1 AND u.subsite_id = $2)`,
+		apiKeyID, subsiteID,
+	).Scan(&belongs); err != nil {
+		return false, err
+	}
+	return belongs, nil
+}
+
+func (r *subsiteRepository) BatchUpdateSubsiteTicketStatus(ctx context.Context, subsiteID, ownerUserID int64, ids []int64, status string) (*service.SubsiteBatchUpdateResult, error) {
+	res := &service.SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]service.SubsiteBatchItemResult, 0, len(ids)),
+	}
+	if r == nil || r.db == nil || subsiteID <= 0 || len(ids) == 0 {
+		return res, nil
+	}
+	normalized := strings.ToLower(strings.TrimSpace(status))
+	switch normalized {
+	case "pending":
+		normalized = "waiting_user"
+	case "open", "in_progress", "waiting_user", "resolved", "closed":
+	default:
+		return nil, fmt.Errorf("invalid ticket status: %q", status)
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`UPDATE support_tickets t
+		    SET status = $1, updated_at = NOW()
+		   FROM users u
+		  WHERE t.id = ANY($2)
+		    AND t.subsite_id = $3
+		    AND u.id = t.user_id
+		    AND (u.subsite_id = $3 OR t.user_id = $4)
+		RETURNING t.id`,
+		normalized, pq.Array(ids), subsiteID, ownerUserID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	updatedSet := make(map[int64]bool, len(ids))
+	for rows.Next() {
+		var tid int64
+		if scanErr := rows.Scan(&tid); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		updatedSet[tid] = true
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	for _, id := range ids {
+		if updatedSet[id] {
+			res.SuccessCount++
+			res.SuccessIDs = append(res.SuccessIDs, id)
+			res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: true})
+		} else {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, id)
+			res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "ticket not found"})
+		}
+	}
+	return res, nil
 }

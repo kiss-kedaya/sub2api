@@ -635,6 +635,11 @@ export function createMockApi(now = new Date()) {
     if (!order) throw new PreviewError(404, '本地演示订单不存在')
     return order
   }
+  function findUserOrder(id: number) {
+    const order = findOrder(id)
+    if (order.user_id !== data.user.id) throw new PreviewError(404, '本地演示订单不存在')
+    return order
+  }
   function orderByTradeNo(value: unknown) {
     if (typeof value !== 'string' || !value) throw new PreviewError(422, '缺少演示订单号')
     const order = data.paymentOrders.find(item => item.out_trade_no === value)
@@ -947,6 +952,9 @@ export function createMockApi(now = new Date()) {
     unregisterTicketAttachment(id: number) {
       demoTicketAttachmentMeta.delete(id)
     },
+    exportSubsiteUsageCsv(query: URLSearchParams) {
+      return subsiteMock.exportUsageCsv(query)
+    },
     assertCanUploadTicketAttachment(admin = false) {
       if (admin || data.user.role === 'admin') return
       const currentBalance = Number(data.user.balance || 0)
@@ -970,7 +978,12 @@ export function createMockApi(now = new Date()) {
       path: string,
       query: URLSearchParams,
       body: Record<string, unknown> = {},
-      headers: { authorization?: string; 'x-goog-api-key'?: string } = {},
+      headers: {
+        authorization?: string
+        'x-goog-api-key'?: string
+        'idempotency-key'?: string
+        'Idempotency-Key'?: string
+      } = {},
     ): unknown {
       if (path === '/api/v1/admin/request-captures/config' || path.startsWith('/api/v1/admin/request-captures/small') || path === '/api/v1/__preview/small-retention') {
         return copy(smallRetention(method, path, query, body))
@@ -1051,7 +1064,7 @@ export function createMockApi(now = new Date()) {
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
       }
-      const subsiteResult = subsiteMock.handle(method, path, query, body)
+      const subsiteResult = subsiteMock.handle(method, path, query, body, headers)
       if (subsiteResult !== undefined) return subsiteResult
       const teamsResult = teamsMock.handle(method, path, query, body)
       if (teamsResult !== undefined) return teamsResult
@@ -1182,7 +1195,42 @@ export function createMockApi(now = new Date()) {
           }
           return dashboard
         }
-        if (path === '/api/v1/admin/payment/orders') return page(data.paymentOrders, query)
+        if (path === '/api/v1/admin/payment/orders') {
+          const status = (query.get('status') || '').trim().toUpperCase()
+          const paymentType = (query.get('payment_type') || '').trim().toLowerCase()
+          const orderType = (query.get('order_type') || '').trim().toLowerCase()
+          const keyword = (query.get('keyword') || '').trim().toLowerCase()
+          const filtered = data.paymentOrders.filter((order) => {
+            if (status && order.status.toUpperCase() !== status) return false
+            if (paymentType && order.payment_type.toLowerCase() !== paymentType) return false
+            if (orderType && order.order_type.toLowerCase() !== orderType) return false
+            if (keyword) {
+              const hay = `${order.id} ${order.out_trade_no} ${order.user_id}`.toLowerCase()
+              if (!hay.includes(keyword)) return false
+            }
+            return true
+          })
+          return page(filtered, query)
+        }
+        const adminPaymentOrderMatch = path.match(/^\/api\/v1\/admin\/payment\/orders\/(\d+)$/)
+        if (adminPaymentOrderMatch) {
+          const order = findOrder(Number(adminPaymentOrderMatch[1]))
+          const auditLogs = order.refund_requested_at
+            ? [
+                {
+                  id: 1,
+                  action: 'REFUND_REQUESTED',
+                  detail: JSON.stringify({
+                    requestedAmount: order.refund_amount,
+                    reason: order.refund_request_reason || '',
+                  }),
+                  operator: order.refund_requested_by || 'user',
+                  created_at: order.refund_requested_at,
+                },
+              ]
+            : []
+          return { order, auditLogs }
+        }
         if (path === '/api/v1/admin/payment/plans') return data.paymentPlans
         if (path === '/api/v1/admin/payment/providers') return []
         if (path === '/api/v1/admin/plugins') {
@@ -2297,12 +2345,14 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/payment/orders/my') {
           const status = query.get('status')
-          const orders = data.paymentOrders.filter(order => !status || order.status === status).sort((a, b) => b.id - a.id)
+          const orders = data.paymentOrders
+            .filter(order => order.user_id === data.user.id && (!status || order.status === status))
+            .sort((a, b) => b.id - a.id)
           return page(orders, query)
         }
         if (path === '/api/v1/payment/orders/refund-eligible-providers') return { provider_instance_ids: ['local-demo-alipay', 'local-demo-wxpay'] }
         const paymentOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)$/)
-        if (paymentOrder) return findOrder(Number(paymentOrder[1]))
+        if (paymentOrder) return findUserOrder(Number(paymentOrder[1]))
         if (path === '/api/v1/subscriptions') return data.subscriptions
         if (path === '/api/v1/subscriptions/active') return data.subscriptions.filter(item => item.status === 'active')
         if (path === '/api/v1/subscriptions/progress') return data.subscriptionProgress
@@ -2626,14 +2676,14 @@ export function createMockApi(now = new Date()) {
       }
       const cancelOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)\/cancel$/)
       if (method === 'POST' && cancelOrder) {
-        const order = findOrder(Number(cancelOrder[1]))
+        const order = findUserOrder(Number(cancelOrder[1]))
         if (order.status !== 'PENDING') throw new PreviewError(409, '只有待支付的本地演示订单可以取消')
         order.status = 'CANCELLED'
         return { message: '本地演示订单已取消' }
       }
       const refundOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)\/refund-request$/)
       if (method === 'POST' && refundOrder) {
-        const order = findOrder(Number(refundOrder[1]))
+        const order = findUserOrder(Number(refundOrder[1]))
         if (order.status !== 'COMPLETED') throw new PreviewError(409, '只有已完成的本地演示订单可以申请退款')
         if (typeof body.reason !== 'string' || !body.reason.trim()) throw new PreviewError(422, '请输入本地演示退款原因')
         order.status = 'REFUND_REQUESTED'

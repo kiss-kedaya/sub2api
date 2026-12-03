@@ -454,6 +454,9 @@ func TestRedTeamMiddleware_Mandatory2FAAndStepUpGate(t *testing.T) {
 		{"/redeem-codes", "/api/v1/subsite-admin/redeem-codes"},
 		{"/redeem-codes/:id/revoke", "/api/v1/subsite-admin/redeem-codes/701/revoke"},
 		{"/balance-transfers", "/api/v1/subsite-admin/balance-transfers"},
+		{"/orders/:id/refund-request", "/api/v1/subsite-admin/orders/801/refund-request"},
+		{"/users/:id/bonus-clawback", "/api/v1/subsite-admin/users/101/bonus-clawback"},
+		{"/users/:id/balance-clawback", "/api/v1/subsite-admin/users/101/balance-clawback"},
 	}
 
 	// Static verification against production routes/subsite_admin.go so no route can silently drop stepUp

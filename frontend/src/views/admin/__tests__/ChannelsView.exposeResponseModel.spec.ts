@@ -2,6 +2,8 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Channel, CreateChannelRequest, UpdateChannelRequest } from '@/api/admin/channels'
+import ChannelFormDialog from '@/components/admin/channel/ChannelFormDialog.vue'
+import type { ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
 import ChannelsView from '@/views/admin/ChannelsView.vue'
 
 const { listChannels, createChannel, updateChannel, getGroups, showSuccess, showError } = vi.hoisted(() => ({
@@ -197,6 +199,58 @@ describe('ChannelsView expose response model', () => {
     expect(updateChannel).toHaveBeenCalledOnce()
     const features = updateChannel.mock.calls[0][1].features_config
     expect(features.expose_response_model).toBe(false)
+    expect(features.future_feature).toEqual({ enabled: true })
+    wrapper.unmount()
+  })
+
+  it('hides expose_response_model and omits it from payload when allowPlatformFeatureToggles is false', async () => {
+    const adapterUpdate = vi.fn().mockResolvedValue(makeChannel({ future_feature: { enabled: true } }))
+    const adapter: ChannelsAdapter = {
+      listChannels: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+      getChannelById: vi.fn(),
+      createChannel: vi.fn(),
+      updateChannel: adapterUpdate,
+      deleteChannel: vi.fn(),
+      getModelDefaultPricing: vi.fn().mockResolvedValue({ found: false }),
+      syncPricingModels: vi.fn().mockResolvedValue({ models: [] }),
+      listGroups: vi.fn().mockResolvedValue([]),
+      extractError: (_err, fallback) => fallback,
+      allowCompositeGroups: false,
+      allowPlatformFeatureToggles: false,
+      allowAccountStatsRules: true,
+    }
+
+    const wrapper = mount(ChannelFormDialog, {
+      props: {
+        show: true,
+        channel: makeChannel({ expose_response_model: true, future_feature: { enabled: true } }),
+        groups: [{ id: 11, name: 'Anthropic group', platform: 'anthropic', rate_multiplier: 1 }],
+        allChannelsForConflict: [],
+        adapter,
+      },
+      global: {
+        stubs: {
+          BaseDialog: defineComponent({
+            props: ['show'],
+            template: '<section v-if="show"><slot /><slot name="footer" /></section>',
+          }),
+          Select: true,
+          Icon: true,
+          PlatformIcon: true,
+          PricingEntryCard: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="channel-expose-response-model"]').exists()).toBe(false)
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).not.toHaveBeenCalled()
+    expect(adapterUpdate).toHaveBeenCalledOnce()
+    const features = adapterUpdate.mock.calls[0][1].features_config as Record<string, unknown>
+    expect(features.expose_response_model).toBeUndefined()
     expect(features.future_feature).toEqual({ enabled: true })
     wrapper.unmount()
   })

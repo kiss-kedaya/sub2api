@@ -30,7 +30,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	if apiKey == "" {
 		return s.sendErrorAndEnd(c, "No API key available")
 	}
-	baseURL, err := s.validateUpstreamBaseURL(account.GetTypeSafeBaseURL())
+	baseURL, err := s.validateUpstreamBaseURLForAccount(account, account.GetTypeSafeBaseURL())
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 	}

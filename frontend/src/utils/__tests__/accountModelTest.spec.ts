@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { managementFetchHeaders } from '@/api/managementFetch'
 import { getAppRuntimeContext } from '@runtime/context'
+import { isStepUpHostAvailable, retryWithGlobalStepUp } from '@/composables/useStepUpGate'
 
 vi.mock('@runtime/context', () => ({ getAppRuntimeContext: vi.fn() }))
+vi.mock('@/composables/useStepUpGate', () => ({
+  isStepUpHostAvailable: vi.fn(() => false),
+  retryWithGlobalStepUp: vi.fn(async (retry: () => Promise<Response>) => retry()),
+}))
 
 import {
   applyAccountModelTestEvent,
@@ -246,5 +251,47 @@ describe('accountModelTest helpers', () => {
     expect(cancel).toHaveBeenCalledOnce()
     expect(releaseLock).toHaveBeenCalledOnce()
     expect(onEvent).not.toHaveBeenCalled()
+  })
+
+  it('supports custom buildTestUrl without admin UI header and retries 403 STEP_UP_REQUIRED via global gate', async () => {
+    vi.mocked(isStepUpHostAvailable).mockReturnValue(true)
+    const encoder = new TextEncoder()
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ code: 'STEP_UP_REQUIRED', message: 'Verification required' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        body: {
+          getReader: () => ({
+            read: vi.fn()
+              .mockResolvedValueOnce({
+                done: false,
+                value: encoder.encode('data: {"type":"test_complete","success":true}\n'),
+              })
+              .mockResolvedValue({ done: true }),
+            cancel: vi.fn().mockResolvedValue(undefined),
+            releaseLock: vi.fn(),
+          }),
+        },
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const onEvent = vi.fn()
+    await streamAccountModelTest({
+      accountId: 9101,
+      body: { model_id: 'claude-sonnet-4-6' },
+      buildTestUrl: (id) => `/api/v1/subsite-admin/self-operated/accounts/${id}/test`,
+      onEvent,
+    })
+
+    expect(retryWithGlobalStepUp).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const [url, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }]
+    expect(url).toBe('/api/v1/subsite-admin/self-operated/accounts/9101/test')
+    expect(init.headers['x-admin-ui-request']).toBeUndefined()
+    expect(onEvent).toHaveBeenCalledWith({ type: 'test_complete', success: true })
   })
 })

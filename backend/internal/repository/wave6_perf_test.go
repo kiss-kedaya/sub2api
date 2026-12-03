@@ -266,12 +266,12 @@ func TestWave6ChannelRepo_ParallelGetByIDAndList(t *testing.T) {
 	// Parallel List: COUNT + SELECT concurrently, then 3-way relation hydration concurrently.
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM channels c`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
-	mock.ExpectQuery(`SELECT c\.id, c\.name, c\.description`).
+	mock.ExpectQuery(`SELECT c\.id, c\.subsite_id, c\.name, c\.description`).
 		WithArgs(20, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"id", "name", "description", "status", "model_mapping", "billing_model_source",
+			"id", "subsite_id", "name", "description", "status", "model_mapping", "billing_model_source",
 			"restrict_models", "features", "features_config", "apply_pricing_to_account_stats", "created_at", "updated_at",
-		}).AddRow(int64(11), "ch-1", "desc", "active", []byte("{}"), "requested", false, "", []byte("{}"), false, now, now))
+		}).AddRow(int64(11), nil, "ch-1", "desc", "active", []byte("{}"), "requested", false, "", []byte("{}"), false, now, now))
 	mock.ExpectQuery(`SELECT channel_id, group_id FROM channel_groups`).
 		WithArgs(pq.Array([]int64{11})).
 		WillReturnRows(sqlmock.NewRows([]string{"channel_id", "group_id"}).AddRow(int64(11), int64(99)))
@@ -282,7 +282,7 @@ func TestWave6ChannelRepo_ParallelGetByIDAndList(t *testing.T) {
 		WithArgs(pq.Array([]int64{11})).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "channel_id", "name", "group_ids", "account_ids", "created_at", "updated_at"}))
 
-	channels, page, err := repo.listWithMode(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", true)
+	channels, page, err := repo.listWithScope(context.Background(), false, nil, pagination.PaginationParams{Page: 1, PageSize: 20}, "", "", true)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, page.Total)
 	require.Len(t, channels, 1)

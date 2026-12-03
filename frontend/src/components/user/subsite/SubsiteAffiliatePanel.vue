@@ -193,17 +193,71 @@
         </div>
       </div>
 
+      <div class="px-4 pt-3 sm:px-5">
+        <SubsiteBatchBar
+          v-if="!readOnly"
+          :count="userSelection.selectedCount.value"
+          @clear="userSelection.clear"
+        >
+          <UButton
+            size="xs"
+            color="primary"
+            variant="subtle"
+            icon="i-lucide-percent"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.batch.setRate')"
+            data-testid="affiliate-batch-set-rate-btn"
+            @click="openBatchRateDialog"
+          />
+          <UButton
+            size="xs"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-eraser"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.batch.clearRate')"
+            data-testid="affiliate-batch-clear-rate-btn"
+            @click="batchClearConfirmOpen = true"
+          />
+        </SubsiteBatchBar>
+      </div>
+
       <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="columns"
           :data="userRates"
           :loading="usersLoading"
+          :selectable="!readOnly"
+          :selected-keys="userSelection.selectedIds.value"
           row-key="user_id"
+          @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
         >
           <template #cell-user="{ row }">
             <div class="min-w-0 whitespace-normal break-words">
-              <div class="font-medium text-highlighted wrap-anywhere">{{ row.email }}</div>
-              <div class="text-xs text-muted wrap-anywhere">{{ row.username || '—' }} · #{{ row.user_id }}</div>
+              <div class="flex flex-wrap items-center gap-1.5 font-medium text-highlighted wrap-anywhere">
+                <span>{{ row.email }}</span>
+                <button
+                  type="button"
+                  class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                  :title="t('subsiteAdmin.copy.email')"
+                  :data-testid="`copy-affiliate-user-email-${row.user_id}`"
+                  @click.stop="copyValue(row.email)"
+                >
+                  <Icon name="copy" size="xs" />
+                </button>
+              </div>
+              <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted wrap-anywhere">
+                <span>{{ row.username || '—' }}</span>
+                <button
+                  type="button"
+                  class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:text-primary"
+                  :title="t('subsiteAdmin.copy.id')"
+                  :data-testid="`copy-affiliate-user-id-${row.user_id}`"
+                  @click.stop="copyValue(String(row.user_id))"
+                >
+                  #{{ row.user_id }}
+                </button>
+              </div>
             </div>
           </template>
 
@@ -371,6 +425,54 @@
       @cancel="pendingClearRow = null"
       @confirm="confirmClearUserRate"
     />
+
+    <BaseDialog
+      :show="batchRateDialogOpen"
+      width="normal"
+      :title="t('subsiteAdmin.batch.setRateTitle')"
+      @close="batchRateDialogOpen = false"
+    >
+      <form id="subsite-affiliate-batch-rate-form" class="space-y-4" @submit.prevent="handleBatchSetRate">
+        <UFormField :label="t('subsiteAdmin.batch.setRatePercentLabel')">
+          <div class="flex items-center gap-2">
+            <UInput
+              v-model.trim="batchRateInput"
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              class="w-40"
+              data-testid="affiliate-batch-rate-input"
+            />
+            <span class="text-xs text-muted">%</span>
+          </div>
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="batchRateDialogOpen = false" />
+          <UButton
+            type="submit"
+            form="subsite-affiliate-batch-rate-form"
+            color="primary"
+            :loading="batchRunning"
+            :label="t('common.confirm')"
+            data-testid="affiliate-batch-rate-submit"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <ConfirmDialog
+      :show="batchClearConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmClearRateTitle')"
+      :message="t('subsiteAdmin.batch.confirmClearRateMessage', { count: userSelection.selectedCount.value })"
+      :confirm-text="t('subsiteAdmin.batch.clearRate')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @cancel="batchClearConfirmOpen = false"
+      @confirm="confirmBatchClearRates"
+    />
   </div>
 </template>
 
@@ -383,9 +485,14 @@ import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
+import Icon from '@/components/icons/Icon.vue'
+import SubsiteBatchBar from './SubsiteBatchBar.vue'
 import type { Column } from '@/components/common/types'
+import { useClipboard } from '@/composables/useClipboard'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteUsd } from '@/utils/subsiteFormat'
 import {
   subsiteAdminAPI,
@@ -400,6 +507,7 @@ const emit = defineEmits<{ updated: [] }>()
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
 
 const loaded = ref(false)
 const configLoading = ref(false)
@@ -426,6 +534,15 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null
 const editingUser = ref<SubsiteAffiliateUserRate | null>(null)
 const editingRateInput = ref('')
 const pendingClearRow = ref<SubsiteAffiliateUserRate | null>(null)
+
+const userSelection = useTableSelection({
+  rows: userRates,
+  getId: (row) => row.user_id,
+})
+const batchRunning = ref(false)
+const batchRateDialogOpen = ref(false)
+const batchRateInput = ref('')
+const batchClearConfirmOpen = ref(false)
 
 const baselinePercent = computed(() => Number(config.value?.platform_baseline_percent ?? 3))
 const rebateFreezeHours = computed(() => Math.max(0, Number(config.value?.rebate_freeze_hours ?? 0)))
@@ -656,6 +773,72 @@ async function confirmClearUserRate() {
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  }
+}
+
+function copyValue(value: string) {
+  if (!value) return
+  void copyToClipboard(value, t('subsiteAdmin.copy.copied'))
+}
+
+function openBatchRateDialog() {
+  if (userSelection.selectedCount.value === 0 || props.readOnly) return
+  batchRateInput.value = ''
+  batchRateDialogOpen.value = true
+}
+
+async function handleBatchSetRate() {
+  if (props.readOnly || userSelection.selectedCount.value === 0) return
+  const raw = String(batchRateInput.value ?? '').trim()
+  if (raw === '') {
+    appStore.showError(t('subsiteAdmin.affiliate.invalidRate'))
+    return
+  }
+  const rateNum = Number(raw)
+  if (!Number.isFinite(rateNum) || rateNum < 0 || rateNum > 100) {
+    appStore.showError(t('subsiteAdmin.affiliate.invalidRate'))
+    return
+  }
+  batchRunning.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateAffiliateUserRates({
+      user_ids: userSelection.selectedIds.value,
+      action: 'set',
+      rate_percent: rateNum,
+    })
+    batchRateDialogOpen.value = false
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) {
+      userSelection.removeMany(res.success_ids)
+    }
+    await loadUserRates()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunning.value = false
+  }
+}
+
+async function confirmBatchClearRates() {
+  batchClearConfirmOpen.value = false
+  if (props.readOnly || userSelection.selectedCount.value === 0) return
+  batchRunning.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateAffiliateUserRates({
+      user_ids: userSelection.selectedIds.value,
+      action: 'clear',
+    })
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) {
+      userSelection.removeMany(res.success_ids)
+    }
+    await loadUserRates()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunning.value = false
   }
 }
 

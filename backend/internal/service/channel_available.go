@@ -80,8 +80,10 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 		return nil, err
 	}
 	groupByID := make(map[int64]AvailableGroupRef, len(groups))
+	groupSubsiteByID := make(map[int64]*int64, len(groups))
 	for i := range groups {
 		g := groups[i]
+		groupSubsiteByID[g.ID] = g.SubsiteID
 		groupByID[g.ID] = AvailableGroupRef{
 			ID:                 g.ID,
 			Name:               g.Name,
@@ -101,7 +103,7 @@ func (s *ChannelService) ListAvailable(ctx context.Context) ([]AvailableChannel,
 		ch := &channels[i]
 		groups := make([]AvailableGroupRef, 0, len(ch.GroupIDs))
 		for _, gid := range ch.GroupIDs {
-			if ref, ok := groupByID[gid]; ok {
+			if ref, ok := groupByID[gid]; ok && sameChannelSubsiteScope(ch.SubsiteID, groupSubsiteByID[gid]) {
 				groups = append(groups, ref)
 			}
 		}

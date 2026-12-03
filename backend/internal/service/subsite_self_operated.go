@@ -247,6 +247,24 @@ func IsSelfOperatedBalanceOnly(snap *SubsiteSelfOperatedSnapshot) bool {
 	return snap != nil && snap.IsSelfOperated && snap.FundingMode == SubsiteFundingModeBalanceOnly
 }
 
+// SubsiteBatchItemResult captures the per-item outcome of a subsite batch operation.
+type SubsiteBatchItemResult struct {
+	ID      int64  `json:"id"`
+	Success bool   `json:"success"`
+	Error   string `json:"error,omitempty"`
+}
+
+// SubsiteBatchUpdateResult captures the aggregate outcome of a subsite batch operation.
+type SubsiteBatchUpdateResult struct {
+	Total          int                      `json:"total"`
+	SuccessCount   int                      `json:"success_count"`
+	FailedCount    int                      `json:"failed_count"`
+	SuccessIDs     []int64                  `json:"success_ids"`
+	FailedIDs      []int64                  `json:"failed_ids"`
+	Results        []SubsiteBatchItemResult `json:"results,omitempty"`
+	RefundedAmount *float64                 `json:"refunded_amount,omitempty"`
+}
+
 // SubsiteScopedGroupRepository exposes subsite-scoped group queries without modifying GroupRepository.
 type SubsiteScopedGroupRepository interface {
 	ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, status, search string) ([]Group, *pagination.PaginationResult, error)
@@ -255,9 +273,24 @@ type SubsiteScopedGroupRepository interface {
 	ListSelfOperatedActiveBySubsite(ctx context.Context, subsiteID int64) ([]Group, error)
 }
 
+// SubsiteSelfOperatedDuplicateGroupRepository atomically clones an owned self-operated group.
+type SubsiteSelfOperatedDuplicateGroupRepository interface {
+	CreateFromSourceForSubsite(ctx context.Context, group *Group, sourceGroupID, subsiteID int64) error
+}
+
+// SubsiteSelfOperatedBatchGroupRepository atomically executes batch mutations on owned self-operated groups.
+type SubsiteSelfOperatedBatchGroupRepository interface {
+	BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action, fundingMode string) (*SubsiteBatchUpdateResult, error)
+}
+
 // SubsiteScopedAccountRepository exposes subsite-scoped account queries without modifying AccountRepository.
 type SubsiteScopedAccountRepository interface {
 	ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error)
 	ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error)
 	GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*Account, error)
+}
+
+// SubsiteSelfOperatedBatchAccountRepository atomically executes batch mutations on owned self-operated accounts.
+type SubsiteSelfOperatedBatchAccountRepository interface {
+	BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action string, schedulable *bool) (*SubsiteBatchUpdateResult, error)
 }

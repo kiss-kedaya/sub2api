@@ -9,6 +9,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -79,7 +80,11 @@ func (h *PaymentHandler) ListOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, sanitizeAdminPaymentOrdersForResponse(orders), int64(total), page, pageSize)
+	var metaMap map[int64]service.PaymentOrderRefundMeta
+	if h.paymentService != nil && len(orders) > 0 {
+		metaMap, _ = h.paymentService.GetOrdersRefundMeta(c.Request.Context(), orders)
+	}
+	response.Paginated(c, sanitizeAdminPaymentOrdersForResponseWithMeta(orders, metaMap), int64(total), page, pageSize)
 }
 
 // parsePaymentOrderDateRange accepts date-only values and second-precision timestamps.
@@ -139,7 +144,8 @@ func (h *PaymentHandler) GetOrderDetail(c *gin.Context) {
 		response.ErrorFrom(c, orderErr)
 		return
 	}
-	response.Success(c, gin.H{"order": sanitizeAdminPaymentOrderForResponse(order), "auditLogs": auditLogs})
+	meta := service.BuildOrderRefundMetaFromAuditLogs(order, auditLogs)
+	response.Success(c, gin.H{"order": sanitizeAdminPaymentOrderForResponseWithMeta(order, &meta), "auditLogs": auditLogs})
 }
 
 // CancelOrder cancels a pending order (admin).
@@ -172,52 +178,64 @@ func (h *PaymentHandler) RetryFulfillment(c *gin.Context) {
 }
 
 type AdminPaymentOrderResult struct {
-	ID                  int64      `json:"id"`
-	UserID              int64      `json:"user_id"`
-	UserEmail           string     `json:"user_email,omitempty"`
-	UserName            string     `json:"user_name,omitempty"`
-	UserNotes           *string    `json:"user_notes,omitempty"`
-	Amount              float64    `json:"amount"`
-	PayAmount           float64    `json:"pay_amount"`
-	FeeRate             float64    `json:"fee_rate"`
-	Currency            string     `json:"currency"`
-	RechargeCode        string     `json:"recharge_code,omitempty"`
-	OutTradeNo          string     `json:"out_trade_no"`
-	PaymentType         string     `json:"payment_type"`
-	PaymentTradeNo      string     `json:"payment_trade_no,omitempty"`
-	PayURL              *string    `json:"pay_url,omitempty"`
-	QRCode              *string    `json:"qr_code,omitempty"`
-	QRCodeImg           *string    `json:"qr_code_img,omitempty"`
-	OrderType           string     `json:"order_type"`
-	PlanID              *int64     `json:"plan_id,omitempty"`
-	SubscriptionGroupID *int64     `json:"subscription_group_id,omitempty"`
-	SubscriptionDays    *int       `json:"subscription_days,omitempty"`
-	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
-	ProviderKey         *string    `json:"provider_key,omitempty"`
-	Status              string     `json:"status"`
-	RefundAmount        float64    `json:"refund_amount"`
-	RefundReason        *string    `json:"refund_reason,omitempty"`
-	RefundAt            *time.Time `json:"refund_at,omitempty"`
-	ForceRefund         bool       `json:"force_refund,omitempty"`
-	RefundRequestedAt   *time.Time `json:"refund_requested_at,omitempty"`
-	RefundRequestReason *string    `json:"refund_request_reason,omitempty"`
-	RefundRequestedBy   *string    `json:"refund_requested_by,omitempty"`
-	ExpiresAt           time.Time  `json:"expires_at"`
-	PaidAt              *time.Time `json:"paid_at,omitempty"`
-	CompletedAt         *time.Time `json:"completed_at,omitempty"`
-	FailedAt            *time.Time `json:"failed_at,omitempty"`
-	FailedReason        *string    `json:"failed_reason,omitempty"`
-	ClientIP            string     `json:"client_ip,omitempty"`
-	SrcHost             string     `json:"src_host,omitempty"`
-	SrcURL              *string    `json:"src_url,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	ID                   int64      `json:"id"`
+	UserID               int64      `json:"user_id"`
+	UserEmail            string     `json:"user_email,omitempty"`
+	UserName             string     `json:"user_name,omitempty"`
+	UserNotes            *string    `json:"user_notes,omitempty"`
+	Amount               float64    `json:"amount"`
+	PayAmount            float64    `json:"pay_amount"`
+	FeeRate              float64    `json:"fee_rate"`
+	Currency             string     `json:"currency"`
+	RechargeCode         string     `json:"recharge_code,omitempty"`
+	OutTradeNo           string     `json:"out_trade_no"`
+	PaymentType          string     `json:"payment_type"`
+	PaymentTradeNo       string     `json:"payment_trade_no,omitempty"`
+	PayURL               *string    `json:"pay_url,omitempty"`
+	QRCode               *string    `json:"qr_code,omitempty"`
+	QRCodeImg            *string    `json:"qr_code_img,omitempty"`
+	OrderType            string     `json:"order_type"`
+	PlanID               *int64     `json:"plan_id,omitempty"`
+	SubscriptionGroupID  *int64     `json:"subscription_group_id,omitempty"`
+	SubscriptionDays     *int       `json:"subscription_days,omitempty"`
+	ProviderInstanceID   *string    `json:"provider_instance_id,omitempty"`
+	ProviderKey          *string    `json:"provider_key,omitempty"`
+	Status               string     `json:"status"`
+	RefundAmount         float64    `json:"refund_amount"`
+	SettledRefundAmount  float64    `json:"settled_refund_amount"`
+	RefundDecision       string     `json:"refund_decision,omitempty"`
+	RefundRejectedAt     *time.Time `json:"refund_rejected_at,omitempty"`
+	RefundRejectReason   *string    `json:"refund_reject_reason,omitempty"`
+	ActiveRequestAuditID int64      `json:"active_refund_request_audit_id,omitempty"`
+	RefundReason         *string    `json:"refund_reason,omitempty"`
+	RefundAt             *time.Time `json:"refund_at,omitempty"`
+	ForceRefund          bool       `json:"force_refund,omitempty"`
+	RefundRequestedAt    *time.Time `json:"refund_requested_at,omitempty"`
+	RefundRequestReason  *string    `json:"refund_request_reason,omitempty"`
+	RefundRequestedBy    *string    `json:"refund_requested_by,omitempty"`
+	ExpiresAt            time.Time  `json:"expires_at"`
+	PaidAt               *time.Time `json:"paid_at,omitempty"`
+	CompletedAt          *time.Time `json:"completed_at,omitempty"`
+	FailedAt             *time.Time `json:"failed_at,omitempty"`
+	FailedReason         *string    `json:"failed_reason,omitempty"`
+	ClientIP             string     `json:"client_ip,omitempty"`
+	SrcHost              string     `json:"src_host,omitempty"`
+	SrcURL               *string    `json:"src_url,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
-func sanitizeAdminPaymentOrdersForResponse(orders []*dbent.PaymentOrder) []*AdminPaymentOrderResult {
+func sanitizeAdminPaymentOrdersForResponseWithMeta(orders []*dbent.PaymentOrder, metaMap map[int64]service.PaymentOrderRefundMeta) []*AdminPaymentOrderResult {
 	out := make([]*AdminPaymentOrderResult, 0, len(orders))
 	for _, order := range orders {
-		if item := sanitizeAdminPaymentOrderForResponse(order); item != nil {
+		var metaPtr *service.PaymentOrderRefundMeta
+		if order != nil && metaMap != nil {
+			if m, ok := metaMap[order.ID]; ok {
+				metaCopy := m
+				metaPtr = &metaCopy
+			}
+		}
+		if item := sanitizeAdminPaymentOrderForResponseWithMeta(order, metaPtr); item != nil {
 			out = append(out, item)
 		}
 	}
@@ -225,10 +243,14 @@ func sanitizeAdminPaymentOrdersForResponse(orders []*dbent.PaymentOrder) []*Admi
 }
 
 func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPaymentOrderResult {
+	return sanitizeAdminPaymentOrderForResponseWithMeta(order, nil)
+}
+
+func sanitizeAdminPaymentOrderForResponseWithMeta(order *dbent.PaymentOrder, meta *service.PaymentOrderRefundMeta) *AdminPaymentOrderResult {
 	if order == nil {
 		return nil
 	}
-	return &AdminPaymentOrderResult{
+	res := &AdminPaymentOrderResult{
 		ID:                  order.ID,
 		UserID:              order.UserID,
 		UserEmail:           order.UserEmail,
@@ -270,14 +292,28 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		CreatedAt:           order.CreatedAt,
 		UpdatedAt:           order.UpdatedAt,
 	}
+	if meta != nil {
+		res.SettledRefundAmount = meta.SettledRefundAmount
+		res.RefundDecision = meta.RefundDecision
+		res.RefundRejectedAt = meta.RefundRejectedAt
+		res.RefundRejectReason = meta.RefundRejectReason
+		res.ActiveRequestAuditID = meta.ActiveRequestAuditID
+	} else if (order.Status == service.OrderStatusPartiallyRefunded || order.Status == service.OrderStatusRefunded) && order.RefundAmount > 0 {
+		res.SettledRefundAmount = order.RefundAmount
+		res.RefundDecision = "approved"
+	} else if order.Status == service.OrderStatusRefundRequested {
+		res.RefundDecision = "pending"
+	}
+	return res
 }
 
 // AdminProcessRefundRequest is the request body for admin refund processing.
 type AdminProcessRefundRequest struct {
-	Amount        float64 `json:"amount"`
-	Reason        string  `json:"reason"`
-	Force         bool    `json:"force"`
-	DeductBalance bool    `json:"deduct_balance"`
+	Amount                 float64 `json:"amount"`
+	Reason                 string  `json:"reason"`
+	Force                  bool    `json:"force"`
+	DeductBalance          bool    `json:"deduct_balance"`
+	ExpectedRequestAuditID int64   `json:"expected_request_audit_id,omitempty"`
 }
 
 // ProcessRefund processes a refund for an order (admin).
@@ -294,7 +330,15 @@ func (h *PaymentHandler) ProcessRefund(c *gin.Context) {
 		return
 	}
 
-	plan, earlyResult, err := h.paymentService.PrepareRefund(c.Request.Context(), orderID, req.Amount, req.Reason, req.Force, req.DeductBalance)
+	plan, earlyResult, err := h.paymentService.PrepareRefund(
+		c.Request.Context(),
+		orderID,
+		req.Amount,
+		req.Reason,
+		req.Force,
+		req.DeductBalance,
+		req.ExpectedRequestAuditID,
+	)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -326,6 +370,41 @@ func (h *PaymentHandler) QueryAndFinalizeRefund(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+// AdminRejectRefundRequest is the request body for rejecting a pending refund request.
+type AdminRejectRefundRequest struct {
+	Reason                 string `json:"reason"`
+	ExpectedRequestAuditID int64  `json:"expected_request_audit_id,omitempty"`
+}
+
+// RejectRefund rejects a pending refund request and restores the order status.
+// POST /api/v1/admin/payment/orders/:id/refund/reject
+func (h *PaymentHandler) RejectRefund(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	orderID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	if h.paymentService == nil {
+		response.InternalError(c, "payment service unavailable")
+		return
+	}
+	var req AdminRejectRefundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	var adminID int64
+	if subject, exists := middleware2.GetAuthSubjectFromContext(c); exists {
+		adminID = subject.UserID
+	}
+	res, err := h.paymentService.RejectRefundRequest(c.Request.Context(), orderID, req.Reason, adminID, req.ExpectedRequestAuditID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
 
 // --- Subscription Plans ---

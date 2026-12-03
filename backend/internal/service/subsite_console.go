@@ -52,6 +52,19 @@ type SubsiteConsoleService struct {
 	accountRepo              AccountRepository
 	groupRepo                GroupRepository
 	schedulerSnapshot        *SchedulerSnapshotService
+	accountTestSvc           *AccountTestService
+	upstreamBillingProbeSvc  *UpstreamBillingProbeService
+	rateLimitSvc             *RateLimitService
+	paymentSvc               SubsitePaymentRefundService
+}
+
+// SetPaymentService attaches the platform PaymentService for subsite-scoped
+// order detail audit inspection and idempotent refund/clawback execution.
+func (s *SubsiteConsoleService) SetPaymentService(svc SubsitePaymentRefundService) {
+	if s == nil {
+		return
+	}
+	s.paymentSvc = svc
 }
 
 // SetSelfOperatedDeps attaches repositories and scheduler snapshot invalidation
@@ -67,6 +80,21 @@ func (s *SubsiteConsoleService) SetSelfOperatedDeps(
 	s.accountRepo = accountRepo
 	s.groupRepo = groupRepo
 	s.schedulerSnapshot = schedulerSnapshot
+}
+
+// SetSelfOperatedR4Deps attaches account connectivity/model testing, upstream
+// billing probe, and rate-limit recovery services for R4 self-operated endpoints.
+func (s *SubsiteConsoleService) SetSelfOperatedR4Deps(
+	accountTestSvc *AccountTestService,
+	upstreamBillingProbeSvc *UpstreamBillingProbeService,
+	rateLimitSvc *RateLimitService,
+) {
+	if s == nil {
+		return
+	}
+	s.accountTestSvc = accountTestSvc
+	s.upstreamBillingProbeSvc = upstreamBillingProbeSvc
+	s.rateLimitSvc = rateLimitSvc
 }
 
 func NewSubsiteConsoleService(
@@ -1087,7 +1115,7 @@ func (s *SubsiteConsoleService) ensureNonAdminSubsiteTarget(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		if u == nil || u.IsAdmin() || (u.SubsiteID != nil && *u.SubsiteID != subsite.ID) {
+		if u == nil || u.IsAdmin() || u.SubsiteID == nil || *u.SubsiteID != subsite.ID {
 			return ErrSubsiteUserNotMember
 		}
 	}

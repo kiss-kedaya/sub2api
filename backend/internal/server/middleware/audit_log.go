@@ -125,6 +125,11 @@ func SkipAudit(c *gin.Context) {
 	c.Set(auditCtxKeySkip, true)
 }
 
+// IsAuditSkipped reports whether SkipAudit has been marked on the request context.
+func IsAuditSkipped(c *gin.Context) bool {
+	return c != nil && c.GetBool(auditCtxKeySkip)
+}
+
 // MarkAuditAlways 让一次「成功的 token 刷新」也落审计：刷新成功是高频常规操作，默认只记失败；
 // 但刷新时发生了指纹重绑（rebind）这种值得事后追溯的事件，handler 调这个函数把它留下。
 func MarkAuditAlways(c *gin.Context) {

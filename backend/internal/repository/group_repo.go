@@ -11,7 +11,9 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
+	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
+	dbusersub "github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -1416,7 +1418,287 @@ func (r *groupRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID i
 	out.AccountCount = c.Total
 	out.ActiveAccountCount = c.Active
 	out.RateLimitedAccountCount = c.RateLimited
+
+	agRows, err := r.client.AccountGroup.Query().
+		Where(dbaccountgroup.GroupIDEQ(out.ID)).
+		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByAccountID()).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(agRows) > 0 {
+		accIDs := make([]int64, 0, len(agRows))
+		for _, ag := range agRows {
+			if ag.AccountID > 0 {
+				accIDs = append(accIDs, ag.AccountID)
+			}
+		}
+		if len(accIDs) > 0 {
+			// Safe summary columns only (no credentials, extra, or proxy) and strict subsite_id check.
+			accModels, err := r.client.Account.Query().
+				Where(dbaccount.IDIn(accIDs...), dbaccount.SubsiteIDEQ(subsiteID)).
+				Select(
+					dbaccount.FieldID,
+					dbaccount.FieldName,
+					dbaccount.FieldPlatform,
+					dbaccount.FieldType,
+					dbaccount.FieldStatus,
+					dbaccount.FieldSchedulable,
+					dbaccount.FieldRateMultiplier,
+				).
+				All(ctx)
+			if err != nil {
+				return nil, err
+			}
+			accByID := make(map[int64]*service.Account, len(accModels))
+			sid := subsiteID
+			for _, am := range accModels {
+				rateMult := am.RateMultiplier
+				accByID[am.ID] = &service.Account{
+					ID:             am.ID,
+					Name:           am.Name,
+					Platform:       am.Platform,
+					Type:           am.Type,
+					Status:         am.Status,
+					Schedulable:    am.Schedulable,
+					RateMultiplier: &rateMult,
+					SubsiteID:      &sid,
+				}
+			}
+			bound := make([]service.AccountGroup, 0, len(accByID))
+			for _, ag := range agRows {
+				acc, ok := accByID[ag.AccountID]
+				if !ok {
+					continue
+				}
+				bound = append(bound, service.AccountGroup{
+					AccountID: ag.AccountID,
+					GroupID:   ag.GroupID,
+					Priority:  ag.Priority,
+					CreatedAt: ag.CreatedAt,
+					Account:   acc,
+				})
+			}
+			out.AccountGroups = bound
+			if r.sql == nil && out.AccountCount == 0 {
+				out.AccountCount = int64(len(bound))
+				var activeCount int64
+				for _, ag := range bound {
+					if ag.Account != nil && ag.Account.Status == service.StatusActive && ag.Account.Schedulable {
+						activeCount++
+					}
+				}
+				out.ActiveAccountCount = activeCount
+			}
+		}
+	}
 	return out, nil
+}
+
+func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupIn *service.Group, sourceGroupID, subsiteID int64) error {
+	if groupIn == nil || sourceGroupID <= 0 || subsiteID <= 0 {
+		return service.ErrGroupNotFound
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		txClient = r.client
+	}
+
+	exists, err := txClient.Group.Query().
+		Where(group.IDEQ(sourceGroupID), group.SubsiteIDEQ(subsiteID)).
+		Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return service.ErrGroupNotFound
+	}
+
+	sid := subsiteID
+	groupIn.SubsiteID = &sid
+	if err := createGroupRecord(ctx, txClient, groupIn); err != nil {
+		return err
+	}
+
+	agRows, err := txClient.AccountGroup.Query().
+		Where(dbaccountgroup.GroupIDEQ(sourceGroupID)).
+		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByAccountID()).
+		All(ctx)
+	if err != nil {
+		return err
+	}
+	if len(agRows) > 0 {
+		candidateIDs := make([]int64, 0, len(agRows))
+		for _, ag := range agRows {
+			if ag.AccountID > 0 {
+				candidateIDs = append(candidateIDs, ag.AccountID)
+			}
+		}
+		if len(candidateIDs) > 0 {
+			ownedAccs, err := txClient.Account.Query().
+				Where(dbaccount.IDIn(candidateIDs...), dbaccount.SubsiteIDEQ(subsiteID)).
+				Select(dbaccount.FieldID).
+				All(ctx)
+			if err != nil {
+				return err
+			}
+			ownedSet := make(map[int64]struct{}, len(ownedAccs))
+			for _, a := range ownedAccs {
+				ownedSet[a.ID] = struct{}{}
+			}
+			builders := make([]*dbent.AccountGroupCreate, 0, len(ownedSet))
+			for _, ag := range agRows {
+				if _, ok := ownedSet[ag.AccountID]; !ok {
+					continue
+				}
+				builders = append(builders, txClient.AccountGroup.Create().
+					SetAccountID(ag.AccountID).
+					SetGroupID(groupIn.ID).
+					SetPriority(ag.Priority),
+				)
+			}
+			if len(builders) > 0 {
+				if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+					return err
+				}
+				groupIn.AccountCount = int64(len(builders))
+			}
+		}
+	}
+
+	if r.sql != nil {
+		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+			return err
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	invalidateModelAvailabilityCachesAfterCommit(ctx)
+	return nil
+}
+
+func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action, fundingMode string) (*service.SubsiteBatchUpdateResult, error) {
+	res := &service.SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]service.SubsiteBatchItemResult, 0, len(ids)),
+	}
+	if subsiteID <= 0 || len(ids) == 0 {
+		return res, nil
+	}
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return nil, err
+	}
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		txClient = r.client
+	}
+
+	for _, id := range ids {
+		owned, qErr := txClient.Group.Query().
+			Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+			Exist(ctx)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if !owned {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, id)
+			res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "group not found"})
+			continue
+		}
+
+		switch action {
+		case "enable":
+			if _, err := txClient.Group.Update().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusActive).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "disable":
+			if _, err := txClient.Group.Update().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusDisabled).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "funding_mode":
+			if _, err := txClient.Group.Update().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				SetSelfOperatedFundingMode(fundingMode).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "delete":
+			hasSub, err := txClient.UserSubscription.Query().
+				Where(dbusersub.GroupIDEQ(id)).
+				Exist(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if hasSub {
+				res.FailedCount++
+				res.FailedIDs = append(res.FailedIDs, id)
+				res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "group has active subscriptions"})
+				continue
+			}
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM api_key_group_routes WHERE group_id = $1", id); err != nil && !isMissingRelationError(err) {
+				return nil, err
+			}
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM user_allowed_groups WHERE group_id = $1", id); err != nil && !isMissingRelationError(err) {
+				return nil, err
+			}
+			if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.GroupIDEQ(id)).Exec(ctx); err != nil {
+				return nil, err
+			}
+			if _, err := txClient.Group.Delete().Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, fmt.Errorf("unsupported batch group action: %q", action)
+		}
+
+		res.SuccessCount++
+		res.SuccessIDs = append(res.SuccessIDs, id)
+		res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: true})
+	}
+
+	if r.sql != nil {
+		for _, gid := range res.SuccessIDs {
+			g := gid
+			if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &g, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	if len(res.SuccessIDs) > 0 {
+		invalidateModelAvailabilityCachesAfterCommit(ctx)
+	}
+	return res, nil
 }
 
 func (r *groupRepository) ListSelfOperatedActiveBySubsite(ctx context.Context, subsiteID int64) ([]service.Group, error) {

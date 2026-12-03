@@ -104,6 +104,10 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
 		args = append(args, filters.UserID)
 	}
+	if filters.UserSubsiteID > 0 {
+		conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
+		args = append(args, filters.UserSubsiteID)
+	}
 	if filters.TeamID != nil && *filters.TeamID > 0 {
 		conditions = append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1))
 		args = append(args, *filters.TeamID)
@@ -147,7 +151,7 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	// Entity-scoped indexes are ordered by (entity_id, created_at), not (entity_id, id).
 	// Falling back to created_at DESC prevents an unindexed full sort on millions of rows
 	// when a caller passes an empty or unknown sort_by.
-	preferCreatedAt := filters.UserID > 0 || filters.APIKeyID > 0 || filters.AccountID > 0 || filters.GroupID > 0 || (filters.TeamID != nil && *filters.TeamID > 0)
+	preferCreatedAt := filters.UserID > 0 || filters.APIKeyID > 0 || filters.AccountID > 0 || filters.GroupID > 0 || (filters.TeamID != nil && *filters.TeamID > 0) || filters.UserSubsiteID > 0
 	var (
 		logs []service.UsageLog
 		page *pagination.PaginationResult
@@ -262,7 +266,7 @@ func shouldUseFastUsageLogTotal(filters UsageLogFilters) bool {
 		return false
 	}
 	// 强选择过滤下记录集通常较小，保留精确总数。
-	return filters.UserID == 0 && filters.APIKeyID == 0 && filters.AccountID == 0 && (filters.TeamID == nil || *filters.TeamID == 0)
+	return filters.UserID == 0 && filters.UserSubsiteID == 0 && filters.APIKeyID == 0 && filters.AccountID == 0 && (filters.TeamID == nil || *filters.TeamID == 0)
 }
 
 // usageListTotalCacheExtra is the identity of one list total: the WHERE text and its arguments, with times in a

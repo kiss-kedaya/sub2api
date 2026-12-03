@@ -302,3 +302,85 @@ func announcementEntitiesToService(models []*dbent.Announcement) []service.Annou
 	}
 	return out
 }
+
+func (r *announcementRepository) BatchUpdateStatusForSubsite(ctx context.Context, subsiteID, actorID int64, ids []int64, status string) ([]int64, error) {
+	if subsiteID <= 0 || len(ids) == 0 {
+		return []int64{}, nil
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txClient := tx.Client()
+
+	owned, err := txClient.Announcement.Query().
+		Where(announcement.IDIn(ids...), announcement.SubsiteIDEQ(subsiteID)).
+		Select(announcement.FieldID).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owned) == 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return []int64{}, nil
+	}
+	ownedIDs := make([]int64, 0, len(owned))
+	for _, a := range owned {
+		ownedIDs = append(ownedIDs, a.ID)
+	}
+	builder := txClient.Announcement.Update().
+		Where(announcement.IDIn(ownedIDs...), announcement.SubsiteIDEQ(subsiteID)).
+		SetStatus(status)
+	if actorID > 0 {
+		builder.SetUpdatedBy(actorID)
+	}
+	if _, err := builder.Save(ctx); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ownedIDs, nil
+}
+
+func (r *announcementRepository) BatchDeleteForSubsite(ctx context.Context, subsiteID int64, ids []int64) ([]int64, error) {
+	if subsiteID <= 0 || len(ids) == 0 {
+		return []int64{}, nil
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	txClient := tx.Client()
+
+	owned, err := txClient.Announcement.Query().
+		Where(announcement.IDIn(ids...), announcement.SubsiteIDEQ(subsiteID)).
+		Select(announcement.FieldID).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(owned) == 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return []int64{}, nil
+	}
+	ownedIDs := make([]int64, 0, len(owned))
+	for _, a := range owned {
+		ownedIDs = append(ownedIDs, a.ID)
+	}
+	if _, err := txClient.Announcement.Delete().
+		Where(announcement.IDIn(ownedIDs...), announcement.SubsiteIDEQ(subsiteID)).
+		Exec(ctx); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return ownedIDs, nil
+}

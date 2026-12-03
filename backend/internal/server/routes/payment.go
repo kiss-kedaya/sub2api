@@ -110,6 +110,7 @@ func RegisterPaymentRoutes(
 			// 退款与退款确认会改变资金状态：要求 step-up 二次验证（机器凭据返回 403）。
 			adminOrders.POST("/:id/refund", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.ProcessRefund)
 			adminOrders.POST("/:id/refund/query", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.QueryAndFinalizeRefund)
+			adminOrders.POST("/:id/refund/reject", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.RejectRefund)
 		}
 
 		// Subscription Plans

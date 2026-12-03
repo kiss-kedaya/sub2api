@@ -15,11 +15,12 @@ function read(rel: string) {
 }
 
 describe('channel-monitor-v2 design system structure', () => {
-  it('user ChannelStatus V2 shell uses the shared header, cards, Nuxt UI buttons/badges and segmented tabs', () => {
-    // Route wrapper may switch V1/V2; design chrome lives on the V2 implementation.
-    // The view moved from the legacy utilities (page-header, btn, tab, badge) to the shared
-    // user header and Nuxt UI controls; the structure checks below follow that.
-    const src = read('views/user/ChannelStatusV2View.vue')
+  it('user ChannelStatus V2 shell delegates to MonitorDashboardPanel with shared header, cards, Nuxt UI buttons/badges and segmented tabs', () => {
+    const wrapperSrc = read('views/user/ChannelStatusV2View.vue')
+    expect(wrapperSrc).toContain('<AppLayout>')
+    expect(wrapperSrc).toContain('<MonitorDashboardPanel')
+
+    const src = read('features/channel-monitor-v2/MonitorDashboardPanel.vue')
     expect(src).toContain('<UserPageHeader')
     expect(src).toContain('class="card')
     expect(src).toContain('<UButton')

@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // FetchOpenAIModelsList discovers a single account's raw public model catalog.
@@ -57,16 +60,46 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		}
 		return &OpenAIModelsResponse{Body: body, ETag: codexModelsManifestBodyETag(body)}, nil
 	}
-	req, err := buildOpenAIAPIKeyModelsRequest(ctx, credentialAccount, s.validateUpstreamBaseURL)
+	selfOperated := account.SubsiteID != nil || credentialAccount.SubsiteID != nil
+	validateURL := s.validateUpstreamBaseURL
+	if selfOperated {
+		validateURL = func(raw string) (string, error) {
+			normalized, err := s.validateUpstreamBaseURL(raw)
+			if err != nil {
+				return "", err
+			}
+			if !accountTestAllowPrivateTargets.Load() {
+				host := hostOfURL(normalized)
+				if isBlockedHostname(host) {
+					return "", errTestTargetNotAllowed
+				}
+				if hostErr := urlvalidator.ValidateOutboundHost(ctx, host, false); hostErr != nil {
+					if isRetryableOpenAIModelsDNSFailure(ctx, hostErr) {
+						return "", fmt.Errorf("%w: %w", errTestTargetNotAllowed, hostErr)
+					}
+					return "", errTestTargetNotAllowed
+				}
+			}
+			return normalized, nil
+		}
+	}
+	req, err := buildOpenAIAPIKeyModelsRequest(ctx, credentialAccount, validateURL)
 	if err != nil {
-		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_MODELS_REQUEST_INVALID", "cannot build upstream model list request: %v", err)
+		appErr := infraerrors.Newf(http.StatusBadGateway, "OPENAI_MODELS_REQUEST_INVALID", "cannot build upstream model list request: %v", err)
+		if isRetryableOpenAIModelsDNSFailure(ctx, err) {
+			return nil, &codexModelsManifestUpstreamError{
+				err:       appErr,
+				retryable: true,
+			}
+		}
+		return nil, appErr
 	}
 	request := openAIModelsRequest{
 		url: req.URL.String(), headers: req.Header,
 		proxyURL: upstreamModelsProxyURL(account), accountID: account.ID,
 		credentialAccountID: credentialAccount.ID, credentialAccount: credentialAccount,
 		accountConcurrency: account.Concurrency, useAPIKeyUpstream: true,
-		selfOperated:       account.SubsiteID != nil || credentialAccount.SubsiteID != nil,
+		selfOperated:       selfOperated,
 		standardModelsList: true,
 	}
 	response, err := s.fetchCachedOpenAIModels(ctx, request, func(fetchCtx context.Context, etag string) (*OpenAIModelsResponse, error) {
@@ -89,6 +122,20 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		return nil, invalidOpenAIModelsList(fmt.Errorf("upstream returned 304 without a cached catalog"))
 	}
 	return response, nil
+}
+
+func isRetryableOpenAIModelsDNSFailure(ctx context.Context, err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return false
+	}
+	if errors.Is(err, urlvalidator.ErrOutboundDNSLookupFailed) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr)
 }
 
 func invalidOpenAIModelsList(err error) error {
