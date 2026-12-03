@@ -20,6 +20,7 @@ func TestSubsiteSelfOperatedMigrationsInvariants(t *testing.T) {
 		"395_batch_image_jobs_subsite_self_operated.sql",
 		"396_media_billing_jobs_subsite_self_operated.sql",
 		"397_subsite_commission_ledger_invite_rebate_types.sql",
+		"401_subsite_offline_clawbacks.sql",
 	}
 
 	hotTables := []string{
@@ -29,6 +30,7 @@ func TestSubsiteSelfOperatedMigrationsInvariants(t *testing.T) {
 		"api_keys",
 		"usage_logs",
 		"redeem_codes",
+		"payment_orders",
 		"batch_image_jobs",
 		"media_billing_jobs",
 		"billing_balance_settlements",

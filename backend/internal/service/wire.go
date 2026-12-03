@@ -1312,7 +1312,7 @@ var ProviderSet = wire.NewSet(
 	ProvideScheduledTestRunnerService,
 	NewGroupQualityCheckService,
 	ProvideGroupCapacityService,
-	NewChannelService,
+	ProvideChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	NewModelPricingResolver,
 	ProvideModelPlazaService,
@@ -1444,6 +1444,21 @@ func ProvideSubsiteSecurityService(
 	return svc
 }
 
+// ProvideChannelService creates ChannelService and attaches AccountRepository
+// while preserving the 5-arg NewChannelService constructor used by unit tests.
+func ProvideChannelService(
+	repo ChannelRepository,
+	groupRepo GroupRepository,
+	accountRepo AccountRepository,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	pricingService *PricingService,
+	cachePubSub ChannelCachePubSub,
+) *ChannelService {
+	svc := NewChannelService(repo, groupRepo, authCacheInvalidator, pricingService, cachePubSub)
+	svc.SetAccountRepository(accountRepo)
+	return svc
+}
+
 // ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches
 // SubsiteSecurityService, GroupWatch subsite price-change notifications,
 // and self-operated account/group repositories + scheduler snapshot cache.
@@ -1463,6 +1478,10 @@ func ProvideSubsiteConsoleService(
 	accountRepo AccountRepository,
 	groupRepo GroupRepository,
 	schedulerSnapshot *SchedulerSnapshotService,
+	accountTestSvc *AccountTestService,
+	upstreamBillingProbeSvc *UpstreamBillingProbeService,
+	rateLimitSvc *RateLimitService,
+	paymentService *PaymentService,
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
@@ -1476,6 +1495,8 @@ func ProvideSubsiteConsoleService(
 		svc.SetGroupPriceChangeNotifier(groupWatchService)
 	}
 	svc.SetSelfOperatedDeps(accountRepo, groupRepo, schedulerSnapshot)
+	svc.SetSelfOperatedR4Deps(accountTestSvc, upstreamBillingProbeSvc, rateLimitSvc)
+	svc.SetPaymentService(paymentService)
 	return svc
 }
 

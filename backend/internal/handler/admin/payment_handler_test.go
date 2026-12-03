@@ -1,15 +1,27 @@
 package admin
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/enttest"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 func TestSanitizeAdminPaymentOrderForResponseAddsCurrency(t *testing.T) {
@@ -123,4 +135,124 @@ func TestAdminSubscriptionPlansForResponseIncludesCompositeGroupInfo(t *testing.
 	if !got[0].CreatedAt.Equal(now) || !got[0].UpdatedAt.Equal(now) {
 		t.Fatalf("expected created_at/updated_at to be preserved, got %v / %v", got[0].CreatedAt, got[0].UpdatedAt)
 	}
+}
+
+func newAdminPaymentTestClient(t *testing.T) *dbent.Client {
+	t.Helper()
+	dbName := fmt.Sprintf(
+		"file:%s?mode=memory&cache=shared",
+		strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()),
+	)
+	db, err := sql.Open("sqlite", dbName)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.Exec("PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+	drv := entsql.OpenDB(dialect.SQLite, db)
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func TestAdminPaymentHandler_RejectRefundAndMetaHydration(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	client := newAdminPaymentTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("adm-reject@example.com").
+		SetPasswordHash("hash").
+		SetUsername("adm-reject").
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Now().UTC()
+	completedOrder, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("ADM-REJ-COMP").
+		SetOutTradeNo("sub2_adm_rej_comp").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("ali_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(service.OrderStatusCompleted).
+		SetExpiresAt(now.Add(time.Hour)).
+		SetPaidAt(now).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	requestedOrder, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("ADM-REJ-REQ").
+		SetOutTradeNo("sub2_adm_rej_req").
+		SetPaymentType(payment.TypeAlipay).
+		SetPaymentTradeNo("ali_2").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(service.OrderStatusRefundRequested).
+		SetRefundAmount(30).
+		SetRefundRequestedAt(now).
+		SetRefundRequestReason("partial req").
+		SetRefundRequestedBy("subsite_owner").
+		SetExpiresAt(now.Add(time.Hour)).
+		SetPaidAt(now).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	paySvc := service.NewPaymentService(client, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewPaymentHandler(paySvc, nil)
+
+	doReject := func(orderID int64, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund/reject", orderID), bytes.NewReader(raw))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", orderID)}}
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 999})
+		h.RejectRefund(c)
+		return w
+	}
+
+	// 1. Blank reason -> 400
+	wBlank := doReject(requestedOrder.ID, map[string]any{"reason": "   "})
+	require.Equal(t, http.StatusBadRequest, wBlank.Code)
+	require.Equal(t, "no-store", wBlank.Header().Get("Cache-Control"))
+
+	// 2. Non-REFUND_REQUESTED order -> 409
+	wConflict := doReject(completedOrder.ID, map[string]any{"reason": "invalid state"})
+	require.Equal(t, http.StatusConflict, wConflict.Code)
+
+	// 3. Valid reject -> 200 & restores COMPLETED with 0 refund amount
+	wOK := doReject(requestedOrder.ID, map[string]any{"reason": "不符合退款条件"})
+	require.Equal(t, http.StatusOK, wOK.Code)
+	require.Contains(t, wOK.Body.String(), `"restored_status":"COMPLETED"`)
+	require.Contains(t, wOK.Body.String(), `"restored_refund_amount":0`)
+
+	// 4. GetOrderDetail hydrates refund_decision='rejected', refund_rejected_at, refund_reject_reason
+	wDetail := httptest.NewRecorder()
+	cDetail, _ := gin.CreateTestContext(wDetail)
+	cDetail.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/admin/payment/orders/%d", requestedOrder.ID), nil)
+	cDetail.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", requestedOrder.ID)}}
+	h.GetOrderDetail(cDetail)
+	require.Equal(t, http.StatusOK, wDetail.Code)
+	require.Contains(t, wDetail.Body.String(), `"refund_decision":"rejected"`)
+	require.Contains(t, wDetail.Body.String(), `"refund_reject_reason":"不符合退款条件"`)
+	require.Contains(t, wDetail.Body.String(), `"settled_refund_amount":0`)
 }

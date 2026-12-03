@@ -211,6 +211,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			if !ok {
 				continue
 			}
+			if !sameChannelSubsiteScope(ch.SubsiteID, pg.SubsiteID) {
+				continue
+			}
 			idx := modelIdx[gid]
 			if idx == nil {
 				idx = make(map[modelKey]int, len(supported))

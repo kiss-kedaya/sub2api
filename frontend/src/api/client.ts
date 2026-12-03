@@ -66,6 +66,7 @@ const longRunningReportPath = (url: string): boolean => {
   return (
     /^\/?admin\/accounts\/[^/]+\/stats(?:\/|$)/i.test(path) ||
     /^\/?admin\/(?:usage\/stats|dashboard\/|ops\/(?:dashboard\/|errors(?:\/|$)|request-errors(?:\/|$)|upstream-errors(?:\/|$)))/i.test(path) ||
+    /^\/?subsite-admin\/usage(?:\/|$)/i.test(path) ||
     /^\/?usage\/(?:stats|dashboard\/)/i.test(path)
   )
 }
@@ -242,8 +243,33 @@ apiClient.interceptors.response.use(
       syncStepUpSkipFromHeaders(error.response.headers)
       const url = String(error.config?.url || '')
 
+      let parsedData = data
+      if (
+        typeof Blob !== 'undefined' &&
+        data instanceof Blob &&
+        (data.type.toLowerCase().includes('json') || data.size <= 65536)
+      ) {
+        try {
+          const text =
+            typeof data.text === 'function'
+              ? await data.text()
+              : await new Response(data).text()
+          if (text) {
+            parsedData = JSON.parse(text)
+          }
+        } catch {
+          parsedData = data
+        }
+      }
+
       // Validate `data` shape to avoid HTML error pages breaking our error handling.
-      const apiData = (typeof data === 'object' && data !== null ? data : {}) as Record<string, any>
+      const apiData = (
+        typeof parsedData === 'object' &&
+        parsedData !== null &&
+        !(parsedData instanceof Blob)
+          ? parsedData
+          : {}
+      ) as Record<string, any>
 
       // Step-up (sudo) 2FA: the backend gates sensitive admin operations behind a
       // fresh TOTP grant and answers 403 STEP_UP_REQUIRED. Every admin API call goes

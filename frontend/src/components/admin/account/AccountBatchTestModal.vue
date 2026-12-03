@@ -11,6 +11,9 @@
       :accounts="accounts"
       :variant="variant"
       :build-body="buildBody"
+      :fetch-models="fetchModels"
+      :build-test-url="buildTestUrl"
+      :on-fix-account="onFixAccount"
     />
     <template #footer>
       <div class="batch-test-footer">
@@ -25,6 +28,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import AccountModelTestPanel from '@/components/admin/account/AccountModelTestPanel.vue'
+import type { ClaudeModel } from '@/types'
 import type { BatchTestAccount } from '@/utils/accountModelTest'
 
 const props = withDefaults(defineProps<{
@@ -32,6 +36,9 @@ const props = withDefaults(defineProps<{
   accounts: BatchTestAccount[]
   variant?: 'single' | 'batch'
   buildBody?: (modelId: string, account: BatchTestAccount) => Record<string, unknown>
+  fetchModels?: (accountId: number) => Promise<ClaudeModel[]>
+  buildTestUrl?: (accountId: number) => string
+  onFixAccount?: (accountId: number) => void
 }>(), {
   variant: 'batch'
 })

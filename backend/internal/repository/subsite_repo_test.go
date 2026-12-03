@@ -189,12 +189,22 @@ func TestSubsiteRepo_ListSubsitePaymentOrders_EnforcesUserSubsiteJoin(t *testing
 	repo := NewSubsiteRepository(db)
 	ctx := context.Background()
 
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM payment_orders po JOIN users u ON u\.id = po\.user_id WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1`).
+	cols := []string{
+		"id", "subsite_id", "user_id", "user_email", "user_name",
+		"out_trade_no", "order_type", "payment_type", "currency",
+		"amount", "pay_amount", "fee_rate",
+		"status", "refund_amount", "refund_reason", "refund_at",
+		"force_refund", "refund_requested_at", "refund_request_reason", "refund_requested_by",
+		"plan_id", "subscription_group_id", "subscription_days",
+		"expires_at", "paid_at", "completed_at", "failed_at", "failed_reason", "created_at",
+	}
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM payment_orders po JOIN users u ON u\.id = po\.user_id WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1 AND u\.role <> 'admin' AND po\.user_id <> \(SELECT owner_user_id FROM subsites WHERE id = \$1\)`).
 		WithArgs(int64(9)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
-	mock.ExpectQuery(`FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1\s+ORDER BY po\.created_at DESC, po\.id DESC`).
+	mock.ExpectQuery(`FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE po\.subsite_id = \$1 AND u\.subsite_id = \$1 AND u\.role <> 'admin' AND po\.user_id <> \(SELECT owner_user_id FROM subsites WHERE id = \$1\)\s+ORDER BY po\.created_at DESC, po\.id DESC`).
 		WithArgs(int64(9), 20, 0).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "user_email", "out_trade_no", "order_type", "payment_type", "currency", "amount", "pay_amount", "status", "paid_at", "created_at"}))
+		WillReturnRows(sqlmock.NewRows(cols))
 
 	items, page, err := repo.ListSubsitePaymentOrders(ctx, 9, service.SubsiteOrderFilter{
 		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
@@ -1826,4 +1836,207 @@ func TestSubsiteRepo_ReverseTeamInjectedCommissionForUserOrderAtomic(t *testing.
 		require.Equal(t, "19.80000000", rev.StringFixed(8))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestSubsiteRepo_ListSubsitePaymentOrders_FiltersAndCommissionReversal(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewSubsiteRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	start := now.Add(-24 * time.Hour)
+	end := now.Add(time.Hour)
+	uid := int64(42)
+	longSearch := strings.Repeat("a", 150)
+	cappedPattern := "%" + strings.Repeat("a", 128) + "%"
+
+	cols := []string{
+		"id", "subsite_id", "user_id", "user_email", "user_name",
+		"out_trade_no", "order_type", "payment_type", "currency",
+		"amount", "pay_amount", "fee_rate",
+		"status", "refund_amount", "refund_reason", "refund_at",
+		"force_refund", "refund_requested_at", "refund_request_reason", "refund_requested_by",
+		"plan_id", "subscription_group_id", "subscription_days",
+		"expires_at", "paid_at", "completed_at", "failed_at", "failed_reason", "created_at",
+	}
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM payment_orders po JOIN users u ON u\.id = po\.user_id WHERE .*po\.status = \$2.*po\.payment_type = \$3.*po\.order_type = \$4.*po\.user_id = \$5.*po\.created_at >= \$6.*po\.created_at < \$7.*po\.out_trade_no ILIKE \$8`).
+		WithArgs(int64(9), "PARTIALLY_REFUNDED", "alipay", "balance", uid, start, end, cappedPattern).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+
+	mock.ExpectQuery(`(?s)FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE .*ORDER BY po\.created_at DESC, po\.id DESC`).
+		WithArgs(int64(9), "PARTIALLY_REFUNDED", "alipay", "balance", uid, start, end, cappedPattern, 20, 0).
+		WillReturnRows(sqlmock.NewRows(cols).AddRow(
+			int64(501), int64(9), uid, "alice@sub.test", "Alice",
+			"sub2_ord_501", "balance", "alipay", "CNY",
+			100.0, 100.0, 0.0,
+			"PARTIALLY_REFUNDED", 40.0, "partial", now,
+			false, nil, nil, nil,
+			nil, nil, nil,
+			now.Add(time.Hour), now, now, nil, nil, now,
+		))
+
+	mock.ExpectQuery(`(?s)SELECT order_id, COALESCE\(SUM\(reversed_amount\), 0\)::double precision\s+FROM subsite_commission_ledger`).
+		WithArgs(int64(9), service.SubsiteLedgerSourceRefundReversal, pq.Array([]int64{501})).
+		WillReturnRows(sqlmock.NewRows([]string{"order_id", "reversed"}).AddRow(int64(501), 12.5))
+
+	mock.ExpectQuery(`(?s)SELECT order_id, action, detail, created_at\s+FROM payment_audit_logs`).
+		WithArgs(pq.Array([]string{"501"})).
+		WillReturnRows(sqlmock.NewRows([]string{"order_id", "action", "detail", "created_at"}).
+			AddRow("501", "REFUND_SUCCESS", `{"refundAmount":40}`, now))
+
+	items, page, err := repo.ListSubsitePaymentOrders(ctx, 9, service.SubsiteOrderFilter{
+		Status:           "partially_refunded",
+		PaymentType:      "alipay",
+		OrderType:        "balance",
+		UserID:           &uid,
+		StartTime:        &start,
+		EndTime:          &end,
+		Search:           longSearch,
+		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), page.Total)
+	require.Len(t, items, 1)
+	require.Equal(t, int64(501), items[0].ID)
+	require.Equal(t, "Alice", items[0].UserName)
+	require.InDelta(t, 40.0, items[0].RefundAmount, 1e-9)
+	require.InDelta(t, 40.0, items[0].SettledRefundAmount, 1e-9)
+	require.Equal(t, "approved", items[0].RefundDecision)
+	require.InDelta(t, 12.5, items[0].SubsiteCommissionReversed, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_GetSubsitePaymentOrderByID_TenantIsolationAndDetails(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("invalid ids return ErrSubsiteOrderNotFound without querying DB", func(t *testing.T) {
+		got, err := repo.GetSubsitePaymentOrderByID(ctx, 0, 10, 501)
+		require.Nil(t, got)
+		require.ErrorIs(t, err, service.ErrSubsiteOrderNotFound)
+
+		got, err = repo.GetSubsitePaymentOrderByID(ctx, 9, 0, 501)
+		require.Nil(t, got)
+		require.ErrorIs(t, err, service.ErrSubsiteOrderNotFound)
+
+		got, err = repo.GetSubsitePaymentOrderByID(ctx, 9, 10, 0)
+		require.Nil(t, got)
+		require.ErrorIs(t, err, service.ErrSubsiteOrderNotFound)
+	})
+
+	t.Run("foreign/admin/owner/missing order maps sql.ErrNoRows to ErrSubsiteOrderNotFound", func(t *testing.T) {
+		mock.ExpectQuery(`(?s)FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE po\.id = \$1\s+AND po\.subsite_id = \$2\s+AND u\.subsite_id = \$2\s+AND u\.role <> 'admin'\s+AND po\.user_id <> \$3`).
+			WithArgs(int64(999), int64(9), int64(10)).
+			WillReturnError(sql.ErrNoRows)
+
+		got, err := repo.GetSubsitePaymentOrderByID(ctx, 9, 10, 999)
+		require.Nil(t, got)
+		require.ErrorIs(t, err, service.ErrSubsiteOrderNotFound)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("owned customer order populates balance, role, and commission reversed", func(t *testing.T) {
+		cols := []string{
+			"id", "subsite_id", "user_id", "user_email", "user_name",
+			"out_trade_no", "order_type", "payment_type", "currency",
+			"amount", "pay_amount", "fee_rate",
+			"status", "refund_amount", "refund_reason", "refund_at",
+			"force_refund", "refund_requested_at", "refund_request_reason", "refund_requested_by",
+			"plan_id", "subscription_group_id", "subscription_days",
+			"expires_at", "paid_at", "completed_at", "failed_at", "failed_reason", "created_at",
+			"balance", "role",
+		}
+		mock.ExpectQuery(`(?s)FROM payment_orders po\s+JOIN users u ON u\.id = po\.user_id\s+WHERE po\.id = \$1\s+AND po\.subsite_id = \$2\s+AND u\.subsite_id = \$2\s+AND u\.role <> 'admin'\s+AND po\.user_id <> \$3`).
+			WithArgs(int64(501), int64(9), int64(10)).
+			WillReturnRows(sqlmock.NewRows(cols).AddRow(
+				int64(501), int64(9), int64(42), "alice@sub.test", "Alice",
+				"sub2_ord_501", "subscription", "stripe", "USD",
+				50.0, 50.0, 0.0,
+				"COMPLETED", 0.0, nil, nil,
+				false, nil, nil, nil,
+				int64(3), int64(7), 30,
+				now.Add(time.Hour), now, now, nil, nil, now,
+				77.25, "user",
+			))
+		mock.ExpectQuery(`(?s)SELECT COALESCE\(SUM\(reversed_amount\), 0\)::double precision\s+FROM subsite_commission_ledger`).
+			WithArgs(int64(9), service.SubsiteLedgerSourceRefundReversal, int64(501)).
+			WillReturnRows(sqlmock.NewRows([]string{"reversed"}).AddRow(4.75))
+
+		mock.ExpectQuery(`(?s)SELECT order_id, action, detail, created_at\s+FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"501"})).
+			WillReturnRows(sqlmock.NewRows([]string{"order_id", "action", "detail", "created_at"}).
+				AddRow("501", "REFUND_REJECTED", `{"reason":"not eligible"}`, now))
+
+		got, err := repo.GetSubsitePaymentOrderByID(ctx, 9, 10, 501)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		require.NotNil(t, got.SubsiteID)
+		require.Equal(t, int64(9), *got.SubsiteID)
+		require.NotNil(t, got.UserBalance)
+		require.InDelta(t, 77.25, *got.UserBalance, 1e-9)
+		require.Equal(t, "user", got.UserRole)
+		require.NotNil(t, got.PlanID)
+		require.Equal(t, int64(3), *got.PlanID)
+		require.NotNil(t, got.SubscriptionGroupID)
+		require.Equal(t, int64(7), *got.SubscriptionGroupID)
+		require.NotNil(t, got.SubscriptionDays)
+		require.Equal(t, 30, *got.SubscriptionDays)
+		require.InDelta(t, 4.75, got.SubsiteCommissionReversed, 1e-9)
+		require.Equal(t, "rejected", got.RefundDecision)
+		require.NotNil(t, got.RefundRejectedAt)
+		require.NotNil(t, got.RefundRejectReason)
+		require.Equal(t, "not eligible", *got.RefundRejectReason)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestSubsiteRepo_GetSubsiteUserUnsettledPersonalSettlements(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+	ctx := context.Background()
+
+	val, err := repo.GetSubsiteUserUnsettledPersonalSettlements(ctx, 0, 42)
+	require.NoError(t, err)
+	require.Zero(t, val)
+
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+JOIN users AS u ON u\.id = s\.user_id\s+WHERE s\.user_id = \$1\s+AND u\.subsite_id = \$2\s+AND s\.team_id IS NULL\s+AND s\.status IN \(0, 1, 2, 3\)`).
+		WithArgs(int64(42), int64(9)).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow(18.75))
+
+	val, err = repo.GetSubsiteUserUnsettledPersonalSettlements(ctx, 9, 42)
+	require.NoError(t, err)
+	require.InDelta(t, 18.75, val, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageStatsCacheKey_GateOwnerSubsiteScope(t *testing.T) {
+	key := usageStatsCacheKey{
+		Filters: &usageFiltersFingerprint{
+			UserSubsiteID: 77,
+			UserID:        101,
+		},
+	}
+	require.Equal(t, "s77", key.gateOwner())
+	require.True(t, key.endUserScoped())
+
+	keySubsiteWide := usageStatsCacheKey{
+		Filters: &usageFiltersFingerprint{
+			UserSubsiteID: 77,
+		},
+	}
+	require.Equal(t, "s77", keySubsiteWide.gateOwner())
+	require.True(t, keySubsiteWide.endUserScoped())
 }

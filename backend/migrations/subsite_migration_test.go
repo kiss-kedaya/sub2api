@@ -22,6 +22,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"384_subsite_default_rebate_mode_hybrid.sql",
 		"398_subsites_model_plaza_description.sql",
 		"400_subsite_security_smtp_cloudflare.sql",
+		"401_subsite_offline_clawbacks.sql",
 	}
 
 	for _, name := range txFiles {
@@ -251,6 +252,20 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS smtp_provider VARCHAR(24) NOT NULL DEFAULT 'smtp'")
 		require.Contains(t, sql, "ADD COLUMN IF NOT EXISTS smtp_cloudflare_account_id VARCHAR(64) NOT NULL DEFAULT ''")
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
+	})
+
+	t.Run("401_subsite_offline_clawbacks", func(t *testing.T) {
+		raw, err := FS.ReadFile("401_subsite_offline_clawbacks.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		upper := strings.ToUpper(sql)
+		require.Contains(t, sql, "CREATE TABLE IF NOT EXISTS subsite_offline_clawbacks")
+		require.Contains(t, sql, "CREATE UNIQUE INDEX IF NOT EXISTS uq_subsite_offline_clawbacks_subsite_idemp ON subsite_offline_clawbacks (subsite_id, idempotency_key)")
+		require.Contains(t, sql, "CREATE INDEX IF NOT EXISTS idx_subsite_offline_clawbacks_subsite_user_channel ON subsite_offline_clawbacks (subsite_id, user_id, channel, created_at DESC)")
+		require.NotContains(t, upper, "ALTER TABLE")
+		for _, hot := range []string{"USERS", "PAYMENT_ORDERS", "REDEEM_CODES", "SUBSITE_COMMISSION_LEDGER"} {
+			require.NotContains(t, upper, "ON "+hot+" ")
+		}
 	})
 }
 

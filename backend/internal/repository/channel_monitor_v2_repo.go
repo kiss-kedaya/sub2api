@@ -129,7 +129,25 @@ type channelMonitorV2HistogramQuery struct {
 	metricFilter   string  // 空查全部；"ttft" 或 "duration" 时下推字面量 AND h.metric = '<metric>'
 }
 
+func channelMonitorV2ScopedConfig(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) service.ChannelMonitorV2Config {
+	if !filter.BypassGlobalGroupFilter {
+		return cfg
+	}
+	cfg.GroupIDs = nil
+	cfg.UpdatedBy = nil
+	if cfg.Platforms != nil {
+		platforms := make([]service.ChannelMonitorV2PlatformConfig, len(cfg.Platforms))
+		copy(platforms, cfg.Platforms)
+		for i := range platforms {
+			platforms[i].Models = nil
+		}
+		cfg.Platforms = platforms
+	}
+	return cfg
+}
+
 func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) (*service.ChannelMonitorV2Dimensions, error) {
+	cfg = channelMonitorV2ScopedConfig(filter, cfg)
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2Dimensions{
 			Platforms: []service.ChannelMonitorV2Dimension{},
@@ -237,6 +255,7 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 }
 
 func (r *channelMonitorV2Repository) getSnapshotWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin, parallel bool) (*service.ChannelMonitorV2Snapshot, error) {
+	cfg = channelMonitorV2ScopedConfig(filter, cfg)
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2Snapshot{Trend: []service.ChannelMonitorV2TrendPoint{}}, nil
 	}
@@ -342,6 +361,7 @@ func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter servi
 }
 
 func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin, parallel bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow], error) {
+	cfg = channelMonitorV2ScopedConfig(filter, cfg)
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow]{Items: []service.ChannelMonitorV2ModelRow{}}, nil
 	}
@@ -456,6 +476,7 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 }
 
 func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, groupBy service.ChannelMonitorV2GroupBy, admin, parallel bool) (*service.ChannelMonitorV2Matrix, error) {
+	cfg = channelMonitorV2ScopedConfig(filter, cfg)
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2Matrix{GroupBy: groupBy, Items: []service.ChannelMonitorV2MatrixRow{}}, nil
 	}
@@ -857,7 +878,10 @@ func configuredChannelMonitorV2GroupIDs(filter service.ChannelMonitorV2Filter, c
 // distinguishes an intentionally empty restricted scope from "all groups"
 // (an empty configured list for administrators).
 func channelMonitorV2ScopedGroupIDs(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) ([]int64, bool) {
-	groups := append([]int64(nil), cfg.GroupIDs...)
+	var groups []int64
+	if !filter.BypassGlobalGroupFilter {
+		groups = append([]int64(nil), cfg.GroupIDs...)
+	}
 	if filter.RestrictGroups {
 		if len(groups) > 0 {
 			groups = intersectInt64(groups, filter.AllowedGroupIDs)
@@ -937,6 +961,17 @@ func (r *channelMonitorV2Repository) GetErrors(ctx context.Context, filter servi
 }
 
 func (r *channelMonitorV2Repository) getErrorsWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, includeAdmin, parallel bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow], error) {
+	cfg = channelMonitorV2ScopedConfig(filter, cfg)
+	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
+		return &service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow]{
+			Coverage: service.ChannelMonitorV2Coverage{
+				RequestedStart: filter.Start,
+				RequestedEnd:   filter.End,
+				BucketSeconds:  int(filter.Bucket.Seconds()),
+			},
+			Items: []service.ChannelMonitorV2ErrorRow{},
+		}, nil
+	}
 	coverage, err := r.loadCoverage(ctx, filter)
 	if err != nil {
 		return nil, err
@@ -1130,6 +1165,17 @@ func (r *channelMonitorV2Repository) GetUsers(ctx context.Context, filter servic
 }
 
 func (r *channelMonitorV2Repository) getUsersWithMode(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, viewerID int64, admin, parallel bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2UserRow], error) {
+	cfg = channelMonitorV2ScopedConfig(filter, cfg)
+	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
+		return &service.ChannelMonitorV2List[service.ChannelMonitorV2UserRow]{
+			Coverage: service.ChannelMonitorV2Coverage{
+				RequestedStart: filter.Start,
+				RequestedEnd:   filter.End,
+				BucketSeconds:  int(filter.Bucket.Seconds()),
+			},
+			Items: []service.ChannelMonitorV2UserRow{},
+		}, nil
+	}
 	coverage, err := r.loadCoverage(ctx, filter)
 	if err != nil {
 		return nil, err
@@ -1137,6 +1183,10 @@ func (r *channelMonitorV2Repository) getUsersWithMode(ctx context.Context, filte
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
 	filter = effectiveFilter
 	where, args, _ := channelMonitorV2WhereWithRollup(filter, cfg, "m")
+	if filter.SubsiteID != nil && *filter.SubsiteID > 0 {
+		args = append(args, *filter.SubsiteID)
+		where += fmt.Sprintf(" AND u.subsite_id = $%d", len(args))
+	}
 	query := `SELECT m.user_id,COALESCE(u.email,''),COALESCE(u.username,''),m.platform,m.model,
 	SUM(m.success_requests),SUM(m.error_requests),SUM(m.input_tokens),SUM(m.output_tokens),SUM(m.cache_creation_tokens),SUM(m.cache_read_tokens),SUM(m.ttft_sum_ms),SUM(m.ttft_count),SUM(m.duration_sum_ms),SUM(m.duration_count)
 	FROM ` + channelMonitorV2UserMetricsTable(filter) + ` m LEFT JOIN users u ON u.id=m.user_id ` + where + ` GROUP BY m.user_id,u.email,u.username,m.platform,m.model`

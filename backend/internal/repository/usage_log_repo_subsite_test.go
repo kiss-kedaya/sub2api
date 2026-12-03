@@ -1,0 +1,165 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+)
+
+func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) {
+	start := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+
+	t.Run("ListWithFilters injects EXISTS on users.subsite_id without deleted_at filter and disables fast total", func(t *testing.T) {
+		db, mock, captured := newCapturingSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+
+		filters := usagestats.UsageLogFilters{
+			UserSubsiteID: 77,
+			StartTime:     &start,
+			EndTime:       &end,
+		}
+		require.False(t, shouldUseFastUsageLogTotal(filters))
+
+		// boundedCount query + list query
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+		_, _, err := repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
+		require.NoError(t, err)
+
+		var sawListQuery bool
+		for _, q := range captured.queries {
+			if strings.Contains(q, "FROM usage_logs") {
+				sawListQuery = true
+				require.Contains(t, q, "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1)")
+				require.NotContains(t, q, "u.deleted_at IS NULL", "soft-deleted subsite users must remain reconcilable")
+			}
+		}
+		require.True(t, sawListQuery)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("getStatsWithFiltersRaw injects EXISTS on users.subsite_id", func(t *testing.T) {
+		db, mock, captured := newCapturingSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
+			"inbound_grouped", "upstream_grouped", "inbound_endpoint", "upstream_endpoint",
+			"requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
+			"cost", "actual_cost", "account_cost", "avg_duration_ms",
+		}).AddRow(1, 1, sql.NullString{}, sql.NullString{}, int64(2), int64(10), int64(5), int64(0), int64(0), 0.5, 0.75, 0.0, 40.0))
+
+		stats, err := repo.getStatsWithFiltersRaw(context.Background(), usagestats.UsageLogFilters{
+			UserSubsiteID:   88,
+			StartTime:       &start,
+			EndTime:         &end,
+			OmitAccountCost: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(2), stats.TotalRequests)
+		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1)")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("usageFiltersFingerprint splits cache keys per UserSubsiteID and GetStatsWithRollups bypasses rollups", func(t *testing.T) {
+		mainKey := usageStatsRedisKey(usageStatsCacheKey{
+			Query:   "stats_with_filters",
+			Filters: usageFiltersFingerprintOf(usagestats.UsageLogFilters{StartTime: &start, EndTime: &end}),
+		})
+		sub77Key := usageStatsRedisKey(usageStatsCacheKey{
+			Query:   "stats_with_filters",
+			Filters: usageFiltersFingerprintOf(usagestats.UsageLogFilters{UserSubsiteID: 77, StartTime: &start, EndTime: &end}),
+		})
+		sub88Key := usageStatsRedisKey(usageStatsCacheKey{
+			Query:   "stats_with_filters",
+			Filters: usageFiltersFingerprintOf(usagestats.UsageLogFilters{UserSubsiteID: 88, StartTime: &start, EndTime: &end}),
+		})
+		require.NotEmpty(t, mainKey)
+		require.NotEqual(t, mainKey, sub77Key)
+		require.NotEqual(t, sub77Key, sub88Key)
+
+		repo := newUsageLogRepositoryWithSQL(nil, nil)
+		stats, covered, err := repo.GetStatsWithRollups(context.Background(), usagestats.UsageLogFilters{
+			UserSubsiteID: 77,
+			StartTime:     &start,
+			EndTime:       &end,
+		})
+		require.NoError(t, err)
+		require.False(t, covered)
+		require.Nil(t, stats)
+	})
+}
+
+func TestSubsiteRepository_UsageFilterHelpersAndBatchTickets(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+	require.True(t, ok)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// SearchSubsiteUsageUsers includes soft-deleted users and scopes by subsite_id
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, email, COALESCE(username, ''), deleted_at FROM users WHERE subsite_id = $1 AND (email ILIKE $2 ESCAPE '\' OR COALESCE(username, '') ILIKE $2 ESCAPE '\') ORDER BY id DESC LIMIT $3`)).
+		WithArgs(int64(77), "%alice%", 30).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "email", "username", "deleted_at"}).
+			AddRow(int64(10), "alice@sub.test", "alice", now).
+			AddRow(int64(11), "alice-active@sub.test", "alice2", nil))
+	users, err := repo.SearchSubsiteUsageUsers(ctx, 77, "alice", 30)
+	require.NoError(t, err)
+	require.Len(t, users, 2)
+	require.NotNil(t, users[0].DeletedAt)
+	require.True(t, users[0].Deleted)
+	require.Nil(t, users[1].DeletedAt)
+	require.False(t, users[1].Deleted)
+
+	// SearchSubsiteAPIKeys scopes by users.subsite_id
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT k.id, k.user_id, k.name, COALESCE(k.key_prefix, ''), k.status, k.deleted_at FROM api_keys k JOIN users u ON u.id = k.user_id WHERE u.subsite_id = $1 AND k.user_id = $2 ORDER BY k.id DESC LIMIT $3`)).
+		WithArgs(int64(77), int64(10), 30).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "key_prefix", "status", "deleted_at"}).
+			AddRow(int64(501), int64(10), "prod-key", "sk-abc12", service.StatusAPIKeyActive, nil))
+	keys, err := repo.SearchSubsiteAPIKeys(ctx, 77, 10, 0, "", 30)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, int64(501), keys[0].ID)
+
+	// VerifySubsiteUserBelongs / VerifySubsiteAPIKeyBelongs
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND subsite_id = $2)`)).
+		WithArgs(int64(10), int64(77)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	belongs, err := repo.VerifySubsiteUserBelongs(ctx, 77, 10)
+	require.NoError(t, err)
+	require.True(t, belongs)
+
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS (SELECT 1 FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.id = $1 AND u.subsite_id = $2)`)).
+		WithArgs(int64(999), int64(77)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	belongs, err = repo.VerifySubsiteAPIKeyBelongs(ctx, 77, 999)
+	require.NoError(t, err)
+	require.False(t, belongs)
+
+	// BatchUpdateSubsiteTicketStatus updates only owned tickets and reports missing/foreign in FailedIDs
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`UPDATE support_tickets t SET status = $1, updated_at = NOW() FROM users u WHERE t.id = ANY($2) AND t.subsite_id = $3 AND u.id = t.user_id AND (u.subsite_id = $3 OR t.user_id = $4) RETURNING t.id`)).
+		WithArgs("resolved", sqlmock.AnyArg(), int64(77), int64(101)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)))
+	mock.ExpectCommit()
+
+	batchRes, err := repo.BatchUpdateSubsiteTicketStatus(ctx, 77, 101, []int64{1, 999}, "resolved")
+	require.NoError(t, err)
+	require.Equal(t, 2, batchRes.Total)
+	require.Equal(t, []int64{1}, batchRes.SuccessIDs)
+	require.Equal(t, []int64{999}, batchRes.FailedIDs)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

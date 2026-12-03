@@ -1378,6 +1378,10 @@ func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters
 		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
 		args = append(args, filters.UserID)
 	}
+	if filters.UserSubsiteID > 0 {
+		conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
+		args = append(args, filters.UserSubsiteID)
+	}
 	if filters.TeamID != nil && *filters.TeamID > 0 {
 		conditions = append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1))
 		args = append(args, *filters.TeamID)

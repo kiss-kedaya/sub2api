@@ -438,7 +438,7 @@ func TestUpstreamBillingProbeSyncsResolvedRateForAllAPIKeyPlatforms(t *testing.T
 		PlatformGrok,
 	} {
 		t.Run(platform, func(t *testing.T) {
-			initialRate := 0.25
+			initialRate := 0.5
 			account := &Account{
 				ID:             17,
 				Platform:       platform,

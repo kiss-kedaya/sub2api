@@ -1,32 +1,71 @@
 package handler
 
 import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
-type subsiteSelfOperatedGroupDTO struct {
-	*dto.Group
-	SubsiteID          *int64 `json:"subsite_id,omitempty"`
-	AccountCount       int64  `json:"account_count"`
-	ActiveAccountCount int64  `json:"active_account_count"`
+type subsiteSelfOperatedBoundAccountDTO struct {
+	AccountID      int64   `json:"account_id"`
+	Name           string  `json:"name"`
+	Platform       string  `json:"platform"`
+	Type           string  `json:"type"`
+	Status         string  `json:"status"`
+	Schedulable    bool    `json:"schedulable"`
+	Priority       int     `json:"priority"`
+	RateMultiplier float64 `json:"rate_multiplier"`
 }
 
-func toSubsiteSelfOperatedGroupDTO(g *service.Group) subsiteSelfOperatedGroupDTO {
-	return subsiteSelfOperatedGroupDTO{
+type subsiteSelfOperatedGroupDTO struct {
+	*dto.Group
+	SubsiteID          *int64                                `json:"subsite_id,omitempty"`
+	AccountCount       int64                                 `json:"account_count"`
+	ActiveAccountCount int64                                 `json:"active_account_count"`
+	BoundAccounts      *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
+}
+
+func toSubsiteSelfOperatedGroupDTO(g *service.Group, includeBound bool) subsiteSelfOperatedGroupDTO {
+	out := subsiteSelfOperatedGroupDTO{
 		Group:              dto.GroupFromService(g),
 		SubsiteID:          g.SubsiteID,
 		AccountCount:       g.AccountCount,
 		ActiveAccountCount: g.ActiveAccountCount,
 	}
+	if includeBound || len(g.AccountGroups) > 0 {
+		bound := make([]subsiteSelfOperatedBoundAccountDTO, 0, len(g.AccountGroups))
+		for _, ag := range g.AccountGroups {
+			if ag.Account == nil {
+				continue
+			}
+			bound = append(bound, subsiteSelfOperatedBoundAccountDTO{
+				AccountID:      ag.Account.ID,
+				Name:           ag.Account.Name,
+				Platform:       ag.Account.Platform,
+				Type:           ag.Account.Type,
+				Status:         ag.Account.Status,
+				Schedulable:    ag.Account.Schedulable,
+				Priority:       ag.Priority,
+				RateMultiplier: ag.Account.BillingRateMultiplier(),
+			})
+		}
+		out.BoundAccounts = &bound
+	}
+	return out
 }
 
 // --- Self-Operated Accounts CRUD ---
@@ -100,6 +139,8 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedAccount(c *gin.Context) {
 		GroupIDs           []int64        `json:"group_ids"`
 		ExpiresAt          *int64         `json:"expires_at"`
 		AutoPauseOnExpired *bool          `json:"auto_pause_on_expired"`
+		ProbeEnabled       *bool          `json:"probe_enabled"`
+		RateSyncEnabled    *bool          `json:"rate_sync_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -119,6 +160,8 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedAccount(c *gin.Context) {
 		GroupIDs:           req.GroupIDs,
 		ExpiresAt:          req.ExpiresAt,
 		AutoPauseOnExpired: req.AutoPauseOnExpired,
+		ProbeEnabled:       req.ProbeEnabled,
+		RateSyncEnabled:    req.RateSyncEnabled,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -157,6 +200,8 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		GroupIDs           *[]int64       `json:"group_ids"`
 		ExpiresAt          *int64         `json:"expires_at"`
 		AutoPauseOnExpired *bool          `json:"auto_pause_on_expired"`
+		ProbeEnabled       *bool          `json:"probe_enabled"`
+		RateSyncEnabled    *bool          `json:"rate_sync_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -177,6 +222,8 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedAccount(c *gin.Context) {
 		GroupIDs:           req.GroupIDs,
 		ExpiresAt:          req.ExpiresAt,
 		AutoPauseOnExpired: req.AutoPauseOnExpired,
+		ProbeEnabled:       req.ProbeEnabled,
+		RateSyncEnabled:    req.RateSyncEnabled,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -260,7 +307,7 @@ func (h *SubsiteAdminHandler) ListSelfOperatedGroups(c *gin.Context) {
 	}
 	out := make([]subsiteSelfOperatedGroupDTO, 0, len(items))
 	for i := range items {
-		out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i]))
+		out = append(out, toSubsiteSelfOperatedGroupDTO(&items[i], false))
 	}
 	var total int64
 	if pageRes != nil {
@@ -284,7 +331,7 @@ func (h *SubsiteAdminHandler) GetSelfOperatedGroup(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp))
+	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
 }
 
 // CreateSelfOperatedGroup POST /api/v1/subsite-admin/self-operated/groups
@@ -337,7 +384,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		"platform":     grp.Platform,
 		"funding_mode": grp.SelfOperatedFundingMode,
 	}, ip.GetClientIP(c))
-	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp))
+	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
 }
 
 // UpdateSelfOperatedGroup PUT /api/v1/subsite-admin/self-operated/groups/:id
@@ -404,7 +451,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		"status":       grp.Status,
 		"funding_mode": grp.SelfOperatedFundingMode,
 	}, ip.GetClientIP(c))
-	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp))
+	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, true))
 }
 
 // ToggleSelfOperatedGroupStatus PATCH /api/v1/subsite-admin/self-operated/groups/:id/status
@@ -432,7 +479,7 @@ func (h *SubsiteAdminHandler) ToggleSelfOperatedGroupStatus(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.status", "group", strconv.FormatInt(grp.ID, 10), map[string]any{
 		"status": grp.Status,
 	}, ip.GetClientIP(c))
-	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp))
+	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, false))
 }
 
 // SwitchSelfOperatedGroupFundingMode PATCH /api/v1/subsite-admin/self-operated/groups/:id/funding-mode
@@ -465,7 +512,7 @@ func (h *SubsiteAdminHandler) SwitchSelfOperatedGroupFundingMode(c *gin.Context)
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.funding_mode", "group", strconv.FormatInt(grp.ID, 10), map[string]any{
 		"funding_mode": grp.SelfOperatedFundingMode,
 	}, ip.GetClientIP(c))
-	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp))
+	response.Success(c, toSubsiteSelfOperatedGroupDTO(grp, false))
 }
 
 // BindSelfOperatedGroupAccounts PUT /api/v1/subsite-admin/self-operated/groups/:id/accounts
@@ -515,4 +562,515 @@ func (h *SubsiteAdminHandler) DeleteSelfOperatedGroup(c *gin.Context) {
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.delete", "group", strconv.FormatInt(groupID, 10), map[string]any{}, ip.GetClientIP(c))
 	response.Success(c, gin.H{"message": "Self-operated group deleted"})
+}
+
+// DuplicateSelfOperatedAccount POST /api/v1/subsite-admin/self-operated/accounts/:id/duplicate
+func (h *SubsiteAdminHandler) DuplicateSelfOperatedAccount(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	idempotencyKey := c.GetHeader("Idempotency-Key")
+	execute := func(ctx context.Context) (any, error) {
+		dup, err := h.consoleSvc.DuplicateOwnerSelfOperatedAccount(ctx, subsite, actorID, accountID, req.Name, idempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		h.consoleSvc.RecordAuditLog(ctx, subsite.ID, actorID, "subsite.self_operated_account.duplicate", "account", strconv.FormatInt(dup.ID, 10), map[string]any{
+			"source_id": accountID,
+			"new_id":    dup.ID,
+			"name":      dup.Name,
+		}, ip.GetClientIP(c))
+		return dto.AccountFromService(dup), nil
+	}
+
+	if coordinator := service.DefaultIdempotencyCoordinator(); coordinator != nil {
+		actorScope := "subsite:" + strconv.FormatInt(subsite.ID, 10) + ":user:" + strconv.FormatInt(actorID, 10)
+		result, err := coordinator.Execute(c.Request.Context(), service.IdempotencyExecuteOptions{
+			Scope:          "subsite." + strconv.FormatInt(subsite.ID, 10) + ".self_operated_accounts.duplicate",
+			ActorScope:     actorScope,
+			Method:         c.Request.Method,
+			Route:          c.FullPath(),
+			IdempotencyKey: idempotencyKey,
+			Payload: struct {
+				SubsiteID int64  `json:"subsite_id"`
+				AccountID int64  `json:"account_id"`
+				Name      string `json:"name,omitempty"`
+			}{
+				SubsiteID: subsite.ID,
+				AccountID: accountID,
+				Name:      strings.TrimSpace(req.Name),
+			},
+			RequireKey: false,
+			TTL:        service.DefaultWriteIdempotencyTTL(),
+		}, execute)
+		if err != nil {
+			reason := infraerrors.Reason(err)
+			if reason == infraerrors.Reason(service.ErrIdempotencyInProgress) || reason == infraerrors.Reason(service.ErrIdempotencyStoreUnavail) {
+				recovered, recoverErr := h.consoleSvc.RecoverDuplicateOwnerSelfOperatedAccount(c.Request.Context(), subsite, accountID, idempotencyKey)
+				if recoverErr != nil {
+					slog.Warn("subsite_account_duplicate_recovery_failed", "subsite_id", subsite.ID, "account_id", accountID, "reason", reason, "error", recoverErr)
+				} else if recovered != nil {
+					c.Header("X-Idempotency-Recovered", "true")
+					response.Success(c, dto.AccountFromService(recovered))
+					return
+				}
+			}
+			if retryAfter := service.RetryAfterSecondsFromError(err); retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+		if result != nil && result.Replayed {
+			c.Header("X-Idempotency-Replayed", "true")
+		}
+		response.Success(c, result.Data)
+		return
+	}
+
+	data, err := execute(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, data)
+}
+
+// BatchSelfOperatedAccounts POST /api/v1/subsite-admin/self-operated/accounts/batch
+func (h *SubsiteAdminHandler) BatchSelfOperatedAccounts(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		IDs         []int64 `json:"ids" binding:"required"`
+		Action      string  `json:"action" binding:"required"`
+		Schedulable *bool   `json:"schedulable"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.BatchOwnerSelfOperatedAccounts(c.Request.Context(), subsite, req.IDs, req.Action, req.Schedulable)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_account.batch", "account", "batch", map[string]any{
+		"action":        strings.TrimSpace(strings.ToLower(req.Action)),
+		"total":         res.Total,
+		"success_count": res.SuccessCount,
+		"failed_count":  res.FailedCount,
+		"success_ids":   res.SuccessIDs,
+	}, ip.GetClientIP(c))
+	response.Success(c, toSubsiteBatchActionResponse(res))
+}
+
+// DuplicateSelfOperatedGroup POST /api/v1/subsite-admin/self-operated/groups/:id/duplicate
+func (h *SubsiteAdminHandler) DuplicateSelfOperatedGroup(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	groupID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	idempotencyKey := c.GetHeader("Idempotency-Key")
+	execute := func(ctx context.Context) (any, error) {
+		dup, err := h.consoleSvc.DuplicateOwnerSelfOperatedGroup(ctx, subsite, groupID, req.Name, idempotencyKey)
+		if err != nil {
+			return nil, err
+		}
+		h.consoleSvc.RecordAuditLog(ctx, subsite.ID, actorID, "subsite.self_operated_group.duplicate", "group", strconv.FormatInt(dup.ID, 10), map[string]any{
+			"source_id": groupID,
+			"new_id":    dup.ID,
+			"name":      dup.Name,
+		}, ip.GetClientIP(c))
+		return toSubsiteSelfOperatedGroupDTO(dup, true), nil
+	}
+
+	if coordinator := service.DefaultIdempotencyCoordinator(); coordinator != nil {
+		actorScope := "subsite:" + strconv.FormatInt(subsite.ID, 10) + ":user:" + strconv.FormatInt(actorID, 10)
+		result, err := coordinator.Execute(c.Request.Context(), service.IdempotencyExecuteOptions{
+			Scope:          "subsite." + strconv.FormatInt(subsite.ID, 10) + ".self_operated_groups.duplicate",
+			ActorScope:     actorScope,
+			Method:         c.Request.Method,
+			Route:          c.FullPath(),
+			IdempotencyKey: idempotencyKey,
+			Payload: struct {
+				SubsiteID int64  `json:"subsite_id"`
+				GroupID   int64  `json:"group_id"`
+				Name      string `json:"name,omitempty"`
+			}{
+				SubsiteID: subsite.ID,
+				GroupID:   groupID,
+				Name:      strings.TrimSpace(req.Name),
+			},
+			RequireKey: false,
+			TTL:        service.DefaultWriteIdempotencyTTL(),
+		}, execute)
+		if err != nil {
+			reason := infraerrors.Reason(err)
+			if reason == infraerrors.Reason(service.ErrIdempotencyInProgress) || reason == infraerrors.Reason(service.ErrIdempotencyStoreUnavail) {
+				recovered, recoverErr := h.consoleSvc.RecoverDuplicateOwnerSelfOperatedGroup(c.Request.Context(), subsite, groupID, idempotencyKey)
+				if recoverErr != nil {
+					slog.Warn("subsite_group_duplicate_recovery_failed", "subsite_id", subsite.ID, "group_id", groupID, "reason", reason, "error", recoverErr)
+				} else if recovered != nil {
+					c.Header("X-Idempotency-Recovered", "true")
+					response.Success(c, toSubsiteSelfOperatedGroupDTO(recovered, true))
+					return
+				}
+			}
+			if retryAfter := service.RetryAfterSecondsFromError(err); retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+		if result != nil && result.Replayed {
+			c.Header("X-Idempotency-Replayed", "true")
+		}
+		response.Success(c, result.Data)
+		return
+	}
+
+	data, err := execute(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, data)
+}
+
+// BatchSelfOperatedGroups POST /api/v1/subsite-admin/self-operated/groups/batch
+func (h *SubsiteAdminHandler) BatchSelfOperatedGroups(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		IDs                     []int64 `json:"ids" binding:"required"`
+		Action                  string  `json:"action" binding:"required"`
+		SelfOperatedFundingMode string  `json:"self_operated_funding_mode"`
+		FundingMode             string  `json:"funding_mode"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	mode := strings.TrimSpace(req.SelfOperatedFundingMode)
+	if mode == "" {
+		mode = strings.TrimSpace(req.FundingMode)
+	}
+	res, err := h.consoleSvc.BatchOwnerSelfOperatedGroups(c.Request.Context(), subsite, req.IDs, req.Action, mode)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_group.batch", "group", "batch", map[string]any{
+		"action":        strings.TrimSpace(strings.ToLower(req.Action)),
+		"total":         res.Total,
+		"success_count": res.SuccessCount,
+		"failed_count":  res.FailedCount,
+		"success_ids":   res.SuccessIDs,
+	}, ip.GetClientIP(c))
+	response.Success(c, toSubsiteBatchActionResponse(res))
+}
+
+// --- R4: Self-Operated Account Test, Model Fetch/Sync & Safe Billing Probe ---
+
+// TestSelfOperatedAccount POST /api/v1/subsite-admin/self-operated/accounts/:id/test
+func (h *SubsiteAdminHandler) TestSelfOperatedAccount(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req admin.TestAccountRequest
+	_ = c.ShouldBindJSON(&req)
+	opts := service.AccountTestOptions{
+		ImageDataURL: req.ImageDataURL,
+		AudioDataURL: req.AudioDataURL,
+	}
+	if err := h.consoleSvc.TestOwnerSelfOperatedAccount(c, subsite, accountID, req.ModelID, req.Prompt, req.Mode, opts); err != nil {
+		if !c.Writer.Written() && !strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+			response.ErrorFrom(c, err)
+		}
+		return
+	}
+}
+
+// GetSelfOperatedAccountModels GET /api/v1/subsite-admin/self-operated/accounts/:id/models
+func (h *SubsiteAdminHandler) GetSelfOperatedAccountModels(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	acc, err := h.consoleSvc.GetOwnerSelfOperatedAccount(c.Request.Context(), subsite, accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	admin.RespondAvailableModels(c, h.consoleSvc.AccountTestService(), acc)
+}
+
+func respondSubsiteUpstreamModelSyncError(c *gin.Context, logTag string, subsiteID, accountID int64, platform string, err error) {
+	var syncErr *service.UpstreamModelSyncError
+	if errors.As(err, &syncErr) {
+		switch syncErr.Kind {
+		case service.UpstreamModelSyncErrorConfiguration, service.UpstreamModelSyncErrorUnsupported:
+			response.BadRequest(c, syncErr.SafeMessage())
+		case service.UpstreamModelSyncErrorInternal:
+			response.InternalError(c, syncErr.SafeMessage())
+		default:
+			slog.Warn(logTag, "subsite_id", subsiteID, "account_id", accountID, "platform", platform, "kind", syncErr.Kind)
+			response.Error(c, http.StatusBadGateway, syncErr.SafeMessage())
+		}
+		return
+	}
+	var appErr *infraerrors.ApplicationError
+	if errors.As(err, &appErr) {
+		response.ErrorFrom(c, err)
+		return
+	}
+	slog.Warn(logTag, "subsite_id", subsiteID, "account_id", accountID, "platform", platform)
+	response.Error(c, http.StatusBadGateway, "Failed to sync upstream models from upstream")
+}
+
+// SyncSelfOperatedAccountUpstreamModels POST /api/v1/subsite-admin/self-operated/accounts/:id/models/sync-upstream
+func (h *SubsiteAdminHandler) SyncSelfOperatedAccountUpstreamModels(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	catalog, err := h.consoleSvc.SyncOwnerSelfOperatedAccountUpstreamModels(c.Request.Context(), subsite, accountID)
+	if err != nil {
+		respondSubsiteUpstreamModelSyncError(c, "subsite_sync_upstream_models_failed", subsite.ID, accountID, "", err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_account.sync_models", "account", strconv.FormatInt(accountID, 10), map[string]any{
+		"models_count": len(catalog.Models),
+	}, ip.GetClientIP(c))
+	response.Success(c, catalog)
+}
+
+// SyncSelfOperatedAccountUpstreamModelsPreview POST /api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview
+func (h *SubsiteAdminHandler) SyncSelfOperatedAccountUpstreamModelsPreview(c *gin.Context) {
+	middleware2.SkipAudit(c)
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Platform     string            `json:"platform" binding:"required"`
+		Type         string            `json:"type" binding:"required"`
+		BaseURL      string            `json:"base_url"`
+		AccountID    string            `json:"account_id"`
+		APIKey       string            `json:"api_key" binding:"required"`
+		APIProtocol  string            `json:"api_protocol"`
+		APIBaseURLs  map[string]string `json:"api_base_urls"`
+		ModelMapping map[string]string `json:"model_mapping"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	catalog, err := h.consoleSvc.PreviewOwnerSelfOperatedAccountUpstreamModels(c.Request.Context(), subsite, service.SubsiteUpstreamModelPreviewInput{
+		Platform:     req.Platform,
+		Type:         req.Type,
+		BaseURL:      req.BaseURL,
+		AccountID:    req.AccountID,
+		APIKey:       req.APIKey,
+		APIProtocol:  req.APIProtocol,
+		APIBaseURLs:  req.APIBaseURLs,
+		ModelMapping: req.ModelMapping,
+	})
+	if err != nil {
+		respondSubsiteUpstreamModelSyncError(c, "subsite_sync_upstream_models_preview_failed", subsite.ID, 0, req.Platform, err)
+		return
+	}
+	response.Success(c, catalog)
+}
+
+// ProbeSelfOperatedAccountUpstreamBilling POST /api/v1/subsite-admin/self-operated/accounts/:id/upstream-billing-probe
+func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountUpstreamBilling(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		ConfirmRateAnomaly bool `json:"confirm_rate_anomaly"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+			return
+		}
+	}
+	snapshot, err := h.consoleSvc.ProbeOwnerSelfOperatedAccountBilling(
+		c.Request.Context(),
+		subsite,
+		actorID,
+		accountID,
+		req.ConfirmRateAnomaly,
+		ip.GetClientIP(c),
+	)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, service.UpstreamBillingProbeResult{
+		AccountID: accountID,
+		Snapshot:  snapshot,
+	})
+}
+
+// ProbeSelfOperatedAccountsUpstreamBillingBatch POST /api/v1/subsite-admin/self-operated/accounts/upstream-billing-probe/batch
+func (h *SubsiteAdminHandler) ProbeSelfOperatedAccountsUpstreamBillingBatch(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		AccountIDs []int64 `json:"account_ids" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	results, err := h.consoleSvc.ProbeOwnerSelfOperatedAccountsBillingBatch(
+		c.Request.Context(),
+		subsite,
+		actorID,
+		req.AccountIDs,
+		ip.GetClientIP(c),
+	)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"results": results})
+}
+
+// SetSelfOperatedAccountUpstreamBillingProbeEnabled PUT /api/v1/subsite-admin/self-operated/accounts/:id/upstream-billing-probe
+func (h *SubsiteAdminHandler) SetSelfOperatedAccountUpstreamBillingProbeEnabled(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	accountID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		Enabled         *bool `json:"enabled" binding:"required"`
+		RateSyncEnabled *bool `json:"rate_sync_enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	if err := h.consoleSvc.SetOwnerSelfOperatedAccountBillingProbeSettings(
+		c.Request.Context(),
+		subsite,
+		accountID,
+		*req.Enabled,
+		req.RateSyncEnabled,
+	); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.self_operated_account.probe_settings", "account", strconv.FormatInt(accountID, 10), map[string]any{
+		"enabled":           *req.Enabled,
+		"rate_sync_enabled": req.RateSyncEnabled,
+	}, ip.GetClientIP(c))
+	out := gin.H{
+		"account_id": accountID,
+		"enabled":    *req.Enabled,
+	}
+	if req.RateSyncEnabled != nil {
+		out["rate_sync_enabled"] = *req.RateSyncEnabled
+	}
+	response.Success(c, out)
+}
+
+// GetSelfOperatedAccountUpstreamBillingRates GET /api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates
+func (h *SubsiteAdminHandler) GetSelfOperatedAccountUpstreamBillingRates(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	search := strings.TrimSpace(c.Query("search"))
+	if len(search) > 100 {
+		search = search[:100]
+	}
+	items, total, err := h.consoleSvc.ListOwnerSelfOperatedAccountBillingRates(
+		c.Request.Context(),
+		subsite,
+		pagination.PaginationParams{Page: page, PageSize: pageSize},
+		strings.TrimSpace(c.Query("platform")),
+		strings.TrimSpace(c.Query("type")),
+		strings.TrimSpace(c.Query("status")),
+		search,
+	)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	payload := admin.UpstreamBillingRatesResponse{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}
+	c.Header("Cache-Control", "private, no-cache")
+	etag := admin.BuildUpstreamBillingRatesETag(payload)
+	if etag != "" {
+		c.Header("ETag", etag)
+		if admin.IfNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
+			c.Status(http.StatusNotModified)
+			return
+		}
+	}
+	response.Success(c, payload)
 }

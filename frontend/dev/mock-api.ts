@@ -947,6 +947,9 @@ export function createMockApi(now = new Date()) {
     unregisterTicketAttachment(id: number) {
       demoTicketAttachmentMeta.delete(id)
     },
+    exportSubsiteUsageCsv(query: URLSearchParams) {
+      return subsiteMock.exportUsageCsv(query)
+    },
     assertCanUploadTicketAttachment(admin = false) {
       if (admin || data.user.role === 'admin') return
       const currentBalance = Number(data.user.balance || 0)
@@ -970,7 +973,12 @@ export function createMockApi(now = new Date()) {
       path: string,
       query: URLSearchParams,
       body: Record<string, unknown> = {},
-      headers: { authorization?: string; 'x-goog-api-key'?: string } = {},
+      headers: {
+        authorization?: string
+        'x-goog-api-key'?: string
+        'idempotency-key'?: string
+        'Idempotency-Key'?: string
+      } = {},
     ): unknown {
       if (path === '/api/v1/admin/request-captures/config' || path.startsWith('/api/v1/admin/request-captures/small') || path === '/api/v1/__preview/small-retention') {
         return copy(smallRetention(method, path, query, body))
@@ -1051,7 +1059,7 @@ export function createMockApi(now = new Date()) {
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
       }
-      const subsiteResult = subsiteMock.handle(method, path, query, body)
+      const subsiteResult = subsiteMock.handle(method, path, query, body, headers)
       if (subsiteResult !== undefined) return subsiteResult
       const teamsResult = teamsMock.handle(method, path, query, body)
       if (teamsResult !== undefined) return teamsResult
@@ -1182,7 +1190,42 @@ export function createMockApi(now = new Date()) {
           }
           return dashboard
         }
-        if (path === '/api/v1/admin/payment/orders') return page(data.paymentOrders, query)
+        if (path === '/api/v1/admin/payment/orders') {
+          const status = (query.get('status') || '').trim().toUpperCase()
+          const paymentType = (query.get('payment_type') || '').trim().toLowerCase()
+          const orderType = (query.get('order_type') || '').trim().toLowerCase()
+          const keyword = (query.get('keyword') || '').trim().toLowerCase()
+          const filtered = data.paymentOrders.filter((order) => {
+            if (status && order.status.toUpperCase() !== status) return false
+            if (paymentType && order.payment_type.toLowerCase() !== paymentType) return false
+            if (orderType && order.order_type.toLowerCase() !== orderType) return false
+            if (keyword) {
+              const hay = `${order.id} ${order.out_trade_no} ${order.user_id}`.toLowerCase()
+              if (!hay.includes(keyword)) return false
+            }
+            return true
+          })
+          return page(filtered, query)
+        }
+        const adminPaymentOrderMatch = path.match(/^\/api\/v1\/admin\/payment\/orders\/(\d+)$/)
+        if (adminPaymentOrderMatch) {
+          const order = findOrder(Number(adminPaymentOrderMatch[1]))
+          const auditLogs = order.refund_requested_at
+            ? [
+                {
+                  id: 1,
+                  action: 'REFUND_REQUESTED',
+                  detail: JSON.stringify({
+                    requestedAmount: order.refund_amount,
+                    reason: order.refund_request_reason || '',
+                  }),
+                  operator: order.refund_requested_by || 'user',
+                  created_at: order.refund_requested_at,
+                },
+              ]
+            : []
+          return { order, auditLogs }
+        }
         if (path === '/api/v1/admin/payment/plans') return data.paymentPlans
         if (path === '/api/v1/admin/payment/providers') return []
         if (path === '/api/v1/admin/plugins') {
@@ -2297,7 +2340,9 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/payment/orders/my') {
           const status = query.get('status')
-          const orders = data.paymentOrders.filter(order => !status || order.status === status).sort((a, b) => b.id - a.id)
+          const orders = data.paymentOrders
+            .filter(order => order.user_id === data.user.id && (!status || order.status === status))
+            .sort((a, b) => b.id - a.id)
           return page(orders, query)
         }
         if (path === '/api/v1/payment/orders/refund-eligible-providers') return { provider_instance_ids: ['local-demo-alipay', 'local-demo-wxpay'] }

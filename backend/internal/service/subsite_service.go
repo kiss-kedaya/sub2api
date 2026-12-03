@@ -238,6 +238,9 @@ type SubsiteUserSummary struct {
 	Username             string            `json:"username"`
 	Status               string            `json:"status"`
 	Balance              float64           `json:"balance"`
+	BonusBalance         float64           `json:"bonus_balance"`
+	OwnerNetFunded       float64           `json:"owner_net_funded"`
+	MaxBalanceClawback   float64           `json:"max_balance_clawback"`
 	TotalSpent           float64           `json:"total_spent"`
 	TotalRecharged       float64           `json:"total_recharged"`
 	TotalRequests        int64             `json:"total_requests"`
@@ -267,18 +270,43 @@ type SubsiteDistributableGroup struct {
 }
 
 type SubsitePaymentOrderSummary struct {
-	ID          int64      `json:"id"`
-	UserID      int64      `json:"user_id"`
-	UserEmail   string     `json:"user_email"`
-	OutTradeNo  string     `json:"out_trade_no"`
-	OrderType   string     `json:"order_type"`
-	PaymentType string     `json:"payment_type"`
-	Currency    string     `json:"currency"`
-	Amount      float64    `json:"amount"`
-	PayAmount   float64    `json:"pay_amount"`
-	Status      string     `json:"status"`
-	PaidAt      *time.Time `json:"paid_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID                        int64      `json:"id"`
+	SubsiteID                 *int64     `json:"-"`
+	UserID                    int64      `json:"user_id"`
+	UserEmail                 string     `json:"user_email"`
+	UserName                  string     `json:"user_name,omitempty"`
+	OutTradeNo                string     `json:"out_trade_no"`
+	OrderType                 string     `json:"order_type"`
+	PaymentType               string     `json:"payment_type"`
+	Currency                  string     `json:"currency"`
+	Amount                    float64    `json:"amount"`
+	PayAmount                 float64    `json:"pay_amount"`
+	FeeRate                   float64    `json:"fee_rate"`
+	Status                    string     `json:"status"`
+	RefundAmount              float64    `json:"refund_amount"`
+	SettledRefundAmount       float64    `json:"settled_refund_amount"`
+	RefundDecision            string     `json:"refund_decision,omitempty"`
+	RefundRejectedAt          *time.Time `json:"refund_rejected_at,omitempty"`
+	RefundRejectReason        *string    `json:"refund_reject_reason,omitempty"`
+	RefundReason              *string    `json:"refund_reason,omitempty"`
+	RefundAt                  *time.Time `json:"refund_at,omitempty"`
+	ForceRefund               bool       `json:"force_refund,omitempty"`
+	RefundRequestedAt         *time.Time `json:"refund_requested_at,omitempty"`
+	RefundRequestReason       *string    `json:"refund_request_reason,omitempty"`
+	RefundRequestedBy         *string    `json:"refund_requested_by,omitempty"`
+	PlanID                    *int64     `json:"plan_id,omitempty"`
+	SubscriptionGroupID       *int64     `json:"subscription_group_id,omitempty"`
+	SubscriptionDays          *int       `json:"subscription_days,omitempty"`
+	ExpiresAt                 time.Time  `json:"expires_at"`
+	PaidAt                    *time.Time `json:"paid_at,omitempty"`
+	CompletedAt               *time.Time `json:"completed_at,omitempty"`
+	FailedAt                  *time.Time `json:"failed_at,omitempty"`
+	FailedReason              *string    `json:"failed_reason,omitempty"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	SubsiteCommissionReversed float64    `json:"subsite_commission_reversed"`
+	// Populated only on single-order detail lookups (never leaked cross-tenant):
+	UserBalance *float64 `json:"-"`
+	UserRole    string   `json:"-"`
 }
 
 type SubsiteRedeemCodeSummary struct {
@@ -347,9 +375,13 @@ type SubsiteAuditFilter struct {
 }
 
 type SubsiteOrderFilter struct {
-	Status string
-	UserID *int64
-	Search string
+	Status      string
+	PaymentType string
+	OrderType   string
+	UserID      *int64
+	Search      string
+	StartTime   *time.Time
+	EndTime     *time.Time
 	pagination.PaginationParams
 }
 

@@ -156,6 +156,8 @@ func (k usageStatsCacheKey) gateOwner() string {
 	switch {
 	case k.UserID > 0:
 		return "u" + strconv.FormatInt(k.UserID, 10)
+	case k.Filters != nil && k.Filters.UserSubsiteID > 0:
+		return "s" + strconv.FormatInt(k.Filters.UserSubsiteID, 10)
 	case k.Filters != nil && k.Filters.UserID > 0:
 		return "u" + strconv.FormatInt(k.Filters.UserID, 10)
 	case k.APIKeyID > 0:
@@ -201,6 +203,7 @@ type usageFiltersFingerprint struct {
 	TeamID                *int64 `json:"team_id,omitempty"`
 	PersonalOnly          bool   `json:"personal_only,omitempty"`
 	UserID                int64  `json:"user_id,omitempty"`
+	UserSubsiteID         int64  `json:"user_subsite_id,omitempty"`
 	APIKeyID              int64  `json:"api_key_id,omitempty"`
 	AccountID             int64  `json:"account_id,omitempty"`
 	GroupID               int64  `json:"group_id,omitempty"`
@@ -225,6 +228,7 @@ func usageFiltersFingerprintOf(filters UsageLogFilters) *usageFiltersFingerprint
 		TeamID:                filters.TeamID,
 		PersonalOnly:          filters.PersonalOnly,
 		UserID:                filters.UserID,
+		UserSubsiteID:         filters.UserSubsiteID,
 		APIKeyID:              filters.APIKeyID,
 		AccountID:             filters.AccountID,
 		GroupID:               filters.GroupID,

@@ -299,13 +299,14 @@ type PlatformDashboardStats struct {
 
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters struct {
-	UserID       int64
-	TeamID       *int64
-	PersonalOnly bool
-	APIKeyID     int64
-	AccountID    int64
-	GroupID      int64
-	RequestID    string
+	UserID        int64
+	UserSubsiteID int64
+	TeamID        *int64
+	PersonalOnly  bool
+	APIKeyID      int64
+	AccountID     int64
+	GroupID       int64
+	RequestID     string
 	// ExcludeUpstreamRequestIDSearch restricts RequestID filtering to user-visible
 	// identifiers (request_id, response_request_id, client_request_id, response_msg_id)
 	// and skips admin-only upstream_request_id.

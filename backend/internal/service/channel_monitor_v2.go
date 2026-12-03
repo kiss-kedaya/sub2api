@@ -88,10 +88,16 @@ type ChannelMonitorV2Filter struct {
 	// represented by an empty slice.
 	AllowedGroupIDs []int64
 	RestrictGroups  bool
-	Models          []string
-	Start           time.Time
-	End             time.Time
-	Bucket          time.Duration
+	// SubsiteID scopes user-facing drilldowns (e.g. Users) and cache keys to a
+	// specific subsite tenant.
+	SubsiteID *int64
+	// BypassGlobalGroupFilter ignores main-site cfg.GroupIDs so restricted
+	// subsite self-operated callers are scoped solely by AllowedGroupIDs.
+	BypassGlobalGroupFilter bool
+	Models                  []string
+	Start                   time.Time
+	End                     time.Time
+	Bucket                  time.Duration
 }
 
 type ChannelMonitorV2Metric struct {
@@ -861,6 +867,12 @@ func redactChannelMonitorV2Snapshot(snap *ChannelMonitorV2Snapshot, hideThroughp
 	redactChannelMonitorV2PublicConfig(&snap.Config)
 }
 
+// RedactChannelMonitorV2SubsiteConfig strips main-site policy fields from config
+// embedded in subsite self-operated monitor snapshots.
+func RedactChannelMonitorV2SubsiteConfig(cfg *ChannelMonitorV2Config) {
+	redactChannelMonitorV2PublicConfig(cfg)
+}
+
 // redactChannelMonitorV2PublicConfig strips operator-policy fields from config
 // embedded in user-facing snapshots. Full config remains on admin /config.
 func redactChannelMonitorV2PublicConfig(cfg *ChannelMonitorV2Config) {
@@ -1523,20 +1535,24 @@ func buildChannelMonitorV2DimensionsCacheKey(filter ChannelMonitorV2Filter, cfg 
 	if filter.RestrictGroups {
 		if _, restrictedEmpty := channelMonitorV2CanonicalScopedGroups(filter, cfg); restrictedEmpty {
 			emptyFilter := ChannelMonitorV2Filter{
-				RestrictGroups: true,
-				Start:          filter.Start,
-				End:            filter.End,
-				Bucket:         filter.Bucket,
+				RestrictGroups:          true,
+				SubsiteID:               filter.SubsiteID,
+				BypassGlobalGroupFilter: filter.BypassGlobalGroupFilter,
+				Start:                   filter.Start,
+				End:                     filter.End,
+				Bucket:                  filter.Bucket,
 			}
 			return buildChannelMonitorV2CacheKey("dimensions", false, emptyFilter, cfg, "", 0)
 		}
 	}
 	catalogFilter := ChannelMonitorV2Filter{
-		RestrictGroups:  filter.RestrictGroups,
-		AllowedGroupIDs: filter.AllowedGroupIDs,
-		Start:           filter.Start,
-		End:             filter.End,
-		Bucket:          filter.Bucket,
+		RestrictGroups:          filter.RestrictGroups,
+		AllowedGroupIDs:         filter.AllowedGroupIDs,
+		SubsiteID:               filter.SubsiteID,
+		BypassGlobalGroupFilter: filter.BypassGlobalGroupFilter,
+		Start:                   filter.Start,
+		End:                     filter.End,
+		Bucket:                  filter.Bucket,
 	}
 	return buildChannelMonitorV2CacheKey("dimensions", false, catalogFilter, cfg, "", 0)
 }
@@ -1563,7 +1579,10 @@ func intersectSortedInt64(a, b []int64) []int64 {
 }
 
 func channelMonitorV2CanonicalScopedGroups(filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) ([]int64, bool) {
-	groups := normalizeInt64Set(cfg.GroupIDs)
+	var groups []int64
+	if !filter.BypassGlobalGroupFilter {
+		groups = normalizeInt64Set(cfg.GroupIDs)
+	}
 	if filter.RestrictGroups {
 		allowed := normalizeInt64Set(filter.AllowedGroupIDs)
 		if len(groups) > 0 {
@@ -1600,7 +1619,7 @@ func buildChannelMonitorV2CacheKey(
 	scopedGroups, emptyScope := channelMonitorV2CanonicalScopedGroups(filter, cfg)
 	platforms := normalizeStringSet(filter.Platforms)
 	models := normalizeStringSet(filter.Models)
-	buf := make([]byte, 0, 128)
+	buf := make([]byte, 0, 144)
 	buf = append(buf, method...)
 	buf = append(buf, '|')
 	if admin {
@@ -1617,6 +1636,18 @@ func buildChannelMonitorV2CacheKey(
 	buf = append(buf, '|')
 	if emptyScope {
 		buf = append(buf, '1')
+	} else {
+		buf = append(buf, '0')
+	}
+	buf = append(buf, "|bg:"...)
+	if filter.BypassGlobalGroupFilter {
+		buf = append(buf, '1')
+	} else {
+		buf = append(buf, '0')
+	}
+	buf = append(buf, "|sub:"...)
+	if filter.SubsiteID != nil && *filter.SubsiteID > 0 {
+		buf = strconv.AppendInt(buf, *filter.SubsiteID, 10)
 	} else {
 		buf = append(buf, '0')
 	}

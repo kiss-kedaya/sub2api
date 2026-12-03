@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -243,6 +244,95 @@ export function consolePreviewPlugin(): Plugin {
           res.end(blob.data)
           return
         }
+        if (req.method === 'GET' && path === '/api/v1/subsite-admin/usage/export') {
+          const csv = api.exportSubsiteUsageCsv(url.searchParams)
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="subsite_usage.csv"',
+            'Cache-Control': 'no-store',
+          })
+          res.end(csv)
+          return
+        }
+        const subsiteTestMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/test$/)
+        if (req.method === 'POST' && subsiteTestMatch) {
+          void (async () => {
+            try {
+              const body = await readBody(req)
+              const account = api.handle(
+                'POST',
+                `/api/v1/subsite-admin/self-operated/accounts/${subsiteTestMatch[1]}/test`,
+                new URLSearchParams(),
+                body,
+              ) as { id: number; name: string; platform: string }
+              const model = typeof body.model_id === 'string' && body.model_id.trim()
+                ? body.model_id.trim()
+                : account.platform === 'openai'
+                  ? 'gpt-5'
+                  : 'claude-sonnet-4-6'
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-store',
+                Connection: 'keep-alive',
+              })
+              const events = [
+                { type: 'test_start', model },
+                { type: 'content', text: `Local preview probe OK for #${account.id} (${account.name}) using ${model}.` },
+                { type: 'test_complete', success: true },
+              ]
+              for (const evt of events) {
+                res.write(`data: ${JSON.stringify(evt)}\n\n`)
+              }
+              res.end()
+            } catch (error) {
+              const status = error instanceof PreviewError ? error.status : 500
+              const payload: Record<string, unknown> = {
+                code: status,
+                message: error instanceof PreviewError ? error.message : '演示测试请求失败',
+              }
+              if (error instanceof PreviewError && error.reason) {
+                payload.reason = error.reason
+              }
+              send(res, status, payload)
+            }
+          })()
+          return
+        }
+        if (req.method === 'GET' && path === '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates') {
+          try {
+            const result = api.handle('GET', path, url.searchParams, {})
+            const etag = `"${createHash('sha256').update(JSON.stringify(result)).digest('hex')}"`
+            const ifNoneMatch =
+              typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'].trim() : ''
+            const matched =
+              ifNoneMatch === '*' ||
+              ifNoneMatch
+                .split(',')
+                .map((tag) => tag.trim().replace(/^W\//i, ''))
+                .includes(etag)
+            if (matched) {
+              res.writeHead(304, {
+                'Cache-Control': 'private, no-cache',
+                ETag: etag,
+              })
+              res.end()
+              return
+            }
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'private, no-cache',
+              ETag: etag,
+            })
+            res.end(JSON.stringify({ code: 0, message: '本地演示数据', data: result }))
+          } catch (error) {
+            const status = error instanceof PreviewError ? error.status : 500
+            send(res, status, {
+              code: status,
+              message: error instanceof PreviewError ? error.message : '演示请求处理失败',
+            })
+          }
+          return
+        }
         void (async () => {
           try {
             const body = await readBody(req)
@@ -260,6 +350,7 @@ export function consolePreviewPlugin(): Plugin {
               result = api.handle(req.method || 'GET', path, url.searchParams, body, {
                 authorization: typeof req.headers.authorization === 'string' ? req.headers.authorization : '',
                 'x-goog-api-key': typeof req.headers['x-goog-api-key'] === 'string' ? req.headers['x-goog-api-key'] : '',
+                'idempotency-key': typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : '',
               })
             }
             if (path === '/api/v1/settings/public') {

@@ -1,0 +1,398 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import SubsiteOrdersPanel from '../SubsiteOrdersPanel.vue'
+
+const {
+  apiMock,
+  showSuccessMock,
+  showErrorMock,
+  showInfoMock,
+  copyToClipboardMock,
+} = vi.hoisted(() => ({
+  apiMock: {
+    listOrders: vi.fn(),
+    getOrder: vi.fn(),
+    requestOrderRefund: vi.fn(),
+    getUser: vi.fn(),
+  },
+  showSuccessMock: vi.fn(),
+  showErrorMock: vi.fn(),
+  showInfoMock: vi.fn(),
+  copyToClipboardMock: vi.fn(),
+}))
+
+vi.mock('vue-i18n', () => ({
+  createI18n: () => ({
+    global: {
+      t: (key: string) => key,
+      te: () => false,
+      locale: { value: 'en' },
+    },
+  }),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, unknown>) =>
+      params && Object.keys(params).length > 0 ? `${key}:${JSON.stringify(params)}` : key,
+    te: (key: string) =>
+      key.startsWith('subsiteAdmin.errors.') ||
+      key.startsWith('payment.errors.') ||
+      key.startsWith('payment.methods.') ||
+      key.startsWith('subsiteAdmin.finance.orderAuditActions.'),
+    locale: { value: 'en' },
+  }),
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({
+    showSuccess: showSuccessMock,
+    showError: showErrorMock,
+    showInfo: showInfoMock,
+  }),
+}))
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copyToClipboard: copyToClipboardMock,
+  }),
+}))
+
+vi.mock('@/api/subsiteAdmin', () => ({
+  subsiteAdminAPI: apiMock,
+}))
+
+const sampleOrders = [
+  {
+    id: 701,
+    out_trade_no: 'SUB-DEMO-2026-001',
+    user_id: 910001,
+    user_email: 'sub-user-1@example.test',
+    order_type: 'balance',
+    amount: 14,
+    pay_amount: 100,
+    fee_rate: 0,
+    currency: 'CNY',
+    payment_type: 'alipay',
+    status: 'COMPLETED',
+    created_at: '2026-10-01T00:00:00Z',
+    expires_at: '2026-10-01T00:30:00Z',
+    refund_amount: 0,
+    settled_refund_amount: 0,
+    subsite_commission_reversed: 0,
+  },
+  {
+    id: 702,
+    out_trade_no: 'SUB-DEMO-2026-002',
+    user_id: 910002,
+    user_email: 'sub-user-2@example.test',
+    order_type: 'balance',
+    amount: 25,
+    pay_amount: 25,
+    fee_rate: 2.5,
+    currency: 'USD',
+    payment_type: 'stripe',
+    status: 'REFUND_REQUESTED',
+    refund_amount: 10,
+    settled_refund_amount: 0,
+    refund_decision: 'pending',
+    refund_requested_at: '2026-10-02T00:00:00Z',
+    refund_requested_by: 'subsite_owner',
+    refund_request_reason: 'Duplicate top-up',
+    created_at: '2026-10-01T00:00:00Z',
+    expires_at: '2026-10-01T00:30:00Z',
+    subsite_commission_reversed: 0,
+  },
+  {
+    id: 703,
+    out_trade_no: 'SUB-DEMO-2026-003',
+    user_id: 910001,
+    user_email: 'sub-user-1@example.test',
+    order_type: 'balance',
+    amount: 28,
+    pay_amount: 200,
+    fee_rate: 0,
+    currency: 'CNY',
+    payment_type: 'wxpay',
+    status: 'PARTIALLY_REFUNDED',
+    refund_amount: 8,
+    settled_refund_amount: 8,
+    refund_decision: 'rejected',
+    refund_rejected_at: '2026-10-03T00:00:00Z',
+    refund_reject_reason: 'Insufficient customer balance',
+    created_at: '2026-10-01T00:00:00Z',
+    expires_at: '2026-10-01T00:30:00Z',
+    subsite_commission_reversed: 1.6,
+  },
+  {
+    id: 704,
+    out_trade_no: 'SUB-DEMO-2026-004',
+    user_id: 910001,
+    user_email: 'sub-user-1@example.test',
+    order_type: 'balance',
+    amount: 15,
+    pay_amount: 15,
+    fee_rate: 0,
+    currency: 'USD',
+    payment_type: 'stripe',
+    status: 'REFUND_PENDING',
+    refund_amount: 15,
+    settled_refund_amount: 0,
+    refund_reason: 'Gateway async refund',
+    created_at: '2026-10-01T00:00:00Z',
+    expires_at: '2026-10-01T00:30:00Z',
+    subsite_commission_reversed: 0,
+  },
+  {
+    id: 705,
+    out_trade_no: 'SUB-DEMO-2026-005',
+    user_id: 910002,
+    user_email: 'sub-user-2@example.test',
+    order_type: 'balance',
+    amount: 7,
+    pay_amount: 50,
+    fee_rate: 0,
+    currency: 'CNY',
+    payment_type: 'epusdt',
+    status: 'REFUND_FAILED',
+    refund_amount: 0,
+    failed_reason: 'Upstream timeout',
+    created_at: '2026-10-01T00:00:00Z',
+    expires_at: '2026-10-01T00:30:00Z',
+    subsite_commission_reversed: 0,
+  },
+]
+
+function mountPanel(readOnly = false) {
+  return mount(SubsiteOrdersPanel, {
+    props: { readOnly },
+    global: {
+      stubs: {
+        BaseDialog: {
+          props: ['show', 'title'],
+          emits: ['close'],
+          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>',
+        },
+        Select: {
+          props: ['modelValue', 'options'],
+          emits: ['update:modelValue'],
+          template: '<div class="select-stub" />',
+        },
+        SearchInput: {
+          props: ['modelValue', 'placeholder'],
+          emits: ['update:modelValue', 'search'],
+          template: '<input class="search-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value); $emit(\'search\', $event.target.value)" />',
+        },
+        DataTable: {
+          props: ['columns', 'data', 'loading', 'rowKey', 'stickyActionsColumn'],
+          template: `
+            <div data-testid="orders-table-stub">
+              <div v-if="!data || data.length === 0" data-testid="orders-empty-slot"><slot name="empty" /></div>
+              <div v-for="row in data" :key="row.id" :data-testid="'order-row-' + row.id">
+                <slot name="cell-id" :row="row" />
+                <slot name="cell-out_trade_no" :row="row" />
+                <slot name="cell-user" :row="row" />
+                <slot name="cell-amount" :row="row" />
+                <slot name="cell-pay_amount" :row="row" />
+                <slot name="cell-payment_type" :row="row" />
+                <slot name="cell-status" :row="row" />
+                <slot name="cell-actions" :row="row" />
+              </div>
+            </div>
+          `,
+        },
+        Pagination: {
+          props: ['page', 'total', 'pageSize'],
+          template: '<div data-testid="orders-pagination-stub" />',
+        },
+        EmptyState: {
+          props: ['title'],
+          template: '<div data-testid="empty-state-stub">{{ title }}<slot name="action" /></div>',
+        },
+      },
+    },
+  })
+}
+
+describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMock.listOrders.mockResolvedValue({
+      items: sampleOrders,
+      total: sampleOrders.length,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.getOrder.mockImplementation(async (id: number) => ({
+      order: sampleOrders.find((o) => o.id === id) ?? sampleOrders[0],
+      user_balance: id === 702 ? 18.2 : 64.5,
+      auditLogs:
+        id === 703
+          ? [
+              {
+                id: 9706,
+                action: 'REFUND_REJECTED_abc',
+                detail: JSON.stringify({ reason: 'Insufficient customer balance' }),
+                operator: 'platform_admin',
+                created_at: '2026-10-03T00:00:00Z',
+              },
+            ]
+          : [
+              {
+                id: 9701,
+                action: 'REFUND_REQUESTED',
+                detail: JSON.stringify({ requestedAmount: 10, reason: 'Duplicate top-up' }),
+                operator: 'subsite_owner',
+                created_at: '2026-10-02T00:00:00Z',
+              },
+            ],
+    }))
+    apiMock.requestOrderRefund.mockResolvedValue({
+      order: { ...sampleOrders[0], status: 'REFUND_REQUESTED', refund_amount: 14 },
+      idempotent_replay: false,
+    })
+  })
+
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('never renders direct refund/query buttons on REFUND_REQUESTED, REFUND_PENDING, or REFUND_FAILED', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="request-refund-order-701"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="request-refund-order-703"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="order-refund-rejected-badge-703"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="order-refund-requested-badge-702"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="request-refund-order-702"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="request-refund-order-704"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="request-refund-order-705"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="refund-order-702"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="query-refund-order-704"]').exists()).toBe(false)
+    expect(wrapper.find('#deduct-balance').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('submits Channel C refund request with amount, reason, and stable idempotency_key across retries', async () => {
+    apiMock.requestOrderRefund
+      .mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+      .mockResolvedValueOnce({
+        order: { ...sampleOrders[2], status: 'REFUND_REQUESTED', refund_amount: 12 },
+        idempotent_replay: false,
+      })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Order 703 has amount=28 and settled_refund_amount=8 -> maxRefundable should be 20
+    await wrapper.get('[data-testid="request-refund-order-703"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-refund-request-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="refund-request-platform-note"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="refund-request-amount-input"]').element as HTMLInputElement).value).toBe('20')
+
+    await wrapper.get('[data-testid="refund-request-amount-input"]').setValue('12')
+    await wrapper.get('[data-testid="refund-request-reason-input"]').setValue('Customer follow-up refund')
+    await wrapper.get('#subsite-refund-request-form').trigger('submit')
+    await flushPromises()
+
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(apiMock.requestOrderRefund).toHaveBeenCalledTimes(1)
+    const firstKey = apiMock.requestOrderRefund.mock.calls[0][1].idempotency_key
+    expect(typeof firstKey).toBe('string')
+    expect(firstKey.length).toBeGreaterThan(4)
+
+    // Retry keeps the exact same idempotency_key
+    await wrapper.get('#subsite-refund-request-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.requestOrderRefund).toHaveBeenNthCalledWith(2, 703, {
+      amount: 12,
+      reason: 'Customer follow-up refund',
+      idempotency_key: firstKey,
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.finance.ordersRefundRequestSuccess')
+    expect(wrapper.emitted('updated')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('displays REFUND_REJECTED alert and localized audit logs inside Detail Dialog', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="view-order-703"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.getOrder).toHaveBeenCalledWith(703)
+    expect(wrapper.get('[data-testid="order-refund-rejected-alert"]').text()).toContain(
+      'Insufficient customer balance',
+    )
+    expect(wrapper.find('[data-testid="detail-request-refund-btn"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('subsiteAdmin.finance.orderAuditActions.REFUND_REJECTED')
+
+    await wrapper.get('[data-testid="detail-copy-order-no"]').trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('SUB-DEMO-2026-003')
+    wrapper.unmount()
+  })
+
+  it('does not render stale REFUND_REJECTED alert when order is currently REFUND_REQUESTED or REFUNDED', async () => {
+    apiMock.getOrder.mockResolvedValueOnce({
+      order: {
+        ...sampleOrders[1],
+        status: 'REFUND_REQUESTED',
+        refund_reject_reason: 'Stale earlier rejection',
+        refund_rejected_at: '2026-10-01T12:00:00Z',
+      },
+      user_balance: 18.2,
+      auditLogs: [
+        {
+          id: 9702,
+          action: 'REFUND_REJECTED',
+          detail: JSON.stringify({ reason: 'Stale earlier rejection' }),
+          operator: 'platform_admin',
+          created_at: '2026-10-01T12:00:00Z',
+        },
+        {
+          id: 9703,
+          action: 'REFUND_REQUESTED',
+          detail: JSON.stringify({ requestedAmount: 10, reason: 'Duplicate top-up' }),
+          operator: 'subsite_owner',
+          created_at: '2026-10-02T00:00:00Z',
+        },
+      ],
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="view-order-702"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.getOrder).toHaveBeenCalledWith(702)
+    expect(wrapper.find('[data-testid="order-refund-rejected-alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('disables request refund in readOnly mode and resets filters from empty state', async () => {
+    apiMock.listOrders
+      .mockResolvedValueOnce({ items: sampleOrders, total: sampleOrders.length, page: 1, page_size: 20, pages: 1 })
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20, pages: 1 })
+      .mockResolvedValueOnce({ items: sampleOrders, total: sampleOrders.length, page: 1, page_size: 20, pages: 1 })
+
+    const wrapper = mountPanel(true)
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="request-refund-order-701"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.get('[data-testid="subsite-orders-search"]').setValue('nonexistent')
+    await flushPromises()
+    await wrapper.get('[data-testid="subsite-orders-reset-filters"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.listOrders).toHaveBeenLastCalledWith({ page: 1, page_size: 20 })
+    wrapper.unmount()
+  })
+})

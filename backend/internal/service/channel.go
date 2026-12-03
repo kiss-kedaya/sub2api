@@ -48,6 +48,7 @@ const (
 // Channel 渠道实体
 type Channel struct {
 	ID                 int64
+	SubsiteID          *int64
 	Name               string
 	Description        string
 	Status             string

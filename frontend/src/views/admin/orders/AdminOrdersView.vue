@@ -40,7 +40,8 @@
             <UButton v-if="row.status === 'FAILED'" color="info" variant="ghost" size="xs" icon="i-lucide-rotate-cw" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.admin.retry')" @click="handleRetryOrder(row)" />
             <template v-if="row.status === 'REFUND_REQUESTED'">
               <UBadge v-if="row.refund_amount" color="neutral" variant="subtle" class="tabular-nums" :label="`${creditedAmountSymbol}${row.refund_amount.toFixed(2)}`" />
-              <UButton color="primary" variant="ghost" size="xs" icon="i-lucide-check" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.admin.approveRefund')" @click="openRefundDialog(row)" />
+              <UButton color="primary" variant="ghost" size="xs" icon="i-lucide-check" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.admin.approveRefund')" :data-testid="`approve-refund-order-${row.id}`" @click="openRefundDialog(row)" />
+              <UButton color="error" variant="ghost" size="xs" icon="i-lucide-x" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.admin.rejectRefund')" :data-testid="`reject-refund-order-${row.id}`" @click="openRejectRefundDialog(row)" />
             </template>
             <UButton v-else-if="row.status === 'REFUND_FAILED'" color="primary" variant="ghost" size="xs" icon="i-lucide-rotate-cw" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.admin.retryRefund')" @click="openRefundDialog(row)" />
             <UButton
@@ -85,15 +86,36 @@
           <div><dt class="text-xs text-muted">{{ t('payment.orders.createdAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.created_at) }}</dd></div>
           <div><dt class="text-xs text-muted">{{ t('payment.admin.expiresAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.expires_at) }}</dd></div>
           <div v-if="selectedOrder.paid_at"><dt class="text-xs text-muted">{{ t('payment.admin.paidAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.paid_at) }}</dd></div>
-          <div v-if="selectedOrder.refund_amount"><dt class="text-xs text-muted">{{ t('payment.admin.refundAmount') }}</dt><dd class="font-medium tabular-nums text-error">{{ creditedAmountSymbol }}{{ selectedOrder.refund_amount.toFixed(2) }}</dd></div>
+          <div v-if="selectedOrder.settled_refund_amount"><dt class="text-xs text-muted">{{ t('payment.admin.alreadyRefunded') }}</dt><dd class="font-medium tabular-nums text-error">{{ creditedAmountSymbol }}{{ selectedOrder.settled_refund_amount.toFixed(2) }}</dd></div>
+          <div v-else-if="selectedOrder.refund_amount && selectedOrder.status !== 'REFUND_REQUESTED'"><dt class="text-xs text-muted">{{ t('payment.admin.refundAmount') }}</dt><dd class="font-medium tabular-nums text-error">{{ creditedAmountSymbol }}{{ selectedOrder.refund_amount.toFixed(2) }}</dd></div>
           <div v-if="selectedOrder.refund_reason" class="col-span-2"><dt class="text-xs text-muted">{{ t('payment.admin.refundReason') }}</dt><dd class="text-default">{{ selectedOrder.refund_reason }}</dd></div>
         </dl>
+        <!-- Rejection notice -->
+        <UAlert
+          v-if="selectedOrder.refund_reject_reason"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-circle-x"
+          :title="t('payment.admin.refundRejectedBadge')"
+          data-testid="admin-order-rejected-info"
+        >
+          <template #description>
+            <p class="wrap-anywhere">{{ t('payment.admin.refundRejectReason') }}: {{ selectedOrder.refund_reject_reason }}</p>
+            <p v-if="selectedOrder.refund_rejected_at" class="mt-0.5 text-xs tabular-nums opacity-80">
+              {{ t('payment.admin.refundRejectedAt') }}: {{ formatDateTime(selectedOrder.refund_rejected_at) }}
+            </p>
+          </template>
+        </UAlert>
         <!-- Refund request info -->
         <template v-if="selectedOrder.refund_requested_at">
           <USeparator :label="t('payment.admin.refundRequestInfo')" />
           <dl class="grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
             <div><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedAt') }}</dt><dd class="tabular-nums text-default">{{ formatDateTime(selectedOrder.refund_requested_at) }}</dd></div>
-            <div><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedBy') }}</dt><dd class="tabular-nums text-default">#{{ selectedOrder.refund_requested_by }}</dd></div>
+            <div><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestedBy') }}</dt><dd class="tabular-nums text-default">{{ formatRequestedBy(selectedOrder.refund_requested_by) }}</dd></div>
+            <div v-if="selectedOrder.status === 'REFUND_REQUESTED' && selectedOrder.refund_amount">
+              <dt class="text-xs text-muted">{{ t('payment.admin.refundAmount') }}</dt>
+              <dd class="font-medium tabular-nums text-warning">{{ creditedAmountSymbol }}{{ selectedOrder.refund_amount.toFixed(2) }}</dd>
+            </div>
             <div class="col-span-2"><dt class="text-xs text-muted">{{ t('payment.admin.refundRequestReason') }}</dt><dd class="text-default">{{ selectedOrder.refund_request_reason }}</dd></div>
           </dl>
         </template>
@@ -112,6 +134,83 @@
           </ul>
         </template>
       </div>
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="showDetailDialog = false" />
+          <template v-if="selectedOrder?.status === 'REFUND_REQUESTED'">
+            <UButton
+              color="error"
+              variant="soft"
+              icon="i-lucide-x"
+              :label="t('payment.admin.rejectRefund')"
+              data-testid="detail-reject-refund-btn"
+              @click="openRejectFromDetail"
+            />
+            <UButton
+              color="primary"
+              icon="i-lucide-check"
+              :label="t('payment.admin.approveRefund')"
+              data-testid="detail-approve-refund-btn"
+              @click="openApproveFromDetail"
+            />
+          </template>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Reject Refund Dialog -->
+    <BaseDialog :show="showRejectDialog" :title="t('payment.admin.rejectRefundTitle')" width="normal" @close="closeRejectRefundDialog">
+      <div v-if="rejectTargetOrder" class="space-y-4" data-testid="admin-reject-refund-dialog">
+        <dl class="space-y-1 text-sm">
+          <div class="flex justify-between gap-2">
+            <dt class="text-muted">{{ t('payment.orders.orderId') }}</dt>
+            <dd class="font-mono text-highlighted">#{{ rejectTargetOrder.id }}</dd>
+          </div>
+          <div class="flex justify-between gap-2">
+            <dt class="text-muted">{{ t('payment.orders.orderNo') }}</dt>
+            <dd class="font-mono text-highlighted wrap-anywhere">{{ rejectTargetOrder.out_trade_no }}</dd>
+          </div>
+          <div v-if="rejectTargetOrder.refund_amount" class="flex justify-between gap-2">
+            <dt class="text-muted">{{ t('payment.admin.refundAmount') }}</dt>
+            <dd class="font-medium tabular-nums text-warning">{{ creditedAmountSymbol }}{{ rejectTargetOrder.refund_amount.toFixed(2) }}</dd>
+          </div>
+        </dl>
+        <UAlert
+          v-if="rejectTargetOrder.refund_request_reason"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-info"
+          :title="t('payment.admin.refundRequestReason')"
+          :description="rejectTargetOrder.refund_request_reason"
+        />
+        <UForm id="reject-refund-form" :state="{ reason: rejectReason }" @submit="handleRejectRefund">
+          <UFormField :label="t('payment.admin.rejectReason')" required>
+            <UTextarea
+              v-model="rejectReason"
+              :rows="3"
+              maxlength="500"
+              required
+              class="w-full"
+              :placeholder="t('payment.admin.rejectReasonPlaceholder')"
+              data-testid="reject-refund-reason-input"
+            />
+          </UFormField>
+        </UForm>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeRejectRefundDialog" />
+          <UButton
+            type="submit"
+            form="reject-refund-form"
+            color="error"
+            :loading="rejectSubmitting"
+            :disabled="rejectSubmitting || !rejectReason.trim()"
+            :label="rejectSubmitting ? t('common.processing') : t('payment.admin.confirmRejectRefund')"
+            data-testid="confirm-reject-refund-btn"
+          />
+        </div>
+      </template>
     </BaseDialog>
 
     <AdminRefundDialog :show="showRefundDialog" :order="selectedOrder" :submitting="refundSubmitting" :require-force="refundRequireForce" :warning="refundWarning" @confirm="handleRefund" @cancel="closeRefundDialog" />
@@ -165,9 +264,19 @@ const showRefundDialog = ref(false)
 const refundSubmitting = ref(false)
 const refundRequireForce = ref(false)
 const refundWarning = ref('')
+const showRejectDialog = ref(false)
+const rejectTargetOrder = ref<PaymentOrder | null>(null)
+const rejectReason = ref('')
+const rejectSubmitting = ref(false)
 const refundQueryingIds = ref(new Set<number>())
 const orderAuditLogs = ref<AuditLog[]>([])
 const creditedAmountSymbol = currencySymbol('USD')
+
+function formatRequestedBy(val?: string | null): string {
+  const trimmed = (val || '').trim()
+  if (!trimmed) return '—'
+  return /^\d+$/.test(trimmed) ? `#${trimmed}` : trimmed
+}
 
 function paymentAmountSymbol(order: PaymentOrder | null | undefined): string {
   return currencySymbol(order?.currency)
@@ -206,6 +315,7 @@ const statusFilterOptions = computed(() => [
   { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-lucide-calendar-off' },
   { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-circle-slash' },
   { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-purple-500' },
   { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
   { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-lucide-message-square-warning', iconClass: 'text-amber-500' },
   { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-lucide-loader-circle', iconClass: 'text-amber-500' },
@@ -259,6 +369,59 @@ function closeRefundDialog() {
   showRefundDialog.value = false
   refundRequireForce.value = false
   refundWarning.value = ''
+}
+
+function openRejectRefundDialog(order: PaymentOrder) {
+  rejectTargetOrder.value = order
+  rejectReason.value = ''
+  showRejectDialog.value = true
+}
+
+function closeRejectRefundDialog() {
+  showRejectDialog.value = false
+  rejectTargetOrder.value = null
+  rejectReason.value = ''
+}
+
+function openApproveFromDetail() {
+  if (!selectedOrder.value) return
+  const target = selectedOrder.value
+  showDetailDialog.value = false
+  openRefundDialog(target)
+}
+
+function openRejectFromDetail() {
+  if (!selectedOrder.value) return
+  const target = selectedOrder.value
+  showDetailDialog.value = false
+  openRejectRefundDialog(target)
+}
+
+async function handleRejectRefund() {
+  if (!rejectTargetOrder.value || rejectSubmitting.value) return
+  const reason = rejectReason.value.trim()
+  if (!reason) return
+  rejectSubmitting.value = true
+  try {
+    const orderID = rejectTargetOrder.value.id
+    await stepUp.run(() => adminPaymentAPI.rejectRefund(orderID, { reason }))
+    appStore.showSuccess(t('payment.admin.rejectRefundSuccess'))
+    closeRejectRefundDialog()
+    await loadOrders()
+  } catch (err: unknown) {
+    if (isStepUpCancelled(err)) return
+    if (isStepUpBlocked(err)) {
+      appStore.showError(
+        stepUpBlockReason(err) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
+          ? t('stepUp.adminApiKeyForbidden')
+          : t('stepUp.notEnabled')
+      )
+      return
+    }
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    rejectSubmitting.value = false
+  }
 }
 
 function isRefundPendingWarning(warning: string | undefined): boolean {

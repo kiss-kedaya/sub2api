@@ -1749,7 +1749,7 @@ func (s *AccountTestService) fetchUpstreamModelList(ctx context.Context, account
 	if err != nil {
 		return nil, nil, err
 	}
-	req = s.guardModelSyncRequest(req)
+	req = s.guardModelSyncRequestForAccount(req, account)
 
 	proxyURL := upstreamModelsProxyURL(account)
 	resp, err := s.doUpstreamModelsRequest(req, proxyURL, account)
@@ -1832,7 +1832,7 @@ func (s *AccountTestService) buildGrokUpstreamModelsRequest(ctx context.Context,
 		if baseURL == "" {
 			baseURL = "https://api.x.ai"
 		}
-		validatedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
+		validatedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
 		if err != nil {
 			return nil, newUpstreamModelSyncConfigError("Invalid Grok base URL", err)
 		}
@@ -1938,7 +1938,7 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 		)
 	}
 
-	normalizedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
+	normalizedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Anthropic base URL", err)
 	}
@@ -1985,7 +1985,7 @@ func (s *AccountTestService) buildAntigravityAPIKeyModelsRequest(ctx context.Con
 			nil,
 		)
 	}
-	normalizedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
+	normalizedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Antigravity base URL", err)
 	}
@@ -2008,7 +2008,9 @@ func (s *AccountTestService) buildOpenAIUpstreamModelsRequest(ctx context.Contex
 	if account.IsOpenAIOAuth() {
 		return s.buildOpenAIOAuthUpstreamModelsRequest(ctx, account)
 	}
-	return buildOpenAIAPIKeyModelsRequest(ctx, account, s.validateUpstreamBaseURL)
+	return buildOpenAIAPIKeyModelsRequest(ctx, account, func(raw string) (string, error) {
+		return s.validateUpstreamBaseURLForAccount(account, raw)
+	})
 }
 
 // buildOpenAIAPIKeyModelsRequest is shared by admin discovery and public model
@@ -2113,7 +2115,7 @@ func (s *AccountTestService) buildGeminiUpstreamModelsRequest(ctx context.Contex
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = geminicli.AIStudioBaseURL
 	}
-	normalizedBaseURL, err := s.validateUpstreamBaseURL(baseURL)
+	normalizedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Gemini base URL", err)
 	}
@@ -2206,6 +2208,16 @@ func (s *AccountTestService) guardModelSyncRequest(req *http.Request) *http.Requ
 		return req
 	}
 	return req.WithContext(WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(req.Context())))
+}
+
+func (s *AccountTestService) guardModelSyncRequestForAccount(req *http.Request, account *Account) *http.Request {
+	if req == nil {
+		return nil
+	}
+	if account != nil && account.SubsiteID != nil {
+		return req.WithContext(WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(req.Context())))
+	}
+	return s.guardModelSyncRequest(req)
 }
 
 func (s *AccountTestService) doUpstreamModelsRequest(req *http.Request, proxyURL string, account *Account) (*http.Response, error) {

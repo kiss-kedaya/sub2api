@@ -297,6 +297,31 @@ describe('preview server isolation', () => {
     } finally { await inert.close() }
   })
 
+  it('serves subsite upstream-billing-rates with ETag/304 and enforces SSRF preflight on SSE test', async () => {
+    const first = await http('/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates?page=1&page_size=2&platform=anthropic')
+    expect(first.status).toBe(200)
+    const etag = first.headers.etag as string
+    expect(etag).toMatch(/^"[a-f0-9]{64}"$/)
+    expect(first.headers['cache-control']).toBe('private, no-cache')
+    const firstJson = JSON.parse(first.text).data as { items: unknown[]; page: number; page_size: number }
+    expect(firstJson.page).toBe(1)
+    expect(firstJson.page_size).toBe(2)
+
+    const notModified = await http(
+      '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates?page=1&page_size=2&platform=anthropic',
+      'GET',
+      { 'If-None-Match': etag },
+    )
+    expect(notModified.status).toBe(304)
+
+    const sseOk = await http('/api/v1/subsite-admin/self-operated/accounts/9101/test', 'POST', { 'Content-Type': 'application/json' }, '{}')
+    expect(sseOk.status).toBe(200)
+    expect(sseOk.text).toContain('test_complete')
+
+    const sseMissing = await http('/api/v1/subsite-admin/self-operated/accounts/999999/test', 'POST', { 'Content-Type': 'application/json' }, '{}')
+    expect(sseMissing.status).toBe(404)
+  })
+
   it('refuses build and static preview before emitting backend assets', async () => {
     for (const config of ['../vite.config.ts', './vite.config.ts']) {
       const configFile = fileURLToPath(new URL(config, import.meta.url))

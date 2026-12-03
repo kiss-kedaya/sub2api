@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/shopspring/decimal"
 )
 
 // --- Refund Flow ---
@@ -180,7 +182,7 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if c == 0 {
 		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
-	s.writeAuditLog(ctx, oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d", uid), map[string]any{"amount": o.Amount, "reason": nr})
+	s.writeRepeatableAuditLog(ctx, oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d", uid), fmt.Sprintf("user:%d:%d", uid, now.UnixNano()), map[string]any{"amount": o.Amount, "reason": nr})
 	return nil
 }
 
@@ -237,6 +239,12 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	switch o.Status {
 	case OrderStatusPartiallyRefunded, OrderStatusRefunded:
 		priorRefunded = math.Max(0, o.RefundAmount)
+	case OrderStatusRefundRequested:
+		settled, settledErr := s.settledRefundSummary(ctx, oid)
+		if settledErr != nil {
+			return nil, nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect settled refund history").WithCause(settledErr)
+		}
+		priorRefunded = settled.SettledAmount
 	case OrderStatusRefundFailed:
 		settled, settledErr := s.settledRefundSummary(ctx, oid)
 		if settledErr != nil {
@@ -355,10 +363,17 @@ type settledRefundSummary struct {
 }
 
 func (s *PaymentService) settledRefundSummary(ctx context.Context, orderID int64) (settledRefundSummary, error) {
-	if s == nil || s.entClient == nil || orderID <= 0 {
+	if s == nil {
 		return settledRefundSummary{}, nil
 	}
-	entries, err := s.entClient.PaymentAuditLog.Query().
+	return s.settledRefundSummaryWithClient(ctx, s.entClient, orderID)
+}
+
+func (s *PaymentService) settledRefundSummaryWithClient(ctx context.Context, client *dbent.Client, orderID int64) (settledRefundSummary, error) {
+	if client == nil || orderID <= 0 {
+		return settledRefundSummary{}, nil
+	}
+	entries, err := client.PaymentAuditLog.Query().
 		Where(
 			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
 			paymentauditlog.Or(
@@ -718,8 +733,8 @@ func (s *PaymentService) ensureRefundInstallmentID(ctx context.Context, p *Refun
 
 func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
 	claimUpdate := s.entClient.PaymentOrder.Update()
-	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed) {
-		// CAS against exact status and stored refund_amount so concurrent partial refunds or retries cannot race.
+	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed || p.Order.Status == OrderStatusRefundRequested) {
+		// CAS against exact status and stored refund_amount so concurrent partial refunds, requests, or retries cannot race.
 		claimUpdate = claimUpdate.Where(
 			paymentorder.IDEQ(p.OrderID),
 			paymentorder.StatusEQ(p.Order.Status),
@@ -728,7 +743,7 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 	} else {
 		claimUpdate = claimUpdate.Where(
 			paymentorder.IDEQ(p.OrderID),
-			paymentorder.StatusIn(OrderStatusCompleted, OrderStatusRefundRequested),
+			paymentorder.StatusEQ(OrderStatusCompleted),
 		)
 	}
 	c, err := claimUpdate.SetStatus(OrderStatusRefunding).Save(ctx)
@@ -1958,4 +1973,463 @@ func (s *PaymentService) restoreStatusAfterCleanRollback(ctx context.Context, p 
 		upd = upd.SetRefundAmount(0)
 	}
 	_, _ = upd.Save(ctx)
+}
+
+func roundOrderAmountForCurrency(amount float64, currency string) float64 {
+	digits := int32(payment.CurrencyMaxFractionDigits(currency))
+	return decimal.NewFromFloat(amount).Round(digits).InexactFloat64()
+}
+
+// SubsiteRefundRequestOutcome is the result of PaymentService.SubmitSubsiteRefundRequest.
+type SubsiteRefundRequestOutcome struct {
+	Order            *dbent.PaymentOrder
+	IdempotentReplay bool
+}
+
+// SubmitSubsiteRefundRequest transitions an eligible subsite customer order into
+// REFUND_REQUESTED for main-site super-admin review without invoking any payment gateway.
+func (s *PaymentService) SubmitSubsiteRefundRequest(
+	ctx context.Context,
+	subsiteID, ownerUserID, orderID int64,
+	amount float64,
+	reason, idempotencyKey string,
+) (*SubsiteRefundRequestOutcome, error) {
+	if s == nil || s.entClient == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if subsiteID <= 0 || ownerUserID <= 0 || orderID <= 0 {
+		return nil, ErrSubsiteOrderNotFound
+	}
+	cleanReason := SanitizeSubsitePlainText(reason, 500)
+	if cleanReason == "" {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "refund reason is required")
+	}
+	cleanKey := SanitizeSubsitePlainText(idempotencyKey, 128)
+	if cleanKey == "" {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required")
+	}
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 {
+		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
+	}
+
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin subsite refund request: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	o, err := tx.PaymentOrder.Get(txCtx, orderID)
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return nil, ErrSubsiteOrderNotFound
+		}
+		return nil, fmt.Errorf("load order for refund request: %w", err)
+	}
+	if o.SubsiteID == nil || *o.SubsiteID != subsiteID || o.UserID == ownerUserID {
+		return nil, ErrSubsiteOrderNotFound
+	}
+
+	currency := PaymentOrderCurrency(o)
+	requestedAmount := roundOrderAmountForCurrency(amount, currency)
+	if requestedAmount <= 0 {
+		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
+	}
+
+	// Idempotency replay check across prior REFUND_REQUESTED* audit entries.
+	existingRequests, err := tx.PaymentAuditLog.Query().
+		Where(
+			paymentauditlog.OrderIDEQ(strconv.FormatInt(orderID, 10)),
+			paymentauditlog.Or(
+				paymentauditlog.ActionEQ("REFUND_REQUESTED"),
+				paymentauditlog.ActionHasPrefix("REFUND_REQUESTED_"),
+			),
+		).
+		Order(paymentauditlog.ByID(sql.OrderDesc())).
+		All(txCtx)
+	if err != nil {
+		return nil, fmt.Errorf("query refund request idempotency: %w", err)
+	}
+	for _, entry := range existingRequests {
+		var detail struct {
+			Amount          float64 `json:"amount"`
+			RequestedAmount float64 `json:"requestedAmount"`
+			Reason          string  `json:"reason"`
+			IdempotencyKey  string  `json:"idempotencyKey"`
+			SubsiteID       int64   `json:"subsiteId"`
+		}
+		if jsonErr := json.Unmarshal([]byte(entry.Detail), &detail); jsonErr != nil {
+			continue
+		}
+		if strings.TrimSpace(detail.IdempotencyKey) != cleanKey {
+			continue
+		}
+		recordedAmt := detail.RequestedAmount
+		if recordedAmt <= 0 {
+			recordedAmt = detail.Amount
+		}
+		if detail.SubsiteID != subsiteID ||
+			math.Abs(recordedAmt-requestedAmount) > 1e-8 ||
+			strings.TrimSpace(detail.Reason) != cleanReason {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_IDEMPOTENCY_CONFLICT", "idempotency_key already used with different refund request parameters")
+		}
+		if o.Status != OrderStatusRefundRequested {
+			return nil, infraerrors.Conflict("REFUND_REQUEST_IDEMPOTENCY_CONFLICT", "refund request with this idempotency_key has already been processed")
+		}
+		return &SubsiteRefundRequestOutcome{
+			Order:            o,
+			IdempotentReplay: true,
+		}, nil
+	}
+
+	if o.Status == OrderStatusRefundRequested {
+		return nil, infraerrors.Conflict("REFUND_ALREADY_REQUESTED", "a refund request is already pending for this order")
+	}
+	if o.Status != OrderStatusCompleted && o.Status != OrderStatusPartiallyRefunded {
+		return nil, infraerrors.Conflict("REFUND_STATUS_NOT_ELIGIBLE", "order status is not eligible for refund request")
+	}
+
+	settled, settledErr := s.settledRefundSummaryWithClient(txCtx, tx.Client(), orderID)
+	if settledErr != nil {
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect settled refund history").WithCause(settledErr)
+	}
+	priorRefunded := settled.SettledAmount
+	if o.Status == OrderStatusPartiallyRefunded && o.RefundAmount > priorRefunded {
+		priorRefunded = o.RefundAmount
+	}
+	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
+	tol := paymentAmountToleranceForCurrency(currency)
+	if requestedAmount-remainingRefundable > tol {
+		return nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund request amount exceeds remaining refundable order amount")
+	}
+	if requestedAmount > remainingRefundable {
+		requestedAmount = roundOrderAmountForCurrency(remainingRefundable, currency)
+		if requestedAmount <= 0 {
+			return nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund request amount exceeds remaining refundable order amount")
+		}
+	}
+
+	now := time.Now().UTC()
+	affected, err := tx.PaymentOrder.Update().
+		Where(
+			paymentorder.IDEQ(orderID),
+			paymentorder.SubsiteIDEQ(subsiteID),
+			paymentorder.StatusEQ(o.Status),
+			paymentorder.RefundAmountEQ(o.RefundAmount),
+		).
+		SetStatus(OrderStatusRefundRequested).
+		SetRefundAmount(requestedAmount).
+		SetRefundRequestedAt(now).
+		SetRefundRequestReason(cleanReason).
+		SetRefundRequestedBy("subsite_owner").
+		Save(txCtx)
+	if err != nil {
+		return nil, fmt.Errorf("update payment order refund request: %w", err)
+	}
+	if affected == 0 {
+		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
+	}
+
+	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), orderID, "REFUND_REQUESTED", cleanKey)
+	if err != nil {
+		return nil, fmt.Errorf("resolve refund request audit action: %w", err)
+	}
+	auditPayload, err := json.Marshal(map[string]any{
+		"amount":              requestedAmount,
+		"requestedAmount":     requestedAmount,
+		"priorRefundedAmount": priorRefunded,
+		"priorStatus":         o.Status,
+		"reason":              cleanReason,
+		"idempotencyKey":      cleanKey,
+		"subsiteId":           subsiteID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal refund request audit: %w", err)
+	}
+	if _, err := tx.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(orderID, 10)).
+		SetAction(action).
+		SetDetail(string(auditPayload)).
+		SetOperator(fmt.Sprintf("subsite_owner:%d", ownerUserID)).
+		SetCreatedAt(now).
+		Save(txCtx); err != nil {
+		return nil, fmt.Errorf("write refund request audit: %w", err)
+	}
+
+	updatedOrder, err := tx.PaymentOrder.Get(txCtx, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("reload payment order: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit subsite refund request: %w", err)
+	}
+	committed = true
+	return &SubsiteRefundRequestOutcome{
+		Order:            updatedOrder,
+		IdempotentReplay: false,
+	}, nil
+}
+
+// RejectRefundResult is returned by PaymentService.RejectRefundRequest.
+type RejectRefundResult struct {
+	OrderID              int64     `json:"order_id"`
+	RestoredStatus       string    `json:"restored_status"`
+	RestoredRefundAmount float64   `json:"restored_refund_amount"`
+	RejectedAt           time.Time `json:"rejected_at"`
+	Reason               string    `json:"reason"`
+}
+
+// RejectRefundRequest rejects a pending REFUND_REQUESTED order and restores its
+// prior COMPLETED or PARTIALLY_REFUNDED status and settled refund amount.
+func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, reason string, adminID int64) (*RejectRefundResult, error) {
+	if s == nil || s.entClient == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if oid <= 0 {
+		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	cleanReason := SanitizeSubsitePlainText(reason, 500)
+	if cleanReason == "" {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "reject reason is required")
+	}
+
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin reject refund request: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	o, err := tx.PaymentOrder.Get(txCtx, oid)
+	if err != nil {
+		if dbent.IsNotFound(err) {
+			return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+		}
+		return nil, fmt.Errorf("load order for reject: %w", err)
+	}
+	if o.Status != OrderStatusRefundRequested {
+		return nil, infraerrors.Conflict("CONFLICT", "order is not in REFUND_REQUESTED status")
+	}
+
+	settled, settledErr := s.settledRefundSummaryWithClient(txCtx, tx.Client(), oid)
+	if settledErr != nil {
+		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect settled refund history").WithCause(settledErr)
+	}
+	currency := PaymentOrderCurrency(o)
+	priorRefunded := roundOrderAmountForCurrency(settled.SettledAmount, currency)
+	tol := paymentAmountToleranceForCurrency(currency)
+	restoredStatus := OrderStatusCompleted
+	if o.Amount > 0 && priorRefunded >= o.Amount-tol {
+		restoredStatus = OrderStatusRefunded
+	} else if priorRefunded > 1e-6 {
+		restoredStatus = OrderStatusPartiallyRefunded
+	}
+
+	affected, err := tx.PaymentOrder.Update().
+		Where(
+			paymentorder.IDEQ(oid),
+			paymentorder.StatusEQ(OrderStatusRefundRequested),
+			paymentorder.RefundAmountEQ(o.RefundAmount),
+		).
+		SetStatus(restoredStatus).
+		SetRefundAmount(priorRefunded).
+		Save(txCtx)
+	if err != nil {
+		return nil, fmt.Errorf("restore order on reject: %w", err)
+	}
+	if affected == 0 {
+		return nil, infraerrors.Conflict("CONFLICT", "order status changed")
+	}
+
+	now := time.Now().UTC()
+	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REJECTED", fmt.Sprintf("reject:%d:%d", adminID, now.UnixNano()))
+	if err != nil {
+		return nil, fmt.Errorf("resolve reject audit action: %w", err)
+	}
+	auditPayload, err := json.Marshal(map[string]any{
+		"requestedAmount":     o.RefundAmount,
+		"priorRefundedAmount": priorRefunded,
+		"restoredStatus":      restoredStatus,
+		"reason":              cleanReason,
+		"adminId":             adminID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal reject audit: %w", err)
+	}
+	if _, err := tx.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(oid, 10)).
+		SetAction(action).
+		SetDetail(string(auditPayload)).
+		SetOperator("admin").
+		SetCreatedAt(now).
+		Save(txCtx); err != nil {
+		return nil, fmt.Errorf("write reject audit: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit reject refund request: %w", err)
+	}
+	committed = true
+	return &RejectRefundResult{
+		OrderID:              oid,
+		RestoredStatus:       restoredStatus,
+		RestoredRefundAmount: priorRefunded,
+		RejectedAt:           now,
+		Reason:               cleanReason,
+	}, nil
+}
+
+// PaymentOrderRefundMeta holds hydrated refund decision and settled total derived
+// from payment_audit_logs without altering payment_orders.
+type PaymentOrderRefundMeta struct {
+	SettledRefundAmount float64
+	RefundDecision      string
+	RefundRejectedAt    *time.Time
+	RefundRejectReason  *string
+}
+
+// BuildOrderRefundMetaFromAuditLogs computes PaymentOrderRefundMeta for a single order.
+func BuildOrderRefundMetaFromAuditLogs(order *dbent.PaymentOrder, logs []*dbent.PaymentAuditLog) PaymentOrderRefundMeta {
+	if order == nil {
+		return PaymentOrderRefundMeta{}
+	}
+	ordered := make([]*dbent.PaymentAuditLog, 0, len(logs))
+	for _, entry := range logs {
+		if entry != nil {
+			ordered = append(ordered, entry)
+		}
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		if ordered[i].ID != ordered[j].ID {
+			return ordered[i].ID > ordered[j].ID
+		}
+		return ordered[i].CreatedAt.After(ordered[j].CreatedAt)
+	})
+
+	var (
+		sumSettled    float64
+		maxCumulative float64
+		decision      string
+		rejectedAt    *time.Time
+		rejectReason  *string
+	)
+	for _, entry := range ordered {
+		switch {
+		case isRefundActionFamily(entry.Action, "REFUND_SUCCESS"):
+			var detail struct {
+				RefundAmount           float64 `json:"refundAmount"`
+				CumulativeRefundAmount float64 `json:"cumulativeRefundAmount"`
+			}
+			if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+				if detail.RefundAmount > 0 {
+					sumSettled += detail.RefundAmount
+				}
+				if detail.CumulativeRefundAmount > maxCumulative {
+					maxCumulative = detail.CumulativeRefundAmount
+				}
+			}
+			if decision == "" {
+				decision = "approved"
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_REQUESTED"):
+			if decision == "" {
+				decision = "pending"
+			}
+		case isRefundActionFamily(entry.Action, "REFUND_REJECTED"):
+			if decision == "" {
+				decision = "rejected"
+				ts := entry.CreatedAt
+				rejectedAt = &ts
+				var detail struct {
+					Reason string `json:"reason"`
+				}
+				if json.Unmarshal([]byte(entry.Detail), &detail) == nil {
+					clean := SanitizeSubsitePlainText(detail.Reason, 500)
+					if clean != "" {
+						rejectReason = &clean
+					}
+				}
+			}
+		}
+	}
+
+	settled := math.Max(sumSettled, maxCumulative)
+	if settled == 0 && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) && order.RefundAmount > 0 {
+		settled = order.RefundAmount
+	}
+	if order.Status == OrderStatusRefundRequested {
+		decision = "pending"
+		rejectedAt = nil
+		rejectReason = nil
+	} else if decision == "" && (order.Status == OrderStatusPartiallyRefunded || order.Status == OrderStatusRefunded) {
+		decision = "approved"
+	}
+	if decision != "rejected" {
+		rejectedAt = nil
+		rejectReason = nil
+	}
+	return PaymentOrderRefundMeta{
+		SettledRefundAmount: settled,
+		RefundDecision:      decision,
+		RefundRejectedAt:    rejectedAt,
+		RefundRejectReason:  rejectReason,
+	}
+}
+
+// GetOrdersRefundMeta batch-hydrates PaymentOrderRefundMeta for a slice of orders.
+func (s *PaymentService) GetOrdersRefundMeta(ctx context.Context, orders []*dbent.PaymentOrder) (map[int64]PaymentOrderRefundMeta, error) {
+	out := make(map[int64]PaymentOrderRefundMeta, len(orders))
+	if s == nil || s.entClient == nil || len(orders) == 0 {
+		return out, nil
+	}
+	orderIDStrs := make([]string, 0, len(orders))
+	for _, o := range orders {
+		if o != nil && o.ID > 0 {
+			orderIDStrs = append(orderIDStrs, strconv.FormatInt(o.ID, 10))
+		}
+	}
+	if len(orderIDStrs) == 0 {
+		return out, nil
+	}
+	entries, err := s.entClient.PaymentAuditLog.Query().
+		Where(
+			paymentauditlog.OrderIDIn(orderIDStrs...),
+			paymentauditlog.Or(
+				paymentauditlog.ActionEQ("REFUND_REQUESTED"),
+				paymentauditlog.ActionHasPrefix("REFUND_REQUESTED_"),
+				paymentauditlog.ActionEQ("REFUND_REJECTED"),
+				paymentauditlog.ActionHasPrefix("REFUND_REJECTED_"),
+				paymentauditlog.ActionEQ("REFUND_SUCCESS"),
+				paymentauditlog.ActionHasPrefix("REFUND_SUCCESS_"),
+			),
+		).
+		Order(paymentauditlog.ByID(sql.OrderDesc())).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	grouped := make(map[int64][]*dbent.PaymentAuditLog, len(orders))
+	for _, entry := range entries {
+		oid, parseErr := strconv.ParseInt(strings.TrimSpace(entry.OrderID), 10, 64)
+		if parseErr != nil || oid <= 0 {
+			continue
+		}
+		grouped[oid] = append(grouped[oid], entry)
+	}
+	for _, o := range orders {
+		if o != nil && o.ID > 0 {
+			out[o.ID] = BuildOrderRefundMetaFromAuditLogs(o, grouped[o.ID])
+		}
+	}
+	return out, nil
 }

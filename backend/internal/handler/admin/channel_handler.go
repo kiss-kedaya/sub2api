@@ -605,9 +605,28 @@ func (h *ChannelHandler) Delete(c *gin.Context) {
 	response.Success(c, gin.H{"message": "Channel deleted successfully"})
 }
 
-// GetModelDefaultPricing 获取模型的默认定价（用于前端自动填充）
-// GET /api/v1/admin/channels/model-pricing?model=claude-sonnet-4
-func (h *ChannelHandler) GetModelDefaultPricing(c *gin.Context) {
+type CreateChannelRequest = createChannelRequest
+type UpdateChannelRequest = updateChannelRequest
+type ChannelResponse = channelResponse
+type AccountStatsPricingRuleRequest = accountStatsPricingRuleRequest
+
+func ChannelToResponse(ch *service.Channel) *ChannelResponse {
+	return channelToResponse(ch)
+}
+
+func PricingRequestToService(reqs []channelModelPricingRequest, allowChannelMultipliers bool) []service.ChannelModelPricing {
+	return pricingRequestToService(reqs, allowChannelMultipliers)
+}
+
+func AccountStatsPricingRuleRequestToService(r AccountStatsPricingRuleRequest) service.AccountStatsPricingRule {
+	return accountStatsPricingRuleRequestToService(r)
+}
+
+func RespondChannelModelDefaultPricing(c *gin.Context, billingService *service.BillingService) {
+	if billingService == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
 	model := strings.TrimSpace(c.Query("model"))
 	if model == "" {
 		response.ErrorFrom(c, infraerrors.BadRequest("MISSING_PARAMETER", "model parameter is required").
@@ -615,9 +634,8 @@ func (h *ChannelHandler) GetModelDefaultPricing(c *gin.Context) {
 		return
 	}
 
-	pricing, err := h.billingService.GetModelPricing(model)
+	pricing, err := billingService.GetModelPricing(model)
 	if err != nil {
-		// 模型不在定价列表中
 		response.Success(c, gin.H{"found": false})
 		return
 	}
@@ -629,8 +647,6 @@ func (h *ChannelHandler) GetModelDefaultPricing(c *gin.Context) {
 		}
 		cacheWrite1hPrice = &pricing.CacheCreation1hPrice
 	}
-	// 12h 价只有显式配置（或 GPT-5.6/GPT-6 的 2.5 倍兜底）时才回填；
-	// nil 表示沿用通用写入价。
 	cacheWrite12hPrice := pricing.CacheCreation12hPricePerToken
 
 	var maxEffortMultiplier *float64
@@ -651,6 +667,36 @@ func (h *ChannelHandler) GetModelDefaultPricing(c *gin.Context) {
 	})
 }
 
+func RespondChannelSyncPricingModels(c *gin.Context, pricingService *service.PricingService) {
+	if pricingService == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
+	if platform == "" {
+		response.ErrorFrom(c, infraerrors.BadRequest("MISSING_PARAMETER", "platform parameter is required").
+			WithMetadata(map[string]string{"param": "platform"}))
+		return
+	}
+
+	provider, ok := platformToLiteLLMProvider[platform]
+	if !ok {
+		response.ErrorFrom(c, infraerrors.BadRequest("UNSUPPORTED_PLATFORM",
+			fmt.Sprintf("unsupported platform: %s", platform)).
+			WithMetadata(map[string]string{"param": "platform"}))
+		return
+	}
+
+	models := pricingService.ListModelNamesByProvider(provider)
+	response.Success(c, gin.H{"models": models})
+}
+
+// GetModelDefaultPricing 获取模型的默认定价（用于前端自动填充）
+// GET /api/v1/admin/channels/model-pricing?model=claude-sonnet-4
+func (h *ChannelHandler) GetModelDefaultPricing(c *gin.Context) {
+	RespondChannelModelDefaultPricing(c, h.billingService)
+}
+
 // platformToLiteLLMProvider maps a channel platform name to the corresponding
 // LiteLLM provider string used as the key in the pricing catalog.
 var platformToLiteLLMProvider = map[string]string{
@@ -669,21 +715,5 @@ var platformToLiteLLMProvider = map[string]string{
 // SyncPricingModels 返回 LiteLLM 定价目录中指定平台的最新模型列表
 // GET /api/v1/admin/channels/pricing/sync-models?platform=anthropic
 func (h *ChannelHandler) SyncPricingModels(c *gin.Context) {
-	platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
-	if platform == "" {
-		response.ErrorFrom(c, infraerrors.BadRequest("MISSING_PARAMETER", "platform parameter is required").
-			WithMetadata(map[string]string{"param": "platform"}))
-		return
-	}
-
-	provider, ok := platformToLiteLLMProvider[platform]
-	if !ok {
-		response.ErrorFrom(c, infraerrors.BadRequest("UNSUPPORTED_PLATFORM",
-			fmt.Sprintf("unsupported platform: %s", platform)).
-			WithMetadata(map[string]string{"param": "platform"}))
-		return
-	}
-
-	models := h.pricingService.ListModelNamesByProvider(provider)
-	response.Success(c, gin.H{"models": models})
+	RespondChannelSyncPricingModels(c, h.pricingService)
 }

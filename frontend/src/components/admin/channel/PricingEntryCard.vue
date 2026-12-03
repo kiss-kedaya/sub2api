@@ -242,7 +242,7 @@ import ModelTagInput from './ModelTagInput.vue'
 import TimePricingSection from './TimePricingSection.vue'
 import type { PricingFormEntry, IntervalFormEntry } from './types'
 import { perTokenToMTok } from './types'
-import type { BillingMode } from '@/api/admin/channels'
+import type { BillingMode, ModelDefaultPricing } from '@/api/admin/channels'
 import channelsAPI from '@/api/admin/channels'
 
 const { t } = useI18n()
@@ -253,6 +253,7 @@ const props = withDefaults(defineProps<{
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
   enableTierMultipliers?: boolean
+  fetchModelDefaultPricing?: (model: string) => Promise<ModelDefaultPricing>
 }>(), {
   hideTokenIntervals: false,
   enableTimePricing: false,
@@ -352,7 +353,8 @@ async function onModelsUpdate(newModels: string[]) {
 
   // 查询第一个新增模型的默认价格
   try {
-    const result = await channelsAPI.getModelDefaultPricing(addedModels[0])
+    const fetchPricing = props.fetchModelDefaultPricing ?? channelsAPI.getModelDefaultPricing
+    const result = await fetchPricing(addedModels[0])
     if (result.found) {
       emit('update', {
         ...props.entry,

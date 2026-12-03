@@ -197,6 +197,7 @@
     "GET /admin/payment/config :: src/api/admin/payment.ts#getConfig",
     "POST /admin/payment/orders/${id}/refund/query :: src/api/admin/payment.ts#queryRefund",
     "POST /admin/payment/orders/${id}/refund :: src/api/admin/payment.ts#refundOrder",
+    "POST /admin/payment/orders/${id}/refund/reject :: src/api/admin/payment.ts#rejectRefund",
     "POST /admin/payment/orders/${id}/retry :: src/api/admin/payment.ts#retryRecharge",
     "PUT /admin/payment/config :: src/api/admin/payment.ts#updateConfig",
     "PUT /admin/payment/plans/${id} :: src/api/admin/payment.ts#updatePlan",

@@ -1,23 +1,31 @@
-import type { Group, PaginatedResponse, User } from '../src/types'
+import type { AdminUsageLog, Group, PaginatedResponse, UpstreamBillingProbeResult, User } from '../src/types'
+import type { Channel, ModelDefaultPricing } from '../src/api/admin/channels'
 import type {
   SubsiteAffiliateConfig,
   SubsiteAffiliateUserRate,
   SubsiteAnnouncement,
   SubsiteAuditLogItem,
+  SubsiteBatchResult,
   SubsiteBonusRedeemCode,
   SubsiteCommissionLedgerItem,
   SubsiteDomain,
   SubsiteDownstreamUser,
   SubsiteDownstreamUserApiKey,
   SubsiteGroupConfig,
+  SubsiteOrderAuditLog,
   SubsiteOrderItem,
+  SubsiteOrderRefundRequestResult,
   SubsiteOverview,
   SubsiteRedeemCode,
   SubsiteSecurityConfigDTO,
   SubsiteSelfOperatedAccount,
   SubsiteSelfOperatedFundingMode,
   SubsiteSelfOperatedGroup,
+  SubsiteSelfOperatedGroupBoundAccount,
   SubsiteTicketDetail,
+  SubsiteUserBalanceClawbackResult,
+  SubsiteUserBonusClawbackResult,
+  SubsiteUserClawbackPreview,
 } from '../src/api/subsiteAdmin'
 import type {
   AdminDistributableGroup,
@@ -47,6 +55,210 @@ function paginate<T>(items: T[], query: URLSearchParams): PaginatedResponse<T> {
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+function parseIPv4Literal(host: string): number | null {
+  const parts = host.split('.')
+  if (parts.length < 1 || parts.length > 4 || parts.some((p) => !p)) return null
+  const nums: number[] = []
+  for (const part of parts) {
+    let parsed: number
+    if (/^0x[0-9a-f]+$/i.test(part)) {
+      parsed = Number.parseInt(part.slice(2), 16)
+    } else if (/^0[0-7]+$/.test(part)) {
+      parsed = Number.parseInt(part.slice(1), 8)
+    } else if (/^(?:0|[1-9][0-9]*)$/.test(part)) {
+      parsed = Number.parseInt(part, 10)
+    } else {
+      return null
+    }
+    if (!Number.isFinite(parsed) || parsed < 0) return null
+    nums.push(parsed)
+  }
+  if (nums.length === 1) {
+    return nums[0] <= 0xffffffff ? nums[0] >>> 0 : -1
+  }
+  if (nums.length === 2) {
+    return nums[0] <= 0xff && nums[1] <= 0xffffff ? ((nums[0] << 24) | nums[1]) >>> 0 : -1
+  }
+  if (nums.length === 3) {
+    return nums[0] <= 0xff && nums[1] <= 0xff && nums[2] <= 0xffff
+      ? ((nums[0] << 24) | (nums[1] << 16) | nums[2]) >>> 0
+      : -1
+  }
+  return nums.every((n) => n <= 0xff)
+    ? ((nums[0] << 24) | (nums[1] << 16) | (nums[2] << 8) | nums[3]) >>> 0
+    : -1
+}
+
+function isDisallowedIPv4Int(ip: number): boolean {
+  if (ip < 0) return true
+  const a = (ip >>> 24) & 0xff
+  const b = (ip >>> 16) & 0xff
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 168) return true
+  if (a === 192 && b === 0) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a >= 224) return true
+  return false
+}
+
+function parseIPv6Words(rawHost: string): number[] | null {
+  const host = rawHost.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase()
+  if (!host || !host.includes(':')) return null
+  const halves = host.split('::')
+  if (halves.length > 2) return null
+
+  const parsePart = (part: string): number[] | null => {
+    if (!part) return []
+    const segs = part.split(':')
+    const words: number[] = []
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i]
+      if (seg.includes('.')) {
+        if (i !== segs.length - 1) return null
+        const v4 = parseIPv4Literal(seg)
+        if (v4 === null || v4 < 0) return null
+        words.push((v4 >>> 16) & 0xffff, v4 & 0xffff)
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(seg)) return null
+        words.push(Number.parseInt(seg, 16))
+      }
+    }
+    return words
+  }
+
+  const left = parsePart(halves[0])
+  if (!left) return null
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null
+  }
+  const right = parsePart(halves[1])
+  if (!right) return null
+  const missing = 8 - (left.length + right.length)
+  if (missing < 1) return null
+  return [...left, ...Array.from({ length: missing }, () => 0), ...right]
+}
+
+function isDisallowedIPv6(rawHost: string): boolean {
+  const words = parseIPv6Words(rawHost)
+  if (!words) return true
+  const allZeroExceptLast = words.slice(0, 7).every((w) => w === 0)
+  if (allZeroExceptLast && (words[7] === 0 || words[7] === 1)) return true
+  if ((words[0] & 0xfe00) === 0xfc00) return true
+  if ((words[0] & 0xffc0) === 0xfe80) return true
+  if ((words[0] & 0xff00) === 0xff00) return true
+  if (words.slice(0, 5).every((w) => w === 0) && (words[5] === 0xffff || words[5] === 0)) {
+    const v4 = ((words[6] << 16) | words[7]) >>> 0
+    return isDisallowedIPv4Int(v4)
+  }
+  return false
+}
+
+function checkOutboundHost(rawHost: string): void {
+  const host = rawHost.trim().toLowerCase().replace(/\.+$/, '')
+  if (!host) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  if (host.includes(':') || host.startsWith('[')) {
+    if (isDisallowedIPv6(host)) {
+      throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+    }
+    return
+  }
+  const v4 = parseIPv4Literal(host)
+  if (v4 !== null) {
+    if (isDisallowedIPv4Int(v4)) {
+      throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+    }
+    return
+  }
+  const labels = host.split('.')
+  if (labels.length >= 1 && labels.every((l) => /^(?:0x[0-9a-f]+|0[0-7]*|\d+)$/i.test(l))) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+}
+
+export function assertSubsitePublicOutboundTarget(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed)) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  if (parsed.username || parsed.password) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  const authorityMatch = trimmed.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i)
+  if (!authorityMatch) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  const authority = authorityMatch[1]
+  if (authority.includes('@')) {
+    throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+  }
+  const rawHost = authority.startsWith('[')
+    ? authority.slice(0, authority.indexOf(']') + 1)
+    : authority.replace(/:\d+$/, '')
+  checkOutboundHost(rawHost)
+  checkOutboundHost(parsed.hostname)
+  return trimmed
+}
+
+function validateSubsiteAccountUrlsOutbound(
+  creds?: Record<string, unknown>,
+  extra?: Record<string, unknown>,
+): void {
+  if (creds) {
+    if (creds.base_url !== undefined && creds.base_url !== null) {
+      if (typeof creds.base_url !== 'string') {
+        throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+      }
+      if (creds.base_url.trim()) assertSubsitePublicOutboundTarget(creds.base_url)
+    }
+    if (creds.custom_base_url !== undefined && creds.custom_base_url !== null) {
+      if (typeof creds.custom_base_url !== 'string') {
+        throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+      }
+      if (creds.custom_base_url.trim()) assertSubsitePublicOutboundTarget(creds.custom_base_url)
+    }
+    if (creds.api_base_urls && typeof creds.api_base_urls === 'object' && !Array.isArray(creds.api_base_urls)) {
+      for (const val of Object.values(creds.api_base_urls as Record<string, unknown>)) {
+        if (val !== undefined && val !== null) {
+          if (typeof val !== 'string') {
+            throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+          }
+          if (val.trim()) assertSubsitePublicOutboundTarget(val)
+        }
+      }
+    }
+  }
+  if (extra && extra.custom_base_url !== undefined && extra.custom_base_url !== null) {
+    if (typeof extra.custom_base_url !== 'string') {
+      throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+    }
+    if (extra.custom_base_url.trim()) assertSubsitePublicOutboundTarget(extra.custom_base_url)
+  }
 }
 
 export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
@@ -343,6 +555,33 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     },
   ]
 
+  const userBonusBalances = new Map<number, number>([
+    [910001, 25.0],
+    [910002, 12.5],
+  ])
+  const userOwnerNetFunded = new Map<number, number>([
+    [910001, 40.0],
+    [910002, 10.0],
+  ])
+  const userUnsettledBalance = new Map<number, number>([
+    [910001, 0],
+    [910002, 2.0],
+  ])
+
+  function enrichDownstreamUser(u: SubsiteDownstreamUser): SubsiteDownstreamUser {
+    const bonusBalance = Number((userBonusBalances.get(u.id) ?? 0).toFixed(4))
+    const unsettled = Number((userUnsettledBalance.get(u.id) ?? 0).toFixed(4))
+    const available = Math.max(0, Number((u.balance - unsettled).toFixed(4)))
+    const ownerNetFunded = Number((userOwnerNetFunded.get(u.id) ?? 0).toFixed(4))
+    const maxBalanceClawback = Number(Math.min(available, ownerNetFunded).toFixed(4))
+    return {
+      ...clone(u),
+      bonus_balance: bonusBalance,
+      owner_net_funded: ownerNetFunded,
+      max_balance_clawback: maxBalanceClawback,
+    }
+  }
+
   const userApiKeys = new Map<number, SubsiteDownstreamUserApiKey[]>([
     [
       910001,
@@ -433,6 +672,29 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       type: 'apikey',
       credentials: { base_url: 'https://api.anthropic.com' },
       credentials_status: { api_key: true },
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          received_at: at(-300_000),
+          fresh_until: at(600_000),
+          last_attempt_at: at(-300_000),
+          next_probe_at: at(300_000),
+          synced_rate_multiplier: 1,
+          upstream_kind: 'sub2api',
+          data: {
+            object: 'sub2api.key_billing',
+            schema_version: 1,
+            billing_scope: 'token',
+            group_rate_multiplier: 1,
+            resolved_rate_multiplier: 1,
+            peak_rate_enabled: false,
+            effective_rate_multiplier: 1,
+            observed_at: at(-300_000),
+          },
+        },
+      },
       concurrency: 20,
       priority: 50,
       rate_multiplier: 1,
@@ -459,7 +721,117 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       created_at: at(-6 * DAY),
       updated_at: at(-3600_000),
     },
+    {
+      id: 9103,
+      name: 'Anthropic 异常倍率演示 #3',
+      notes: '用于演示上游倍率突变保护与确认覆盖流程',
+      platform: 'anthropic',
+      type: 'apikey',
+      credentials: { base_url: 'https://relay.example.test' },
+      credentials_status: { api_key: true },
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          received_at: at(-1800_000),
+          fresh_until: at(600_000),
+          last_attempt_at: at(-1800_000),
+          next_probe_at: at(300_000),
+          synced_rate_multiplier: 1,
+          rate_sync_rejected_reason: 'multiplier spike 8.5x exceeds safety threshold',
+          rate_sync_rejected_value: 8.5,
+          rate_sync_rejected_at: at(-1800_000),
+          upstream_kind: 'sub2api',
+          data: {
+            object: 'sub2api.key_billing',
+            schema_version: 1,
+            billing_scope: 'token',
+            group_rate_multiplier: 8.5,
+            resolved_rate_multiplier: 8.5,
+            peak_rate_enabled: false,
+            effective_rate_multiplier: 8.5,
+            observed_at: at(-1800_000),
+          },
+        },
+      },
+      concurrency: 15,
+      priority: 40,
+      rate_multiplier: 1,
+      status: 'active',
+      schedulable: true,
+      group_ids: [],
+      created_at: at(-3 * DAY),
+      updated_at: at(-1800_000),
+    },
   ]
+
+  const selfOperatedChannels: Channel[] = [
+    {
+      id: 8501,
+      name: '自营 Claude 峰谷定价通道',
+      description: '工作日/全天候峰谷倍率示范配置',
+      status: 'active',
+      billing_model_source: 'channel_mapped',
+      restrict_models: false,
+      group_ids: [8101],
+      model_pricing: [
+        {
+          id: 1,
+          platform: 'anthropic',
+          models: ['claude-sonnet-4-6'],
+          billing_mode: 'token',
+          input_price: 0.000003,
+          output_price: 0.000015,
+          cache_write_price: 0.00000375,
+          cache_read_price: 0.0000003,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: {
+            timezone: 'Asia/Shanghai',
+            weekdays_only: false,
+            periods: [
+              { start_time: '09:00', end_time: '23:00', multiplier: 1.2 },
+              { start_time: '23:00', end_time: '09:00', multiplier: 0.7 },
+            ],
+          },
+        },
+      ],
+      model_mapping: {},
+      apply_pricing_to_account_stats: false,
+      account_stats_pricing_rules: [],
+      created_at: at(-5 * DAY),
+      updated_at: at(-3600_000),
+    },
+  ]
+
+  const platformPreviewModels: Record<string, string[]> = {
+    anthropic: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
+    openai: ['gpt-5', 'gpt-5-mini', 'o4-mini'],
+    gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  }
+
+  const defaultModelPricingMap: Record<string, ModelDefaultPricing> = {
+    'claude-sonnet-4-6': {
+      found: true,
+      input_price: 0.000003,
+      output_price: 0.000015,
+      cache_write_price: 0.00000375,
+      cache_read_price: 0.0000003,
+    },
+    'gpt-5': {
+      found: true,
+      input_price: 0.00000125,
+      output_price: 0.00001,
+      cache_read_price: 0.000000125,
+    },
+  }
+
+  const duplicateAccountIdempotency = new Map<string, SubsiteSelfOperatedAccount>()
+  const duplicateGroupIdempotency = new Map<string, SubsiteSelfOperatedGroup>()
 
   const syncSelfOperatedGroupCounts = () => {
     for (const grp of selfOperatedGroups) {
@@ -550,15 +922,223 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       out_trade_no: 'SUB-DEMO-2026-001',
       user_id: 910001,
       user_email: 'sub-user-1@example.test',
-      amount: 100,
+      user_name: '分站下级一',
+      order_type: 'balance',
+      amount: 14,
       pay_amount: 100,
+      fee_rate: 0,
       currency: 'CNY',
       payment_type: 'alipay',
       status: 'COMPLETED',
       created_at: at(-3 * DAY),
+      expires_at: at(-3 * DAY + 1800_000),
       paid_at: at(-3 * DAY + 120_000),
+      completed_at: at(-3 * DAY + 125_000),
+      refund_amount: 0,
+      subsite_commission_reversed: 0,
+    },
+    {
+      id: 702,
+      out_trade_no: 'SUB-DEMO-2026-002',
+      user_id: 910002,
+      user_email: 'sub-user-2@example.test',
+      user_name: '分站下级二',
+      order_type: 'balance',
+      amount: 25,
+      pay_amount: 25,
+      fee_rate: 2.5,
+      currency: 'USD',
+      payment_type: 'stripe',
+      status: 'REFUND_REQUESTED',
+      refund_amount: 10,
+      settled_refund_amount: 0,
+      refund_decision: 'pending',
+      refund_requested_at: at(-3600_000),
+      refund_requested_by: 'subsite_owner',
+      refund_request_reason: 'Duplicate top-up',
+      created_at: at(-2 * DAY),
+      expires_at: at(-2 * DAY + 1800_000),
+      paid_at: at(-2 * DAY + 90_000),
+      completed_at: at(-2 * DAY + 95_000),
+      subsite_commission_reversed: 0,
+    },
+    {
+      id: 703,
+      out_trade_no: 'SUB-DEMO-2026-003',
+      user_id: 910001,
+      user_email: 'sub-user-1@example.test',
+      user_name: '分站下级一',
+      order_type: 'balance',
+      amount: 28,
+      pay_amount: 200,
+      fee_rate: 0,
+      currency: 'CNY',
+      payment_type: 'wxpay',
+      status: 'PARTIALLY_REFUNDED',
+      refund_amount: 8,
+      settled_refund_amount: 8,
+      refund_decision: 'rejected',
+      refund_rejected_at: at(-12 * 3600_000),
+      refund_reject_reason: '补充退款申请超出客户当前可用余额，请先线下核对后再提交',
+      refund_reason: 'Partial adjustment',
+      refund_at: at(-DAY),
+      created_at: at(-5 * DAY),
+      expires_at: at(-5 * DAY + 1800_000),
+      paid_at: at(-5 * DAY + 60_000),
+      completed_at: at(-5 * DAY + 65_000),
+      subsite_commission_reversed: 1.6,
+    },
+    {
+      id: 704,
+      out_trade_no: 'SUB-DEMO-2026-004',
+      user_id: 910001,
+      user_email: 'sub-user-1@example.test',
+      user_name: '分站下级一',
+      order_type: 'balance',
+      amount: 15,
+      pay_amount: 15,
+      fee_rate: 0,
+      currency: 'USD',
+      payment_type: 'stripe',
+      status: 'REFUND_PENDING',
+      refund_amount: 15,
+      refund_reason: 'Gateway async refund',
+      created_at: at(-4 * DAY),
+      expires_at: at(-4 * DAY + 1800_000),
+      paid_at: at(-4 * DAY + 80_000),
+      completed_at: at(-4 * DAY + 85_000),
+      subsite_commission_reversed: 0,
+    },
+    {
+      id: 705,
+      out_trade_no: 'SUB-DEMO-2026-005',
+      user_id: 910002,
+      user_email: 'sub-user-2@example.test',
+      user_name: '分站下级二',
+      order_type: 'balance',
+      amount: 7,
+      pay_amount: 50,
+      fee_rate: 0,
+      currency: 'CNY',
+      payment_type: 'epusdt',
+      status: 'REFUND_FAILED',
+      refund_amount: 0,
+      failed_reason: 'Upstream gateway timeout',
+      created_at: at(-6 * DAY),
+      expires_at: at(-6 * DAY + 1800_000),
+      paid_at: at(-6 * DAY + 110_000),
+      completed_at: at(-6 * DAY + 115_000),
+      subsite_commission_reversed: 0,
+    },
+    {
+      id: 706,
+      out_trade_no: 'SUB-DEMO-2026-006',
+      user_id: 910002,
+      user_email: 'sub-user-2@example.test',
+      user_name: '分站下级二',
+      order_type: 'subscription',
+      amount: 10,
+      pay_amount: 68,
+      fee_rate: 0,
+      currency: 'CNY',
+      payment_type: 'alipay',
+      status: 'PENDING',
+      refund_amount: 0,
+      created_at: at(-600_000),
+      expires_at: at(1200_000),
+      subsite_commission_reversed: 0,
     },
   ]
+
+  const orderAuditLogs = new Map<number, SubsiteOrderAuditLog[]>([
+    [
+      701,
+      [
+        {
+          id: 9701,
+          action: 'PAYMENT_SUCCEEDED',
+          detail: JSON.stringify({ paymentType: 'alipay', creditedAmount: 14 }),
+          operator: 'provider',
+          created_at: at(-3 * DAY + 125_000),
+        },
+      ],
+    ],
+    [
+      702,
+      [
+        {
+          id: 9702,
+          action: 'REFUND_REQUESTED',
+          detail: JSON.stringify({ refundAmount: 10, reason: 'Duplicate top-up' }),
+          operator: 'user:910002',
+          created_at: at(-3600_000),
+        },
+      ],
+    ],
+    [
+      703,
+      [
+        {
+          id: 9706,
+          action: 'REFUND_REJECTED',
+          detail: JSON.stringify({
+            requestedAmount: 20,
+            priorRefundedAmount: 8,
+            restoredStatus: 'PARTIALLY_REFUNDED',
+            reason: '补充退款申请超出客户当前可用余额，请先线下核对后再提交',
+          }),
+          operator: 'platform_admin',
+          created_at: at(-12 * 3600_000),
+        },
+        {
+          id: 9703,
+          action: 'REFUND_SUCCESS',
+          detail: JSON.stringify({ refundAmount: 8, balanceDeducted: 8, reason: 'Partial adjustment' }),
+          operator: 'platform_admin',
+          created_at: at(-DAY),
+        },
+      ],
+    ],
+    [
+      704,
+      [
+        {
+          id: 9704,
+          action: 'REFUND_PENDING',
+          detail: JSON.stringify({ refundAmount: 15, balanceDeducted: 15, reason: 'Gateway async refund' }),
+          operator: 'provider',
+          created_at: at(-1800_000),
+        },
+      ],
+    ],
+    [
+      705,
+      [
+        {
+          id: 9705,
+          action: 'REFUND_FAILED',
+          detail: JSON.stringify({ amount: 7, error: 'Upstream gateway timeout' }),
+          operator: 'provider',
+          created_at: at(-1200_000),
+        },
+      ],
+    ],
+  ])
+  const refundRequestIdemp = new Map<
+    string,
+    { orderId: number; amount: number; reason: string; result: SubsiteOrderRefundRequestResult }
+  >()
+  const clawbackIdemp = new Map<
+    string,
+    {
+      channel: 'bonus' | 'balance'
+      userId: number
+      zeroOut: boolean
+      requestedAmount: number
+      reason: string
+      result: SubsiteUserBonusClawbackResult | SubsiteUserBalanceClawbackResult
+    }
+  >()
 
   const ledger: Array<SubsiteCommissionLedgerItem & { subsite_name?: string }> = [
     {
@@ -649,6 +1229,258 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       created_at: at(-5 * 3600_000),
     },
   ]
+
+  const subsiteUsageLogs: AdminUsageLog[] = [
+    {
+      id: 7001,
+      user_id: 910001,
+      api_key_id: 401,
+      account_id: null,
+      subscription_id: null,
+      request_id: 'req_subsite_demo_7001',
+      response_request_id: 'req_subsite_demo_7001',
+      client_request_id: 'req_subsite_demo_7001',
+      response_msg_id: 'msg_subsite_demo_7001',
+      model: 'claude-sonnet-4-6',
+      group_id: subsiteGroups[0]?.group_id ?? 1,
+      input_tokens: 1850,
+      output_tokens: 640,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 420,
+      cache_creation_5m_tokens: 0,
+      cache_creation_1h_tokens: 0,
+      input_cost: 0.00555,
+      output_cost: 0.0096,
+      cache_creation_cost: 0,
+      cache_read_cost: 0.00045,
+      total_cost: 0.0156,
+      actual_cost: 0.0195,
+      rate_multiplier: subsiteGroups[0]?.rate_multiplier ?? 1.25,
+      long_context_billing_applied: false,
+      billing_type: 0,
+      billing_mode: 'token',
+      request_type: 'stream',
+      stream: true,
+      native_compaction_v2: false,
+      duration_ms: 1420,
+      first_token_ms: 310,
+      image_count: 0,
+      image_size: null,
+      image_input_size: null,
+      image_output_size: null,
+      image_size_source: null,
+      image_size_breakdown: null,
+      image_input_tokens: 0,
+      image_input_cost: 0,
+      image_output_tokens: 0,
+      image_output_cost: 0,
+      cache_ttl_overridden: false,
+      inbound_endpoint: '/v1/messages',
+      upstream_endpoint: null,
+      user_agent: 'ClaudeCode/2.1.0',
+      ip_address: '198.51.100.12',
+      created_at: at(-20 * 60_000),
+      user_summary: { id: 910001, email: 'sub-user-1@example.test', username: '分站下级一' },
+      api_key_summary: { id: 401, name: '生产应用密钥' },
+      group_summary: { id: subsiteGroups[0]?.group_id ?? 1, name: subsiteGroups[0]?.display_name ?? 'Claude' },
+    },
+    {
+      id: 7002,
+      user_id: 910002,
+      api_key_id: 402,
+      account_id: null,
+      subscription_id: null,
+      request_id: 'req_subsite_demo_7002',
+      response_request_id: 'req_subsite_demo_7002',
+      client_request_id: 'req_subsite_demo_7002',
+      response_msg_id: null,
+      model: 'gpt-5',
+      group_id: 8102,
+      input_tokens: 920,
+      output_tokens: 310,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      cache_creation_5m_tokens: 0,
+      cache_creation_1h_tokens: 0,
+      input_cost: 0.0046,
+      output_cost: 0.0046,
+      cache_creation_cost: 0,
+      cache_read_cost: 0,
+      total_cost: 0.0092,
+      actual_cost: 0.01104,
+      rate_multiplier: 1.2,
+      long_context_billing_applied: false,
+      billing_type: 0,
+      billing_mode: 'token',
+      request_type: 'sync',
+      stream: false,
+      native_compaction_v2: false,
+      duration_ms: 890,
+      first_token_ms: 480,
+      image_count: 0,
+      image_size: null,
+      image_input_size: null,
+      image_output_size: null,
+      image_size_source: null,
+      image_size_breakdown: null,
+      image_input_tokens: 0,
+      image_input_cost: 0,
+      image_output_tokens: 0,
+      image_output_cost: 0,
+      cache_ttl_overridden: false,
+      inbound_endpoint: '/v1/responses',
+      upstream_endpoint: null,
+      user_agent: 'CodexCLI/1.0',
+      ip_address: '198.51.100.24',
+      created_at: at(-2 * 3600_000),
+      user_summary: { id: 910002, email: 'sub-user-2@example.test', username: '分站下级二' },
+      api_key_summary: { id: 402, name: '开发测试密钥' },
+      group_summary: { id: 8102, name: '自营 GPT 余额高速线' },
+    },
+    {
+      id: 7003,
+      user_id: 910001,
+      api_key_id: 401,
+      account_id: null,
+      subscription_id: 1,
+      request_id: 'req_subsite_demo_7003',
+      response_request_id: 'req_subsite_demo_7003',
+      client_request_id: 'req_subsite_demo_7003',
+      response_msg_id: 'msg_subsite_demo_7003',
+      model: 'claude-opus-4-6',
+      group_id: subsiteGroups[0]?.group_id ?? 1,
+      input_tokens: 1400,
+      output_tokens: 480,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 120,
+      cache_creation_5m_tokens: 0,
+      cache_creation_1h_tokens: 0,
+      input_cost: 0.021,
+      output_cost: 0.036,
+      cache_creation_cost: 0,
+      cache_read_cost: 0.00018,
+      total_cost: 0.05718,
+      actual_cost: 0.071475,
+      rate_multiplier: subsiteGroups[0]?.rate_multiplier ?? 1.25,
+      long_context_billing_applied: false,
+      billing_type: 1,
+      billing_mode: 'token',
+      request_type: 'stream',
+      stream: true,
+      native_compaction_v2: true,
+      duration_ms: 1180,
+      first_token_ms: 290,
+      image_count: 0,
+      image_size: null,
+      image_input_size: null,
+      image_output_size: null,
+      image_size_source: null,
+      image_size_breakdown: null,
+      image_input_tokens: 0,
+      image_input_cost: 0,
+      image_output_tokens: 0,
+      image_output_cost: 0,
+      cache_ttl_overridden: false,
+      inbound_endpoint: '/v1/messages',
+      upstream_endpoint: null,
+      user_agent: 'ClaudeCode/2.1.0',
+      ip_address: '198.51.100.12',
+      created_at: at(-40 * 60_000),
+      user_summary: { id: 910001, email: 'sub-user-1@example.test', username: '分站下级一' },
+      api_key_summary: { id: 401, name: '生产应用密钥' },
+      group_summary: { id: subsiteGroups[0]?.group_id ?? 1, name: subsiteGroups[0]?.display_name ?? 'Claude' },
+    },
+  ]
+
+  function filterSubsiteUsage(query: URLSearchParams): AdminUsageLog[] {
+    const startRaw = query.get('start_date')
+    const endRaw = query.get('end_date')
+    const startMs = startRaw ? Date.parse(startRaw.includes('T') ? startRaw : `${startRaw}T00:00:00`) : Number.NEGATIVE_INFINITY
+    const endMs = endRaw ? Date.parse(endRaw.includes('T') ? endRaw : `${endRaw}T23:59:59.999`) : Number.POSITIVE_INFINITY
+    const userId = Number(query.get('user_id') || 0)
+    const apiKeyId = Number(query.get('api_key_id') || 0)
+    const groupId = Number(query.get('group_id') || 0)
+    const model = (query.get('model') || '').trim().toLowerCase()
+    const requestId = (query.get('request_id') || '').trim().toLowerCase()
+    const streamRaw = query.get('stream')
+    const compactionRaw = (query.get('native_compaction_v2') || '').trim().toLowerCase()
+    const billingTypeRaw = query.get('billing_type')
+    return subsiteUsageLogs.filter((row) => {
+      const ts = Date.parse(row.created_at)
+      if (!Number.isNaN(startMs) && ts < startMs) return false
+      if (!Number.isNaN(endMs) && ts > endMs) return false
+      if (userId > 0 && row.user_id !== userId) return false
+      if (apiKeyId > 0 && row.api_key_id !== apiKeyId) return false
+      if (groupId > 0 && row.group_id !== groupId) return false
+      if (model && !row.model.toLowerCase().includes(model)) return false
+      if (requestId && !String(row.request_id || '').toLowerCase().includes(requestId)) return false
+      if (streamRaw === 'true' && !row.stream) return false
+      if (streamRaw === 'false' && row.stream) return false
+      if ((compactionRaw === 'true' || compactionRaw === '1') && !row.native_compaction_v2) return false
+      if ((compactionRaw === 'false' || compactionRaw === '0') && Boolean(row.native_compaction_v2)) return false
+      if (billingTypeRaw !== null && billingTypeRaw !== '') {
+        const billingType = Number(billingTypeRaw)
+        if (!Number.isNaN(billingType) && row.billing_type !== billingType) return false
+      }
+      return true
+    })
+  }
+
+  function safeCsvCell(value: unknown): string {
+    const raw = String(value ?? '')
+    const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+    return `"${neutralized.replace(/"/g, '""')}"`
+  }
+
+  function exportUsageCsv(query: URLSearchParams): string {
+    const rows = filterSubsiteUsage(query)
+    const header = [
+      'id',
+      'created_at',
+      'user_email',
+      'api_key_name',
+      'model',
+      'group_name',
+      'inbound_endpoint',
+      'stream',
+      'input_tokens',
+      'output_tokens',
+      'cache_read_tokens',
+      'cache_creation_tokens',
+      'rate_multiplier',
+      'total_cost',
+      'actual_cost',
+      'duration_ms',
+      'request_id',
+      'ip_address',
+    ]
+    const lines = [
+      header.join(','),
+      ...rows.map((r) =>
+        [
+          r.id,
+          safeCsvCell(r.created_at),
+          safeCsvCell(r.user_summary?.email || ''),
+          safeCsvCell(r.api_key_summary?.name || ''),
+          safeCsvCell(r.model),
+          safeCsvCell(r.group_summary?.name || ''),
+          safeCsvCell(r.inbound_endpoint || ''),
+          r.stream ? 'stream' : 'sync',
+          r.input_tokens,
+          r.output_tokens,
+          r.cache_read_tokens,
+          r.cache_creation_tokens,
+          r.rate_multiplier ?? 1,
+          r.total_cost.toFixed(6),
+          r.actual_cost.toFixed(6),
+          r.duration_ms ?? 0,
+          safeCsvCell(r.request_id || ''),
+          safeCsvCell(r.ip_address || ''),
+        ].join(','),
+      ),
+    ]
+    return `\ufeff${lines.join('\r\n')}\r\n`
+  }
 
   const applications: SubsiteApplication[] = [
     {
@@ -1067,6 +1899,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     path: string,
     query: URLSearchParams,
     body: Record<string, unknown>,
+    headers: Record<string, string | undefined> = {},
   ): unknown | undefined {
     // M2 Auth Subsite Ticket & Exchange
     if (method === 'POST' && path === '/api/v1/auth/subsite-ticket') {
@@ -1494,13 +2327,171 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           if (search && !`${u.email} ${u.username} ${u.id}`.toLowerCase().includes(search)) return false
           return true
         })
-        return paginate(clone(filtered), query)
+        return paginate(filtered.map(enrichDownstreamUser), query)
       }
       const userDetail = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)$/)
       if (method === 'GET' && userDetail) {
         const u = downstreamUsers.find((item) => item.id === Number(userDetail[1]))
         if (!u) throw new PreviewError(404, '下级用户不存在')
-        return clone(u)
+        return enrichDownstreamUser(u)
+      }
+      const userClawbackPreviewMatch = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/clawback-preview$/)
+      if (method === 'GET' && userClawbackPreviewMatch) {
+        const u = downstreamUsers.find((item) => item.id === Number(userClawbackPreviewMatch[1]))
+        if (!u) throw new PreviewError(404, '下级用户不存在', 'SUBSITE_USER_NOT_MEMBER')
+        const bonusBalance = Number((userBonusBalances.get(u.id) ?? 0).toFixed(4))
+        const unsettled = Number((userUnsettledBalance.get(u.id) ?? 0).toFixed(4))
+        const available = Math.max(0, Number((u.balance - unsettled).toFixed(4)))
+        const ownerNetFunded = Number((userOwnerNetFunded.get(u.id) ?? 0).toFixed(4))
+        const maxBalanceClawback = Number(Math.min(available, ownerNetFunded).toFixed(4))
+        const preview: SubsiteUserClawbackPreview = {
+          user_id: u.id,
+          user_email: u.email,
+          username: u.username,
+          bonus_balance: bonusBalance,
+          user_balance: Number(u.balance.toFixed(4)),
+          unsettled_balance: unsettled,
+          available_balance: available,
+          owner_net_funded: ownerNetFunded,
+          max_balance_clawback: maxBalanceClawback,
+          owner_debt_balance: Number(s.debt_balance.toFixed(4)),
+        }
+        return preview
+      }
+      const userBonusClawbackMatch = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/bonus-clawback$/)
+      if (method === 'POST' && userBonusClawbackMatch) {
+        if (s.status !== 'active') throw new PreviewError(403, '分站未启用或已暂停', 'SUBSITE_INACTIVE')
+        const userId = Number(userBonusClawbackMatch[1])
+        const u = downstreamUsers.find((item) => item.id === userId)
+        if (!u) throw new PreviewError(404, '下级用户不存在', 'SUBSITE_USER_NOT_MEMBER')
+        const idempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
+        if (!idempKey) throw new PreviewError(400, '缺少幂等请求标识', 'IDEMPOTENCY_KEY_REQUIRED')
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+        if (!reason) throw new PreviewError(400, '请填写操作原因', 'REASON_REQUIRED')
+        const zeroOut = Boolean(body.zero_out)
+        const rawAmount = zeroOut ? 0 : Number(body.amount)
+        if (!zeroOut && (!Number.isFinite(rawAmount) || rawAmount <= 0)) {
+          throw new PreviewError(400, '金额无效', 'INVALID_AMOUNT')
+        }
+        const normalizedReqAmt = zeroOut ? 0 : Number(rawAmount.toFixed(8))
+        const cacheKey = `${s.id}:${idempKey}`
+        const existing = clawbackIdemp.get(cacheKey)
+        if (existing) {
+          if (
+            existing.channel === 'bonus' &&
+            existing.userId === userId &&
+            existing.zeroOut === zeroOut &&
+            Math.abs(existing.requestedAmount - normalizedReqAmt) < 1e-8 &&
+            existing.reason === reason
+          ) {
+            return { ...(existing.result as SubsiteUserBonusClawbackResult), idempotent_replay: true }
+          }
+          throw new PreviewError(409, '幂等请求标识冲突', 'CLAWBACK_IDEMPOTENCY_CONFLICT')
+        }
+        const before = Number((userBonusBalances.get(userId) ?? 0).toFixed(8))
+        if (before <= 0 || (!zeroOut && normalizedReqAmt > before + 1e-8)) {
+          throw new PreviewError(400, '客户分站赠金余额不足', 'INSUFFICIENT_BONUS_BALANCE')
+        }
+        const deduct = zeroOut ? before : normalizedReqAmt
+        const after = Number(Math.max(0, before - deduct).toFixed(8))
+        userBonusBalances.set(userId, after)
+        recordAudit(s.id, 'user_bonus_clawback', 'user', String(userId), {
+          deducted_amount: deduct,
+          before_balance: before,
+          after_balance: after,
+          zero_out: zeroOut,
+          reason,
+        })
+        const result: SubsiteUserBonusClawbackResult = {
+          user_id: userId,
+          deducted_amount: deduct,
+          before_balance: before,
+          after_balance: after,
+          zero_out: zeroOut,
+          idempotent_replay: false,
+        }
+        clawbackIdemp.set(cacheKey, {
+          channel: 'bonus',
+          userId,
+          zeroOut,
+          requestedAmount: normalizedReqAmt,
+          reason,
+          result,
+        })
+        return clone(result)
+      }
+      const userBalanceClawbackMatch = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/balance-clawback$/)
+      if (method === 'POST' && userBalanceClawbackMatch) {
+        if (s.status !== 'active') throw new PreviewError(403, '分站未启用或已暂停', 'SUBSITE_INACTIVE')
+        const userId = Number(userBalanceClawbackMatch[1])
+        const u = downstreamUsers.find((item) => item.id === userId)
+        if (!u) throw new PreviewError(404, '下级用户不存在', 'SUBSITE_USER_NOT_MEMBER')
+        const idempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
+        if (!idempKey) throw new PreviewError(400, '缺少幂等请求标识', 'IDEMPOTENCY_KEY_REQUIRED')
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+        if (!reason) throw new PreviewError(400, '请填写操作原因', 'REASON_REQUIRED')
+        const rawAmount = Number(body.amount)
+        if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+          throw new PreviewError(400, '金额无效', 'INVALID_AMOUNT')
+        }
+        const normalizedAmt = Number(rawAmount.toFixed(8))
+        const cacheKey = `${s.id}:${idempKey}`
+        const existing = clawbackIdemp.get(cacheKey)
+        if (existing) {
+          if (
+            existing.channel === 'balance' &&
+            existing.userId === userId &&
+            Math.abs(existing.requestedAmount - normalizedAmt) < 1e-8 &&
+            existing.reason === reason
+          ) {
+            return { ...(existing.result as SubsiteUserBalanceClawbackResult), idempotent_replay: true }
+          }
+          throw new PreviewError(409, '幂等请求标识冲突', 'CLAWBACK_IDEMPOTENCY_CONFLICT')
+        }
+        const unsettled = Number((userUnsettledBalance.get(userId) ?? 0).toFixed(8))
+        const available = Math.max(0, Number((u.balance - unsettled).toFixed(8)))
+        const ownerNetFunded = Number((userOwnerNetFunded.get(userId) ?? 0).toFixed(8))
+        const maxDeductible = Number(Math.min(available, ownerNetFunded).toFixed(8))
+        if (normalizedAmt > maxDeductible + 1e-8) {
+          throw new PreviewError(400, '扣回金额超出可扣主余额或站长净资助额度上限', 'CLAWBACK_EXCEEDS_MAX_DEDUCTIBLE')
+        }
+        const beforeBalance = Number(u.balance.toFixed(8))
+        const afterBalance = Number(Math.max(0, beforeBalance - normalizedAmt).toFixed(8))
+        const debtOffset = Number(Math.min(normalizedAmt, s.debt_balance).toFixed(8))
+        const ownerRefunded = Number(Math.max(0, normalizedAmt - debtOffset).toFixed(8))
+        u.balance = afterBalance
+        s.debt_balance = Number(Math.max(0, s.debt_balance - debtOffset).toFixed(8))
+        ownerUser.balance = Number((ownerUser.balance + ownerRefunded).toFixed(8))
+        const nextNetFunded = Number(Math.max(0, ownerNetFunded - normalizedAmt).toFixed(8))
+        userOwnerNetFunded.set(userId, nextNetFunded)
+        const nextAvailable = Math.max(0, Number((afterBalance - unsettled).toFixed(8)))
+        const maxRemaining = Number(Math.min(nextAvailable, nextNetFunded).toFixed(8))
+        recordAudit(s.id, 'user_balance_clawback', 'user', String(userId), {
+          deducted_amount: normalizedAmt,
+          debt_offset: debtOffset,
+          owner_refunded: ownerRefunded,
+          reason,
+        })
+        const result: SubsiteUserBalanceClawbackResult = {
+          user_id: userId,
+          deducted_amount: normalizedAmt,
+          before_balance: beforeBalance,
+          after_balance: afterBalance,
+          debt_offset: debtOffset,
+          owner_refunded: ownerRefunded,
+          owner_net_funded_remaining: nextNetFunded,
+          max_deductible_remaining: maxRemaining,
+          idempotent_replay: false,
+        }
+        clawbackIdemp.set(cacheKey, {
+          channel: 'balance',
+          userId,
+          zeroOut: false,
+          requestedAmount: normalizedAmt,
+          reason,
+          result,
+        })
+        return clone(result)
       }
       const userStatus = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/status$/)
       if (method === 'PUT' && userStatus) {
@@ -1559,7 +2550,119 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return { message: 'disabled' }
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/orders') {
-        return paginate(clone(orders), query)
+        const statusFilter = (query.get('status') || '').trim().toUpperCase()
+        const paymentTypeFilter = (query.get('payment_type') || '').trim().toLowerCase()
+        const orderTypeFilter = (query.get('order_type') || '').trim().toLowerCase()
+        const searchFilter = (query.get('search') || query.get('keyword') || '').trim().toLowerCase()
+        const filtered = orders.filter((row) => {
+          if (statusFilter && row.status.toUpperCase() !== statusFilter) return false
+          if (paymentTypeFilter && row.payment_type.toLowerCase() !== paymentTypeFilter) return false
+          if (orderTypeFilter && (row.order_type || 'balance').toLowerCase() !== orderTypeFilter) return false
+          if (searchFilter) {
+            const haystack = `${row.id} ${row.out_trade_no} ${row.user_email} ${row.user_name || ''} ${row.user_id}`.toLowerCase()
+            if (!haystack.includes(searchFilter)) return false
+          }
+          return true
+        })
+        return paginate(clone(filtered), query)
+      }
+      const orderDetailMatch = path.match(/^\/api\/v1\/subsite-admin\/orders\/(\d+)$/)
+      if (method === 'GET' && orderDetailMatch) {
+        const orderId = Number(orderDetailMatch[1])
+        const order = orders.find((row) => row.id === orderId)
+        if (!order) throw new PreviewError(404, '未找到对应的本分站客户订单', 'ORDER_NOT_FOUND')
+        const customer = downstreamUsers.find((u) => u.id === order.user_id)
+        return {
+          order: clone(order),
+          user_balance: customer ? customer.balance : null,
+          auditLogs: clone(orderAuditLogs.get(orderId) || []),
+        }
+      }
+      const orderRefundRequestMatch = path.match(/^\/api\/v1\/subsite-admin\/orders\/(\d+)\/refund-request$/)
+      if (method === 'POST' && orderRefundRequestMatch) {
+        if (s.status !== 'active') throw new PreviewError(403, '分站未启用或已暂停', 'SUBSITE_INACTIVE')
+        const orderId = Number(orderRefundRequestMatch[1])
+        const order = orders.find((row) => row.id === orderId)
+        if (!order) throw new PreviewError(404, '未找到对应的本分站客户订单', 'ORDER_NOT_FOUND')
+        const idempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
+        if (!idempKey) throw new PreviewError(400, '缺少幂等请求标识', 'IDEMPOTENCY_KEY_REQUIRED')
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+        if (!reason) throw new PreviewError(400, '请填写退款申请原因', 'REASON_REQUIRED')
+        const rawAmount = Number(body.amount)
+        if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+          throw new PreviewError(400, '退款金额必须大于 0', 'INVALID_AMOUNT')
+        }
+        const normalizedAmt = Number(rawAmount.toFixed(2))
+        const cacheKey = `${s.id}:${idempKey}`
+        const existing = refundRequestIdemp.get(cacheKey)
+        if (existing) {
+          if (
+            existing.orderId === orderId &&
+            Math.abs(existing.amount - normalizedAmt) < 1e-6 &&
+            existing.reason === reason &&
+            order.status === 'REFUND_REQUESTED'
+          ) {
+            return { order: clone(order), idempotent_replay: true }
+          }
+          throw new PreviewError(409, '幂等标识冲突', 'REFUND_REQUEST_IDEMPOTENCY_CONFLICT')
+        }
+        if (order.status === 'REFUND_REQUESTED') {
+          throw new PreviewError(409, '该订单已存在待审批的退款申请', 'REFUND_ALREADY_REQUESTED')
+        }
+        if (order.status !== 'COMPLETED' && order.status !== 'PARTIALLY_REFUNDED') {
+          throw new PreviewError(409, '当前订单状态不允许提交退款申请', 'REFUND_STATUS_NOT_ELIGIBLE')
+        }
+        const priorRefunded = Number(
+          (
+            order.settled_refund_amount ??
+            (order.status === 'PARTIALLY_REFUNDED' ? order.refund_amount || 0 : 0)
+          ).toFixed(2),
+        )
+        const remaining = Number((order.amount - priorRefunded).toFixed(2))
+        if (normalizedAmt > remaining + 1e-6) {
+          throw new PreviewError(400, '申请退款金额超出剩余可退额度', 'REFUND_AMOUNT_EXCEEDS_REMAINING')
+        }
+        const nowIso = new Date().toISOString()
+        order.settled_refund_amount = priorRefunded
+        order.status = 'REFUND_REQUESTED'
+        order.refund_amount = normalizedAmt
+        order.refund_decision = 'pending'
+        order.refund_requested_at = nowIso
+        order.refund_request_reason = reason
+        order.refund_requested_by = 'subsite_owner'
+        const logs = orderAuditLogs.get(orderId) || []
+        logs.unshift({
+          id: nextId++,
+          action: 'REFUND_REQUESTED',
+          detail: JSON.stringify({
+            requestedAmount: normalizedAmt,
+            priorRefundedAmount: priorRefunded,
+            reason,
+            idempotencyKey: idempKey,
+          }),
+          operator: 'subsite_owner',
+          created_at: nowIso,
+        })
+        orderAuditLogs.set(orderId, logs)
+        recordAudit(s.id, 'order_refund_request', 'payment_order', String(order.id), {
+          order_id: order.id,
+          amount: normalizedAmt,
+          reason,
+        })
+        const res: SubsiteOrderRefundRequestResult = {
+          order: clone(order),
+          idempotent_replay: false,
+        }
+        refundRequestIdemp.set(cacheKey, {
+          orderId,
+          amount: normalizedAmt,
+          reason,
+          result: res,
+        })
+        return clone(res)
+      }
+      if (/^\/api\/v1\/subsite-admin\/orders\/\d+\/refund(?:\/query)?$/.test(path)) {
+        throw new PreviewError(404, '分站不支持直接发起支付网关退款，请提交退款申请由平台审核', 'NOT_FOUND')
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/commission-ledger') {
         const status = query.get('status') || ''
@@ -1647,6 +2750,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           ownerUser.balance = Number((ownerUser.balance - amount).toFixed(4))
         }
         target.balance = Number((target.balance + amount).toFixed(4))
+        userOwnerNetFunded.set(userId, Number(((userOwnerNetFunded.get(userId) ?? 0) + amount).toFixed(4)))
         recordAudit(s.id, 'subsite.balance.transfer', 'user', String(userId), { amount })
         return {
           transfer_id: nextId++,
@@ -2016,6 +3120,203 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return { ok: true }
       }
 
+      // ==================== R1 Usage Logs & R3 Batch Ops ====================
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage') {
+        const rows = [...filterSubsiteUsage(query)].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+        return clone(paginate(rows, query))
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage/stats') {
+        const rows = filterSubsiteUsage(query)
+        const totalInput = rows.reduce((sum, r) => sum + r.input_tokens, 0)
+        const totalOutput = rows.reduce((sum, r) => sum + r.output_tokens, 0)
+        const totalCacheCreation = rows.reduce((sum, r) => sum + r.cache_creation_tokens, 0)
+        const totalCacheRead = rows.reduce((sum, r) => sum + r.cache_read_tokens, 0)
+        return {
+          total_requests: rows.length,
+          total_input_tokens: totalInput,
+          total_output_tokens: totalOutput,
+          total_cache_tokens: totalCacheCreation + totalCacheRead,
+          total_cache_creation_tokens: totalCacheCreation,
+          total_cache_read_tokens: totalCacheRead,
+          total_tokens: totalInput + totalOutput + totalCacheCreation + totalCacheRead,
+          total_cost: rows.reduce((sum, r) => sum + r.total_cost, 0),
+          total_actual_cost: rows.reduce((sum, r) => sum + r.actual_cost, 0),
+          total_account_cost: 0,
+          average_duration_ms: rows.length
+            ? rows.reduce((sum, r) => sum + (r.duration_ms ?? 0), 0) / rows.length
+            : 0,
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage/users') {
+        const keyword = (query.get('q') ?? query.get('search') ?? '').trim().toLowerCase()
+        return clone(
+          downstreamUsers
+            .filter(
+              (u) =>
+                !keyword ||
+                u.email.toLowerCase().includes(keyword) ||
+                u.username.toLowerCase().includes(keyword) ||
+                String(u.id).includes(keyword),
+            )
+            .map((u) => {
+              const deletedAt = (u as { deleted_at?: string | null }).deleted_at ?? undefined
+              return {
+                id: u.id,
+                email: u.email,
+                username: u.username,
+                deleted: Boolean(deletedAt),
+                ...(deletedAt ? { deleted_at: deletedAt } : {}),
+              }
+            }),
+        )
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage/api-keys') {
+        const userId = Number(query.get('user_id') || 0)
+        const keyword = (query.get('q') ?? query.get('search') ?? '').trim().toLowerCase()
+        const allKeys: Array<{ id: number; name: string; user_id: number }> = []
+        for (const [uid, keys] of userApiKeys.entries()) {
+          if (userId > 0 && uid !== userId) continue
+          for (const k of keys) {
+            if (keyword && !k.name.toLowerCase().includes(keyword)) continue
+            allKeys.push({ id: k.id, name: k.name, user_id: uid })
+          }
+        }
+        return allKeys
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage/groups') {
+        const dist = subsiteGroups.map((g) => ({
+          id: g.group_id,
+          name: g.display_name || g.group_name,
+          platform: g.platform,
+        }))
+        const selfOps = selfOperatedGroups.map((g) => ({
+          id: g.id,
+          name: g.name,
+          platform: g.platform,
+        }))
+        return [...dist, ...selfOps]
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/announcements/batch') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const action = String(body.action || '').trim()
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const id of ids) {
+          const idx = announcements.findIndex((a) => a.id === id)
+          if (idx < 0) {
+            failedIds.push(id)
+            continue
+          }
+          if (action === 'delete') {
+            announcements.splice(idx, 1)
+          } else if (action === 'enable') {
+            announcements[idx].status = 'active'
+          } else if (action === 'disable') {
+            announcements[idx].status = 'draft'
+          } else if (action === 'status') {
+            const targetStatus = String(body.status || '').trim()
+            if (!['draft', 'active', 'archived'].includes(targetStatus)) {
+              throw new PreviewError(400, 'announcement status is invalid', 'ANNOUNCEMENT_STATUS_INVALID')
+            }
+            announcements[idx].status = targetStatus as SubsiteAnnouncement['status']
+          }
+          successIds.push(id)
+        }
+        recordAudit(s.id, 'subsite.announcements.batch', 'announcement', String(ids[0] ?? 0), { action, count: successIds.length })
+        return { total: ids.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/users/batch') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const action = String(body.action || '').trim()
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const id of ids) {
+          const u = downstreamUsers.find((item) => item.id === id)
+          if (!u) {
+            failedIds.push(id)
+            continue
+          }
+          if (action === 'enable') u.status = 'active'
+          else if (action === 'disable') u.status = 'disabled'
+          else if (action === 'set_allowed_groups') {
+            u.allowed_groups = Array.isArray(body.allowed_groups) ? body.allowed_groups.map(Number) : []
+          }
+          successIds.push(id)
+        }
+        recordAudit(s.id, 'subsite.users.batch', 'user', String(ids[0] ?? 0), { action, count: successIds.length })
+        return { total: ids.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/redeem-codes/batch-revoke') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        let refundedAmount = 0
+        for (const id of ids) {
+          const code = redeemCodes.find((c) => c.id === id)
+          if (!code || code.status !== 'unused') {
+            failedIds.push(id)
+            continue
+          }
+          code.status = 'revoked'
+          refundedAmount = Number((refundedAmount + code.value).toFixed(4))
+          ownerUser.balance = Number((ownerUser.balance + code.value).toFixed(4))
+          successIds.push(id)
+        }
+        recordAudit(s.id, 'subsite.redeem_codes.batch_revoke', 'redeem_code', String(ids[0] ?? 0), { count: successIds.length, refundedAmount })
+        return {
+          total: ids.length,
+          success_count: successIds.length,
+          failed_count: failedIds.length,
+          success_ids: successIds,
+          failed_ids: failedIds,
+          refunded_amount: refundedAmount,
+        } satisfies SubsiteBatchResult
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/tickets/batch') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const action = String(body.action || '').trim()
+        const targetStatus = action === 'resolve' ? 'resolved' : action === 'close' ? 'closed' : String(body.status || 'resolved')
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const id of ids) {
+          const tk = tickets.find((item) => item.id === id)
+          if (!tk) {
+            failedIds.push(id)
+            continue
+          }
+          tk.status = targetStatus
+          tk.updated_at = new Date().toISOString()
+          successIds.push(id)
+        }
+        recordAudit(s.id, 'subsite.tickets.batch', 'ticket', String(ids[0] ?? 0), { action, count: successIds.length })
+        return { total: ids.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/affiliate-user-rates/batch') {
+        const userIds = Array.isArray(body.user_ids) ? body.user_ids.map(Number) : []
+        const action = String(body.action || '').trim()
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const uid of userIds) {
+          const u = downstreamUsers.find((item) => item.id === uid)
+          if (!u) {
+            failedIds.push(uid)
+            continue
+          }
+          if (action === 'clear') {
+            affiliateUserRateOverrides.delete(uid)
+          } else {
+            const parsed = Number(body.rate_percent)
+            if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+              throw new PreviewError(400, '邀请返利比例须在 0 至 100 之间', 'SUBSITE_INVITE_RATE_INVALID')
+            }
+            affiliateUserRateOverrides.set(uid, { rate_percent: parsed, updated_at: new Date().toISOString() })
+          }
+          successIds.push(uid)
+        }
+        recordAudit(s.id, 'subsite.affiliate_user_rates.batch', 'affiliate_config', String(s.id), { action, count: successIds.length })
+        return { total: userIds.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
+      }
+
       // ==================== R1: Custom Invite Rebate ====================
       if (method === 'GET' && path === '/api/v1/subsite-admin/affiliate-config') {
         return clone(buildAffiliateConfig(s))
@@ -2125,24 +3426,72 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (method === 'POST') {
           const name = String(body.name || '').trim()
           const platform = String(body.platform || '').trim().toLowerCase()
-          const accType = String(body.type || '').trim().toLowerCase()
+          const accType = String(body.type || '').trim().toLowerCase() || 'apikey'
           if (!name) throw new PreviewError(400, '请输入账号名称', 'SELF_OPERATED_ACCOUNT_NAME_REQUIRED')
           if (!platform || platform === 'composite') {
             throw new PreviewError(400, '不支持的自营平台', 'SELF_OPERATED_GROUP_PLATFORM_INVALID')
           }
-          const rawBaseUrl = String((body.credentials as Record<string, unknown> | undefined)?.base_url || '')
-          if (rawBaseUrl && /127\.0\.0\.1|localhost|169\.254\./i.test(rawBaseUrl)) {
-            throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+          const rawCreds =
+            body.credentials && typeof body.credentials === 'object' && !Array.isArray(body.credentials)
+              ? (body.credentials as Record<string, unknown>)
+              : undefined
+          const rawExtra =
+            body.extra && typeof body.extra === 'object' && !Array.isArray(body.extra)
+              ? (body.extra as Record<string, unknown>)
+              : undefined
+          validateSubsiteAccountUrlsOutbound(rawCreds, rawExtra)
+
+          let probeEnabled = typeof body.probe_enabled === 'boolean' ? body.probe_enabled : undefined
+          let rateSyncEnabled = typeof body.rate_sync_enabled === 'boolean' ? body.rate_sync_enabled : undefined
+          if (rateSyncEnabled === true) {
+            if (probeEnabled === false) {
+              throw new PreviewError(
+                400,
+                '开启倍率自动同步需要先开启上游账单探针',
+                'UPSTREAM_BILLING_RATE_SYNC_REQUIRES_PROBE',
+              )
+            }
+            probeEnabled = true
           }
+          if (probeEnabled === false) {
+            rateSyncEnabled = false
+          }
+          if ((probeEnabled === true || rateSyncEnabled === true) && accType !== 'apikey') {
+            throw new PreviewError(400, '仅 API Key 账号支持上游账单探针', 'UPSTREAM_BILLING_PROBE_ACCOUNT_INVALID')
+          }
+
+          const persistedCreds: Record<string, unknown> = {}
+          if (typeof rawCreds?.base_url === 'string' && rawCreds.base_url.trim()) {
+            persistedCreds.base_url = rawCreds.base_url.trim()
+          }
+          if (typeof rawCreds?.custom_base_url === 'string' && rawCreds.custom_base_url.trim()) {
+            persistedCreds.custom_base_url = rawCreds.custom_base_url.trim()
+          }
+          if (rawCreds?.api_base_urls && typeof rawCreds.api_base_urls === 'object' && !Array.isArray(rawCreds.api_base_urls)) {
+            persistedCreds.api_base_urls = clone(rawCreds.api_base_urls)
+          }
+
+          const persistedExtra: NonNullable<SubsiteSelfOperatedAccount['extra']> = {}
+          if (typeof rawExtra?.custom_base_url === 'string' && rawExtra.custom_base_url.trim()) {
+            persistedExtra.custom_base_url = rawExtra.custom_base_url.trim()
+          }
+          if (probeEnabled !== undefined) {
+            persistedExtra.upstream_billing_probe_enabled = probeEnabled
+          }
+          if (rateSyncEnabled !== undefined) {
+            persistedExtra.upstream_billing_rate_sync_enabled = rateSyncEnabled
+          }
+
           const createdAt = new Date().toISOString()
           const item: SubsiteSelfOperatedAccount = {
             id: nextId++,
             name,
             notes: typeof body.notes === 'string' ? body.notes : null,
             platform,
-            type: accType || 'apikey',
-            credentials: rawBaseUrl ? { base_url: rawBaseUrl } : {},
+            type: accType,
+            credentials: persistedCreds,
             credentials_status: { configured: true },
+            ...(Object.keys(persistedExtra).length > 0 ? { extra: persistedExtra } : {}),
             concurrency: Number(body.concurrency || 10),
             priority: Number(body.priority ?? 50),
             rate_multiplier: body.rate_multiplier ? Number(body.rate_multiplier) : 1,
@@ -2160,6 +3509,63 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           })
           return clone(item)
         }
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/self-operated/accounts/batch') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const action = String(body.action || '').trim()
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const id of ids) {
+          const idx = selfOperatedAccounts.findIndex((a) => a.id === id)
+          if (idx < 0) {
+            failedIds.push(id)
+            continue
+          }
+          if (action === 'delete') {
+            selfOperatedAccounts.splice(idx, 1)
+          } else {
+            const acc = selfOperatedAccounts[idx]
+            if (action === 'enable') acc.status = 'active'
+            else if (action === 'disable') acc.status = 'disabled'
+            else if (action === 'set_schedulable') acc.schedulable = Boolean(body.schedulable)
+            else if (action === 'clear_error') acc.error_message = undefined
+            acc.updated_at = new Date().toISOString()
+          }
+          successIds.push(id)
+        }
+        syncSelfOperatedGroupCounts()
+        recordAudit(s.id, 'subsite.self_operated_account.batch', 'self_operated_account', String(ids[0] ?? 0), { action, count: successIds.length })
+        return { total: ids.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
+      }
+      const selfAccDupMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/duplicate$/)
+      if (method === 'POST' && selfAccDupMatch) {
+        const source = selfOperatedAccounts.find((a) => a.id === Number(selfAccDupMatch[1]))
+        if (!source) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        const idempotencyKey = (headers['idempotency-key'] ?? headers['Idempotency-Key'] ?? '').trim()
+        const cacheKey = idempotencyKey ? `${source.id}:${idempotencyKey}` : ''
+        if (cacheKey) {
+          const cached = duplicateAccountIdempotency.get(cacheKey)
+          if (cached) return clone(cached)
+        }
+        const nowIso = new Date().toISOString()
+        const customName = typeof body.name === 'string' ? body.name.trim() : ''
+        const copyItem: SubsiteSelfOperatedAccount = {
+          ...clone(source),
+          id: nextId++,
+          name: customName || `${source.name} (Copy)`,
+          status: 'active',
+          schedulable: false,
+          group_ids: [...(source.group_ids || [])],
+          created_at: nowIso,
+          updated_at: nowIso,
+        }
+        selfOperatedAccounts.unshift(copyItem)
+        syncSelfOperatedGroupCounts()
+        if (cacheKey) {
+          duplicateAccountIdempotency.set(cacheKey, clone(copyItem))
+        }
+        recordAudit(s.id, 'subsite.self_operated_account.duplicate', 'self_operated_account', String(copyItem.id), { source_id: source.id })
+        return clone(copyItem)
       }
       const selfAccStatusMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/status$/)
       if (method === 'PATCH' && selfAccStatusMatch) {
@@ -2183,20 +3589,79 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         if (method === 'GET') return clone(selfOperatedAccounts[idx])
         if (method === 'PUT') {
           const acc = selfOperatedAccounts[idx]
+          const nextCreds =
+            body.credentials && typeof body.credentials === 'object' && !Array.isArray(body.credentials)
+              ? (body.credentials as Record<string, unknown>)
+              : undefined
+          const nextExtraInput =
+            body.extra && typeof body.extra === 'object' && !Array.isArray(body.extra)
+              ? (body.extra as Record<string, unknown>)
+              : undefined
+          validateSubsiteAccountUrlsOutbound(nextCreds, nextExtraInput)
+
+          const nextType = typeof body.type === 'string' && body.type.trim() ? body.type.trim().toLowerCase() : acc.type
+          let requestedProbeEnabled = typeof body.probe_enabled === 'boolean' ? body.probe_enabled : undefined
+          let requestedRateSyncEnabled = typeof body.rate_sync_enabled === 'boolean' ? body.rate_sync_enabled : undefined
+          if (requestedRateSyncEnabled === true) {
+            if (requestedProbeEnabled === false) {
+              throw new PreviewError(
+                400,
+                '开启倍率自动同步需要先开启上游账单探针',
+                'UPSTREAM_BILLING_RATE_SYNC_REQUIRES_PROBE',
+              )
+            }
+            requestedProbeEnabled = true
+          }
+          if (requestedProbeEnabled === false) {
+            requestedRateSyncEnabled = false
+          }
+          if ((requestedProbeEnabled === true || requestedRateSyncEnabled === true) && nextType !== 'apikey') {
+            throw new PreviewError(400, '仅 API Key 账号支持上游账单探针', 'UPSTREAM_BILLING_PROBE_ACCOUNT_INVALID')
+          }
+
+          if (requestedProbeEnabled !== undefined || requestedRateSyncEnabled !== undefined || nextExtraInput) {
+            const mergedExtra: NonNullable<SubsiteSelfOperatedAccount['extra']> = { ...(acc.extra ?? {}) }
+            if (typeof nextExtraInput?.custom_base_url === 'string' && nextExtraInput.custom_base_url.trim()) {
+              mergedExtra.custom_base_url = nextExtraInput.custom_base_url.trim()
+            }
+            if (requestedProbeEnabled !== undefined) {
+              mergedExtra.upstream_billing_probe_enabled = requestedProbeEnabled
+            }
+            if (requestedRateSyncEnabled !== undefined) {
+              mergedExtra.upstream_billing_rate_sync_enabled = requestedRateSyncEnabled
+            }
+            acc.extra = mergedExtra
+          }
+
+          if (typeof body.rate_multiplier === 'number') {
+            if (acc.extra?.upstream_billing_rate_sync_enabled === true) {
+              throw new PreviewError(
+                409,
+                '已开启上游倍率自动同步，请先关闭后再手动修改倍率',
+                'UPSTREAM_BILLING_RATE_SYNC_CONFLICT',
+              )
+            }
+            acc.rate_multiplier = body.rate_multiplier
+          }
           if (typeof body.name === 'string' && body.name.trim()) acc.name = body.name.trim()
-          if (typeof body.type === 'string' && body.type.trim()) acc.type = body.type.trim()
+          if (typeof body.type === 'string' && body.type.trim()) acc.type = nextType
           if (typeof body.notes === 'string' || body.notes === null) acc.notes = body.notes
           if (typeof body.concurrency === 'number') acc.concurrency = body.concurrency
           if (typeof body.priority === 'number') acc.priority = body.priority
-          if (typeof body.rate_multiplier === 'number') acc.rate_multiplier = body.rate_multiplier
           if (typeof body.schedulable === 'boolean') acc.schedulable = body.schedulable
           if (body.status === 'active' || body.status === 'disabled') acc.status = body.status
-          const nextBaseUrl = (body.credentials as Record<string, unknown> | undefined)?.base_url
-          if (typeof nextBaseUrl === 'string' && nextBaseUrl.trim()) {
-            if (/127\.0\.0\.1|localhost|169\.254\./i.test(nextBaseUrl)) {
-              throw new PreviewError(400, '上游地址被安全策略拦截', 'SUBSITE_ACCOUNT_SSRF_REJECTED')
+          if (nextCreds) {
+            const updatedCreds = { ...(acc.credentials || {}) }
+            if (typeof nextCreds.base_url === 'string' && nextCreds.base_url.trim()) {
+              updatedCreds.base_url = nextCreds.base_url.trim()
             }
-            acc.credentials = { ...(acc.credentials || {}), base_url: nextBaseUrl.trim() }
+            if (typeof nextCreds.custom_base_url === 'string' && nextCreds.custom_base_url.trim()) {
+              updatedCreds.custom_base_url = nextCreds.custom_base_url.trim()
+            }
+            if (nextCreds.api_base_urls && typeof nextCreds.api_base_urls === 'object' && !Array.isArray(nextCreds.api_base_urls)) {
+              updatedCreds.api_base_urls = clone(nextCreds.api_base_urls)
+            }
+            acc.credentials = updatedCreds
           }
           acc.updated_at = new Date().toISOString()
           syncSelfOperatedGroupCounts()
@@ -2208,6 +3673,569 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           syncSelfOperatedGroupCounts()
           recordAudit(s.id, 'subsite.self_operated_account.delete', 'self_operated_account', String(removed.id))
           return { message: 'deleted' }
+        }
+      }
+
+      // ==================== R4: Self-Operated Models, Upstream Billing Probe & Rate Sync ====================
+      const selfAccTestMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/test$/)
+      if (method === 'POST' && selfAccTestMatch) {
+        if (s.status !== 'active') {
+          throw new PreviewError(403, '分站状态异常，无法执行操作', 'SUBSITE_INACTIVE')
+        }
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(selfAccTestMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        validateSubsiteAccountUrlsOutbound(
+          acc.credentials as Record<string, unknown> | undefined,
+          acc.extra as Record<string, unknown> | undefined,
+        )
+        return clone(acc)
+      }
+      const selfAccModelsMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/models$/)
+      if (method === 'GET' && selfAccModelsMatch) {
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(selfAccModelsMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        const ids = platformPreviewModels[acc.platform] ?? [`${acc.platform}-default`]
+        return ids.map((id) => ({ id, display_name: id, created_at: acc.created_at, type: 'model' }))
+      }
+      const selfAccSyncModelsMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/models\/sync-upstream$/)
+      if (method === 'POST' && selfAccSyncModelsMatch) {
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(selfAccSyncModelsMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        return { models: clone(platformPreviewModels[acc.platform] ?? [`${acc.platform}-default`]) }
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview') {
+        const rawBaseUrl = typeof body.base_url === 'string' ? body.base_url : ''
+        if (rawBaseUrl.trim()) assertSubsitePublicOutboundTarget(rawBaseUrl)
+        if (body.api_base_urls && typeof body.api_base_urls === 'object' && !Array.isArray(body.api_base_urls)) {
+          for (const val of Object.values(body.api_base_urls as Record<string, unknown>)) {
+            if (typeof val === 'string' && val.trim()) assertSubsitePublicOutboundTarget(val)
+          }
+        }
+        const platform = String(body.platform || 'anthropic').trim().toLowerCase()
+        return { models: clone(platformPreviewModels[platform] ?? [`${platform}-preview`]) }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates') {
+        const search = (query.get('search') || '').trim().slice(0, 100).toLowerCase()
+        const platform = (query.get('platform') || '').trim().toLowerCase()
+        const typeFilter = (query.get('type') || '').trim().toLowerCase()
+        const statusFilter = (query.get('status') || '').trim().toLowerCase()
+        const filtered = selfOperatedAccounts.filter((acc) => {
+          if (platform && acc.platform.toLowerCase() !== platform) return false
+          if (typeFilter && acc.type.toLowerCase() !== typeFilter) return false
+          if (statusFilter && acc.status.toLowerCase() !== statusFilter) return false
+          if (search && !acc.name.toLowerCase().includes(search)) return false
+          return true
+        })
+        const paged = paginate(filtered, query)
+        return {
+          items: paged.items.map((acc) => ({
+            account_id: acc.id,
+            snapshot: acc.extra?.upstream_billing_probe ? clone(acc.extra.upstream_billing_probe) : null,
+          })),
+          total: paged.total,
+          page: paged.page,
+          page_size: paged.page_size,
+        }
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-probe/batch') {
+        const ids = Array.isArray(body.account_ids) ? body.account_ids.map(Number) : []
+        const results: UpstreamBillingProbeResult[] = []
+        for (const id of ids) {
+          const acc = selfOperatedAccounts.find((a) => a.id === id)
+          if (!acc) continue
+          const nowIso = new Date().toISOString()
+          const nextIso = new Date(Date.now() + 600_000).toISOString()
+          const prev = acc.extra?.upstream_billing_probe
+          const snap = prev
+            ? { ...clone(prev), last_attempt_at: nowIso, next_probe_at: nextIso, received_at: nowIso }
+            : {
+                status: 'ok' as const,
+                received_at: nowIso,
+                fresh_until: nextIso,
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                synced_rate_multiplier: acc.rate_multiplier ?? 1,
+                upstream_kind: 'sub2api' as const,
+                data: {
+                  object: 'sub2api.key_billing' as const,
+                  schema_version: 1 as const,
+                  billing_scope: 'token' as const,
+                  group_rate_multiplier: acc.rate_multiplier ?? 1,
+                  resolved_rate_multiplier: acc.rate_multiplier ?? 1,
+                  peak_rate_enabled: false,
+                  effective_rate_multiplier: acc.rate_multiplier ?? 1,
+                  observed_at: nowIso,
+                },
+              }
+          acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: snap }
+          results.push({ account_id: acc.id, snapshot: clone(snap) })
+        }
+        return { results }
+      }
+      const selfAccProbeMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/accounts\/(\d+)\/upstream-billing-probe$/)
+      if (selfAccProbeMatch) {
+        const acc = selfOperatedAccounts.find((a) => a.id === Number(selfAccProbeMatch[1]))
+        if (!acc) throw new PreviewError(404, '自营账号不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        if (method === 'PUT') {
+          if (typeof body.enabled !== 'boolean') {
+            throw new PreviewError(400, 'Invalid request parameters', 'INVALID_REQUEST')
+          }
+          if (acc.type !== 'apikey') {
+            throw new PreviewError(400, '仅 API Key 账号支持上游账单探针', 'UPSTREAM_BILLING_PROBE_ACCOUNT_INVALID')
+          }
+          if (body.rate_sync_enabled === true && !body.enabled) {
+            throw new PreviewError(
+              400,
+              '开启倍率自动同步需要先开启上游账单探针',
+              'UPSTREAM_BILLING_RATE_SYNC_REQUIRES_PROBE',
+            )
+          }
+          const nextExtra = { ...(acc.extra ?? {}) }
+          nextExtra.upstream_billing_probe_enabled = body.enabled
+          if (!body.enabled) {
+            nextExtra.upstream_billing_rate_sync_enabled = false
+          } else if (typeof body.rate_sync_enabled === 'boolean') {
+            nextExtra.upstream_billing_rate_sync_enabled = body.rate_sync_enabled
+          }
+          acc.extra = nextExtra
+          acc.updated_at = new Date().toISOString()
+          return {
+            account_id: acc.id,
+            enabled: body.enabled,
+            ...(typeof body.rate_sync_enabled === 'boolean' ? { rate_sync_enabled: body.rate_sync_enabled } : {}),
+          }
+        }
+        if (method === 'POST') {
+          const nowIso = new Date().toISOString()
+          const nextIso = new Date(Date.now() + 600_000).toISOString()
+          const prev = acc.extra?.upstream_billing_probe
+          const confirmRateAnomaly = body.confirm_rate_anomaly === true
+          if (prev?.rate_sync_rejected_reason && confirmRateAnomaly) {
+            const overrideVal = prev.rate_sync_rejected_value ?? 1
+            acc.rate_multiplier = overrideVal
+            const snap = {
+              status: 'ok' as const,
+              received_at: nowIso,
+              fresh_until: nextIso,
+              last_attempt_at: nowIso,
+              next_probe_at: nextIso,
+              synced_rate_multiplier: overrideVal,
+              upstream_kind: 'sub2api' as const,
+              data: {
+                object: 'sub2api.key_billing' as const,
+                schema_version: 1 as const,
+                billing_scope: 'token' as const,
+                group_rate_multiplier: overrideVal,
+                resolved_rate_multiplier: overrideVal,
+                peak_rate_enabled: false,
+                effective_rate_multiplier: overrideVal,
+                observed_at: nowIso,
+              },
+            }
+            acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: snap }
+            acc.updated_at = nowIso
+            return { account_id: acc.id, snapshot: clone(snap) } satisfies UpstreamBillingProbeResult
+          }
+          const snap = prev
+            ? { ...clone(prev), last_attempt_at: nowIso, next_probe_at: nextIso, received_at: nowIso }
+            : {
+                status: 'ok' as const,
+                received_at: nowIso,
+                fresh_until: nextIso,
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                synced_rate_multiplier: acc.rate_multiplier ?? 1,
+                upstream_kind: 'sub2api' as const,
+                data: {
+                  object: 'sub2api.key_billing' as const,
+                  schema_version: 1 as const,
+                  billing_scope: 'token' as const,
+                  group_rate_multiplier: acc.rate_multiplier ?? 1,
+                  resolved_rate_multiplier: acc.rate_multiplier ?? 1,
+                  peak_rate_enabled: false,
+                  effective_rate_multiplier: acc.rate_multiplier ?? 1,
+                  observed_at: nowIso,
+                },
+              }
+          acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: snap }
+          return { account_id: acc.id, snapshot: clone(snap) } satisfies UpstreamBillingProbeResult
+        }
+      }
+
+      // ==================== R5: Self-Operated Channel Pricing & Monitor V2 ====================
+      if (method === 'GET' && path === '/api/v1/subsite-admin/self-operated/channels/model-pricing') {
+        const model = (query.get('model') || '').trim()
+        return clone(defaultModelPricingMap[model] ?? { found: false })
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/self-operated/channels/pricing/sync-models') {
+        const platform = (query.get('platform') || 'anthropic').trim().toLowerCase()
+        return { models: clone(platformPreviewModels[platform] ?? []) }
+      }
+      if (path === '/api/v1/subsite-admin/self-operated/channels') {
+        if (method === 'GET') {
+          const statusFilter = (query.get('status') || '').trim().toLowerCase()
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const filtered = selfOperatedChannels.filter((ch) => {
+            if (statusFilter && ch.status !== statusFilter) return false
+            if (search && !ch.name.toLowerCase().includes(search)) return false
+            return true
+          })
+          return clone({ items: filtered, total: filtered.length })
+        }
+        if (method === 'POST') {
+          const ownedGroupIds = new Set(selfOperatedGroups.map((g) => g.id))
+          const reqGroupIds = Array.isArray(body.group_ids) ? body.group_ids.map(Number) : []
+          if (reqGroupIds.some((gid) => !ownedGroupIds.has(gid))) {
+            throw new PreviewError(403, '仅允许绑定本分站自营分组', 'SELF_OPERATED_CHANNEL_GROUP_NOT_OWNED')
+          }
+          const usedGroupIds = new Set(selfOperatedChannels.flatMap((c) => c.group_ids || []))
+          if (reqGroupIds.some((gid) => usedGroupIds.has(gid))) {
+            throw new PreviewError(409, '分组已绑定到其他自营通道', 'SELF_OPERATED_CHANNEL_GROUP_CONFLICT')
+          }
+          const nowIso = new Date().toISOString()
+          const ch: Channel = {
+            id: nextId++,
+            name: String(body.name || '').trim() || `Self Channel #${nextId}`,
+            description: String(body.description || ''),
+            status: 'active',
+            billing_model_source: (String(body.billing_model_source || 'channel_mapped') as Channel['billing_model_source']),
+            restrict_models: Boolean(body.restrict_models),
+            group_ids: reqGroupIds,
+            model_pricing: Array.isArray(body.model_pricing) ? (clone(body.model_pricing) as Channel['model_pricing']) : [],
+            model_mapping: (body.model_mapping as Channel['model_mapping']) || {},
+            apply_pricing_to_account_stats: Boolean(body.apply_pricing_to_account_stats),
+            account_stats_pricing_rules: Array.isArray(body.account_stats_pricing_rules)
+              ? (clone(body.account_stats_pricing_rules) as Channel['account_stats_pricing_rules'])
+              : [],
+            created_at: nowIso,
+            updated_at: nowIso,
+          }
+          selfOperatedChannels.unshift(ch)
+          return clone(ch)
+        }
+      }
+      const selfChMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/channels\/(\d+)$/)
+      if (selfChMatch) {
+        const chId = Number(selfChMatch[1])
+        const idx = selfOperatedChannels.findIndex((c) => c.id === chId)
+        if (idx < 0) throw new PreviewError(404, '自营通道不存在', 'SELF_OPERATED_CHANNEL_NOT_FOUND')
+        if (method === 'GET') return clone(selfOperatedChannels[idx])
+        if (method === 'PUT') {
+          const ch = selfOperatedChannels[idx]
+          if (Array.isArray(body.group_ids)) {
+            const ownedGroupIds = new Set(selfOperatedGroups.map((g) => g.id))
+            const reqGroupIds = body.group_ids.map(Number)
+            if (reqGroupIds.some((gid) => !ownedGroupIds.has(gid))) {
+              throw new PreviewError(403, '仅允许绑定本分站自营分组', 'SELF_OPERATED_CHANNEL_GROUP_NOT_OWNED')
+            }
+            const usedGroupIds = new Set(
+              selfOperatedChannels.filter((c) => c.id !== chId).flatMap((c) => c.group_ids || []),
+            )
+            if (reqGroupIds.some((gid) => usedGroupIds.has(gid))) {
+              throw new PreviewError(409, '分组已绑定到其他自营通道', 'SELF_OPERATED_CHANNEL_GROUP_CONFLICT')
+            }
+            ch.group_ids = reqGroupIds
+          }
+          if (typeof body.name === 'string' && body.name.trim()) ch.name = body.name.trim()
+          if (typeof body.description === 'string') ch.description = body.description
+          if (body.status === 'active' || body.status === 'disabled') ch.status = body.status
+          if (typeof body.billing_model_source === 'string') {
+            ch.billing_model_source = body.billing_model_source as Channel['billing_model_source']
+          }
+          if (typeof body.restrict_models === 'boolean') ch.restrict_models = body.restrict_models
+          delete ch.features_config
+          if (Array.isArray(body.model_pricing)) {
+            ch.model_pricing = clone(body.model_pricing) as Channel['model_pricing']
+          }
+          if (body.model_mapping && typeof body.model_mapping === 'object') {
+            ch.model_mapping = clone(body.model_mapping) as Channel['model_mapping']
+          }
+          if (typeof body.apply_pricing_to_account_stats === 'boolean') {
+            ch.apply_pricing_to_account_stats = body.apply_pricing_to_account_stats
+          }
+          if (Array.isArray(body.account_stats_pricing_rules)) {
+            ch.account_stats_pricing_rules = clone(body.account_stats_pricing_rules) as Channel['account_stats_pricing_rules']
+          }
+          ch.updated_at = new Date().toISOString()
+          return clone(ch)
+        }
+        if (method === 'DELETE') {
+          selfOperatedChannels.splice(idx, 1)
+          return { message: 'deleted' }
+        }
+      }
+
+      if (path.startsWith('/api/v1/subsite-admin/self-operated/channel-monitor-v2/') && method === 'GET') {
+        const range = query.get('range') || '90m'
+        const rangeWindowMs =
+          range === '24h' ? DAY : range === '7d' ? 7 * DAY : range === '30d' ? 30 * DAY : 90 * 60_000
+        const bucketSeconds = range === '30d' ? 86400 : range === '7d' ? 3600 : range === '24h' ? 1800 : 300
+        const monitorCoverage = {
+          range,
+          requested_start: at(-rangeWindowMs),
+          requested_end: now.toISOString(),
+          coverage_start: at(-30 * DAY),
+          data_through: at(-45_000),
+          computed_at: now.toISOString(),
+          aggregation_lag_seconds: 45,
+          coverage_complete: true,
+          bucket_seconds: bucketSeconds,
+          bootstrap: null,
+        }
+        const emptyMetrics = {
+          request_count: 0,
+          success_requests: 0,
+          error_requests: 0,
+          token_count: 0,
+          error_rate: 0,
+          cache_rate: 0,
+          cache_rate_numerator: 0,
+          cache_rate_denominator: 0,
+          rpm: 0,
+          tpm: 0,
+          ttft: { sample_count: 0, p50_ms: null, p95_ms: null, p90_ms: null, avg_ms: null },
+          duration: { sample_count: 0, p50_ms: null, p95_ms: null, p90_ms: null, avg_ms: null },
+        }
+        const okMetrics = {
+          request_count: 420,
+          success_requests: 412,
+          error_requests: 8,
+          token_count: 1_604_400,
+          error_rate: 0.019,
+          cache_rate: 0.64,
+          cache_rate_numerator: 269,
+          cache_rate_denominator: 420,
+          rpm: 4.6,
+          tpm: 18400,
+          ttft: { sample_count: 420, p50_ms: 280, p95_ms: 610, p90_ms: 490, avg_ms: 315 },
+          duration: { sample_count: 420, p50_ms: 1420, p95_ms: 2840, p90_ms: 2150, avg_ms: 1610 },
+        }
+        const okHealth = {
+          overall: 'healthy' as const,
+          error_rate: 'healthy' as const,
+          ttft: 'healthy' as const,
+          cache: 'healthy' as const,
+          score: 96,
+          minimum_sample: 20,
+        }
+        const stepMs = bucketSeconds * 1000
+        const alignedEnd = Math.floor(now.getTime() / stepMs) * stepMs
+        const bucketTimes = Array.from({ length: 12 }, (_, idx) => {
+          const bucketStart = new Date(alignedEnd - (11 - idx) * stepMs).toISOString()
+          return {
+            bucket_start: bucketStart,
+            metrics: {
+              ...okMetrics,
+              request_count: 35,
+              success_requests: 34,
+              error_requests: 1,
+              token_count: 133_700,
+              cache_rate_numerator: 22,
+              cache_rate_denominator: 35,
+            },
+            health: okHealth,
+          }
+        })
+
+        const subsiteQualityArtworkMatch = path.match(
+          /^\/api\/v1\/subsite-admin\/self-operated\/channel-monitor-v2\/quality-events\/(\d+)\/artwork$/,
+        )
+        if (path.endsWith('/quality-events') || subsiteQualityArtworkMatch) {
+          const rawGroupId = (query.get('group_id') || '').trim()
+          const groupId = Number(rawGroupId)
+          if (!rawGroupId || !Number.isSafeInteger(groupId) || groupId <= 0) {
+            throw new PreviewError(400, 'invalid group_id')
+          }
+          const ownedGroup = selfOperatedGroups.find((g) => g.id === groupId)
+          if (!ownedGroup) {
+            throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+          }
+          const sampleEvents = [
+            {
+              id: 7001,
+              group_id: groupId,
+              model_id: ownedGroup.platform === 'openai' ? 'gpt-5' : 'claude-sonnet-4-6',
+              status: 'success' as const,
+              error_message: '',
+              created_at: at(-15 * 60_000),
+            },
+            {
+              id: 7002,
+              group_id: groupId,
+              model_id: ownedGroup.platform === 'openai' ? 'gpt-5' : 'claude-sonnet-4-6',
+              status: 'degraded' as const,
+              error_message: 'self-operated preview probe degraded',
+              created_at: at(-45 * 60_000),
+            },
+          ]
+          if (subsiteQualityArtworkMatch) {
+            const resultId = Number(subsiteQualityArtworkMatch[1])
+            if (!Number.isSafeInteger(resultId) || resultId <= 0) {
+              throw new PreviewError(400, 'invalid result id')
+            }
+            const found = sampleEvents.find((ev) => ev.id === resultId)
+            if (!found) {
+              throw new PreviewError(404, 'quality event not found')
+            }
+            return {
+              id: resultId,
+              group_id: groupId,
+              response_text: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><text x="8" y="24">${found.model_id}</text></svg>`,
+            }
+          }
+          const rawLimit = Number(query.get('limit') || 30)
+          const limit = Number.isFinite(rawLimit) && rawLimit > 0 && rawLimit <= 100 ? Math.trunc(rawLimit) : 30
+          return { group_id: groupId, events: sampleEvents.slice(0, limit) }
+        }
+
+        const reqPlatforms = query.getAll('platform').map((v) => v.trim().toLowerCase()).filter(Boolean)
+        const rawGroupIds = query.getAll('group_id').map((v) => v.trim()).filter(Boolean)
+        const reqGroupIds = rawGroupIds.map((raw) => {
+          const parsed = Number(raw)
+          if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+            throw new PreviewError(400, 'invalid group_id')
+          }
+          return parsed
+        })
+        const reqModels = query.getAll('model').map((v) => v.trim()).filter(Boolean)
+
+        const filteredGroups = selfOperatedGroups.filter(
+          (g) =>
+            (reqPlatforms.length === 0 || reqPlatforms.includes(g.platform.toLowerCase())) &&
+            (reqGroupIds.length === 0 || reqGroupIds.includes(g.id)),
+        )
+        const groupModels = [
+          { platform: 'anthropic', model: 'claude-sonnet-4-6' },
+          { platform: 'openai', model: 'gpt-5' },
+        ]
+        const filteredModelEntries = groupModels.filter(
+          (entry) =>
+            filteredGroups.some((g) => g.platform.toLowerCase() === entry.platform) &&
+            (reqModels.length === 0 || reqModels.includes(entry.model)),
+        )
+        const effectiveGroups =
+          reqModels.length === 0
+            ? filteredGroups
+            : filteredGroups.filter((g) => filteredModelEntries.some((m) => m.platform === g.platform.toLowerCase()))
+
+        if (selfOperatedGroups.length === 0) {
+          if (path.endsWith('/dimensions')) return { platforms: [], groups: [], models: [] }
+          if (path.endsWith('/snapshot')) {
+            return {
+              coverage: monitorCoverage,
+              config: { refresh_interval_seconds: 60 },
+              metrics: emptyMetrics,
+              health: { overall: 'unknown', error_rate: 'unknown', ttft: 'unknown' },
+              trend: [],
+            }
+          }
+          if (path.endsWith('/matrix')) {
+            return { coverage: monitorCoverage, group_by: query.get('group_by') || 'platform_group', items: [] }
+          }
+          return { coverage: monitorCoverage, items: [] }
+        }
+        if (path.endsWith('/dimensions')) {
+          const platforms = [...new Set(selfOperatedGroups.map((g) => g.platform))].map((p) => ({
+            value: p,
+            label: p,
+          }))
+          const groupsDim = selfOperatedGroups.map((g) => ({
+            id: g.id,
+            name: g.name,
+            platform: g.platform,
+          }))
+          const modelsDim = [
+            { value: 'claude-sonnet-4-6', label: 'claude-sonnet-4-6', platform: 'anthropic' },
+            { value: 'gpt-5', label: 'gpt-5', platform: 'openai' },
+          ].filter((m) => platforms.some((p) => p.value === m.platform))
+          return { platforms, groups: groupsDim, models: modelsDim }
+        }
+        if (path.endsWith('/snapshot')) {
+          if (effectiveGroups.length === 0) {
+            return {
+              coverage: monitorCoverage,
+              config: { refresh_interval_seconds: 60 },
+              metrics: emptyMetrics,
+              health: { overall: 'unknown', error_rate: 'unknown', ttft: 'unknown' },
+              trend: [],
+            }
+          }
+          return {
+            coverage: monitorCoverage,
+            config: { refresh_interval_seconds: 60 },
+            metrics: okMetrics,
+            health: okHealth,
+            trend: bucketTimes,
+          }
+        }
+        if (path.endsWith('/matrix')) {
+          return {
+            coverage: monitorCoverage,
+            group_by: query.get('group_by') || 'platform_group',
+            items: effectiveGroups.map((g) => ({
+              key: `${g.platform}:${g.id}`,
+              platform: g.platform,
+              group_id: g.id,
+              group_name: g.name,
+              metrics: okMetrics,
+              health: okHealth,
+              buckets: bucketTimes,
+            })),
+          }
+        }
+        if (path.endsWith('/models')) {
+          return {
+            coverage: monitorCoverage,
+            items: filteredModelEntries.map((entry) => ({
+              platform: entry.platform,
+              model: entry.model,
+              metrics: okMetrics,
+              health: okHealth,
+            })),
+          }
+        }
+        if (path.endsWith('/errors')) {
+          if (effectiveGroups.length === 0) {
+            return { coverage: monitorCoverage, items: [] }
+          }
+          const details = [
+            {
+              platform: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              status_code: 429,
+              upstream_status_code: 429,
+              message: 'self-operated preview rate limit',
+              count: 5,
+            },
+          ].filter(
+            (d) =>
+              effectiveGroups.some((g) => g.platform.toLowerCase() === d.platform) &&
+              (reqModels.length === 0 || reqModels.includes(d.model)),
+          )
+          return {
+            coverage: monitorCoverage,
+            items: details.length
+              ? [{ category: 'rate_or_capacity', count: 5, rate: 0.012, details }]
+              : [],
+          }
+        }
+        if (path.endsWith('/users')) {
+          if (effectiveGroups.length === 0) {
+            return { coverage: monitorCoverage, items: [] }
+          }
+          return {
+            coverage: monitorCoverage,
+            items: [
+              {
+                user_id: 910001,
+                rank: 1,
+                display_label: 'sub-user-1@example.test',
+                is_self: false,
+                can_drilldown: false,
+                metrics: okMetrics,
+              },
+            ],
+          }
         }
       }
 
@@ -2263,6 +4291,74 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           return clone(grp)
         }
       }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/self-operated/groups/batch') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const action = String(body.action || '').trim()
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const id of ids) {
+          const idx = selfOperatedGroups.findIndex((g) => g.id === id)
+          if (idx < 0) {
+            failedIds.push(id)
+            continue
+          }
+          if (action === 'delete') {
+            const [removed] = selfOperatedGroups.splice(idx, 1)
+            for (const acc of selfOperatedAccounts) {
+              acc.group_ids = (acc.group_ids || []).filter((gid) => gid !== removed.id)
+            }
+          } else {
+            const grp = selfOperatedGroups[idx]
+            if (action === 'enable') grp.status = 'active'
+            else if (action === 'disable') grp.status = 'disabled'
+            else if (action === 'funding_mode') {
+              grp.self_operated_funding_mode =
+                body.self_operated_funding_mode === 'balance_only' ? 'balance_only' : 'bonus_only'
+            }
+            grp.updated_at = new Date().toISOString()
+          }
+          successIds.push(id)
+        }
+        syncSelfOperatedGroupCounts()
+        recordAudit(s.id, 'subsite.self_operated_group.batch', 'self_operated_group', String(ids[0] ?? 0), { action, count: successIds.length })
+        return { total: ids.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
+      }
+      const selfGrpDupMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/groups\/(\d+)\/duplicate$/)
+      if (method === 'POST' && selfGrpDupMatch) {
+        const source = selfOperatedGroups.find((g) => g.id === Number(selfGrpDupMatch[1]))
+        if (!source) throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
+        const idempotencyKey = (headers['idempotency-key'] ?? headers['Idempotency-Key'] ?? '').trim()
+        const cacheKey = idempotencyKey ? `${source.id}:${idempotencyKey}` : ''
+        if (cacheKey) {
+          const cached = duplicateGroupIdempotency.get(cacheKey)
+          if (cached) return clone(cached)
+        }
+        const nowIso = new Date().toISOString()
+        const customName = typeof body.name === 'string' ? body.name.trim() : ''
+        const copyItem: SubsiteSelfOperatedGroup = {
+          ...clone(source),
+          id: nextId++,
+          name: customName || `${source.name} (Copy)`,
+          is_exclusive: false,
+          status: 'disabled',
+          account_count: 0,
+          active_account_count: 0,
+          created_at: nowIso,
+          updated_at: nowIso,
+        }
+        selfOperatedGroups.unshift(copyItem)
+        for (const acc of selfOperatedAccounts) {
+          if (Array.isArray(acc.group_ids) && acc.group_ids.includes(source.id)) {
+            acc.group_ids = [...acc.group_ids, copyItem.id]
+          }
+        }
+        syncSelfOperatedGroupCounts()
+        if (cacheKey) {
+          duplicateGroupIdempotency.set(cacheKey, clone(copyItem))
+        }
+        recordAudit(s.id, 'subsite.self_operated_group.duplicate', 'self_operated_group', String(copyItem.id), { source_id: source.id })
+        return clone(copyItem)
+      }
       const selfGrpStatusMatch = path.match(/^\/api\/v1\/subsite-admin\/self-operated\/groups\/(\d+)\/status$/)
       if (method === 'PATCH' && selfGrpStatusMatch) {
         const grp = selfOperatedGroups.find((g) => g.id === Number(selfGrpStatusMatch[1]))
@@ -2317,7 +4413,26 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const grpId = Number(selfGrpMatch[1])
         const idx = selfOperatedGroups.findIndex((g) => g.id === grpId)
         if (idx < 0) throw new PreviewError(404, '自营分组不存在', 'SUBSITE_SELF_OPERATED_ISOLATION')
-        if (method === 'GET') return clone(selfOperatedGroups[idx])
+        if (method === 'GET') {
+          const grp = selfOperatedGroups[idx]
+          const boundAccounts: SubsiteSelfOperatedGroupBoundAccount[] = selfOperatedAccounts
+            .filter((acc) => Array.isArray(acc.group_ids) && acc.group_ids.includes(grp.id))
+            .map((acc) => ({
+              account_id: acc.id,
+              name: acc.name,
+              platform: acc.platform,
+              type: acc.type,
+              status: acc.status,
+              schedulable: acc.schedulable,
+              priority: acc.priority,
+              rate_multiplier: acc.rate_multiplier ?? 1,
+            }))
+          return clone({
+            ...grp,
+            bound_accounts: boundAccounts,
+            account_groups: boundAccounts,
+          })
+        }
         if (method === 'PUT') {
           const grp = selfOperatedGroups[idx]
           if (typeof body.name === 'string' && body.name.trim()) grp.name = body.name.trim()
@@ -2397,6 +4512,22 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           })
           return { codes: createdCodes, count, value }
         }
+      }
+      if (method === 'POST' && path === '/api/v1/subsite-admin/bonus-redeem-codes/batch-revoke') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number) : []
+        const successIds: number[] = []
+        const failedIds: number[] = []
+        for (const id of ids) {
+          const item = bonusRedeemCodes.find((c) => c.id === id)
+          if (!item || item.status !== 'unused') {
+            failedIds.push(id)
+            continue
+          }
+          item.status = 'revoked'
+          successIds.push(id)
+        }
+        recordAudit(s.id, 'subsite.bonus_redeem_codes.batch_revoke', 'bonus_redeem_code', String(ids[0] ?? 0), { count: successIds.length })
+        return { total: ids.length, success_count: successIds.length, failed_count: failedIds.length, success_ids: successIds, failed_ids: failedIds } satisfies SubsiteBatchResult
       }
       const bonusRevokeMatch = path.match(/^\/api\/v1\/subsite-admin\/bonus-redeem-codes\/(\d+)\/revoke$/)
       if (method === 'POST' && bonusRevokeMatch) {
@@ -2954,6 +5085,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
 
   return {
     handle,
+    exportUsageCsv,
     getSelfApplyEnabled: () => selfApplyEnabled,
     getAffiliateEnabled: () => affiliateEnabled,
     getEffectiveAffiliateRate: () => (affiliateEnabled ? (affiliateRatePercent ?? affiliateBaselinePercent) : 0),

@@ -68,6 +68,14 @@ export interface RefundResult {
   subscription_days_deducted?: number
 }
 
+export interface RejectRefundResult {
+  order_id: number
+  restored_status: string
+  restored_refund_amount: number
+  rejected_at: string
+  reason: string
+}
+
 export interface AdminOrderDetail {
   order: PaymentOrder
   auditLogs: Array<{
@@ -141,6 +149,11 @@ export const adminPaymentAPI = {
   /** Process a refund */
   refundOrder(id: number, data: { amount: number; reason: string; deduct_balance?: boolean; force?: boolean }) {
     return apiClient.post<RefundResult>(`/admin/payment/orders/${id}/refund`, data)
+  },
+
+  /** Reject a pending refund request */
+  rejectRefund(id: number, data: { reason: string }) {
+    return apiClient.post<RejectRefundResult>(`/admin/payment/orders/${id}/refund/reject`, data)
   },
 
   /** Query and finalize a pending refund */

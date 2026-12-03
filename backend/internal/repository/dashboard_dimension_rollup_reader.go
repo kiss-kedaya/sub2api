@@ -731,7 +731,7 @@ func (r *usageLogRepository) populateGroupNames(ctx context.Context, values []us
 }
 
 func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
-	if filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil || filters.StartTime == nil || filters.EndTime == nil {
+	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil || filters.StartTime == nil || filters.EndTime == nil {
 		return nil, false, nil
 	}
 	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()

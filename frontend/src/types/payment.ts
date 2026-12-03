@@ -113,11 +113,16 @@ export interface PaymentOrder {
   paid_at?: string
   completed_at?: string
   refund_amount: number
+  settled_refund_amount?: number
+  refund_decision?: 'pending' | 'approved' | 'rejected' | ''
+  refund_rejected_at?: string | null
+  refund_reject_reason?: string | null
   refund_reason?: string
   refund_requested_at?: string
   refund_requested_by?: string
   refund_request_reason?: string
   plan_id?: number
+  subsite_id?: number | null
   provider_instance_id?: string
 }
 

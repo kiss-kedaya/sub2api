@@ -46,9 +46,9 @@ func (r *channelRepository) Create(ctx context.Context, channel *service.Channel
 			return err
 		}
 		err = tx.QueryRowContext(ctx,
-			`INSERT INTO channels (name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			`INSERT INTO channels (name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, subsite_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			 RETURNING id, created_at, updated_at`,
-			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats,
+			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.SubsiteID,
 		).Scan(&channel.ID, &channel.CreatedAt, &channel.UpdatedAt)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -83,21 +83,43 @@ func (r *channelRepository) Create(ctx context.Context, channel *service.Channel
 }
 
 func (r *channelRepository) GetByID(ctx context.Context, id int64) (*service.Channel, error) {
-	return r.getByIDWithMode(ctx, id, canParallelizeWave6SQLDB(r.db))
+	return r.getByIDWithScope(ctx, id, nil, false, canParallelizeWave6SQLDB(r.db))
 }
 
-func (r *channelRepository) getByIDWithMode(ctx context.Context, id int64, parallel bool) (*service.Channel, error) {
+func (r *channelRepository) GetByIDForScope(ctx context.Context, id int64, subsiteID *int64) (*service.Channel, error) {
+	return r.getByIDWithScope(ctx, id, subsiteID, true, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelRepository) getByIDWithScope(ctx context.Context, id int64, scopeSubsiteID *int64, filterByScope bool, parallel bool) (*service.Channel, error) {
 	ch := &service.Channel{}
 	var modelMappingJSON, featuresConfigJSON []byte
-	err := r.db.QueryRowContext(ctx,
-		`SELECT id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at
-		 FROM channels WHERE id = $1`, id,
-	).Scan(&ch.ID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt)
+	var subsiteID sql.NullInt64
+	query := `SELECT id, subsite_id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at
+		 FROM channels WHERE id = $1`
+	args := []any{id}
+	if filterByScope {
+		if scopeSubsiteID == nil {
+			query += ` AND subsite_id IS NULL`
+		} else {
+			query += ` AND subsite_id = $2`
+			args = append(args, *scopeSubsiteID)
+		}
+	}
+	err := r.db.QueryRowContext(ctx, query, args...).Scan(
+		&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status,
+		&modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels,
+		&ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats,
+		&ch.CreatedAt, &ch.UpdatedAt,
+	)
 	if err == sql.ErrNoRows {
 		return nil, service.ErrChannelNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get channel: %w", err)
+	}
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		ch.SubsiteID = &v
 	}
 	ch.ModelMapping = unmarshalModelMapping(modelMappingJSON)
 	ch.FeaturesConfig = unmarshalFeaturesConfig(featuresConfigJSON)
@@ -196,15 +218,48 @@ func (r *channelRepository) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (r *channelRepository) List(ctx context.Context, params pagination.PaginationParams, status, search string) ([]service.Channel, *pagination.PaginationResult, error) {
-	return r.listWithMode(ctx, params, status, search, canParallelizeWave6SQLDB(r.db))
+func (r *channelRepository) DeleteForScope(ctx context.Context, id int64, subsiteID *int64) error {
+	var (
+		result sql.Result
+		err    error
+	)
+	if subsiteID == nil {
+		result, err = r.db.ExecContext(ctx, `DELETE FROM channels WHERE id = $1 AND subsite_id IS NULL`, id)
+	} else {
+		result, err = r.db.ExecContext(ctx, `DELETE FROM channels WHERE id = $1 AND subsite_id = $2`, id, *subsiteID)
+	}
+	if err != nil {
+		return fmt.Errorf("delete channel: %w", err)
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return service.ErrChannelNotFound
+	}
+	return nil
 }
 
-func (r *channelRepository) listWithMode(ctx context.Context, params pagination.PaginationParams, status, search string, parallel bool) ([]service.Channel, *pagination.PaginationResult, error) {
+func (r *channelRepository) List(ctx context.Context, params pagination.PaginationParams, status, search string) ([]service.Channel, *pagination.PaginationResult, error) {
+	return r.listWithScope(ctx, false, nil, params, status, search, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelRepository) ListByScope(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, status, search string) ([]service.Channel, *pagination.PaginationResult, error) {
+	return r.listWithScope(ctx, true, subsiteID, params, status, search, canParallelizeWave6SQLDB(r.db))
+}
+
+func (r *channelRepository) listWithScope(ctx context.Context, filterByScope bool, scopeSubsiteID *int64, params pagination.PaginationParams, status, search string, parallel bool) ([]service.Channel, *pagination.PaginationResult, error) {
 	where := []string{"1=1"}
 	args := []any{}
 	argIdx := 1
 
+	if filterByScope {
+		if scopeSubsiteID == nil {
+			where = append(where, "c.subsite_id IS NULL")
+		} else {
+			where = append(where, fmt.Sprintf("c.subsite_id = $%d", argIdx))
+			args = append(args, *scopeSubsiteID)
+			argIdx++
+		}
+	}
 	if status != "" {
 		where = append(where, fmt.Sprintf("c.status = $%d", argIdx))
 		args = append(args, status)
@@ -229,7 +284,7 @@ func (r *channelRepository) listWithMode(ctx context.Context, params pagination.
 	countArgs := append([]any(nil), args...)
 
 	dataQuery := fmt.Sprintf(
-		`SELECT c.id, c.name, c.description, c.status, c.model_mapping, c.billing_model_source, c.restrict_models, c.features, c.features_config, c.apply_pricing_to_account_stats, c.created_at, c.updated_at
+		`SELECT c.id, c.subsite_id, c.name, c.description, c.status, c.model_mapping, c.billing_model_source, c.restrict_models, c.features, c.features_config, c.apply_pricing_to_account_stats, c.created_at, c.updated_at
 		 FROM channels c WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
 		whereClause, channelListOrderBy(params), argIdx, argIdx+1,
 	)
@@ -259,8 +314,13 @@ func (r *channelRepository) listWithMode(ctx context.Context, params pagination.
 			for rows.Next() {
 				var ch service.Channel
 				var modelMappingJSON, featuresConfigJSON []byte
-				if err := rows.Scan(&ch.ID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+				var subsiteID sql.NullInt64
+				if err := rows.Scan(&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
 					return fmt.Errorf("scan channel: %w", err)
+				}
+				if subsiteID.Valid {
+					v := subsiteID.Int64
+					ch.SubsiteID = &v
 				}
 				ch.ModelMapping = unmarshalModelMapping(modelMappingJSON)
 				ch.FeaturesConfig = unmarshalFeaturesConfig(featuresConfigJSON)
@@ -364,7 +424,7 @@ func (r *channelRepository) ListAll(ctx context.Context) ([]service.Channel, err
 
 func (r *channelRepository) listAllWithMode(ctx context.Context, parallel bool) ([]service.Channel, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at FROM channels ORDER BY id`,
+		`SELECT id, subsite_id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at FROM channels ORDER BY id`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query all channels: %w", err)
@@ -376,8 +436,13 @@ func (r *channelRepository) listAllWithMode(ctx context.Context, parallel bool) 
 	for rows.Next() {
 		var ch service.Channel
 		var modelMappingJSON, featuresConfigJSON []byte
-		if err := rows.Scan(&ch.ID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+		var subsiteID sql.NullInt64
+		if err := rows.Scan(&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan channel: %w", err)
+		}
+		if subsiteID.Valid {
+			v := subsiteID.Int64
+			ch.SubsiteID = &v
 		}
 		ch.ModelMapping = unmarshalModelMapping(modelMappingJSON)
 		ch.FeaturesConfig = unmarshalFeaturesConfig(featuresConfigJSON)
@@ -440,6 +505,39 @@ func (r *channelRepository) ExistsByNameExcluding(ctx context.Context, name stri
 	err := r.db.QueryRowContext(ctx,
 		`SELECT EXISTS(SELECT 1 FROM channels WHERE name = $1 AND id != $2)`, name, excludeID,
 	).Scan(&exists)
+	return exists, err
+}
+
+func (r *channelRepository) ExistsByNameInScope(ctx context.Context, subsiteID *int64, name string, excludeID int64) (bool, error) {
+	var (
+		exists bool
+		err    error
+	)
+	if subsiteID == nil {
+		if excludeID > 0 {
+			err = r.db.QueryRowContext(ctx,
+				`SELECT EXISTS(SELECT 1 FROM channels WHERE subsite_id IS NULL AND name = $1 AND id != $2)`,
+				name, excludeID,
+			).Scan(&exists)
+		} else {
+			err = r.db.QueryRowContext(ctx,
+				`SELECT EXISTS(SELECT 1 FROM channels WHERE subsite_id IS NULL AND name = $1)`,
+				name,
+			).Scan(&exists)
+		}
+		return exists, err
+	}
+	if excludeID > 0 {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM channels WHERE subsite_id = $1 AND name = $2 AND id != $3)`,
+			*subsiteID, name, excludeID,
+		).Scan(&exists)
+	} else {
+		err = r.db.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM channels WHERE subsite_id = $1 AND name = $2)`,
+			*subsiteID, name,
+		).Scan(&exists)
+	}
 	return exists, err
 }
 

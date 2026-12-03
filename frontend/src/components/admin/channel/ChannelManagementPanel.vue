@@ -1,0 +1,637 @@
+<template>
+  <div>
+    <TablePageLayout v-if="!embedded">
+      <template #actions>
+        <AdminPageHeader
+          :title="t('nav.channelPricing')"
+          :description="t('admin.channels.description')"
+        >
+          <template #actions>
+            <UButton
+              icon="i-lucide-plus"
+              :disabled="readOnly"
+              data-testid="channel-create-btn"
+              :label="t('admin.channels.createChannel', 'Create Channel')"
+              @click="openCreateDialog"
+            />
+          </template>
+        </AdminPageHeader>
+      </template>
+
+      <template #filters>
+        <PageToolbar>
+          <UInput
+            v-model="searchQuery"
+            icon="i-lucide-search"
+            type="text"
+            :placeholder="t('admin.channels.searchChannels', 'Search channels...')"
+            class="w-96 max-w-full sm:w-72"
+            @update:model-value="handleSearch"
+          />
+          <template #right>
+            <Select
+              v-model="filters.status"
+              :options="statusFilterOptions"
+              :placeholder="t('admin.channels.allStatus', 'All Status')"
+              class="w-40"
+              @change="loadChannels"
+            />
+            <UButton
+              icon="i-lucide-refresh-cw"
+              color="neutral"
+              variant="outline"
+              square
+              :disabled="loading"
+              :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
+              :title="t('common.refresh', 'Refresh')"
+              :aria-label="t('common.refresh', 'Refresh')"
+              @click="loadChannels"
+            />
+            <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
+              <UButton
+                :label="t('admin.channels.displayColumns')"
+                color="neutral"
+                variant="outline"
+                trailing-icon="i-lucide-settings-2"
+              />
+            </UDropdownMenu>
+          </template>
+        </PageToolbar>
+      </template>
+
+      <template #table>
+        <DataTable
+          :columns="columns"
+          :data="channels"
+          :loading="loading"
+          :server-side-sort="true"
+          default-sort-key="created_at"
+          default-sort-order="desc"
+          @sort="handleSort"
+        >
+          <template #cell-name="{ value }">
+            <span class="font-medium text-highlighted">{{ value }}</span>
+          </template>
+
+          <template #cell-description="{ value }">
+            <span class="text-sm text-muted">{{ value || '-' }}</span>
+          </template>
+
+          <template #cell-status="{ row }">
+            <USwitch
+              :model-value="row.status === 'active'"
+              :disabled="readOnly"
+              :aria-label="t('admin.channels.columns.status', 'Status')"
+              @update:model-value="toggleChannelStatus(row)"
+            />
+          </template>
+
+          <template #cell-group_count="{ row }">
+            <UBadge color="neutral" variant="subtle" class="tabular-nums">
+              {{ (row.group_ids || []).length }}
+              {{ t('admin.channels.groupsUnit', 'groups') }}
+            </UBadge>
+          </template>
+
+          <template #cell-pricing_count="{ row }">
+            <UBadge color="neutral" variant="subtle" class="tabular-nums">
+              {{ (row.model_pricing || []).length }}
+              {{ t('admin.channels.pricingUnit', 'pricing rules') }}
+            </UBadge>
+          </template>
+
+          <template #cell-created_at="{ value }">
+            <span class="text-sm tabular-nums text-muted">
+              {{ formatDate(value) }}
+            </span>
+          </template>
+
+          <template #cell-actions="{ row }">
+            <div class="flex items-center gap-0.5">
+              <AdminRowAction
+                :label="t('common.edit', 'Edit')"
+                icon="edit"
+                tone="primary"
+                :disabled="readOnly"
+                @click="openEditDialog(row)"
+              />
+              <AdminRowAction
+                :label="t('common.delete', 'Delete')"
+                icon="trash"
+                tone="danger"
+                :disabled="readOnly"
+                @click="handleDelete(row)"
+              />
+            </div>
+          </template>
+
+          <template #empty>
+            <EmptyState
+              :title="t('admin.channels.noChannelsYet', 'No Channels Yet')"
+              :description="t('admin.channels.createFirstChannel', 'Create your first channel to manage model pricing')"
+              :action-text="readOnly ? undefined : t('admin.channels.createChannel', 'Create Channel')"
+              @action="openCreateDialog"
+            />
+          </template>
+        </DataTable>
+      </template>
+
+      <template #pagination>
+        <Pagination
+          v-if="pagination.total > 0"
+          :page="pagination.page"
+          :total="pagination.total"
+          :page-size="pagination.page_size"
+          @update:page="handlePageChange"
+          @update:pageSize="handlePageSizeChange"
+        />
+      </template>
+    </TablePageLayout>
+
+    <div v-else class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <UInput
+          v-model="searchQuery"
+          icon="i-lucide-search"
+          type="text"
+          :placeholder="t('admin.channels.searchChannels', 'Search channels...')"
+          class="w-full sm:w-72"
+          @update:model-value="handleSearch"
+        />
+        <div class="flex flex-wrap items-center gap-2">
+          <Select
+            v-model="filters.status"
+            :options="statusFilterOptions"
+            :placeholder="t('admin.channels.allStatus', 'All Status')"
+            class="w-40"
+            @change="loadChannels"
+          />
+          <UButton
+            icon="i-lucide-refresh-cw"
+            color="neutral"
+            variant="outline"
+            square
+            :disabled="loading"
+            :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
+            :title="t('common.refresh', 'Refresh')"
+            :aria-label="t('common.refresh', 'Refresh')"
+            @click="loadChannels"
+          />
+          <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
+            <UButton
+              :label="t('admin.channels.displayColumns')"
+              color="neutral"
+              variant="outline"
+              trailing-icon="i-lucide-settings-2"
+            />
+          </UDropdownMenu>
+          <UButton
+            icon="i-lucide-plus"
+            :disabled="readOnly"
+            data-testid="channel-create-btn"
+            :label="t('admin.channels.createChannel', 'Create Channel')"
+            @click="openCreateDialog"
+          />
+        </div>
+      </div>
+
+      <DataTable
+        :columns="columns"
+        :data="channels"
+        :loading="loading"
+        :server-side-sort="true"
+        default-sort-key="created_at"
+        default-sort-order="desc"
+        @sort="handleSort"
+      >
+        <template #cell-name="{ value }">
+          <span class="font-medium text-highlighted">{{ value }}</span>
+        </template>
+
+        <template #cell-description="{ value }">
+          <span class="text-sm text-muted">{{ value || '-' }}</span>
+        </template>
+
+        <template #cell-status="{ row }">
+          <USwitch
+            :model-value="row.status === 'active'"
+            :disabled="readOnly"
+            :aria-label="t('admin.channels.columns.status', 'Status')"
+            @update:model-value="toggleChannelStatus(row)"
+          />
+        </template>
+
+        <template #cell-group_count="{ row }">
+          <UBadge color="neutral" variant="subtle" class="tabular-nums">
+            {{ (row.group_ids || []).length }}
+            {{ t('admin.channels.groupsUnit', 'groups') }}
+          </UBadge>
+        </template>
+
+        <template #cell-pricing_count="{ row }">
+          <UBadge color="neutral" variant="subtle" class="tabular-nums">
+            {{ (row.model_pricing || []).length }}
+            {{ t('admin.channels.pricingUnit', 'pricing rules') }}
+          </UBadge>
+        </template>
+
+        <template #cell-created_at="{ value }">
+          <span class="text-sm tabular-nums text-muted">
+            {{ formatDate(value) }}
+          </span>
+        </template>
+
+        <template #cell-actions="{ row }">
+          <div class="flex items-center gap-0.5">
+            <AdminRowAction
+              :label="t('common.edit', 'Edit')"
+              icon="edit"
+              tone="primary"
+              :disabled="readOnly"
+              @click="openEditDialog(row)"
+            />
+            <AdminRowAction
+              :label="t('common.delete', 'Delete')"
+              icon="trash"
+              tone="danger"
+              :disabled="readOnly"
+              @click="handleDelete(row)"
+            />
+          </div>
+        </template>
+
+        <template #empty>
+          <EmptyState
+            :title="t('admin.channels.noChannelsYet', 'No Channels Yet')"
+            :description="t('admin.channels.createFirstChannel', 'Create your first channel to manage model pricing')"
+            :action-text="readOnly ? undefined : t('admin.channels.createChannel', 'Create Channel')"
+            @action="openCreateDialog"
+          />
+        </template>
+      </DataTable>
+
+      <Pagination
+        v-if="pagination.total > 0"
+        :page="pagination.page"
+        :total="pagination.total"
+        :page-size="pagination.page_size"
+        @update:page="handlePageChange"
+        @update:pageSize="handlePageSizeChange"
+      />
+    </div>
+
+    <ChannelFormDialog
+      :show="showDialog"
+      :channel="editingChannel"
+      :adapter="adapter"
+      :groups="allGroups"
+      :groups-loading="groupsLoading"
+      :all-channels-for-conflict="allChannelsForConflict"
+      :web-search-global-enabled="webSearchGlobalEnabled"
+      :read-only="readOnly"
+      @close="closeDialog"
+      @saved="loadChannels"
+    />
+
+    <ConfirmDialog
+      :show="showDeleteDialog"
+      :title="t('admin.channels.deleteChannel', 'Delete Channel')"
+      :message="deleteConfirmMessage"
+      :confirm-text="t('common.delete', 'Delete')"
+      :cancel-text="t('common.cancel', 'Cancel')"
+      :danger="true"
+      @confirm="confirmDelete"
+      @cancel="showDeleteDialog = false"
+    />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
+import type { DropdownMenuItem } from '@nuxt/ui'
+import { useAppStore } from '@/stores/app'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { fetchPaginatedItems } from '@/utils/paginatedItems'
+import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import type { Channel } from '@/api/admin/channels'
+import type { Column } from '@/components/common/types'
+import TablePageLayout from '@/components/layout/TablePageLayout.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Select from '@/components/common/Select.vue'
+import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
+import PageToolbar from '@/components/layout/PageToolbar.vue'
+import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
+import ChannelFormDialog from '@/components/admin/channel/ChannelFormDialog.vue'
+import type { ChannelGroupOption, ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
+
+const props = withDefaults(defineProps<{
+  adapter: ChannelsAdapter
+  embedded?: boolean
+  readOnly?: boolean
+}>(), {
+  embedded: false,
+  readOnly: false,
+})
+
+const { t } = useI18n()
+const appStore = useAppStore()
+const route = useRoute()
+const router = useRouter()
+
+function formatAdapterError(error: unknown, fallback: string): string {
+  if (props.adapter.extractError) {
+    return props.adapter.extractError(error, fallback)
+  }
+  return extractApiErrorMessage(error, fallback)
+}
+
+const webSearchGlobalEnabled = ref(false)
+async function loadWebSearchGlobalState() {
+  if (!props.adapter.getWebSearchGlobalEnabled || props.adapter.allowPlatformFeatureToggles === false) {
+    webSearchGlobalEnabled.value = false
+    return
+  }
+  try {
+    webSearchGlobalEnabled.value = await props.adapter.getWebSearchGlobalEnabled()
+  } catch (err: unknown) {
+    console.warn('Failed to load web search global state:', err)
+    webSearchGlobalEnabled.value = false
+  }
+}
+
+const allColumns = computed<Column[]>(() => [
+  { key: 'name', label: t('admin.channels.columns.name', 'Name'), sortable: true },
+  { key: 'description', label: t('admin.channels.columns.description', 'Description'), sortable: false },
+  { key: 'status', label: t('admin.channels.columns.status', 'Status'), sortable: true },
+  { key: 'group_count', label: t('admin.channels.columns.groups', 'Groups'), sortable: false },
+  { key: 'pricing_count', label: t('admin.channels.columns.pricing', 'Pricing'), sortable: false },
+  { key: 'created_at', label: t('admin.channels.columns.createdAt', 'Created'), sortable: true },
+  { key: 'actions', label: t('admin.channels.columns.actions', 'Actions'), sortable: false },
+])
+
+const ALWAYS_VISIBLE_COLUMNS = new Set(['name', 'actions'])
+const hiddenColumnsStorageKey = computed(() => props.adapter.hiddenColumnsStorageKey || 'channel-hidden-columns')
+
+function loadHiddenColumns(): string[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(hiddenColumnsStorageKey.value) || '[]')
+    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const hiddenColumns = ref<string[]>(loadHiddenColumns())
+
+function setColumnVisible(key: string, visible: boolean) {
+  hiddenColumns.value = visible
+    ? hiddenColumns.value.filter(k => k !== key)
+    : [...new Set([...hiddenColumns.value, key])]
+  try {
+    localStorage.setItem(hiddenColumnsStorageKey.value, JSON.stringify(hiddenColumns.value))
+  } catch {
+    // Storage may be unavailable (private mode); the choice still applies for this session.
+  }
+}
+
+const columns = computed<Column[]>(() =>
+  allColumns.value.filter(col => ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.value.includes(col.key)),
+)
+
+const columnMenuItems = computed<DropdownMenuItem[]>(() =>
+  allColumns.value
+    .filter(col => !ALWAYS_VISIBLE_COLUMNS.has(col.key))
+    .map(col => ({
+      label: col.label,
+      type: 'checkbox' as const,
+      checked: !hiddenColumns.value.includes(col.key),
+      onUpdateChecked: (checked: boolean) => setColumnVisible(col.key, checked),
+      onSelect: (e: Event) => e.preventDefault(),
+    })),
+)
+
+const statusFilterOptions = computed(() => [
+  { value: '', label: t('admin.channels.allStatus', 'All Status'), icon: 'i-lucide-layers' },
+  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+])
+
+const channels = ref<Channel[]>([])
+const loading = ref(false)
+const searchQuery = ref('')
+const filters = reactive({ status: '' })
+const pagination = reactive({
+  page: 1,
+  page_size: getPersistedPageSize(),
+  total: 0,
+})
+const sortState = reactive({
+  sort_by: 'created_at',
+  sort_order: 'desc' as 'asc' | 'desc',
+})
+
+const showDialog = ref(false)
+const editingChannel = ref<Channel | null>(null)
+const showDeleteDialog = ref(false)
+const deletingChannel = ref<Channel | null>(null)
+
+const allGroups = ref<ChannelGroupOption[]>([])
+const groupsLoading = ref(false)
+const allChannelsForConflict = ref<Channel[]>([])
+
+let abortController: AbortController | null = null
+
+function formatDate(value: string): string {
+  if (!value) return '-'
+  return new Date(value).toLocaleDateString()
+}
+
+const deleteConfirmMessage = computed(() => {
+  const name = deletingChannel.value?.name || ''
+  return t(
+    'admin.channels.deleteConfirm',
+    { name },
+    `Are you sure you want to delete channel "${name}"? This action cannot be undone.`,
+  )
+})
+
+async function loadChannels() {
+  if (abortController) abortController.abort()
+  const ctrl = new AbortController()
+  abortController = ctrl
+  loading.value = true
+
+  try {
+    const response = await props.adapter.listChannels(pagination.page, pagination.page_size, {
+      status: filters.status || undefined,
+      search: searchQuery.value || undefined,
+      sort_by: sortState.sort_by,
+      sort_order: sortState.sort_order,
+    }, { signal: ctrl.signal })
+
+    if (ctrl.signal.aborted || abortController !== ctrl) return
+    channels.value = response.items || []
+    pagination.total = response.total
+  } catch (error: unknown) {
+    const e = error as { name?: string; code?: string }
+    if (e?.name === 'AbortError' || e?.code === 'ERR_CANCELED') return
+    appStore.showError(formatAdapterError(error, t('admin.channels.loadError', 'Failed to load channels')))
+  } finally {
+    if (abortController === ctrl) {
+      loading.value = false
+      abortController = null
+    }
+  }
+}
+
+async function loadGroups() {
+  groupsLoading.value = true
+  try {
+    allGroups.value = await props.adapter.listGroups()
+  } catch (error) {
+    console.error('Error loading groups:', error)
+  } finally {
+    groupsLoading.value = false
+  }
+}
+
+async function loadAllChannelsForConflict() {
+  try {
+    allChannelsForConflict.value = await fetchPaginatedItems(
+      (page, size) => props.adapter.listChannels(page, size),
+      1000,
+      1000,
+    )
+  } catch {
+    allChannelsForConflict.value = channels.value
+  }
+}
+
+let searchTimeout: ReturnType<typeof setTimeout>
+function handleSearch() {
+  clearTimeout(searchTimeout)
+  searchTimeout = setTimeout(() => {
+    pagination.page = 1
+    void loadChannels()
+  }, 300)
+}
+
+function handlePageChange(page: number) {
+  pagination.page = page
+  void loadChannels()
+}
+
+function handlePageSizeChange(pageSize: number) {
+  pagination.page_size = pageSize
+  pagination.page = 1
+  void loadChannels()
+}
+
+function handleSort(key: string, order: 'asc' | 'desc') {
+  sortState.sort_by = key
+  sortState.sort_order = order
+  pagination.page = 1
+  void loadChannels()
+}
+
+async function openCreateDialog() {
+  if (props.readOnly) return
+  editingChannel.value = null
+  await Promise.all([loadGroups(), loadAllChannelsForConflict()])
+  showDialog.value = true
+}
+
+async function openEditDialog(channel: Channel) {
+  if (props.readOnly) return
+  editingChannel.value = channel
+  await Promise.all([loadGroups(), loadAllChannelsForConflict()])
+  showDialog.value = true
+}
+
+function closeDialog() {
+  showDialog.value = false
+  editingChannel.value = null
+}
+
+const parseChannelQueryId = (value: unknown): number | null => {
+  const raw = Array.isArray(value) ? value[0] : value
+  const id = Number(raw)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+async function consumeChannelEditQuery() {
+  if (!props.adapter.handleRouteDeepLink || !route) return
+  const id = parseChannelQueryId(route.query.channel)
+  if (!id) return
+  const query = { ...route.query }
+  delete query.channel
+  void router?.replace({ path: route.path, query })
+  try {
+    const known =
+      channels.value.find(item => item.id === id) ||
+      allChannelsForConflict.value.find(item => item.id === id)
+    const channel = known || (await props.adapter.getChannelById(id))
+    await openEditDialog(channel)
+  } catch (error) {
+    appStore.showError(formatAdapterError(error, t('admin.channels.loadError', 'Failed to load channels')))
+  }
+}
+
+watch(() => route?.query?.channel, () => { void consumeChannelEditQuery() }, { immediate: true })
+
+async function toggleChannelStatus(channel: Channel) {
+  if (props.readOnly) return
+  const newStatus = channel.status === 'active' ? 'disabled' : 'active'
+  try {
+    await props.adapter.updateChannel(channel.id, { status: newStatus })
+    if (filters.status && filters.status !== newStatus) {
+      await loadChannels()
+    } else {
+      channel.status = newStatus
+    }
+  } catch (error) {
+    appStore.showError(formatAdapterError(error, t('admin.channels.updateError', 'Failed to update channel')))
+    console.error('Error toggling channel status:', error)
+  }
+}
+
+function handleDelete(channel: Channel) {
+  if (props.readOnly) return
+  deletingChannel.value = channel
+  showDeleteDialog.value = true
+}
+
+async function confirmDelete() {
+  if (!deletingChannel.value || props.readOnly) return
+  try {
+    await props.adapter.deleteChannel(deletingChannel.value.id)
+    appStore.showSuccess(t('admin.channels.deleteSuccess', 'Channel deleted'))
+    showDeleteDialog.value = false
+    deletingChannel.value = null
+    await loadChannels()
+  } catch (error: unknown) {
+    appStore.showError(formatAdapterError(error, t('admin.channels.deleteError', 'Failed to delete channel')))
+  }
+}
+
+onMounted(() => {
+  void loadChannels()
+  void loadGroups()
+  void loadWebSearchGlobalState()
+})
+
+onUnmounted(() => {
+  clearTimeout(searchTimeout)
+  abortController?.abort()
+})
+
+defineExpose({
+  refresh: loadChannels,
+  loadChannels,
+})
+</script>

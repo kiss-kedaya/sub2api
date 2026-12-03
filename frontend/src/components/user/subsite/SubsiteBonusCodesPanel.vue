@@ -87,12 +87,34 @@
         </div>
       </div>
 
+      <div class="px-4 pt-3 sm:px-5">
+        <SubsiteBatchBar
+          v-if="!readOnly"
+          :count="codeSelection.selectedCount.value"
+          @clear="codeSelection.clear"
+        >
+          <UButton
+            size="xs"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-ban"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.batch.revoke')"
+            data-testid="bonus-codes-batch-revoke-btn"
+            @click="batchRevokeConfirmOpen = true"
+          />
+        </SubsiteBatchBar>
+      </div>
+
       <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="columns"
           :data="codes"
           :loading="loading"
+          :selectable="!readOnly"
+          :selected-keys="codeSelection.selectedIds.value"
           row-key="id"
+          @update:selected-keys="(keys) => codeSelection.setSelectedIds(keys.map(Number))"
         >
           <template #cell-code="{ row }">
             <div class="flex items-center gap-2">
@@ -127,7 +149,19 @@
 
           <template #cell-used_by="{ row }">
             <div v-if="row.used_by_email || row.used_by" class="text-xs">
-              <div class="text-highlighted">{{ row.used_by_email || `#${row.used_by}` }}</div>
+              <div class="flex items-center gap-1 text-highlighted">
+                <span>{{ row.used_by_email || `#${row.used_by}` }}</span>
+                <button
+                  v-if="row.used_by_email"
+                  type="button"
+                  class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                  :title="t('subsiteAdmin.copy.email')"
+                  :data-testid="`copy-bonus-code-used-by-${row.id}`"
+                  @click.stop="copyValue(row.used_by_email)"
+                >
+                  <Icon name="copy" size="xs" />
+                </button>
+              </div>
               <div v-if="row.used_at" class="text-muted tabular-nums">{{ formatSubsiteDateTime(row.used_at) }}</div>
             </div>
             <span v-else class="text-xs text-muted">—</span>
@@ -257,6 +291,17 @@
       @cancel="pendingRevoke = null"
       @confirm="confirmRevoke"
     />
+
+    <ConfirmDialog
+      :show="batchRevokeConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmRevokeTitle')"
+      :message="t('subsiteAdmin.batch.confirmRevokeMessage', { count: codeSelection.selectedCount.value })"
+      :confirm-text="t('subsiteAdmin.batch.revoke')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @cancel="batchRevokeConfirmOpen = false"
+      @confirm="confirmBatchRevoke"
+    />
   </div>
 </template>
 
@@ -270,10 +315,14 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
+import SubsiteBatchBar from './SubsiteBatchBar.vue'
 import type { Column } from '@/components/common/types'
 import { useClipboard } from '@/composables/useClipboard'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage, formatSubsiteDateTime, formatSubsiteUsd, type UiBadgeColor } from '@/utils/subsiteFormat'
 import { subsiteAdminAPI, type SubsiteBonusRedeemCode } from '@/api/subsiteAdmin'
 
@@ -294,6 +343,12 @@ const codes = ref<SubsiteBonusRedeemCode[]>([])
 const total = ref(0)
 const lastIssuedCodes = ref<string[]>([])
 const pendingRevoke = ref<SubsiteBonusRedeemCode | null>(null)
+const batchRevokeConfirmOpen = ref(false)
+const batchRunning = ref(false)
+const codeSelection = useTableSelection({
+  rows: codes,
+  getId: (row) => row.id,
+})
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
 const query = reactive({
@@ -447,6 +502,30 @@ async function confirmRevoke() {
 function copySingleCode(code: string) {
   if (!code) return
   void copyToClipboard(code)
+}
+
+function copyValue(value: string) {
+  if (!value) return
+  void copyToClipboard(value, t('subsiteAdmin.copy.copied'))
+}
+
+async function confirmBatchRevoke() {
+  batchRevokeConfirmOpen.value = false
+  if (props.readOnly || codeSelection.selectedCount.value === 0) return
+  batchRunning.value = true
+  try {
+    const res = await subsiteAdminAPI.batchRevokeBonusRedeemCodes(codeSelection.selectedIds.value)
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) {
+      codeSelection.removeMany(res.success_ids)
+    }
+    await loadCodes()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunning.value = false
+  }
 }
 
 function copyAllIssuedCodes() {

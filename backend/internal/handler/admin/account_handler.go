@@ -1067,6 +1067,11 @@ func buildAccountsListETag[T any](
 	return "\"" + hex.EncodeToString(sum[:]) + "\""
 }
 
+// IfNoneMatchMatched checks whether an ETag matches a comma-separated If-None-Match header.
+func IfNoneMatchMatched(ifNoneMatch, etag string) bool {
+	return ifNoneMatchMatched(ifNoneMatch, etag)
+}
+
 func ifNoneMatchMatched(ifNoneMatch, etag string) bool {
 	if etag == "" || ifNoneMatch == "" {
 		return false
@@ -3031,6 +3036,12 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 }
 
 func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service.Account) {
+	RespondAvailableModels(c, h.accountTestService, account)
+}
+
+// RespondAvailableModels writes the available models list for an account, shared
+// between main-admin and subsite self-operated console handlers.
+func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountTestService, account *service.Account) {
 	// TypeSafe accounts serve only the native System One model.
 	if account.IsTypeSafe() {
 		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
@@ -3041,8 +3052,8 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 	if account.IsOpenAI() {
 		// Prefer the shared, account-keyed upstream catalog. If discovery fails,
 		// retain the legacy local catalog below so the test dialog remains usable.
-		if h.accountTestService != nil {
-			if models, fetchErr := h.accountTestService.FetchOpenAIAccountModels(c.Request.Context(), account); fetchErr == nil {
+		if accountTestService != nil {
+			if models, fetchErr := accountTestService.FetchOpenAIAccountModels(c.Request.Context(), account); fetchErr == nil {
 				response.Success(c, models)
 				return
 			}

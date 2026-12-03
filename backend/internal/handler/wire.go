@@ -250,6 +250,35 @@ func ProvideAdminGroupHandler(
 	return h
 }
 
+// ProvideSubsiteAdminHandler creates SubsiteAdminHandler and attaches UsageService
+// without changing the 1-arg NewSubsiteAdminHandler constructor signature.
+func ProvideSubsiteAdminHandler(
+	consoleSvc *service.SubsiteConsoleService,
+	usageSvc *service.UsageService,
+) *SubsiteAdminHandler {
+	h := NewSubsiteAdminHandler(consoleSvc)
+	h.SetUsageService(usageSvc)
+	return h
+}
+
+// ProvideSubsiteAdminHandlerWithDeps wires all M1/M2 SubsiteAdminHandler
+// dependencies via Set* methods while preserving existing signatures for tests.
+func ProvideSubsiteAdminHandlerWithDeps(
+	consoleSvc *service.SubsiteConsoleService,
+	usageSvc *service.UsageService,
+	channelSvc *service.ChannelService,
+	billingSvc *service.BillingService,
+	pricingSvc *service.PricingService,
+	channelMonitorV2Svc *service.ChannelMonitorV2Service,
+	settingSvc *service.SettingService,
+) *SubsiteAdminHandler {
+	h := NewSubsiteAdminHandler(consoleSvc)
+	h.SetUsageService(usageSvc)
+	h.SetChannelDeps(channelSvc, billingSvc, pricingSvc)
+	h.SetChannelMonitorV2Deps(channelMonitorV2Svc, settingSvc)
+	return h
+}
+
 // ProvideHandlers creates the Handlers struct
 func ProvideHandlers(
 	authHandler *AuthHandler,
@@ -512,7 +541,7 @@ var ProviderSet = wire.NewSet(
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
 	ProvideSubsiteHandler,
-	NewSubsiteAdminHandler,
+	ProvideSubsiteAdminHandlerWithDeps,
 	ProvideTeamHandler,
 	ProvideTeamAPIKeyHandler,
 

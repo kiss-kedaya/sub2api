@@ -1,0 +1,1465 @@
+<template>
+  <BaseDialog
+    :show="show"
+    :title="channel ? t('admin.channels.editChannel', 'Edit Channel') : t('admin.channels.createChannel', 'Create Channel')"
+    width="extra-wide"
+    @close="closeDialog"
+  >
+    <div class="channel-dialog-body">
+      <!-- Tab bar: basic settings + one tab per enabled platform -->
+      <UTabs
+        :items="dialogTabs"
+        :model-value="activeTab"
+        :content="false"
+        variant="link"
+        size="sm"
+        class="shrink-0"
+        :ui="{ list: 'overflow-x-auto' }"
+        @update:model-value="activeTab = String($event)"
+      >
+        <template #leading="{ item }">
+          <PlatformIcon v-if="item.platform" :platform="item.platform" size="xs" />
+        </template>
+      </UTabs>
+
+      <!-- Tab Content -->
+      <UForm id="channel-form" class="flex-1 overflow-y-auto pt-5" novalidate @submit="handleSubmit">
+        <!-- Basic Settings Tab -->
+        <div v-show="activeTab === 'basic'" class="space-y-5">
+          <UFormField :label="t('admin.channels.form.name', 'Name')" required>
+            <UInput
+              ref="nameInputRef"
+              v-model="form.name"
+              type="text"
+              class="w-full"
+              :placeholder="t('admin.channels.form.namePlaceholder', 'Enter channel name')"
+            />
+          </UFormField>
+
+          <UFormField :label="t('admin.channels.form.description', 'Description')">
+            <UTextarea
+              v-model="form.description"
+              :rows="2"
+              autoresize
+              class="w-full"
+              :placeholder="t('admin.channels.form.descriptionPlaceholder', 'Optional description')"
+            />
+          </UFormField>
+
+          <UFormField v-if="channel" :label="t('admin.channels.form.status', 'Status')">
+            <Select v-model="form.status" :options="statusEditOptions" />
+          </UFormField>
+
+          <UCheckbox
+            v-model="form.restrict_models"
+            :label="t('admin.channels.form.restrictModels', 'Restrict Models')"
+            :description="t('admin.channels.form.restrictModelsHint', 'When enabled, only models in the pricing list are allowed. Others will be rejected.')"
+            :ui="{ description: 'text-xs' }"
+          />
+
+          <UCheckbox
+            v-if="allowPlatformFeatureToggles"
+            v-model="form.expose_response_model"
+            data-testid="channel-expose-response-model"
+            :label="t('admin.channels.form.exposeResponseModel', 'Show Actual Model to Users')"
+            :description="t('admin.channels.form.exposeResponseModelHint')"
+            :ui="{ description: 'text-xs' }"
+          />
+
+          <UFormField
+            :label="t('admin.channels.form.billingModelSource', 'Billing Basis')"
+            :description="t('admin.channels.form.billingModelSourceHint', 'Controls which model name is used for pricing lookup')"
+            :ui="{ description: 'text-xs' }"
+          >
+            <Select v-model="form.billing_model_source" :options="billingModelSourceOptions" />
+          </UFormField>
+
+          <UFormField :label="t('admin.channels.form.platformConfig')">
+            <div class="flex flex-wrap gap-x-5 gap-y-2.5 pt-1">
+              <UCheckbox
+                v-for="p in platformOrder"
+                :key="p"
+                :model-value="activePlatforms.includes(p)"
+                @update:model-value="togglePlatform(p)"
+              >
+                <template #label>
+                  <span class="inline-flex items-center gap-1.5">
+                    <PlatformIcon :platform="p" size="xs" />
+                    {{ t('admin.groups.platforms.' + p, p) }}
+                  </span>
+                </template>
+              </UCheckbox>
+            </div>
+          </UFormField>
+
+          <template v-if="allowAccountStatsRules">
+            <USeparator />
+
+            <!-- Apply Pricing to Account Stats (toggle only in basic settings) -->
+            <UFormField
+              :label="t('admin.channels.form.applyPricingToAccountStats')"
+              :description="t('admin.channels.form.applyPricingToAccountStatsDesc')"
+              orientation="horizontal"
+              :ui="toggleFieldUi"
+            >
+              <USwitch v-model="form.apply_pricing_to_account_stats" />
+            </UFormField>
+          </template>
+        </div>
+
+        <!-- Platform Tab Content -->
+        <div
+          v-for="(section, sIdx) in form.platforms"
+          :key="'tab-' + section.platform"
+          v-show="section.enabled && activeTab === section.platform"
+          class="space-y-4"
+        >
+          <!-- Groups -->
+          <UFormField
+            :label="t('admin.channels.form.groups', 'Associated Groups')"
+            :hint="section.group_ids.length > 0 ? t('admin.channels.form.selectedCount', { count: section.group_ids.length }) : undefined"
+            required
+          >
+            <div class="max-h-40 overflow-auto rounded-md bg-elevated/50 p-2.5 ring ring-inset ring-default">
+              <p v-if="groupsLoading" class="py-1 text-center text-xs text-muted">
+                {{ t('common.loading', 'Loading...') }}
+              </p>
+              <p v-else-if="getGroupsForPlatform(section.platform).length === 0" class="py-1 text-center text-xs text-muted">
+                {{ t('admin.channels.form.noGroupsAvailable', 'No groups available') }}
+              </p>
+              <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
+                <UCheckbox
+                  v-for="group in getGroupsForPlatform(section.platform)"
+                  :key="group.id"
+                  size="sm"
+                  :model-value="section.group_ids.includes(group.id)"
+                  :disabled="isGroupInOtherChannel(group.id, section.platform)"
+                  @update:model-value="toggleGroupInSection(sIdx, group.id)"
+                >
+                  <template #label>
+                    <span class="inline-flex items-center gap-1.5">
+                      <span class="font-medium">{{ group.name }}</span>
+                      <UBadge :label="`${group.rate_multiplier}x`" color="neutral" variant="subtle" size="sm" />
+                      <span class="text-xs text-dimmed">{{ group.account_count || 0 }}</span>
+                      <span
+                        v-if="isGroupInOtherChannel(group.id, section.platform)"
+                        class="text-xs text-dimmed"
+                      >{{ getGroupInOtherChannelLabel(group.id) }}</span>
+                    </span>
+                  </template>
+                </UCheckbox>
+              </div>
+            </div>
+          </UFormField>
+
+          <template v-if="allowPlatformFeatureToggles">
+            <!-- Web Search Emulation (Anthropic only, hidden when global disabled) -->
+            <UFormField
+              v-if="section.platform === 'anthropic' && webSearchGlobalEnabled"
+              :label="t('admin.channels.form.webSearchEmulation')"
+              :description="t('admin.channels.form.webSearchEmulationHint')"
+              orientation="horizontal"
+              :ui="{ ...toggleFieldUi, description: 'text-xs text-error' }"
+            >
+              <USwitch v-model="section.web_search_emulation" />
+            </UFormField>
+
+            <!-- Codex Image Generation Bridge (OpenAI only) -->
+            <UFormField
+              v-if="section.platform === 'openai'"
+              :label="t('admin.channels.form.codexImageGenerationBridge')"
+              :description="t('admin.channels.form.codexImageGenerationBridgeHint')"
+              orientation="horizontal"
+              :ui="{ ...toggleFieldUi, description: 'text-xs text-warning' }"
+            >
+              <USwitch v-model="section.codex_image_generation_bridge" />
+            </UFormField>
+
+            <!-- Bedrock CC Compatibility (Anthropic only) -->
+            <UFormField
+              v-if="section.platform === 'anthropic'"
+              :label="t('admin.channels.form.bedrockCCCompat')"
+              :description="t('admin.channels.form.bedrockCCCompatHint')"
+              orientation="horizontal"
+              :ui="{ ...toggleFieldUi, description: 'text-xs text-warning' }"
+            >
+              <USwitch v-model="section.bedrock_cc_compat" />
+            </UFormField>
+          </template>
+
+          <USeparator />
+
+          <!-- Model Mapping -->
+          <section class="space-y-2">
+            <div class="flex items-center justify-between">
+              <h4 class="text-sm font-medium text-highlighted">{{ t('admin.channels.form.modelMapping', 'Model Mapping') }}</h4>
+              <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addMappingEntry(sIdx)" />
+            </div>
+            <p v-if="Object.keys(section.model_mapping).length === 0" class="text-xs text-muted">
+              {{ t('admin.channels.form.noMappingRules', 'No mapping rules. Click "Add" to create one.') }}
+            </p>
+            <div v-else class="space-y-2">
+              <div
+                v-for="(_, srcModel) in section.model_mapping"
+                :key="srcModel"
+                class="flex items-center gap-2"
+              >
+                <UInput
+                  :model-value="srcModel"
+                  type="text"
+                  size="sm"
+                  class="flex-1"
+                  :placeholder="t('admin.channels.form.mappingSource', 'Source model')"
+                  @change="renameMappingKey(sIdx, srcModel, ($event.target as HTMLInputElement).value)"
+                />
+                <UIcon name="i-lucide-arrow-right" class="size-4 shrink-0 text-dimmed" />
+                <UInput
+                  :model-value="section.model_mapping[srcModel]"
+                  type="text"
+                  size="sm"
+                  class="flex-1"
+                  :placeholder="t('admin.channels.form.mappingTarget', 'Target model')"
+                  @input="section.model_mapping[srcModel] = ($event.target as HTMLInputElement).value"
+                />
+                <UButton
+                  icon="i-lucide-trash-2"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :aria-label="t('common.delete', 'Delete')"
+                  :title="t('common.delete', 'Delete')"
+                  @click="removeMappingEntry(sIdx, srcModel)"
+                />
+              </div>
+            </div>
+          </section>
+
+          <!-- Model Pricing -->
+          <section class="space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <h4 class="text-sm font-medium text-highlighted">{{ t('admin.channels.form.modelPricing', 'Model Pricing') }}</h4>
+              <div class="flex items-center gap-1">
+                <UButton
+                  icon="i-lucide-refresh-cw"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :loading="syncingPlatform === section.platform"
+                  :disabled="syncingPlatform === section.platform"
+                  :label="syncingPlatform === section.platform ? t('admin.channels.form.syncingModels') : t('admin.channels.form.syncLatestModels')"
+                  @click="syncLatestModels(sIdx)"
+                />
+                <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addPricingEntry(sIdx)" />
+              </div>
+            </div>
+            <p v-if="section.model_pricing.length === 0" class="text-xs text-muted">
+              {{ t('admin.channels.form.noPricingRules', 'No pricing rules yet. Click "Add" to create one.') }}
+            </p>
+            <div v-else class="space-y-2">
+              <PricingEntryCard
+                v-for="(entry, idx) in section.model_pricing"
+                :key="idx"
+                :entry="entry"
+                :platform="section.platform"
+                :fetch-model-default-pricing="adapter.getModelDefaultPricing"
+                enable-time-pricing
+                enable-tier-multipliers
+                @update="updatePricingEntry(sIdx, idx, $event)"
+                @remove="removePricingEntry(sIdx, idx)"
+              />
+            </div>
+          </section>
+
+          <template v-if="allowAccountStatsRules">
+            <USeparator />
+
+            <!-- Account Stats Pricing Rules (per-platform, always visible) -->
+            <section class="space-y-3">
+              <div class="flex items-center justify-between">
+                <h4 class="text-sm font-medium text-highlighted">
+                  {{ t('admin.channels.form.accountStatsPricingRules') }}
+                </h4>
+                <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addRule')" @click="addAccountStatsRule(sIdx)" />
+              </div>
+
+              <!-- Filter rules for this platform's groups -->
+              <p v-if="section.account_stats_pricing_rules.length === 0" class="text-xs text-muted">
+                {{ t('admin.channels.form.noRulesConfigured') }}
+              </p>
+
+              <div
+                v-for="(rule, ruleIndex) in section.account_stats_pricing_rules"
+                :key="ruleIndex"
+                class="space-y-4 rounded-lg p-4 ring ring-inset ring-default"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <UInput
+                    v-model="rule.name"
+                    variant="none"
+                    class="min-w-0 flex-1"
+                    :ui="{ base: 'px-0 text-sm font-medium text-highlighted' }"
+                    :placeholder="t('admin.channels.form.ruleName')"
+                  />
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="error"
+                    variant="ghost"
+                    size="xs"
+                    :label="t('common.delete')"
+                    @click="removeAccountStatsRule(sIdx, ruleIndex)"
+                  />
+                </div>
+
+                <UFormField :label="t('admin.channels.form.ruleGroups')" size="sm" :ui="ruleFieldUi">
+                  <div class="flex flex-wrap gap-x-4 gap-y-2 pt-0.5">
+                    <UCheckbox
+                      v-for="gid in section.group_ids"
+                      :key="gid"
+                      size="sm"
+                      :label="getGroupNameById(gid)"
+                      :model-value="rule.group_ids.includes(gid)"
+                      @update:model-value="rule.group_ids.includes(gid) ? rule.group_ids.splice(rule.group_ids.indexOf(gid), 1) : rule.group_ids.push(gid)"
+                    />
+                  </div>
+                  <p v-if="section.group_ids.length === 0" class="text-xs text-muted">
+                    {{ t('admin.channels.form.noGroupsInChannel') }}
+                  </p>
+                </UFormField>
+
+                <UFormField
+                  :label="t('admin.channels.form.ruleAccounts')"
+                  :help="t('admin.channels.form.ruleAccountsHint')"
+                  size="sm"
+                  :ui="ruleFieldUi"
+                >
+                  <!-- Selected account chips -->
+                  <div v-if="rule.account_ids.length > 0" class="mb-1.5 flex flex-wrap gap-1">
+                    <UBadge
+                      v-for="accountId in rule.account_ids"
+                      :key="accountId"
+                      color="neutral"
+                      variant="subtle"
+                      class="gap-0.5 pe-0.5"
+                    >
+                      {{ getRuleAccountLabel(accountId) }}
+                      <UButton
+                        icon="i-lucide-x"
+                        color="neutral"
+                        variant="link"
+                        size="xs"
+                        class="p-0.5"
+                        :ui="{ leadingIcon: 'size-3' }"
+                        :aria-label="t('common.remove')"
+                        @click="removeRuleAccount(rule, accountId)"
+                      />
+                    </UBadge>
+                  </div>
+                  <!-- Account search input -->
+                  <div
+                    :ref="(el) => setRuleAccountContainerRef(`${section.platform}-${ruleIndex}`, el)"
+                    class="relative rule-account-search-container"
+                  >
+                    <UInput
+                      :model-value="ruleAccountSearchKeyword[`${section.platform}-${ruleIndex}`]"
+                      icon="i-lucide-search"
+                      type="text"
+                      size="sm"
+                      class="w-full"
+                      :placeholder="t('admin.channels.form.searchAccountPlaceholder')"
+                      @update:model-value="updateRuleAccountSearch(section.platform, ruleIndex, $event)"
+                      @focus="onRuleAccountSearchFocus(section.platform, ruleIndex)"
+                    />
+                    <!-- Search results dropdown -->
+                    <Teleport :to="ruleAccountTeleportTargets[`${section.platform}-${ruleIndex}`] || 'body'">
+                      <div
+                        v-if="showRuleAccountDropdown[`${section.platform}-${ruleIndex}`] && (ruleAccountSearchResults[`${section.platform}-${ruleIndex}`]?.length ?? 0) > 0"
+                        :ref="(el) => setRuleAccountDropdownRef(`${section.platform}-${ruleIndex}`, el)"
+                        data-rule-account-dropdown
+                        class="fixed z-50 max-h-48 overflow-auto rounded-md bg-default p-1 shadow-lg ring ring-default"
+                        :style="ruleAccountDropdownStyles[`${section.platform}-${ruleIndex}`]"
+                      >
+                        <UButton
+                          v-for="account in ruleAccountSearchResults[`${section.platform}-${ruleIndex}`]"
+                          :key="account.id"
+                          color="neutral"
+                          variant="ghost"
+                          size="sm"
+                          block
+                          class="justify-start"
+                          :disabled="rule.account_ids.includes(account.id)"
+                          @click="selectRuleAccount(rule, account, section.platform, ruleIndex)"
+                        >
+                          <span>{{ account.name }}</span>
+                          <span class="text-xs tabular-nums text-dimmed">#{{ account.id }}</span>
+                        </UButton>
+                      </div>
+                    </Teleport>
+                  </div>
+                </UFormField>
+
+                <div class="space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="text-xs font-medium text-muted">{{ t('admin.channels.form.ruleModelPricing') }}</span>
+                    <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add')" @click="addRulePricingEntry(sIdx, ruleIndex)" />
+                  </div>
+                  <p v-if="rule.pricing.length === 0" class="text-xs text-muted">
+                    {{ t('admin.channels.form.noPricingRules') }}
+                  </p>
+                  <div v-else class="space-y-2">
+                    <PricingEntryCard
+                      v-for="(entry, pIdx) in rule.pricing"
+                      :key="pIdx"
+                      :entry="entry"
+                      :platform="section.platform"
+                      :fetch-model-default-pricing="adapter.getModelDefaultPricing"
+                      @update="rule.pricing.splice(pIdx, 1, $event)"
+                      @remove="removeRulePricingEntry(sIdx, ruleIndex, pIdx)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          </template>
+        </div>
+      </UForm>
+    </div>
+
+    <template #footer>
+      <div class="flex justify-end gap-2">
+        <UButton
+          color="neutral"
+          variant="subtle"
+          :label="t('common.cancel', 'Cancel')"
+          @click="closeDialog"
+        />
+        <UButton
+          type="submit"
+          form="channel-form"
+          :disabled="submitting || readOnly"
+          :loading="submitting"
+          :label="submitting
+            ? t('common.submitting', 'Submitting...')
+            : channel
+              ? t('common.update', 'Update')
+              : t('common.create', 'Create')"
+        />
+      </div>
+    </template>
+  </BaseDialog>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { TabsItem } from '@nuxt/ui'
+import { useAppStore } from '@/stores/app'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { useKeyedDebouncedSearch } from '@/composables/useKeyedDebouncedSearch'
+import type {
+  AccountStatsPricingRule,
+  Channel,
+  ChannelModelPricing,
+  CreateChannelRequest,
+  UpdateChannelRequest,
+} from '@/api/admin/channels'
+import type { GroupPlatform } from '@/types'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import Select from '@/components/common/Select.vue'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
+import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'
+import type { PricingFormEntry } from '@/components/admin/channel/types'
+import {
+  apiIntervalsToForm,
+  apiTimePricingToForm,
+  createDefaultTimePricingForm,
+  findModelConflict,
+  formIntervalsToAPI,
+  formTimePricingToAPI,
+  isValidPositiveMultiplier,
+  mTokToPerToken,
+  perTokenToMTok,
+  validateIntervals,
+  validateTimePricing,
+} from '@/components/admin/channel/types'
+import type {
+  ChannelAccountOption,
+  ChannelGroupOption,
+  ChannelsAdapter,
+} from '@/components/admin/channel/channelAdapter'
+
+const props = withDefaults(defineProps<{
+  show: boolean
+  channel: Channel | null
+  adapter: ChannelsAdapter
+  groups: ChannelGroupOption[]
+  groupsLoading?: boolean
+  allChannelsForConflict: Channel[]
+  webSearchGlobalEnabled?: boolean
+  readOnly?: boolean
+}>(), {
+  groupsLoading: false,
+  webSearchGlobalEnabled: false,
+  readOnly: false,
+})
+
+const emit = defineEmits<{
+  close: []
+  saved: []
+}>()
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const allowCompositeGroups = computed(() => props.adapter.allowCompositeGroups !== false)
+const allowPlatformFeatureToggles = computed(() => props.adapter.allowPlatformFeatureToggles !== false)
+const allowAccountStatsRules = computed(() => props.adapter.allowAccountStatsRules !== false)
+
+function formatAdapterError(error: unknown, fallback: string): string {
+  if (props.adapter.extractError) {
+    return props.adapter.extractError(error, fallback)
+  }
+  return extractApiErrorMessage(error, fallback)
+}
+
+interface FormPricingRule {
+  name: string
+  group_ids: number[]
+  account_ids: number[]
+  pricing: PricingFormEntry[]
+}
+
+interface PlatformSection {
+  platform: GroupPlatform
+  enabled: boolean
+  collapsed: boolean
+  group_ids: number[]
+  model_mapping: Record<string, string>
+  model_pricing: PricingFormEntry[]
+  web_search_emulation: boolean
+  codex_image_generation_bridge: boolean
+  bedrock_cc_compat: boolean
+  account_stats_pricing_rules: FormPricingRule[]
+}
+
+const toggleFieldUi = { root: 'items-center gap-6', description: 'text-xs', container: 'shrink-0' }
+const ruleFieldUi = { label: 'text-muted', help: 'mt-1.5 text-xs' }
+
+const statusEditOptions = computed(() => [
+  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+])
+
+const billingModelSourceOptions = computed(() => [
+  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Bill by channel-mapped model'), icon: 'i-lucide-git-branch' },
+  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Bill by requested model'), icon: 'i-lucide-arrow-up-right' },
+  { value: 'upstream', label: t('admin.channels.form.billingModelSourceUpstream', 'Bill by final upstream model'), icon: 'i-lucide-server' },
+  { value: 'response_model', label: t('admin.channels.form.billingModelSourceResponse', 'Bill by upstream response model'), icon: 'i-lucide-arrow-down-left' },
+])
+
+const platformOrder: GroupPlatform[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax']
+const compositePlatforms: GroupPlatform[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax']
+
+const submitting = ref(false)
+const nameInputRef = ref<{ input?: HTMLInputElement; $el?: HTMLElement } | null>(null)
+const activeTab = ref<string>('basic')
+
+const form = reactive({
+  name: '',
+  description: '',
+  status: 'active',
+  restrict_models: false,
+  expose_response_model: false,
+  billing_model_source: 'channel_mapped' as string,
+  platforms: [] as PlatformSection[],
+  apply_pricing_to_account_stats: false,
+})
+
+const activePlatforms = computed(() => form.platforms.filter(s => s.enabled).map(s => s.platform))
+
+const dialogTabs = computed<(TabsItem & { platform?: GroupPlatform })[]>(() => [
+  { label: t('admin.channels.form.basicSettings'), value: 'basic' },
+  ...form.platforms
+    .filter(s => s.enabled)
+    .map(s => ({
+      label: t('admin.groups.platforms.' + s.platform, s.platform),
+      value: s.platform,
+      platform: s.platform,
+    })),
+])
+
+function addPlatformSection(platform: GroupPlatform) {
+  form.platforms.push({
+    platform,
+    enabled: true,
+    collapsed: false,
+    group_ids: [],
+    model_mapping: {},
+    model_pricing: [],
+    web_search_emulation: false,
+    codex_image_generation_bridge: false,
+    bedrock_cc_compat: false,
+    account_stats_pricing_rules: [],
+  })
+}
+
+function togglePlatform(platform: GroupPlatform) {
+  const section = form.platforms.find(s => s.platform === platform)
+  if (section) {
+    section.enabled = !section.enabled
+    if (!section.enabled && activeTab.value === platform) {
+      activeTab.value = 'basic'
+    }
+  } else {
+    addPlatformSection(platform)
+  }
+}
+
+function getGroupsForPlatform(platform: GroupPlatform): ChannelGroupOption[] {
+  return props.groups.filter(
+    g =>
+      g.platform === platform ||
+      (allowCompositeGroups.value && g.platform === 'composite' && compositePlatforms.includes(platform)),
+  )
+}
+
+const groupToChannelMap = computed(() => {
+  const map = new Map<number, Channel>()
+  for (const ch of props.allChannelsForConflict) {
+    if (props.channel && ch.id === props.channel.id) continue
+    for (const gid of ch.group_ids || []) {
+      map.set(gid, ch)
+    }
+  }
+  return map
+})
+
+function isGroupInOtherChannel(groupId: number, _platform: string): boolean {
+  return groupToChannelMap.value.has(groupId)
+}
+
+function getGroupInOtherChannelLabel(groupId: number): string {
+  const name = groupToChannelMap.value.get(groupId)?.name || ''
+  return t('admin.channels.form.inOtherChannel', { name }, `In "${name}"`)
+}
+
+function toggleGroupInSection(sectionIdx: number, groupId: number) {
+  const section = form.platforms[sectionIdx]
+  const idx = section.group_ids.indexOf(groupId)
+  if (idx >= 0) {
+    section.group_ids.splice(idx, 1)
+  } else {
+    section.group_ids.push(groupId)
+  }
+}
+
+function addPricingEntry(sectionIdx: number) {
+  form.platforms[sectionIdx].model_pricing.push({
+    models: [],
+    billing_mode: 'token',
+    input_price: null,
+    output_price: null,
+    cache_write_price: null,
+    cache_write_1h_price: null,
+    cache_write_12h_price: null,
+    cache_read_price: null,
+    fast_multiplier: null,
+    flex_multiplier: null,
+    max_reasoning_effort_multiplier: null,
+    image_input_price: null,
+    image_output_price: null,
+    per_request_price: null,
+    intervals: [],
+    time_pricing: createDefaultTimePricingForm(),
+  })
+}
+
+const syncingPlatform = ref<string | null>(null)
+
+async function syncLatestModels(sectionIdx: number) {
+  const platform = form.platforms[sectionIdx].platform
+  if (syncingPlatform.value) return
+  syncingPlatform.value = platform
+  try {
+    const result = await props.adapter.syncPricingModels(platform)
+    const existingModels = new Set<string>()
+    for (const entry of form.platforms[sectionIdx].model_pricing) {
+      for (const m of entry.models) existingModels.add(m)
+    }
+    const newModels = result.models.filter(m => !existingModels.has(m))
+    if (newModels.length === 0) {
+      appStore.showSuccess(t('admin.channels.form.syncModelsAlreadyUpToDate'))
+      return
+    }
+    form.platforms[sectionIdx].model_pricing.push({
+      models: newModels,
+      billing_mode: 'token',
+      input_price: null,
+      output_price: null,
+      cache_write_price: null,
+      cache_write_1h_price: null,
+      cache_write_12h_price: null,
+      cache_read_price: null,
+      fast_multiplier: null,
+      flex_multiplier: null,
+      max_reasoning_effort_multiplier: null,
+      image_input_price: null,
+      image_output_price: null,
+      per_request_price: null,
+      intervals: [],
+      time_pricing: createDefaultTimePricingForm(),
+    })
+    appStore.showSuccess(t('admin.channels.form.syncModelsSuccess', { count: newModels.length }))
+  } catch (error) {
+    appStore.showError(formatAdapterError(error, t('admin.channels.form.syncModelsError')))
+  } finally {
+    syncingPlatform.value = null
+  }
+}
+
+function updatePricingEntry(sectionIdx: number, idx: number, updated: PricingFormEntry) {
+  form.platforms[sectionIdx].model_pricing.splice(idx, 1, updated)
+}
+
+function removePricingEntry(sectionIdx: number, idx: number) {
+  form.platforms[sectionIdx].model_pricing.splice(idx, 1)
+}
+
+function addMappingEntry(sectionIdx: number) {
+  const mapping = form.platforms[sectionIdx].model_mapping
+  let key = ''
+  let i = 1
+  while (key === '' || key in mapping) {
+    key = `model-${i}`
+    i++
+  }
+  mapping[key] = ''
+}
+
+function removeMappingEntry(sectionIdx: number, key: string) {
+  delete form.platforms[sectionIdx].model_mapping[key]
+}
+
+function renameMappingKey(sectionIdx: number, oldKey: string, newKey: string) {
+  newKey = newKey.trim()
+  if (!newKey || newKey === oldKey) return
+  const mapping = form.platforms[sectionIdx].model_mapping
+  if (newKey in mapping) return
+  const value = mapping[oldKey]
+  delete mapping[oldKey]
+  mapping[newKey] = value
+}
+
+function addAccountStatsRule(sectionIdx: number) {
+  form.platforms[sectionIdx].account_stats_pricing_rules.push({
+    name: '',
+    group_ids: [],
+    account_ids: [],
+    pricing: [],
+  })
+}
+
+function addRulePricingEntry(sectionIdx: number, ruleIndex: number) {
+  form.platforms[sectionIdx].account_stats_pricing_rules[ruleIndex].pricing.push({
+    models: [],
+    billing_mode: 'token',
+    input_price: null,
+    output_price: null,
+    cache_write_price: null,
+    cache_write_1h_price: null,
+    cache_write_12h_price: null,
+    cache_read_price: null,
+    image_input_price: null,
+    image_output_price: null,
+    per_request_price: null,
+    intervals: [],
+    time_pricing: createDefaultTimePricingForm(),
+  })
+}
+
+function removeAccountStatsRule(sectionIdx: number, ruleIndex: number) {
+  form.platforms[sectionIdx].account_stats_pricing_rules.splice(ruleIndex, 1)
+  ruleAccountSearchRunner.clearAll()
+  clearAllRuleAccountSearchState()
+}
+
+function removeRulePricingEntry(sectionIdx: number, ruleIndex: number, pricingIndex: number) {
+  form.platforms[sectionIdx].account_stats_pricing_rules[ruleIndex].pricing.splice(pricingIndex, 1)
+}
+
+function getGroupNameById(groupId: number): string {
+  const group = props.groups.find(g => g.id === groupId)
+  return group ? group.name : `#${groupId}`
+}
+
+const ruleAccountSearchKeyword = ref<Record<string, string>>({})
+const ruleAccountSearchResults = ref<Record<string, ChannelAccountOption[]>>({})
+const showRuleAccountDropdown = ref<Record<string, boolean>>({})
+const ruleAccountNameCache = ref<Record<number, string>>({})
+const ruleAccountContainerRefs = ref<Record<string, HTMLElement | null>>({})
+const ruleAccountDropdownRefs = ref<Record<string, HTMLElement | null>>({})
+const ruleAccountDropdownStyles = ref<Record<string, Record<string, string>>>({})
+const ruleAccountTeleportTargets = ref<Record<string, string | HTMLElement>>({})
+const MAX_RULE_ACCOUNT_DROPDOWN_HEIGHT = 192
+
+function setRuleAccountContainerRef(key: string, el: unknown) {
+  if (el instanceof HTMLElement) {
+    ruleAccountContainerRefs.value[key] = el
+  } else {
+    delete ruleAccountContainerRefs.value[key]
+  }
+}
+
+function setRuleAccountDropdownRef(key: string, el: unknown) {
+  if (el instanceof HTMLElement) {
+    ruleAccountDropdownRefs.value[key] = el
+  } else {
+    delete ruleAccountDropdownRefs.value[key]
+  }
+}
+
+function resolveRuleAccountTeleportTarget(el: HTMLElement | null | undefined): string | HTMLElement {
+  return el?.closest('.base-dialog')?.querySelector<HTMLElement>('[data-base-dialog-portal]') ?? 'body'
+}
+
+function updateRuleAccountDropdownPosition(key: string) {
+  const container = ruleAccountContainerRefs.value[key]
+  const rect = container?.getBoundingClientRect()
+  if (!rect) return
+  ruleAccountTeleportTargets.value[key] = resolveRuleAccountTeleportTarget(container)
+  const padding = 8
+  const gap = 4
+  const width = Math.min(Math.max(rect.width, 200), window.innerWidth - padding * 2)
+  const left = Math.min(
+    Math.max(rect.left, padding),
+    Math.max(padding, window.innerWidth - width - padding),
+  )
+  const measuredHeight = ruleAccountDropdownRefs.value[key]?.offsetHeight || MAX_RULE_ACCOUNT_DROPDOWN_HEIGHT
+  const spaceBelow = window.innerHeight - padding - (rect.bottom + gap)
+  const spaceAbove = rect.top - gap - padding
+  const flipAbove = spaceBelow < measuredHeight && spaceAbove > spaceBelow
+  if (flipAbove) {
+    const maxHeight = Math.max(80, Math.min(MAX_RULE_ACCOUNT_DROPDOWN_HEIGHT, spaceAbove))
+    ruleAccountDropdownStyles.value[key] = {
+      top: 'auto',
+      bottom: `${window.innerHeight - (rect.top - gap)}px`,
+      left: `${left}px`,
+      width: `${width}px`,
+      maxHeight: `${maxHeight}px`,
+      transformOrigin: 'bottom left',
+    }
+  } else {
+    const maxHeight = Math.max(80, Math.min(MAX_RULE_ACCOUNT_DROPDOWN_HEIGHT, spaceBelow))
+    ruleAccountDropdownStyles.value[key] = {
+      top: `${Math.max(padding, rect.bottom + gap)}px`,
+      bottom: 'auto',
+      left: `${left}px`,
+      width: `${width}px`,
+      maxHeight: `${maxHeight}px`,
+      transformOrigin: 'top left',
+    }
+  }
+}
+
+function syncRuleAccountDropdown(key: string) {
+  updateRuleAccountDropdownPosition(key)
+  void nextTick(() => updateRuleAccountDropdownPosition(key))
+}
+
+function updateAllOpenRuleAccountDropdowns() {
+  for (const key of Object.keys(showRuleAccountDropdown.value)) {
+    if (showRuleAccountDropdown.value[key]) {
+      updateRuleAccountDropdownPosition(key)
+    }
+  }
+}
+
+const ruleAccountSearchRunner = useKeyedDebouncedSearch<ChannelAccountOption[]>({
+  delay: 300,
+  search: async (keyword, { key, signal }) => {
+    if (!props.adapter.searchAccounts) return []
+    const platform = key.split('-')[0]
+    return props.adapter.searchAccounts(platform, keyword, { signal })
+  },
+  onSuccess: (key, result) => {
+    ruleAccountSearchResults.value[key] = result
+    if (showRuleAccountDropdown.value[key]) {
+      syncRuleAccountDropdown(key)
+    }
+  },
+  onError: (key) => { ruleAccountSearchResults.value[key] = [] },
+})
+
+function updateRuleAccountSearch(platform: string, ruleIndex: number, value: string | number | null | undefined) {
+  ruleAccountSearchKeyword.value[`${platform}-${ruleIndex}`] = String(value ?? '')
+  onRuleAccountSearchInput(platform, ruleIndex)
+}
+
+function onRuleAccountSearchInput(platform: string, ruleIndex: number) {
+  const key = `${platform}-${ruleIndex}`
+  showRuleAccountDropdown.value[key] = true
+  syncRuleAccountDropdown(key)
+  ruleAccountSearchRunner.trigger(key, ruleAccountSearchKeyword.value[key] || '')
+}
+
+function onRuleAccountSearchFocus(platform: string, ruleIndex: number) {
+  const key = `${platform}-${ruleIndex}`
+  showRuleAccountDropdown.value[key] = true
+  syncRuleAccountDropdown(key)
+  if (!ruleAccountSearchResults.value[key]?.length) {
+    ruleAccountSearchRunner.trigger(key, ruleAccountSearchKeyword.value[key] || '')
+  }
+}
+
+function selectRuleAccount(
+  rule: { account_ids: number[] },
+  account: ChannelAccountOption,
+  platform: string,
+  ruleIndex: number,
+) {
+  if (!rule.account_ids.includes(account.id)) {
+    rule.account_ids.push(account.id)
+    ruleAccountNameCache.value[account.id] = account.name
+  }
+  const key = `${platform}-${ruleIndex}`
+  ruleAccountSearchKeyword.value[key] = ''
+  showRuleAccountDropdown.value[key] = false
+}
+
+function removeRuleAccount(rule: { account_ids: number[] }, accountId: number) {
+  const idx = rule.account_ids.indexOf(accountId)
+  if (idx !== -1) rule.account_ids.splice(idx, 1)
+}
+
+function getRuleAccountLabel(accountId: number): string {
+  const name = ruleAccountNameCache.value[accountId]
+  return name ? `${name} #${accountId}` : `#${accountId}`
+}
+
+function handleRuleAccountClickOutside(event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (!target?.closest) return
+  if (!target.closest('.rule-account-search-container') && !target.closest('[data-rule-account-dropdown]')) {
+    Object.keys(showRuleAccountDropdown.value).forEach(key => {
+      showRuleAccountDropdown.value[key] = false
+    })
+  }
+}
+
+function clearAllRuleAccountSearchState() {
+  ruleAccountSearchKeyword.value = {}
+  ruleAccountSearchResults.value = {}
+  showRuleAccountDropdown.value = {}
+  ruleAccountDropdownStyles.value = {}
+  ruleAccountTeleportTargets.value = {}
+}
+
+function accountStatsRulesToAPI(): AccountStatsPricingRule[] {
+  const rules: AccountStatsPricingRule[] = []
+  for (const section of form.platforms) {
+    if (!section.enabled) continue
+    for (const rule of section.account_stats_pricing_rules) {
+      rules.push({
+        name: rule.name,
+        group_ids: rule.group_ids,
+        account_ids: rule.account_ids,
+        pricing: rule.pricing
+          .filter(p => p.models.length > 0)
+          .map(p => ({
+            platform: section.platform,
+            models: p.models,
+            billing_mode: p.billing_mode,
+            input_price: mTokToPerToken(p.input_price),
+            output_price: mTokToPerToken(p.output_price),
+            cache_write_price: mTokToPerToken(p.cache_write_price),
+            cache_write_1h_price: mTokToPerToken(p.cache_write_1h_price),
+            cache_write_12h_price: mTokToPerToken(p.cache_write_12h_price),
+            cache_read_price: mTokToPerToken(p.cache_read_price),
+            image_input_price: mTokToPerToken(p.image_input_price),
+            image_output_price: mTokToPerToken(p.image_output_price),
+            per_request_price: p.per_request_price != null && p.per_request_price !== '' ? Number(p.per_request_price) : null,
+            intervals: formIntervalsToAPI(p.intervals || []),
+            time_pricing: null,
+          })),
+      })
+    }
+  }
+  return rules
+}
+
+function formToAPI(): {
+  group_ids: number[]
+  model_pricing: ChannelModelPricing[]
+  model_mapping: Record<string, Record<string, string>>
+  features_config: Record<string, unknown>
+} {
+  const group_ids: number[] = []
+  const model_pricing: ChannelModelPricing[] = []
+  const model_mapping: Record<string, Record<string, string>> = {}
+  const featuresConfig: Record<string, unknown> = props.channel?.features_config
+    ? { ...props.channel.features_config }
+    : {}
+
+  for (const section of form.platforms) {
+    if (!section.enabled) continue
+    group_ids.push(...section.group_ids)
+
+    if (Object.keys(section.model_mapping).length > 0) {
+      model_mapping[section.platform] = { ...section.model_mapping }
+    }
+
+    for (const entry of section.model_pricing) {
+      if (entry.models.length === 0) continue
+      model_pricing.push({
+        platform: section.platform,
+        models: entry.models,
+        billing_mode: entry.billing_mode,
+        input_price: mTokToPerToken(entry.input_price),
+        output_price: mTokToPerToken(entry.output_price),
+        cache_write_price: mTokToPerToken(entry.cache_write_price),
+        cache_write_1h_price: mTokToPerToken(entry.cache_write_1h_price),
+        cache_write_12h_price: mTokToPerToken(entry.cache_write_12h_price),
+        cache_read_price: mTokToPerToken(entry.cache_read_price),
+        fast_multiplier: entry.fast_multiplier != null && entry.fast_multiplier !== '' ? Number(entry.fast_multiplier) : null,
+        flex_multiplier: entry.flex_multiplier != null && entry.flex_multiplier !== '' ? Number(entry.flex_multiplier) : null,
+        max_reasoning_effort_multiplier: entry.max_reasoning_effort_multiplier != null && entry.max_reasoning_effort_multiplier !== '' ? Number(entry.max_reasoning_effort_multiplier) : null,
+        image_input_price: mTokToPerToken(entry.image_input_price),
+        image_output_price: mTokToPerToken(entry.image_output_price),
+        per_request_price: entry.per_request_price != null && entry.per_request_price !== '' ? Number(entry.per_request_price) : null,
+        intervals: formIntervalsToAPI(entry.intervals || []),
+        time_pricing: formTimePricingToAPI(entry.time_pricing),
+      })
+    }
+  }
+  const uniqueGroupIds = Array.from(new Set(group_ids))
+
+  if (allowPlatformFeatureToggles.value) {
+    const wsEmulation: Record<string, boolean> = {}
+    for (const section of form.platforms) {
+      if (!section.enabled) continue
+      if (section.platform === 'anthropic') {
+        wsEmulation[section.platform] = !!section.web_search_emulation
+      }
+    }
+    if (Object.keys(wsEmulation).length > 0) {
+      featuresConfig.web_search_emulation = wsEmulation
+    } else {
+      delete featuresConfig.web_search_emulation
+    }
+
+    const codexImageGenerationBridge: Record<string, boolean> = {}
+    for (const section of form.platforms) {
+      if (!section.enabled) continue
+      if (section.platform === 'openai') {
+        codexImageGenerationBridge[section.platform] = !!section.codex_image_generation_bridge
+      }
+    }
+    if (Object.keys(codexImageGenerationBridge).length > 0) {
+      featuresConfig.codex_image_generation_bridge = codexImageGenerationBridge
+    } else {
+      delete featuresConfig.codex_image_generation_bridge
+    }
+
+    const bedrockCCCompat: Record<string, boolean> = {}
+    for (const section of form.platforms) {
+      if (!section.enabled) continue
+      if (section.platform === 'anthropic') {
+        bedrockCCCompat[section.platform] = !!section.bedrock_cc_compat
+      }
+    }
+    if (Object.keys(bedrockCCCompat).length > 0) {
+      featuresConfig.bedrock_cc_compat = bedrockCCCompat
+    } else {
+      delete featuresConfig.bedrock_cc_compat
+    }
+
+    featuresConfig.expose_response_model = !!form.expose_response_model
+  } else {
+    delete featuresConfig.expose_response_model
+  }
+
+  return { group_ids: uniqueGroupIds, model_pricing, model_mapping, features_config: featuresConfig }
+}
+
+function apiToForm(channel: Channel): PlatformSection[] {
+  const groupPlatformMap = new Map<number, GroupPlatform>()
+  for (const g of props.groups) {
+    groupPlatformMap.set(g.id, g.platform)
+  }
+
+  const activePlatformsSet = new Set<GroupPlatform>()
+  for (const gid of channel.group_ids || []) {
+    const p = groupPlatformMap.get(gid)
+    if (p === 'composite' && allowCompositeGroups.value) {
+      compositePlatforms.forEach(platform => activePlatformsSet.add(platform))
+    } else if (p && p !== 'composite') {
+      activePlatformsSet.add(p)
+    }
+  }
+  for (const p of channel.model_pricing || []) {
+    if (p.platform) activePlatformsSet.add(p.platform as GroupPlatform)
+  }
+  for (const p of Object.keys(channel.model_mapping || {})) {
+    if (platformOrder.includes(p as GroupPlatform)) activePlatformsSet.add(p as GroupPlatform)
+  }
+
+  const sections: PlatformSection[] = []
+  for (const platform of platformOrder) {
+    if (!activePlatformsSet.has(platform)) continue
+
+    const groupIds = (channel.group_ids || []).filter(gid => {
+      const groupPlatform = groupPlatformMap.get(gid)
+      return groupPlatform === platform ||
+        (allowCompositeGroups.value && groupPlatform === 'composite' && compositePlatforms.includes(platform))
+    })
+    const mapping = (channel.model_mapping || {})[platform] || {}
+    const pricing = (channel.model_pricing || [])
+      .filter(p => (p.platform || 'anthropic') === platform)
+      .map(p => ({
+        models: p.models || [],
+        billing_mode: p.billing_mode,
+        input_price: perTokenToMTok(p.input_price),
+        output_price: perTokenToMTok(p.output_price),
+        cache_write_price: perTokenToMTok(p.cache_write_price),
+        cache_write_1h_price: perTokenToMTok(p.cache_write_1h_price),
+        cache_write_12h_price: perTokenToMTok(p.cache_write_12h_price),
+        cache_read_price: perTokenToMTok(p.cache_read_price),
+        fast_multiplier: p.fast_multiplier,
+        flex_multiplier: p.flex_multiplier,
+        max_reasoning_effort_multiplier: p.max_reasoning_effort_multiplier,
+        image_input_price: perTokenToMTok(p.image_input_price),
+        image_output_price: perTokenToMTok(p.image_output_price),
+        per_request_price: p.per_request_price,
+        intervals: apiIntervalsToForm(p.intervals || []),
+        time_pricing: apiTimePricingToForm(p.time_pricing),
+      } as PricingFormEntry))
+
+    const fc = channel.features_config
+    const wsEmulation = fc?.web_search_emulation as Record<string, boolean> | undefined
+    const webSearchEnabled = wsEmulation?.[platform] === true
+    const codexImageGenerationBridge = fc?.codex_image_generation_bridge as Record<string, boolean> | undefined
+    const codexImageGenerationBridgeEnabled = codexImageGenerationBridge?.[platform] === true
+    const bedrockCCCompatEnabled = fc?.bedrock_cc_compat === true
+
+    sections.push({
+      platform,
+      enabled: true,
+      collapsed: false,
+      group_ids: groupIds,
+      model_mapping: { ...mapping },
+      model_pricing: pricing,
+      web_search_emulation: webSearchEnabled,
+      codex_image_generation_bridge: codexImageGenerationBridgeEnabled,
+      bedrock_cc_compat: bedrockCCCompatEnabled,
+      account_stats_pricing_rules: [],
+    })
+  }
+
+  return sections
+}
+
+function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
+  const groupPlatformMap = new Map<number, GroupPlatform>()
+  for (const g of props.groups) {
+    groupPlatformMap.set(g.id, g.platform)
+  }
+
+  for (const apiRule of apiRules) {
+    const platforms = new Set<GroupPlatform>()
+    for (const gid of apiRule.group_ids || []) {
+      const p = groupPlatformMap.get(gid)
+      if (p && p !== 'composite') platforms.add(p)
+    }
+    if (platforms.size === 0 && apiRule.pricing?.length > 0) {
+      const p = apiRule.pricing[0].platform as GroupPlatform | undefined
+      if (p) platforms.add(p)
+    }
+    const targetPlatform = platforms.size >= 1 ? [...platforms][0] : null
+    if (!targetPlatform) continue
+
+    const section = form.platforms.find(s => s.platform === targetPlatform)
+    if (!section) continue
+
+    const formRule: FormPricingRule = {
+      name: apiRule.name || '',
+      group_ids: [...(apiRule.group_ids || [])],
+      account_ids: [...(apiRule.account_ids || [])],
+      pricing: (apiRule.pricing || []).map(p => ({
+        models: [...(p.models || [])],
+        billing_mode: p.billing_mode,
+        input_price: perTokenToMTok(p.input_price),
+        output_price: perTokenToMTok(p.output_price),
+        cache_write_price: perTokenToMTok(p.cache_write_price),
+        cache_write_1h_price: perTokenToMTok(p.cache_write_1h_price),
+        cache_write_12h_price: perTokenToMTok(p.cache_write_12h_price),
+        cache_read_price: perTokenToMTok(p.cache_read_price),
+        image_input_price: perTokenToMTok(p.image_input_price),
+        image_output_price: perTokenToMTok(p.image_output_price),
+        per_request_price: p.per_request_price,
+        intervals: apiIntervalsToForm(p.intervals || []),
+        time_pricing: createDefaultTimePricingForm(),
+      } as PricingFormEntry)),
+    }
+    section.account_stats_pricing_rules.push(formRule)
+  }
+}
+
+async function populateRuleAccountNameCache() {
+  if (!props.adapter.getAccountLabel) return
+  const allAccountIds = new Set<number>()
+  for (const section of form.platforms) {
+    for (const rule of section.account_stats_pricing_rules) {
+      for (const id of rule.account_ids) {
+        allAccountIds.add(id)
+      }
+    }
+  }
+  if (allAccountIds.size === 0) return
+
+  const ids = [...allAccountIds]
+  const results = await Promise.allSettled(
+    ids.map(id => props.adapter.getAccountLabel!(id)),
+  )
+  for (let i = 0; i < ids.length; i++) {
+    const result = results[i]
+    if (result.status === 'fulfilled' && result.value) {
+      ruleAccountNameCache.value[ids[i]] = result.value.name
+    }
+  }
+}
+
+function resetForm() {
+  form.name = ''
+  form.description = ''
+  form.status = 'active'
+  form.restrict_models = false
+  form.expose_response_model = false
+  form.billing_model_source = 'channel_mapped'
+  form.platforms = []
+  form.apply_pricing_to_account_stats = false
+  activeTab.value = 'basic'
+  ruleAccountSearchRunner.clearAll()
+  clearAllRuleAccountSearchState()
+  ruleAccountNameCache.value = {}
+}
+
+async function initFormFromChannel(channel: Channel | null) {
+  resetForm()
+  if (!channel) return
+  form.name = channel.name
+  form.description = channel.description || ''
+  form.status = channel.status
+  form.restrict_models = channel.restrict_models || false
+  form.expose_response_model = allowPlatformFeatureToggles.value && channel.features_config?.expose_response_model === true
+  form.billing_model_source = channel.billing_model_source || 'channel_mapped'
+  form.apply_pricing_to_account_stats = channel.apply_pricing_to_account_stats || false
+  form.platforms = apiToForm(channel)
+  if (allowAccountStatsRules.value) {
+    distributeRulesToPlatforms(channel.account_stats_pricing_rules || [])
+    await populateRuleAccountNameCache()
+  }
+}
+
+watch(
+  [() => props.show, () => props.channel, () => props.groups],
+  ([show]) => {
+    if (show) {
+      void initFormFromChannel(props.channel)
+    } else {
+      resetForm()
+    }
+  },
+  { immediate: true },
+)
+
+function closeDialog() {
+  emit('close')
+}
+
+async function handleSubmit() {
+  if (submitting.value || props.readOnly) return
+  if (!form.name.trim()) {
+    activeTab.value = 'basic'
+    appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))
+    await nextTick()
+    const nameInput = nameInputRef.value
+    const el = nameInput?.input ?? (nameInput?.$el?.querySelector?.('input') as HTMLInputElement | null | undefined)
+    el?.focus()
+    el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+    return
+  }
+
+  for (const section of form.platforms.filter(s => s.enabled)) {
+    if (section.group_ids.length === 0) {
+      const platformLabel = t('admin.groups.platforms.' + section.platform, section.platform)
+      appStore.showError(t('admin.channels.noGroupsSelected', { platform: platformLabel }))
+      activeTab.value = section.platform
+      return
+    }
+    for (const entry of section.model_pricing) {
+      if (entry.models.length === 0) {
+        const platformLabel = t('admin.groups.platforms.' + section.platform, section.platform)
+        appStore.showError(t('admin.channels.emptyModelsInPricing', { platform: platformLabel }))
+        activeTab.value = section.platform
+        return
+      }
+    }
+  }
+
+  for (const section of form.platforms.filter(s => s.enabled)) {
+    const allModels: string[] = []
+    for (const entry of section.model_pricing) {
+      allModels.push(...entry.models)
+    }
+    const pricingConflict = findModelConflict(allModels)
+    if (pricingConflict) {
+      appStore.showError(
+        t('admin.channels.modelConflict',
+          { model1: pricingConflict[0], model2: pricingConflict[1] }),
+      )
+      activeTab.value = section.platform
+      return
+    }
+    const mappingKeys = Object.keys(section.model_mapping)
+    if (mappingKeys.length > 0) {
+      const mappingConflict = findModelConflict(mappingKeys)
+      if (mappingConflict) {
+        appStore.showError(
+          t('admin.channels.mappingConflict',
+            { model1: mappingConflict[0], model2: mappingConflict[1] }),
+        )
+        activeTab.value = section.platform
+        return
+      }
+    }
+  }
+
+  for (const section of form.platforms.filter(s => s.enabled)) {
+    for (const entry of section.model_pricing) {
+      if (entry.models.length === 0) continue
+      if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image') &&
+          (entry.per_request_price == null || entry.per_request_price === '') &&
+          (!entry.intervals || entry.intervals.length === 0)) {
+        appStore.showError(t('admin.channels.form.perRequestPriceRequired'))
+        return
+      }
+    }
+  }
+
+  for (const section of form.platforms.filter(s => s.enabled)) {
+    for (const entry of section.model_pricing) {
+      if (!isValidPositiveMultiplier(entry.fast_multiplier) ||
+          !isValidPositiveMultiplier(entry.flex_multiplier) ||
+          !isValidPositiveMultiplier(entry.max_reasoning_effort_multiplier)) {
+        const platformLabel = t('admin.groups.platforms.' + section.platform, section.platform)
+        const modelLabel = entry.models.join(', ') || t('admin.channels.form.unnamed')
+        appStore.showError(`${platformLabel} - ${modelLabel}: ${t('admin.channels.form.multiplierPositive')}`)
+        activeTab.value = section.platform
+        return
+      }
+      if (!entry.intervals || entry.intervals.length === 0) continue
+      const intervalErr = validateIntervals(entry.intervals, entry.billing_mode, t)
+      if (intervalErr) {
+        const platformLabel = t('admin.groups.platforms.' + section.platform, section.platform)
+        const modelLabel = entry.models.join(', ') || t('admin.channels.form.unnamed')
+        appStore.showError(`${platformLabel} - ${modelLabel}: ${intervalErr}`)
+        activeTab.value = section.platform
+        return
+      }
+    }
+  }
+
+  for (const section of form.platforms.filter(s => s.enabled)) {
+    for (const entry of section.model_pricing) {
+      const timePricingError = validateTimePricing(entry.time_pricing, t)
+      if (timePricingError) {
+        const platformLabel = t('admin.groups.platforms.' + section.platform, section.platform)
+        const modelLabel = entry.models.join(', ') || t('admin.channels.form.unnamed')
+        appStore.showError(`${platformLabel} - ${modelLabel}: ${timePricingError}`)
+        activeTab.value = section.platform
+        return
+      }
+    }
+  }
+
+  const { group_ids, model_pricing, model_mapping, features_config } = formToAPI()
+
+  submitting.value = true
+  try {
+    if (props.channel) {
+      const req: UpdateChannelRequest = {
+        name: form.name.trim(),
+        description: form.description.trim() || undefined,
+        status: form.status,
+        group_ids,
+        model_pricing,
+        model_mapping: Object.keys(model_mapping).length > 0 ? model_mapping : {},
+        billing_model_source: form.billing_model_source,
+        restrict_models: form.restrict_models,
+        features_config,
+        ...(allowAccountStatsRules.value
+          ? {
+              apply_pricing_to_account_stats: form.apply_pricing_to_account_stats,
+              account_stats_pricing_rules: accountStatsRulesToAPI(),
+            }
+          : {}),
+      }
+      await props.adapter.updateChannel(props.channel.id, req)
+      appStore.showSuccess(t('admin.channels.updateSuccess', 'Channel updated'))
+    } else {
+      const req: CreateChannelRequest = {
+        name: form.name.trim(),
+        description: form.description.trim() || undefined,
+        group_ids,
+        model_pricing,
+        model_mapping: Object.keys(model_mapping).length > 0 ? model_mapping : {},
+        billing_model_source: form.billing_model_source,
+        restrict_models: form.restrict_models,
+        features_config,
+        ...(allowAccountStatsRules.value
+          ? {
+              apply_pricing_to_account_stats: form.apply_pricing_to_account_stats,
+              account_stats_pricing_rules: accountStatsRulesToAPI(),
+            }
+          : {}),
+      }
+      await props.adapter.createChannel(req)
+      appStore.showSuccess(t('admin.channels.createSuccess', 'Channel created'))
+    }
+    emit('saved')
+    emit('close')
+  } catch (error: unknown) {
+    appStore.showError(formatAdapterError(
+      error,
+      props.channel
+        ? t('admin.channels.updateError', 'Failed to update channel')
+        : t('admin.channels.createError', 'Failed to create channel'),
+    ))
+  } finally {
+    submitting.value = false
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', handleRuleAccountClickOutside)
+  window.addEventListener('resize', updateAllOpenRuleAccountDropdowns)
+  window.addEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+})
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleRuleAccountClickOutside)
+  window.removeEventListener('resize', updateAllOpenRuleAccountDropdowns)
+  window.removeEventListener('scroll', updateAllOpenRuleAccountDropdowns, true)
+  ruleAccountSearchRunner.clearAll()
+  clearAllRuleAccountSearchState()
+})
+</script>
+
+<style scoped>
+@reference "../../../style.css";
+.channel-dialog-body {
+  display: flex;
+  flex-direction: column;
+  height: 70dvh;
+  min-height: min(400px, 60dvh);
+}
+</style>

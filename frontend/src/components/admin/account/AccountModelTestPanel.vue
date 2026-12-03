@@ -222,6 +222,7 @@ import {
   type AccountModelTestOutput,
   type BatchTestAccount
 } from '@/utils/accountModelTest'
+import { STEP_UP_CANCELLED, isStepUpCancelled, localizeStepUpErrorCode } from '@/utils/stepUpErrors'
 
 type RowStatus = 'idle' | 'running' | 'success' | 'failed' | 'skipped'
 type TestScope = 'all' | 'selected'
@@ -248,6 +249,9 @@ const props = withDefaults(defineProps<{
   accounts: BatchTestAccount[]
   variant?: 'single' | 'batch'
   buildBody?: (modelId: string, account: BatchTestAccount) => Record<string, unknown>
+  fetchModels?: (accountId: number) => Promise<ClaudeModel[]>
+  buildTestUrl?: (accountId: number) => string
+  onFixAccount?: (accountId: number) => void
 }>(), {
   variant: 'batch'
 })
@@ -401,6 +405,10 @@ const failureHint = (row: ModelTestRow) => {
 }
 
 const goToAccount = (row: ModelTestRow) => {
+  if (props.onFixAccount) {
+    props.onFixAccount(row.accountId)
+    return
+  }
   if (!router) return
   void router.push(buildAccountEditLocation(row.accountId))
 }
@@ -499,7 +507,9 @@ const loadAccountCatalog = async (accountId: number, version: number) => {
 
   const request = (async () => {
     try {
-      const models = await adminAPI.accounts.getAvailableModels(accountId)
+      const models = await (props.fetchModels
+        ? props.fetchModels(accountId)
+        : adminAPI.accounts.getAvailableModels(accountId))
       if (version !== loadVersion) return []
       catalogByAccount.value = { ...catalogByAccount.value, [accountId]: models }
       return models
@@ -608,6 +618,7 @@ const runRow = async (row: ModelTestRow, parentSignal?: AbortSignal) => {
       accountId: row.accountId,
       body: resolveBody(row),
       signal,
+      buildTestUrl: props.buildTestUrl,
       onEvent: (event) => {
         if (!signal.aborted) applyAccountModelTestEvent(row, event)
       }
@@ -623,8 +634,10 @@ const runRow = async (row: ModelTestRow, parentSignal?: AbortSignal) => {
     row.durationMs = Math.round(performance.now() - started)
     row.status = 'failed'
     row.success = false
-    row.failureStatus = error instanceof AccountModelTestHTTPError ? error.status : undefined
-    row.error = error instanceof Error ? error.message : t('common.unknownError')
+    row.failureStatus = error instanceof AccountModelTestHTTPError ? error.status : isStepUpCancelled(error) ? 403 : undefined
+    row.error = isStepUpCancelled(error)
+      ? (localizeStepUpErrorCode(STEP_UP_CANCELLED) || (error instanceof Error ? error.message : t('common.unknownError')))
+      : (error instanceof Error ? error.message : t('common.unknownError'))
   } finally {
     parentSignal?.removeEventListener('abort', abortFromParent)
     if (rowControllers.get(row.key) === controller) rowControllers.delete(row.key)

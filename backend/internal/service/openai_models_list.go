@@ -57,7 +57,21 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		}
 		return &OpenAIModelsResponse{Body: body, ETag: codexModelsManifestBodyETag(body)}, nil
 	}
-	req, err := buildOpenAIAPIKeyModelsRequest(ctx, credentialAccount, s.validateUpstreamBaseURL)
+	selfOperated := account.SubsiteID != nil || credentialAccount.SubsiteID != nil
+	validateURL := s.validateUpstreamBaseURL
+	if selfOperated {
+		validateURL = func(raw string) (string, error) {
+			normalized, err := s.validateUpstreamBaseURL(raw)
+			if err != nil {
+				return "", err
+			}
+			if !accountTestAllowPrivateTargets.Load() && !outboundHostIsPublic(ctx, hostOfURL(normalized)) {
+				return "", errTestTargetNotAllowed
+			}
+			return normalized, nil
+		}
+	}
+	req, err := buildOpenAIAPIKeyModelsRequest(ctx, credentialAccount, validateURL)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_MODELS_REQUEST_INVALID", "cannot build upstream model list request: %v", err)
 	}
@@ -66,7 +80,7 @@ func (s *OpenAIGatewayService) FetchOpenAIModelsList(ctx context.Context, accoun
 		proxyURL: upstreamModelsProxyURL(account), accountID: account.ID,
 		credentialAccountID: credentialAccount.ID, credentialAccount: credentialAccount,
 		accountConcurrency: account.Concurrency, useAPIKeyUpstream: true,
-		selfOperated:       account.SubsiteID != nil || credentialAccount.SubsiteID != nil,
+		selfOperated:       selfOperated,
 		standardModelsList: true,
 	}
 	response, err := s.fetchCachedOpenAIModels(ctx, request, func(fetchCtx context.Context, etag string) (*OpenAIModelsResponse, error) {

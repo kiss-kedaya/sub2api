@@ -25,8 +25,12 @@ func ValidateHTTPSOrigin(raw string) error {
 		u.RawPath != "" || (u.Path != "" && u.Path != "/") {
 		return invalid
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.Contains(host, "%") {
+	rawHost := strings.ToLower(u.Hostname())
+	host := strings.TrimRight(rawHost, ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.Contains(host, "%") {
+		return invalid
+	}
+	if isNonCanonicalIPv4Literal(rawHost) {
 		return invalid
 	}
 	if ip, err := netip.ParseAddr(host); err == nil && !IsPublicResolvedIP(ip) {

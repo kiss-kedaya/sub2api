@@ -648,3 +648,61 @@ func announcementVisibleForUserSubsite(ctx context.Context, user *User, a Announ
 	}
 	return a.SubsiteID == nil
 }
+
+func (s *AnnouncementService) BatchUpdateStatusForSubsite(ctx context.Context, subsiteID, actorID int64, ids []int64, status string) ([]int64, error) {
+	if s == nil || s.announcementRepo == nil || subsiteID <= 0 {
+		return nil, ErrServiceUnavailable
+	}
+	status = strings.TrimSpace(status)
+	if !isValidAnnouncementStatus(status) {
+		return nil, ErrAnnouncementInvalidStatus
+	}
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	if batchRepo, ok := s.announcementRepo.(SubsiteBatchAnnouncementRepository); ok {
+		return batchRepo.BatchUpdateStatusForSubsite(ctx, subsiteID, actorID, ids, status)
+	}
+	updatedIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		existing, err := s.announcementRepo.GetByID(ctx, id)
+		if err != nil || existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsiteID {
+			continue
+		}
+		var actorPtr *int64
+		if actorID > 0 {
+			a := actorID
+			actorPtr = &a
+		}
+		if _, err := s.Update(ctx, id, &UpdateAnnouncementInput{
+			Status:  &status,
+			ActorID: actorPtr,
+		}); err == nil {
+			updatedIDs = append(updatedIDs, id)
+		}
+	}
+	return updatedIDs, nil
+}
+
+func (s *AnnouncementService) BatchDeleteForSubsite(ctx context.Context, subsiteID int64, ids []int64) ([]int64, error) {
+	if s == nil || s.announcementRepo == nil || subsiteID <= 0 {
+		return nil, ErrServiceUnavailable
+	}
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	if batchRepo, ok := s.announcementRepo.(SubsiteBatchAnnouncementRepository); ok {
+		return batchRepo.BatchDeleteForSubsite(ctx, subsiteID, ids)
+	}
+	deletedIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		existing, err := s.announcementRepo.GetByID(ctx, id)
+		if err != nil || existing == nil || existing.SubsiteID == nil || *existing.SubsiteID != subsiteID {
+			continue
+		}
+		if err := s.announcementRepo.Delete(ctx, id); err == nil {
+			deletedIDs = append(deletedIDs, id)
+		}
+	}
+	return deletedIDs, nil
+}

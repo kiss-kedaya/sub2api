@@ -456,14 +456,24 @@
                     <span>{{ t('subsiteAdmin.overview.goBindDomain') }}</span>
                     <UIcon name="i-lucide-chevron-right" class="size-3.5" />
                   </button>
-                  <button
-                    v-else
-                    type="button"
-                    class="truncate cursor-pointer font-mono text-xs font-medium text-highlighted hover:text-primary"
-                    @click="activeTab = 'domains'"
-                  >
-                    {{ overview.primary_domain }}
-                  </button>
+                  <div v-else class="flex min-w-0 items-center gap-1">
+                    <button
+                      type="button"
+                      class="truncate cursor-pointer font-mono text-xs font-medium text-highlighted hover:text-primary"
+                      @click="activeTab = 'domains'"
+                    >
+                      {{ overview.primary_domain }}
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.domain')"
+                      data-testid="copy-overview-primary-domain"
+                      @click.stop="copyValue(overview.primary_domain)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </div>
                 <div class="flex items-center justify-between gap-2 py-2.5">
                   <span class="text-muted">{{ t('subsiteAdmin.overview.activeGroups') }}</span>
@@ -1241,6 +1251,15 @@
                       {{ row.domain }}
                     </a>
                     <code v-else class="font-mono text-sm font-semibold text-highlighted wrap-anywhere">{{ row.domain }}</code>
+                    <button
+                      type="button"
+                      class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.domain')"
+                      :data-testid="`copy-domain-${row.id}`"
+                      @click.stop="copyValue(row.domain)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
                     <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                       {{ t('subsiteAdmin.domains.primaryBadge') }}
                     </UBadge>
@@ -1472,19 +1491,30 @@
                 <!-- Row 1: Domain Name + Primary/Active Badges + Isolated Delete Icon -->
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0 flex-1 space-y-1.5">
-                    <a
-                      v-if="row.status === 'active' && row.cert_status === 'active' && safeDomainHttpsHref(row.domain)"
-                      :href="safeDomainHttpsHref(row.domain)"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="block font-mono text-[15px] font-semibold text-primary hover:underline wrap-anywhere"
-                      :data-testid="`domain-link-${row.id}`"
-                    >
-                      {{ row.domain }}
-                    </a>
-                    <code v-else class="block font-mono text-[15px] font-semibold text-highlighted wrap-anywhere">
-                      {{ row.domain }}
-                    </code>
+                    <div class="flex items-start gap-1.5">
+                      <a
+                        v-if="row.status === 'active' && row.cert_status === 'active' && safeDomainHttpsHref(row.domain)"
+                        :href="safeDomainHttpsHref(row.domain)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="block font-mono text-[15px] font-semibold text-primary hover:underline wrap-anywhere"
+                        :data-testid="`domain-link-${row.id}`"
+                      >
+                        {{ row.domain }}
+                      </a>
+                      <code v-else class="block font-mono text-[15px] font-semibold text-highlighted wrap-anywhere">
+                        {{ row.domain }}
+                      </code>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.domain')"
+                        :data-testid="`copy-mobile-domain-${row.id}`"
+                        @click.stop="copyValue(row.domain)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
                     <div class="flex flex-wrap items-center gap-1.5">
                       <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                         {{ t('subsiteAdmin.domains.primaryBadge') }}
@@ -1982,16 +2012,69 @@
               />
             </div>
 
+            <div class="px-4 pt-3 sm:px-5">
+              <SubsiteBatchBar
+                v-if="!isSubsiteReadOnly"
+                :count="announcementSelection.selectedCount.value"
+                @clear="announcementSelection.clear"
+              >
+                <UButton
+                  size="xs"
+                  color="success"
+                  variant="subtle"
+                  icon="i-lucide-check-circle-2"
+                  :loading="batchRunningAnnouncements"
+                  :label="t('subsiteAdmin.batch.enable')"
+                  data-testid="announcements-batch-enable"
+                  @click="requestAnnouncementBatch('enable')"
+                />
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="subtle"
+                  icon="i-lucide-pause-circle"
+                  :loading="batchRunningAnnouncements"
+                  :label="t('subsiteAdmin.batch.disable')"
+                  data-testid="announcements-batch-disable"
+                  @click="requestAnnouncementBatch('disable')"
+                />
+                <UButton
+                  size="xs"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-trash-2"
+                  :loading="batchRunningAnnouncements"
+                  :label="t('subsiteAdmin.batch.delete')"
+                  data-testid="announcements-batch-delete"
+                  @click="requestAnnouncementBatch('delete')"
+                />
+              </SubsiteBatchBar>
+            </div>
+
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="announcementColumns"
                 :data="announcements"
                 :loading="announcementsLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="announcementSelection.selectedIds.value"
                 row-key="id"
+                @update:selected-keys="(keys) => announcementSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-title="{ row }">
                   <div class="min-w-0 max-w-md space-y-0.5 whitespace-normal break-words">
-                    <p class="font-semibold text-highlighted wrap-anywhere">{{ row.title }}</p>
+                    <div class="flex items-center gap-1">
+                      <p class="font-semibold text-highlighted wrap-anywhere">{{ row.title }}</p>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.name')"
+                        :data-testid="`copy-announcement-title-${row.id}`"
+                        @click.stop="copyValue(row.title)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
                     <p class="line-clamp-2 whitespace-pre-wrap text-xs text-muted wrap-anywhere">{{ row.content }}</p>
                   </div>
                 </template>
@@ -2278,7 +2361,7 @@
                   :loading="batchSavingGroups"
                   :disabled="savingGroup || batchSavingGroups || togglingGroupId !== null || ownerQuickTargetGroups.length === 0"
                   :label="
-                    hasActiveOwnerPricingFilter
+                    pricingGroupSelection.selectedCount.value > 0 || hasActiveOwnerPricingFilter
                       ? t('subsiteAdmin.pricing.quickSetup.applyFilteredButton', { count: ownerQuickTargetGroups.length })
                       : t('subsiteAdmin.pricing.quickSetup.applyButton', { count: groups.length })
                   "
@@ -2301,18 +2384,45 @@
               </div>
             </div>
 
+            <div v-if="!isSubsiteReadOnly && pricingGroupSelection.selectedCount.value > 0" class="px-4 pt-3 sm:px-5">
+              <SubsiteBatchBar
+                :count="pricingGroupSelection.selectedCount.value"
+                @clear="pricingGroupSelection.clear"
+              />
+            </div>
+
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="groupColumns"
                 :data="filteredGroups"
                 :loading="groupsLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="pricingGroupSelection.selectedIds.value"
                 row-key="group_id"
+                @update:selected-keys="(keys) => pricingGroupSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-group="{ row }">
                   <div class="space-y-1 whitespace-normal break-words">
                     <div class="flex flex-wrap items-center gap-1.5 max-md:justify-end">
                       <span class="font-medium text-highlighted wrap-anywhere">{{ row.group_name }}</span>
-                      <span class="font-mono text-xs tabular-nums text-muted">#{{ row.group_id }}</span>
+                      <button
+                        type="button"
+                        class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.name')"
+                        :data-testid="`copy-pricing-group-name-${row.group_id}`"
+                        @click.stop="copyValue(row.group_name)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.id')"
+                        :data-testid="`copy-pricing-group-id-${row.group_id}`"
+                        @click.stop="copyValue(String(row.group_id))"
+                      >
+                        #{{ row.group_id }}
+                      </button>
                     </div>
                     <PlatformTypeBadge :platform="toGroupPlatform(row.platform)" />
                   </div>
@@ -2559,17 +2669,80 @@
               </div>
             </div>
 
+            <div v-if="!isSubsiteReadOnly && userSelection.selectedCount.value > 0" class="px-4 pt-3 sm:px-5">
+              <SubsiteBatchBar
+                :count="userSelection.selectedCount.value"
+                @clear="userSelection.clear"
+              >
+                <UButton
+                  size="xs"
+                  color="success"
+                  variant="subtle"
+                  icon="i-lucide-check-circle-2"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.enable')"
+                  data-testid="users-batch-enable"
+                  @click="requestUsersBatchEnable"
+                />
+                <UButton
+                  size="xs"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-pause-circle"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.disable')"
+                  data-testid="users-batch-disable"
+                  @click="openUsersBatchDisableDialog"
+                />
+                <UButton
+                  size="xs"
+                  color="primary"
+                  variant="subtle"
+                  icon="i-lucide-layers"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.setAllowedGroups')"
+                  data-testid="users-batch-groups"
+                  @click="openUsersBatchGroupsDialog"
+                />
+              </SubsiteBatchBar>
+            </div>
+
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="userColumns"
                 :data="users"
                 :loading="usersLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="userSelection.selectedIds.value"
                 row-key="id"
+                @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-user="{ row }">
                   <div class="min-w-0 whitespace-normal break-words">
-                    <div class="font-medium text-highlighted wrap-anywhere">{{ row.email }}</div>
-                    <div class="text-xs text-muted wrap-anywhere">{{ row.username || '—' }} · #{{ row.id }}</div>
+                    <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
+                      <span>{{ row.email }}</span>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.email')"
+                        :data-testid="`copy-user-email-${row.id}`"
+                        @click.stop="copyValue(row.email)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted wrap-anywhere">
+                      <span>{{ row.username || '—' }}</span>
+                      <button
+                        type="button"
+                        class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.id')"
+                        :data-testid="`copy-user-id-${row.id}`"
+                        @click.stop="copyValue(String(row.id))"
+                      >
+                        #{{ row.id }}
+                      </button>
+                    </div>
                   </div>
                 </template>
 
@@ -2620,6 +2793,17 @@
                 <template #cell-actions="{ row }">
                   <div class="flex items-center justify-end gap-0.5">
                     <AdminRowAction
+                      :label="t('subsiteAdmin.users.clawbackButton')"
+                      tone="danger"
+                      :disabled="isSubsiteReadOnly"
+                      :data-testid="`clawback-user-${row.id}`"
+                      @click="openClawbackModal(row)"
+                    >
+                      <template #icon>
+                        <UIcon name="i-lucide-rotate-ccw" class="size-4" aria-hidden="true" />
+                      </template>
+                    </AdminRowAction>
+                    <AdminRowAction
                       :label="t('subsiteAdmin.users.manageButton')"
                       icon="cog"
                       tone="primary"
@@ -2644,6 +2828,19 @@
               @update:pageSize="handleUsersPageSizeChange"
             />
           </div>
+        </section>
+
+        <!-- ==================== TAB 5B: USAGE LOGS & EXPORT ==================== -->
+        <section
+          v-if="usageTabMounted"
+          v-show="activeTab === 'usage'"
+          class="space-y-4"
+          data-testid="subsite-panel-usage"
+        >
+          <SubsiteUsagePanel
+            ref="usagePanelRef"
+            @view-user="handleUsageViewUser"
+          />
         </section>
 
         <!-- ==================== TAB 6: TICKETS ==================== -->
@@ -2684,15 +2881,54 @@
               />
             </div>
 
+            <div v-if="!isSubsiteReadOnly && ticketSelection.selectedCount.value > 0" class="px-4 pt-3 sm:px-5">
+              <SubsiteBatchBar
+                :count="ticketSelection.selectedCount.value"
+                @clear="ticketSelection.clear"
+              >
+                <UButton
+                  size="xs"
+                  color="success"
+                  variant="subtle"
+                  icon="i-lucide-check-circle-2"
+                  :loading="batchRunningTickets"
+                  :label="t('subsiteAdmin.batch.resolve')"
+                  data-testid="tickets-batch-resolve"
+                  @click="requestTicketsBatch('resolve')"
+                />
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="subtle"
+                  icon="i-lucide-lock"
+                  :loading="batchRunningTickets"
+                  :label="t('subsiteAdmin.batch.close')"
+                  data-testid="tickets-batch-close"
+                  @click="requestTicketsBatch('close')"
+                />
+              </SubsiteBatchBar>
+            </div>
+
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="ticketColumns"
                 :data="tickets"
                 :loading="ticketsLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="ticketSelection.selectedIds.value"
                 row-key="id"
+                @update:selected-keys="(keys) => ticketSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-id="{ row }">
-                  <span class="font-mono text-xs tabular-nums text-muted">#{{ row.id }}</span>
+                  <button
+                    type="button"
+                    class="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted hover:text-primary"
+                    :title="t('subsiteAdmin.copy.ticketNo')"
+                    :data-testid="`copy-ticket-id-${row.id}`"
+                    @click.stop="copyValue(String(row.id))"
+                  >
+                    #{{ row.id }}
+                  </button>
                 </template>
 
                 <template #cell-subject="{ row }">
@@ -2700,7 +2936,19 @@
                 </template>
 
                 <template #cell-user="{ row }">
-                  <span class="block whitespace-normal break-words text-default wrap-anywhere">{{ row.user_email || `#${row.user_id}` }}</span>
+                  <div class="flex items-center gap-1 whitespace-normal break-words text-default wrap-anywhere">
+                    <span>{{ row.user_email || `#${row.user_id}` }}</span>
+                    <button
+                      v-if="row.user_email"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.email')"
+                      :data-testid="`copy-ticket-email-${row.id}`"
+                      @click.stop="copyValue(row.user_email)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-status="{ row }">
@@ -2772,9 +3020,22 @@
             <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-5">
               <!-- Balance Transfer -->
               <div class="surface-card space-y-4 p-4 sm:p-5 lg:col-span-2">
-                <div>
-                  <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.transferTitle') }}</h3>
-                  <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.finance.transferDescription') }}</p>
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.transferTitle') }}</h3>
+                    <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.finance.transferDescription') }}</p>
+                  </div>
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    icon="i-lucide-rotate-ccw"
+                    class="shrink-0"
+                    :disabled="isSubsiteReadOnly"
+                    :label="t('subsiteAdmin.users.clawbackButton')"
+                    data-testid="finance-open-clawback-btn"
+                    @click="openClawbackModal(null)"
+                  />
                 </div>
                 <form class="space-y-3" @submit.prevent="handleBalanceTransfer">
                   <UFormField :label="t('subsiteAdmin.finance.transferTargetUserLabel')" required>
@@ -2860,15 +3121,47 @@
                   </div>
                 </div>
 
+                <div v-if="!isSubsiteReadOnly && redeemCodeSelection.selectedCount.value > 0" class="px-4 pt-3 sm:px-5">
+                  <SubsiteBatchBar
+                    :count="redeemCodeSelection.selectedCount.value"
+                    @clear="redeemCodeSelection.clear"
+                  >
+                    <UButton
+                      size="xs"
+                      color="error"
+                      variant="subtle"
+                      icon="i-lucide-ban"
+                      :loading="batchRunningRedeemCodes"
+                      :label="t('subsiteAdmin.batch.revoke')"
+                      data-testid="redeem-codes-batch-revoke"
+                      @click="batchRevokeRedeemConfirmOpen = true"
+                    />
+                  </SubsiteBatchBar>
+                </div>
+
                 <div class="max-md:bg-elevated/35 max-md:p-3">
                   <DataTable
                     :columns="redeemColumns"
                     :data="redeemCodes"
                     :loading="redeemLoading"
+                    :selectable="!isSubsiteReadOnly"
+                    :selected-keys="redeemCodeSelection.selectedIds.value"
                     row-key="id"
+                    @update:selected-keys="(keys) => redeemCodeSelection.setSelectedIds(keys.map(Number))"
                   >
                     <template #cell-code="{ row }">
-                      <code class="font-mono text-xs text-highlighted">{{ row.code }}</code>
+                      <div class="flex items-center gap-1.5">
+                        <code class="font-mono text-xs text-highlighted">{{ row.code }}</code>
+                        <button
+                          type="button"
+                          class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                          :title="t('subsiteAdmin.copy.code')"
+                          :data-testid="`copy-redeem-code-${row.id}`"
+                          @click.stop="copyValue(row.code)"
+                        >
+                          <Icon name="copy" size="xs" />
+                        </button>
+                      </div>
                     </template>
 
                     <template #cell-value="{ row }">
@@ -2964,11 +3257,35 @@
                 </template>
 
                 <template #cell-source_ref_id="{ row }">
-                  <span class="block max-w-xs whitespace-normal break-words font-mono text-xs text-default wrap-anywhere">{{ row.source_ref_id }}</span>
+                  <div class="flex max-w-xs items-center gap-1 whitespace-normal break-words">
+                    <span class="font-mono text-xs text-default wrap-anywhere">{{ row.source_ref_id }}</span>
+                    <button
+                      v-if="row.source_ref_id"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.button')"
+                      :data-testid="`copy-ledger-ref-${row.id}`"
+                      @click.stop="copyValue(row.source_ref_id)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-user="{ row }">
-                  <span class="block whitespace-normal break-words text-xs text-default wrap-anywhere">{{ row.user_email || `#${row.user_id}` }}</span>
+                  <div class="flex items-center gap-1 whitespace-normal break-words text-xs text-default wrap-anywhere">
+                    <span>{{ row.user_email || `#${row.user_id}` }}</span>
+                    <button
+                      v-if="row.user_email"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.email')"
+                      :data-testid="`copy-ledger-email-${row.id}`"
+                      @click.stop="copyValue(row.user_email)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-billed_amount="{ row }">
@@ -3012,74 +3329,12 @@
           </div>
 
           <!-- Sub-panel C: Downstream Orders -->
-          <div v-else-if="financeSubtab === 'orders'" class="surface-card overflow-hidden max-md:border-0 max-md:bg-transparent max-md:shadow-none max-md:ring-0">
-            <div class="max-md:p-0">
-              <DataTable
-                :columns="orderColumns"
-                :data="orders"
-                :loading="ordersLoading"
-                row-key="id"
-              >
-                <template #cell-out_trade_no="{ row }">
-                  <code class="block max-w-xs whitespace-normal break-words font-mono text-xs text-highlighted wrap-anywhere">{{ row.out_trade_no }}</code>
-                </template>
-
-                <template #cell-user="{ row }">
-                  <span class="block whitespace-normal break-words text-xs text-default wrap-anywhere">{{ row.user_email || `#${row.user_id}` }}</span>
-                </template>
-
-                <template #cell-amount="{ row }">
-                  <span
-                    :class="[
-                      'amount text-xs',
-                      isOrderRefunded(row.status)
-                        ? 'amount-reversal'
-                        : isOrderCompleted(row.status)
-                          ? 'amount-positive'
-                          : 'amount-negative'
-                    ]"
-                  >
-                    {{ formatSubsiteUsd(row.amount) }}
-                  </span>
-                </template>
-
-                <template #cell-pay_amount="{ row }">
-                  <span class="tabular-nums text-xs text-muted">{{ row.pay_amount }} {{ row.currency }}</span>
-                </template>
-
-                <template #cell-payment_type="{ row }">
-                  <span class="text-xs text-muted">{{ paymentTypeLabel(row.payment_type) }}</span>
-                </template>
-
-                <template #cell-status="{ row }">
-                  <UBadge
-                    :color="isOrderCompleted(row.status) ? 'success' : isOrderRefunded(row.status) ? 'error' : 'neutral'"
-                    variant="subtle"
-                    size="xs"
-                  >
-                    {{ orderStatusLabel(row.status) }}
-                  </UBadge>
-                </template>
-
-                <template #cell-created_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
-                </template>
-
-                <template #empty>
-                  <EmptyState icon="i-lucide-shopping-bag" :title="t('subsiteAdmin.finance.ordersEmpty')" />
-                </template>
-              </DataTable>
-            </div>
-
-            <Pagination
-              v-if="ordersTotal > 0"
-              :page="ordersQuery.page"
-              :total="ordersTotal"
-              :page-size="ordersQuery.page_size"
-              @update:page="handleOrdersPageChange"
-              @update:pageSize="handleOrdersPageSizeChange"
-            />
-          </div>
+          <SubsiteOrdersPanel
+            v-else-if="financeSubtab === 'orders'"
+            ref="ordersPanelRef"
+            :read-only="isSubsiteReadOnly"
+            @updated="void loadOverview()"
+          />
 
           <!-- Sub-panel D: Subsite Audit Logs -->
           <div v-else class="surface-card overflow-hidden max-md:border-0 max-md:bg-transparent max-md:shadow-none max-md:ring-0">
@@ -3101,13 +3356,37 @@
                 </template>
 
                 <template #cell-target="{ row }">
-                  <span class="block whitespace-normal break-words font-mono text-xs text-default wrap-anywhere">
-                    {{ auditTargetLabel(row.target_type) }}#{{ row.target_id }}
-                  </span>
+                  <div class="flex items-center gap-1 whitespace-normal break-words">
+                    <span class="font-mono text-xs text-default wrap-anywhere">
+                      {{ auditTargetLabel(row.target_type) }}#{{ row.target_id }}
+                    </span>
+                    <button
+                      v-if="row.target_id"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.id')"
+                      :data-testid="`copy-audit-target-${row.id}`"
+                      @click.stop="copyValue(`${row.target_type}#${row.target_id}`)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-ip="{ row }">
-                  <span class="font-mono text-xs text-muted">{{ row.ip || '—' }}</span>
+                  <div class="flex items-center gap-1">
+                    <span class="font-mono text-xs text-muted">{{ row.ip || '—' }}</span>
+                    <button
+                      v-if="row.ip"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.button')"
+                      :data-testid="`copy-audit-ip-${row.id}`"
+                      @click.stop="copyValue(row.ip)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-detail="{ row }">
@@ -4356,6 +4635,25 @@
             </div>
           </div>
 
+          <!-- Offline Refund Clawback (Channel A Bonus / Channel B Owner-Funded Balance) -->
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-default bg-default p-3.5">
+            <div class="min-w-0 flex-1">
+              <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.clawbackTitle') }}</h4>
+              <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.users.manageClawbackHint') }}</p>
+            </div>
+            <UButton
+              color="error"
+              variant="soft"
+              size="sm"
+              icon="i-lucide-rotate-ccw"
+              class="shrink-0"
+              :disabled="isSubsiteReadOnly"
+              :label="t('subsiteAdmin.users.clawbackButton')"
+              data-testid="manage-user-clawback-btn"
+              @click="openClawbackModal(managingUser)"
+            />
+          </div>
+
           <!-- Trigger Password Reset -->
           <div class="space-y-3 rounded-lg border border-default bg-default p-3.5">
             <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.resetPasswordTitle') }}</h4>
@@ -4406,20 +4704,63 @@
 
           <!-- Downstream User API Keys (Strictly Masked) -->
           <div class="surface-card overflow-hidden">
-            <div class="border-b border-default px-3.5 py-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default px-3.5 py-2.5">
               <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.apiKeysTitle') }}</h4>
+            </div>
+            <div v-if="!isSubsiteReadOnly && userApiKeySelection.selectedCount.value > 0" class="px-3.5 pt-3">
+              <SubsiteBatchBar
+                :count="userApiKeySelection.selectedCount.value"
+                @clear="userApiKeySelection.clear"
+              >
+                <UButton
+                  size="xs"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-ban"
+                  :loading="batchRunningUserKeys"
+                  :label="t('subsiteAdmin.batch.disableSelectedKeys')"
+                  data-testid="user-keys-batch-disable"
+                  @click="batchDisableUserKeysConfirmOpen = true"
+                />
+              </SubsiteBatchBar>
             </div>
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="userApiKeyColumns"
                 :data="managingUserKeys"
                 :loading="managingUserKeysLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="userApiKeySelection.selectedIds.value"
                 row-key="id"
+                @update:selected-keys="(keys) => userApiKeySelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-name="{ row }">
                   <div class="min-w-0 whitespace-normal break-words">
-                    <div class="font-medium text-highlighted wrap-anywhere">{{ row.name }}</div>
-                    <code class="font-mono text-xs text-muted wrap-anywhere">{{ row.key_masked || row.key_prefix }}</code>
+                    <div class="flex items-center gap-1 font-medium text-highlighted wrap-anywhere">
+                      <span>{{ row.name }}</span>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.name')"
+                        :data-testid="`copy-user-key-name-${row.id}`"
+                        @click.stop="copyValue(row.name)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <code class="font-mono text-xs text-muted wrap-anywhere">{{ row.key_masked || row.key_prefix }}</code>
+                      <button
+                        v-if="row.key_masked || row.key_prefix"
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.button')"
+                        :data-testid="`copy-user-key-masked-${row.id}`"
+                        @click.stop="copyValue(row.key_masked || row.key_prefix)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
                   </div>
                 </template>
 
@@ -4501,7 +4842,19 @@
           >
             <div class="flex items-center justify-between gap-2 text-xs text-muted">
               <span class="font-semibold text-highlighted">{{ msg.sender_name || ticketSenderRoleLabel(msg.sender_role) }}</span>
-              <span class="tabular-nums">{{ formatSubsiteDateTime(msg.created_at) }}</span>
+              <div class="flex items-center gap-1.5">
+                <button
+                  v-if="msg.content"
+                  type="button"
+                  class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                  :title="t('subsiteAdmin.copy.message')"
+                  :data-testid="`copy-ticket-message-${msg.id}`"
+                  @click.stop="copyValue(msg.content)"
+                >
+                  <Icon name="copy" size="xs" />
+                </button>
+                <span class="tabular-nums">{{ formatSubsiteDateTime(msg.created_at) }}</span>
+              </div>
             </div>
             <p
               v-if="msg.content && !(msg.attachments?.length && msg.image_only)"
@@ -4810,6 +5163,131 @@
       @confirm="confirmBalanceTransfer"
       @cancel="pendingBalanceTransfer = null"
     />
+
+    <!-- Batch Operation Modals & Confirmations -->
+    <BaseDialog
+      :show="usersBatchDisableDialogOpen"
+      width="normal"
+      :title="t('subsiteAdmin.batch.confirmDisableTitle')"
+      @close="usersBatchDisableDialogOpen = false"
+    >
+      <form id="subsite-users-batch-disable-form" class="space-y-4" @submit.prevent="confirmUsersBatchDisable">
+        <p class="text-sm text-default">
+          {{ t('subsiteAdmin.batch.confirmDisableMessage', { count: userSelection.selectedCount.value }) }}
+        </p>
+        <UFormField :label="t('subsiteAdmin.batch.disableReasonLabel')">
+          <UInput
+            v-model.trim="usersBatchDisableReason"
+            class="w-full"
+            maxlength="240"
+            :placeholder="t('subsiteAdmin.batch.disableReasonPlaceholder')"
+            data-testid="users-batch-disable-reason"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="usersBatchDisableDialogOpen = false" />
+          <UButton
+            type="submit"
+            form="subsite-users-batch-disable-form"
+            color="error"
+            :loading="batchRunningUsers"
+            :label="t('subsiteAdmin.batch.disable')"
+            data-testid="users-batch-disable-submit"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <BaseDialog
+      :show="usersBatchGroupsDialogOpen"
+      width="normal"
+      :title="t('subsiteAdmin.batch.setAllowedGroupsTitle')"
+      @close="usersBatchGroupsDialogOpen = false"
+    >
+      <form id="subsite-users-batch-groups-form" class="space-y-4" @submit.prevent="confirmUsersBatchAllowedGroups">
+        <p class="text-xs text-muted">
+          {{ t('subsiteAdmin.batch.setAllowedGroupsHint', { count: userSelection.selectedCount.value }) }}
+        </p>
+        <UFormField :label="t('subsiteAdmin.users.allowedGroupsLabel')">
+          <Select
+            v-model="usersBatchAllowedGroups"
+            multiple
+            :options="groupSelectOptions"
+            :placeholder="t('subsiteAdmin.batch.setAllowedGroupsPlaceholder')"
+            data-testid="users-batch-allowed-groups-select"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="usersBatchGroupsDialogOpen = false" />
+          <UButton
+            type="submit"
+            form="subsite-users-batch-groups-form"
+            color="primary"
+            :loading="batchRunningUsers"
+            :label="t('common.confirm')"
+            data-testid="users-batch-groups-submit"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <ConfirmDialog
+      :show="Boolean(pendingAnnouncementBatchAction)"
+      :title="announcementBatchConfirmTitle"
+      :message="announcementBatchConfirmMessage"
+      :danger="pendingAnnouncementBatchAction === 'delete'"
+      @confirm="confirmAnnouncementBatch"
+      @cancel="pendingAnnouncementBatchAction = null"
+    />
+
+    <ConfirmDialog
+      :show="usersBatchEnableConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmEnableTitle')"
+      :message="t('subsiteAdmin.batch.confirmEnableMessage', { count: userSelection.selectedCount.value })"
+      @confirm="confirmUsersBatchEnable"
+      @cancel="usersBatchEnableConfirmOpen = false"
+    />
+
+    <ConfirmDialog
+      :show="batchDisableUserKeysConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmDisableApiKeysTitle')"
+      :message="t('subsiteAdmin.batch.confirmDisableApiKeysMessage', { count: userApiKeySelection.selectedCount.value })"
+      :danger="true"
+      @confirm="confirmBatchDisableUserApiKeys"
+      @cancel="batchDisableUserKeysConfirmOpen = false"
+    />
+
+    <ConfirmDialog
+      :show="Boolean(pendingTicketsBatchAction)"
+      :title="pendingTicketsBatchAction === 'resolve' ? t('subsiteAdmin.batch.confirmResolveTitle') : t('subsiteAdmin.batch.confirmCloseTitle')"
+      :message="pendingTicketsBatchAction === 'resolve'
+        ? t('subsiteAdmin.batch.confirmResolveMessage', { count: ticketSelection.selectedCount.value })
+        : t('subsiteAdmin.batch.confirmCloseMessage', { count: ticketSelection.selectedCount.value })"
+      :danger="pendingTicketsBatchAction === 'close'"
+      @confirm="confirmTicketsBatch"
+      @cancel="pendingTicketsBatchAction = null"
+    />
+
+    <ConfirmDialog
+      :show="batchRevokeRedeemConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmRevokeTitle')"
+      :message="t('subsiteAdmin.batch.confirmRevokeMessage', { count: redeemCodeSelection.selectedCount.value })"
+      :danger="true"
+      @confirm="confirmBatchRevokeRedeemCodes"
+      @cancel="batchRevokeRedeemConfirmOpen = false"
+    />
+
+    <SubsiteClawbackDialog
+      :show="clawbackModalOpen"
+      :user="clawbackTargetUser"
+      :read-only="isSubsiteReadOnly"
+      @close="closeClawbackModal"
+      @completed="handleClawbackCompleted"
+    />
   </AppLayout>
 </template>
 
@@ -4823,10 +5301,14 @@ import { NAVBAR_ACTIONS_QUERY } from '@/components/layout/dashboardFrame'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAffiliatePanel from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
+import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
 import SubsiteBonusCodesPanel from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
+import SubsiteClawbackDialog, { type SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
+import SubsiteOrdersPanel from '@/components/user/subsite/SubsiteOrdersPanel.vue'
 import SubsiteSelfOperatedPanel from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
+import SubsiteUsagePanel from '@/components/user/subsite/SubsiteUsagePanel.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -4860,8 +5342,10 @@ import '@/styles/tickets.css'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDialogStack } from '@/composables/useDialogStack'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { marked } from 'marked'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
@@ -4882,7 +5366,6 @@ import {
   type SubsiteGroupConfig,
   type SubsiteOAuthMode,
   type SubsiteOAuthProviderKey,
-  type SubsiteOrderItem,
   type SubsiteOverview,
   type SubsiteRedeemCode,
   type SubsiteSMTPMode,
@@ -4922,7 +5405,7 @@ import {
   type UiBadgeColor,
 } from '@/utils/subsiteFormat'
 
-type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'selfOperated' | 'affiliate' | 'users' | 'tickets' | 'finance' | 'security'
+type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'selfOperated' | 'affiliate' | 'users' | 'usage' | 'tickets' | 'finance' | 'security'
 type FinanceSubtab = 'codesAndTransfer' | 'bonusCodes' | 'ledger' | 'orders' | 'audit'
 type PeriodKey = 'today' | 'd7' | 'd30'
 
@@ -4942,28 +5425,6 @@ function translateOptional(key: string, fallback: string): string {
 function safeDomainHttpsHref(domain: string | null | undefined): string {
   const normalized = normalizeAndValidateSubsiteDomain(domain || '')
   return normalized ? `https://${normalized}` : ''
-}
-
-function isOrderCompleted(status: string | null | undefined): boolean {
-  const normalized = (status || '').trim().toLowerCase()
-  return normalized === 'completed' || normalized === 'paid'
-}
-
-function isOrderRefunded(status: string | null | undefined): boolean {
-  const normalized = (status || '').trim().toLowerCase()
-  return normalized === 'refunded' || normalized === 'partial_refunded'
-}
-
-function orderStatusLabel(status: string | null | undefined): string {
-  const raw = (status || '').trim()
-  if (!raw) return '—'
-  return translateOptional(`subsiteAdmin.finance.orderStatus.${raw.toLowerCase()}`, raw)
-}
-
-function paymentTypeLabel(paymentType: string | null | undefined): string {
-  const raw = (paymentType || '').trim()
-  if (!raw) return '—'
-  return translateOptional(`subsiteAdmin.finance.paymentTypes.${raw.toLowerCase()}`, raw)
 }
 
 function auditActionLabel(action: string | null | undefined): string {
@@ -5023,6 +5484,9 @@ const isSubsiteReadOnly = computed(() => {
 const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanel> | null>(null)
 const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanel> | null>(null)
 const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanel> | null>(null)
+const ordersPanelRef = ref<InstanceType<typeof SubsiteOrdersPanel> | null>(null)
+const usagePanelRef = ref<InstanceType<typeof SubsiteUsagePanel> | null>(null)
+const usageTabMounted = ref(false)
 const selectedPeriod = ref<PeriodKey>('d7')
 
 function selectMobileSection(tab: MainTab) {
@@ -5038,6 +5502,7 @@ const tabItems = computed(() => [
   { label: t('subsiteAdmin.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
   { label: t('subsiteAdmin.tabs.affiliate'), value: 'affiliate', icon: 'i-lucide-user-plus' },
   { label: t('subsiteAdmin.tabs.users'), value: 'users', icon: 'i-lucide-users' },
+  { label: t('subsiteAdmin.tabs.usage'), value: 'usage', icon: 'i-lucide-activity' },
   { label: t('subsiteAdmin.tabs.tickets'), value: 'tickets', icon: 'i-lucide-message-circle' },
   { label: t('subsiteAdmin.tabs.finance'), value: 'finance', icon: 'i-lucide-receipt-text' },
   { label: t('subsiteAdmin.tabs.security'), value: 'security', icon: 'i-lucide-shield-check' },
@@ -5126,16 +5591,6 @@ const ledgerColumns = computed<Column[]>(() => [
   { key: 'spread_amount', label: t('subsiteAdmin.finance.ledgerColumns.spread'), class: 'text-right' },
   { key: 'status', label: t('subsiteAdmin.finance.ledgerColumns.status') },
   { key: 'thaw_at', label: t('subsiteAdmin.finance.ledgerColumns.thawAt') },
-])
-
-const orderColumns = computed<Column[]>(() => [
-  { key: 'out_trade_no', label: t('subsiteAdmin.finance.ordersColumns.orderNo') },
-  { key: 'user', label: t('subsiteAdmin.finance.ordersColumns.user') },
-  { key: 'amount', label: t('subsiteAdmin.finance.ordersColumns.amount'), class: 'text-right' },
-  { key: 'pay_amount', label: t('subsiteAdmin.finance.ordersColumns.payAmount'), class: 'text-right' },
-  { key: 'payment_type', label: t('subsiteAdmin.finance.ordersColumns.type') },
-  { key: 'status', label: t('subsiteAdmin.finance.ordersColumns.status') },
-  { key: 'created_at', label: t('subsiteAdmin.finance.ordersColumns.time') },
 ])
 
 const auditColumns = computed<Column[]>(() => [
@@ -6482,9 +6937,18 @@ const ownerQuickPricingOptions = computed(() => [
   { value: 'keep', label: t('subsiteAdmin.pricing.quickSetup.pricingKeep') },
 ])
 
-const ownerQuickTargetGroups = computed(() =>
-  hasActiveOwnerPricingFilter.value ? filteredGroups.value : groups.value,
-)
+const pricingGroupSelection = useTableSelection({
+  rows: filteredGroups,
+  getId: (row) => row.group_id,
+})
+
+const ownerQuickTargetGroups = computed(() => {
+  if (pricingGroupSelection.selectedCount.value > 0) {
+    const selectedSet = new Set(pricingGroupSelection.selectedIds.value)
+    return groups.value.filter((g) => selectedSet.has(g.group_id))
+  }
+  return hasActiveOwnerPricingFilter.value ? filteredGroups.value : groups.value
+})
 
 function clampSubsiteGroupRate(raw: number, floor: number): number {
   const bounded = Math.max(floor, raw)
@@ -6722,6 +7186,40 @@ async function loadUsers() {
   }
 }
 
+const clawbackModalOpen = ref(false)
+const clawbackTargetUser = ref<SubsiteDownstreamUser | null>(null)
+
+function openClawbackModal(user: SubsiteDownstreamUser | null) {
+  clawbackTargetUser.value = user
+  clawbackModalOpen.value = true
+}
+
+function closeClawbackModal() {
+  clawbackModalOpen.value = false
+  clawbackTargetUser.value = null
+}
+
+async function handleClawbackCompleted(result: SubsiteClawbackCompletedEvent) {
+  const tasks: Promise<unknown>[] = [loadOverview()]
+  if (usersLoaded.value) {
+    tasks.push(loadUsers())
+  }
+  if (managingUser.value && managingUser.value.id === result.userId) {
+    tasks.push(
+      subsiteAdminAPI
+        .getUser(result.userId)
+        .then((fresh) => {
+          if (managingUser.value && managingUser.value.id === result.userId) {
+            managingUser.value = { ...fresh, group_rates: { ...(fresh.group_rates || {}) } }
+          }
+        })
+        .catch(() => undefined),
+    )
+  }
+  await Promise.all(tasks)
+  void authStore.refreshUser?.({ force: true })
+}
+
 function handleUsersSearch() {
   usersQuery.page = 1
   void loadUsers()
@@ -6851,6 +7349,7 @@ function closeManageUserModal() {
   managingAllowedGroups.value = []
   managingUserKeys.value = []
   managingUserKeysLoading.value = false
+  userApiKeySelection.clear()
   resetPasswordReceipt.value = null
 }
 
@@ -7513,11 +8012,6 @@ const ledgerTotal = ref(0)
 const ledgerLoading = ref(false)
 const ledgerQuery = reactive({ page: 1, page_size: 20, status: '', search: '' })
 
-const orders = ref<SubsiteOrderItem[]>([])
-const ordersTotal = ref(0)
-const ordersLoading = ref(false)
-const ordersQuery = reactive({ page: 1, page_size: 20 })
-
 const auditLogs = ref<SubsiteAuditLogItem[]>([])
 const auditTotal = ref(0)
 const auditLoading = ref(false)
@@ -7725,33 +8219,6 @@ function handleLedgerPageSizeChange(pageSize: number) {
   void loadLedger()
 }
 
-async function loadOrders() {
-  ordersLoading.value = true
-  try {
-    const res = await subsiteAdminAPI.listOrders({
-      page: ordersQuery.page,
-      page_size: ordersQuery.page_size,
-    })
-    orders.value = res.items || []
-    ordersTotal.value = res.total ?? orders.value.length
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    ordersLoading.value = false
-  }
-}
-
-function handleOrdersPageChange(page: number) {
-  ordersQuery.page = page
-  void loadOrders()
-}
-
-function handleOrdersPageSizeChange(pageSize: number) {
-  ordersQuery.page_size = pageSize
-  ordersQuery.page = 1
-  void loadOrders()
-}
-
 async function loadAuditLogs() {
   auditLoading.value = true
   try {
@@ -7784,7 +8251,7 @@ async function switchFinanceSubtab(next: FinanceSubtab): Promise<void> {
   if (next === 'codesAndTransfer') await loadRedeemCodes()
   else if (next === 'bonusCodes') await bonusCodesPanelRef.value?.ensureLoaded()
   else if (next === 'ledger') await loadLedger()
-  else if (next === 'orders') await loadOrders()
+  else if (next === 'orders') await ordersPanelRef.value?.ensureLoaded()
   else if (next === 'audit') await loadAuditLogs()
 }
 
@@ -8221,6 +8688,281 @@ function copyOAuthCallbackUrl(url: string) {
   void copyToClipboard(url, t('subsiteAdmin.security.oauth.copyCallbackSuccess'))
 }
 
+// ==================== Batch Selections & Usage Drilldown ====================
+const announcementSelection = useTableSelection({
+  rows: announcements,
+  getId: (row) => row.id,
+})
+const batchRunningAnnouncements = ref(false)
+const pendingAnnouncementBatchAction = ref<'enable' | 'disable' | 'delete' | null>(null)
+
+const announcementBatchConfirmTitle = computed(() => {
+  if (pendingAnnouncementBatchAction.value === 'enable') return t('subsiteAdmin.batch.confirmEnableTitle')
+  if (pendingAnnouncementBatchAction.value === 'disable') return t('subsiteAdmin.batch.confirmDisableTitle')
+  return t('subsiteAdmin.batch.confirmDeleteTitle')
+})
+const announcementBatchConfirmMessage = computed(() => {
+  const count = announcementSelection.selectedCount.value
+  if (pendingAnnouncementBatchAction.value === 'enable') return t('subsiteAdmin.batch.confirmEnableMessage', { count })
+  if (pendingAnnouncementBatchAction.value === 'disable') return t('subsiteAdmin.batch.confirmDisableMessage', { count })
+  return t('subsiteAdmin.batch.confirmDeleteMessage', { count })
+})
+
+function requestAnnouncementBatch(action: 'enable' | 'disable' | 'delete') {
+  if (isSubsiteReadOnly.value || announcementSelection.selectedCount.value === 0) return
+  pendingAnnouncementBatchAction.value = action
+}
+
+async function confirmAnnouncementBatch() {
+  const action = pendingAnnouncementBatchAction.value
+  pendingAnnouncementBatchAction.value = null
+  if (!action || isSubsiteReadOnly.value || announcementSelection.selectedCount.value === 0) return
+  batchRunningAnnouncements.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateAnnouncements({
+      ids: announcementSelection.selectedIds.value,
+      action,
+    })
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) announcementSelection.removeMany(res.success_ids)
+    await loadAnnouncements()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningAnnouncements.value = false
+  }
+}
+
+const userSelection = useTableSelection({
+  rows: users,
+  getId: (row) => row.id,
+})
+const batchRunningUsers = ref(false)
+const usersBatchEnableConfirmOpen = ref(false)
+const usersBatchDisableDialogOpen = ref(false)
+const usersBatchDisableReason = ref('')
+const usersBatchGroupsDialogOpen = ref(false)
+const usersBatchAllowedGroups = ref<number[]>([])
+
+function requestUsersBatchEnable() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  usersBatchEnableConfirmOpen.value = true
+}
+
+async function confirmUsersBatchEnable() {
+  usersBatchEnableConfirmOpen.value = false
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  batchRunningUsers.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateUsers({
+      ids: userSelection.selectedIds.value,
+      action: 'enable',
+    })
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
+    await loadUsers()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningUsers.value = false
+  }
+}
+
+function openUsersBatchDisableDialog() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  usersBatchDisableReason.value = ''
+  usersBatchDisableDialogOpen.value = true
+}
+
+async function confirmUsersBatchDisable() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  batchRunningUsers.value = true
+  try {
+    const reason = usersBatchDisableReason.value.trim()
+    const res = await subsiteAdminAPI.batchUpdateUsers({
+      ids: userSelection.selectedIds.value,
+      action: 'disable',
+      ...(reason ? { reason } : {}),
+    })
+    usersBatchDisableDialogOpen.value = false
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
+    await loadUsers()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningUsers.value = false
+  }
+}
+
+async function openUsersBatchGroupsDialog() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  if (!groupsLoaded.value) {
+    await loadGroups()
+  }
+  usersBatchAllowedGroups.value = []
+  usersBatchGroupsDialogOpen.value = true
+}
+
+async function confirmUsersBatchAllowedGroups() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  batchRunningUsers.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateUsers({
+      ids: userSelection.selectedIds.value,
+      action: 'set_allowed_groups',
+      allowed_groups: [...usersBatchAllowedGroups.value],
+    })
+    usersBatchGroupsDialogOpen.value = false
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
+    await loadUsers()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningUsers.value = false
+  }
+}
+
+const userApiKeySelection = useTableSelection({
+  rows: managingUserKeys,
+  getId: (row) => row.id,
+})
+const batchRunningUserKeys = ref(false)
+const batchDisableUserKeysConfirmOpen = ref(false)
+
+async function confirmBatchDisableUserApiKeys() {
+  batchDisableUserKeysConfirmOpen.value = false
+  const user = managingUser.value
+  const ids = [...userApiKeySelection.selectedIds.value]
+  if (!user || ids.length === 0 || isSubsiteReadOnly.value) return
+  batchRunningUserKeys.value = true
+  try {
+    const activeSet = new Set(managingUserKeys.value.filter((k) => k.status === 'active').map((k) => k.id))
+    const targetIds = ids.filter((id) => activeSet.has(id))
+    const settled = await Promise.allSettled(
+      targetIds.map(async (keyId) => {
+        await subsiteAdminAPI.disableUserApiKey(user.id, keyId)
+        return keyId
+      }),
+    )
+    const successIds: number[] = []
+    const failedIds: number[] = []
+    settled.forEach((outcome, idx) => {
+      const keyId = targetIds[idx]
+      if (outcome.status === 'fulfilled') {
+        successIds.push(keyId)
+        const keyRow = managingUserKeys.value.find((k) => k.id === keyId)
+        if (keyRow) keyRow.status = 'disabled'
+      } else {
+        failedIds.push(keyId)
+      }
+    })
+    for (const id of ids) {
+      if (!activeSet.has(id)) successIds.push(id)
+    }
+    notifySubsiteBatchResult(
+      {
+        total: ids.length,
+        success_count: successIds.length,
+        failed_count: failedIds.length,
+        success_ids: successIds,
+        failed_ids: failedIds,
+      },
+      appStore,
+      t,
+    )
+    userApiKeySelection.removeMany(successIds)
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningUserKeys.value = false
+  }
+}
+
+const ticketSelection = useTableSelection({
+  rows: tickets,
+  getId: (row) => row.id,
+})
+const batchRunningTickets = ref(false)
+const pendingTicketsBatchAction = ref<'resolve' | 'close' | null>(null)
+
+function requestTicketsBatch(action: 'resolve' | 'close') {
+  if (isSubsiteReadOnly.value || ticketSelection.selectedCount.value === 0) return
+  pendingTicketsBatchAction.value = action
+}
+
+async function confirmTicketsBatch() {
+  const action = pendingTicketsBatchAction.value
+  pendingTicketsBatchAction.value = null
+  if (!action || isSubsiteReadOnly.value || ticketSelection.selectedCount.value === 0) return
+  batchRunningTickets.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateTickets({
+      ids: ticketSelection.selectedIds.value,
+      action,
+    })
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) ticketSelection.removeMany(res.success_ids)
+    await Promise.all([loadTickets(), loadOverview()])
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningTickets.value = false
+  }
+}
+
+const redeemCodeSelection = useTableSelection({
+  rows: redeemCodes,
+  getId: (row) => row.id,
+})
+const batchRunningRedeemCodes = ref(false)
+const batchRevokeRedeemConfirmOpen = ref(false)
+
+async function confirmBatchRevokeRedeemCodes() {
+  batchRevokeRedeemConfirmOpen.value = false
+  if (isSubsiteReadOnly.value || redeemCodeSelection.selectedCount.value === 0) return
+  batchRunningRedeemCodes.value = true
+  try {
+    const res = await subsiteAdminAPI.batchRevokeRedeemCodes(redeemCodeSelection.selectedIds.value)
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) redeemCodeSelection.removeMany(res.success_ids)
+    await Promise.all([loadRedeemCodes(), loadOverview()])
+    void authStore.refreshUser?.({ force: true })
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningRedeemCodes.value = false
+  }
+}
+
+async function handleUsageViewUser(userId: number) {
+  activeTab.value = 'users'
+  if (!usersLoaded.value) {
+    await loadUsers()
+  }
+  const existing = users.value.find((u) => u.id === userId)
+  if (existing) {
+    await openManageUserModal(existing)
+    return
+  }
+  try {
+    const fetched = await subsiteAdminAPI.getUser(userId)
+    await openManageUserModal(fetched)
+  } catch {
+    usersQuery.search = String(userId)
+    usersQuery.page = 1
+    await loadUsers()
+  }
+}
+
 // ==================== Overview & Tab Orchestration ====================
 async function loadOverview() {
   loadError.value = ''
@@ -8253,9 +8995,11 @@ async function refreshActiveTab() {
     else if (activeTab.value === 'selfOperated') await selfOperatedPanelRef.value?.refresh()
     else if (activeTab.value === 'affiliate') await affiliatePanelRef.value?.refresh()
     else if (activeTab.value === 'users') await loadUsers()
+    else if (activeTab.value === 'usage') await usagePanelRef.value?.reload()
     else if (activeTab.value === 'tickets') await loadTickets()
     else if (activeTab.value === 'finance') {
       if (financeSubtab.value === 'bonusCodes') await bonusCodesPanelRef.value?.refresh()
+      else if (financeSubtab.value === 'orders') await ordersPanelRef.value?.refresh()
       else await switchFinanceSubtab(financeSubtab.value)
     }
     else if (activeTab.value === 'security') await loadSecurityConfig()
@@ -8281,6 +9025,9 @@ watch(activeTab, (tab) => {
   else if (tab === 'selfOperated') void selfOperatedPanelRef.value?.ensureLoaded()
   else if (tab === 'affiliate') void affiliatePanelRef.value?.ensureLoaded()
   else if (tab === 'users' && !usersLoaded.value) void loadUsers()
+  else if (tab === 'usage') {
+    if (!usageTabMounted.value) usageTabMounted.value = true
+  }
   else if (tab === 'tickets' && !ticketsLoaded.value) void loadTickets()
   else if (tab === 'finance') void switchFinanceSubtab(financeSubtab.value)
   else if (tab === 'security' && !securityLoaded.value) void loadSecurityConfig()

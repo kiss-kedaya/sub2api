@@ -27,6 +27,9 @@ type ValidationOptions struct {
 //
 // 注意：DNS Rebinding 防护（解析后 IP 校验）应在实际发起请求时执行，避免 TOCTOU。
 func ValidateHTTPURL(raw string, allowInsecureHTTP bool, opts ValidationOptions) (string, error) {
+	if hasControlOrBackslash(raw) {
+		return "", errors.New("invalid url")
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", errors.New("url is required")
@@ -43,7 +46,7 @@ func ValidateHTTPURL(raw string, allowInsecureHTTP bool, opts ValidationOptions)
 	}
 
 	host := strings.ToLower(strings.TrimSpace(parsed.Hostname()))
-	if host == "" {
+	if host == "" || strings.TrimRight(host, ".") == "" {
 		return "", errors.New("invalid host")
 	}
 	if !opts.AllowPrivate && isBlockedHost(host) {
@@ -72,6 +75,9 @@ func ValidateHTTPURL(raw string, allowInsecureHTTP bool, opts ValidationOptions)
 
 func ValidateURLFormat(raw string, allowInsecureHTTP bool) (string, error) {
 	// 最小格式校验：仅保证 URL 可解析且 scheme 合规，不做白名单/私网/SSRF 校验
+	if hasControlOrBackslash(raw) {
+		return "", errors.New("invalid url")
+	}
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", errors.New("url is required")
@@ -88,7 +94,7 @@ func ValidateURLFormat(raw string, allowInsecureHTTP bool) (string, error) {
 	}
 
 	host := strings.TrimSpace(parsed.Hostname())
-	if host == "" {
+	if host == "" || strings.TrimRight(host, ".") == "" {
 		return "", errors.New("invalid host")
 	}
 
@@ -222,20 +228,88 @@ func isAllowedHost(host string, allowlist []string) bool {
 	return false
 }
 
-// IsBlockedHost 报告 host 是否为 localhost、*.localhost，或回环、私网、链路本地、未指定地址的字面量 IP。
-// 只判断字面量，域名的解析结果由 ValidateResolvedIP 校验。
-func IsBlockedHost(host string) bool {
-	return isBlockedHost(strings.ToLower(strings.TrimSpace(host)))
+func hasControlOrBackslash(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 0x20 || b == 0x7f || b == '\\' {
+			return true
+		}
+	}
+	return false
 }
 
-func isBlockedHost(host string) bool {
+func isNonCanonicalIPv4Literal(rawHost string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(rawHost))
+	if trimmed == "" {
+		return false
+	}
+	hadTrailingDot := strings.HasSuffix(trimmed, ".")
+	canonical := strings.TrimRight(trimmed, ".")
+	if canonical == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(canonical); err == nil {
+		return hadTrailingDot && addr.Is4()
+	}
+	parts := strings.Split(canonical, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if !isNumericOrHexIPv4Part(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func isNumericOrHexIPv4Part(part string) bool {
+	if part == "" {
+		return false
+	}
+	if strings.HasPrefix(part, "0x") {
+		if len(part) <= 2 {
+			return false
+		}
+		for i := 2; i < len(part); i++ {
+			c := part[i]
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(part); i++ {
+		c := part[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsBlockedHost 报告 host 是否为 localhost、*.localhost，或非规范 IPv4 字面量，或非公网（回环、私网、CGNAT、链路本地、未指定等）字面量 IP。
+// 只判断字面量，域名的解析结果由 ValidateResolvedIP 校验。
+func IsBlockedHost(host string) bool {
+	return isBlockedHost(host)
+}
+
+func isBlockedHost(rawHost string) bool {
+	if isNonCanonicalIPv4Literal(rawHost) {
+		return true
+	}
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(rawHost)), ".")
+	if host == "" {
+		return false
+	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return !IsPublicResolvedIP(addr)
+	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-			return true
-		}
+		return !IsPublicNetIP(ip)
 	}
 	return false
 }

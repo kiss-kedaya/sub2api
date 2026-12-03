@@ -14,7 +14,7 @@
             <span>{{ t('admin.accounts.account') }}</span>
           </div>
         </div>
-        <span class="account-test-status" :class="{ 'is-active': account.status === 'active' }">
+        <span v-if="account.status" class="account-test-status" :class="{ 'is-active': account.status === 'active' }">
           {{ account.status }}
         </span>
       </div>
@@ -106,6 +106,9 @@
         :accounts="panelAccounts"
         variant="single"
         :build-body="buildRequestBody"
+        :fetch-models="fetchModels"
+        :build-test-url="buildTestUrl"
+        :on-fix-account="onFixAccount"
       />
     </div>
 
@@ -123,7 +126,7 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import AccountModelTestPanel from '@/components/admin/account/AccountModelTestPanel.vue'
-import type { Account } from '@/types'
+import type { Account, ClaudeModel } from '@/types'
 import {
   applyAccountModelTestEvent,
   createAccountModelTestOutput,
@@ -136,7 +139,10 @@ import {
 
 const props = defineProps<{
   show: boolean
-  account: Account | null
+  account: Account | BatchTestAccount | null
+  fetchModels?: (accountId: number) => Promise<ClaudeModel[]>
+  buildTestUrl?: (accountId: number) => string
+  onFixAccount?: (accountId: number) => void
 }>()
 
 const emit = defineEmits<{
@@ -368,6 +374,7 @@ const startStandalone = async () => {
         mode: grokTestMode.value
       },
       signal: controller.signal,
+      buildTestUrl: props.buildTestUrl,
       onEvent: (event) => {
         if (controller.signal.aborted) return
         applyAccountModelTestEvent(state, event)

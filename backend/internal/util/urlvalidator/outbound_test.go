@@ -300,3 +300,24 @@ func TestRedirectGuardStripsCrossOriginCredentials(t *testing.T) {
 	}
 	require.Equal(t, "application/json", crossOrigin.Header.Get("Accept"))
 }
+
+func TestValidateOutboundURLRejectsNonCanonicalIPv4AndControlChars(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"https://127.1/",
+		"https://2130706433/",
+		"https://0xa9fea9fe/",
+		"https://0177.0.0.1/",
+		"https://127.00.00.01/",
+		"https://127.0.0.1./",
+		"https://8.8.8.8./",
+		"https://localhost./",
+		"https://100.100.100.200/",
+		`https://api.example.com\@127.0.0.1/`,
+		"https://api.example.com/\x00v1",
+		"https://api.example.com/\nv1",
+	} {
+		_, err := ValidateOutboundURL(context.Background(), raw, OutboundPolicy{AllowInsecureHTTP: true})
+		require.ErrorIs(t, err, ErrOutboundTargetNotAllowed, raw)
+	}
+}

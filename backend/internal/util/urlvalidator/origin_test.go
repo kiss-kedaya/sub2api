@@ -16,6 +16,8 @@ func TestValidateHTTPSOriginHasStrictSecretSafeBoundary(t *testing.T) {
 		"https://public.example:", "https://public.example:0", "https://public.example:65536", " https://public.example",
 		"https://localhost", "https://name.localhost.", "https://127.0.0.1", "https://[::1]", "https://10.0.0.1",
 		"https://100.100.100.200", "https://[::ffff:127.0.0.1]", "https://[fe80::1%25eth0]", "https://host.internal",
+		"https://127.1", "https://2130706433", "https://0xa9fea9fe", "https://0177.0.0.1", "https://127.00.00.01",
+		"https://127.0.0.1.", "https://8.8.8.8.", `https://public.example\`, "https://public.example\n",
 	} {
 		err := ValidateHTTPSOrigin(raw)
 		require.Error(t, err, raw)
