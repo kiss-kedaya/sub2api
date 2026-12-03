@@ -1,7 +1,606 @@
 <template>
   <div class="agent-setup min-w-0" data-testid="agent-setup-guide">
-    <!-- ==================== AGENT DETAIL VIEW ==================== -->
-    <template v-if="activeAgent">
+    <!-- ==================== MOBILE CLIENT DETAIL VIEW ==================== -->
+    <template v-if="activeMobileAgent && activeMobileProtocol">
+      <div class="mb-6">
+        <router-link
+          :to="overviewLocation"
+          data-testid="agent-back-all"
+          class="inline-flex min-h-10 items-center gap-2 text-[15px] font-medium text-slate-500 transition hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+        >
+          <Icon name="arrowLeft" size="sm" />
+          <span>{{ t('docs.agentSetup.mobileAllAppsBack') }}</span>
+        </router-link>
+      </div>
+
+      <!-- Mobile Detail Hero -->
+      <header class="mb-9 border-b border-slate-200 pb-9 dark:border-dark-700" data-testid="agent-detail-header">
+        <div class="flex flex-wrap items-start gap-4 sm:gap-5">
+          <div class="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-900">
+            <AgentBrandIcon :icon-key="activeMobileAgent.iconKey" size="lg" />
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300">
+                <Icon name="devicePhoneMobile" size="xs" />
+                <span>{{ activeMobileAgent.platformsLabel }}</span>
+              </span>
+              <span class="rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                {{ t('docs.agentSetup.mobileNoCcsBadge') }}
+              </span>
+              <span
+                v-if="activeMobileAgent.recommended"
+                class="rounded-md bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary"
+              >
+                {{ t('docs.agentSetup.mobileRecommendedBadge') }}
+              </span>
+              <span
+                v-if="activeMobileAgent.statusBadge"
+                class="rounded-md bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200"
+              >
+                {{ activeMobileAgent.statusBadge }}
+              </span>
+            </div>
+            <h1 class="mt-3 text-balance text-[30px] font-semibold leading-[1.15] tracking-[-0.03em] text-slate-950 dark:text-slate-50 sm:text-[40px]">
+              {{ activeMobileAgent.name }} + {{ siteName }}
+            </h1>
+            <p class="mt-3.5 max-w-2xl text-[16px] leading-[1.68] text-slate-600 dark:text-slate-300 sm:text-[17px]">
+              {{ activeMobileAgent.description }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Official Direct Downloads -->
+        <div class="mt-6" data-testid="mobile-download-links">
+          <p class="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {{ t('docs.agentSetup.mobileDownloadsTitle') }}
+          </p>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <a
+              v-for="dl in activeMobileAgent.downloads"
+              :key="dl.href"
+              :href="dl.href"
+              target="_blank"
+              rel="noopener noreferrer"
+              :data-testid="`mobile-download-${dl.platform}`"
+              class="inline-flex min-h-11 items-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition sm:min-h-10"
+              :class="dl.primary
+                ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
+                : 'border border-slate-200 bg-white text-slate-800 hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800'"
+            >
+              <Icon name="download" size="xs" />
+              <span>{{ dl.label }}</span>
+              <Icon name="externalLink" size="xs" />
+            </a>
+          </div>
+        </div>
+
+        <!-- Key CTA & Secondary Links -->
+        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[14px] text-slate-500 dark:text-slate-400">
+          <button
+            v-if="isAuthenticated"
+            type="button"
+            data-testid="agent-detail-keys-cta"
+            class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13.5px] font-medium text-slate-800 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            @click="openInPageCreateKey"
+          >
+            <Icon name="key" size="xs" />
+            <span>{{ t('docs.agentSetup.goCreateKeyAndImport') }}</span>
+          </button>
+          <router-link
+            v-else
+            :to="keysActionPath"
+            data-testid="agent-detail-keys-cta"
+            class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-[13.5px] font-medium text-slate-800 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+          >
+            <Icon name="key" size="xs" />
+            <span>{{ t('docs.agentSetup.signInForKey') }}</span>
+          </router-link>
+          <router-link
+            v-if="isAuthenticated"
+            to="/keys"
+            data-testid="agent-detail-manage-keys"
+            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+          >
+            <Icon name="key" size="xs" />
+            <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
+          </router-link>
+          <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white">
+            <Icon name="grid" size="xs" />
+            <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
+          </router-link>
+          <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white">
+            <Icon name="chartBar" size="xs" />
+            <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
+          </router-link>
+        </div>
+      </header>
+
+      <!-- Mobile Quick Summary Strip (No CCS column, full break-all Base URL) -->
+      <section
+        class="mb-10 grid grid-cols-1 gap-4 rounded-3xl border border-slate-200 bg-slate-50/75 p-4 dark:border-dark-700 dark:bg-dark-900/70 sm:p-5 md:grid-cols-3"
+        :aria-label="t('docs.agentSetup.siteSummaryLabel')"
+      >
+        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-dark-700 dark:bg-dark-950/80 sm:p-4.5">
+          <span class="block text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.mobileSupportedPlatformsLabel') }}</span>
+          <p class="mt-2 text-[15px] font-semibold leading-6 text-slate-900 dark:text-slate-100">{{ activeMobileAgent.platformsLabel }}</p>
+          <p class="mt-1 text-xs leading-5 text-emerald-700 dark:text-emerald-400">{{ t('docs.agentSetup.mobileNoCcsBadge') }}</p>
+        </div>
+
+        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-dark-700 dark:bg-dark-950/80 sm:p-4.5">
+          <span class="block text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.recommendedGroupLabel') }}</span>
+          <p class="mt-2 text-[14.5px] font-semibold leading-6 text-slate-900 dark:text-slate-100">{{ activeMobileProtocol.siteGroupAdvice }}</p>
+        </div>
+
+        <div class="min-w-0 rounded-2xl border border-slate-200/90 bg-white p-4 dark:border-dark-700 dark:bg-dark-950/80 sm:p-4.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-slate-400 dark:text-slate-500">{{ t('docs.agentSetup.recommendedBaseUrl') }}</span>
+            <button
+              type="button"
+              data-testid="agent-copy-baseurl"
+              class="inline-flex min-h-10 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+              @click="copyText('mobile-summary-baseurl', activeMobileProtocol.baseUrl)"
+            >
+              <Icon :name="copiedId === 'mobile-summary-baseurl' ? 'check' : 'copy'" size="xs" />
+              <span>{{ copiedId === 'mobile-summary-baseurl' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
+            </button>
+          </div>
+          <code data-testid="mobile-summary-baseurl" class="mt-2 block break-all font-mono text-[14px] font-semibold text-slate-900 dark:text-slate-100">{{ activeMobileProtocol.baseUrl }}</code>
+          <p class="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ activeMobileProtocol.ruleNote }}</p>
+        </div>
+      </section>
+
+      <!-- Mobile Setup Steps (No Shell OS selector, No CC Switch) -->
+      <section id="quick-start" data-testid="mobile-detail-quickstart" class="mb-14 scroll-mt-36">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+          {{ t('docs.agentSetup.quickStartTitle') }}
+        </h2>
+
+        <!-- Mobile-friendly API Key Bar (CC Switch completely hidden) -->
+        <DocsApiKeyBar
+          ref="keyBarRef"
+          v-model="liveApiKey"
+          v-model:masked="maskKeyDisplay"
+          class="mb-6 max-w-3xl"
+          :origin="catalog.origin"
+          :is-authenticated="isAuthenticated"
+          :agent-id="activeMobileAgent.id"
+          :device="deviceQueryParam"
+          :show-ccs-import="false"
+          :site-name="siteName"
+          :default-key-name="`${activeMobileAgent.name} Key`"
+          @models-loaded="onModelsLoaded"
+          @key-meta="onKeyMeta"
+        />
+
+        <!-- Interactive Protocol Switcher + Model Picker -->
+        <div class="mb-7 max-w-3xl space-y-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900 sm:p-5">
+          <div>
+            <span class="block text-xs font-medium text-slate-500 dark:text-slate-400">
+              {{ t('docs.agentSetup.mobileProtocolSelectLabel') }}
+            </span>
+            <div
+              data-testid="mobile-protocol-tabs"
+              role="tablist"
+              :aria-label="t('docs.agentSetup.mobileProtocolSelectLabel')"
+              class="mt-2.5 grid grid-cols-1 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-dark-700 dark:bg-dark-950 sm:grid-cols-3"
+            >
+              <button
+                v-for="proto in activeMobileAgent.protocols"
+                :key="proto.id"
+                type="button"
+                role="tab"
+                :data-testid="`mobile-protocol-${proto.id}`"
+                :aria-selected="activeMobileProtocol.id === proto.id"
+                class="flex min-h-11 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13.5px] font-medium transition sm:min-h-10 sm:justify-center"
+                :class="activeMobileProtocol.id === proto.id
+                  ? 'bg-primary text-inverted shadow-xs'
+                  : 'text-slate-700 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white'"
+                @click="selectMobileProtocol(proto.id)"
+              >
+                <span class="truncate">{{ proto.label }}</span>
+                <span
+                  v-if="proto.badge"
+                  class="shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
+                  :class="activeMobileProtocol.id === proto.id
+                    ? 'bg-white/20 text-inverted'
+                    : 'bg-slate-200/80 text-slate-600 dark:bg-dark-800 dark:text-slate-300'"
+                >
+                  {{ proto.badge }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Protocol Pitfall Warning (e.g. Chatbox Gemini bare origin) -->
+          <div
+            v-if="activeMobileProtocol.pitfallNote"
+            data-testid="mobile-protocol-pitfall"
+            class="flex items-start gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/80 px-3.5 py-3 text-[13px] leading-6 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/12 dark:text-amber-100"
+          >
+            <Icon name="exclamationTriangle" size="sm" class="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>{{ activeMobileProtocol.pitfallNote }}</span>
+          </div>
+
+          <!-- Model Picker -->
+          <div>
+            <label for="mobile-model-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">
+              {{ t('docs.agentSetup.modelSelector') }}
+            </label>
+            <div class="mt-2 space-y-2">
+              <input
+                id="mobile-model-input"
+                v-model="customModel"
+                data-testid="agent-model-input"
+                type="text"
+                name="mobile-model-override"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
+                :placeholder="activeMobileProtocol.defaultModel"
+                class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+              />
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="preset in displayedMobileModelPresets"
+                  :key="preset"
+                  type="button"
+                  class="min-h-9 rounded-lg border px-2.5 py-1 font-mono text-xs transition"
+                  :class="effectiveMobileModel === preset
+                    ? 'border-primary bg-primary/10 text-primary'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
+                  @click="customModel = preset"
+                >
+                  {{ preset }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step-by-Step Mobile Walkthrough -->
+        <ol class="ml-3.5 space-y-8 border-l border-slate-200 pl-6 dark:border-dark-700 sm:pl-7">
+          <li v-for="(step, idx) in activeMobileAgent.setupSteps" :key="step.title" class="relative">
+            <span class="absolute -left-[38.5px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white font-mono text-xs font-semibold text-slate-700 dark:border-dark-600 dark:bg-dark-900 dark:text-slate-200 sm:-left-[42.5px]">
+              {{ idx + 1 }}
+            </span>
+            <h3 class="text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50 sm:text-[19px]">{{ step.title }}</h3>
+            <p class="mt-2 max-w-2xl text-[14.5px] leading-7 text-slate-600 dark:text-slate-300 sm:text-[15px]">{{ step.description }}</p>
+
+            <!-- Live Protocol-Aware Copyable Parameter Card -->
+            <div
+              v-if="step.showProtocolParams"
+              data-testid="mobile-protocol-param-card"
+              class="mt-4 max-w-3xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs dark:border-dark-700 dark:bg-dark-900/75"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/85 px-4 py-3 dark:border-dark-700 dark:bg-dark-900 sm:px-4.5">
+                <span class="text-[14px] font-semibold text-slate-900 dark:text-slate-100">
+                  {{ t('docs.agentSetup.mobileProtocolParamTitle', { app: activeMobileAgent.name, protocol: activeMobileProtocol.label }) }}
+                </span>
+                <span class="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                  {{ t('docs.agentSetup.mobileProtocolParamBadge') }}
+                </span>
+              </div>
+
+              <div class="divide-y divide-slate-100 dark:divide-dark-800">
+                <!-- Row 1: API Mode -->
+                <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                    {{ t('docs.agentSetup.mobileFieldApiMode') }}
+                  </span>
+                  <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+                    <code class="break-all rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-[13px] font-medium text-slate-900 dark:bg-dark-800 dark:text-slate-100">
+                      {{ activeMobileProtocol.apiModeLabel }}
+                    </code>
+                    <span class="shrink-0 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-500 dark:bg-dark-800 dark:text-slate-400">
+                      {{ t('docs.agentSetup.paramSelectHint') }}
+                    </span>
+                  </div>
+                </div>
+
+                <!-- Row 2: Base URL (NEVER truncated) -->
+                <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
+                  <div class="min-w-[140px] shrink-0">
+                    <span class="text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                      {{ t('docs.agentSetup.mobileFieldBaseUrl') }}
+                    </span>
+                    <p v-if="activeMobileProtocol.apiPathHint" class="mt-0.5 text-xs text-slate-400 dark:text-slate-500">
+                      {{ activeMobileProtocol.apiPathHint }}
+                    </p>
+                  </div>
+                  <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
+                    <code
+                      data-testid="mobile-protocol-baseurl"
+                      class="min-w-0 flex-1 break-all font-mono text-[13.5px] font-semibold text-slate-900 dark:text-slate-100"
+                    >{{ activeMobileProtocol.baseUrl }}</code>
+                    <button
+                      type="button"
+                      data-testid="mobile-copy-protocol-baseurl"
+                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                      @click="copyText('mobile-proto-baseurl', activeMobileProtocol.baseUrl)"
+                    >
+                      <Icon :name="copiedId === 'mobile-proto-baseurl' ? 'check' : 'copy'" size="xs" />
+                      <span>{{ copiedId === 'mobile-proto-baseurl' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Row 3: API Key -->
+                <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                    {{ t('docs.agentSetup.mobileFieldApiKey') }}
+                  </span>
+                  <div v-if="hasLiveKey" class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
+                    <div class="flex min-w-0 flex-1 items-center gap-2">
+                      <span class="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                      <code
+                        data-testid="mobile-protocol-apikey-value"
+                        class="min-w-0 break-all font-mono text-[13.5px] font-medium text-slate-900 dark:text-slate-100"
+                      >{{ displayApiKey }}</code>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="mobile-copy-protocol-apikey"
+                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                      @click="copyText('mobile-proto-apikey', liveApiKey.trim())"
+                    >
+                      <Icon :name="copiedId === 'mobile-proto-apikey' ? 'check' : 'copy'" size="xs" />
+                      <span>{{ copiedId === 'mobile-proto-apikey' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
+                    </button>
+                  </div>
+                  <div v-else class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
+                    <span class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ t('docs.agentSetup.paramKeyMissingHint') }}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="mobile-fill-key-btn"
+                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary/10 px-3.5 text-xs font-medium text-primary transition hover:bg-primary/15"
+                      @click="requestFillKey"
+                    >
+                      <Icon name="key" size="xs" />
+                      <span>{{ t('docs.agentSetup.paramKeyMissingBtn') }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Row 4: Recommended Model -->
+                <div class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5">
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                    {{ t('docs.agentSetup.mobileFieldModel') }}
+                  </span>
+                  <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2.5">
+                    <code class="min-w-0 flex-1 break-all font-mono text-[13.5px] font-medium text-slate-900 dark:text-slate-100">
+                      {{ effectiveMobileModel }}
+                    </code>
+                    <button
+                      type="button"
+                      data-testid="mobile-copy-protocol-model"
+                      class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                      @click="copyText('mobile-proto-model', effectiveMobileModel)"
+                    >
+                      <Icon :name="copiedId === 'mobile-proto-model' ? 'check' : 'copy'" size="xs" />
+                      <span>{{ copiedId === 'mobile-proto-model' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Extra app-specific switches (e.g. Chatbox Improve Network Compatibility) -->
+                <div
+                  v-for="(extraRow, eIdx) in activeMobileProtocol.extraRows ?? []"
+                  :key="`extra-${eIdx}-${extraRow.label}`"
+                  class="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-4.5"
+                >
+                  <span class="min-w-[140px] shrink-0 text-[13.5px] font-medium text-slate-600 dark:text-slate-300">
+                    {{ extraRow.label }}
+                  </span>
+                  <span class="inline-flex min-w-0 items-center rounded-lg bg-blue-50/90 px-3 py-1.5 text-[13px] font-medium text-blue-800 dark:bg-blue-500/15 dark:text-blue-200">
+                    {{ extraRow.value }}
+                  </span>
+                </div>
+              </div>
+
+              <p class="border-t border-slate-200 bg-slate-50/60 px-4 py-3 text-[13px] leading-6 text-slate-500 dark:border-dark-700 dark:bg-dark-900/60 dark:text-slate-400 sm:px-4.5">
+                {{ activeMobileProtocol.ruleNote }}
+              </p>
+            </div>
+
+            <!-- Optional Step Callout -->
+            <div
+              v-if="step.calloutText"
+              class="mt-4 max-w-3xl rounded-2xl border p-4 text-[13.5px] leading-6"
+              :class="step.calloutTone === 'warning'
+                ? 'border-amber-200/90 bg-amber-50/75 text-amber-950 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100'
+                : 'border-blue-200/80 bg-blue-50/60 text-blue-950 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-100'"
+            >
+              <p v-if="step.calloutTitle" class="font-semibold">{{ step.calloutTitle }}</p>
+              <p class="mt-1 opacity-90">{{ step.calloutText }}</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Mobile In-Browser Connectivity Verification (No terminal fallback clutter) -->
+      <section id="verify-connection" class="mb-14 scroll-mt-36">
+        <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+          {{ t('docs.agentSetup.verifyTitle') }}
+        </h2>
+        <p class="mt-2.5 max-w-2xl text-[15px] leading-7 text-slate-600 dark:text-slate-300">
+          {{ t('docs.agentSetup.verifyDesc') }}
+        </p>
+
+        <div
+          data-testid="agent-browser-verify"
+          class="mt-5 mb-7 max-w-3xl rounded-2xl border border-slate-200/80 bg-white p-4 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900 sm:p-5"
+        >
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0 flex-1">
+              <h3 class="text-[15px] font-semibold text-slate-950 dark:text-slate-50">
+                {{ t('docs.agentSetup.verifyBrowserTestTitle') }}
+              </h3>
+              <p class="mt-1 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+                {{ t('docs.agentSetup.verifyBrowserTestDesc') }}
+              </p>
+              <div class="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                <span class="block">{{ t('docs.agentSetup.mobileVerifyEndpointLabel') }}</span>
+                <code data-testid="mobile-verify-endpoint" class="mt-1 inline-block max-w-full overflow-x-auto whitespace-nowrap rounded-md bg-slate-100 px-2 py-1 font-mono text-[12px] text-slate-800 dark:bg-dark-800 dark:text-slate-200">
+                  GET {{ mobileVerifyEndpointUrl }}
+                </code>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="agent-browser-verify-btn"
+              :disabled="verifyRunning"
+              class="inline-flex min-h-10 w-full shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition disabled:opacity-60 sm:w-auto"
+              :class="hasLiveKey
+                ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
+                : 'border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-dark-700 dark:bg-dark-800 dark:text-slate-100 dark:hover:bg-dark-700'"
+              @click="hasLiveKey ? runBrowserConnectivityTest() : requestFillKey()"
+            >
+              <Icon :name="verifyRunning ? 'refresh' : hasLiveKey ? 'play' : 'key'" size="xs" :class="{ 'animate-spin': verifyRunning }" />
+              <span>
+                {{ verifyRunning ? t('docs.agentSetup.verifyBrowserTesting') : hasLiveKey ? t('docs.agentSetup.verifyBrowserTestBtn') : t('docs.agentSetup.verifyBrowserTestNeedKey') }}
+              </span>
+            </button>
+          </div>
+
+          <div
+            v-if="verifyResult"
+            data-testid="agent-browser-verify-result"
+            class="mt-4 rounded-xl border px-4 py-3 text-[13.5px] leading-6"
+            :class="verifyResult.ok
+              ? 'border-emerald-200 bg-emerald-50/75 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
+              : 'border-rose-200 bg-rose-50/75 text-rose-900 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'"
+            role="status"
+          >
+            {{ verifyResult.message }}
+          </div>
+        </div>
+
+        <h3 class="mb-3.5 text-[18px] font-semibold text-slate-950 dark:text-slate-50">
+          {{ t('docs.agentSetup.examplePromptsTitle') }}
+        </h3>
+        <div class="max-w-3xl space-y-3">
+          <div
+            v-for="(prompt, pIdx) in activeMobileAgent.examplePrompts"
+            :key="pIdx"
+            class="flex items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 dark:border-dark-700 dark:bg-dark-900/60 sm:px-5 sm:py-4"
+          >
+            <p class="text-[14.5px] leading-7 text-slate-700 dark:text-slate-200 sm:text-[15px]">{{ prompt }}</p>
+            <button
+              type="button"
+              class="inline-flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-dark-800 dark:hover:text-white"
+              :aria-label="t('docs.agentSetup.copyValue')"
+              @click="copyText(`mobile-prompt-${pIdx}`, prompt)"
+            >
+              <Icon :name="copiedId === `mobile-prompt-${pIdx}` ? 'check' : 'copy'" size="xs" />
+            </button>
+          </div>
+        </div>
+
+        <div v-if="activeMobileAgent.tips.length" class="mt-6 max-w-3xl rounded-2xl border border-blue-200/80 bg-blue-50/50 p-4.5 dark:border-blue-800/70 dark:bg-blue-500/10 sm:p-5">
+          <h3 class="text-[15px] font-semibold text-blue-900 dark:text-blue-200">{{ t('docs.agentSetup.tipsTitle') }}</h3>
+          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[14.5px] leading-7 text-blue-800 dark:text-blue-200/90 sm:text-[15px]">
+            <li v-for="tip in activeMobileAgent.tips" :key="tip">{{ tip }}</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- Mobile Client FAQ -->
+      <section v-if="activeMobileAgent.faq.length" id="agent-faq" class="mb-12 scroll-mt-36">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+          {{ t('docs.agentSetup.faqTitle') }}
+        </h2>
+        <div class="max-w-3xl space-y-3">
+          <details
+            v-for="item in activeMobileAgent.faq"
+            :key="item.question"
+            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50"
+          >
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-slate-900 dark:text-slate-100 sm:px-5 sm:text-[16px]">
+              <span>{{ item.question }}</span>
+              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+            </summary>
+            <div class="border-t border-slate-100 px-4.5 py-4 text-[14.5px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300 sm:px-5 sm:text-[15px]">
+              {{ item.answer }}
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Mobile Client Troubleshooting -->
+      <section v-if="activeMobileAgent.troubleshooting.length" id="agent-troubleshooting" class="mb-12 scroll-mt-36">
+        <h2 class="mb-5 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+          {{ t('docs.agentSetup.detailTroubleshootingTitle') }}
+        </h2>
+        <div class="max-w-3xl space-y-3">
+          <details
+            v-for="item in activeMobileAgent.troubleshooting"
+            :key="item.question"
+            class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/50"
+          >
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-slate-900 dark:text-slate-100 sm:px-5 sm:text-[16px]">
+              <span>{{ item.question }}</span>
+              <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+            </summary>
+            <div class="border-t border-slate-100 px-4.5 py-4 text-[14.5px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300 sm:px-5 sm:text-[15px]">
+              {{ item.answer }}
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Other Mobile Clients (strictly isolated from Desktop Agents) -->
+      <section id="other-agents" class="mb-4 scroll-mt-36 border-t border-slate-200 pt-10 dark:border-dark-700">
+        <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[28px]">
+          {{ t('docs.agentSetup.mobileOtherAppsTitle') }}
+        </h2>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3" data-testid="mobile-other-agents-grid">
+          <router-link
+            v-for="other in otherMobileAgents"
+            :key="other.id"
+            :to="agentLocation(other.id)"
+            class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 dark:border-dark-700 dark:bg-dark-900/50"
+          >
+            <div class="min-w-0">
+              <div class="flex min-w-0 items-center gap-3">
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-950">
+                  <AgentBrandIcon :icon-key="other.iconKey" size="md" />
+                </span>
+                <div class="min-w-0">
+                  <p class="truncate text-[16px] font-semibold text-slate-900 dark:text-slate-100">{{ other.name }}</p>
+                  <p class="truncate text-xs text-slate-500 dark:text-slate-400">{{ other.platformsLabel }}</p>
+                </div>
+              </div>
+              <p class="mt-3 line-clamp-2 text-[14px] leading-6 text-slate-500 dark:text-slate-400">{{ other.summary }}</p>
+            </div>
+            <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-blue-600 dark:text-blue-400">
+              <span>{{ t('docs.agentSetup.viewGuide') }}</span>
+              <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
+            </span>
+          </router-link>
+        </div>
+
+        <div class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-4.5 py-3.5 text-[13.5px] dark:border-dark-700 dark:bg-dark-900/60">
+          <span class="text-slate-600 dark:text-slate-300">{{ t('docs.agentSetup.mobileSwitchToDesktopHint') }}</span>
+          <router-link
+            :to="{ path: '/docs', query: { page: 'agent-setup', device: 'desktop' } }"
+            class="inline-flex items-center gap-1.5 font-medium text-blue-600 hover:underline dark:text-blue-400"
+          >
+            <span>{{ t('docs.agentSetup.mobileSwitchToDesktopLink') }}</span>
+            <Icon name="arrowRight" size="xs" />
+          </router-link>
+        </div>
+      </section>
+    </template>
+
+    <!-- ==================== DESKTOP AGENT DETAIL VIEW ==================== -->
+    <template v-else-if="activeAgent">
       <div class="mb-7">
         <router-link
           :to="overviewLocation"
@@ -122,7 +721,7 @@
               <span>{{ copiedId === 'agent-base-url' ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
             </button>
           </div>
-          <code class="mt-2 block truncate font-mono text-[14px] font-semibold text-slate-900 dark:text-slate-100">{{ activeAgent.baseUrl }}</code>
+          <code class="mt-2 block break-all font-mono text-[14px] font-semibold text-slate-900 dark:text-slate-100 sm:truncate">{{ activeAgent.baseUrl }}</code>
           <p class="mt-1.5 text-xs leading-5 text-slate-500 dark:text-slate-400">{{ activeAgent.baseUrlRule }}</p>
         </div>
       </section>
@@ -180,6 +779,7 @@
           :origin="catalog.origin"
           :is-authenticated="isAuthenticated"
           :agent-id="activeAgent.id"
+          :device="deviceQueryParam"
           :site-name="siteName"
           :preferred-platform="activeAgent.platform"
           :default-key-name="`${activeAgent.name} Key`"
@@ -262,9 +862,9 @@
             </div>
           </div>
 
-          <ol class="space-y-9 border-l border-slate-200 pl-7 dark:border-dark-700">
+          <ol class="ml-3.5 space-y-9 border-l border-slate-200 pl-7 dark:border-dark-700">
             <li v-for="(step, idx) in activeAgent.manualSteps" :key="step.title" class="relative">
-              <span class="absolute -left-[41px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white font-mono text-xs font-semibold text-slate-700 dark:border-dark-600 dark:bg-dark-900 dark:text-slate-200">
+              <span class="absolute -left-[42.5px] top-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white font-mono text-xs font-semibold text-slate-700 dark:border-dark-600 dark:bg-dark-900 dark:text-slate-200">
                 {{ idx + 1 }}
               </span>
               <h3 class="text-[19px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50">{{ step.title }}</h3>
@@ -447,7 +1047,11 @@
                 <span>{{ hasLiveKey ? t('docs.agentSetup.ccsDirectImportBtn') : t('docs.agentSetup.ccsDirectImportNeedKeyBtn') }}</span>
               </button>
               <router-link
-                :to="{ path: '/docs', query: { page: 'agent-setup' }, hash: '#site-ccswitch-workflow' }"
+                :to="{
+                  path: '/docs',
+                  query: deviceQueryParam ? { page: 'agent-setup', device: deviceQueryParam } : { page: 'agent-setup' },
+                  hash: '#site-ccswitch-workflow',
+                }"
                 class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
               >
                 <span>{{ t('docs.agentSetup.ccsViewFullWalkthrough') }}</span>
@@ -547,7 +1151,7 @@
           data-testid="agent-browser-verify"
           class="mt-5 mb-6 max-w-3xl rounded-xl border border-slate-200/80 bg-white p-5 shadow-(--app-shadow-card) dark:border-dark-700/80 dark:bg-dark-900"
         >
-          <div class="flex flex-wrap items-center justify-between gap-4">
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0 flex-1">
               <h3 class="text-[15px] font-semibold text-slate-950 dark:text-slate-50">
                 {{ t('docs.agentSetup.verifyBrowserTestTitle') }}
@@ -560,7 +1164,7 @@
               type="button"
               data-testid="agent-browser-verify-btn"
               :disabled="verifyRunning"
-              class="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition disabled:opacity-60"
+              class="inline-flex h-10 w-full shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-[13.5px] font-medium transition disabled:opacity-60 sm:w-auto"
               :class="hasLiveKey
                 ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
                 : 'border border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100 dark:border-dark-700 dark:bg-dark-800 dark:text-slate-100 dark:hover:bg-dark-700'"
@@ -725,26 +1329,74 @@
       </section>
     </template>
 
-    <!-- ==================== OVERVIEW: INTERACTIVE CC SWITCH SHOWCASE (NO STATIC SCREENSHOTS) ==================== -->
+    <!-- ==================== OVERVIEW: DESKTOP / MOBILE SPLIT ==================== -->
     <template v-else>
-      <header class="mb-16 pb-2">
+      <header class="mb-12 pb-2 sm:mb-16">
         <p class="text-[14px] font-medium text-blue-600 dark:text-blue-400">
           {{ t('docs.category.integrations') }}
         </p>
-        <h1 class="mt-3 text-balance text-[36px] font-semibold leading-[1.12] tracking-[-0.03em] text-slate-950 dark:text-slate-50 sm:text-[46px]">
-          {{ t('docs.agentSetup.title') }}
+
+        <!-- Prominent Segmented Device Switcher: Desktop Coding Agents vs Mobile Chat Apps -->
+        <div
+          data-testid="agent-device-switcher"
+          role="tablist"
+          :aria-label="t('docs.agentSetup.deviceSwitcherLabel')"
+          class="mt-4 inline-grid w-full max-w-lg grid-cols-2 gap-1 rounded-2xl border border-slate-200/90 bg-slate-100/85 p-1 dark:border-dark-700 dark:bg-dark-900 sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-testid="agent-device-desktop"
+            :aria-selected="activeDevice === 'desktop'"
+            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-center text-[12.5px] font-semibold leading-snug transition sm:min-h-10 sm:gap-2 sm:px-5 sm:text-[13.5px]"
+            :class="activeDevice === 'desktop'
+              ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80 dark:bg-dark-800 dark:text-white dark:ring-dark-600'
+              : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+            @click="selectDeviceMode('desktop')"
+          >
+            <Icon
+              name="computerDesktop"
+              size="sm"
+              class="shrink-0"
+              :class="activeDevice === 'desktop' ? 'text-primary' : 'text-slate-400 dark:text-slate-500'"
+            />
+            <span>{{ t('docs.agentSetup.deviceDesktopTab') }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="agent-device-mobile"
+            :aria-selected="activeDevice === 'mobile'"
+            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-center text-[12.5px] font-semibold leading-snug transition sm:min-h-10 sm:gap-2 sm:px-5 sm:text-[13.5px]"
+            :class="activeDevice === 'mobile'
+              ? 'bg-white text-slate-950 shadow-xs ring-1 ring-slate-200/80 dark:bg-dark-800 dark:text-white dark:ring-dark-600'
+              : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+            @click="selectDeviceMode('mobile')"
+          >
+            <Icon
+              name="devicePhoneMobile"
+              size="sm"
+              class="shrink-0"
+              :class="activeDevice === 'mobile' ? 'text-primary' : 'text-slate-400 dark:text-slate-500'"
+            />
+            <span>{{ t('docs.agentSetup.deviceMobileTab') }}</span>
+          </button>
+        </div>
+
+        <h1 class="mt-4 text-balance text-[32px] font-semibold leading-[1.14] tracking-[-0.03em] text-slate-950 dark:text-slate-50 sm:text-[46px]">
+          {{ activeDevice === 'mobile' ? t('docs.agentSetup.mobileTitle') : t('docs.agentSetup.title') }}
         </h1>
-        <p class="mt-5 max-w-2xl text-[17px] leading-[1.68] text-slate-600 dark:text-slate-300 sm:text-[19px]">
-          {{ t('docs.agentSetup.subtitle') }}
+        <p class="mt-4 max-w-2xl text-[16px] leading-[1.68] text-slate-600 dark:text-slate-300 sm:mt-5 sm:text-[19px]">
+          {{ activeDevice === 'mobile' ? t('docs.agentSetup.mobileSubtitle') : t('docs.agentSetup.subtitle') }}
         </p>
 
         <!-- Primary Actions -->
-        <div class="mt-8 flex flex-wrap items-center gap-3.5" data-testid="agent-quick-actions">
+        <div class="mt-7 flex flex-wrap items-center gap-3 sm:mt-8 sm:gap-3.5" data-testid="agent-quick-actions">
           <button
             v-if="isAuthenticated"
             type="button"
             data-testid="agent-overview-keys-cta"
-            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-6 text-[15px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-inverted shadow-xs transition hover:bg-primary/90 sm:px-6 sm:text-[15px]"
             @click="openInPageCreateKey"
           >
             <Icon name="key" size="sm" />
@@ -754,12 +1406,15 @@
             v-else
             :to="keysActionPath"
             data-testid="agent-overview-keys-cta"
-            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-6 text-[15px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+            class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-inverted shadow-xs transition hover:bg-primary/90 sm:px-6 sm:text-[15px]"
           >
             <Icon name="key" size="sm" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
+
           <a
+            v-if="activeDevice === 'desktop'"
+            data-testid="agent-overview-download-ccs"
             :href="catalog.ccSwitchUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -769,10 +1424,20 @@
             <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
             <Icon name="externalLink" size="xs" />
           </a>
+          <router-link
+            v-else
+            :to="agentLocation('chatbox')"
+            data-testid="agent-mobile-start-chatbox"
+            class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[14.5px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800 sm:text-[15px]"
+          >
+            <AgentBrandIcon icon-key="chatbox" size="sm" />
+            <span>{{ t('docs.agentSetup.mobilePrimaryStartChatbox') }}</span>
+            <Icon name="arrowRight" size="xs" />
+          </router-link>
         </div>
 
-        <!-- Quiet Inline Secondary Links -->
-        <div class="mt-5 flex flex-wrap items-center gap-x-6 gap-y-2.5 text-[14px] text-slate-500 dark:text-slate-400">
+        <!-- Quiet Inline Secondary Links (always shows gateway origin on mobile too) -->
+        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2.5 text-[14px] text-slate-500 dark:text-slate-400 sm:gap-x-6">
           <router-link
             v-if="isAuthenticated"
             to="/keys"
@@ -801,17 +1466,242 @@
           <button
             type="button"
             data-testid="agent-copy-gateway"
-            class="inline-flex items-center gap-1.5 transition hover:text-slate-950 dark:hover:text-white"
+            class="inline-flex max-w-full flex-wrap items-center gap-1.5 text-left transition hover:text-slate-950 dark:hover:text-white"
             :title="t('docs.agentSetup.copyValue')"
             @click="copyText('overview-origin', catalog.origin)"
           >
-            <Icon :name="copiedId === 'overview-origin' ? 'check' : 'copy'" size="xs" />
-            <span>{{ copiedId === 'overview-origin' ? t('docs.copied') : t('docs.agentSetup.copyGatewayUrl') }}</span>
-            <code class="hidden font-mono text-xs text-slate-400 dark:text-slate-500 sm:inline">{{ catalog.origin }}</code>
+            <Icon :name="copiedId === 'overview-origin' ? 'check' : 'copy'" size="xs" class="shrink-0" />
+            <span class="shrink-0">{{ copiedId === 'overview-origin' ? t('docs.copied') : t('docs.agentSetup.copyGatewayUrl') }}</span>
+            <code
+              data-testid="agent-overview-origin-code"
+              class="break-all rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700 dark:bg-dark-800 dark:text-slate-300"
+            >{{ catalog.origin }}</code>
           </button>
         </div>
       </header>
 
+      <!-- ==================== MOBILE OVERVIEW BODY (NO CC SWITCH) ==================== -->
+      <template v-if="activeDevice === 'mobile'">
+        <!-- Mobile Section 1: 3-Step Quick Start + Mobile-Friendly API Key Bar -->
+        <section
+          id="mobile-quickstart"
+          data-testid="mobile-quickstart-section"
+          class="mb-16 scroll-mt-36"
+        >
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+              {{ t('docs.agentSetup.mobileQuickstartTitle') }}
+            </h2>
+            <span class="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+              {{ t('docs.agentSetup.mobileNoCcsBadge') }}
+            </span>
+          </div>
+          <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+            {{ t('docs.agentSetup.mobileQuickstartSubtitle') }}
+          </p>
+
+          <div class="mt-6 space-y-5">
+            <!-- 3 Simple Mobile Steps -->
+            <ol class="grid grid-cols-1 gap-3.5 md:grid-cols-3" data-testid="mobile-workflow-steps">
+              <li
+                v-for="step in catalog.mobileWorkflowSteps"
+                :key="step.step"
+                class="flex min-w-0 flex-col rounded-2xl border border-slate-200/85 bg-white p-4.5 shadow-2xs dark:border-dark-700/85 dark:bg-dark-900/75"
+              >
+                <div class="flex items-center gap-2.5">
+                  <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary font-mono text-xs font-semibold text-inverted">
+                    {{ step.step }}
+                  </span>
+                  <h3 class="min-w-0 text-[15.5px] font-semibold leading-5 text-slate-950 dark:text-slate-50">
+                    {{ step.title }}
+                  </h3>
+                </div>
+                <span class="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">{{ step.where }}</span>
+                <p class="mt-2 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+                  {{ step.description }}
+                </p>
+              </li>
+            </ol>
+
+            <!-- Mobile-friendly API Key Bar (CC Switch hidden, prominent Copy Key button) -->
+            <DocsApiKeyBar
+              ref="keyBarRef"
+              v-model="liveApiKey"
+              v-model:masked="maskKeyDisplay"
+              :origin="catalog.origin"
+              :is-authenticated="isAuthenticated"
+              :device="deviceQueryParam"
+              :show-ccs-import="false"
+              :site-name="siteName"
+              @models-loaded="onModelsLoaded"
+              @key-meta="onKeyMeta"
+            />
+
+            <!-- Quick-Copy Gateway URLs -->
+            <div class="rounded-2xl border border-slate-200/85 bg-white p-4 shadow-2xs dark:border-dark-700/85 dark:bg-dark-900/75 sm:p-5">
+              <div class="mb-3">
+                <h3 class="text-[14.5px] font-semibold text-slate-950 dark:text-slate-50">
+                  {{ t('docs.agentSetup.mobileQuickUrlsTitle') }}
+                </h3>
+                <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {{ t('docs.agentSetup.mobileQuickUrlsHint') }}
+                </p>
+              </div>
+              <div class="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
+                <div
+                  v-for="item in mobileQuickUrlItems"
+                  :key="item.id"
+                  class="flex min-w-0 flex-col justify-between gap-2 rounded-xl border p-3.5"
+                  :class="item.warn
+                    ? 'border-amber-200/90 bg-amber-50/70 dark:border-amber-500/30 dark:bg-amber-500/10'
+                    : 'border-slate-200/80 bg-slate-50/70 dark:border-dark-700/80 dark:bg-dark-950/70'"
+                >
+                  <div class="min-w-0">
+                    <span class="block text-xs font-medium text-slate-600 dark:text-slate-300">{{ item.label }}</span>
+                    <code class="mt-1.5 block break-all font-mono text-[13px] font-semibold text-slate-900 dark:text-slate-100">{{ item.url }}</code>
+                  </div>
+                  <button
+                    type="button"
+                    :data-testid="`mobile-quick-copy-${item.id}`"
+                    class="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-200"
+                    @click="copyText(`quick-url-${item.id}`, item.url)"
+                  >
+                    <Icon :name="copiedId === `quick-url-${item.id}` ? 'check' : 'copy'" size="xs" />
+                    <span>{{ copiedId === `quick-url-${item.id}` ? t('docs.copied') : t('docs.agentSetup.copyValue') }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Mobile Section 2: Pick Your Mobile App (4 Curated Native Clients) -->
+        <section id="mobile-apps" data-testid="mobile-apps-section" class="mb-16 scroll-mt-36">
+          <div class="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+                {{ t('docs.agentSetup.mobileAppsTitle') }}
+              </h2>
+              <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+                {{ t('docs.agentSetup.mobileAppsSubtitle') }}
+              </p>
+            </div>
+            <span class="text-sm tabular-nums text-slate-400 dark:text-slate-500">
+              {{ t('docs.agentSetup.matchedCount', { count: catalog.mobileAgents.length, total: catalog.mobileAgents.length }) }}
+            </span>
+          </div>
+
+          <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5" data-testid="mobile-agent-card-grid">
+            <router-link
+              v-for="app in catalog.mobileAgents"
+              :key="app.id"
+              :to="agentLocation(app.id)"
+              :data-testid="`mobile-agent-card-${app.id}`"
+              class="agent-card-interactive group flex min-w-0 flex-col justify-between rounded-2xl border bg-white p-5 dark:bg-dark-900/70 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:p-6"
+              :class="app.recommended
+                ? 'border-primary/45 ring-1 ring-primary/15 dark:border-primary/45'
+                : 'border-slate-200/90 dark:border-dark-700'"
+            >
+              <div class="min-w-0">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex min-w-0 items-center gap-3">
+                    <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 dark:border-dark-700 dark:bg-dark-950">
+                      <AgentBrandIcon :icon-key="app.iconKey" size="md" />
+                    </span>
+                    <div class="min-w-0">
+                      <h3 class="truncate text-[18px] font-semibold tracking-[-0.015em] text-slate-950 dark:text-slate-50">
+                        {{ app.name }}
+                      </h3>
+                      <p class="mt-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+                        {{ app.platformsLabel }}
+                      </p>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 flex-wrap justify-end gap-1.5">
+                    <span
+                      v-if="app.recommended"
+                      class="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-semibold text-primary"
+                    >
+                      {{ t('docs.agentSetup.mobileRecommendedBadge') }}
+                    </span>
+                    <span
+                      v-else-if="app.openSource"
+                      class="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-500/12 dark:text-emerald-300"
+                    >
+                      {{ t('docs.agentSetup.mobileOpenSourceBadge') }}
+                    </span>
+                  </div>
+                </div>
+
+                <p class="mt-3.5 text-[14.5px] leading-6.5 text-slate-600 dark:text-slate-300">
+                  {{ app.summary }}
+                </p>
+
+                <p class="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-600 dark:bg-dark-950/75 dark:text-slate-300">
+                  {{ app.cardHighlight }}
+                </p>
+              </div>
+
+              <div class="mt-4.5 flex items-center justify-between gap-3 pt-1">
+                <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-blue-600 dark:text-blue-400">
+                  <span>{{ t('docs.agentSetup.viewGuide') }}</span>
+                  <Icon name="arrowRight" size="xs" class="transition-transform group-hover:translate-x-0.5" />
+                </span>
+                <span
+                  v-if="app.statusBadge"
+                  class="truncate rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-200"
+                >
+                  {{ app.statusBadge }}
+                </span>
+              </div>
+            </router-link>
+          </div>
+        </section>
+
+        <!-- Mobile Section 3: 4x3 Protocol Base URL Matrix -->
+        <section id="mobile-protocols" data-testid="mobile-protocols-section" class="mb-16 scroll-mt-36">
+          <div class="mb-6">
+            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+              {{ t('docs.agentSetup.mobileProtocolsTitle') }}
+            </h2>
+            <p class="mt-2 text-[15px] leading-7 text-slate-500 dark:text-slate-400">
+              {{ t('docs.agentSetup.mobileProtocolsSubtitle') }}
+            </p>
+          </div>
+
+          <AgentMobileProtocolMatrix
+            :rows="catalog.mobileProtocolMatrix"
+            :copied-id="copiedId"
+            :app-location="agentLocation"
+            @copy="copyText"
+          />
+        </section>
+
+        <!-- Mobile Section 4: Mobile-Specific FAQ & Pitfalls -->
+        <section id="mobile-faq" data-testid="mobile-faq-section" class="mb-6 scroll-mt-36">
+          <h2 class="mb-6 text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-slate-950 dark:text-slate-50 sm:text-[32px]">
+            {{ t('docs.agentSetup.mobileFaqTitle') }}
+          </h2>
+          <div class="space-y-3">
+            <details
+              v-for="item in catalog.mobileGlobalFaq"
+              :key="item.question"
+              class="agent-details group rounded-2xl border border-slate-200 bg-white dark:border-dark-700 dark:bg-dark-900/55"
+            >
+              <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[15.5px] font-medium text-slate-950 dark:text-slate-100 sm:px-6 sm:py-4.5 sm:text-[16px]">
+                <span>{{ item.question }}</span>
+                <Icon name="chevronDown" size="sm" class="shrink-0 text-slate-400 transition-transform group-open:rotate-180" />
+              </summary>
+              <div class="border-t border-slate-100 px-5 py-4 text-[14.5px] leading-7 text-slate-600 dark:border-dark-800 dark:text-slate-300 sm:px-6 sm:text-[15px]">
+                {{ item.answer }}
+              </div>
+            </details>
+          </div>
+        </section>
+      </template>
+
+      <!-- ==================== DESKTOP OVERVIEW BODY ==================== -->
+      <template v-else>
       <!-- Section 1: Interactive 4-Step Walkthrough + Live CC Switch Simulator -->
       <section
         id="site-ccswitch-workflow"
@@ -877,6 +1767,7 @@
             v-model:masked="maskKeyDisplay"
             :origin="catalog.origin"
             :is-authenticated="isAuthenticated"
+            :device="deviceQueryParam"
             :site-name="siteName"
             @models-loaded="onModelsLoaded"
             @key-meta="onKeyMeta"
@@ -1140,6 +2031,7 @@
           </details>
         </div>
       </section>
+      </template>
     </template>
   </div>
 </template>
@@ -1147,8 +2039,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
+import AgentMobileProtocolMatrix from '@/components/docs/AgentMobileProtocolMatrix.vue'
 import CcSwitchInteractiveDemo from '@/components/docs/CcSwitchInteractiveDemo.vue'
 import DocsApiKeyBar from '@/components/docs/DocsApiKeyBar.vue'
 import { useClipboard } from '@/composables/useClipboard'
@@ -1160,13 +2054,21 @@ import {
   type CcSwitchApp,
 } from '@/utils/ccswitchImport'
 import {
+  DESKTOP_ONLY_ANCHORS,
+  MOBILE_ONLY_ANCHORS,
+  detectDefaultDeviceMode,
   getAgentSetupCatalog,
+  normalizeDeviceMode,
+  resolveAgentDeviceForId,
   resolveAgentGuide,
+  resolveMobileAgentGuide,
   type AgentCodeSnippet,
+  type AgentDeviceMode,
   type AgentFilterKey,
   type AgentSetupStep,
   type AgentShellOs,
   type AgentWorkflow,
+  type MobileProtocolId,
 } from '@/data/agentSetupGuides'
 import type { GroupPlatform } from '@/types'
 
@@ -1180,14 +2082,26 @@ const props = defineProps<{
   siteName: string
   isAuthenticated: boolean
   selectedAgentId?: string | null
+  selectedDevice?: AgentDeviceMode | '' | null
+  routeHash?: string | null
 }>()
 
 const emit = defineEmits<{
   (e: 'toc-change', items: AgentTocItem[]): void
+  (e: 'device-change', device: AgentDeviceMode): void
 }>()
 
 const { t, locale } = useI18n()
 const { copyToClipboard } = useClipboard()
+let route: ReturnType<typeof useRoute> | null = null
+let router: ReturnType<typeof useRouter> | null = null
+try {
+  route = useRoute()
+  router = useRouter()
+} catch {
+  route = null
+  router = null
+}
 let appStore: ReturnType<typeof useAppStore> | null = null
 try {
   appStore = useAppStore()
@@ -1197,6 +2111,9 @@ try {
 const isSubsite = computed(() => (appStore?.subsiteId ?? 0) > 0)
 
 const keyBarRef = ref<InstanceType<typeof DocsApiKeyBar> | null>(null)
+const autoDetectedDevice = ref<AgentDeviceMode>(detectDefaultDeviceMode())
+const manualDeviceOverride = ref<AgentDeviceMode | null>(null)
+const selectedMobileProtocol = ref<MobileProtocolId>('openai')
 const activeFilter = ref<AgentFilterKey>('all')
 const activeWorkflowStep = ref(0)
 const selectedOs = ref<AgentShellOs>('unix')
@@ -1250,6 +2167,62 @@ const rawCatalog = computed(() =>
 )
 const activeAgent = computed(() => resolveAgentGuide(catalog.value.agents, props.selectedAgentId))
 const rawActiveAgent = computed(() => resolveAgentGuide(rawCatalog.value.agents, props.selectedAgentId))
+const activeMobileAgent = computed(() => resolveMobileAgentGuide(catalog.value.mobileAgents, props.selectedAgentId))
+const activeMobileProtocol = computed(() => {
+  const app = activeMobileAgent.value
+  if (!app) return null
+  return (
+    app.protocols.find((p) => p.id === selectedMobileProtocol.value) ??
+    app.protocols.find((p) => p.id === app.defaultProtocol) ??
+    app.protocols[0] ??
+    null
+  )
+})
+const otherMobileAgents = computed(() =>
+  activeMobileAgent.value
+    ? catalog.value.mobileAgents.filter((app) => app.id !== activeMobileAgent.value!.id)
+    : [],
+)
+
+const explicitDeviceFromRouteOrProp = computed<AgentDeviceMode | null>(() => {
+  const fromProp = normalizeDeviceMode(props.selectedDevice)
+  if (fromProp) return fromProp
+  return normalizeDeviceMode(route?.query.device)
+})
+
+const normalizedHashId = computed(() => {
+  const raw = (props.routeHash ?? route?.hash ?? '').trim()
+  return raw.startsWith('#') ? raw.slice(1).toLowerCase() : raw.toLowerCase()
+})
+
+// Device mode priority:
+// 1) Explicit ?device=mobile|desktop (or user switcher click)
+// 2) URL hash matching desktop-only / mobile-only anchor (e.g. Home -> #site-ccswitch-workflow)
+// 3) ?agent=<id> matching a specific mobile or desktop client
+// 4) Auto-detected mobile UA / narrow viewport (< 768px); desktop & jsdom default to desktop
+const activeDevice = computed<AgentDeviceMode>(() => {
+  if (activeMobileAgent.value) return 'mobile'
+  if (activeAgent.value) return 'desktop'
+  if (manualDeviceOverride.value) return manualDeviceOverride.value
+  if (explicitDeviceFromRouteOrProp.value) return explicitDeviceFromRouteOrProp.value
+  if (DESKTOP_ONLY_ANCHORS.has(normalizedHashId.value)) return 'desktop'
+  if (MOBILE_ONLY_ANCHORS.has(normalizedHashId.value)) return 'mobile'
+  return autoDetectedDevice.value
+})
+
+const deviceQueryParam = computed<AgentDeviceMode | undefined>(() => {
+  if (activeDevice.value === 'mobile') return 'mobile'
+  if (
+    explicitDeviceFromRouteOrProp.value === 'desktop' ||
+    manualDeviceOverride.value === 'desktop' ||
+    autoDetectedDevice.value === 'mobile' ||
+    (activeAgent.value && explicitDeviceFromRouteOrProp.value === 'mobile')
+  ) {
+    return 'desktop'
+  }
+  return undefined
+})
+
 const activeWorkflowItem = computed(
   () => catalog.value.siteWorkflowSteps[activeWorkflowStep.value] ?? catalog.value.siteWorkflowSteps[0],
 )
@@ -1257,19 +2230,124 @@ const otherAgents = computed(() =>
   activeAgent.value ? catalog.value.agents.filter((agent) => agent.id !== activeAgent.value!.id) : [],
 )
 
-const currentDocsFullPath = computed(() =>
-  activeAgent.value
-    ? `/docs?page=agent-setup&agent=${encodeURIComponent(activeAgent.value.id)}`
-    : '/docs?page=agent-setup',
-)
+const currentDocsFullPath = computed(() => {
+  const params = new URLSearchParams({ page: 'agent-setup' })
+  if (deviceQueryParam.value) params.set('device', deviceQueryParam.value)
+  const currentId = activeMobileAgent.value?.id ?? activeAgent.value?.id
+  if (currentId) params.set('agent', currentId)
+  return `/docs?${params.toString()}`
+})
 const loginRedirectLocation = computed(() => ({
   path: '/login',
   query: { redirect: currentDocsFullPath.value },
 }))
 const keysActionPath = computed(() => (props.isAuthenticated ? '/keys' : loginRedirectLocation.value))
 const usageActionPath = computed(() => (props.isAuthenticated ? '/usage' : loginRedirectLocation.value))
-const overviewLocation = { path: '/docs', query: { page: 'agent-setup' } }
-const agentLocation = (id: string) => ({ path: '/docs', query: { page: 'agent-setup', agent: id } })
+const overviewLocation = computed(() => ({
+  path: '/docs',
+  query: deviceQueryParam.value
+    ? { page: 'agent-setup', device: deviceQueryParam.value }
+    : { page: 'agent-setup' },
+}))
+function agentLocation(id: string) {
+  const targetDevice = resolveAgentDeviceForId(catalog.value, id)
+  const device =
+    targetDevice === 'mobile'
+      ? 'mobile'
+      : targetDevice === 'desktop' && deviceQueryParam.value === 'mobile'
+        ? 'desktop'
+        : deviceQueryParam.value
+  return {
+    path: '/docs',
+    query: device
+      ? { page: 'agent-setup', device, agent: id }
+      : { page: 'agent-setup', agent: id },
+  }
+}
+
+const mobileQuickUrlItems = computed(() => [
+  {
+    id: 'v1',
+    label: t('docs.agentSetup.mobileQuickUrlOpenaiLabel'),
+    url: catalog.value.v1BaseUrl,
+    warn: false,
+  },
+  {
+    id: 'v1beta',
+    label: t('docs.agentSetup.mobileQuickUrlGeminiBetaLabel'),
+    url: catalog.value.v1BetaBaseUrl,
+    warn: false,
+  },
+  {
+    id: 'bare',
+    label: t('docs.agentSetup.mobileQuickUrlGeminiBareLabel'),
+    url: catalog.value.origin,
+    warn: true,
+  },
+])
+
+const mobileVerifyEndpointUrl = computed(() =>
+  activeMobileProtocol.value?.id === 'gemini'
+    ? `${catalog.value.origin}/v1beta/models`
+    : `${catalog.value.v1BaseUrl}/models`,
+)
+
+const effectiveMobileModel = computed(
+  () => customModel.value.trim() || activeMobileProtocol.value?.defaultModel || 'claude-sonnet-4-6',
+)
+
+const displayedMobileModelPresets = computed(() => {
+  const proto = activeMobileProtocol.value
+  if (!proto) return []
+  if (liveModels.value.length > 0) {
+    const matcher =
+      proto.id === 'claude' ? /^claude/i : proto.id === 'gemini' ? /^gemini/i : null
+    const pool = matcher ? liveModels.value.filter((id) => matcher.test(id)) : liveModels.value
+    const source = pool.length > 0 ? pool : liveModels.value
+    const preferred = source.includes(proto.defaultModel) ? proto.defaultModel : source[0]
+    const rest = source.filter((id) => id !== preferred)
+    return [preferred, ...rest].slice(0, 4)
+  }
+  return proto.modelPresets.slice(0, 4)
+})
+
+function selectDeviceMode(next: AgentDeviceMode) {
+  manualDeviceOverride.value = next
+  emit('device-change', next)
+  if (!router || !route || route.path !== '/docs') return
+  void router.replace({
+    path: '/docs',
+    query: { page: 'agent-setup', device: next },
+    hash: '',
+  })
+}
+
+function selectMobileProtocol(proto: MobileProtocolId) {
+  if (selectedMobileProtocol.value === proto) return
+  selectedMobileProtocol.value = proto
+  customModel.value = ''
+  verifyResult.value = null
+}
+
+function parseVerifyModelsList(payload: unknown): string[] {
+  const fromData = parseCcSwitchModelsList(payload)
+  if (fromData.length > 0) return fromData
+  if (!payload || typeof payload !== 'object') return []
+  const models = (payload as { models?: unknown }).models
+  if (!Array.isArray(models)) return []
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const item of models) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as { name?: unknown; id?: unknown }
+    const raw = typeof row.id === 'string' ? row.id : typeof row.name === 'string' ? row.name : ''
+    const cleaned = raw.trim().replace(/^models\//, '')
+    if (!cleaned || seen.has(cleaned)) continue
+    seen.add(cleaned)
+    ids.push(cleaned)
+  }
+  return ids
+}
 
 const shellOptions: Array<{ id: AgentShellOs; label: string }> = [
   { id: 'unix', label: 'macOS / Linux' },
@@ -1483,13 +2561,15 @@ function onKeyMeta(meta: { name: string; platform?: GroupPlatform }) {
 
 async function runBrowserConnectivityTest() {
   const key = liveApiKey.value.trim()
-  if (!key || !activeAgent.value) {
+  if (!key || (!activeAgent.value && !activeMobileAgent.value)) {
     requestFillKey()
     return
   }
   verifyRunning.value = true
   verifyResult.value = null
-  const isGemini = activeAgent.value.id === 'gemini-cli'
+  const isGemini = activeMobileAgent.value
+    ? activeMobileProtocol.value?.id === 'gemini'
+    : activeAgent.value?.id === 'gemini-cli'
   const url = isGemini ? `${catalog.value.origin}/v1beta/models` : `${catalog.value.v1BaseUrl}/models`
   const headers: Record<string, string> = isGemini
     ? { 'x-goog-api-key': key }
@@ -1500,7 +2580,7 @@ async function runBrowserConnectivityTest() {
     const elapsedMs = Math.max(1, Math.round(performance.now() - started))
     if (resp.ok) {
       const payload = await resp.json().catch(() => ({}))
-      const models = parseCcSwitchModelsList(payload)
+      const models = parseVerifyModelsList(payload)
       if (models.length > 0) {
         onModelsLoaded(models)
       }
@@ -1557,6 +2637,20 @@ async function copyText(id: string, text: string) {
 }
 
 const tocItems = computed<AgentTocItem[]>(() => {
+  if (activeMobileAgent.value) {
+    const items: AgentTocItem[] = [
+      { id: 'quick-start', title: t('docs.agentSetup.quickStartTitle') },
+      { id: 'verify-connection', title: t('docs.agentSetup.verifyTitle') },
+    ]
+    if (activeMobileAgent.value.faq.length) {
+      items.push({ id: 'agent-faq', title: t('docs.agentSetup.faqTitle') })
+    }
+    if (activeMobileAgent.value.troubleshooting.length) {
+      items.push({ id: 'agent-troubleshooting', title: t('docs.agentSetup.detailTroubleshootingTitle') })
+    }
+    items.push({ id: 'other-agents', title: t('docs.agentSetup.mobileOtherAppsTitle') })
+    return items
+  }
   if (activeAgent.value) {
     const items: AgentTocItem[] = [
       { id: 'quick-start', title: t('docs.agentSetup.quickStartTitle') },
@@ -1571,6 +2665,14 @@ const tocItems = computed<AgentTocItem[]>(() => {
     items.push({ id: 'other-agents', title: t('docs.agentSetup.otherAgentsTitle') })
     return items
   }
+  if (activeDevice.value === 'mobile') {
+    return [
+      { id: 'mobile-quickstart', title: t('docs.agentSetup.mobileQuickstartTitle') },
+      { id: 'mobile-apps', title: t('docs.agentSetup.mobileAppsTitle') },
+      { id: 'mobile-protocols', title: t('docs.agentSetup.mobileProtocolsTitle') },
+      { id: 'mobile-faq', title: t('docs.agentSetup.mobileFaqTitle') },
+    ]
+  }
   return [
     { id: 'site-ccswitch-workflow', title: t('docs.agentSetup.workflowSectionTitle') },
     { id: 'pick-your-agent', title: t('docs.agentSetup.pickTitle') },
@@ -1582,12 +2684,29 @@ watch(
   hasLiveKey,
   (ready) => {
     if (!ready) return
-    if (!activeAgent.value && activeWorkflowStep.value <= 1) {
+    if (!activeAgent.value && !activeMobileAgent.value && activeWorkflowStep.value <= 1) {
       activeWorkflowStep.value = 2
     }
     flushPendingCcsImport()
   },
   { flush: 'post' },
+)
+
+watch(
+  [() => props.selectedDevice, () => route?.query.device],
+  () => {
+    manualDeviceOverride.value = null
+  },
+)
+
+watch(
+  () => activeMobileAgent.value?.id,
+  () => {
+    selectedMobileProtocol.value = activeMobileAgent.value?.defaultProtocol ?? 'openai'
+    customModel.value = ''
+    verifyResult.value = null
+  },
+  { immediate: true },
 )
 
 watch(

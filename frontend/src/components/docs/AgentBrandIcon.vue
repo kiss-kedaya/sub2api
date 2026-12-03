@@ -69,6 +69,62 @@
     <rect x="2.75" y="12.75" width="18.5" height="6.25" rx="3.125" />
     <circle cx="8.2" cy="15.875" r="1.6" fill="currentColor" stroke="none" />
   </svg>
+  <!-- Chatbox mark -->
+  <svg
+    v-else-if="iconKey === 'chatbox'"
+    :class="[sizeClass, 'text-blue-600 dark:text-blue-400']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    aria-hidden="true"
+  >
+    <rect x="3" y="4" width="18" height="14" rx="4" />
+    <path stroke-linecap="round" stroke-linejoin="round" d="M8.5 18v3l3.75-3" />
+    <circle cx="8.75" cy="11" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="11" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="15.25" cy="11" r="1.1" fill="currentColor" stroke="none" />
+  </svg>
+  <!-- Kelivo mark -->
+  <svg
+    v-else-if="iconKey === 'kelivo'"
+    :class="[sizeClass, 'text-violet-600 dark:text-violet-400']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    aria-hidden="true"
+  >
+    <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="4.5" />
+    <path stroke-linecap="round" stroke-linejoin="round" d="M8.75 7.75v8.5M15.25 7.75 10.25 12l5 4.25" />
+  </svg>
+  <!-- RikkaHub mark -->
+  <svg
+    v-else-if="iconKey === 'rikkahub'"
+    :class="[sizeClass, 'text-emerald-600 dark:text-emerald-400']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    aria-hidden="true"
+  >
+    <circle cx="12" cy="12" r="8.25" />
+    <path stroke-linecap="round" stroke-linejoin="round" d="M12 6.75 13.6 10.4 17.25 12l-3.65 1.6L12 17.25l-1.6-3.65L6.75 12l3.65-1.6L12 6.75Z" fill="currentColor" fill-opacity="0.16" />
+  </svg>
+  <!-- Cherry Studio Mobile mark -->
+  <svg
+    v-else-if="iconKey === 'cherry-studio'"
+    :class="[sizeClass, 'text-rose-600 dark:text-rose-400']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    aria-hidden="true"
+  >
+    <path stroke-linecap="round" stroke-linejoin="round" d="M12.5 4.25c-.2 3-1.4 5.5-4.1 7.6m4.1-7.6c1.5 2.4 3.2 4.6 4.1 7.3m-4.1-7.3c1.6-.6 3.3-.4 4.5.6" />
+    <circle cx="8" cy="15.75" r="3.25" fill="currentColor" fill-opacity="0.14" />
+    <circle cx="16.25" cy="15.25" r="3.25" fill="currentColor" fill-opacity="0.14" />
+  </svg>
   <!-- Fallback terminal mark -->
   <svg
     v-else

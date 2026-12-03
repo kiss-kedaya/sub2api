@@ -67,9 +67,14 @@ export const routes: RouteRecordRaw[] = [
     name: 'AgentSetupRedirect',
     redirect: (to) => {
       const agent = typeof to.params.agent === 'string' && to.params.agent.trim() ? to.params.agent.trim() : ''
+      const rawDevice = typeof to.query.device === 'string' ? to.query.device.trim().toLowerCase() : ''
+      const device = rawDevice === 'desktop' || rawDevice === 'mobile' ? rawDevice : ''
+      const query: Record<string, string> = { page: 'agent-setup' }
+      if (device) query.device = device
+      if (agent) query.agent = agent
       return {
         path: '/docs',
-        query: agent ? { page: 'agent-setup', agent } : { page: 'agent-setup' },
+        query,
         hash: to.hash,
       }
     },
