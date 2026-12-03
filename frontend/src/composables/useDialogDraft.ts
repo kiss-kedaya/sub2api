@@ -186,9 +186,9 @@ export function useDialogDraft<T extends object>(options: DialogDraftOptions<T>)
     if (!hasIdentity(userId)) return null
     const storage = resolveStorage()
     if (!storage) return null
-    const currentKey = storageKey(userId, options.key())
-    const legacyKey = legacyStorageKey(userId, options.key())
     try {
+      const currentKey = storageKey(userId, options.key())
+      const legacyKey = legacyStorageKey(userId, options.key())
       const raw = storage.getItem(currentKey)
       if (raw !== null) {
         if (!raw) return null

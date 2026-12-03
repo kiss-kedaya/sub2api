@@ -417,7 +417,7 @@ const ambientApp = computed(() => {
     subsiteDomain:
       fromPinia?.cachedPublicSettings?.subsite_domain ||
       fromWindow?.subsite_domain ||
-      (tenantIsolated && typeof window !== 'undefined' ? window.location.hostname : '')
+      ''
   }
 })
 

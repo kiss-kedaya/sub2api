@@ -478,6 +478,7 @@ func TestHandlers_R3_FrozenContracts_BonusCodes_Redeem_BonusOverview_And_AuthMe(
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &bonusOverviewResp))
+	require.NotContains(t, w.Body.String(), `"subsite_id"`)
 	require.Nil(t, bonusOverviewResp.Data.SubsiteID)
 	require.InDelta(t, 12.5, bonusOverviewResp.Data.Balance, 1e-9)
 	require.InDelta(t, 12.5, bonusOverviewResp.Data.TotalRedeemed, 1e-9)
