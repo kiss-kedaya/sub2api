@@ -206,6 +206,7 @@ func ProvideOpenAIGatewayService(
 		svc.SetTeamUsageDailyRecorder(rec)
 	}
 	svc.EnableAsyncResponseBinding()
+	svc.EnableAsyncSessionWrites()
 	return svc
 }
 
@@ -277,6 +278,7 @@ func ProvideGatewayService(
 	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
 		svc.SetTeamUsageDailyRecorder(rec)
 	}
+	svc.EnableAsyncSessionWrites()
 	return svc
 }
 
@@ -667,6 +669,7 @@ func ProvideSchedulerSnapshotService(
 	cfg *config.Config,
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
+	svc.EnableAccountSnapshotLocalCache(defaultAccountSnapshotLocalCacheTTL)
 	startBackgroundJob(svc.Start)
 	return svc
 }
@@ -695,6 +698,7 @@ func ProvideRateLimitService(
 	svc.SetTokenCacheInvalidator(tokenCacheInvalidator)
 	svc.SetAccountOpsService(accountOps)
 	attachAccountCircuitBreaker(svc, cfg, httpUpstream)
+	svc.EnableAsync403Reset()
 	return svc
 }
 
@@ -1156,6 +1160,19 @@ func ProvideAPIKeyVerificationService(
 	return svc
 }
 
+// ProvideUserService creates UserService with asynchronous last-active touch
+// enabled for production routes so cross-region DB writes do not stall /auth/me.
+func ProvideUserService(
+	userRepo UserRepository,
+	settingRepo SettingRepository,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	billingCache BillingCache,
+) *UserService {
+	svc := NewUserService(userRepo, settingRepo, authCacheInvalidator, billingCache)
+	svc.EnableAsyncLastActiveTouch()
+	return svc
+}
+
 var ProviderSet = wire.NewSet(
 	NewExcelGrantService,
 	NewExcelBPSChannel,
@@ -1166,7 +1183,7 @@ var ProviderSet = wire.NewSet(
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,
-	NewUserService,
+	ProvideUserService,
 	ProvideAPIKeyService,
 	NewAPIKeySecretService,
 	ProvideAPIKeyVerificationService,

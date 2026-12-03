@@ -264,6 +264,7 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForCapabilityAlongKeyRo
 		return nil, OpenAIAccountScheduleDecision{}, apiKey, ErrNoAvailableAccounts
 	}
 	ctx = withRouteSessionHash(ctx, sessionHash)
+	s.prefetchStickyAndFailedForKey(ctx, apiKey, sessionHash)
 	selected, err := withModelTransientFallback(ctx, func(ctx context.Context) (openAIKeyRouteSelection, error) {
 		result, decision, key, err := selectWithUpstreamPreferences(ctx, s.cache, apiKey, excludedIDs, func(excludedIDs map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, *APIKey, error) {
 			return s.selectAlongKeyRoutes(ctx, apiKey, platformOverride, requestedModel, func(ctx context.Context, groupID *int64, groupPlatform []string, model string) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
@@ -291,6 +292,7 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImagesAlongKeyRoutes
 		return nil, OpenAIAccountScheduleDecision{}, apiKey, ErrNoAvailableAccounts
 	}
 	ctx = withRouteSessionHash(ctx, sessionHash)
+	s.prefetchStickyAndFailedForKey(ctx, apiKey, sessionHash)
 	selected, err := withModelTransientFallback(ctx, func(ctx context.Context) (openAIKeyRouteSelection, error) {
 		result, decision, key, err := selectWithUpstreamPreferences(ctx, s.cache, apiKey, excludedIDs, func(excludedIDs map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, *APIKey, error) {
 			return s.selectAlongKeyRoutes(ctx, apiKey, []string{PlatformOpenAI}, requestedModel, func(ctx context.Context, groupID *int64, _ []string, model string) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {

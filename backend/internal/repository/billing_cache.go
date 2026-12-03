@@ -514,6 +514,20 @@ func (c *billingCache) GetUserPlatformQuotaCache(ctx context.Context, userID int
 	return entry, true, nil
 }
 
+func formatUserPlatformQuotaFloatPtr(p *float64) string {
+	if p == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*p, 'f', -1, 64)
+}
+
+func formatUserPlatformQuotaTimePtr(p *time.Time) string {
+	if p == nil {
+		return ""
+	}
+	return strconv.FormatInt(p.Unix(), 10)
+}
+
 func (c *billingCache) SetUserPlatformQuotaCache(ctx context.Context, userID int64, platform string, entry *service.UserPlatformQuotaCacheEntry, ttl time.Duration) error {
 	if entry == nil {
 		return nil
@@ -521,41 +535,200 @@ func (c *billingCache) SetUserPlatformQuotaCache(ctx context.Context, userID int
 	key := userPlatformQuotaCacheKey(userID, platform)
 	pipe := c.rdb.TxPipeline()
 
-	// 浮点可空字段：nil → 空字符串（读取时 parseFloatPtr 返回 nil，表示无限额）
-	fmtFloatPtr := func(p *float64) string {
-		if p == nil {
-			return ""
-		}
-		return strconv.FormatFloat(*p, 'f', -1, 64)
-	}
-	// time.Time 可空字段：nil → 空字符串；有值 → unix 秒
-	fmtTimePtr := func(p *time.Time) string {
-		if p == nil {
-			return ""
-		}
-		return strconv.FormatInt(p.Unix(), 10)
-	}
-
 	pipe.HSet(ctx, key,
 		"daily_usage", entry.DailyUsageUSD,
 		"weekly_usage", entry.WeeklyUsageUSD,
 		"monthly_usage", entry.MonthlyUsageUSD,
 		"version", entry.Version,
 		"schema_version", entry.SchemaVersion,
-		"daily_limit", fmtFloatPtr(entry.DailyLimitUSD),
-		"weekly_limit", fmtFloatPtr(entry.WeeklyLimitUSD),
-		"monthly_limit", fmtFloatPtr(entry.MonthlyLimitUSD),
-		"daily_window_start", fmtTimePtr(entry.DailyWindowStart),
-		"weekly_window_start", fmtTimePtr(entry.WeeklyWindowStart),
-		"monthly_window_start", fmtTimePtr(entry.MonthlyWindowStart),
+		"daily_limit", formatUserPlatformQuotaFloatPtr(entry.DailyLimitUSD),
+		"weekly_limit", formatUserPlatformQuotaFloatPtr(entry.WeeklyLimitUSD),
+		"monthly_limit", formatUserPlatformQuotaFloatPtr(entry.MonthlyLimitUSD),
+		"daily_window_start", formatUserPlatformQuotaTimePtr(entry.DailyWindowStart),
+		"weekly_window_start", formatUserPlatformQuotaTimePtr(entry.WeeklyWindowStart),
+		"monthly_window_start", formatUserPlatformQuotaTimePtr(entry.MonthlyWindowStart),
 	)
 	pipe.Expire(ctx, key, ttl)
 	_, err := pipe.Exec(ctx)
 	return err
 }
 
+const userPlatformQuotaInvalidationTTL = 30 * time.Second
+
+func userPlatformQuotaInvalidationKey(userID int64, platform string) string {
+	return "billing:upq:inv:" + strconv.FormatInt(userID, 10) + ":" + platform
+}
+
+// setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript atomically backfills a
+// quota hash only when the key does not exist or holds an older schema version.
+// For asynchronous unlimited sentinels (ARGV[13] == "1"), it also aborts when
+// a recent admin invalidation marker (KEYS[2]) is present, so a queued sentinel
+// can never resurrect a no-limit entry after an admin commits a quota and
+// deletes the cache key.
+//
+// KEYS[1] = hash key, KEYS[2] = recent admin invalidation marker key
+// ARGV[1..11] = hash fields, ARGV[12] = ttl millis, ARGV[13] = isSentinel ("1"/"0")
+var setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript = redis.NewScript(`
+if ARGV[13] == "1" and redis.call("EXISTS", KEYS[2]) == 1 then
+    return 0
+end
+if redis.call("EXISTS", KEYS[1]) == 1 then
+    local ver = redis.call("HGET", KEYS[1], "schema_version")
+    if ver ~= false and tonumber(ver) == tonumber(ARGV[5]) then
+        return 0
+    end
+end
+redis.call("HSET", KEYS[1],
+    "daily_usage", ARGV[1],
+    "weekly_usage", ARGV[2],
+    "monthly_usage", ARGV[3],
+    "version", ARGV[4],
+    "schema_version", ARGV[5],
+    "daily_limit", ARGV[6],
+    "weekly_limit", ARGV[7],
+    "monthly_limit", ARGV[8],
+    "daily_window_start", ARGV[9],
+    "weekly_window_start", ARGV[10],
+    "monthly_window_start", ARGV[11]
+)
+redis.call("PEXPIRE", KEYS[1], ARGV[12])
+if ARGV[13] == "0" then
+    redis.call("DEL", KEYS[2])
+end
+return 1
+`)
+
+func (c *billingCache) SetUserPlatformQuotaCacheIfAbsent(
+	ctx context.Context,
+	userID int64,
+	platform string,
+	entry *service.UserPlatformQuotaCacheEntry,
+	ttl time.Duration,
+	isSentinel bool,
+) (bool, error) {
+	if entry == nil {
+		return false, nil
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		return false, nil
+	}
+	sentinelFlag := "0"
+	if isSentinel {
+		sentinelFlag = "1"
+	}
+	key := userPlatformQuotaCacheKey(userID, platform)
+	invKey := userPlatformQuotaInvalidationKey(userID, platform)
+	res, err := setUserPlatformQuotaCacheIfAbsentOrOldSchemaScript.Run(ctx, c.rdb, []string{key, invKey},
+		strconv.FormatFloat(entry.DailyUsageUSD, 'f', -1, 64),
+		strconv.FormatFloat(entry.WeeklyUsageUSD, 'f', -1, 64),
+		strconv.FormatFloat(entry.MonthlyUsageUSD, 'f', -1, 64),
+		entry.Version,
+		entry.SchemaVersion,
+		formatUserPlatformQuotaFloatPtr(entry.DailyLimitUSD),
+		formatUserPlatformQuotaFloatPtr(entry.WeeklyLimitUSD),
+		formatUserPlatformQuotaFloatPtr(entry.MonthlyLimitUSD),
+		formatUserPlatformQuotaTimePtr(entry.DailyWindowStart),
+		formatUserPlatformQuotaTimePtr(entry.WeeklyWindowStart),
+		formatUserPlatformQuotaTimePtr(entry.MonthlyWindowStart),
+		ttlMs,
+		sentinelFlag,
+	).Int64()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return false, err
+	}
+	return res == 1, nil
+}
+
+// refreshExpiredUserPlatformQuotaCacheScript resets only the specific window(s)
+// whose stored window_start still matches the observed expired timestamp.
+// It leaves unexpired window usages, admin-updated limits, and deleted keys
+// untouched so concurrent HINCRBYFLOAT increments or admin mutations are never
+// overwritten.
+//
+// KEYS[1] = hash key
+// ARGV[1] = expected schema_version
+// ARGV[2] = resetDaily ("1"/"0"), ARGV[3] = expectedDailyStart, ARGV[4] = newDailyStart
+// ARGV[5] = resetWeekly ("1"/"0"), ARGV[6] = expectedWeeklyStart, ARGV[7] = newWeeklyStart
+// ARGV[8] = resetMonthly ("1"/"0"), ARGV[9] = expectedMonthlyStart, ARGV[10] = newMonthlyStart
+// ARGV[11] = ttl millis
+var refreshExpiredUserPlatformQuotaCacheScript = redis.NewScript(`
+if redis.call("EXISTS", KEYS[1]) == 0 then
+    return 0
+end
+local ver = redis.call("HGET", KEYS[1], "schema_version")
+if ver == false or tonumber(ver) ~= tonumber(ARGV[1]) then
+    return 0
+end
+local changed = 0
+if ARGV[2] == "1" then
+    local cur = redis.call("HGET", KEYS[1], "daily_window_start") or ""
+    if cur == ARGV[3] then
+        redis.call("HSET", KEYS[1], "daily_usage", "0", "daily_window_start", ARGV[4])
+        changed = 1
+    end
+end
+if ARGV[5] == "1" then
+    local cur = redis.call("HGET", KEYS[1], "weekly_window_start") or ""
+    if cur == ARGV[6] then
+        redis.call("HSET", KEYS[1], "weekly_usage", "0", "weekly_window_start", ARGV[7])
+        changed = 1
+    end
+end
+if ARGV[8] == "1" then
+    local cur = redis.call("HGET", KEYS[1], "monthly_window_start") or ""
+    if cur == ARGV[9] then
+        redis.call("HSET", KEYS[1], "monthly_usage", "0", "monthly_window_start", ARGV[10])
+        changed = 1
+    end
+end
+if changed == 1 then
+    redis.call("HINCRBY", KEYS[1], "version", 1)
+    redis.call("PEXPIRE", KEYS[1], ARGV[11])
+end
+return changed
+`)
+
+func (c *billingCache) RefreshExpiredUserPlatformQuotaCache(
+	ctx context.Context,
+	userID int64,
+	platform string,
+	req service.UserPlatformQuotaWindowRefresh,
+	ttl time.Duration,
+) (bool, error) {
+	if !req.ResetDaily && !req.ResetWeekly && !req.ResetMonthly {
+		return false, nil
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		return false, nil
+	}
+	boolFlag := func(b bool) string {
+		if b {
+			return "1"
+		}
+		return "0"
+	}
+	key := userPlatformQuotaCacheKey(userID, platform)
+	res, err := refreshExpiredUserPlatformQuotaCacheScript.Run(ctx, c.rdb, []string{key},
+		service.UserPlatformQuotaCacheSchemaV1,
+		boolFlag(req.ResetDaily), formatUserPlatformQuotaTimePtr(req.ExpectedDailyStart), formatUserPlatformQuotaTimePtr(req.NewDailyStart),
+		boolFlag(req.ResetWeekly), formatUserPlatformQuotaTimePtr(req.ExpectedWeeklyStart), formatUserPlatformQuotaTimePtr(req.NewWeeklyStart),
+		boolFlag(req.ResetMonthly), formatUserPlatformQuotaTimePtr(req.ExpectedMonthlyStart), formatUserPlatformQuotaTimePtr(req.NewMonthlyStart),
+		ttlMs,
+	).Int64()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return false, err
+	}
+	return res == 1, nil
+}
+
 func (c *billingCache) DeleteUserPlatformQuotaCache(ctx context.Context, userID int64, platform string) error {
-	return c.rdb.Del(ctx, userPlatformQuotaCacheKey(userID, platform)).Err()
+	pipe := c.rdb.TxPipeline()
+	pipe.Del(ctx, userPlatformQuotaCacheKey(userID, platform))
+	pipe.Set(ctx, userPlatformQuotaInvalidationKey(userID, platform), "1", userPlatformQuotaInvalidationTTL)
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 // updateUserPlatformQuotaUsageScript 缓存累加：EXISTS + schema_version 双重守卫。
@@ -703,4 +876,63 @@ func (c *billingCache) BatchGetUserPlatformQuotaCache(ctx context.Context, keys 
 		results[i] = parseUserPlatformQuotaHash(m)
 	}
 	return results, nil
+}
+
+// PrefetchBillingEligibility fetches balance, optional user×platform quota, and
+// optional API key rate-limit hashes in a single Redis pipeline round-trip.
+func (c *billingCache) PrefetchBillingEligibility(
+	ctx context.Context,
+	userID int64,
+	platform string,
+	rateLimitKeyID int64,
+) service.BillingEligibilityPrefetchResult {
+	res := service.BillingEligibilityPrefetchResult{}
+	if c == nil || c.rdb == nil {
+		return res
+	}
+	pipe := c.rdb.Pipeline()
+	balanceCmd := pipe.Get(ctx, billingBalanceKey(userID))
+	var quotaCmd *redis.MapStringStringCmd
+	if platform != "" {
+		quotaCmd = pipe.HGetAll(ctx, userPlatformQuotaCacheKey(userID, platform))
+	}
+	var rateLimitCmd *redis.MapStringStringCmd
+	if rateLimitKeyID > 0 {
+		rateLimitCmd = pipe.HGetAll(ctx, billingRateLimitKey(rateLimitKeyID))
+	}
+	_, _ = pipe.Exec(ctx)
+
+	res.BalanceFetched = true
+	if val, err := balanceCmd.Result(); err != nil {
+		res.BalanceErr = err
+	} else if parsed, parseErr := strconv.ParseFloat(val, 64); parseErr != nil {
+		res.BalanceErr = parseErr
+	} else {
+		res.Balance = parsed
+	}
+
+	if quotaCmd != nil {
+		res.QuotaFetched = true
+		m, err := quotaCmd.Result()
+		if err != nil {
+			res.QuotaErr = err
+		} else if entry := parseUserPlatformQuotaHash(m); entry != nil {
+			res.QuotaEntry = entry
+			res.QuotaFound = true
+		}
+	}
+
+	if rateLimitCmd != nil {
+		res.RateLimitFetched = true
+		m, err := rateLimitCmd.Result()
+		if err != nil {
+			res.RateLimitErr = err
+		} else if len(m) == 0 {
+			res.RateLimitErr = redis.Nil
+		} else {
+			res.RateLimit, res.RateLimitErr = parseAPIKeyRateLimitCache(m)
+		}
+	}
+
+	return res
 }

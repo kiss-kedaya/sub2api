@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ipnotice"
@@ -71,18 +73,20 @@ const (
 // ARGV[6] = key member (key ID), ARGV[7] = distinct-key retention seconds
 var ipSharingObserveScript = redis.NewScript(`
 local score = redis.call('ZSCORE', KEYS[1], ARGV[1])
-if not score or tonumber(score) < tonumber(ARGV[2]) then
+local effective_score = tonumber(score)
+if not effective_score or effective_score < tonumber(ARGV[2]) then
   redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
   redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
   redis.call('EXPIRE', KEYS[1], ARGV[4])
   redis.call('HSET', KEYS[2], ARGV[1], ARGV[5])
   redis.call('EXPIRE', KEYS[2], ARGV[4])
+  effective_score = tonumber(ARGV[3])
 end
 redis.call('SADD', KEYS[3], ARGV[6])
 if redis.call('TTL', KEYS[3]) < 0 then
   redis.call('EXPIRE', KEYS[3], ARGV[7])
 end
-return {redis.call('ZCOUNT', KEYS[1], ARGV[2], '+inf'), redis.call('SCARD', KEYS[3])}
+return {redis.call('ZCOUNT', KEYS[1], ARGV[2], '+inf'), redis.call('SCARD', KEYS[3]), effective_score, redis.call('PTTL', KEYS[3])}
 `)
 
 // IPKeySharingHit is the evidence bundle for one detected IP.
@@ -143,6 +147,13 @@ func (h IPKeySharingHit) AutoEntry() ipnotice.AutoEntry {
 	}
 }
 
+type ipKeySharingDedupKey struct {
+	ip        string
+	userID    int64
+	keyID     int64
+	keyPrefix string
+}
+
 // IPKeySharingDetector counts distinct user accounts per source IP in a sliding
 // window and reports the moment the configured threshold is crossed.
 //
@@ -153,6 +164,26 @@ type IPKeySharingDetector struct {
 	redis          *redis.Client
 	trustedProxies *ipnotice.IPPrefixSet
 	now            func() time.Time
+
+	// Optional short-TTL per-(ip, userID, keyID) deduplication cache for
+	// below-threshold observations (enabled in production route setup; disabled
+	// by default so unit tests observe every Redis call).
+	dedupMu  sync.Mutex
+	dedup    map[ipKeySharingDedupKey]time.Time
+	dedupTTL time.Duration
+	dedupMax int
+
+	// Optional bounded async worker pool for non-blocking GatewayIPSharing
+	// execution (enabled in production route setup; disabled by default so unit
+	// tests stay synchronous and deterministic).
+	asyncMu         sync.RWMutex
+	asyncQueue      chan func()
+	asyncDrainDone  chan struct{}
+	asyncStarted    bool
+	asyncStopped    bool
+	asyncWG         sync.WaitGroup
+	asyncDropped    atomic.Uint64
+	asyncLastDropNs atomic.Int64
 }
 
 // NewIPKeySharingDetector builds the detector used by the gateway routes. A nil
@@ -160,6 +191,256 @@ type IPKeySharingDetector struct {
 // the manual list).
 func NewIPKeySharingDetector(settings *service.SettingService, redisClient *redis.Client) *IPKeySharingDetector {
 	return &IPKeySharingDetector{settings: settings, redis: redisClient, now: time.Now}
+}
+
+// WithObserveDedup enables bounded in-process deduplication for repeat
+// below-threshold (ip, userID, keyID) observations. Because ipSharingObserveScript
+// skips Redis writes whenever ZSCORE >= cutoff, suppressing repeats inside a
+// fraction of the sliding window preserves detection of every distinct user or
+// key while eliminating >95% of hot-path Redis calls.
+func (d *IPKeySharingDetector) WithObserveDedup(ttl time.Duration, maxEntries int) *IPKeySharingDetector {
+	if d == nil {
+		return nil
+	}
+	if maxEntries <= 0 {
+		maxEntries = 65536
+	}
+	d.dedupMu.Lock()
+	d.dedupTTL = ttl
+	d.dedupMax = maxEntries
+	if ttl > 0 && d.dedup == nil {
+		d.dedup = make(map[ipKeySharingDedupKey]time.Time, 1024)
+	}
+	d.dedupMu.Unlock()
+	return d
+}
+
+// EnableAsyncObserve starts a bounded worker pool so GatewayIPSharing runs
+// Observe and its non-blocking policy/disable follow-up off the request hot path.
+func (d *IPKeySharingDetector) EnableAsyncObserve(workers, queueSize int) *IPKeySharingDetector {
+	if d == nil {
+		return nil
+	}
+	if workers <= 0 {
+		workers = 32
+	}
+	if queueSize <= 0 {
+		queueSize = 4096
+	}
+	d.asyncMu.Lock()
+	defer d.asyncMu.Unlock()
+	if d.asyncStarted || d.asyncStopped {
+		return d
+	}
+	q := make(chan func(), queueSize)
+	d.asyncQueue = q
+	d.asyncDrainDone = make(chan struct{})
+	d.asyncStarted = true
+	for range workers {
+		d.asyncWG.Add(1)
+		go func() {
+			defer d.asyncWG.Done()
+			for fn := range q {
+				if fn == nil {
+					continue
+				}
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							slog.Error("gateway ip sharing async observe panic", "panic", recovered)
+						}
+					}()
+					fn()
+				}()
+			}
+		}()
+	}
+	return d
+}
+
+// Stop drains any queued asynchronous IP-sharing observations, bounded by ctx.
+// Concurrent Stop callers all wait on the shared drain channel.
+func (d *IPKeySharingDetector) Stop(ctx context.Context) {
+	if d == nil {
+		return
+	}
+	d.asyncMu.Lock()
+	done := d.asyncDrainDone
+	if !d.asyncStopped {
+		d.asyncStopped = true
+		q := d.asyncQueue
+		d.asyncQueue = nil
+		if q != nil {
+			close(q)
+		}
+		if done != nil {
+			go func() {
+				d.asyncWG.Wait()
+				close(done)
+			}()
+		}
+	}
+	d.asyncMu.Unlock()
+
+	if done == nil {
+		return
+	}
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (d *IPKeySharingDetector) asyncEnabled() bool {
+	if d == nil {
+		return false
+	}
+	d.asyncMu.RLock()
+	enabled := d.asyncStarted && !d.asyncStopped && d.asyncQueue != nil
+	d.asyncMu.RUnlock()
+	return enabled
+}
+
+func (d *IPKeySharingDetector) dispatchAsync(fn func()) bool {
+	if d == nil || fn == nil {
+		return false
+	}
+	d.asyncMu.RLock()
+	if !d.asyncStarted || d.asyncStopped || d.asyncQueue == nil {
+		d.asyncMu.RUnlock()
+		return false
+	}
+	select {
+	case d.asyncQueue <- fn:
+		d.asyncMu.RUnlock()
+		return true
+	default:
+		d.asyncMu.RUnlock()
+	}
+	d.logAsyncDrop()
+	return true
+}
+
+func (d *IPKeySharingDetector) logAsyncDrop() {
+	d.asyncDropped.Add(1)
+	now := time.Now().UnixNano()
+	last := d.asyncLastDropNs.Load()
+	const logInterval = 5 * time.Second
+	if now-last < int64(logInterval) {
+		return
+	}
+	if !d.asyncLastDropNs.CompareAndSwap(last, now) {
+		return
+	}
+	dropped := d.asyncDropped.Swap(0)
+	if dropped > 0 {
+		slog.Warn("gateway ip sharing async observe queue full, dropped observations",
+			"dropped", dropped,
+			"window", logInterval.String(),
+		)
+	}
+}
+
+func makeIPKeySharingDedupKey(ip string, userID int64, apiKey *service.APIKey) ipKeySharingDedupKey {
+	k := ipKeySharingDedupKey{ip: ip, userID: userID}
+	if apiKey != nil {
+		k.keyID = apiKey.ID
+		if apiKey.ID <= 0 {
+			k.keyPrefix = apiKeyMaskedPrefix(apiKey)
+		}
+	}
+	return k
+}
+
+func (d *IPKeySharingDetector) isRecentlyObserved(ip string, userID int64, apiKey *service.APIKey, now time.Time) bool {
+	if d == nil {
+		return false
+	}
+	d.dedupMu.Lock()
+	defer d.dedupMu.Unlock()
+	if d.dedupTTL <= 0 || len(d.dedup) == 0 {
+		return false
+	}
+	k := makeIPKeySharingDedupKey(ip, userID, apiKey)
+	exp, ok := d.dedup[k]
+	if !ok {
+		return false
+	}
+	if !now.Before(exp) {
+		delete(d.dedup, k)
+		return false
+	}
+	return true
+}
+
+func (d *IPKeySharingDetector) rememberObserved(ip string, userID int64, apiKey *service.APIKey, now time.Time, window, remaining time.Duration) {
+	if d == nil {
+		return
+	}
+	d.dedupMu.Lock()
+	defer d.dedupMu.Unlock()
+	if d.dedupTTL <= 0 {
+		return
+	}
+	ttl := d.dedupTTL
+	if halfWindow := window / 2; halfWindow > 0 && halfWindow < ttl {
+		ttl = halfWindow
+	}
+	if remaining < ttl {
+		ttl = remaining
+	}
+	if ttl <= 0 {
+		return
+	}
+	if d.dedup == nil {
+		d.dedup = make(map[ipKeySharingDedupKey]time.Time, 1024)
+	}
+	if d.dedupMax > 0 && len(d.dedup) >= d.dedupMax {
+		for k, exp := range d.dedup {
+			if !now.Before(exp) {
+				delete(d.dedup, k)
+			}
+		}
+		if len(d.dedup) >= d.dedupMax {
+			clear(d.dedup)
+		}
+	}
+	d.dedup[makeIPKeySharingDedupKey(ip, userID, apiKey)] = now.Add(ttl)
+}
+
+// shouldSkipObserveFast checks pure in-memory pre-filters (policy, excluded
+// ranges, trusted proxies, key min-age, and recent dedup) before taking a
+// snapshot or queuing async work.
+func (d *IPKeySharingDetector) shouldSkipObserveFast(ip string, userID int64, apiKey *service.APIKey) bool {
+	if d == nil || d.redis == nil || d.settings == nil || userID <= 0 || apiKey == nil {
+		return true
+	}
+	ip = strings.TrimSpace(ip)
+	addr, parseErr := netip.ParseAddr(ip)
+	if parseErr != nil || addr.Zone() != "" {
+		return true
+	}
+	ip = addr.Unmap().String()
+	policy := d.settings.GatewayIPNoticeSnapshot()
+	if (!policy.AutoAdd() && !policy.KeyDisable()) || policy.HasManualIP(ip) {
+		return true
+	}
+	if _, excluded := ipnotice.ExcludedSourceIP(ip); excluded {
+		return true
+	}
+	if d.trustedProxies != nil && d.trustedProxies.Contains(addr.Unmap()) {
+		return true
+	}
+	now := d.now()
+	minAge := time.Duration(policy.SharingKeyMinAgeDays()) * 24 * time.Hour
+	if !apiKey.CreatedAt.IsZero() && now.Sub(apiKey.CreatedAt) < minAge {
+		return true
+	}
+	return d.isRecentlyObserved(ip, userID, apiKey, now)
 }
 
 // WithTrustedProxies configures proxy CIDRs/IPs that must never be counted as a
@@ -258,6 +539,10 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		}
 	}
 
+	if d.isRecentlyObserved(ip, userID, apiKey, now) {
+		return IPKeySharingHit{}, false
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, ipKeySharingOpsTimeout)
 	defer cancel()
 
@@ -299,12 +584,23 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	counters, err := ipSharingObserveScript.Run(ctx, d.redis, []string{userKey, evidenceKey, keysKey},
 		member, cutoff, now.UnixMilli(), ttlSeconds, evidence, keyMember, totalKeysTTLSeconds,
 	).Int64Slice()
-	if err != nil || len(counters) != 2 {
+	if err != nil || len(counters) < 2 {
 		slog.Debug("gateway IP sharing counter unavailable", "ip", ip, "error", err)
 		return IPKeySharingHit{}, false
 	}
 	distinct, totalKeys := int(counters[0]), int(counters[1])
 	if distinct < threshold {
+		scoreMs := now.UnixMilli()
+		if len(counters) >= 3 && counters[2] > 0 {
+			scoreMs = counters[2]
+		}
+		remaining := time.UnixMilli(scoreMs).Add(window).Sub(now)
+		if len(counters) >= 4 && counters[3] > 0 {
+			if keysRemaining := time.Duration(counters[3]) * time.Millisecond; keysRemaining < remaining {
+				remaining = keysRemaining
+			}
+		}
+		d.rememberObserved(ip, userID, apiKey, now, window, remaining)
 		return IPKeySharingHit{}, false
 	}
 	// A home or office NAT can legitimately carry several users, so the count alone

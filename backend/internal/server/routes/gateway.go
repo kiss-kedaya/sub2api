@@ -1,9 +1,11 @@
 package routes
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
@@ -53,11 +55,20 @@ func RegisterGatewayRoutes(
 	if h != nil && h.Admin != nil && h.Admin.AuditLog != nil {
 		service.ConfigureAPIKeyRiskAuditSink(h.Admin.AuditLog.AuditService().Record)
 	}
-	// Distinct-user IP sharing detection runs before the notice middleware so an
-	// IP that is appended by this very request is throttled immediately.
-	ipSharingDetector := middleware.NewIPKeySharingDetector(settingService, redisClient)
+	// Distinct-user IP sharing detection runs before the notice middleware.
+	// In production (with Redis + Gateway handler), observations are deduplicated
+	// and offloaded asynchronously so cross-region Redis RTTs never stall the
+	// gateway hot path.
+	ipSharingDetector := middleware.NewIPKeySharingDetector(settingService, redisClient).
+		WithObserveDedup(60*time.Second, 65536)
 	if cfg != nil && cfg.Server.TrustedProxiesConfigured && len(cfg.Server.TrustedProxies) > 0 {
 		ipSharingDetector.WithTrustedProxies(cfg.Server.TrustedProxies)
+	}
+	if redisClient != nil && h != nil && h.Gateway != nil {
+		ipSharingDetector.EnableAsyncObserve(32, 4096)
+		h.Gateway.RegisterShutdownHook(func(ctx context.Context) {
+			ipSharingDetector.Stop(ctx)
+		})
 	}
 	ipSharing := middleware.GatewayIPSharing(settingService, ipSharingDetector, apiKeyService)
 	regional := func(c *gin.Context) { c.Next() }

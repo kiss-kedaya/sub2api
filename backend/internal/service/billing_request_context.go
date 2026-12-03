@@ -33,12 +33,53 @@ func withUserPlatformQuotaRequestContext(ctx context.Context) context.Context {
 	})
 }
 
+// resetUserPlatformQuotaRequestContext installs a fresh per-turn quota state on
+// ctx, discarding any decision remembered by an earlier turn on a long-lived
+// WebSocket connection.
+func resetUserPlatformQuotaRequestContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, userPlatformQuotaRequestContextKey{}, &userPlatformQuotaRequestState{
+		limits: make(map[userPlatformQuotaRequestKey]bool),
+	})
+}
+
 func userPlatformQuotaRequestStateFromContext(ctx context.Context) *userPlatformQuotaRequestState {
 	if ctx == nil {
 		return nil
 	}
 	state, _ := ctx.Value(userPlatformQuotaRequestContextKey{}).(*userPlatformQuotaRequestState)
 	return state
+}
+
+// WithUserPlatformQuotaContext copies an immutable snapshot of the small
+// request-scoped quota-limit existence state onto a detached billing worker
+// context without retaining the HTTP request, gin.Context, or live mutable
+// per-turn state. This lets HasUserPlatformQuotaLimit reuse the admission
+// decision instead of issuing a second cross-region Redis read per completed
+// request.
+func WithUserPlatformQuotaContext(parent, base context.Context) context.Context {
+	if base == nil {
+		base = context.Background()
+	}
+	state := userPlatformQuotaRequestStateFromContext(parent)
+	if state == nil {
+		return base
+	}
+	state.mu.RLock()
+	if len(state.limits) == 0 {
+		state.mu.RUnlock()
+		return base
+	}
+	copied := make(map[userPlatformQuotaRequestKey]bool, len(state.limits))
+	for k, v := range state.limits {
+		copied[k] = v
+	}
+	state.mu.RUnlock()
+	return context.WithValue(base, userPlatformQuotaRequestContextKey{}, &userPlatformQuotaRequestState{
+		limits: copied,
+	})
 }
 
 func (s *userPlatformQuotaRequestState) rememberLimit(userID int64, platform string, hasLimit bool) {

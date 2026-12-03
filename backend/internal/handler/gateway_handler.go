@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -65,6 +66,61 @@ type GatewayHandler struct {
 	// modelMetadata enriches /v1/models with catalogue metadata. It is optional
 	// so lightweight handler constructions (tests) keep the raw list shape.
 	modelMetadata modelsListMetadataProvider
+
+	shutdownHooksMu sync.Mutex
+	shutdownHooks   []func(context.Context)
+}
+
+// RegisterShutdownHook registers a cleanup callback invoked during graceful
+// server shutdown before Redis/PostgreSQL connections close.
+func (h *GatewayHandler) RegisterShutdownHook(fn func(context.Context)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.shutdownHooksMu.Lock()
+	h.shutdownHooks = append(h.shutdownHooks, fn)
+	h.shutdownHooksMu.Unlock()
+}
+
+// DrainAsyncWorkers stops and drains background gateway/user async write pools
+// and route-registered middleware workers in parallel before Redis/DB close so
+// one slow pool cannot starve the remaining pools of the shutdown budget.
+func (h *GatewayHandler) DrainAsyncWorkers(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	h.shutdownHooksMu.Lock()
+	hooks := h.shutdownHooks
+	h.shutdownHooks = nil
+	h.shutdownHooksMu.Unlock()
+
+	var wg sync.WaitGroup
+	if h.gatewayService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.gatewayService.DrainAsyncSessionWrites(ctx)
+		}()
+	}
+	if h.userService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.userService.StopAsyncLastActiveTouch(ctx)
+		}()
+	}
+	for _, fn := range hooks {
+		if fn == nil {
+			continue
+		}
+		hook := fn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hook(ctx)
+		}()
+	}
+	wg.Wait()
 }
 
 // streamKeepaliveInterval returns the configured interval for compatibility
@@ -397,16 +453,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		sessionKey = "gemini:" + sessionHash
 	}
 
-	// 查询粘性会话绑定的账号 ID
+	// 查询粘性会话绑定的账号 ID（与候选分组历史失败账号在一次 Redis Pipeline 内并发预取）
 	var sessionBoundAccountID int64
 	if sessionKey != "" {
-		sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, sessionKey)
+		var stickyErr error
+		sessionBoundAccountID, stickyErr = h.gatewayService.PrefetchStickySessionAndFailedAccounts(c.Request.Context(), apiKey, sessionKey)
 		// [DEBUG-STICKY] 打印粘性会话查询结果
 		reqLog.Debug("sticky.cache_lookup",
 			zap.String("session_key", sessionKey),
 			zap.Int64("bound_account_id", sessionBoundAccountID),
 		)
-		if sessionBoundAccountID > 0 {
+		if stickyErr == nil && sessionBoundAccountID > 0 {
 			prefetchedGroupID := int64(0)
 			if apiKey.GroupID != nil {
 				prefetchedGroupID = *apiKey.GroupID
@@ -415,6 +472,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			c.Request = c.Request.WithContext(ctx)
 		}
 	} else {
+		_, _ = h.gatewayService.PrefetchStickySessionAndFailedAccounts(c.Request.Context(), apiKey, "")
 		reqLog.Debug("sticky.no_session_key", zap.String("session_hash", sessionHash))
 	}
 	// 判断是否真的绑定了粘性会话：有 sessionKey 且已经绑定到某个账号

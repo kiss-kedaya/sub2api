@@ -147,6 +147,56 @@ func (c *gatewayCache) SetSessionAccountIDs(ctx context.Context, groupID int64, 
 	return err
 }
 
+// SetSessionAccountIDsWithTTLs writes multiple sticky-session bindings with
+// independent TTLs in a single Redis pipeline round-trip.
+func (c *gatewayCache) SetSessionAccountIDsWithTTLs(ctx context.Context, groupID int64, entries []service.GatewaySessionTTLBinding) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	type binding struct {
+		key       string
+		failedKey string
+		accountID int64
+		ttlMs     int64
+	}
+	items := make([]binding, 0, len(entries))
+	for _, entry := range entries {
+		if entry.SessionHash == "" || entry.AccountID <= 0 || entry.TTL <= 0 {
+			continue
+		}
+		ttlMs := entry.TTL.Milliseconds()
+		if ttlMs <= 0 {
+			continue
+		}
+		key := buildSessionKey(groupID, entry.SessionHash)
+		items = append(items, binding{
+			key:       key,
+			failedKey: fmt.Sprintf("%s:failed:%d", key, entry.AccountID),
+			accountID: entry.AccountID,
+			ttlMs:     ttlMs,
+		})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	execPipeline := func() error {
+		pipe := c.rdb.Pipeline()
+		for _, item := range items {
+			setHealthySessionScript.EvalSha(ctx, pipe, []string{item.key, item.failedKey}, item.accountID, item.ttlMs)
+		}
+		_, err := pipe.Exec(ctx)
+		return err
+	}
+	err := execPipeline()
+	if err != nil && strings.Contains(err.Error(), "NOSCRIPT") {
+		if loadErr := setHealthySessionScript.Load(ctx, c.rdb).Err(); loadErr != nil {
+			return loadErr
+		}
+		return execPipeline()
+	}
+	return err
+}
+
 // buildBlockedSessionKey keeps blocked sessions in their own namespace so a
 // block can never be mistaken for a sticky-account binding (and vice versa).
 func buildBlockedSessionKey(groupID int64, sessionHash string) string {
@@ -206,6 +256,58 @@ func (c *gatewayCache) InvalidateFailedSession(ctx context.Context, groupID, use
 	return invalidateFailedSessionScript.Run(ctx, c.rdb, []string{key, fmt.Sprintf("%s:failed:%d", key, accountID), fmt.Sprintf("upstream_failed_user:%d:%d", groupID, userID)}, accountID, now, now+60, hasSession, hasUser).Err()
 }
 
+// InvalidateFailedSessionsBatch invalidates multiple sticky-session keys (e.g.
+// OpenAI primary + legacy) and records the user-level failed account in one
+// Redis pipeline round-trip.
+func (c *gatewayCache) InvalidateFailedSessionsBatch(ctx context.Context, groupID, userID int64, sessionHashes []string, accountID int64) error {
+	if len(sessionHashes) == 0 {
+		if userID <= 0 {
+			return nil
+		}
+		return c.InvalidateFailedSession(ctx, groupID, userID, "", accountID)
+	}
+	if len(sessionHashes) == 1 {
+		return c.InvalidateFailedSession(ctx, groupID, userID, sessionHashes[0], accountID)
+	}
+	now := time.Now().Unix()
+	userKey := fmt.Sprintf("upstream_failed_user:%d:%d", groupID, userID)
+	execPipeline := func() error {
+		pipe := c.rdb.Pipeline()
+		userRecorded := false
+		for _, sessionHash := range sessionHashes {
+			hasSession := 0
+			if sessionHash != "" {
+				hasSession = 1
+			}
+			hasUser := 0
+			if userID > 0 && !userRecorded {
+				hasUser = 1
+				userRecorded = true
+			}
+			if hasSession == 0 && hasUser == 0 {
+				continue
+			}
+			key := buildSessionKey(groupID, sessionHash)
+			invalidateFailedSessionScript.EvalSha(
+				ctx,
+				pipe,
+				[]string{key, fmt.Sprintf("%s:failed:%d", key, accountID), userKey},
+				accountID, now, now+60, hasSession, hasUser,
+			)
+		}
+		_, err := pipe.Exec(ctx)
+		return err
+	}
+	err := execPipeline()
+	if err != nil && strings.Contains(err.Error(), "NOSCRIPT") {
+		if loadErr := invalidateFailedSessionScript.Load(ctx, c.rdb).Err(); loadErr != nil {
+			return loadErr
+		}
+		return execPipeline()
+	}
+	return err
+}
+
 func (c *gatewayCache) FailedUserAccounts(ctx context.Context, groupID, userID int64) ([]int64, error) {
 	values, err := c.rdb.ZRangeArgs(ctx, redis.ZRangeArgs{Key: fmt.Sprintf("upstream_failed_user:%d:%d", groupID, userID), Start: fmt.Sprintf("(%d", time.Now().Unix()), Stop: "+inf", ByScore: true}).Result()
 	if err != nil {
@@ -220,9 +322,159 @@ func (c *gatewayCache) FailedUserAccounts(ctx context.Context, groupID, userID i
 	return ids, nil
 }
 
+// FailedUserAccountsBatch fetches recent failed accounts across multiple
+// candidate groups in a single Redis pipeline round-trip.
+func (c *gatewayCache) FailedUserAccountsBatch(ctx context.Context, groupIDs []int64, userID int64) (map[int64][]int64, error) {
+	result := make(map[int64][]int64, len(groupIDs))
+	if len(groupIDs) == 0 || userID <= 0 {
+		return result, nil
+	}
+	minScore := fmt.Sprintf("(%d", time.Now().Unix())
+	pipe := c.rdb.Pipeline()
+	cmds := make([]*redis.StringSliceCmd, len(groupIDs))
+	for i, gid := range groupIDs {
+		cmds[i] = pipe.ZRangeArgs(ctx, redis.ZRangeArgs{
+			Key:     fmt.Sprintf("upstream_failed_user:%d:%d", gid, userID),
+			Start:   minScore,
+			Stop:    "+inf",
+			ByScore: true,
+		})
+	}
+	_, _ = pipe.Exec(ctx)
+	var firstErr error
+	for i, cmd := range cmds {
+		values, err := cmd.Result()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		ids := make([]int64, 0, len(values))
+		for _, value := range values {
+			if id, parseErr := strconv.ParseInt(value, 10, 64); parseErr == nil {
+				ids = append(ids, id)
+			}
+		}
+		result[groupIDs[i]] = ids
+	}
+	return result, firstErr
+}
+
+// PrefetchSessionAndFailedAccounts pipelines sticky-session lookup(s) together
+// with per-group failed-user-account zset reads into a single Redis round-trip.
+func (c *gatewayCache) PrefetchSessionAndFailedAccounts(
+	ctx context.Context,
+	stickyGroupID int64,
+	sessionHashes []string,
+	failedGroupIDs []int64,
+	userID int64,
+) (map[string]int64, map[int64][]int64, error) {
+	sessions := make(map[string]int64, len(sessionHashes))
+	failed := make(map[int64][]int64, len(failedGroupIDs))
+	if len(sessionHashes) == 0 && (len(failedGroupIDs) == 0 || userID <= 0) {
+		return sessions, failed, nil
+	}
+	pipe := c.rdb.Pipeline()
+	var sessionCmd *redis.SliceCmd
+	if len(sessionHashes) > 0 {
+		keys := make([]string, len(sessionHashes))
+		for i, hash := range sessionHashes {
+			keys[i] = buildSessionKey(stickyGroupID, hash)
+		}
+		sessionCmd = pipe.MGet(ctx, keys...)
+	}
+	var failedCmds []*redis.StringSliceCmd
+	if len(failedGroupIDs) > 0 && userID > 0 {
+		minScore := fmt.Sprintf("(%d", time.Now().Unix())
+		failedCmds = make([]*redis.StringSliceCmd, len(failedGroupIDs))
+		for i, gid := range failedGroupIDs {
+			failedCmds[i] = pipe.ZRangeArgs(ctx, redis.ZRangeArgs{
+				Key:     fmt.Sprintf("upstream_failed_user:%d:%d", gid, userID),
+				Start:   minScore,
+				Stop:    "+inf",
+				ByScore: true,
+			})
+		}
+	}
+	_, _ = pipe.Exec(ctx)
+
+	var sessionErr error
+	if sessionCmd != nil {
+		values, err := sessionCmd.Result()
+		if err != nil {
+			sessionErr = err
+		} else {
+			for i, raw := range values {
+				if i >= len(sessionHashes) {
+					break
+				}
+				if raw == nil {
+					sessions[sessionHashes[i]] = 0
+					continue
+				}
+				var text string
+				switch v := raw.(type) {
+				case string:
+					text = v
+				case []byte:
+					text = string(v)
+				default:
+					sessionErr = fmt.Errorf("unexpected sticky session cache type: %T", raw)
+					continue
+				}
+				id, parseErr := strconv.ParseInt(text, 10, 64)
+				if parseErr != nil {
+					sessionErr = parseErr
+					continue
+				}
+				sessions[sessionHashes[i]] = id
+			}
+		}
+	}
+
+	for i, cmd := range failedCmds {
+		values, err := cmd.Result()
+		if err != nil {
+			continue
+		}
+		ids := make([]int64, 0, len(values))
+		for _, value := range values {
+			if id, parseErr := strconv.ParseInt(value, 10, 64); parseErr == nil {
+				ids = append(ids, id)
+			}
+		}
+		failed[failedGroupIDs[i]] = ids
+	}
+
+	return sessions, failed, sessionErr
+}
+
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
 	key := buildSessionKey(groupID, sessionHash)
 	return c.rdb.Expire(ctx, key, ttl).Err()
+}
+
+// RefreshSessionTTLs refreshes multiple sticky-session TTLs in one Redis
+// pipeline round-trip.
+func (c *gatewayCache) RefreshSessionTTLs(ctx context.Context, groupID int64, entries []service.GatewaySessionTTLRefresh) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	pipe := c.rdb.Pipeline()
+	queued := 0
+	for _, entry := range entries {
+		if entry.SessionHash == "" || entry.TTL <= 0 {
+			continue
+		}
+		pipe.Expire(ctx, buildSessionKey(groupID, entry.SessionHash), entry.TTL)
+		queued++
+	}
+	if queued == 0 {
+		return nil
+	}
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 // DeleteSessionAccountID 删除粘性会话与账号的绑定关系。
@@ -235,6 +487,25 @@ func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, ses
 func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string) error {
 	key := buildSessionKey(groupID, sessionHash)
 	return c.rdb.Del(ctx, key).Err()
+}
+
+// DeleteSessionAccountIDs removes multiple sticky-session bindings in a single
+// Redis DEL command.
+func (c *gatewayCache) DeleteSessionAccountIDs(ctx context.Context, groupID int64, sessionHashes []string) error {
+	if len(sessionHashes) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(sessionHashes))
+	for _, hash := range sessionHashes {
+		if hash == "" {
+			continue
+		}
+		keys = append(keys, buildSessionKey(groupID, hash))
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	return c.rdb.Del(ctx, keys...).Err()
 }
 
 // compareAndBindStickySessionScript writes the served account unless another

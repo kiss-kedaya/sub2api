@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -341,9 +342,52 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userI
 		apiKeyID, keyLimit = key.ID, key.ConcurrencyLimit
 	}
 	// Reserve key capacity before any user queue can emit an SSE heartbeat.
-	keyRelease, err := h.withAPIKeySlot(ctx, apiKeyID, keyLimit, nil)
-	if err != nil {
-		return nil, err
+	// When keyLimit == 0, withAPIKeySlot only performs fail-open stats tracking
+	// (TrackAPIKeySlot) and never rejects or waits, so overlap it with the
+	// immediate user-slot acquisition to save one cross-region Redis RTT.
+	var (
+		keyRelease  func()
+		err         error
+		releaseFunc func()
+		acquired    bool
+	)
+	if keyLimit == 0 && apiKeyID > 0 && h != nil && h.concurrencyService != nil {
+		var (
+			wg       sync.WaitGroup
+			keyErr   error
+			trackRel func()
+		)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.Error("parallel api key slot track panic", "api_key_id", apiKeyID, "panic", recovered)
+					trackRel = func() {}
+				}
+			}()
+			trackRel, keyErr = h.withAPIKeySlot(ctx, apiKeyID, 0, nil)
+		}()
+		releaseFunc, acquired, err = h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
+		wg.Wait()
+		keyRelease = trackRel
+		if keyRelease == nil {
+			keyRelease = func() {}
+		}
+		if keyErr != nil {
+			if acquired && releaseFunc != nil {
+				releaseFunc()
+			}
+			keyRelease()
+			return nil, keyErr
+		}
+	} else {
+		keyRelease, err = h.withAPIKeySlot(ctx, apiKeyID, keyLimit, nil)
+		if err != nil {
+			return nil, err
+		}
+		// Try to acquire immediately
+		releaseFunc, acquired, err = h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
 	}
 	transferred := false
 	defer func() {
@@ -358,8 +402,6 @@ func (h *ConcurrencyHelper) acquireUserSlotWithWaitTimeout(c *gin.Context, userI
 		}))
 	}
 
-	// Try to acquire immediately
-	releaseFunc, acquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
 	if err != nil {
 		return nil, err
 	}
