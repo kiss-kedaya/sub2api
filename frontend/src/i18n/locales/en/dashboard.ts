@@ -752,7 +752,7 @@ export default {
     latencyFirstToken: 'First',
     latencyDuration: 'Total',
     outputRate: 'Output rate',
-    outputRateHint: 'Average output tokens per second',
+    outputRateHint: 'Output tokens per second after first token (output tokens / (duration - TTFT))',
     time: 'Time',
     ws: 'WS',
     stream: 'Stream',
