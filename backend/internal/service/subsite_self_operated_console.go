@@ -133,6 +133,9 @@ func normalizeSelfOperatedModelMapping(raw map[string]string) (map[string]any, e
 		if !isValidSelfOperatedModelName(src) || !isValidSelfOperatedModelName(dst) {
 			return nil, infraerrors.BadRequest("INVALID_MODEL_MAPPING", "model_mapping keys and values must be non-empty printable model names")
 		}
+		if _, dup := out[src]; dup {
+			return nil, infraerrors.BadRequest("INVALID_MODEL_MAPPING", fmt.Sprintf("duplicate model_mapping source model %q after trimming whitespace", src))
+		}
 		out[src] = dst
 	}
 	return out, nil
@@ -813,10 +816,10 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			merged = incomingCreds
 		} else {
 			merged = MergePreservingSensitiveCreds(account.Credentials, incomingCreds)
-			if _, hasIncomingMM := incomingCreds["model_mapping"]; !hasIncomingMM && input.ModelMapping == nil {
-				if existingMM, ok := account.Credentials["model_mapping"]; ok && existingMM != nil {
-					merged["model_mapping"] = existingMM
-				}
+		}
+		if _, hasIncomingMM := incomingCreds["model_mapping"]; !hasIncomingMM && input.ModelMapping == nil {
+			if existingMM, ok := account.Credentials["model_mapping"]; ok && existingMM != nil {
+				merged["model_mapping"] = existingMM
 			}
 		}
 		if _, hasMM := merged["model_mapping"]; hasMM && input.ModelMapping == nil {
@@ -1421,6 +1424,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		validatedGroupIDs = make([]int64, 0, len(*fields.GroupIDs))
 		groupPlatforms = make(map[int64]string, len(*fields.GroupIDs))
 		seen := make(map[int64]struct{}, len(*fields.GroupIDs))
+		var expectedPlatform string
 		for _, gid := range *fields.GroupIDs {
 			if gid <= 0 {
 				return nil, ErrSubsiteSelfOperatedIsolation
@@ -1433,10 +1437,21 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 			if gErr != nil {
 				return nil, ErrSubsiteSelfOperatedIsolation
 			}
+			plat := strings.TrimSpace(grp.Platform)
+			if expectedPlatform == "" {
+				expectedPlatform = plat
+			} else if !strings.EqualFold(expectedPlatform, plat) {
+				return nil, infraerrors.BadRequest("SELF_OPERATED_PLATFORM_MISMATCH", "bound self-operated groups must share the same platform")
+			}
 			validatedGroupIDs = append(validatedGroupIDs, gid)
-			groupPlatforms[gid] = strings.TrimSpace(grp.Platform)
+			groupPlatforms[gid] = plat
 		}
 	}
+
+	hasScalarUpdate := fields.RateMultiplier != nil ||
+		fields.Concurrency != nil ||
+		fields.Priority != nil ||
+		fields.Schedulable != nil
 
 	res := &SubsiteBatchUpdateResult{
 		Total:      len(ids),
@@ -1476,27 +1491,6 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 		}
 
 		prevGroupIDs := append([]int64(nil), acc.GroupIDs...)
-		if fields.RateMultiplier != nil {
-			rm := *fields.RateMultiplier
-			acc.RateMultiplier = &rm
-		}
-		if fields.Concurrency != nil {
-			acc.Concurrency = *fields.Concurrency
-		}
-		if fields.Priority != nil {
-			acc.Priority = *fields.Priority
-		}
-		if fields.Schedulable != nil {
-			acc.Schedulable = *fields.Schedulable
-		}
-		acc.SubsiteID = &subID
-
-		if err := s.accountRepo.Update(ctx, acc); err != nil {
-			res.FailedCount++
-			res.FailedIDs = append(res.FailedIDs, aid)
-			res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: err.Error()})
-			continue
-		}
 		if fields.GroupIDs != nil {
 			if err := s.accountRepo.BindGroups(ctx, acc.ID, validatedGroupIDs); err != nil {
 				res.FailedCount++
@@ -1505,6 +1499,37 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 				continue
 			}
 			acc.GroupIDs = append([]int64(nil), validatedGroupIDs...)
+		}
+		if hasScalarUpdate {
+			if fields.RateMultiplier != nil {
+				rm := *fields.RateMultiplier
+				acc.RateMultiplier = &rm
+			}
+			if fields.Concurrency != nil {
+				acc.Concurrency = *fields.Concurrency
+			}
+			if fields.Priority != nil {
+				acc.Priority = *fields.Priority
+			}
+			if fields.Schedulable != nil {
+				acc.Schedulable = *fields.Schedulable
+			}
+			acc.SubsiteID = &subID
+
+			if err := s.accountRepo.Update(ctx, acc); err != nil {
+				if fields.GroupIDs != nil {
+					if rbErr := s.accountRepo.BindGroups(ctx, acc.ID, prevGroupIDs); rbErr != nil {
+						slog.Warn("failed to rollback group bindings after batch account update error",
+							"subsite_id", subsite.ID, "account_id", acc.ID, "error", rbErr)
+					} else {
+						acc.GroupIDs = prevGroupIDs
+					}
+				}
+				res.FailedCount++
+				res.FailedIDs = append(res.FailedIDs, aid)
+				res.Results = append(res.Results, SubsiteBatchItemResult{ID: aid, Success: false, Error: err.Error()})
+				continue
+			}
 		}
 		affectedGroups := make([]int64, 0, len(prevGroupIDs)+len(acc.GroupIDs))
 		affectedGroups = append(affectedGroups, prevGroupIDs...)

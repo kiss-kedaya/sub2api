@@ -114,6 +114,19 @@ func TestSubsiteWaveA_Handler_ModelMappingAndBatchUpdateAllowlist(t *testing.T) 
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	require.Contains(t, w.Body.String(), "FORBIDDEN_BATCH_UPDATE_FIELD")
 
+	// Unknown or sensitive top-level fields (e.g. credentials, extra, subsite_id, status) MUST also be rejected.
+	for _, topForbidden := range []string{"credentials", "extra", "subsite_id", "proxy_id", "parent_account_id", "type", "status", "unknown_top_field"} {
+		c, w = makeSubsiteGinCtx(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/batch", map[string]any{
+			"ids":        []int64{10},
+			"action":     "batch_update",
+			"priority":   50,
+			topForbidden: map[string]any{"injected": true},
+		}, subsite, subsite.OwnerUserID)
+		h.BatchSelfOperatedAccounts(c)
+		require.Equal(t, http.StatusBadRequest, w.Code, "top_field=%s body=%s", topForbidden, w.Body.String())
+		require.Contains(t, w.Body.String(), "FORBIDDEN_BATCH_UPDATE_FIELD")
+	}
+
 	// 3. Valid allowlisted batch_update succeeds for owned account 10.
 	c, w = makeSubsiteGinCtx(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/batch", map[string]any{
 		"ids":    []int64{10},

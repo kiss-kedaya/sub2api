@@ -685,13 +685,11 @@ func (h *SubsiteAdminHandler) BatchSelfOperatedAccounts(c *gin.Context) {
 	act := strings.TrimSpace(strings.ToLower(req.Action))
 	var res *service.SubsiteBatchUpdateResult
 	if act == "batch_update" {
-		for _, forbidden := range []string{"subsite_id", "proxy_id", "parent_account_id", "type"} {
-			if _, hasTop := raw[forbidden]; hasTop {
-				response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+forbidden+" is not allowed in batch_update"))
-				return
-			}
-			if _, hasNested := req.Updates[forbidden]; hasNested {
-				response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+forbidden+" is not allowed in batch_update"))
+		for k := range raw {
+			switch k {
+			case "ids", "action", "updates", "rate_multiplier", "concurrency", "priority", "group_ids", "schedulable":
+			default:
+				response.ErrorFrom(c, infraerrors.BadRequest("FORBIDDEN_BATCH_UPDATE_FIELD", "field "+k+" is not allowed in batch_update"))
 				return
 			}
 		}

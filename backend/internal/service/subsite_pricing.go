@@ -341,12 +341,14 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 		}
 
 		var selfOperatedGroupIDs map[int64]struct{}
+		selfOperatedKnown := true
 		if selfReader, ok := s.repo.(subsiteSelfOperatedGroupIDsReader); ok {
 			selfIDs, selfErr := selfReader.ListActiveSelfOperatedGroupIDsBySubsite(sfCtx, subsiteID)
 			if selfErr != nil {
-				return nil, selfErr
-			}
-			if len(selfIDs) > 0 {
+				selfOperatedKnown = false
+				slog.Warn("subsite pricing snapshot failed to load self-operated group IDs; keeping platform pricing snapshot",
+					"subsite_id", subsiteID, "error", selfErr)
+			} else if len(selfIDs) > 0 {
 				selfOperatedGroupIDs = make(map[int64]struct{}, len(selfIDs))
 				for _, gid := range selfIDs {
 					if gid > 0 {
@@ -374,7 +376,7 @@ func (s *SubsiteService) loadPricingSnapshot(ctx context.Context, subsiteID int6
 			ownerAllowedKnown:    ownerAllowedKnown,
 			selfOperatedGroupIDs: selfOperatedGroupIDs,
 		}
-		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen {
+		if s.pricingCache != nil && s.pricingCacheGen.Load() == gen && selfOperatedKnown {
 			s.pricingCache.Set(cacheKey, snap, subsitePricingCachePositiveTTL)
 		}
 		return snap, nil

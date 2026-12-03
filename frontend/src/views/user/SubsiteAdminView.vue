@@ -4523,6 +4523,7 @@
                 :options="assignableGroupSelectOptions"
                 :placeholder="t('subsiteAdmin.users.selectGroupPlaceholder')"
                 data-testid="user-exclusive-rate-group-select"
+                @update:model-value="newUserRateGroupSwitched = true"
               />
             </div>
             <UInput
@@ -4534,6 +4535,8 @@
               class="w-full sm:w-32"
               :placeholder="t('subsiteAdmin.users.exclusiveRatePlaceholder')"
               data-testid="user-exclusive-rate-input"
+              @update:model-value="newUserRateManuallyEdited = true"
+              @input="newUserRateManuallyEdited = true"
             />
             <UButton
               color="primary"
@@ -7166,6 +7169,8 @@ const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
 const newUserRateValue = ref<number>(1)
+let newUserRateManuallyEdited = false
+let newUserRateGroupSwitched = false
 const savingUserRate = ref(false)
 const managingUserAffiliateRateInput = ref('')
 const managingUserHasAffiliateOverride = ref(false)
@@ -7200,17 +7205,21 @@ const selectedUserRateGroup = computed(() =>
     : null,
 )
 
+function defaultUserRateForGroup(
+  groupId: number,
+  userRates?: Record<number, number> | null,
+): number {
+  const existing = userRates?.[groupId]
+  if (existing != null && Number.isFinite(Number(existing))) {
+    return Number(existing)
+  }
+  const group = effectiveAssignableGroups.value.find((g) => g.group_id === groupId)
+  return group?.rate_multiplier ?? 1
+}
+
 watch(newUserRateGroupId, (gid) => {
   if (gid == null) return
-  const existing = managingUser.value?.group_rates?.[gid]
-  if (existing != null && Number.isFinite(Number(existing))) {
-    newUserRateValue.value = Number(existing)
-    return
-  }
-  const group = effectiveAssignableGroups.value.find((g) => g.group_id === gid)
-  if (group) {
-    newUserRateValue.value = group.rate_multiplier
-  }
+  newUserRateValue.value = defaultUserRateForGroup(gid, managingUser.value?.group_rates)
 })
 
 async function loadUsers() {
@@ -7300,8 +7309,14 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     await loadGroups()
     if (reqSeq !== manageUserRequestSeq) return
   }
-  newUserRateGroupId.value = effectiveAssignableGroups.value[0]?.group_id ?? null
-  newUserRateValue.value = effectiveAssignableGroups.value[0]?.rate_multiplier ?? 1
+  const initialRateGroupId = effectiveAssignableGroups.value[0]?.group_id ?? null
+  newUserRateManuallyEdited = false
+  newUserRateGroupSwitched = false
+  newUserRateGroupId.value = initialRateGroupId
+  newUserRateValue.value =
+    initialRateGroupId != null
+      ? defaultUserRateForGroup(initialRateGroupId, user.group_rates)
+      : 1
 
   try {
     const [detail, keys, affiliateRatesResult] = await Promise.all([
@@ -7316,14 +7331,37 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
       loadAssignableGroups(true),
     ])
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
-    if (newUserRateGroupId.value == null && effectiveAssignableGroups.value.length > 0) {
-      newUserRateGroupId.value = effectiveAssignableGroups.value[0].group_id
-      newUserRateValue.value = effectiveAssignableGroups.value[0].rate_multiplier
-    }
     managingUser.value = { ...detail, group_rates: { ...(detail.group_rates || {}) } }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
     managingUserKeys.value = keys
+    if (
+      !newUserRateManuallyEdited &&
+      !newUserRateGroupSwitched &&
+      newUserRateGroupId.value === initialRateGroupId
+    ) {
+      if (newUserRateGroupId.value == null) {
+        if (effectiveAssignableGroups.value.length > 0) {
+          const firstGroup = effectiveAssignableGroups.value[0]
+          newUserRateGroupId.value = firstGroup.group_id
+          newUserRateValue.value = defaultUserRateForGroup(firstGroup.group_id, detail.group_rates)
+        }
+      } else {
+        const refreshedGroup = effectiveAssignableGroups.value.find(
+          (g) => g.group_id === newUserRateGroupId.value,
+        )
+        if (refreshedGroup) {
+          newUserRateValue.value = defaultUserRateForGroup(refreshedGroup.group_id, detail.group_rates)
+        } else if (effectiveAssignableGroups.value.length > 0) {
+          const firstGroup = effectiveAssignableGroups.value[0]
+          newUserRateGroupId.value = firstGroup.group_id
+          newUserRateValue.value = defaultUserRateForGroup(firstGroup.group_id, detail.group_rates)
+        } else {
+          newUserRateGroupId.value = null
+          newUserRateValue.value = 1
+        }
+      }
+    }
     if (!affiliateRatesResult.ok) {
       managingUserAffiliateRateLoadFailed.value = true
     } else {
@@ -7395,6 +7433,8 @@ async function handleClearManagedUserAffiliateRate() {
 
 function closeManageUserModal() {
   manageUserRequestSeq += 1
+  newUserRateManuallyEdited = false
+  newUserRateGroupSwitched = false
   managingUser.value = null
   managingRestrictGroups.value = false
   managingAllowedGroups.value = []

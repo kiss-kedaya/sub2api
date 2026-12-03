@@ -25,6 +25,7 @@ const {
     checkDomainHTTPS: vi.fn(),
     deleteDomain: vi.fn(),
     listGroups: vi.fn(),
+    listAssignableGroups: vi.fn(),
     updateGroup: vi.fn(),
     batchUpdateGroups: vi.fn(),
     listAnnouncements: vi.fn(),
@@ -323,6 +324,7 @@ describe('SubsiteAdminView', () => {
         },
       ],
     })
+    apiMock.listAssignableGroups.mockResolvedValue({ items: [] })
     apiMock.listUsers.mockResolvedValue({
       items: [
         {
@@ -2785,6 +2787,135 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
     expect(apiMock.getUserClawbackPreview).toHaveBeenCalledWith(910001)
     expect(wrapper.find('[data-testid="subsite-clawback-dialog"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('refreshes default L2 user rate from refreshed assignable groups unless user edited rate or switched group while loading', async () => {
+    const initialGroups = [
+      {
+        group_id: 1,
+        group_name: 'Claude Core',
+        display_name: 'Claude Subsite',
+        platform: 'anthropic',
+        floor_rate_multiplier: 1.1,
+        rate_multiplier: 1.4,
+        enabled: true,
+        is_self_operated: false,
+      },
+      {
+        group_id: 2,
+        group_name: 'Self DeepSeek',
+        display_name: 'Self DeepSeek',
+        platform: 'deepseek',
+        floor_rate_multiplier: 0,
+        rate_multiplier: 0.8,
+        enabled: true,
+        is_self_operated: true,
+      },
+    ]
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 1,
+          group_name: 'Claude Core',
+          platform: 'anthropic',
+          floor_rate_multiplier: 1.1,
+          max_rate_multiplier: 3.3,
+          rate_multiplier: 1.4,
+          enabled: true,
+          display_name: 'Claude Subsite',
+          description: 'Fast',
+          sort_order: 1,
+        },
+        {
+          group_id: 2,
+          group_name: 'Self DeepSeek',
+          platform: 'deepseek',
+          floor_rate_multiplier: 0.5,
+          max_rate_multiplier: 3,
+          rate_multiplier: 0.8,
+          enabled: true,
+          display_name: 'Self DeepSeek',
+          description: '',
+          sort_order: 2,
+        },
+      ],
+    })
+
+    // Case 1: Untouched dialog updates stale cached rate (1.4) to refreshed group base rate (2.3).
+    let resolveAssignable1!: (val: unknown) => void
+    apiMock.listAssignableGroups.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAssignable1 = resolve }),
+    )
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    const openClick1 = wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="user-exclusive-rate-input"]').element as HTMLInputElement).value).toBe('1.4')
+
+    resolveAssignable1({
+      items: [
+        { ...initialGroups[0], rate_multiplier: 2.3 },
+        initialGroups[1],
+      ],
+    })
+    await openClick1
+    await flushPromises()
+    expect((wrapper.get('[data-testid="user-exclusive-rate-input"]').element as HTMLInputElement).value).toBe('2.3')
+
+    // Case 2: Manually editing rate while refresh is in flight preserves user input (1.95).
+    const closeBtn1 = wrapper
+      .findAll('[data-testid="base-dialog"] button')
+      .find((btn) => btn.text().includes('common.close'))
+    await closeBtn1!.trigger('click')
+    await flushPromises()
+
+    let resolveAssignable2!: (val: unknown) => void
+    apiMock.listAssignableGroups.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAssignable2 = resolve }),
+    )
+    const openClick2 = wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="user-exclusive-rate-input"]').setValue('1.95')
+    resolveAssignable2({
+      items: [
+        { ...initialGroups[0], rate_multiplier: 3.1 },
+        initialGroups[1],
+      ],
+    })
+    await openClick2
+    await flushPromises()
+    expect((wrapper.get('[data-testid="user-exclusive-rate-input"]').element as HTMLInputElement).value).toBe('1.95')
+
+    // Case 3: Switching selected group while refresh is in flight preserves selected group & its rate (0.8).
+    const closeBtn2 = wrapper
+      .findAll('[data-testid="base-dialog"] button')
+      .find((btn) => btn.text().includes('common.close'))
+    await closeBtn2!.trigger('click')
+    await flushPromises()
+
+    let resolveAssignable3!: (val: unknown) => void
+    apiMock.listAssignableGroups.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveAssignable3 = resolve }),
+    )
+    const openClick3 = wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+    wrapper.getComponent('[data-testid="user-exclusive-rate-group-select"]').vm.$emit('update:modelValue', 2)
+    await flushPromises()
+    expect((wrapper.get('[data-testid="user-exclusive-rate-input"]').element as HTMLInputElement).value).toBe('0.8')
+
+    resolveAssignable3({
+      items: [
+        { ...initialGroups[0], rate_multiplier: 4.2 },
+        { ...initialGroups[1], rate_multiplier: 0.9 },
+      ],
+    })
+    await openClick3
+    await flushPromises()
+    expect((wrapper.get('[data-testid="user-exclusive-rate-input"]').element as HTMLInputElement).value).toBe('0.8')
 
     wrapper.unmount()
   })

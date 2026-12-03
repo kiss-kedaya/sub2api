@@ -62,6 +62,7 @@ type SubsiteScopedChannelRepository interface {
 	ListByScope(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, status, search string) ([]Channel, *pagination.PaginationResult, error)
 	GetByIDForScope(ctx context.Context, id int64, subsiteID *int64) (*Channel, error)
 	ExistsByNameInScope(ctx context.Context, subsiteID *int64, name string, excludeID int64) (bool, error)
+	UpdateStatusForScope(ctx context.Context, id int64, subsiteID *int64, status string) error
 	DeleteForScope(ctx context.Context, id int64, subsiteID *int64) error
 }
 
@@ -1712,15 +1713,9 @@ func (s *ChannelService) BatchForSubsite(ctx context.Context, subsiteID int64, r
 		var opErr error
 		switch act {
 		case "enable":
-			ch.Status = StatusActive
-			ch.SubsiteID = &subID
-			ch.FeaturesConfig = nil
-			opErr = s.repo.Update(ctx, ch)
+			opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusActive)
 		case "disable":
-			ch.Status = StatusDisabled
-			ch.SubsiteID = &subID
-			ch.FeaturesConfig = nil
-			opErr = s.repo.Update(ctx, ch)
+			opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusDisabled)
 		case "delete":
 			opErr = scoped.DeleteForScope(ctx, cid, &subID)
 		}

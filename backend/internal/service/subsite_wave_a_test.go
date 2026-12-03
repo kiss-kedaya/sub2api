@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -17,15 +18,16 @@ import (
 
 type waveASubsiteRepo struct {
 	*r1r2SubsiteRepo
-	distGroups     []SubsiteDistributableGroup
-	groupConfigs   []SubsiteGroupConfig
-	userRates      []SubsiteUserGroupRate
-	selfGroupIDs   []int64
-	allowedByUser  map[int64][]int64
-	userSummaries  map[int64]*SubsiteUserSummary
-	setAllowedCnt  int
-	upsertRateCnt  int
-	setAllowedArgs map[int64][]int64
+	distGroups      []SubsiteDistributableGroup
+	groupConfigs    []SubsiteGroupConfig
+	userRates       []SubsiteUserGroupRate
+	selfGroupIDs    []int64
+	selfGroupIDsErr error
+	allowedByUser   map[int64][]int64
+	userSummaries   map[int64]*SubsiteUserSummary
+	setAllowedCnt   int
+	upsertRateCnt   int
+	setAllowedArgs  map[int64][]int64
 }
 
 func newWaveASubsiteRepo() *waveASubsiteRepo {
@@ -60,6 +62,9 @@ func (r *waveASubsiteRepo) ListUserGroupRatesBySubsiteID(_ context.Context, _ in
 }
 
 func (r *waveASubsiteRepo) ListActiveSelfOperatedGroupIDsBySubsite(_ context.Context, _ int64) ([]int64, error) {
+	if r.selfGroupIDsErr != nil {
+		return nil, r.selfGroupIDsErr
+	}
 	return append([]int64(nil), r.selfGroupIDs...), nil
 }
 
@@ -214,7 +219,42 @@ func TestSubsiteWaveA_SelfOperatedAccountStripCustomUsageAndModelMapping(t *test
 	require.True(t, ok, "model_mapping must be preserved when omitted on credential update")
 	require.Equal(t, "deepseek-r1", mm["deepseek-reasoner"])
 
-	// 3. Explicit empty model_mapping clears existing mapping cleanly.
+	// 3. Changing base_url origin with new secret and omitted model_mapping MUST preserve stored model_mapping
+	// while still dropping non-mapping secrets from the old origin.
+	accRepo.accounts[created.ID].Credentials["old_origin_secret"] = "secret-from-old-origin"
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: map[string]any{
+			"api_key":  "test-key-must-not-leak-new-origin",
+			"base_url": "https://api2.deepseek.example",
+		},
+	})
+	require.NoError(t, err)
+	stored = accRepo.accounts[created.ID]
+	require.Equal(t, "https://api2.deepseek.example", stored.Credentials["base_url"])
+	require.Equal(t, "test-key-must-not-leak-new-origin", stored.Credentials["api_key"])
+	_, hasOldOriginSecret := stored.Credentials["old_origin_secret"]
+	require.False(t, hasOldOriginSecret, "origin change must not retain old secrets")
+	mm, ok = stored.Credentials["model_mapping"].(map[string]any)
+	require.True(t, ok, "model_mapping must be preserved across origin change when omitted")
+	require.Equal(t, "deepseek-chat", mm["deepseek-chat"])
+	require.Equal(t, "deepseek-r1", mm["deepseek-reasoner"])
+
+	// 4. Explicit model_mapping replacement on origin change still replaces stored mapping.
+	replacedMap := map[string]string{"deepseek-v3": "deepseek-chat"}
+	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
+		Credentials: map[string]any{
+			"api_key":  "test-key-must-not-leak-origin-3",
+			"base_url": "https://api3.deepseek.example",
+		},
+		ModelMapping: &replacedMap,
+	})
+	require.NoError(t, err)
+	stored = accRepo.accounts[created.ID]
+	mm, ok = stored.Credentials["model_mapping"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, map[string]any{"deepseek-v3": "deepseek-chat"}, mm)
+
+	// 5. Explicit empty model_mapping clears existing mapping cleanly.
 	emptyMap := map[string]string{}
 	_, err = consoleSvc.UpdateOwnerSelfOperatedAccount(ctx, subsite, created.ID, SubsiteSelfOperatedAccountUpdateInput{
 		ModelMapping: &emptyMap,
@@ -223,6 +263,46 @@ func TestSubsiteWaveA_SelfOperatedAccountStripCustomUsageAndModelMapping(t *test
 	stored = accRepo.accounts[created.ID]
 	_, hasMapping := stored.Credentials["model_mapping"]
 	require.False(t, hasMapping, "empty model_mapping must remove stored mapping")
+}
+
+func TestSubsiteWaveA_ModelMappingRejectsTrimmedDuplicates(t *testing.T) {
+	ctx := context.Background()
+	t.Cleanup(SetAdminOutboundAllowPrivateForTest(true))
+
+	_, err := normalizeSelfOperatedModelMapping(map[string]string{
+		" model-a": "a",
+		"model-a":  "b",
+	})
+	require.Error(t, err)
+	appErr := infraerrors.FromError(err)
+	require.NotNil(t, appErr)
+	require.Equal(t, "INVALID_MODEL_MAPPING", appErr.Reason)
+
+	subID := int64(53)
+	subsite := &Subsite{ID: subID, OwnerUserID: 503, Status: SubsiteStatusActive, SiteName: "DupMM"}
+	subRepo := newWaveASubsiteRepo()
+	subRepo.subsites[subID] = subsite
+	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+	accRepo := newM2ProbeConsoleAccountRepo()
+	grpRepo := &r1r2GroupRepo{groups: make(map[int64]*Group), groupAccts: make(map[int64][]int64)}
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+
+	_, err = consoleSvc.CreateOwnerSelfOperatedAccount(ctx, subsite, subsite.OwnerUserID, SubsiteSelfOperatedAccountCreateInput{
+		Name:     "Dup Model Mapping",
+		Platform: PlatformDeepseek,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "test-key-must-not-leak",
+			"base_url": "https://api.deepseek.example",
+		},
+		ModelMapping: map[string]string{
+			" deepseek-chat": "a",
+			"deepseek-chat ": "b",
+		},
+	})
+	require.Error(t, err)
+	require.Equal(t, "INVALID_MODEL_MAPPING", infraerrors.FromError(err).Reason)
 }
 
 func TestSubsiteWaveA_TestSMTPConfigSanitizesRawDialErrors(t *testing.T) {
@@ -681,4 +761,239 @@ func TestSubsiteWaveA_DuplicateChannelAndBatchForSubsite(t *testing.T) {
 	require.False(t, dupExists)
 	_, otherExists := chRepo.channels[otherSubCh.ID]
 	require.True(t, otherExists)
+}
+
+type concurrentChannelEditRepo struct {
+	*m2ScopedChannelRepo
+	onAfterGetByIDForScope func(id int64)
+	updateCalls            int
+}
+
+func (r *concurrentChannelEditRepo) GetByIDForScope(ctx context.Context, id int64, subsiteID *int64) (*Channel, error) {
+	ch, err := r.m2ScopedChannelRepo.GetByIDForScope(ctx, id, subsiteID)
+	if err == nil && r.onAfterGetByIDForScope != nil {
+		r.onAfterGetByIDForScope(id)
+	}
+	return ch, err
+}
+
+func (r *concurrentChannelEditRepo) Update(ctx context.Context, ch *Channel) error {
+	r.updateCalls++
+	return r.m2ScopedChannelRepo.Update(ctx, ch)
+}
+
+func TestSubsiteWaveA_BatchForSubsitePreservesConcurrentEdits(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(82)
+	baseRepo := newM2ScopedChannelRepo()
+	inPriceOld := 0.000001
+	inPriceNew := 0.000009
+	ch := &Channel{
+		SubsiteID:          &subID,
+		Name:               "Original Name",
+		Description:        "Original Desc",
+		Status:             StatusDisabled,
+		BillingModelSource: BillingModelSourceRequested,
+		GroupIDs:           []int64{801},
+		ModelPricing: []ChannelModelPricing{
+			{Platform: PlatformDeepseek, Models: []string{"deepseek-chat"}, BillingMode: BillingModeToken, InputPrice: &inPriceOld},
+		},
+		ModelMapping: map[string]map[string]string{
+			PlatformDeepseek: {"alias-old": "deepseek-chat"},
+		},
+	}
+	require.NoError(t, baseRepo.Create(ctx, ch))
+
+	repo := &concurrentChannelEditRepo{
+		m2ScopedChannelRepo: baseRepo,
+		onAfterGetByIDForScope: func(id int64) {
+			// Simulate another editor concurrently saving updated config & pricing before status update runs.
+			stored := baseRepo.channels[id]
+			stored.Name = "Concurrently Edited Name"
+			stored.Description = "Concurrently Edited Desc"
+			stored.GroupIDs = []int64{801, 802}
+			stored.ModelPricing = []ChannelModelPricing{
+				{Platform: PlatformDeepseek, Models: []string{"deepseek-chat"}, BillingMode: BillingModeToken, InputPrice: &inPriceNew},
+			}
+			stored.ModelMapping = map[string]map[string]string{
+				PlatformDeepseek: {"alias-new": "deepseek-reasoner"},
+			}
+		},
+	}
+	chSvc := NewChannelService(repo, nil, nil, nil, nil)
+
+	res, err := chSvc.BatchForSubsite(ctx, subID, []int64{ch.ID}, "enable")
+	require.NoError(t, err)
+	require.Equal(t, 1, res.SuccessCount)
+	require.Zero(t, repo.updateCalls, "BatchForSubsite enable must not invoke full-snapshot Update")
+	afterEnable := baseRepo.channels[ch.ID]
+	require.Equal(t, StatusActive, afterEnable.Status)
+	require.Equal(t, "Concurrently Edited Name", afterEnable.Name)
+	require.Equal(t, "Concurrently Edited Desc", afterEnable.Description)
+	require.Equal(t, []int64{801, 802}, afterEnable.GroupIDs)
+	require.Len(t, afterEnable.ModelPricing, 1)
+	require.Equal(t, inPriceNew, *afterEnable.ModelPricing[0].InputPrice)
+	require.Equal(t, "deepseek-reasoner", afterEnable.ModelMapping[PlatformDeepseek]["alias-new"])
+
+	// Disable must also preserve concurrent edits and never call full Update.
+	repo.onAfterGetByIDForScope = func(id int64) {
+		baseRepo.channels[id].Name = "Edited Again During Disable"
+	}
+	res, err = chSvc.BatchForSubsite(ctx, subID, []int64{ch.ID}, "disable")
+	require.NoError(t, err)
+	require.Equal(t, 1, res.SuccessCount)
+	require.Zero(t, repo.updateCalls, "BatchForSubsite disable must not invoke full-snapshot Update")
+	require.Equal(t, StatusDisabled, baseRepo.channels[ch.ID].Status)
+	require.Equal(t, "Edited Again During Disable", baseRepo.channels[ch.ID].Name)
+}
+
+func TestSubsiteWaveA_PricingSnapshotSelfOperatedErrorPreservesPlatformPolicy(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(90)
+	memberID := int64(901)
+	enabledDistGroupID := int64(910)
+	disabledDistGroupID := int64(911)
+	selfGroupID := int64(920)
+	floor := 1.2
+
+	subRepo := newWaveASubsiteRepo()
+	subRepo.subsites[subID] = &Subsite{ID: subID, OwnerUserID: 900, Status: SubsiteStatusActive, SiteName: "Sub90"}
+	subRepo.userSubsite[memberID] = &subID
+	subRepo.distGroups = []SubsiteDistributableGroup{
+		{ID: enabledDistGroupID, Name: "Platform Enabled", Platform: PlatformAnthropic, RateMultiplier: 1.0, SubsiteDistributable: true, SubsiteMinRateMultiplier: &floor},
+		{ID: disabledDistGroupID, Name: "Platform Disabled", Platform: PlatformAnthropic, RateMultiplier: 1.0, SubsiteDistributable: true, SubsiteMinRateMultiplier: &floor},
+	}
+	subRepo.groupConfigs = []SubsiteGroupConfig{
+		{SubsiteID: subID, GroupID: enabledDistGroupID, Enabled: true, DisplayName: "Retail Claude", RateMultiplier: 1.6},
+		{SubsiteID: subID, GroupID: disabledDistGroupID, Enabled: false, DisplayName: "Hidden Claude", RateMultiplier: 1.6},
+	}
+	subRepo.userRates = []SubsiteUserGroupRate{
+		{SubsiteID: subID, UserID: memberID, GroupID: enabledDistGroupID, RateMultiplier: 1.45},
+		{SubsiteID: subID, UserID: memberID, GroupID: selfGroupID, RateMultiplier: 0.4},
+	}
+	subRepo.selfGroupIDs = []int64{selfGroupID}
+	subRepo.selfGroupIDsErr = errors.New("transient self-operated groups query error")
+
+	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+	member := &User{ID: memberID, SubsiteID: &subID, Status: StatusActive}
+	enabledGrp := &Group{ID: enabledDistGroupID, Name: "Platform Enabled", Platform: PlatformAnthropic, RateMultiplier: 1.0, Status: StatusActive, SubsiteDistributable: true}
+	disabledGrp := &Group{ID: disabledDistGroupID, Name: "Platform Disabled", Platform: PlatformAnthropic, RateMultiplier: 1.0, Status: StatusActive, SubsiteDistributable: true}
+
+	// Platform-group policy and pricing MUST remain intact even when self-operated group lookup errors.
+	require.True(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, member, enabledGrp))
+	require.False(t, subSvc.IsGroupAllowedForSubsiteUser(ctx, member, disabledGrp), "disabled platform group must stay denied")
+	rateRes := subSvc.ResolveSubsiteRate(ctx, member, enabledGrp, memberID, enabledDistGroupID, 1.0)
+	require.True(t, rateRes.Applied)
+	require.Equal(t, 1.45, rateRes.EffectiveRate)
+	overlaid := subSvc.OverlaySubsiteGroupForUser(ctx, member, *enabledGrp)
+	require.Equal(t, "Retail Claude", overlaid.Name)
+	require.Equal(t, 1.45, overlaid.RateMultiplier)
+
+	// Once the transient error clears, partial snapshot was not cached so self-operated group projection heals automatically.
+	subRepo.selfGroupIDsErr = nil
+	proj := subSvc.ProjectSubsiteGroupForUser(ctx, memberID, &subID, selfGroupID, "Self DS", "", 0.8)
+	require.True(t, proj.Applied)
+	require.Equal(t, 0.4, proj.EffectiveRate)
+}
+
+type failingBatchAccountRepo struct {
+	*m2ProbeConsoleAccountRepo
+	bindErr     error
+	updateErr   error
+	updateCalls int
+}
+
+func (r *failingBatchAccountRepo) BindGroups(ctx context.Context, accountID int64, groupIDs []int64) error {
+	if r.bindErr != nil {
+		return r.bindErr
+	}
+	return r.m2ProbeConsoleAccountRepo.BindGroups(ctx, accountID, groupIDs)
+}
+
+func (r *failingBatchAccountRepo) Update(ctx context.Context, account *Account) error {
+	r.updateCalls++
+	if r.updateErr != nil {
+		return r.updateErr
+	}
+	return r.m2ProbeConsoleAccountRepo.Update(ctx, account)
+}
+
+func TestSubsiteWaveA_BatchUpdateOwnerSelfOperatedAccounts_GroupBindingSafety(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(95)
+	subsite := &Subsite{ID: subID, OwnerUserID: 950, Status: SubsiteStatusActive, SiteName: "Sub95"}
+	subRepo := newWaveASubsiteRepo()
+	subRepo.subsites[subID] = subsite
+	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+
+	baseAccRepo := newM2ProbeConsoleAccountRepo()
+	rate1 := 1.0
+	baseAccRepo.accounts[101] = &Account{
+		ID: 101, SubsiteID: &subID, Name: "Acc101", Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Status: StatusActive, Schedulable: true, Concurrency: 5, Priority: 10, RateMultiplier: &rate1,
+		GroupIDs: []int64{301},
+	}
+	accRepo := &failingBatchAccountRepo{m2ProbeConsoleAccountRepo: baseAccRepo}
+	grpRepo := &r1r2GroupRepo{
+		groups: map[int64]*Group{
+			301: {ID: 301, SubsiteID: &subID, Name: "DS-1", Platform: PlatformDeepseek, Status: StatusActive},
+			302: {ID: 302, SubsiteID: &subID, Name: "DS-2", Platform: PlatformDeepseek, Status: StatusActive},
+			303: {ID: 303, SubsiteID: &subID, Name: "OAI-1", Platform: PlatformOpenAI, Status: StatusActive},
+		},
+		groupAccts: make(map[int64][]int64),
+	}
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	consoleSvc.SetSelfOperatedDeps(accRepo, grpRepo, nil)
+
+	// 1. Mixed-platform group_ids rejected upfront before touching any account.
+	mixed := []int64{301, 303}
+	newRate := 0.5
+	_, err := consoleSvc.BatchUpdateOwnerSelfOperatedAccounts(ctx, subsite, []int64{101}, SubsiteSelfOperatedAccountBatchUpdateFields{
+		RateMultiplier: &newRate,
+		GroupIDs:       &mixed,
+	})
+	require.Error(t, err)
+	require.Equal(t, "SELF_OPERATED_PLATFORM_MISMATCH", infraerrors.FromError(err).Reason)
+	require.Zero(t, accRepo.updateCalls)
+	require.Equal(t, 1.0, *baseAccRepo.accounts[101].RateMultiplier)
+
+	// 2. If BindGroups fails, scalar/schedulable updates MUST NOT be written.
+	accRepo.bindErr = errors.New("group binding rejected")
+	targetGroups := []int64{302}
+	schedFalse := false
+	res, err := consoleSvc.BatchUpdateOwnerSelfOperatedAccounts(ctx, subsite, []int64{101}, SubsiteSelfOperatedAccountBatchUpdateFields{
+		RateMultiplier: &newRate,
+		Schedulable:    &schedFalse,
+		GroupIDs:       &targetGroups,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, res.SuccessCount)
+	require.Equal(t, 1, res.FailedCount)
+	require.Zero(t, accRepo.updateCalls, "scalar Update must not run when BindGroups fails")
+	require.Equal(t, 1.0, *baseAccRepo.accounts[101].RateMultiplier)
+	require.True(t, baseAccRepo.accounts[101].Schedulable)
+	require.Equal(t, []int64{301}, baseAccRepo.accounts[101].GroupIDs)
+
+	// 3. If Update fails after BindGroups succeeds, previous group bindings are rolled back.
+	accRepo.bindErr = nil
+	accRepo.updateErr = errors.New("db write failed")
+	res, err = consoleSvc.BatchUpdateOwnerSelfOperatedAccounts(ctx, subsite, []int64{101}, SubsiteSelfOperatedAccountBatchUpdateFields{
+		RateMultiplier: &newRate,
+		GroupIDs:       &targetGroups,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, res.SuccessCount)
+	require.Equal(t, 1, res.FailedCount)
+	require.Equal(t, []int64{301}, baseAccRepo.accounts[101].GroupIDs, "group bindings must roll back when scalar Update fails")
+
+	// 4. Group-only batch_update skips unnecessary full-row Update.
+	accRepo.updateErr = nil
+	accRepo.updateCalls = 0
+	res, err = consoleSvc.BatchUpdateOwnerSelfOperatedAccounts(ctx, subsite, []int64{101}, SubsiteSelfOperatedAccountBatchUpdateFields{
+		GroupIDs: &targetGroups,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.SuccessCount)
+	require.Zero(t, accRepo.updateCalls, "group-only batch_update should not invoke scalar Update")
+	require.Equal(t, []int64{302}, baseAccRepo.accounts[101].GroupIDs)
 }
