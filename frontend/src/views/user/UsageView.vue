@@ -138,7 +138,7 @@
             <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
           </UFormField>
           <UFormField :label="t('usage.type')">
-            <Select v-model="filters.request_type" :options="requestTypeOptions" @change="applyFilters" />
+            <Select v-model="filters.request_type" :options="requestTypeOptions" :placeholder="t('admin.usage.allTypes')" :searchable="false" @change="applyFilters" />
           </UFormField>
           <UFormField :label="t('usage.compactionFilter')">
             <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
@@ -537,6 +537,8 @@ const requestTypeOptions = computed<SelectOption[]>(() => [
   { value: 'live', label: t('usage.live'), icon: 'i-lucide-radio' },
   { value: 'stream', label: t('usage.stream'), icon: 'i-lucide-waves' },
   { value: 'sync', label: t('usage.sync'), icon: 'i-lucide-arrow-left-right' },
+  { value: 'cyber', label: t('usage.cyber'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+  { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
 ])
 const compactionOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('usage.allCompactionTypes'), icon: 'i-lucide-layers' },
@@ -579,11 +581,12 @@ const modelOptions = computed<SelectOption[]>(() => [
 ])
 
 const normalizedFilters = computed<UsageQueryParams>(() => {
-  const requestType = filters.value.request_type
+  const requestType = filters.value.request_type || undefined
   const legacyStream = requestType ? requestTypeToLegacyStream(requestType) : filters.value.stream
   const { request_id: _ignoredRequestId, ...rest } = filters.value
   return {
     ...rest,
+    request_type: requestType,
     ...(selectedTeamId.value ? { team_id: selectedTeamId.value } : {}),
     start_date: startDate.value,
     end_date: endDate.value,

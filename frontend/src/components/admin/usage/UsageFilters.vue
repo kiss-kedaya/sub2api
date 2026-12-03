@@ -277,7 +277,7 @@
               :label="t('usage.type')"
               class="min-w-0"
             >
-              <Select v-bind="field('request_type')" :options="requestTypeOptions" :placeholder="allLabel(requestTypeOptions)" @change="emitQuery" />
+              <Select v-bind="field('request_type')" :options="requestTypeOptions" :placeholder="allLabel(requestTypeOptions)" :searchable="false" @change="emitQuery" />
             </UFormField>
 
             <UFormField
