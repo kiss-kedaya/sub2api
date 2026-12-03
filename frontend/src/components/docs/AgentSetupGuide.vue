@@ -2108,7 +2108,7 @@ try {
 } catch {
   appStore = null
 }
-const isSubsite = computed(() => (appStore?.subsiteId ?? 0) > 0)
+const isSubsite = computed(() => Boolean(appStore?.isSubsite) || (appStore?.subsiteId ?? 0) > 0)
 
 const keyBarRef = ref<InstanceType<typeof DocsApiKeyBar> | null>(null)
 const autoDetectedDevice = ref<AgentDeviceMode>(detectDefaultDeviceMode())

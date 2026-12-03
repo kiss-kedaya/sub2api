@@ -541,7 +541,7 @@ const paymentEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment)
 
 const isMainSiteBlocked = computed(
   () =>
-    appStore.subsiteId > 0 ||
+    appStore.isSubsite ||
     authStore.isSubsiteUser ||
     status.value?.block_reason === 'subsite_downstream_user',
 )
@@ -576,7 +576,7 @@ const submitButtonLabel = computed(() => {
 })
 
 async function loadStatus() {
-  if (appStore.subsiteId > 0 || authStore.isSubsiteUser) {
+  if (appStore.isSubsite || authStore.isSubsiteUser) {
     return
   }
   const requestId = ++statusRequestId

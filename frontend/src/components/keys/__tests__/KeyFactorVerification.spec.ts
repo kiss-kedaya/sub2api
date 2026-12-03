@@ -83,7 +83,7 @@ const mountComponent = (props: Record<string, unknown> = {}) =>
     props: { factors: factors(['password']), ...props },
   })
 
-const REMEMBERED_METHOD_KEY = 'sub2api.key_verify_method'
+const REMEMBERED_METHOD_KEY = 'app.key_verify_method'
 
 describe('KeyFactorVerification', () => {
   beforeEach(() => {

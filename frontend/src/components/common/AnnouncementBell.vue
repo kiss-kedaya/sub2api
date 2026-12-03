@@ -361,7 +361,7 @@ function renderMarkdown(
 ): string {
   if (!content) return ''
   const html = marked.parse(content) as string
-  const isSubsiteScoped = Boolean(item?.subsite_id && item.subsite_id > 0) || appStore.subsiteId > 0
+  const isSubsiteScoped = Boolean(item?.subsite_id && item.subsite_id > 0) || appStore.isSubsite
   return sanitizeMarkdownHtml(html, { forbidExternalImages: isSubsiteScoped })
 }
 

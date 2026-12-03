@@ -56,6 +56,13 @@ declare module 'vue-router' {
     requiresRiskControl?: boolean
 
     /**
+     * Whether this route is restricted to the main site and silently redirected
+     * on isolated tenant hosts before loading the view or its locale chunks.
+     * @default false
+     */
+    mainSiteOnly?: boolean
+
+    /**
      * i18n key for the page title
      */
     titleKey?: string

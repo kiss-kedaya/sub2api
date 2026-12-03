@@ -10,7 +10,16 @@ import type { DocsPage } from '@/data/apiDocs'
 
 const mocks = vi.hoisted(() => ({
   copy: vi.fn().mockResolvedValue(true),
-  settings: { publicSettingsLoaded: true, siteName: 'Example gateway', siteLogo: '', cachedPublicSettings: null },
+  settings: {
+    publicSettingsLoaded: true,
+    siteName: 'Example gateway',
+    siteLogo: '',
+    cachedPublicSettings: null as Record<string, unknown> | null,
+    subsiteId: 0,
+    get isSubsite() {
+      return Boolean(this.cachedPublicSettings?.tenant_isolated) || Number(this.subsiteId || 0) > 0
+    },
+  },
   auth: { isAuthenticated: false, isAdmin: false, isAdminObserver: false },
   docs: null as null | (() => unknown),
 }))
@@ -22,7 +31,8 @@ vi.mock('@/data/apiDocs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/data/apiDocs')>()
   return {
     ...actual,
-    getApiDocs: (locale: string, origin: string) => mocks.docs?.() ?? actual.getApiDocs(locale, origin),
+    getApiDocs: (locale: string, origin: string, options?: { isSubsite?: boolean }) =>
+      mocks.docs?.() ?? actual.getApiDocs(locale, origin, options),
   }
 })
 vi.mock('vue-i18n', async (importOriginal) => ({
@@ -699,9 +709,13 @@ describe('public API documentation page', () => {
       wrapper.unmount()
     } finally {
       Object.keys(mocks.settings).forEach((k) => {
-        if (!(k in prev)) delete (mocks.settings as Record<string, unknown>)[k]
+        if (!(k in prev) && k !== 'isSubsite') delete (mocks.settings as Record<string, unknown>)[k]
       })
-      Object.assign(mocks.settings, prev)
+      mocks.settings.publicSettingsLoaded = prev.publicSettingsLoaded
+      mocks.settings.siteName = prev.siteName
+      mocks.settings.siteLogo = prev.siteLogo
+      mocks.settings.cachedPublicSettings = prev.cachedPublicSettings
+      mocks.settings.subsiteId = prev.subsiteId
     }
   })
 

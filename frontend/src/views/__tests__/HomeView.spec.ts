@@ -17,6 +17,9 @@ const { appStore, authStore, plazaApi } = vi.hoisted(() => ({
     docUrl: '',
     apiBaseUrl: '',
     subsiteId: 0,
+    get isSubsite() {
+      return this.subsiteId > 0
+    },
     subsiteFooterText: '',
     subsiteContactUrl: '',
     publicSettingsLoaded: true,

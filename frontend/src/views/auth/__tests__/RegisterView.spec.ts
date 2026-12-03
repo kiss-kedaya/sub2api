@@ -394,6 +394,7 @@ describe('RegisterView login agreement gate', () => {
     showErrorMock.mockReset()
     pushMock.mockReset()
     appStoreMock.cachedPublicSettings = null
+    localStorage.removeItem('app_login_agreement_consent')
     localStorage.removeItem('sub2api_login_agreement_consent')
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
@@ -498,6 +499,7 @@ describe('RegisterView verify step pane content', () => {
     showErrorMock.mockReset()
     pushMock.mockReset()
     appStoreMock.cachedPublicSettings = null
+    localStorage.removeItem('app_login_agreement_consent')
     localStorage.removeItem('sub2api_login_agreement_consent')
     getPublicSettingsMock.mockResolvedValue(publicSettings)
   })
@@ -536,8 +538,9 @@ describe('RegisterView verify step pane content', () => {
       // 勾选后仍留在验证步，内容不消失
       expect(wrapper.find('[data-testid="registration-agreement"]').exists()).toBe(true)
       expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
-      expect(JSON.parse(localStorage.getItem('sub2api_login_agreement_consent') || '{}').revision)
+      expect(JSON.parse(localStorage.getItem('app_login_agreement_consent') || '{}').revision)
         .toBe('2026-03-31:terms:Terms of Service|privacy:Privacy Policy')
+      expect(localStorage.getItem('sub2api_login_agreement_consent')).toBeNull()
       wrapper.unmount()
     }
   )
@@ -547,7 +550,7 @@ describe('RegisterView verify step pane content', () => {
   it('keeps the agreement row visible when the consent was already stored (modal mode)', async () => {
     getPublicSettingsMock.mockResolvedValueOnce(agreementOnlySettings)
     localStorage.setItem(
-      'sub2api_login_agreement_consent',
+      'app_login_agreement_consent',
       JSON.stringify({ revision: '2026-03-31:terms:Terms of Service|privacy:Privacy Policy' })
     )
 

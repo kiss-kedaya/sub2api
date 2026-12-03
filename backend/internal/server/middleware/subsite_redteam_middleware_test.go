@@ -191,7 +191,8 @@ func TestRedTeamMiddleware_HostAndXForwardedHostSpoofing(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusMisdirectedRequest, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_HOST_REQUIRED")
+	require.Contains(t, w.Body.String(), "HOST_REQUIRED")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 
 	// 4. Valid secret + X-Subsite-Host overrides spoofed X-Forwarded-Host
@@ -229,7 +230,8 @@ func TestRedTeamMiddleware_HostAndXForwardedHostSpoofing(t *testing.T) {
 		r.ServeHTTP(wAPI, reqAPI)
 		require.Equal(t, http.StatusServiceUnavailable, wAPI.Code)
 		require.Equal(t, "no-store", wAPI.Header().Get("Cache-Control"))
-		require.Contains(t, wAPI.Body.String(), "SUBSITE_UNAVAILABLE")
+		require.Contains(t, wAPI.Body.String(), "SERVICE_UNAVAILABLE")
+		require.NotContains(t, strings.ToLower(wAPI.Body.String()), "subsite")
 
 		reqHTML := httptest.NewRequest(http.MethodGet, "/", nil)
 		reqHTML.Header.Set(SubsiteEdgeSecretHeader, secret)
@@ -685,7 +687,8 @@ func TestRedTeamMiddleware_P0_4_ClosedSubsiteWithDisabledDomainReturns503(t *tes
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		require.Equal(t, http.StatusServiceUnavailable, w.Code, "blocked subsite domain %q MUST return 503 instead of exposing main site", host)
-		require.Contains(t, w.Body.String(), "SUBSITE_UNAVAILABLE")
+		require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+		require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 		require.NotContains(t, w.Body.String(), "ClosedSite")
 		require.NotContains(t, w.Body.String(), "SuspSite")
 	}
@@ -698,7 +701,8 @@ func TestRedTeamMiddleware_P0_4_ClosedSubsiteWithDisabledDomainReturns503(t *tes
 	wPend := httptest.NewRecorder()
 	r.ServeHTTP(wPend, reqPend)
 	require.Equal(t, http.StatusNotFound, wPend.Code)
-	require.Contains(t, wPend.Body.String(), "SUBSITE_NOT_FOUND")
+	require.Contains(t, wPend.Body.String(), "SITE_NOT_FOUND")
+	require.NotContains(t, strings.ToLower(wPend.Body.String()), "subsite")
 	require.Equal(t, "no-store", wPend.Header().Get("Cache-Control"))
 }
 
@@ -767,7 +771,8 @@ func TestRedTeamMiddleware_N1_ValidEdgeSecretAlwaysFailsClosed(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusNotFound, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_NOT_FOUND")
+	require.Contains(t, w.Body.String(), "SITE_NOT_FOUND")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	require.Equal(t, 0, mainReached)
 
@@ -790,10 +795,11 @@ func TestRedTeamMiddleware_N1_ValidEdgeSecretAlwaysFailsClosed(t *testing.T) {
 	wPending := httptest.NewRecorder()
 	r.ServeHTTP(wPending, reqPending)
 	require.Equal(t, http.StatusNotFound, wPending.Code)
-	require.Contains(t, wPending.Body.String(), "SUBSITE_NOT_FOUND")
+	require.Contains(t, wPending.Body.String(), "SITE_NOT_FOUND")
+	require.NotContains(t, strings.ToLower(wPending.Body.String()), "subsite")
 	require.Equal(t, 0, mainReached)
 
-	// 4. Repository lookup error with valid edge secret -> 503 SUBSITE_UNAVAILABLE, never reaches main site
+	// 4. Repository lookup error with valid edge secret -> 503 SERVICE_UNAVAILABLE, never reaches main site
 	repo.lookupErr = errors.New("pg down")
 	reqErr := httptest.NewRequest(http.MethodGet, "/api/v1/test", nil)
 	reqErr.Header.Set(SubsiteEdgeSecretHeader, secret)
@@ -801,7 +807,8 @@ func TestRedTeamMiddleware_N1_ValidEdgeSecretAlwaysFailsClosed(t *testing.T) {
 	wErr := httptest.NewRecorder()
 	r.ServeHTTP(wErr, reqErr)
 	require.Equal(t, http.StatusServiceUnavailable, wErr.Code)
-	require.Contains(t, wErr.Body.String(), "SUBSITE_UNAVAILABLE")
+	require.Contains(t, wErr.Body.String(), "SERVICE_UNAVAILABLE")
+	require.NotContains(t, strings.ToLower(wErr.Body.String()), "subsite")
 	require.Equal(t, "no-store", wErr.Header().Get("Cache-Control"))
 	require.Equal(t, 0, mainReached)
 	repo.lookupErr = nil

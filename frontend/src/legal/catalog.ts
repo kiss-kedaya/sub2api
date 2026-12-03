@@ -100,6 +100,24 @@ export function bundledLegalDocuments(locale: string): LoginAgreementDocument[] 
   }))
 }
 
+export interface LegalTemplateVars {
+  siteName?: string | null
+  siteDomain?: string | null
+  locale?: string
+}
+
+export function interpolateLegalMarkdown(content: string, vars: LegalTemplateVars = {}): string {
+  if (!content) return ''
+  const isZh = (vars.locale ?? '').toLowerCase().startsWith('zh')
+  const rawDomain = (vars.siteDomain ?? '').trim()
+  const browserHost = typeof window !== 'undefined' ? (window.location?.hostname || '').trim() : ''
+  const domain = rawDomain || browserHost || (isZh ? '本站域名' : 'this domain')
+  const name = (vars.siteName ?? '').trim() || domain || (isZh ? '本服务' : 'AI API Gateway')
+  return content
+    .replace(/\{\{\s*site_domain\s*\}\}/gi, domain)
+    .replace(/\{\{\s*site_name\s*\}\}/gi, name)
+}
+
 export function mergeLegalDocuments(
   locale: string,
   adminDocuments: LoginAgreementDocument[] | undefined,

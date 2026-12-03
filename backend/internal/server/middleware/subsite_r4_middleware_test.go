@@ -267,8 +267,9 @@ func TestMiddleware_R4_SelfOperatedAdmissionAndFundingIsolation(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer test-team-on-self-op")
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "TEAM_SELF_OPERATED_NOT_SUPPORTED")
+	require.Contains(t, w.Body.String(), "TEAM_GROUP_NOT_SUPPORTED")
 	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "self-operated")
 
 	wG = httptest.NewRecorder()
 	reqG = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-pro:generateContent", nil)

@@ -80,8 +80,10 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 		}
 	}
 
+	resp := buildKeyBillingInfoWithBaseRate(apiKey, baseGroupRate, resolvedRate, timezone.Now())
+	resp.Object = keySelfServiceObjectName(c, "account.key_billing", "sub2api.key_billing")
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, buildKeyBillingInfoWithBaseRate(apiKey, baseGroupRate, resolvedRate, timezone.Now()))
+	c.JSON(http.StatusOK, resp)
 }
 
 func (h *GatewayHandler) resolveKeyBillingRate(c *gin.Context, apiKey *service.APIKey) (float64, bool) {

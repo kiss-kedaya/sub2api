@@ -53,7 +53,7 @@ var (
 	ErrTeamDisabled                    = infraerrors.Forbidden("TEAM_DISABLED", "team is disabled")
 	ErrTeamNotMember                   = infraerrors.Forbidden("TEAM_NOT_MEMBER", "user is not an active member of this team")
 	ErrTeamForbidden                   = infraerrors.Forbidden("TEAM_FORBIDDEN", "insufficient team permissions")
-	ErrTeamSubsiteMismatch             = infraerrors.Forbidden("TEAM_SUBSITE_MISMATCH", "user subsite does not match team subsite")
+	ErrTeamSubsiteMismatch             = infraerrors.Forbidden("TEAM_SITE_MISMATCH", "user does not belong to the same site as this team")
 	ErrTeamLimitReached                = infraerrors.Forbidden("TEAM_LIMIT_REACHED", "maximum number of owned teams reached")
 	ErrTeamMemberLimitReached          = infraerrors.Conflict("TEAM_MEMBER_LIMIT_REACHED", "team member limit reached")
 	ErrTeamAlreadyMember               = infraerrors.Conflict("TEAM_ALREADY_MEMBER", "user is already a member of this team")

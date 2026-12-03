@@ -263,6 +263,8 @@ export function getAgentSetupCatalog(
     defaultSlug: 'gateway',
   })
   const routedEnvKey = resolveSiteEnvKeyName(providerSlug)
+  const keyCheckPath = options.isSubsite ? '/v1/account/key' : '/v1/sub2api/key'
+  const accountSummaryPath = options.isSubsite ? '/v1/account/summary' : '/v1/sub2api/account'
 
   const claudeModel = customModel
   const claudeConcreteModel = pickModel('claude-sonnet-4-6')
@@ -1125,9 +1127,9 @@ export function getAgentSetupCatalog(
         },
       ],
       verifyCommands: {
-        unix: `curl ${origin}/v1/sub2api/key \\\n  -H "x-api-key: ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${origin}/v1/sub2api/key" \`\n  -Headers @{ "x-api-key" = "${apiKey}" }`,
-        cmd: `curl ${origin}/v1/sub2api/key -H "x-api-key: ${apiKey}"`,
+        unix: `curl ${origin}${keyCheckPath} \\\n  -H "x-api-key: ${apiKey}"`,
+        powershell: `Invoke-RestMethod -Uri "${origin}${keyCheckPath}" \`\n  -Headers @{ "x-api-key" = "${apiKey}" }`,
+        cmd: `curl ${origin}${keyCheckPath} -H "x-api-key: ${apiKey}"`,
       },
       examplePrompts: [
         l('把这份会议纪要整理成按负责人分组的行动清单。', 'Turn these meeting notes into an action list grouped by owner.'),
@@ -1236,7 +1238,7 @@ export function getAgentSetupCatalog(
       troubleshooting: [
         {
           question: l('返回 401 或 403', 'Getting 401 or 403'),
-          answer: l('用 GET /v1/sub2api/key 检查密钥是否过期、停用、超额或被 IP 白名单拦截。', 'Inspect key status, quota, expiry, and IP allow-list via GET /v1/sub2api/key.'),
+          answer: l(`用 GET ${keyCheckPath} 检查密钥是否过期、停用、超额或被 IP 白名单拦截。`, `Inspect key status, quota, expiry, and IP allow-list via GET ${keyCheckPath}.`),
         },
       ],
     },
@@ -1304,9 +1306,9 @@ export function getAgentSetupCatalog(
         },
       ],
       verifyCommands: {
-        unix: `curl ${v1Base}/sub2api/account \\\n  -H "Authorization: Bearer ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${v1Base}/sub2api/account" \`\n  -Headers @{ Authorization = "Bearer ${apiKey}" }`,
-        cmd: `curl ${v1Base}/sub2api/account -H "Authorization: Bearer ${apiKey}"`,
+        unix: `curl ${origin}${accountSummaryPath} \\\n  -H "Authorization: Bearer ${apiKey}"`,
+        powershell: `Invoke-RestMethod -Uri "${origin}${accountSummaryPath}" \`\n  -Headers @{ Authorization = "Bearer ${apiKey}" }`,
+        cmd: `curl ${origin}${accountSummaryPath} -H "Authorization: Bearer ${apiKey}"`,
       },
       examplePrompts: [
         l('检查我当前目录的 git 状态，总结未提交的改动。', 'Check git status in this folder and summarize uncommitted changes.'),

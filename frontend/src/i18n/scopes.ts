@@ -11,13 +11,15 @@ export function registerLocaleScopeLoader(loader: LocaleScopeLoader): void {
 export function resolveRouteLocaleScopes(
   path: string,
   isAuthenticated: boolean,
-  isAdmin: boolean
+  isAdmin: boolean,
+  isSubsite = false
 ): LocaleScope[] {
   const scopes: LocaleScope[] = []
-  if (isAuthenticated && isAdmin) {
+  if (isAuthenticated && isAdmin && !isSubsite) {
     scopes.push('admin')
   }
   if (
+    !isSubsite &&
     isAuthenticated &&
     (path === '/subsite-admin' ||
       path.startsWith('/subsite-admin/') ||

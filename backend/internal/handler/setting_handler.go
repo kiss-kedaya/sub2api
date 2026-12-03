@@ -56,7 +56,16 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		return
 	}
 
-	response.Success(c, dto.PublicSettings{
+	version := h.version
+	var subsiteSelfApply *bool
+	if settings.TenantIsolated {
+		version = ""
+	} else {
+		v := settings.SubsiteSelfApplyEnabled
+		subsiteSelfApply = &v
+	}
+
+	payload := dto.PublicSettings{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		ForceEmailOnThirdPartySignup:        settings.ForceEmailOnThirdPartySignup,
@@ -110,7 +119,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		BackendModeEnabled:                  settings.BackendModeEnabled,
 		PaymentEnabled:                      settings.PaymentEnabled,
 		CryptoEnabled:                       settings.CryptoEnabled,
-		Version:                             h.version,
+		Version:                             version,
 		ServerTimezone:                      timezone.Name(),
 		ServerUTCOffset:                     timezone.UTCOffset(),
 		BalanceLowNotifyEnabled:             settings.BalanceLowNotifyEnabled,
@@ -145,14 +154,21 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		ThemeFont:        settings.SiteTheme.Font,
 		ThemeDefaultMode: settings.SiteTheme.DefaultMode,
 
-		SubsiteID:               settings.SubsiteID,
-		SubsiteDomain:           settings.SubsiteDomain,
+		TenantIsolated:          settings.TenantIsolated,
+		SiteFooterText:          settings.SiteFooterText,
+		SiteContactURL:          settings.SiteContactURL,
+		OAuthProviders:          append([]string(nil), settings.OAuthProviders...),
 		OAuthBrokerOrigin:       settings.OAuthBrokerOrigin,
-		OAuthCustomProviders:    settings.OAuthCustomProviders,
-		SubsiteFooterText:       settings.SubsiteFooterText,
-		SubsiteContactURL:       settings.SubsiteContactURL,
-		SubsiteSelfApplyEnabled: settings.SubsiteSelfApplyEnabled,
-	})
+		SubsiteSelfApplyEnabled: subsiteSelfApply,
+	}
+	if !settings.TenantIsolated {
+		payload.SubsiteID = settings.SubsiteID
+		payload.SubsiteDomain = settings.SubsiteDomain
+		payload.OAuthCustomProviders = append([]string(nil), settings.OAuthCustomProviders...)
+		payload.SubsiteFooterText = settings.SubsiteFooterText
+		payload.SubsiteContactURL = settings.SubsiteContactURL
+	}
+	response.Success(c, payload)
 }
 
 // GetCustomEndpoints returns admin-configured extra API endpoints only to users

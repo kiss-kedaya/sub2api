@@ -46,9 +46,11 @@ export interface OAuthLoginStartResponse {
 }
 
 export interface SubsiteOAuthBrokerContext {
+  tenant_isolated?: boolean
   subsite_id?: number
   subsite_domain?: string
   oauth_broker_origin?: string
+  oauth_providers?: string[]
   oauth_custom_providers?: string[]
 }
 
@@ -56,11 +58,14 @@ export function isSubsiteCustomOAuthProvider(
   provider: string | undefined,
   subsiteBroker?: SubsiteOAuthBrokerContext
 ): boolean {
-  if (!provider || !subsiteBroker?.oauth_custom_providers?.length) {
+  const providers = subsiteBroker?.oauth_providers?.length
+    ? subsiteBroker.oauth_providers
+    : subsiteBroker?.oauth_custom_providers
+  if (!provider || !providers?.length) {
     return false
   }
   const norm = provider.trim().toLowerCase()
-  return subsiteBroker.oauth_custom_providers.some(
+  return providers.some(
     (item) => typeof item === 'string' && item.trim().toLowerCase() === norm
   )
 }
@@ -73,8 +78,11 @@ export function resolveSubsiteOAuthBrokerParams(
   if (isSubsiteCustomOAuthProvider(provider, subsiteBroker)) {
     return { brokerOrigin: '', params: { ...params } }
   }
-  const subsiteId = Number(subsiteBroker?.subsite_id || 0)
-  const brokerOrigin = subsiteId > 0 ? sanitizeOAuthBrokerOrigin(subsiteBroker?.oauth_broker_origin) : ''
+  const isTenantIsolated =
+    Boolean(subsiteBroker?.tenant_isolated) || Number(subsiteBroker?.subsite_id || 0) > 0
+  const brokerOrigin = isTenantIsolated
+    ? sanitizeOAuthBrokerOrigin(subsiteBroker?.oauth_broker_origin)
+    : ''
   if (!brokerOrigin) {
     return { brokerOrigin: '', params: { ...params } }
   }

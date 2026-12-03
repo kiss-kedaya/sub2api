@@ -38,7 +38,7 @@ export const useAppStore = defineStore('app', () => {
   const publicSettingsNeedsRevalidate = computed(
     () => publicSettingsFromInjection.value && !publicSettingsRevalidated
   )
-  const siteName = ref<string>('Sub2API')
+  const siteName = ref<string>('AI API Gateway')
   const siteLogo = ref<string>('')
   const siteVersion = ref<string>('')
   const contactInfo = ref<string>('')
@@ -77,12 +77,33 @@ export const useAppStore = defineStore('app', () => {
   const backendModeEnabled = computed(() => cachedPublicSettings.value?.backend_mode_enabled ?? false)
   const publicSettings = computed(() => cachedPublicSettings.value)
   const subsiteId = computed(() => cachedPublicSettings.value?.subsite_id ?? 0)
-  const isSubsite = computed(() => subsiteId.value > 0)
-  const subsiteDomain = computed(() => cachedPublicSettings.value?.subsite_domain ?? '')
+  const isSubsite = computed(
+    () => Boolean(cachedPublicSettings.value?.tenant_isolated) || subsiteId.value > 0
+  )
+  const subsiteDomain = computed(
+    () =>
+      cachedPublicSettings.value?.subsite_domain ||
+      (isSubsite.value && typeof window !== 'undefined' ? window.location.hostname : '')
+  )
   const oauthBrokerOrigin = computed(() => cachedPublicSettings.value?.oauth_broker_origin ?? '')
-  const oauthCustomProviders = computed(() => cachedPublicSettings.value?.oauth_custom_providers ?? [])
-  const subsiteFooterText = computed(() => cachedPublicSettings.value?.subsite_footer_text ?? '')
-  const subsiteContactUrl = computed(() => cachedPublicSettings.value?.subsite_contact_url ?? '')
+  const oauthCustomProviders = computed(
+    () =>
+      cachedPublicSettings.value?.oauth_providers ??
+      cachedPublicSettings.value?.oauth_custom_providers ??
+      []
+  )
+  const subsiteFooterText = computed(
+    () =>
+      cachedPublicSettings.value?.site_footer_text ??
+      cachedPublicSettings.value?.subsite_footer_text ??
+      ''
+  )
+  const subsiteContactUrl = computed(
+    () =>
+      cachedPublicSettings.value?.site_contact_url ??
+      cachedPublicSettings.value?.subsite_contact_url ??
+      ''
+  )
   const teamsEnabled = computed(() => cachedPublicSettings.value?.teams_enabled !== false)
 
   const loadingCount = ref<number>(0)
@@ -337,9 +358,13 @@ export const useAppStore = defineStore('app', () => {
       window.__APP_CONFIG__ = { ...normalizedConfig }
     }
     cachedPublicSettings.value = normalizedConfig
+    const tenantIsolated =
+      Boolean(normalizedConfig.tenant_isolated) || (normalizedConfig.subsite_id ?? 0) > 0
     siteName.value = resolveSiteDisplayName(normalizedConfig.site_name, {
-      isSubsite: (normalizedConfig.subsite_id ?? 0) > 0,
-      subsiteDomain: normalizedConfig.subsite_domain
+      isSubsite: tenantIsolated,
+      subsiteDomain:
+        normalizedConfig.subsite_domain ||
+        (tenantIsolated && typeof window !== 'undefined' ? window.location.hostname : '')
     })
     siteLogo.value = normalizedConfig.site_logo || ''
     siteVersion.value = normalizedConfig.version || ''

@@ -2428,7 +2428,7 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 				}
 				if !int64PtrEqual(tSub, vSub) {
 					p.Valid = false
-					p.InvalidReason = "TEAM_SUBSITE_MISMATCH"
+					p.InvalidReason = "TEAM_SITE_MISMATCH"
 				} else if p.InviteType == service.TeamInviteTypeDirect {
 					if inviteeUID.Valid && inviteeUID.Int64 != viewerUserID {
 						p.Valid = false

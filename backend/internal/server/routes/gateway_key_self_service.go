@@ -25,4 +25,11 @@ func registerKeySelfServiceRoutes(gateway *gin.RouterGroup, h *handler.Handlers,
 	gateway.GET("/sub2api/groups", middleware.KeyInfoRateLimit(redisClient, "groups"), h.Gateway.KeyGroups)
 	gateway.GET("/sub2api/usage", middleware.KeyInfoRateLimit(redisClient, "usage"), h.Gateway.KeyUsage)
 	gateway.GET("/sub2api/account", middleware.KeyInfoRateLimit(redisClient, "account"), h.Gateway.KeyAccount)
+
+	// Neutral white-label self-service aliases sharing the same per-key rate-limit buckets.
+	gateway.GET("/account/key", middleware.KeyInfoRateLimit(redisClient, "key"), h.Gateway.KeyInfo)
+	gateway.GET("/account/groups", middleware.KeyInfoRateLimit(redisClient, "groups"), h.Gateway.KeyGroups)
+	gateway.GET("/account/usage", middleware.KeyInfoRateLimit(redisClient, "usage"), h.Gateway.KeyUsage)
+	gateway.GET("/account", middleware.KeyInfoRateLimit(redisClient, "account"), h.Gateway.KeyAccount)
+	gateway.GET("/account/summary", middleware.KeyInfoRateLimit(redisClient, "account"), h.Gateway.KeyAccount)
 }

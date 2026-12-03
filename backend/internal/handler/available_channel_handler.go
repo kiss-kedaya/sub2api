@@ -52,18 +52,17 @@ func (h *AvailableChannelHandler) featureEnabled(c *gin.Context) bool {
 // 订阅视觉加深），并展示默认倍率与高峰倍率规则；用户专属倍率前端走
 // /groups/rates，和 API 密钥页面保持一致。
 type userAvailableGroup struct {
-	ID                      int64   `json:"id"`
-	Name                    string  `json:"name"`
-	Platform                string  `json:"platform"`
-	SubscriptionType        string  `json:"subscription_type"`
-	RateMultiplier          float64 `json:"rate_multiplier"`
-	PeakRateEnabled         bool    `json:"peak_rate_enabled"`
-	PeakStart               string  `json:"peak_start"`
-	PeakEnd                 string  `json:"peak_end"`
-	PeakRateMultiplier      float64 `json:"peak_rate_multiplier"`
-	IsExclusive             bool    `json:"is_exclusive"`
-	IsSelfOperated          bool    `json:"is_self_operated,omitempty"`
-	SelfOperatedFundingMode *string `json:"self_operated_funding_mode,omitempty"`
+	ID                 int64   `json:"id"`
+	Name               string  `json:"name"`
+	Platform           string  `json:"platform"`
+	SubscriptionType   string  `json:"subscription_type"`
+	RateMultiplier     float64 `json:"rate_multiplier"`
+	PeakRateEnabled    bool    `json:"peak_rate_enabled"`
+	PeakStart          string  `json:"peak_start"`
+	PeakEnd            string  `json:"peak_end"`
+	PeakRateMultiplier float64 `json:"peak_rate_multiplier"`
+	IsExclusive        bool    `json:"is_exclusive"`
+	WalletMode         string  `json:"wallet_mode,omitempty"`
 }
 
 // userSupportedModelPricing 用户可见的定价字段白名单。
@@ -266,19 +265,22 @@ func filterUserVisibleGroupsOverlay(
 		if overlaid.RateMultiplier > 0 {
 			rate = overlaid.RateMultiplier
 		}
+		walletMode := ""
+		if overlaid.IsSelfOperated() && overlaid.NormalizedSelfOperatedFundingMode() == service.SubsiteFundingModeBonusOnly {
+			walletMode = service.SubsiteFundingModeBonusOnly
+		}
 		visible = append(visible, userAvailableGroup{
-			ID:                      g.ID,
-			Name:                    name,
-			Platform:                g.Platform,
-			SubscriptionType:        g.SubscriptionType,
-			RateMultiplier:          rate,
-			PeakRateEnabled:         g.PeakRateEnabled,
-			PeakStart:               g.PeakStart,
-			PeakEnd:                 g.PeakEnd,
-			PeakRateMultiplier:      g.PeakRateMultiplier,
-			IsExclusive:             g.IsExclusive,
-			IsSelfOperated:          overlaid.SubsiteID != nil && *overlaid.SubsiteID > 0,
-			SelfOperatedFundingMode: overlaid.SelfOperatedFundingMode,
+			ID:                 g.ID,
+			Name:               name,
+			Platform:           g.Platform,
+			SubscriptionType:   g.SubscriptionType,
+			RateMultiplier:     rate,
+			PeakRateEnabled:    g.PeakRateEnabled,
+			PeakStart:          g.PeakStart,
+			PeakEnd:            g.PeakEnd,
+			PeakRateMultiplier: g.PeakRateMultiplier,
+			IsExclusive:        g.IsExclusive,
+			WalletMode:         walletMode,
 		})
 	}
 	return visible

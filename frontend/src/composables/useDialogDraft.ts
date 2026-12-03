@@ -22,7 +22,8 @@ import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
  * never drags in the API client and the whole i18n bundle.
  */
 
-const STORAGE_PREFIX = 'sub2api:dialog-draft:v1'
+const STORAGE_PREFIX = 'app:dialog-draft:v1'
+const LEGACY_STORAGE_PREFIX = 'sub2api:dialog-draft:v1'
 const THROTTLE_MS = 300
 
 export type DialogDraftValue = string | number | boolean | null
@@ -106,6 +107,10 @@ function storageKey(userId: string | number, key: string): string {
   return `${STORAGE_PREFIX}:${userId}:${key}`
 }
 
+function legacyStorageKey(userId: string | number, key: string): string {
+  return `${LEGACY_STORAGE_PREFIX}:${userId}:${key}`
+}
+
 interface StoredDraft {
   signature: string | null
   fields: Record<string, DialogDraftValue>
@@ -119,11 +124,12 @@ export function clearUserDialogDrafts(
   if (!hasIdentity(userId)) return
   if (!storage) return
   const prefix = `${STORAGE_PREFIX}:${userId}:`
+  const legacyPrefix = `${LEGACY_STORAGE_PREFIX}:${userId}:`
   try {
     const doomed: string[] = []
     for (let index = 0; index < storage.length; index += 1) {
       const key = storage.key(index)
-      if (key && key.startsWith(prefix)) doomed.push(key)
+      if (key && (key.startsWith(prefix) || key.startsWith(legacyPrefix))) doomed.push(key)
     }
     for (const key of doomed) storage.removeItem(key)
   } catch {
@@ -159,26 +165,57 @@ export function useDialogDraft<T extends object>(options: DialogDraftOptions<T>)
     }
   }
 
+  function parseStoredDraft(raw: string): StoredDraft | null {
+    const parsed = JSON.parse(raw) as Partial<StoredDraft> | null
+    const fields = parsed?.fields
+    if (!fields || typeof fields !== 'object') return null
+    const clean: Record<string, DialogDraftValue> = {}
+    for (const field of options.fields) {
+      const value = (fields as DraftBag)[field]
+      if (isDraftValue(value)) clean[field] = value
+    }
+    if (!Object.keys(clean).length) return null
+    return {
+      signature: typeof parsed?.signature === 'string' ? parsed.signature : null,
+      fields: clean
+    }
+  }
+
   function readStored(): StoredDraft | null {
     const userId = resolveUserId()
     if (!hasIdentity(userId)) return null
     const storage = resolveStorage()
     if (!storage) return null
     try {
-      const raw = storage.getItem(storageKey(userId, options.key()))
-      if (!raw) return null
-      const parsed = JSON.parse(raw) as Partial<StoredDraft> | null
-      const fields = parsed?.fields
-      if (!fields || typeof fields !== 'object') return null
-      const clean: Record<string, DialogDraftValue> = {}
-      for (const field of options.fields) {
-        const value = (fields as DraftBag)[field]
-        if (isDraftValue(value)) clean[field] = value
+      const currentKey = storageKey(userId, options.key())
+      const legacyKey = legacyStorageKey(userId, options.key())
+      const raw = storage.getItem(currentKey)
+      if (raw !== null) {
+        if (!raw) return null
+        return parseStoredDraft(raw)
       }
-      if (!Object.keys(clean).length) return null
-      return {
-        signature: typeof parsed?.signature === 'string' ? parsed.signature : null,
-        fields: clean
+      const legacyRaw = storage.getItem(legacyKey)
+      if (!legacyRaw) return null
+      try {
+        const migrated = parseStoredDraft(legacyRaw)
+        if (!migrated) {
+          storage.removeItem(legacyKey)
+          return null
+        }
+        try {
+          storage.setItem(currentKey, JSON.stringify(migrated))
+          storage.removeItem(legacyKey)
+        } catch {
+          // Storage quota/write disabled: still return the parsed legacy draft without losing it.
+        }
+        return migrated
+      } catch {
+        try {
+          storage.removeItem(legacyKey)
+        } catch {
+          // Ignore cleanup failure when storage is unavailable.
+        }
+        return null
       }
     } catch {
       return null
@@ -193,6 +230,7 @@ export function useDialogDraft<T extends object>(options: DialogDraftOptions<T>)
     if (!storage) return
     try {
       storage.removeItem(storageKey(userId, options.key()))
+      storage.removeItem(legacyStorageKey(userId, options.key()))
     } catch {
       // Storage disabled: the in-memory notice still clears.
     }
@@ -221,6 +259,7 @@ export function useDialogDraft<T extends object>(options: DialogDraftOptions<T>)
     }
     try {
       storage.setItem(storageKey(userId, options.key()), JSON.stringify({ signature: signatureText(), fields }))
+      storage.removeItem(legacyStorageKey(userId, options.key()))
     } catch {
       // Quota or disabled storage: autosave is best effort.
     }

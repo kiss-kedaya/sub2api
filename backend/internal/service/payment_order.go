@@ -835,7 +835,7 @@ func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order 
 	if subsiteTenant != nil {
 		brand := subsiteTenant.DisplayName()
 		if brand == "" {
-			brand = defaultSiteName
+			brand = "AI API Gateway"
 		}
 		if plan != nil {
 			productName := strings.TrimSpace(plan.ProductName)
@@ -856,7 +856,7 @@ func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order 
 	if plan != nil {
 		productName := plan.ProductName
 		if productName == "" {
-			productName = "Sub2API Subscription " + plan.Name
+			productName = "AI API Gateway Subscription " + plan.Name
 		}
 		return applyPaymentProductNameAffix(productName, cfg)
 	}
@@ -868,7 +868,7 @@ func (s *PaymentService) buildPaymentSubjectForOrder(ctx context.Context, order 
 	if hasPaymentProductNameAffix(cfg) {
 		return applyPaymentProductNameAffix(amountStr, cfg)
 	}
-	return "Sub2API " + amountStr + " " + currency
+	return "AI API Gateway " + amountStr + " " + currency
 }
 
 func hasPaymentProductNameAffix(cfg *PaymentConfig) bool {

@@ -436,7 +436,13 @@ type PublicSettings struct {
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings
 
-	// 分站上下文覆盖字段（主站为空）
+	// 租户白标隔离上下文的中性投影字段（分站宿主使用，主站留空）
+	TenantIsolated bool     `json:"tenant_isolated,omitempty"`
+	SiteFooterText string   `json:"site_footer_text,omitempty"`
+	SiteContactURL string   `json:"site_contact_url,omitempty"`
+	OAuthProviders []string `json:"oauth_providers,omitempty"`
+
+	// 分站上下文覆盖字段（主站/兼容字段；活跃分站响应中已由中性字段替代并剥离）
 	SubsiteID               *int64   `json:"subsite_id,omitempty"`
 	SubsiteDomain           string   `json:"subsite_domain,omitempty"`
 	OAuthBrokerOrigin       string   `json:"oauth_broker_origin,omitempty"`

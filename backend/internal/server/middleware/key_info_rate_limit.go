@@ -82,7 +82,20 @@ func keyInfoRateLimit(limiter panelRateLimitAllower, limit int, endpoint string)
 // account-wide /v1/sub2api/account while remaining allowed on key-scoped self-service endpoints (/key, /usage).
 func isKeySelfServicePath(path string) bool {
 	switch path {
-	case "/v1/sub2api/billing", "/v1/sub2api/key", "/v1/sub2api/groups", "/v1/sub2api/usage", "/v1/sub2api/account":
+	case "/v1/sub2api/billing", "/v1/sub2api/key", "/v1/sub2api/groups", "/v1/sub2api/usage", "/v1/sub2api/account",
+		"/v1/account/billing", "/v1/account/key", "/v1/account/groups", "/v1/account/usage", "/v1/account", "/v1/account/summary":
+		return true
+	}
+	return false
+}
+
+func isAccountSummarySelfServicePath(fullPath, cleanPath string) bool {
+	switch fullPath {
+	case "/v1/sub2api/account", "/v1/account", "/v1/account/summary":
+		return true
+	}
+	switch cleanPath {
+	case "/v1/sub2api/account", "/v1/account", "/v1/account/summary":
 		return true
 	}
 	return false

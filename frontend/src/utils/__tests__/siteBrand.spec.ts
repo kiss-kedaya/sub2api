@@ -20,8 +20,8 @@ describe('siteBrand helpers', () => {
     expect(extractHostname('bad\\host.test')).toBe('')
   })
 
-  it('never falls back to Sub2API on subsites and preserves main-site defaults', () => {
-    expect(resolveSiteDisplayName('')).toBe('Sub2API')
+  it('never falls back to Sub2API on subsites and uses neutral defaults', () => {
+    expect(resolveSiteDisplayName('')).toBe('AI API Gateway')
     expect(resolveSiteDisplayName('Main Relay')).toBe('Main Relay')
 
     expect(
@@ -56,7 +56,8 @@ describe('siteBrand helpers', () => {
 
   it('derives TOML/env-safe provider slugs without leaking sub2api on subsites', () => {
     expect(resolveSiteProviderSlug('Sub2API')).toBe('sub2api')
-    expect(resolveSiteProviderSlug('')).toBe('sub2api')
+    expect(resolveSiteProviderSlug('AI API Gateway')).toBe('gateway')
+    expect(resolveSiteProviderSlug('')).toBe('gateway')
     expect(resolveSiteProviderSlug('Partner AI', { isSubsite: true })).toBe('partner_ai')
     expect(resolveSiteProviderSlug('123 Cloud', { isSubsite: true })).toBe('p_123_cloud')
     expect(

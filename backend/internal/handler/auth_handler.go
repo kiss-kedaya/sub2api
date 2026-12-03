@@ -437,6 +437,9 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	if err != nil {
 		// 审计：失败也登记被尝试账号的邮箱指纹（不含明文），便于反查撞库。
 		markAuthAuditEmail(c, req.Email)
+		if service.IsSubsiteLoginForbiddenError(err) {
+			err = service.ErrInvalidCredentials
+		}
 		markAuthAuditFailureFromError(c, err)
 		// 默认行为（login_shape_disguise_enabled 关闭）：
 		// 「账号不存在」与「密码错误（无论账号是否绑定 2FA）」统一返回 401 INVALID_CREDENTIALS，
@@ -456,6 +459,12 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	_ = token // token 由 authService.Login 返回但此处由 respondWithTokenPair 重新生成
 
 	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
+		if service.IsSubsiteLoginForbiddenError(err) {
+			markAuthAuditEmail(c, req.Email)
+			markAuthAuditFailureFromError(c, service.ErrInvalidCredentials)
+			response.ErrorFrom(c, service.ErrInvalidCredentials)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1061,11 +1070,54 @@ func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
 type currentUserResponse struct {
 	userProfileResponse
 	RunMode             string   `json:"run_mode"`
+	TenantIsolated      bool     `json:"tenant_isolated,omitempty"`
+	BonusBalance        *float64 `json:"bonus_balance,omitempty"`
 	SubsiteID           *int64   `json:"subsite_id,omitempty"`
-	IsSubsiteUser       bool     `json:"is_subsite_user"`
+	IsSubsiteUser       *bool    `json:"is_subsite_user,omitempty"`
 	OwnsSubsite         *bool    `json:"owns_subsite,omitempty"`
 	OwnedSubsiteID      *int64   `json:"owned_subsite_id,omitempty"`
 	SubsiteBonusBalance *float64 `json:"subsite_bonus_balance,omitempty"`
+
+	// cachedSubsiteID keeps the user's tenant binding for cache refresh without
+	// exposing subsite_id on isolated tenant responses.
+	cachedSubsiteID int64
+}
+
+func isActiveSubsiteHost(ctx context.Context) bool {
+	tenant, ok := service.SubsiteTenantFromContext(ctx)
+	return ok && tenant != nil && tenant.IsActive()
+}
+
+func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, freshBonus *float64) *currentUserResponse {
+	if base == nil {
+		return nil
+	}
+	resp := *base
+	if isolatedHost || base.cachedSubsiteID > 0 {
+		resp.TenantIsolated = true
+		resp.SubsiteID = nil
+		resp.IsSubsiteUser = nil
+		resp.OwnsSubsite = nil
+		resp.OwnedSubsiteID = nil
+		resp.SubsiteBonusBalance = nil
+		bonus := freshBonus
+		if bonus == nil {
+			bonus = base.BonusBalance
+		}
+		if bonus != nil && *bonus > 0 {
+			val := *bonus
+			resp.BonusBalance = &val
+		} else {
+			resp.BonusBalance = nil
+		}
+		return &resp
+	}
+	isSub := false
+	resp.IsSubsiteUser = &isSub
+	resp.TenantIsolated = false
+	resp.BonusBalance = nil
+	resp.SubsiteBonusBalance = nil
+	return &resp
 }
 
 func shouldBypassCurrentUserCache(c *gin.Context) bool {
@@ -1089,31 +1141,31 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		return
 	}
 
+	reqCtx := c.Request.Context()
+	isolatedHost := isActiveSubsiteHost(reqCtx)
+
 	if !shouldBypassCurrentUserCache(c) {
 		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
-			if cached.IsSubsiteUser && cached.SubsiteID != nil && *cached.SubsiteID > 0 && h.subsiteService != nil {
+			var freshBonus *float64
+			if cached.cachedSubsiteID > 0 && h.subsiteService != nil {
 				if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
-					if balDec, bErr := bonusRepo.GetBalance(c.Request.Context(), *cached.SubsiteID, subject.UserID); bErr == nil {
+					if balDec, bErr := bonusRepo.GetBalance(reqCtx, cached.cachedSubsiteID, subject.UserID); bErr == nil {
 						bal, _ := balDec.Float64()
-						respCopy := *cached
-						respCopy.SubsiteBonusBalance = &bal
-						response.Success(c, &respCopy)
-						return
+						freshBonus = &bal
 					}
 				}
 			}
-			response.Success(c, cached)
+			response.Success(c, projectCurrentUserResponse(cached, isolatedHost, freshBonus))
 			return
 		}
 	}
 
-	user, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	user, err := h.userService.GetByID(reqCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	reqCtx := c.Request.Context()
 	var (
 		wg             sync.WaitGroup
 		identities     service.UserIdentitySummarySet
@@ -1156,7 +1208,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 
-	if h.subsiteService != nil {
+	if !isolatedHost && !isSubsiteUser && h.subsiteService != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -1188,11 +1240,10 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		RunMode:             runMode,
 	}
 	if isSubsiteUser {
-		sid := *user.SubsiteID
-		payload.SubsiteID = &sid
-		payload.IsSubsiteUser = true
-		if bonusBalance != nil {
-			payload.SubsiteBonusBalance = bonusBalance
+		payload.cachedSubsiteID = *user.SubsiteID
+		if bonusBalance != nil && *bonusBalance > 0 {
+			val := *bonusBalance
+			payload.BonusBalance = &val
 		}
 	}
 	if ownedSubsiteOK {
@@ -1204,7 +1255,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 	h.currentUserCache.put(subject.UserID, payload)
-	response.Success(c, payload)
+	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance))
 }
 
 // ValidatePromoCodeRequest 验证优惠码请求

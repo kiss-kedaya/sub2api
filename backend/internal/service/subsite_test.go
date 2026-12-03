@@ -952,11 +952,11 @@ func TestVerifySubsiteDomainDNS_RequiresAbsoluteFQDNAndTXTOwnership(t *testing.T
 			"wrong-cname.example.com": "other.provider.example.net.",
 		},
 		ipAddrs: map[string][]net.IPAddr{
-			"edge.cname.example.com":   {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("198.51.100.11")}},
-			"apex-ok.example.com":      {{IP: net.ParseIP("198.51.100.10")}},
-			"cf-proxied.example.com":   {{IP: net.ParseIP("203.0.113.55")}},
-			"mixed-edge.example.com":   {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("203.0.113.55")}},
-			"mixed-priv.example.com":   {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("127.0.0.1")}},
+			"edge.cname.example.com": {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("198.51.100.11")}},
+			"apex-ok.example.com":    {{IP: net.ParseIP("198.51.100.10")}},
+			"cf-proxied.example.com": {{IP: net.ParseIP("203.0.113.55")}},
+			"mixed-edge.example.com": {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("203.0.113.55")}},
+			"mixed-priv.example.com": {{IP: net.ParseIP("198.51.100.10")}, {IP: net.ParseIP("127.0.0.1")}},
 		},
 	}
 
@@ -1039,7 +1039,7 @@ func TestAuthService_PreparePasswordReset_SubsiteIsolation(t *testing.T) {
 	siteName, resetURL, tenant, ok := authSvc.preparePasswordResetWithSubsite(subACtx, "main@example.com", mainURL)
 	require.True(t, ok)
 	require.Nil(t, tenant)
-	require.Equal(t, "Sub2API", siteName)
+	require.Equal(t, "AI API Gateway", siteName)
 	require.Equal(t, "https://main.example.com/reset-password", resetURL)
 
 	// Admins (even if SubsiteID is set) MUST ALWAYS receive main-site reset URL
@@ -1047,7 +1047,7 @@ func TestAuthService_PreparePasswordReset_SubsiteIsolation(t *testing.T) {
 		siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(subACtx, email, mainURL)
 		require.True(t, ok)
 		require.Nil(t, tenant)
-		require.Equal(t, "Sub2API", siteName)
+		require.Equal(t, "AI API Gateway", siteName)
 		require.Equal(t, "https://main.example.com/reset-password", resetURL)
 	}
 
@@ -1071,7 +1071,7 @@ func TestAuthService_PreparePasswordReset_SubsiteIsolation(t *testing.T) {
 	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(subACtx, "user-susp@example.com", mainURL)
 	require.True(t, ok)
 	require.Nil(t, tenant)
-	require.Equal(t, "Sub2API", siteName)
+	require.Equal(t, "AI API Gateway", siteName)
 	require.Equal(t, "https://main.example.com/reset-password", resetURL)
 }
 

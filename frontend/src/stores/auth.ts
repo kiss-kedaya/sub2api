@@ -167,7 +167,11 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdminObserver = computed(() => isAdmin.value && user.value?.id !== 1)
 
   const isSubsiteUser = computed(() =>
-    Boolean(user.value?.is_subsite_user || (user.value?.subsite_id && user.value.subsite_id > 0))
+    Boolean(
+      user.value?.tenant_isolated ||
+      user.value?.is_subsite_user ||
+      (user.value?.subsite_id && user.value.subsite_id > 0)
+    )
   )
 
   const ownsSubsite = computed(

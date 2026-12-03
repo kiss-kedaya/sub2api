@@ -164,12 +164,14 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 	require.False(t, pub.WeChatOAuthMobileEnabled)
 	require.False(t, pub.DingTalkOAuthEnabled)
 	require.Equal(t, "https://main.example.test", pub.OAuthBrokerOrigin)
-	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, pub.OAuthCustomProviders)
+	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, pub.OAuthProviders)
+	require.Nil(t, pub.OAuthCustomProviders)
 
 	injAny, err := settingSvc.GetPublicSettingsForInjection(subCtx)
 	require.NoError(t, err)
 	inj := injAny.(*PublicSettingsInjectionPayload)
-	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, inj.OAuthCustomProviders)
+	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, inj.OAuthProviders)
+	require.Nil(t, inj.OAuthCustomProviders)
 	require.Equal(t, "SubTen Okta", inj.OIDCOAuthProviderName)
 	require.False(t, inj.GoogleOAuthEnabled)
 
@@ -184,9 +186,10 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 	require.NoError(t, err)
 	require.False(t, pub.LinuxDoOAuthEnabled)
 	require.Empty(t, pub.OAuthBrokerOrigin)
-	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, pub.OAuthCustomProviders)
+	require.ElementsMatch(t, []string{"github", "oidc", "wechat"}, pub.OAuthProviders)
+	require.Nil(t, pub.OAuthCustomProviders)
 
-	// 4. Super-admin disables all OAuth -> all flags false, OAuthBrokerOrigin empty, OAuthCustomProviders nil
+	// 4. Super-admin disables all OAuth -> all flags false, OAuthBrokerOrigin empty, OAuthProviders nil
 	_, err = secSvc.AdminResetOrDisableSecurity(ctx, 10, 1, SubsiteSecurityScopeOAuth, SubsiteSecurityAdminActionDisable, "policy violation", "198.51.100.99")
 	require.NoError(t, err)
 	secSvc.InvalidateLocalCache()
@@ -202,6 +205,7 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 	require.False(t, pub.WeChatOAuthMPEnabled)
 	require.False(t, pub.DingTalkOAuthEnabled)
 	require.Empty(t, pub.OAuthBrokerOrigin)
+	require.Nil(t, pub.OAuthProviders)
 	require.Nil(t, pub.OAuthCustomProviders)
 
 	injAny, err = settingSvc.GetPublicSettingsForInjection(subCtx)
@@ -209,9 +213,10 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 	inj = injAny.(*PublicSettingsInjectionPayload)
 	require.False(t, inj.GitHubOAuthEnabled)
 	require.Empty(t, inj.OAuthBrokerOrigin)
+	require.Nil(t, inj.OAuthProviders)
 	require.Nil(t, inj.OAuthCustomProviders)
 
-	// 5. Incomplete custom provider (Ready=false) is NOT advertised as enabled or in OAuthCustomProviders;
+	// 5. Incomplete custom provider (Ready=false) is NOT advertised as enabled or in OAuthProviders;
 	// and reader error fails closed.
 	settingSvc.SetSubsiteSecurityReader(&failingPublicSecurityReader{
 		pub: &SubsitePublicSecurity{
@@ -223,6 +228,7 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 	pub, err = settingSvc.GetPublicSettings(subCtx)
 	require.NoError(t, err)
 	require.False(t, pub.GitHubOAuthEnabled)
+	require.Empty(t, pub.OAuthProviders)
 	require.Empty(t, pub.OAuthCustomProviders)
 
 	settingSvc.SetSubsiteSecurityReader(&failingPublicSecurityReader{err: errors.New("db down")})
@@ -231,6 +237,7 @@ func TestSettingService_GetPublicSettings_SubsiteOAuth6ProviderMatrixAndFailClos
 	require.False(t, pub.GitHubOAuthEnabled)
 	require.False(t, pub.OIDCOAuthEnabled)
 	require.Empty(t, pub.OAuthBrokerOrigin)
+	require.Nil(t, pub.OAuthProviders)
 	require.Nil(t, pub.OAuthCustomProviders)
 }
 
@@ -418,17 +425,17 @@ func TestEnsureSubsiteAllowsUser_ForbidsAdminOnSubsiteAndAllowsRegularOrMainSite
 	err := EnsureSubsiteAllowsUser(subCtx, admin)
 	require.ErrorIs(t, err, ErrAdminSubsiteLoginForbidden)
 	require.Equal(t, 403, infraerrors.Code(err))
-	require.Equal(t, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", infraerrors.Reason(err))
+	require.Equal(t, "ACCOUNT_LOGIN_FORBIDDEN", infraerrors.Reason(err))
 
 	err = EnsureSubsiteAllowsUser(subCtx, mainUser)
 	require.ErrorIs(t, err, ErrSubsiteMainAccountLoginForbidden)
 	require.Equal(t, 403, infraerrors.Code(err))
-	require.Equal(t, "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN", infraerrors.Reason(err))
+	require.Equal(t, "INVALID_CREDENTIALS", infraerrors.Reason(err))
 
 	err = EnsureSubsiteAllowsUser(subCtx, otherSubUser)
 	require.ErrorIs(t, err, ErrSubsiteCrossTenantLoginForbidden)
 	require.Equal(t, 403, infraerrors.Code(err))
-	require.Equal(t, "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN", infraerrors.Reason(err))
+	require.Equal(t, "INVALID_CREDENTIALS", infraerrors.Reason(err))
 
 	require.NoError(t, EnsureSubsiteAllowsUser(subCtx, sub30User))
 	require.NoError(t, EnsureSubsiteAllowsUser(ctx, admin))

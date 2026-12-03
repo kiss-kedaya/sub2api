@@ -90,7 +90,7 @@ import { resolveSiteDisplayName } from '@/utils/siteBrand'
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const isSubsite = computed(() => (appStore.subsiteId ?? 0) > 0)
+const isSubsite = computed(() => appStore.isSubsite)
 const siteName = computed(() =>
   resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
     isSubsite: isSubsite.value,

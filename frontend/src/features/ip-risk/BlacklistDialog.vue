@@ -5,7 +5,7 @@
       <div v-if="!editor" ref="listView" class="flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <UBadge color="neutral" variant="subtle">{{ tr('ruleCount', { count: rules.length }) }}</UBadge>
-          <UButton :label="tr('newRule')" icon="i-lucide-plus" size="sm" data-testid="risk-add-rule" @click="openEditor(null)" />
+          <UButton :label="tr('newRule')" icon="i-lucide-plus" size="sm" data-risk-focus="add-rule" data-testid="risk-add-rule" @click="openEditor(null)" />
         </div>
         <UTable v-if="rules.length" :data="rules" :columns="ruleColumns" :caption="tr('blacklist')" class="min-w-0" :ui="tableUi" data-testid="risk-blacklist-table">
           <template #network-cell="{ row }">
@@ -28,7 +28,7 @@
       <form v-if="editor" id="ip-risk-rule-form" class="flex flex-col gap-4" data-testid="risk-rule-form" @submit.prevent="saveRule">
         <p class="text-sm text-muted">{{ tr('ruleEditorHint') }}</p>
         <UFormField :label="tr('network')" required>
-          <UInput v-model.trim="editor.network" class="w-full" :ui="{ base: 'font-mono' }" placeholder="198.51.100.0/24" required data-testid="risk-rule-network" />
+          <UInput v-model.trim="editor.network" class="w-full" :ui="{ base: 'font-mono' }" placeholder="198.51.100.0/24" required data-risk-focus="network" data-testid="risk-rule-network" />
         </UFormField>
         <UFormField :label="tr('note')">
           <UInput v-model="editor.note" class="w-full" maxlength="256" data-testid="risk-rule-note" />
@@ -106,12 +106,12 @@ async function openEditor(rule: RuleRow | null) {
   const expiration = localDate(value.expires_at)
   editor.value = { ...value, expiration, originalExpiration: expiration }
   await nextTick()
-  document.querySelector<HTMLInputElement>('#ip-risk-rule-form [data-testid="risk-rule-network"]')?.focus()
+  document.querySelector<HTMLInputElement>('#ip-risk-rule-form [data-risk-focus="network"]')?.focus()
 }
 async function closeEditor() {
   editor.value = null
   await nextTick()
-  const selector = editorReturnKey === null ? '[data-testid="risk-add-rule"]' : `[data-rule-key="${editorReturnKey}"]`
+  const selector = editorReturnKey === null ? '[data-risk-focus="add-rule"]' : `[data-rule-key="${editorReturnKey}"]`
   listView.value?.querySelector<HTMLButtonElement>(selector)?.focus()
 }
 function saveRule() {

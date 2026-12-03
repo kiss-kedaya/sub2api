@@ -186,7 +186,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				return
 			}
 			if !teamInt64PtrEqual(apiKey.Team.SubsiteID, apiKey.User.SubsiteID) {
-				AbortWithError(c, http.StatusForbidden, "TEAM_SUBSITE_MISMATCH", "User does not belong to the same site as this team")
+				AbortWithError(c, http.StatusForbidden, "TEAM_SITE_MISMATCH", "User does not belong to the same site as this team")
 				return
 			}
 			if apiKey.Group != nil && apiKey.Group.IsSubscriptionType() {
@@ -203,7 +203,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		var selfOperatedSnap *service.SubsiteSelfOperatedSnapshot
 		if apiKey.Group != nil && apiKey.Group.IsSelfOperated() {
 			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-				AbortWithError(c, http.StatusForbidden, "TEAM_SELF_OPERATED_NOT_SUPPORTED", "Team API keys are not supported on this group")
+				AbortWithError(c, http.StatusForbidden, "TEAM_GROUP_NOT_SUPPORTED", "Team API keys are not supported on this group")
 				return
 			}
 			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
@@ -269,9 +269,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			}
 		}
 
-		// 账号级信息面（/v1/sub2api/account）暴露所属账号的钱包余额、全部订阅与全账号当日消耗，
-		// 配额已耗尽的 Key 不得继续读取全账号财务概览（仍可访问 /v1/sub2api/key 与 /v1/usage 查看自身状态）。
-		if (c.FullPath() == "/v1/sub2api/account" || path.Clean(c.Request.URL.Path) == "/v1/sub2api/account") &&
+		// 账号级信息面（/v1/sub2api/account、/v1/account、/v1/account/summary）暴露所属账号的钱包余额、
+		// 全部订阅与全账号当日消耗，配额已耗尽的 Key 不得继续读取全账号财务概览
+		// （仍可访问 /v1/sub2api/key、/v1/account/key 与 /v1/usage 查看自身状态）。
+		if isAccountSummarySelfServicePath(c.FullPath(), path.Clean(c.Request.URL.Path)) &&
 			(apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.IsQuotaExhausted()) {
 			abortWithAPIKeyQuotaError(c)
 			return

@@ -587,11 +587,11 @@ func (s *SettingService) GetSiteName(ctx context.Context) string {
 		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
 			return domain
 		}
-		return "Sub2API"
+		return defaultSiteName
 	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || value == "" {
-		return "Sub2API"
+		return defaultSiteName
 	}
 	return value
 }

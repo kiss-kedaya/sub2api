@@ -217,11 +217,22 @@ func GroupFromServiceShallow(g *service.Group) *Group {
 	return &out
 }
 
+// GroupFromServiceForUser converts a service Group to a white-label clean user-facing DTO
+// (never emitting internal is_self_operated / self_operated_funding_mode fields).
+func GroupFromServiceForUser(g *service.Group) *Group {
+	return GroupFromServiceShallow(g)
+}
+
 func GroupFromService(g *service.Group) *Group {
 	if g == nil {
 		return nil
 	}
-	return GroupFromServiceShallow(g)
+	out := GroupFromServiceShallow(g)
+	if g.SubsiteID != nil && *g.SubsiteID > 0 {
+		out.IsSelfOperated = true
+		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
+	}
+	return out
 }
 
 // ApplyGroupSignals copies the viewer-specific display hints onto a group DTO.
@@ -288,6 +299,10 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		RateLimitedAccountCount:         g.RateLimitedAccountCount,
 		SortOrder:                       g.SortOrder,
 	}
+	if g.SubsiteID != nil && *g.SubsiteID > 0 {
+		out.IsSelfOperated = true
+		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
+	}
 	if len(g.AccountGroups) > 0 {
 		out.AccountGroups = make([]AccountGroup, 0, len(g.AccountGroups))
 		for i := range g.AccountGroups {
@@ -352,9 +367,8 @@ func groupFromServiceBase(g *service.Group) Group {
 		CreatedAt:                      g.CreatedAt,
 		UpdatedAt:                      g.UpdatedAt,
 	}
-	if g.SubsiteID != nil && *g.SubsiteID > 0 {
-		out.IsSelfOperated = true
-		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
+	if g.IsSelfOperated() && g.NormalizedSelfOperatedFundingMode() == service.SubsiteFundingModeBonusOnly {
+		out.WalletMode = service.SubsiteFundingModeBonusOnly
 	}
 	return out
 }

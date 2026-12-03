@@ -72,6 +72,8 @@ const (
 var gatewayBarePathExclusions = []string{
 	"/v1/usage",
 	"/v1/sub2api/",
+	"/v1/account",
+	"/v1/account/",
 }
 
 // gatewayPathAliasInfo 记录一次路径规范化的结果，供 access log 补充原始路径，

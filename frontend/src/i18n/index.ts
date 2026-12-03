@@ -11,7 +11,8 @@ type LocaleCode = 'en' | 'zh'
 
 type LocaleMessages = Record<string, any>
 
-const LOCALE_KEY = 'sub2api_locale'
+const LOCALE_KEY = 'app_locale'
+const LEGACY_LOCALE_KEY = 'sub2api_locale'
 const DEFAULT_LOCALE: LocaleCode = 'en'
 
 const coreLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
@@ -36,7 +37,7 @@ function isLocaleCode(value: string): value is LocaleCode {
 
 function getDefaultLocale(): LocaleCode {
   if (typeof window === 'undefined') return 'zh'
-  const saved = localStorage.getItem(LOCALE_KEY)
+  const saved = localStorage.getItem(LOCALE_KEY) || localStorage.getItem(LEGACY_LOCALE_KEY)
   if (saved && isLocaleCode(saved)) {
     return saved
   }
@@ -233,7 +234,7 @@ export async function setLocale(locale: string): Promise<void> {
   i18n.global.locale.value = locale
   if (typeof document === 'undefined') return
   localStorage.setItem(LOCALE_KEY, locale)
-  document.cookie = `sub2api_locale=${locale}; Path=/; SameSite=Lax; Max-Age=31536000`
+  document.cookie = `app_locale=${locale}; Path=/; SameSite=Lax; Max-Age=31536000`
   document.documentElement.setAttribute('lang', locale)
 
   // 同步更新浏览器页签标题，使其跟随语言切换

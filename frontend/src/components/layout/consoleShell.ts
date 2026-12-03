@@ -1,7 +1,7 @@
 import type { LocationQuery, RouteMeta } from 'vue-router'
 
 /** The global app shell already owns the console frame. */
-export const CONSOLE_SHELL_KEY = Symbol('sub2api.console-shell')
+export const CONSOLE_SHELL_KEY = Symbol('app.console-shell')
 
 interface ConsoleShellRouteLike {
   path?: string

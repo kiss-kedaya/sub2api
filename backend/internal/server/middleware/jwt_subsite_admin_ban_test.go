@@ -98,7 +98,7 @@ func TestJWTAuthAndPersonalAPIKey_ForbidAdminLoginOnActiveSubsite(t *testing.T) 
 	otherSubToken, err := authSvc.GenerateToken(context.Background(), otherSubsiteUser)
 	require.NoError(t, err)
 
-	// 1. JWT: admin rejected on active subsite with 403 ADMIN_SUBSITE_LOGIN_FORBIDDEN
+	// 1. JWT: admin rejected on active subsite with 403 ACCOUNT_LOGIN_FORBIDDEN
 	rSub := gin.New()
 	rSub.Use(subsiteCtxMiddleware(true), gin.HandlerFunc(jwtMW))
 	rSub.GET("/api/v1/user/profile", func(c *gin.Context) { c.Status(http.StatusOK) })
@@ -108,23 +108,23 @@ func TestJWTAuthAndPersonalAPIKey_ForbidAdminLoginOnActiveSubsite(t *testing.T) 
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	rSub.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), `"code":"ADMIN_SUBSITE_LOGIN_FORBIDDEN"`)
+	require.Contains(t, w.Body.String(), `"code":"ACCOUNT_LOGIN_FORBIDDEN"`)
 
-	// 1b. JWT: main-site user rejected on active subsite with 403 SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN
+	// 1b. JWT: main-site user rejected on active subsite with neutral 403 INVALID_CREDENTIALS
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/user/profile", nil)
 	req.Header.Set("Authorization", "Bearer "+mainUserToken)
 	rSub.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), `"code":"SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN"`)
+	require.Contains(t, w.Body.String(), `"code":"INVALID_CREDENTIALS"`)
 
-	// 1c. JWT: cross-subsite user rejected on active subsite with 403 SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN
+	// 1c. JWT: cross-subsite user rejected on active subsite with neutral 403 INVALID_CREDENTIALS
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/user/profile", nil)
 	req.Header.Set("Authorization", "Bearer "+otherSubToken)
 	rSub.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), `"code":"SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN"`)
+	require.Contains(t, w.Body.String(), `"code":"INVALID_CREDENTIALS"`)
 
 	// 2. JWT: matching subsite user allowed on active subsite
 	w = httptest.NewRecorder()
@@ -167,7 +167,7 @@ func TestJWTAuthAndPersonalAPIKey_ForbidAdminLoginOnActiveSubsite(t *testing.T) 
 	req.Header.Set("Authorization", "Bearer uak_"+strings.Repeat("a", 64))
 	rUAK.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), `"code":"ADMIN_SUBSITE_LOGIN_FORBIDDEN"`)
+	require.Contains(t, w.Body.String(), `"code":"ACCOUNT_LOGIN_FORBIDDEN"`)
 
 	uakSvc.key.UserID = mainSiteUser.ID
 	w = httptest.NewRecorder()
@@ -175,7 +175,7 @@ func TestJWTAuthAndPersonalAPIKey_ForbidAdminLoginOnActiveSubsite(t *testing.T) 
 	req.Header.Set("Authorization", "Bearer uak_"+strings.Repeat("a", 64))
 	rUAK.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), `"code":"SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN"`)
+	require.Contains(t, w.Body.String(), `"code":"INVALID_CREDENTIALS"`)
 
 	uakSvc.key.UserID = otherSubsiteUser.ID
 	w = httptest.NewRecorder()
@@ -183,7 +183,7 @@ func TestJWTAuthAndPersonalAPIKey_ForbidAdminLoginOnActiveSubsite(t *testing.T) 
 	req.Header.Set("Authorization", "Bearer uak_"+strings.Repeat("a", 64))
 	rUAK.ServeHTTP(w, req)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), `"code":"SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN"`)
+	require.Contains(t, w.Body.String(), `"code":"INVALID_CREDENTIALS"`)
 
 	uakSvc.key.UserID = regularUser.ID
 	w = httptest.NewRecorder()

@@ -124,6 +124,9 @@ func TestAuthHandlerGetCurrentUserExposesSubsiteUserFlags(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
 	require.Equal(t, 0, resp.Code)
-	require.Equal(t, true, resp.Data["is_subsite_user"])
-	require.Equal(t, float64(42), resp.Data["subsite_id"])
+	require.Equal(t, true, resp.Data["tenant_isolated"])
+	_, hasIsSubsiteUser := resp.Data["is_subsite_user"]
+	require.False(t, hasIsSubsiteUser)
+	_, hasSubsiteID := resp.Data["subsite_id"]
+	require.False(t, hasSubsiteID)
 }

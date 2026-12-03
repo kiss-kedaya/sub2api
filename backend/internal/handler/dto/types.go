@@ -234,6 +234,8 @@ type Group struct {
 	LaunchedAt       *time.Time             `json:"launched_at,omitempty"`
 	LaunchRate       *float64               `json:"launch_rate,omitempty"`
 
+	WalletMode string `json:"wallet_mode,omitempty"`
+	// 内部自营标记：仅管理端/站长自营接口填充；终端用户 DTO（GroupFromServiceForUser / GroupFromServiceShallow）留空自动省略。
 	IsSelfOperated          bool    `json:"is_self_operated,omitempty"`
 	SelfOperatedFundingMode *string `json:"self_operated_funding_mode,omitempty"`
 
@@ -641,6 +643,7 @@ type RedeemCode struct {
 	Message                string   `json:"message,omitempty"`
 	SubsiteID              *int64   `json:"subsite_id,omitempty"`
 	NewBalance             *float64 `json:"new_balance,omitempty"`
+	NewBonusBalance        *float64 `json:"new_bonus_balance,omitempty"`
 	NewSubsiteBonusBalance *float64 `json:"new_subsite_bonus_balance,omitempty"`
 	NewConcurrency         *int     `json:"new_concurrency,omitempty"`
 }

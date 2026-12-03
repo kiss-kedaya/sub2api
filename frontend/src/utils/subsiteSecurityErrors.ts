@@ -8,6 +8,7 @@
 
 import { translateGlobalError } from './ticketErrors'
 
+export const ACCOUNT_LOGIN_FORBIDDEN = 'ACCOUNT_LOGIN_FORBIDDEN'
 export const ADMIN_SUBSITE_LOGIN_FORBIDDEN = 'ADMIN_SUBSITE_LOGIN_FORBIDDEN'
 export const SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN = 'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN'
 export const SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN = 'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN'
@@ -25,6 +26,7 @@ export const SUBSITE_SECURITY_INVALID_SCOPE = 'SUBSITE_SECURITY_INVALID_SCOPE'
 export const SUBSITE_SECURITY_REASON_REQUIRED = 'SUBSITE_SECURITY_REASON_REQUIRED'
 
 export const SUBSITE_LOGIN_FORBIDDEN_CODES: ReadonlySet<string> = new Set([
+  ACCOUNT_LOGIN_FORBIDDEN,
   ADMIN_SUBSITE_LOGIN_FORBIDDEN,
   SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN,
   SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN,
@@ -36,6 +38,7 @@ export function isSubsiteLoginForbiddenCode(code: string | number | undefined | 
 }
 
 const SUBSITE_SECURITY_MESSAGE_KEYS: Record<string, string> = {
+  [ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
   [ADMIN_SUBSITE_LOGIN_FORBIDDEN]: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
   [SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
   [SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN]: 'auth.errors.SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
@@ -132,7 +135,7 @@ export function resolveOAuthFragmentSecurityError(
     const trimmed = (raw || '').trim()
     if (!trimmed) continue
     const upper = trimmed.toUpperCase()
-    if (upper === 'SUBSITE_DOMAIN_MISMATCH') {
+    if (upper === 'SUBSITE_DOMAIN_MISMATCH' || upper === 'OAUTH_DOMAIN_MISMATCH' || upper === 'OAUTH_HANDOFF_FAILED') {
       const key = 'auth.subsiteCallback.errors.handoffFailed'
       if (translate) {
         const text = translate(key)

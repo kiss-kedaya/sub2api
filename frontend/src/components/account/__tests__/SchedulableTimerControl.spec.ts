@@ -263,7 +263,7 @@ describe('one-shot schedulable timer', () => {
   // so a recurring edit must leave no draft behind: restoring only its timezone would show
   // "restored" over periods that had silently gone back to the default.
   it('does not keep a draft for a recurring schedule', async () => {
-    const drafts = () => Object.keys(sessionStorage).filter((key) => key.startsWith('sub2api:dialog-draft:'))
+    const drafts = () => Object.keys(sessionStorage).filter((key) => key.startsWith('app:dialog-draft:'))
     sessionStorage.clear()
     setDialogDraftUserIdResolver(() => 42)
     try {
@@ -288,7 +288,7 @@ describe('one-shot schedulable timer', () => {
   })
 
   it('still keeps a draft for a one-shot timer', async () => {
-    const drafts = () => Object.keys(sessionStorage).filter((key) => key.startsWith('sub2api:dialog-draft:'))
+    const drafts = () => Object.keys(sessionStorage).filter((key) => key.startsWith('app:dialog-draft:'))
     sessionStorage.clear()
     setDialogDraftUserIdResolver(() => 42)
     try {

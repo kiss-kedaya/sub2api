@@ -122,8 +122,7 @@ type modelPlazaGroup struct {
 	ToolRateMultiplier  float64 `json:"tool_rate_multiplier"`
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
-	IsSelfOperated            bool              `json:"is_self_operated,omitempty"`
-	SelfOperatedFundingMode   *string           `json:"self_operated_funding_mode,omitempty"`
+	WalletMode                string            `json:"wallet_mode,omitempty"`
 	Models                    []modelPlazaModel `json:"models"`
 	// QualityStatus 分组降智检测状态：healthy（近 1h 探测正常）/ suspect（降智占比≥50%）/
 	// unknown（未开启检测或无数据）；未开启检测的分组省略。
@@ -132,9 +131,9 @@ type modelPlazaGroup struct {
 
 // modelPlazaResponse 广场页响应。
 type modelPlazaResponse struct {
-	Description          string            `json:"description"`
-	DescriptionIsSubsite bool              `json:"description_is_subsite,omitempty"`
-	Groups               []modelPlazaGroup `json:"groups"`
+	Description       string            `json:"description"`
+	CustomDescription bool              `json:"custom_description,omitempty"`
+	Groups            []modelPlazaGroup `json:"groups"`
 }
 
 // Get 返回模型广场数据。
@@ -254,9 +253,9 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		out = append(out, toModelPlazaGroupDTO(&visible[i], userRates, qualityStatuses))
 	}
 	response.Success(c, modelPlazaResponse{
-		Description:          description,
-		DescriptionIsSubsite: descriptionIsSubsite,
-		Groups:               out,
+		Description:       description,
+		CustomDescription: descriptionIsSubsite,
+		Groups:            out,
 	})
 }
 
@@ -348,6 +347,11 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 		applyPlazaModelMetadata(&dto, m.Metadata)
 		models = append(models, dto)
 	}
+	walletMode := ""
+	isSelfOp := g.IsSelfOperated || (g.SubsiteID != nil && *g.SubsiteID > 0)
+	if isSelfOp && g.SelfOperatedFundingMode != nil && strings.TrimSpace(*g.SelfOperatedFundingMode) == service.SubsiteFundingModeBonusOnly {
+		walletMode = service.SubsiteFundingModeBonusOnly
+	}
 	dto := modelPlazaGroup{
 		ID:                        g.ID,
 		Name:                      g.Name,
@@ -367,8 +371,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 		ToolRateIndependent:       g.ToolRateIndependent,
 		ToolRateMultiplier:        g.ToolRateMultiplier,
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
-		IsSelfOperated:            g.IsSelfOperated || (g.SubsiteID != nil && *g.SubsiteID > 0),
-		SelfOperatedFundingMode:   g.SelfOperatedFundingMode,
+		WalletMode:                walletMode,
 		Models:                    models,
 	}
 	if rate, ok := userRates[g.ID]; ok {

@@ -156,11 +156,11 @@ func TestModelPlazaHandler_Get_SubsiteNeverLeaksMainDescription(t *testing.T) {
 	// 1. Main site anonymous & main user receive main-site description.
 	mainResp := call(0, nil)
 	require.Equal(t, "Main Secret Brand Plaza — https://main.example.test", mainResp.Description)
-	require.False(t, mainResp.DescriptionIsSubsite)
+	require.False(t, mainResp.CustomDescription)
 
 	mainUserResp := call(mainUserID, nil)
 	require.Equal(t, "Main Secret Brand Plaza — https://main.example.test", mainUserResp.Description)
-	require.False(t, mainUserResp.DescriptionIsSubsite)
+	require.False(t, mainUserResp.CustomDescription)
 
 	// 2. Active subsite with custom description receives its own copy.
 	tenantWithCopy := &service.SubsiteTenant{
@@ -169,7 +169,7 @@ func TestModelPlazaHandler_Get_SubsiteNeverLeaksMainDescription(t *testing.T) {
 	}
 	subCopyResp := call(0, tenantWithCopy)
 	require.Equal(t, "Sub81 Exclusive Copy", subCopyResp.Description)
-	require.True(t, subCopyResp.DescriptionIsSubsite)
+	require.True(t, subCopyResp.CustomDescription)
 
 	// 3. Active subsite with EMPTY description MUST return "" (never leak main-site description).
 	tenantEmpty := &service.SubsiteTenant{
@@ -178,12 +178,12 @@ func TestModelPlazaHandler_Get_SubsiteNeverLeaksMainDescription(t *testing.T) {
 	}
 	subEmptyResp := call(0, tenantEmpty)
 	require.Empty(t, subEmptyResp.Description)
-	require.False(t, subEmptyResp.DescriptionIsSubsite)
+	require.False(t, subEmptyResp.CustomDescription)
 
 	// 4. Authenticated subsite user (even with nil tenant) whose subsite has empty description MUST return "".
 	subUserResp := call(subEmptyUserID, nil)
 	require.Empty(t, subUserResp.Description)
-	require.False(t, subUserResp.DescriptionIsSubsite)
+	require.False(t, subUserResp.CustomDescription)
 
 	// 5. Nil apiKeyService on active subsite with empty description ALSO returns "" (never leaks main description).
 	hNoAPIKey := NewModelPlazaHandler(plazaSvc, nil, settingSvc, nil)

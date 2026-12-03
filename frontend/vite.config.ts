@@ -115,6 +115,29 @@ export function createBootGraph() {
 
 const isLoadedAtBoot = createBootGraph()
 
+const SENSITIVE_CHUNK_NAME_RE = /subsite|sub2api|kedaya/i
+
+function sanitizeOutputChunkName(rawName: string | undefined): string {
+  const name = (rawName || 'chunk').trim()
+  if (!name || SENSITIVE_CHUNK_NAME_RE.test(name)) {
+    return 'chunk'
+  }
+  return name
+}
+
+// Strip static and dynamic `data-testid` attributes in production builds while
+// keeping them intact in dev and Vitest runs.
+function stripDataTestIdTransform(node: { type: number; props?: Array<{ type: number; name: string; arg?: { type: number; content?: string } }> }) {
+  if (node.type !== 1 || !Array.isArray(node.props) || node.props.length === 0) return
+  node.props = node.props.filter((prop) => {
+    if (prop.type === 6 && prop.name === 'data-testid') return false
+    if (prop.type === 7 && prop.name === 'bind' && prop.arg?.type === 4 && prop.arg.content === 'data-testid') {
+      return false
+    }
+    return true
+  })
+}
+
 export default defineConfig(({ mode }) => {
   if (mode === 'console-preview') {
     throw new Error('console-preview is local dev only; use pnpm run dev:console')
@@ -127,7 +150,13 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [
-      vue(),
+      vue({
+        template: {
+          compilerOptions: {
+            nodeTransforms: mode === 'production' ? [stripDataTestIdTransform as never] : []
+          }
+        }
+      }),
       // Nuxt UI in Vue mode; also registers @tailwindcss/vite. Light/dark stays with the app
       // (`.dark` on <html> from localStorage `theme`), so Nuxt UI's color-mode plugin is off.
       // Icons are bundled from @iconify-json/* at build time (see src/plugins/nuxtUi.ts).
@@ -157,6 +186,17 @@ export default defineConfig(({ mode }) => {
     emptyOutDir: true,
     rollupOptions: {
       output: {
+        chunkFileNames(chunkInfo) {
+          return `assets/${sanitizeOutputChunkName(chunkInfo.name)}-[hash].js`
+        },
+        assetFileNames(assetInfo) {
+          const primaryName = assetInfo.names?.[0] || assetInfo.name || 'asset'
+          const baseName = primaryName.replace(/\.[^.]+$/, '')
+          if (SENSITIVE_CHUNK_NAME_RE.test(baseName)) {
+            return 'assets/chunk-[hash][extname]'
+          }
+          return 'assets/[name]-[hash][extname]'
+        },
         /**
          * 手动分包配置
          * 分离第三方库并按功能合并应用代码，避免循环依赖

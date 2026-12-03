@@ -190,7 +190,8 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/auth/subsite-callback',
-    name: 'SubsiteOAuthCallback',
+    alias: '/auth/handoff-callback',
+    name: 'AuthHandoffCallback',
     component: () => import('@/views/auth/SubsiteCallbackView.vue'),
     meta: {
       requiresAuth: false,
@@ -342,24 +343,26 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/subsite-admin',
-    name: 'SubsiteAdmin',
+    name: 'PartnerConsole',
     component: () => import('@/views/user/SubsiteAdminView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
-      title: 'Subsite Console',
+      mainSiteOnly: true,
+      title: 'Partner Console',
       titleKey: 'subsiteAdmin.title',
       descriptionKey: 'subsiteAdmin.description'
     }
   },
   {
     path: '/subsite-apply',
-    name: 'SubsiteApply',
+    name: 'PartnerApply',
     component: () => import('@/views/user/SubsiteApplyView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
-      title: 'Open Subsite',
+      mainSiteOnly: true,
+      title: 'Partner Portal',
       titleKey: 'subsiteApply.title',
       descriptionKey: 'subsiteApply.description'
     }
@@ -985,12 +988,13 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/admin/subsites',
-    name: 'AdminSubsites',
+    name: 'AdminTenants',
     component: () => import('@/views/admin/SubsitesView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Subsite Management',
+      mainSiteOnly: true,
+      title: 'Tenant Management',
       titleKey: 'admin.subsites.title',
       descriptionKey: 'admin.subsites.description'
     }

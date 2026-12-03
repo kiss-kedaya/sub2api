@@ -6,7 +6,7 @@ const AUTH_TOKEN_KEY = 'auth_token'
 const AUTH_USER_KEY = 'auth_user'
 const REFRESH_TOKEN_KEY = 'refresh_token'
 const TOKEN_EXPIRES_AT_KEY = 'token_expires_at'
-const TOKEN_REFRESH_LOCK_NAME = 'sub2api-auth-token-refresh'
+const TOKEN_REFRESH_LOCK_NAME = 'app-auth-token-refresh'
 // 10 秒：服务端对「响应丢失后的重试」只给很短的宽限窗口，请求挂 30 秒再重试就落在窗口之外了。
 const TOKEN_REFRESH_TIMEOUT_MS = 10_000
 // 网络错误 / 5xx 之后，用同一枚 refresh token 重试一次的等待时间（2–4 秒的抖动）：落在服务端的宽限窗口内，
@@ -39,6 +39,8 @@ const REFRESH_REJECTION_REASONS: Record<number, ReadonlySet<string>> = {
   403: new Set([
     'USER_NOT_ACTIVE',
     'BACKEND_MODE_ADMIN_ONLY',
+    'ACCOUNT_LOGIN_FORBIDDEN',
+    'INVALID_CREDENTIALS',
     'ADMIN_SUBSITE_LOGIN_FORBIDDEN',
     'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
     'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',

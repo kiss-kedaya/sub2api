@@ -103,6 +103,7 @@ vi.mock('@/stores', () => ({
     get siteLogo() { return appStoreState.siteLogo },
     get docUrl() { return appStoreState.docUrl },
     get subsiteId() { return appStoreState.subsiteId },
+    get isSubsite() { return appStoreState.subsiteId > 0 },
     get subsiteDomain() { return appStoreState.subsiteDomain },
     get subsiteFooterText() { return appStoreState.subsiteFooterText },
     get subsiteContactUrl() { return appStoreState.subsiteContactUrl },

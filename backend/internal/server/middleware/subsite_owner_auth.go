@@ -71,10 +71,42 @@ func isPendingSubsiteAllowedMutation(method, fullPath, rawPath string) bool {
 	return check(fullPath) || check(rawPath)
 }
 
+func abortNeutralNotFound(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+		"code":    "NOT_FOUND",
+		"message": "Not found",
+	})
+}
+
+// NewMainSiteOnlyMiddleware silently returns a neutral 404 Not Found whenever a
+// main-site-only route is invoked on a subsite host so isolated tenants cannot
+// probe or discover platform-only management/application endpoints.
+func NewMainSiteOnlyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c != nil && c.Request != nil {
+			if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.ID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
 // NewSubsiteOwnerAuthMiddleware constructs the subsite owner authentication
 // and status-gating middleware.
 func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) SubsiteOwnerAuthMiddleware {
 	return SubsiteOwnerAuthMiddleware(func(c *gin.Context) {
+		if c != nil && c.Request != nil {
+			if tenant, hasTenant := service.SubsiteTenantFromContext(c.Request.Context()); hasTenant && tenant != nil && tenant.ID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
 		subject, ok := GetAuthSubjectFromContext(c)
 		if !ok || subject.UserID <= 0 {
 			AbortWithError(c, http.StatusUnauthorized, "UNAUTHORIZED", "User not authenticated")

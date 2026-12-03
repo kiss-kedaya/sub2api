@@ -393,7 +393,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AliyunCaptchaSceneID:                settings[SettingKeyAliyunCaptchaSceneID],
 		AliyunCaptchaPrefix:                 settings[SettingKeyAliyunCaptchaPrefix],
 		AliyunCaptchaRegion:                 normalizeAliyunCaptchaRegion(settings[SettingKeyAliyunCaptchaRegion]),
-		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, "Sub2API"),
+		SiteName:                            s.getStringOrDefault(settings, SettingKeySiteName, defaultSiteName),
 		SiteLogo:                            settings[SettingKeySiteLogo],
 		SiteSubtitle:                        s.getStringOrDefault(settings, SettingKeySiteSubtitle, "Subscription to API Conversion Platform"),
 		APIBaseURL:                          settings[SettingKeyAPIBaseURL],
@@ -459,11 +459,17 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 	}
 
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		id := tenant.ID
-		pub.SubsiteID = &id
-		pub.SubsiteDomain = tenant.Domain
-		pub.SubsiteFooterText = tenant.FooterText
-		pub.SubsiteContactURL = tenant.ContactURL
+		// Project neutral white-label tenant fields and keep all subsite_* /
+		// oauth_custom_providers / version fields stripped from subsite payloads.
+		pub.TenantIsolated = true
+		pub.SiteFooterText = tenant.FooterText
+		pub.SiteContactURL = tenant.ContactURL
+		pub.SubsiteID = nil
+		pub.SubsiteDomain = ""
+		pub.SubsiteFooterText = ""
+		pub.SubsiteContactURL = ""
+		pub.OAuthCustomProviders = nil
+		pub.Version = ""
 		// H-7: WebAuthn Passkey RPID is bound to the main domain; disable Passkey UI on custom subsite domains.
 		pub.PasskeyEnabled = false
 		// Isolate main-site legal agreements from subsites (they contain main-site brand/entity/URLs).
@@ -481,15 +487,13 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.PurchaseSubscriptionEnabled = false
 		pub.PurchaseSubscriptionURL = ""
 		pub.BalanceLowNotifyRechargeURL = ""
-		if brokerOrigin := extractOriginFromURL(s.GetFrontendURL(ctx)); brokerOrigin != "" {
-			pub.OAuthBrokerOrigin = brokerOrigin
-		}
+		pub.OAuthBrokerOrigin = ""
 		if name := strings.TrimSpace(tenant.SiteName); name != "" {
 			pub.SiteName = name
 		} else if domain := strings.TrimSpace(tenant.Domain); domain != "" {
 			pub.SiteName = domain
 		} else {
-			pub.SiteName = "Sub2API"
+			pub.SiteName = defaultSiteName
 		}
 		pub.SiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
 		pub.SiteLogo = strings.TrimSpace(tenant.LogoURL)
@@ -508,23 +512,32 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.AliyunCaptchaPrefix = ""
 		pub.AliyunCaptchaRegion = AliyunCaptchaRegionCN
 
+		clearSubsiteOAuth := func() {
+			pub.GitHubOAuthEnabled = false
+			pub.GoogleOAuthEnabled = false
+			pub.LinuxDoOAuthEnabled = false
+			pub.OIDCOAuthEnabled = false
+			pub.OIDCOAuthProviderName = ""
+			pub.WeChatOAuthEnabled = false
+			pub.WeChatOAuthOpenEnabled = false
+			pub.WeChatOAuthMPEnabled = false
+			pub.WeChatOAuthMobileEnabled = false
+			pub.DingTalkOAuthEnabled = false
+			pub.OAuthBrokerOrigin = ""
+			pub.OAuthCustomProviders = nil
+			pub.OAuthProviders = nil
+		}
+
 		if s.subsiteSecurityReader != nil {
 			sec, secErr := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID)
-			if secErr != nil {
-				slog.Warn("failed to load subsite public security settings", "subsite_id", tenant.ID, "error", secErr)
-				// Fail-closed on OAuth when subsite security config cannot be loaded.
-				pub.GitHubOAuthEnabled = false
-				pub.GoogleOAuthEnabled = false
-				pub.LinuxDoOAuthEnabled = false
-				pub.OIDCOAuthEnabled = false
-				pub.WeChatOAuthEnabled = false
-				pub.WeChatOAuthOpenEnabled = false
-				pub.WeChatOAuthMPEnabled = false
-				pub.WeChatOAuthMobileEnabled = false
-				pub.DingTalkOAuthEnabled = false
-				pub.OAuthBrokerOrigin = ""
-				pub.OAuthCustomProviders = nil
-			} else if sec != nil {
+			if secErr != nil || sec == nil {
+				if secErr != nil {
+					slog.Warn("failed to load subsite public security settings", "subsite_id", tenant.ID, "error", secErr)
+				}
+				// Fail-closed on OAuth when subsite security config is missing or cannot be loaded
+				// (covers both secErr != nil and the sec == nil edge case).
+				clearSubsiteOAuth()
+			} else {
 				if !sec.AdminDisabledCaptcha {
 					switch sec.CaptchaProvider {
 					case SubsiteCaptchaProviderTurnstile:
@@ -549,17 +562,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 				}
 
 				if sec.AdminDisabledOAuth {
-					pub.GitHubOAuthEnabled = false
-					pub.GoogleOAuthEnabled = false
-					pub.LinuxDoOAuthEnabled = false
-					pub.OIDCOAuthEnabled = false
-					pub.WeChatOAuthEnabled = false
-					pub.WeChatOAuthOpenEnabled = false
-					pub.WeChatOAuthMPEnabled = false
-					pub.WeChatOAuthMobileEnabled = false
-					pub.DingTalkOAuthEnabled = false
-					pub.OAuthBrokerOrigin = ""
-					pub.OAuthCustomProviders = nil
+					clearSubsiteOAuth()
 				} else {
 					var customProviders []string
 					hasInheritProvider := false
@@ -643,25 +646,17 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 							}
 						}
 					}
-					pub.OAuthCustomProviders = customProviders
-					if !hasInheritProvider {
+					pub.OAuthProviders = customProviders
+					if hasInheritProvider {
+						pub.OAuthBrokerOrigin = extractOriginFromURL(s.GetFrontendURL(ctx))
+					} else {
 						pub.OAuthBrokerOrigin = ""
 					}
 				}
 			}
 		} else {
 			// Default subsite OAuth posture is disabled (never inherit platform OAuth by default).
-			pub.GitHubOAuthEnabled = false
-			pub.GoogleOAuthEnabled = false
-			pub.LinuxDoOAuthEnabled = false
-			pub.OIDCOAuthEnabled = false
-			pub.WeChatOAuthEnabled = false
-			pub.WeChatOAuthOpenEnabled = false
-			pub.WeChatOAuthMPEnabled = false
-			pub.WeChatOAuthMobileEnabled = false
-			pub.DingTalkOAuthEnabled = false
-			pub.OAuthBrokerOrigin = ""
-			pub.OAuthCustomProviders = nil
+			clearSubsiteOAuth()
 		}
 		if !pub.OIDCOAuthEnabled {
 			pub.OIDCOAuthProviderName = ""
@@ -903,7 +898,7 @@ type PublicSettingsInjectionPayload struct {
 	BackendModeEnabled                  bool                     `json:"backend_mode_enabled"`
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
 	CryptoEnabled                       bool                     `json:"crypto_enabled"`
-	Version                             string                   `json:"version"`
+	Version                             string                   `json:"version,omitempty"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用
 	ServerTimezone              string  `json:"server_timezone"`
 	ServerUTCOffset             string  `json:"server_utc_offset"`
@@ -943,13 +938,18 @@ type PublicSettingsInjectionPayload struct {
 	ThemeFont        string  `json:"theme_font"`
 	ThemeDefaultMode string  `json:"theme_default_mode"`
 
+	TenantIsolated bool     `json:"tenant_isolated,omitempty"`
+	SiteFooterText string   `json:"site_footer_text,omitempty"`
+	SiteContactURL string   `json:"site_contact_url,omitempty"`
+	OAuthProviders []string `json:"oauth_providers,omitempty"`
+
 	SubsiteID               *int64   `json:"subsite_id,omitempty"`
 	SubsiteDomain           string   `json:"subsite_domain,omitempty"`
 	OAuthBrokerOrigin       string   `json:"oauth_broker_origin,omitempty"`
 	OAuthCustomProviders    []string `json:"oauth_custom_providers,omitempty"`
 	SubsiteFooterText       string   `json:"subsite_footer_text,omitempty"`
 	SubsiteContactURL       string   `json:"subsite_contact_url,omitempty"`
-	SubsiteSelfApplyEnabled bool     `json:"subsite_self_apply_enabled"`
+	SubsiteSelfApplyEnabled *bool    `json:"subsite_self_apply_enabled,omitempty"`
 }
 
 // GetPublicSettingsForInjection returns public settings in a format suitable for HTML injection.
@@ -960,7 +960,16 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		return nil, err
 	}
 
-	return &PublicSettingsInjectionPayload{
+	version := s.version
+	var subsiteSelfApply *bool
+	if settings.TenantIsolated {
+		version = ""
+	} else {
+		v := settings.SubsiteSelfApplyEnabled
+		subsiteSelfApply = &v
+	}
+
+	payload := &PublicSettingsInjectionPayload{
 		RegistrationEnabled:                 settings.RegistrationEnabled,
 		EmailVerifyEnabled:                  settings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    settings.RegistrationEmailSuffixWhitelist,
@@ -1013,7 +1022,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		BackendModeEnabled:                  settings.BackendModeEnabled,
 		PaymentEnabled:                      settings.PaymentEnabled,
 		CryptoEnabled:                       settings.CryptoEnabled,
-		Version:                             s.version,
+		Version:                             version,
 		ServerTimezone:                      timezone.Name(),
 		ServerUTCOffset:                     timezone.UTCOffset(),
 		BalanceLowNotifyEnabled:             settings.BalanceLowNotifyEnabled,
@@ -1042,14 +1051,21 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ThemeFont:        settings.SiteTheme.Font,
 		ThemeDefaultMode: settings.SiteTheme.DefaultMode,
 
-		SubsiteID:               settings.SubsiteID,
-		SubsiteDomain:           settings.SubsiteDomain,
+		TenantIsolated:          settings.TenantIsolated,
+		SiteFooterText:          settings.SiteFooterText,
+		SiteContactURL:          settings.SiteContactURL,
+		OAuthProviders:          append([]string(nil), settings.OAuthProviders...),
 		OAuthBrokerOrigin:       settings.OAuthBrokerOrigin,
-		OAuthCustomProviders:    append([]string(nil), settings.OAuthCustomProviders...),
-		SubsiteFooterText:       settings.SubsiteFooterText,
-		SubsiteContactURL:       settings.SubsiteContactURL,
-		SubsiteSelfApplyEnabled: settings.SubsiteSelfApplyEnabled,
-	}, nil
+		SubsiteSelfApplyEnabled: subsiteSelfApply,
+	}
+	if !settings.TenantIsolated {
+		payload.SubsiteID = settings.SubsiteID
+		payload.SubsiteDomain = settings.SubsiteDomain
+		payload.OAuthCustomProviders = append([]string(nil), settings.OAuthCustomProviders...)
+		payload.SubsiteFooterText = settings.SubsiteFooterText
+		payload.SubsiteContactURL = settings.SubsiteContactURL
+	}
+	return payload, nil
 }
 
 // filterUserVisibleMenuItems filters out admin-only menu items from a raw JSON

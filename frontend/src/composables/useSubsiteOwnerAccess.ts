@@ -42,7 +42,7 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
     requestId += 1
   }
 
-  if (userId === null || appStore.subsiteId > 0 || authStore.isSubsiteUser) {
+  if (userId === null || appStore.isSubsite || authStore.isSubsiteUser) {
     loaded.value = true
     probedOwnsSubsite.value = false
     return false
@@ -108,7 +108,7 @@ export function useSubsiteOwnerAccess() {
 
   const ownsSubsite = computed(() => {
     if (!authStore.isAuthenticated) return false
-    if (appStore.subsiteId > 0 || authStore.isSubsiteUser) return false
+    if (appStore.isSubsite || authStore.isSubsiteUser) return false
     if (authStore.ownsSubsite) return true
     if (isCurrentUser.value && loaded.value) return probedOwnsSubsite.value
     if (authStore.user?.owns_subsite === false) return false

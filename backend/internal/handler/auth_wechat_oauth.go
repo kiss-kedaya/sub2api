@@ -27,25 +27,26 @@ import (
 )
 
 const (
-	wechatOAuthCookiePath           = "/api/v1/auth/oauth/wechat"
-	wechatOAuthCookieMaxAgeSec      = 10 * 60
-	wechatOAuthStateCookieName      = "wechat_oauth_state"
-	wechatOAuthRedirectCookieName   = "wechat_oauth_redirect"
-	wechatOAuthIntentCookieName     = "wechat_oauth_intent"
-	wechatOAuthModeCookieName       = "wechat_oauth_mode"
-	wechatOAuthBindUserCookieName   = "wechat_oauth_bind_user"
-	wechatOAuthDefaultRedirectTo    = "/dashboard"
-	wechatOAuthDefaultFrontendCB    = "/auth/wechat/callback"
-	wechatOAuthProviderKey          = "wechat-main"
-	wechatOAuthLegacyProviderKey    = "wechat"
-	wechatPaymentOAuthCookiePath    = "/api/v1/auth/oauth/wechat/payment"
-	wechatPaymentOAuthStateName     = "wechat_payment_oauth_state"
-	wechatPaymentOAuthRedirect      = "wechat_payment_oauth_redirect"
-	wechatPaymentOAuthContextName   = "wechat_payment_oauth_context"
-	wechatPaymentOAuthScope         = "wechat_payment_oauth_scope"
-	wechatPaymentOAuthSubsiteOrigin = "wechat_payment_oauth_subsite_origin"
-	wechatPaymentOAuthDefaultTo     = "/purchase"
-	wechatPaymentOAuthFrontendCB    = "/auth/wechat/payment/callback"
+	wechatOAuthCookiePath                 = "/api/v1/auth/oauth/wechat"
+	wechatOAuthCookieMaxAgeSec            = 10 * 60
+	wechatOAuthStateCookieName            = "wechat_oauth_state"
+	wechatOAuthRedirectCookieName         = "wechat_oauth_redirect"
+	wechatOAuthIntentCookieName           = "wechat_oauth_intent"
+	wechatOAuthModeCookieName             = "wechat_oauth_mode"
+	wechatOAuthBindUserCookieName         = "wechat_oauth_bind_user"
+	wechatOAuthDefaultRedirectTo          = "/dashboard"
+	wechatOAuthDefaultFrontendCB          = "/auth/wechat/callback"
+	wechatOAuthProviderKey                = "wechat-main"
+	wechatOAuthLegacyProviderKey          = "wechat"
+	wechatPaymentOAuthCookiePath          = "/api/v1/auth/oauth/wechat/payment"
+	wechatPaymentOAuthStateName           = "wechat_payment_oauth_state"
+	wechatPaymentOAuthRedirect            = "wechat_payment_oauth_redirect"
+	wechatPaymentOAuthContextName         = "wechat_payment_oauth_context"
+	wechatPaymentOAuthScope               = "wechat_payment_oauth_scope"
+	wechatPaymentOAuthSubsiteOrigin       = "wechat_payment_oauth_origin"
+	legacyWechatPaymentOAuthSubsiteOrigin = "wechat_payment_oauth_subsite_origin"
+	wechatPaymentOAuthDefaultTo           = "/purchase"
+	wechatPaymentOAuthFrontendCB          = "/auth/wechat/payment/callback"
 
 	wechatOAuthIntentLogin      = "login"
 	wechatOAuthIntentBind       = "bind_current_user"
@@ -486,6 +487,9 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 		wechatPaymentClearCookie(c, wechatPaymentOAuthContextName, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthScope, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthSubsiteOrigin, secureCookie)
+		if requestHasCookie(c, legacyWechatPaymentOAuthSubsiteOrigin) {
+			wechatPaymentClearCookie(c, legacyWechatPaymentOAuthSubsiteOrigin, secureCookie)
+		}
 	}()
 
 	expectedStateRaw, err := readCookieDecoded(c, wechatPaymentOAuthStateName)

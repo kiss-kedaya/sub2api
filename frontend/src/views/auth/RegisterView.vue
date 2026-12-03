@@ -445,7 +445,8 @@ import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import type { LoginAgreementDocument, RegisterRequest } from '@/types'
 
 const { t, locale } = useI18n()
-const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
+const LOGIN_AGREEMENT_STORAGE_KEY = 'app_login_agreement_consent'
+const LEGACY_LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 
 // ==================== Router & Stores ====================
 
@@ -500,7 +501,7 @@ const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
 const siteName = ref<string>(
   resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
-    isSubsite: (appStore.subsiteId ?? 0) > 0,
+    isSubsite: appStore.isSubsite,
     subsiteDomain: appStore.subsiteDomain,
   }),
 )
@@ -813,8 +814,9 @@ onMounted(async () => {
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
+    const isIsolated = Boolean(settings.tenant_isolated) || (settings.subsite_id ?? 0) > 0 || appStore.isSubsite
     siteName.value = resolveSiteDisplayName(settings.site_name, {
-      isSubsite: (settings.subsite_id ?? appStore.subsiteId ?? 0) > 0,
+      isSubsite: isIsolated,
       subsiteDomain: settings.subsite_domain || appStore.subsiteDomain,
     })
     linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled
@@ -828,16 +830,15 @@ onMounted(async () => {
     )
     emailDomainQuotaEnabled.value = settings.registration_email_domain_quota_enabled === true
     emailAliasBlockEnabled.value = settings.registration_email_alias_block_enabled === true
-    if (
-      settings.subsite_id &&
-      settings.subsite_id > 0 &&
-      (settings.oauth_broker_origin || settings.oauth_custom_providers?.length)
-    ) {
+    const customProviders = settings.oauth_providers ?? settings.oauth_custom_providers
+    if (isIsolated && (settings.oauth_broker_origin || customProviders?.length)) {
       subsiteBroker.value = {
+        tenant_isolated: isIsolated,
         subsite_id: settings.subsite_id,
         subsite_domain: settings.subsite_domain,
         oauth_broker_origin: settings.oauth_broker_origin,
-        oauth_custom_providers: settings.oauth_custom_providers
+        oauth_providers: customProviders,
+        oauth_custom_providers: customProviders
       }
     }
     applyLoginAgreementSettings(settings)
@@ -920,7 +921,9 @@ function hasAcceptedLoginAgreement(revision: string): boolean {
     return false
   }
   try {
-    const raw = localStorage.getItem(LOGIN_AGREEMENT_STORAGE_KEY)
+    const raw =
+      localStorage.getItem(LOGIN_AGREEMENT_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_LOGIN_AGREEMENT_STORAGE_KEY)
     if (!raw) {
       return false
     }
@@ -947,6 +950,7 @@ function acceptLoginAgreement(): void {
 
 function rejectLoginAgreement(): void {
   localStorage.removeItem(LOGIN_AGREEMENT_STORAGE_KEY)
+  localStorage.removeItem(LEGACY_LOGIN_AGREEMENT_STORAGE_KEY)
   agreementAccepted.value = false
   showAgreementModal.value = false
   appStore.showWarning(t('legal.loginAgreementPrompt.registerRejectedWarning'))
@@ -1129,24 +1133,22 @@ async function acquireActionProof(): Promise<boolean> {
 
 function activeSubsiteBroker(): SubsiteOAuthBrokerContext | undefined {
   const fromLocal = subsiteBroker.value
-  if (
-    fromLocal?.subsite_id &&
-    fromLocal.subsite_id > 0 &&
-    (fromLocal.oauth_broker_origin || fromLocal.oauth_custom_providers?.length)
-  ) {
+  const localIsolated = Boolean(fromLocal?.tenant_isolated) || (fromLocal?.subsite_id ?? 0) > 0
+  const localCustom = fromLocal?.oauth_providers ?? fromLocal?.oauth_custom_providers
+  if (localIsolated && (fromLocal?.oauth_broker_origin || localCustom?.length)) {
     return fromLocal
   }
   const fromStore = appStore.cachedPublicSettings
-  if (
-    fromStore?.subsite_id &&
-    fromStore.subsite_id > 0 &&
-    (fromStore.oauth_broker_origin || fromStore.oauth_custom_providers?.length)
-  ) {
+  const storeIsolated = Boolean(fromStore?.tenant_isolated) || (fromStore?.subsite_id ?? 0) > 0
+  const storeCustom = fromStore?.oauth_providers ?? fromStore?.oauth_custom_providers
+  if (storeIsolated && (fromStore?.oauth_broker_origin || storeCustom?.length)) {
     return {
-      subsite_id: fromStore.subsite_id,
-      subsite_domain: fromStore.subsite_domain,
-      oauth_broker_origin: fromStore.oauth_broker_origin,
-      oauth_custom_providers: fromStore.oauth_custom_providers
+      tenant_isolated: storeIsolated,
+      subsite_id: fromStore?.subsite_id,
+      subsite_domain: fromStore?.subsite_domain,
+      oauth_broker_origin: fromStore?.oauth_broker_origin,
+      oauth_providers: storeCustom,
+      oauth_custom_providers: storeCustom
     }
   }
   return undefined

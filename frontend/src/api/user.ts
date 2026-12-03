@@ -303,7 +303,7 @@ export async function deletePersonalApiKey(): Promise<{ deleted: boolean; messag
 
 export interface SubsiteBonusLedgerItem {
   id: number
-  subsite_id: number
+  subsite_id?: number
   user_id: number
   action: string
   amount: number
@@ -316,7 +316,7 @@ export interface SubsiteBonusLedgerItem {
 }
 
 export interface SubsiteBonusWalletSummary {
-  subsite_id: number
+  subsite_id?: number
   balance: number
   total_redeemed: number
   total_consumed: number
@@ -327,7 +327,7 @@ export async function getSubsiteBonusSummary(params?: {
   page?: number
   page_size?: number
 }): Promise<SubsiteBonusWalletSummary> {
-  const { data } = await apiClient.get<SubsiteBonusWalletSummary>('/user/subsite-bonus', { params })
+  const { data } = await apiClient.get<SubsiteBonusWalletSummary>('/user/bonus-wallet', { params })
   return data
 }
 

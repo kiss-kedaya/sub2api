@@ -127,13 +127,14 @@ describe('agentSetupGuides data', () => {
     expect(highlights[1].id).toBe('codex')
   })
 
-  it('derives OpenClaw provider ID and Codex env_key note dynamically on subsites without leaking sub2api', () => {
+  it('derives OpenClaw provider ID, Codex env_key note, and neutral self-check paths dynamically on subsites without leaking sub2api', () => {
     const catalog = getAgentSetupCatalog('en', 'https://partner.example.test', '', '', {
       siteName: 'Partner Cloud',
       isSubsite: true,
     })
     const codex = resolveAgentGuide(catalog.agents, 'codex')!
     const openclaw = resolveAgentGuide(catalog.agents, 'openclaw')!
+    const ccsEcosystem = resolveAgentGuide(catalog.agents, 'ccswitch-ecosystem')!
 
     const authNote = codex.manualSteps[0].snippets!.unix!.find((s) => s.path?.includes('auth.json'))?.note || ''
     expect(authNote).toContain('env_key = "PARTNER_CLOUD_API_KEY"')
@@ -143,8 +144,22 @@ describe('agentSetupGuides data', () => {
     expect(JSON.parse(openclawSnippet).provider).toBe('partner_cloud')
     expect(openclawSnippet).not.toMatch(/sub2api/i)
 
-    // Real backend self-service endpoints must remain intact
-    expect(openclaw.troubleshooting[0].answer).toContain('/v1/sub2api/key')
+    // Subsite guides must use neutral /v1/account/* self-service aliases everywhere.
+    expect(openclaw.troubleshooting[0].answer).toContain('/v1/account/key')
+    expect(openclaw.troubleshooting[0].answer).not.toContain('/v1/sub2api/key')
+    expect(ccsEcosystem.verifyCommands.unix).toContain('/v1/account/summary')
+    expect(ccsEcosystem.verifyCommands.powershell).toContain('/v1/account/summary')
+    expect(ccsEcosystem.verifyCommands.cmd).toContain('/v1/account/summary')
+    expect(JSON.stringify(catalog)).not.toMatch(/sub2api/i)
+
+    // Main-site guides keep the legacy /v1/sub2api/* endpoints intact.
+    const mainCatalog = getAgentSetupCatalog('en', 'https://gateway.example.test')
+    const mainOpenclaw = resolveAgentGuide(mainCatalog.agents, 'openclaw')!
+    const mainCcsEcosystem = resolveAgentGuide(mainCatalog.agents, 'ccswitch-ecosystem')!
+    expect(mainOpenclaw.troubleshooting[0].answer).toContain('/v1/sub2api/key')
+    expect(mainCcsEcosystem.verifyCommands.unix).toContain('/v1/sub2api/account')
+    expect(mainCcsEcosystem.verifyCommands.powershell).toContain('/v1/sub2api/account')
+    expect(mainCcsEcosystem.verifyCommands.cmd).toContain('/v1/sub2api/account')
   })
 
   describe('mobile chat app guides & device detection', () => {

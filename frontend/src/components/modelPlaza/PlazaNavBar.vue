@@ -55,7 +55,9 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const settings = computed(() => appStore.cachedPublicSettings)
-const isSubsite = computed(() => (settings.value?.subsite_id ?? appStore.subsiteId ?? 0) > 0)
+const isSubsite = computed(
+  () => Boolean(settings.value?.tenant_isolated) || (settings.value?.subsite_id ?? 0) > 0 || appStore.isSubsite
+)
 const siteName = computed(() =>
   resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
     isSubsite: isSubsite.value,

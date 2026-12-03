@@ -135,7 +135,7 @@ function retryBody() {
 
 const isSubsiteAnnouncement = computed(() => {
   const current = displayedAnnouncement.value as { subsite_id?: number | null } | null
-  return Boolean(current?.subsite_id && current.subsite_id > 0) || appStore.subsiteId > 0
+  return Boolean(current?.subsite_id && current.subsite_id > 0) || appStore.isSubsite
 })
 
 const renderedContent = computed(() => {

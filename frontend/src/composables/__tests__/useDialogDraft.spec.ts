@@ -400,7 +400,7 @@ describe('useDialogDraft', () => {
     const storage = new MemoryStorage()
     // A hostile value written under the same user key must not be read back into state.
     storage.setItem(
-      'sub2api:dialog-draft:v1:42:test-dialog',
+      'app:dialog-draft:v1:42:test-dialog',
       JSON.stringify({ signature: null, fields: { note: 'ok', password: 'leaked' } })
     )
     const form = makeForm()
@@ -463,7 +463,7 @@ describe('useDialogDraft', () => {
 
   it('survives a corrupted stored value', async () => {
     const storage = new MemoryStorage()
-    storage.setItem('sub2api:dialog-draft:v1:42:test-dialog', 'not json {{{')
+    storage.setItem('app:dialog-draft:v1:42:test-dialog', 'not json {{{')
     const form = makeForm()
     const open = ref(false)
     const { draft } = mount(form, { storage, open })
@@ -473,23 +473,82 @@ describe('useDialogDraft', () => {
     expect(form.note).toBe('')
     expect(draft.restored.value).toBe(false)
   })
+
+  it('migrates a valid legacy draft to the new namespace, removes the legacy key, and never resurrects it after discard', async () => {
+    const storage = new MemoryStorage()
+    storage.setItem(
+      'sub2api:dialog-draft:v1:42:test-dialog',
+      JSON.stringify({ signature: null, fields: { amount: 33, note: 'legacy note', password: 'ignored' } })
+    )
+    const form = makeForm()
+    const open = ref(false)
+    const { draft } = mount(form, { storage, open })
+
+    open.value = true
+    await nextTick()
+
+    expect(form.amount).toBe(33)
+    expect(form.note).toBe('legacy note')
+    expect(form.password).toBe('')
+    expect(draft.restored.value).toBe(true)
+    expect(storage.getItem('sub2api:dialog-draft:v1:42:test-dialog')).toBeNull()
+    const migrated = storage.getItem('app:dialog-draft:v1:42:test-dialog')
+    expect(migrated).not.toBeNull()
+    expect(migrated).toContain('legacy note')
+    expect(migrated).not.toContain('ignored')
+
+    // Discarding must not allow the old legacy draft to reappear on subsequent opens.
+    draft.discard()
+    form.amount = null
+    form.note = ''
+    await nextTick()
+    open.value = false
+    await nextTick()
+
+    open.value = true
+    await nextTick()
+    expect(form.amount).toBeNull()
+    expect(form.note).toBe('')
+    expect(draft.restored.value).toBe(false)
+  })
+
+  it('prefers the current namespace over a leftover legacy key', async () => {
+    const storage = new MemoryStorage()
+    storage.setItem(
+      'app:dialog-draft:v1:42:test-dialog',
+      JSON.stringify({ signature: null, fields: { note: 'current note' } })
+    )
+    storage.setItem(
+      'sub2api:dialog-draft:v1:42:test-dialog',
+      JSON.stringify({ signature: null, fields: { note: 'stale legacy note' } })
+    )
+    const form = makeForm()
+    const open = ref(false)
+    mount(form, { storage, open })
+
+    open.value = true
+    await nextTick()
+    expect(form.note).toBe('current note')
+  })
 })
 
 describe('clearUserDialogDrafts', () => {
   it('removes only the drafts of the signing-out user', async () => {
     const storage = new MemoryStorage()
-    storage.setItem('sub2api:dialog-draft:v1:1:renew', '{}')
-    storage.setItem('sub2api:dialog-draft:v1:2:renew', '{}')
+    storage.setItem('app:dialog-draft:v1:1:renew', '{}')
+    storage.setItem('sub2api:dialog-draft:v1:1:legacy', '{}')
+    storage.setItem('app:dialog-draft:v1:2:renew', '{}')
 
     clearUserDialogDrafts(1, asStorage(storage))
 
-    expect(storage.getItem('sub2api:dialog-draft:v1:1:renew')).toBeNull()
-    expect(storage.getItem('sub2api:dialog-draft:v1:2:renew')).not.toBeNull()
+    expect(storage.getItem('app:dialog-draft:v1:1:renew')).toBeNull()
+    expect(storage.getItem('sub2api:dialog-draft:v1:1:legacy')).toBeNull()
+    expect(storage.getItem('app:dialog-draft:v1:2:renew')).not.toBeNull()
   })
 
   it('is a no-op without an identity or storage', () => {
     const storage = new MemoryStorage()
-    storage.setItem('sub2api:dialog-draft:v1:1:renew', '{}')
+    storage.setItem('app:dialog-draft:v1:1:renew', '{}')
     expect(() => clearUserDialogDrafts(null, asStorage(storage))).not.toThrow()
     expect(() => clearUserDialogDrafts(1, null)).not.toThrow()
     expect(storage.length).toBe(1)

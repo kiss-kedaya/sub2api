@@ -1,13 +1,16 @@
 import { reactive, ref } from 'vue'
 import type { DocsLanguage } from '@/data/apiDocs'
 
-const STORAGE_KEY = 'sub2api-docs-sync-tabs-v1'
+const STORAGE_KEY = 'app-docs-sync-tabs-v1'
+const LEGACY_STORAGE_KEY = 'sub2api-docs-sync-tabs-v1'
 const SYNCABLE_HTTP_LANGS = new Set<DocsLanguage>(['curl', 'python', 'node'])
 
 function readStoredPreference(): DocsLanguage | null {
   if (typeof window === 'undefined') return null
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_STORAGE_KEY)
     if (raw && SYNCABLE_HTTP_LANGS.has(raw as DocsLanguage)) {
       return raw as DocsLanguage
     }

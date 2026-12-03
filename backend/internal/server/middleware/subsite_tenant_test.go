@@ -107,7 +107,8 @@ func TestSubsiteTenantMiddleware_SecurityAndBlocking(t *testing.T) {
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_UNAVAILABLE")
+	require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+	require.NotContains(t, w.Body.String(), "SUBSITE")
 
 	req = httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set(SubsiteEdgeSecretHeader, "edge-shared-secret-test-value")

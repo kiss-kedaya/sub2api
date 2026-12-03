@@ -483,7 +483,7 @@ func TestSubsiteOAuth_CallbackCookieMismatchRejectedAll5Handlers(t *testing.T) {
 			c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), sub1Tenant))
 			tc.invoke(c)
 			require.Equal(t, http.StatusFound, w.Code)
-			require.Contains(t, w.Header().Get("Location"), "error=subsite_domain_mismatch")
+			require.Contains(t, w.Header().Get("Location"), "error=oauth_domain_mismatch")
 		})
 		t.Run(tc.name+"_mismatched_cookie", func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -497,7 +497,7 @@ func TestSubsiteOAuth_CallbackCookieMismatchRejectedAll5Handlers(t *testing.T) {
 			c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), sub1Tenant))
 			tc.invoke(c)
 			require.Equal(t, http.StatusFound, w.Code)
-			require.Contains(t, w.Header().Get("Location"), "error=subsite_domain_mismatch")
+			require.Contains(t, w.Header().Get("Location"), "error=oauth_domain_mismatch")
 		})
 	}
 }
@@ -865,15 +865,15 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 		return req.WithContext(service.WithSubsiteTenant(req.Context(), sub1Tenant))
 	}
 
-	// 1. AuthHandler.Login on active subsite
+	// 1. AuthHandler.Login on active subsite returns neutral 401 INVALID_CREDENTIALS
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
 		bytes.NewBufferString(`{"email":"admin@example.test","password":"AdminPass123!"}`)))
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.Login(c)
-	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Equal(t, http.StatusUnauthorized, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_CREDENTIALS")
 
 	// 2. AuthHandler.Login2FA on active subsite AND main-site SubsiteHandoff != nil
 	code, err := totp.GenerateCode(totpSecret, time.Now())
@@ -888,7 +888,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.Login2FA(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	tempTokHandoff, err := totpSvc.CreateLoginSessionForFactors(ctx, adminUser.ID, adminUser.Email, []service.Factor{service.FactorTOTP}, nil)
 	require.NoError(t, err)
@@ -900,7 +900,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.Login2FA(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 3. AuthHandler.Login2FAPasskeyFinish on active subsite AND main-site SubsiteHandoff != nil
 	tempPK, err := totpSvc.CreateLoginSessionForFactors(ctx, adminUser.ID, adminUser.Email, []service.Factor{service.FactorPasskey}, nil)
@@ -919,7 +919,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.Login2FAPasskeyFinish(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 4. AuthHandler.RefreshToken on active subsite
 	mainPair, err := authSvc.GenerateTokenPairForSession(ctx, adminUser, "fam-1", time.Now())
@@ -931,7 +931,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.RefreshToken(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 5. PasskeyHandler.FinishLogin on active subsite
 	pkOpts, pkChallenge, err := discoverablePasskeys.BeginLogin(ctx)
@@ -947,7 +947,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	passkeyHandler.FinishLogin(c)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 6. AuthHandler.IssueSubsiteOAuthTicket rejects admin user
 	w = httptest.NewRecorder()
@@ -958,7 +958,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: adminUser.ID})
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 7. AuthHandler.ExchangeSubsiteOAuthTicket rejects ticket belonging to admin user
 	rawTicket, err := broker.IssueTicket(ctx, adminUser.ID, sub1Tenant.ID, sub1Tenant.Domain, "/dashboard", "github")
@@ -970,7 +970,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.ExchangeSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 8. AuthHandler.OAuthCodeExchange on active subsite rejects admin user
 	oauthCode, err := authSvc.CreateOAuthLoginCode(service.WithSubsiteTenant(ctx, sub1Tenant), adminUser.ID, "github", "/dashboard")
@@ -982,7 +982,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	authHandler.OAuthCodeExchange(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 9. Pending OAuth ExchangePendingOAuthCompletion on active subsite rejects admin user
 	pendH, pendClient := newOAuthPendingFlowTestHandler(t, false)
@@ -1026,7 +1026,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	cEx.Request = reqEx
 	pendH.ExchangePendingOAuthCompletion(cEx)
 	require.Equal(t, http.StatusForbidden, wEx.Code)
-	require.Contains(t, wEx.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, wEx.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 10. emailOAuthCallbackWithProfile on active subsite redirects login_blocked for admin user
 	sub1CookieVal := buildSubsiteOriginCookieValue(sub1Tenant.ID, sub1Tenant.Domain, pendH.oauthBindCookieSecret())
@@ -1045,7 +1045,7 @@ func TestSubsiteSecurity_AdminUserBannedAcrossAllAuthBoundaries(t *testing.T) {
 	})
 	require.Equal(t, http.StatusFound, wCB.Code)
 	frag := parseOAuthRedirectFragment(t, wCB.Header().Get("Location"))
-	require.Equal(t, "ADMIN_SUBSITE_LOGIN_FORBIDDEN", frag.Get("error"))
+	require.Equal(t, "ACCOUNT_LOGIN_FORBIDDEN", frag.Get("error"))
 }
 
 func TestSubsiteOAuth_MainAndCrossSubsiteAccountsForbiddenAcrossAllPaths(t *testing.T) {
@@ -1141,20 +1141,20 @@ func TestSubsiteOAuth_MainAndCrossSubsiteAccountsForbiddenAcrossAllPaths(t *test
 		user       *service.User
 		expectCode string
 	}{
-		{name: "main-site account", user: mainUser, expectCode: "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN"},
-		{name: "cross-subsite account", user: otherSubUser, expectCode: "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN"},
+		{name: "main-site account", user: mainUser, expectCode: "INVALID_CREDENTIALS"},
+		{name: "cross-subsite account", user: otherSubUser, expectCode: "INVALID_CREDENTIALS"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 1. Password login on active subsite 1
+			// 1. Password login on active subsite 1 returns neutral 401 INVALID_CREDENTIALS
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = withSub1(httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
 				bytes.NewBufferString(`{"email":"`+tc.user.Email+`","password":"UserPass123!"}`)))
 			c.Request.Header.Set("Content-Type", "application/json")
 			authHandler.Login(c)
-			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Equal(t, http.StatusUnauthorized, w.Code)
 			require.Contains(t, w.Body.String(), tc.expectCode)
 
 			// 2. Login2FA on active subsite 1 AND via main-site SubsiteHandoff to subsite 1
@@ -2222,7 +2222,7 @@ func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginFor
 		Status: service.StatusActive,
 	}
 
-	// 1. Direct buildTokenPairAuthResponse on active subsite MUST return 403 ADMIN_SUBSITE_LOGIN_FORBIDDEN
+	// 1. Direct buildTokenPairAuthResponse on active subsite MUST return 403 ACCOUNT_LOGIN_FORBIDDEN
 	// and MUST NOT fall back to GenerateToken.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -2235,11 +2235,11 @@ func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginFor
 	require.Empty(t, resp.AccessToken)
 	require.Empty(t, resp.RefreshToken)
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 
 	// 2. End-to-end Login2FA with PendingOAuthBind on active subsite where user is promoted
 	// to RoleAdmin between initial Login2FA check and finalizePendingOAuthBindOn2FAComplete reload:
-	// MUST return 403 ADMIN_SUBSITE_LOGIN_FORBIDDEN and zero tokens.
+	// MUST return 403 ACCOUNT_LOGIN_FORBIDDEN and zero tokens.
 	pendingH, client := newOAuthPendingFlowTestHandler(t, false)
 	t.Cleanup(func() { _ = client.Close() })
 	totpSecret := "JBSWY3DPEHPK3PXP"
@@ -2307,7 +2307,7 @@ func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginFor
 	c2FA.Request = req2FA.WithContext(service.WithSubsiteTenant(ctx, subTenant))
 	pendingH.Login2FA(c2FA)
 	require.Equal(t, http.StatusForbidden, w2FA.Code, w2FA.Body.String())
-	require.Contains(t, w2FA.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w2FA.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 	require.NotContains(t, w2FA.Body.String(), `"access_token"`)
 	require.NotContains(t, w2FA.Body.String(), `"refresh_token"`)
 
@@ -2322,7 +2322,7 @@ func TestAuthHandler_BuildTokenPairAuthResponse_NoFallbackOnAdminSubsiteLoginFor
 		Provider:   "github",
 	})
 	require.Equal(t, http.StatusForbidden, w2.Code, w2.Body.String())
-	require.Contains(t, w2.Body.String(), "ADMIN_SUBSITE_LOGIN_FORBIDDEN")
+	require.Contains(t, w2.Body.String(), "ACCOUNT_LOGIN_FORBIDDEN")
 	require.NotContains(t, w2.Body.String(), `"access_token"`)
 	require.NotContains(t, w2.Body.String(), `"refresh_token"`)
 }

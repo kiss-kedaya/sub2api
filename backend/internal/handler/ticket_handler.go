@@ -66,9 +66,14 @@ func ticketDetailResponse(c *gin.Context, detail *service.TicketDetail, err erro
 		return
 	}
 	if !admin {
-		detail.Ticket.UserEmail = ""
-		detail.Ticket.UserName = ""
-		detail.Requester = nil
+		if detail != nil && detail.Ticket != nil {
+			detail.Ticket.UserEmail = ""
+			detail.Ticket.UserName = ""
+			detail.Ticket.SubsiteID = nil
+		}
+		if detail != nil {
+			detail.Requester = nil
+		}
 	}
 	response.Success(c, detail)
 }
@@ -125,6 +130,7 @@ func (h *TicketHandler) list(c *gin.Context, admin bool) {
 		for i := range items {
 			items[i].UserEmail = ""
 			items[i].UserName = ""
+			items[i].SubsiteID = nil
 		}
 	}
 	response.Paginated(c, items, total, page, size)

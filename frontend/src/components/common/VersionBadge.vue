@@ -351,7 +351,7 @@ const props = defineProps<{
 const authStore = useAuthStore()
 const appStore = useAppStore()
 
-const isSubsite = computed(() => (appStore.subsiteId ?? 0) > 0)
+const isSubsite = computed(() => appStore.isSubsite)
 const canManageSystem = computed(() => !isSubsite.value && authStore.isAdmin && !authStore.isAdminObserver)
 
 const dropdownOpen = ref(false)

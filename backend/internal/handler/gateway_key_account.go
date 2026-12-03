@@ -81,7 +81,7 @@ func (h *GatewayHandler) KeyAccount(c *gin.Context) {
 	defer cancel()
 
 	resp := keyAccountResponse{
-		Object:        "sub2api.account",
+		Object:        keySelfServiceObjectName(c, "account.summary", "sub2api.account"),
 		SchemaVersion: keyInfoSchemaVersion,
 		Timezone:      frame.Loc.String(),
 		ObservedAt:    frame.Now.UTC(),
