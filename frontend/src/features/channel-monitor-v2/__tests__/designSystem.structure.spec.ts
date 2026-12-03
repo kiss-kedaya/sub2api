@@ -2,7 +2,7 @@
  * Structure contracts: channel-monitor-v2 + studio shells must use project
  * design-system utility classes rather than isolated flat RGB skins.
  */
-import { availabilityBadgeClass, availabilityBarClass } from '../monitorFormat'
+import { availabilityBadgeClass, availabilityBarClass, availabilityTextClass } from '../monitorFormat'
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -147,5 +147,21 @@ describe('availabilityBadgeClass', () => {
     expect(availabilityBarClass(50)).toContain('bg-amber-400')
     expect(availabilityBarClass(30)).toContain('bg-red-500')
     expect(availabilityBarClass(29.9)).toContain('bg-gray-950')
+  })
+
+  it('keeps the <30% availability text band clearly distinguishable from neutral text in both light and dark modes', () => {
+    const critical = availabilityTextClass(29.9)
+    expect(critical).toContain('bg-gray-950')
+    expect(critical).toContain('text-white')
+    expect(critical).not.toContain('dark:text-white')
+    expect(critical).toContain('dark:bg-black')
+    expect(critical).toContain('dark:text-rose-400')
+    expect(critical).toContain('dark:ring-rose-500/50')
+    expect(critical).not.toBe(availabilityTextClass(null))
+    expect(critical).not.toBe(availabilityTextClass(40))
+
+    expect(availabilityBadgeClass(29.9)).toContain('dark:bg-black')
+    expect(availabilityBadgeClass(29.9)).toContain('dark:text-rose-300')
+    expect(availabilityBadgeClass(29.9)).toContain('dark:ring-rose-500/50')
   })
 })

@@ -73,7 +73,7 @@ export function availabilityBadgeClass(value: number | null | undefined): string
   if (value == null || !Number.isFinite(value)) {
     return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'
   }
-  if (value < 30) return 'bg-gray-950 text-white dark:bg-black dark:text-white'
+  if (value < 30) return 'bg-gray-950 text-white dark:bg-black dark:text-rose-300 dark:ring-1 dark:ring-rose-500/50'
   if (value < 50) return 'bg-red-600 text-white dark:bg-red-500 dark:text-white'
   if (value < 60) return 'bg-amber-200 text-amber-950 dark:bg-amber-500/80 dark:text-white'
   if (value < 80) return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-500/20 dark:text-yellow-200'
@@ -93,7 +93,9 @@ export function availabilityBarClass(value: number | null | undefined): string {
 
 export function availabilityTextClass(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return 'text-gray-900 dark:text-gray-100'
-  if (value < 30) return 'text-gray-950 dark:text-white'
+  if (value < 30) {
+    return 'inline-flex items-center rounded-md bg-gray-950 px-1.5 leading-7 text-white ring-1 ring-gray-950/15 dark:bg-black dark:text-rose-400 dark:ring-rose-500/50'
+  }
   if (value < 50) return 'text-red-600 dark:text-red-400'
   if (value < 60) return 'text-amber-700 dark:text-amber-300'
   if (value < 80) return 'text-yellow-700 dark:text-yellow-300'
