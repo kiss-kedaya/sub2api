@@ -413,11 +413,17 @@ func newHTTPClient(proxyURL string) (*http.Client, error) {
 	}
 	transport := &http.Transport{
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		DialContext:           urlvalidator.NewSafeDialContext(policy),
 		TLSHandshakeTimeout:   proxyTLSTimeout,
 		ResponseHeaderTimeout: searchDataTimeout,
 	}
 	if proxyURL != "" {
+		// Proxy mode dials the configured proxy endpoint (which may legitimately live
+		// on loopback or a private network); keep URL validation and redirect guards on
+		// the target request without blocking the proxy hop itself.
+		transport.DialContext = (&net.Dialer{
+			Timeout:   proxyDialTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext
 		parsed, err := url.Parse(proxyURL)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy URL %q: %w", proxyURL, err)
@@ -425,6 +431,8 @@ func newHTTPClient(proxyURL string) (*http.Client, error) {
 		if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
 			return nil, fmt.Errorf("configure proxy: %w", err)
 		}
+	} else {
+		transport.DialContext = urlvalidator.NewSafeDialContext(policy)
 	}
 	return &http.Client{
 		Transport:     transport,

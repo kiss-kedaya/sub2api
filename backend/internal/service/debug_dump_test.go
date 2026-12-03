@@ -226,4 +226,9 @@ func TestWriteUpstreamFailureDump_StrictOptInAndFullRedactionAndQuota(t *testing
 	require.True(t, os.IsNotExist(errNew1), "oldest file exceeding quota should be evicted")
 	_, errNew2 := os.Stat(newerFile2)
 	require.NoError(t, errNew2, "newest file within quota should remain")
+
+	// 4. Malformed query string (e.g. unescaped ';') must fail closed instead of leaking credentials.
+	sanitized := sanitizeDumpURL("https://relay.example/v1?key=live-secret-999;safe=ok")
+	require.NotContains(t, sanitized, "live-secret-999")
+	require.Contains(t, sanitized, "redacted=invalid_query")
 }

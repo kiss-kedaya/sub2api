@@ -449,23 +449,33 @@ type restoreSQLScanner struct {
 	restrictKey             string
 
 	// Current top-level statement state (reset at each top-level ';').
-	stmtStarted            bool
-	stmtFirstWord          string
-	parenDepth             int
-	copyPhase              restoreCopyPhase
-	pendingCopyIn          bool
-	stmtMentionsStdStrings bool
-	stmtHasUnicodeIdent    bool
-	stmtTokens             []string
-	stmtTopTokens          []string
-	prevIdentKind          restoreTokenKind
-	prevIdentValue         string
+	stmtStarted                  bool
+	stmtFirstWord                string
+	parenDepth                   int
+	copyPhase                    restoreCopyPhase
+	pendingCopyIn                bool
+	stmtMentionsStdStrings       bool
+	stmtHasUnicodeIdent          bool
+	stmtTokens                   []string
+	stmtTopTokens                []string
+	stmtCreatePrevTop            string
+	stmtCreateHasSecurityDefiner bool
+	stmtCreateBlockedLang        string
+	stmtCreateHasUnsafeBody      error
+	prevIdentKind                restoreTokenKind
+	prevIdentValue               string
+	insideRoutineBody            bool
 
 	// Capturing current quoted literal/identifier when needed for policy checks.
 	captureBuf       strings.Builder
 	capturing        bool
 	captureTruncated bool
 	captureKind      restoreTokenKind
+
+	// Full routine body capture (capped at 1 MiB) for CREATE FUNCTION/PROCEDURE checks.
+	routineBodyBuf      strings.Builder
+	capturingBody       bool
+	routineBodyOverflow bool
 
 	// Tracks top-level set_config(...) first argument to block obfuscated
 	// set_config('standard_conforming_strings', ...) downgrades.
@@ -494,8 +504,15 @@ func (s *restoreSQLScanner) resetStatement() {
 	s.stmtHasUnicodeIdent = false
 	s.stmtTokens = s.stmtTokens[:0]
 	s.stmtTopTokens = s.stmtTopTokens[:0]
+	s.stmtCreatePrevTop = ""
+	s.stmtCreateHasSecurityDefiner = false
+	s.stmtCreateBlockedLang = ""
+	s.stmtCreateHasUnsafeBody = nil
 	s.prevIdentKind = restoreTokOther
 	s.prevIdentValue = ""
+	s.capturingBody = false
+	s.routineBodyOverflow = false
+	s.routineBodyBuf.Reset()
 	s.setConfigState = restoreSetConfigNone
 	s.setConfigParen = 0
 	s.setConfigUnicodeCall = false
@@ -882,11 +899,33 @@ func (s *restoreSQLScanner) scanLine(line string) error {
 	return nil
 }
 
+const maxRestoreRoutineBodyBytes = 1 << 20
+
+func (s *restoreSQLScanner) isCreateRoutine() bool {
+	if s.stmtFirstWord != "create" || len(s.stmtTopTokens) < 2 {
+		return false
+	}
+	idx := 1
+	if idx+1 < len(s.stmtTopTokens) && s.stmtTopTokens[idx] == "or" && s.stmtTopTokens[idx+1] == "replace" {
+		idx += 2
+	}
+	if idx >= len(s.stmtTopTokens) {
+		return false
+	}
+	return s.stmtTopTokens[idx] == "function" || s.stmtTopTokens[idx] == "procedure"
+}
+
 func (s *restoreSQLScanner) startCapture(kind restoreTokenKind) {
 	s.captureBuf.Reset()
 	s.capturing = true
 	s.captureTruncated = false
 	s.captureKind = kind
+	s.capturingBody = false
+	s.routineBodyOverflow = false
+	s.routineBodyBuf.Reset()
+	if (kind == restoreTokPlainString || kind == restoreTokString) && s.isCreateRoutine() && s.parenDepth == 0 {
+		s.capturingBody = true
+	}
 }
 
 func (s *restoreSQLScanner) appendCapture(b byte) {
@@ -894,6 +933,13 @@ func (s *restoreSQLScanner) appendCapture(b byte) {
 		_ = s.captureBuf.WriteByte(b)
 	} else {
 		s.captureTruncated = true
+	}
+	if s.capturingBody {
+		if s.routineBodyBuf.Len() < maxRestoreRoutineBodyBytes {
+			_ = s.routineBodyBuf.WriteByte(b)
+		} else {
+			s.routineBodyOverflow = true
+		}
 	}
 }
 
@@ -904,10 +950,50 @@ func (s *restoreSQLScanner) finishCapturedToken() error {
 	text := strings.ToLower(s.captureBuf.String())
 	kind := s.captureKind
 	truncated := s.captureTruncated
+	capturingBody := s.capturingBody
+	bodyOverflow := s.routineBodyOverflow
+	var body string
+	if capturingBody && !bodyOverflow {
+		body = s.routineBodyBuf.String()
+	}
 	s.capturing = false
 	s.captureTruncated = false
 	s.captureBuf.Reset()
+	s.capturingBody = false
+	s.routineBodyOverflow = false
+	s.routineBodyBuf.Reset()
+	if capturingBody {
+		if bodyOverflow {
+			return errors.New("CREATE FUNCTION/PROCEDURE body exceeds safety limit in backup SQL")
+		}
+		if err := validateRestoreRoutineBody(body); err != nil {
+			s.stmtCreateHasUnsafeBody = err
+		}
+	}
 	return s.onSQLTokenWithTruncated(kind, text, truncated)
+}
+
+// validateRestoreRoutineBody lexes a CREATE FUNCTION/PROCEDURE body using the
+// same SQL scanner to prevent hiding COPY ... PROGRAM, EXECUTE, blocked
+// server-side builtins, or meta-commands inside dollar/single-quoted bodies.
+func validateRestoreRoutineBody(body string) error {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" {
+		return nil
+	}
+	sub := restoreSQLScanner{insideRoutineBody: true}
+	for _, rawLine := range strings.SplitAfter(body, "\n") {
+		if rawLine == "" {
+			continue
+		}
+		if err := sub.scanLine(rawLine); err != nil {
+			return fmt.Errorf("unsafe SQL inside CREATE FUNCTION/PROCEDURE body: %w", err)
+		}
+	}
+	if err := sub.finalize(); err != nil {
+		return fmt.Errorf("unsafe SQL inside CREATE FUNCTION/PROCEDURE body: %w", err)
+	}
+	return nil
 }
 
 func (s *restoreSQLScanner) onStringStart() error {
@@ -954,10 +1040,39 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 			s.stmtTokens = append(s.stmtTokens, value)
 		}
 	}
-	if s.stmtFirstWord == "create" && s.parenDepth == 0 && !truncated &&
+	if s.insideRoutineBody && kind == restoreTokIdent {
+		switch value {
+		case "copy":
+			return errors.New("COPY statement inside function/procedure body is not allowed")
+		case "execute":
+			return errors.New("dynamic EXECUTE inside function/procedure body is not allowed")
+		case "load":
+			return errors.New("LOAD statement inside function/procedure body is not allowed")
+		case "create":
+			return errors.New("nested CREATE inside function/procedure body is not allowed")
+		case "do":
+			return errors.New("nested DO inside function/procedure body is not allowed")
+		}
+	}
+	if s.stmtFirstWord == "create" && s.parenDepth == 0 &&
 		(kind == restoreTokIdent || kind == restoreTokQuotedIdent || kind == restoreTokUnicodeQuotedIdent || kind == restoreTokPlainString) {
-		if len(s.stmtTopTokens) < 64 {
+		if !truncated && len(s.stmtTopTokens) < 64 {
 			s.stmtTopTokens = append(s.stmtTopTokens, value)
+		}
+		// Track routine security/language clauses across the ENTIRE top-level
+		// CREATE statement (never truncated by the 64-token header cap).
+		if s.stmtCreatePrevTop == "security" && !truncated && value == "definer" {
+			s.stmtCreateHasSecurityDefiner = true
+		}
+		if s.stmtCreatePrevTop == "language" {
+			if truncated || (value != "plpgsql" && value != "sql") {
+				s.stmtCreateBlockedLang = value
+			}
+		}
+		if truncated {
+			s.stmtCreatePrevTop = ""
+		} else {
+			s.stmtCreatePrevTop = value
 		}
 	}
 
@@ -1078,6 +1193,17 @@ func (s *restoreSQLScanner) validateStatementEnd() error {
 		}
 		if err := validateRestoreCreateStatement(s.stmtTopTokens); err != nil {
 			return err
+		}
+		if s.isCreateRoutine() {
+			if s.stmtCreateHasSecurityDefiner {
+				return errors.New("SECURITY DEFINER function or procedure in backup SQL is not allowed")
+			}
+			if s.stmtCreateBlockedLang != "" {
+				return fmt.Errorf("CREATE FUNCTION/PROCEDURE with LANGUAGE %s in backup SQL is not allowed", s.stmtCreateBlockedLang)
+			}
+			if s.stmtCreateHasUnsafeBody != nil {
+				return s.stmtCreateHasUnsafeBody
+			}
 		}
 	}
 	if s.stmtHasUnicodeIdent && (s.stmtFirstWord == "set" || s.stmtFirstWord == "alter" || s.stmtFirstWord == "reset") {

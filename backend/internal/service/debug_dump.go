@@ -9,10 +9,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+var debugDumpWriteMu sync.Mutex
 
 // Upstream debug dumps are written when a request to a provider fails, so the
 // exact bytes the gateway sent can be compared with a working client request.
@@ -108,9 +111,11 @@ func WriteUpstreamFailureDump(
 		payload = payload[:cutoff] + suffix
 	}
 
+	debugDumpWriteMu.Lock()
 	pruneDebugDumpDir(dir, stamp, int64(len(payload)))
 	name := fmt.Sprintf("%s_%s.txt", stamp.Format("20060102-150405.000000000"), dumpFileSlug(account, c))
 	_ = os.WriteFile(filepath.Join(dir, name), []byte(payload), 0o640)
+	debugDumpWriteMu.Unlock()
 }
 
 func writeDumpHeaders(b *strings.Builder, req *http.Request) {
@@ -180,7 +185,13 @@ func sanitizeDumpURL(raw string) string {
 		u.User = url.User("***")
 	}
 	if u.RawQuery != "" {
-		q := u.Query()
+		q, parseErr := url.ParseQuery(u.RawQuery)
+		if parseErr != nil {
+			// Fail closed on malformed queries (e.g. unescaped ';') so query credentials
+			// cannot survive sanitization intact.
+			u.RawQuery = "redacted=invalid_query"
+			return u.String()
+		}
 		changed := false
 		for k := range q {
 			switch strings.ToLower(strings.TrimSpace(k)) {

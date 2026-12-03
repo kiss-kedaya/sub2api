@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -488,4 +489,81 @@ func TestTailBufferBoundsMassiveOutput(t *testing.T) {
 		require.Equal(t, len(chunk), n)
 	}
 	require.LessOrEqual(t, len(tb.buf), pgRestoreOutputMaxBytes)
+}
+
+func TestRestoreSQLScanner_RoutinePolicyBeyond64TokensAndBodyScan(t *testing.T) {
+	// 1. Over 64 top-level tokens before SECURITY DEFINER must still be rejected.
+	schemas := make([]string, 0, 70)
+	for i := range 70 {
+		schemas = append(schemas, fmt.Sprintf("s%d", i))
+	}
+	longSecDef := fmt.Sprintf(
+		"CREATE FUNCTION public.long_probe() RETURNS void SET search_path TO pg_catalog, %s LANGUAGE sql SECURITY DEFINER AS $$ SELECT 1; $$;",
+		strings.Join(schemas, ", "),
+	)
+	var sc restoreSQLScanner
+	err := sc.scanLine(longSecDef + "\n")
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "SECURITY DEFINER")
+
+	// 2. Over 64 top-level tokens before non-allowlisted LANGUAGE must still be rejected.
+	longLangC := fmt.Sprintf(
+		"CREATE FUNCTION public.long_lang() RETURNS void SET search_path TO pg_catalog, %s LANGUAGE c AS $$ x $$;",
+		strings.Join(schemas, ", "),
+	)
+	sc = restoreSQLScanner{}
+	err = sc.scanLine(longLangC + "\n")
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "LANGUAGE c")
+
+	// 3. Dollar-quoted PL/pgSQL body with COPY ... TO PROGRAM must be rejected.
+	copyInBody := "CREATE FUNCTION public.restore_probe() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  COPY (SELECT 1) TO PROGRAM 'id';\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(copyInBody, "\n") {
+		if ln == "" {
+			continue
+		}
+		if err = sc.scanLine(ln); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "COPY")
+
+	// 4. Dollar-quoted body invoking blocked builtin or dynamic EXECUTE must be rejected.
+	execInBody := "CREATE FUNCTION public.exec_probe() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\n  EXECUTE 'SELECT 1';\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(execInBody, "\n") {
+		if ln == "" {
+			continue
+		}
+		if err = sc.scanLine(ln); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = sc.finalize()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "EXECUTE")
+
+	// 5. Legitimate pg_dump PL/pgSQL trigger function must still be accepted.
+	safeTrigger := "CREATE OR REPLACE FUNCTION public.prevent_team_subsite_reassignment() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  IF OLD.subsite_id IS DISTINCT FROM NEW.subsite_id THEN\n    RAISE EXCEPTION 'immutable';\n  END IF;\n  RETURN NEW;\nEND;\n$$;\n"
+	sc = restoreSQLScanner{}
+	for _, ln := range strings.SplitAfter(safeTrigger, "\n") {
+		if ln == "" {
+			continue
+		}
+		require.NoError(t, sc.scanLine(ln))
+	}
+	require.NoError(t, sc.finalize())
 }

@@ -4,7 +4,24 @@ import (
 	"bufio"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
 )
+
+// sseActivityReader updates lastReadAt whenever bytes arrive from the upstream
+// body, before any frame-buffering wrapper can hold partial SSE frames.
+type sseActivityReader struct {
+	r          io.Reader
+	lastReadAt *int64
+}
+
+func (a *sseActivityReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 && a.lastReadAt != nil {
+		atomic.StoreInt64(a.lastReadAt, time.Now().UnixNano())
+	}
+	return n, err
+}
 
 const sseScannerBuf64KSize = 64 * 1024
 

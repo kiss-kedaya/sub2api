@@ -257,13 +257,29 @@ const (
 	proxyTLSHandshakeTimeout = 5 * time.Second
 	// clientTimeout 整体请求超时（含连接、发送、等待响应、读取 body）
 	clientTimeout = 10 * time.Second
+	// directIdleConnTimeout 直连连接池空闲连接存活上限
+	directIdleConnTimeout = 90 * time.Second
 )
 
-func NewClient(proxyURL string) (*Client, error) {
-	policy := urlvalidator.OutboundPolicy{
+var (
+	sharedDirectPolicy = urlvalidator.OutboundPolicy{
 		AllowPrivate:      false,
 		AllowInsecureHTTP: false,
 	}
+	sharedDirectTransport = &http.Transport{
+		Proxy:               nil,
+		DialContext:         urlvalidator.NewSafeDialContext(sharedDirectPolicy),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     directIdleConnTimeout,
+		TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+)
+
+func NewClient(proxyURL string) (*Client, error) {
+	policy := sharedDirectPolicy
 	client := &http.Client{
 		Timeout:       clientTimeout,
 		CheckRedirect: urlvalidator.NewRedirectGuard(policy),
@@ -278,6 +294,8 @@ func NewClient(proxyURL string) (*Client, error) {
 			DialContext: (&net.Dialer{
 				Timeout: proxyDialTimeout,
 			}).DialContext,
+			MaxIdleConns:        16,
+			IdleConnTimeout:     directIdleConnTimeout,
 			TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
 		}
 		if err := proxyutil.ConfigureTransportProxy(transport, parsed); err != nil {
@@ -285,13 +303,7 @@ func NewClient(proxyURL string) (*Client, error) {
 		}
 		client.Transport = transport
 	} else {
-		client.Transport = &http.Transport{
-			Proxy:               nil,
-			DialContext:         urlvalidator.NewSafeDialContext(policy),
-			ForceAttemptHTTP2:   true,
-			TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
-			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-		}
+		client.Transport = sharedDirectTransport
 	}
 	return &Client{
 		httpClient: client,
