@@ -1477,7 +1477,7 @@ export function createMockApi(now = new Date()) {
             blocked_keywords: [],
             keyword_blocking_mode: 'keyword_and_api',
             model_filter: { type: 'all', models: [] },
-            cyber_policy_exclude_from_ban_count: false,
+            cyber_policy_exclude_from_ban_count: true,
           }
           return cfg
         }
@@ -1487,6 +1487,7 @@ export function createMockApi(now = new Date()) {
             enabled: false,
             risk_control_enabled: true,
             mode: 'off',
+            keyword_blocking_mode: 'keyword_and_api',
             worker_count: 4,
             max_workers: 8,
             active_workers: 0,

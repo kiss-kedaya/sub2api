@@ -12,7 +12,9 @@ func (s *ContentModerationService) SetSecurityPenalties(penalties *SecurityPenal
 }
 
 func (s *ContentModerationService) recordSecurityPenaltyFromModeration(ctx context.Context, log *ContentModerationLog) {
-	if s == nil || s.securityPenalties == nil || log == nil || !log.Flagged || log.UserID == nil || log.RequestID == "" || log.Action == ContentModerationActionCyberPolicy {
+	if s == nil || s.securityPenalties == nil || log == nil || !log.Flagged || log.UserID == nil || log.RequestID == "" ||
+		log.Action == ContentModerationActionCyberPolicy || log.Action == ContentModerationActionHashBlock ||
+		log.Mode == ContentModerationModeObserve || log.Mode == ContentModerationModeOff {
 		return
 	}
 	keyID := int64(0)

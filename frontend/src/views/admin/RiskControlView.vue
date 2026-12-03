@@ -19,7 +19,7 @@
             {{ t('admin.riskControl.activeEngine', { engine: engineLabel(status?.engine ?? savedEngine) }) }}
           </p>
           <UAlert
-            v-if="status?.enabled && status.risk_control_enabled && status.mode !== 'off' && status.pre_block_api_key_available_count === 0"
+            v-if="status?.enabled && status.risk_control_enabled && status.mode !== 'off' && activeKeywordBlockingMode !== 'keyword_only' && status.pre_block_api_key_available_count === 0"
             role="status"
             color="warning"
             variant="subtle"
@@ -283,7 +283,12 @@
               <div class="whitespace-nowrap">
                 <p>{{ row.original.highest_category || '-' }}</p>
                 <p class="text-xs tabular-nums text-dimmed">{{ percent(row.original.highest_score) }}</p>
-                <p v-if="row.original.matched_keyword" class="mt-0.5 text-xs font-medium text-error" :title="t('admin.riskControl.matchedKeyword') + ': ' + row.original.matched_keyword">
+                <p
+                  v-if="row.original.matched_keyword"
+                  class="mt-0.5 text-xs font-medium"
+                  :class="row.original.action === 'keyword_block' ? 'text-error' : 'text-warning'"
+                  :title="t('admin.riskControl.matchedKeyword') + ': ' + row.original.matched_keyword"
+                >
                   {{ t('admin.riskControl.matchedKeyword') }}: {{ row.original.matched_keyword }}
                 </p>
               </div>
@@ -757,6 +762,15 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'response'" class="flex flex-col gap-6">
+            <UAlert
+              v-if="responseModeNotice"
+              data-test="response-mode-notice"
+              :color="responseModeNotice.color"
+              variant="subtle"
+              :icon="responseModeNotice.icon"
+              :title="responseModeNotice.title"
+              :description="responseModeNotice.description"
+            />
             <UPageCard variant="subtle">
               <UFormField :label="t('admin.riskControl.blockStatus')" :class="fieldRowClass" :ui="fieldControlUi">
                 <UInput v-model.number="configForm.block_status" type="number" min="400" max="599" class="w-full" />
@@ -916,7 +930,7 @@
                 <span v-for="(setting, category) in inputDetailRow.engine_meta.category_settings" :key="category" class="mr-2">{{ category }}={{ setting.enabled ? t('common.enabled') : t('common.disabled') }}</span>
               </span>
             </template>
-            <template v-else>{{ ['cyber_policy', 'keyword_block', 'hash_block'].includes(inputDetailRow.action) ? '-' : t('admin.riskControl.legacyAuditSource') }}</template>
+            <template v-else>{{ fallbackAuditSource(inputDetailRow) }}</template>
           </div>
 
           <dl class="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -937,8 +951,8 @@
               <dd class="mt-1 truncate text-sm font-medium text-highlighted">{{ inputDetailRow.highest_category || '-' }} / {{ percent(inputDetailRow.highest_score) }}</dd>
             </div>
             <div v-if="inputDetailRow.matched_keyword" class="min-w-0">
-              <dt class="text-xs text-error">{{ t('admin.riskControl.matchedKeyword') }}</dt>
-              <dd class="mt-1 truncate text-sm font-medium text-error" :title="inputDetailRow.matched_keyword">{{ inputDetailRow.matched_keyword }}</dd>
+              <dt class="text-xs" :class="inputDetailRow.action === 'keyword_block' ? 'text-error' : 'text-warning'">{{ t('admin.riskControl.matchedKeyword') }}</dt>
+              <dd class="mt-1 truncate text-sm font-medium" :class="inputDetailRow.action === 'keyword_block' ? 'text-error' : 'text-warning'" :title="inputDetailRow.matched_keyword">{{ inputDetailRow.matched_keyword }}</dd>
             </div>
           </dl>
 
@@ -1114,7 +1128,7 @@ const configForm = reactive({
   block_message: defaultBlockMessage(),
   email_on_hit: true,
   auto_ban_enabled: true,
-  cyber_policy_exclude_from_ban_count: false,
+  cyber_policy_exclude_from_ban_count: true,
   ban_threshold: 10,
   violation_window_hours: 720,
   hit_retention_days: 180,
@@ -1209,23 +1223,30 @@ const modeOptions = computed<SelectOption[]>(() => [
   { value: 'off', label: t('admin.riskControl.modeOff'), icon: 'i-lucide-circle-slash' },
 ])
 
-const keywordBlockingModeOptions = computed<Array<{ value: KeywordBlockingMode; label: string; description: string }>>(() => [
-  {
-    value: 'keyword_and_api',
-    label: t('admin.riskControl.keywordModeKeywordAndApi'),
-    description: t('admin.riskControl.keywordModeKeywordAndApiDesc'),
-  },
-  {
-    value: 'keyword_only',
-    label: t('admin.riskControl.keywordModeKeywordOnly'),
-    description: t('admin.riskControl.keywordModeKeywordOnlyDesc'),
-  },
-  {
-    value: 'api_only',
-    label: t('admin.riskControl.keywordModeApiOnly'),
-    description: t('admin.riskControl.keywordModeApiOnlyDesc'),
-  },
-])
+const keywordBlockingModeOptions = computed<Array<{ value: KeywordBlockingMode; label: string; description: string }>>(() => {
+  const isObserve = configForm.mode === 'observe'
+  return [
+    {
+      value: 'keyword_and_api',
+      label: t('admin.riskControl.keywordModeKeywordAndApi'),
+      description: isObserve
+        ? t('admin.riskControl.keywordModeKeywordAndApiObserveDesc')
+        : t('admin.riskControl.keywordModeKeywordAndApiDesc'),
+    },
+    {
+      value: 'keyword_only',
+      label: t('admin.riskControl.keywordModeKeywordOnly'),
+      description: isObserve
+        ? t('admin.riskControl.keywordModeKeywordOnlyObserveDesc')
+        : t('admin.riskControl.keywordModeKeywordOnlyDesc'),
+    },
+    {
+      value: 'api_only',
+      label: t('admin.riskControl.keywordModeApiOnly'),
+      description: t('admin.riskControl.keywordModeApiOnlyDesc'),
+    },
+  ]
+})
 
 const modelFilterOptions = computed<Array<{ value: ContentModerationModelFilterType; label: string; description: string }>>(() => [
   {
@@ -1254,11 +1275,19 @@ type KeywordNoticeView = {
 
 const keywordNoticeTones = {
   info: { icon: 'i-lucide-info', color: 'neutral' as BadgeColor },
+  observe: { icon: 'i-lucide-eye', color: 'info' as BadgeColor },
   warning: { icon: 'i-lucide-triangle-alert', color: 'warning' as BadgeColor },
 }
 
 const keywordNotice = computed<KeywordNoticeView>(() => {
   const strategy = configForm.keyword_blocking_mode
+  if (configForm.mode === 'off') {
+    return {
+      ...keywordNoticeTones.warning,
+      title: t('admin.riskControl.blockedKeywordsModeWarning', { mode: modeLabel(configForm.mode) }),
+      description: t('admin.riskControl.blockedKeywordsDescription'),
+    }
+  }
   if (strategy === 'api_only') {
     return {
       ...keywordNoticeTones.info,
@@ -1266,11 +1295,18 @@ const keywordNotice = computed<KeywordNoticeView>(() => {
       description: t('admin.riskControl.keywordModeApiOnlyDesc'),
     }
   }
-  if (configForm.mode !== 'pre_block') {
+  if (configForm.mode === 'observe') {
+    if (strategy === 'keyword_only') {
+      return {
+        ...keywordNoticeTones.observe,
+        title: t('admin.riskControl.keywordModeKeywordOnlyObserveNotice'),
+        description: t('admin.riskControl.keywordModeKeywordOnlyObserveDesc'),
+      }
+    }
     return {
-      ...keywordNoticeTones.warning,
-      title: t('admin.riskControl.blockedKeywordsModeWarning', { mode: modeLabel(configForm.mode) }),
-      description: t('admin.riskControl.blockedKeywordsDescription'),
+      ...keywordNoticeTones.observe,
+      title: t('admin.riskControl.keywordModeKeywordAndApiObserveNotice'),
+      description: t('admin.riskControl.keywordModeKeywordAndApiObserveDesc'),
     }
   }
   if (strategy === 'keyword_only') {
@@ -1285,6 +1321,24 @@ const keywordNotice = computed<KeywordNoticeView>(() => {
     title: t('admin.riskControl.blockedKeywordsPreBlockHint'),
     description: t('admin.riskControl.blockedKeywordsDescription'),
   }
+})
+
+const responseModeNotice = computed<KeywordNoticeView | null>(() => {
+  if (!configForm.enabled || configForm.mode === 'off') {
+    return {
+      ...keywordNoticeTones.warning,
+      title: t('admin.riskControl.responseInactiveNoticeTitle'),
+      description: t('admin.riskControl.responseInactiveNoticeDesc'),
+    }
+  }
+  if (configForm.mode === 'observe') {
+    return {
+      ...keywordNoticeTones.observe,
+      title: t('admin.riskControl.responseObserveNoticeTitle'),
+      description: t('admin.riskControl.responseObserveNoticeDesc'),
+    }
+  }
+  return null
 })
 
 const resultOptions = computed<SelectOption[]>(() => [
@@ -1429,7 +1483,9 @@ const overviewItems = computed<OverviewItem[]>(() => [
     key: 'status',
     label: t('admin.riskControl.overview.status'),
     value: configForm.enabled ? t('admin.riskControl.overview.enabled') : t('admin.riskControl.overview.disabled'),
-    meta: modeLabel(configForm.mode),
+    meta: runtimeMode.value === 'off'
+      ? modeLabel(runtimeMode.value)
+      : `${modeLabel(runtimeMode.value)} · ${keywordBlockingModeLabel(activeKeywordBlockingMode.value)}`,
     icon: 'i-lucide-shield',
     badge: runtimeBadgeText.value,
     badgeColor: runtimeBadgeColor.value,
@@ -1491,6 +1547,10 @@ const queueUsagePercent = computed(() => `${Math.min(100, Math.max(0, status.val
 const queueUsageValue = computed(() => Math.min(100, Math.max(0, status.value?.queue_usage_percent ?? 0)))
 
 const runtimeMode = computed<ModerationMode>(() => status.value?.mode ?? configForm.mode)
+
+const activeKeywordBlockingMode = computed<KeywordBlockingMode>(() => (
+  normalizeKeywordBlockingMode(status.value?.keyword_blocking_mode ?? configForm.keyword_blocking_mode)
+))
 
 const showPreBlockRuntimeCard = computed(() => runtimeMode.value === 'pre_block')
 
@@ -1725,7 +1785,7 @@ function applyConfig(config: ContentModerationConfig) {
   configForm.block_message = config.block_message || defaultBlockMessage()
   configForm.email_on_hit = config.email_on_hit ?? true
   configForm.auto_ban_enabled = config.auto_ban_enabled ?? true
-  configForm.cyber_policy_exclude_from_ban_count = config.cyber_policy_exclude_from_ban_count ?? false
+  configForm.cyber_policy_exclude_from_ban_count = config.cyber_policy_exclude_from_ban_count ?? true
   configForm.ban_threshold = config.ban_threshold || 10
   configForm.violation_window_hours = config.violation_window_hours || 720
   configForm.hit_retention_days = config.hit_retention_days || 180
@@ -2161,6 +2221,11 @@ function modeLabel(mode: ModerationMode): string {
   return found?.label ?? mode
 }
 
+function keywordBlockingModeLabel(strategy: KeywordBlockingMode): string {
+  const found = keywordBlockingModeOptions.value.find((option) => option.value === strategy)
+  return found?.label ?? strategy
+}
+
 function modeDescription(mode: ModerationMode): string {
   const descriptions: Record<ModerationMode, string> = {
     pre_block: t('admin.riskControl.modePreBlockDesc'),
@@ -2170,17 +2235,36 @@ function modeDescription(mode: ModerationMode): string {
   return descriptions[mode] ?? ''
 }
 
+function isKeywordObserveRow(row: ContentModerationLog): boolean {
+  return Boolean(row.flagged && row.action !== 'keyword_block' && (row.matched_keyword || row.highest_category === 'keyword'))
+}
+
+function fallbackAuditSource(row: ContentModerationLog): string {
+  if (row.action === 'keyword_block' || isKeywordObserveRow(row)) {
+    return t('admin.riskControl.localKeywordSource')
+  }
+  if (row.action === 'hash_block') {
+    return t('admin.riskControl.localHashSource')
+  }
+  if (row.action === 'cyber_policy') {
+    return '-'
+  }
+  return t('admin.riskControl.legacyAuditSource')
+}
+
 function resultLabel(row: ContentModerationLog): string {
   if (row.action === 'cyber_policy') return t('admin.riskControl.action.cyberPolicy')
   if (row.action === 'keyword_block') return t('admin.riskControl.action.keywordBlock')
+  if (row.action === 'hash_block') return t('admin.riskControl.action.hashBlock')
   if (row.action === 'block') return t('admin.riskControl.action.block')
   if (row.action === 'error' || row.error) return t('admin.riskControl.action.error')
+  if (isKeywordObserveRow(row)) return t('admin.riskControl.action.keywordObserve')
   if (row.flagged) return t('admin.riskControl.result.hit')
   return t('admin.riskControl.result.pass')
 }
 
 function resultBadgeColor(row: ContentModerationLog): BadgeColor {
-  if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'cyber_policy') return 'error'
+  if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'hash_block' || row.action === 'cyber_policy') return 'error'
   if (row.action === 'error' || row.error) return 'neutral'
   if (row.flagged) return 'warning'
   return 'success'
