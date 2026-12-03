@@ -122,6 +122,70 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NoError(t, err)
 		require.False(t, covered, "tenant-scoped UserSubsiteID request must bypass rollups")
 		require.Nil(t, stats)
+
+		trend, trendCovered, err := repo.GetUsageTrendWithRollups(context.Background(), rollupStart, rollupEnd, "day", subsiteFilters)
+		require.NoError(t, err)
+		require.False(t, trendCovered, "tenant-scoped UserSubsiteID trend request must bypass rollups")
+		require.Nil(t, trend)
+
+		models, modelsCovered, err := repo.GetModelStatsWithRollups(context.Background(), rollupStart, rollupEnd, subsiteFilters, usagestats.ModelSourceRequested)
+		require.NoError(t, err)
+		require.False(t, modelsCovered, "tenant-scoped UserSubsiteID model-stats request must bypass rollups")
+		require.Nil(t, models)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("GetUsageTrendWithUsageFilters and GetModelStatsWithUsageFiltersBySource enforce UserSubsiteID, omit account_cost, and charge gateOwner", func(t *testing.T) {
+		db, mock, captured := newCapturingSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+
+		subFilters := usagestats.UsageLogFilters{
+			UserSubsiteID:   77,
+			StartTime:       &start,
+			EndTime:         &end,
+			OmitAccountCost: true,
+		}
+		trendKey := usageStatsCacheKey{
+			Query:   "usage_trend_usage_filters",
+			Start:   start.UTC().Format(time.RFC3339Nano),
+			End:     end.UTC().Format(time.RFC3339Nano),
+			Extra:   "day",
+			Filters: usageFiltersFingerprintOf(subFilters),
+		}
+		modelKey := usageStatsCacheKey{
+			Query:       "model_stats_usage_filters",
+			ModelSource: usagestats.ModelSourceRequested,
+			Start:       start.UTC().Format(time.RFC3339Nano),
+			End:         end.UTC().Format(time.RFC3339Nano),
+			Filters:     usageFiltersFingerprintOf(subFilters),
+		}
+		require.Equal(t, "s77", trendKey.gateOwner())
+		require.Equal(t, "s77", modelKey.gateOwner())
+
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
+			"date", "requests", "input_tokens", "output_tokens",
+			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost",
+		}).AddRow("2026-11-20", int64(3), int64(300), int64(120), int64(0), int64(0), int64(420), 0.12, 0.18))
+
+		points, err := repo.GetUsageTrendWithUsageFilters(context.Background(), start, end, "day", subFilters)
+		require.NoError(t, err)
+		require.Len(t, points, 1)
+		require.Equal(t, "2026-11-20", points[0].Date)
+		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $3)")
+		require.NotContains(t, captured.last(), "usage_dashboard_daily")
+
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
+			"model", "requests", "input_tokens", "output_tokens",
+			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost", "account_cost",
+		}).AddRow("claude-sonnet-4-6", int64(3), int64(300), int64(120), int64(0), int64(0), int64(420), 0.12, 0.18, 0.0))
+
+		modelStats, err := repo.GetModelStatsWithUsageFiltersBySource(context.Background(), start, end, subFilters, usagestats.ModelSourceRequested)
+		require.NoError(t, err)
+		require.Len(t, modelStats, 1)
+		require.Equal(t, "claude-sonnet-4-6", modelStats[0].Model)
+		require.Zero(t, modelStats[0].AccountCost)
+		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $3)")
+		require.Contains(t, captured.last(), "0::double precision as account_cost")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

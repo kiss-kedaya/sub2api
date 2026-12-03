@@ -115,8 +115,11 @@ function mountPanel() {
                   @change="$emit('update:selectedKeys', ($event.target.checked ? [...(selectedKeys || []), row.id] : (selectedKeys || []).filter((id) => id !== row.id)))"
                 />
                 <slot name="cell-name" :row="row" />
+                <slot name="cell-concurrency" :row="row" />
                 <slot name="cell-rate_multiplier" :row="row" />
                 <slot name="cell-upstream_billing" :row="row" />
+                <slot name="cell-groups" :row="row" />
+                <slot name="cell-status" :row="row" />
                 <slot name="cell-actions" :row="row" />
               </div>
             </div>
@@ -145,6 +148,21 @@ function mountPanel() {
           props: ['account', 'now', 'probing', 'globalProbeEnabled'],
           emits: ['probe'],
           template: '<button type="button" :data-testid="\'probe-billing-\' + account.id" :data-synced-rate="String(account?.extra?.upstream_billing_probe?.synced_rate_multiplier ?? \'\')" @click="$emit(\'probe\')">probe</button>',
+        },
+        AccountCapacityCell: {
+          name: 'AccountCapacityCell',
+          props: ['account'],
+          template: '<span :data-testid="\'account-capacity-cell-\' + account.id">{{ account.concurrency }}</span>',
+        },
+        AccountGroupsCell: {
+          name: 'AccountGroupsCell',
+          props: ['groups', 'maxDisplay'],
+          template: '<span data-testid="account-groups-cell">{{ (groups || []).map((g) => g.name).join(",") }}</span>',
+        },
+        AccountStatusIndicator: {
+          name: 'AccountStatusIndicator',
+          props: ['account'],
+          template: '<span :data-testid="\'account-status-indicator-\' + account.id">{{ account.status }}</span>',
         },
         ModelWhitelistSelector: {
           name: 'ModelWhitelistSelector',
@@ -1131,6 +1149,27 @@ describe('SubsiteSelfOperatedPanel', () => {
     await wrapper.get('[data-testid="group-modal-goto-channels-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="subsite-channels-panel-stub"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('reuses main-site AccountCapacityCell, AccountGroupsCell, and AccountStatusIndicator while omitting main-site-only columns', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+
+    const table = wrapper.findComponent({ name: 'DataTable' })
+    const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
+    expect(columnKeys).not.toContain('proxy')
+    expect(columnKeys).not.toContain('account_stats_cost')
+    expect(columnKeys).not.toContain('today_stats')
+
+    expect(wrapper.get('[data-testid="account-capacity-cell-9101"]').text()).toBe('10')
+    expect(wrapper.get('[data-testid="self-operated-account-priority-9101"]').text()).toContain('P50')
+    expect(wrapper.get('[data-testid="account-status-indicator-9101"]').text()).toBe('active')
+    expect(wrapper.get('[data-testid="account-groups-cell"]').text()).toContain('Self Claude')
     wrapper.unmount()
   })
 })

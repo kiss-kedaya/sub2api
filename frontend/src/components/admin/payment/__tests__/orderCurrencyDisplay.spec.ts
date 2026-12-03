@@ -150,4 +150,52 @@ describe('admin order currency display', () => {
     expect(text).toContain('¥108.00')
     expect(text).toContain('$100.00')
   })
+
+  it('supports subsite mode with subsite_commission_reversed column, copy button, and hidden cancel/retry buttons', async () => {
+    const SubsiteDataTableStub = {
+      props: ['columns', 'data'],
+      template: `
+        <div>
+          <div data-testid="col-keys">{{ (columns || []).map((c) => c.key).join(',') }}</div>
+          <div v-for="row in data" :key="row.id">
+            <slot name="cell-id" :value="row.id" :row="row" />
+            <slot name="cell-subsite_commission_reversed" :row="row" />
+            <slot name="cell-actions" :row="row" />
+          </div>
+        </div>
+      `,
+    }
+
+    const wrapper = mount(AdminOrderTable, {
+      props: {
+        mode: 'subsite',
+        orders: [
+          { ...orderFactory({ id: 51, status: 'PENDING' }), subsite_commission_reversed: 0 },
+          { ...orderFactory({ id: 52, status: 'FAILED' }), subsite_commission_reversed: 3.25 },
+        ],
+        loading: false,
+        page: 1,
+        pageSize: 20,
+        total: 2,
+      },
+      global: {
+        stubs: {
+          DataTable: SubsiteDataTableStub,
+          Icon: true,
+          Pagination: true,
+          Select: true,
+          SearchInput: true,
+          OrderStatusBadge: true,
+        },
+      },
+    })
+
+    expect(wrapper.get('[data-testid="col-keys"]').text()).toContain('subsite_commission_reversed')
+    expect(wrapper.get('[data-testid="order-commission-reversed-52"]').text()).toContain('$3.25')
+    expect(wrapper.text()).not.toContain('payment.orders.cancel')
+    expect(wrapper.text()).not.toContain('payment.admin.retry')
+
+    await wrapper.get('[data-testid="copy-order-id-52"]').trigger('click')
+    expect(wrapper.emitted('copy')).toEqual([['52']])
+  })
 })

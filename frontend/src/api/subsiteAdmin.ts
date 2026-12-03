@@ -23,7 +23,9 @@ import type { TicketAttachment } from './tickets'
 import type {
   AdminUsageLog,
   ClaudeModel,
+  ModelStat,
   PaginatedResponse,
+  TrendDataPoint,
   UpstreamBillingProbeResult,
   UpstreamBillingProbeSnapshot,
   UpstreamBillingRatesResponse,
@@ -1797,6 +1799,44 @@ export async function getUsageStats(
   return data
 }
 
+export interface SubsiteUsageChartParams extends SubsiteUsageQueryParams {
+  granularity?: 'day' | 'hour'
+  timezone?: string
+}
+
+export interface SubsiteUsageTrendResponse {
+  trend: TrendDataPoint[]
+  start_date: string
+  end_date: string
+  granularity: 'day' | 'hour'
+}
+
+export interface SubsiteUsageModelsResponse {
+  models: ModelStat[]
+  start_date: string
+  end_date: string
+}
+
+export async function getUsageTrend(
+  params: SubsiteUsageChartParams,
+): Promise<SubsiteUsageTrendResponse> {
+  const { data } = await apiClient.get<SubsiteUsageTrendResponse>(
+    '/subsite-admin/usage/dashboard/trend',
+    { params },
+  )
+  return data
+}
+
+export async function getUsageModels(
+  params: SubsiteUsageChartParams,
+): Promise<SubsiteUsageModelsResponse> {
+  const { data } = await apiClient.get<SubsiteUsageModelsResponse>(
+    '/subsite-admin/usage/dashboard/models',
+    { params },
+  )
+  return data
+}
+
 export async function exportUsageCsv(params: SubsiteUsageQueryParams): Promise<Blob> {
   const { data } = await apiClient.get<Blob>('/subsite-admin/usage/export', {
     params,
@@ -2157,6 +2197,8 @@ export const subsiteAdminAPI = {
   batchUpdateTickets,
   listUsage,
   getUsageStats,
+  getUsageTrend,
+  getUsageModels,
   exportUsageCsv,
   searchUsageUsers,
   searchUsageApiKeys,

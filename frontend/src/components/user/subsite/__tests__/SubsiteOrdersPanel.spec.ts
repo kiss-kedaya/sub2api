@@ -4,6 +4,7 @@ import SubsiteOrdersPanel from '../SubsiteOrdersPanel.vue'
 
 const {
   apiMock,
+  saveAsMock,
   showSuccessMock,
   showErrorMock,
   showInfoMock,
@@ -15,10 +16,15 @@ const {
     requestOrderRefund: vi.fn(),
     getUser: vi.fn(),
   },
+  saveAsMock: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   showInfoMock: vi.fn(),
   copyToClipboardMock: vi.fn(),
+}))
+
+vi.mock('file-saver', () => ({
+  saveAs: (...args: unknown[]) => saveAsMock(...args),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -190,6 +196,7 @@ function mountPanel(readOnly = false) {
                 <slot name="cell-out_trade_no" :row="row" />
                 <slot name="cell-user" :row="row" />
                 <slot name="cell-amount" :row="row" />
+                <slot name="cell-subsite_commission_reversed" :row="row" />
                 <slot name="cell-pay_amount" :row="row" />
                 <slot name="cell-payment_type" :row="row" />
                 <slot name="cell-status" :row="row" />
@@ -567,6 +574,63 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     // Operator-edited $5 must be preserved while max refundable updates to $12
     expect((amountInput.element as HTMLInputElement).value).toBe('5')
     expect(wrapper.get('[data-testid="subsite-refund-request-dialog"]').text()).toContain('$12.00')
+    wrapper.unmount()
+  })
+
+  it('reuses AdminOrderTable in subsite mode with commission_reversed column, copy button, no cancel/retry, and formula-safe CSV export', async () => {
+    apiMock.listOrders.mockResolvedValueOnce({
+      items: [
+        {
+          ...sampleOrders[2],
+          out_trade_no: '=CMD("calc")',
+          user_email: '+evil@example.test',
+        },
+        {
+          ...sampleOrders[0],
+          id: 706,
+          status: 'PENDING',
+        },
+        {
+          ...sampleOrders[0],
+          id: 707,
+          status: 'FAILED',
+        },
+      ],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Shows subsite_commission_reversed cell and copy button
+    expect(wrapper.get('[data-testid="order-commission-reversed-703"]').text()).toContain('$1.60')
+    await wrapper.get('[data-testid="copy-order-id-703"]').trigger('click')
+    expect(copyToClipboardMock).toHaveBeenCalledWith('703')
+
+    // Never renders main-site cancel or retry buttons on PENDING / FAILED rows
+    expect(wrapper.text()).not.toContain('payment.orders.cancel')
+    expect(wrapper.text()).not.toContain('payment.admin.retry')
+
+    // CSV export neutralizes spreadsheet formula injection
+    await wrapper.get('[data-testid="subsite-orders-export-csv"]').trigger('click')
+    await flushPromises()
+    expect(saveAsMock).toHaveBeenCalledTimes(1)
+    const [blob, filename] = saveAsMock.mock.calls[0] as [Blob, string]
+    expect(filename).toMatch(/^subsite_orders_.*\.csv$/)
+    const csvText = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result || ''))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(blob)
+    })
+    expect(csvText).toContain("'=CMD(")
+    expect(csvText).toContain("'+evil@example.test")
+    expect(csvText).toContain('subsite_commission_reversed_usd')
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.finance.ordersExportSuccess')
     wrapper.unmount()
   })
 })

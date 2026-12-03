@@ -116,6 +116,8 @@ const {
     batchUpdateAnnouncements: vi.fn(),
     listUsage: vi.fn(),
     getUsageStats: vi.fn(),
+    getUsageTrend: vi.fn(),
+    getUsageModels: vi.fn(),
     exportUsageCsv: vi.fn(),
     searchUsageUsers: vi.fn(),
     searchUsageApiKeys: vi.fn(),
@@ -567,6 +569,17 @@ describe('SubsiteAdminView', () => {
       total_actual_cost: 0,
       total_account_cost: 0,
       average_duration_ms: 0,
+    })
+    apiMock.getUsageTrend.mockResolvedValue({
+      trend: [],
+      start_date: '2026-10-01',
+      end_date: '2026-10-07',
+      granularity: 'day',
+    })
+    apiMock.getUsageModels.mockResolvedValue({
+      models: [],
+      start_date: '2026-10-01',
+      end_date: '2026-10-07',
     })
     apiMock.exportUsageCsv.mockResolvedValue(new Blob(['\ufeffid\n'], { type: 'text/csv' }))
     apiMock.searchUsageUsers.mockResolvedValue([])

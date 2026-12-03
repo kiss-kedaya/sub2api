@@ -7,6 +7,39 @@
       :strike-standard-cost="false"
     />
 
+    <!-- Tenant-scoped Usage Charts (reusing main-site TokenUsageTrend & ModelDistributionChart) -->
+    <section class="space-y-3" data-testid="subsite-usage-charts">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold text-highlighted">
+          {{ t('subsiteAdmin.usage.chartsTitle') }}
+        </h3>
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-medium text-muted">{{ t('subsiteAdmin.usage.granularity') }}</span>
+          <div class="w-32">
+            <Select
+              v-model="granularity"
+              :options="granularityOptions"
+              :searchable="false"
+              data-testid="subsite-usage-granularity"
+              @update:model-value="onGranularityChange"
+            />
+          </div>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+        <ModelDistributionChart
+          v-model:metric="modelDistributionMetric"
+          :model-stats="modelStats"
+          :loading="chartsLoading"
+          :show-source-toggle="false"
+          :show-metric-toggle="true"
+          :enable-breakdown="false"
+          :show-account-cost="false"
+        />
+      </div>
+    </section>
+
     <section class="card rounded-xl overflow-visible">
       <div class="overflow-visible rounded-t-xl border-b border-gray-200/70 dark:border-dark-700/70">
         <UsageFilters
@@ -92,8 +125,11 @@ import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
+import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
+import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Pagination from '@/components/common/Pagination.vue'
-import type { AdminUsageLog } from '@/types'
+import Select from '@/components/common/Select.vue'
+import type { AdminUsageLog, ModelStat, TrendDataPoint } from '@/types'
 
 const emit = defineEmits<{
   'view-user': [userId: number]
@@ -144,9 +180,27 @@ const usageFiltersRef = ref<InstanceType<typeof UsageFilters> | null>(null)
 
 const usageStats = ref<AdminUsageStatsResponse | null>(null)
 const usageLogs = ref<AdminUsageLog[]>([])
+const trendData = ref<TrendDataPoint[]>([])
+const modelStats = ref<ModelStat[]>([])
+const granularity = ref<'day' | 'hour'>('hour')
+const modelDistributionMetric = ref<'tokens' | 'actual_cost'>('tokens')
 const loading = ref(false)
 const statsLoading = ref(false)
+const chartsLoading = ref(false)
 const exporting = ref(false)
+
+const granularityOptions = computed(() => [
+  { value: 'hour', label: t('subsiteAdmin.usage.granularityHour') },
+  { value: 'day', label: t('subsiteAdmin.usage.granularityDay') },
+])
+
+const browserTimezone = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
+  } catch {
+    return undefined
+  }
+})()
 
 const modelOptions = computed<string[]>(() => {
   const models = new Set<string>()
@@ -165,6 +219,10 @@ const modelOptions = computed<string[]>(() => {
       const name = key.trim()
       if (name) models.add(name)
     }
+  }
+  for (const item of modelStats.value) {
+    const name = item.model?.trim()
+    if (name) models.add(name)
   }
   for (const row of usageLogs.value) {
     const name = row.model?.trim()
@@ -283,6 +341,7 @@ const buildQueryParams = (includePagination = true): SubsiteUsageQueryParams => 
 
 let logsSeq = 0
 let statsSeq = 0
+let chartsSeq = 0
 
 const loadLogs = async () => {
   const seq = ++logsSeq
@@ -318,8 +377,36 @@ const loadStats = async () => {
   }
 }
 
+const loadCharts = async () => {
+  const seq = ++chartsSeq
+  chartsLoading.value = true
+  const baseParams = {
+    ...buildQueryParams(false),
+    timezone: browserTimezone,
+  }
+  try {
+    const [trendRes, modelsRes] = await Promise.all([
+      typeof subsiteAdminAPI.getUsageTrend === 'function'
+        ? subsiteAdminAPI.getUsageTrend({ ...baseParams, granularity: granularity.value }).catch(() => null)
+        : Promise.resolve(null),
+      typeof subsiteAdminAPI.getUsageModels === 'function'
+        ? subsiteAdminAPI.getUsageModels(baseParams).catch(() => null)
+        : Promise.resolve(null),
+    ])
+    if (seq !== chartsSeq) return
+    trendData.value = Array.isArray(trendRes?.trend) ? trendRes.trend : []
+    modelStats.value = Array.isArray(modelsRes?.models) ? modelsRes.models : []
+  } finally {
+    if (seq === chartsSeq) chartsLoading.value = false
+  }
+}
+
+const onGranularityChange = () => {
+  void loadCharts()
+}
+
 const loadAll = async () => {
-  await Promise.all([loadLogs(), loadStats()])
+  await Promise.all([loadLogs(), loadStats(), loadCharts()])
 }
 
 const applyFilters = () => {
