@@ -237,7 +237,6 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			requestedReasoningEffort = responsesReq.Reasoning.Effort
 		}
 		responsesBody, err = json.Marshal(responsesReq)
-		responsesReq = nil
 		if err != nil {
 			return nil, fmt.Errorf("marshal responses request: %w", err)
 		}
@@ -418,7 +417,8 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	// billed for the input it really sent (see applyCompatIncompleteUsage).
 	stashCompatUpstreamRequestBody(c, account, responsesBody)
 	serviceTier := extractOpenAIServiceTierFromBody(c, responsesBody)
-	responsesBody = nil
+	// responsesBody is no longer referenced below (and not captured by releaseCC),
+	// so Go's liveness analysis releases it before streaming/buffered handling.
 	var result *OpenAIForwardResult
 	var handleErr error
 	if clientStream {

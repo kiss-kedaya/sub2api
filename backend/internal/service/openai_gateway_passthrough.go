@@ -81,19 +81,30 @@ func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
 		return false
 	}
 	root := parseRawJSONView(body)
-	// apicompat.AdaptResponsesClientTools immediately returns changed=false when
-	// top-level tools is absent or empty, so skip scanning large input histories.
-	tools := root.Get("tools")
-	if !tools.IsArray() {
-		return false
-	}
-	hasTools := false
-	tools.ForEach(func(_, _ gjson.Result) bool {
-		hasTools = true
-		return false
-	})
-	if !hasTools {
-		return false
+	// apicompat.AdaptResponsesClientTools decodes into map[string]any (where the
+	// last duplicate top-level key wins) and returns changed=false whenever
+	// top-level tools is absent or an empty array. Scan all top-level members so
+	// duplicate "tools" keys match decoder semantics; if top-level scanning
+	// cannot complete (e.g. escaped keys or malformed JSON), fall through.
+	if len(root.Raw) > 0 && root.Raw[0] == '{' {
+		lastToolsRaw := ""
+		if jsonForEachMember(root.Raw, func(key, val string) bool {
+			if key == "tools" {
+				lastToolsRaw = val
+			}
+			return true
+		}) {
+			if len(lastToolsRaw) == 0 || lastToolsRaw[0] != '[' {
+				return false
+			}
+			hasTools := false
+			if jsonForEachElement(lastToolsRaw, func(_ string) bool {
+				hasTools = true
+				return false
+			}) && !hasTools {
+				return false
+			}
+		}
 	}
 
 	// Zero-allocation raw JSON walk: avoids gjson.ForEach eagerly unescaping

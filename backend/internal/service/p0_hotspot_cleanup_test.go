@@ -2,12 +2,17 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+var compatSeedReadOnlyProbeSeq atomic.Uint64
 
 func TestJsonSkipStringNoEscMatchesJsonSkipString(t *testing.T) {
 	inputs := []string{
@@ -64,6 +69,9 @@ func TestNeedsOpenAIResponsesClientToolAdaptationFastPathAndFallbacks(t *testing
 		{"tool_search_tool", `{"model":"gpt-5","tools":[{"type":"tool_search"}]}`, true},
 		{"unicode_escaped_type_value", `{"model":"gpt-5","tools":[{"type":"\u0063ustom","name":"exec"}]}`, true},
 		{"unicode_escaped_type_key", `{"model":"gpt-5","tools":[{"\u0074ype":"custom","name":"exec"}]}`, true},
+		{"unicode_escaped_tools_key", `{"model":"gpt-5","\u0074ools":[{"type":"custom","name":"exec"}]}`, true},
+		{"duplicate_tools_last_non_empty_wins", `{"model":"gpt-5","tools":[],"tools":[{"type":"custom","name":"exec"}]}`, true},
+		{"duplicate_tools_last_empty_wins", `{"model":"gpt-5","tools":[{"type":"custom","name":"exec"}],"tools":[]}`, false},
 		{"non_empty_tools_with_tool_search_output_in_input", `{"model":"gpt-5","tools":[{"type":"function","name":"run"}],"input":[{"type":"tool_search_output","call_id":"c1"}]}`, true},
 	}
 	for _, tc := range cases {
@@ -74,8 +82,10 @@ func TestNeedsOpenAIResponsesClientToolAdaptationFastPathAndFallbacks(t *testing
 }
 
 func TestCompatSeedJSONSliceReadsWithoutMutatingMemo(t *testing.T) {
-	// Item within [compatSeedMemoMinItem, compatSeedMemoMaxItem] and unique to this test.
-	raw := `{"z":"unique_p0_readonly_probe_` + strings.Repeat("a", compatSeedMemoMinItem+64) + `","a":1}`
+	// Unique per invocation so repeated runs (-count=2+) always exercise a genuine miss.
+	seq := compatSeedReadOnlyProbeSeq.Add(1)
+	raw := fmt.Sprintf(`{"z":"unique_p0_readonly_probe_%d_%d_%s","a":1}`,
+		time.Now().UnixNano(), seq, strings.Repeat("a", compatSeedMemoMinItem+64))
 	want := legacyNormalizeCompatSeedJSON(json.RawMessage(raw))
 
 	sc := getCanonScratch()
