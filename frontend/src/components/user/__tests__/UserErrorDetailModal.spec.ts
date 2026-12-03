@@ -77,4 +77,18 @@ describe('user error detail requests', () => {
     expect(pre.classes()).not.toContain('max-h-[40vh]')
     expect(pre.classes()).not.toContain('break-all')
   })
+
+  it('displays user-disconnected status, category, and message for 499 details even when message is empty', async () => {
+    getDetail.mockResolvedValueOnce({
+      ...detail('claude-opus-4-5'),
+      status_code: 499,
+      category: 'upstream',
+      message: '',
+    })
+    const wrapper = await open(); await flushPromises()
+    expect(wrapper.text()).toContain('usage.errors.status499Badge')
+    expect(wrapper.text()).toContain('usage.errors.categories.client_disconnected')
+    expect(wrapper.text()).toContain('usage.errors.status499Label')
+    expect(wrapper.text()).not.toContain('usage.errors.categories.upstream')
+  })
 })

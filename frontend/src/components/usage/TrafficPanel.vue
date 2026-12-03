@@ -96,7 +96,7 @@
               <td class="px-4 py-3"><span class="whitespace-nowrap font-mono text-xs">{{ item.method }} {{ item.endpoint }}</span><span class="block wrap-anywhere text-xs text-muted" :title="item.event_id">{{ item.request_id || item.event_id }}</span></td>
               <td class="whitespace-nowrap px-4 py-3 tabular-nums" :title="`${item.upload_bytes} B`">{{ bytes(item.upload_bytes) }}<span v-if="!item.request_complete" class="block text-xs text-amber-700 dark:text-amber-400">{{ t('traffic.partialRead') }}</span></td>
               <td class="whitespace-nowrap px-4 py-3 tabular-nums" :title="`${item.download_bytes} B`">{{ bytes(item.download_bytes) }}</td>
-              <td class="whitespace-nowrap px-4 py-3 text-xs tabular-nums">HTTP {{ item.status_code }}<span class="block" :class="item.outcome === 'completed' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'">{{ t(`traffic.outcomes.${item.outcome}`) }}</span></td>
+              <td class="whitespace-nowrap px-4 py-3 text-xs tabular-nums">HTTP {{ item.status_code }}<span class="block" :class="item.outcome === 'completed' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'">{{ item.status_code === 499 ? t('traffic.outcomes.canceled') : t(`traffic.outcomes.${item.outcome}`) }}</span></td>
             </tr>
             <tr v-if="!(details.items ?? []).length"><td :colspan="admin ? 7 : 6" class="p-8 text-center text-muted">{{ t('traffic.empty') }}</td></tr>
           </tbody>
