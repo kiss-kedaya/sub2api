@@ -19,6 +19,7 @@ func TestIsGatewayBusinessPathCoversRootAliases(t *testing.T) {
 		"/alpha/search",
 		"/models",
 		"/models/gpt-5",
+		"/messages",
 		"/messages/count_tokens",
 		"/chat/completions",
 		"/embeddings",

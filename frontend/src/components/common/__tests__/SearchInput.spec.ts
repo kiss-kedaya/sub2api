@@ -26,6 +26,29 @@ describe('SearchInput autofill contract', () => {
     expect(input.attributes('data-1p-ignore')).toBe('true')
     expect(input.attributes('data-form-type')).toBe('other')
     expect(input.attributes('spellcheck')).toBe('false')
+    expect(input.attributes('readonly')).toBeDefined()
+    wrapper.unmount()
+  })
+
+  it('unlocks readonly on user interaction and re-locks when blurred empty', async () => {
+    const wrapper = mount(SearchInput, { props: { modelValue: '' } })
+    const input = wrapper.get('input')
+
+    expect(input.attributes('readonly')).toBeDefined()
+
+    await input.trigger('pointerdown')
+    expect(input.attributes('readonly')).toBeUndefined()
+
+    await input.trigger('blur')
+    expect(input.attributes('readonly')).toBeDefined()
+
+    await input.trigger('focus')
+    expect(input.attributes('readonly')).toBeUndefined()
+
+    await wrapper.setProps({ modelValue: 'prod-key' })
+    await input.trigger('blur')
+    expect(input.attributes('readonly')).toBeUndefined()
+
     wrapper.unmount()
   })
 })

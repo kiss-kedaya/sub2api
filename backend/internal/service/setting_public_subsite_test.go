@@ -159,3 +159,47 @@ func TestSettingService_SubsiteWhiteLabelIsolation_EndpointsSiteNameAndAPIBaseUR
 	require.Contains(t, mainRaw, "edge.main.example.com")
 	require.Equal(t, "Main Platform Secret Brand", svc.GetSiteName(ctx))
 }
+
+func TestSettingService_SubsiteAPIBaseURLMatchesMainSitePathSuffix(t *testing.T) {
+	ctx := context.Background()
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID:           31,
+		Status:       SubsiteStatusActive,
+		Domain:       "partner.example.net",
+		DomainStatus: SubsiteDomainStatusActive,
+		SiteName:     "Partner",
+	})
+
+	cases := []struct {
+		name     string
+		mainURL  string
+		expected string
+	}{
+		{name: "main with /v1", mainURL: "https://main.example.com/v1", expected: "https://partner.example.net/v1"},
+		{name: "main with trailing slash", mainURL: "https://main.example.com/v1/", expected: "https://partner.example.net/v1"},
+		{name: "main scheme-less with /v1", mainURL: "main.example.com/v1", expected: "https://partner.example.net/v1"},
+		{name: "main without path", mainURL: "https://main.example.com", expected: "https://partner.example.net"},
+		{name: "main blank", mainURL: "", expected: "https://partner.example.net"},
+		{name: "main unsafe traversal path ignored", mainURL: "https://main.example.com/../v1", expected: "https://partner.example.net"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &settingPublicRepoStub{
+				values: map[string]string{
+					SettingKeyAPIBaseURL: tc.mainURL,
+				},
+			}
+			svc := NewSettingService(repo, &config.Config{})
+			pub, err := svc.GetPublicSettings(subCtx)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, pub.APIBaseURL)
+
+			injAny, err := svc.GetPublicSettingsForInjection(subCtx)
+			require.NoError(t, err)
+			inj, ok := injAny.(*PublicSettingsInjectionPayload)
+			require.True(t, ok)
+			require.Equal(t, tc.expected, inj.APIBaseURL)
+		})
+	}
+}

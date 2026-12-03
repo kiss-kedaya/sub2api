@@ -1619,7 +1619,24 @@
             :description="t('keys.batchRotate.sealHint')"
             data-test="batch-rotate-seal-checkbox"
           />
-          <div v-if="batchRotateSealEnabled" class="space-y-1.5 pl-6">
+          <form
+            v-if="batchRotateSealEnabled"
+            autocomplete="off"
+            class="space-y-1.5 pl-6"
+            data-test="batch-rotate-seal-form"
+            @submit.prevent="resealRotatedKeys"
+          >
+            <input
+              type="text"
+              name="username"
+              autocomplete="username"
+              :value="authStore.user?.email || ''"
+              readonly
+              tabindex="-1"
+              aria-hidden="true"
+              class="sr-only"
+              data-test="batch-rotate-seal-username"
+            />
             <label for="batch-rotate-seal-password" class="block text-xs font-medium text-default">
               {{ t('keys.seal.passwordLabel') }}
             </label>
@@ -1627,13 +1644,18 @@
               id="batch-rotate-seal-password"
               v-model="batchRotateSealPassword"
               type="password"
+              name="batch-rotate-seal-passphrase"
               autocomplete="current-password"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-bwignore="true"
               :disabled="batchRotateSealing"
               class="w-full"
               data-test="batch-rotate-seal-password"
             />
             <div class="flex flex-wrap items-center gap-2">
               <UButton
+                type="button"
                 color="neutral"
                 variant="soft"
                 size="xs"
@@ -1654,7 +1676,7 @@
                 }) }}
               </span>
             </div>
-          </div>
+          </form>
           <p v-if="batchRotateSealError" class="text-xs text-error" role="alert" data-test="batch-rotate-seal-error">
             {{ batchRotateSealError }}
           </p>

@@ -30,7 +30,7 @@ var gatewayBusinessRootPaths = []string{
 	"/responses",    // OpenAI Responses root alias (also /responses/*subpath)
 	"/alpha/search", // OpenAI Alpha Search root alias
 	"/models",       // model discovery root alias
-	"/messages/count_tokens",
+	"/messages",     // Anthropic Messages root alias (also /messages/count_tokens)
 	"/chat/completions",
 	"/embeddings",
 	"/images/generations",

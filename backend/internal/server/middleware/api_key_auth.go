@@ -500,10 +500,17 @@ func isModelDiscoveryRequest(method, path string) bool {
 	}
 	path = strings.TrimRight(path, "/")
 	switch path {
-	case "/v1/models", "/openai/v1/models", "/v1beta/models":
+	case "/models", "/v1/models", "/openai/v1/models", "/v1beta/models",
+		"/backend-api/codex/models", "/antigravity/models", "/antigravity/v1/models", "/antigravity/v1beta/models":
 		return true
 	default:
-		return strings.HasPrefix(path, "/v1/models/") || strings.HasPrefix(path, "/openai/v1/models/") || strings.HasPrefix(path, "/v1beta/models/")
+		return strings.HasPrefix(path, "/models/") ||
+			strings.HasPrefix(path, "/v1/models/") ||
+			strings.HasPrefix(path, "/openai/v1/models/") ||
+			strings.HasPrefix(path, "/v1beta/models/") ||
+			strings.HasPrefix(path, "/backend-api/codex/models/") ||
+			strings.HasPrefix(path, "/antigravity/v1/models/") ||
+			strings.HasPrefix(path, "/antigravity/v1beta/models/")
 	}
 }
 
