@@ -1,14 +1,19 @@
 package httpclient
 
 import (
+	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -112,4 +117,67 @@ func TestValidatedTransport_ValidationErrorStopsRoundTrip(t *testing.T) {
 	_, err = transport.RoundTrip(req)
 	require.ErrorIs(t, err, expectedErr)
 	require.Equal(t, int32(0), atomic.LoadInt32(&baseCalls))
+}
+
+func TestGetClient_DirectValidateResolvedIP_BlocksDNSRebindingAt0sAndSetsRedirectGuard(t *testing.T) {
+	opts := Options{
+		Timeout:            5 * time.Second,
+		ValidateResolvedIP: true,
+	}
+	client, err := GetClient(opts)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		client.CloseIdleConnections()
+		sharedClients.Delete(buildClientKey(opts))
+	})
+
+	require.NotNil(t, client.CheckRedirect, "ValidateResolvedIP client must bind CheckRedirect")
+
+	// Direct dial to 127.0.0.1 must be rejected immediately without caching.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	resp, err := client.Get(srv.URL)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	// Simulate DNS rebinding: first dial resolves to public IP (dial intercepted),
+	// immediate second dial (0s later) rebinds to 127.0.0.1 and must be blocked at connect time.
+	var callCount int32
+	restoreDial := urlvalidator.SetDialOutboundAddrForTest(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, errors.New("dial stopped in test")
+	})
+	defer restoreDial()
+
+	ctx := urlvalidator.WithResolver(context.Background(), func(context.Context, string) ([]netip.Addr, error) {
+		if atomic.AddInt32(&callCount, 1) == 1 {
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	})
+
+	req1, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://rebind.example.com/v1", nil)
+	require.NoError(t, err)
+	_, err1 := client.Do(req1)
+	require.Error(t, err1)
+	require.NotErrorIs(t, err1, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	// Immediate second request (0s later, well inside old 30s TTL) must be rejected by SafeDialContext.
+	req2, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://rebind.example.com/v1", nil)
+	require.NoError(t, err)
+	_, err2 := client.Do(req2)
+	require.ErrorIs(t, err2, urlvalidator.ErrOutboundTargetNotAllowed)
+
+	// CheckRedirect blocks private redirects and https -> http downgrades.
+	publicCtx := urlvalidator.WithResolver(context.Background(), func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	originReq := httptest.NewRequest(http.MethodGet, "https://api.example.com/start", nil).WithContext(publicCtx)
+	privRedirect := httptest.NewRequest(http.MethodGet, "https://127.0.0.1/steal", nil).WithContext(publicCtx)
+	downgradeRedirect := httptest.NewRequest(http.MethodGet, "http://api.example.com/next", nil).WithContext(publicCtx)
+	require.ErrorIs(t, client.CheckRedirect(privRedirect, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, client.CheckRedirect(downgradeRedirect, []*http.Request{originReq}), urlvalidator.ErrOutboundTargetNotAllowed)
 }

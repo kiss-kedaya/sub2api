@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,9 +20,13 @@ import (
 // Enabled only by setting SUB2API_DEBUG_DUMP_DIR. An empty value keeps the
 // gateway from touching the filesystem on the error path.
 const (
-	DebugDumpDirEnv     = "SUB2API_DEBUG_DUMP_DIR"
-	debugDumpMaxBody    = 512 * 1024
-	debugDumpHeaderList = "Authorization,Content-Type,Accept,X-Request-Id,User-Agent"
+	DebugDumpDirEnv        = "SUB2API_DEBUG_DUMP_DIR"
+	debugDumpMaxBody       = 512 * 1024
+	debugDumpMaxFileBytes  = 2 * 1024 * 1024
+	debugDumpMaxFiles      = 200
+	debugDumpMaxTotalBytes = 128 * 1024 * 1024
+	debugDumpMaxAge        = 24 * time.Hour
+	debugDumpHeaderList    = "Authorization,Content-Type,Accept,X-Request-Id,User-Agent"
 )
 
 // DebugDumpDir returns the configured dump directory, or "" when disabled.
@@ -34,7 +39,7 @@ func DebugDumpEnabled() bool { return DebugDumpDir() != "" }
 
 // WriteUpstreamFailureDump stores one failed exchange as a plain-text file whose
 // name starts with the timestamp so a directory listing is chronological. It is
-// best-effort: a dump that cannot be written never changes the request outcome.
+// best-effort and strictly opt-in via SUB2API_DEBUG_DUMP_DIR.
 func WriteUpstreamFailureDump(
 	c *gin.Context,
 	account *Account,
@@ -43,12 +48,6 @@ func WriteUpstreamFailureDump(
 	responseBody []byte,
 ) {
 	dir := DebugDumpDir()
-	if dir == "" && IsDeepSeekDiagnosticError(responseBody) {
-		// These failures are rare, unreproducible by hand, and carry the only
-		// evidence we get: keep them even when the instance was never pointed at
-		// a dump directory.
-		dir = DefaultDebugDumpDir
-	}
 	if dir == "" || c == nil {
 		return
 	}
@@ -66,12 +65,12 @@ func WriteUpstreamFailureDump(
 	fmt.Fprintf(&b, "gin_request_id: %s\n", c.GetString("request_id"))
 	if account != nil {
 		fmt.Fprintf(&b, "account_id: %d\naccount_name: %s\nplatform: %s\n", account.ID, account.Name, account.Platform)
-		fmt.Fprintf(&b, "account_base_url: %s\n", account.GetCredential("base_url"))
+		fmt.Fprintf(&b, "account_base_url: %s\n", sanitizeDumpURL(account.GetCredential("base_url")))
 	}
 	if resp != nil {
 		fmt.Fprintf(&b, "upstream_status: %d\n", resp.StatusCode)
 		if resp.Request != nil && resp.Request.URL != nil {
-			fmt.Fprintf(&b, "upstream_url: %s\n", resp.Request.URL.String())
+			fmt.Fprintf(&b, "upstream_url: %s\n", sanitizeDumpURL(resp.Request.URL.String()))
 		}
 		fmt.Fprintf(&b, "\n## upstream request headers\n")
 		writeDumpHeaders(&b, resp.Request)
@@ -99,8 +98,19 @@ func WriteUpstreamFailureDump(
 	_, _ = b.WriteString(truncateDumpBody(string(responseBody)))
 	_, _ = b.WriteString("\n")
 
+	payload := b.String()
+	if len(payload) > debugDumpMaxFileBytes {
+		const suffix = "\n...[dump truncated]\n"
+		cutoff := debugDumpMaxFileBytes - len(suffix)
+		if cutoff < 0 {
+			cutoff = 0
+		}
+		payload = payload[:cutoff] + suffix
+	}
+
+	pruneDebugDumpDir(dir, stamp, int64(len(payload)))
 	name := fmt.Sprintf("%s_%s.txt", stamp.Format("20060102-150405.000000000"), dumpFileSlug(account, c))
-	_ = os.WriteFile(filepath.Join(dir, name), []byte(b.String()), 0o640)
+	_ = os.WriteFile(filepath.Join(dir, name), []byte(payload), 0o640)
 }
 
 func writeDumpHeaders(b *strings.Builder, req *http.Request) {
@@ -131,8 +141,23 @@ func writeDumpHeaderMap(b *strings.Builder, header http.Header) {
 // maskDumpHeaderValue keeps credentials out of a shareable text file while
 // leaving enough of the value to tell keys apart.
 func maskDumpHeaderValue(key, value string) string {
-	switch strings.ToLower(key) {
-	case "authorization", "x-api-key", "api-key", "cookie":
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "authorization",
+		"proxy-authorization",
+		"x-api-key",
+		"x-goog-api-key",
+		"api-key",
+		"x-api-token",
+		"x-access-token",
+		"x-session-token",
+		"x-auth-token",
+		"cookie",
+		"set-cookie",
+		"x-amz-security-token",
+		"ocp-apim-subscription-key",
+		"x-xai-token-auth",
+		"x-authenticateresponse",
+		"x-subscription-token":
 		v := strings.TrimSpace(value)
 		if len(v) <= 12 {
 			return "***"
@@ -140,6 +165,87 @@ func maskDumpHeaderValue(key, value string) string {
 		return v[:8] + "***" + v[len(v)-4:]
 	}
 	return value
+}
+
+func sanitizeDumpURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "[invalid-url]"
+	}
+	if u.User != nil {
+		u.User = url.User("***")
+	}
+	if u.RawQuery != "" {
+		q := u.Query()
+		changed := false
+		for k := range q {
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "key", "api_key", "apikey", "api-key", "token", "access_token", "access-token", "auth", "secret", "signature", "sig", "x-api-key", "x-goog-api-key":
+				q.Set(k, "***")
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	}
+	return u.String()
+}
+
+type dumpFileEntry struct {
+	name    string
+	size    int64
+	modTime time.Time
+}
+
+func pruneDebugDumpDir(dir string, now time.Time, incomingBytes int64) {
+	pruneDebugDumpDirWithLimits(dir, now, incomingBytes, debugDumpMaxFiles, debugDumpMaxTotalBytes, debugDumpMaxAge)
+}
+
+func pruneDebugDumpDirWithLimits(dir string, now time.Time, incomingBytes int64, maxFiles int, maxTotalBytes int64, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-maxAge)
+	kept := make([]dumpFileEntry, 0, len(entries))
+	var totalBytes int64
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".txt") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		if maxAge > 0 && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+			continue
+		}
+		kept = append(kept, dumpFileEntry{
+			name:    entry.Name(),
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+		totalBytes += info.Size()
+	}
+	sort.Slice(kept, func(i, j int) bool {
+		if !kept[i].modTime.Equal(kept[j].modTime) {
+			return kept[i].modTime.Before(kept[j].modTime)
+		}
+		return kept[i].name < kept[j].name
+	})
+	for len(kept) > 0 && ((maxFiles > 0 && len(kept) >= maxFiles) || (maxTotalBytes > 0 && totalBytes+incomingBytes > maxTotalBytes)) {
+		oldest := kept[0]
+		kept = kept[1:]
+		if os.Remove(filepath.Join(dir, oldest.name)) == nil {
+			totalBytes -= oldest.size
+		}
+	}
 }
 
 func truncateDumpBody(body string) string {

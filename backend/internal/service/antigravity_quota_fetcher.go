@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -28,8 +29,9 @@ const (
 
 // AntigravityQuotaFetcher 从 Antigravity API 获取额度
 type AntigravityQuotaFetcher struct {
-	proxyRepo ProxyRepository
-	cfg       *config.Config
+	proxyRepo  ProxyRepository
+	cfg        *config.Config
+	httpClient *http.Client
 }
 
 // NewAntigravityQuotaFetcher 创建 AntigravityQuotaFetcher
@@ -51,7 +53,13 @@ func (f *AntigravityQuotaFetcher) FetchQuota(ctx context.Context, account *Accou
 	accessToken := account.GetCredential("access_token")
 	projectID := account.GetCredential("project_id")
 
-	client, err := antigravity.NewClient(proxyURL)
+	var client *antigravity.Client
+	var err error
+	if f.httpClient != nil {
+		client, err = antigravity.NewClientWithHTTPClient(f.httpClient)
+	} else {
+		client, err = antigravity.NewClient(proxyURL)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("create antigravity client failed: %w", err)
 	}

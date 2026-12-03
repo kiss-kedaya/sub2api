@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -1054,7 +1053,7 @@ func fetchProjectIDFromResourceManager(ctx context.Context, accessToken, proxyUR
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := readAccountTestBodyLimited(resp.Body, accountTestJSONBodyMaxBytes)
 	if err != nil {
 		return "", fmt.Errorf("failed to read resource manager response: %w", err)
 	}

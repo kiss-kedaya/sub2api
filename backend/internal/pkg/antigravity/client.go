@@ -4,6 +4,7 @@ package antigravity
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // ForbiddenError 表示上游返回 403 Forbidden
@@ -258,8 +260,13 @@ const (
 )
 
 func NewClient(proxyURL string) (*Client, error) {
+	policy := urlvalidator.OutboundPolicy{
+		AllowPrivate:      false,
+		AllowInsecureHTTP: false,
+	}
 	client := &http.Client{
-		Timeout: clientTimeout,
+		Timeout:       clientTimeout,
+		CheckRedirect: urlvalidator.NewRedirectGuard(policy),
 	}
 
 	_, parsed, err := proxyurl.Parse(proxyURL)
@@ -277,9 +284,28 @@ func NewClient(proxyURL string) (*Client, error) {
 			return nil, fmt.Errorf("configure proxy: %w", err)
 		}
 		client.Transport = transport
+	} else {
+		client.Transport = &http.Transport{
+			Proxy:               nil,
+			DialContext:         urlvalidator.NewSafeDialContext(policy),
+			ForceAttemptHTTP2:   true,
+			TLSHandshakeTimeout: proxyTLSHandshakeTimeout,
+			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		}
 	}
 	return &Client{
 		httpClient: client,
+	}, nil
+}
+
+// NewClientWithHTTPClient 使用调用方提供的 http.Client 构造客户端；
+// 当 httpClient 为 nil 时回退到默认严格策略的 NewClient("")。
+func NewClientWithHTTPClient(httpClient *http.Client) (*Client, error) {
+	if httpClient == nil {
+		return NewClient("")
+	}
+	return &Client{
+		httpClient: httpClient,
 	}, nil
 }
 

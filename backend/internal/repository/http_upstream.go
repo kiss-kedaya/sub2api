@@ -758,49 +758,11 @@ func (s *httpUpstreamService) validateRequestHost(req *http.Request) error {
 }
 
 func canonicalUpstreamOrigin(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if scheme == "" || host == "" {
-		return ""
-	}
-	port := u.Port()
-	if port == "" {
-		switch scheme {
-		case "http":
-			port = "80"
-		case "https":
-			port = "443"
-		}
-	}
-	return scheme + "://" + net.JoinHostPort(host, port)
+	return urlvalidator.CanonicalOrigin(u)
 }
 
 func stripCrossOriginRedirectCredentials(req *http.Request) {
-	if req == nil || len(req.Header) == 0 {
-		return
-	}
-	for k := range req.Header {
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "authorization",
-			"proxy-authorization",
-			"x-api-key",
-			"x-api-token",
-			"x-access-token",
-			"x-session-token",
-			"x-goog-api-key",
-			"api-key",
-			"x-auth-token",
-			"cookie",
-			"x-amz-security-token",
-			"x-xai-token-auth",
-			"x-authenticateresponse",
-			"ocp-apim-subscription-key":
-			delete(req.Header, k)
-		}
-	}
+	urlvalidator.StripCrossOriginRedirectCredentials(req)
 }
 
 func (s *httpUpstreamService) redirectChecker(req *http.Request, via []*http.Request) error {

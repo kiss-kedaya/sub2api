@@ -90,14 +90,24 @@ func buildClient(opts Options) (*http.Client, error) {
 	}
 
 	var rt http.RoundTripper = transport
-	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts {
+	// 直连且启用 ValidateResolvedIP 时已在 buildTransport 将 DialContext 绑定为
+	// urlvalidator.NewSafeDialContext，每次建连实时校验目标 IP，消除 30s DNS Rebinding 窗口；
+	// 仅在经由代理转发且本地无法拦截远端解析 IP 时保留 RoundTrip 预检。
+	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts && strings.TrimSpace(opts.ProxyURL) != "" {
 		rt = newValidatedTransport(transport)
 	}
 	rt = servertiming.WrapRoundTripper(rt)
-	return &http.Client{
+	client := &http.Client{
 		Transport: &pooledTransport{RoundTripper: rt, transport: transport},
 		Timeout:   opts.Timeout,
-	}, nil
+	}
+	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts {
+		client.CheckRedirect = urlvalidator.NewRedirectGuard(urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: true,
+		})
+	}
+	return client, nil
 }
 
 // pooledTransport 保留包装后的请求链路，并将空闲连接清理交给原始连接池。
@@ -121,10 +131,18 @@ func buildTransport(opts Options) (*http.Transport, error) {
 		maxIdleConnsPerHost = defaultMaxIdleConnsPerHost
 	}
 
+	dialContext := (&net.Dialer{
+		Timeout: defaultDialTimeout,
+	}).DialContext
+	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts && strings.TrimSpace(opts.ProxyURL) == "" {
+		dialContext = urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
+			AllowPrivate:      false,
+			AllowInsecureHTTP: true,
+		})
+	}
+
 	transport := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout: defaultDialTimeout,
-		}).DialContext,
+		DialContext:           dialContext,
 		TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
 		MaxIdleConns:          maxIdleConns,
 		MaxIdleConnsPerHost:   maxIdleConnsPerHost,

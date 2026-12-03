@@ -230,13 +230,14 @@ func TestBackupService_CreateBackup_DefaultRecordAndUploadAreUnchanged(t *testin
 	require.Equal(t, []byte{0x1f, 0x8b}, object[:2])
 	require.Equal(t, knownDump, string(gunzipBytes(t, object)))
 
-	// omitempty keeps stored records byte-compatible with the previous version.
+	// omitempty keeps unused scope/encrypted fields out of default records,
+	// while SHA256 is always recorded so every restore verifies archive integrity.
 	encoded, err := json.Marshal(record)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), `"scope"`)
 	require.NotContains(t, string(encoded), `"encrypted"`)
-	require.NotContains(t, string(encoded), `"sha256"`)
-	require.Empty(t, record.SHA256)
+	require.Contains(t, string(encoded), `"sha256"`)
+	require.Len(t, record.SHA256, 64)
 }
 
 // ─── partial snapshots ───

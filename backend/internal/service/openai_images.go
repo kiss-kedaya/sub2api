@@ -1356,12 +1356,16 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		imageCounter.AddJSONResponse(body)
 	}
 
+	streamFrameLimit := fallbackLimit
+	if streamFrameLimit <= 0 || streamFrameLimit > int64(openAIImagesSSELineMaxBytes) {
+		streamFrameLimit = int64(openAIImagesSSELineMaxBytes)
+	}
 	streamInterval := s.openAIImageStreamDataInterval()
 	keepaliveInterval := s.openAIImageStreamKeepaliveInterval()
 	if streamInterval <= 0 && keepaliveInterval <= 0 {
-		reader := bufio.NewReader(newUpstreamErrorFrameReader(resp.Body, fallbackLimit))
+		reader := bufio.NewReader(newUpstreamErrorFrameReader(resp.Body, streamFrameLimit))
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := readSSELineLimited(reader, openAIImagesSSELineMaxBytes)
 			processLine(line)
 			if financialTerminal {
 				return usage, imageCounter.Count(), imageCounter.Sizes(), firstTokenMs, fmt.Errorf("images upstream financial error")
@@ -1397,9 +1401,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 	go func() {
 		defer close(events)
-		reader := bufio.NewReader(newUpstreamErrorFrameReader(resp.Body, fallbackLimit))
+		reader := bufio.NewReader(newUpstreamErrorFrameReader(resp.Body, streamFrameLimit))
 		for {
-			line, err := reader.ReadBytes('\n')
+			line, err := readSSELineLimited(reader, openAIImagesSSELineMaxBytes)
 			if len(line) > 0 {
 				atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			}

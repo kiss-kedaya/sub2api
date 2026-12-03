@@ -323,6 +323,58 @@ func detectedImageContentType(data []byte) string {
 	}
 }
 
+func ValidateRasterImageBytes(data []byte) (string, error) {
+	return validateImageBytes(data)
+}
+
+// DecodeAndValidateRasterDataURL 解析 data:image/{png,jpeg,webp,gif};base64,...
+// 并执行大小上限、魔数嗅探、尺寸限制与完整解码校验，严禁 SVG/HTML/XML 或伪造字节载荷。
+func DecodeAndValidateRasterDataURL(raw string, maxDecodedBytes int) (string, []byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		return "", nil, errors.New("not a data url")
+	}
+	comma := strings.IndexByte(trimmed, ',')
+	if comma <= len("data:") || comma+1 >= len(trimmed) {
+		return "", nil, errors.New("invalid data url")
+	}
+	meta := strings.ToLower(strings.TrimSpace(trimmed[len("data:"):comma]))
+	if !strings.Contains(meta, ";base64") {
+		return "", nil, errors.New("data url must be base64 encoded")
+	}
+	declaredMIME := strings.TrimSpace(strings.SplitN(meta, ";", 2)[0])
+	switch declaredMIME {
+	case "image/png", "image/jpeg", "image/webp", "image/gif":
+	default:
+		return "", nil, fmt.Errorf("unsupported data url image type %q", declaredMIME)
+	}
+	payload := strings.TrimSpace(trimmed[comma+1:])
+	if payload == "" {
+		return "", nil, errors.New("empty data url payload")
+	}
+	if maxDecodedBytes > 0 && len(payload) > base64.StdEncoding.EncodedLen(maxDecodedBytes)+4 {
+		return "", nil, fmt.Errorf("data url payload exceeds %d bytes limit", maxDecodedBytes)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", nil, errors.New("invalid base64 image payload")
+	}
+	if len(decoded) == 0 {
+		return "", nil, errors.New("empty image payload")
+	}
+	if maxDecodedBytes > 0 && len(decoded) > maxDecodedBytes {
+		return "", nil, fmt.Errorf("decoded image exceeds %d bytes limit", maxDecodedBytes)
+	}
+	detectedMIME, err := validateImageBytes(decoded)
+	if err != nil {
+		return "", nil, err
+	}
+	if detectedMIME != declaredMIME {
+		return "", nil, fmt.Errorf("image format mismatch: declared %q, decoded %q", declaredMIME, detectedMIME)
+	}
+	return detectedMIME, decoded, nil
+}
+
 // validateImageBytes verifies real bitmap bytes using magic-byte sniffing,
 // header dimension/pixel bounds, and full image.Decode. Only PNG, JPEG, WebP,
 // and GIF are permitted; SVG, HTML, JSON, decompression bombs, and header-only

@@ -61,7 +61,7 @@ func TestBackupService_RecordsTheArchiveDigestOfNonDefaultBackups(t *testing.T) 
 		wantParts    bool
 		wantRecorded bool
 	}{
-		{name: "default whole-database backup records none", backup: config.BackupConfig{}},
+		{name: "default whole-database backup records digest", backup: config.BackupConfig{}, wantRecorded: true},
 		{name: "encrypted", backup: config.BackupConfig{AgeRecipients: recipientsOf(identity)}, wantRecorded: true},
 		{name: "critical snapshot", backup: config.BackupConfig{
 			ExcludeTableData: []string{"public.example_log_table"},

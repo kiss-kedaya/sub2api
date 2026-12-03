@@ -2,7 +2,6 @@ package repository
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -251,9 +250,9 @@ func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 		cmd.Env = append(cmd.Environ(), "PGSSLMODE="+d.cfg.SSLMode)
 	}
 
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	output := &tailBuffer{max: pgRestoreOutputMaxBytes}
+	cmd.Stdout = output
+	cmd.Stderr = output
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -298,7 +297,7 @@ func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 		return fmt.Errorf("read backup SQL: %w", streamRes.readErr)
 	}
 	if err != nil {
-		detail := pgDumpFailureDetail(output.Bytes(), d.cfg.Password)
+		detail := pgDumpFailureDetail(output.buf, d.cfg.Password)
 		if detail != "" {
 			return fmt.Errorf("%v: %s", err, detail)
 		}
@@ -338,12 +337,39 @@ func safeRestoreSQLReaderWithCancel(data io.Reader, onReject func()) (*io.PipeRe
 	return pr, done
 }
 
+const (
+	pgRestoreOutputMaxBytes  = 2 << 20
+	pgRestoreMaxSQLLineBytes = 64 * 1024 * 1024
+)
+
+func readRestoreSQLLineLimited(r *bufio.Reader, maxBytes int) (string, error) {
+	if maxBytes <= 0 {
+		maxBytes = pgRestoreMaxSQLLineBytes
+	}
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(buf)+len(frag) > maxBytes {
+			return "", fmt.Errorf("restore SQL line exceeds %d bytes limit (not allowed)", maxBytes)
+		}
+		if len(frag) > 0 {
+			if err != bufio.ErrBufferFull && len(buf) == 0 {
+				return string(frag), err
+			}
+			buf = append(buf, frag...)
+		}
+		if err != bufio.ErrBufferFull {
+			return string(buf), err
+		}
+	}
+}
+
 func streamSafeRestoreSQL(data io.Reader, dst io.Writer, onReject func(), ignoreBrokenPipe bool) (scanErr error, readErr error) {
 	r := bufio.NewReader(data)
 	scanner := &restoreSQLScanner{}
 	firstLine := true
 	for {
-		line, err := r.ReadString('\n')
+		line, err := readRestoreSQLLineLimited(r, pgRestoreMaxSQLLineBytes)
 		if len(line) > 0 {
 			scanLine := line
 			if firstLine {
@@ -431,6 +457,9 @@ type restoreSQLScanner struct {
 	stmtMentionsStdStrings bool
 	stmtHasUnicodeIdent    bool
 	stmtTokens             []string
+	stmtTopTokens          []string
+	prevIdentKind          restoreTokenKind
+	prevIdentValue         string
 
 	// Capturing current quoted literal/identifier when needed for policy checks.
 	captureBuf       strings.Builder
@@ -464,6 +493,9 @@ func (s *restoreSQLScanner) resetStatement() {
 	s.stmtMentionsStdStrings = false
 	s.stmtHasUnicodeIdent = false
 	s.stmtTokens = s.stmtTokens[:0]
+	s.stmtTopTokens = s.stmtTopTokens[:0]
+	s.prevIdentKind = restoreTokOther
+	s.prevIdentValue = ""
 	s.setConfigState = restoreSetConfigNone
 	s.setConfigParen = 0
 	s.setConfigUnicodeCall = false
@@ -922,11 +954,32 @@ func (s *restoreSQLScanner) onSQLTokenWithTruncated(kind restoreTokenKind, value
 			s.stmtTokens = append(s.stmtTokens, value)
 		}
 	}
+	if s.stmtFirstWord == "create" && s.parenDepth == 0 && !truncated &&
+		(kind == restoreTokIdent || kind == restoreTokQuotedIdent || kind == restoreTokUnicodeQuotedIdent || kind == restoreTokPlainString) {
+		if len(s.stmtTopTokens) < 64 {
+			s.stmtTopTokens = append(s.stmtTopTokens, value)
+		}
+	}
 
 	// Guard top-level set_config(...) calls so standard_conforming_strings
 	// cannot be toggled off to create a lexer differential with psql.
 	// Skip relation-name detection in `COPY [schema.]set_config (col) FROM stdin;`.
 	isCopyTargetRelation := s.stmtFirstWord == "copy" && s.copyPhase == restoreCopyInit && s.parenDepth == 0
+	if kind == restoreTokOther && value == "(" && !isCopyTargetRelation {
+		if s.prevIdentKind == restoreTokUnicodeQuotedIdent {
+			return errors.New("unicode-escaped function call is not allowed")
+		}
+		if (s.prevIdentKind == restoreTokIdent || s.prevIdentKind == restoreTokQuotedIdent) && isBlockedRestoreBuiltinFunc(s.prevIdentValue) {
+			return fmt.Errorf("server-side function %s is not allowed", s.prevIdentValue)
+		}
+	}
+	if kind == restoreTokIdent || kind == restoreTokQuotedIdent || kind == restoreTokUnicodeQuotedIdent {
+		s.prevIdentKind = kind
+		s.prevIdentValue = value
+	} else {
+		s.prevIdentKind = restoreTokOther
+		s.prevIdentValue = ""
+	}
 	switch s.setConfigState {
 	case restoreSetConfigNone:
 		if !isCopyTargetRelation {
@@ -1010,6 +1063,23 @@ func (s *restoreSQLScanner) validateStatementEnd() error {
 	if s.stmtFirstWord == "discard" {
 		return errors.New("DISCARD statement in backup SQL is not allowed")
 	}
+	if s.stmtFirstWord == "load" {
+		return errors.New("LOAD statement in backup SQL is not allowed")
+	}
+	if s.stmtFirstWord == "call" {
+		return errors.New("CALL statement in backup SQL is not allowed")
+	}
+	if s.stmtFirstWord == "alter" && len(s.stmtTokens) >= 2 && s.stmtTokens[1] == "system" {
+		return errors.New("ALTER SYSTEM statement in backup SQL is not allowed")
+	}
+	if s.stmtFirstWord == "create" {
+		if s.stmtHasUnicodeIdent {
+			return errors.New("unicode-escaped identifier in CREATE is not allowed")
+		}
+		if err := validateRestoreCreateStatement(s.stmtTopTokens); err != nil {
+			return err
+		}
+	}
 	if s.stmtHasUnicodeIdent && (s.stmtFirstWord == "set" || s.stmtFirstWord == "alter" || s.stmtFirstWord == "reset") {
 		return errors.New("unicode-escaped identifier in SET/ALTER/RESET is not allowed")
 	}
@@ -1021,6 +1091,90 @@ func (s *restoreSQLScanner) validateStatementEnd() error {
 	if s.stmtMentionsStdStrings && (s.stmtFirstWord == "set" || s.stmtFirstWord == "alter") {
 		if !isSafeSetStandardConformingStringsOn(s.stmtTokens) {
 			return errors.New("disabling standard_conforming_strings is not allowed")
+		}
+	}
+	return nil
+}
+
+func isBlockedRestoreBuiltinFunc(name string) bool {
+	switch name {
+	case "pg_read_file",
+		"pg_read_binary_file",
+		"pg_ls_dir",
+		"pg_stat_file",
+		"lo_import",
+		"lo_export",
+		"lo_get",
+		"lo_put",
+		"pg_execute_server_program",
+		"dblink",
+		"dblink_exec",
+		"dblink_connect",
+		"dblink_connect_u",
+		"dblink_send_query",
+		"dblink_open",
+		"query_to_xml",
+		"query_to_xml_and_xmlschema",
+		"table_to_xml",
+		"database_to_xml",
+		"schema_to_xml",
+		"cursor_to_xml":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedRestoreExtension(name string) bool {
+	switch name {
+	case "pg_trgm", "plpgsql", "uuid-ossp", "pgcrypto":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateRestoreCreateStatement(tokens []string) error {
+	if len(tokens) < 2 || tokens[0] != "create" {
+		return nil
+	}
+	idx := 1
+	if idx+1 < len(tokens) && tokens[idx] == "or" && tokens[idx+1] == "replace" {
+		idx += 2
+	}
+	if idx >= len(tokens) {
+		return nil
+	}
+	switch tokens[idx] {
+	case "event":
+		if idx+1 < len(tokens) && tokens[idx+1] == "trigger" {
+			return errors.New("CREATE EVENT TRIGGER in backup SQL is not allowed")
+		}
+	case "foreign":
+		if idx+2 < len(tokens) && tokens[idx+1] == "data" && tokens[idx+2] == "wrapper" {
+			return errors.New("CREATE FOREIGN DATA WRAPPER in backup SQL is not allowed")
+		}
+	case "server":
+		return errors.New("CREATE SERVER in backup SQL is not allowed")
+	case "extension":
+		extIdx := idx + 1
+		if extIdx+2 < len(tokens) && tokens[extIdx] == "if" && tokens[extIdx+1] == "not" && tokens[extIdx+2] == "exists" {
+			extIdx += 3
+		}
+		if extIdx >= len(tokens) || !isAllowedRestoreExtension(tokens[extIdx]) {
+			return errors.New("CREATE EXTENSION outside allowlist in backup SQL is not allowed")
+		}
+	case "function", "procedure":
+		for i := idx + 1; i < len(tokens); i++ {
+			if tokens[i] == "security" && i+1 < len(tokens) && tokens[i+1] == "definer" {
+				return errors.New("SECURITY DEFINER function or procedure in backup SQL is not allowed")
+			}
+			if tokens[i] == "language" && i+1 < len(tokens) {
+				lang := tokens[i+1]
+				if lang != "plpgsql" && lang != "sql" {
+					return fmt.Errorf("CREATE FUNCTION/PROCEDURE with LANGUAGE %s in backup SQL is not allowed", lang)
+				}
+			}
 		}
 	}
 	return nil

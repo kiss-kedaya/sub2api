@@ -365,7 +365,11 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 
 	var logo string
 	if raw, ok := settings["site_logo"]; ok && json.Unmarshal(raw, &logo) == nil {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(logo)), "data:image/") {
+		lowerLogo := strings.ToLower(strings.TrimSpace(logo))
+		if strings.HasPrefix(lowerLogo, "data:image/svg+xml") {
+			settings["site_logo"] = json.RawMessage(`""`)
+			changed = true
+		} else if strings.HasPrefix(lowerLogo, "data:image/") {
 			settings["site_logo"] = json.RawMessage(`"/site-logo"`)
 			changed = true
 		}
@@ -570,21 +574,8 @@ func (s *FrontendServer) cachedSiteLogo(reqCtx context.Context) *siteLogoAsset {
 }
 
 func decodeSiteLogoDataURL(value string) (string, []byte, bool) {
-	trimmed := strings.TrimSpace(value)
-	if !strings.HasPrefix(strings.ToLower(trimmed), "data:image/") {
-		return "", nil, false
-	}
-	comma := strings.IndexByte(trimmed, ',')
-	if comma <= len("data:") || !strings.Contains(strings.ToLower(trimmed[:comma]), ";base64") {
-		return "", nil, false
-	}
-	metadata := strings.TrimSpace(trimmed[len("data:"):comma])
-	contentType := strings.ToLower(strings.TrimSpace(strings.SplitN(metadata, ";", 2)[0]))
-	if !strings.HasPrefix(strings.ToLower(contentType), "image/") {
-		return "", nil, false
-	}
-	content, err := base64.StdEncoding.DecodeString(strings.TrimSpace(trimmed[comma+1:]))
-	if err != nil || len(content) == 0 || len(content) > 2*1024*1024 {
+	contentType, content, err := service.DecodeAndValidateRasterDataURL(value, 2*1024*1024)
+	if err != nil {
 		return "", nil, false
 	}
 	return contentType, content, true
@@ -641,8 +632,11 @@ func safeImageURL(value string) string {
 	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
 		return trimmed
 	}
-	if strings.HasPrefix(strings.ToLower(trimmed), "data:image/") {
-		return trimmed
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{"data:image/png;", "data:image/jpeg;", "data:image/webp;", "data:image/gif;"} {
+		if strings.HasPrefix(lower, prefix) {
+			return trimmed
+		}
 	}
 
 	parsed, err := url.Parse(trimmed)

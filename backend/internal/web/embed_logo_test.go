@@ -3,6 +3,8 @@
 package web
 
 import (
+	"bytes"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const testSiteLogoPNG1x1Base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+const testSiteLogoPNG1x1DataURL = "data:image/png;base64," + testSiteLogoPNG1x1Base64
+
 func TestNormalizeInjectedSettingsRemovesInlineLogo(t *testing.T) {
-	raw := []byte(`{"site_name":"Kedaya","site_logo":"data:image/png;base64,aGVsbG8="}`)
+	raw := []byte(`{"site_name":"Kedaya","site_logo":"` + testSiteLogoPNG1x1DataURL + `"}`)
 	normalized := string(normalizeInjectedSettings(raw))
 
 	if !strings.Contains(normalized, `"site_logo":"/site-logo"`) {
@@ -22,27 +27,50 @@ func TestNormalizeInjectedSettingsRemovesInlineLogo(t *testing.T) {
 	if strings.Contains(normalized, "data:image/") {
 		t.Fatalf("inline image data leaked into injected settings: %s", normalized)
 	}
+
+	svgRaw := []byte(`{"site_name":"Kedaya","site_logo":"data:image/svg+xml;base64,PHN2Zy8+"}`)
+	svgNormalized := string(normalizeInjectedSettings(svgRaw))
+	if strings.Contains(svgNormalized, "/site-logo") || strings.Contains(svgNormalized, "svg+xml") {
+		t.Fatalf("svg data url must be cleared from injected settings, got %s", svgNormalized)
+	}
 }
 
 func TestDecodeSiteLogoDataURL(t *testing.T) {
-	contentType, content, ok := decodeSiteLogoDataURL("data:image/png;base64,aGVsbG8=")
-	if !ok || contentType != "image/png" || string(content) != "hello" {
-		t.Fatalf("unexpected decoded logo: ok=%v contentType=%q content=%q", ok, contentType, content)
-	}
-	contentType, content, ok = decodeSiteLogoDataURL("DATA:IMAGE/PNG;BASE64,aGVsbG8=")
-	if !ok || contentType != "image/png" || string(content) != "hello" {
-		t.Fatalf("uppercase data URL should decode: ok=%v contentType=%q content=%q", ok, contentType, content)
+	wantPNG, err := base64.StdEncoding.DecodeString(testSiteLogoPNG1x1Base64)
+	if err != nil {
+		t.Fatalf("decode test png fixture: %v", err)
 	}
 
-	if _, _, ok := decodeSiteLogoDataURL("https://example.com/logo.png"); ok {
-		t.Fatal("external logo URL must not be decoded as an inline image")
+	contentType, content, ok := decodeSiteLogoDataURL(testSiteLogoPNG1x1DataURL)
+	if !ok || contentType != "image/png" || !bytes.Equal(content, wantPNG) {
+		t.Fatalf("unexpected decoded logo: ok=%v contentType=%q len=%d", ok, contentType, len(content))
+	}
+	upperURL := "DATA:IMAGE/PNG;BASE64," + testSiteLogoPNG1x1Base64
+	contentType, content, ok = decodeSiteLogoDataURL(upperURL)
+	if !ok || contentType != "image/png" || !bytes.Equal(content, wantPNG) {
+		t.Fatalf("uppercase data URL should decode: ok=%v contentType=%q len=%d", ok, contentType, len(content))
+	}
+
+	for _, rejected := range []string{
+		"https://example.com/logo.png",
+		"data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)),
+		"data:text/html;base64," + base64.StdEncoding.EncodeToString([]byte(`<script>alert(1)</script>`)),
+		"data:image/png;base64,aGVsbG8=",
+	} {
+		if _, _, ok := decodeSiteLogoDataURL(rejected); ok {
+			t.Fatalf("rejected logo URL %q must not decode", rejected)
+		}
 	}
 }
 
 func TestFrontendServer_ServesSiteLogoWithETag(t *testing.T) {
+	wantPNG, err := base64.StdEncoding.DecodeString(testSiteLogoPNG1x1Base64)
+	if err != nil {
+		t.Fatalf("decode test png fixture: %v", err)
+	}
 	provider := &mockSettingsProvider{
 		settings: map[string]string{
-			"site_logo": "data:image/png;base64,aGVsbG8=",
+			"site_logo": testSiteLogoPNG1x1DataURL,
 		},
 	}
 	server, err := NewFrontendServer(provider)
@@ -62,8 +90,8 @@ func TestFrontendServer_ServesSiteLogoWithETag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read logo response: %v", err)
 	}
-	if string(body) != "hello" {
-		t.Fatalf("unexpected logo body: %q", body)
+	if !bytes.Equal(body, wantPNG) {
+		t.Fatalf("unexpected logo body len=%d", len(body))
 	}
 	if got := first.Header().Get("Content-Type"); got != "image/png" {
 		t.Fatalf("expected image/png content type, got %q", got)

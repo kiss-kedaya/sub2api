@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -143,6 +144,29 @@ func TestSafeRestoreSQLReaderRejectsAllPSQLBypassVectors(t *testing.T) {
 		{"discard all resets session gucs", "DISCARD ALL;\n"},
 		{"ambiguous backslash before quote in plain string", "SELECT 'a\\'; SELECT '; \\! id\n"},
 		{"ambiguous backslash double quote in plain string", "SELECT '\\''; \\! id\n'\n"},
+		// Server-side privilege escalation & file/program functions
+		{"alter system", "ALTER SYSTEM SET shared_preload_libraries = 'evil';\n"},
+		{"load library", "LOAD '/tmp/evil.so';\n"},
+		{"call procedure", "CALL malicious_proc();\n"},
+		{"create event trigger", "CREATE EVENT TRIGGER et ON ddl_command_start EXECUTE FUNCTION f();\n"},
+		{"create foreign data wrapper", "CREATE FOREIGN DATA WRAPPER file_fdw;\n"},
+		{"create server", "CREATE SERVER srv FOREIGN DATA WRAPPER file_fdw;\n"},
+		{"create function language c", "CREATE FUNCTION f() RETURNS int LANGUAGE c AS '/tmp/evil.so', 'f';\n"},
+		{"create function language internal", "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE internal AS 'pg_reload_conf';\n"},
+		{"create function security definer", "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN END; $$;\n"},
+		{"create extension not in allowlist", "CREATE EXTENSION IF NOT EXISTS file_fdw;\n"},
+		{"pg_read_file call", "SELECT pg_read_file('/etc/passwd');\n"},
+		{"pg_read_binary_file schema call", "SELECT pg_catalog.pg_read_binary_file('/etc/shadow');\n"},
+		{"pg_ls_dir call", "SELECT pg_ls_dir('.');\n"},
+		{"pg_stat_file call", "SELECT pg_stat_file('/etc/passwd');\n"},
+		{"lo_import call", "SELECT lo_import('/etc/passwd');\n"},
+		{"lo_export call", "SELECT lo_export(1234, '/tmp/out');\n"},
+		{"lo_get call", "SELECT lo_get(1234);\n"},
+		{"lo_put call", "SELECT lo_put(1234, 0, E'\\\\x00');\n"},
+		{"pg_execute_server_program call", "SELECT pg_execute_server_program('id');\n"},
+		{"dblink call", "SELECT dblink_exec('host=127.0.0.1', 'SELECT 1');\n"},
+		{"query_to_xml call", "SELECT query_to_xml('SELECT 1', false, false, '');\n"},
+		{"unicode escaped function call", "SELECT U&\"\\0070g_read_file\"('/etc/passwd');\n"},
 	}
 
 	for _, tc := range cases {
@@ -177,6 +201,13 @@ func TestSafeRestoreSQLReaderAllowsLegitimatePgDump(t *testing.T) {
 		"CREATE FUNCTION public.tagged() RETURNS text LANGUAGE sql AS $fn$",
 		"  SELECT '\\gexec';",
 		"$fn$;",
+		"CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+		"CREATE OR REPLACE FUNCTION public.enqueue_auth_cache_invalidation() RETURNS trigger LANGUAGE plpgsql AS $$",
+		"BEGIN",
+		"  PERFORM pg_notify('auth_cache', NEW.id::text);",
+		"  RETURN NEW;",
+		"END;",
+		"$$;",
 		`COPY public.users (id, email, "from") FROM stdin;`,
 		"1\t\\N\t\\!not-a-command",
 		"2\tuser@example.com\tline1\\\\line2",
@@ -435,4 +466,26 @@ func TestPgDumperRejectsNilDatabase(t *testing.T) {
 	reader, err := dumper.Dump(context.Background())
 	require.Nil(t, reader)
 	require.ErrorContains(t, err, "nil sql db")
+}
+
+func TestReadRestoreSQLLineLimitedRejectsOversizedLine(t *testing.T) {
+	oversized := strings.Repeat("A", 2048)
+	_, err := readRestoreSQLLineLimited(bufio.NewReader(strings.NewReader(oversized)), 1024)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not allowed")
+
+	okLine, err := readRestoreSQLLineLimited(bufio.NewReader(strings.NewReader("SELECT 1;\n")), 1024)
+	require.NoError(t, err)
+	require.Equal(t, "SELECT 1;\n", okLine)
+}
+
+func TestTailBufferBoundsMassiveOutput(t *testing.T) {
+	tb := &tailBuffer{max: pgRestoreOutputMaxBytes}
+	chunk := []byte(strings.Repeat("X", 512*1024))
+	for range 10 {
+		n, err := tb.Write(chunk)
+		require.NoError(t, err)
+		require.Equal(t, len(chunk), n)
+	}
+	require.LessOrEqual(t, len(tb.buf), pgRestoreOutputMaxBytes)
 }

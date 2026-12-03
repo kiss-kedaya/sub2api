@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -45,4 +46,35 @@ func TestS3BackupStore_UploadFile(t *testing.T) {
 	require.Equal(t, int64(len(content)), size)
 	require.Equal(t, int64(len(content)), receivedLength)
 	require.Equal(t, content, received)
+}
+
+func TestS3BackupStore_Upload_StreamsAndRejectsOversized(t *testing.T) {
+	var received []byte
+	var receivedLength int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodPut, r.Method)
+		receivedLength = r.ContentLength
+		var err error
+		received, err = io.ReadAll(r.Body)
+		require.NoError(t, err)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client, err := newS3Client(context.Background(), s3ClientParams{
+		Endpoint:        server.URL,
+		Region:          "auto",
+		AccessKeyID:     "test-ak",
+		SecretAccessKey: "test-sk",
+		ForcePathStyle:  true,
+	})
+	require.NoError(t, err)
+
+	store := &S3BackupStore{client: client, bucket: "backup-bucket"}
+	payload := []byte("small streamed upload")
+	size, err := store.Upload(context.Background(), "backup/stream-1", bytes.NewReader(payload), "application/gzip")
+	require.NoError(t, err)
+	require.Equal(t, int64(len(payload)), size)
+	require.Equal(t, int64(len(payload)), receivedLength)
+	require.Equal(t, payload, received)
 }

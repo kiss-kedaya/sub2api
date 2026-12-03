@@ -3,7 +3,6 @@ package httpclient
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,17 +17,20 @@ import (
 )
 
 func TestGetClientCloseIdleConnections(t *testing.T) {
-	originalValidate := validateResolvedIP
-	t.Cleanup(func() { validateResolvedIP = originalValidate })
-	validateCalls := 0
-	validateResolvedIP = func(host string) error {
-		require.Equal(t, "127.0.0.1", host)
-		validateCalls++
-		return nil
-	}
-
-	for _, validate := range []bool{false, true} {
-		t.Run(fmt.Sprintf("validate=%t", validate), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{
+			name: "default",
+			opts: Options{Timeout: 5 * time.Second},
+		},
+		{
+			name: "allow_private_hosts",
+			opts: Options{Timeout: 5 * time.Second, ValidateResolvedIP: true, AllowPrivateHosts: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			closed := make(chan struct{}, 4)
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = io.WriteString(w, "complete response")
@@ -41,7 +43,7 @@ func TestGetClientCloseIdleConnections(t *testing.T) {
 			server.Start()
 			t.Cleanup(server.Close)
 
-			opts := Options{Timeout: 5 * time.Second, ValidateResolvedIP: validate}
+			opts := tc.opts
 			client, err := GetClient(opts)
 			require.NoError(t, err)
 			t.Cleanup(func() {
@@ -82,7 +84,6 @@ func TestGetClientCloseIdleConnections(t *testing.T) {
 			require.False(t, get(), "the next request must establish a new connection")
 		})
 	}
-	require.Equal(t, 1, validateCalls, "IP validation and its TTL cache must remain active")
 }
 
 func TestGetClientCloseIdleConnectionsKeepsActiveResponse(t *testing.T) {

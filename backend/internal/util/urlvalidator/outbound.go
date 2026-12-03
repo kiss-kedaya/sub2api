@@ -212,8 +212,72 @@ func validateResolvedHostAllowed(ctx context.Context, host string) error {
 	return nil
 }
 
+// CanonicalOrigin 返回 URL 的规范化 origin（scheme://host:port），端口缺失时按 http:80 / https:443 补齐。
+func CanonicalOrigin(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if scheme == "" || host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+// StripCrossOriginRedirectCredentials 在发生跨源重定向时剥离请求上的凭据头，
+// 防止 Authorization、x-api-key、x-goog-api-key 等认证凭据随 30x 泄露给第三方源。
+func StripCrossOriginRedirectCredentials(req *http.Request) {
+	if req == nil || len(req.Header) == 0 {
+		return
+	}
+	for k := range req.Header {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "authorization",
+			"proxy-authorization",
+			"x-api-key",
+			"x-api-token",
+			"x-access-token",
+			"x-session-token",
+			"x-goog-api-key",
+			"api-key",
+			"x-auth-token",
+			"cookie",
+			"x-amz-security-token",
+			"x-xai-token-auth",
+			"x-authenticateresponse",
+			"ocp-apim-subscription-key",
+			"x-subscription-token":
+			delete(req.Header, k)
+		}
+	}
+}
+
+func stripRedirectCredentialsIfCrossOrigin(req *http.Request, via []*http.Request) {
+	if req == nil || req.URL == nil || len(via) == 0 {
+		return
+	}
+	nextOrigin := CanonicalOrigin(req.URL)
+	for _, prev := range via {
+		if prev != nil && prev.URL != nil && CanonicalOrigin(prev.URL) != nextOrigin {
+			StripCrossOriginRedirectCredentials(req)
+			return
+		}
+	}
+}
+
 // NewRedirectGuard 返回 http.Client.CheckRedirect 处理器：每一跳都重新做
-// scheme 校验、禁止 https -> http 降级与字面量+解析校验，禁止跳到私网/环回，并限制最大跳数。
+// scheme 校验、禁止 https -> http 降级与字面量+解析校验，禁止跳到私网/环回，
+// 限制最大跳数，并在跨源重定向时剥离认证凭据头。
 func NewRedirectGuard(policy OutboundPolicy) func(req *http.Request, via []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= outboundMaxRedirects {
@@ -238,11 +302,13 @@ func NewRedirectGuard(policy OutboundPolicy) func(req *http.Request, via []*http
 			}
 		}
 		if policy.AllowPrivate {
+			stripRedirectCredentialsIfCrossOrigin(req, via)
 			return nil
 		}
 		if err := ValidateOutboundHost(req.Context(), req.URL.Hostname(), false); err != nil {
 			return err
 		}
+		stripRedirectCredentialsIfCrossOrigin(req, via)
 		return nil
 	}
 }

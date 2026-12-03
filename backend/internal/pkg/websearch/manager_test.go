@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -320,4 +321,23 @@ func TestManager_ResetUsage_NilRedis(t *testing.T) {
 	m := NewManager(nil, nil)
 	err := m.ResetUsage(context.Background(), "brave")
 	require.NoError(t, err)
+}
+
+func TestWebSearchClients_DoNotFallbackToDefaultClientAndBlockSSRF(t *testing.T) {
+	brave := NewBraveProvider("key", nil)
+	require.NotSame(t, http.DefaultClient, brave.httpClient)
+	require.NotNil(t, brave.httpClient.CheckRedirect)
+
+	tavily := NewTavilyProvider("key", nil)
+	require.NotSame(t, http.DefaultClient, tavily.httpClient)
+	require.NotNil(t, tavily.httpClient.CheckRedirect)
+
+	mgrClient, err := newHTTPClient("")
+	require.NoError(t, err)
+	require.NotNil(t, mgrClient.CheckRedirect)
+
+	privReq := httptest.NewRequest(http.MethodGet, "https://127.0.0.1/steal", nil)
+	require.ErrorIs(t, mgrClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, brave.httpClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, tavily.httpClient.CheckRedirect(privReq, []*http.Request{{URL: privReq.URL}}), urlvalidator.ErrOutboundTargetNotAllowed)
 }
