@@ -1339,7 +1339,7 @@ describe('local custom usage fixtures', () => {
     })).toMatchObject({
       account_id: 9103,
       snapshot: expect.objectContaining({
-        rate_sync_rejected_reason: expect.any(String),
+        rate_sync_rejected_reason: 'confirmed_rate_changed',
         rate_sync_rejected_value: 8.5,
         synced_rate_multiplier: 1,
       }),

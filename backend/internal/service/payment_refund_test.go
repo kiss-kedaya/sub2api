@@ -4,14 +4,20 @@ package service
 
 import (
 	"context"
+	stdsql "database/sql"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -2088,4 +2094,522 @@ func TestPaymentRefund_SubsiteRequestApproveAndRejectPartialLifecycle(t *testing
 		require.NoError(t, err)
 		require.True(t, resB.Success)
 	})
+}
+
+func TestPaymentRefund_RequestRefundAtomicWithAudit(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("cust-req-atomic@example.com").
+		SetPasswordHash("hash").
+		SetUsername("cust-req-atomic").
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-cust-req").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetAllowUserRefund(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(50).
+		SetPayAmount(50).
+		SetFeeRate(0).
+		SetRechargeCode("CUST-ATOMIC-1").
+		SetOutTradeNo("sub2_cust_atomic_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_cust_atomic_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentService{
+		entClient:    client,
+		userRepo:     &m3AvailableBalanceUserRepo{transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client}},
+		loadBalancer: &captureLoadBalancer{},
+	}
+
+	// 1. If audit insert fails, the PaymentOrder transition MUST roll back cleanly.
+	_, err = client.ExecContext(ctx, `
+		CREATE TRIGGER trg_fail_refund_request_audit
+		BEFORE INSERT ON payment_audit_logs
+		WHEN NEW.action LIKE 'REFUND_REQUESTED%'
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated audit insert failure');
+		END;
+	`)
+	require.NoError(t, err)
+
+	err = svc.RequestRefund(ctx, order.ID, user.ID, "please refund")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "simulated audit insert failure")
+
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, reloaded.Status, "order status must roll back when audit insert fails")
+	require.InDelta(t, 0.0, reloaded.RefundAmount, 1e-9)
+
+	_, err = client.ExecContext(ctx, `DROP TRIGGER trg_fail_refund_request_audit;`)
+	require.NoError(t, err)
+
+	// 2. When commit succeeds, order and REFUND_REQUESTED audit commit together with monotonic audit ordering.
+	require.NoError(t, svc.RequestRefund(ctx, order.ID, user.ID, "first customer request"))
+	req1, err := latestActiveRefundRequestAuditWithClient(ctx, client, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, req1)
+	require.InDelta(t, 50.0, req1.RequestedAmount, 1e-9)
+
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "reject customer request", 1)
+	require.NoError(t, err)
+
+	require.NoError(t, svc.RequestRefund(ctx, order.ID, user.ID, "second customer request"))
+	req2, err := latestActiveRefundRequestAuditWithClient(ctx, client, order.ID)
+	require.NoError(t, err)
+	require.NotNil(t, req2)
+	require.Greater(t, req2.AuditID, req1.AuditID)
+}
+
+type recordedBeginTx struct {
+	opts    *stdsql.TxOptions
+	queries []string
+}
+
+type txAuditSpyDriver struct {
+	dialect.Driver
+	mu  sync.Mutex
+	txs []*recordedBeginTx
+}
+
+func (d *txAuditSpyDriver) BeginTx(ctx context.Context, opts *stdsql.TxOptions) (dialect.Tx, error) {
+	txStarter, ok := d.Driver.(interface {
+		BeginTx(context.Context, *stdsql.TxOptions) (dialect.Tx, error)
+	})
+	if !ok {
+		return nil, errors.New("underlying driver does not implement BeginTx")
+	}
+	tx, err := txStarter.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	rec := &recordedBeginTx{}
+	if opts != nil {
+		cp := *opts
+		rec.opts = &cp
+	}
+	d.mu.Lock()
+	d.txs = append(d.txs, rec)
+	d.mu.Unlock()
+	return &txAuditSpyTx{Tx: tx, mu: &d.mu, rec: rec}, nil
+}
+
+type txAuditSpyTx struct {
+	dialect.Tx
+	mu  *sync.Mutex
+	rec *recordedBeginTx
+}
+
+func (t *txAuditSpyTx) Query(ctx context.Context, query string, args, v any) error {
+	t.mu.Lock()
+	t.rec.queries = append(t.rec.queries, query)
+	t.mu.Unlock()
+	return t.Tx.Query(ctx, query, args, v)
+}
+
+func TestPaymentRefund_PrepareRefundUsesSingleRepeatableReadSnapshot(t *testing.T) {
+	ctx := context.Background()
+	dbName := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
+	sqlDB, err := stdsql.Open("sqlite", dbName)
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	_, err = sqlDB.Exec("PRAGMA foreign_keys = ON")
+	require.NoError(t, err)
+
+	spyDrv := &txAuditSpyDriver{Driver: entsql.OpenDB(dialect.SQLite, sqlDB)}
+	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(spyDrv)))
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = sqlDB.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("snap-prep@example.com").
+		SetPasswordHash("hash").
+		SetUsername("snap-prep").
+		SetSubsiteID(7).
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-snap-prep").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("SNAP-PREP-1").
+		SetOutTradeNo("sub2_snap_prep_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_snap_prep_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentService{
+		entClient:    client,
+		userRepo:     &m3AvailableBalanceUserRepo{transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client}},
+		loadBalancer: &captureLoadBalancer{},
+	}
+
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "need 40", "snap-key-1")
+	require.NoError(t, err)
+
+	spyDrv.mu.Lock()
+	spyDrv.txs = nil
+	spyDrv.mu.Unlock()
+
+	plan, early, err := svc.PrepareRefund(ctx, order.ID, 40, "approve 40", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	require.True(t, plan.RequireRequestAuditMatch)
+	require.Greater(t, plan.ActiveRequestAuditID, int64(0))
+
+	spyDrv.mu.Lock()
+	defer spyDrv.mu.Unlock()
+	require.Len(t, spyDrv.txs, 1, "PrepareRefund must read order + audits in a single snapshot transaction")
+	require.NotNil(t, spyDrv.txs[0].opts)
+	require.Equal(t, stdsql.LevelRepeatableRead, spyDrv.txs[0].opts.Isolation)
+	require.True(t, spyDrv.txs[0].opts.ReadOnly)
+
+	var sawOrderQuery int
+	var sawAuditQueries int
+	for _, q := range spyDrv.txs[0].queries {
+		if strings.Contains(q, "`payment_orders`") || strings.Contains(q, `"payment_orders"`) {
+			sawOrderQuery++
+		}
+		if strings.Contains(q, "`payment_audit_logs`") || strings.Contains(q, `"payment_audit_logs"`) {
+			sawAuditQueries++
+		}
+	}
+	require.Equal(t, 1, sawOrderQuery)
+	require.GreaterOrEqual(t, sawAuditQueries, 2, "settled history and active request audit must both run inside the same REPEATABLE READ snapshot")
+}
+
+var errStopAfterLockProbe = errors.New("stop after capturing lock query")
+
+type postgresLockSpyDriver struct {
+	mu      sync.Mutex
+	queries []string
+}
+
+func (d *postgresLockSpyDriver) Exec(context.Context, string, any, any) error {
+	return errStopAfterLockProbe
+}
+
+func (d *postgresLockSpyDriver) Query(_ context.Context, query string, _, _ any) error {
+	d.mu.Lock()
+	d.queries = append(d.queries, query)
+	d.mu.Unlock()
+	return errStopAfterLockProbe
+}
+
+func (d *postgresLockSpyDriver) Tx(context.Context) (dialect.Tx, error) {
+	return &postgresLockSpyTx{drv: d}, nil
+}
+
+func (d *postgresLockSpyDriver) Close() error { return nil }
+
+func (d *postgresLockSpyDriver) Dialect() string { return dialect.Postgres }
+
+type postgresLockSpyTx struct {
+	drv *postgresLockSpyDriver
+}
+
+func (t *postgresLockSpyTx) Exec(context.Context, string, any, any) error {
+	return errStopAfterLockProbe
+}
+
+func (t *postgresLockSpyTx) Query(_ context.Context, query string, _, _ any) error {
+	t.drv.mu.Lock()
+	t.drv.queries = append(t.drv.queries, query)
+	t.drv.mu.Unlock()
+	return errStopAfterLockProbe
+}
+
+func (t *postgresLockSpyTx) Commit() error   { return nil }
+func (t *postgresLockSpyTx) Rollback() error { return nil }
+
+func TestPaymentRefund_RejectAndSubsiteRequestLockOrderForUpdateOnPostgres(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("SubmitSubsiteRefundRequest locks payment_orders FOR UPDATE", func(t *testing.T) {
+		drv := &postgresLockSpyDriver{}
+		svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(drv))}
+		_, err := svc.SubmitSubsiteRefundRequest(ctx, 7, 10, 42, 20, "reason", "key-lock-1")
+		require.ErrorIs(t, err, errStopAfterLockProbe)
+		require.Len(t, drv.queries, 1)
+		require.Contains(t, drv.queries[0], `"payment_orders"`)
+		require.Contains(t, strings.ToUpper(drv.queries[0]), "FOR UPDATE")
+	})
+
+	t.Run("RejectRefundRequest locks payment_orders FOR UPDATE", func(t *testing.T) {
+		drv := &postgresLockSpyDriver{}
+		svc := &PaymentService{entClient: dbent.NewClient(dbent.Driver(drv))}
+		_, err := svc.RejectRefundRequest(ctx, 42, "reject reason", 1)
+		require.ErrorIs(t, err, errStopAfterLockProbe)
+		require.Len(t, drv.queries, 1)
+		require.Contains(t, drv.queries[0], `"payment_orders"`)
+		require.Contains(t, strings.ToUpper(drv.queries[0]), "FOR UPDATE")
+	})
+}
+
+func TestPaymentRefund_RejectRefundRequestBindsToActiveRequestAudit(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("rej-bind@example.com").
+		SetPasswordHash("hash").
+		SetUsername("rej-bind").
+		SetSubsiteID(7).
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-rej-bind").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("REJ-BIND-1").
+		SetOutTradeNo("sub2_rej_bind_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_rej_bind_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := &PaymentService{
+		entClient:    client,
+		userRepo:     &transactionalBalanceUserRepo{client: client},
+		loadBalancer: &captureLoadBalancer{},
+	}
+
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 30, "req A", "key-bind-A")
+	require.NoError(t, err)
+
+	// Simulate a replacement request B arriving before RejectRefundRequest's update commits.
+	_, err = client.ExecContext(ctx, fmt.Sprintf(`
+		CREATE TRIGGER trg_inject_replacement_request_on_reject
+		AFTER UPDATE ON payment_orders
+		WHEN NEW.id = %d AND OLD.status = 'REFUND_REQUESTED' AND NEW.status = 'COMPLETED'
+		BEGIN
+			INSERT INTO payment_audit_logs (order_id, action, detail, operator, created_at)
+			VALUES ('%d', 'REFUND_REQUESTED_raceB', '{"requestedAmount":30,"priorRefundedAmount":30,"reason":"req B","idempotencyKey":"key-bind-B","subsiteId":7}', 'subsite_owner:10', CURRENT_TIMESTAMP);
+		END;
+	`, order.ID, order.ID))
+	require.NoError(t, err)
+
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "stale reject A", 1)
+	require.Error(t, err)
+	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
+
+	// Transaction must have rolled back completely: order stays REFUND_REQUESTED and no REFUND_REJECTED exists.
+	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, reloaded.Status)
+	require.InDelta(t, 30.0, reloaded.RefundAmount, 1e-9)
+
+	rejCount, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REJECTED")).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, rejCount)
+}
+
+func TestPaymentRefund_RejectBlockedByUnresolvedAmbiguousGatewayAttempt(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	_, err := client.ExecContext(ctx, "CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_audit_logs_order_action_uniq ON payment_audit_logs(order_id, action)")
+	require.NoError(t, err)
+
+	user, err := client.User.Create().
+		SetEmail("rej-ambig@example.com").
+		SetPasswordHash("hash").
+		SetUsername("rej-ambig").
+		SetSubsiteID(7).
+		SetBalance(100).
+		Save(ctx)
+	require.NoError(t, err)
+
+	inst, err := client.PaymentProviderInstance.Create().
+		SetProviderKey(payment.TypeStripe).
+		SetName("stripe-rej-ambig").
+		SetConfig("{}").
+		SetSupportedTypes("stripe").
+		SetEnabled(true).
+		SetRefundEnabled(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetSubsiteID(7).
+		SetAmount(100).
+		SetPayAmount(100).
+		SetFeeRate(0).
+		SetRechargeCode("REJ-AMBIG-1").
+		SetOutTradeNo("sub2_rej_ambig_1").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("pi_rej_ambig_1").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(OrderStatusCompleted).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetPaidAt(time.Now()).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("sub7.example.com").
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	prov := &multiPartialRefundProvider{
+		responses: []*payment.RefundResponse{
+			nil,
+			{Status: payment.ProviderStatusFailed},
+			{Status: payment.ProviderStatusPending, RefundID: "re_pend_guard"},
+		},
+		errs: []error{
+			errors.New("context deadline exceeded after send"),
+			nil,
+			nil,
+		},
+	}
+	restore := replacePaymentProviderFactoryForTest(t, prov)
+	defer restore()
+
+	svc := &PaymentService{
+		entClient:    client,
+		userRepo:     &m3AvailableBalanceUserRepo{transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client}},
+		loadBalancer: &captureLoadBalancer{},
+	}
+
+	// 1. Subsite submits refund request for 40 -> REFUND_REQUESTED.
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "ambiguous test", "key-ambig-1")
+	require.NoError(t, err)
+
+	// 2. Admin approves -> provider returns ambiguous transport error; local compensation succeeds
+	//    and restores order back to REFUND_REQUESTED, leaving an unresolved REFUND_ATTEMPT.
+	p1, early, err := svc.PrepareRefund(ctx, order.ID, 40, "approve 40", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res1, err := svc.ExecuteRefund(ctx, p1)
+	require.NoError(t, err)
+	require.False(t, res1.Success)
+
+	afterAmbig, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, afterAmbig.Status)
+
+	// 3. RejectRefundRequest MUST refuse rejection until the unresolved gateway attempt is reconciled!
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "trying to reject unresolved attempt", 1)
+	require.Error(t, err)
+	require.Equal(t, "REFUND_UNRESOLVED_GATEWAY_ATTEMPT", infraerrors.Reason(err))
+
+	stillPending, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusRefundRequested, stillPending.Status)
+	rejCount, err := client.PaymentAuditLog.Query().
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_REJECTED")).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, rejCount)
+
+	// 4. Retrying with the same amount reuses the installment idempotency key; once provider
+	//    confirms FAILED (providerFailed=true), RejectRefundRequest is allowed again!
+	p2, early, err := svc.PrepareRefund(ctx, order.ID, 40, "retry 40", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res2, err := svc.ExecuteRefund(ctx, p2)
+	require.NoError(t, err)
+	require.False(t, res2.Success)
+	require.Len(t, prov.requests, 2)
+	require.Equal(t, prov.requests[0].IdempotencyKey, prov.requests[1].IdempotencyKey)
+
+	rejOK, err := svc.RejectRefundRequest(ctx, order.ID, "provider confirmed failure, reject now", 1)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusCompleted, rejOK.RestoredStatus)
+	require.InDelta(t, 0.0, rejOK.RestoredRefundAmount, 1e-9)
+
+	// 5. Explicitly PENDING response keeps order in REFUND_PENDING and remains protected from RejectRefundRequest.
+	_, err = svc.SubmitSubsiteRefundRequest(ctx, 7, 10, order.ID, 40, "pending guard", "key-ambig-2")
+	require.NoError(t, err)
+	p3, early, err := svc.PrepareRefund(ctx, order.ID, 40, "approve pending", false, true)
+	require.NoError(t, err)
+	require.Nil(t, early)
+	res3, err := svc.ExecuteRefund(ctx, p3)
+	require.NoError(t, err)
+	require.False(t, res3.Success)
+
+	_, err = svc.RejectRefundRequest(ctx, order.ID, "cannot reject pending", 1)
+	require.Error(t, err)
+	require.Equal(t, "CONFLICT", infraerrors.Reason(err))
 }

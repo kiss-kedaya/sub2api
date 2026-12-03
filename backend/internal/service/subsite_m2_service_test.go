@@ -808,6 +808,51 @@ func TestSubsiteCreateUpdateSelfOperatedAccount_ProbeFlagsAndManagedExtraProtect
 	})
 	require.NoError(t, err)
 	require.NotContains(t, updated.Extra, UpstreamBillingProbeExtraKey)
+
+	// 5. Explicit false probe/rate_sync opt-out persists during creation (including non-probe accounts),
+	//    while enabling probe on ineligible accounts is still rejected.
+	optOutProbe, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 101, SubsiteSelfOperatedAccountCreateInput{
+		Name:         "ExplicitProbeOptOut",
+		Platform:     PlatformOpenAI,
+		Type:         AccountTypeAPIKey,
+		Credentials:  map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.openai.com"},
+		ProbeEnabled: &disabled,
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, optOutProbe.Extra[UpstreamBillingProbeEnabledExtraKey])
+	require.Equal(t, false, optOutProbe.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+
+	optOutRateSyncOnly, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 101, SubsiteSelfOperatedAccountCreateInput{
+		Name:            "ExplicitRateSyncOptOut",
+		Platform:        PlatformOpenAI,
+		Type:            AccountTypeAPIKey,
+		Credentials:     map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://api.openai.com"},
+		RateSyncEnabled: &disabled,
+	})
+	require.NoError(t, err)
+	_, hasProbeKey := optOutRateSyncOnly.Extra[UpstreamBillingProbeEnabledExtraKey]
+	require.False(t, hasProbeKey)
+	require.Equal(t, false, optOutRateSyncOnly.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+
+	optOutOAuth, err := consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 101, SubsiteSelfOperatedAccountCreateInput{
+		Name:         "IneligibleAccountOptOut",
+		Platform:     PlatformAnthropic,
+		Type:         AccountTypeOAuth,
+		Credentials:  map[string]any{"access_token": "test-key-must-not-leak"},
+		ProbeEnabled: &disabled,
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, optOutOAuth.Extra[UpstreamBillingProbeEnabledExtraKey])
+	require.Equal(t, false, optOutOAuth.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+
+	_, err = consoleSvc.CreateOwnerSelfOperatedAccount(context.Background(), subsite, 101, SubsiteSelfOperatedAccountCreateInput{
+		Name:         "IneligibleAccountOptIn",
+		Platform:     PlatformAnthropic,
+		Type:         AccountTypeOAuth,
+		Credentials:  map[string]any{"access_token": "test-key-must-not-leak"},
+		ProbeEnabled: &enabled,
+	})
+	require.ErrorIs(t, err, ErrUpstreamBillingProbeAccountInvalid)
 }
 
 // --- R5 Part A: Channel Pricing + Peak/Valley Tenant Isolation Tests ---

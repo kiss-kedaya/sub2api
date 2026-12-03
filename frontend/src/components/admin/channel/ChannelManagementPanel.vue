@@ -448,6 +448,7 @@ const allChannelsForConflict = ref<Channel[]>([])
 
 let abortController: AbortController | null = null
 let dialogOpenSeq = 0
+let groupsLoadSeq = 0
 
 function formatDate(value: string): string {
   if (!value) return '-'
@@ -493,13 +494,17 @@ async function loadChannels() {
 }
 
 async function loadGroups(options?: { notifyOnError?: boolean }): Promise<boolean> {
+  const seq = ++groupsLoadSeq
   groupsLoading.value = true
   try {
-    allGroups.value = await props.adapter.listGroups()
+    const fetched = await props.adapter.listGroups()
+    if (seq !== groupsLoadSeq) return false
+    allGroups.value = fetched
     groupsLoaded.value = true
     groupsLoadError.value = ''
     return true
   } catch (error) {
+    if (seq !== groupsLoadSeq) return false
     groupsLoaded.value = false
     const message = formatAdapterError(
       error,
@@ -512,7 +517,9 @@ async function loadGroups(options?: { notifyOnError?: boolean }): Promise<boolea
     }
     return false
   } finally {
-    groupsLoading.value = false
+    if (seq === groupsLoadSeq) {
+      groupsLoading.value = false
+    }
   }
 }
 

@@ -182,9 +182,9 @@ func TestPrepareNonTransactionalMigration_SubsiteSelfOperatedIndexes(t *testing.
 		file      string
 		wantNonTx bool
 	}{
-		{file: "400_channels_subsite_id.sql", wantNonTx: false},
+		{file: "401_channels_subsite_id.sql", wantNonTx: false},
 		{file: channelsSubsiteIDIndexesMigration, wantNonTx: true},
-		{file: "403_channels_subsite_id_validate_fk.sql", wantNonTx: false},
+		{file: "404_channels_subsite_id_validate_fk.sql", wantNonTx: false},
 	} {
 		raw, readErr := migrations.FS.ReadFile(tc.file)
 		require.NoError(t, readErr, "read %s", tc.file)

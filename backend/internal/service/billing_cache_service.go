@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -217,6 +218,10 @@ type balanceCacheSetIfAbsent interface {
 
 type balanceCacheSetIfLower interface {
 	SetUserBalanceIfLower(ctx context.Context, userID int64, balance float64) error
+}
+
+type balanceCacheIdempotentDeduct interface {
+	DeductUserBalanceOnce(ctx context.Context, userID int64, eventID string, amount float64) error
 }
 
 // NewBillingCacheService 创建计费缓存服务
@@ -649,6 +654,26 @@ func (s *BillingCacheService) QueueSetBalance(userID int64, balance float64) {
 func (s *BillingCacheService) DeductBalanceCache(ctx context.Context, userID int64, amount float64) error {
 	if s.cache == nil {
 		return nil
+	}
+	return s.cache.DeductUserBalance(ctx, userID, amount)
+}
+
+func (s *BillingCacheService) supportsIdempotentBalanceDeduct() bool {
+	if s == nil || s.cache == nil {
+		return false
+	}
+	_, ok := s.cache.(balanceCacheIdempotentDeduct)
+	return ok
+}
+
+// DeductBalanceCacheOnce deducts the legacy short-lived balance cache at most
+// once per eventID when the backing cache supports atomic dedup markers.
+func (s *BillingCacheService) DeductBalanceCacheOnce(ctx context.Context, userID int64, eventID string, amount float64) error {
+	if s == nil || s.cache == nil {
+		return nil
+	}
+	if idem, ok := s.cache.(balanceCacheIdempotentDeduct); ok && strings.TrimSpace(eventID) != "" {
+		return idem.DeductUserBalanceOnce(ctx, userID, eventID, amount)
 	}
 	return s.cache.DeductUserBalance(ctx, userID, amount)
 }

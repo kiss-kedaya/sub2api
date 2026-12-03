@@ -1622,11 +1622,13 @@ func upstreamBillingRateSnapshotFromResultWithOptions(
 			snapshot.SyncedRateMultiplier = &value
 		} else {
 			snapshot.RateSyncRejectedReason = rejectReason
-			snapshot.RateSyncRejectedValue = declaredRounded
+			if declaredRounded != nil && !math.IsNaN(*declaredRounded) && !math.IsInf(*declaredRounded, 0) {
+				snapshot.RateSyncRejectedValue = declaredRounded
+			}
 			snapshot.RateSyncRejectedAt = probeTimePtr(now)
 			var declaredLog float64
-			if declaredRounded != nil {
-				declaredLog = *declaredRounded
+			if snapshot.RateSyncRejectedValue != nil {
+				declaredLog = *snapshot.RateSyncRejectedValue
 			}
 			var subsiteID int64
 			if account.SubsiteID != nil {
@@ -1839,7 +1841,7 @@ func upstreamBillingProbeSyncRate(data map[string]any) (float64, bool) {
 		return 0, false
 	}
 	rounded := math.Round(value*upstreamBillingProbeAccountRateScale) / upstreamBillingProbeAccountRateScale
-	if rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) || rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
 		return 0, false
 	}
 	return rounded, true
@@ -1856,6 +1858,10 @@ func validateUpstreamBillingProbeSyncRate(
 		return 0, "invalid_value", nil, false
 	}
 	rounded := math.Round(value*upstreamBillingProbeAccountRateScale) / upstreamBillingProbeAccountRateScale
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) {
+		declared := value
+		return 0, "out_of_range", &declared, false
+	}
 	declared := rounded
 	if rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
 		return 0, "out_of_range", &declared, false

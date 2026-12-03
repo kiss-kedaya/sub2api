@@ -251,12 +251,14 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		return nil, err
 	}
 
-	// On initial commit, sync target balance cache (relative deduct in merge-settlement
-	// mode or legacy invalidation otherwise). On idempotent replay, skip relative
-	// deduction when merge settlement is enabled so retries never double-deduct
-	// (the DB trigger + outbox handles durable live-wallet delivery), while still
-	// performing safe idempotent invalidations to heal any interrupted post-commit sync.
-	if !res.IdempotentReplay || (s.billingCache != nil && !s.billingCache.mergeSettlementEnabled()) {
+	// Sync target legacy balance cache:
+	// - In merge-settlement mode, do NOT invalidate billing:balance:{uid} (which
+	//   could resurrect unsettled queued charges); instead apply an idempotent
+	//   per-clawback relative deduction guarded by eventID so both the initial
+	//   commit and any crash-recovery replay apply the debit at most once.
+	// - Outside merge-settlement mode, idempotent invalidation is always safe on
+	//   both initial commit and replay.
+	if !res.IdempotentReplay || (s.billingCache != nil && (!s.billingCache.mergeSettlementEnabled() || s.billingCache.supportsIdempotentBalanceDeduct())) {
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCache,
 			targetUserID,

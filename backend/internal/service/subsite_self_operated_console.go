@@ -603,6 +603,8 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if !isUpstreamBillingProbeAccount(account) {
 			return nil, ErrUpstreamBillingProbeAccountInvalid
 		}
+	}
+	if probeEnabled != nil || rateSyncEnabled != nil {
 		if account.Extra == nil {
 			account.Extra = make(map[string]any)
 		}

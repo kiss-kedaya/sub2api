@@ -1080,7 +1080,50 @@ func TestSubsiteM3_ChannelB_BalanceClawbackPreviewDebtLiveCacheAndRace(t *testin
 	require.True(t, replay.IdempotentReplay)
 	require.Equal(t, 1, h.billingCache.deductCalls)
 	require.Equal(t, 2, h.billingCache.invalidateCalls, "owner balance cache invalidation is idempotent and runs on replay")
+	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID, "merge-settlement mode must never invalidate target legacy balance cache")
 	require.Len(t, h.subRepo.auditLogs, 1, "idempotent replay must not duplicate audit log")
+
+	// Crash-recovery replay in merge-settlement mode: if DB commits a clawback but initial
+	// cache sync fails before applying, replay MUST apply the target legacy debit exactly once
+	// without invalidating the target balance cache (which would resurrect unsettled charges).
+	h.billingCache.mu.Lock()
+	h.billingCache.deductErr = fmt.Errorf("simulated post-commit redis outage")
+	h.billingCache.mu.Unlock()
+	crashRes, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         5,
+		Reason:         "crash before cache sync",
+		IdempotencyKey: "bal-cb-crash",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	require.False(t, crashRes.IdempotentReplay)
+	require.Equal(t, 1, h.billingCache.deductCalls, "failed initial sync did not apply legacy debit yet")
+	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID)
+
+	// Redis recovers; client retries the same idempotency key -> target debit applies once.
+	h.billingCache.mu.Lock()
+	h.billingCache.deductErr = nil
+	h.billingCache.mu.Unlock()
+	crashReplay1, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         5,
+		Reason:         "crash before cache sync",
+		IdempotencyKey: "bal-cb-crash",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	require.True(t, crashReplay1.IdempotentReplay)
+	require.Equal(t, 2, h.billingCache.deductCalls, "replay must recover missed target legacy cache debit")
+	require.Equal(t, h.customer.ID, h.billingCache.deductUserID)
+	require.InDelta(t, 5.0, h.billingCache.deductAmount, 1e-9)
+	require.NotContains(t, h.billingCache.invalidatedUserIDs, h.customer.ID, "merge-settlement replay must not invalidate target cache")
+
+	// Second replay after recovery must NOT double-deduct.
+	crashReplay2, err := h.consoleSvc.ClawbackUserBalance(ctx, h.subsite, h.owner.ID, h.customer.ID, SubsiteBalanceClawbackInput{
+		Amount:         5,
+		Reason:         "crash before cache sync",
+		IdempotencyKey: "bal-cb-crash",
+	}, "198.51.100.11")
+	require.NoError(t, err)
+	require.True(t, crashReplay2.IdempotentReplay)
+	require.Equal(t, 2, h.billingCache.deductCalls, "subsequent replay must remain idempotent")
 
 	// With BalanceMergeSettlementEnabled=false, replay also re-invalidates target legacy balance cache safely.
 	legacyCacheStub := &liveBalanceAdjustmentCacheStub{}

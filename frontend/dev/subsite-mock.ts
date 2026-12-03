@@ -3822,7 +3822,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
                 'INVALID_REQUEST',
               )
             }
-            if (prev?.rate_sync_rejected_reason) {
+            if (
+              prev?.rate_sync_rejected_reason &&
+              acc.extra?.upstream_billing_probe_enabled !== false &&
+              acc.extra?.upstream_billing_rate_sync_enabled === true
+            ) {
               const overrideVal = prev.rate_sync_rejected_value ?? 1
               if (Math.abs(expectedRate - overrideVal) <= 1e-6) {
                 acc.rate_multiplier = overrideVal
@@ -3854,6 +3858,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
                 last_attempt_at: nowIso,
                 next_probe_at: nextIso,
                 received_at: nowIso,
+                rate_sync_rejected_reason: 'confirmed_rate_changed',
                 rate_sync_rejected_value: overrideVal,
                 rate_sync_rejected_at: nowIso,
               }

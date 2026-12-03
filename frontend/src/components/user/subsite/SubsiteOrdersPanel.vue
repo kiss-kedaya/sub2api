@@ -517,6 +517,7 @@
             required
             class="w-full"
             data-testid="refund-request-amount-input"
+            @update:model-value="requestAmountDirty = true"
           >
             <template #leading><span class="text-muted">$</span></template>
           </UInput>
@@ -626,6 +627,7 @@ const requestUserBalance = ref<number | null>(null)
 const requestSubmitting = ref(false)
 const requestIdempotencyKey = ref('')
 let requestLookupSeq = 0
+let requestAmountDirty = false
 const requestForm = reactive({
   amount: 0,
   reason: '',
@@ -928,6 +930,7 @@ async function openRefundRequestDialog(row: SubsiteOrderItem) {
   requestTargetOrder.value = row
   requestUserBalance.value = null
   requestIdempotencyKey.value = generateIdempotencyKey()
+  requestAmountDirty = false
   requestForm.amount = remainingRefundable(row)
   requestForm.reason = ''
   requestDialogOpen.value = true
@@ -938,7 +941,9 @@ async function openRefundRequestDialog(row: SubsiteOrderItem) {
     }
     if (detail?.order) {
       requestTargetOrder.value = detail.order
-      requestForm.amount = remainingRefundable(detail.order)
+      if (!requestAmountDirty) {
+        requestForm.amount = remainingRefundable(detail.order)
+      }
     }
     if (detail?.user_balance != null) {
       requestUserBalance.value = detail.user_balance
@@ -966,6 +971,7 @@ function openRequestFromDetail() {
 
 function closeRefundRequestDialog() {
   requestLookupSeq++
+  requestAmountDirty = false
   requestDialogOpen.value = false
   requestTargetOrder.value = null
   requestUserBalance.value = null

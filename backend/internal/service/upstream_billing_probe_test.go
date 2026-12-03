@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -1435,4 +1437,60 @@ func TestUpstreamBillingProbeMarksRequestsPublicHostsOnlyAndNoRedirects(t *testi
 		require.False(t, ok, "redirect Location %q must be rejected", badLoc)
 		require.Nil(t, next)
 	}
+}
+
+func TestUpstreamBillingProbeRateSyncOverflowProducesMarshalableSnapshot(t *testing.T) {
+	now := time.Now().UTC()
+	account := &Account{
+		ID:       701,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:    true,
+			UpstreamBillingRateSyncEnabledExtraKey: true,
+		},
+	}
+
+	t.Run("positive_overflow_1e308_snapshot_marshalable", func(t *testing.T) {
+		body := []byte(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1e308,"resolved_rate_multiplier":1e308,"peak_rate_enabled":false,"effective_rate_multiplier":1e308,"observed_at":"2026-12-03T18:00:00Z"}`)
+		snap, syncRate := upstreamBillingRateSnapshotFromResultWithOptions(
+			account,
+			5,
+			now,
+			upstreamBillingProbeHTTPResult{
+				statusCode: http.StatusOK,
+				body:       body,
+			},
+			1.0,
+			false,
+			nil,
+		)
+		require.Nil(t, syncRate)
+		require.NotNil(t, snap)
+		require.Equal(t, UpstreamBillingProbeStatusOK, snap.Status)
+		require.Equal(t, "out_of_range", snap.RateSyncRejectedReason)
+		require.NotNil(t, snap.RateSyncRejectedValue)
+		require.False(t, math.IsInf(*snap.RateSyncRejectedValue, 0), "RateSyncRejectedValue must never be Inf")
+		require.False(t, math.IsNaN(*snap.RateSyncRejectedValue), "RateSyncRejectedValue must never be NaN")
+		require.Equal(t, 1e308, *snap.RateSyncRejectedValue)
+
+		encoded, err := json.Marshal(snap)
+		require.NoError(t, err, "snapshot with extreme rejected multiplier must remain JSON-marshalable")
+		require.Contains(t, string(encoded), "rate_sync_rejected_value")
+	})
+
+	t.Run("negative_overflow_neg1e308_validator_finite", func(t *testing.T) {
+		_, reason, declared, valid := validateUpstreamBillingProbeSyncRate(
+			map[string]any{"resolved_rate_multiplier": -1e308},
+			1.0,
+			false,
+			nil,
+		)
+		require.False(t, valid)
+		require.Equal(t, "out_of_range", reason)
+		require.NotNil(t, declared)
+		require.False(t, math.IsInf(*declared, 0), "declared rejected value must never be -Inf")
+		require.False(t, math.IsNaN(*declared), "declared rejected value must never be NaN")
+		require.Equal(t, -1e308, *declared)
+	})
 }

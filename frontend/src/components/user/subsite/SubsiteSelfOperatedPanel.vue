@@ -1059,7 +1059,7 @@
           </UFormField>
           <UFormField
             :label="t('subsiteAdmin.selfOperated.accounts.rateLabel')"
-            :hint="accountForm.upstream_billing_rate_sync_enabled ? t('subsiteAdmin.selfOperated.accounts.rateLockedBySyncHint') : undefined"
+            :hint="effectiveAccountRateSyncLocked ? t('subsiteAdmin.selfOperated.accounts.rateLockedBySyncHint') : undefined"
           >
             <UInput
               v-model.number="accountForm.rate_multiplier"
@@ -1067,7 +1067,7 @@
               min="0.01"
               step="any"
               class="w-full"
-              :disabled="accountForm.upstream_billing_rate_sync_enabled"
+              :disabled="effectiveAccountRateSyncLocked"
               data-testid="self-operated-account-rate-input"
             />
           </UFormField>
@@ -1457,6 +1457,10 @@ const accountForm = reactive({
   upstream_billing_probe_enabled: false,
   upstream_billing_rate_sync_enabled: false,
 })
+
+const effectiveAccountRateSyncLocked = computed(
+  () => accountForm.type === 'apikey' && accountForm.upstream_billing_rate_sync_enabled,
+)
 
 const previewSyncCredentials = computed(() => ({
   platform: accountForm.platform,
@@ -2420,7 +2424,7 @@ async function handleSaveAccount() {
         ...(Object.keys(creds).length > 0 ? { credentials: creds } : {}),
         concurrency: accountForm.concurrency,
         priority: accountForm.priority,
-        ...(accountForm.upstream_billing_rate_sync_enabled
+        ...(effectiveAccountRateSyncLocked.value
           ? {}
           : { rate_multiplier: accountForm.rate_multiplier }),
         ...(probeChanged

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -12,6 +13,7 @@ import (
 
 type liveBalanceAdjustmentCacheStub struct {
 	billingCacheWorkerStub
+	mu                  sync.Mutex
 	result              LiveBalanceResult
 	watermarkResults    []LiveBalanceResult
 	adjustErr           error
@@ -19,10 +21,14 @@ type liveBalanceAdjustmentCacheStub struct {
 	initializeErr       error
 	invalidateErr       error
 	invalidateCalls     int
+	invalidatedUserIDs  []int64
 	deductErr           error
 	deductCalls         int
+	deductOnceCalls     int
 	deductUserID        int64
 	deductAmount        float64
+	deductEventID       string
+	deductOnceSeen      map[string]struct{}
 	adjustCalls         int
 	userID              int64
 	eventID             string
@@ -81,16 +87,42 @@ func (s *liveBalanceReadCacheStub) GetUserBalance(context.Context, int64) (float
 	return 999, nil
 }
 
-func (s *liveBalanceAdjustmentCacheStub) InvalidateUserBalance(context.Context, int64) error {
+func (s *liveBalanceAdjustmentCacheStub) InvalidateUserBalance(_ context.Context, userID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.invalidateCalls++
+	s.invalidatedUserIDs = append(s.invalidatedUserIDs, userID)
 	return s.invalidateErr
 }
 
 func (s *liveBalanceAdjustmentCacheStub) DeductUserBalance(_ context.Context, userID int64, amount float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.deductCalls++
 	s.deductUserID = userID
 	s.deductAmount = amount
 	return s.deductErr
+}
+
+func (s *liveBalanceAdjustmentCacheStub) DeductUserBalanceOnce(_ context.Context, userID int64, eventID string, amount float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deductOnceCalls++
+	if s.deductErr != nil {
+		return s.deductErr
+	}
+	if s.deductOnceSeen == nil {
+		s.deductOnceSeen = make(map[string]struct{})
+	}
+	if _, seen := s.deductOnceSeen[eventID]; seen {
+		return nil
+	}
+	s.deductOnceSeen[eventID] = struct{}{}
+	s.deductCalls++
+	s.deductUserID = userID
+	s.deductAmount = amount
+	s.deductEventID = eventID
+	return nil
 }
 
 func (s *liveBalanceAdjustmentCacheStub) AdjustLiveBalance(_ context.Context, userID int64, eventID string, delta float64) (LiveBalanceResult, error) {

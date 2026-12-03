@@ -857,6 +857,7 @@ describe('SubsiteSelfOperatedPanel', () => {
     // Clicking Group A again while both A and B are in-flight must be blocked
     await dupGroupA.trigger('click')
     expect(apiMock.duplicateSelfOperatedGroup).toHaveBeenCalledTimes(2)
+    expect(apiMock.duplicateSelfOperatedGroup.mock.calls.map((c) => c[0])).toEqual([8101, 8102])
     expect((dupGroupA.element as HTMLButtonElement).disabled).toBe(true)
     expect((dupGroupB.element as HTMLButtonElement).disabled).toBe(true)
 
@@ -880,6 +881,7 @@ describe('SubsiteSelfOperatedPanel', () => {
     await dupAccB.trigger('click')
     await dupAccA.trigger('click')
     expect(apiMock.duplicateSelfOperatedAccount).toHaveBeenCalledTimes(2)
+    expect(apiMock.duplicateSelfOperatedAccount.mock.calls.map((c) => c[0])).toEqual([9101, 9103])
     expect((dupAccA.element as HTMLButtonElement).disabled).toBe(true)
     expect((dupAccB.element as HTMLButtonElement).disabled).toBe(true)
 

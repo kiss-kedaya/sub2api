@@ -20,9 +20,9 @@ func TestSubsiteSelfOperatedMigrationsInvariants(t *testing.T) {
 		"395_batch_image_jobs_subsite_self_operated.sql",
 		"396_media_billing_jobs_subsite_self_operated.sql",
 		"397_subsite_commission_ledger_invite_rebate_types.sql",
-		"400_channels_subsite_id.sql",
-		"401_subsite_offline_clawbacks.sql",
-		"403_channels_subsite_id_validate_fk.sql",
+		"401_channels_subsite_id.sql",
+		"402_subsite_offline_clawbacks.sql",
+		"404_channels_subsite_id_validate_fk.sql",
 	}
 
 	hotTables := []string{
@@ -64,7 +64,7 @@ func TestSubsiteSelfOperatedMigrationsInvariants(t *testing.T) {
 	notxFiles := map[string]string{
 		"390_groups_subsite_id_index_notx.sql":     "idx_groups_subsite_id",
 		"392_accounts_subsite_id_index_notx.sql":   "idx_accounts_subsite_id",
-		"402_channels_subsite_id_indexes_notx.sql": "idx_channels_subsite_id",
+		"403_channels_subsite_id_indexes_notx.sql": "idx_channels_subsite_id",
 	}
 	for name, idxName := range notxFiles {
 		raw, err := FS.ReadFile(name)
