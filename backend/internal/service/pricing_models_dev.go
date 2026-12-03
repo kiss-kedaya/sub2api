@@ -743,3 +743,52 @@ func mergeMissingAdvancedPricingFields(dst, fb *LiteLLMModelPricing) bool {
 
 	return changed
 }
+
+// deriveMissingAnthropic1hCacheWritePrices backfills Anthropic's standard 2x input
+// 1-hour ephemeral cache write rate for Claude models whose remote catalog entry
+// (e.g. models.dev, which only publishes 5m cache_write) and fallback snapshot both
+// omit cache_creation_input_token_cost_above_1hr.
+// Explicit null or zero overrides in pricing.override_file remain authoritative and are never replaced.
+func (s *PricingService) deriveMissingAnthropic1hCacheWritePrices(data map[string]*LiteLLMModelPricing) {
+	if len(data) == 0 {
+		return
+	}
+	explicitOverrides := s.overrideExplicit1hModels()
+	for modelName, pricing := range data {
+		if pricing == nil ||
+			pricing.CacheCreationInputTokenCostAbove1hr > 0 ||
+			pricing.InputCostPerToken <= 0 ||
+			pricing.CacheCreationInputTokenCost <= 0 {
+			continue
+		}
+		if explicitOverrides[strings.ToLower(modelName)] {
+			continue
+		}
+		if !strings.EqualFold(pricing.LiteLLMProvider, "anthropic") &&
+			inferDirectModelOwnerFamily(modelName) != "anthropic" {
+			continue
+		}
+		derived1h := pricing.InputCostPerToken * 2.0
+		if derived1h > pricing.CacheCreationInputTokenCost {
+			pricing.CacheCreationInputTokenCostAbove1hr = derived1h
+		}
+	}
+}
+
+func (s *PricingService) overrideExplicit1hModels() map[string]bool {
+	overrides := s.loadPricingOverrideEntries()
+	if len(overrides) == 0 {
+		return nil
+	}
+	explicit := make(map[string]bool)
+	for name, patch := range overrides {
+		var fields map[string]any
+		if err := json.Unmarshal(patch, &fields); err != nil {
+			continue
+		}
+		if _, exists := fields["cache_creation_input_token_cost_above_1hr"]; exists {
+			explicit[strings.ToLower(name)] = true
+		}
+	}
+	return explicit
+}

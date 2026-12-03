@@ -838,6 +838,166 @@ func TestPricingModelsDev_ReviewHardening(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "304")
 	})
+
+	t.Run("bare-metal default fallback missing on disk uses embedded catalog and derives Anthropic 1h cache rate", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir) // no ./resources/model-pricing directory on disk
+
+		modelsDev := `{
+			"anthropic": {
+				"id": "anthropic",
+				"models": {
+					"claude-haiku-4-5": {"id": "claude-haiku-4-5", "cost": {"input": 1, "output": 5, "cache_read": 0.1, "cache_write": 1.25}},
+					"claude-haiku-5-5": {"id": "claude-haiku-5-5", "cost": {"input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write": 0.125, "tiers": [{"input": 0.5, "output": 2.5, "cache_read": 0.05, "cache_write": 0.625, "tier": {"type": "context", "size": 100000}}]}},
+					"claude-sonnet-5-5": {"id": "claude-sonnet-5-5", "cost": {"input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5}},
+					"claude-opus-5-5": {"id": "claude-opus-5-5", "cost": {"input": 4, "output": 20, "cache_read": 0.2, "cache_write": 5}},
+					"claude-fable-5-2": {"id": "claude-fable-5-2", "cost": {"input": 8, "output": 40, "cache_read": 0.2, "cache_write": 10}},
+					"claude-future-6-opus": {"id": "claude-future-6-opus", "cost": {"input": 6, "output": 30, "cache_read": 0.6, "cache_write": 7.5}}
+				}
+			}
+		}`
+		svc := NewPricingService(&config.Config{
+			Pricing: config.PricingConfig{
+				DataDir:      dir,
+				FallbackFile: config.DefaultPricingFallbackFile,
+			},
+		}, nil)
+		data, _, err := svc.buildPricingData([]byte(modelsDev))
+		require.NoError(t, err)
+
+		require.InDelta(t, 2e-6, data["claude-haiku-4-5"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		require.InDelta(t, 2e-7, data["claude-haiku-5-5"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		require.InDelta(t, 4e-6, data["claude-sonnet-5-5"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		require.InDelta(t, 8e-6, data["claude-opus-5-5"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		require.InDelta(t, 1.6e-5, data["claude-fable-5-2"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		// Brand-new Claude model not yet in embedded snapshot still derives standard 2x input 1h cache write rate.
+		require.InDelta(t, 1.2e-5, data["claude-future-6-opus"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		// Embedded fallback-only models (e.g. codex-auto-review) remain available without on-disk resources/.
+		require.NotNil(t, data["codex-auto-review"])
+		require.InDelta(t, 2e-7, data["codex-auto-review"].InputCostPerToken, 1e-12)
+	})
+
+	t.Run("explicit null or zero override suppresses derived 1h rate while override-only Claude derives 2x", func(t *testing.T) {
+		dir := t.TempDir()
+		overridePath := filepath.Join(dir, "overrides.json")
+		require.NoError(t, os.WriteFile(overridePath, []byte(`{
+			"claude-future-6-opus": {"cache_creation_input_token_cost_above_1hr": null},
+			"claude-zero-override": {"cache_creation_input_token_cost_above_1hr": 0},
+			"claude-custom-override-only": {
+				"litellm_provider": "anthropic",
+				"mode": "chat",
+				"input_cost_per_token": 6e-06,
+				"output_cost_per_token": 3e-05,
+				"cache_creation_input_token_cost": 7.5e-06,
+				"cache_read_input_token_cost": 6e-07
+			},
+			"claude-custom-override-only-zero": {
+				"litellm_provider": "anthropic",
+				"mode": "chat",
+				"input_cost_per_token": 6e-06,
+				"output_cost_per_token": 3e-05,
+				"cache_creation_input_token_cost": 7.5e-06,
+				"cache_creation_input_token_cost_above_1hr": 0,
+				"cache_read_input_token_cost": 6e-07
+			}
+		}`), 0644))
+		modelsDev := `{
+			"anthropic": {
+				"id": "anthropic",
+				"models": {
+					"claude-future-6-opus": {"id": "claude-future-6-opus", "cost": {"input": 6, "output": 30, "cache_read": 0.6, "cache_write": 7.5}},
+					"claude-zero-override": {"id": "claude-zero-override", "cost": {"input": 6, "output": 30, "cache_read": 0.6, "cache_write": 7.5}}
+				}
+			}
+		}`
+		svc := NewPricingService(&config.Config{
+			Pricing: config.PricingConfig{
+				DataDir:      dir,
+				OverrideFile: overridePath,
+			},
+		}, nil)
+		data, _, err := svc.buildPricingData([]byte(modelsDev))
+		require.NoError(t, err)
+		require.Zero(t, data["claude-future-6-opus"].CacheCreationInputTokenCostAbove1hr)
+		require.Zero(t, data["claude-zero-override"].CacheCreationInputTokenCostAbove1hr)
+		require.NotNil(t, data["claude-custom-override-only"])
+		require.InDelta(t, 1.2e-5, data["claude-custom-override-only"].CacheCreationInputTokenCostAbove1hr, 1e-12)
+		require.NotNil(t, data["claude-custom-override-only-zero"])
+		require.Zero(t, data["claude-custom-override-only-zero"].CacheCreationInputTokenCostAbove1hr)
+	})
+
+	t.Run("co-located sibling disk cache update syncs stale process without waiting 24h", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.Config{
+			Pricing: config.PricingConfig{
+				RemoteURL:                config.DefaultPricingRemoteURL,
+				DataDir:                  dir,
+				UpdateIntervalHours:      24,
+				HashCheckIntervalMinutes: 10,
+			},
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{
+					Enabled:      true,
+					PricingHosts: []string{"models.dev"},
+				},
+			},
+		}
+		legacyLiteLLM := `{"claude-haiku-4-5":{"litellm_provider":"anthropic","mode":"chat","input_cost_per_token":1e-06,"output_cost_per_token":5e-06,"cache_creation_input_token_cost":1.25e-06,"cache_creation_input_token_cost_above_1hr":2e-06,"cache_read_input_token_cost":1e-07}}`
+		modelsDevBody := `{"anthropic":{"id":"anthropic","models":{"claude-haiku-4-5":{"id":"claude-haiku-4-5","cost":{"input":1.5,"output":7.5,"cache_read":0.15,"cache_write":1.875}}}}}`
+
+		// Process A starts with legacy LiteLLM cache on disk and no ETag.
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(legacyLiteLLM), 0644))
+		client := &stubConditionalPricingClient{
+			etag: `"mdev-v2"`,
+			body: modelsDevBody,
+		}
+		procA := NewPricingService(cfg, client)
+		require.NoError(t, procA.loadPricingData(procA.getPricingFilePath()))
+		require.Empty(t, procA.localETag)
+		require.InDelta(t, 1e-6, procA.GetModelPricing("claude-haiku-4-5").InputCostPerToken, 1e-12)
+
+		// Process B (same host, shared DATA_DIR) downloads models.dev and writes new file + ETag.
+		procB := NewPricingService(cfg, client)
+		require.NoError(t, procB.ForceUpdate())
+		require.Equal(t, `"mdev-v2"`, procB.localETag)
+
+		// Process A runs syncWithRemote: must detect disk digest change, reload models.dev + ETag, and converge.
+		require.NoError(t, procA.syncWithRemote())
+		require.Equal(t, `"mdev-v2"`, procA.localETag)
+		require.InDelta(t, 1.5e-6, procA.GetModelPricing("claude-haiku-4-5").InputCostPerToken, 1e-12)
+		require.InDelta(t, 3.0e-6, procA.GetModelPricing("claude-haiku-4-5").CacheCreationInputTokenCostAbove1hr, 1e-12)
+	})
+
+	t.Run("startup immediately refreshes legacy LiteLLM disk cache when remote is models.dev", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := &config.Config{
+			Pricing: config.PricingConfig{
+				RemoteURL:                config.DefaultPricingRemoteURL,
+				DataDir:                  dir,
+				UpdateIntervalHours:      24,
+				HashCheckIntervalMinutes: 10,
+			},
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{
+					Enabled:      true,
+					PricingHosts: []string{"models.dev"},
+				},
+			},
+		}
+		legacyLiteLLM := `{"claude-haiku-4-5":{"litellm_provider":"anthropic","mode":"chat","input_cost_per_token":1e-06,"output_cost_per_token":5e-06}}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "model_pricing.json"), []byte(legacyLiteLLM), 0644))
+
+		client := &stubConditionalPricingClient{
+			etag: `"mdev-fresh"`,
+			body: `{"anthropic":{"id":"anthropic","models":{"claude-haiku-4-5":{"id":"claude-haiku-4-5","cost":{"input":1.2,"output":6.0,"cache_read":0.12,"cache_write":1.5}}}}}`,
+		}
+		svc := NewPricingService(cfg, client)
+		require.NoError(t, svc.checkAndUpdatePricing())
+		require.Equal(t, 1, client.calls, "legacy LiteLLM file must trigger immediate models.dev refresh on startup")
+		require.Equal(t, `"mdev-fresh"`, svc.localETag)
+		require.InDelta(t, 1.2e-6, svc.GetModelPricing("claude-haiku-4-5").InputCostPerToken, 1e-12)
+		require.InDelta(t, 2.4e-6, svc.GetModelPricing("claude-haiku-4-5").CacheCreationInputTokenCostAbove1hr, 1e-12)
+	})
 }
 
 type unsolicited304PricingClient struct{}
