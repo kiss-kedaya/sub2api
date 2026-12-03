@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import DocsView from '../DocsView.vue'
+import { routes as appRoutes } from '@/router/records'
 import english from '@/i18n/locales/en/docs'
 import type { DocsPage } from '@/data/apiDocs'
 
@@ -702,5 +703,106 @@ describe('public API documentation page', () => {
       })
       Object.assign(mocks.settings, prev)
     }
+  })
+
+  it('re-arms IntersectionObserver on device switch, preserves device query in jumpTo, and finds mobile apps via search modal', async () => {
+    const { wrapper, router } = await openDocs('agent-setup', { attachTo: true })
+    expect(IntersectionObserverMock.instances).toHaveLength(1)
+    const desktopObserver = IntersectionObserverMock.instances[0]
+    expect(desktopObserver.observed.map((el) => el.id)).toEqual([
+      'site-ccswitch-workflow',
+      'pick-your-agent',
+      'troubleshooting',
+    ])
+
+    // Switch to Mobile mode
+    await wrapper.get('[data-testid="agent-device-mobile"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(router.currentRoute.value.query).toEqual({ page: 'agent-setup', device: 'mobile' })
+    expect(desktopObserver.disconnect).toHaveBeenCalled()
+    expect(IntersectionObserverMock.instances.length).toBeGreaterThanOrEqual(2)
+    const mobileObserver = IntersectionObserverMock.instances.at(-1)!
+    expect(mobileObserver.observed.map((el) => el.id)).toEqual([
+      'mobile-quickstart',
+      'mobile-apps',
+      'mobile-protocols',
+      'mobile-faq',
+    ])
+
+    // Emitting intersection highlights mobile section in desktop TOC & mobile TOC
+    mobileObserver.emit([{ target: document.getElementById('mobile-apps')!, isIntersecting: true }])
+    await nextTick()
+    const desktopToc = wrapper.get('nav[aria-label="On this page"]')
+    expect(desktopToc.get('a[href="#mobile-apps"]').attributes('aria-current')).toBe('location')
+    expect(wrapper.get('[data-testid="docs-mobile-toc-toggle"]').text()).toContain('Pick your mobile app')
+
+    // Jumping via TOC preserves device=mobile query
+    await desktopToc.get('a[href="#mobile-protocols"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ page: 'agent-setup', device: 'mobile' })
+    expect(router.currentRoute.value.hash).toBe('#mobile-protocols')
+
+    // No password inputs mounted in mobile overview
+    expect(wrapper.findAll('input[type="password"]')).toHaveLength(0)
+
+    // Navigate into Chatbox mobile detail -> jumpTo preserves both device=mobile and agent=chatbox
+    await router.push('/docs?page=agent-setup&device=mobile&agent=chatbox')
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.findAll('input[type="password"]')).toHaveLength(0)
+    await wrapper.get('nav[aria-label="On this page"] a[href="#verify-connection"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({
+      page: 'agent-setup',
+      device: 'mobile',
+      agent: 'chatbox',
+    })
+    expect(router.currentRoute.value.hash).toBe('#verify-connection')
+
+    // Cmd/Ctrl+K search finds Chatbox and switches to device=mobile
+    await router.push('/docs?page=quick-start')
+    await flushPromises()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+    await flushPromises()
+    const input = document.body.querySelector('[data-testid="docs-search-modal-input"]') as HTMLInputElement
+    input.value = 'Chatbox'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+    const firstHit = document.body.querySelector('[data-testid="docs-search-result-0"]') as HTMLButtonElement
+    expect(firstHit).not.toBeNull()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushPromises()
+    expect(router.currentRoute.value.query.page).toBe('agent-setup')
+    expect(router.currentRoute.value.query.device).toBe('mobile')
+
+    wrapper.unmount()
+  })
+
+  it('forwards valid device query through /agent-setup/:agent? redirect route', () => {
+    const redirectRoute = appRoutes.find((r) => r.name === 'AgentSetupRedirect')
+    expect(redirectRoute).toBeDefined()
+    const redirectFn = redirectRoute!.redirect as (to: {
+      params: Record<string, unknown>
+      query: Record<string, unknown>
+      hash: string
+    }) => { path: string; query: Record<string, string>; hash: string }
+
+    expect(
+      redirectFn({ params: { agent: 'chatbox' }, query: { device: 'mobile' }, hash: '#quick-start' }),
+    ).toEqual({
+      path: '/docs',
+      query: { page: 'agent-setup', device: 'mobile', agent: 'chatbox' },
+      hash: '#quick-start',
+    })
+
+    expect(
+      redirectFn({ params: {}, query: { device: 'invalid' }, hash: '' }),
+    ).toEqual({
+      path: '/docs',
+      query: { page: 'agent-setup' },
+      hash: '',
+    })
   })
 })

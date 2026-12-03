@@ -4,6 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AgentSetupGuide from '../AgentSetupGuide.vue'
 import CcsImportModal from '@/components/keys/CcsImportModal.vue'
+import RevealApiKeyDialog from '@/components/keys/RevealApiKeyDialog.vue'
+import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
 import Select from '@/components/common/Select.vue'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import english from '@/i18n/locales/en/docs'
@@ -86,6 +88,9 @@ async function mountGuide(props: {
   siteName?: string
   isAuthenticated?: boolean
   selectedAgentId?: string
+  selectedDevice?: 'desktop' | 'mobile' | ''
+  routeHash?: string
+  initialUrl?: string
 } = {}) {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -100,7 +105,7 @@ async function mountGuide(props: {
       { path: '/monitor', component: { template: '<div />' } },
     ],
   })
-  await router.push('/docs?page=agent-setup')
+  await router.push(props.initialUrl ?? '/docs?page=agent-setup')
   await router.isReady()
 
   const wrapper = mount(AgentSetupGuide, {
@@ -110,6 +115,8 @@ async function mountGuide(props: {
       siteName: props.siteName ?? 'Example Gateway',
       isAuthenticated: props.isAuthenticated ?? false,
       selectedAgentId: props.selectedAgentId ?? '',
+      selectedDevice: props.selectedDevice,
+      routeHash: props.routeHash,
     },
     global: {
       plugins: [pinia, router],
@@ -793,5 +800,268 @@ describe('AgentSetupGuide', () => {
     expect(wrapper.find('[data-test="ccs-import-modal"]').exists()).toBe(false)
 
     wrapper.unmount()
+  })
+
+  it('switches cleanly to mobile mode, removes all CC Switch UI, updates URL & TOC, and preserves device=mobile in login redirect', async () => {
+    const { wrapper, router } = await mountGuide({ isAuthenticated: false })
+
+    expect(wrapper.get('[data-testid="agent-device-desktop"]').attributes('aria-selected')).toBe('true')
+    // Gateway origin code in Hero must remain visible on narrow mobile viewports (no hidden sm:inline)
+    const originCode = wrapper.get('[data-testid="agent-overview-origin-code"]')
+    expect(originCode.classes()).not.toContain('hidden')
+    expect(originCode.text()).toBe('https://gateway.example.test')
+
+    // Click Mobile tab
+    await wrapper.get('[data-testid="agent-device-mobile"]').trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.query.device).toBe('mobile')
+    expect(wrapper.get('[data-testid="agent-device-mobile"]').attributes('aria-selected')).toBe('true')
+
+    // Zero CC Switch controls in Mobile Overview
+    expect(wrapper.find('[data-testid="site-ccswitch-workflow"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="ccswitch-interactive-demo"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-overview-download-ccs"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="docs-apikey-import-ccs-btn"]').exists()).toBe(false)
+
+    // Mobile overview sections render: 3 steps, 4 mobile cards, 4x3 matrix, mobile FAQ
+    expect(wrapper.findAll('[data-testid="mobile-workflow-steps"] > li')).toHaveLength(3)
+    expect(wrapper.findAll('[data-testid="mobile-agent-card-grid"] > a')).toHaveLength(4)
+    expect(wrapper.find('[data-testid="mobile-protocol-matrix"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="mobile-faq-section"]').exists()).toBe(true)
+
+    // TOC updated to mobile anchors
+    const latestToc = wrapper.emitted('toc-change')!.at(-1)![0]
+    expect(latestToc).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'mobile-quickstart' }),
+        expect.objectContaining({ id: 'mobile-apps' }),
+        expect.objectContaining({ id: 'mobile-protocols' }),
+        expect.objectContaining({ id: 'mobile-faq' }),
+      ]),
+    )
+
+    // Guest login CTA preserves device=mobile in redirect
+    const heroLoginHref = wrapper.get('[data-testid="agent-overview-keys-cta"]').attributes('href')!
+    expect(router.resolve(heroLoginHref).path).toBe('/login')
+    expect(router.resolve(heroLoginHref).query.redirect).toBe('/docs?page=agent-setup&device=mobile')
+
+    const keyBarLoginHref = wrapper.get('[data-testid="docs-apikey-login-cta"]').attributes('href')!
+    expect(router.resolve(keyBarLoginHref).query.redirect).toBe('/docs?page=agent-setup&device=mobile')
+
+    wrapper.unmount()
+  })
+
+  it('copies raw unmasked key from DocsApiKeyBar in mobile mode and forwards hideCcsImport=true to ApiKeySecretDialog & RevealApiKeyDialog', async () => {
+    mocks.listKeys.mockResolvedValue({
+      items: [
+        {
+          id: 701,
+          user_id: 1,
+          key_prefix: 'sk-demo-',
+          key_masked: 'sk-demo-****-0701',
+          name: 'Mobile Sealed Key',
+          group_id: 1,
+          has_sealed_secret: true,
+          group: { id: 1, name: 'Smart', platform: 'anthropic' },
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          quota: 0,
+          quota_used: 0,
+          expires_at: null,
+          created_at: '2026-11-27T00:00:00Z',
+          updated_at: '2026-11-27T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const { wrapper } = await mountGuide({
+      isAuthenticated: true,
+      initialUrl: '/docs?page=agent-setup&device=mobile',
+    })
+
+    // No CCS button in DocsApiKeyBar
+    expect(wrapper.find('[data-testid="docs-apikey-import-ccs-btn"]').exists()).toBe(false)
+
+    // Both RevealApiKeyDialog and ApiKeySecretDialog receive hideCcsImport = true
+    expect(wrapper.getComponent(RevealApiKeyDialog).props('hideCcsImport')).toBe(true)
+    expect(wrapper.getComponent(ApiKeySecretDialog).props('hideCcsImport')).toBe(true)
+
+    // Create a key in-page -> ApiKeySecretDialog hides Import to CCS button
+    await wrapper.get('[data-testid="docs-apikey-create-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="create-key-submit-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="api-key-secret-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="api-key-secret-import-ccs"]').exists()).toBe(false)
+
+    // Active key preview strip has prominent Copy Key button and copies unmasked key even when masked
+    expect(wrapper.find('[data-testid="docs-apikey-copy-btn"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="docs-apikey-toggle-mask"]').trigger('click')
+    expect(wrapper.get('[data-testid="docs-apikey-display"]').text()).toContain('••••••••')
+
+    mocks.copy.mockClear()
+    await wrapper.get('[data-testid="docs-apikey-copy-btn"]').trigger('click')
+    await flushPromises()
+    expect(mocks.copy).toHaveBeenCalledWith('test-key-must-not-leak-000077', 'Copied')
+
+    wrapper.unmount()
+  })
+
+  it('renders mobile client detail pages with protocol switching, bare-origin vs /v1beta Gemini URLs, isolated other-agents, and protocol-aware connectivity test', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ id: 'claude-sonnet-4-6' }, { id: 'gpt-5.6-sol' }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ id: 'claude-sonnet-4-6' }] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ models: [{ name: 'models/gemini-2.5-pro' }, { name: 'models/gemini-2.5-flash' }] }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { wrapper, router } = await mountGuide({
+      selectedAgentId: 'chatbox',
+      initialUrl: '/docs?page=agent-setup&device=mobile&agent=chatbox',
+    })
+
+    // Detail header, downloads, no OS selector, no CCS controls
+    expect(wrapper.get('[data-testid="agent-detail-header"]').text()).toContain('Chatbox + Example Gateway')
+    expect(wrapper.find('[data-testid="mobile-download-links"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-os-powershell"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="setup-mode-ccswitch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="docs-apikey-import-ccs-btn"]').exists()).toBe(false)
+
+    // Back link preserves device=mobile; other-agents shows only the other 3 mobile apps
+    const backHref = wrapper.get('[data-testid="agent-back-all"]').attributes('href')!
+    expect(router.resolve(backHref).query).toEqual({ page: 'agent-setup', device: 'mobile' })
+    const otherLinks = wrapper.findAll('[data-testid="mobile-other-agents-grid"] > a')
+    expect(otherLinks).toHaveLength(3)
+    expect(wrapper.get('[data-testid="mobile-other-agents-grid"]').text()).not.toContain('Claude Code')
+
+    // Default OpenAI protocol -> /v1
+    expect(wrapper.get('[data-testid="mobile-protocol-baseurl"]').text()).toBe('https://gateway.example.test/v1')
+    expect(wrapper.get('[data-testid="mobile-protocol-baseurl"]').classes()).toContain('break-all')
+
+    // Fill key and test OpenAI connectivity -> hits /v1/models with Bearer
+    const demoKey = 'demo-mobile-key-123456'
+    await wrapper.get('[data-testid="docs-apikey-paste-input"]').setValue(demoKey)
+    await wrapper.get('[data-testid="docs-apikey-apply-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="agent-browser-verify-btn"]').trigger('click')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://gateway.example.test/v1/models',
+      { headers: { Authorization: `Bearer ${demoKey}` } },
+    )
+
+    // Switch Chatbox to Gemini -> bare origin ONLY + pitfall warning + hits /v1beta/models with x-goog-api-key
+    await wrapper.get('[data-testid="mobile-protocol-gemini"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="mobile-protocol-baseurl"]').text()).toBe('https://gateway.example.test')
+    expect(wrapper.find('[data-testid="mobile-protocol-pitfall"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="mobile-verify-endpoint"]').text()).toContain('/v1beta/models')
+
+    await wrapper.get('[data-testid="agent-browser-verify-btn"]').trigger('click')
+    await flushPromises()
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'https://gateway.example.test/v1beta/models',
+      { headers: { 'x-goog-api-key': demoKey } },
+    )
+    expect(wrapper.get('[data-testid="agent-browser-verify-result"]').text()).toContain('2')
+
+    // Check Kelivo, RikkaHub, and Cherry Studio Mobile Gemini protocol -> /v1beta
+    for (const appId of ['kelivo', 'rikkahub', 'cherry-studio-mobile']) {
+      await wrapper.setProps({ selectedAgentId: appId })
+      await flushPromises()
+      await wrapper.get('[data-testid="mobile-protocol-gemini"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="mobile-protocol-baseurl"]').text(), `${appId} gemini baseUrl`).toBe(
+        'https://gateway.example.test/v1beta',
+      )
+    }
+
+    wrapper.unmount()
+  })
+
+  it('respects device mode priority: explicit ?device= > desktop hash (#site-ccswitch-workflow) > mobile UA auto-detection', async () => {
+    const uaSpy = vi
+      .spyOn(window.navigator, 'userAgent', 'get')
+      .mockReturnValue('Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Mobile Safari/537.36')
+
+    try {
+      // Priority 4: Mobile UA with no query/hash -> defaults to mobile
+      const autoMobile = await mountGuide({ initialUrl: '/docs?page=agent-setup' })
+      expect(autoMobile.wrapper.get('[data-testid="agent-device-mobile"]').attributes('aria-selected')).toBe('true')
+      expect(autoMobile.wrapper.find('[data-testid="mobile-quickstart-section"]').exists()).toBe(true)
+      autoMobile.wrapper.unmount()
+
+      // Priority 2: Desktop anchor hash (#site-ccswitch-workflow) overrides mobile UA
+      // and preserves device=desktop on agent cards & login redirects so navigation never snaps back to mobile.
+      const hashDesktop = await mountGuide({
+        initialUrl: '/docs?page=agent-setup#site-ccswitch-workflow',
+        routeHash: '#site-ccswitch-workflow',
+      })
+      expect(hashDesktop.wrapper.get('[data-testid="agent-device-desktop"]').attributes('aria-selected')).toBe('true')
+      expect(hashDesktop.wrapper.find('[data-testid="site-ccswitch-workflow"]').exists()).toBe(true)
+      expect(
+        hashDesktop.router.resolve(hashDesktop.wrapper.get('[data-testid="agent-card-claude-code"]').attributes('href')!).query,
+      ).toEqual({
+        page: 'agent-setup',
+        device: 'desktop',
+        agent: 'claude-code',
+      })
+      expect(
+        hashDesktop.router.resolve(hashDesktop.wrapper.get('[data-testid="agent-overview-keys-cta"]').attributes('href')!).query.redirect,
+      ).toBe('/docs?page=agent-setup&device=desktop')
+      hashDesktop.wrapper.unmount()
+
+      // Priority 3: Direct desktop ?agent=claude-code on mobile UA (e.g. from HomeView card)
+      // keeps device=desktop on "All agents" back link & login redirect.
+      const directDesktopAgent = await mountGuide({
+        initialUrl: '/docs?page=agent-setup&agent=claude-code',
+        selectedAgentId: 'claude-code',
+      })
+      expect(
+        directDesktopAgent.router.resolve(directDesktopAgent.wrapper.get('[data-testid="agent-back-all"]').attributes('href')!).query,
+      ).toEqual({
+        page: 'agent-setup',
+        device: 'desktop',
+      })
+      expect(
+        directDesktopAgent.router.resolve(directDesktopAgent.wrapper.get('[data-testid="agent-detail-keys-cta"]').attributes('href')!).query.redirect,
+      ).toBe('/docs?page=agent-setup&device=desktop&agent=claude-code')
+      directDesktopAgent.wrapper.unmount()
+
+      // Priority 1: Explicit ?device=desktop overrides mobile UA and stays sticky on links
+      const explicitDesktop = await mountGuide({
+        initialUrl: '/docs?page=agent-setup&device=desktop',
+        selectedDevice: 'desktop',
+      })
+      expect(explicitDesktop.wrapper.get('[data-testid="agent-device-desktop"]').attributes('aria-selected')).toBe('true')
+      const claudeCardHref = explicitDesktop.wrapper.get('[data-testid="agent-card-claude-code"]').attributes('href')!
+      expect(explicitDesktop.router.resolve(claudeCardHref).query).toEqual({
+        page: 'agent-setup',
+        device: 'desktop',
+        agent: 'claude-code',
+      })
+      explicitDesktop.wrapper.unmount()
+    } finally {
+      uaSpy.mockRestore()
+    }
   })
 })

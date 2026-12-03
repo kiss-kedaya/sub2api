@@ -2,7 +2,7 @@
   <div class="api-docs min-h-dvh bg-default text-default">
     <a href="#docs-content" class="sr-only z-60 rounded-md bg-primary px-4 py-3 text-sm text-inverted focus:not-sr-only focus:fixed focus:left-4 focus:top-4">{{ t('docs.skipToContent') }}</a>
     <header class="docs-header sticky top-0 z-40 border-b border-default bg-default/90 backdrop-blur-md backdrop-saturate-150">
-      <div class="flex h-14 items-center justify-between gap-4 px-5 sm:px-7">
+      <div class="flex h-14 items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6 lg:px-7">
         <div class="flex min-w-0 items-center gap-4">
           <router-link to="/home" class="flex min-w-0 items-center gap-2.5 font-semibold tracking-tight text-highlighted">
             <img :src="siteLogo || '/logo.svg'" alt="" class="h-7 w-7 shrink-0 object-contain" />
@@ -45,7 +45,7 @@
           </button>
         </nav>
       </div>
-      <div class="flex h-12 items-center gap-6 overflow-x-auto border-t border-muted px-5 text-[14px] sm:px-7">
+      <div class="flex h-12 items-center gap-5 overflow-x-auto border-t border-muted px-4 text-[14px] sm:gap-6 sm:px-6 lg:px-7">
         <button type="button" class="inline-flex min-h-11 shrink-0 items-center gap-2 font-semibold text-highlighted lg:pointer-events-none lg:min-h-0" :aria-expanded="mobileOpen" aria-controls="docs-sidebar" :aria-label="mobileOpen ? t('docs.closeNavigation') : t('docs.openNavigation')" @click="mobileOpen = !mobileOpen">
           <Icon name="menu" size="sm" class="lg:hidden" />
           <Icon name="book" size="sm" class="hidden text-primary lg:block" />
@@ -155,7 +155,7 @@
 
       <main
         id="docs-content"
-        class="mx-auto grid max-w-[1720px] grid-cols-1 gap-10 px-6 py-9 sm:px-10 sm:py-12 xl:gap-14 xl:px-14"
+        class="mx-auto grid max-w-[1720px] grid-cols-1 gap-10 px-4 py-7 sm:px-6 sm:py-10 lg:px-10 lg:py-12 xl:gap-14 xl:px-14"
         :class="isAgentSetupPage ? 'xl:grid-cols-[minmax(0,1fr)_216px]' : 'xl:grid-cols-[minmax(0,1040px)_216px]'"
       >
         <article
@@ -170,6 +170,8 @@
             :site-name="siteName"
             :is-authenticated="authStore.isAuthenticated"
             :selected-agent-id="selectedAgentId"
+            :selected-device="selectedDeviceMode"
+            :route-hash="route.hash"
             @toc-change="onAgentTocChange"
           />
 
@@ -449,7 +451,12 @@ import {
   type DocsSection,
   type DocsSummaryCard,
 } from '@/data/apiDocs'
-import { resolveAgentGatewayOrigin } from '@/data/agentSetupGuides'
+import {
+  DESKTOP_ONLY_ANCHORS,
+  MOBILE_ONLY_ANCHORS,
+  normalizeDeviceMode,
+  resolveAgentGatewayOrigin,
+} from '@/data/agentSetupGuides'
 import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
 
 const route = useRoute()
@@ -473,12 +480,14 @@ const pages = computed(() => getApiDocs(locale.value, agentSetupOrigin.value))
 const page = computed(() => resolveDocsPage(pages.value, route.query.page))
 const isAgentSetupPage = computed(() => page.value.id === 'agent-setup')
 const selectedAgentId = computed(() => (typeof route.query.agent === 'string' ? route.query.agent : ''))
+const selectedDeviceMode = computed(() => normalizeDeviceMode(route.query.device))
 const agentToc = ref<AgentTocItem[]>([])
 const tocSections = computed<AgentTocItem[]>(() => (
   isAgentSetupPage.value && agentToc.value.length
     ? agentToc.value
     : page.value.sections.map(section => ({ id: section.id, title: section.title }))
 ))
+const tocSectionIdsKey = computed(() => tocSections.value.map(section => section.id).join('|'))
 function onAgentTocChange(items: AgentTocItem[]) {
   agentToc.value = items
 }
@@ -782,7 +791,12 @@ function scrollToTop() {
 
 async function onSearchModalSelect(payload: { pageId: string; sectionId?: string }) {
   const hash = payload.sectionId ? `#${payload.sectionId}` : ''
-  await router.push({ path: '/docs', query: { page: payload.pageId }, hash })
+  const query: Record<string, string> = { page: payload.pageId }
+  if (payload.pageId === 'agent-setup' && payload.sectionId) {
+    if (MOBILE_ONLY_ANCHORS.has(payload.sectionId)) query.device = 'mobile'
+    else if (DESKTOP_ONLY_ANCHORS.has(payload.sectionId)) query.device = 'desktop'
+  }
+  await router.push({ path: '/docs', query, hash })
   await nextTick()
   if (payload.sectionId) {
     document.getElementById(payload.sectionId)?.scrollIntoView({
@@ -816,25 +830,45 @@ async function copyFieldName(key: string, name: string) {
 
 async function jumpTo(id: string) {
   const query: Record<string, string> = { page: page.value.id }
-  if (isAgentSetupPage.value && selectedAgentId.value) query.agent = selectedAgentId.value
+  if (isAgentSetupPage.value) {
+    if (selectedDeviceMode.value) query.device = selectedDeviceMode.value
+    else if (MOBILE_ONLY_ANCHORS.has(id)) query.device = 'mobile'
+    if (selectedAgentId.value) query.agent = selectedAgentId.value
+  }
   await router.replace({ path: '/docs', query, hash: `#${id}` })
   document.getElementById(id)?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
 }
 
+let observedSectionElements: HTMLElement[] = []
+
 function disconnectSectionObserver() {
   sectionObserver?.disconnect()
   sectionObserver = undefined
+  observedSectionElements = []
   visibleSectionIds.clear()
 }
 
 // Highlights the section currently inside the reading band of the viewport.
 // Environments without IntersectionObserver simply keep the TOC unhighlighted.
 function observeSections() {
+  if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') {
+    disconnectSectionObserver()
+    activeSection.value = ''
+    return
+  }
+  const sections = tocSections.value
+  const elements = sections
+    .map(section => document.getElementById(section.id))
+    .filter((element): element is HTMLElement => element !== null)
+  if (
+    sectionObserver &&
+    elements.length === observedSectionElements.length &&
+    elements.every((el, idx) => el === observedSectionElements[idx])
+  ) {
+    return
+  }
   disconnectSectionObserver()
   activeSection.value = ''
-  if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return
-  const sections = tocSections.value
-  const elements = sections.map(section => document.getElementById(section.id)).filter((element): element is HTMLElement => element !== null)
   if (!elements.length) return
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -847,6 +881,7 @@ function observeSections() {
   }, { rootMargin: '-96px 0px -60% 0px', threshold: 0 })
   elements.forEach(element => observer.observe(element))
   sectionObserver = observer
+  observedSectionElements = elements
 }
 
 watch(search, () => {
@@ -869,7 +904,7 @@ watch(() => page.value.category, (nextCategory, prevCategory) => {
 watch(mobileOpen, (open) => {
   if (open) void nextTick(revealActiveEntry)
 })
-watch([() => page.value.id, selectedAgentId], async () => {
+watch([() => page.value.id, selectedAgentId, tocSectionIdsKey], async () => {
   await nextTick()
   observeSections()
   revealActiveEntry()

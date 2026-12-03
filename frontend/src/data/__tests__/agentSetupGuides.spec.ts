@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  detectDefaultDeviceMode,
   getAgentSetupCatalog,
   getHomeAgentHighlights,
+  normalizeDeviceMode,
+  resolveAgentDeviceForId,
   resolveAgentGatewayOrigin,
   resolveAgentGuide,
+  resolveMobileAgentGuide,
 } from '../agentSetupGuides'
 import { CC_SWITCH_APPS } from '@/utils/ccswitchImport'
 
@@ -141,5 +145,111 @@ describe('agentSetupGuides data', () => {
 
     // Real backend self-service endpoints must remain intact
     expect(openclaw.troubleshooting[0].answer).toContain('/v1/sub2api/key')
+  })
+
+  describe('mobile chat app guides & device detection', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it.each(['zh', 'en'])('keeps 10 desktop agents isolated from 4 verified mobile clients with exact protocol URLs in %s', (locale) => {
+      const origin = 'https://gateway.example.test'
+      const catalog = getAgentSetupCatalog(locale, origin)
+
+      expect(catalog.agents).toHaveLength(10)
+      expect(catalog.mobileAgents.map((app) => app.id)).toEqual([
+        'chatbox',
+        'kelivo',
+        'rikkahub',
+        'cherry-studio-mobile',
+      ])
+      expect(catalog.mobileWorkflowSteps).toHaveLength(3)
+      expect(catalog.mobileProtocolMatrix).toHaveLength(4)
+      expect(catalog.mobileGlobalFaq.length).toBeGreaterThanOrEqual(5)
+
+      // No ID collisions between desktop & mobile catalogs
+      const desktopIds = new Set(catalog.agents.map((a) => a.id))
+      for (const mobile of catalog.mobileAgents) {
+        expect(desktopIds.has(mobile.id)).toBe(false)
+        expect(resolveAgentDeviceForId(catalog, mobile.id)).toBe('mobile')
+        expect(mobile.downloads.length).toBeGreaterThanOrEqual(3)
+      }
+      expect(resolveAgentDeviceForId(catalog, 'claude-code')).toBe('desktop')
+      expect(resolveAgentDeviceForId(catalog, 'unknown-app')).toBeNull()
+
+      // Exact protocol URLs: Chatbox Gemini MUST be bare origin; others MUST be /v1beta
+      const chatbox = resolveMobileAgentGuide(catalog.mobileAgents, 'chatbox')!
+      const kelivo = resolveMobileAgentGuide(catalog.mobileAgents, 'kelivo')!
+      const rikkahub = resolveMobileAgentGuide(catalog.mobileAgents, 'rikkahub')!
+      const cherry = resolveMobileAgentGuide(catalog.mobileAgents, 'cherry-studio-mobile')!
+
+      expect(chatbox.protocols.find((p) => p.id === 'openai')?.baseUrl).toBe(`${origin}/v1`)
+      expect(chatbox.protocols.find((p) => p.id === 'claude')?.baseUrl).toBe(`${origin}/v1`)
+      expect(chatbox.protocols.find((p) => p.id === 'gemini')?.baseUrl).toBe(origin)
+      expect(chatbox.downloads.some((d) => d.href === 'https://apps.apple.com/app/chatbox-ai/id6471368056')).toBe(true)
+      expect(chatbox.downloads.some((d) => d.href.includes('install?download=android_apk'))).toBe(true)
+
+      for (const app of [kelivo, rikkahub, cherry]) {
+        expect(app.protocols.find((p) => p.id === 'openai')?.baseUrl).toBe(`${origin}/v1`)
+        expect(app.protocols.find((p) => p.id === 'claude')?.baseUrl).toBe(`${origin}/v1`)
+        expect(app.protocols.find((p) => p.id === 'gemini')?.baseUrl).toBe(`${origin}/v1beta`)
+        for (const proto of app.protocols) {
+          expect(proto.baseUrl.endsWith('/')).toBe(false)
+        }
+      }
+
+      for (const app of catalog.mobileAgents) {
+        for (const proto of app.protocols) {
+          expect(proto.baseUrl).not.toContain('/v1/v1')
+        }
+      }
+      for (const row of catalog.mobileProtocolMatrix) {
+        expect(row.openaiBaseUrl).not.toContain('/v1/v1')
+        expect(row.claudeBaseUrl).not.toContain('/v1/v1')
+        expect(row.geminiBaseUrl).not.toContain('/v1/v1')
+      }
+
+      const serializedMobile = JSON.stringify({
+        mobileWorkflowSteps: catalog.mobileWorkflowSteps,
+        mobileProtocolMatrix: catalog.mobileProtocolMatrix,
+        mobileAgents: catalog.mobileAgents,
+        mobileGlobalFaq: catalog.mobileGlobalFaq,
+      })
+      expect(serializedMobile).not.toContain('<origin>')
+      expect(serializedMobile).not.toMatch(/kedaya|sub2api|分站|主站|站长|自营|subsite|main-site/i)
+      expect(serializedMobile).not.toMatch(/sk-[A-Za-z0-9]{8,}/)
+    })
+
+    it('normalizes device query modes and detects mobile vs desktop safely under both real and stubbed matchMedia', () => {
+      expect(normalizeDeviceMode('mobile')).toBe('mobile')
+      expect(normalizeDeviceMode(' DESKTOP ')).toBe('desktop')
+      expect(normalizeDeviceMode('tablet')).toBeNull()
+      expect(normalizeDeviceMode(undefined)).toBeNull()
+
+      // Naive always-true matchMedia stub (from setup.ts) with default desktop innerWidth -> desktop
+      vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+      expect(detectDefaultDeviceMode()).toBe('desktop')
+
+      // Naive always-false matchMedia stub with default desktop innerWidth -> desktop
+      vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+      expect(detectDefaultDeviceMode()).toBe('desktop')
+
+      // Complementary narrow matchMedia -> mobile
+      vi.spyOn(window, 'matchMedia').mockImplementation(
+        (query: string) => ({ matches: query.includes('max-width') }) as MediaQueryList,
+      )
+      expect(detectDefaultDeviceMode()).toBe('mobile')
+
+      // Complementary wide matchMedia -> desktop
+      vi.spyOn(window, 'matchMedia').mockImplementation(
+        (query: string) => ({ matches: query.includes('min-width') }) as MediaQueryList,
+      )
+      expect(detectDefaultDeviceMode()).toBe('desktop')
+
+      // Mobile UA -> mobile regardless of matchMedia
+      const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)')
+      expect(detectDefaultDeviceMode()).toBe('mobile')
+      uaSpy.mockRestore()
+    })
   })
 })

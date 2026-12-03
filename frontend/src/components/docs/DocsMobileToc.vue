@@ -4,7 +4,7 @@
     data-testid="docs-mobile-toc"
     class="sticky top-[105px] z-20 border-b border-slate-200/90 bg-white/92 backdrop-blur-md dark:border-dark-700/90 dark:bg-dark-950/92 xl:hidden"
   >
-    <div class="mx-auto max-w-[1720px] px-5 sm:px-10">
+    <div class="mx-auto max-w-[1720px] px-4 sm:px-6 lg:px-10">
       <button
         type="button"
         data-testid="docs-mobile-toc-toggle"

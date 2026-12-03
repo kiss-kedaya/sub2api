@@ -5,7 +5,7 @@
     class="rounded-xl border border-slate-200/80 bg-white p-4 shadow-(--app-shadow-card) transition dark:border-dark-700/80 dark:bg-dark-900 sm:p-5"
   >
     <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="flex min-w-0 flex-1 items-start gap-3">
+      <div class="flex min-w-[min(100%,260px)] flex-1 items-start gap-3">
         <span
           class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors"
           :class="hasKey
@@ -16,13 +16,13 @@
         </span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
-            <span
-              class="h-2 w-2 shrink-0 rounded-full"
-              :class="hasKey ? 'bg-emerald-500' : 'bg-amber-500'"
-              aria-hidden="true"
-            />
-            <h3 class="text-[15px] font-semibold text-slate-950 dark:text-slate-50">
-              {{ hasKey ? t('docs.agentSetup.keyBarReadyTitle') : t('docs.agentSetup.keyBarEmptyTitle') }}
+            <h3 class="inline-flex min-w-0 items-start gap-2 text-[15px] font-semibold leading-snug text-slate-950 dark:text-slate-50">
+              <span
+                class="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                :class="hasKey ? 'bg-emerald-500' : 'bg-amber-500'"
+                aria-hidden="true"
+              />
+              <span>{{ hasKey ? t('docs.agentSetup.keyBarReadyTitle') : t('docs.agentSetup.keyBarEmptyTitle') }}</span>
             </h3>
             <span
               v-if="hasKey && fetchedModelsCount > 0"
@@ -39,32 +39,42 @@
             </span>
           </div>
           <p class="mt-1 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
-            {{ hasKey ? t('docs.agentSetup.keyBarReadyDesc') : t('docs.agentSetup.keyBarEmptyDesc') }}
+            {{
+              hasKey
+                ? showCcsImport
+                  ? t('docs.agentSetup.keyBarReadyDesc')
+                  : t('docs.agentSetup.keyBarMobileReadyDesc')
+                : showCcsImport
+                  ? t('docs.agentSetup.keyBarEmptyDesc')
+                  : t('docs.agentSetup.keyBarMobileEmptyDesc')
+            }}
           </p>
         </div>
       </div>
 
-      <!-- Top-right Action Bar: persistent primary 导入到 CCS CTA across all states -->
-      <div class="flex shrink-0 flex-wrap items-center gap-2">
-        <button
-          v-if="hasKey || isAuthenticated"
-          type="button"
-          data-testid="docs-apikey-import-ccs-btn"
-          class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
-          @click="triggerPersistentCcsImport"
-        >
-          <Icon name="bolt" size="xs" />
-          <span>{{ t('docs.agentSetup.keyBarImportCcsBtn') }}</span>
-        </button>
-        <router-link
-          v-else
-          :to="loginRedirectLocation"
-          data-testid="docs-apikey-import-ccs-btn"
-          class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
-        >
-          <Icon name="bolt" size="xs" />
-          <span>{{ t('docs.agentSetup.keyBarImportCcsBtn') }}</span>
-        </router-link>
+      <!-- Top-right Action Bar: persistent primary 导入到 CCS CTA when enabled (hidden on mobile mode) -->
+      <div v-if="showCcsImport || hasKey" class="flex max-w-full flex-wrap items-center gap-2">
+        <template v-if="showCcsImport">
+          <button
+            v-if="hasKey || isAuthenticated"
+            type="button"
+            data-testid="docs-apikey-import-ccs-btn"
+            class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+            @click="triggerPersistentCcsImport"
+          >
+            <Icon name="bolt" size="xs" />
+            <span>{{ t('docs.agentSetup.keyBarImportCcsBtn') }}</span>
+          </button>
+          <router-link
+            v-else
+            :to="loginRedirectLocation"
+            data-testid="docs-apikey-import-ccs-btn"
+            class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition hover:bg-primary/90"
+          >
+            <Icon name="bolt" size="xs" />
+            <span>{{ t('docs.agentSetup.keyBarImportCcsBtn') }}</span>
+          </router-link>
+        </template>
 
         <template v-if="hasKey">
           <button
@@ -102,19 +112,33 @@
     <!-- Active key preview strip -->
     <div
       v-if="hasKey"
-      class="mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/75 px-3.5 py-2.5 dark:border-dark-700/80 dark:bg-dark-950/75"
+      class="mt-3.5 flex flex-col gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/75 px-3.5 py-2.5 dark:border-dark-700/80 dark:bg-dark-950/75 sm:flex-row sm:items-center sm:justify-between"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2.5">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span v-if="activeKeyName" class="shrink-0 rounded-md bg-white px-2 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-inset ring-slate-200/80 dark:bg-dark-800 dark:text-slate-200 dark:ring-dark-700">
           {{ activeKeyName }}
         </span>
-        <code class="min-w-0 truncate font-mono text-[13px] text-slate-900 dark:text-slate-100" data-testid="docs-apikey-display">
+        <code class="min-w-0 break-all font-mono text-[13px] text-slate-900 dark:text-slate-100 sm:truncate" data-testid="docs-apikey-display">
           {{ masked ? maskedKeyText : modelValue }}
         </code>
       </div>
-      <span class="shrink-0 text-[11.5px] text-slate-500 dark:text-slate-400">
-        {{ t('docs.agentSetup.keyBarLocalOnlyNote') }}
-      </span>
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 sm:justify-end">
+        <span class="text-[11.5px] text-slate-500 dark:text-slate-400">
+          {{ t('docs.agentSetup.keyBarLocalOnlyNote') }}
+        </span>
+        <button
+          type="button"
+          data-testid="docs-apikey-copy-btn"
+          class="inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 text-[13px] font-medium transition"
+          :class="!showCcsImport
+            ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
+            : 'border border-slate-200 bg-white text-slate-800 hover:border-primary/40 hover:bg-primary/10 hover:text-primary dark:border-dark-600 dark:bg-dark-800 dark:text-slate-100'"
+          @click="copyActiveKey"
+        >
+          <Icon :name="copiedKey ? 'check' : 'copy'" size="xs" />
+          <span>{{ copiedKey ? t('docs.copied') : t('docs.agentSetup.keyBarCopyKeyBtn') }}</span>
+        </button>
+      </div>
     </div>
 
     <!-- Key acquisition / unlock / paste controls when not yet filled -->
@@ -229,7 +253,8 @@
             data-form-type="other"
             :placeholder="t('docs.agentSetup.keyBarPastePlaceholder')"
             :aria-label="t('docs.agentSetup.keyBarPastePlaceholder')"
-            class="secret-mask-input h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 pr-20 font-mono text-[13px] text-slate-900 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+            class="secret-mask-input h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-3.5 font-mono text-[13px] text-slate-900 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+            :class="draftPasteKey.trim() ? 'pr-20' : 'pr-3.5'"
             @keydown.enter.prevent="applyDraftPaste"
           />
           <button
@@ -278,6 +303,7 @@
       v-if="isAuthenticated"
       :show="showRevealDialog"
       :api-key="selectedUserKey"
+      :hide-ccs-import="!showCcsImport"
       @revealed="onKeyRevealed"
       @import-ccs="onImportCcsFromReveal"
       @use="closeRevealDialog"
@@ -294,12 +320,13 @@
       @close="closeCreateModal"
     />
 
-    <!-- In-page ApiKeySecretDialog (supports sealing + Import to CCS) -->
+    <!-- In-page ApiKeySecretDialog (supports sealing + optional Import to CCS) -->
     <ApiKeySecretDialog
       v-if="isAuthenticated"
       :show="showSecretDialog"
       :api-key="secretRow"
       :secret="secretPlaintext"
+      :hide-ccs-import="!showCcsImport"
       :can-seal="secretCanSeal"
       :default-seal="false"
       :auth-factor="secretAuthFactor"
@@ -312,6 +339,7 @@
 
     <!-- Shared real ccswitch:// import modal -->
     <CcsImportModal
+      v-if="showCcsImport"
       :show="showCcsImportModal"
       :api-key="ccsImportSecret"
       :platform="ccsImportPlatform"
@@ -336,6 +364,8 @@ import CreateApiKeyModal, { type CreatedApiKeyPayload } from '@/components/keys/
 import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
 import CcsImportModal from '@/components/keys/CcsImportModal.vue'
 import { keysAPI } from '@/api'
+import { useClipboard } from '@/composables/useClipboard'
+import type { AgentDeviceMode } from '@/data/agentSetupGuides'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { fetchCcSwitchModels, type CcSwitchApp } from '@/utils/ccswitchImport'
 import type { ApiKey, GroupPlatform } from '@/types'
@@ -356,6 +386,8 @@ const props = withDefaults(
     modelValue: string
     masked: boolean
     agentId?: string
+    device?: AgentDeviceMode
+    showCcsImport?: boolean
     siteName?: string
     preferredPlatform?: GroupPlatform | null
     defaultKeyName?: string
@@ -364,6 +396,8 @@ const props = withDefaults(
   }>(),
   {
     agentId: '',
+    device: undefined,
+    showCcsImport: true,
     siteName: '',
     preferredPlatform: null,
     defaultKeyName: '',
@@ -384,6 +418,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { copyToClipboard } = useClipboard()
 const ephemeralKeys = getActivePinia() ? useEphemeralKeyStore() : null
 
 const rootRef = ref<HTMLElement | null>(null)
@@ -393,6 +428,8 @@ const keysLoading = ref(false)
 const selectedKeyId = ref<number | null>(null)
 const activeKeyName = ref('')
 const draftPasteKey = ref('')
+const copiedKey = ref(false)
+let copiedKeyTimer: ReturnType<typeof setTimeout> | undefined
 
 const showRevealDialog = ref(false)
 const revealedInCurrentDialog = ref(false)
@@ -445,11 +482,22 @@ const maskedKeyText = computed(() => {
 })
 
 const loginRedirectLocation = computed(() => {
-  const target = props.agentId
-    ? `/docs?page=agent-setup&agent=${encodeURIComponent(props.agentId)}`
-    : '/docs?page=agent-setup'
-  return { path: '/login', query: { redirect: target } }
+  const params = new URLSearchParams({ page: 'agent-setup' })
+  if (props.device) params.set('device', props.device)
+  if (props.agentId) params.set('agent', props.agentId)
+  return { path: '/login', query: { redirect: `/docs?${params.toString()}` } }
 })
+
+async function copyActiveKey() {
+  const secret = props.modelValue.trim()
+  if (!secret) return
+  if (!(await copyToClipboard(secret, t('docs.copied')))) return
+  copiedKey.value = true
+  if (copiedKeyTimer) clearTimeout(copiedKeyTimer)
+  copiedKeyTimer = setTimeout(() => {
+    copiedKey.value = false
+  }, 2000)
+}
 
 function applyRememberedKey(item: ApiKey, secret: string) {
   selectedKeyId.value = item.id
@@ -596,6 +644,7 @@ function closeCreateModal() {
 }
 
 function triggerPersistentCcsImport() {
+  if (!props.showCcsImport) return
   if (hasKey.value) {
     openImportCcsModal()
     return
@@ -698,6 +747,7 @@ function openImportCcsModal(options?: {
   defaultApp?: CcSwitchApp
   allowedApps?: CcSwitchApp[]
 }) {
+  if (!props.showCcsImport) return
   const secret = (options?.secret ?? props.modelValue).trim()
   if (!secret) return
   pendingCcsImport.value = false
@@ -720,7 +770,7 @@ function closeCcsImportModal() {
 }
 
 function onImportCcsFromSecret() {
-  if (!secretPlaintext.value) return
+  if (!props.showCcsImport || !secretPlaintext.value) return
   pendingCcsImport.value = false
   openImportCcsModal({
     secret: secretPlaintext.value,
@@ -729,6 +779,7 @@ function onImportCcsFromSecret() {
 }
 
 function onImportCcsFromReveal(secret: string) {
+  if (!props.showCcsImport) return
   const trimmed = secret.trim()
   if (!trimmed) return
   pendingCcsImport.value = false
@@ -792,6 +843,16 @@ function requestFill() {
 }
 
 watch(
+  () => props.showCcsImport,
+  (enabled) => {
+    if (!enabled) {
+      pendingCcsImport.value = false
+      showCcsImportModal.value = false
+    }
+  },
+)
+
+watch(
   () => props.isAuthenticated,
   () => {
     void loadUserKeys()
@@ -819,6 +880,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (copiedKeyTimer) clearTimeout(copiedKeyTimer)
   modelsAbort?.abort()
   keysAbort?.abort()
 })
