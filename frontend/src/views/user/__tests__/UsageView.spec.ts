@@ -63,8 +63,11 @@ const messages: Record<string, string> = {
   'usage.model': 'Model',
   'usage.type': 'Type',
   'usage.ws': 'WS',
+  'usage.live': 'Live',
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
+  'usage.cyber': 'Cyber',
+  'usage.claudeRefusal': 'Claude policy refusal',
   'usage.compactionFilter': 'Request Kind',
   'usage.allCompactionTypes': 'All Requests',
   'usage.compactionOnly': 'Compaction Only',
@@ -1201,5 +1204,61 @@ describe('user UsageView refresh window', () => {
     wrapper.unmount()
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight })
+  })
+
+  it('includes cyber and claude_refusal in request type filter options and queries with stream omitted', async () => {
+    const wrapper = mountWithSlider(sliderDateRangeStub(null))
+    await flushPromises()
+
+    const typeSelect = wrapper
+      .findAllComponents(Select)
+      .find((comp) => (comp.props('options') as SelectOption[] | undefined)?.some((opt) => opt.value === 'ws_v2'))
+    expect(typeSelect).toBeTruthy()
+    expect(typeSelect!.props('placeholder')).toBe('All types')
+    expect(typeSelect!.props('options')).toEqual([
+      { value: null, label: 'All types', icon: 'i-lucide-layers' },
+      { value: 'ws_v2', label: 'WS', icon: 'i-lucide-cable' },
+      { value: 'live', label: 'Live', icon: 'i-lucide-radio' },
+      { value: 'stream', label: 'Stream', icon: 'i-lucide-waves' },
+      { value: 'sync', label: 'Sync', icon: 'i-lucide-arrow-left-right' },
+      { value: 'cyber', label: 'Cyber', icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+      { value: 'claude_refusal', label: 'Claude policy refusal', icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
+    ])
+
+    for (const requestType of ['claude_refusal', 'cyber'] as const) {
+      query.mockClear()
+      getStats.mockClear()
+      getDashboardModels.mockClear()
+      getDashboardSnapshotV2.mockClear()
+
+      typeSelect!.vm.$emit('update:modelValue', requestType)
+      typeSelect!.vm.$emit('change', requestType)
+      await flushPromises()
+
+      expect(query).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1, request_type: requestType, stream: undefined }),
+        expect.anything(),
+      )
+      expect(getStats).toHaveBeenCalledWith(
+        expect.objectContaining({ request_type: requestType, stream: undefined }),
+      )
+      expect(getDashboardModels).toHaveBeenLastCalledWith(
+        expect.objectContaining({ request_type: requestType, stream: undefined }),
+      )
+      expect(getDashboardSnapshotV2).toHaveBeenLastCalledWith(
+        expect.objectContaining({ request_type: requestType, stream: undefined }),
+      )
+    }
+
+    query.mockClear()
+    typeSelect!.vm.$emit('update:modelValue', null)
+    typeSelect!.vm.$emit('change', null)
+    await flushPromises()
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, request_type: undefined, stream: undefined }),
+      expect.anything(),
+    )
+
+    wrapper.unmount()
   })
 })
