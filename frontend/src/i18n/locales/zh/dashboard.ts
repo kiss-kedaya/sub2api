@@ -756,7 +756,7 @@ export default {
     latencyFirstToken: '首字',
     latencyDuration: '总耗时',
     outputRate: '输出速率',
-    outputRateHint: '平均每秒输出 Token 数',
+    outputRateHint: '首字后每秒输出 Token 数（输出 Token / (总耗时 - 首字)）',
     time: '时间',
     ws: 'WS',
     stream: '流式',
