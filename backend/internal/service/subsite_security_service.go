@@ -642,6 +642,20 @@ func (s *SubsiteSecurityService) loadConfig(ctx context.Context, subsiteID int64
 	return CloneSubsiteSecurityConfig(cfg), nil
 }
 
+func effectiveSubsiteSMTPProvider(cfg *SubsiteSecurityConfig) string {
+	if cfg == nil {
+		return EmailRelayProviderSMTP
+	}
+	provider := NormalizeEmailRelayProvider(cfg.SMTPProvider)
+	// Mixed-version safety: new Cloudflare writers always clear SMTPHost; a non-empty
+	// SMTPHost means a pre-upgrade SMTP writer replaced smtp_password_enc with an SMTP
+	// password while leaving smtp_provider='cloudflare' untouched, so treat it as SMTP.
+	if provider == EmailRelayProviderCloudflare && strings.TrimSpace(cfg.SMTPHost) != "" {
+		return EmailRelayProviderSMTP
+	}
+	return provider
+}
+
 func normalizeLoadedSubsiteSecurityConfig(cfg *SubsiteSecurityConfig) {
 	if cfg == nil {
 		return
@@ -794,7 +808,7 @@ func (s *SubsiteSecurityService) toDTO(ctx context.Context, cfg *SubsiteSecurity
 		AliyunAccessKeySecretConfigured: strings.TrimSpace(cfg.CaptchaSecrets.AliyunAccessKeySecret) != "",
 		OAuthProviders:                  oauthDTOs,
 		SMTPMode:                        cfg.SMTPMode,
-		SMTPProvider:                    NormalizeEmailRelayProvider(cfg.SMTPProvider),
+		SMTPProvider:                    effectiveSubsiteSMTPProvider(cfg),
 		SMTPCloudflareAccountID:         strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID)),
 		SMTPHost:                        cfg.SMTPHost,
 		SMTPPort:                        cfg.SMTPPort,
@@ -998,11 +1012,7 @@ func (s *SubsiteSecurityService) GetSMTPConfig(ctx context.Context, subsiteID in
 	if mode != SubsiteSMTPModeCustom {
 		return mode, nil, false, nil
 	}
-	provider := NormalizeEmailRelayProvider(cfg.SMTPProvider)
-	// Mixed-version safety: new Cloudflare writers always clear SMTPHost; a non-empty
-	// SMTPHost means a pre-upgrade SMTP writer replaced smtp_password_enc with an SMTP
-	// password while leaving smtp_provider untouched, so never treat it as a Cloudflare token.
-	if provider == EmailRelayProviderCloudflare && strings.TrimSpace(cfg.SMTPHost) == "" {
+	if effectiveSubsiteSMTPProvider(cfg) == EmailRelayProviderCloudflare {
 		accountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 		if !IsValidCloudflareAccountID(accountID) || strings.TrimSpace(cfg.SMTPPassword) == "" || strings.TrimSpace(cfg.SMTPFromEmail) == "" {
 			return SubsiteSMTPModeInheritPlatform, nil, false, nil
@@ -1695,7 +1705,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 
 			prevAccountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 			originChanged := normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom ||
-				NormalizeEmailRelayProvider(cfg.SMTPProvider) != EmailRelayProviderCloudflare ||
+				effectiveSubsiteSMTPProvider(cfg) != EmailRelayProviderCloudflare ||
 				accountID != prevAccountID
 
 			token := ""
@@ -1733,7 +1743,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 
 		prevHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.SMTPHost), "."))
 		originChanged := normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom ||
-			NormalizeEmailRelayProvider(cfg.SMTPProvider) != EmailRelayProviderSMTP ||
+			effectiveSubsiteSMTPProvider(cfg) != EmailRelayProviderSMTP ||
 			host != prevHost ||
 			input.SMTPPort != cfg.SMTPPort ||
 			username != strings.TrimSpace(cfg.SMTPUsername) ||
@@ -1818,7 +1828,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 		if normalizeSubsiteSMTPMode(cfg.SMTPMode) != SubsiteSMTPModeCustom {
 			return ErrSubsiteSMTPHostInvalid
 		}
-		savedProvider := NormalizeEmailRelayProvider(cfg.SMTPProvider)
+		savedProvider := effectiveSubsiteSMTPProvider(cfg)
 		if err := ValidateSMTPNoCRLF(cfg.SMTPHost, cfg.SMTPUsername, cfg.SMTPFromEmail, cfg.SMTPFromName, toEmail, cfg.SMTPCloudflareAccountID); err != nil {
 			return err
 		}
@@ -1888,7 +1898,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 			if token == "" {
 				savedAccountID := strings.ToLower(strings.TrimSpace(cfg.SMTPCloudflareAccountID))
 				canReuseSaved := normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeCustom &&
-					NormalizeEmailRelayProvider(cfg.SMTPProvider) == EmailRelayProviderCloudflare &&
+					effectiveSubsiteSMTPProvider(cfg) == EmailRelayProviderCloudflare &&
 					accountID == savedAccountID &&
 					strings.TrimSpace(cfg.SMTPPassword) != ""
 				if !canReuseSaved {
@@ -1922,7 +1932,7 @@ func (s *SubsiteSecurityService) TestSMTPConfig(ctx context.Context, subsiteID i
 			if strings.TrimSpace(password) == "" {
 				savedHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.SMTPHost), "."))
 				canReuseSaved := normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeCustom &&
-					NormalizeEmailRelayProvider(cfg.SMTPProvider) == EmailRelayProviderSMTP &&
+					effectiveSubsiteSMTPProvider(cfg) == EmailRelayProviderSMTP &&
 					host == savedHost &&
 					input.SMTPPort == cfg.SMTPPort &&
 					username == strings.TrimSpace(cfg.SMTPUsername) &&

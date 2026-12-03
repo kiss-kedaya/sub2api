@@ -187,4 +187,20 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 	require.Equal(t, EmailRelayProviderSMTP, resolvedLegacy.Provider)
 	require.Equal(t, "smtp.legacy-overwrite.example.test", resolvedLegacy.Host)
 	require.Equal(t, "legacy-smtp-password", resolvedLegacy.Password)
+
+	// Saving or testing Cloudflare without a fresh token after a legacy SMTP overwrite MUST reject.
+	_, err = secSvc.UpdateSMTPConfig(ctx, 55, 550, SubsiteSMTPUpdateInput{
+		SMTPMode:                SubsiteSMTPModeCustom,
+		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
+		SMTPFromEmail:           "noreply@sub55.example.test",
+	}, "198.51.100.1")
+	require.ErrorIs(t, err, ErrSubsiteCloudflareTokenRequired)
+
+	err = secSvc.TestSMTPConfig(ctx, 55, SubsiteSMTPTestInput{
+		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
+		SMTPFromEmail:           "noreply@sub55.example.test",
+	})
+	require.ErrorIs(t, err, ErrSubsiteCloudflareTokenRequired)
 }
