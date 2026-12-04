@@ -317,10 +317,6 @@ func honeypotSignature(c *gin.Context) bool {
 	return false
 }
 
-func honeypotPath(path string) bool {
-	return honeypotPathNormalized(honeypotNorm(path))
-}
-
 func honeypotPathNormalized(p string) bool {
 	if p == "" || p == "/" {
 		return false

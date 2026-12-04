@@ -165,7 +165,7 @@ func TestHoneypotFastPathMatchesLinearScan(t *testing.T) {
 		candidates = append(candidates, prefix, prefix+"/child", prefix+".bak", strings.ToUpper(prefix))
 	}
 	for _, path := range candidates {
-		assert.Equal(t, linearMatch(path), honeypotPath(path), "path=%q", path)
+		assert.Equal(t, linearMatch(path), honeypotPathNormalized(honeypotNorm(path)), "path=%q", path)
 	}
 }
 
