@@ -43,6 +43,7 @@ import type {
 import type { UpstreamMonitorOverview } from '../src/api/admin/upstreamMonitor'
 import type { ExcelGrantRecord } from '../src/api/admin/excelGrants'
 import type { ConnectionTrace } from '../src/api/admin/usageConnections'
+import type { OpsErrorDetail } from '../src/api/admin/ops'
 import { readFileSync } from 'node:fs'
 import { operationsPreviewRead } from './operations-fixtures'
 
@@ -2170,7 +2171,168 @@ export function createMockApi(now = new Date()) {
           }
           return report
         }
-        if (path === '/api/v1/admin/ops/errors') return page([], query)
+        const buildDemoOpsErrors = (): OpsErrorDetail[] => [
+          {
+            id: 8801,
+            created_at: new Date(now.getTime() - 2 * 60_000).toISOString(),
+            phase: 'upstream',
+            type: 'upstream_http',
+            error_owner: 'provider',
+            error_source: 'upstream_http',
+            severity: 'P1',
+            status_code: 503,
+            upstream_status_code: 529,
+            platform: 'anthropic',
+            model: 'claude-sonnet-4-5',
+            requested_model: 'claude-sonnet-4-5',
+            upstream_model: 'claude-sonnet-4-5-20250929',
+            resolved: false,
+            client_request_id: 'cli_20261204_session_8801_alpha',
+            request_id: 'req_550e8400e29b41d4a716446655448801',
+            upstream_request_id: '202612040343110636313488268d9d6hBPJEqUy',
+            message: 'Upstream provider returned 529 overloaded_error',
+            error_body: JSON.stringify({ error: { type: 'overloaded_error', message: 'Overloaded' } }),
+            upstream_error_message: 'Overloaded',
+            upstream_error_detail: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+            upstream_errors: '[]',
+            user_id: 910002,
+            user_email: 'member-02@example.test',
+            api_key_id: 1,
+            api_key_name: 'preview-key-01',
+            api_key_prefix: 'demo-key-01',
+            account_id: 920001,
+            account_name: '演示账号-Anthropic-01',
+            group_id: 1,
+            group_name: 'Claude 演示分组',
+            client_ip: '198.51.100.21',
+            request_path: '/v1/messages',
+            inbound_endpoint: '/v1/messages',
+            upstream_endpoint: '/v1/messages',
+            stream: true,
+            request_type: 2,
+            user_agent: 'demo-cli/2.1',
+            is_business_limited: false,
+            request_headers: { 'x-request-id': 'req_550e8400e29b41d4a716446655448801', 'content-type': 'application/json' },
+            upstream_request_headers: { 'x-request-id': 'gw_out_8801', 'anthropic-version': '2023-06-01' },
+            upstream_response_headers: { 'x-oneapi-request-id': '202612040343110636313488268d9d6hBPJEqUy', 'content-type': 'application/json' },
+          },
+          {
+            id: 8802,
+            created_at: new Date(now.getTime() - 9 * 60_000).toISOString(),
+            phase: 'upstream',
+            type: 'rate_limit',
+            error_owner: 'provider',
+            error_source: 'upstream_http',
+            severity: 'P2',
+            status_code: 429,
+            upstream_status_code: 429,
+            platform: 'openai',
+            model: 'gpt-5',
+            requested_model: 'gpt-5',
+            upstream_model: 'gpt-5',
+            resolved: false,
+            client_request_id: '',
+            request_id: 'req_demo_429_8802',
+            upstream_request_id: 'req_019a2f8c7b6d5e4f3a2b1c0d',
+            message: 'Rate limit reached for gpt-5 on tokens per min',
+            error_body: JSON.stringify({ error: { type: 'rate_limit_error', message: 'Rate limit reached' } }),
+            upstream_error_message: 'Rate limit reached for gpt-5',
+            upstream_error_detail: '',
+            upstream_errors: '[]',
+            user_id: 910003,
+            user_email: 'member-03@example.test',
+            api_key_id: 2,
+            api_key_name: 'preview-key-02',
+            account_id: 920002,
+            account_name: '演示账号-OpenAI-02',
+            group_id: 2,
+            group_name: 'OpenAI 演示分组',
+            client_ip: '198.51.100.34',
+            request_path: '/v1/responses',
+            inbound_endpoint: '/v1/responses',
+            upstream_endpoint: '/v1/responses',
+            stream: true,
+            request_type: 2,
+            user_agent: 'demo-sdk/1.4',
+            is_business_limited: false,
+            upstream_response_headers: { 'x-request-id': 'req_019a2f8c7b6d5e4f3a2b1c0d' },
+          },
+          {
+            id: 8803,
+            created_at: new Date(now.getTime() - 18 * 60_000).toISOString(),
+            phase: 'request',
+            type: 'client_disconnected',
+            error_owner: 'client',
+            error_source: 'client_request',
+            severity: 'P3',
+            status_code: 499,
+            upstream_status_code: null,
+            platform: 'gemini',
+            model: 'gemini-2.5-pro',
+            requested_model: 'gemini-2.5-pro',
+            upstream_model: 'gemini-2.5-pro',
+            resolved: false,
+            client_request_id: 'cli_only_demo_8803_xyz',
+            request_id: '',
+            upstream_request_id: '',
+            message: 'context canceled',
+            error_body: '',
+            upstream_error_message: '',
+            upstream_error_detail: '',
+            upstream_errors: '[]',
+            user_id: 910004,
+            user_email: 'member-04@example.test',
+            api_key_id: 3,
+            api_key_name: 'preview-key-03',
+            account_id: null,
+            account_name: '',
+            group_id: 3,
+            group_name: 'Gemini 演示分组',
+            client_ip: '198.51.100.47',
+            request_path: '/v1/chat/completions',
+            inbound_endpoint: '/v1/chat/completions',
+            upstream_endpoint: '',
+            stream: true,
+            request_type: 2,
+            user_agent: 'demo-client/0.9',
+            is_business_limited: false,
+          },
+        ]
+        if (path === '/api/v1/admin/ops/errors' || path === '/api/v1/admin/ops/request-errors' || path === '/api/v1/admin/ops/upstream-errors') {
+          const allErrors = buildDemoOpsErrors()
+          const qText = (query.get('q') || '').trim().toLowerCase()
+          const filtered = qText
+            ? allErrors.filter((row) =>
+                [row.request_id, row.client_request_id, row.upstream_request_id, row.message, row.model]
+                  .some((field) => String(field || '').toLowerCase().includes(qText))
+              )
+            : allErrors
+          return page(filtered, query)
+        }
+        const opsErrorUpstreamMatch = path.match(/^\/api\/v1\/admin\/ops\/request-errors\/(\d+)\/upstream-errors$/)
+        if (opsErrorUpstreamMatch) {
+          const id = Number(opsErrorUpstreamMatch[1])
+          const matched = buildDemoOpsErrors().find((row) => row.id === id)
+          if (!matched || !matched.upstream_request_id) return page([], query)
+          return page(
+            [
+              {
+                ...matched,
+                id: id * 10 + 1,
+                phase: 'upstream',
+                status_code: matched.upstream_status_code ?? matched.status_code,
+              },
+            ],
+            query
+          )
+        }
+        const opsErrorDetailMatch = path.match(/^\/api\/v1\/admin\/ops\/(?:errors|request-errors|upstream-errors)\/(\d+)$/)
+        if (opsErrorDetailMatch) {
+          const id = Number(opsErrorDetailMatch[1])
+          const matched = buildDemoOpsErrors().find((row) => row.id === id)
+          if (!matched) throw new PreviewError(404, '本地演示错误记录不存在')
+          return matched
+        }
         if (path === '/api/v1/groups/available') return data.groups
         if (path === '/api/v1/groups/rates') return {}
         if (path === '/api/v1/user/platform-quotas') return { platform_quotas: [] }

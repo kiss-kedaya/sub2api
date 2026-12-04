@@ -259,7 +259,14 @@ export default {
         status: 'Status',
         message: 'Message',
         requestId: 'Request ID',
+        clientRequestId: 'Client Request ID',
         upstreamRequestId: 'Upstream ID',
+        copy: 'Copy',
+        copied: 'Copied',
+        clickToCopy: 'Click to copy full ID',
+        idCopied: 'ID copied',
+        requestIdCopied: 'Request ID copied',
+        upstreamRequestIdCopied: 'Upstream ID copied',
         ip: 'IP',
         latency: 'Request Duration',
         action: 'Action',
@@ -334,7 +341,8 @@ export default {
         upstreamEvent: {
           account: 'Account',
           status: 'Status',
-          requestId: 'Request ID'
+          requestId: 'Request ID',
+          upstreamRequestId: 'Upstream ID'
         },
         responsePreview: {
           expand: 'Response (click to expand)',
@@ -342,6 +350,7 @@ export default {
         },
         loading: 'Loading…',
         requestId: 'Request ID',
+        upstreamRequestId: 'Upstream ID',
         time: 'Time',
         phase: 'Phase',
         status: 'Status',

@@ -133,21 +133,28 @@
         </template>
 
         <template #cell-request_id="{ row }">
-          <span
-            v-if="row.request_id"
-            class="block max-w-[240px] truncate font-mono text-xs text-muted"
-            :title="row.request_id"
-          >{{ row.request_id }}</span>
-          <span v-else class="text-sm text-dimmed">-</span>
+          <div v-if="requestIdEntries(row).length > 0" class="flex flex-col items-start gap-1">
+            <OpsCopyableId
+              v-for="entry in requestIdEntries(row)"
+              :key="entry.key"
+              :value="entry.value"
+              :prefix-badge="entry.prefixBadge"
+              :title-prefix="entry.titlePrefix"
+              :copied-message="t('admin.ops.errorLog.requestIdCopied')"
+              :test-id="entry.testId"
+            />
+          </div>
+          <span v-else class="text-sm text-dimmed">—</span>
         </template>
 
         <template #cell-upstream_request_id="{ row }">
-          <span
-            v-if="row.upstream_request_id"
-            class="block max-w-[240px] truncate font-mono text-xs text-muted"
-            :title="row.upstream_request_id"
-          >{{ row.upstream_request_id }}</span>
-          <span v-else class="text-sm text-dimmed">-</span>
+          <OpsCopyableId
+            :value="row.upstream_request_id"
+            tone="upstream"
+            :title-prefix="t('admin.ops.errorLog.upstreamRequestId')"
+            :copied-message="t('admin.ops.errorLog.upstreamRequestIdCopied')"
+            test-id="error-log-upstream-request-id"
+          />
         </template>
 
         <template #cell-user_agent="{ row }">
@@ -206,6 +213,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
+import OpsCopyableId from './OpsCopyableId.vue'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
@@ -255,6 +263,38 @@ function displayModel(log: OpsErrorLog): string {
   const requested = String(log.requested_model || '').trim()
   if (requested) return requested
   return String(log.model || '').trim()
+}
+
+interface RequestIdEntry {
+  key: 'request' | 'client'
+  value: string
+  prefixBadge?: string
+  titlePrefix: string
+  testId: string
+}
+
+function requestIdEntries(log: OpsErrorLog): RequestIdEntry[] {
+  const entries: RequestIdEntry[] = []
+  const reqId = String(log.request_id || '').trim()
+  const clientReqId = String(log.client_request_id || '').trim()
+  if (reqId) {
+    entries.push({
+      key: 'request',
+      value: reqId,
+      titlePrefix: t('admin.ops.errorLog.requestId'),
+      testId: 'error-log-request-id'
+    })
+  }
+  if (clientReqId && clientReqId !== reqId) {
+    entries.push({
+      key: 'client',
+      value: clientReqId,
+      prefixBadge: 'CLI',
+      titlePrefix: t('admin.ops.errorLog.clientRequestId'),
+      testId: 'error-log-client-request-id'
+    })
+  }
+  return entries
 }
 
 function formatRequestType(type: number | null | undefined): string {

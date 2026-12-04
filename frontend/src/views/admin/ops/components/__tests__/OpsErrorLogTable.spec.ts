@@ -1,9 +1,18 @@
-import { describe, it, expect, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import OpsErrorLogTable from '../OpsErrorLogTable.vue'
 import zhLocale from '@/i18n/locales/zh'
 import enLocale from '@/i18n/locales/en'
 import type { OpsErrorLog } from '@/api/admin/ops'
+
+const copyToClipboardMock = vi.fn()
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copied: { value: false },
+    copyToClipboard: copyToClipboardMock
+  })
+}))
 
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
@@ -45,6 +54,10 @@ function mountTable(row: Partial<OpsErrorLog>) {
 }
 
 describe('OpsErrorLogTable user/api-key/account columns', () => {
+  beforeEach(() => {
+    copyToClipboardMock.mockReset()
+    copyToClipboardMock.mockResolvedValue(true)
+  })
   // 回归:上游错误行(phase=upstream, owner=provider)以前在单一「用户」列里只显示账号、
   // 丢失用户;现在用户/API Key/账号各占独立列,三者同时可见。
   it('renders user, api key and account in separate columns for an upstream row', () => {
@@ -86,6 +99,52 @@ describe('OpsErrorLogTable user/api-key/account columns', () => {
     expect(text).toContain('usage.errors.categories.client_disconnected')
     expect(text).toContain('usage.errors.status499Label')
     expect(text).not.toContain('usage.errors.categories.upstream')
+  })
+  it('copies full request_id, client_request_id and upstream_request_id on click without opening error detail', async () => {
+    const reqId = 'req_550e8400e29b41d4a716446655440000'
+    const cliId = 'cli_990e8400e29b41d4a716446655449999'
+    const upstreamId = '202612040343110636313488268d9d6hBPJEqUy'
+    const wrapper = mountTable({
+      request_id: reqId,
+      client_request_id: cliId,
+      upstream_request_id: upstreamId,
+    })
+
+    const reqBtn = wrapper.get('[data-testid="error-log-request-id"]')
+    const cliBtn = wrapper.get('[data-testid="error-log-client-request-id"]')
+    const upBtn = wrapper.get('[data-testid="error-log-upstream-request-id"]')
+
+    expect(reqBtn.text()).toContain('…')
+    expect(cliBtn.text()).toContain('CLI')
+    expect(upBtn.text()).toBe('2026120403…hBPJEqUy')
+
+    await reqBtn.trigger('click')
+    await cliBtn.trigger('click')
+    await upBtn.trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenNthCalledWith(1, reqId, 'admin.ops.errorLog.requestIdCopied')
+    expect(copyToClipboardMock).toHaveBeenNthCalledWith(2, cliId, 'admin.ops.errorLog.requestIdCopied')
+    expect(copyToClipboardMock).toHaveBeenNthCalledWith(3, upstreamId, 'admin.ops.errorLog.upstreamRequestIdCopied')
+    expect(wrapper.emitted('openErrorDetail')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('falls back to client_request_id when request_id is empty', async () => {
+    const wrapper = mountTable({
+      request_id: '',
+      client_request_id: 'cli-only-req-01',
+    })
+
+    const cliBtn = wrapper.get('[data-testid="error-log-client-request-id"]')
+    expect(cliBtn.text()).toContain('CLI')
+    expect(cliBtn.text()).toContain('cli-only-req-01')
+
+    await cliBtn.trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith('cli-only-req-01', 'admin.ops.errorLog.requestIdCopied')
+    wrapper.unmount()
   })
 })
 
@@ -129,10 +188,20 @@ describe('OpsErrorLogTable column order', () => {
 describe('OpsErrorLogTable i18n keys exist in the errorLog namespace', () => {
   const locales: Record<string, any> = { zh: zhLocale, en: enLocale }
   for (const [name, msgs] of Object.entries(locales)) {
-    it(`has apiKey & keyDeletedBadge for ${name}`, () => {
+    it(`has apiKey, keyDeletedBadge and copy ID labels for ${name}`, () => {
       const errorLog = msgs?.admin?.ops?.errorLog
+      const errorDetail = msgs?.admin?.ops?.errorDetail
       expect(errorLog?.apiKey).toBeTruthy()
       expect(errorLog?.keyDeletedBadge).toBeTruthy()
+      expect(errorLog?.clientRequestId).toBeTruthy()
+      expect(errorLog?.copy).toBeTruthy()
+      expect(errorLog?.copied).toBeTruthy()
+      expect(errorLog?.clickToCopy).toBeTruthy()
+      expect(errorLog?.idCopied).toBeTruthy()
+      expect(errorLog?.requestIdCopied).toBeTruthy()
+      expect(errorLog?.upstreamRequestIdCopied).toBeTruthy()
+      expect(errorDetail?.upstreamRequestId).toBeTruthy()
+      expect(errorDetail?.upstreamEvent?.upstreamRequestId).toBeTruthy()
     })
   }
 })

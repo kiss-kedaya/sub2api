@@ -4,7 +4,7 @@ import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Pagination from '@/components/common/Pagination.vue'
-import { useClipboard } from '@/composables/useClipboard'
+import OpsCopyableId from './OpsCopyableId.vue'
 import { useAppStore } from '@/stores'
 import { opsAPI, type OpsRequestDetailsParams, type OpsRequestDetail } from '@/api/admin/ops'
 import { parseTimeRangeMinutes, formatDateTime } from '../utils/opsFormatters'
@@ -34,7 +34,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const appStore = useAppStore()
-const { copyToClipboard } = useClipboard()
 
 // 与 DataTable 一致：< 768px 切换为卡片视图，避免宽表在移动端被截断。
 const isDesktopViewport = useMediaQuery('(min-width: 768px)')
@@ -143,13 +142,6 @@ function handlePageSizeChange(next: number) {
   fetchData()
 }
 
-async function handleCopyRequestId(requestId: string) {
-  const ok = await copyToClipboard(requestId, t('admin.ops.requestDetails.requestIdCopied'))
-  if (ok) return
-  // `useClipboard` already shows toast on failure; this keeps UX consistent with older ops modal.
-  appStore.showWarning(t('admin.ops.requestDetails.copyFailed'))
-}
-
 function openErrorDetail(errorId: number | null | undefined) {
   if (!errorId) return
   emit('openErrorDetail', errorId)
@@ -216,17 +208,14 @@ const kindBadgeClass = (kind: string) => {
                     <span>{{ latencyLabel }}: {{ formatLatency(row) }}</span>
                     <span>{{ row.status_code ?? '-' }}</span>
                   </div>
-                  <div v-if="row.request_id" class="flex items-center gap-2">
-                    <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-highlighted" :title="row.request_id">
-                      {{ row.request_id }}
-                    </span>
-                    <button
-                      type="button"
-                      class="shrink-0 min-h-11 sm:min-h-0 rounded-md border border-default bg-elevated px-2 py-1 text-[10px] font-bold text-default transition-[color,background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accented focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                      @click="handleCopyRequestId(row.request_id)"
-                    >
-                      {{ t('admin.ops.requestDetails.copy') }}
-                    </button>
+                  <div v-if="row.request_id" class="flex items-center">
+                    <OpsCopyableId
+                      :value="row.request_id"
+                      variant="inline"
+                      :title-prefix="t('admin.ops.requestDetails.table.requestId')"
+                      :copied-message="t('admin.ops.requestDetails.requestIdCopied')"
+                      test-id="request-details-request-id-mobile"
+                    />
                   </div>
                   <button
                     v-if="row.kind === 'error' && row.error_id"
@@ -290,19 +279,13 @@ const kindBadgeClass = (kind: string) => {
                     {{ row.status_code ?? '-' }}
                   </td>
                   <td class="px-4 py-3">
-                    <div v-if="row.request_id" class="flex items-center gap-2">
-                      <span class="max-w-[220px] truncate font-mono text-[11px] text-highlighted" :title="row.request_id">
-                        {{ row.request_id }}
-                      </span>
-                      <button
-                        type="button"
-                        class="rounded-md border border-default bg-elevated px-2 py-1 text-[10px] font-bold text-default transition-[color,background-color,transform] duration-150 active:scale-[0.97] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-accented focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                        @click="handleCopyRequestId(row.request_id)"
-                      >
-                        {{ t('admin.ops.requestDetails.copy') }}
-                      </button>
-                    </div>
-                    <span v-else class="text-xs text-dimmed">-</span>
+                    <OpsCopyableId
+                      :value="row.request_id"
+                      variant="cell"
+                      :title-prefix="t('admin.ops.requestDetails.table.requestId')"
+                      :copied-message="t('admin.ops.requestDetails.requestIdCopied')"
+                      test-id="request-details-request-id"
+                    />
                   </td>
                   <td class="whitespace-nowrap px-4 py-3 text-right">
                     <button

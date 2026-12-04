@@ -1,0 +1,113 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import OpsCopyableId from '../OpsCopyableId.vue'
+
+const copyToClipboardMock = vi.fn()
+
+vi.mock('@/composables/useClipboard', () => ({
+  useClipboard: () => ({
+    copied: { value: false },
+    copyToClipboard: copyToClipboardMock
+  })
+}))
+
+vi.mock('vue-i18n', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-i18n')>()
+  return {
+    ...actual,
+    useI18n: () => ({ t: (key: string) => key })
+  }
+})
+
+describe('OpsCopyableId', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    copyToClipboardMock.mockReset()
+    copyToClipboardMock.mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('middle-truncates long IDs in cell variant while copying full verbatim value', async () => {
+    const fullId = '202612040343110636313488268d9d6hBPJEqUy'
+    const wrapper = mount(OpsCopyableId, {
+      props: {
+        value: fullId,
+        tone: 'upstream',
+        titlePrefix: 'Upstream ID',
+        copiedMessage: 'Upstream ID copied',
+        testId: 'copy-upstream-id'
+      }
+    })
+
+    const btn = wrapper.get('[data-testid="copy-upstream-id"]')
+    expect(btn.text()).toBe('2026120403…hBPJEqUy')
+    expect(btn.attributes('data-full-id')).toBe(fullId)
+    expect(btn.attributes('title')).toContain(fullId)
+
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith(fullId, 'Upstream ID copied')
+    expect(btn.attributes('data-copied')).toBe('true')
+
+    vi.advanceTimersByTime(1800)
+    await flushPromises()
+    expect(btn.attributes('data-copied')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('shows full unbroken ID in card variant and keeps copied=false when clipboard fails', async () => {
+    copyToClipboardMock.mockResolvedValueOnce(false)
+    const fullId = '550e8400-e29b-41d4-a716-446655440000'
+    const wrapper = mount(OpsCopyableId, {
+      props: {
+        value: fullId,
+        variant: 'card',
+        testId: 'copy-card-id'
+      }
+    })
+
+    const btn = wrapper.get('[data-testid="copy-card-id"]')
+    expect(btn.text()).toContain(fullId)
+    expect(btn.text()).not.toContain('…')
+
+    await btn.trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith(fullId, 'admin.ops.errorLog.idCopied')
+    expect(btn.attributes('data-copied')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('stops click propagation so parent clickable rows do not open detail modals', async () => {
+    const onParentClick = vi.fn()
+    const wrapper = mount({
+      components: { OpsCopyableId },
+      template: `
+        <div data-testid="row" @click="onParentClick">
+          <OpsCopyableId value="req-stop-123" test-id="copy-id" />
+        </div>
+      `,
+      setup() {
+        return { onParentClick }
+      }
+    })
+
+    await wrapper.get('[data-testid="copy-id"]').trigger('click')
+    await flushPromises()
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith('req-stop-123', 'admin.ops.errorLog.idCopied')
+    expect(onParentClick).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('renders an em dash placeholder without a button when empty', () => {
+    const wrapper = mount(OpsCopyableId, { props: { value: '   ' } })
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.text()).toBe('—')
+    wrapper.unmount()
+  })
+})

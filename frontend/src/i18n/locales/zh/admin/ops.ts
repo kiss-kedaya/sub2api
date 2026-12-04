@@ -259,7 +259,14 @@ export default {
         status: '状态码',
         message: '响应内容',
         requestId: '请求ID',
+        clientRequestId: '客户端请求ID',
         upstreamRequestId: '上游ID',
+        copy: '复制',
+        copied: '已复制',
+        clickToCopy: '点击复制完整 ID',
+        idCopied: '已复制 ID',
+        requestIdCopied: '已复制请求 ID',
+        upstreamRequestIdCopied: '已复制上游 ID',
         ip: 'IP',
         latency: '请求时长',
         action: '操作',
@@ -334,7 +341,8 @@ export default {
         upstreamEvent: {
           account: '账号',
           status: '状态码',
-          requestId: '请求ID'
+          requestId: '请求ID',
+          upstreamRequestId: '上游ID'
         },
         responsePreview: {
           expand: '响应内容（点击展开）',
@@ -342,6 +350,7 @@ export default {
         },
         loading: '加载中…',
         requestId: '请求 ID',
+        upstreamRequestId: '上游 ID',
         time: '时间',
         phase: '阶段',
         status: '状态码',

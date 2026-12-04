@@ -35,6 +35,8 @@ vi.mock('vue-i18n', async (importOriginal) => {
 
 describe('OpsErrorDetailModal', () => {
   beforeEach(() => {
+    mocks.copyToClipboard.mockReset()
+    mocks.copyToClipboard.mockResolvedValue(true)
     mocks.getRequestErrorDetail.mockReset()
     mocks.getUpstreamErrorDetail.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockReset()
@@ -155,5 +157,167 @@ describe('OpsErrorDetailModal', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('admin.ops.errorDetail.failureKind.cloudflare-waf')
+  })
+
+  it('renders clickable request ID, upstream ID, header snapshot IDs and correlated upstream event IDs', async () => {
+    mocks.getRequestErrorDetail.mockResolvedValue({
+      id: 9,
+      created_at: '2026-12-04T03:43:11Z',
+      phase: 'request',
+      type: 'upstream_error',
+      error_owner: 'provider',
+      error_source: 'upstream_http',
+      severity: 'P1',
+      status_code: 503,
+      upstream_status_code: 529,
+      platform: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      resolved: false,
+      request_id: 'req-detail-001',
+      client_request_id: 'cli-detail-001',
+      upstream_request_id: '',
+      upstream_response_headers: {
+        'x-oneapi-request-id': '202612040343110636313488268d9d6hBPJEqUy'
+      },
+      message: 'overloaded',
+      error_body: '{"error":"overloaded"}',
+      account_name: 'acct-1',
+      group_name: 'grp-1',
+      is_business_limited: false
+    })
+    mocks.listRequestErrorUpstreamErrors.mockResolvedValue({
+      total: 1,
+      page: 1,
+      page_size: 100,
+      items: [
+        {
+          id: 91,
+          created_at: '2026-12-04T03:43:10Z',
+          phase: 'upstream',
+          type: 'upstream_http',
+          error_owner: 'provider',
+          error_source: 'upstream_http',
+          severity: 'P1',
+          status_code: 529,
+          platform: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          resolved: false,
+          request_id: 'req-detail-001',
+          client_request_id: '',
+          upstream_request_id: 'up-attempt-91',
+          message: 'attempt overloaded'
+        }
+      ]
+    })
+
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 9, errorType: 'request' },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /></div>' },
+          Icon: true,
+          OpsCopyableId: false
+        }
+      }
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="error-detail-request-id"]').trigger('click')
+    await wrapper.get('[data-testid="error-detail-client-request-id"]').trigger('click')
+    await wrapper.get('[data-testid="error-detail-upstream-request-id"]').trigger('click')
+    await wrapper.get('[data-testid="correlated-upstream-request-id"]').trigger('click')
+    await wrapper.get('[data-testid="correlated-upstream-upstream-id"]').trigger('click')
+    await wrapper.get('[data-testid="header-snapshot-copy-upstream_response_headers-x-oneapi-request-id"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.copyToClipboard).toHaveBeenNthCalledWith(1, 'req-detail-001', 'admin.ops.errorLog.requestIdCopied')
+    expect(mocks.copyToClipboard).toHaveBeenNthCalledWith(2, 'cli-detail-001', 'admin.ops.errorLog.requestIdCopied')
+    expect(mocks.copyToClipboard).toHaveBeenNthCalledWith(
+      3,
+      '202612040343110636313488268d9d6hBPJEqUy',
+      'admin.ops.errorLog.upstreamRequestIdCopied'
+    )
+    expect(mocks.copyToClipboard).toHaveBeenNthCalledWith(4, 'req-detail-001', 'admin.ops.errorLog.requestIdCopied')
+    expect(mocks.copyToClipboard).toHaveBeenNthCalledWith(5, 'up-attempt-91', 'admin.ops.errorLog.upstreamRequestIdCopied')
+    expect(mocks.copyToClipboard).toHaveBeenNthCalledWith(
+      6,
+      '202612040343110636313488268d9d6hBPJEqUy',
+      'admin.ops.errorLog.upstreamRequestIdCopied'
+    )
+  })
+
+  it('clears stale correlated upstream IDs when switching errors and ignores out-of-order responses', async () => {
+    let resolveLateA!: (value: any) => void
+    let resolveBCorrelated!: (value: any) => void
+
+    mocks.getRequestErrorDetail
+      .mockResolvedValueOnce({
+        id: 101,
+        created_at: '2026-12-04T03:00:00Z',
+        phase: 'request',
+        type: 'upstream_error',
+        error_owner: 'provider',
+        status_code: 502,
+        platform: 'anthropic',
+        request_id: 'req-A',
+        upstream_request_id: '',
+        message: 'err A'
+      })
+      .mockResolvedValueOnce({
+        id: 102,
+        created_at: '2026-12-04T03:01:00Z',
+        phase: 'request',
+        type: 'upstream_error',
+        error_owner: 'provider',
+        status_code: 502,
+        platform: 'anthropic',
+        request_id: 'req-B',
+        upstream_request_id: '',
+        message: 'err B'
+      })
+
+    mocks.listRequestErrorUpstreamErrors
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLateA = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveBCorrelated = resolve }))
+
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 101, errorType: 'request' },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /></div>' },
+          Icon: true,
+          OpsCopyableId: false
+        }
+      }
+    })
+    await flushPromises()
+
+    // Switch to error B before A's correlated response finishes.
+    await wrapper.setProps({ errorId: 102 })
+    await flushPromises()
+
+    // Late response from A must be discarded and never leak into B's upstream ID summary card.
+    resolveLateA({
+      total: 1,
+      page: 1,
+      page_size: 100,
+      items: [{ id: 1011, request_id: 'req-A', upstream_request_id: 'up-stale-A', status_code: 529 }]
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error-detail-upstream-request-id"]').exists()).toBe(false)
+
+    // Once B's correlated response arrives, B's fallback upstream ID renders and copies cleanly.
+    resolveBCorrelated({
+      total: 1,
+      page: 1,
+      page_size: 100,
+      items: [{ id: 1021, request_id: 'req-B', upstream_request_id: 'up-fresh-B', status_code: 529 }]
+    })
+    await flushPromises()
+
+    const upBtn = wrapper.get('[data-testid="error-detail-upstream-request-id"]')
+    expect(upBtn.attributes('data-full-id')).toBe('up-fresh-B')
+    await upBtn.trigger('click')
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith('up-fresh-B', 'admin.ops.errorLog.upstreamRequestIdCopied')
   })
 })

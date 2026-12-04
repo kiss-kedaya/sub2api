@@ -16,8 +16,38 @@
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div class="min-w-0 rounded-xl border border-default bg-muted p-4">
           <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.requestId') }}</div>
-          <div class="mt-1 wrap-anywhere font-mono text-sm font-medium text-highlighted">
-            {{ requestId || '—' }}
+          <div class="mt-2 space-y-1.5">
+            <OpsCopyableId
+              :value="requestId"
+              variant="card"
+              :title-prefix="t('admin.ops.errorDetail.requestId')"
+              :copied-message="t('admin.ops.errorLog.requestIdCopied')"
+              test-id="error-detail-request-id"
+            />
+            <div v-if="secondaryClientRequestId" class="flex items-center">
+              <OpsCopyableId
+                :value="secondaryClientRequestId"
+                variant="inline"
+                prefix-badge="CLI"
+                :title-prefix="t('admin.ops.errorLog.clientRequestId')"
+                :copied-message="t('admin.ops.errorLog.requestIdCopied')"
+                test-id="error-detail-client-request-id"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="min-w-0 rounded-xl border border-default bg-muted p-4">
+          <div class="text-xs font-bold uppercase tracking-wider text-dimmed">{{ t('admin.ops.errorDetail.upstreamRequestId') }}</div>
+          <div class="mt-2">
+            <OpsCopyableId
+              :value="upstreamRequestId"
+              variant="card"
+              tone="upstream"
+              :title-prefix="t('admin.ops.errorDetail.upstreamRequestId')"
+              :copied-message="t('admin.ops.errorLog.upstreamRequestIdCopied')"
+              test-id="error-detail-upstream-request-id"
+            />
           </div>
         </div>
 
@@ -147,7 +177,18 @@
                 <tbody>
                   <tr v-for="row in section.rows" :key="row.name" class="border-b border-muted last:border-b-0">
                     <td class="w-56 wrap-anywhere px-3 py-1.5 align-top font-mono font-bold text-default">{{ row.name }}</td>
-                    <td class="wrap-anywhere px-3 py-1.5 font-mono text-highlighted">{{ row.value }}</td>
+                    <td class="wrap-anywhere px-3 py-1.5 font-mono text-highlighted">
+                      <OpsCopyableId
+                        v-if="isCopyableIdHeader(row.name)"
+                        :value="row.value"
+                        variant="inline"
+                        :tone="section.key === 'upstream_response_headers' ? 'upstream' : 'default'"
+                        :title-prefix="row.name"
+                        :copied-message="section.key === 'upstream_response_headers' ? t('admin.ops.errorLog.upstreamRequestIdCopied') : t('admin.ops.errorLog.requestIdCopied')"
+                        :test-id="`header-snapshot-copy-${section.key}-${row.name.toLowerCase()}`"
+                      />
+                      <template v-else>{{ row.value }}</template>
+                    </td>
                   </tr>
                 </tbody>
               </table>
@@ -259,14 +300,31 @@
               </div>
             </div>
 
-            <div class="mt-3 grid grid-cols-1 gap-2 text-xs text-muted sm:grid-cols-2">
-              <div>
+            <div class="mt-3 grid grid-cols-1 gap-2.5 text-xs text-muted sm:grid-cols-3">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-dimmed">{{ t('admin.ops.errorDetail.upstreamEvent.status') }}:</span>
-                <span class="ml-1 font-mono tabular-nums text-default">{{ ev.status_code ?? '—' }}</span>
+                <span class="font-mono tabular-nums text-default">{{ ev.status_code ?? '—' }}</span>
               </div>
-              <div>
+              <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-dimmed">{{ t('admin.ops.errorDetail.upstreamEvent.requestId') }}:</span>
-                <span class="ml-1 wrap-anywhere font-mono text-default">{{ ev.request_id || ev.client_request_id || '—' }}</span>
+                <OpsCopyableId
+                  :value="ev.request_id || ev.client_request_id"
+                  variant="inline"
+                  :title-prefix="t('admin.ops.errorDetail.upstreamEvent.requestId')"
+                  :copied-message="t('admin.ops.errorLog.requestIdCopied')"
+                  test-id="correlated-upstream-request-id"
+                />
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-dimmed">{{ t('admin.ops.errorDetail.upstreamEvent.upstreamRequestId') }}:</span>
+                <OpsCopyableId
+                  :value="resolveUpstreamRequestId(ev)"
+                  variant="inline"
+                  tone="upstream"
+                  :title-prefix="t('admin.ops.errorDetail.upstreamEvent.upstreamRequestId')"
+                  :copied-message="t('admin.ops.errorLog.upstreamRequestIdCopied')"
+                  test-id="correlated-upstream-upstream-id"
+                />
               </div>
             </div>
 
@@ -298,6 +356,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
+import OpsCopyableId from './OpsCopyableId.vue'
 import { useAppStore } from '@/stores'
 import { opsAPI, type OpsErrorDetail } from '@/api/admin/ops'
 import { formatDateTime } from '@/utils/format'
@@ -330,7 +389,64 @@ const detail = ref<OpsErrorDetail | null>(null)
 
 const showUpstreamList = computed(() => props.errorType === 'request')
 
-const requestId = computed(() => detail.value?.request_id || detail.value?.client_request_id || '')
+const COPYABLE_ID_HEADER_NAMES = new Set([
+  'x-request-id',
+  'x-oneapi-request-id',
+  'request-id',
+  'x-client-request-id',
+  'openai-request-id',
+  'cf-ray'
+])
+
+function isCopyableIdHeader(name: string): boolean {
+  return COPYABLE_ID_HEADER_NAMES.has(String(name || '').trim().toLowerCase())
+}
+
+function lookupHeaderInsensitive(headers: Record<string, string> | null | undefined, keys: string[]): string {
+  if (!headers) return ''
+  const lowerMap = new Map<string, string>()
+  for (const [k, v] of Object.entries(headers)) {
+    const val = String(v ?? '').trim()
+    if (k && val) lowerMap.set(k.trim().toLowerCase(), val)
+  }
+  for (const key of keys) {
+    const matched = lowerMap.get(key)
+    if (matched) return matched
+  }
+  return ''
+}
+
+function resolveUpstreamRequestId(record: OpsErrorDetail | null | undefined): string {
+  if (!record) return ''
+  const direct = String(record.upstream_request_id || '').trim()
+  if (direct) return direct
+  const fromResp = lookupHeaderInsensitive(record.upstream_response_headers, [
+    'x-request-id',
+    'x-oneapi-request-id',
+    'request-id'
+  ])
+  if (fromResp) return fromResp
+  return lookupHeaderInsensitive(record.upstream_request_headers, ['x-request-id'])
+}
+
+const requestId = computed(() => String(detail.value?.request_id || detail.value?.client_request_id || '').trim())
+
+const secondaryClientRequestId = computed(() => {
+  const primary = String(detail.value?.request_id || '').trim()
+  const client = String(detail.value?.client_request_id || '').trim()
+  if (primary && client && client !== primary) return client
+  return ''
+})
+
+const upstreamRequestId = computed(() => {
+  const direct = resolveUpstreamRequestId(detail.value)
+  if (direct) return direct
+  for (const ev of correlatedUpstreamErrors.value) {
+    const candidate = resolveUpstreamRequestId(ev)
+    if (candidate) return candidate
+  }
+  return ''
+})
 
 type DiagnosticPayloadKey =
   | 'client'
@@ -478,6 +594,7 @@ function displayModel(d: OpsErrorDetail | null): string {
 
 const correlatedUpstream = ref<OpsErrorDetail[]>([])
 const correlatedUpstreamLoading = ref(false)
+let activeSelectionSeq = 0
 
 const correlatedUpstreamErrors = computed<OpsErrorDetail[]>(() => correlatedUpstream.value)
 
@@ -496,21 +613,26 @@ function toggleUpstreamDetail(id: number) {
   expandedUpstreamDetailIds.value = next
 }
 
-async function fetchCorrelatedUpstreamErrors(requestErrorId: number) {
+async function fetchCorrelatedUpstreamErrors(requestErrorId: number, seq: number) {
   correlatedUpstreamLoading.value = true
   try {
-    correlatedUpstream.value = await fetchPaginatedItems(
+    const items = await fetchPaginatedItems(
       (page, pageSize) => opsAPI.listRequestErrorUpstreamErrors(
         requestErrorId,
         { page, page_size: pageSize, view: 'all' },
         { include_detail: true }
       ), 100, 100
     )
+    if (seq !== activeSelectionSeq) return
+    correlatedUpstream.value = items
   } catch (err) {
+    if (seq !== activeSelectionSeq) return
     console.error('[OpsErrorDetailModal] Failed to load correlated upstream errors', err)
     correlatedUpstream.value = []
   } finally {
-    correlatedUpstreamLoading.value = false
+    if (seq === activeSelectionSeq) {
+      correlatedUpstreamLoading.value = false
+    }
   }
 }
 
@@ -532,34 +654,43 @@ function prettyJSON(raw?: string): string {
   }
 }
 
-async function fetchDetail(id: number) {
+async function fetchDetail(id: number, seq: number, kind: 'request' | 'upstream') {
   loading.value = true
   try {
-    const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
     const d = kind === 'upstream' ? await opsAPI.getUpstreamErrorDetail(id) : await opsAPI.getRequestErrorDetail(id)
+    if (seq !== activeSelectionSeq) return
     detail.value = d
   } catch (err: any) {
+    if (seq !== activeSelectionSeq) return
     detail.value = null
     appStore.showError(err?.message || t('admin.ops.failedToLoadErrorDetail'))
   } finally {
-    loading.value = false
+    if (seq === activeSelectionSeq) {
+      loading.value = false
+    }
   }
 }
 
 watch(
   [() => props.show, () => props.errorId],
   ([show, id]) => {
+    const seq = ++activeSelectionSeq
     if (!show) {
       detail.value = null
+      correlatedUpstream.value = []
+      correlatedUpstreamLoading.value = false
+      loading.value = false
       return
     }
     if (typeof id === 'number' && id > 0) {
+      const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
       expandedUpstreamDetailIds.value = new Set()
-      fetchDetail(id)
+      detail.value = null
+      correlatedUpstream.value = []
+      correlatedUpstreamLoading.value = false
+      fetchDetail(id, seq, kind)
       if (props.errorType === 'request') {
-        fetchCorrelatedUpstreamErrors(id)
-      } else {
-        correlatedUpstream.value = []
+        fetchCorrelatedUpstreamErrors(id, seq)
       }
     }
   },
