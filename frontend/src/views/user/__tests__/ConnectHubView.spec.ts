@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { reactive, ref } from 'vue'
 import ConnectHubView from '../ConnectHubView.vue'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { useAppStore, useAuthStore } from '@/stores'
 
 const { appState, authState, keysListMock, keysGetByIdMock } = vi.hoisted(() => ({
   appState: {
@@ -46,13 +47,16 @@ vi.mock('vue-i18n', async (importOriginal) => {
   }
 })
 
+let appStoreSingleton: typeof appState | null = null
+let authStoreSingleton: typeof authState | null = null
+
 vi.mock('@/stores', () => ({
-  useAppStore: () => reactive(appState),
-  useAuthStore: () => reactive(authState),
+  useAppStore: () => (appStoreSingleton ??= reactive(appState)),
+  useAuthStore: () => (authStoreSingleton ??= reactive(authState)),
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => reactive(appState),
+  useAppStore: () => (appStoreSingleton ??= reactive(appState)),
 }))
 
 vi.mock('@/api', () => ({
@@ -90,10 +94,28 @@ async function mountAt(path: string) {
       plugins: [pinia, router],
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
-        CreateApiKeyModal: { props: ['show'], template: '<div data-testid="create-modal" :data-show="show" />' },
-        RevealApiKeyDialog: { props: ['show'], template: '<div data-testid="reveal-modal" :data-show="show" />' },
-        ApiKeySecretDialog: { props: ['show'], template: '<div data-testid="secret-modal" :data-show="show" />' },
-        CcsImportModal: { props: ['show'], template: '<div data-testid="ccs-modal" :data-show="show" />' },
+        CreateApiKeyModal: {
+          props: ['show'],
+          emits: ['created', 'close'],
+          template: '<div data-testid="create-modal" :data-show="show" />',
+        },
+        RevealApiKeyDialog: {
+          props: ['show', 'apiKey', 'hideCcsImport'],
+          emits: ['revealed', 'import-ccs', 'use', 'close'],
+          template:
+            '<div data-testid="reveal-modal" :data-show="show" :data-key-id="apiKey?.id ?? \'\'" :data-hide-ccs="String(Boolean(hideCcsImport))" />',
+        },
+        ApiKeySecretDialog: {
+          props: ['show', 'apiKey', 'hideCcsImport'],
+          emits: ['close', 'use', 'import-ccs', 'sealed'],
+          template:
+            '<div data-testid="secret-modal" :data-show="show" :data-hide-ccs="String(Boolean(hideCcsImport))" />',
+        },
+        CcsImportModal: {
+          props: ['show'],
+          emits: ['close'],
+          template: '<div data-testid="ccs-modal" :data-show="show" />',
+        },
       },
     },
   })
@@ -102,6 +124,8 @@ async function mountAt(path: string) {
 }
 
 beforeEach(() => {
+  appStoreSingleton = null
+  authStoreSingleton = null
   appState.subsiteId = 0
   appState.subsiteDomain = ''
   appState.apiBaseUrl = 'https://relay.example.test'
@@ -319,5 +343,317 @@ describe('ConnectHubView', () => {
     const ocRes = await mountAt('/connect/opencode')
     expect(ocRes.wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('"models"')
     expect(ocRes.wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('YOUR_MODEL_ID')
+  })
+
+  it('SEC-3: clears fallbackNotice and pending timer on key switch, sanitizes siteLogo and normalizes endpointOrigin', async () => {
+    vi.useFakeTimers()
+    try {
+      appState.cachedPublicSettings = {
+        site_name: 'Test Gateway',
+        site_logo: 'javascript:alert(1)',
+        api_base_url: 'https://user:secret@relay.example.test/v1?leak=1#frag',
+        payment_enabled: true,
+        crypto_enabled: true,
+      }
+      appState.apiBaseUrl = 'https://user:secret@relay.example.test/v1?leak=1#frag'
+
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const ephemeral = useEphemeralKeyStore()
+      ephemeral.remember(10, 'test-key-10-must-not-leak')
+      keysListMock.mockResolvedValue({
+        items: [
+          { id: 10, name: 'key-10', key_masked: 'sk-***0010', has_sealed_secret: true, status: 'active' },
+          { id: 11, name: 'key-11', key_masked: 'sk-***0011', has_sealed_secret: true, status: 'active' },
+        ],
+      })
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/connect/magpie', name: 'ConnectMagpie', component: ConnectHubView },
+          { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+        ],
+      })
+      await router.push('/connect/magpie')
+      await router.isReady()
+
+      const wrapper = mount(ConnectHubView, {
+        global: {
+          plugins: [pinia, router],
+          stubs: {
+            AppLayout: { template: '<div><slot /></div>' },
+            CreateApiKeyModal: { template: '<div />' },
+            RevealApiKeyDialog: { template: '<div />' },
+            ApiKeySecretDialog: { template: '<div />' },
+            CcsImportModal: { template: '<div />' },
+          },
+        },
+      })
+      await flushPromises()
+
+      const importLink = wrapper.get('[data-testid="connect-magpie-import-link"]')
+      const href = importLink.attributes('href') ?? ''
+      const qs = new URLSearchParams(href.slice('magpie://import?'.length))
+      expect(qs.get('anthropic')).toBe('https://relay.example.test')
+      expect(qs.get('icon')).toBe('https://relay.example.test/logo.svg')
+      expect(href).not.toContain('user:secret')
+      expect(href).not.toContain('javascript:')
+
+      // Trigger fallback timer, then switch key BEFORE 1.3s elapses -> timer must be cancelled
+      await importLink.trigger('click')
+      const selectComp = wrapper.findComponent({ name: 'Select' })
+      selectComp.vm.$emit('change', 11, { value: 11, label: 'key-11' })
+      await flushPromises()
+      vi.advanceTimersByTime(1400)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="connect-magpie-fallback"]').exists()).toBe(false)
+
+      // Malformed/injection api_base_url falls back safely instead of interpolating quotes/spaces/shell metachars
+      const reactiveApp = useAppStore()
+      reactiveApp.apiBaseUrl = 'https://evil.test" && curl'
+      if (reactiveApp.cachedPublicSettings) {
+        reactiveApp.cachedPublicSettings.api_base_url = 'https://evil.test" && curl'
+      }
+      await flushPromises()
+      const noKeyHref = wrapper.get('[data-testid="connect-magpie-import-nokey"]').attributes('href') ?? ''
+      expect(noKeyHref).not.toContain('evil.test')
+
+      reactiveApp.apiBaseUrl = 'https://evil.test/$(id);whoami'
+      if (reactiveApp.cachedPublicSettings) {
+        reactiveApp.cachedPublicSettings.api_base_url = 'https://evil.test/$(id);whoami'
+      }
+      await flushPromises()
+      const shellHref = wrapper.get('[data-testid="connect-magpie-import-nokey"]').attributes('href') ?? ''
+      expect(shellHref).not.toContain('evil.test')
+      expect(shellHref).not.toContain('$(id)')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('SEC-5: prevents in-flight getById race from overwriting user-picked key and captures revealTargetKey', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ephemeral = useEphemeralKeyStore()
+    ephemeral.remember(21, 'test-key-21-must-not-leak')
+    keysListMock.mockResolvedValue({
+      items: [{ id: 10, name: 'key-10', key_masked: 'sk-***0010', has_sealed_secret: true, status: 'active' }],
+    })
+
+    let resolveGetById!: (val: unknown) => void
+    keysGetByIdMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveGetById = resolve
+        }),
+    )
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/connect/magpie', name: 'ConnectMagpie', component: ConnectHubView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/connect/magpie')
+    await router.isReady()
+
+    const wrapper = mount(ConnectHubView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          CreateApiKeyModal: { template: '<div data-testid="create-modal" />' },
+          RevealApiKeyDialog: {
+            props: ['show', 'apiKey', 'hideCcsImport'],
+            emits: ['revealed', 'close'],
+            template: '<div data-testid="reveal-modal" :data-show="show" :data-key-id="apiKey?.id ?? \'\'" />',
+          },
+          ApiKeySecretDialog: { template: '<div data-testid="secret-modal" />' },
+          CcsImportModal: { template: '<div data-testid="ccs-modal" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    // While getById(21) is still in flight, user explicitly selects key 10 (locked)
+    const selectComp = wrapper.findComponent({ name: 'Select' })
+    selectComp.vm.$emit('change', 10, { value: 10, label: 'key-10' })
+    await flushPromises()
+
+    // Now resolve stale getById(21) -> must NOT overwrite key 10 selection or expose key 21 secret
+    resolveGetById({ id: 21, name: 'key-21', key_masked: 'sk-***0021', status: 'active' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-magpie-import-nokey"]').exists()).toBe(true)
+
+    // Unlock key 10 -> revealTargetKey captures key 10
+    await wrapper.get('[data-testid="connect-unlock-key-btn"]').trigger('click')
+    await flushPromises()
+    const revealModal = wrapper.get('[data-testid="reveal-modal"]')
+    expect(revealModal.attributes('data-show')).toBe('true')
+    expect(revealModal.attributes('data-key-id')).toBe('10')
+
+    // Emit revealed -> applies key 10 secret
+    const revealComp = wrapper.findAllComponents({ name: 'RevealApiKeyDialog' })[0]
+      ?? wrapper.findComponent('[data-testid="reveal-modal"]')
+    revealComp.vm.$emit('revealed', 'test-revealed-key-10-secret')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(true)
+
+    // Account switch closes modals, wipes key state, and reloads for new user
+    useAuthStore().user = { id: 99, email: 'other@example.test', balance: 5 } as never
+    await flushPromises()
+    expect(wrapper.get('[data-testid="reveal-modal"]').attributes('data-show')).toBe('false')
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
+  })
+
+  it('SEC-5: ignores stale revealed event after closing reveal-modal and switching to another key, and ignores null/empty Select picks', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ephemeral = useEphemeralKeyStore()
+    keysListMock.mockResolvedValue({
+      items: [
+        { id: 10, name: 'key-10', key_masked: 'sk-***0010', has_sealed_secret: true, status: 'active' },
+        { id: 11, name: 'key-11', key_masked: 'sk-***0011', has_sealed_secret: true, status: 'active' },
+      ],
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/connect/magpie', name: 'ConnectMagpie', component: ConnectHubView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/connect/magpie')
+    await router.isReady()
+
+    const wrapper = mount(ConnectHubView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          CreateApiKeyModal: { template: '<div data-testid="create-modal" />' },
+          RevealApiKeyDialog: {
+            props: ['show', 'apiKey', 'hideCcsImport'],
+            emits: ['revealed', 'close'],
+            template: '<div data-testid="reveal-modal" :data-show="show" :data-key-id="apiKey?.id ?? \'\'" />',
+          },
+          ApiKeySecretDialog: { template: '<div data-testid="secret-modal" />' },
+          CcsImportModal: { template: '<div data-testid="ccs-modal" />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    // Open unlock dialog for key 10
+    await wrapper.get('[data-testid="connect-unlock-key-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="reveal-modal"]').attributes('data-show')).toBe('true')
+    expect(wrapper.get('[data-testid="reveal-modal"]').attributes('data-key-id')).toBe('10')
+
+    // Close dialog, switch to key 11, then emit stale revealed for key 10
+    const revealComp =
+      wrapper.findAllComponents({ name: 'RevealApiKeyDialog' })[0] ??
+      wrapper.findComponent('[data-testid="reveal-modal"]')
+    revealComp.vm.$emit('close')
+    await flushPromises()
+
+    const selectComp = wrapper.findComponent({ name: 'Select' })
+    selectComp.vm.$emit('change', 11, { value: 11, label: 'key-11' })
+    await flushPromises()
+
+    revealComp.vm.$emit('revealed', 'test-key-10-must-not-leak')
+    await flushPromises()
+
+    expect(ephemeral.recall(11)).toBeUndefined()
+    expect(ephemeral.recall(10)).toBeUndefined()
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
+
+    // Null/empty/invalid Select values must be ignored instead of coercing to 0
+    selectComp.vm.$emit('change', null, null)
+    selectComp.vm.$emit('change', '', null)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="connect-unlock-key-btn"]').exists()).toBe(true)
+  })
+
+  it('SEC-5: respects autoFillSuppressed for pastedPlaintext when userKeys is empty', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ephemeral = useEphemeralKeyStore()
+    ephemeral.setPastedPlaintext('test-pasted-key-must-not-leak')
+    ephemeral.suppressAutoFill(true)
+    keysListMock.mockResolvedValue({ items: [] })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/connect/magpie', name: 'ConnectMagpie', component: ConnectHubView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/connect/magpie')
+    await router.isReady()
+
+    const wrapper = mount(ConnectHubView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          CreateApiKeyModal: { template: '<div />' },
+          RevealApiKeyDialog: { template: '<div />' },
+          ApiKeySecretDialog: { template: '<div />' },
+          CcsImportModal: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-magpie-import-nokey"]').exists()).toBe(true)
+  })
+
+  it('SEC-11 & R2 UX: enforces hide_ccs_import_button reactively and renders compact key selector in Step 2', async () => {
+    appState.cachedPublicSettings = {
+      site_name: 'Test Gateway',
+      payment_enabled: true,
+      hide_ccs_import_button: true,
+    }
+    keysListMock.mockResolvedValue({
+      items: [{ id: 10, name: 'agent-key', key_masked: 'sk-***0010', has_sealed_secret: true, status: 'active' }],
+    })
+
+    // Visiting /connect/cc-switch with hide_ccs_import_button=true redirects to /connect/magpie
+    const { wrapper, router } = await mountAt('/connect/cc-switch')
+    expect(router.currentRoute.value.path).toBe('/connect/magpie')
+    expect(wrapper.get('[data-testid="reveal-modal"]').attributes('data-hide-ccs')).toBe('true')
+    expect(wrapper.get('[data-testid="secret-modal"]').attributes('data-hide-ccs')).toBe('true')
+    wrapper.unmount()
+
+    // Visiting /connect/claude-code?tool=cc-switch hides CC Switch tab, falls back to magpie, and shows Step 2 key bar
+    const agentRes = await mountAt('/connect/claude-code?tool=cc-switch')
+    expect(agentRes.wrapper.find('[data-testid="connect-tool-cc-switch"]').exists()).toBe(false)
+    expect(agentRes.wrapper.find('[data-testid="connect-agent-magpie-create"]').exists()).toBe(true)
+    expect(agentRes.wrapper.find('[data-testid="connect-agent-key-bar"]').exists()).toBe(true)
+    expect(agentRes.wrapper.find('[data-testid="connect-key-select"]').exists()).toBe(true)
+    agentRes.wrapper.unmount()
+
+    // Reactive flip: settings finish loading after mount on /connect/cc-switch -> redirects to /connect/magpie
+    appState.cachedPublicSettings = {
+      site_name: 'Test Gateway',
+      payment_enabled: true,
+      hide_ccs_import_button: false,
+    }
+    const lateRes = await mountAt('/connect/cc-switch')
+    expect(lateRes.router.currentRoute.value.path).toBe('/connect/cc-switch')
+    useAppStore().cachedPublicSettings = {
+      site_name: 'Test Gateway',
+      payment_enabled: true,
+      hide_ccs_import_button: true,
+    } as never
+    await flushPromises()
+    expect(lateRes.router.currentRoute.value.path).toBe('/connect/magpie')
   })
 })

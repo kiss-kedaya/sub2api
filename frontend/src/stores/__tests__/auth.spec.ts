@@ -1,6 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+
+let runtimeCookieSession = false
+
+vi.mock('@runtime/context', () => ({
+  getAppRuntimeContext: () => (runtimeCookieSession ? { cookieSession: true } : undefined),
+}))
+
+const mockGetDashboardStats = vi.fn()
+vi.mock('@/api/usage', () => ({
+  usageAPI: {
+    getDashboardStats: (...args: any[]) => mockGetDashboardStats(...args),
+  },
+}))
 
 // Mock authAPI
 const mockLogin = vi.fn()
@@ -67,11 +82,14 @@ describe('administrator observer access', () => {
 
 describe('useAuthStore', () => {
   beforeEach(() => {
+    runtimeCookieSession = false
     setActivePinia(createPinia())
+    resetTodaySpendCache()
     localStorage.clear()
     vi.useFakeTimers()
     vi.clearAllMocks()
     mockRevokeAllSessions.mockReset()
+    mockGetDashboardStats.mockReset()
   })
 
   afterEach(() => {
@@ -900,6 +918,177 @@ describe('useAuthStore', () => {
     it('默认为 standard 模式', () => {
       const store = useAuthStore()
       expect(store.isSimpleMode).toBe(false)
+    })
+  })
+
+  describe('cross-session ephemeral key & today spend isolation (SEC-6)', () => {
+    async function seedPreviousAccountCaches() {
+      const ephemeral = useEphemeralKeyStore()
+      ephemeral.remember(101, 'test-key-must-not-leak')
+      ephemeral.setPastedPlaintext('test-key-must-not-leak')
+      ephemeral.suppressAutoFill(true)
+
+      mockGetDashboardStats.mockResolvedValueOnce({ today_actual_cost: 42.5 })
+      const spend = useTodaySpendSummary()
+      await spend.refreshTodaySpend(1, true)
+      expect(spend.todayCost.value).toBe(42.5)
+      expect(spend.todayCostUserId.value).toBe(1)
+      return { ephemeral, spend }
+    }
+
+    it('clears ephemeral keys and today spend cache on setAuthFromResponse (token mode)', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      const store = useAuthStore()
+
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 2, username: 'account-two' },
+      })
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(ephemeral.autoFillSuppressed).toBe(false)
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears ephemeral keys and today spend cache before cookieSession early return in setAuthFromResponse', async () => {
+      runtimeCookieSession = true
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      const store = useAuthStore()
+
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        access_token: '',
+        user: { ...fakeUser, id: 2, username: 'cookie-two' },
+      })
+
+      expect(store.cookieSession).toBe(true)
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears ephemeral keys and today spend cache on setToken', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, id: 2 } })
+      const store = useAuthStore()
+
+      await store.setToken('oauth-new-token')
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears ephemeral keys and today spend cache on adoptCookieSession', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      mockGetBffAuthSession.mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, id: 2 } })
+      const store = useAuthStore()
+
+      await store.adoptCookieSession()
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears today spend cache on clearAuth / logout', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+      const store = useAuthStore()
+      store.token = 'tok'
+      store.user = { ...fakeUser }
+
+      await store.logout()
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('adoptCookieSession within 5s of User A refreshUser fetches fresh /auth/me and returns User B', async () => {
+      const userB = { ...fakeUser, id: 2, username: 'user-b', email: 'b@example.com' }
+      mockGetCurrentUser
+        .mockResolvedValueOnce({ data: { ...fakeUser, id: 1, username: 'user-a' } })
+        .mockResolvedValueOnce({ data: userB })
+      mockGetBffAuthSession.mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+
+      const store = useAuthStore()
+      store.token = 'tok-a'
+      store.user = { ...fakeUser, id: 1, username: 'user-a' }
+
+      const first = await store.refreshUser()
+      expect(first.id).toBe(1)
+
+      // Advance only 1s (< AUTH_REFRESH_MIN_INTERVAL 5s): adoptCookieSession must still fetch User B.
+      await vi.advanceTimersByTimeAsync(1_000)
+      const adopted = await store.adoptCookieSession()
+
+      expect(adopted.id).toBe(2)
+      expect(store.user?.id).toBe(2)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+    })
+
+    it('setToken and adoptCookieSession bypass and invalidate an in-flight User A refreshUser', async () => {
+      const userA = { ...fakeUser, id: 1, username: 'user-a' }
+      const userB = { ...fakeUser, id: 2, username: 'user-b' }
+      const userC = { ...fakeUser, id: 3, username: 'user-c' }
+
+      let resolveA!: (value: unknown) => void
+      let resolveB!: (value: unknown) => void
+      let resolveA2!: (value: unknown) => void
+      let resolveC!: (value: unknown) => void
+
+      mockGetCurrentUser
+        .mockReturnValueOnce(new Promise((resolve) => { resolveA = resolve }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveB = resolve }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveA2 = resolve }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveC = resolve }))
+
+      const store = useAuthStore()
+      store.token = 'tok-a'
+      store.user = userA
+
+      // Start User A's in-flight refresh, then swap session via setToken('tok-b').
+      const inflightA = store.refreshUser()
+      const setTokenPromise = store.setToken('tok-b')
+
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+      resolveB({ data: userB })
+      const resolvedB = await setTokenPromise
+      expect(resolvedB.id).toBe(2)
+      expect(store.user?.id).toBe(2)
+
+      // Late User A response must NOT overwrite User B.
+      resolveA({ data: userA })
+      await inflightA
+      expect(store.user?.id).toBe(2)
+
+      // Now test adoptCookieSession() while User B's refresh is in flight.
+      const inflightB = store.refreshUser({ force: true })
+      mockGetBffAuthSession.mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+      const adoptPromise = store.adoptCookieSession()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(4)
+      resolveC({ data: userC })
+      const resolvedC = await adoptPromise
+      expect(resolvedC.id).toBe(3)
+      expect(store.user?.id).toBe(3)
+
+      resolveA2({ data: userB })
+      await inflightB
+      expect(store.user?.id).toBe(3)
     })
   })
 })

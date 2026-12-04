@@ -18,7 +18,7 @@ const {
     sidebarCollapsed: false,
     mobileOpen: false,
     sidebarScrollTop: 0,
-    siteName: 'kedaya.ai',
+    siteName: 'AI API Gateway',
     siteLogo: '',
     siteVersion: '2.4.7',
     publicSettingsLoaded: true,
@@ -315,7 +315,7 @@ function mountSidebar() {
   }
   const NavigationMenuStub = {
     props: ['items'],
-    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-badge="item.badge?.label || ''">{{ item.label }}</li></ul>`,
+    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-badge="item.badge?.label || ''" :data-target="item.target || ''" :data-rel="item.rel || ''">{{ item.label }}</li></ul>`,
   }
   return mount(AppSidebar, {
     global: {
@@ -341,7 +341,7 @@ describe('AppSidebar secondary subsite application entry', () => {
     refreshSubsiteApplicationAccessMock.mockResolvedValue(null)
     sidebarAppState.subsiteId = 0
     sidebarAppState.docUrl = ''
-    sidebarAppState.siteName = 'kedaya.ai'
+    sidebarAppState.siteName = 'AI API Gateway'
     sidebarAppState.backendModeEnabled = false
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
@@ -468,5 +468,23 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(subWrapper.get('[data-label="nav.docs"]').attributes('data-to')).toBe('/docs?page=quick-start')
     expect(subWrapper.get('.sidebar-brand-title').text()).not.toBe('Sub2API')
     subWrapper.unmount()
+  })
+
+  it('adds rel="noopener noreferrer" to external target="_blank" docs links and renders streamlined rounded-xl balance card', async () => {
+    sidebarAppState.docUrl = 'https://docs.example.com'
+    const wrapper = mountSidebar()
+    await flushPromises()
+
+    const docsEntry = wrapper.get('[data-label="nav.docs"]')
+    expect(docsEntry.attributes('data-target')).toBe('_blank')
+    expect(docsEntry.attributes('data-rel')).toBe('noopener noreferrer')
+
+    const balanceCard = wrapper.get('[data-testid="sidebar-balance-card"]')
+    expect(balanceCard.find('[data-testid="sidebar-balance-link"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-balance-value"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-today-used-value"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-quick-usage"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

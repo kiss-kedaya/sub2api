@@ -40,7 +40,7 @@ const app = useAppStore()
 const adminSettings = useAdminSettingsStore()
 const { canUseBatchImage } = useBatchImageAccess()
 const { ownsSubsite } = useSubsiteOwnerAccess()
-const { subsiteAppOwns } = useSubsiteApplicationAccess()
+const { subsiteAppOwns, subsiteAppPending } = useSubsiteApplicationAccess()
 const operationsNavigation = useOperationsNavigation()
 const colorMode = useSiteColorMode()
 const open = ref(false)
@@ -57,14 +57,15 @@ interface Destination {
 
 // The same permission and feature-flag rules as AppSidebar; only the presentation changed.
 const destinations = computed((): Destination[] => {
-  const isMainSiteUser = !app.isSubsite && !auth.isSubsiteUser
+  const isSubsite = Boolean(app.isSubsite || (app.subsiteId ?? 0) > 0)
+  const isMainSiteUser = !isSubsite && !auth.isSubsiteUser
   const ownsSubsiteResolved = isMainSiteUser && (ownsSubsite.value || subsiteAppOwns.value)
   const showSubsiteApply =
     !auth.isSimpleMode &&
     !auth.isAdminObserver &&
     isMainSiteUser &&
     !ownsSubsiteResolved &&
-    isFeatureFlagEnabled(FeatureFlags.subsiteSelfApply)
+    (isFeatureFlagEnabled(FeatureFlags.subsiteSelfApply) || subsiteAppPending.value)
 
   const personal: Destination[] = [
     { path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard', group: 'personal' },
@@ -102,7 +103,8 @@ const destinations = computed((): Destination[] => {
   ]
   if (auth.user?.role !== 'admin') return app.backendModeEnabled ? [] : personal
   if (auth.isAdminObserver) {
-    return [{ path: '/admin/usage', label: t('admin.usage.title'), icon: 'i-lucide-chart-column', group: 'admin' }, ...personal]
+    const observerAdmin: Destination[] = [{ path: '/admin/usage', label: t('admin.usage.title'), icon: 'i-lucide-chart-column', group: 'admin' }]
+    return auth.isSimpleMode ? observerAdmin : [...observerAdmin, ...personal]
   }
   const admin: Destination[] = [
     ...operationsNavigation.value.flatMap(area => getOperationsPages([area]).map(item => ({

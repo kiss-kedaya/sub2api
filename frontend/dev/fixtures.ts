@@ -829,7 +829,7 @@ export const settings: PublicSettings = {
   registration_enabled: false, email_verify_enabled: false, force_email_on_third_party_signup: false,
   registration_email_suffix_whitelist: [], promo_code_enabled: false, password_reset_enabled: false,
   invitation_code_enabled: false, turnstile_enabled: false, turnstile_site_key: '',
-  site_name: 'kedaya.ai', site_logo: '', site_subtitle: PREVIEW_LABEL, api_base_url: '',
+  site_name: 'AI API Gateway', site_logo: '', site_subtitle: PREVIEW_LABEL, api_base_url: '',
   contact_info: '', doc_url: '', home_content: '', compact_home_enabled: true,
   hide_ccs_import_button: true, payment_enabled: true, invoice_enabled: true, risk_control_enabled: false, crypto_enabled: false,
   table_default_page_size: 10, table_page_size_options: [10, 20, 50, 100],

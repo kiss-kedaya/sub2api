@@ -10,6 +10,7 @@ export interface DashboardQuickLink {
   label: string
   to: string
   icon: string
+  primary?: boolean
 }
 
 /** Stat grid (UPageGrid): two columns on phones, joined four-column block from lg. */

@@ -206,14 +206,21 @@ describe('HomeView custom and compact modes', () => {
     expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
   })
 
-  it('renders custom URL content ahead of compact mode', async () => {
+  it('renders custom URL content ahead of compact mode (case-insensitive scheme and safe URL gate)', async () => {
     const wrapper = await mountHome({
       compact_home_enabled: true,
-      home_content: ' https://example.com/home ',
+      home_content: ' HTTPS://example.com/home ',
     })
 
     expect(wrapper.get('iframe').attributes('src')).toBe('https://example.com/home')
     expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
+    wrapper.unmount()
+
+    const unsafeWrapper = await mountHome({
+      home_content: 'https://example.com/bad\\path',
+    })
+    expect(unsafeWrapper.find('iframe').exists()).toBe(false)
+    unsafeWrapper.unmount()
   })
 
   it('treats whitespace-only custom content as empty and selects compact mode', async () => {
@@ -497,10 +504,33 @@ describe('HomeView code examples', () => {
 
   it('reads the public setting when the store has no endpoint of its own', async () => {
     appStore.apiBaseUrl = ''
-    const wrapper = await mountHome({ api_base_url: 'https://kedaya.example/v1' })
+    const wrapper = await mountHome({ api_base_url: 'https://gateway.example/v1' })
 
-    expect(byTestId(wrapper, 'home-request-example').text()).toContain('curl https://kedaya.example/v1/chat/completions')
+    expect(byTestId(wrapper, 'home-request-example').text()).toContain('curl https://gateway.example/v1/chat/completions')
     expect(byTestId(wrapper, 'home-request-example').text()).not.toContain('/v1/v1')
+  })
+
+  it('normalizes endpointBase via URL, strips credentials/query/hash, and falls back on unsafe schemes or quotes', async () => {
+    appStore.apiBaseUrl = 'https://user:secret@api.example.com/v1?foo=bar#frag'
+    const stripped = await mountHome()
+    expect(byTestId(stripped, 'home-base-url-example').text()).toBe('https://api.example.com/v1')
+    expect(byTestId(stripped, 'home-request-example').text()).not.toContain('user:secret')
+    expect(byTestId(stripped, 'home-request-example').text()).not.toContain('foo=bar')
+    stripped.unmount()
+
+    for (const bad of [
+      'javascript:alert(1)',
+      'https://evil.test" ; rm -rf /',
+      'https://evil.test\\path',
+      'https://evil.test/$(id);whoami',
+    ]) {
+      appStore.apiBaseUrl = bad
+      const fallback = await mountHome()
+      expect(byTestId(fallback, 'home-base-url-example').text(), bad).toBe(`${window.location.origin}/v1`)
+      expect(byTestId(fallback, 'home-request-example').text(), bad).not.toContain('evil.test')
+      expect(byTestId(fallback, 'home-request-example').text(), bad).not.toContain('$(id)')
+      fallback.unmount()
+    }
   })
 
   it('builds the curl example with real field names and a listed model', async () => {
@@ -682,12 +712,23 @@ describe('HomeView i18n keys', () => {
 })
 
 describe('HomeView craft invariants', () => {
+  it('hides CC Switch quick-import pills and guide link when hide_ccs_import_button is true', async () => {
+    authStore.isAuthenticated = true
+    const wrapper = await mountHome({ hide_ccs_import_button: true })
+
+    expect(wrapper.find('[data-testid="home-direct-import-ccswitch"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="home-agent-setup-ccs"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="home-direct-import-magpie"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="home-agent-setup-magpie"]').exists()).toBe(true)
+  })
+
   it('uses dvh/svh viewports, semantic tokens in compact mode, and GPU-only agent card transitions', () => {
     expect(homeViewSource).toContain('min-h-dvh')
     expect(homeViewSource).toContain('h-dvh')
     expect(homeViewSource).toContain('min-h-svh')
     expect(homeViewSource).not.toContain('min-h-screen')
     expect(homeViewSource).not.toContain('h-screen')
+    expect(homeViewSource).not.toContain('tokens-anywhere')
     expect(homeViewSource).not.toMatch(/\b(?:text|bg|border)-(?:gray|dark|slate)-/)
     expect(homeViewSource).toContain('motion-reduce:transition-none motion-reduce:group-hover:translate-x-0')
 

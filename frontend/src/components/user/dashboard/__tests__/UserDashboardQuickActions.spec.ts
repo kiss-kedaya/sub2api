@@ -55,6 +55,10 @@ describe('user dashboard quick actions', () => {
       await flushPromises()
       expect(router.currentRoute.value.path).toBe(hrefs(wrapper)[index])
     }
+
+    const primaryCards = wrapper.findAll('[data-primary="true"]')
+    expect(primaryCards).toHaveLength(1)
+    expect(primaryCards[0].attributes('href')).toBe('/connect/magpie')
     wrapper.unmount()
   })
 

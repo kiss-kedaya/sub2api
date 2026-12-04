@@ -181,7 +181,13 @@ const items = computed<DropdownMenuItem[][]>(() => {
 
   const extras: DropdownMenuItem[] = []
   if (authStore.isAdmin && !isSubsite.value) {
-    extras.push({ label: t('nav.github'), icon: 'i-lucide-github', to: PROJECT_GITHUB_URL, target: '_blank' })
+    extras.push({
+      label: t('nav.github'),
+      icon: 'i-lucide-github',
+      to: PROJECT_GITHUB_URL,
+      target: '_blank',
+      rel: 'noopener noreferrer'
+    })
   }
   if (contactUrl.value || contactInfo.value) extras.push({ type: 'label', slot: 'contact' })
   if (showOnboardingButton.value) {

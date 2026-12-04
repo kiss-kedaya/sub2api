@@ -10,13 +10,16 @@ describe('simple-mode route policy', () => {
     expect(isRestrictedInSimpleMode('/admin/redeem')).toBe(true)
     expect(isRestrictedInSimpleMode('/subscriptions')).toBe(true)
     expect(isRestrictedInSimpleMode('/admin/subscriptions')).toBe(true)
+    expect(isRestrictedInSimpleMode('/billing')).toBe(true)
   })
 
   it('matches whole path segments only', () => {
     // A future route such as /redeem-code must not be caught by the /redeem prefix.
     expect(isRestrictedInSimpleMode('/redeem-code')).toBe(false)
     expect(isRestrictedInSimpleMode('/subscriptions-report')).toBe(false)
+    expect(isRestrictedInSimpleMode('/billing-preview')).toBe(false)
     expect(isRestrictedInSimpleMode('/redeem/confirm')).toBe(true)
+    expect(isRestrictedInSimpleMode('/billing/invoices')).toBe(true)
   })
 
   it('leaves the dashboard quick-action destinations reachable', () => {

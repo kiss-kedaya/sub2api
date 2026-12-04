@@ -17,8 +17,8 @@
       :to="rechargePath"
       size="sm"
       color="neutral"
-      variant="solid"
-      class="shrink-0 self-end rounded-full px-4 font-medium sm:self-auto"
+      variant="outline"
+      class="shrink-0 self-end rounded-xl px-4 font-medium sm:self-auto"
       data-testid="connect-low-balance-recharge"
     >
       {{ t('connectHub.lowBalance.recharge') }}

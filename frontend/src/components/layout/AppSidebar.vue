@@ -38,68 +38,65 @@
         class="console-search-trigger bg-transparent ring-default"
       />
 
-      <!-- Compact balance + today-used card & stacked quick links (regular user sidebar). -->
+      <!-- Compact balance + today-used card & single primary recharge CTA (regular user sidebar). -->
       <div
         v-if="!collapsed && showSidebarBalanceCard"
         data-testid="sidebar-balance-card"
         class="sidebar-balance-wrap"
       >
-        <router-link
-          to="/billing"
-          data-testid="sidebar-balance-link"
-          class="sidebar-balance-card block overflow-hidden rounded-2xl border bg-default/85 px-3.5 py-2.5 transition-colors hover:border-accented hover:bg-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        <div
+          class="sidebar-balance-card overflow-hidden rounded-xl border bg-default/85 transition-colors"
           :class="isActive('/billing') ? 'border-primary/45' : 'border-default'"
-          @click="closeMobile"
         >
-          <div class="flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
-            <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.balanceLabel') }}</span>
-            <span
-              class="shrink-0 font-mono font-semibold tabular-nums"
-              :class="sidebarBalance <= 0 ? 'text-warning' : 'text-highlighted'"
-              data-testid="sidebar-balance-value"
-            >
-              {{ sidebarFormattedBalance }}
-            </span>
-          </div>
-          <div class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
-            <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.todayUsedLabel') }}</span>
-            <span class="shrink-0 font-mono font-semibold tabular-nums text-highlighted" data-testid="sidebar-today-used-value">
-              {{ sidebarFormattedTodayUsed }}
-            </span>
-          </div>
-          <div v-if="sidebarFrozenBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
-            <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.frozenLabel') }}</span>
-            <span class="shrink-0 font-mono tabular-nums text-warning">{{ formatSidebarMoney(sidebarFrozenBalance) }}</span>
-          </div>
-          <div v-else-if="sidebarBonusBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
-            <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.bonusLabel') }}</span>
-            <span class="shrink-0 font-mono tabular-nums text-success">{{ formatSidebarMoney(sidebarBonusBalance) }}</span>
-          </div>
-        </router-link>
+          <router-link
+            to="/billing"
+            data-testid="sidebar-balance-link"
+            class="block px-3 py-2.5 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            @click="closeMobile"
+          >
+            <div class="flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
+              <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.balanceLabel') }}</span>
+              <span
+                class="shrink-0 font-mono font-semibold tabular-nums"
+                :class="sidebarBalance <= 0 ? 'text-warning' : 'text-highlighted'"
+                data-testid="sidebar-balance-value"
+              >
+                {{ sidebarFormattedBalance }}
+              </span>
+            </div>
+            <div class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
+              <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.todayUsedLabel') }}</span>
+              <span class="shrink-0 font-mono font-semibold tabular-nums text-highlighted" data-testid="sidebar-today-used-value">
+                {{ sidebarFormattedTodayUsed }}
+              </span>
+            </div>
+            <div v-if="sidebarFrozenBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
+              <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.frozenLabel') }}</span>
+              <span class="shrink-0 font-mono tabular-nums text-warning">{{ formatSidebarMoney(sidebarFrozenBalance) }}</span>
+            </div>
+            <div v-else-if="sidebarBonusBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
+              <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.bonusLabel') }}</span>
+              <span class="shrink-0 font-mono tabular-nums text-success">{{ formatSidebarMoney(sidebarBonusBalance) }}</span>
+            </div>
+          </router-link>
 
-        <div class="mt-2 flex flex-col gap-0.5">
-          <router-link
-            v-if="sidebarRechargePath"
-            :to="sidebarRechargePath"
-            data-testid="sidebar-quick-recharge"
-            class="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors hover:bg-elevated hover:text-highlighted"
-            :class="isActive('/purchase') || isActive('/deposit') ? 'bg-elevated text-highlighted' : 'text-toned'"
-            @click="closeMobile"
-          >
-            <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0" aria-hidden="true" />
-            <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
-            <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
-          </router-link>
-          <router-link
-            to="/usage"
-            data-testid="sidebar-quick-usage"
-            class="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors hover:bg-elevated hover:text-highlighted"
-            :class="isActive('/usage') ? 'bg-elevated text-highlighted' : 'text-toned'"
-            @click="closeMobile"
-          >
-            <UIcon name="i-lucide-trending-up" class="size-4 shrink-0" aria-hidden="true" />
-            <span class="min-w-0 truncate">{{ t('connectHub.sidebar.usage') }}</span>
-          </router-link>
+          <div v-if="sidebarRechargePath" class="border-t border-default/80 p-1.5">
+            <router-link
+              :to="sidebarRechargePath"
+              data-testid="sidebar-quick-recharge"
+              class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-xl px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              :class="isActive('/purchase') || isActive('/deposit')
+                ? 'bg-primary text-inverted'
+                : 'bg-primary/10 text-primary hover:bg-primary/15'"
+              @click="closeMobile"
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0" aria-hidden="true" />
+                <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
+              </span>
+              <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+            </router-link>
+          </div>
         </div>
       </div>
 
@@ -710,7 +707,7 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
       label: t('nav.docs'),
       icon: 'i-lucide-book-open',
       to: docUrl.value,
-      ...(external ? { target: '_blank' as const } : { onSelect: closeMobile }),
+      ...(external ? { target: '_blank' as const, rel: 'noopener noreferrer' } : { onSelect: closeMobile }),
       'aria-label': t('nav.docs')
     })
   }

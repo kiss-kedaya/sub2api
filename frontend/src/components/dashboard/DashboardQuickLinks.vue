@@ -11,7 +11,8 @@
       :icon="item.icon"
       :title="item.label"
       variant="outline"
-      :ui="linkUi"
+      :ui="item.primary ? primaryLinkUi : linkUi"
+      :data-primary="item.primary ? 'true' : undefined"
       data-no-lift
     />
   </nav>
@@ -36,5 +37,11 @@ const linkUi = {
   leadingIcon: 'size-4 text-muted',
   body: 'min-w-0',
   title: 'truncate text-sm font-medium text-highlighted',
+}
+
+const primaryLinkUi = {
+  ...linkUi,
+  root: `${linkUi.root} ring-primary/35 bg-primary/5`,
+  leadingIcon: 'size-4 text-primary',
 }
 </script>

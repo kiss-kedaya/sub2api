@@ -811,7 +811,7 @@ export function createMockApi(now = new Date()) {
   }
   // Stateful backup, usage cleanup, and ticket preview stores so every upgraded workflow works interactively.
   let demoBackupGitHubConfig = {
-    repository: 'kedaya-ops/sub2api-backups-private',
+    repository: 'demo-ops/demo-preview-backups',
     token_configured: true,
     tag_prefix: 'sub2api-backup',
     api_base_url: 'https://api.github.com',
@@ -841,7 +841,7 @@ export function createMockApi(now = new Date()) {
       scope: 'critical',
       encrypted: true,
       storage_provider: 'github',
-      storage_location: 'kedaya-ops/sub2api-backups-private@sub2api-backup-2026-12',
+      storage_location: 'demo-ops/demo-preview-backups@sub2api-backup-2026-12',
       preserve_remote: true,
       file_name: `sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_040200.critical.sql.gz.age`,
       s3_key: `asset:9001/sub2api-backup-2026-12/sub2api_${now.toISOString().slice(0, 10).replaceAll('-', '')}_040200_bk-demo-gh.critical.sql.gz.age`,
@@ -1272,7 +1272,7 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/access-keys') return { items: [], permissions: [] }
         if (path === '/api/v1/admin/settings/gateway-ip-notice') return { enabled: false, ips: [], message: '', rpm: 0, auto_add_enabled: false, sharing_window_minutes: 60, sharing_threshold: 3, key_disable_enabled: false, auto_entries: [] }
         if (path === '/api/v1/admin/settings/key-rotation-risk-ack') return { enabled: false, hours: 24 }
-        if (path === '/api/v1/admin/backups/s3-config') return { endpoint: 'https://demo.r2.cloudflarestorage.com', region: 'auto', bucket: 'kedaya-preview-backups', access_key_id: 'DEMOKEY', prefix: 'backups/', force_path_style: false }
+        if (path === '/api/v1/admin/backups/s3-config') return { endpoint: 'https://demo.r2.cloudflarestorage.com', region: 'auto', bucket: 'demo-preview-backups', access_key_id: 'DEMOKEY', prefix: 'backups/', force_path_style: false }
         if (path === '/api/v1/admin/backups/github-config') return copy(demoBackupGitHubConfig)
         if (path === '/api/v1/admin/backups/image-storage') return { config: { enabled: false, reuse_backup_s3: false, bucket: '', prefix: '', public_base_url: '', presign_expiry_hours: 24, max_download_bytes: 10485760, endpoint: '', region: '', access_key_id: '', force_path_style: false }, secret_configured: false }
         if (path === '/api/v1/admin/backups/schedule') return copy(demoBackupSchedule)

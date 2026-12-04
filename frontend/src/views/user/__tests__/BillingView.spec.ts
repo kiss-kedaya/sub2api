@@ -4,7 +4,8 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { reactive, ref } from 'vue'
 import BillingView from '../BillingView.vue'
-import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
+import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+import { useAuthStore } from '@/stores'
 
 const {
   appState,
@@ -51,13 +52,16 @@ vi.mock('vue-i18n', async (importOriginal) => {
   }
 })
 
+let appStoreSingleton: typeof appState | null = null
+let authStoreSingleton: typeof authState | null = null
+
 vi.mock('@/stores', () => ({
-  useAppStore: () => reactive(appState),
-  useAuthStore: () => reactive(authState),
+  useAppStore: () => (appStoreSingleton ??= reactive(appState)),
+  useAuthStore: () => (authStoreSingleton ??= reactive(authState)),
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => reactive(appState),
+  useAppStore: () => (appStoreSingleton ??= reactive(appState)),
 }))
 
 vi.mock('@/api/payment', () => ({
@@ -117,6 +121,8 @@ async function mountBilling() {
 
 beforeEach(() => {
   resetTodaySpendCache()
+  appStoreSingleton = null
+  authStoreSingleton = null
   appState.subsiteId = 0
   appState.cachedPublicSettings = {
     payment_enabled: true,
@@ -219,5 +225,163 @@ describe('BillingView', () => {
     expect(wrapper.find('[data-testid="billing-ledger-empty"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('ORD-001')
     expect(wrapper.text()).toContain('RDM-002')
+  })
+
+  it('SEC-9: hides invoice section when both payment and invoice are disabled or in simpleMode, and validates PDF downloads', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: false,
+      crypto_enabled: true,
+      invoice_enabled: false,
+    }
+    const disabledRes = await mountBilling()
+    expect(disabledRes.wrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(false)
+    disabledRes.wrapper.unmount()
+
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: false,
+      invoice_enabled: true,
+    }
+    authState.isSimpleMode = true
+    const simpleRes = await mountBilling()
+    expect(simpleRes.wrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(false)
+    simpleRes.wrapper.unmount()
+
+    // Reject HTML payload (including mixed-case Content-Type header with empty blob.type)
+    authState.isSimpleMode = false
+    appState.showError.mockClear()
+    const origCreateObjectURL = (URL as unknown as Record<string, unknown>).createObjectURL
+    const origRevokeObjectURL = (URL as unknown as Record<string, unknown>).revokeObjectURL
+    const createObjectUrlSpy = vi.fn(() => 'blob:mock-url')
+    const revokeObjectUrlSpy = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createObjectUrlSpy,
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeObjectUrlSpy,
+    })
+    try {
+      let downloadCall = 0
+      apiGetMock.mockImplementation((url: string) => {
+        if (url === '/payment/invoices') {
+          return Promise.resolve({
+            data: {
+              items: [
+                {
+                  id: 101,
+                  invoice_no: 'INV-101',
+                  buyer_name: 'Acme',
+                  status: 'COMPLETED',
+                  invoice_amount_cny: 99,
+                  downloadable: true,
+                  created_at: '2026-12-04T04:00:00Z',
+                },
+              ],
+            },
+          })
+        }
+        downloadCall += 1
+        if (downloadCall === 1) {
+          return Promise.resolve({
+            data: new Blob(['<html>bad</html>']),
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          })
+        }
+        if (downloadCall === 2) {
+          return Promise.resolve({
+            data: new Blob(['<html>no-headers</html>']),
+          })
+        }
+        return Promise.resolve({
+          data: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+          headers: { 'Content-Type': 'application/pdf' },
+        })
+      })
+      const { wrapper } = await mountBilling()
+      const dlBtn = wrapper.findAll('button').find((b) => b.text().includes('billing.invoices.downloadPdf'))
+      expect(dlBtn).toBeDefined()
+
+      // Case 1: empty blob.type + mixed-case Content-Type: text/html; charset=utf-8
+      await dlBtn!.trigger('click')
+      await flushPromises()
+      expect(createObjectUrlSpy).not.toHaveBeenCalled()
+      expect(appState.showError).toHaveBeenCalledTimes(1)
+
+      // Case 2: empty blob.type + missing headers with HTML payload
+      await dlBtn!.trigger('click')
+      await flushPromises()
+      expect(createObjectUrlSpy).not.toHaveBeenCalled()
+      expect(appState.showError).toHaveBeenCalledTimes(2)
+
+      // Case 3: valid PDF passes
+      await dlBtn!.trigger('click')
+      await flushPromises()
+      expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      if (origCreateObjectURL === undefined) {
+        delete (URL as unknown as Record<string, unknown>).createObjectURL
+      } else {
+        Object.defineProperty(URL, 'createObjectURL', {
+          configurable: true,
+          writable: true,
+          value: origCreateObjectURL,
+        })
+      }
+      if (origRevokeObjectURL === undefined) {
+        delete (URL as unknown as Record<string, unknown>).revokeObjectURL
+      } else {
+        Object.defineProperty(URL, 'revokeObjectURL', {
+          configurable: true,
+          writable: true,
+          value: origRevokeObjectURL,
+        })
+      }
+    }
+  })
+
+  it('SEC-10 & R2 UX: hides mismatched-user todayCost, resets on account switch, and caps recharge history at 5', async () => {
+    // Pre-populate singleton spend cache for user 999 while logged in as user 7
+    getDashboardStatsMock.mockResolvedValue({ today_actual_cost: 99.99 })
+    await useTodaySpendSummary().refreshTodaySpend(999)
+
+    // Delay user 7's dashboard stats so mismatched user 999 value would appear if unguarded
+    let resolveUser7Stats!: (val: unknown) => void
+    getDashboardStatsMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUser7Stats = resolve
+        }),
+    )
+
+    getMyOrdersMock.mockResolvedValue({
+      data: {
+        items: Array.from({ length: 7 }, (_, i) => ({
+          id: i + 1,
+          out_trade_no: `ORD-${i + 1}`,
+          amount: 10 + i,
+          payment_type: 'alipay',
+          status: 'COMPLETED',
+          created_at: `2026-12-04T0${i}:00:00Z`,
+        })),
+      },
+    })
+
+    const { wrapper } = await mountBilling()
+    expect(wrapper.find('[data-testid="billing-today-spent"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="billing-recharges-section"] ul > li')).toHaveLength(5)
+
+    resolveUser7Stats({ today_actual_cost: 4.5 })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="billing-today-spent"]').text()).toContain('$4.50')
+
+    // Switch account -> clears old data and reloads for user 88
+    getMyOrdersMock.mockResolvedValue({ data: { items: [] } })
+    useAuthStore().user = { id: 88, email: 'new@example.test', balance: 15, frozen_balance: 0 } as never
+    await flushPromises()
+    expect(wrapper.find('[data-testid="billing-recharges-empty"]').exists()).toBe(true)
   })
 })

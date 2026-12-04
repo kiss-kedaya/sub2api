@@ -31,7 +31,7 @@ vi.mock('@/composables/useBatchImageAccess', () => ({
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { balance: 1234.567 }, isSimpleMode: false, refreshUser }),
 }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ siteName: 'kedaya.ai' }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ siteName: 'AI API Gateway' }) }))
 vi.mock('@/api/usage', () => ({
   usageAPI: { getDashboardStats: (...args: unknown[]) => getDashboardStats(...args),
     getDashboardTrend: (...args: unknown[]) => getDashboardTrend(...args),

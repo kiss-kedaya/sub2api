@@ -8,8 +8,10 @@ import {
   buildCcSwitchImportDeeplink,
   ccSwitchProviderDeeplinkSupported,
   fetchCcSwitchModels,
+  normalizeCcSwitchBaseUrl,
   parseCcSwitchModelsList,
-  pickCcSwitchModel
+  pickCcSwitchModel,
+  resolveCcSwitchEndpoint
 } from '@/utils/ccswitchImport'
 import type { GroupPlatform } from '@/types'
 
@@ -365,5 +367,108 @@ describe('ccswitchImport utils', () => {
     expect(params.get('name')).toBe('partner.example.test')
     expect(params.get('homepage')).toBe('https://partner.example.test')
     expect(params.get('endpoint')).toBe('https://partner.example.test')
+  })
+
+  describe('security hardening (SEC-1)', () => {
+    it('rejects non-http(s) schemes, control chars, backslashes, non-canonical IPv4, and public plain http in normalizeCcSwitchBaseUrl and deeplinks', () => {
+      for (const bad of [
+        'javascript:alert(1)',
+        'file:///etc/passwd',
+        'data:text/html,<script>alert(1)</script>',
+        'http://public.example.com/v1',
+        'http://169.254.169.254/latest/meta-data',
+        'https://169.254.169.254/v1',
+        'http://0.0.0.0:8080/v1',
+        'http://[::]:8080/v1',
+        'http://[fe80::1]:8080/v1',
+        'http://2130706433/v1',
+        'http://0x7f000001/v1',
+        'http://0177.0.0.1/v1',
+        'http://127.1/v1',
+        'https://api.example.com/v1\r\nInjected: 1',
+        'https://api.example.com\\evil',
+      ]) {
+        expect(normalizeCcSwitchBaseUrl(bad), bad).toBe('')
+        expect(
+          buildCcSwitchImportDeeplink({
+            ...baseInput,
+            baseUrl: bad,
+          }),
+          bad
+        ).toBe('')
+        expect(resolveCcSwitchEndpoint('anthropic', 'claude', bad), bad).toBe('')
+      }
+    })
+
+    it('allows localhost and private LAN http endpoints while stripping credentials and hash fragments', () => {
+      expect(normalizeCcSwitchBaseUrl('http://127.0.0.1:4317/')).toBe('http://127.0.0.1:4317')
+      expect(normalizeCcSwitchBaseUrl('http://localhost:8080/v1')).toBe('http://localhost:8080/v1')
+      expect(normalizeCcSwitchBaseUrl('http://[::1]:8080/')).toBe('http://[::1]:8080')
+      expect(normalizeCcSwitchBaseUrl('http://192.168.1.50:3000/v1')).toBe(
+        'http://192.168.1.50:3000/v1'
+      )
+      expect(
+        normalizeCcSwitchBaseUrl('https://user:secret@api.example.com/prefix///?tenant=one#frag')
+      ).toBe('https://api.example.com/prefix?tenant=one')
+
+      const params = paramsFromDeeplink(
+        buildCcSwitchImportDeeplink({
+          ...baseInput,
+          baseUrl: 'https://user:secret@api.example.com/prefix///?tenant=one#frag',
+          platform: 'antigravity',
+          clientType: 'gemini',
+        })
+      )
+      expect(params.get('homepage')).toBe('https://api.example.com/prefix?tenant=one')
+      expect(params.get('endpoint')).toBe('https://api.example.com/prefix/antigravity?tenant=one')
+    })
+
+    it('blocks fetchCcSwitchModels over non-local http or control-char keys without calling fetch', async () => {
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(
+        fetchCcSwitchModels('http://public.example.com', 'test-key-must-not-leak')
+      ).rejects.toThrow()
+      await expect(
+        fetchCcSwitchModels('javascript:alert(1)', 'test-key-must-not-leak')
+      ).rejects.toThrow()
+      await expect(
+        fetchCcSwitchModels('https://api.example.com', 'bad\r\nkey')
+      ).rejects.toThrow()
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('strips control chars and caps providerName, rejects unsafe apiKey, and UTF-8-encodes usageScript', () => {
+      const deeplink = buildCcSwitchImportDeeplink({
+        baseUrl: 'https://api.example.com',
+        providerName: `Gateway\r\n\t${'X'.repeat(100)}`,
+        apiKey: 'test-key-must-not-leak',
+        usageScript: 'const label = "余额 ¥100 🚀"; return { unit: label };',
+        platform: 'anthropic',
+      })
+      const params = paramsFromDeeplink(deeplink)
+      const name = params.get('name') || ''
+      expect(name).toHaveLength(80)
+      expect(name).not.toMatch(/[\r\n\t]/)
+      const encoded = params.get('usageScript') || ''
+      const decoded = new TextDecoder().decode(
+        Uint8Array.from(atob(encoded), (ch) => ch.charCodeAt(0))
+      )
+      expect(decoded).toBe('const label = "余额 ¥100 🚀"; return { unit: label };')
+
+      expect(
+        buildCcSwitchImportDeeplink({
+          ...baseInput,
+          apiKey: 'bad\r\nkey',
+        })
+      ).toBe('')
+      expect(
+        buildCcSwitchImportDeeplink({
+          ...baseInput,
+          apiKey: 'bad\\key',
+        })
+      ).toBe('')
+    })
   })
 })

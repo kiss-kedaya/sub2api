@@ -3,7 +3,7 @@
   <div v-if="hasHomeContent" class="min-h-dvh">
     <!-- iframe mode -->
     <iframe
-      v-if="isHomeContentUrl"
+      v-if="isHomeContentUrl && safeHomeUrl"
       :src="safeHomeUrl"
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
       referrerpolicy="no-referrer"
@@ -243,21 +243,21 @@
     <!-- Main Content -->
     <main class="relative z-10 flex-1 px-4 sm:px-6">
       <!-- Hero: editorial headline, crisp pill CTAs, subtle dual-row ecosystem marquee. -->
-      <section data-testid="home-hero" class="mx-auto max-w-4xl pt-14 text-center sm:pt-24">
+      <section data-testid="home-hero" class="mx-auto max-w-4xl pt-12 text-center sm:pt-20">
         <h1
           class="home-hero-title text-balance text-4xl font-semibold leading-[1.12] tracking-[-0.035em] text-highlighted sm:text-5xl md:text-[60px]"
         >
           {{ t('home.heroSubtitle') }}
         </h1>
-        <p class="mx-auto mt-6 max-w-2xl text-balance text-[16.5px] leading-[1.7] text-muted sm:text-[18.5px]">
+        <p class="mx-auto mt-5 max-w-2xl text-balance text-[16.5px] leading-[1.7] text-muted sm:text-[18.5px]">
           {{ heroDescription }}
         </p>
-        <div class="mt-9 flex flex-col items-stretch justify-center gap-3.5 sm:flex-row sm:items-center">
+        <div class="mt-8 flex flex-col items-stretch justify-center gap-3.5 sm:flex-row sm:items-center">
           <UButton
             data-testid="home-hero-cta"
             :to="primaryCta.to"
             size="lg"
-            color="neutral"
+            color="primary"
             variant="solid"
             trailing-icon="i-lucide-arrow-right"
             class="min-h-12 justify-center rounded-full px-7 text-[15px] font-medium"
@@ -279,9 +279,9 @@
         </div>
 
         <!-- Ecosystem Marquee + Direct Import Tool Pills -->
-        <div class="mt-14 space-y-5" data-testid="home-ecosystem-strip">
+        <div class="mt-10 space-y-4" data-testid="home-ecosystem-strip">
           <div class="home-marquee-mask overflow-hidden" aria-hidden="true">
-            <div class="home-marquee-track flex w-max gap-3 py-1">
+            <div class="home-marquee-track flex w-max gap-3 py-0.5">
               <div
                 v-for="(item, idx) in ecosystemRowOneRepeated"
                 :key="`row1-${idx}-${item.name}`"
@@ -293,7 +293,7 @@
             </div>
           </div>
           <div class="home-marquee-mask overflow-hidden" aria-hidden="true">
-            <div class="home-marquee-track home-marquee-track--reverse flex w-max gap-3 py-1">
+            <div class="home-marquee-track home-marquee-track--reverse flex w-max gap-3 py-0.5">
               <div
                 v-for="(item, idx) in ecosystemRowTwoRepeated"
                 :key="`row2-${idx}-${item.name}`"
@@ -311,6 +311,7 @@
 
           <div class="flex flex-wrap items-center justify-center gap-2.5">
             <router-link
+              v-if="!hideCcsImport"
               :to="isAuthenticated ? '/connect/cc-switch' : '/docs?page=agent-setup#site-ccswitch-workflow'"
               data-testid="home-direct-import-ccswitch"
               class="inline-flex min-h-9 items-center gap-2 rounded-full border border-default bg-elevated px-3.5 text-[13px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
@@ -332,7 +333,7 @@
       </section>
 
       <!-- Key figures + supported platforms + real public pricing preview when available. -->
-      <section data-testid="home-status" class="mx-auto mt-16 max-w-6xl sm:mt-24">
+      <section data-testid="home-status" class="mx-auto mt-12 max-w-6xl sm:mt-16">
         <div v-if="stats.length">
           <h2 id="home-stats-title" class="text-[15px] font-semibold text-highlighted">{{ t('home.stats.title') }}</h2>
 
@@ -373,7 +374,7 @@
         <div
           v-if="plazaPricingRows.length > 0"
           data-testid="home-pricing-preview"
-          class="mt-16 border-t border-default pt-14"
+          class="mt-12 border-t border-default pt-10"
         >
           <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div class="min-w-0">
@@ -398,14 +399,14 @@
             </UButton>
           </div>
 
-          <div class="mt-6 overflow-x-auto">
-            <table class="w-full border-collapse text-left text-[14px]">
+          <div class="mt-6 min-w-0 overflow-x-auto">
+            <table class="w-full border-collapse text-left text-[13.5px] sm:text-[14px]">
               <thead>
                 <tr class="border-b border-default text-xs font-medium text-muted">
-                  <th class="py-3 pr-4 font-medium">{{ t('home.pricing.model') }}</th>
-                  <th class="whitespace-nowrap px-3 py-3 text-right font-medium">{{ t('home.pricing.input') }}</th>
-                  <th class="hidden whitespace-nowrap px-3 py-3 text-right font-medium sm:table-cell">{{ t('home.pricing.cacheRead') }}</th>
-                  <th class="whitespace-nowrap py-3 pl-3 text-right font-medium">{{ t('home.pricing.output') }}</th>
+                  <th class="py-3 pr-2 font-medium sm:pr-4">{{ t('home.pricing.model') }}</th>
+                  <th class="whitespace-nowrap px-2 py-3 text-right font-medium sm:px-3">{{ t('home.pricing.input') }}</th>
+                  <th class="hidden whitespace-nowrap px-2 py-3 text-right font-medium sm:table-cell sm:px-3">{{ t('home.pricing.cacheRead') }}</th>
+                  <th class="whitespace-nowrap py-3 pl-2 text-right font-medium sm:pl-3">{{ t('home.pricing.output') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -414,22 +415,22 @@
                   :key="row.name"
                   class="border-b border-default transition-colors hover:bg-muted/50"
                 >
-                  <td class="py-3.5 pr-4">
-                    <div class="flex min-w-0 items-center gap-2.5">
+                  <td class="max-w-[10.5rem] py-3.5 pr-2 sm:max-w-none sm:pr-4">
+                    <div class="flex min-w-0 items-center gap-2 sm:gap-2.5">
                       <PlatformIcon :platform="row.platform" size="sm" class="shrink-0" />
                       <div class="min-w-0">
                         <div class="truncate font-medium text-highlighted">{{ row.name }}</div>
-                        <div class="text-xs text-dimmed">{{ row.platformLabel }}</div>
+                        <div class="truncate text-xs text-dimmed">{{ row.platformLabel }}</div>
                       </div>
                     </div>
                   </td>
-                  <td class="whitespace-nowrap px-3 py-3.5 text-right font-mono text-[13.5px] tabular-nums text-highlighted">
+                  <td class="whitespace-nowrap px-2 py-3.5 text-right font-mono text-[13px] tabular-nums text-highlighted sm:px-3 sm:text-[13.5px]">
                     {{ row.inputPerMillion }}
                   </td>
-                  <td class="hidden whitespace-nowrap px-3 py-3.5 text-right font-mono text-[13.5px] tabular-nums text-muted sm:table-cell">
+                  <td class="hidden whitespace-nowrap px-2 py-3.5 text-right font-mono text-[13.5px] tabular-nums text-muted sm:table-cell sm:px-3">
                     {{ row.cacheReadPerMillion }}
                   </td>
-                  <td class="whitespace-nowrap py-3.5 pl-3 text-right font-mono text-[13.5px] tabular-nums text-highlighted">
+                  <td class="whitespace-nowrap py-3.5 pl-2 text-right font-mono text-[13px] tabular-nums text-highlighted sm:pl-3 sm:text-[13.5px]">
                     {{ row.outputPerMillion }}
                   </td>
                 </tr>
@@ -442,7 +443,7 @@
       <!-- Quick start: three steps, vertical flow with interactive multi-protocol & language code showcase. -->
       <section
         data-testid="home-quickstart"
-        class="mx-auto mt-20 max-w-6xl pb-14"
+        class="mx-auto mt-14 max-w-6xl pb-10"
         aria-labelledby="home-quickstart-title"
       >
         <h2 id="home-quickstart-title" class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
@@ -521,11 +522,11 @@
               </p>
 
               <!-- Protocol tabs (OpenAI | Anthropic | Gemini) -->
-              <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <div class="mt-4 flex flex-col items-start gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
                 <div
                   role="tablist"
                   :aria-label="t('home.quickStart.request.protocolLabel')"
-                  class="flex items-center gap-4 border-b border-default"
+                  class="flex max-w-full items-center gap-4 overflow-x-auto border-b border-default"
                   data-testid="home-code-protocols"
                 >
                   <button
@@ -535,7 +536,7 @@
                     role="tab"
                     :data-testid="`home-code-proto-${proto.id}`"
                     :aria-selected="activeCodeProtocol === proto.id"
-                    class="-mb-px border-b-2 pb-2 text-[13.5px] font-medium transition-colors"
+                    class="-mb-px shrink-0 border-b-2 pb-2 text-[13.5px] font-medium transition-colors"
                     :class="activeCodeProtocol === proto.id
                       ? 'border-highlighted text-highlighted'
                       : 'border-transparent text-muted hover:text-highlighted'"
@@ -545,16 +546,16 @@
                   </button>
                 </div>
 
-                <!-- Clickable inline endpoint button (tokens-anywhere interactive base_url copy pattern) -->
+                <!-- Clickable inline endpoint button (interactive base_url copy pattern) -->
                 <button
                   v-if="activeProtocolEndpointUrl"
                   type="button"
                   data-testid="home-code-endpoint-copy"
                   :title="t('home.quickStart.request.copyEndpoint')"
-                  class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-default bg-elevated/80 px-3 py-1 font-mono text-xs text-toned transition-colors hover:border-accented hover:text-highlighted"
+                  class="inline-flex w-full max-w-full items-center justify-between gap-1.5 rounded-full border border-default bg-elevated/80 px-3 py-1 font-mono text-xs text-toned transition-colors hover:border-accented hover:text-highlighted sm:w-auto sm:justify-start"
                   @click="copyExample('endpoint', activeProtocolEndpointUrl)"
                 >
-                  <span class="truncate underline decoration-dotted underline-offset-4">{{ activeProtocolEndpointPath }}</span>
+                  <span class="min-w-0 truncate underline decoration-dotted underline-offset-4">{{ activeProtocolEndpointPath }}</span>
                   <UIcon :name="copiedField === 'endpoint' ? 'i-lucide-check' : 'i-lucide-copy'" class="size-3 shrink-0" aria-hidden="true" />
                 </button>
               </div>
@@ -617,10 +618,10 @@
         </ol>
       </section>
 
-      <!-- Agent Setup Launcher: airy cards tied to CC Switch + magpie + this site's one-click flow -->
+      <!-- Agent Setup Launcher: airy cards tied to one-click setup tools -->
       <section
         data-testid="home-agent-setup"
-        class="mx-auto mt-6 max-w-6xl border-t border-default pb-24 pt-16"
+        class="mx-auto mt-4 max-w-6xl border-t border-default pb-20 pt-12"
         aria-labelledby="home-agent-setup-title"
       >
         <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
@@ -676,7 +677,7 @@
         <div class="mt-5 flex flex-col items-start justify-between gap-4 rounded-2xl border border-default bg-elevated px-5 py-4 sm:flex-row sm:items-center">
           <div class="flex min-w-0 items-center gap-3">
             <span class="flex shrink-0 items-center gap-1.5">
-              <AgentBrandIcon icon-key="ccswitch" size="sm" />
+              <AgentBrandIcon v-if="!hideCcsImport" icon-key="ccswitch" size="sm" />
               <AgentBrandIcon icon-key="magpie" size="sm" />
             </span>
             <p class="text-[14px] leading-6 text-muted">
@@ -697,6 +698,7 @@
               {{ t('home.agentSetup.openMagpieConnect') }}
             </UButton>
             <UButton
+              v-if="!hideCcsImport"
               data-testid="home-agent-setup-ccs"
               to="/docs?page=agent-setup#site-ccswitch-workflow"
               size="sm"
@@ -778,7 +780,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
-import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
+import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
 import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
@@ -817,6 +819,7 @@ const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContac
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)
+const hideCcsImport = computed(() => appStore.cachedPublicSettings?.hide_ccs_import_button === true)
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 
 // Check if homeContent is a URL (for iframe display)
@@ -825,7 +828,7 @@ const safeHomeUrl = computed(() => sanitizeUrl(homeContent.value.trim(), { allow
 
 const isHomeContentUrl = computed(() => {
   const content = homeContent.value.trim()
-  return content.startsWith('http://') || content.startsWith('https://')
+  return /^https?:\/\//i.test(content) && Boolean(safeHomeUrl.value)
 })
 
 // Theme
@@ -880,16 +883,47 @@ const docsLink = computed(() => {
 // API examples follow this site: the admin-configured endpoint when set, otherwise the current origin.
 // The configured address is usually written with its /v1 suffix (OpenAI SDK style), so it is reduced to the
 // site root first and /v1 is appended exactly once below; building from it as-is produced .../v1/v1/chat/completions.
+const UNSAFE_ENDPOINT_CHARS_RE = /[\s"'`<>\\$();|&{}!]/
+
+function normalizeEndpointBase(raw: string | null | undefined): string {
+  const candidate = (raw ?? '').trim()
+  if (!candidate || hasUnsafeControlOrBackslash(candidate) || UNSAFE_ENDPOINT_CHARS_RE.test(candidate)) {
+    return ''
+  }
+  try {
+    const parsed = new URL(candidate)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return ''
+    }
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    const pathname = parsed.pathname === '/' ? '' : parsed.pathname
+    const normalized = apiSiteRoot(`${parsed.origin}${pathname}`)
+    if (!normalized || hasUnsafeControlOrBackslash(normalized) || UNSAFE_ENDPOINT_CHARS_RE.test(normalized)) {
+      return ''
+    }
+    return normalized
+  } catch {
+    return ''
+  }
+}
+
+function browserEndpointOrigin(): string {
+  if (typeof window === 'undefined' || !window.location?.origin) return ''
+  return normalizeEndpointBase(window.location.origin)
+}
+
 const endpointBase = computed(() => {
-  const configured = apiSiteRoot(
-    resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
+  const effective = resolveEffectiveApiBaseUrl(
+    appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url,
+    {
       isSubsite: isSubsite.value,
       subsiteDomain: appStore.subsiteDomain,
-    }),
+    },
   )
-  if (configured) return configured
-  if (typeof window !== 'undefined') return window.location.origin.replace(/\/+$/, '')
-  return ''
+  return normalizeEndpointBase(effective) || browserEndpointOrigin()
 })
 const sdkBaseUrl = computed(() => (endpointBase.value ? `${endpointBase.value}/v1` : ''))
 const homeAgentHighlights = computed(() => getHomeAgentHighlights(activeLocale.value, endpointBase.value || 'http://localhost'))

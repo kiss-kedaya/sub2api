@@ -21,7 +21,7 @@
               target="_blank"
               rel="noopener noreferrer"
               data-testid="connect-magpie-official"
-              class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
+              class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
             >
               <span>{{ t('connectHub.officialWebsite') }}</span>
               <UIcon name="i-lucide-arrow-up-right" class="size-3.5" aria-hidden="true" />
@@ -66,17 +66,17 @@
                 v-if="hasLiveKey && magpieAppDeeplink"
                 :href="magpieAppDeeplink"
                 data-testid="connect-magpie-import-link"
-                class="inline-flex min-h-10 items-center justify-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                class="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink)"
               >
                 <span>{{ t('connectHub.magpie.importBtn') }}</span>
               </a>
               <template v-else>
                 <UButton
-                  color="neutral"
+                  color="primary"
                   variant="solid"
                   size="md"
-                  class="min-h-10 rounded-full px-5 font-medium"
+                  class="min-h-10 rounded-xl px-5 font-medium"
                   data-testid="connect-magpie-create-key"
                   @click="startCreateOrUnlock('magpie')"
                 >
@@ -86,7 +86,7 @@
                   v-if="magpieAppDeeplinkNoKey"
                   :href="magpieAppDeeplinkNoKey"
                   data-testid="connect-magpie-import-nokey"
-                  class="inline-flex min-h-10 items-center justify-center rounded-full border border-default bg-elevated/60 px-4 text-[13px] font-medium text-toned transition-colors hover:bg-elevated hover:text-highlighted"
+                  class="inline-flex min-h-10 items-center justify-center rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
                   @click="onExternalDeeplinkClick('magpie', magpieAppDeeplinkNoKey)"
                 >
                   {{ t('connectHub.magpie.importWithoutKeyBtn') }}
@@ -100,18 +100,19 @@
             v-if="userKeys.length > 0 || hasLiveKey"
             class="mt-4 flex flex-wrap items-center gap-2 border-t border-default/70 pt-3.5 text-xs"
           >
-            <div v-if="userKeys.length > 0" class="min-w-[180px] max-w-xs flex-1">
+            <div v-if="userKeys.length > 0" class="w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:max-w-xs sm:flex-1">
               <Select
                 :model-value="selectedKeyId"
                 :options="userKeySelectOptions"
                 :placeholder="t('connectHub.agent.selectKeyBtn')"
                 :aria-label="t('connectHub.agent.selectKeyBtn')"
+                size="sm"
                 data-testid="connect-key-select"
                 @change="onSelectKeyPicked"
               />
             </div>
             <UButton
-              v-if="hasLiveKey && selectedUserKey?.has_sealed_secret && !isSelectedKeyUnlocked"
+              v-if="selectedUserKey?.has_sealed_secret && !isSelectedKeyUnlocked"
               color="neutral"
               variant="outline"
               size="sm"
@@ -204,7 +205,7 @@
       </template>
 
       <!-- ==================== CC SWITCH HUB (/connect/cc-switch) ==================== -->
-      <template v-else-if="viewMode === 'cc-switch'">
+      <template v-else-if="viewMode === 'cc-switch' && !hideCcsImport">
         <header class="space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex min-w-0 items-center gap-3">
@@ -220,7 +221,7 @@
               target="_blank"
               rel="noopener noreferrer"
               data-testid="connect-ccs-official"
-              class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
+              class="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
             >
               <span>{{ t('connectHub.officialWebsite') }}</span>
               <UIcon name="i-lucide-arrow-up-right" class="size-3.5" aria-hidden="true" />
@@ -262,7 +263,7 @@
               :href="activeAgent.officialDocsUrl"
               target="_blank"
               rel="noopener noreferrer"
-              class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
+              class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-xl px-3 text-[13.5px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
             >
               <span>{{ t('connectHub.officialWebsite') }}</span>
               <UIcon name="i-lucide-arrow-up-right" class="size-3.5" aria-hidden="true" />
@@ -277,7 +278,7 @@
             v-if="activeAgent.variants && activeAgent.variants.length > 1"
             role="tablist"
             :aria-label="activeAgent.name"
-            class="inline-flex flex-wrap items-center gap-1 rounded-full border border-default bg-muted/70 p-1"
+            class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-default bg-muted/70 p-1"
             data-testid="connect-variant-tabs"
           >
             <button
@@ -287,7 +288,7 @@
               role="tab"
               :data-testid="`connect-variant-${variant.id}`"
               :aria-selected="activeVariantId === variant.id"
-              class="min-h-8 rounded-full px-3.5 text-[13px] font-medium transition-colors"
+              class="min-h-8 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
               :class="activeVariantId === variant.id
                 ? 'bg-default text-highlighted shadow-2xs ring-1 ring-inset ring-default'
                 : 'text-muted hover:text-highlighted'"
@@ -330,9 +331,9 @@
                       role="tab"
                       :data-testid="`connect-install-tab-${tab.id}`"
                       :aria-selected="activeInstallTab.id === tab.id"
-                      class="shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition-colors"
+                      class="shrink-0 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-medium transition-colors"
                       :class="activeInstallTab.id === tab.id
-                        ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
+                        ? 'bg-default text-highlighted ring-1 ring-inset ring-default'
                         : 'text-muted hover:text-highlighted'"
                       @click="activeInstallTabId = tab.id"
                     >
@@ -352,7 +353,7 @@
                     <span class="hidden sm:inline">{{ copiedId === 'install-cmd' ? t('common.copied') : t('common.copy') }}</span>
                   </UButton>
                 </div>
-                <pre class="overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-6 text-highlighted"><code>{{ activeInstallTab.command }}</code></pre>
+                <pre class="max-w-full overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-6 text-highlighted"><code>{{ activeInstallTab.command }}</code></pre>
               </div>
               <p v-if="activeInstallHint" class="text-xs leading-5 text-muted">
                 {{ activeInstallHint }}
@@ -385,10 +386,63 @@
                 </p>
               </div>
 
+              <!-- Compact Key Selector Bar for Step 2 when user already has keys -->
+              <div
+                v-if="userKeys.length > 0 || hasLiveKey"
+                data-testid="connect-agent-key-bar"
+                class="flex flex-wrap items-center gap-2 rounded-xl border border-default/80 bg-muted/35 px-3 py-2.5 text-xs"
+              >
+                <div v-if="userKeys.length > 0" class="w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:max-w-xs sm:flex-1">
+                  <Select
+                    :model-value="selectedKeyId"
+                    :options="userKeySelectOptions"
+                    :placeholder="t('connectHub.agent.selectKeyBtn')"
+                    :aria-label="t('connectHub.agent.selectKeyBtn')"
+                    size="sm"
+                    data-testid="connect-key-select"
+                    @change="onSelectKeyPicked"
+                  />
+                </div>
+                <UBadge
+                  v-if="hasLiveKey"
+                  color="success"
+                  variant="subtle"
+                  size="xs"
+                  class="shrink-0"
+                  data-testid="connect-agent-key-ready"
+                >
+                  {{ activeKeyName || t('connectHub.agent.keyStatusReady') }}
+                </UBadge>
+                <UButton
+                  v-if="selectedUserKey?.has_sealed_secret && !isSelectedKeyUnlocked"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  icon="i-lucide-lock-open"
+                  class="shrink-0 rounded-xl"
+                  data-testid="connect-unlock-key-btn"
+                  @click="openUnlockDialog"
+                >
+                  {{ t('connectHub.agent.unlockKeyBtn') }}
+                </UButton>
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-plus"
+                  class="shrink-0 rounded-xl"
+                  data-testid="connect-create-key-secondary"
+                  @click="openCreateModal"
+                >
+                  {{ t('connectHub.agent.createKeyBtn') }}
+                </UButton>
+              </div>
+
               <!-- Tool Toggle: CC Switch | magpie -->
               <div
+                v-if="!hideCcsImport"
                 role="tablist"
-                class="inline-flex items-center gap-1 rounded-full border border-default bg-muted/70 p-1"
+                class="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-default bg-muted/70 p-1"
                 data-testid="connect-tool-tabs"
               >
                 <button
@@ -396,7 +450,7 @@
                   role="tab"
                   data-testid="connect-tool-cc-switch"
                   :aria-selected="activeTool === 'cc-switch'"
-                  class="min-h-8 rounded-full px-3.5 text-[13px] font-medium transition-colors"
+                  class="min-h-8 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
                   :class="activeTool === 'cc-switch'
                     ? 'bg-default text-highlighted shadow-2xs ring-1 ring-inset ring-default'
                     : 'text-muted hover:text-highlighted'"
@@ -409,7 +463,7 @@
                   role="tab"
                   data-testid="connect-tool-magpie"
                   :aria-selected="activeTool === 'magpie'"
-                  class="min-h-8 rounded-full px-3.5 text-[13px] font-medium transition-colors"
+                  class="min-h-8 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
                   :class="activeTool === 'magpie'
                     ? 'bg-default text-highlighted shadow-2xs ring-1 ring-inset ring-default'
                     : 'text-muted hover:text-highlighted'"
@@ -424,7 +478,7 @@
                 data-testid="connect-tool-card"
                 class="rounded-2xl border border-default bg-default p-5 shadow-(--app-shadow-card)"
               >
-                <template v-if="activeTool === 'cc-switch'">
+                <template v-if="activeTool === 'cc-switch' && !hideCcsImport">
                   <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center gap-2.5">
@@ -442,17 +496,17 @@
                         v-if="hasLiveKey && directCcSwitchDeeplink && !activeRequiresModelInCcs"
                         :href="directCcSwitchDeeplink"
                         data-testid="connect-ccs-import-link"
-                        class="inline-flex min-h-10 items-center justify-center rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        class="inline-flex min-h-10 items-center justify-center rounded-xl bg-primary px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                         @click="onExternalDeeplinkClick('cc-switch', directCcSwitchDeeplink)"
                       >
                         {{ t('connectHub.ccSwitch.importToAgentBtn', { agent: activeVariantLabel }) }}
                       </a>
                       <UButton
                         v-else-if="hasLiveKey"
-                        color="neutral"
+                        color="primary"
                         variant="solid"
                         size="md"
-                        class="min-h-10 rounded-full px-5 font-medium"
+                        class="min-h-10 rounded-xl px-5 font-medium"
                         data-testid="connect-ccs-open-modal"
                         @click="openCcsImportModal"
                       >
@@ -460,10 +514,10 @@
                       </UButton>
                       <UButton
                         v-else
-                        color="neutral"
+                        color="primary"
                         variant="solid"
                         size="md"
-                        class="min-h-10 rounded-full px-5 font-medium"
+                        class="min-h-10 rounded-xl px-5 font-medium"
                         data-testid="connect-ccs-create-key"
                         @click="startCreateOrUnlock('cc-switch')"
                       >
@@ -474,7 +528,7 @@
                         color="neutral"
                         variant="ghost"
                         size="sm"
-                        class="rounded-full"
+                        class="rounded-xl"
                         data-testid="connect-ccs-pick-model"
                         @click="openCcsImportModal"
                       >
@@ -542,17 +596,17 @@
                         v-if="hasLiveKey && magpieAppDeeplink"
                         :href="magpieAppDeeplink"
                         data-testid="connect-agent-magpie-link"
-                        class="inline-flex min-h-10 items-center justify-center rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        class="inline-flex min-h-10 items-center justify-center rounded-xl bg-primary px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                         @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink)"
                       >
                         {{ t('connectHub.magpie.importBtn') }}
                       </a>
                       <template v-else>
                         <UButton
-                          color="neutral"
+                          color="primary"
                           variant="solid"
                           size="md"
-                          class="min-h-10 rounded-full px-5 font-medium"
+                          class="min-h-10 rounded-xl px-5 font-medium"
                           data-testid="connect-agent-magpie-create"
                           @click="startCreateOrUnlock('magpie')"
                         >
@@ -561,7 +615,7 @@
                         <a
                           v-if="magpieAppDeeplinkNoKey"
                           :href="magpieAppDeeplinkNoKey"
-                          class="inline-flex min-h-10 items-center justify-center rounded-full border border-default bg-elevated/60 px-4 text-[13px] font-medium text-toned transition-colors hover:bg-elevated hover:text-highlighted"
+                          class="inline-flex min-h-10 items-center justify-center rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
                           @click="onExternalDeeplinkClick('magpie', magpieAppDeeplinkNoKey)"
                         >
                           {{ t('connectHub.magpie.importWithoutKeyBtn') }}
@@ -633,9 +687,9 @@
 
                 <div
                   data-testid="connect-manual-card"
-                  class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card)"
+                  class="overflow-hidden rounded-2xl border border-default/80 bg-muted/35"
                 >
-                  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default bg-muted/50 px-3.5 py-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default/80 bg-muted/55 px-3.5 py-2">
                     <div class="flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-hide" role="tablist">
                       <button
                         v-for="tab in activeManualTabs"
@@ -644,9 +698,9 @@
                         role="tab"
                         :data-testid="`connect-manual-tab-${tab.id}`"
                         :aria-selected="activeManualTab.id === tab.id"
-                        class="shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
+                        class="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
                         :class="activeManualTab.id === tab.id
-                          ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
+                          ? 'bg-default text-highlighted ring-1 ring-inset ring-default'
                           : 'text-muted hover:text-highlighted'"
                         @click="activeManualTabId = tab.id"
                       >
@@ -687,9 +741,9 @@
                         <UButton
                           v-if="hasSealedSelectableKey"
                           color="neutral"
-                          variant="outline"
+                          variant="ghost"
                           size="xs"
-                          class="rounded-full"
+                          class="rounded-xl"
                           data-testid="connect-manual-unlock-key"
                           @click="openUnlockDialog"
                         >
@@ -697,9 +751,9 @@
                         </UButton>
                         <UButton
                           color="neutral"
-                          variant="solid"
+                          variant="outline"
                           size="xs"
-                          class="rounded-full px-3 font-medium"
+                          class="rounded-xl px-3 font-medium"
                           data-testid="connect-manual-create-key"
                           @click="openCreateModal"
                         >
@@ -710,7 +764,7 @@
                   </div>
                   <pre
                     data-testid="connect-manual-code"
-                    class="overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-6 text-highlighted"
+                    class="max-w-full overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-6 text-highlighted"
                   ><code>{{ activeManualDisplayCode }}</code></pre>
                 </div>
 
@@ -753,7 +807,7 @@
                     {{ copiedId === 'launch-cmd' ? t('common.copied') : t('common.copy') }}
                   </UButton>
                 </div>
-                <pre class="overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-6 text-highlighted"><code>{{ activeLaunchCommand }}</code></pre>
+                <pre class="max-w-full overflow-x-auto px-4 py-3.5 font-mono text-[13px] leading-6 text-highlighted"><code>{{ activeLaunchCommand }}</code></pre>
               </div>
 
               <p class="text-[13px] leading-6 text-muted">
@@ -806,8 +860,8 @@
 
     <RevealApiKeyDialog
       :show="showRevealDialog"
-      :api-key="selectedUserKey"
-      :hide-ccs-import="false"
+      :api-key="revealTargetKey ?? selectedUserKey"
+      :hide-ccs-import="hideCcsImport"
       @revealed="onKeyRevealed"
       @import-ccs="onImportCcsFromDialog"
       @use="closeRevealDialog"
@@ -818,7 +872,7 @@
       :show="showSecretDialog"
       :api-key="secretRow"
       :secret="secretPlaintext"
-      :hide-ccs-import="false"
+      :hide-ccs-import="hideCcsImport"
       :can-seal="secretCanSeal"
       :default-seal="false"
       :auth-factor="secretAuthFactor"
@@ -830,7 +884,7 @@
     />
 
     <CcsImportModal
-      :show="showCcsImportModal"
+      :show="showCcsImportModal && !hideCcsImport"
       :api-key="liveApiKey"
       :platform="activeKeyPlatform"
       :base-url="endpointOrigin"
@@ -855,11 +909,12 @@ import RevealApiKeyDialog from '@/components/keys/RevealApiKeyDialog.vue'
 import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
 import CcsImportModal from '@/components/keys/CcsImportModal.vue'
 import { keysAPI } from '@/api'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { useClipboard } from '@/composables/useClipboard'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
 import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
+import { hasUnsafeControlOrBackslash, sanitizeUrl } from '@/utils/url'
 import {
   buildCcSwitchImportDeeplink,
   type CcSwitchApp,
@@ -883,27 +938,59 @@ const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const ephemeralKeys = useEphemeralKeyStore()
 const { copyToClipboard } = useClipboard()
 
+function normalizeEndpointOrigin(raw: string): string {
+  const fallback =
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin.replace(/\/+$/, '')
+      : 'https://api.example.com'
+  const candidate = raw.trim()
+  if (!candidate || hasUnsafeControlOrBackslash(candidate) || /[\s"'`<>\\$();|&{}!]/.test(candidate)) {
+    return fallback
+  }
+  try {
+    const parsed = new URL(candidate)
+    const protocol = parsed.protocol.toLowerCase()
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      return fallback
+    }
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return apiSiteRoot(parsed.toString()) || fallback
+  } catch {
+    return fallback
+  }
+}
+
 const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
+const hideCcsImport = computed(() => appStore.cachedPublicSettings?.hide_ccs_import_button === true)
 const siteName = computed(() =>
   resolveSiteDisplayName(appStore.cachedPublicSettings?.site_name || appStore.siteName, {
     isSubsite: isSubsite.value,
     subsiteDomain: appStore.subsiteDomain,
   }),
 )
-const siteLogo = computed(() => appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '/logo.svg')
-const endpointOrigin = computed(() => {
-  const configured = apiSiteRoot(
+const siteLogo = computed(
+  () =>
+    sanitizeUrl(appStore.cachedPublicSettings?.site_logo || appStore.siteLogo || '', {
+      allowRelative: true,
+    }) || '/logo.svg',
+)
+const endpointOrigin = computed(() =>
+  normalizeEndpointOrigin(
     resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
       isSubsite: isSubsite.value,
       subsiteDomain: appStore.subsiteDomain,
     }),
-  )
-  if (configured) return configured
-  return typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : 'https://api.example.com'
-})
+  ),
+)
 const ccSwitchDownloadUrl = computed(() =>
   locale.value.toLowerCase().startsWith('zh') ? CC_SWITCH_HOME_ZH : CC_SWITCH_HOME_EN,
 )
@@ -991,7 +1078,7 @@ const activeAgentId = computed(() => activeAgent.value?.id ?? '')
 
 // Variant / tool / tab state
 const activeVariantId = ref('')
-const activeTool = ref<ConnectToolId>('cc-switch')
+const activeTool = ref<ConnectToolId>(hideCcsImport.value ? 'magpie' : 'cc-switch')
 const activeInstallTabId = ref('')
 const activeManualTabId = ref('')
 
@@ -1124,8 +1211,10 @@ const directCcSwitchDeeplink = computed(() => {
 const fallbackNotice = ref<{ tool: ConnectToolId; deeplink: string } | null>(null)
 let fallbackTimer: ReturnType<typeof setTimeout> | null = null
 let fallbackCleanup: (() => void) | null = null
+let fallbackWatchGen = 0
 
 function clearFallbackWatch() {
+  fallbackWatchGen += 1
   if (fallbackTimer) {
     clearTimeout(fallbackTimer)
     fallbackTimer = null
@@ -1139,6 +1228,10 @@ function clearFallbackWatch() {
 function onExternalDeeplinkClick(tool: ConnectToolId, deeplink: string) {
   clearFallbackWatch()
   if (!deeplink || typeof window === 'undefined') return
+  const watchGen = fallbackWatchGen
+  const expectedKey = liveApiKey.value.trim()
+  const expectedPath = route.fullPath
+  const expectedAccountId = authStore.user?.id ?? null
   let left = false
   const markLeft = () => {
     left = true
@@ -1154,8 +1247,15 @@ function onExternalDeeplinkClick(tool: ConnectToolId, deeplink: string) {
     document.removeEventListener('visibilitychange', onVis)
   }
   fallbackTimer = setTimeout(() => {
+    const stillValid =
+      !left &&
+      !disposed &&
+      watchGen === fallbackWatchGen &&
+      liveApiKey.value.trim() === expectedKey &&
+      route.fullPath === expectedPath &&
+      (authStore.user?.id ?? null) === expectedAccountId
     clearFallbackWatch()
-    if (!left) {
+    if (stillValid) {
       fallbackNotice.value = { tool, deeplink }
     }
   }, LAUNCH_FALLBACK_DELAY_MS)
@@ -1182,12 +1282,17 @@ const showCreateModal = ref(false)
 const showRevealDialog = ref(false)
 const showSecretDialog = ref(false)
 const showCcsImportModal = ref(false)
+const revealTargetKey = ref<ApiKey | null>(null)
 const secretRow = ref<ApiKey | null>(null)
 const secretPlaintext = ref('')
 const secretCanSeal = ref(false)
 const secretAuthFactor = ref('')
 const secretVerifiedPassword = ref('')
 const pendingAction = ref<ConnectToolId | null>(null)
+
+let disposed = false
+let listGeneration = 0
+let keySelectionVersion = 0
 
 function selectVariant(id: string) {
   activeVariantId.value = id
@@ -1206,13 +1311,30 @@ function applyKey(item: ApiKey, secret: string) {
   activeKeyPlatform.value = item.group?.platform ?? null
 }
 
-async function hydrateFromEphemeralStore() {
+async function hydrateFromEphemeralStore(
+  expectedSelectionVersion = keySelectionVersion,
+  expectedAccountId: number | null = authStore.user?.id ?? null,
+) {
+  if (
+    disposed ||
+    expectedSelectionVersion !== keySelectionVersion ||
+    (authStore.user?.id ?? null) !== expectedAccountId
+  ) {
+    return
+  }
   const latest = ephemeralKeys.recallLatest()
   if (latest) {
     let matched = userKeys.value.find((k) => k.id === latest.id)
     if (!matched && typeof keysAPI.getById === 'function') {
       try {
         const fetched = await keysAPI.getById(latest.id)
+        if (
+          disposed ||
+          expectedSelectionVersion !== keySelectionVersion ||
+          (authStore.user?.id ?? null) !== expectedAccountId
+        ) {
+          return
+        }
         if (fetched && fetched.id === latest.id && (!fetched.status || fetched.status === 'active')) {
           userKeys.value = [fetched, ...userKeys.value.filter((k) => k.id !== fetched.id)]
           matched = fetched
@@ -1222,34 +1344,82 @@ async function hydrateFromEphemeralStore() {
         return
       }
     }
-    if (matched) {
+    if (
+      disposed ||
+      expectedSelectionVersion !== keySelectionVersion ||
+      (authStore.user?.id ?? null) !== expectedAccountId
+    ) {
+      return
+    }
+    if (matched && ephemeralKeys.recall(latest.id) === latest.secret) {
       applyKey(matched, latest.secret)
     }
     return
   }
-  if (ephemeralKeys.pastedPlaintext && userKeys.value.length === 0) {
+  if (
+    ephemeralKeys.pastedPlaintext &&
+    !ephemeralKeys.autoFillSuppressed &&
+    userKeys.value.length === 0
+  ) {
     liveApiKey.value = ephemeralKeys.pastedPlaintext
   }
 }
 
 async function loadUserKeys() {
+  const gen = ++listGeneration
+  const selectionAtStart = keySelectionVersion
+  const accountAtStart = authStore.user?.id ?? null
   try {
     const res = await keysAPI.list(1, 20, { status: 'active' })
+    if (disposed || gen !== listGeneration || (authStore.user?.id ?? null) !== accountAtStart) {
+      return
+    }
     const items = Array.isArray(res?.items) ? res.items : []
-    userKeys.value = items
-    await hydrateFromEphemeralStore()
-    if (selectedKeyId.value == null && items.length > 0) {
-      const sealed = items.find((k) => k.has_sealed_secret)
-      selectedKeyId.value = sealed?.id ?? items[0].id
+    const fetchedIds = new Set(items.map((k) => k.id))
+    const localOnly = userKeys.value.filter((k) => !fetchedIds.has(k.id))
+    const localSealedIds = new Set(userKeys.value.filter((k) => k.has_sealed_secret).map((k) => k.id))
+    const mergedFetched = items.map((k) =>
+      localSealedIds.has(k.id) && !k.has_sealed_secret ? { ...k, has_sealed_secret: true } : k,
+    )
+    userKeys.value = [...localOnly, ...mergedFetched]
+
+    if (selectionAtStart !== keySelectionVersion) {
+      return
+    }
+    await hydrateFromEphemeralStore(selectionAtStart, accountAtStart)
+    if (
+      disposed ||
+      gen !== listGeneration ||
+      selectionAtStart !== keySelectionVersion ||
+      (authStore.user?.id ?? null) !== accountAtStart
+    ) {
+      return
+    }
+    if (selectedKeyId.value == null && userKeys.value.length > 0) {
+      const sealed = userKeys.value.find((k) => k.has_sealed_secret)
+      selectedKeyId.value = sealed?.id ?? userKeys.value[0].id
     }
   } catch {
-    await hydrateFromEphemeralStore()
+    if (
+      disposed ||
+      gen !== listGeneration ||
+      selectionAtStart !== keySelectionVersion ||
+      (authStore.user?.id ?? null) !== accountAtStart
+    ) {
+      return
+    }
+    await hydrateFromEphemeralStore(selectionAtStart, accountAtStart)
   }
 }
 
 function onSelectKeyPicked(value: string | number | boolean | null) {
+  if (value === null || value === '' || typeof value === 'boolean') return
   const nextId = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(nextId)) return
+  if (!Number.isSafeInteger(nextId) || nextId <= 0) return
+  keySelectionVersion += 1
+  fallbackNotice.value = null
+  clearFallbackWatch()
+  maskKey.value = true
   selectedKeyId.value = nextId
   const remembered = ephemeralKeys.recall(nextId)
   const item = userKeys.value.find((k) => k.id === nextId)
@@ -1257,6 +1427,7 @@ function onSelectKeyPicked(value: string | number | boolean | null) {
     ephemeralKeys.setActiveKey(nextId)
     applyKey(item, remembered)
   } else {
+    ephemeralKeys.suppressAutoFill(true)
     liveApiKey.value = ''
     activeKeyName.value = ''
     activeKeyPlatform.value = item?.group?.platform ?? null
@@ -1264,6 +1435,7 @@ function onSelectKeyPicked(value: string | number | boolean | null) {
 }
 
 function startCreateOrUnlock(tool: ConnectToolId) {
+  if (tool === 'cc-switch' && hideCcsImport.value) return
   pendingAction.value = tool
   if (hasSealedSelectableKey.value) {
     openUnlockDialog()
@@ -1284,13 +1456,21 @@ function closeCreateModal() {
 }
 
 function openUnlockDialog() {
-  if (!selectedUserKey.value) return
+  const target = selectedUserKey.value
+  if (!target) return
+  revealTargetKey.value = target
   showRevealDialog.value = true
 }
 
 function closeRevealDialog() {
   showRevealDialog.value = false
-  if (hasLiveKey.value && pendingAction.value === 'cc-switch' && activeRequiresModelInCcs.value) {
+  revealTargetKey.value = null
+  if (
+    !hideCcsImport.value &&
+    hasLiveKey.value &&
+    pendingAction.value === 'cc-switch' &&
+    activeRequiresModelInCcs.value
+  ) {
     pendingAction.value = null
     showCcsImportModal.value = true
     return
@@ -1299,6 +1479,10 @@ function closeRevealDialog() {
 }
 
 function onKeyCreated(payload: CreatedApiKeyPayload) {
+  keySelectionVersion += 1
+  fallbackNotice.value = null
+  clearFallbackWatch()
+  maskKey.value = true
   if (!userKeys.value.some((k) => k.id === payload.key.id)) {
     userKeys.value = [payload.key, ...userKeys.value]
   }
@@ -1313,10 +1497,15 @@ function onKeyCreated(payload: CreatedApiKeyPayload) {
 }
 
 function onKeyRevealed(secret: string) {
+  const target = revealTargetKey.value
   const trimmed = secret.trim()
-  if (!trimmed || !selectedUserKey.value) return
-  ephemeralKeys.remember(selectedUserKey.value.id, trimmed)
-  applyKey(selectedUserKey.value, trimmed)
+  if (!showRevealDialog.value || !target || !trimmed) return
+  keySelectionVersion += 1
+  fallbackNotice.value = null
+  clearFallbackWatch()
+  maskKey.value = true
+  ephemeralKeys.remember(target.id, trimmed)
+  applyKey(target, trimmed)
 }
 
 function onSecretSealed() {
@@ -1331,7 +1520,12 @@ function closeSecretDialog() {
   secretRow.value = null
   secretAuthFactor.value = ''
   secretVerifiedPassword.value = ''
-  if (hasLiveKey.value && pendingAction.value === 'cc-switch' && activeRequiresModelInCcs.value) {
+  if (
+    !hideCcsImport.value &&
+    hasLiveKey.value &&
+    pendingAction.value === 'cc-switch' &&
+    activeRequiresModelInCcs.value
+  ) {
     pendingAction.value = null
     showCcsImportModal.value = true
     return
@@ -1341,11 +1535,14 @@ function closeSecretDialog() {
 
 function onImportCcsFromDialog() {
   showRevealDialog.value = false
+  revealTargetKey.value = null
   showSecretDialog.value = false
+  if (hideCcsImport.value) return
   showCcsImportModal.value = true
 }
 
 function openCcsImportModal() {
+  if (hideCcsImport.value) return
   if (!hasLiveKey.value) {
     startCreateOrUnlock('cc-switch')
     return
@@ -1361,8 +1558,12 @@ watch(
     clearFallbackWatch()
 
     const qTool = typeof route.query.tool === 'string' ? route.query.tool.trim().toLowerCase() : ''
-    if (qTool === 'magpie' || qTool === 'cc-switch') {
-      activeTool.value = qTool
+    if (qTool === 'magpie') {
+      activeTool.value = 'magpie'
+    } else if (qTool === 'cc-switch') {
+      activeTool.value = hideCcsImport.value ? 'magpie' : 'cc-switch'
+    } else if (hideCcsImport.value) {
+      activeTool.value = 'magpie'
     }
 
     const qVariant = typeof route.query.variant === 'string' ? route.query.variant.trim().toLowerCase() : ''
@@ -1382,16 +1583,75 @@ watch(
   { immediate: true },
 )
 
+watch(
+  [hideCcsImport, () => route.path, () => route.name],
+  ([hidden]) => {
+    if (!hidden) return
+    showCcsImportModal.value = false
+    if (pendingAction.value === 'cc-switch') {
+      pendingAction.value = null
+    }
+    if (activeTool.value === 'cc-switch') {
+      activeTool.value = 'magpie'
+    }
+    if (fallbackNotice.value?.tool === 'cc-switch') {
+      fallbackNotice.value = null
+      clearFallbackWatch()
+    }
+    if (route.path === '/connect/cc-switch' || route.name === 'ConnectCcSwitch') {
+      void router.replace('/connect/magpie')
+    }
+  },
+  { immediate: true },
+)
+
 watch(activeVariantId, () => {
   activeInstallTabId.value = activeInstallTabs.value[0]?.id ?? ''
   activeManualTabId.value = activeManualTabs.value[0]?.id ?? ''
 })
+
+watch(
+  () => authStore.user?.id ?? null,
+  (nextId, prevId) => {
+    if (nextId === prevId) return
+    keySelectionVersion += 1
+    listGeneration += 1
+    if (prevId != null) {
+      ephemeralKeys.clear()
+    }
+    showCreateModal.value = false
+    showRevealDialog.value = false
+    showSecretDialog.value = false
+    showCcsImportModal.value = false
+    revealTargetKey.value = null
+    userKeys.value = []
+    selectedKeyId.value = null
+    liveApiKey.value = ''
+    activeKeyName.value = ''
+    activeKeyPlatform.value = null
+    maskKey.value = true
+    fallbackNotice.value = null
+    clearFallbackWatch()
+    secretRow.value = null
+    secretPlaintext.value = ''
+    secretCanSeal.value = false
+    pendingAction.value = null
+    secretAuthFactor.value = ''
+    secretVerifiedPassword.value = ''
+    if (nextId != null) {
+      void loadUserKeys()
+    }
+  },
+)
 
 onMounted(() => {
   void loadUserKeys()
 })
 
 onBeforeUnmount(() => {
+  disposed = true
+  listGeneration += 1
+  keySelectionVersion += 1
   clearFallbackWatch()
   if (copiedTimer) clearTimeout(copiedTimer)
 })

@@ -1,7 +1,7 @@
 <template>
   <AppLayout>
     <div
-      class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-9 pb-12 pt-1 sm:gap-10"
+      class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7 pb-12 pt-1 sm:gap-8"
       data-testid="billing-view"
     >
       <!-- Page Title -->
@@ -42,9 +42,9 @@
                   v-if="!authStore.isSimpleMode"
                   to="/redeem"
                   color="neutral"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
-                  class="min-h-9 rounded-full px-4 font-medium"
+                  class="min-h-10 rounded-xl px-3.5 font-medium text-muted hover:text-highlighted"
                   data-testid="billing-redeem-cta"
                 >
                   {{ t('billing.useRedeemCode') }}
@@ -52,10 +52,10 @@
                 <UButton
                   v-if="rechargePath"
                   :to="rechargePath"
-                  color="neutral"
+                  color="primary"
                   variant="solid"
                   size="sm"
-                  class="min-h-9 rounded-full px-5 font-medium"
+                  class="min-h-10 rounded-xl px-5 font-medium"
                   data-testid="billing-recharge-cta"
                 >
                   {{ t('billing.recharge') }}
@@ -71,7 +71,7 @@
                 {{ formatMoney(availableBalance) }}
               </span>
               <span
-                v-if="todayCost !== null"
+                v-if="todayCost !== null && todayCostUserId === (authStore.user?.id ?? null)"
                 class="text-xs tabular-nums text-muted"
                 data-testid="billing-today-spent"
               >
@@ -136,7 +136,7 @@
         <div
           v-else-if="rechargeItems.length === 0"
           data-testid="billing-recharges-empty"
-          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-10 text-center"
+          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
         >
           <UIcon name="i-lucide-wallet" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.rechargeRecords.empty') }}</p>
@@ -168,7 +168,7 @@
 
       <!-- Section 3: Invoices (Main-site only; auto-binds when invoice_enabled is active) -->
       <section
-        v-if="!isSubsite && !authStore.isSubsiteUser"
+        v-if="!isSubsite && !authStore.isSubsiteUser && !authStore.isSimpleMode && (invoiceEnabled || paymentEnabled)"
         class="space-y-4"
         data-testid="billing-invoices-section"
       >
@@ -186,7 +186,7 @@
             variant="outline"
             size="sm"
             icon="i-lucide-file-text"
-            class="min-h-9 shrink-0 rounded-full px-4 font-medium"
+            class="min-h-9 shrink-0 rounded-xl px-4 font-medium"
             data-testid="billing-apply-invoice-btn"
             @click="handleApplyInvoice"
           >
@@ -201,7 +201,7 @@
         <div
           v-else-if="invoiceRecords.length === 0"
           data-testid="billing-invoices-empty"
-          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-10 text-center"
+          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
         >
           <UIcon name="i-lucide-receipt-text" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.invoices.empty') }}</p>
@@ -254,7 +254,7 @@
               {{ t('billing.ledger.subtitle') }}
             </p>
           </div>
-          <div class="w-44 shrink-0">
+          <div class="w-full shrink-0 sm:w-44">
             <Select
               v-model="ledgerFilter"
               :options="ledgerFilterOptions"
@@ -272,7 +272,7 @@
         <div
           v-else-if="filteredLedgerItems.length === 0"
           data-testid="billing-ledger-empty"
-          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-10 text-center"
+          class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
         >
           <UIcon name="i-lucide-receipt" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.ledger.empty') }}</p>
@@ -334,7 +334,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -384,7 +384,7 @@ const router = useRouter()
 const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const { todayCost, refreshTodaySpend } = useTodaySpendSummary()
+const { todayCost, todayCostUserId, refreshTodaySpend } = useTodaySpendSummary()
 
 const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
 const paymentEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment))
@@ -392,6 +392,7 @@ const cryptoEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.crypto))
 const invoiceEnabled = computed(() =>
   !isSubsite.value &&
   !authStore.isSubsiteUser &&
+  !authStore.isSimpleMode &&
   Boolean((appStore.cachedPublicSettings as Record<string, unknown> | null)?.invoice_enabled),
 )
 
@@ -486,7 +487,7 @@ const rechargeItems = computed<RechargeRow[]>(() => {
   }
   return rows
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .slice(0, 10)
+    .slice(0, 5)
 })
 
 const allLedgerItems = computed<LedgerRow[]>(() => {
@@ -561,6 +562,9 @@ function invoiceStatusColor(status: string): 'success' | 'warning' | 'error' | '
 }
 
 function handleApplyInvoice() {
+  if (isSubsite.value || authStore.isSubsiteUser || authStore.isSimpleMode || (!invoiceEnabled.value && !paymentEnabled.value)) {
+    return
+  }
   if (invoiceEnabled.value && paymentEnabled.value) {
     void router.push('/orders')
     return
@@ -568,17 +572,82 @@ function handleApplyInvoice() {
   showInvoiceInfoDialog.value = true
 }
 
-async function downloadInvoicePdf(id: number) {
+const ALLOWED_INVOICE_PDF_MIMES = new Set(['', 'application/pdf', 'application/octet-stream'])
+
+function extractContentTypeHeader(headers: unknown): string {
+  if (!headers || typeof headers !== 'object') return ''
+  const maybeGetter = (headers as { get?: (name: string) => unknown }).get
+  if (typeof maybeGetter === 'function') {
+    const val = maybeGetter.call(headers, 'content-type')
+    if (typeof val === 'string') {
+      return val.split(';')[0].trim().toLowerCase()
+    }
+  }
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() === 'content-type' && typeof value === 'string') {
+      return value.split(';')[0].trim().toLowerCase()
+    }
+  }
+  return ''
+}
+
+async function isLikelyPdfPayload(blob: Blob): Promise<boolean> {
   try {
-    const response = await apiClient.get(`/payment/invoices/${id}/download`, {
+    const head = await blob.slice(0, 64).text()
+    const trimmed = head.trimStart()
+    if (trimmed.startsWith('%PDF-')) return true
+    const lower = trimmed.toLowerCase()
+    if (
+      lower.startsWith('<!doctype') ||
+      lower.startsWith('<html') ||
+      lower.startsWith('<svg') ||
+      lower.startsWith('<?xml') ||
+      lower.startsWith('{') ||
+      lower.startsWith('[')
+    ) {
+      return false
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+async function downloadInvoicePdf(id: number) {
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    appStore.showError(t('common.error'))
+    return
+  }
+  const safeId = String(id).replace(/[^0-9]/g, '')
+  if (!safeId) {
+    appStore.showError(t('common.error'))
+    return
+  }
+  try {
+    const response = await apiClient.get(`/payment/invoices/${safeId}/download`, {
       params: { format: 'pdf' },
       responseType: 'blob',
     })
-    const blob = response.data as Blob
+    const blob = response?.data
+    if (!(blob instanceof Blob) || blob.size <= 0) {
+      appStore.showError(t('common.error'))
+      return
+    }
+    const blobMime = (blob.type || '').split(';')[0].trim().toLowerCase()
+    const headerMime = extractContentTypeHeader((response as { headers?: unknown })?.headers)
+    if (!ALLOWED_INVOICE_PDF_MIMES.has(blobMime) || !ALLOWED_INVOICE_PDF_MIMES.has(headerMime)) {
+      appStore.showError(t('common.error'))
+      return
+    }
+    if (!blobMime && !headerMime && !(await isLikelyPdfPayload(blob))) {
+      appStore.showError(t('common.error'))
+      return
+    }
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `invoice-${id}.pdf`
+    link.download = `invoice-${safeId}.pdf`
+    link.rel = 'noopener noreferrer'
     document.body.appendChild(link)
     link.click()
     link.remove()
@@ -588,14 +657,22 @@ async function downloadInvoicePdf(id: number) {
   }
 }
 
+let disposed = false
+let billingLoadGeneration = 0
+
 async function loadBillingData() {
+  const gen = ++billingLoadGeneration
+  const accountId = authStore.user?.id ?? null
+  const isStale = () =>
+    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
+
   loadingRecharges.value = true
   loadingLedger.value = true
 
   const tasks: Promise<void>[] = []
 
-  if (authStore.user?.id) {
-    tasks.push(refreshTodaySpend(authStore.user.id).then(() => {}))
+  if (accountId != null) {
+    void refreshTodaySpend(accountId)
   }
 
   if (paymentEnabled.value) {
@@ -603,24 +680,32 @@ async function loadBillingData() {
       paymentAPI
         .getMyOrders({ page: 1, page_size: 10 })
         .then((res) => {
+          if (isStale()) return
           orders.value = Array.isArray(res.data?.items) ? res.data.items : []
         })
         .catch(() => {
+          if (isStale()) return
           orders.value = []
         }),
     )
+  } else {
+    orders.value = []
   }
 
   if (cryptoEnabled.value) {
     tasks.push(
       getDepositHistory()
         .then((list) => {
+          if (isStale()) return
           cryptoDeposits.value = Array.isArray(list) ? list : []
         })
         .catch(() => {
+          if (isStale()) return
           cryptoDeposits.value = []
         }),
     )
+  } else {
+    cryptoDeposits.value = []
   }
 
   if (!authStore.isSimpleMode) {
@@ -628,12 +713,16 @@ async function loadBillingData() {
       redeemAPI
         .getHistory(1, 20)
         .then((res) => {
+          if (isStale()) return
           redeemItems.value = Array.isArray(res?.items) ? res.items : []
         })
         .catch(() => {
+          if (isStale()) return
           redeemItems.value = []
         }),
     )
+  } else {
+    redeemItems.value = []
   }
 
   if (invoiceEnabled.value) {
@@ -642,23 +731,56 @@ async function loadBillingData() {
       apiClient
         .get<{ items?: InvoiceRow[] }>('/payment/invoices', { params: { page: 1, page_size: 10 } })
         .then((res) => {
+          if (isStale()) return
           invoiceRecords.value = Array.isArray(res.data?.items) ? res.data.items : []
         })
         .catch(() => {
+          if (isStale()) return
           invoiceRecords.value = []
         })
         .finally(() => {
-          loadingInvoices.value = false
+          if (!isStale()) {
+            loadingInvoices.value = false
+          }
         }),
     )
+  } else {
+    invoiceRecords.value = []
+    loadingInvoices.value = false
   }
 
   await Promise.allSettled(tasks)
-  loadingRecharges.value = false
-  loadingLedger.value = false
+  if (!isStale()) {
+    loadingRecharges.value = false
+    loadingLedger.value = false
+  }
 }
+
+watch(
+  () => authStore.user?.id ?? null,
+  (nextId, prevId) => {
+    if (nextId === prevId) return
+    billingLoadGeneration += 1
+    orders.value = []
+    cryptoDeposits.value = []
+    redeemItems.value = []
+    invoiceRecords.value = []
+    showInvoiceInfoDialog.value = false
+    loadingRecharges.value = false
+    loadingInvoices.value = false
+    loadingLedger.value = false
+    if (nextId != null) {
+      void loadBillingData()
+    }
+  },
+)
 
 onMounted(() => {
   void loadBillingData()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  billingLoadGeneration += 1
 })
 </script>
