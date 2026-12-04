@@ -594,6 +594,7 @@ function displayModel(d: OpsErrorDetail | null): string {
 
 const correlatedUpstream = ref<OpsErrorDetail[]>([])
 const correlatedUpstreamLoading = ref(false)
+let activeSelectionSeq = 0
 
 const correlatedUpstreamErrors = computed<OpsErrorDetail[]>(() => correlatedUpstream.value)
 
@@ -612,21 +613,26 @@ function toggleUpstreamDetail(id: number) {
   expandedUpstreamDetailIds.value = next
 }
 
-async function fetchCorrelatedUpstreamErrors(requestErrorId: number) {
+async function fetchCorrelatedUpstreamErrors(requestErrorId: number, seq: number) {
   correlatedUpstreamLoading.value = true
   try {
-    correlatedUpstream.value = await fetchPaginatedItems(
+    const items = await fetchPaginatedItems(
       (page, pageSize) => opsAPI.listRequestErrorUpstreamErrors(
         requestErrorId,
         { page, page_size: pageSize, view: 'all' },
         { include_detail: true }
       ), 100, 100
     )
+    if (seq !== activeSelectionSeq) return
+    correlatedUpstream.value = items
   } catch (err) {
+    if (seq !== activeSelectionSeq) return
     console.error('[OpsErrorDetailModal] Failed to load correlated upstream errors', err)
     correlatedUpstream.value = []
   } finally {
-    correlatedUpstreamLoading.value = false
+    if (seq === activeSelectionSeq) {
+      correlatedUpstreamLoading.value = false
+    }
   }
 }
 
@@ -648,34 +654,43 @@ function prettyJSON(raw?: string): string {
   }
 }
 
-async function fetchDetail(id: number) {
+async function fetchDetail(id: number, seq: number, kind: 'request' | 'upstream') {
   loading.value = true
   try {
-    const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
     const d = kind === 'upstream' ? await opsAPI.getUpstreamErrorDetail(id) : await opsAPI.getRequestErrorDetail(id)
+    if (seq !== activeSelectionSeq) return
     detail.value = d
   } catch (err: any) {
+    if (seq !== activeSelectionSeq) return
     detail.value = null
     appStore.showError(err?.message || t('admin.ops.failedToLoadErrorDetail'))
   } finally {
-    loading.value = false
+    if (seq === activeSelectionSeq) {
+      loading.value = false
+    }
   }
 }
 
 watch(
   [() => props.show, () => props.errorId],
   ([show, id]) => {
+    const seq = ++activeSelectionSeq
     if (!show) {
       detail.value = null
+      correlatedUpstream.value = []
+      correlatedUpstreamLoading.value = false
+      loading.value = false
       return
     }
     if (typeof id === 'number' && id > 0) {
+      const kind = props.errorType || (detail.value?.phase === 'upstream' ? 'upstream' : 'request')
       expandedUpstreamDetailIds.value = new Set()
-      fetchDetail(id)
+      detail.value = null
+      correlatedUpstream.value = []
+      correlatedUpstreamLoading.value = false
+      fetchDetail(id, seq, kind)
       if (props.errorType === 'request') {
-        fetchCorrelatedUpstreamErrors(id)
-      } else {
-        correlatedUpstream.value = []
+        fetchCorrelatedUpstreamErrors(id, seq)
       }
     }
   },

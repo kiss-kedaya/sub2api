@@ -245,4 +245,79 @@ describe('OpsErrorDetailModal', () => {
       'admin.ops.errorLog.upstreamRequestIdCopied'
     )
   })
+
+  it('clears stale correlated upstream IDs when switching errors and ignores out-of-order responses', async () => {
+    let resolveLateA!: (value: any) => void
+    let resolveBCorrelated!: (value: any) => void
+
+    mocks.getRequestErrorDetail
+      .mockResolvedValueOnce({
+        id: 101,
+        created_at: '2026-12-04T03:00:00Z',
+        phase: 'request',
+        type: 'upstream_error',
+        error_owner: 'provider',
+        status_code: 502,
+        platform: 'anthropic',
+        request_id: 'req-A',
+        upstream_request_id: '',
+        message: 'err A'
+      })
+      .mockResolvedValueOnce({
+        id: 102,
+        created_at: '2026-12-04T03:01:00Z',
+        phase: 'request',
+        type: 'upstream_error',
+        error_owner: 'provider',
+        status_code: 502,
+        platform: 'anthropic',
+        request_id: 'req-B',
+        upstream_request_id: '',
+        message: 'err B'
+      })
+
+    mocks.listRequestErrorUpstreamErrors
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLateA = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveBCorrelated = resolve }))
+
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 101, errorType: 'request' },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /></div>' },
+          Icon: true,
+          OpsCopyableId: false
+        }
+      }
+    })
+    await flushPromises()
+
+    // Switch to error B before A's correlated response finishes.
+    await wrapper.setProps({ errorId: 102 })
+    await flushPromises()
+
+    // Late response from A must be discarded and never leak into B's upstream ID summary card.
+    resolveLateA({
+      total: 1,
+      page: 1,
+      page_size: 100,
+      items: [{ id: 1011, request_id: 'req-A', upstream_request_id: 'up-stale-A', status_code: 529 }]
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="error-detail-upstream-request-id"]').exists()).toBe(false)
+
+    // Once B's correlated response arrives, B's fallback upstream ID renders and copies cleanly.
+    resolveBCorrelated({
+      total: 1,
+      page: 1,
+      page_size: 100,
+      items: [{ id: 1021, request_id: 'req-B', upstream_request_id: 'up-fresh-B', status_code: 529 }]
+    })
+    await flushPromises()
+
+    const upBtn = wrapper.get('[data-testid="error-detail-upstream-request-id"]')
+    expect(upBtn.attributes('data-full-id')).toBe('up-fresh-B')
+    await upBtn.trigger('click')
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith('up-fresh-B', 'admin.ops.errorLog.upstreamRequestIdCopied')
+  })
 })
