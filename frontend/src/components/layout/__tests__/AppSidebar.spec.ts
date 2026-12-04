@@ -485,6 +485,12 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(balanceCard.find('[data-testid="sidebar-today-used-value"]').exists()).toBe(true)
     expect(balanceCard.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
     expect(balanceCard.find('[data-testid="sidebar-quick-usage"]').exists()).toBe(true)
+    // Balance card carries the live sync breathing-light indicator & squircle parity
+    expect(balanceCard.get('.sidebar-balance-card').attributes('data-sync')).toBe('fresh')
+    expect(componentSource).toContain('corner-shape: inherit;')
+    expect(styleSource).toContain('.sidebar-balance-card::after')
+    expect(wrapper.get('.sidebar-top-slot').classes()).toContain('h-9')
+    expect(balanceCard.classes()).toContain('shrink-0')
 
     // L1 main sidebar exposes CC Switch & magpie directly and keeps secondary tools collapsed into L2 sub-panels
     const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]

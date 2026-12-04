@@ -1391,6 +1391,8 @@ html[data-theme-switching]::view-transition-new(root) {
   .sidebar-logo,
   .sidebar-brand-link,
   .sidebar-brand-title-link,
+  .sidebar-balance-card,
+  .sidebar-balance-card::after,
   .console-sidebar [data-slot='link'],
   .console-sidebar [data-slot='childLink'],
   .header-balance,

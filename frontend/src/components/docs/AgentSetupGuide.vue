@@ -661,6 +661,17 @@
             <Icon name="externalLink" size="xs" />
           </a>
           <a
+            :href="MAGPIE_DOWNLOAD_URL"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="agent-detail-download-magpie"
+            class="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-[14px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+          >
+            <AgentBrandIcon icon-key="magpie" size="sm" />
+            <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
+            <Icon name="externalLink" size="xs" />
+          </a>
+          <a
             :href="activeAgent.officialDocsUrl"
             target="_blank"
             rel="noopener noreferrer"
@@ -734,8 +745,7 @@
           </h2>
 
           <div
-            v-if="activeAgent.ccSwitch.supported"
-            class="inline-flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-dark-700 dark:bg-dark-900"
+            class="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-dark-700 dark:bg-dark-900"
             role="tablist"
             :aria-label="t('docs.agentSetup.setupMethodLabel')"
           >
@@ -754,6 +764,7 @@
               <span>{{ t('docs.agentSetup.modeManual') }}</span>
             </button>
             <button
+              v-if="activeAgent.ccSwitch.supported"
               type="button"
               role="tab"
               data-testid="setup-mode-ccswitch"
@@ -766,6 +777,20 @@
             >
               <Icon name="bolt" size="xs" />
               <span>{{ t('docs.agentSetup.modeCcSwitchShort') }}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="setup-mode-magpie"
+              :aria-selected="setupMode === 'magpie'"
+              class="inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-[13.5px] font-medium transition"
+              :class="setupMode === 'magpie'
+                ? 'bg-white text-slate-950 shadow-xs dark:bg-dark-800 dark:text-white'
+                : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
+              @click="setupMode = 'magpie'"
+            >
+              <AgentBrandIcon icon-key="magpie" size="sm" />
+              <span>{{ t('docs.agentSetup.modeMagpieShort') }}</span>
             </button>
           </div>
         </div>
@@ -1017,6 +1042,118 @@
               </div>
             </li>
           </ol>
+        </div>
+
+        <!-- Mode C: Magpie 1-Click Panel for this Agent -->
+        <div v-else-if="setupMode === 'magpie'" data-testid="agent-magpie-panel" class="max-w-3xl space-y-6">
+          <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-dark-700 dark:bg-dark-900/75">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2.5">
+                  <AgentBrandIcon icon-key="magpie" size="sm" />
+                  <h3 class="text-[18px] font-semibold text-slate-950 dark:text-slate-50">
+                    {{ t('docs.agentSetup.magpieDetailTitle', { agent: activeAgent.name }) }}
+                  </h3>
+                </div>
+                <p class="mt-1.5 text-[14.5px] leading-6 text-slate-600 dark:text-slate-300">
+                  {{ t('docs.agentSetup.magpieDetailDesc', { siteName, agent: activeAgent.name }) }}
+                </p>
+              </div>
+            </div>
+
+            <div class="mt-5 flex flex-wrap items-center gap-3">
+              <a
+                v-if="hasLiveKey && magpieLinks.appUrl"
+                :href="magpieLinks.appUrl"
+                data-testid="agent-direct-magpie-import"
+                class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:opacity-90"
+                @click="onMagpieDeeplinkClick(magpieLinks.appUrl)"
+              >
+                <AgentBrandIcon icon-key="magpie" size="sm" />
+                <span>{{ t('connectHub.magpie.importBtn') }}</span>
+              </a>
+              <template v-else>
+                <button
+                  type="button"
+                  data-testid="agent-direct-magpie-fill-key"
+                  class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[14px] font-medium text-inverted shadow-xs transition hover:opacity-90"
+                  @click="requestFillKey"
+                >
+                  <Icon name="key" size="xs" />
+                  <span>{{ t('docs.agentSetup.magpieNeedKeyBtn') }}</span>
+                </button>
+                <a
+                  v-if="magpieLinksNoKey.appUrl"
+                  :href="magpieLinksNoKey.appUrl"
+                  data-testid="agent-direct-magpie-nokey"
+                  class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  @click="onMagpieDeeplinkClick(magpieLinksNoKey.appUrl)"
+                >
+                  <span>{{ t('connectHub.magpie.importWithoutKeyBtn') }}</span>
+                </a>
+              </template>
+              <a
+                :href="MAGPIE_DOWNLOAD_URL"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-[13.5px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+              >
+                <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
+                <Icon name="externalLink" size="xs" />
+              </a>
+            </div>
+
+            <div
+              v-if="magpieFallbackDeeplink"
+              data-testid="docs-magpie-fallback"
+              class="mt-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/8 p-3.5 text-xs text-slate-700 dark:text-slate-200"
+            >
+              <p class="leading-5">{{ t('connectHub.magpie.fallbackHint') }}</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <a
+                  :href="magpieFallbackDeeplink"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100 dark:hover:bg-dark-800"
+                  @click="onMagpieDeeplinkClick(magpieFallbackDeeplink)"
+                >
+                  <span>{{ t('connectHub.magpie.retryOpen') }}</span>
+                </a>
+                <button
+                  type="button"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  @click="copyText('docs-magpie-deeplink', magpieFallbackDeeplink)"
+                >
+                  <Icon :name="copiedId === 'docs-magpie-deeplink' ? 'check' : 'copy'" size="xs" />
+                  <span>{{ copiedId === 'docs-magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}</span>
+                </button>
+                <a
+                  v-if="activeMagpieWebUrl"
+                  :href="activeMagpieWebUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                >
+                  <span>{{ t('connectHub.magpie.openWebImport') }}</span>
+                  <Icon name="externalLink" size="xs" />
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <!-- Launch Command -->
+          <div class="overflow-hidden rounded-2xl border border-slate-200 bg-[#f8f9fb] dark:border-dark-700 dark:bg-dark-900">
+            <div class="flex items-center justify-between border-b border-slate-200 px-4 py-2.5 dark:border-dark-700">
+              <span class="font-mono text-xs text-slate-500">{{ t('docs.agentSetup.launchCommandLabel') }}</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                @click="copyText('magpie-launch', activeAgent.launchCommand)"
+              >
+                <Icon :name="copiedId === 'magpie-launch' ? 'check' : 'copy'" size="xs" />
+                <span>{{ copiedId === 'magpie-launch' ? t('docs.copied') : t('docs.agentSetup.copyCommand') }}</span>
+              </button>
+            </div>
+            <pre class="overflow-x-auto p-4.5 font-mono text-[13.5px] leading-7 text-slate-800 dark:text-slate-200"><code>{{ activeAgent.launchCommand }}</code></pre>
+          </div>
         </div>
 
         <!-- Mode B (SECONDARY): Compact Agent-Specific CC Switch 1-Click Panel (No Duplication with Overview) -->
@@ -1412,18 +1549,30 @@
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
 
-          <a
-            v-if="activeDevice === 'desktop'"
-            data-testid="agent-overview-download-ccs"
-            :href="catalog.ccSwitchUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[15px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
-          >
-            <AgentBrandIcon icon-key="ccswitch" size="sm" />
-            <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-            <Icon name="externalLink" size="xs" />
-          </a>
+          <template v-if="activeDevice === 'desktop'">
+            <a
+              data-testid="agent-overview-download-ccs"
+              :href="catalog.ccSwitchUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[15px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            >
+              <AgentBrandIcon icon-key="ccswitch" size="sm" />
+              <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
+              <Icon name="externalLink" size="xs" />
+            </a>
+            <a
+              data-testid="agent-overview-download-magpie"
+              :href="MAGPIE_DOWNLOAD_URL"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-5 text-[15px] font-medium text-slate-800 transition hover:border-slate-300 hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-100 dark:hover:bg-dark-800"
+            >
+              <AgentBrandIcon icon-key="magpie" size="sm" />
+              <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
+              <Icon name="externalLink" size="xs" />
+            </a>
+          </template>
           <router-link
             v-else
             :to="agentLocation('chatbox')"
@@ -1777,6 +1926,109 @@
             @key-flow-settled="flushPendingCcsImport"
           />
 
+          <!-- Direct Magpie 1-Click Desktop Import Card (shares liveApiKey with DocsApiKeyBar above) -->
+          <div
+            data-testid="docs-magpie-card"
+            class="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs dark:border-dark-700 dark:bg-dark-900/80 sm:p-6"
+          >
+            <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <AgentBrandIcon icon-key="magpie" size="sm" />
+                  <h3 class="text-[16px] font-semibold text-slate-950 dark:text-slate-50">
+                    {{ t('docs.agentSetup.magpieOverviewTitle') }}
+                  </h3>
+                  <span
+                    v-if="hasLiveKey"
+                    class="inline-flex items-center rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                  >
+                    {{ t('docs.agentSetup.paramKeyAutoFilled') }}
+                  </span>
+                </div>
+                <p class="mt-1.5 text-[13.5px] leading-6 text-slate-600 dark:text-slate-300">
+                  {{ t('docs.agentSetup.magpieOverviewDesc', { siteName }) }}
+                </p>
+              </div>
+
+              <div class="flex shrink-0 flex-wrap items-center gap-2.5">
+                <a
+                  v-if="hasLiveKey && magpieLinks.appUrl"
+                  :href="magpieLinks.appUrl"
+                  data-testid="docs-magpie-import-link"
+                  class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition hover:opacity-90"
+                  @click="onMagpieDeeplinkClick(magpieLinks.appUrl)"
+                >
+                  <AgentBrandIcon icon-key="magpie" size="sm" />
+                  <span>{{ t('connectHub.magpie.importBtn') }}</span>
+                </a>
+                <template v-else>
+                  <button
+                    type="button"
+                    data-testid="docs-magpie-fill-key"
+                    class="inline-flex h-10 items-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition hover:opacity-90"
+                    @click="isAuthenticated ? openInPageCreateKey() : requestFillKey()"
+                  >
+                    <Icon name="key" size="xs" />
+                    <span>{{ t('docs.agentSetup.magpieNeedKeyBtn') }}</span>
+                  </button>
+                  <a
+                    v-if="magpieLinksNoKey.appUrl"
+                    :href="magpieLinksNoKey.appUrl"
+                    data-testid="docs-magpie-import-nokey"
+                    class="inline-flex h-10 items-center rounded-xl border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                    @click="onMagpieDeeplinkClick(magpieLinksNoKey.appUrl)"
+                  >
+                    {{ t('connectHub.magpie.importWithoutKeyBtn') }}
+                  </a>
+                </template>
+                <router-link
+                  v-if="isAuthenticated"
+                  to="/connect/magpie"
+                  data-testid="docs-magpie-console-link"
+                  class="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-dark-800 dark:hover:text-white"
+                >
+                  <span>{{ t('docs.agentSetup.magpieOpenConsoleLink') }}</span>
+                  <Icon name="arrowRight" size="xs" />
+                </router-link>
+              </div>
+            </div>
+
+            <div
+              v-if="magpieFallbackDeeplink"
+              data-testid="docs-magpie-fallback"
+              class="mt-4 space-y-2.5 rounded-xl border border-primary/25 bg-primary/8 p-3.5 text-xs text-slate-700 dark:text-slate-200"
+            >
+              <p class="leading-5">{{ t('connectHub.magpie.fallbackHint') }}</p>
+              <div class="flex flex-wrap items-center gap-2">
+                <a
+                  :href="magpieFallbackDeeplink"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-900 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100 dark:hover:bg-dark-800"
+                  @click="onMagpieDeeplinkClick(magpieFallbackDeeplink)"
+                >
+                  <span>{{ t('connectHub.magpie.retryOpen') }}</span>
+                </a>
+                <button
+                  type="button"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                  @click="copyText('docs-magpie-deeplink', magpieFallbackDeeplink)"
+                >
+                  <Icon :name="copiedId === 'docs-magpie-deeplink' ? 'check' : 'copy'" size="xs" />
+                  <span>{{ copiedId === 'docs-magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}</span>
+                </button>
+                <a
+                  v-if="activeMagpieWebUrl"
+                  :href="activeMagpieWebUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-200 dark:hover:bg-dark-800"
+                >
+                  <span>{{ t('connectHub.magpie.openWebImport') }}</span>
+                  <Icon name="externalLink" size="xs" />
+                </a>
+              </div>
+            </div>
+          </div>
+
           <!-- Full-Width Live Interactive CC Switch Simulator (Zero Static Screenshots) -->
           <div class="min-w-0">
             <div class="rounded-3xl border border-slate-200/90 bg-gradient-to-b from-slate-50/95 to-slate-100/60 p-4 dark:border-dark-700 dark:from-dark-900/90 dark:to-dark-950/90 sm:p-5">
@@ -2054,6 +2306,11 @@ import {
   type CcSwitchApp,
 } from '@/utils/ccswitchImport'
 import {
+  buildMagpieAppDeeplink,
+  buildMagpieWebFallbackUrl,
+  MAGPIE_DOWNLOAD_URL,
+} from '@/utils/magpieImport'
+import {
   DESKTOP_ONLY_ANCHORS,
   MOBILE_ONLY_ANCHORS,
   detectDefaultDeviceMode,
@@ -2120,7 +2377,48 @@ const selectedOs = ref<AgentShellOs>('unix')
 const osAutoDetected = ref(false)
 const customModel = ref('')
 // Specific agent detail pages always default to manual setup so they never duplicate the overview's CC Switch walkthrough.
-const setupMode = ref<'manual' | 'ccswitch'>('manual')
+const setupMode = ref<'manual' | 'ccswitch' | 'magpie'>('manual')
+const magpieFallbackDeeplink = ref('')
+let magpieFallbackTimer: ReturnType<typeof setTimeout> | null = null
+let removeMagpieFallbackListeners: (() => void) | null = null
+
+function clearMagpieFallbackWatch() {
+  if (magpieFallbackTimer) {
+    clearTimeout(magpieFallbackTimer)
+    magpieFallbackTimer = null
+  }
+  if (removeMagpieFallbackListeners) {
+    removeMagpieFallbackListeners()
+    removeMagpieFallbackListeners = null
+  }
+}
+
+function onMagpieDeeplinkClick(deeplink: string) {
+  if (!deeplink) return
+  magpieFallbackDeeplink.value = ''
+  clearMagpieFallbackWatch()
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  let appOpened = false
+  const onFocusLost = () => {
+    appOpened = true
+    clearMagpieFallbackWatch()
+  }
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') onFocusLost()
+  }
+  window.addEventListener('blur', onFocusLost, { once: true })
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  removeMagpieFallbackListeners = () => {
+    window.removeEventListener('blur', onFocusLost)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
+  magpieFallbackTimer = setTimeout(() => {
+    clearMagpieFallbackWatch()
+    if (!appOpened) {
+      magpieFallbackDeeplink.value = deeplink
+    }
+  }, 1300)
+}
 const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
@@ -2135,6 +2433,33 @@ let copiedTimer: ReturnType<typeof setTimeout> | undefined
 let ccsFeedbackTimer: ReturnType<typeof setTimeout> | undefined
 
 const hasLiveKey = computed(() => liveApiKey.value.trim().length > 0)
+
+const magpieLinks = computed(() => {
+  const input = {
+    providerName: props.siteName,
+    baseUrl: catalog.value.origin,
+    apiKey: hasLiveKey.value ? liveApiKey.value.trim() : undefined,
+    isSubsite: isSubsite.value,
+  }
+  return {
+    appUrl: buildMagpieAppDeeplink(input),
+    webUrl: buildMagpieWebFallbackUrl(input),
+  }
+})
+const magpieLinksNoKey = computed(() => {
+  const input = {
+    providerName: props.siteName,
+    baseUrl: catalog.value.origin,
+    isSubsite: isSubsite.value,
+  }
+  return {
+    appUrl: buildMagpieAppDeeplink(input),
+    webUrl: buildMagpieWebFallbackUrl(input),
+  }
+})
+const activeMagpieWebUrl = computed(() =>
+  hasLiveKey.value ? magpieLinks.value.webUrl : magpieLinksNoKey.value.webUrl,
+)
 
 const maskedKeyForDemo = computed(() => {
   const val = liveApiKey.value.trim()
@@ -2715,6 +3040,8 @@ watch(
     customModel.value = ''
     verifyResult.value = null
     ccsImportFeedback.value = ''
+    magpieFallbackDeeplink.value = ''
+    clearMagpieFallbackWatch()
     setupMode.value = 'manual'
     if (liveModels.value.length > 0 && activeAgent.value) {
       const matched = pickCcSwitchModel(
@@ -2746,6 +3073,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (copiedTimer) clearTimeout(copiedTimer)
   if (ccsFeedbackTimer) clearTimeout(ccsFeedbackTimer)
+  clearMagpieFallbackWatch()
 })
 </script>
 

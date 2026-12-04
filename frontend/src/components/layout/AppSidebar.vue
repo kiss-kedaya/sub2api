@@ -31,40 +31,49 @@
     </template>
 
     <template #default="{ collapsed }">
-      <!-- Back button when viewing a focused Level-2 sub-sidebar (matches tokens-anywhere pattern). -->
-      <button
-        v-if="!collapsed && activeSubPanel"
-        type="button"
-        data-testid="sidebar-subpanel-back"
-        class="sidebar-subpanel-back flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 text-[13px] font-medium text-muted transition-colors hover:bg-elevated/80 hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-        @click="backToMainSidebar"
-      >
-        <UIcon name="i-lucide-arrow-left" class="size-4 shrink-0" aria-hidden="true" />
-        <span class="truncate">{{ t('connectHub.sidebar.backToMain') }}</span>
-      </button>
-
-      <!-- UDashboardSearchButton: opens the UDashboardSearch palette (also Ctrl/⌘ K). -->
+      <!-- Fixed-height top slot (exact h-9 shrink-0) so swapping Search <-> Back never jitters the balance block below. -->
+      <div v-if="!collapsed" class="sidebar-top-slot flex h-9 shrink-0 items-center">
+        <button
+          v-if="activeSubPanel"
+          type="button"
+          data-testid="sidebar-subpanel-back"
+          class="sidebar-subpanel-back flex h-9 w-full items-center gap-2 rounded-xl px-2.5 text-[13px] font-medium text-muted transition-colors hover:bg-elevated/80 hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          @click="backToMainSidebar"
+        >
+          <UIcon name="i-lucide-arrow-left" class="size-4 shrink-0" aria-hidden="true" />
+          <span class="truncate">{{ t('connectHub.sidebar.backToMain') }}</span>
+        </button>
+        <UDashboardSearchButton
+          v-else
+          :collapsed="false"
+          tooltip
+          class="console-search-trigger h-9 w-full bg-transparent ring-default"
+        />
+      </div>
       <UDashboardSearchButton
-        v-if="!activeSubPanel || collapsed"
-        :collapsed="collapsed"
+        v-else
+        collapsed
         tooltip
-        class="console-search-trigger bg-transparent ring-default"
+        class="console-search-trigger shrink-0 bg-transparent ring-default"
       />
 
-      <!-- Compact balance + today-used card & stacked Recharge (3 methods) + Usage links. -->
+      <!-- Fixed compact balance + today-used card (with live sync breathing ring) & Recharge + Usage links. -->
       <div
         v-if="!collapsed && showSidebarBalanceCard"
         data-testid="sidebar-balance-card"
-        class="sidebar-balance-wrap space-y-1.5"
+        class="sidebar-balance-wrap shrink-0 space-y-1.5"
       >
         <div
-          class="sidebar-balance-card overflow-hidden rounded-xl border bg-default transition-colors"
+          class="sidebar-balance-card relative rounded-xl border bg-default transition-colors"
           :class="isActive('/billing') ? 'border-accented' : 'border-default'"
+          :data-sync="balanceSync"
+          :aria-busy="balanceSync === 'loading'"
+          :style="{ '--balance-flash': `${FLASH_CYCLE_MS}ms` }"
         >
           <router-link
             to="/billing"
             data-testid="sidebar-balance-link"
-            class="block px-3 py-2.5 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="block overflow-hidden rounded-[inherit] px-3 py-2.5 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             @click="closeMobile"
           >
             <div class="flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
@@ -242,6 +251,7 @@ import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+import { FLASH_CYCLE_MS, useBalanceSyncIndicator } from '@/composables/useBalanceSyncIndicator'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -295,6 +305,7 @@ const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 const { subsiteAppPending, subsiteAppOwns, refreshSubsiteApplicationAccess } = useSubsiteApplicationAccess()
 const { todayCost, todayCostUserId, refreshTodaySpend } = useTodaySpendSummary()
+const balanceSync = useBalanceSyncIndicator(() => authStore.userSyncState ?? 'fresh')
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
 const sidebarCollapsed = computed({
@@ -1214,6 +1225,67 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   padding-inline: 16px;
   padding-bottom: 12px;
   overflow-y: auto;
+}
+
+/* Balance card live sync breathing ring: mirrors AppHeader's .header-balance indicator. */
+.console-sidebar .sidebar-balance-card {
+  --balance-live: #4ade80;
+}
+
+.dark .console-sidebar .sidebar-balance-card {
+  --balance-live: #9bd4b3;
+}
+
+.console-sidebar .sidebar-balance-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  corner-shape: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.console-sidebar .sidebar-balance-card[data-sync='loading']::after {
+  box-shadow:
+    inset 0 0 0 1px var(--ui-primary),
+    0 0 10px 0 color-mix(in oklab, var(--ui-primary) 50%, transparent);
+  animation: sidebar-balance-flash var(--balance-flash, 700ms) ease-in-out infinite;
+}
+
+.console-sidebar .sidebar-balance-card[data-sync='fresh']::after {
+  box-shadow:
+    inset 0 0 0 1px var(--balance-live),
+    0 0 10px 0 color-mix(in oklab, var(--balance-live) 45%, transparent);
+  animation: sidebar-balance-breathe 3.6s ease-in-out infinite;
+}
+
+@keyframes sidebar-balance-flash {
+  0%,
+  100% {
+    opacity: 0.1;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes sidebar-balance-breathe {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-sidebar .sidebar-balance-card[data-sync='loading']::after,
+  .console-sidebar .sidebar-balance-card[data-sync='fresh']::after {
+    animation: none;
+    opacity: 0.7;
+  }
 }
 
 /* Section headers read as quiet labels, never as links. */
