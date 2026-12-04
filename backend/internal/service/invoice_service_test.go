@@ -121,25 +121,29 @@ func (f *fakeAuthInvalidator) InvalidateAuthCacheByUserID(_ context.Context, use
 func (f *fakeAuthInvalidator) InvalidateAuthCacheByGroupID(_ context.Context, _ int64) {}
 
 type memInvoiceRepo struct {
-	mu            sync.Mutex
-	nextID        int64
-	userBalance   decimal.Decimal
-	userUnsettled decimal.Decimal
-	userIsSubsite bool
-	orders        map[int64]InvoiceEligibleOrder
-	requests      map[int64]*InvoiceRequest
-	activeOrders  map[int64]int64 // payment_order_id -> invoice_request_id
-	webhookEvents map[string]bool
+	mu                sync.Mutex
+	nextID            int64
+	userBalance       decimal.Decimal
+	userUnsettled     decimal.Decimal
+	userIsSubsite     bool
+	orders            map[int64]InvoiceEligibleOrder
+	redeemCodes       map[int64]InvoiceEligibleRedeemCode
+	requests          map[int64]*InvoiceRequest
+	activeOrders      map[int64]int64 // payment_order_id -> invoice_request_id
+	activeRedeemCodes map[int64]int64 // redeem_code_id -> invoice_request_id
+	webhookEvents     map[string]bool
 }
 
 func newMemInvoiceRepo() *memInvoiceRepo {
 	return &memInvoiceRepo{
-		nextID:        1,
-		userBalance:   decimal.NewFromInt(100),
-		orders:        map[int64]InvoiceEligibleOrder{},
-		requests:      map[int64]*InvoiceRequest{},
-		activeOrders:  map[int64]int64{},
-		webhookEvents: map[string]bool{},
+		nextID:            1,
+		userBalance:       decimal.NewFromInt(100),
+		orders:            map[int64]InvoiceEligibleOrder{},
+		redeemCodes:       map[int64]InvoiceEligibleRedeemCode{},
+		requests:          map[int64]*InvoiceRequest{},
+		activeOrders:      map[int64]int64{},
+		activeRedeemCodes: map[int64]int64{},
+		webhookEvents:     map[string]bool{},
 	}
 }
 
@@ -178,6 +182,19 @@ func (m *memInvoiceRepo) GetOrdersForInvoicePreview(_ context.Context, userID in
 	return out, nil
 }
 
+func (m *memInvoiceRepo) GetRedeemCodesForInvoicePreview(_ context.Context, userID int64, redeemCodeIDs []int64) ([]InvoiceEligibleRedeemCode, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []InvoiceEligibleRedeemCode
+	for _, id := range redeemCodeIDs {
+		if rc, ok := m.redeemCodes[id]; ok && rc.HasUsedBy && rc.UserID == userID {
+			rc.ActiveInvoiceID = m.activeRedeemCodes[id]
+			out = append(out, rc)
+		}
+	}
+	return out, nil
+}
+
 func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input CreateInvoiceRequestAtomicInput) (*InvoiceRequest, float64, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -187,7 +204,7 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 	if input.IdempotencyKey != "" {
 		for _, r := range m.requests {
 			if r.UserID == input.UserID && r.IdempotencyKey == input.IdempotencyKey {
-				if !SameInvoiceIdempotencyPayload(r, input.PaymentOrderIDs, input.BuyerName, input.BuyerTaxID, input.Category, input.Seller, input.TaxRate, input.ItemName, input.ItemNameOmitted, input.Specification, input.Unit, input.Remark) {
+				if !SameInvoiceIdempotencyPayloadItems(r, input.PaymentOrderIDs, input.RedeemCodeIDs, input.BuyerName, input.BuyerTaxID, input.Category, input.Seller, input.TaxRate, input.ItemName, input.ItemNameOmitted, input.Specification, input.Unit, input.Remark) {
 					return nil, 0, false, ErrInvoiceIdempConflict
 				}
 				cp := *r
@@ -200,9 +217,59 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 		if m.activeOrders[id] > 0 {
 			return nil, 0, false, ErrInvoiceOrderAlreadyUsed
 		}
-		orders = append(orders, m.orders[id])
+		o, ok := m.orders[id]
+		if !ok {
+			return nil, 0, false, ErrUserNotFound
+		}
+		orders = append(orders, o)
 	}
-	calc, err := ComputeInvoiceFee(orders, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
+
+	rate := RedeemInvoiceBalanceRate{
+		BalancePerCNY: input.RedeemBalancePerCNY,
+		CNYPerBalance: input.RedeemCNYPerBalance,
+	}
+	if !rate.BalancePerCNY.GreaterThan(decimal.Zero) && !rate.CNYPerBalance.GreaterThan(decimal.Zero) {
+		if input.OverrideCNYRate.GreaterThan(decimal.Zero) {
+			rate.BalancePerCNY = input.OverrideCNYRate
+		} else {
+			rate.BalancePerCNY = decimal.NewFromInt(1)
+		}
+	}
+	type memRedeem struct {
+		rc     InvoiceEligibleRedeemCode
+		payCNY decimal.Decimal
+	}
+	redeemRecs := make([]memRedeem, 0, len(input.RedeemCodeIDs))
+	redeemFeeItems := make([]InvoiceEligibleOrder, 0, len(input.RedeemCodeIDs))
+	for _, id := range input.RedeemCodeIDs {
+		if m.activeRedeemCodes[id] > 0 {
+			return nil, 0, false, ErrInvoiceOrderAlreadyUsed
+		}
+		rc, ok := m.redeemCodes[id]
+		if !ok {
+			return nil, 0, false, ErrUserNotFound
+		}
+		rc.ActiveInvoiceID = m.activeRedeemCodes[id]
+		payCNY, vErr := ValidateRedeemCodeForInvoice(input.UserID, rc, rate, true)
+		if vErr != nil {
+			return nil, 0, false, vErr
+		}
+		redeemRecs = append(redeemRecs, memRedeem{rc: rc, payCNY: payCNY})
+		redeemFeeItems = append(redeemFeeItems, InvoiceEligibleOrder{
+			ID:         rc.ID,
+			UserID:     rc.UserID,
+			OutTradeNo: rc.CodeDisplay,
+			OrderType:  payment.OrderTypeBalance,
+			Amount:     rc.Value,
+			PayAmount:  payCNY,
+		})
+	}
+
+	allItems := make([]InvoiceEligibleOrder, 0, len(orders)+len(redeemFeeItems))
+	allItems = append(allItems, orders...)
+	allItems = append(allItems, redeemFeeItems...)
+
+	calc, err := ComputeInvoiceFee(allItems, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -227,7 +294,7 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 		IdempotencyKey:   input.IdempotencyKey,
 		Status:           InvoiceStatusPendingReview,
 		RedFlushStatus:   InvoiceRedFlushNone,
-		OrderCount:       len(orders),
+		OrderCount:       len(allItems),
 		InvoiceAmountCNY: invAmt,
 		UpstreamFeeRate:  upRate,
 		SurchargeFeeRate: surRate,
@@ -249,16 +316,37 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 	linkedOrders := make([]InvoiceRequestOrder, 0, len(orders))
 	for _, o := range orders {
 		m.activeOrders[o.ID] = id
+		payF, _ := o.PayAmount.Round(2).Float64()
+		credF, _ := o.Amount.Round(8).Float64()
 		linkedOrders = append(linkedOrders, InvoiceRequestOrder{
-			InvoiceRequestID: id,
-			PaymentOrderID:   o.ID,
-			UserID:           input.UserID,
-			OrderOutTradeNo:  o.OutTradeNo,
-			OrderType:        o.OrderType,
-			Active:           true,
+			InvoiceRequestID:    id,
+			PaymentOrderID:      o.ID,
+			UserID:              input.UserID,
+			OrderOutTradeNo:     o.OutTradeNo,
+			OrderType:           o.OrderType,
+			OrderPayAmountCNY:   payF,
+			OrderCreditedAmount: credF,
+			Active:              true,
+		})
+	}
+	linkedRedeem := make([]InvoiceRequestRedeemItem, 0, len(redeemRecs))
+	for _, rec := range redeemRecs {
+		m.activeRedeemCodes[rec.rc.ID] = id
+		payF, _ := rec.payCNY.Round(2).Float64()
+		credF, _ := rec.rc.Value.Round(8).Float64()
+		linkedRedeem = append(linkedRedeem, InvoiceRequestRedeemItem{
+			InvoiceRequestID:   id,
+			RedeemCodeID:       rec.rc.ID,
+			UserID:             input.UserID,
+			CodeDisplay:        rec.rc.CodeDisplay,
+			RedeemType:         rec.rc.Type,
+			ItemPayAmountCNY:   payF,
+			ItemCreditedAmount: credF,
+			Active:             true,
 		})
 	}
 	req.Orders = linkedOrders
+	req.RedeemItems = linkedRedeem
 	req.UpdatedAt = time.Now()
 	m.userBalance = m.userBalance.Sub(calc.FeeBalanceAmount)
 	m.requests[id] = req
@@ -333,6 +421,11 @@ func (m *memInvoiceRepo) RejectPendingRequestAtomic(_ context.Context, id, admin
 			delete(m.activeOrders, oid)
 		}
 	}
+	for rcid, rid := range m.activeRedeemCodes {
+		if rid == id {
+			delete(m.activeRedeemCodes, rcid)
+		}
+	}
 	cp := *r
 	return &cp, refund, nil
 }
@@ -386,6 +479,11 @@ func (m *memInvoiceRepo) ApplyUpstreamStateAtomic(_ context.Context, input Apply
 				delete(m.activeOrders, oid)
 			}
 		}
+		for rcid, rid := range m.activeRedeemCodes {
+			if rid == target.ID {
+				delete(m.activeRedeemCodes, rcid)
+			}
+		}
 	}
 	cp := *target
 	return &cp, refund, false, nil
@@ -415,6 +513,26 @@ func (m *memInvoiceRepo) List(_ context.Context, _ InvoiceListParams) (*InvoiceL
 
 func (m *memInvoiceRepo) GetActiveOrderInvoiceMap(_ context.Context, _ int64, _ []int64) (map[int64]OrderInvoiceSummary, error) {
 	return map[int64]OrderInvoiceSummary{}, nil
+}
+
+func (m *memInvoiceRepo) GetActiveRedeemInvoiceMap(_ context.Context, _ int64, redeemCodeIDs []int64) (map[int64]OrderInvoiceSummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[int64]OrderInvoiceSummary)
+	for _, rcid := range redeemCodeIDs {
+		if rid := m.activeRedeemCodes[rcid]; rid > 0 {
+			if req := m.requests[rid]; req != nil {
+				out[rcid] = OrderInvoiceSummary{
+					InvoiceRequestID: req.ID,
+					InvoiceNo:        req.InvoiceNo,
+					Status:           req.Status,
+					RedFlushStatus:   req.RedFlushStatus,
+					Downloadable:     req.Downloadable,
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (m *memInvoiceRepo) HasActiveInvoiceForOrder(_ context.Context, paymentOrderID int64) (bool, error) {
@@ -1487,4 +1605,260 @@ func TestSyncUpstreamWebhook_CrossReplicaLeaseSerializationAndStaleFencing(t *te
 	resolved, err := replicaB.getResolvedConfig(context.Background(), true)
 	require.NoError(t, err)
 	require.Equal(t, "whsec_replica_B", resolved.WebhookSecret, "stale replica A must never overwrite newer replica B secret")
+}
+
+func TestResolveRedeemInvoiceBalanceRatePrecedence(t *testing.T) {
+	credited := decimal.NewFromInt(25)
+
+	// 1. invoiceCfg.CNYToBalanceRate > 0 takes top priority.
+	r1 := ResolveRedeemInvoiceBalanceRate(
+		&InvoiceConfig{CNYToBalanceRate: 0.5},
+		&PaymentConfig{BalanceRechargeMultiplier: 1.0, SubscriptionUSDToCNYRate: 7.2},
+	)
+	require.Equal(t, "50.00", ResolveRedeemItemPayAmountCNY(credited, "", r1).StringFixed(2))
+
+	// 2. BalanceRechargeMultiplier == 1.0 MUST stay 1:1 and MUST NOT fall through to SubscriptionUSDToCNYRate (7.2x).
+	r2 := ResolveRedeemInvoiceBalanceRate(
+		&InvoiceConfig{CNYToBalanceRate: 0},
+		&PaymentConfig{BalanceRechargeMultiplier: 1.0, SubscriptionUSDToCNYRate: 7.2},
+	)
+	require.Equal(t, "25.00", ResolveRedeemItemPayAmountCNY(credited, "", r2).StringFixed(2))
+
+	// 3. BalanceRechargeMultiplier == 2.0 (1 CNY = 2 balance) -> $25 = ¥12.50.
+	r3 := ResolveRedeemInvoiceBalanceRate(
+		&InvoiceConfig{CNYToBalanceRate: 0},
+		&PaymentConfig{BalanceRechargeMultiplier: 2.0, SubscriptionUSDToCNYRate: 7.2},
+	)
+	require.Equal(t, "12.50", ResolveRedeemItemPayAmountCNY(credited, "", r3).StringFixed(2))
+
+	// 4. Only when BalanceRechargeMultiplier <= 0 does SubscriptionUSDToCNYRate apply.
+	r4 := ResolveRedeemInvoiceBalanceRate(
+		&InvoiceConfig{CNYToBalanceRate: 0},
+		&PaymentConfig{BalanceRechargeMultiplier: 0, SubscriptionUSDToCNYRate: 7.2},
+	)
+	require.Equal(t, "180.00", ResolveRedeemItemPayAmountCNY(credited, "", r4).StringFixed(2))
+
+	// 5. Fallback default 1.0 when both are <= 0.
+	r5 := ResolveRedeemInvoiceBalanceRate(nil, nil)
+	require.Equal(t, "25.00", ResolveRedeemItemPayAmountCNY(credited, "", r5).StringFixed(2))
+
+	// 6. Explicit source_ref cny:<amount> overrides conversion.
+	require.Equal(t, "71.50", ResolveRedeemItemPayAmountCNY(credited, "cny:71.50", r2).StringFixed(2))
+	require.Equal(t, "25.00", ResolveRedeemItemPayAmountCNY(credited, "crypto_deposit:1:tron:0xabc:0", r2).StringFixed(2))
+}
+
+func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/options" {
+			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3},"tax_rates":{"default_normal":["EXEMPT"]},"processing_days":"2-3 个工作日"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	settingRepo := newMemInvoiceSettingRepo()
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(200)
+	// Payment order #10 (50 CNY)
+	repo.orders[10] = InvoiceEligibleOrder{
+		ID:          10,
+		UserID:      7,
+		OutTradeNo:  "ord_10",
+		OrderType:   payment.OrderTypeBalance,
+		PaymentType: "alipay",
+		Status:      OrderStatusCompleted,
+		Amount:      decimal.NewFromInt(50),
+		PayAmount:   decimal.NewFromInt(50),
+		Currency:    "CNY",
+	}
+	// Eligible positive balance (#101) & admin_balance (#102)
+	repo.redeemCodes[101] = InvoiceEligibleRedeemCode{
+		ID:          101,
+		UserID:      7,
+		HasUsedBy:   true,
+		CodeDisplay: "REDE****",
+		Type:        RedeemTypeBalance,
+		Value:       decimal.NewFromInt(25),
+		Status:      StatusUsed,
+	}
+	repo.redeemCodes[102] = InvoiceEligibleRedeemCode{
+		ID:          102,
+		UserID:      7,
+		HasUsedBy:   true,
+		CodeDisplay: "ADMN****",
+		Type:        AdjustmentTypeAdminBalance,
+		Value:       decimal.NewFromInt(75),
+		Status:      StatusUsed,
+	}
+	// Ineligible records:
+	repo.redeemCodes[103] = InvoiceEligibleRedeemCode{ID: 103, UserID: 7, HasUsedBy: true, CodeDisplay: "PAYB****", Type: RedeemTypePaymentBalance, Value: decimal.NewFromInt(50), Status: StatusUsed}
+	repo.redeemCodes[104] = InvoiceEligibleRedeemCode{ID: 104, UserID: 7, HasUsedBy: true, CodeDisplay: "NEGA****", Type: AdjustmentTypeAdminBalance, Value: decimal.NewFromInt(-10), Status: StatusUsed}
+	repo.redeemCodes[105] = InvoiceEligibleRedeemCode{ID: 105, UserID: 7, HasUsedBy: true, CodeDisplay: "CONC****", Type: RedeemTypeConcurrency, Value: decimal.NewFromInt(5), Status: StatusUsed}
+	repo.redeemCodes[106] = InvoiceEligibleRedeemCode{ID: 106, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBS****", Type: RedeemTypeSubscription, Value: decimal.NewFromInt(30), Status: StatusUsed}
+	repo.redeemCodes[107] = InvoiceEligibleRedeemCode{ID: 107, UserID: 7, HasUsedBy: true, CodeDisplay: "SUBB****", Type: RedeemTypeBalance, Value: decimal.NewFromInt(30), Status: StatusUsed, HasSubsite: true}
+	repo.redeemCodes[108] = InvoiceEligibleRedeemCode{ID: 108, UserID: 7, HasUsedBy: true, CodeDisplay: "TINY****", Type: RedeemTypeBalance, Value: decimal.RequireFromString("0.001"), Status: StatusUsed}
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
+	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+
+	ctx := context.Background()
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-redeem-inv-key"
+	_, err := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseURL,
+		APIKey:     &apiKey,
+	})
+	require.NoError(t, err)
+	// Configure SubscriptionUSDToCNYRate=7.2 and leave BalanceRechargeMultiplier unset (defaults to 1.0).
+	// Balance redeem records MUST stay 1:1 (never fall through to 7.2x).
+	require.NoError(t, settingRepo.Set(ctx, SettingSubscriptionUSDToCNYRate, "7.2"))
+
+	// Rejects ineligible types/values/subsite/tiny amounts.
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{103}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "eligible")
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{104}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{105}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{106}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{107}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{108}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+
+	// Preview redeem-only (25 + 75 = 100 CNY, 4% fee = 4.00 CNY / 4.00 balance).
+	prev, err := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+		RedeemCodeIDs: []int64{101, 102},
+		Category:      "normal",
+		Seller:        "default",
+		TaxRate:       "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, prev.OrderCount)
+	require.Equal(t, 100.0, prev.InvoiceAmountCNY)
+	require.Equal(t, 4.0, prev.FeeAmountCNY)
+	require.Equal(t, 4.0, prev.FeeBalanceAmount)
+
+	// Submit redeem-only (empty PaymentOrderIDs) -> exact parity with Preview.
+	created, replay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		RedeemCodeIDs:  []int64{101, 102},
+		IdempotencyKey: "redeem-idem-1",
+		BuyerName:      "测试企业",
+		Category:       "normal",
+		Seller:         "default",
+		TaxRate:        "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Equal(t, prev.InvoiceAmountCNY, created.InvoiceAmountCNY)
+	require.Equal(t, prev.FeeBalanceAmount, created.FeeBalanceAmount)
+	require.Len(t, created.RedeemItems, 2)
+
+	// Idempotent conflict when RedeemCodeIDs differ for same key.
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{10},
+		RedeemCodeIDs:   []int64{101},
+		IdempotencyKey:  "redeem-idem-1",
+		BuyerName:       "测试企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.ErrorIs(t, err, ErrInvoiceIdempConflict)
+
+	// Already-invoiced redeem code cannot be selected again.
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{101}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrInvoiceOrderAlreadyUsed)
+
+	// Rejecting releases redeem codes so they can be merged with payment orders!
+	_, err = svc.RejectInvoiceRequest(ctx, 1, created.ID, "重开")
+	require.NoError(t, err)
+
+	mixedPrev, err := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+		PaymentOrderIDs: []int64{10},
+		RedeemCodeIDs:   []int64{101},
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, mixedPrev.OrderCount)
+	require.Equal(t, 75.0, mixedPrev.InvoiceAmountCNY)
+	require.Equal(t, 3.0, mixedPrev.FeeAmountCNY)
+
+	mixedCreated, replay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{10},
+		RedeemCodeIDs:   []int64{101},
+		IdempotencyKey:  "redeem-idem-2",
+		BuyerName:       "测试企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Equal(t, mixedPrev.InvoiceAmountCNY, mixedCreated.InvoiceAmountCNY)
+	require.Len(t, mixedCreated.Orders, 1)
+	require.Len(t, mixedCreated.RedeemItems, 1)
+
+	// History enrichment gates on subsite and strictly limits eligibility to positive balance/admin_balance.
+	subsiteID := int64(99)
+	sampleCodes := []RedeemCode{
+		{ID: 101, Type: RedeemTypeBalance, Value: 25, Status: StatusUsed},
+		{ID: 102, Type: AdjustmentTypeAdminBalance, Value: 75, Status: StatusUsed},
+		{ID: 103, Type: RedeemTypePaymentBalance, Value: 50, Status: StatusUsed},
+		{ID: 104, Type: AdjustmentTypeAdminBalance, Value: -10, Status: StatusUsed},
+		{ID: 107, Type: RedeemTypeBalance, Value: 30, Status: StatusUsed, SubsiteID: &subsiteID},
+	}
+	enriched, err := svc.EnrichRedeemHistoryForUser(ctx, 7, sampleCodes)
+	require.NoError(t, err)
+	require.NotNil(t, enriched[101].Invoice)
+	require.False(t, enriched[101].InvoiceEligible)
+	require.True(t, enriched[102].InvoiceEligible)
+	require.NotNil(t, enriched[102].InvoiceAmountCNY)
+	require.Equal(t, 75.0, *enriched[102].InvoiceAmountCNY)
+	_, has103 := enriched[103]
+	require.False(t, has103)
+	_, has104 := enriched[104]
+	require.False(t, has104)
+	_, has107 := enriched[107]
+	require.False(t, has107)
+
+	// Subsite tenant context returns nil enrichment.
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 99, Status: SubsiteStatusActive})
+	subEnriched, err := svc.EnrichRedeemHistoryForUser(subCtx, 7, sampleCodes)
+	require.NoError(t, err)
+	require.Nil(t, subEnriched)
+
+	// Legacy PAY-* and crypto-* shadow records with type=balance MUST be rejected on PreviewInvoice & SubmitInvoiceRequest.
+	repo.redeemCodes[109] = InvoiceEligibleRedeemCode{
+		ID: 109, UserID: 7, HasUsedBy: true, Code: "PAY-7-1700000000", CodePrefix: "PAY-7-17", CodeDisplay: "PAY-****",
+		Type: RedeemTypeBalance, Value: decimal.NewFromInt(100), Status: StatusUsed,
+	}
+	repo.redeemCodes[110] = InvoiceEligibleRedeemCode{
+		ID: 110, UserID: 7, HasUsedBy: true, Code: "", CodePrefix: "crypto-d", CodeDisplay: "cryp****",
+		Type: RedeemTypeBalance, Value: decimal.NewFromInt(50), Status: StatusUsed,
+	}
+	for _, shadowID := range []int64{109, 110} {
+		_, pErr := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+			RedeemCodeIDs: []int64{shadowID}, Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+		})
+		require.ErrorIs(t, pErr, ErrRedeemTypeUnsupported, "PreviewInvoice must reject shadow redeem code %d", shadowID)
+
+		_, _, sErr := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+			RedeemCodeIDs: []int64{shadowID}, BuyerName: "测试企业", Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+		})
+		require.ErrorIs(t, sErr, ErrRedeemTypeUnsupported, "SubmitInvoiceRequest must reject shadow redeem code %d", shadowID)
+	}
 }

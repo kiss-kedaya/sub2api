@@ -898,5 +898,11 @@ func (s *RedeemService) reduceOrCancelSubscription(ctx context.Context, userID, 
 
 // GetUserHistoryPaginated returns all redemption types for the authenticated user.
 func (s *RedeemService) GetUserHistoryPaginated(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, *pagination.PaginationResult, error) {
-	return s.redeemRepo.ListByUserPaginated(ctx, userID, params, "")
+	return s.GetUserHistoryPaginatedWithType(ctx, userID, params, "")
+}
+
+// GetUserHistoryPaginatedWithType returns paginated redemption history for the authenticated user,
+// optionally filtered by a validated codeType.
+func (s *RedeemService) GetUserHistoryPaginatedWithType(ctx context.Context, userID int64, params pagination.PaginationParams, codeType string) ([]RedeemCode, *pagination.PaginationResult, error) {
+	return s.redeemRepo.ListByUserPaginated(ctx, userID, params, strings.TrimSpace(codeType))
 }

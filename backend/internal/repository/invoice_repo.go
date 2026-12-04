@@ -184,13 +184,99 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 	return out, nil
 }
 
+func formatRedeemCodeDisplay(rawCode, codePrefix string) string {
+	display := (&service.RedeemCode{
+		Code:       rawCode,
+		CodePrefix: codePrefix,
+	}).DisplayCode()
+	if len(display) > 64 {
+		return display[:64]
+	}
+	return display
+}
+
+func (r *invoiceRepository) GetRedeemCodesForInvoicePreview(ctx context.Context, userID int64, redeemCodeIDs []int64) ([]service.InvoiceEligibleRedeemCode, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	sortedIDs := normalizeSortedOrderIDs(redeemCodeIDs)
+	if len(sortedIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT
+			rc.id,
+			rc.used_by,
+			COALESCE(rc.code, ''),
+			COALESCE(rc.code_prefix, ''),
+			COALESCE(rc.type, ''),
+			rc.value::text,
+			COALESCE(rc.status, ''),
+			COALESCE(rc.source_ref, ''),
+			rc.subsite_id,
+			COALESCE(irrc.invoice_request_id, 0)
+		FROM redeem_codes AS rc
+		LEFT JOIN invoice_request_redeem_codes AS irrc
+			ON irrc.redeem_code_id = rc.id AND irrc.active = TRUE
+		WHERE rc.id = ANY($1)
+		  AND rc.used_by = $2
+		ORDER BY rc.id ASC
+	`, pq.Array(sortedIDs), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.InvoiceEligibleRedeemCode, 0, len(sortedIDs))
+	for rows.Next() {
+		var (
+			item       service.InvoiceEligibleRedeemCode
+			usedBy     sql.NullInt64
+			rawCode    string
+			codePrefix string
+			valStr     string
+			subsiteID  sql.NullInt64
+		)
+		if scanErr := rows.Scan(
+			&item.ID,
+			&usedBy,
+			&rawCode,
+			&codePrefix,
+			&item.Type,
+			&valStr,
+			&item.Status,
+			&item.SourceRef,
+			&subsiteID,
+			&item.ActiveInvoiceID,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		item.HasUsedBy = usedBy.Valid
+		if usedBy.Valid {
+			item.UserID = usedBy.Int64
+		}
+		item.Code = rawCode
+		item.CodePrefix = codePrefix
+		item.CodeDisplay = formatRedeemCodeDisplay(rawCode, codePrefix)
+		item.Value = parseInvoiceDecimal(valStr)
+		item.HasSubsite = subsiteID.Valid && subsiteID.Int64 > 0
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, input service.CreateInvoiceRequestAtomicInput) (*service.InvoiceRequest, float64, bool, error) {
 	if r == nil || r.db == nil {
 		return nil, 0, false, service.ErrServiceUnavailable
 	}
 	sortedIDs := normalizeSortedOrderIDs(input.PaymentOrderIDs)
-	if len(sortedIDs) == 0 || len(sortedIDs) > service.MaxOrdersPerInvoiceRequest {
-		return nil, 0, false, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders")
+	sortedRedeemIDs := normalizeSortedOrderIDs(input.RedeemCodeIDs)
+	totalSelected := len(sortedIDs) + len(sortedRedeemIDs)
+	if totalSelected == 0 || totalSelected > service.MaxOrdersPerInvoiceRequest {
+		return nil, 0, false, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders or recharge records")
 	}
 
 	tx, err := r.db.BeginTx(ctx, nil)
@@ -233,7 +319,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			return nil, 0, false, idempErr
 		}
 		if existing != nil {
-			if !sameInvoiceIdempotencyPayload(existing, sortedIDs, input) {
+			if !sameInvoiceIdempotencyPayload(existing, sortedIDs, sortedRedeemIDs, input) {
 				return nil, 0, false, service.ErrInvoiceIdempConflict
 			}
 			return existing, 0, true, nil
@@ -241,69 +327,71 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 	}
 
 	// Lock 2: payment_orders in ascending ID order FOR UPDATE (deadlock-free across overlapping concurrent requests).
-	orderRows, err := tx.QueryContext(ctx, `
-		SELECT
-			id,
-			user_id,
-			COALESCE(out_trade_no, ''),
-			COALESCE(order_type, 'balance'),
-			COALESCE(payment_type, ''),
-			COALESCE(provider_key, ''),
-			COALESCE(status, ''),
-			amount::text,
-			pay_amount::text,
-			COALESCE(refund_amount, 0)::text,
-			provider_snapshot,
-			subsite_id
-		FROM payment_orders
-		WHERE id = ANY($1)
-		ORDER BY id ASC
-		FOR UPDATE
-	`, pq.Array(sortedIDs))
-	if err != nil {
-		return nil, 0, false, err
-	}
 	orders := make([]service.InvoiceEligibleOrder, 0, len(sortedIDs))
-	for orderRows.Next() {
-		var (
-			o              service.InvoiceEligibleOrder
-			amtStr, payStr string
-			refundStr      string
-			snapshotRaw    []byte
-			oSubsite       sql.NullInt64
-		)
-		if scanErr := orderRows.Scan(
-			&o.ID,
-			&o.UserID,
-			&o.OutTradeNo,
-			&o.OrderType,
-			&o.PaymentType,
-			&o.ProviderKey,
-			&o.Status,
-			&amtStr,
-			&payStr,
-			&refundStr,
-			&snapshotRaw,
-			&oSubsite,
-		); scanErr != nil {
-			_ = orderRows.Close()
-			return nil, 0, false, scanErr
+	if len(sortedIDs) > 0 {
+		orderRows, qErr := tx.QueryContext(ctx, `
+			SELECT
+				id,
+				user_id,
+				COALESCE(out_trade_no, ''),
+				COALESCE(order_type, 'balance'),
+				COALESCE(payment_type, ''),
+				COALESCE(provider_key, ''),
+				COALESCE(status, ''),
+				amount::text,
+				pay_amount::text,
+				COALESCE(refund_amount, 0)::text,
+				provider_snapshot,
+				subsite_id
+			FROM payment_orders
+			WHERE id = ANY($1)
+			ORDER BY id ASC
+			FOR UPDATE
+		`, pq.Array(sortedIDs))
+		if qErr != nil {
+			return nil, 0, false, qErr
 		}
-		o.Amount = parseInvoiceDecimal(amtStr)
-		o.PayAmount = parseInvoiceDecimal(payStr)
-		o.RefundAmount = parseInvoiceDecimal(refundStr)
-		o.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
-		o.HasSubsite = oSubsite.Valid && oSubsite.Int64 > 0
-		orders = append(orders, o)
-	}
-	if rErr := orderRows.Err(); rErr != nil {
+		for orderRows.Next() {
+			var (
+				o              service.InvoiceEligibleOrder
+				amtStr, payStr string
+				refundStr      string
+				snapshotRaw    []byte
+				oSubsite       sql.NullInt64
+			)
+			if scanErr := orderRows.Scan(
+				&o.ID,
+				&o.UserID,
+				&o.OutTradeNo,
+				&o.OrderType,
+				&o.PaymentType,
+				&o.ProviderKey,
+				&o.Status,
+				&amtStr,
+				&payStr,
+				&refundStr,
+				&snapshotRaw,
+				&oSubsite,
+			); scanErr != nil {
+				_ = orderRows.Close()
+				return nil, 0, false, scanErr
+			}
+			o.Amount = parseInvoiceDecimal(amtStr)
+			o.PayAmount = parseInvoiceDecimal(payStr)
+			o.RefundAmount = parseInvoiceDecimal(refundStr)
+			o.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
+			o.HasSubsite = oSubsite.Valid && oSubsite.Int64 > 0
+			orders = append(orders, o)
+		}
+		if rErr := orderRows.Err(); rErr != nil {
+			_ = orderRows.Close()
+			return nil, 0, false, rErr
+		}
 		_ = orderRows.Close()
-		return nil, 0, false, rErr
-	}
-	_ = orderRows.Close()
 
-	if len(orders) != len(sortedIDs) {
-		return nil, 0, false, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected orders do not exist")
+		if len(orders) != len(sortedIDs) {
+			return nil, 0, false, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected orders do not exist")
+		}
 	}
 
 	minOneCent := decimal.RequireFromString("0.01")
@@ -331,7 +419,115 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		}
 	}
 
-	calc, err := service.ComputeInvoiceFee(orders, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
+	// Lock 3: redeem_codes in ascending ID order FOR UPDATE (deadlock-free locking order: users -> payment_orders -> redeem_codes).
+	type validatedRedeemRecord struct {
+		rc     service.InvoiceEligibleRedeemCode
+		payCNY decimal.Decimal
+	}
+	redeemRecords := make([]validatedRedeemRecord, 0, len(sortedRedeemIDs))
+	redeemFeeItems := make([]service.InvoiceEligibleOrder, 0, len(sortedRedeemIDs))
+	if len(sortedRedeemIDs) > 0 {
+		redeemRows, qErr := tx.QueryContext(ctx, `
+			SELECT
+				id,
+				used_by,
+				COALESCE(code, ''),
+				COALESCE(code_prefix, ''),
+				COALESCE(type, ''),
+				value::text,
+				COALESCE(status, ''),
+				COALESCE(source_ref, ''),
+				subsite_id
+			FROM redeem_codes
+			WHERE id = ANY($1)
+			ORDER BY id ASC
+			FOR UPDATE
+		`, pq.Array(sortedRedeemIDs))
+		if qErr != nil {
+			return nil, 0, false, qErr
+		}
+		lockedRedeemCodes := make([]service.InvoiceEligibleRedeemCode, 0, len(sortedRedeemIDs))
+		for redeemRows.Next() {
+			var (
+				rc         service.InvoiceEligibleRedeemCode
+				usedBy     sql.NullInt64
+				rawCode    string
+				codePrefix string
+				valStr     string
+				rSubsite   sql.NullInt64
+			)
+			if scanErr := redeemRows.Scan(
+				&rc.ID,
+				&usedBy,
+				&rawCode,
+				&codePrefix,
+				&rc.Type,
+				&valStr,
+				&rc.Status,
+				&rc.SourceRef,
+				&rSubsite,
+			); scanErr != nil {
+				_ = redeemRows.Close()
+				return nil, 0, false, scanErr
+			}
+			rc.HasUsedBy = usedBy.Valid
+			if usedBy.Valid {
+				rc.UserID = usedBy.Int64
+			}
+			rc.Code = rawCode
+			rc.CodePrefix = codePrefix
+			rc.CodeDisplay = formatRedeemCodeDisplay(rawCode, codePrefix)
+			rc.Value = parseInvoiceDecimal(valStr)
+			rc.HasSubsite = rSubsite.Valid && rSubsite.Int64 > 0
+			lockedRedeemCodes = append(lockedRedeemCodes, rc)
+		}
+		if rErr := redeemRows.Err(); rErr != nil {
+			_ = redeemRows.Close()
+			return nil, 0, false, rErr
+		}
+		_ = redeemRows.Close()
+
+		if len(lockedRedeemCodes) != len(sortedRedeemIDs) {
+			return nil, 0, false, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected recharge records do not exist")
+		}
+
+		rate := service.RedeemInvoiceBalanceRate{
+			BalancePerCNY: input.RedeemBalancePerCNY,
+			CNYPerBalance: input.RedeemCNYPerBalance,
+		}
+		if !rate.BalancePerCNY.GreaterThan(decimal.Zero) && !rate.CNYPerBalance.GreaterThan(decimal.Zero) {
+			if input.OverrideCNYRate.GreaterThan(decimal.Zero) {
+				rate.BalancePerCNY = input.OverrideCNYRate
+			} else {
+				rate.BalancePerCNY = decimal.NewFromInt(1)
+			}
+		}
+
+		for _, rc := range lockedRedeemCodes {
+			payCNY, vErr := service.ValidateRedeemCodeForInvoice(input.UserID, rc, rate, true)
+			if vErr != nil {
+				return nil, 0, false, vErr
+			}
+			redeemRecords = append(redeemRecords, validatedRedeemRecord{
+				rc:     rc,
+				payCNY: payCNY,
+			})
+			redeemFeeItems = append(redeemFeeItems, service.InvoiceEligibleOrder{
+				ID:         rc.ID,
+				UserID:     rc.UserID,
+				OutTradeNo: rc.CodeDisplay,
+				OrderType:  payment.OrderTypeBalance,
+				Amount:     rc.Value,
+				PayAmount:  payCNY,
+			})
+		}
+	}
+
+	allFeeItems := make([]service.InvoiceEligibleOrder, 0, len(orders)+len(redeemFeeItems))
+	allFeeItems = append(allFeeItems, orders...)
+	allFeeItems = append(allFeeItems, redeemFeeItems...)
+
+	calc, err := service.ComputeInvoiceFee(allFeeItems, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -470,6 +666,52 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		})
 	}
 
+	linkedRedeemItems := make([]service.InvoiceRequestRedeemItem, 0, len(redeemRecords))
+	for _, rec := range redeemRecords {
+		var (
+			linkID     int64
+			linkCAt    time.Time
+			payRounded = rec.payCNY.Round(2)
+			credRound  = rec.rc.Value.Round(8)
+		)
+		linkErr := tx.QueryRowContext(ctx, `
+			INSERT INTO invoice_request_redeem_codes (
+				invoice_request_id, redeem_code_id, user_id,
+				code_display, redeem_type, item_pay_amount_cny, item_credited_amount,
+				active, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, NOW())
+			RETURNING id, created_at
+		`,
+			reqID,
+			rec.rc.ID,
+			input.UserID,
+			rec.rc.CodeDisplay,
+			rec.rc.Type,
+			payRounded.StringFixed(2),
+			credRound.StringFixed(8),
+		).Scan(&linkID, &linkCAt)
+		if linkErr != nil {
+			if isInvoiceUniqueViolation(linkErr, "uq_invoice_request_redeem_codes_active") {
+				return nil, 0, false, service.ErrInvoiceOrderAlreadyUsed
+			}
+			return nil, 0, false, linkErr
+		}
+		payF, _ := payRounded.Float64()
+		credF, _ := credRound.Float64()
+		linkedRedeemItems = append(linkedRedeemItems, service.InvoiceRequestRedeemItem{
+			ID:                 linkID,
+			InvoiceRequestID:   reqID,
+			RedeemCodeID:       rec.rc.ID,
+			UserID:             input.UserID,
+			CodeDisplay:        rec.rc.CodeDisplay,
+			RedeemType:         rec.rc.Type,
+			ItemPayAmountCNY:   payF,
+			ItemCreditedAmount: credF,
+			Active:             true,
+			CreatedAt:          linkCAt,
+		})
+	}
+
 	var balanceDelta float64
 	if feeDeducted {
 		if _, err := tx.ExecContext(ctx, `
@@ -535,6 +777,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		Unit:                input.Unit,
 		Remark:              input.Remark,
 		Orders:              linkedOrders,
+		RedeemItems:         linkedRedeemItems,
 		CreatedAt:           createdAt,
 		UpdatedAt:           updatedAt,
 	}, balanceDelta, false, nil
@@ -589,10 +832,11 @@ func insertInvoiceBalanceLedgerRowTx(
 	return nil
 }
 
-func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedIDs []int64, input service.CreateInvoiceRequestAtomicInput) bool {
-	return service.SameInvoiceIdempotencyPayload(
+func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedOrderIDs, sortedRedeemIDs []int64, input service.CreateInvoiceRequestAtomicInput) bool {
+	return service.SameInvoiceIdempotencyPayloadItems(
 		existing,
-		sortedIDs,
+		sortedOrderIDs,
+		sortedRedeemIDs,
 		input.BuyerName,
 		input.BuyerTaxID,
 		input.Category,
@@ -739,6 +983,78 @@ func loadInvoiceOrdersByRequestIDs(ctx context.Context, q subsiteSQLQuerier, req
 	return out, nil
 }
 
+func loadInvoiceRedeemItemsByRequestIDs(ctx context.Context, q subsiteSQLQuerier, reqIDs []int64) (map[int64][]service.InvoiceRequestRedeemItem, error) {
+	out := make(map[int64][]service.InvoiceRequestRedeemItem, len(reqIDs))
+	if len(reqIDs) == 0 {
+		return out, nil
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT
+			id, invoice_request_id, redeem_code_id, user_id,
+			code_display, redeem_type, item_pay_amount_cny::text, item_credited_amount::text,
+			active, created_at
+		FROM invoice_request_redeem_codes
+		WHERE invoice_request_id = ANY($1)
+		ORDER BY redeem_code_id ASC
+	`, pq.Array(reqIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			item    service.InvoiceRequestRedeemItem
+			payStr  string
+			credStr string
+		)
+		if scanErr := rows.Scan(
+			&item.ID, &item.InvoiceRequestID, &item.RedeemCodeID, &item.UserID,
+			&item.CodeDisplay, &item.RedeemType, &payStr, &credStr,
+			&item.Active, &item.CreatedAt,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		item.ItemPayAmountCNY, _ = parseInvoiceDecimal(payStr).Float64()
+		item.ItemCreditedAmount, _ = parseInvoiceDecimal(credStr).Float64()
+		out[item.InvoiceRequestID] = append(out[item.InvoiceRequestID], item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func populateInvoiceRequestItems(ctx context.Context, q subsiteSQLQuerier, items []*service.InvoiceRequest) error {
+	if len(items) == 0 {
+		return nil
+	}
+	reqIDs := make([]int64, 0, len(items))
+	for _, it := range items {
+		if it != nil && it.ID > 0 {
+			reqIDs = append(reqIDs, it.ID)
+		}
+	}
+	if len(reqIDs) == 0 {
+		return nil
+	}
+	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, q, reqIDs)
+	if err != nil {
+		return err
+	}
+	redeemMap, err := loadInvoiceRedeemItemsByRequestIDs(ctx, q, reqIDs)
+	if err != nil {
+		return err
+	}
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		it.Orders = ordersMap[it.ID]
+		it.RedeemItems = redeemMap[it.ID]
+	}
+	return nil
+}
+
 func loadInvoiceRequestByIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, userID int64, key string) (*service.InvoiceRequest, error) {
 	row := tx.QueryRowContext(ctx, `
 		SELECT `+invoiceRequestSelectColumns+`
@@ -749,11 +1065,9 @@ func loadInvoiceRequestByIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, userI
 	if err != nil {
 		return nil, err
 	}
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, tx, []int64{req.ID})
-	if err != nil {
+	if err := populateInvoiceRequestItems(ctx, tx, []*service.InvoiceRequest{req}); err != nil {
 		return nil, err
 	}
-	req.Orders = ordersMap[req.ID]
 	return req, nil
 }
 
@@ -895,11 +1209,9 @@ func (r *invoiceRepository) GetByUserAndIdempotencyKey(ctx context.Context, user
 	if err != nil {
 		return nil, err
 	}
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, r.db, []int64{req.ID})
-	if err != nil {
+	if err := populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req}); err != nil {
 		return nil, err
 	}
-	req.Orders = ordersMap[req.ID]
 	return req, nil
 }
 
@@ -954,12 +1266,10 @@ func claimForApproveSubmitWithTx(ctx context.Context, tx *sql.Tx, id, adminID in
 	if err != nil {
 		return nil, false, err
 	}
-	// Load linked orders inside the same transaction so any read failure rolls back SUBMITTING cleanly.
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, tx, []int64{req.ID})
-	if err != nil {
+	// Load linked orders & redeem items inside the same transaction so any read failure rolls back SUBMITTING cleanly.
+	if err := populateInvoiceRequestItems(ctx, tx, []*service.InvoiceRequest{req}); err != nil {
 		return nil, false, err
 	}
-	req.Orders = ordersMap[req.ID]
 	return req, fromUnknown, nil
 }
 
@@ -981,8 +1291,7 @@ func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	ordersMap, _ := loadInvoiceOrdersByRequestIDs(ctx, r.db, []int64{req.ID})
-	req.Orders = ordersMap[req.ID]
+	_ = populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req})
 	return req, nil
 }
 
@@ -1016,8 +1325,7 @@ func (r *invoiceRepository) MarkSubmittingUnknown(ctx context.Context, id int64,
 	if err != nil {
 		return nil, err
 	}
-	ordersMap, _ := loadInvoiceOrdersByRequestIDs(ctx, r.db, []int64{req.ID})
-	req.Orders = ordersMap[req.ID]
+	_ = populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req})
 	return req, nil
 }
 
@@ -1108,6 +1416,13 @@ func (r *invoiceRepository) RejectPendingRequestAtomic(ctx context.Context, id, 
 	`, id); err != nil {
 		return nil, 0, err
 	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE invoice_request_redeem_codes
+		SET active = FALSE
+		WHERE invoice_request_id = $1 AND active = TRUE
+	`, id); err != nil {
+		return nil, 0, err
+	}
 
 	if shouldRefund {
 		res, err := tx.ExecContext(ctx, `
@@ -1134,11 +1449,9 @@ func (r *invoiceRepository) RejectPendingRequestAtomic(ctx context.Context, id, 
 		}
 	}
 
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, tx, []int64{updated.ID})
-	if err != nil {
+	if err := populateInvoiceRequestItems(ctx, tx, []*service.InvoiceRequest{updated}); err != nil {
 		return nil, 0, err
 	}
-	updated.Orders = ordersMap[updated.ID]
 
 	if err := tx.Commit(); err != nil {
 		return nil, 0, err
@@ -1369,6 +1682,13 @@ func (r *invoiceRepository) ApplyUpstreamStateAtomic(ctx context.Context, input 
 		`, current.ID); err != nil {
 			return nil, 0, false, err
 		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE invoice_request_redeem_codes
+			SET active = FALSE
+			WHERE invoice_request_id = $1 AND active = TRUE
+		`, current.ID); err != nil {
+			return nil, 0, false, err
+		}
 	}
 
 	var refundDelta float64
@@ -1397,11 +1717,9 @@ func (r *invoiceRepository) ApplyUpstreamStateAtomic(ctx context.Context, input 
 		}
 	}
 
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, tx, []int64{updated.ID})
-	if err != nil {
+	if err := populateInvoiceRequestItems(ctx, tx, []*service.InvoiceRequest{updated}); err != nil {
 		return nil, 0, false, err
 	}
-	updated.Orders = ordersMap[updated.ID]
 
 	if err := tx.Commit(); err != nil {
 		return nil, 0, false, err
@@ -1466,11 +1784,9 @@ func (r *invoiceRepository) GetByID(ctx context.Context, id int64) (*service.Inv
 	if err != nil {
 		return nil, err
 	}
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, r.db, []int64{req.ID})
-	if err != nil {
+	if err := populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req}); err != nil {
 		return nil, err
 	}
-	req.Orders = ordersMap[req.ID]
 	return req, nil
 }
 
@@ -1489,11 +1805,9 @@ func (r *invoiceRepository) GetByUserAndID(ctx context.Context, userID, id int64
 	if err != nil {
 		return nil, err
 	}
-	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, r.db, []int64{req.ID})
-	if err != nil {
+	if err := populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req}); err != nil {
 		return nil, err
 	}
-	req.Orders = ordersMap[req.ID]
 	return req, nil
 }
 
@@ -1584,8 +1898,13 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 	if err != nil {
 		return nil, err
 	}
+	redeemMap, err := loadInvoiceRedeemItemsByRequestIDs(ctx, r.db, reqIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range items {
 		items[i].Orders = ordersMap[items[i].ID]
+		items[i].RedeemItems = redeemMap[items[i].ID]
 	}
 
 	return &service.InvoiceListResult{
@@ -1635,6 +1954,57 @@ func (r *invoiceRepository) GetActiveOrderInvoiceMap(ctx context.Context, userID
 			return nil, scanErr
 		}
 		out[orderID] = summary
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *invoiceRepository) GetActiveRedeemInvoiceMap(ctx context.Context, userID int64, redeemCodeIDs []int64) (map[int64]service.OrderInvoiceSummary, error) {
+	out := make(map[int64]service.OrderInvoiceSummary)
+	if r == nil || r.db == nil || len(redeemCodeIDs) == 0 {
+		return out, nil
+	}
+	sortedIDs := normalizeSortedOrderIDs(redeemCodeIDs)
+	if len(sortedIDs) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT
+			irrc.redeem_code_id,
+			ir.id,
+			ir.invoice_no,
+			ir.status,
+			ir.red_flush_status,
+			ir.downloadable
+		FROM invoice_request_redeem_codes AS irrc
+		JOIN invoice_requests AS ir ON ir.id = irrc.invoice_request_id
+		WHERE irrc.user_id = $1
+		  AND irrc.redeem_code_id = ANY($2)
+		  AND irrc.active = TRUE
+	`, userID, pq.Array(sortedIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var (
+			redeemID int64
+			summary  service.OrderInvoiceSummary
+		)
+		if scanErr := rows.Scan(
+			&redeemID,
+			&summary.InvoiceRequestID,
+			&summary.InvoiceNo,
+			&summary.Status,
+			&summary.RedFlushStatus,
+			&summary.Downloadable,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		out[redeemID] = summary
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

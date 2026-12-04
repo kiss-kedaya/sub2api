@@ -30,7 +30,7 @@ const NUXT_UI_SCOPE: Array<{ path: string; components: string[] }> = [
 
 const BATCH2_SCOPE: Array<{ path: string; components: string[] }> = [
   { path: 'src/views/user/AffiliateView.vue', components: ['<UButton', '<UInput', '<UBadge', '<UAlert'] },
-  { path: 'src/views/user/UserOrdersView.vue', components: ['<UButton', '<UTextarea', '<UFormField', '<UBadge'] },
+  { path: 'src/views/user/BillingView.vue', components: ['<UButton', '<UTextarea', '<UFormField', '<UBadge', '<UCheckbox'] },
   { path: 'src/views/user/PaymentView.vue', components: ['<UButton'] },
   { path: 'src/views/user/DepositView.vue', components: ['<UButton', '<UBadge'] },
   { path: 'src/views/user/AvailableChannelsView.vue', components: ['<UButton', '<UInput', '<UBadge'] },

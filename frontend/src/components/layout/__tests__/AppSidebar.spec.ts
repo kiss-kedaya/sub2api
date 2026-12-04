@@ -529,22 +529,52 @@ describe('AppSidebar secondary subsite application entry', () => {
     wrapper.unmount()
   })
 
-  it('switches into focused Level-2 billing sub-sidebar on billing routes and returns to Level-1 via back button', async () => {
-    const { wrapper } = mountSidebar()
+  it('switches into focused Level-2 billing sub-sidebar on quick-recharge click without popover and returns to Level-1 via back button', async () => {
+    // R3: No UDropdownMenu popover wraps sidebar-quick-recharge; smooth CSS keyframe animation wraps L1<->L2 swap
+    expect(componentSource).not.toMatch(/<UDropdownMenu[\s\S]{0,400}sidebar-quick-recharge/)
+    expect(componentSource).toContain('sidebar-subpanel-enter')
+    expect(componentSource).toContain('@keyframes sidebar-subpanel-in')
+    expect(componentSource).toContain('@media (prefers-reduced-motion: reduce)')
+
+    const { wrapper, router } = mountSidebar('/dashboard')
+    await router.isReady()
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
 
-    // Navigating to /billing activates the focused Level-2 billing sub-sidebar with all recharge methods
-    const balanceLink = wrapper.get('[data-testid="sidebar-balance-link"]')
-    await balanceLink.trigger('click')
+    // L1: quick-recharge is a button with trailing chevron, no popover/aria-haspopup
+    const l1Recharge = wrapper.get('[data-testid="sidebar-quick-recharge"]')
+    expect(l1Recharge.element.tagName.toLowerCase()).toBe('button')
+    expect(l1Recharge.attributes('aria-haspopup')).toBeUndefined()
+    expect(l1Recharge.find('.size-3\\.5').exists()).toBe(true)
+
+    // Clicking quick-recharge switches directly into L2 'billing' + /billing
+    await l1Recharge.trigger('click')
     await flushPromises()
 
+    expect(router.currentRoute.value.path).toBe('/billing')
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
+
+    // L2 'billing': quick-recharge hides trailing chevron and links directly to recharge path
+    const l2Recharge = wrapper.get('[data-testid="sidebar-quick-recharge"]')
+    expect(l2Recharge.element.tagName.toLowerCase()).toBe('a')
+    expect(l2Recharge.attributes('href')).toBe('/purchase')
+    expect(l2Recharge.find('.size-3\\.5').exists()).toBe(false)
+
+    // L2 'billing': single settings section with /profile, /billing, /security and NO /orders or duplicate recharge entries
     const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/profile"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/security"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(false)
+    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(false)
+    expect(subMenu.find('[data-to="/orders"]').exists()).toBe(false)
     expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
+
+    // /orders still activates L2 'billing' and highlights /billing without any duplicate /orders entry
+    await router.push('/orders')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-to="/billing"]').attributes('data-active')).toBe('true')
 
     // Clicking Back restores the Level-1 main sidebar immediately
     await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
@@ -718,6 +748,7 @@ describe('AppSidebar two-level focused admin navigation', () => {
     expect(subMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/orders"]').exists()).toBe(false)
     expect(subMenu.find('[data-to="/tickets"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/profile"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/security"]').exists()).toBe(true)

@@ -35,9 +35,10 @@
       <div v-if="!collapsed" class="sidebar-top-slot flex h-9 shrink-0 items-center">
         <button
           v-if="activeSubPanel"
+          key="back"
           type="button"
           data-testid="sidebar-subpanel-back"
-          class="sidebar-subpanel-back flex h-9 w-full items-center gap-2 rounded-xl border border-transparent px-2.5 text-[13px] font-medium text-muted transition-colors hover:border-default/70 hover:bg-elevated/80 hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="sidebar-subpanel-enter sidebar-subpanel-back flex h-9 w-full items-center gap-2 rounded-xl border border-transparent px-2.5 text-[13px] font-medium text-muted transition-colors hover:border-default/70 hover:bg-elevated/80 hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           @click="backToMainSidebar"
         >
           <UIcon name="i-lucide-arrow-left" class="size-4 shrink-0" aria-hidden="true" />
@@ -50,12 +51,13 @@
             {{ activeAdminSubPanelTitle }}
           </span>
         </button>
-        <UDashboardSearchButton
-          v-else
-          :collapsed="false"
-          tooltip
-          class="console-search-trigger h-9 w-full bg-transparent ring-default"
-        />
+        <div v-else key="search" class="sidebar-subpanel-enter w-full">
+          <UDashboardSearchButton
+            :collapsed="false"
+            tooltip
+            class="console-search-trigger h-9 w-full bg-transparent ring-default"
+          />
+        </div>
       </div>
       <UDashboardSearchButton
         v-else
@@ -110,45 +112,39 @@
           </router-link>
         </div>
 
-        <!-- Quick actions under balance: Recharge (3-method picker) + Usage -->
+        <!-- Quick actions under balance: Recharge (L1 -> Billing L2 + /billing; L2 -> direct recharge path) + Usage -->
         <div class="space-y-0.5">
-          <UDropdownMenu
-            v-if="sidebarRechargeMethods.length > 1"
-            :items="sidebarRechargeMenuItems"
-            :content="{ side: 'right', align: 'start', sideOffset: 8 }"
-            :ui="{ content: 'w-60' }"
-          >
-            <button
-              type="button"
-              data-testid="sidebar-quick-recharge"
-              class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-              :class="isRechargeRouteActive
-                ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
-                : 'bg-elevated/75 text-highlighted hover:bg-elevated'"
-            >
-              <span class="flex min-w-0 items-center gap-2.5">
-                <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0 text-toned" aria-hidden="true" />
-                <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
-              </span>
-              <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
-            </button>
-          </UDropdownMenu>
           <router-link
-            v-else-if="sidebarRechargePath"
+            v-if="activeSubPanel === 'billing' && sidebarRechargePath"
             :to="sidebarRechargePath"
             data-testid="sidebar-quick-recharge"
-            class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             :class="isRechargeRouteActive
               ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
-              : 'bg-elevated/75 text-highlighted hover:bg-elevated'"
+              : 'text-muted hover:bg-elevated/60 hover:text-highlighted'"
             @click="closeMobile"
           >
             <span class="flex min-w-0 items-center gap-2.5">
               <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0 text-toned" aria-hidden="true" />
               <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
             </span>
-            <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
           </router-link>
+          <button
+            v-else-if="sidebarRechargePath"
+            type="button"
+            data-testid="sidebar-quick-recharge"
+            class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            :class="isRechargeRouteActive || isActive('/billing') || isActive('/orders')
+              ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
+              : 'bg-elevated/75 text-highlighted hover:bg-elevated'"
+            @click="handleQuickRechargeClick"
+          >
+            <span class="flex min-w-0 items-center gap-2.5">
+              <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0 text-toned" aria-hidden="true" />
+              <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
+            </span>
+            <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
+          </button>
 
           <router-link
             to="/usage"
@@ -167,54 +163,55 @@
 
       <!-- The links scroll on their own; the bottom group stays in view. -->
       <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :aria-label="t('common.toggleMenu')">
-        <UNavigationMenu
-          v-if="mainNavItems.length"
-          v-model="expandedGroups"
-          :items="toMenuItems(mainNavItems, collapsed)"
-          :collapsed="collapsed"
-          orientation="vertical"
-          tooltip
-          :popover="{ mode: 'click' }"
-        >
-          <!-- Leading icon: the lucide icon, or an admin-uploaded SVG (sanitized). -->
-          <template #item-leading="{ item, active, ui }">
-            <span
-              v-if="item.iconSvg"
-              data-slot="linkLeadingIcon"
-              class="sidebar-svg-icon"
-              :class="ui.linkLeadingIcon({ active })"
-              v-html="sanitizeSvg(String(item.iconSvg))"
-            ></span>
-            <UIcon
-              v-else-if="item.icon"
-              :name="item.icon"
-              data-slot="linkLeadingIcon"
-              :class="ui.linkLeadingIcon({ active, disabled: !!item.disabled })"
-            />
-          </template>
+        <div v-if="mainNavItems.length" :key="activeSubPanel || 'l1'" class="sidebar-subpanel-enter min-w-0">
+          <UNavigationMenu
+            v-model="expandedGroups"
+            :items="toMenuItems(mainNavItems, collapsed)"
+            :collapsed="collapsed"
+            orientation="vertical"
+            tooltip
+            :popover="{ mode: 'click' }"
+          >
+            <!-- Leading icon: the lucide icon, or an admin-uploaded SVG (sanitized). -->
+            <template #item-leading="{ item, active, ui }">
+              <span
+                v-if="item.iconSvg"
+                data-slot="linkLeadingIcon"
+                class="sidebar-svg-icon"
+                :class="ui.linkLeadingIcon({ active })"
+                v-html="sanitizeSvg(String(item.iconSvg))"
+              ></span>
+              <UIcon
+                v-else-if="item.icon"
+                :name="item.icon"
+                data-slot="linkLeadingIcon"
+                :class="ui.linkLeadingIcon({ active, disabled: !!item.disabled })"
+              />
+            </template>
 
-          <!-- Collapsed rail: a group opens its children (with tier headers) beside the rail. -->
-          <template #item-content="{ item, close, ui }">
-            <ul data-slot="childList" :class="ui.childList({ class: 'console-flyout-list' })">
-              <li data-slot="childLabel" :class="ui.childLabel()">{{ item.label }}</li>
-              <template v-for="row in flyoutRows(item)" :key="row.key">
-                <li v-if="row.section" data-slot="childLabel" :class="ui.childLabel({ class: 'sidebar-flyout-section' })">{{ row.label }}</li>
-                <li v-else data-slot="childItem" :class="ui.childItem()">
-                  <ULink
-                    :to="row.path"
-                    :active="row.active"
-                    raw
-                    data-slot="childLink"
-                    :class="ui.childLink({ active: row.active })"
-                    @click="onFlyoutSelect(row.path, close)"
-                  >
-                    <span data-slot="childLinkLabel" :class="ui.childLinkLabel()">{{ row.label }}</span>
-                  </ULink>
-                </li>
-              </template>
-            </ul>
-          </template>
-        </UNavigationMenu>
+            <!-- Collapsed rail: a group opens its children (with tier headers) beside the rail. -->
+            <template #item-content="{ item, close, ui }">
+              <ul data-slot="childList" :class="ui.childList({ class: 'console-flyout-list' })">
+                <li data-slot="childLabel" :class="ui.childLabel()">{{ item.label }}</li>
+                <template v-for="row in flyoutRows(item)" :key="row.key">
+                  <li v-if="row.section" data-slot="childLabel" :class="ui.childLabel({ class: 'sidebar-flyout-section' })">{{ row.label }}</li>
+                  <li v-else data-slot="childItem" :class="ui.childItem()">
+                    <ULink
+                      :to="row.path"
+                      :active="row.active"
+                      raw
+                      data-slot="childLink"
+                      :class="ui.childLink({ active: row.active })"
+                      @click="onFlyoutSelect(row.path, close)"
+                    >
+                      <span data-slot="childLinkLabel" :class="ui.childLinkLabel()">{{ row.label }}</span>
+                    </ULink>
+                  </li>
+                </template>
+              </ul>
+            </template>
+          </UNavigationMenu>
+        </div>
       </nav>
 
       <!-- Bottom group: subscription status, docs and model plaza. -->
@@ -242,9 +239,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import type { DropdownMenuItem, NavigationMenuItem } from '@nuxt/ui'
+import type { NavigationMenuItem } from '@nuxt/ui'
 import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, useSubscriptionStore, useTeamsStore } from '@/stores'
 import { useTicketNotificationStore, type TicketScope } from '@/stores/ticketNotifications'
 import VersionBadge from '@/components/common/VersionBadge.vue'
@@ -308,6 +305,7 @@ interface NavItem {
 const { t } = useI18n()
 
 const route = useRoute()
+const router = useRouter()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const onboardingStore = useOnboardingStore()
@@ -410,27 +408,15 @@ const sidebarRechargeMethods = computed(() => {
   })
   return methods
 })
-const sidebarRechargeMenuItems = computed<DropdownMenuItem[][]>(() => {
-  const primary: DropdownMenuItem[] = sidebarRechargeMethods.value.map((m) => ({
-    label: m.label,
-    icon: m.icon,
-    to: m.to,
-    onSelect: closeMobile,
-  }))
-  const secondary: DropdownMenuItem[] = [
-    {
-      label: t('connectHub.sidebar.viewBillingInvoices'),
-      icon: 'i-lucide-receipt',
-      to: '/billing',
-      onSelect: closeMobile,
-    },
-  ]
-  return [primary, secondary]
-})
 const sidebarRechargePath = computed(() => sidebarRechargeMethods.value[0]?.to ?? '')
 const isRechargeRouteActive = computed(
   () => isActive('/purchase') || isActive('/deposit') || isActive('/redeem'),
 )
+function handleQuickRechargeClick() {
+  openSubPanel('billing')
+  void router.push('/billing')
+  closeMobile()
+}
 const showSidebarBalanceCard = computed(
   () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
 )
@@ -618,10 +604,9 @@ function buildSelfNavItems(withDashboard: boolean, includeFirstSection = withDas
       id: '#section-billing',
       label: t('nav.sectionBilling'),
       items: [
-        { path: '/billing', label: t('nav.billing'), icon: 'i-lucide-receipt', hideInSimpleMode: true },
+        { path: '/billing', label: t('nav.billing'), icon: 'i-lucide-receipt', hideInSimpleMode: true, active: isActive('/billing') || isActive('/orders') },
         { path: '/deposit', label: t('nav.cryptoDeposit'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
         { path: '/purchase', label: t('nav.buySubscription'), icon: 'i-lucide-circle-dollar-sign', hideInSimpleMode: true, featureFlag: flagPayment },
-        { path: '/orders', label: t('nav.myOrders'), icon: 'i-lucide-receipt-text', hideInSimpleMode: true, featureFlag: flagPayment },
         { path: '/redeem', label: t('nav.redeem'), icon: 'i-lucide-gift', hideInSimpleMode: true },
         { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
         { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
@@ -675,30 +660,20 @@ function buildFocusedUserNavItems(): NavItem[] {
   }
 
   if (activeSubPanel.value === 'billing') {
-    const sections: NavSection[] = [
+    const visible = finalizeNav([
+      { path: '/profile', label: t('connectHub.sidebar.navAccount'), icon: 'i-lucide-user' },
       {
-        id: '#sub-billing-recharge',
-        label: t('connectHub.sidebar.subPanelBillingRecharge'),
-        items: [
-          { path: '/purchase', label: t('connectHub.sidebar.rechargeOnline'), icon: 'i-lucide-credit-card', hideInSimpleMode: true, featureFlag: flagPayment },
-          { path: '/deposit', label: t('connectHub.sidebar.rechargeUsdt'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
-          { path: '/redeem', label: t('connectHub.sidebar.rechargeRedeem'), icon: 'i-lucide-gift', hideInSimpleMode: true },
-        ],
+        path: '/billing',
+        label: t('nav.billing'),
+        icon: 'i-lucide-receipt',
+        hideInSimpleMode: true,
+        active: isActive('/billing') || isActive('/orders'),
       },
-      {
-        id: '#sub-billing-records',
-        label: t('connectHub.sidebar.subPanelBillingRecords'),
-        items: [
-          { path: '/billing', label: t('connectHub.sidebar.viewBillingInvoices'), icon: 'i-lucide-receipt', hideInSimpleMode: true },
-          { path: '/orders', label: t('nav.myOrders'), icon: 'i-lucide-receipt-text', hideInSimpleMode: true, featureFlag: flagPayment },
-          { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
-        ],
-      },
-    ]
-    return sections.flatMap((section) => {
-      const visible = finalizeNav(section.items)
-      return visible.length ? [{ path: section.id, label: section.label, section: true }, ...visible] : []
-    })
+      { path: '/security', label: t('connectHub.sidebar.navSecurity'), icon: 'i-lucide-shield-check' },
+    ])
+    return visible.length
+      ? [{ path: '#sub-billing-settings', label: t('common.settings'), section: true }, ...visible]
+      : []
   }
 
   if (activeSubPanel.value === 'tools') {
@@ -1831,6 +1806,28 @@ html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   .console-sidebar-drawer [data-slot='header'] button {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+/* Level-1 <-> Level-2 sub-sidebar enter animation: synchronous DOM swap in tests, smooth 140ms glide in browsers. */
+@keyframes sidebar-subpanel-in {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.sidebar-subpanel-enter {
+  animation: sidebar-subpanel-in 140ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-subpanel-enter {
+    animation: none;
   }
 }
 </style>

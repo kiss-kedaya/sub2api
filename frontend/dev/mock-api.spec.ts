@@ -1716,4 +1716,144 @@ describe('local custom usage fixtures', () => {
       connected: false,
     })
   })
+
+  it('enriches /redeem/history with invoice eligibility, supports ?type=, enforces subsite/disabled gate, and invoices redeem_code_ids end-to-end', () => {
+    const api = createMockApi(date)
+
+    // 1. Non-paginated & paginated /redeem/history parity + ?type= filter
+    const allLegacy = api.handle('GET', '/api/v1/redeem/history', query()) as Array<{
+      id: number
+      type: string
+      value: number
+      invoice_eligible?: boolean
+      invoice_amount_cny?: number | null
+      invoice?: unknown
+    }>
+    const adminCredit = allLegacy.find(i => i.id === 9106)!
+    const positiveBalance = allLegacy.find(i => i.id === 9105)!
+    const legacyPayShadow = allLegacy.find(i => i.id === 9108)!
+    const legacyCryptoShadow = allLegacy.find(i => i.id === 9109)!
+    const paymentShadow = allLegacy.find(i => i.id === 9104)!
+    const subscriptionRow = allLegacy.find(i => i.id === 9103)!
+    const concurrencyRow = allLegacy.find(i => i.id === 9107)!
+    const negativeAdj = allLegacy.find(i => i.id === 9101)!
+
+    expect(adminCredit).toMatchObject({ type: 'admin_balance', value: 60, invoice_eligible: true, invoice_amount_cny: 60 })
+    expect(positiveBalance).toMatchObject({ type: 'balance', value: 40, invoice_eligible: true, invoice_amount_cny: 40 })
+    expect(legacyPayShadow.invoice_eligible).toBeUndefined()
+    expect(legacyPayShadow.invoice_amount_cny).toBeUndefined()
+    expect(legacyCryptoShadow.invoice_eligible).toBeUndefined()
+    expect(legacyCryptoShadow.invoice_amount_cny).toBeUndefined()
+    expect(paymentShadow.invoice_eligible).toBeUndefined()
+    expect(subscriptionRow.invoice_eligible).toBeUndefined()
+    expect(concurrencyRow.invoice_eligible).toBeUndefined()
+    expect(negativeAdj.invoice_eligible).toBeUndefined()
+
+    const filteredBalance = api.handle('GET', '/api/v1/redeem/history', query('type=balance&page=1&page_size=10')) as PaginatedResponse<{ id: number; type: string; invoice_eligible?: boolean }>
+    expect(filteredBalance.items.every(i => i.type === 'balance')).toBe(true)
+    expect(filteredBalance.items.map(i => i.id)).toEqual([9105, 9108, 9109, 9102])
+    expect(filteredBalance.items.filter(i => i.invoice_eligible === true).map(i => i.id)).toEqual([9105, 9102])
+
+    expect(() => api.handle('GET', '/api/v1/redeem/history', query('type=invalid_unknown_type'))).toThrow(
+      expect.objectContaining({ status: 400 }),
+    )
+
+    // 2. Reject ineligible redeem types, legacy PAY-/crypto- shadow codes & negative adjustments on preview/submit
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9104], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9108], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9109], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices', query(), {
+      redeem_code_ids: [9108],
+      buyer_name: '测试拦截历史影子',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9103], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9107], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9101], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_AMOUNT_NON_POSITIVE' }))
+
+    // 3. Pure redeem_code_ids preview + mixed order + redeem_code_ids submit -> reject -> release
+    const pureRedeemPreview = api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      payment_order_ids: [],
+      redeem_code_ids: [9106],
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+    }) as { order_count: number; invoice_amount_cny: number; user_fee_rate: number; fee_amount_cny: number; fee_balance_amount: number }
+    expect(pureRedeemPreview).toMatchObject({
+      order_count: 1,
+      invoice_amount_cny: 60,
+      user_fee_rate: 4,
+      fee_amount_cny: 2.4,
+      fee_balance_amount: 2.4,
+    })
+
+    const initialBalance = api.user.balance
+    const mixedCreated = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005],
+      redeem_code_ids: [9105, 9106],
+      buyer_name: '混合开票示例有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as {
+      invoice: {
+        id: number
+        order_count: number
+        invoice_amount_cny: number
+        orders?: Array<{ payment_order_id: number }>
+        redeem_items?: Array<{ redeem_code_id: number; redeem_type: string; item_pay_amount_cny: number }>
+      }
+    }
+    expect(mixedCreated.invoice.order_count).toBe(3)
+    expect(mixedCreated.invoice.invoice_amount_cny).toBeCloseTo(200.6, 2)
+    expect(mixedCreated.invoice.orders?.map(o => o.payment_order_id)).toEqual([51005])
+    expect(mixedCreated.invoice.redeem_items?.map(r => r.redeem_code_id)).toEqual([9105, 9106])
+
+    const afterSubmitHistory = api.handle('GET', '/api/v1/redeem/history', query('type=admin_balance')) as Array<{ id: number; invoice_eligible?: boolean; invoice?: { invoice_request_id: number } }>
+    const locked9106 = afterSubmitHistory.find(i => i.id === 9106)!
+    expect(locked9106.invoice_eligible).toBe(false)
+    expect(locked9106.invoice?.invoice_request_id).toBe(mixedCreated.invoice.id)
+
+    // Reject releases both orders and redeem items and refunds fee
+    api.handle('POST', `/api/v1/admin/payment/invoices/${mixedCreated.invoice.id}/reject`, query(), { reason: '测试退回释放兑换记录' })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    const afterRejectHistory = api.handle('GET', '/api/v1/redeem/history', query('type=admin_balance')) as Array<{ id: number; invoice_eligible?: boolean; invoice?: unknown }>
+    expect(afterRejectHistory.find(i => i.id === 9106)).toMatchObject({ invoice_eligible: true })
+    expect(afterRejectHistory.find(i => i.id === 9106)?.invoice).toBeUndefined()
+
+    // 4. Override rate precedence (invoice_cny_to_balance_rate = 2 => $60 = ¥30.00)
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_cny_to_balance_rate: 2 })
+    const overrideHistory = api.handle('GET', '/api/v1/redeem/history', query('type=admin_balance')) as Array<{ id: number; invoice_amount_cny?: number }>
+    expect(overrideHistory.find(i => i.id === 9106)?.invoice_amount_cny).toBe(30)
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_cny_to_balance_rate: 0 })
+
+    // 5. Disabled invoice gate & subsite user gate omit all invoice metadata from /redeem/history
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_enabled: false })
+    const disabledHistory = api.handle('GET', '/api/v1/redeem/history', query()) as Array<Record<string, unknown>>
+    expect(disabledHistory.every(i => !('invoice_eligible' in i) && !('invoice_amount_cny' in i) && !('invoice' in i))).toBe(true)
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_enabled: true })
+
+    api.user.subsite_id = 101
+    const subsiteHistory = api.handle('GET', '/api/v1/redeem/history', query()) as Array<Record<string, unknown>>
+    expect(subsiteHistory.every(i => !('invoice_eligible' in i) && !('invoice_amount_cny' in i) && !('invoice' in i))).toBe(true)
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9106], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'INVOICE_DISABLED' }))
+  })
 })

@@ -25,6 +25,7 @@ var (
 	ErrInvoiceConfigConflict        = infraerrors.Conflict("INVOICE_CONFIG_CONFLICT", "invoice configuration changed concurrently; please retry")
 	ErrInvoiceWebhookSyncInProgress = infraerrors.Conflict("INVOICE_WEBHOOK_SYNC_IN_PROGRESS", "another webhook synchronization is currently in progress; please retry shortly")
 	ErrInvoiceWebhookPersistFailed  = infraerrors.InternalServer("INVOICE_WEBHOOK_PERSIST_FAILED", "upstream webhook updated but failed to persist webhook secret; please sync webhook again")
+	ErrRedeemTypeUnsupported        = infraerrors.BadRequest("REDEEM_TYPE_UNSUPPORTED", "selected record type is not eligible for invoicing")
 )
 
 var invoiceConfigSettingKeys = []string{
@@ -636,4 +637,169 @@ func (s *InvoiceService) encryptInvoiceSecret(plaintext string) (string, error) 
 		return "", infraerrors.InternalServer("SECRET_ENCRYPTION_FAILED", "failed to encrypt invoice secret").WithCause(err)
 	}
 	return encrypted, nil
+}
+
+// RedeemInvoiceBalanceRate describes how balance units convert to CNY for redeem-code invoicing.
+type RedeemInvoiceBalanceRate struct {
+	BalancePerCNY decimal.Decimal
+	CNYPerBalance decimal.Decimal
+}
+
+// ResolveRedeemInvoiceBalanceRate resolves the conversion rate between balance units and CNY
+// in deterministic precedence order without skipping BalanceRechargeMultiplier == 1:
+//  1. invoiceCfg.CNYToBalanceRate > 0 (1 CNY = X balance)
+//  2. paymentCfg.BalanceRechargeMultiplier > 0 (1 CNY = X balance, including 1.0)
+//  3. paymentCfg.SubscriptionUSDToCNYRate > 0 (1 balance = X CNY)
+//  4. system default 1.0 (1 CNY = 1 balance)
+func ResolveRedeemInvoiceBalanceRate(invoiceCfg *InvoiceConfig, paymentCfg *PaymentConfig) RedeemInvoiceBalanceRate {
+	if invoiceCfg != nil && !math.IsNaN(invoiceCfg.CNYToBalanceRate) && !math.IsInf(invoiceCfg.CNYToBalanceRate, 0) && invoiceCfg.CNYToBalanceRate > 0 {
+		bpc := decimal.NewFromFloat(invoiceCfg.CNYToBalanceRate)
+		if bpc.GreaterThan(decimal.Zero) {
+			return RedeemInvoiceBalanceRate{BalancePerCNY: bpc}
+		}
+	}
+	if paymentCfg != nil && !math.IsNaN(paymentCfg.BalanceRechargeMultiplier) && !math.IsInf(paymentCfg.BalanceRechargeMultiplier, 0) && paymentCfg.BalanceRechargeMultiplier > 0 {
+		bpc := decimal.NewFromFloat(paymentCfg.BalanceRechargeMultiplier)
+		if bpc.GreaterThan(decimal.Zero) {
+			return RedeemInvoiceBalanceRate{BalancePerCNY: bpc}
+		}
+	}
+	if paymentCfg != nil && !math.IsNaN(paymentCfg.SubscriptionUSDToCNYRate) && !math.IsInf(paymentCfg.SubscriptionUSDToCNYRate, 0) && paymentCfg.SubscriptionUSDToCNYRate > 0 {
+		cpb := decimal.NewFromFloat(paymentCfg.SubscriptionUSDToCNYRate)
+		if cpb.GreaterThan(decimal.Zero) {
+			return RedeemInvoiceBalanceRate{CNYPerBalance: cpb}
+		}
+	}
+	return RedeemInvoiceBalanceRate{BalancePerCNY: decimal.NewFromFloat(defaultBalanceRechargeMultiplier)}
+}
+
+// ParseRedeemSourceRefCNY extracts an explicit structured `cny:<amount>` value from redeem_codes.source_ref.
+func ParseRedeemSourceRefCNY(sourceRef string) (decimal.Decimal, bool) {
+	trimmed := strings.TrimSpace(sourceRef)
+	if trimmed == "" {
+		return decimal.Zero, false
+	}
+	minOneCent := decimal.RequireFromString("0.01")
+	maxAmount := decimal.RequireFromString("9999999999.99")
+	for _, part := range strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == '|' || r == ';' || r == ','
+	}) {
+		seg := strings.TrimSpace(part)
+		if len(seg) <= 4 || !strings.EqualFold(seg[:4], "cny:") {
+			continue
+		}
+		rawAmt := strings.TrimSpace(seg[4:])
+		if rawAmt == "" {
+			continue
+		}
+		parsed, err := decimal.NewFromString(rawAmt)
+		if err != nil {
+			continue
+		}
+		rounded := parsed.Round(2)
+		if rounded.LessThan(minOneCent) || rounded.GreaterThan(maxAmount) {
+			continue
+		}
+		return rounded, true
+	}
+	return decimal.Zero, false
+}
+
+// ResolveRedeemItemPayAmountCNY resolves the CNY invoice face value for a positive redeem record.
+func ResolveRedeemItemPayAmountCNY(credited decimal.Decimal, sourceRef string, rate RedeemInvoiceBalanceRate) decimal.Decimal {
+	if explicitCNY, ok := ParseRedeemSourceRefCNY(sourceRef); ok {
+		return explicitCNY
+	}
+	if rate.BalancePerCNY.GreaterThan(decimal.Zero) {
+		return credited.Div(rate.BalancePerCNY).Round(2)
+	}
+	if rate.CNYPerBalance.GreaterThan(decimal.Zero) {
+		return credited.Mul(rate.CNYPerBalance).Round(2)
+	}
+	return credited.Round(2)
+}
+
+// IsInvoiceEligibleRedeemType returns true strictly for user-invoiceable positive balance/admin_balance records.
+// payment_balance is intentionally excluded because it is backed by payment_orders.
+func IsInvoiceEligibleRedeemType(codeType string) bool {
+	return codeType == RedeemTypeBalance || codeType == AdjustmentTypeAdminBalance
+}
+
+// IsPaymentOrCryptoShadowRedeemCode identifies legacy payment-order ("PAY-*") and
+// crypto-deposit ("crypto-*") shadow rows in redeem_codes that were written with
+// type='balance' before RedeemTypePaymentBalance existed. Excluding them prevents
+// double-invoicing paid orders and invoicing non-fiat crypto deposits.
+func IsPaymentOrCryptoShadowRedeemCode(code, codePrefix, sourceRef string) bool {
+	for _, raw := range []string{code, codePrefix} {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if lower == "" {
+			continue
+		}
+		if strings.HasPrefix(lower, "pay-") || strings.HasPrefix(lower, "crypto-") {
+			return true
+		}
+	}
+	lowerSrc := strings.ToLower(strings.TrimSpace(sourceRef))
+	if lowerSrc != "" {
+		if strings.HasPrefix(lowerSrc, "crypto_deposit:") ||
+			strings.HasPrefix(lowerSrc, "crypto:") ||
+			strings.HasPrefix(lowerSrc, "payment:") ||
+			strings.HasPrefix(lowerSrc, "payment_order:") ||
+			strings.HasPrefix(lowerSrc, "invoice_fee:") ||
+			strings.HasPrefix(lowerSrc, "invoice_fee_refund:") {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateRedeemCodeForInvoice validates a single redeem_codes row for invoicing and returns its CNY face value.
+func ValidateRedeemCodeForInvoice(userID int64, rc InvoiceEligibleRedeemCode, rate RedeemInvoiceBalanceRate, checkOwnership bool) (decimal.Decimal, error) {
+	if checkOwnership && (!rc.HasUsedBy || rc.UserID != userID) {
+		return decimal.Zero, infraerrors.Forbidden("ORDER_FORBIDDEN", "selected record does not belong to current user")
+	}
+	if rc.HasSubsite {
+		return decimal.Zero, ErrInvoiceDisabled
+	}
+	if rc.ActiveInvoiceID > 0 {
+		return decimal.Zero, ErrInvoiceOrderAlreadyUsed
+	}
+	if rc.Status != StatusUsed {
+		return decimal.Zero, infraerrors.BadRequest("REDEEM_NOT_USED", "only used recharge records are eligible for invoicing")
+	}
+	if !IsInvoiceEligibleRedeemType(rc.Type) || IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
+		return decimal.Zero, ErrRedeemTypeUnsupported
+	}
+	if !rc.Value.GreaterThan(decimal.Zero) {
+		return decimal.Zero, infraerrors.BadRequest("REDEEM_AMOUNT_NON_POSITIVE", "only positive balance recharge records are eligible for invoicing")
+	}
+	payCNY := ResolveRedeemItemPayAmountCNY(rc.Value, rc.SourceRef, rate)
+	minOneCent := decimal.RequireFromString("0.01")
+	if payCNY.Round(2).LessThan(minOneCent) {
+		return decimal.Zero, infraerrors.BadRequest("ORDER_AMOUNT_TOO_SMALL", "record invoice amount must be at least 0.01 CNY")
+	}
+	return payCNY.Round(2), nil
+}
+
+func (s *InvoiceService) getPaymentRateConfig(ctx context.Context) *PaymentConfig {
+	cfg := &PaymentConfig{
+		BalanceRechargeMultiplier: defaultBalanceRechargeMultiplier,
+	}
+	if s == nil || s.settingRepo == nil {
+		return cfg
+	}
+	vals, err := s.settingRepo.GetMultiple(ctx, []string{
+		SettingBalanceRechargeMult,
+		SettingSubscriptionUSDToCNYRate,
+	})
+	if err != nil {
+		return cfg
+	}
+	cfg.BalanceRechargeMultiplier = normalizeBalanceRechargeMultiplier(pcParseFloat(vals[SettingBalanceRechargeMult], defaultBalanceRechargeMultiplier))
+	cfg.SubscriptionUSDToCNYRate = normalizeSubscriptionUSDToCNYRate(pcParseFloat(vals[SettingSubscriptionUSDToCNYRate], 0))
+	return cfg
+}
+
+func (s *InvoiceService) resolveRedeemBalanceRate(ctx context.Context, invoiceCfg *InvoiceConfig) RedeemInvoiceBalanceRate {
+	return ResolveRedeemInvoiceBalanceRate(invoiceCfg, s.getPaymentRateConfig(ctx))
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -14,7 +15,8 @@ import (
 
 // RedeemHandler handles redeem code-related requests
 type RedeemHandler struct {
-	redeemService *service.RedeemService
+	redeemService  *service.RedeemService
+	invoiceService *service.InvoiceService
 }
 
 // NewRedeemHandler creates a new RedeemHandler
@@ -22,6 +24,72 @@ func NewRedeemHandler(redeemService *service.RedeemService) *RedeemHandler {
 	return &RedeemHandler{
 		redeemService: redeemService,
 	}
+}
+
+// SetInvoiceService attaches the optional InvoiceService used to enrich main-site redeem history.
+func (h *RedeemHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+	if h != nil {
+		h.invoiceService = invoiceService
+	}
+}
+
+var allowedRedeemHistoryTypes = map[string]struct{}{
+	service.RedeemTypeBalance:              {},
+	service.RedeemTypePaymentBalance:       {},
+	service.AdjustmentTypeAdminBalance:     {},
+	service.RedeemTypeConcurrency:          {},
+	service.AdjustmentTypeAdminConcurrency: {},
+	service.RedeemTypeSubscription:         {},
+	service.RedeemTypeInvitation:           {},
+	service.RedeemTypeSubsiteBonus:         {},
+	service.RedeemTypeAffiliateBalance:     {},
+	service.RedeemTypeCryptoRevoke:         {},
+	service.RedeemTypeInvoiceFee:           {},
+	service.RedeemTypeInvoiceFeeRefund:     {},
+}
+
+func parseRedeemHistoryTypeQuery(c *gin.Context) (string, bool) {
+	raw, exists := c.GetQuery("type")
+	if !exists {
+		return "", true
+	}
+	codeType := strings.TrimSpace(raw)
+	if codeType == "" {
+		return "", true
+	}
+	if _, ok := allowedRedeemHistoryTypes[codeType]; !ok {
+		return "", false
+	}
+	return codeType, true
+}
+
+func (h *RedeemHandler) buildSanitizedRedeemHistoryDTOs(c *gin.Context, userID int64, codes []service.RedeemCode) []dto.RedeemCode {
+	var enrichMap map[int64]service.RedeemInvoiceEnrichment
+	ctx := c.Request.Context()
+	if h != nil && h.invoiceService != nil && len(codes) > 0 {
+		if tenant, ok := service.SubsiteTenantFromContext(ctx); !ok || tenant == nil || !tenant.IsActive() {
+			if h.invoiceService.IsEnabled(ctx) {
+				if m, err := h.invoiceService.EnrichRedeemHistoryForUser(ctx, userID, codes); err == nil && len(m) > 0 {
+					enrichMap = m
+				}
+			}
+		}
+	}
+
+	out := make([]dto.RedeemCode, 0, len(codes))
+	for i := range codes {
+		item := sanitizeUserRedeemCodeDTO(dto.RedeemCodeFromService(&codes[i]))
+		if item == nil {
+			continue
+		}
+		if enrichMap != nil {
+			if enrichment, exists := enrichMap[codes[i].ID]; exists {
+				dto.ApplyRedeemInvoiceEnrichment(item, enrichment)
+			}
+		}
+		out = append(out, *item)
+	}
+	return out
 }
 
 // RedeemRequest represents the redeem code request payload
@@ -86,6 +154,12 @@ func (h *RedeemHandler) GetHistory(c *gin.Context) {
 		return
 	}
 
+	codeType, validType := parseRedeemHistoryTypeQuery(c)
+	if !validType {
+		response.BadRequest(c, "Invalid type")
+		return
+	}
+
 	// Keep the legacy array response for clients that do not request pagination.
 	if c.Request.URL.Query().Has("page") || c.Request.URL.Query().Has("page_size") {
 		page, pageSize := 1, 20
@@ -107,31 +181,42 @@ func (h *RedeemHandler) GetHistory(c *gin.Context) {
 			response.BadRequest(c, "Invalid page")
 			return
 		}
-		codes, result, err := h.redeemService.GetUserHistoryPaginated(c.Request.Context(), subject.UserID, pagination.PaginationParams{Page: page, PageSize: pageSize})
+		codes, result, err := h.redeemService.GetUserHistoryPaginatedWithType(
+			c.Request.Context(),
+			subject.UserID,
+			pagination.PaginationParams{Page: page, PageSize: pageSize},
+			codeType,
+		)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		out := make([]dto.RedeemCode, 0, len(codes))
-		for i := range codes {
-			out = append(out, *sanitizeUserRedeemCodeDTO(dto.RedeemCodeFromService(&codes[i])))
-		}
+		out := h.buildSanitizedRedeemHistoryDTOs(c, subject.UserID, codes)
 		response.Paginated(c, out, result.Total, page, pageSize)
 		return
 	}
 
 	// Default limit is 25
 	limit := 25
-
-	codes, err := h.redeemService.GetUserHistory(c.Request.Context(), subject.UserID, limit)
+	var (
+		codes []service.RedeemCode
+		err   error
+	)
+	if codeType != "" {
+		codes, _, err = h.redeemService.GetUserHistoryPaginatedWithType(
+			c.Request.Context(),
+			subject.UserID,
+			pagination.PaginationParams{Page: 1, PageSize: limit},
+			codeType,
+		)
+	} else {
+		codes, err = h.redeemService.GetUserHistory(c.Request.Context(), subject.UserID, limit)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	out := make([]dto.RedeemCode, 0, len(codes))
-	for i := range codes {
-		out = append(out, *sanitizeUserRedeemCodeDTO(dto.RedeemCodeFromService(&codes[i])))
-	}
+	out := h.buildSanitizedRedeemHistoryDTOs(c, subject.UserID, codes)
 	response.Success(c, out)
 }

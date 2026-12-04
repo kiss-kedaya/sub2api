@@ -339,7 +339,7 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	if err != nil {
 		return nil, err
 	}
-	orderIDs, err := normalizeValidatedInvoiceOrderIDs(req.PaymentOrderIDs)
+	orderIDs, redeemIDs, err := normalizeValidatedInvoiceSelection(req.PaymentOrderIDs, req.RedeemCodeIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -361,12 +361,15 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 		return nil, err
 	}
 
-	orders, err := s.repo.GetOrdersForInvoicePreview(ctx, userID, orderIDs)
-	if err != nil {
-		return nil, err
-	}
-	if len(orders) != len(orderIDs) {
-		return nil, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected orders do not exist")
+	var orders []InvoiceEligibleOrder
+	if len(orderIDs) > 0 {
+		orders, err = s.repo.GetOrdersForInvoicePreview(ctx, userID, orderIDs)
+		if err != nil {
+			return nil, err
+		}
+		if len(orders) != len(orderIDs) {
+			return nil, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected orders do not exist")
+		}
 	}
 
 	minOneCent := decimal.RequireFromString("0.01")
@@ -394,8 +397,39 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 		}
 	}
 
+	var redeemOrders []InvoiceEligibleOrder
+	if len(redeemIDs) > 0 {
+		redeemCodes, rErr := s.repo.GetRedeemCodesForInvoicePreview(ctx, userID, redeemIDs)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if len(redeemCodes) != len(redeemIDs) {
+			return nil, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected recharge records do not exist")
+		}
+		rate := s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+		redeemOrders = make([]InvoiceEligibleOrder, 0, len(redeemCodes))
+		for _, rc := range redeemCodes {
+			payCNY, vErr := ValidateRedeemCodeForInvoice(userID, rc, rate, true)
+			if vErr != nil {
+				return nil, vErr
+			}
+			redeemOrders = append(redeemOrders, InvoiceEligibleOrder{
+				ID:         rc.ID,
+				UserID:     rc.UserID,
+				OutTradeNo: rc.CodeDisplay,
+				OrderType:  payment.OrderTypeBalance,
+				Amount:     rc.Value,
+				PayAmount:  payCNY,
+			})
+		}
+	}
+
+	allItems := make([]InvoiceEligibleOrder, 0, len(orders)+len(redeemOrders))
+	allItems = append(allItems, orders...)
+	allItems = append(allItems, redeemOrders...)
+
 	calc, err := ComputeInvoiceFee(
-		orders,
+		allItems,
 		upstreamRate,
 		decimal.NewFromFloat(cfg.FeeSurchargePercent),
 		decimal.NewFromFloat(cfg.CNYToBalanceRate),
@@ -454,15 +488,15 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	}, nil
 }
 
-func normalizeValidatedInvoiceOrderIDs(ids []int64) ([]int64, error) {
-	if len(ids) == 0 || len(ids) > MaxOrdersPerInvoiceRequest {
-		return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders")
+func normalizeValidatedIDList(ids []int64, errMsg string) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
 	}
 	seen := make(map[int64]struct{}, len(ids))
 	out := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if id <= 0 {
-			return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "order IDs must be positive integers")
+			return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", errMsg)
 		}
 		if _, dup := seen[id]; dup {
 			continue
@@ -470,10 +504,23 @@ func normalizeValidatedInvoiceOrderIDs(ids []int64) ([]int64, error) {
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	if len(out) == 0 || len(out) > MaxOrdersPerInvoiceRequest {
-		return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders")
-	}
 	return out, nil
+}
+
+func normalizeValidatedInvoiceSelection(paymentOrderIDs, redeemCodeIDs []int64) ([]int64, []int64, error) {
+	orderIDs, err := normalizeValidatedIDList(paymentOrderIDs, "order IDs must be positive integers")
+	if err != nil {
+		return nil, nil, err
+	}
+	redeemIDs, err := normalizeValidatedIDList(redeemCodeIDs, "redeem code IDs must be positive integers")
+	if err != nil {
+		return nil, nil, err
+	}
+	total := len(orderIDs) + len(redeemIDs)
+	if total == 0 || total > MaxOrdersPerInvoiceRequest {
+		return nil, nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders or recharge records")
+	}
+	return orderIDs, redeemIDs, nil
 }
 
 func detachInvoicePersistContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
@@ -486,18 +533,19 @@ func detachInvoicePersistContext(ctx context.Context, timeout time.Duration) (co
 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
 }
 
-// SubmitInvoiceRequest validates the application, atomically locks orders & deducts balance fee,
+// SubmitInvoiceRequest validates the application, atomically locks orders/redeem records & deducts balance fee,
 // and persists the request in PENDING_REVIEW awaiting administrator approval.
 func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64, input SubmitInvoiceRequestInput) (*InvoiceRequest, bool, error) {
 	cfg, err := s.requireEnabledMainSiteConfig(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	orderIDs, err := normalizeValidatedInvoiceOrderIDs(input.PaymentOrderIDs)
+	orderIDs, redeemIDs, err := normalizeValidatedInvoiceSelection(input.PaymentOrderIDs, input.RedeemCodeIDs)
 	if err != nil {
 		return nil, false, err
 	}
 	input.PaymentOrderIDs = orderIDs
+	input.RedeemCodeIDs = redeemIDs
 
 	buyerName := sanitizeInvoicePlainText(input.BuyerName, 200)
 	if buyerName == "" {
@@ -542,7 +590,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 			if normTaxRate == "" && normCat == invoice.CategoryNormal {
 				normTaxRate = "EXEMPT"
 			}
-			if !SameInvoiceIdempotencyPayload(existing, orderIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
+			if !SameInvoiceIdempotencyPayloadItems(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
 				return nil, false, ErrInvoiceIdempConflict
 			}
 			return existing, true, nil
@@ -561,25 +609,33 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 		return nil, false, infraerrors.BadRequest("BUYER_TAX_ID_REQUIRED", "buyer tax ID is required for special VAT invoices")
 	}
 
+	var redeemRate RedeemInvoiceBalanceRate
+	if len(input.RedeemCodeIDs) > 0 {
+		redeemRate = s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+	}
+
 	req, balanceDelta, replay, err := s.repo.CreateInvoiceRequestAtomic(ctx, CreateInvoiceRequestAtomicInput{
-		InvoiceNo:        generateInvoiceNo(),
-		UserID:           userID,
-		IdempotencyKey:   idempKey,
-		PaymentOrderIDs:  input.PaymentOrderIDs,
-		UpstreamFeeRate:  upstreamRate,
-		SurchargeFeeRate: decimal.NewFromFloat(cfg.FeeSurchargePercent),
-		OverrideCNYRate:  decimal.NewFromFloat(cfg.CNYToBalanceRate),
-		MinAmountCNY:     decimal.NewFromFloat(cfg.MinAmountCNY),
-		BuyerName:        buyerName,
-		BuyerTaxID:       buyerTaxID,
-		Category:         category,
-		Seller:           seller,
-		TaxRate:          taxRate,
-		ItemName:         itemName,
-		ItemNameOmitted:  itemNameOmitted,
-		Specification:    spec,
-		Unit:             unit,
-		Remark:           remark,
+		InvoiceNo:           generateInvoiceNo(),
+		UserID:              userID,
+		IdempotencyKey:      idempKey,
+		PaymentOrderIDs:     input.PaymentOrderIDs,
+		RedeemCodeIDs:       input.RedeemCodeIDs,
+		RedeemBalancePerCNY: redeemRate.BalancePerCNY,
+		RedeemCNYPerBalance: redeemRate.CNYPerBalance,
+		UpstreamFeeRate:     upstreamRate,
+		SurchargeFeeRate:    decimal.NewFromFloat(cfg.FeeSurchargePercent),
+		OverrideCNYRate:     decimal.NewFromFloat(cfg.CNYToBalanceRate),
+		MinAmountCNY:        decimal.NewFromFloat(cfg.MinAmountCNY),
+		BuyerName:           buyerName,
+		BuyerTaxID:          buyerTaxID,
+		Category:            category,
+		Seller:              seller,
+		TaxRate:             taxRate,
+		ItemName:            itemName,
+		ItemNameOmitted:     itemNameOmitted,
+		Specification:       spec,
+		Unit:                unit,
+		Remark:              remark,
 	})
 	if err != nil {
 		return nil, false, err
@@ -1279,4 +1335,81 @@ func (s *InvoiceService) HasActiveInvoiceForOrder(ctx context.Context, paymentOr
 		return false, nil
 	}
 	return s.repo.HasActiveInvoiceForOrder(ctx, paymentOrderID)
+}
+
+// EnrichRedeemHistoryForUser resolves invoice status, eligibility, and CNY face value for a user's
+// redeem history records. Returns nil when invoicing is disabled or the caller/user belongs to a subsite.
+func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID int64, codes []RedeemCode) (map[int64]RedeemInvoiceEnrichment, error) {
+	if s == nil || s.repo == nil || userID <= 0 || len(codes) == 0 {
+		return nil, nil
+	}
+	if s.ensureMainSiteContext(ctx) != nil || !s.IsEnabled(ctx) {
+		return nil, nil
+	}
+	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil || isSubsite {
+		return nil, nil
+	}
+
+	candidateIDs := make([]int64, 0, len(codes))
+	for i := range codes {
+		rc := &codes[i]
+		if rc.ID <= 0 || rc.SubsiteID != nil || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+			continue
+		}
+		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
+			continue
+		}
+		if !decimal.NewFromFloat(rc.Value).GreaterThan(decimal.Zero) {
+			continue
+		}
+		candidateIDs = append(candidateIDs, rc.ID)
+	}
+	if len(candidateIDs) == 0 {
+		return nil, nil
+	}
+
+	activeInvMap, err := s.repo.GetActiveRedeemInvoiceMap(ctx, userID, candidateIDs)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := s.getResolvedConfig(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	rate := s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+	minOneCent := decimal.RequireFromString("0.01")
+
+	out := make(map[int64]RedeemInvoiceEnrichment, len(candidateIDs))
+	for i := range codes {
+		rc := &codes[i]
+		if rc.ID <= 0 || rc.SubsiteID != nil || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+			continue
+		}
+		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
+			continue
+		}
+		valDec := decimal.NewFromFloat(rc.Value)
+		if !valDec.GreaterThan(decimal.Zero) {
+			continue
+		}
+		if summary, hasActive := activeInvMap[rc.ID]; hasActive {
+			copied := summary
+			out[rc.ID] = RedeemInvoiceEnrichment{
+				Invoice:         &copied,
+				InvoiceEligible: false,
+			}
+			continue
+		}
+		payCNY := ResolveRedeemItemPayAmountCNY(valDec, rc.SourceRef, rate)
+		if payCNY.Round(2).LessThan(minOneCent) {
+			continue
+		}
+		amtF, _ := payCNY.Round(2).Float64()
+		out[rc.ID] = RedeemInvoiceEnrichment{
+			InvoiceEligible:  true,
+			InvoiceAmountCNY: &amtF,
+		}
+	}
+	return out, nil
 }

@@ -5,10 +5,12 @@
 
 import { apiClient } from './client'
 import type { PaginatedResponse, RedeemCode, RedeemCodeRequest } from '@/types'
+import type { OrderInvoiceSummary } from '@/types/invoice'
 
 export interface RedeemHistoryItem {
   id: number
   code: string
+  code_prefix?: string
   type: string
   value: number
   status: string
@@ -23,6 +25,10 @@ export interface RedeemHistoryItem {
     id: number
     name: string
   }
+  // Invoice enrichment (main-site only, omitted on subsites / disabled)
+  invoice?: OrderInvoiceSummary | null
+  invoice_eligible?: boolean
+  invoice_amount_cny?: number | null
 }
 
 /**
@@ -42,9 +48,13 @@ export async function redeem(code: string): Promise<RedeemCode> {
  * Get user's redemption history
  * @returns The requested page of redeemed codes and the total count
  */
-export async function getHistory(page = 1, pageSize = 20): Promise<PaginatedResponse<RedeemHistoryItem>> {
+export async function getHistory(page = 1, pageSize = 20, codeType?: string): Promise<PaginatedResponse<RedeemHistoryItem>> {
+  const params: Record<string, string | number> = { page, page_size: pageSize }
+  if (codeType) {
+    params.type = codeType
+  }
   const { data } = await apiClient.get<PaginatedResponse<RedeemHistoryItem> | RedeemHistoryItem[]>('/redeem/history', {
-    params: { page, page_size: pageSize }
+    params
   })
   // Old instances return an array during rolling upgrades.
   if (Array.isArray(data)) {

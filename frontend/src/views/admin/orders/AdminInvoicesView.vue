@@ -353,6 +353,28 @@
             </div>
           </div>
         </div>
+
+        <div v-if="detailTarget.redeem_items?.length" class="space-y-2">
+          <div class="text-xs font-medium text-muted">{{ t('invoice.detail.linkedRedeemItems') }} ({{ detailTarget.redeem_items.length }})</div>
+          <div class="max-h-52 overflow-y-auto rounded-xl border border-default divide-y divide-default">
+            <div
+              v-for="rdm in detailTarget.redeem_items"
+              :key="rdm.id"
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs tabular-nums"
+            >
+              <div class="min-w-0 flex-1">
+                <span class="font-mono font-medium text-highlighted">{{ rdm.code_display || `#${rdm.redeem_code_id}` }}</span>
+                <UBadge color="neutral" variant="subtle" size="xs" class="ml-2">
+                  {{ t(`invoice.redeemTypes.${rdm.redeem_type}`, rdm.redeem_type) }}
+                </UBadge>
+              </div>
+              <div class="shrink-0 text-right">
+                <span class="font-medium text-highlighted">¥{{ Number(rdm.item_pay_amount_cny || 0).toFixed(2) }}</span>
+                <span class="ml-1.5 text-muted">(${{ Number(rdm.item_credited_amount || 0).toFixed(2) }})</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
       <template #footer>
         <div class="flex flex-wrap justify-end gap-2">

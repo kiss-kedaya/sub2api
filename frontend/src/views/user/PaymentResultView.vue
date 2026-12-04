@@ -86,7 +86,7 @@
           <UButton color="neutral" variant="outline" size="xl" block icon="i-lucide-arrow-left" @click="router.push('/purchase')">
             {{ t('payment.result.backToRecharge') }}
           </UButton>
-          <UButton size="xl" block icon="i-lucide-receipt-text" @click="router.push('/orders')">
+          <UButton size="xl" block icon="i-lucide-receipt-text" @click="router.push('/billing')">
             {{ t('payment.result.viewOrders') }}
           </UButton>
         </div>
