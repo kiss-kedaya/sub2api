@@ -10,6 +10,7 @@ export const SIMPLE_MODE_RESTRICTED_PATHS = [
   '/admin/redeem',
   '/admin/subsites',
   '/admin/teams',
+  '/billing',
   '/subscriptions',
   '/redeem',
   '/subsite-admin',

@@ -1,5 +1,14 @@
 import type { GroupPlatform } from '@/types'
 import { extractHostname } from '@/utils/siteBrand'
+import { hasUnsafeControlOrBackslash } from '@/utils/url'
+import {
+  hasControlChars,
+  hasExplicitHttpAuthority,
+  hasNonCanonicalIPv4Authority,
+  isLocalOrPrivateHost,
+  isUnsafeNonRoutableHost,
+  stripControlChars,
+} from '@/utils/magpieImport'
 
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
@@ -99,8 +108,49 @@ export interface CcSwitchImportDeeplinkInput {
   model?: string
 }
 
+const MAX_PROVIDER_NAME_LENGTH = 80
+
+function encodeBase64Utf8(value: string): string {
+  if (!value) return ''
+  const bytes = new TextEncoder().encode(value)
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+export function normalizeCcSwitchBaseUrl(baseUrl: string): string {
+  if (typeof baseUrl !== 'string' || hasUnsafeControlOrBackslash(baseUrl)) return ''
+  const trimmed = baseUrl.trim()
+  if (!trimmed || !hasExplicitHttpAuthority(trimmed) || hasNonCanonicalIPv4Authority(trimmed)) return ''
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return ''
+  }
+  const protocol = url.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return ''
+  if (isUnsafeNonRoutableHost(url.hostname)) return ''
+  if (protocol === 'http:' && !isLocalOrPrivateHost(url.hostname)) return ''
+  url.username = ''
+  url.password = ''
+  url.hash = ''
+  if (url.pathname === '/' && !url.search) {
+    return url.origin
+  }
+  if (url.pathname.length > 1) {
+    url.pathname = url.pathname.replace(/\/+$/, '') || '/'
+  }
+  return url.toString()
+}
+
 function withV1Endpoint(baseUrl: string, path = ''): string {
-  const url = new URL(baseUrl)
+  const normalized = normalizeCcSwitchBaseUrl(baseUrl)
+  if (!normalized) return ''
+  const url = new URL(normalized)
   const pathname = url.pathname.replace(/\/+$/, '')
   url.pathname = `${pathname.endsWith('/v1') ? pathname : `${pathname}/v1`}${path}`
   url.hash = ''
@@ -212,7 +262,14 @@ export async function fetchCcSwitchModels(
   apiKey: string,
   signal?: AbortSignal
 ): Promise<string[]> {
-  const response = await fetch(withV1Endpoint(baseUrl, '/models'), {
+  if (typeof apiKey !== 'string' || hasControlChars(apiKey)) {
+    throw new Error('Invalid API key')
+  }
+  const endpoint = withV1Endpoint(baseUrl, '/models')
+  if (!endpoint) {
+    throw new Error('Invalid base URL')
+  }
+  const response = await fetch(endpoint, {
     headers: { Authorization: `Bearer ${apiKey}` },
     signal
   })
@@ -227,13 +284,19 @@ export function resolveCcSwitchEndpoint(
   app: CcSwitchApp,
   baseUrl: string
 ): string {
+  const normalized = normalizeCcSwitchBaseUrl(baseUrl)
+  if (!normalized) return ''
   if ((platform || 'anthropic') === 'antigravity') {
-    return `${baseUrl}/antigravity`
+    const url = new URL(normalized)
+    const pathname = url.pathname.replace(/\/+$/, '')
+    url.pathname = pathname.endsWith('/antigravity') ? pathname : `${pathname}/antigravity`
+    url.hash = ''
+    return url.toString()
   }
   if (app === 'grokbuild') {
-    return withV1Endpoint(baseUrl)
+    return withV1Endpoint(normalized)
   }
-  return baseUrl
+  return normalized
 }
 
 export function resolveCcSwitchImportConfig(
@@ -255,23 +318,36 @@ export function resolveCcSwitchImportConfig(
 }
 
 export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput): string {
+  const normalizedBaseUrl = normalizeCcSwitchBaseUrl(input.baseUrl)
+  if (!normalizedBaseUrl) return ''
+  if (typeof input.apiKey !== 'string' || hasUnsafeControlOrBackslash(input.apiKey)) {
+    return ''
+  }
+
   const clientType = input.clientType ?? 'claude'
   const app = input.app ?? defaultCcSwitchApp(input.platform, clientType)
   const model =
-    input.model !== undefined ? input.model.trim() : defaultCcSwitchModel(app)
-  const endpoint = resolveCcSwitchEndpoint(input.platform, app, input.baseUrl)
-  const providerName =
-    input.providerName.trim() || extractHostname(input.baseUrl) || 'API Gateway'
+    input.model !== undefined ? stripControlChars(input.model).trim() : defaultCcSwitchModel(app)
+  const endpoint = resolveCcSwitchEndpoint(input.platform, app, normalizedBaseUrl)
+  if (!endpoint) return ''
+
+  const cleanedName = stripControlChars(input.providerName ?? '').trim()
+  const providerName = (
+    cleanedName ||
+    extractHostname(normalizedBaseUrl) ||
+    'API Gateway'
+  ).slice(0, MAX_PROVIDER_NAME_LENGTH)
+
   const entries: [string, string][] = [
     ['resource', 'provider'],
     ['app', app],
     ['name', providerName],
-    ['homepage', input.baseUrl],
+    ['homepage', normalizedBaseUrl],
     ['endpoint', endpoint],
     ['apiKey', input.apiKey],
     ['configFormat', 'json'],
     ['usageEnabled', 'true'],
-    ['usageScript', btoa(input.usageScript)],
+    ['usageScript', encodeBase64Utf8(input.usageScript ?? '')],
     ['usageAutoInterval', '30']
   ]
 

@@ -213,4 +213,24 @@ describe('console navigation search', () => {
     expect(wrapper.text()).not.toContain('nav.subsiteAdmin')
     expect(wrapper.text()).not.toContain('nav.openSubsite')
   })
+
+  it('hides /connect/cc-switch when hide_ccs_import_button is true while keeping /connect/magpie', async () => {
+    const { wrapper } = await render('user')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      hide_ccs_import_button: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+
+    await search('/connect/')
+    expect(wrapper.text()).not.toContain('nav.connectCcSwitch')
+    expect(wrapper.text()).toContain('nav.connectMagpie')
+  })
+
+  it('hides /billing in simple mode and hides personal navigation for simple-mode admin observers', async () => {
+    const { wrapper } = await render('admin', true, 2)
+    expect(wrapper.text()).toContain('admin.usage.title')
+    expect(wrapper.text()).not.toContain('nav.billing')
+    expect(wrapper.text()).not.toContain('nav.apiKeys')
+  })
 })

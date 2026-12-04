@@ -18,7 +18,7 @@ const {
     sidebarCollapsed: false,
     mobileOpen: false,
     sidebarScrollTop: 0,
-    siteName: 'kedaya.ai',
+    siteName: 'AI API Gateway',
     siteLogo: '',
     siteVersion: '2.4.7',
     publicSettingsLoaded: true,
@@ -129,6 +129,15 @@ vi.mock('@/composables/useSubsiteApplicationAccess', () => ({
     subsiteAppPending: { get value() { return sidebarApplyState.subsiteAppPending } },
     subsiteAppOwns: { get value() { return sidebarApplyState.subsiteAppOwns } },
     refreshSubsiteApplicationAccess: (...args: unknown[]) => refreshSubsiteApplicationAccessMock(...args),
+  }),
+}))
+
+vi.mock('@/composables/useTodaySpendSummary', () => ({
+  resetTodaySpendCache: vi.fn(),
+  useTodaySpendSummary: () => ({
+    todayCost: ref(0),
+    todayCostUserId: ref<number | null>(900001),
+    refreshTodaySpend: vi.fn().mockResolvedValue(0),
   }),
 }))
 
@@ -291,6 +300,10 @@ function mountSidebar() {
     routes: [
       { path: '/', component: { template: '<div />' } },
       { path: '/dashboard', component: { template: '<div />' } },
+      { path: '/billing', component: { template: '<div />' } },
+      { path: '/purchase', component: { template: '<div />' } },
+      { path: '/deposit', component: { template: '<div />' } },
+      { path: '/usage', component: { template: '<div />' } },
       { path: '/subsite-apply', component: { template: '<div />' } },
       { path: '/subsite-admin', component: { template: '<div />' } },
       { path: '/model-plaza', component: { template: '<div />' } },
@@ -302,7 +315,7 @@ function mountSidebar() {
   }
   const NavigationMenuStub = {
     props: ['items'],
-    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-badge="item.badge?.label || ''">{{ item.label }}</li></ul>`,
+    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-badge="item.badge?.label || ''" :data-target="item.target || ''" :data-rel="item.rel || ''">{{ item.label }}</li></ul>`,
   }
   return mount(AppSidebar, {
     global: {
@@ -328,7 +341,7 @@ describe('AppSidebar secondary subsite application entry', () => {
     refreshSubsiteApplicationAccessMock.mockResolvedValue(null)
     sidebarAppState.subsiteId = 0
     sidebarAppState.docUrl = ''
-    sidebarAppState.siteName = 'kedaya.ai'
+    sidebarAppState.siteName = 'AI API Gateway'
     sidebarAppState.backendModeEnabled = false
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
@@ -455,5 +468,62 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(subWrapper.get('[data-label="nav.docs"]').attributes('data-to')).toBe('/docs?page=quick-start')
     expect(subWrapper.get('.sidebar-brand-title').text()).not.toBe('Sub2API')
     subWrapper.unmount()
+  })
+
+  it('adds rel="noopener noreferrer" to external target="_blank" docs links and renders streamlined rounded-xl balance card', async () => {
+    sidebarAppState.docUrl = 'https://docs.example.com'
+    const wrapper = mountSidebar()
+    await flushPromises()
+
+    const docsEntry = wrapper.get('[data-label="nav.docs"]')
+    expect(docsEntry.attributes('data-target')).toBe('_blank')
+    expect(docsEntry.attributes('data-rel')).toBe('noopener noreferrer')
+
+    const balanceCard = wrapper.get('[data-testid="sidebar-balance-card"]')
+    expect(balanceCard.find('[data-testid="sidebar-balance-link"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-balance-value"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-today-used-value"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
+    expect(balanceCard.find('[data-testid="sidebar-quick-usage"]').exists()).toBe(true)
+    // Balance card carries the live sync breathing-light indicator & squircle parity
+    expect(balanceCard.get('.sidebar-balance-card').attributes('data-sync')).toBe('fresh')
+    expect(componentSource).toContain('corner-shape: inherit;')
+    expect(styleSource).toContain('.sidebar-balance-card::after')
+    expect(wrapper.get('.sidebar-top-slot').classes()).toContain('h-9')
+    expect(balanceCard.classes()).toContain('shrink-0')
+
+    // L1 main sidebar exposes CC Switch & magpie directly and keeps secondary tools collapsed into L2 sub-panels
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/usage"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('switches into focused Level-2 billing sub-sidebar on billing routes and returns to Level-1 via back button', async () => {
+    const wrapper = mountSidebar()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+
+    // Navigating to /billing activates the focused Level-2 billing sub-sidebar with all recharge methods
+    const balanceLink = wrapper.get('[data-testid="sidebar-balance-link"]')
+    await balanceLink.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
+    const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
+
+    // Clicking Back restores the Level-1 main sidebar immediately
+    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    const restoredMain = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(restoredMain.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

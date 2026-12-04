@@ -189,7 +189,8 @@ describe('preview server isolation', () => {
     expect((await http('/')).headers.location).toBe('/dashboard')
     const response = await http('/dashboard')
     expect(response.status).toBe(200)
-    expect(response.text).toContain(PREVIEW_LABEL)
+    expect(response.text).toContain(`<title>AI API Gateway · ${PREVIEW_LABEL}</title>`)
+    expect(response.text).not.toContain('kedaya')
     expect(response.text).toContain('console-preview@example.test')
     expect(response.text).toContain('user_guide_900001_user_v4_interactive')
     expect(response.text).toContain('admin_guide_900001_admin_v4_interactive')
@@ -208,6 +209,8 @@ describe('preview server isolation', () => {
       document: { documentElement: { classList: { toggle: vi.fn() } }, addEventListener: vi.fn() },
     })
     expect(JSON.parse(storage.get('auth_user')!)).toMatchObject({ id: 900001, role: 'user' })
+    expect(storage.get('app_locale')).toBe('zh')
+    expect(storage.has('sub2api_locale')).toBe(false)
     const clickListener = vi.fn()
     const listeners = new Map<string, (event: unknown) => void>()
     class MockElement {}
@@ -241,9 +244,13 @@ describe('preview server isolation', () => {
       onClick!(event)
       return event
     }
-    const ccsEvent = dispatchAnchorClick('ccswitch://v1/import?resource=provider&name=kedaya')
+    const ccsEvent = dispatchAnchorClick('ccswitch://v1/import?resource=provider&name=DemoGateway')
     expect(ccsEvent.preventDefault).not.toHaveBeenCalled()
     expect(ccsEvent.stopImmediatePropagation).not.toHaveBeenCalled()
+
+    const magpieEvent = dispatchAnchorClick('magpie://import?name=Preview&chat=http%3A%2F%2F127.0.0.1%3A4317%2Fv1')
+    expect(magpieEvent.preventDefault).not.toHaveBeenCalled()
+    expect(magpieEvent.stopImmediatePropagation).not.toHaveBeenCalled()
 
     const sameOriginEvent = dispatchAnchorClick('/docs')
     expect(sameOriginEvent.preventDefault).not.toHaveBeenCalled()
@@ -254,13 +261,17 @@ describe('preview server isolation', () => {
       'javascript:void(0)',
       'data:text/plain,hello',
       'http://[::invalid',
+      'ccswitch://v1/import?name=bad\r\nline',
+      'ccswitch://v1/import?name=bad\\slash',
+      'magpie://import?name=bad\nline',
+      'magpie://import?name=bad\\slash',
     ]) {
       const blocked = dispatchAnchorClick(blockedHref)
       expect(blocked.preventDefault, blockedHref).toHaveBeenCalledTimes(1)
       expect(blocked.stopImmediatePropagation, blockedHref).toHaveBeenCalledTimes(1)
     }
     const publicSettings = JSON.parse((await http('/api/v1/settings/public')).text).data
-    expect(publicSettings.site_name).toBe('kedaya.ai')
+    expect(publicSettings.site_name).toBe('AI API Gateway')
     expect(publicSettings.api_base_url).toBe(`http://127.0.0.1:${port}`)
     expect(publicSettings.version).toBe(PREVIEW_LABEL)
     expect(response.text).toContain("if (targetUrl.protocol === 'ccswitch:') return;")
@@ -275,7 +286,7 @@ describe('preview server isolation', () => {
     const response = await http('/api/v1/admin/settings/theme', 'PUT', { 'Content-Type': 'application/json' }, JSON.stringify({ theme_primary: 'green', theme_radius: 0.5 }))
     expect(response.status).toBe(200)
     expect(await read('/api/v1/admin/settings/theme')).toMatchObject({ theme_primary: 'green', theme_radius: 0.5 })
-    expect(await read('/api/v1/settings/public')).toMatchObject({ theme_primary: 'green', site_name: 'kedaya.ai' })
+    expect(await read('/api/v1/settings/public')).toMatchObject({ theme_primary: 'green', site_name: 'AI API Gateway' })
     await http('/api/v1/admin/settings/theme', 'PUT', { 'Content-Type': 'application/json' }, JSON.stringify({ theme_primary: 'blue', theme_radius: 0.375 }))
     expect(outbound).not.toHaveBeenCalled()
   })

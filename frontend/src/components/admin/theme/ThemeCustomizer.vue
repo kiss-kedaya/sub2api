@@ -145,7 +145,7 @@ function swatch(palette: PaletteName, lightShade: PaletteShade, darkShade: Palet
 
 // Neutral monochrome primary: refined charcoal in light, calm moonlit silver in dark.
 function primarySwatch(value: ThemePrimary): Record<string, string> {
-  if (value === 'black') return { '--swatch-light': paletteHex(draft.value.theme_neutral, 800), '--swatch-dark': '#cfd6e2' }
+  if (value === 'black') return { '--swatch-light': paletteHex(draft.value.theme_neutral, 800), '--swatch-dark': '#e6e6e9' }
   return swatch(value, 600, 400)
 }
 
@@ -321,14 +321,14 @@ onBeforeUnmount(() => {
   padding: 1rem;
 }
 .dark .site-theme-preview {
-  border-color: var(--ui-border, #2c303a);
-  background: var(--ui-bg-muted, #1d2027);
+  border-color: var(--ui-border, #242427);
+  background: var(--ui-bg-muted, #171719);
 }
 .site-theme-preview-text {
   color: var(--ui-text, #404040);
 }
 .dark .site-theme-preview-text {
-  color: var(--ui-text, #c4cbd7);
+  color: var(--ui-text, #d1d1d6);
 }
 .site-theme-preview-button,
 .site-theme-preview-badge {
@@ -345,7 +345,7 @@ onBeforeUnmount(() => {
 }
 .dark .site-theme-preview-button {
   background: var(--ui-primary, #61a3f5);
-  color: var(--ui-text-inverted, #15181f);
+  color: var(--ui-text-inverted, #090909);
 }
 .site-theme-preview-badge {
   padding: 0.125rem 0.5rem;

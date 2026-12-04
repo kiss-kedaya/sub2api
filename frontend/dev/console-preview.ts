@@ -386,7 +386,7 @@ export function consolePreviewPlugin(): Plugin {
         if (!active) return html
         const json = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
         return {
-          html: html.replace(/<title>[^<]*<\/title>/i, `<title>kedaya.ai · ${PREVIEW_LABEL}</title>`),
+          html: html.replace(/<title>[^<]*<\/title>/i, `<title>AI API Gateway · ${PREVIEW_LABEL}</title>`),
           // 'head', not 'head-prepend': this script carries Chinese text, and putting it before
           // <meta charset> pushes the charset past the first 1024 bytes, so a zh-CN browser decodes
           // the page as GBK and the string literals break.
@@ -399,11 +399,11 @@ export function consolePreviewPlugin(): Plugin {
             localStorage.removeItem('token_expires_at');
             localStorage.removeItem('pending_auth_session');
             if (!localStorage.getItem('theme')) localStorage.setItem('theme', 'system');
-            if (!localStorage.getItem('sub2api_locale')) localStorage.setItem('sub2api_locale', 'zh');
+            if (!localStorage.getItem('app_locale')) localStorage.setItem('app_locale', 'zh');
             localStorage.setItem('user_guide_${api.user.id}_user_v4_interactive', 'true');
             localStorage.setItem('admin_guide_${api.user.id}_admin_v4_interactive', 'true');
             document.documentElement.classList.toggle('dark', localStorage.getItem('theme') === 'dark' || (localStorage.getItem('theme') === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches));
-            document.documentElement.lang = localStorage.getItem('sub2api_locale');
+            document.documentElement.lang = localStorage.getItem('app_locale');
             document.addEventListener('DOMContentLoaded', function() {
               function labelTitle() {
                 if (!document.title.includes(${json(PREVIEW_LABEL)})) document.title += ' · ' + ${json(PREVIEW_LABEL)};
@@ -411,12 +411,26 @@ export function consolePreviewPlugin(): Plugin {
               labelTitle();
               new MutationObserver(labelTitle).observe(document.querySelector('title'), { childList: true });
             }, { once: true });
+            function hasUnsafeHrefChars(value) {
+              for (var i = 0; i < value.length; i += 1) {
+                var code = value.charCodeAt(i);
+                if (code < 0x20 || code === 0x7f || code === 0x5c) return true;
+              }
+              return false;
+            }
             document.addEventListener('click', function(event) {
               var anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
               if (!anchor) return;
               try {
-                var targetUrl = new URL(anchor.href, location.href);
+                var attrHref = typeof anchor.getAttribute === 'function' ? String(anchor.getAttribute('href') || '') : '';
+                var resolvedHref = String(anchor.href || '');
+                if (hasUnsafeHrefChars(attrHref) || hasUnsafeHrefChars(resolvedHref)) {
+                  event.preventDefault(); event.stopImmediatePropagation();
+                  return;
+                }
+                var targetUrl = new URL(resolvedHref, location.href);
                 if (targetUrl.protocol === 'ccswitch:') return;
+                if (targetUrl.protocol === 'magpie:') return;
                 if (targetUrl.origin !== location.origin) {
                   event.preventDefault(); event.stopImmediatePropagation();
                 }

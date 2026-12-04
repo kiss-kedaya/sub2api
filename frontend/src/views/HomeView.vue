@@ -3,7 +3,7 @@
   <div v-if="hasHomeContent" class="min-h-dvh">
     <!-- iframe mode -->
     <iframe
-      v-if="isHomeContentUrl"
+      v-if="isHomeContentUrl && safeHomeUrl"
       :src="safeHomeUrl"
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
       referrerpolicy="no-referrer"
@@ -151,8 +151,13 @@
     <div class="home-grid pointer-events-none absolute inset-0 opacity-50 dark:opacity-35" aria-hidden="true"></div>
 
     <!-- Header -->
-    <header class="relative z-20 px-4 py-4 sm:px-6">
-      <nav class="mx-auto flex max-w-7xl items-center justify-between gap-3">
+    <header
+      class="sticky top-0 z-30 border-b px-4 py-3.5 transition-[background-color,border-color] duration-200 sm:px-6"
+      :class="headerScrolled
+        ? 'border-default bg-default/80 backdrop-blur-md backdrop-saturate-150'
+        : 'border-transparent bg-transparent'"
+    >
+      <nav class="mx-auto flex max-w-6xl items-center justify-between gap-3">
         <router-link
           to="/home"
           class="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
@@ -162,7 +167,7 @@
           >
             <img :src="siteLogo || '/logo.svg'" alt="" class="h-full w-full object-contain" />
           </span>
-          <span class="min-w-0 truncate text-sm font-semibold text-highlighted">{{ siteName }}</span>
+          <span class="min-w-0 truncate text-sm font-semibold tracking-[-0.015em] text-highlighted">{{ siteName }}</span>
         </router-link>
 
         <div class="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -192,7 +197,7 @@
           <router-link
             data-testid="home-header-agent-setup"
             to="/docs?page=agent-setup"
-            class="hidden h-9 items-center gap-1.5 rounded-md px-2 text-sm text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
+            class="hidden h-9 items-center gap-1.5 rounded-full px-3 text-sm text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.agentSetup.navLabel')"
           >
             <Icon name="terminal" size="md" />
@@ -202,7 +207,7 @@
           <router-link
             v-if="showModelPlazaEntry"
             to="/model-plaza"
-            class="hidden h-9 items-center gap-1.5 rounded-md px-2 text-sm text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
+            class="hidden h-9 items-center gap-1.5 rounded-full px-3 text-sm text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('nav.modelPlaza')"
           >
             <Icon name="grid" size="md" />
@@ -217,7 +222,7 @@
             :icon="isDark ? 'i-lucide-sun' : 'i-lucide-moon'"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
             :aria-label="isDark ? t('home.switchToLight') : t('home.switchToDark')"
-            class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+            class="min-h-11 min-w-11 rounded-full sm:min-h-0 sm:min-w-0"
             @click="toggleTheme"
           />
 
@@ -227,7 +232,7 @@
             size="md"
             color="neutral"
             :variant="isAuthenticated ? 'solid' : 'outline'"
-            class="ml-0.5 min-h-11 shrink-0 sm:min-h-0"
+            class="ml-0.5 min-h-11 shrink-0 rounded-full px-4 sm:min-h-0"
           >
             {{ headerCta.label }}
           </UButton>
@@ -237,22 +242,22 @@
 
     <!-- Main Content -->
     <main class="relative z-10 flex-1 px-4 sm:px-6">
-      <!-- Hero: one sentence, two ways in. -->
-      <section data-testid="home-hero" class="mx-auto max-w-4xl pt-16 text-center sm:pt-28">
+      <!-- Hero: editorial headline, crisp pill CTAs, subtle dual-row ecosystem marquee. -->
+      <section data-testid="home-hero" class="mx-auto max-w-4xl pt-12 text-center sm:pt-20">
         <h1
-          class="text-balance text-4xl font-semibold leading-[1.1] tracking-[-0.03em] text-highlighted sm:text-5xl md:text-[54px]"
+          class="home-hero-title text-balance text-4xl font-semibold leading-[1.12] tracking-[-0.035em] text-highlighted sm:text-5xl md:text-[60px]"
         >
           {{ t('home.heroSubtitle') }}
         </h1>
-        <p class="mx-auto mt-6 max-w-2xl text-pretty text-[17px] leading-[1.68] text-muted sm:text-[19px]">
+        <p class="mx-auto mt-5 max-w-2xl text-balance text-[16.5px] leading-[1.7] text-muted sm:text-[18.5px]">
           {{ heroDescription }}
         </p>
-        <div class="mt-9 flex flex-col items-stretch justify-center gap-3.5 sm:flex-row sm:items-center">
+        <div class="mt-8 flex flex-col items-stretch justify-center gap-3.5 sm:flex-row sm:items-center">
           <UButton
             data-testid="home-hero-cta"
             :to="primaryCta.to"
             size="lg"
-            color="neutral"
+            color="primary"
             variant="solid"
             trailing-icon="i-lucide-arrow-right"
             class="min-h-12 justify-center rounded-full px-7 text-[15px] font-medium"
@@ -272,10 +277,63 @@
             {{ t('home.viewDocs') }}
           </UButton>
         </div>
+
+        <!-- Ecosystem Marquee + Direct Import Tool Pills -->
+        <div class="mt-10 space-y-4" data-testid="home-ecosystem-strip">
+          <div class="home-marquee-mask overflow-hidden" aria-hidden="true">
+            <div class="home-marquee-track flex w-max gap-3 py-0.5">
+              <div
+                v-for="(item, idx) in ecosystemRowOneRepeated"
+                :key="`row1-${idx}-${item.name}`"
+                class="inline-flex shrink-0 items-center gap-2 rounded-full border border-default bg-elevated/85 px-3.5 py-1.5 text-[13px] font-medium text-toned"
+              >
+                <AgentBrandIcon :icon-key="item.iconKey" :platform="item.platform" size="sm" />
+                <span>{{ item.name }}</span>
+              </div>
+            </div>
+          </div>
+          <div class="home-marquee-mask overflow-hidden" aria-hidden="true">
+            <div class="home-marquee-track home-marquee-track--reverse flex w-max gap-3 py-0.5">
+              <div
+                v-for="(item, idx) in ecosystemRowTwoRepeated"
+                :key="`row2-${idx}-${item.name}`"
+                class="inline-flex shrink-0 items-center gap-2 rounded-full border border-default bg-elevated/85 px-3.5 py-1.5 text-[13px] font-medium text-toned"
+              >
+                <AgentBrandIcon :icon-key="item.iconKey" :platform="item.platform" size="sm" />
+                <span>{{ item.name }}</span>
+              </div>
+            </div>
+          </div>
+
+          <p class="mx-auto max-w-2xl text-[13.5px] leading-6 text-muted">
+            {{ t('home.ecosystem.subtitle') }}
+          </p>
+
+          <div class="flex flex-wrap items-center justify-center gap-2.5">
+            <router-link
+              v-if="!hideCcsImport"
+              :to="isAuthenticated ? '/connect/cc-switch' : '/docs?page=agent-setup#site-ccswitch-workflow'"
+              data-testid="home-direct-import-ccswitch"
+              class="inline-flex min-h-9 items-center gap-2 rounded-full border border-default bg-elevated px-3.5 text-[13px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
+            >
+              <AgentBrandIcon icon-key="ccswitch" size="sm" />
+              <span>CC Switch</span>
+            </router-link>
+            <router-link
+              :to="isAuthenticated ? '/connect/magpie' : '/docs?page=agent-setup'"
+              data-testid="home-direct-import-magpie"
+              class="inline-flex min-h-9 items-center gap-2 rounded-full border border-default bg-elevated px-3.5 text-[13px] font-medium text-highlighted transition-colors hover:border-accented hover:bg-muted"
+            >
+              <AgentBrandIcon icon-key="magpie" size="sm" />
+              <span>magpie</span>
+            </router-link>
+            <span class="text-xs text-dimmed">{{ t('home.ecosystem.directImport') }}</span>
+          </div>
+        </div>
       </section>
 
-      <!-- Key figures + supported platforms. Cards render only for data the APIs actually returned. -->
-      <section data-testid="home-status" class="mx-auto mt-16 max-w-6xl sm:mt-20">
+      <!-- Key figures + supported platforms + real public pricing preview when available. -->
+      <section data-testid="home-status" class="mx-auto mt-12 max-w-6xl sm:mt-16">
         <div v-if="stats.length">
           <h2 id="home-stats-title" class="text-[15px] font-semibold text-highlighted">{{ t('home.stats.title') }}</h2>
 
@@ -311,12 +369,81 @@
             </li>
           </ul>
         </div>
+
+        <!-- Hairline-divided borderless live pricing preview (rendered strictly from real plaza API prices) -->
+        <div
+          v-if="plazaPricingRows.length > 0"
+          data-testid="home-pricing-preview"
+          class="mt-12 border-t border-default pt-10"
+        >
+          <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div class="min-w-0">
+              <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
+                {{ t('home.pricing.title') }}
+              </h2>
+              <p class="mt-2 max-w-2xl text-[14.5px] leading-7 text-muted">
+                {{ t('home.pricing.subtitle') }}
+              </p>
+            </div>
+            <UButton
+              v-if="showModelPlazaEntry"
+              to="/model-plaza"
+              size="md"
+              color="neutral"
+              variant="outline"
+              trailing-icon="i-lucide-arrow-right"
+              class="shrink-0 self-start rounded-full px-5 sm:self-auto"
+              data-testid="home-pricing-view-all"
+            >
+              {{ t('home.pricing.viewAll', { count: plazaTotals.models }) }}
+            </UButton>
+          </div>
+
+          <div class="mt-6 min-w-0 overflow-x-auto">
+            <table class="w-full border-collapse text-left text-[13.5px] sm:text-[14px]">
+              <thead>
+                <tr class="border-b border-default text-xs font-medium text-muted">
+                  <th class="py-3 pr-2 font-medium sm:pr-4">{{ t('home.pricing.model') }}</th>
+                  <th class="whitespace-nowrap px-2 py-3 text-right font-medium sm:px-3">{{ t('home.pricing.input') }}</th>
+                  <th class="hidden whitespace-nowrap px-2 py-3 text-right font-medium sm:table-cell sm:px-3">{{ t('home.pricing.cacheRead') }}</th>
+                  <th class="whitespace-nowrap py-3 pl-2 text-right font-medium sm:pl-3">{{ t('home.pricing.output') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in plazaPricingRows"
+                  :key="row.name"
+                  class="border-b border-default transition-colors hover:bg-muted/50"
+                >
+                  <td class="max-w-[10.5rem] py-3.5 pr-2 sm:max-w-none sm:pr-4">
+                    <div class="flex min-w-0 items-center gap-2 sm:gap-2.5">
+                      <PlatformIcon :platform="row.platform" size="sm" class="shrink-0" />
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-highlighted">{{ row.name }}</div>
+                        <div class="truncate text-xs text-dimmed">{{ row.platformLabel }}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="whitespace-nowrap px-2 py-3.5 text-right font-mono text-[13px] tabular-nums text-highlighted sm:px-3 sm:text-[13.5px]">
+                    {{ row.inputPerMillion }}
+                  </td>
+                  <td class="hidden whitespace-nowrap px-2 py-3.5 text-right font-mono text-[13.5px] tabular-nums text-muted sm:table-cell sm:px-3">
+                    {{ row.cacheReadPerMillion }}
+                  </td>
+                  <td class="whitespace-nowrap py-3.5 pl-2 text-right font-mono text-[13px] tabular-nums text-highlighted sm:pl-3 sm:text-[13.5px]">
+                    {{ row.outputPerMillion }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
-      <!-- Quick start: three steps, vertical flow so it never reads as a feature-card row. -->
+      <!-- Quick start: three steps, vertical flow with interactive multi-protocol & language code showcase. -->
       <section
         data-testid="home-quickstart"
-        class="mx-auto mt-20 max-w-6xl pb-14"
+        class="mx-auto mt-14 max-w-6xl pb-10"
         aria-labelledby="home-quickstart-title"
       >
         <h2 id="home-quickstart-title" class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[28px]">
@@ -383,7 +510,7 @@
             </div>
           </li>
 
-          <!-- Step 3: send the first request -->
+          <!-- Step 3: interactive multi-protocol & multi-language request showcase -->
           <li class="grid gap-3 border-b border-default py-7 sm:grid-cols-[3.5rem_minmax(0,1fr)] sm:gap-4">
             <span class="font-mono text-sm tabular-nums text-muted" aria-hidden="true">03</span>
             <div class="min-w-0">
@@ -393,9 +520,70 @@
               <p class="mt-2 text-[15px] leading-7 text-muted">
                 {{ t('home.quickStart.request.description') }}
               </p>
-              <div class="mt-4 overflow-hidden rounded-2xl border border-default bg-muted">
-                <div class="flex items-center justify-between gap-2 border-b border-default py-1.5 pl-4 pr-2">
-                  <span class="truncate font-mono text-xs text-muted">curl</span>
+
+              <!-- Protocol tabs (OpenAI | Anthropic | Gemini) -->
+              <div class="mt-4 flex flex-col items-start gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
+                <div
+                  role="tablist"
+                  :aria-label="t('home.quickStart.request.protocolLabel')"
+                  class="flex max-w-full items-center gap-4 overflow-x-auto border-b border-default"
+                  data-testid="home-code-protocols"
+                >
+                  <button
+                    v-for="proto in codeProtocols"
+                    :key="proto.id"
+                    type="button"
+                    role="tab"
+                    :data-testid="`home-code-proto-${proto.id}`"
+                    :aria-selected="activeCodeProtocol === proto.id"
+                    class="-mb-px shrink-0 border-b-2 pb-2 text-[13.5px] font-medium transition-colors"
+                    :class="activeCodeProtocol === proto.id
+                      ? 'border-highlighted text-highlighted'
+                      : 'border-transparent text-muted hover:text-highlighted'"
+                    @click="activeCodeProtocol = proto.id"
+                  >
+                    {{ proto.label }}
+                  </button>
+                </div>
+
+                <!-- Clickable inline endpoint button (interactive base_url copy pattern) -->
+                <button
+                  v-if="activeProtocolEndpointUrl"
+                  type="button"
+                  data-testid="home-code-endpoint-copy"
+                  :title="t('home.quickStart.request.copyEndpoint')"
+                  class="inline-flex w-full max-w-full items-center justify-between gap-1.5 rounded-full border border-default bg-elevated/80 px-3 py-1 font-mono text-xs text-toned transition-colors hover:border-accented hover:text-highlighted sm:w-auto sm:justify-start"
+                  @click="copyExample('endpoint', activeProtocolEndpointUrl)"
+                >
+                  <span class="min-w-0 truncate underline decoration-dotted underline-offset-4">{{ activeProtocolEndpointPath }}</span>
+                  <UIcon :name="copiedField === 'endpoint' ? 'i-lucide-check' : 'i-lucide-copy'" class="size-3 shrink-0" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div class="mt-3 overflow-hidden rounded-2xl border border-default bg-muted">
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default py-1.5 pl-3 pr-2">
+                  <div
+                    role="tablist"
+                    :aria-label="t('home.quickStart.request.languageLabel')"
+                    class="flex items-center gap-1"
+                    data-testid="home-code-languages"
+                  >
+                    <button
+                      v-for="lang in codeLanguages"
+                      :key="lang.id"
+                      type="button"
+                      role="tab"
+                      :data-testid="`home-code-lang-${lang.id}`"
+                      :aria-selected="activeCodeLang === lang.id"
+                      class="rounded-full px-2.5 py-1 font-mono text-xs font-medium transition-colors"
+                      :class="activeCodeLang === lang.id
+                        ? 'bg-default text-highlighted ring-1 ring-inset ring-default'
+                        : 'text-muted hover:text-highlighted'"
+                      @click="activeCodeLang = lang.id"
+                    >
+                      {{ lang.label }}
+                    </button>
+                  </div>
                   <UButton
                     data-testid="home-copy-request"
                     size="xs"
@@ -430,10 +618,10 @@
         </ol>
       </section>
 
-      <!-- Agent Setup Launcher: airy cards tied to CC Switch + this site's Import to CCS flow -->
+      <!-- Agent Setup Launcher: airy cards tied to one-click setup tools -->
       <section
         data-testid="home-agent-setup"
-        class="mx-auto mt-6 max-w-6xl border-t border-default pb-24 pt-16"
+        class="mx-auto mt-4 max-w-6xl border-t border-default pb-20 pt-12"
         aria-labelledby="home-agent-setup-title"
       >
         <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
@@ -488,22 +676,40 @@
 
         <div class="mt-5 flex flex-col items-start justify-between gap-4 rounded-2xl border border-default bg-elevated px-5 py-4 sm:flex-row sm:items-center">
           <div class="flex min-w-0 items-center gap-3">
-            <AgentBrandIcon icon-key="ccswitch" size="sm" class="shrink-0" />
+            <span class="flex shrink-0 items-center gap-1.5">
+              <AgentBrandIcon v-if="!hideCcsImport" icon-key="ccswitch" size="sm" />
+              <AgentBrandIcon icon-key="magpie" size="sm" />
+            </span>
             <p class="text-[14px] leading-6 text-muted">
               {{ t('home.agentSetup.ccSwitchStrip') }}
             </p>
           </div>
-          <UButton
-            data-testid="home-agent-setup-ccs"
-            to="/docs?page=agent-setup#site-ccswitch-workflow"
-            size="sm"
-            color="neutral"
-            variant="link"
-            trailing-icon="i-lucide-arrow-right"
-            class="shrink-0 px-0 text-[14px]"
-          >
-            {{ t('home.agentSetup.openCcSwitchGuide') }}
-          </UButton>
+          <div class="flex shrink-0 flex-wrap items-center gap-4">
+            <UButton
+              v-if="isAuthenticated"
+              data-testid="home-agent-setup-magpie"
+              to="/connect/magpie"
+              size="sm"
+              color="neutral"
+              variant="link"
+              trailing-icon="i-lucide-arrow-right"
+              class="shrink-0 px-0 text-[14px]"
+            >
+              {{ t('home.agentSetup.openMagpieConnect') }}
+            </UButton>
+            <UButton
+              v-if="!hideCcsImport"
+              data-testid="home-agent-setup-ccs"
+              to="/docs?page=agent-setup#site-ccswitch-workflow"
+              size="sm"
+              color="neutral"
+              variant="link"
+              trailing-icon="i-lucide-arrow-right"
+              class="shrink-0 px-0 text-[14px]"
+            >
+              {{ t('home.agentSetup.openCcSwitchGuide') }}
+            </UButton>
+          </div>
         </div>
       </section>
     </main>
@@ -574,7 +780,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
-import { sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
+import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
 import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
@@ -613,6 +819,7 @@ const subsiteContactUrl = computed(() => sanitizeHttpsUrl(appStore.subsiteContac
 const homeContent = computed(() => appStore.cachedPublicSettings?.home_content || '')
 const hasHomeContent = computed(() => homeContent.value.trim().length > 0)
 const compactHomeEnabled = computed(() => appStore.cachedPublicSettings?.compact_home_enabled === true)
+const hideCcsImport = computed(() => appStore.cachedPublicSettings?.hide_ccs_import_button === true)
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 
 // Check if homeContent is a URL (for iframe display)
@@ -621,7 +828,7 @@ const safeHomeUrl = computed(() => sanitizeUrl(homeContent.value.trim(), { allow
 
 const isHomeContentUrl = computed(() => {
   const content = homeContent.value.trim()
-  return content.startsWith('http://') || content.startsWith('https://')
+  return /^https?:\/\//i.test(content) && Boolean(safeHomeUrl.value)
 })
 
 // Theme
@@ -676,16 +883,47 @@ const docsLink = computed(() => {
 // API examples follow this site: the admin-configured endpoint when set, otherwise the current origin.
 // The configured address is usually written with its /v1 suffix (OpenAI SDK style), so it is reduced to the
 // site root first and /v1 is appended exactly once below; building from it as-is produced .../v1/v1/chat/completions.
+const UNSAFE_ENDPOINT_CHARS_RE = /[\s"'`<>\\$();|&{}!]/
+
+function normalizeEndpointBase(raw: string | null | undefined): string {
+  const candidate = (raw ?? '').trim()
+  if (!candidate || hasUnsafeControlOrBackslash(candidate) || UNSAFE_ENDPOINT_CHARS_RE.test(candidate)) {
+    return ''
+  }
+  try {
+    const parsed = new URL(candidate)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return ''
+    }
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    const pathname = parsed.pathname === '/' ? '' : parsed.pathname
+    const normalized = apiSiteRoot(`${parsed.origin}${pathname}`)
+    if (!normalized || hasUnsafeControlOrBackslash(normalized) || UNSAFE_ENDPOINT_CHARS_RE.test(normalized)) {
+      return ''
+    }
+    return normalized
+  } catch {
+    return ''
+  }
+}
+
+function browserEndpointOrigin(): string {
+  if (typeof window === 'undefined' || !window.location?.origin) return ''
+  return normalizeEndpointBase(window.location.origin)
+}
+
 const endpointBase = computed(() => {
-  const configured = apiSiteRoot(
-    resolveEffectiveApiBaseUrl(appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url, {
+  const effective = resolveEffectiveApiBaseUrl(
+    appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url,
+    {
       isSubsite: isSubsite.value,
       subsiteDomain: appStore.subsiteDomain,
-    }),
+    },
   )
-  if (configured) return configured
-  if (typeof window !== 'undefined') return window.location.origin.replace(/\/+$/, '')
-  return ''
+  return normalizeEndpointBase(effective) || browserEndpointOrigin()
 })
 const sdkBaseUrl = computed(() => (endpointBase.value ? `${endpointBase.value}/v1` : ''))
 const homeAgentHighlights = computed(() => getHomeAgentHighlights(activeLocale.value, endpointBase.value || 'http://localhost'))
@@ -761,18 +999,279 @@ const providers = computed<Array<{ key: string; platform: GroupPlatform | null; 
   { key: 'more', platform: null, name: t('home.providers.more') },
 ])
 
+interface EcosystemPill {
+  name: string
+  iconKey: string
+  platform?: GroupPlatform
+}
+
+const ecosystemRowOne: EcosystemPill[] = [
+  { name: 'Claude Code', iconKey: 'anthropic', platform: 'anthropic' },
+  { name: 'Codex', iconKey: 'openai', platform: 'openai' },
+  { name: 'DeepSeek Harness', iconKey: 'deepseek-harness' },
+  { name: 'pi', iconKey: 'pi' },
+  { name: 'Gemini CLI', iconKey: 'gemini', platform: 'gemini' },
+  { name: 'OpenCode', iconKey: 'opencode' },
+  { name: 'Claude Desktop', iconKey: 'anthropic', platform: 'anthropic' },
+]
+
+const ecosystemRowTwo: EcosystemPill[] = [
+  { name: 'Cursor', iconKey: 'cursor' },
+  { name: 'VS Code', iconKey: 'vscode' },
+  { name: 'OpenClaw', iconKey: 'openclaw' },
+  { name: 'Chatbox', iconKey: 'chatbox' },
+  { name: 'Kelivo', iconKey: 'kelivo' },
+  { name: 'RikkaHub', iconKey: 'rikkahub' },
+  { name: 'Cherry Studio', iconKey: 'cherry-studio' },
+]
+
+const ecosystemRowOneRepeated = [...ecosystemRowOne, ...ecosystemRowOne]
+const ecosystemRowTwoRepeated = [...ecosystemRowTwo, ...ecosystemRowTwo]
+
+interface HomePricingRow {
+  name: string
+  platform: GroupPlatform
+  platformLabel: string
+  inputRaw: number
+  inputPerMillion: string
+  cacheReadPerMillion: string
+  outputPerMillion: string
+}
+
+function formatMillionPrice(perToken: number | null | undefined, multiplier: number): string {
+  if (perToken == null || !Number.isFinite(perToken) || perToken < 0) return '—'
+  const perMillion = perToken * 1_000_000 * multiplier
+  if (perMillion === 0) return '$0.00'
+  if (perMillion >= 0.1) return `$${perMillion.toFixed(2)}`
+  if (perMillion >= 0.01) return `$${perMillion.toFixed(3).replace(/0$/, '')}`
+  return `$${perMillion.toFixed(4).replace(/0+$/, '').replace(/\.$/, '.00')}`
+}
+
+function resolvePlatformLabel(platform: string): string {
+  switch (platform) {
+    case 'anthropic':
+      return 'Anthropic'
+    case 'openai':
+      return 'OpenAI'
+    case 'gemini':
+      return 'Gemini'
+    case 'antigravity':
+      return 'Antigravity'
+    case 'grok':
+      return 'xAI'
+    default:
+      return platform
+  }
+}
+
+const plazaPricingRows = computed<HomePricingRow[]>(() => {
+  const groups = plaza.value?.groups ?? []
+  if (!groups.length) return []
+  const bestByModel = new Map<string, HomePricingRow>()
+  for (const group of groups) {
+    const mult = Number(group.user_rate_multiplier ?? group.rate_multiplier ?? 1)
+    if (!Number.isFinite(mult) || mult <= 0) continue
+    for (const model of group.models ?? []) {
+      const inputToken = model.pricing?.input_price ?? model.official_pricing?.input_price ?? null
+      const outputToken = model.pricing?.output_price ?? model.official_pricing?.output_price ?? null
+      const cacheToken = model.pricing?.cache_read_price ?? model.official_pricing?.cache_read_price ?? null
+      if (inputToken == null || outputToken == null || !Number.isFinite(inputToken) || !Number.isFinite(outputToken)) {
+        continue
+      }
+      const effectiveInput = inputToken * mult
+      const prev = bestByModel.get(model.name)
+      if (!prev || effectiveInput < prev.inputRaw) {
+        const plat = (model.platform || group.platform || 'openai') as GroupPlatform
+        bestByModel.set(model.name, {
+          name: model.name,
+          platform: plat,
+          platformLabel: resolvePlatformLabel(plat),
+          inputRaw: effectiveInput,
+          inputPerMillion: formatMillionPrice(inputToken, mult),
+          cacheReadPerMillion: formatMillionPrice(cacheToken, mult),
+          outputPerMillion: formatMillionPrice(outputToken, mult),
+        })
+      }
+    }
+  }
+  return Array.from(bestByModel.values()).slice(0, 8)
+})
+
+type CodeProtocol = 'openai' | 'anthropic' | 'gemini'
+type CodeLanguage = 'curl' | 'python' | 'javascript'
+
+const codeProtocols: Array<{ id: CodeProtocol; label: string }> = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'gemini', label: 'Gemini' },
+]
+
+const codeLanguages: Array<{ id: CodeLanguage; label: string }> = [
+  { id: 'curl', label: 'cURL' },
+  { id: 'python', label: 'Python' },
+  { id: 'javascript', label: 'JavaScript' },
+]
+
+const activeCodeProtocol = ref<CodeProtocol>('openai')
+const activeCodeLang = ref<CodeLanguage>('curl')
+
+const activeProtocolModelId = computed(() => {
+  const groups = plaza.value?.groups ?? []
+  if (activeCodeProtocol.value === 'gemini') {
+    for (const group of groups) {
+      for (const model of group.models ?? []) {
+        const plat = (model.platform || group.platform || '').toLowerCase()
+        if (plat === 'gemini' && model.name) return model.name
+      }
+    }
+    return 'YOUR_MODEL_ID'
+  }
+  if (activeCodeProtocol.value === 'anthropic') {
+    for (const group of groups) {
+      for (const model of group.models ?? []) {
+        const plat = (model.platform || group.platform || '').toLowerCase()
+        if (plat === 'anthropic' && model.name) return model.name
+      }
+    }
+    return 'YOUR_MODEL_ID'
+  }
+  return exampleModelId.value
+})
+
+const activeProtocolEndpointPath = computed(() => {
+  if (activeCodeProtocol.value === 'anthropic') return 'POST /v1/messages'
+  if (activeCodeProtocol.value === 'gemini') {
+    return `POST /v1beta/models/${activeProtocolModelId.value}:generateContent`
+  }
+  return 'POST /v1/chat/completions'
+})
+
+const activeProtocolEndpointUrl = computed(() => {
+  const base = endpointBase.value
+  if (!base) return ''
+  if (activeCodeProtocol.value === 'anthropic') return `${base}/v1/messages`
+  if (activeCodeProtocol.value === 'gemini') {
+    return `${base}/v1beta/models/${activeProtocolModelId.value}:generateContent`
+  }
+  return `${base}/v1/chat/completions`
+})
+
 // First request example: real field names, the site's real endpoint, and a model ID that this
-// site actually lists when the plaza is available.
+// site actually lists when the plaza is available. Default (OpenAI + cURL) preserves existing contract.
 const requestExample = computed(() => {
   const base = endpointBase.value
   if (!base) return ''
+  const model = activeProtocolModelId.value
+
+  if (activeCodeProtocol.value === 'openai') {
+    if (activeCodeLang.value === 'python') {
+      return [
+        'from openai import OpenAI',
+        '',
+        `client = OpenAI(base_url="${base}/v1", api_key="YOUR_API_KEY")`,
+        'resp = client.chat.completions.create(',
+        `    model="${model}",`,
+        '    messages=[{"role": "user", "content": "Hello!"}],',
+        ')',
+        'print(resp.choices[0].message.content)',
+      ].join('\n')
+    }
+    if (activeCodeLang.value === 'javascript') {
+      return [
+        'import OpenAI from "openai";',
+        '',
+        `const client = new OpenAI({ baseURL: "${base}/v1", apiKey: process.env.API_KEY });`,
+        'const resp = await client.chat.completions.create({',
+        `  model: "${model}",`,
+        '  messages: [{ role: "user", content: "Hello!" }],',
+        '});',
+        'console.log(resp.choices[0].message.content);',
+      ].join('\n')
+    }
+    const body = JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: 'Hello!' }],
+    })
+    return [
+      `curl ${base}/v1/chat/completions \\`,
+      '  -H "Authorization: Bearer $API_KEY" \\',
+      '  -H "Content-Type: application/json" \\',
+      `  -d '${body}'`,
+    ].join('\n')
+  }
+
+  if (activeCodeProtocol.value === 'anthropic') {
+    if (activeCodeLang.value === 'python') {
+      return [
+        'import anthropic',
+        '',
+        `client = anthropic.Anthropic(base_url="${base}", api_key="YOUR_API_KEY")`,
+        'msg = client.messages.create(',
+        `    model="${model}",`,
+        '    max_tokens=1024,',
+        '    messages=[{"role": "user", "content": "Hello!"}],',
+        ')',
+        'print(msg.content[0].text)',
+      ].join('\n')
+    }
+    if (activeCodeLang.value === 'javascript') {
+      return [
+        'import Anthropic from "@anthropic-ai/sdk";',
+        '',
+        `const client = new Anthropic({ baseURL: "${base}", apiKey: process.env.API_KEY });`,
+        'const msg = await client.messages.create({',
+        `  model: "${model}",`,
+        '  max_tokens: 1024,',
+        '  messages: [{ role: "user", content: "Hello!" }],',
+        '});',
+        'console.log(msg.content[0]);',
+      ].join('\n')
+    }
+    const body = JSON.stringify({
+      model,
+      max_tokens: 1024,
+      messages: [{ role: 'user', content: 'Hello!' }],
+    })
+    return [
+      `curl ${base}/v1/messages \\`,
+      '  -H "x-api-key: $API_KEY" \\',
+      '  -H "anthropic-version: 2023-06-01" \\',
+      '  -H "Content-Type: application/json" \\',
+      `  -d '${body}'`,
+    ].join('\n')
+  }
+
+  // Gemini native
+  if (activeCodeLang.value === 'python') {
+    return [
+      'from google import genai',
+      '',
+      'client = genai.Client(',
+      '    api_key="YOUR_API_KEY",',
+      `    http_options={"base_url": "${base}"},`,
+      ')',
+      `resp = client.models.generate_content(model="${model}", contents="Hello!")`,
+      'print(resp.text)',
+    ].join('\n')
+  }
+  if (activeCodeLang.value === 'javascript') {
+    return [
+      'import { GoogleGenAI } from "@google/genai";',
+      '',
+      'const ai = new GoogleGenAI({',
+      '  apiKey: process.env.API_KEY,',
+      `  httpOptions: { baseUrl: "${base}" },`,
+      '});',
+      `const resp = await ai.models.generateContent({ model: "${model}", contents: "Hello!" });`,
+      'console.log(resp.text);',
+    ].join('\n')
+  }
   const body = JSON.stringify({
-    model: exampleModelId.value,
-    messages: [{ role: 'user', content: 'Hello!' }],
+    contents: [{ parts: [{ text: 'Hello!' }] }],
   })
   return [
-    `curl ${base}/v1/chat/completions \\`,
-    '  -H "Authorization: Bearer $API_KEY" \\',
+    `curl "${base}/v1beta/models/${model}:generateContent" \\`,
+    '  -H "x-goog-api-key: $API_KEY" \\',
     '  -H "Content-Type: application/json" \\',
     `  -d '${body}'`,
   ].join('\n')
@@ -781,10 +1280,10 @@ const requestExample = computed(() => {
 // Copy feedback lives on the button itself (icon + label) so it is visible without a toast in
 // the corner; useClipboard also surfaces the site's standard success toast.
 const { copyToClipboard } = useClipboard()
-const copiedField = ref<'' | 'baseUrl' | 'request'>('')
+const copiedField = ref<'' | 'baseUrl' | 'request' | 'endpoint'>('')
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
-async function copyExample(field: 'baseUrl' | 'request', text: string) {
+async function copyExample(field: 'baseUrl' | 'request' | 'endpoint', text: string) {
   if (!text) return
   const ok = await copyToClipboard(text)
   if (!ok) return
@@ -796,8 +1295,16 @@ async function copyExample(field: 'baseUrl' | 'request', text: string) {
   }, 2000)
 }
 
+const headerScrolled = ref(false)
+function onWindowScroll() {
+  headerScrolled.value = window.scrollY > 12
+}
+
 onUnmounted(() => {
   if (copiedTimer) clearTimeout(copiedTimer)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('scroll', onWindowScroll)
+  }
 })
 
 // Toggle theme: the shared switch cross-fades the page and flips the class inside that transition, so follow it.
@@ -822,6 +1329,11 @@ function initTheme() {
 
 onMounted(() => {
   initTheme()
+
+  if (typeof window !== 'undefined') {
+    onWindowScroll()
+    window.addEventListener('scroll', onWindowScroll, { passive: true })
+  }
 
   // Check auth state
   authStore.checkAuth()
@@ -866,6 +1378,33 @@ watch(modelPlazaEnabled, (enabled) => {
     background-color 150ms ease;
 }
 
+.home-marquee-mask {
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 10%, #000 90%, transparent);
+}
+
+.home-marquee-track {
+  animation: home-marquee 42s linear infinite;
+}
+
+.home-marquee-track--reverse {
+  animation-direction: reverse;
+  animation-duration: 48s;
+}
+
+.home-marquee-mask:hover .home-marquee-track {
+  animation-play-state: paused;
+}
+
+@keyframes home-marquee {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
 .home-agent-card:active {
   transform: scale(0.97);
 }
@@ -879,6 +1418,9 @@ watch(modelPlazaEnabled, (enabled) => {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .home-marquee-track {
+    animation: none;
+  }
   .home-agent-card {
     transition: border-color 150ms ease, background-color 150ms ease;
   }

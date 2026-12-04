@@ -9,6 +9,7 @@ import { getAppRuntimeContext } from '@runtime/context'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { clearUserDialogDrafts, setDialogDraftUserIdResolver } from '@/composables/useDialogDraft'
 import { resetKeyRotationGate } from '@/composables/useKeyRotationGate'
+import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { hasSubsiteHandoffTarget } from '@/utils/oauthCallback'
 import type {
@@ -147,6 +148,7 @@ export const useAuthStore = defineStore('auth', () => {
   let inflightRefresh: Promise<User> | null = null
   let inflightRefreshForced = false
   let refreshGeneration = 0
+  let sessionGeneration = 0
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
   // Dialog drafts are keyed by user id so one account never reads another's half-typed
@@ -475,18 +477,29 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  function resetSessionRefreshState(): number {
+    lastRefreshAt = 0
+    inflightRefresh = null
+    inflightRefreshForced = false
+    userRefreshing.value = false
+    userRefreshFailed.value = false
+    refreshGeneration += 1
+    sessionGeneration += 1
+    return sessionGeneration
+  }
+
   /**
    * Set auth state from an AuthResponse
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
+    // Clear in-memory key plaintexts and today-spend cache before adopting a fresh
+    // session payload (including the cookieSession early return below).
+    useEphemeralKeyStore().clear()
+    resetTodaySpendCache()
     // A fresh login payload is authoritative; never answer from a window that
     // belonged to the previous session.
-    lastRefreshAt = 0
-    inflightRefresh = null
-    inflightRefreshForced = false
-    userRefreshing.value = false
-    refreshGeneration += 1
+    resetSessionRefreshState()
     if (getAppRuntimeContext()?.cookieSession) {
       cookieSession.value = true
       token.value = null
@@ -556,13 +569,17 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
+    useEphemeralKeyStore().clear()
+    resetTodaySpendCache()
     if (getAppRuntimeContext()?.cookieSession) return adoptCookieSession()
 
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
     stopTokenRefresh()
+    const adoptionGen = resetSessionRefreshState()
     token.value = null
+    cookieSession.value = false
     user.value = null
 
     token.value = newToken
@@ -580,7 +597,10 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     try {
-      const userData = await refreshUser()
+      const userData = await refreshUser({ force: true, bypassInflight: true })
+      if (adoptionGen !== sessionGeneration) {
+        return user.value ?? userData
+      }
       startAutoRefresh()
 
       // Start proactive token refresh if we have refresh token and expiry info
@@ -592,18 +612,24 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (adoptionGen === sessionGeneration) {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
       throw error
     }
   }
 
   async function adoptCookieSession(): Promise<User> {
+    useEphemeralKeyStore().clear()
+    resetTodaySpendCache()
     stopAutoRefresh()
     stopTokenRefresh()
+    const adoptionGen = resetSessionRefreshState()
     token.value = null
     cookieSession.value = true
     refreshTokenValue.value = null
     tokenExpiresAt.value = null
+    user.value = null
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem(AUTH_TOKEN_KEY)
       localStorage.removeItem(REFRESH_TOKEN_KEY)
@@ -611,15 +637,24 @@ export const useAuthStore = defineStore('auth', () => {
     }
     try {
       const probe = await authAPI.getBffAuthSession()
+      if (adoptionGen !== sessionGeneration) {
+        if (user.value) return user.value
+        throw new Error('Session adoption superseded')
+      }
       if (!probe.data.authenticated || !probe.data.session_managed) {
         throw new Error('OAuth session was not established by the server')
       }
-      const userData = await refreshUser()
+      const userData = await refreshUser({ force: true, bypassInflight: true })
+      if (adoptionGen !== sessionGeneration) {
+        return user.value ?? userData
+      }
       clearPendingAuthSession()
       startAutoRefresh()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (adoptionGen === sessionGeneration) {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
       throw error
     }
   }
@@ -749,16 +784,12 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
-    lastRefreshAt = 0
-    inflightRefresh = null
-    inflightRefreshForced = false
-    refreshGeneration += 1
-    userRefreshing.value = false
-    userRefreshFailed.value = false
+    resetSessionRefreshState()
     // A key-rotation block belongs to one account; never carry it to the next user.
     resetKeyRotationGate()
     // Created / rotated key plaintexts live in memory only; signing out drops them.
     useEphemeralKeyStore().clear()
+    resetTodaySpendCache()
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh

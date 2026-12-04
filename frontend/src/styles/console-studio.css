@@ -53,43 +53,43 @@
 }
 
 .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal, body:has(.console-signal) > .account-popover) {
-  --signal-bg: #15181f;
-  --signal-surface: #1c2029;
-  --signal-raised: #212631;
-  --signal-sidebar: #181c24;
-  --signal-line: #2b313e;
-  --signal-text: #c4cbd7;
-  --signal-muted: #9fa8ba;
+  --signal-bg: #090909;
+  --signal-surface: #121213;
+  --signal-raised: #171719;
+  --signal-sidebar: #0c0c0c;
+  --signal-line: #242427;
+  --signal-text: #d1d1d6;
+  --signal-muted: #9e9ea4;
   --signal-accent: #61a3f5;
-  --signal-amber: #ddb565;
-  --signal-hover: #252b37;
-  --signal-accent-soft: rgb(97 163 245 / 0.13);
-  --signal-on-accent: #15181f;
-  --signal-control-line: #394151;
-  --signal-highlight: rgb(255 255 255 / 0.035);
-  --signal-inset: #181c24;
-  --signal-divider: #232833;
-  --signal-table-head: #191d25;
+  --signal-amber: #e0b35c;
+  --signal-hover: #1b1b1e;
+  --signal-accent-soft: rgb(255 255 255 / 0.08);
+  --signal-on-accent: #090909;
+  --signal-control-line: #343438;
+  --signal-highlight: rgb(255 255 255 / 0.04);
+  --signal-inset: #0e0e0f;
+  --signal-divider: #1c1c1e;
+  --signal-table-head: #141416;
   --signal-shadow: var(--app-shadow-card);
   --signal-popover-shadow: var(--app-shadow-popover);
-  --signal-command: #61a3f5;
-  --signal-command-text: #15181f;
-  --signal-command-hover: #85b8f8;
-  --signal-nav-text: #b2bac8;
-  --signal-nav-muted: #96a0b2;
-  --signal-nav-hover: #242a36;
-  --signal-nav-active: #272d3a;
-  --signal-nav-active-text: #d9dfe9;
-  --signal-nav-line: #262c38;
-  --signal-nav-strong: #d9dfe9;
-  --signal-nav-brand: #d9dfe9;
-  --signal-hero: #202530;
-  --signal-hero-text: #d9dfe9;
-  --signal-hero-muted: #9fa8ba;
-  --signal-hero-mark: #61a3f5;
-  --signal-hero-line: #323948;
-  --signal-page-surface: #1c2029;
-  --signal-sakura: #61a3f5;
+  --signal-command: #ededef;
+  --signal-command-text: #090909;
+  --signal-command-hover: #ffffff;
+  --signal-nav-text: #a8a8ae;
+  --signal-nav-muted: #8e8e93;
+  --signal-nav-hover: #17171a;
+  --signal-nav-active: #1e1e21;
+  --signal-nav-active-text: #e6e6e9;
+  --signal-nav-line: #1d1d20;
+  --signal-nav-strong: #e6e6e9;
+  --signal-nav-brand: #e6e6e9;
+  --signal-hero: #141416;
+  --signal-hero-text: #e6e6e9;
+  --signal-hero-muted: #9e9ea4;
+  --signal-hero-mark: #e6e6e9;
+  --signal-hero-line: #27272b;
+  --signal-page-surface: #121213;
+  --signal-sakura: #e6e6e9;
 }
 
 .console-signal {

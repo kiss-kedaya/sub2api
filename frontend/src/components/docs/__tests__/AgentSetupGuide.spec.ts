@@ -1064,4 +1064,57 @@ describe('AgentSetupGuide', () => {
       uaSpy.mockRestore()
     }
   })
+
+  it('opens Magpie panel on agents without CC Switch support (e.g. cursor) and clears fallback links when the key changes', async () => {
+    vi.useFakeTimers()
+    try {
+      const { wrapper } = await mountGuide({
+        selectedAgentId: 'cursor',
+        isAuthenticated: false,
+      })
+
+      expect(wrapper.find('[data-testid="setup-mode-ccswitch"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="agent-manual-panel"]').exists()).toBe(true)
+
+      await wrapper.get('[data-testid="setup-mode-magpie"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="agent-magpie-panel"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="agent-manual-panel"]').exists()).toBe(false)
+
+      // Fill key A, trigger Magpie import, wait for fallback to display, then change key -> fallback must clear
+      await wrapper.get('[data-testid="docs-apikey-paste-input"]').setValue('test-key-alpha-123456')
+      await wrapper.get('[data-testid="docs-apikey-apply-btn"]').trigger('click')
+      await flushPromises()
+
+      const importLink = wrapper.get('[data-testid="agent-direct-magpie-import"]')
+      expect(importLink.attributes('href')).toContain('key=test-key-alpha-123456')
+      document.addEventListener('click', (e) => e.preventDefault(), { once: true })
+      await importLink.trigger('click')
+      vi.advanceTimersByTime(1400)
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="docs-magpie-fallback"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="docs-magpie-fallback"] a[href^="https://usemagpie.ai/import#"]').attributes('href')).toContain('test-key-alpha-123456')
+
+      // Clearing or replacing the key must immediately dismiss the old fallback strip
+      await wrapper.get('[data-testid="docs-apikey-clear"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="docs-magpie-fallback"]').exists()).toBe(false)
+
+      // Apply key B, launch Magpie, then clear before the timer fires -> pending fallback must be cancelled
+      await wrapper.get('[data-testid="docs-apikey-paste-input"]').setValue('test-key-beta-999999')
+      await wrapper.get('[data-testid="docs-apikey-apply-btn"]').trigger('click')
+      await flushPromises()
+      document.addEventListener('click', (e) => e.preventDefault(), { once: true })
+      await wrapper.get('[data-testid="agent-direct-magpie-import"]').trigger('click')
+      await wrapper.get('[data-testid="docs-apikey-clear"]').trigger('click')
+      vi.advanceTimersByTime(1400)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="docs-magpie-fallback"]').exists()).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

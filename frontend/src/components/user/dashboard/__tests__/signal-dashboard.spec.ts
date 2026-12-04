@@ -31,7 +31,7 @@ vi.mock('@/composables/useBatchImageAccess', () => ({
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ user: { balance: 1234.567 }, isSimpleMode: false, refreshUser }),
 }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ siteName: 'kedaya.ai' }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ siteName: 'AI API Gateway' }) }))
 vi.mock('@/api/usage', () => ({
   usageAPI: { getDashboardStats: (...args: unknown[]) => getDashboardStats(...args),
     getDashboardTrend: (...args: unknown[]) => getDashboardTrend(...args),
@@ -179,10 +179,10 @@ describe('SIGNAL dashboard accounting and access contracts', () => {
     const wrapper = mount(Actions)
     const destinations = () => wrapper.findAllComponents({ name: 'RouterLink' }).map(link => link.props('to'))
     expect(refreshBatchImageAccess).toHaveBeenCalledOnce()
-    expect(destinations()).toEqual(['/keys', '/infinite-canvas', '/usage', '/redeem'])
+    expect(destinations()).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/redeem'])
     canUseBatchImage.value = true
     await flushPromises()
-    expect(destinations()).toEqual(['/keys', '/infinite-canvas', '/usage', '/batch-image', '/redeem'])
+    expect(destinations()).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/batch-image', '/redeem'])
     wrapper.unmount()
   })
 

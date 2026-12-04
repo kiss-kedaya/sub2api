@@ -249,6 +249,7 @@ const error = ref('')
 const notFound = ref(false)
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
+let revealGeneration = 0
 
 const clearCopiedTimer = () => {
   if (copiedTimer) {
@@ -293,6 +294,7 @@ const factorUnavailable = computed(() => {
 })
 
 const reset = () => {
+  revealGeneration += 1
   clearCopiedTimer()
   factors.value = null
   factorsLoading.value = false
@@ -304,13 +306,19 @@ const reset = () => {
 }
 
 const loadFactors = async () => {
+  const loadGen = revealGeneration
   factorsLoading.value = true
   try {
-    factors.value = await keysAPI.getVerificationFactors()
+    const res = await keysAPI.getVerificationFactors()
+    if (!props.show || loadGen !== revealGeneration) return
+    factors.value = res
   } catch (err) {
+    if (!props.show || loadGen !== revealGeneration) return
     error.value = extractApiErrorMessage(err, t('keys.reveal.failed'))
   } finally {
-    factorsLoading.value = false
+    if (loadGen === revealGeneration) {
+      factorsLoading.value = false
+    }
   }
 }
 
@@ -327,7 +335,10 @@ watch(
   { immediate: true },
 )
 
-onUnmounted(clearCopiedTimer)
+onUnmounted(() => {
+  revealGeneration += 1
+  clearCopiedTimer()
+})
 
 const close = () => {
   reset()
@@ -341,6 +352,9 @@ const reasonOf = (error: unknown): string =>
 
 const submit = async () => {
   if (!props.apiKey || loading.value) return
+  const targetKey = props.apiKey
+  const targetKeyId = targetKey.id
+  const submitGen = revealGeneration
   error.value = ''
   notFound.value = false
 
@@ -352,21 +366,28 @@ const submit = async () => {
     return
   }
 
+  const isStale = () =>
+    !props.show || props.apiKey?.id !== targetKeyId || submitGen !== revealGeneration
+
   loading.value = true
   try {
     // 1) 用同一因子完成服务端身份校验，换取 5 分钟一次性 reveal grant；
     // 2) 带 grant 取密文；
     // 3) 只在浏览器本地用登录密码解密。
-    const grant = await keysAPI.authorizeReveal(props.apiKey.id, verification)
-    const seal = await keysAPI.getSecretSeal(props.apiKey.id, grant.grant)
+    const grant = await keysAPI.authorizeReveal(targetKeyId, verification)
+    if (isStale()) return
+    const seal = await keysAPI.getSecretSeal(targetKeyId, grant.grant)
+    if (isStale()) return
     const revealed = await openApiKeySeal(seal, decryptPassword)
+    if (isStale()) return
     plaintext.value = revealed
     emit('revealed', revealed)
     const ok = await copyToClipboard(revealed, t('keys.reveal.copied'))
-    if (ok) {
+    if (ok && !isStale()) {
       markCopiedBriefly()
     }
   } catch (err) {
+    if (isStale()) return
     const reason = reasonOf(err)
     if (err instanceof ApiKeySealDecryptError) {
       error.value = t('keys.reveal.wrongPassword')
@@ -387,11 +408,11 @@ const submit = async () => {
       error.value = t('keys.reveal.passkeyFailed')
     } else if (reason === 'VERIFY_FACTOR_MISMATCH') {
       error.value = t('keys.reveal.factorMismatch', {
-        factor: factorLabel(props.apiKey?.seal_auth_factor || ''),
+        factor: factorLabel(targetKey.seal_auth_factor || ''),
       })
     } else if (reason === 'VERIFY_FACTOR_UNAVAILABLE') {
       error.value = t('keys.reveal.factorUnavailable', {
-        factor: factorLabel(props.apiKey?.seal_auth_factor || ''),
+        factor: factorLabel(targetKey.seal_auth_factor || ''),
       })
     } else if (reason === 'REVEAL_GRANT_REQUIRED' || reason === 'REVEAL_GRANT_INVALID') {
       error.value = t('keys.reveal.reverify')
@@ -401,7 +422,9 @@ const submit = async () => {
     // 校验材料一次性：失败后清掉已用过的 Passkey 票据与动态码，避免重放。
     verificationRef.value?.reset()
   } finally {
-    loading.value = false
+    if (submitGen === revealGeneration) {
+      loading.value = false
+    }
   }
 }
 
