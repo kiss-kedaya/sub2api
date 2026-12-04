@@ -52,6 +52,19 @@ func RegisterPaymentRoutes(
 			orders.POST("/:id/refund-request", paymentHandler.RequestRefund)
 			orders.GET("/refund-eligible-providers", paymentHandler.GetRefundEligibleProviders)
 		}
+
+		invoices := authenticated.Group("/invoices")
+		// 密钥轮换门禁：发票申请涉及扣费与财务数据，同样受门禁约束。
+		applyKeyRotationGate(invoices, keyRotationGate)
+		{
+			invoices.GET("/options", paymentHandler.GetInvoiceOptions)
+			invoices.POST("/preview", paymentHandler.PreviewInvoice)
+			invoices.POST("", paymentHandler.SubmitInvoice)
+			invoices.GET("", paymentHandler.ListMyInvoices)
+			invoices.GET("/:id", paymentHandler.GetMyInvoice)
+			invoices.POST("/:id/sync", panelRateLimiter.Heavy(), paymentHandler.SyncMyInvoice)
+			invoices.GET("/:id/download", panelRateLimiter.Heavy(), paymentHandler.DownloadMyInvoice)
+		}
 	}
 
 	// --- Public payment endpoints (no auth) ---
@@ -77,6 +90,7 @@ func RegisterPaymentRoutes(
 		webhook.POST("/stripe", webhookHandler.StripeWebhook)
 		webhook.POST("/airwallex", webhookHandler.AirwallexWebhook)
 		webhook.POST("/epusdt", webhookHandler.EPUSDTWebhook)
+		webhook.POST("/invoice", webhookHandler.InvoiceWebhook)
 		// Compatibility alias for existing EPUSDT deployments.
 		v1.POST("/payments/callback", panelRateLimiter.PublicIP(), webhookHandler.EPUSDTWebhook)
 	}
@@ -130,6 +144,21 @@ func RegisterPaymentRoutes(
 			providers.POST("", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.CreateProvider)
 			providers.PUT("/:id", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.UpdateProvider)
 			providers.DELETE("/:id", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.DeleteProvider)
+		}
+
+		// Invoices (admin review, upstream submit/cancel/sync, webhook management)
+		adminInvoices := adminGroup.Group("/invoices")
+		{
+			adminInvoices.GET("", adminPaymentHandler.ListInvoices)
+			adminInvoices.GET("/upstream/status", adminPaymentHandler.GetInvoiceUpstreamStatus)
+			adminInvoices.POST("/upstream/webhook/sync", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.SyncInvoiceWebhook)
+			adminInvoices.POST("/upstream/webhook/test", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.TestInvoiceWebhook)
+			adminInvoices.GET("/:id", adminPaymentHandler.GetInvoiceDetail)
+			adminInvoices.GET("/:id/download", adminPaymentHandler.DownloadInvoice)
+			adminInvoices.POST("/:id/approve", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.ApproveInvoice)
+			adminInvoices.POST("/:id/reject", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.RejectInvoice)
+			adminInvoices.POST("/:id/sync", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.SyncInvoice)
+			adminInvoices.POST("/:id/cancel", gin.HandlerFunc(stepUpAuth), adminPaymentHandler.CancelInvoice)
 		}
 	}
 }

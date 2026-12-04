@@ -1,0 +1,1019 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/Wei-Shaw/sub2api/internal/invoice"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/shopspring/decimal"
+	"golang.org/x/sync/singleflight"
+)
+
+const invoiceOptionsCacheTTL = 5 * time.Minute
+
+type cachedInvoiceOptions struct {
+	baseURL   string
+	options   *invoice.OptionsResponse
+	expiresAt time.Time
+}
+
+// InvoiceService orchestrates user invoice applications, fee calculation & atomic balance
+// charging/refunding, admin review, upstream Banknote Hub OpenAPI v2 calls, and webhooks.
+type InvoiceService struct {
+	repo                 InvoiceRepository
+	settingRepo          SettingRepository
+	settingService       *SettingService
+	billingCacheService  *BillingCacheService
+	authCacheInvalidator APIKeyAuthCacheInvalidator
+	encryptionKey        []byte
+	client               *invoice.Client
+
+	optionsMu    sync.RWMutex
+	optionsCache *cachedInvoiceOptions
+	optionsSF    singleflight.Group
+
+	allowPrivateForTest bool
+}
+
+// NewInvoiceService creates a new InvoiceService.
+func NewInvoiceService(
+	repo InvoiceRepository,
+	settingRepo SettingRepository,
+	settingService *SettingService,
+	billingCacheService *BillingCacheService,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	encryptionKey payment.EncryptionKey,
+) *InvoiceService {
+	return &InvoiceService{
+		repo:                 repo,
+		settingRepo:          settingRepo,
+		settingService:       settingService,
+		billingCacheService:  billingCacheService,
+		authCacheInvalidator: authCacheInvalidator,
+		encryptionKey:        []byte(encryptionKey),
+		client:               invoice.NewClient(),
+	}
+}
+
+// InvalidateOptionsCache clears the cached upstream /api/v1/options snapshot.
+func (s *InvoiceService) InvalidateOptionsCache() {
+	if s == nil {
+		return
+	}
+	s.optionsMu.Lock()
+	var prevBaseURL string
+	if s.optionsCache != nil {
+		prevBaseURL = s.optionsCache.baseURL
+	}
+	s.optionsCache = nil
+	s.optionsMu.Unlock()
+	if prevBaseURL != "" {
+		s.optionsSF.Forget("options:" + prevBaseURL)
+	}
+}
+
+func (s *InvoiceService) ensureMainSiteContext(ctx context.Context) error {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		// White-label zero-trace isolation: never reveal subsite/main-site terminology to end users.
+		return ErrInvoiceDisabled
+	}
+	return nil
+}
+
+func (s *InvoiceService) requireEnabledMainSiteConfig(ctx context.Context) (*invoiceResolvedConfig, error) {
+	if err := s.ensureMainSiteContext(ctx); err != nil {
+		return nil, err
+	}
+	cfg, err := s.getResolvedConfig(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled {
+		return nil, ErrInvoiceDisabled
+	}
+	if strings.TrimSpace(cfg.APIBaseURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, ErrInvoiceNotConfigured
+	}
+	return cfg, nil
+}
+
+func (s *InvoiceService) requireUpstreamConfig(ctx context.Context) (*invoiceResolvedConfig, error) {
+	cfg, err := s.getResolvedConfig(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.APIBaseURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, ErrInvoiceNotConfigured
+	}
+	return cfg, nil
+}
+
+func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invoiceResolvedConfig) (*invoice.OptionsResponse, error) {
+	if s == nil || s.client == nil {
+		return nil, ErrInvoiceNotConfigured
+	}
+	now := time.Now()
+	s.optionsMu.RLock()
+	cached := s.optionsCache
+	s.optionsMu.RUnlock()
+	if cached != nil && cached.baseURL == cfg.APIBaseURL && cached.options != nil && now.Before(cached.expiresAt) {
+		return cached.options, nil
+	}
+
+	sfKey := "options:" + cfg.APIBaseURL
+	val, err, _ := s.optionsSF.Do(sfKey, func() (any, error) {
+		// Detach caller cancellation so one client aborting never cancels shared singleflight waiters.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		opts, fetchErr := s.client.GetOptions(fetchCtx, cfg.APIBaseURL, cfg.APIKey)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		s.optionsMu.Lock()
+		s.optionsCache = &cachedInvoiceOptions{
+			baseURL:   cfg.APIBaseURL,
+			options:   opts,
+			expiresAt: time.Now().Add(invoiceOptionsCacheTTL),
+		}
+		s.optionsMu.Unlock()
+		return opts, nil
+	})
+	if err != nil {
+		return nil, infraerrors.ServiceUnavailable("INVOICE_UPSTREAM_UNAVAILABLE", "failed to load invoice options from upstream").WithCause(err)
+	}
+	opts, ok := val.(*invoice.OptionsResponse)
+	if !ok || opts == nil {
+		return nil, infraerrors.ServiceUnavailable("INVOICE_UPSTREAM_UNAVAILABLE", "empty invoice options from upstream")
+	}
+	return opts, nil
+}
+
+func filterOptionsByKnownRates(opts *invoice.OptionsResponse, surcharge decimal.Decimal) (upstreamRates, userRates map[string]float64, taxRates map[string][]string) {
+	upstreamRates = make(map[string]float64, len(opts.Rates))
+	userRates = make(map[string]float64, len(opts.Rates))
+	for k, v := range opts.Rates {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		upF, _ := v.Round(4).Float64()
+		usrF, _ := v.Add(surcharge).Round(4).Float64()
+		upstreamRates[key] = upF
+		userRates[key] = usrF
+	}
+
+	taxRates = make(map[string][]string, len(opts.TaxRates))
+	for combo, list := range opts.TaxRates {
+		filtered := make([]string, 0, len(list))
+		for _, tr := range list {
+			tr = strings.TrimSpace(tr)
+			if tr == "" {
+				continue
+			}
+			if _, hasRate := opts.Rates[tr]; hasRate {
+				filtered = append(filtered, tr)
+			}
+		}
+		taxRates[combo] = filtered
+	}
+	return upstreamRates, userRates, taxRates
+}
+
+func normalizeAndValidateTaxSelection(opts *invoice.OptionsResponse, category, seller, taxRate string) (string, string, string, decimal.Decimal, error) {
+	category = strings.ToLower(strings.TrimSpace(category))
+	if category == "" {
+		category = invoice.CategoryNormal
+	}
+	if category != invoice.CategoryNormal && category != invoice.CategorySpecial {
+		return "", "", "", decimal.Zero, infraerrors.BadRequest("INVALID_INVOICE_CATEGORY", "category must be normal or special")
+	}
+
+	seller = strings.ToLower(strings.TrimSpace(seller))
+	if seller == "" {
+		seller = invoice.SellerDefault
+	}
+	if seller != invoice.SellerDefault && seller != invoice.SellerTech {
+		return "", "", "", decimal.Zero, infraerrors.BadRequest("INVALID_INVOICE_SELLER", "seller must be default or tech")
+	}
+
+	taxRate = strings.TrimSpace(taxRate)
+	if taxRate == "" {
+		if category == invoice.CategorySpecial {
+			return "", "", "", decimal.Zero, infraerrors.BadRequest("TAX_RATE_REQUIRED", "tax rate must be explicitly selected for special invoices")
+		}
+		taxRate = "EXEMPT"
+	}
+
+	comboKey := seller + "_" + category
+	allowedList := opts.TaxRates[comboKey]
+	allowed := false
+	for _, candidate := range allowedList {
+		if strings.EqualFold(strings.TrimSpace(candidate), taxRate) {
+			taxRate = strings.TrimSpace(candidate)
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return "", "", "", decimal.Zero, infraerrors.BadRequest("TAX_RATE_NOT_ALLOWED", fmt.Sprintf("tax rate %q is not supported for %s", taxRate, comboKey))
+	}
+
+	upstreamRate, ok := opts.Rates[taxRate]
+	if !ok || upstreamRate.IsNegative() {
+		return "", "", "", decimal.Zero, infraerrors.BadRequest("TAX_RATE_UNSUPPORTED", fmt.Sprintf("no upstream fee rate configured for tax rate %q", taxRate))
+	}
+	return category, seller, taxRate, upstreamRate, nil
+}
+
+func sanitizeInvoicePlainText(raw string, maxRunes int) string {
+	var b strings.Builder
+	trimmed := strings.TrimSpace(raw)
+	b.Grow(len(trimmed))
+	count := 0
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if count >= maxRunes {
+			break
+		}
+		_, _ = b.WriteRune(r)
+		count++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func generateInvoiceNo() string {
+	buf := make([]byte, 4)
+	_, _ = rand.Read(buf)
+	return fmt.Sprintf("INV%s%s", time.Now().UTC().Format("20060102150405"), strings.ToUpper(hex.EncodeToString(buf)))
+}
+
+// GetUserOptions returns invoice options, augmented user fee rates (+surcharge%), and available balance.
+func (s *InvoiceService) GetUserOptions(ctx context.Context, userID int64) (*UserInvoiceOptionsResponse, error) {
+	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	userBal, unsettled, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if isSubsite {
+		return nil, ErrInvoiceDisabled
+	}
+
+	opts, err := s.getUpstreamOptionsCached(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	surchargeDec := decimal.NewFromFloat(cfg.FeeSurchargePercent)
+	upRates, usrRates, taxRates := filterOptionsByKnownRates(opts, surchargeDec)
+
+	avail := userBal.Sub(unsettled).Truncate(8)
+	if avail.IsNegative() {
+		avail = decimal.Zero
+	}
+	availF, _ := avail.Float64()
+	userBalF, _ := userBal.Float64()
+	unsettledF, _ := unsettled.Float64()
+
+	return &UserInvoiceOptionsResponse{
+		Enabled:          true,
+		UpstreamRates:    upRates,
+		UserRates:        usrRates,
+		TaxRates:         taxRates,
+		SurchargePercent: cfg.FeeSurchargePercent,
+		CNYToBalanceRate: cfg.CNYToBalanceRate,
+		DefaultItem:      cfg.DefaultItem,
+		MinAmountCNY:     cfg.MinAmountCNY,
+		ProcessingDays:   opts.ProcessingDays,
+		AvailableBalance: availF,
+		UserBalance:      userBalF,
+		UnsettledBalance: unsettledF,
+	}, nil
+}
+
+// PreviewInvoice computes the exact server-side merged invoice amount and balance fee deduction.
+func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req InvoicePreviewRequest) (*InvoicePreviewResponse, error) {
+	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	orderIDs, err := normalizeValidatedInvoiceOrderIDs(req.PaymentOrderIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	userBal, unsettled, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if isSubsite {
+		return nil, ErrInvoiceDisabled
+	}
+
+	opts, err := s.getUpstreamOptionsCached(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	_, _, _, upstreamRate, err := normalizeAndValidateTaxSelection(opts, req.Category, req.Seller, req.TaxRate)
+	if err != nil {
+		return nil, err
+	}
+
+	orders, err := s.repo.GetOrdersForInvoicePreview(ctx, userID, orderIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(orders) != len(orderIDs) {
+		return nil, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected orders do not exist")
+	}
+
+	minOneCent := decimal.RequireFromString("0.01")
+	for _, o := range orders {
+		if o.HasSubsite {
+			return nil, ErrInvoiceDisabled
+		}
+		if o.ActiveInvoiceID > 0 {
+			return nil, ErrInvoiceOrderAlreadyUsed
+		}
+		if o.Status != OrderStatusCompleted {
+			return nil, infraerrors.BadRequest("ORDER_NOT_COMPLETED", "only completed orders are eligible for invoicing")
+		}
+		if !o.RefundAmount.IsZero() {
+			return nil, infraerrors.BadRequest("ORDER_REFUNDED", "refunded orders are not eligible for invoicing")
+		}
+		if o.OrderType != payment.OrderTypeBalance && o.OrderType != payment.OrderTypeSubscription {
+			return nil, infraerrors.BadRequest("ORDER_TYPE_UNSUPPORTED", "selected order type is not eligible for invoicing")
+		}
+		if o.Currency != payment.DefaultPaymentCurrency || !IsInvoiceEligiblePaymentChannel(o.PaymentType, o.ProviderKey) {
+			return nil, infraerrors.BadRequest("ORDER_CURRENCY_UNSUPPORTED", "only CNY payment orders are eligible for invoicing")
+		}
+		if o.PayAmount.Round(2).LessThan(minOneCent) {
+			return nil, infraerrors.BadRequest("ORDER_AMOUNT_TOO_SMALL", "order payment amount must be at least 0.01 CNY")
+		}
+	}
+
+	calc, err := ComputeInvoiceFee(
+		orders,
+		upstreamRate,
+		decimal.NewFromFloat(cfg.FeeSurchargePercent),
+		decimal.NewFromFloat(cfg.CNYToBalanceRate),
+	)
+	if err != nil {
+		return nil, err
+	}
+	minAmount := decimal.NewFromFloat(cfg.MinAmountCNY)
+	if minAmount.LessThan(minOneCent) {
+		minAmount = minOneCent
+	}
+	if calc.InvoiceAmountCNY.LessThan(minAmount) {
+		return nil, infraerrors.BadRequest("INVOICE_AMOUNT_BELOW_MIN", fmt.Sprintf("merged invoice amount must be at least %s CNY", minAmount.StringFixed(2)))
+	}
+	maxAmount := decimal.RequireFromString("9999999999.99")
+	if calc.InvoiceAmountCNY.GreaterThan(maxAmount) {
+		return nil, infraerrors.BadRequest("INVOICE_AMOUNT_EXCEEDS_MAX", "merged invoice amount exceeds maximum allowed limit")
+	}
+
+	avail := userBal.Sub(unsettled).Truncate(8)
+	if avail.IsNegative() {
+		avail = decimal.Zero
+	}
+	remaining := avail.Sub(calc.FeeBalanceAmount).Truncate(8)
+	sufficient := !avail.LessThan(calc.FeeBalanceAmount) && !userBal.LessThan(calc.FeeBalanceAmount)
+
+	invAmtF, _ := calc.InvoiceAmountCNY.Float64()
+	credTotF, _ := calc.CreditedAmountTotal.Float64()
+	upRateF, _ := calc.UpstreamFeeRate.Float64()
+	surRateF, _ := calc.SurchargeFeeRate.Float64()
+	usrRateF, _ := calc.UserFeeRate.Float64()
+	convRateF, _ := calc.CNYToBalanceRate.Float64()
+	feeCNYF, _ := calc.FeeAmountCNY.Float64()
+	feeBalF, _ := calc.FeeBalanceAmount.Float64()
+	userBalF, _ := userBal.Float64()
+	unsettledF, _ := unsettled.Float64()
+	availF, _ := avail.Float64()
+	remainingF, _ := remaining.Float64()
+
+	return &InvoicePreviewResponse{
+		OrderCount:          calc.OrderCount,
+		InvoiceAmountCNY:    invAmtF,
+		CreditedAmountTotal: credTotF,
+		UpstreamFeeRate:     upRateF,
+		SurchargeFeeRate:    surRateF,
+		UserFeeRate:         usrRateF,
+		CNYToBalanceRate:    convRateF,
+		UsedOverrideRate:    calc.UsedOverrideRate,
+		FeeAmountCNY:        feeCNYF,
+		FeeBalanceAmount:    feeBalF,
+		UserBalance:         userBalF,
+		UnsettledBalance:    unsettledF,
+		AvailableBalance:    availF,
+		RemainingBalance:    remainingF,
+		SufficientBalance:   sufficient,
+	}, nil
+}
+
+func normalizeValidatedInvoiceOrderIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 || len(ids) > MaxOrdersPerInvoiceRequest {
+		return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders")
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "order IDs must be positive integers")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	if len(out) == 0 || len(out) > MaxOrdersPerInvoiceRequest {
+		return nil, infraerrors.BadRequest("INVALID_ORDER_SELECTION", "select between 1 and 100 orders")
+	}
+	return out, nil
+}
+
+func detachInvoicePersistContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+}
+
+// SubmitInvoiceRequest validates the application, atomically locks orders & deducts balance fee,
+// and persists the request in PENDING_REVIEW awaiting administrator approval.
+func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64, input SubmitInvoiceRequestInput) (*InvoiceRequest, bool, error) {
+	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	orderIDs, err := normalizeValidatedInvoiceOrderIDs(input.PaymentOrderIDs)
+	if err != nil {
+		return nil, false, err
+	}
+	input.PaymentOrderIDs = orderIDs
+
+	buyerName := sanitizeInvoicePlainText(input.BuyerName, 200)
+	if buyerName == "" {
+		return nil, false, infraerrors.BadRequest("BUYER_NAME_REQUIRED", "buyer name is required")
+	}
+	buyerTaxID := strings.ToUpper(sanitizeInvoicePlainText(input.BuyerTaxID, 64))
+	itemName := sanitizeInvoicePlainText(input.ItemName, 200)
+	if itemName == "" {
+		itemName = cfg.DefaultItem
+	}
+	spec := sanitizeInvoicePlainText(input.Specification, 200)
+	unit := sanitizeInvoicePlainText(input.Unit, 64)
+	remark := sanitizeInvoicePlainText(input.Remark, 500)
+	idempKey := sanitizeInvoicePlainText(input.IdempotencyKey, 128)
+
+	opts, err := s.getUpstreamOptionsCached(ctx, cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	category, seller, taxRate, upstreamRate, err := normalizeAndValidateTaxSelection(opts, input.Category, input.Seller, input.TaxRate)
+	if err != nil {
+		return nil, false, err
+	}
+	if category == invoice.CategorySpecial && len(buyerTaxID) < 6 {
+		return nil, false, infraerrors.BadRequest("BUYER_TAX_ID_REQUIRED", "buyer tax ID is required for special VAT invoices")
+	}
+
+	req, balanceDelta, replay, err := s.repo.CreateInvoiceRequestAtomic(ctx, CreateInvoiceRequestAtomicInput{
+		InvoiceNo:        generateInvoiceNo(),
+		UserID:           userID,
+		IdempotencyKey:   idempKey,
+		PaymentOrderIDs:  input.PaymentOrderIDs,
+		UpstreamFeeRate:  upstreamRate,
+		SurchargeFeeRate: decimal.NewFromFloat(cfg.FeeSurchargePercent),
+		OverrideCNYRate:  decimal.NewFromFloat(cfg.CNYToBalanceRate),
+		MinAmountCNY:     decimal.NewFromFloat(cfg.MinAmountCNY),
+		BuyerName:        buyerName,
+		BuyerTaxID:       buyerTaxID,
+		Category:         category,
+		Seller:           seller,
+		TaxRate:          taxRate,
+		ItemName:         itemName,
+		Specification:    spec,
+		Unit:             unit,
+		Remark:           remark,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+
+	if !replay && balanceDelta != 0 {
+		s.notifyCommittedBalanceChange(ctx, userID, "invoice-fee", balanceDelta)
+	}
+	return req, replay, nil
+}
+
+func (s *InvoiceService) notifyCommittedBalanceChange(ctx context.Context, userID int64, prefix string, delta float64) {
+	if s == nil || userID <= 0 || delta == 0 {
+		return
+	}
+	syncCommittedLiveBalanceAdjustment(
+		s.billingCacheService,
+		userID,
+		newLiveBalanceAdjustmentEventID(prefix),
+		delta,
+	)
+	if s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	}
+}
+
+// ListMyInvoices returns paginated invoice requests for the authenticated main-site user.
+func (s *InvoiceService) ListMyInvoices(ctx context.Context, userID int64, params InvoiceListParams) (*InvoiceListResult, error) {
+	if _, err := s.requireEnabledMainSiteConfig(ctx); err != nil {
+		return nil, err
+	}
+	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if isSubsite {
+		return nil, ErrInvoiceDisabled
+	}
+	params.UserID = userID
+	return s.repo.List(ctx, params)
+}
+
+// GetMyInvoice returns a single invoice request owned by the authenticated main-site user.
+func (s *InvoiceService) GetMyInvoice(ctx context.Context, userID, id int64) (*InvoiceRequest, error) {
+	if _, err := s.requireEnabledMainSiteConfig(ctx); err != nil {
+		return nil, err
+	}
+	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if isSubsite {
+		return nil, ErrInvoiceDisabled
+	}
+	return s.repo.GetByUserAndID(ctx, userID, id)
+}
+
+// SyncMyInvoice lets the owning main-site user refresh the upstream status of a submitted invoice.
+func (s *InvoiceService) SyncMyInvoice(ctx context.Context, userID, id int64) (*InvoiceRequest, error) {
+	cfg, err := s.requireEnabledMainSiteConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, _, isSubsite, err := s.repo.GetUserBalanceSnapshot(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if isSubsite {
+		return nil, ErrInvoiceDisabled
+	}
+	req, err := s.repo.GetByUserAndID(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+	if req.Status == InvoiceStatusPendingReview {
+		return req, nil
+	}
+	return s.syncInvoiceWithConfig(ctx, cfg, req)
+}
+
+// DownloadInvoice proxies the invoice PDF or original attachment from upstream without exposing credentials.
+func (s *InvoiceService) DownloadInvoice(ctx context.Context, userID int64, isAdmin bool, id int64, format string) (*invoice.DownloadResult, *InvoiceRequest, error) {
+	var (
+		cfg *invoiceResolvedConfig
+		req *InvoiceRequest
+		err error
+	)
+	if isAdmin {
+		cfg, err = s.requireUpstreamConfig(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		req, err = s.repo.GetByID(ctx, id)
+	} else {
+		cfg, err = s.requireEnabledMainSiteConfig(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		_, _, isSubsite, uErr := s.repo.GetUserBalanceSnapshot(ctx, userID)
+		if uErr != nil {
+			return nil, nil, uErr
+		}
+		if isSubsite {
+			return nil, nil, ErrInvoiceDisabled
+		}
+		req, err = s.repo.GetByUserAndID(ctx, userID, id)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if req.Status != InvoiceStatusCompleted || !req.Downloadable || req.RedFlushStatus == InvoiceRedFlushCompleted {
+		return nil, nil, infraerrors.Conflict("INVOICE_NOT_DOWNLOADABLE", "invoice file is not currently downloadable")
+	}
+	dl, err := s.client.DownloadInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo, format)
+	if err != nil {
+		var ue *invoice.UpstreamError
+		if errors.As(err, &ue) && ue.Code == "pdf_unavailable" {
+			return nil, nil, infraerrors.Conflict("PDF_UNAVAILABLE", "PDF is currently unavailable; try downloading the original file")
+		}
+		return nil, nil, infraerrors.ServiceUnavailable("INVOICE_DOWNLOAD_FAILED", "failed to download invoice file from upstream").WithCause(err)
+	}
+	return dl, req, nil
+}
+
+// ListAdminInvoices lists all invoice requests for admin review.
+func (s *InvoiceService) ListAdminInvoices(ctx context.Context, params InvoiceListParams) (*InvoiceListResult, error) {
+	return s.repo.List(ctx, params)
+}
+
+// GetAdminInvoice fetches a single invoice request with linked orders for admin inspection.
+func (s *InvoiceService) GetAdminInvoice(ctx context.Context, id int64) (*InvoiceRequest, error) {
+	return s.repo.GetByID(ctx, id)
+}
+
+// ApproveInvoiceRequest atomically transitions PENDING_REVIEW (or UNKNOWN retry) -> SUBMITTING
+// and submits the invoice request to the upstream OpenAPI v2 service using the persisted InvoiceNo.
+func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id int64) (*InvoiceRequest, error) {
+	cfg, err := s.requireUpstreamConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	claimed, err := s.repo.ClaimForApproveSubmit(ctx, id, adminID, true)
+	if err != nil {
+		return nil, err
+	}
+
+	upstreamReq := invoice.CreateInvoiceRequest{
+		OrderID: claimed.InvoiceNo,
+		Buyer: invoice.Buyer{
+			Name:  claimed.BuyerName,
+			TaxID: claimed.BuyerTaxID,
+		},
+		Amount:        decimal.NewFromFloat(claimed.InvoiceAmountCNY).Round(2).StringFixed(2),
+		Item:          claimed.ItemName,
+		Category:      claimed.Category,
+		Seller:        claimed.Seller,
+		TaxRate:       claimed.TaxRate,
+		Specification: claimed.Specification,
+		Unit:          claimed.Unit,
+		Remark:        claimed.Remark,
+	}
+
+	snap, err := s.client.CreateInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, upstreamReq)
+	persistCtx, cancelPersist := detachInvoicePersistContext(ctx)
+	defer cancelPersist()
+	if err != nil {
+		var ue *invoice.UpstreamError
+		if errors.As(err, &ue) && ue.IsDefiniteRejection() {
+			if _, revErr := s.repo.RevertSubmittingToPendingReview(persistCtx, claimed.ID, ue.Error()); revErr != nil {
+				slog.Error("invoice: revert submitting to pending review failed", "id", claimed.ID, "error", revErr)
+			}
+			return nil, infraerrors.Conflict("INVOICE_UPSTREAM_REJECTED", ue.Message).WithCause(ue)
+		}
+		if _, unkErr := s.repo.MarkSubmittingUnknown(persistCtx, claimed.ID, err.Error()); unkErr != nil {
+			slog.Error("invoice: mark submitting unknown failed", "id", claimed.ID, "error", unkErr)
+		}
+		return nil, infraerrors.ServiceUnavailable("INVOICE_UPSTREAM_UNCERTAIN", "upstream submission outcome is uncertain; use Sync before retrying").WithCause(err)
+	}
+
+	updated, err := s.applyUpstreamSnapshot(persistCtx, claimed.ID, claimed.InvoiceNo, snap, true, "", "", 0, "")
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// RejectInvoiceRequest rejects a PENDING_REVIEW request, refunds the user's balance fee atomically,
+// and releases the linked orders so the user can re-apply.
+func (s *InvoiceService) RejectInvoiceRequest(ctx context.Context, adminID, id int64, reason string) (*InvoiceRequest, error) {
+	sanitized := sanitizeInvoicePlainText(reason, 500)
+	req, refundDelta, err := s.repo.RejectPendingRequestAtomic(ctx, id, adminID, sanitized)
+	if err != nil {
+		return nil, err
+	}
+	if refundDelta > 0 {
+		s.notifyCommittedBalanceChange(ctx, req.UserID, "invoice-fee-refund", refundDelta)
+	}
+	return req, nil
+}
+
+// SyncAdminInvoice actively refreshes an upstream-submitted invoice request.
+func (s *InvoiceService) SyncAdminInvoice(ctx context.Context, id int64) (*InvoiceRequest, error) {
+	cfg, err := s.requireUpstreamConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	req, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if req.Status == InvoiceStatusPendingReview {
+		return req, nil
+	}
+	return s.syncInvoiceWithConfig(ctx, cfg, req)
+}
+
+func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoiceResolvedConfig, req *InvoiceRequest) (*InvoiceRequest, error) {
+	snap, err := s.client.SyncInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
+	if err != nil {
+		var ue *invoice.UpstreamError
+		if errors.As(err, &ue) && ue.StatusCode == http.StatusConflict {
+			// Per OpenAPI v2: QUEUED or actively processing invoices return 409 on /sync; fall back to GET snapshot.
+			snap, err = s.client.GetInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
+		}
+	}
+	if err != nil {
+		var ue *invoice.UpstreamError
+		// Recovery path for a request stuck in SUBMITTING after an abrupt process crash or disconnect:
+		// if upstream confirms 404 and the claim is older than 30s, transition to UNKNOWN so admin can retry.
+		if req.Status == InvoiceStatusSubmitting && errors.As(err, &ue) && ue.StatusCode == http.StatusNotFound && time.Since(req.UpdatedAt) >= 30*time.Second {
+			persistCtx, cancelPersist := detachInvoicePersistContext(ctx)
+			defer cancelPersist()
+			if recovered, recErr := s.repo.MarkSubmittingUnknown(persistCtx, req.ID, "upstream invoice not found after submit interruption; retry approval"); recErr == nil && recovered != nil {
+				return recovered, nil
+			}
+		}
+		return nil, infraerrors.ServiceUnavailable("INVOICE_SYNC_FAILED", "failed to sync invoice state from upstream").WithCause(err)
+	}
+	persistCtx, cancelPersist := detachInvoicePersistContext(ctx)
+	defer cancelPersist()
+	return s.applyUpstreamSnapshot(persistCtx, req.ID, req.InvoiceNo, snap, false, "", "", 0, "")
+}
+
+// CancelInvoiceRequest cancels a pending or queued invoice request and atomically refunds the user's balance fee.
+func (s *InvoiceService) CancelInvoiceRequest(ctx context.Context, adminID, id int64, reason string) (*InvoiceRequest, error) {
+	req, err := s.repo.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if req.Status == InvoiceStatusPendingReview {
+		r := sanitizeInvoicePlainText(reason, 500)
+		if r == "" {
+			r = "管理员取消"
+		}
+		return s.RejectInvoiceRequest(ctx, adminID, id, r)
+	}
+	switch req.Status {
+	case InvoiceStatusQueued, InvoiceStatusPending, InvoiceStatusSubmitting, InvoiceStatusUnknown:
+	default:
+		return nil, infraerrors.Conflict("INVOICE_CANNOT_CANCEL", "invoice request cannot be cancelled in its current state")
+	}
+
+	cfg, err := s.requireUpstreamConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := s.client.CancelInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
+	if err != nil {
+		return nil, infraerrors.Conflict("INVOICE_UPSTREAM_CANCEL_FAILED", "upstream refused to cancel this invoice").WithCause(err)
+	}
+	refundReason := "管理员取消开票"
+	if cleaned := sanitizeInvoicePlainText(reason, 200); cleaned != "" {
+		refundReason = "管理员取消开票：" + cleaned
+	}
+	persistCtx, cancelPersist := detachInvoicePersistContext(ctx)
+	defer cancelPersist()
+	return s.applyUpstreamSnapshot(persistCtx, req.ID, req.InvoiceNo, snap, false, "", "", 0, refundReason)
+}
+
+func (s *InvoiceService) applyUpstreamSnapshot(
+	ctx context.Context,
+	reqID int64,
+	invoiceNo string,
+	snap *invoice.InvoiceSnapshot,
+	markSubmitted bool,
+	webhookEventID string,
+	webhookEventType string,
+	webhookSequence int64,
+	refundReason string,
+) (*InvoiceRequest, error) {
+	chargeDec := decimal.Zero
+	if rawCharge := strings.TrimSpace(snap.Charge); rawCharge != "" {
+		if parsed, err := decimal.NewFromString(rawCharge); err == nil && !parsed.IsNegative() {
+			chargeDec = parsed
+		}
+	}
+	updated, refundDelta, _, err := s.repo.ApplyUpstreamStateAtomic(ctx, ApplyUpstreamStateInput{
+		RequestID:         reqID,
+		InvoiceNo:         invoiceNo,
+		WebhookEventID:    webhookEventID,
+		WebhookEventType:  webhookEventType,
+		WebhookSequence:   webhookSequence,
+		UpstreamInvoiceID: snap.ID,
+		UpstreamStatus:    snap.Status,
+		RedFlushStatus:    snap.RedFlushStatus,
+		Downloadable:      snap.Downloadable,
+		UpstreamRefunded:  snap.Refunded,
+		UpstreamChargeCNY: chargeDec,
+		UpstreamSnapshot:  snap.RawJSON,
+		MarkSubmitted:     markSubmitted,
+		RefundReason:      refundReason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if updated != nil && refundDelta > 0 {
+		s.notifyCommittedBalanceChange(ctx, updated.UserID, "invoice-fee-refund", refundDelta)
+	}
+	return updated, nil
+}
+
+// HandleWebhook verifies HMAC signature & replay window, deduplicates event IDs, enforces monotonic sequence,
+// and atomically updates status + triggers fee refund/order release if cancelled, rejected, or red-flushed.
+func (s *InvoiceService) HandleWebhook(ctx context.Context, headers http.Header, rawBody []byte) error {
+	cfg, err := s.getResolvedConfig(ctx, true)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(cfg.WebhookSecret) == "" {
+		return infraerrors.Unauthorized("INVOICE_WEBHOOK_UNCONFIGURED", "invoice webhook secret is not configured")
+	}
+
+	evt, err := invoice.VerifyWebhook(headers, rawBody, cfg.WebhookSecret, time.Now())
+	if err != nil {
+		return infraerrors.Unauthorized("INVALID_WEBHOOK_SIGNATURE", err.Error())
+	}
+
+	switch evt.Type {
+	case invoice.EventWebhookTest:
+		return nil
+	case invoice.EventInvoiceAccepted, invoice.EventInvoiceUpdated:
+		var snap invoice.InvoiceSnapshot
+		if err := json.Unmarshal(evt.Data, &snap); err != nil {
+			return infraerrors.BadRequest("INVALID_WEBHOOK_DATA", "invalid invoice snapshot in webhook payload")
+		}
+		snap.RawJSON = append(json.RawMessage(nil), evt.Data...)
+		invoiceNo := strings.TrimSpace(snap.Request.OrderID)
+		if invoiceNo == "" {
+			return infraerrors.BadRequest("INVALID_WEBHOOK_DATA", "missing request.order_id in webhook payload")
+		}
+		_, err := s.applyUpstreamSnapshot(
+			ctx,
+			0,
+			invoiceNo,
+			&snap,
+			evt.Type == invoice.EventInvoiceAccepted,
+			evt.ID,
+			evt.Type,
+			evt.Sequence,
+			"",
+		)
+		return err
+	default:
+		return nil
+	}
+}
+
+// GetUpstreamStatus checks connectivity, merchant fee balance, rates, and webhook config for Admin Settings.
+func (s *InvoiceService) GetUpstreamStatus(ctx context.Context) (*InvoiceUpstreamStatusResponse, error) {
+	cfg, err := s.getResolvedConfig(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(cfg.APIBaseURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+		return &InvoiceUpstreamStatusResponse{
+			Configured: false,
+			Connected:  false,
+		}, nil
+	}
+
+	resp := &InvoiceUpstreamStatusResponse{
+		Configured: true,
+		WebhookURL: cfg.WebhookURL,
+	}
+	bal, err := s.client.GetBalance(ctx, cfg.APIBaseURL, cfg.APIKey)
+	if err != nil {
+		resp.Connected = false
+		resp.ErrorMessage = err.Error()
+		return resp, nil
+	}
+	resp.Connected = true
+	resp.Balance = bal.Balance
+	resp.Currency = bal.Currency
+
+	if opts, oErr := s.client.GetOptions(ctx, cfg.APIBaseURL, cfg.APIKey); oErr == nil && opts != nil {
+		resp.ProcessingDays = opts.ProcessingDays
+		upRates, _, _ := filterOptionsByKnownRates(opts, decimal.Zero)
+		resp.Rates = upRates
+	}
+	if wh, wErr := s.client.GetWebhook(ctx, cfg.APIBaseURL, cfg.APIKey); wErr == nil && wh != nil {
+		resp.WebhookURL = wh.URL
+		resp.WebhookEnabled = wh.Enabled
+	}
+	return resp, nil
+}
+
+// SyncUpstreamWebhook registers or rotates the webhook on upstream and atomically encrypts & saves the one-time secret.
+func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL string, enabled bool) (*invoice.WebhookConfigResponse, error) {
+	cfg, err := s.requireUpstreamConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	webhookURL = strings.TrimSpace(webhookURL)
+	if webhookURL == "" {
+		return nil, infraerrors.BadRequest("WEBHOOK_URL_REQUIRED", "webhook callback URL is required")
+	}
+	if !s.allowPrivateForTest {
+		if err := validateInvoiceWebhookCallbackURL(webhookURL); err != nil {
+			return nil, infraerrors.BadRequest("INVALID_WEBHOOK_URL", err.Error())
+		}
+	}
+
+	if len(s.encryptionKey) != payment.AES256KeySize {
+		return nil, infraerrors.InternalServer("ENCRYPTION_KEY_UNAVAILABLE", "persistent encryption key is not configured; cannot store invoice webhook secret")
+	}
+
+	resp, err := s.client.SaveWebhook(ctx, cfg.APIBaseURL, cfg.APIKey, invoice.SaveWebhookRequest{
+		URL:     webhookURL,
+		Enabled: enabled,
+	})
+	if err != nil {
+		return nil, infraerrors.ServiceUnavailable("INVOICE_WEBHOOK_SYNC_FAILED", "failed to save webhook configuration on upstream").WithCause(err)
+	}
+
+	updates := map[string]string{
+		SettingKeyInvoiceWebhookURL: resp.URL,
+	}
+	if strings.TrimSpace(resp.Secret) != "" {
+		enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(resp.Secret))
+		if encErr != nil {
+			return nil, encErr
+		}
+		updates[SettingKeyInvoiceWebhookSecret] = enc
+	}
+	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
+		return nil, fmt.Errorf("persist invoice webhook secret: %w", err)
+	}
+	// Never echo plaintext webhook secret back to admin UI responses.
+	sanitized := *resp
+	sanitized.Secret = ""
+	return &sanitized, nil
+}
+
+func validateInvoiceWebhookCallbackURL(raw string) error {
+	if strings.ContainsAny(raw, "\r\n\t\\") {
+		return errors.New("webhook URL contains invalid characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return errors.New("invalid webhook URL")
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("webhook URL must use https")
+	}
+	if u.Port() != "" && u.Port() != "443" {
+		return errors.New("webhook URL must use standard HTTPS port 443")
+	}
+	if u.User != nil || u.Fragment != "" {
+		return errors.New("webhook URL must not contain credentials or fragment")
+	}
+	if err := urlvalidator.ValidateHTTPSOrigin("https://" + u.Host); err != nil {
+		return fmt.Errorf("webhook URL host rejected: %w", err)
+	}
+	return nil
+}
+
+// TestUpstreamWebhook triggers a test webhook event from upstream.
+func (s *InvoiceService) TestUpstreamWebhook(ctx context.Context) (*invoice.WebhookTestResponse, error) {
+	cfg, err := s.requireUpstreamConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.client.TestWebhook(ctx, cfg.APIBaseURL, cfg.APIKey)
+	if err != nil {
+		return nil, infraerrors.ServiceUnavailable("INVOICE_WEBHOOK_TEST_FAILED", "failed to queue upstream webhook test").WithCause(err)
+	}
+	return resp, nil
+}
+
+// GetActiveOrderInvoiceMap returns active invoice summaries keyed by payment_order_id for user orders list.
+func (s *InvoiceService) GetActiveOrderInvoiceMap(ctx context.Context, userID int64, orderIDs []int64) (map[int64]OrderInvoiceSummary, error) {
+	if s == nil || s.repo == nil || len(orderIDs) == 0 {
+		return nil, nil
+	}
+	return s.repo.GetActiveOrderInvoiceMap(ctx, userID, orderIDs)
+}
+
+// HasActiveInvoiceForOrder reports whether a payment order is locked by an active invoice request.
+func (s *InvoiceService) HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error) {
+	if s == nil || s.repo == nil || paymentOrderID <= 0 {
+		return false, nil
+	}
+	return s.repo.HasActiveInvoiceForOrder(ctx, paymentOrderID)
+}

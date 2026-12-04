@@ -167,6 +167,8 @@ const (
 	RedeemTypeBalance          = domain.RedeemTypeBalance
 	RedeemTypePaymentBalance   = domain.RedeemTypePaymentBalance
 	RedeemTypeCryptoRevoke     = domain.RedeemTypeCryptoRevoke
+	RedeemTypeInvoiceFee       = domain.RedeemTypeInvoiceFee
+	RedeemTypeInvoiceFeeRefund = domain.RedeemTypeInvoiceFeeRefund
 	RedeemTypeConcurrency      = domain.RedeemTypeConcurrency
 	RedeemTypeSubscription     = domain.RedeemTypeSubscription
 	RedeemTypeInvitation       = domain.RedeemTypeInvitation

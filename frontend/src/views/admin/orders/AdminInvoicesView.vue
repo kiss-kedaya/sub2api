@@ -1,0 +1,595 @@
+<template>
+  <AppLayout>
+    <div class="space-y-5">
+      <!-- Header / Toolbar -->
+      <div class="flex flex-col gap-3 rounded-xl border border-default bg-default p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+          <Select
+            v-model="statusFilter"
+            :options="statusFilterOptions"
+            class="w-44"
+            @change="handlePageChange(1)"
+          />
+          <UInput
+            v-model="searchQuery"
+            icon="i-lucide-search"
+            class="w-full sm:w-72"
+            :ui="{ base: 'h-10 rounded-xl' }"
+            :placeholder="t('invoice.admin.searchPlaceholder')"
+            @keyup.enter="handlePageChange(1)"
+          />
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="handlePageChange(1)">
+            {{ t('common.search') }}
+          </UButton>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div
+            v-if="upstreamStatus?.connected"
+            class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-default bg-elevated/60 px-3 text-xs tabular-nums"
+          >
+            <span class="size-2 rounded-full bg-emerald-500" />
+            <span class="text-muted">{{ t('admin.settings.invoice.upstreamBalance') }}:</span>
+            <strong class="text-highlighted">¥{{ upstreamStatus.balance }}</strong>
+          </div>
+          <UButton
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-refresh-cw"
+            class="h-10 rounded-xl px-3.5"
+            :loading="loading"
+            @click="refreshAll"
+          >
+            {{ t('common.refresh') }}
+          </UButton>
+        </div>
+      </div>
+
+      <!-- Table -->
+      <div class="card overflow-hidden">
+        <DataTable :columns="columns" :data="items" :loading="loading" :sticky-actions-column="true">
+          <template #cell-invoice_no="{ row }">
+            <div class="max-w-[165px] space-y-0.5">
+              <div class="truncate font-mono text-xs font-semibold text-highlighted" :title="row.invoice_no">{{ row.invoice_no }}</div>
+              <div class="text-xs text-muted">{{ t('invoice.table.mergedOrdersCount', { count: row.order_count }) }}</div>
+            </div>
+          </template>
+          <template #cell-user_email="{ row }">
+            <div class="min-w-0 max-w-[160px]">
+              <div class="truncate text-sm font-medium text-highlighted" :title="row.user_email">{{ row.user_email || `#${row.user_id}` }}</div>
+              <div class="font-mono text-xs text-muted">UID #{{ row.user_id }}</div>
+            </div>
+          </template>
+          <template #cell-buyer_name="{ row }">
+            <div class="min-w-0 max-w-[175px] space-y-0.5">
+              <div class="truncate text-sm font-medium text-highlighted" :title="row.buyer_name">{{ row.buyer_name }}</div>
+              <div class="truncate text-xs text-muted" :title="row.buyer_tax_id || undefined">
+                {{ t(`invoice.categories.${row.category}`) }} · {{ row.tax_rate === 'EXEMPT' ? t('invoice.taxRates.exempt') : row.tax_rate }}
+              </div>
+            </div>
+          </template>
+          <template #cell-invoice_amount_cny="{ row }">
+            <div class="whitespace-nowrap text-sm tabular-nums">
+              <div class="font-semibold text-highlighted">¥{{ Number(row.invoice_amount_cny || 0).toFixed(2) }}</div>
+              <div class="max-w-[110px] truncate text-xs text-muted" :title="row.item_name">{{ row.item_name }}</div>
+            </div>
+          </template>
+          <template #cell-fee_balance_amount="{ row }">
+            <div class="whitespace-nowrap text-xs tabular-nums">
+              <div class="font-medium text-highlighted">
+                ${{ formatBalance(row.fee_balance_amount) }}
+                <span class="text-muted">({{ row.user_fee_rate }}%)</span>
+              </div>
+              <div class="text-muted">¥{{ Number(row.fee_amount_cny || 0).toFixed(2) }}</div>
+              <UBadge v-if="row.fee_refunded" color="success" variant="subtle" size="xs" class="mt-0.5 rounded-full dark:text-emerald-300">
+                {{ t('invoice.feeRefunded') }}
+              </UBadge>
+            </div>
+          </template>
+          <template #cell-status="{ row }">
+            <div class="space-y-1">
+              <InvoiceStatusBadge :status="row.status" :red-flush-status="row.red_flush_status" />
+              <div v-if="row.last_error" class="max-w-[140px] truncate text-xs text-error" :title="row.last_error">
+                {{ row.last_error }}
+              </div>
+            </div>
+          </template>
+          <template #cell-created_at="{ value }">
+            <span class="whitespace-nowrap text-xs tabular-nums text-muted" :title="formatDate(value)">{{ formatShortDate(value) }}</span>
+          </template>
+          <template #cell-actions="{ row }">
+            <div class="flex items-center gap-1 whitespace-nowrap">
+              <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-eye" :title="t('invoice.actions.details')" @click="openDetail(row)">
+                {{ t('invoice.actions.details') }}
+              </UButton>
+              <UButton
+                v-if="row.status === 'PENDING_REVIEW' || row.status === 'UNKNOWN'"
+                color="primary"
+                variant="soft"
+                size="xs"
+                icon="i-lucide-check"
+                class="dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
+                @click="approveTarget = row"
+              >
+                {{ row.status === 'UNKNOWN' ? t('invoice.admin.retryApprove') : t('invoice.admin.approve') }}
+              </UButton>
+              <UButton
+                v-if="row.status === 'PENDING_REVIEW'"
+                color="error"
+                variant="soft"
+                size="xs"
+                icon="i-lucide-x"
+                class="dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
+                @click="openRejectDialog(row)"
+              >
+                {{ t('invoice.admin.reject') }}
+              </UButton>
+              <UButton
+                v-if="canAdminSync(row)"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                icon="i-lucide-refresh-cw"
+                :loading="syncingId === row.id"
+                :title="t('invoice.actions.sync')"
+                :aria-label="t('invoice.actions.sync')"
+                @click="handleSync(row.id)"
+              />
+              <UButton
+                v-if="canAdminCancel(row)"
+                color="warning"
+                variant="soft"
+                size="xs"
+                icon="i-lucide-ban"
+                class="dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                @click="openCancelDialog(row)"
+              >
+                {{ t('invoice.admin.cancel') }}
+              </UButton>
+              <UButton
+                v-if="canDownload(row)"
+                color="primary"
+                variant="soft"
+                size="xs"
+                icon="i-lucide-download"
+                class="dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
+                :loading="downloadingKey === `${row.id}:pdf`"
+                @click="handleDownload(row.id, 'pdf')"
+              >
+                PDF
+              </UButton>
+            </div>
+          </template>
+        </DataTable>
+      </div>
+
+      <Pagination
+        v-if="pagination.total > 0"
+        :page="pagination.page"
+        :total="pagination.total"
+        :page-size="pagination.page_size"
+        @update:page="handlePageChange"
+        @update:pageSize="handlePageSizeChange"
+      />
+    </div>
+
+    <!-- Approve Confirmation Dialog -->
+    <BaseDialog :show="!!approveTarget" :title="t('invoice.admin.approveConfirmTitle')" width="narrow" @close="approveTarget = null">
+      <div v-if="approveTarget" class="space-y-3 text-sm">
+        <p class="text-muted">{{ t('invoice.admin.approveConfirmDesc') }}</p>
+        <div class="space-y-2 rounded-xl border border-default bg-elevated/60 p-3.5 text-xs">
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('invoice.detail.invoiceNo') }}</span>
+            <span class="font-mono font-medium text-highlighted">{{ approveTarget.invoice_no }}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('invoice.fields.buyerName') }}</span>
+            <span class="font-medium text-highlighted">{{ approveTarget.buyer_name }}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
+            <span class="font-semibold tabular-nums text-highlighted">¥{{ Number(approveTarget.invoice_amount_cny || 0).toFixed(2) }}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('invoice.detail.categoryAndRate') }}</span>
+            <span class="text-default">
+              {{ t(`invoice.categories.${approveTarget.category}`) }} · {{ approveTarget.tax_rate === 'EXEMPT' ? t('invoice.taxRates.exempt') : approveTarget.tax_rate }}
+            </span>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="outline" :disabled="actionLoading" @click="approveTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="primary" icon="i-lucide-send" :loading="actionLoading" @click="confirmApprove">
+            {{ t('invoice.admin.approveSubmitBtn') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Reject Dialog -->
+    <BaseDialog :show="!!rejectTarget" :title="t('invoice.admin.rejectConfirmTitle')" width="narrow" @close="rejectTarget = null">
+      <div v-if="rejectTarget" class="space-y-3">
+        <p class="text-sm text-muted">
+          {{ t('invoice.admin.rejectConfirmDesc', { fee: formatBalance(rejectTarget.fee_balance_amount) }) }}
+        </p>
+        <UFormField :label="t('invoice.detail.rejectReason')" required>
+          <UTextarea v-model="reasonInput" :rows="3" class="w-full" :placeholder="t('invoice.admin.rejectReasonPlaceholder')" />
+        </UFormField>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="outline" :disabled="actionLoading" @click="rejectTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="error" :loading="actionLoading" :disabled="actionLoading || !reasonInput.trim()" @click="confirmReject">
+            {{ t('invoice.admin.rejectConfirmBtn') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Cancel Upstream Invoice Dialog -->
+    <BaseDialog :show="!!cancelTarget" :title="t('invoice.admin.cancelConfirmTitle')" width="narrow" @close="cancelTarget = null">
+      <div v-if="cancelTarget" class="space-y-3">
+        <p class="text-sm text-muted">
+          {{ t('invoice.admin.cancelConfirmDesc', { fee: formatBalance(cancelTarget.fee_balance_amount) }) }}
+        </p>
+        <UFormField :label="t('invoice.admin.cancelReason')">
+          <UInput v-model="reasonInput" class="w-full" :placeholder="t('invoice.admin.cancelReasonPlaceholder')" />
+        </UFormField>
+      </div>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="outline" :disabled="actionLoading" @click="cancelTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="warning" :loading="actionLoading" @click="confirmCancel">
+            {{ t('invoice.admin.cancelConfirmBtn') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Detail Dialog -->
+    <BaseDialog :show="!!detailTarget" :title="t('invoice.detail.title')" width="wide" @close="detailTarget = null">
+      <div v-if="detailTarget" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/60 p-4">
+          <div>
+            <div class="text-xs text-muted">{{ t('invoice.detail.invoiceNo') }}</div>
+            <div class="mt-0.5 font-mono text-sm font-semibold text-highlighted">{{ detailTarget.invoice_no }}</div>
+            <div v-if="detailTarget.upstream_invoice_id" class="mt-0.5 font-mono text-xs text-muted">
+              Upstream ID: {{ detailTarget.upstream_invoice_id }}
+            </div>
+          </div>
+          <InvoiceStatusBadge :status="detailTarget.status" :red-flush-status="detailTarget.red_flush_status" />
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 rounded-xl border border-default p-4 text-sm sm:grid-cols-2">
+          <div>
+            <span class="text-xs text-muted">{{ t('payment.admin.colUser') }}</span>
+            <div class="mt-0.5 font-medium text-highlighted">{{ detailTarget.user_email }} (#{{ detailTarget.user_id }})</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.fields.buyerName') }}</span>
+            <div class="mt-0.5 font-medium text-highlighted">{{ detailTarget.buyer_name }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.fields.buyerTaxId') }}</span>
+            <div class="mt-0.5 font-mono text-default">{{ detailTarget.buyer_tax_id || '—' }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.detail.categoryAndRate') }}</span>
+            <div class="mt-0.5 text-default">
+              {{ t(`invoice.categories.${detailTarget.category}`) }} · {{ t(`invoice.sellers.${detailTarget.seller}`) }} · {{ detailTarget.tax_rate === 'EXEMPT' ? t('invoice.taxRates.exempt') : detailTarget.tax_rate }}
+            </div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.fields.itemName') }}</span>
+            <div class="mt-0.5 text-default">{{ detailTarget.item_name }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
+            <div class="mt-0.5 font-semibold tabular-nums text-highlighted">¥{{ Number(detailTarget.invoice_amount_cny || 0).toFixed(2) }}</div>
+          </div>
+          <div class="sm:col-span-2">
+            <span class="text-xs text-muted">{{ t('invoice.admin.feeBreakdown') }}</span>
+            <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-default">
+              <span>{{ t('invoice.admin.rateDetail', { up: detailTarget.upstream_fee_rate, sur: detailTarget.surcharge_fee_rate, total: detailTarget.user_fee_rate }) }}</span>
+              <span>· CNY ¥{{ Number(detailTarget.fee_amount_cny || 0).toFixed(2) }}</span>
+              <span>· Balance ${{ formatBalance(detailTarget.fee_balance_amount) }}</span>
+              <span>· Ratio {{ Number(detailTarget.cny_to_balance_rate || 0).toFixed(4) }}</span>
+              <UBadge v-if="detailTarget.fee_refunded" color="success" variant="subtle" size="xs">{{ t('invoice.feeRefunded') }}</UBadge>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="detailTarget.last_error" class="rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error">
+          <strong>{{ t('invoice.admin.lastError') }}:</strong> {{ detailTarget.last_error }}
+        </div>
+        <div v-if="detailTarget.reject_reason || detailTarget.fee_refund_reason" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs text-default">
+          <div v-if="detailTarget.reject_reason"><strong>{{ t('invoice.detail.rejectReason') }}:</strong> {{ detailTarget.reject_reason }}</div>
+          <div v-if="detailTarget.fee_refund_reason" class="mt-1"><strong>{{ t('invoice.detail.refundReason') }}:</strong> {{ detailTarget.fee_refund_reason }}</div>
+        </div>
+
+        <div v-if="detailTarget.orders?.length" class="space-y-2">
+          <div class="text-xs font-medium text-muted">{{ t('invoice.detail.linkedOrders') }} ({{ detailTarget.orders.length }})</div>
+          <div class="max-h-52 overflow-y-auto rounded-xl border border-default divide-y divide-default">
+            <div
+              v-for="ord in detailTarget.orders"
+              :key="ord.id"
+              class="flex items-center justify-between gap-3 px-3.5 py-2 text-xs tabular-nums"
+            >
+              <div class="min-w-0">
+                <span class="font-mono font-medium text-highlighted">#{{ ord.payment_order_id }}</span>
+                <span v-if="ord.order_out_trade_no" class="ml-2 font-mono text-muted">{{ ord.order_out_trade_no }}</span>
+              </div>
+              <div class="text-right">
+                <span class="font-medium text-highlighted">¥{{ Number(ord.order_pay_amount_cny || 0).toFixed(2) }}</span>
+                <span class="ml-2 text-muted">(${{ Number(ord.order_credited_amount || 0).toFixed(2) }})</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton
+            v-if="detailTarget && canDownload(detailTarget)"
+            color="primary"
+            icon="i-lucide-download"
+            :loading="downloadingKey === `${detailTarget.id}:pdf`"
+            @click="handleDownload(detailTarget.id, 'pdf')"
+          >
+            {{ t('invoice.actions.downloadPdf') }}
+          </UButton>
+          <UButton
+            v-if="detailTarget && canDownload(detailTarget)"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-file-down"
+            :loading="downloadingKey === `${detailTarget.id}:original`"
+            @click="handleDownload(detailTarget.id, 'original')"
+          >
+            {{ t('invoice.actions.downloadOriginal') }}
+          </UButton>
+          <UButton color="neutral" variant="outline" @click="detailTarget = null">{{ t('common.close') }}</UButton>
+        </div>
+      </template>
+    </BaseDialog>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useAppStore } from '@/stores'
+import { adminInvoicesAPI } from '@/api/admin/invoices'
+import { extractI18nErrorMessage } from '@/utils/apiError'
+import type { Column } from '@/components/common/types'
+import type { InvoiceRequest, InvoiceUpstreamStatusResponse } from '@/types/invoice'
+import AppLayout from '@/components/layout/AppLayout.vue'
+import DataTable from '@/components/common/DataTable.vue'
+import Pagination from '@/components/common/Pagination.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import Select from '@/components/common/Select.vue'
+import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const loading = ref(false)
+const actionLoading = ref(false)
+const syncingId = ref<number | null>(null)
+const downloadingKey = ref<string | null>(null)
+
+const items = ref<InvoiceRequest[]>([])
+const statusFilter = ref('')
+const searchQuery = ref('')
+const pagination = reactive({ page: 1, page_size: 20, total: 0 })
+const upstreamStatus = ref<InvoiceUpstreamStatusResponse | null>(null)
+
+const approveTarget = ref<InvoiceRequest | null>(null)
+const rejectTarget = ref<InvoiceRequest | null>(null)
+const cancelTarget = ref<InvoiceRequest | null>(null)
+const detailTarget = ref<InvoiceRequest | null>(null)
+const reasonInput = ref('')
+
+const statusFilterOptions = computed(() => [
+  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
+  { value: 'PENDING_REVIEW', label: t('invoice.status.pendingReview'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
+  { value: 'PROCESSING', label: t('invoice.status.processing'), icon: 'i-lucide-loader-circle', iconClass: 'text-sky-500' },
+  { value: 'COMPLETED', label: t('invoice.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
+])
+
+const columns = computed((): Column[] => [
+  { key: 'invoice_no', label: t('invoice.table.invoiceNo') },
+  { key: 'user_email', label: t('payment.admin.colUser') },
+  { key: 'buyer_name', label: t('invoice.table.buyer') },
+  { key: 'invoice_amount_cny', label: t('invoice.table.amount') },
+  { key: 'fee_balance_amount', label: t('invoice.table.fee') },
+  { key: 'status', label: t('invoice.table.status') },
+  { key: 'created_at', label: t('payment.orders.createdAt') },
+  { key: 'actions', label: t('common.actions') },
+])
+
+function formatDate(dateStr: string) {
+  return new Date(dateStr).toLocaleString()
+}
+
+function formatShortDate(dateStr: string) {
+  const d = new Date(dateStr)
+  if (Number.isNaN(d.getTime())) return dateStr
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function formatBalance(val: number): string {
+  const num = Number(val || 0)
+  if (Math.abs(num - Math.round(num * 100) / 100) < 1e-6) {
+    return num.toFixed(2)
+  }
+  return num.toFixed(4)
+}
+
+function canAdminSync(row: InvoiceRequest): boolean {
+  return row.status !== 'PENDING_REVIEW' && row.status !== 'REJECTED' && row.status !== 'CANCELLED'
+}
+
+function canAdminCancel(row: InvoiceRequest): boolean {
+  return row.status === 'QUEUED' || row.status === 'PENDING' || row.status === 'UNKNOWN'
+}
+
+function canDownload(row: InvoiceRequest): boolean {
+  return row.status === 'COMPLETED' && row.downloadable && row.red_flush_status !== 'COMPLETED'
+}
+
+async function fetchList() {
+  loading.value = true
+  try {
+    const res = await adminInvoicesAPI.list({
+      page: pagination.page,
+      page_size: pagination.page_size,
+      status: statusFilter.value || undefined,
+      search: searchQuery.value.trim() || undefined,
+    })
+    items.value = res.data.items || []
+    pagination.total = res.data.total || 0
+    if (res.data.page_size > 0) pagination.page_size = res.data.page_size
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    loading.value = false
+  }
+}
+
+async function fetchUpstreamStatus() {
+  try {
+    const res = await adminInvoicesAPI.getUpstreamStatus()
+    upstreamStatus.value = res.data
+  } catch {
+    // Non-blocking badge.
+  }
+}
+
+function refreshAll() {
+  void fetchList()
+  void fetchUpstreamStatus()
+}
+
+function handlePageChange(page: number) {
+  pagination.page = page
+  void fetchList()
+}
+
+function handlePageSizeChange(size: number) {
+  pagination.page_size = size
+  pagination.page = 1
+  void fetchList()
+}
+
+async function openDetail(row: InvoiceRequest) {
+  detailTarget.value = row
+  try {
+    const res = await adminInvoicesAPI.getDetail(row.id)
+    detailTarget.value = res.data
+  } catch {
+    // Keep row data visible.
+  }
+}
+
+function openRejectDialog(row: InvoiceRequest) {
+  rejectTarget.value = row
+  reasonInput.value = ''
+}
+
+function openCancelDialog(row: InvoiceRequest) {
+  cancelTarget.value = row
+  reasonInput.value = ''
+}
+
+async function confirmApprove() {
+  if (!approveTarget.value) return
+  actionLoading.value = true
+  try {
+    await adminInvoicesAPI.approve(approveTarget.value.id)
+    appStore.showSuccess(t('invoice.admin.approveSuccess'))
+    approveTarget.value = null
+    refreshAll()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    void fetchList()
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function confirmReject() {
+  if (!rejectTarget.value || !reasonInput.value.trim()) return
+  actionLoading.value = true
+  try {
+    await adminInvoicesAPI.reject(rejectTarget.value.id, { reason: reasonInput.value.trim() })
+    appStore.showSuccess(t('invoice.admin.rejectSuccess'))
+    rejectTarget.value = null
+    reasonInput.value = ''
+    void fetchList()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function confirmCancel() {
+  if (!cancelTarget.value) return
+  actionLoading.value = true
+  try {
+    await adminInvoicesAPI.cancel(cancelTarget.value.id, { reason: reasonInput.value.trim() || undefined })
+    appStore.showSuccess(t('invoice.admin.cancelSuccess'))
+    cancelTarget.value = null
+    reasonInput.value = ''
+    refreshAll()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+async function handleSync(id: number) {
+  syncingId.value = id
+  try {
+    const res = await adminInvoicesAPI.sync(id)
+    const idx = items.value.findIndex((i) => i.id === id)
+    if (idx >= 0) items.value[idx] = res.data
+    if (detailTarget.value?.id === id) detailTarget.value = res.data
+    appStore.showSuccess(t('invoice.messages.syncSuccess'))
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    syncingId.value = null
+  }
+}
+
+async function handleDownload(id: number, format: 'pdf' | 'original') {
+  const key = `${id}:${format}`
+  downloadingKey.value = key
+  try {
+    const { blob, filename } = await adminInvoicesAPI.download(id, format)
+    const objectUrl = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    downloadingKey.value = null
+  }
+}
+
+onMounted(() => {
+  refreshAll()
+})
+</script>

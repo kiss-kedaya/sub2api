@@ -281,6 +281,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyWeChatConnectFrontendRedirectURL,
 		SettingKeyBackendModeEnabled,
 		SettingPaymentEnabled,
+		SettingKeyInvoiceEnabled,
 		SettingKeyOIDCConnectEnabled,
 		SettingKeyOIDCConnectProviderName,
 		SettingKeyGitHubOAuthEnabled,
@@ -417,6 +418,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		WeChatOAuthMobileEnabled: weChatMobileEnabled,
 		BackendModeEnabled:       settings[SettingKeyBackendModeEnabled] == "true",
 		PaymentEnabled:           settings[SettingPaymentEnabled] == "true" && (s.cfg == nil || !s.cfg.Server.DelegatePayments),
+		InvoiceEnabled:           settings[SettingKeyInvoiceEnabled] == "true" && (s.cfg == nil || !s.cfg.Server.DelegatePayments),
 		// The crypto channel ships disabled; the sidebar entry must follow the
 		// shared admin switch plus this process's ability to serve the API. The
 		// scan-delegation switch (CRYPTO_INSTANCE_ENABLED) deliberately stays
@@ -481,6 +483,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
 		pub.AffiliateEnabled = pub.AffiliateEnabled && tenant.InviteRebateEnabled
 		pub.SubsiteSelfApplyEnabled = false
+		pub.InvoiceEnabled = false
 		pub.DocURL = ""
 		pub.HomeContent = ""
 		pub.CustomMenuItems = ""
@@ -897,6 +900,7 @@ type PublicSettingsInjectionPayload struct {
 	GoogleOAuthEnabled                  bool                     `json:"google_oauth_enabled"`
 	BackendModeEnabled                  bool                     `json:"backend_mode_enabled"`
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
+	InvoiceEnabled                      bool                     `json:"invoice_enabled"`
 	CryptoEnabled                       bool                     `json:"crypto_enabled"`
 	Version                             string                   `json:"version,omitempty"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用
@@ -1021,6 +1025,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		GoogleOAuthEnabled:                  settings.GoogleOAuthEnabled,
 		BackendModeEnabled:                  settings.BackendModeEnabled,
 		PaymentEnabled:                      settings.PaymentEnabled,
+		InvoiceEnabled:                      settings.InvoiceEnabled,
 		CryptoEnabled:                       settings.CryptoEnabled,
 		Version:                             version,
 		ServerTimezone:                      timezone.Name(),

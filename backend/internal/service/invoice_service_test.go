@@ -1,0 +1,696 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/invoice"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+)
+
+func setInvoiceClientForTest(svc *InvoiceService, client *invoice.Client) {
+	svc.client = client
+	svc.allowPrivateForTest = true
+}
+
+type memInvoiceSettingRepo struct {
+	mu   sync.RWMutex
+	vals map[string]string
+}
+
+func newMemInvoiceSettingRepo() *memInvoiceSettingRepo {
+	return &memInvoiceSettingRepo{vals: map[string]string{}}
+}
+
+func (r *memInvoiceSettingRepo) Get(_ context.Context, key string) (*Setting, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v, ok := r.vals[key]
+	if !ok {
+		return nil, ErrSettingNotFound
+	}
+	return &Setting{Key: key, Value: v}, nil
+}
+
+func (r *memInvoiceSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v, ok := r.vals[key]
+	if !ok {
+		return "", ErrSettingNotFound
+	}
+	return v, nil
+}
+
+func (r *memInvoiceSettingRepo) Set(_ context.Context, key, value string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.vals[key] = value
+	return nil
+}
+
+func (r *memInvoiceSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.vals[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (r *memInvoiceSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, v := range settings {
+		r.vals[k] = v
+	}
+	return nil
+}
+
+func (r *memInvoiceSettingRepo) GetAll(_ context.Context) (map[string]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]string, len(r.vals))
+	for k, v := range r.vals {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (r *memInvoiceSettingRepo) Delete(_ context.Context, key string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.vals, key)
+	return nil
+}
+
+type fakeAuthInvalidator struct {
+	mu      sync.Mutex
+	userIDs []int64
+}
+
+func (f *fakeAuthInvalidator) InvalidateAuthCacheByKey(_ context.Context, _ string)      {}
+func (f *fakeAuthInvalidator) InvalidateAuthCacheByHash(_ context.Context, _ string)     {}
+func (f *fakeAuthInvalidator) InvalidateAuthCacheForAPIKey(_ context.Context, _ *APIKey) {}
+func (f *fakeAuthInvalidator) InvalidateAuthCacheByUserID(_ context.Context, userID int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.userIDs = append(f.userIDs, userID)
+}
+func (f *fakeAuthInvalidator) InvalidateAuthCacheByGroupID(_ context.Context, _ int64) {}
+
+type memInvoiceRepo struct {
+	mu            sync.Mutex
+	nextID        int64
+	userBalance   decimal.Decimal
+	userUnsettled decimal.Decimal
+	userIsSubsite bool
+	orders        map[int64]InvoiceEligibleOrder
+	requests      map[int64]*InvoiceRequest
+	activeOrders  map[int64]int64 // payment_order_id -> invoice_request_id
+	webhookEvents map[string]bool
+}
+
+func newMemInvoiceRepo() *memInvoiceRepo {
+	return &memInvoiceRepo{
+		nextID:        1,
+		userBalance:   decimal.NewFromInt(100),
+		orders:        map[int64]InvoiceEligibleOrder{},
+		requests:      map[int64]*InvoiceRequest{},
+		activeOrders:  map[int64]int64{},
+		webhookEvents: map[string]bool{},
+	}
+}
+
+func (m *memInvoiceRepo) GetUserBalanceSnapshot(_ context.Context, _ int64) (decimal.Decimal, decimal.Decimal, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.userBalance, m.userUnsettled, m.userIsSubsite, nil
+}
+
+func (m *memInvoiceRepo) GetOrdersForInvoicePreview(_ context.Context, userID int64, orderIDs []int64) ([]InvoiceEligibleOrder, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []InvoiceEligibleOrder
+	for _, id := range orderIDs {
+		if o, ok := m.orders[id]; ok && o.UserID == userID {
+			o.ActiveInvoiceID = m.activeOrders[id]
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input CreateInvoiceRequestAtomicInput) (*InvoiceRequest, float64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.userIsSubsite {
+		return nil, 0, false, ErrInvoiceDisabled
+	}
+	if input.IdempotencyKey != "" {
+		for _, r := range m.requests {
+			if r.UserID == input.UserID && r.IdempotencyKey == input.IdempotencyKey {
+				cp := *r
+				return &cp, 0, true, nil
+			}
+		}
+	}
+	orders := make([]InvoiceEligibleOrder, 0, len(input.PaymentOrderIDs))
+	for _, id := range input.PaymentOrderIDs {
+		if m.activeOrders[id] > 0 {
+			return nil, 0, false, ErrInvoiceOrderAlreadyUsed
+		}
+		orders = append(orders, m.orders[id])
+	}
+	calc, err := ComputeInvoiceFee(orders, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	avail := m.userBalance.Sub(m.userUnsettled)
+	if avail.LessThan(calc.FeeBalanceAmount) {
+		return nil, 0, false, ErrInvoiceDisabled
+	}
+	id := m.nextID
+	m.nextID++
+	invAmt, _ := calc.InvoiceAmountCNY.Float64()
+	feeCNY, _ := calc.FeeAmountCNY.Float64()
+	feeBal, _ := calc.FeeBalanceAmount.Float64()
+	upRate, _ := calc.UpstreamFeeRate.Float64()
+	surRate, _ := calc.SurchargeFeeRate.Float64()
+	usrRate, _ := calc.UserFeeRate.Float64()
+	convRate, _ := calc.CNYToBalanceRate.Float64()
+
+	req := &InvoiceRequest{
+		ID:               id,
+		InvoiceNo:        input.InvoiceNo,
+		UserID:           input.UserID,
+		IdempotencyKey:   input.IdempotencyKey,
+		Status:           InvoiceStatusPendingReview,
+		RedFlushStatus:   InvoiceRedFlushNone,
+		OrderCount:       len(orders),
+		InvoiceAmountCNY: invAmt,
+		UpstreamFeeRate:  upRate,
+		SurchargeFeeRate: surRate,
+		UserFeeRate:      usrRate,
+		CNYToBalanceRate: convRate,
+		FeeAmountCNY:     feeCNY,
+		FeeBalanceAmount: feeBal,
+		FeeDeducted:      calc.FeeBalanceAmount.GreaterThan(decimal.Zero),
+		BuyerName:        input.BuyerName,
+		BuyerTaxID:       input.BuyerTaxID,
+		Category:         input.Category,
+		Seller:           input.Seller,
+		TaxRate:          input.TaxRate,
+		ItemName:         input.ItemName,
+	}
+	for _, o := range orders {
+		m.activeOrders[o.ID] = id
+	}
+	m.userBalance = m.userBalance.Sub(calc.FeeBalanceAmount)
+	m.requests[id] = req
+	cp := *req
+	return &cp, -feeBal, false, nil
+}
+
+func (m *memInvoiceRepo) ClaimForApproveSubmit(_ context.Context, id, adminID int64, allowRetry bool) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.requests[id]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	if r.Status != InvoiceStatusPendingReview && !(allowRetry && r.Status == InvoiceStatusUnknown) {
+		return nil, ErrInvoiceOrderAlreadyUsed
+	}
+	r.Status = InvoiceStatusSubmitting
+	r.ReviewedBy = &adminID
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id int64, lastError string) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.requests[id]
+	r.Status = InvoiceStatusPendingReview
+	r.LastError = lastError
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memInvoiceRepo) MarkSubmittingUnknown(_ context.Context, id int64, lastError string) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.requests[id]
+	r.Status = InvoiceStatusUnknown
+	r.LastError = lastError
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memInvoiceRepo) RejectPendingRequestAtomic(_ context.Context, id, adminID int64, reason string) (*InvoiceRequest, float64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.requests[id]
+	r.Status = InvoiceStatusRejected
+	r.ReviewedBy = &adminID
+	r.RejectReason = reason
+	var refund float64
+	if r.FeeDeducted && !r.FeeRefunded {
+		r.FeeRefunded = true
+		refund = r.FeeBalanceAmount
+		m.userBalance = m.userBalance.Add(decimal.NewFromFloat(refund))
+	}
+	for oid, rid := range m.activeOrders {
+		if rid == id {
+			delete(m.activeOrders, oid)
+		}
+	}
+	cp := *r
+	return &cp, refund, nil
+}
+
+func (m *memInvoiceRepo) ApplyUpstreamStateAtomic(_ context.Context, input ApplyUpstreamStateInput) (*InvoiceRequest, float64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if input.WebhookEventID != "" {
+		if m.webhookEvents[input.WebhookEventID] {
+			return nil, 0, true, nil
+		}
+		m.webhookEvents[input.WebhookEventID] = true
+	}
+	var target *InvoiceRequest
+	if input.RequestID > 0 {
+		target = m.requests[input.RequestID]
+	} else {
+		for _, r := range m.requests {
+			if r.InvoiceNo == input.InvoiceNo {
+				target = r
+				break
+			}
+		}
+	}
+	if target == nil {
+		return nil, 0, true, nil
+	}
+	if input.WebhookSequence > 0 && target.LastWebhookSequence >= input.WebhookSequence {
+		cp := *target
+		return &cp, 0, true, nil
+	}
+	if input.WebhookSequence > target.LastWebhookSequence {
+		target.LastWebhookSequence = input.WebhookSequence
+	}
+	if input.UpstreamStatus != "" {
+		target.Status = input.UpstreamStatus
+		target.UpstreamStatus = input.UpstreamStatus
+	}
+	if input.RedFlushStatus != "" {
+		target.RedFlushStatus = input.RedFlushStatus
+	}
+	target.Downloadable = input.Downloadable && target.RedFlushStatus != InvoiceRedFlushCompleted
+	target.UpstreamInvoiceID = input.UpstreamInvoiceID
+	var refund float64
+	if (target.Status == InvoiceStatusCancelled || target.Status == InvoiceStatusRejected || target.RedFlushStatus == InvoiceRedFlushCompleted) && target.FeeDeducted && !target.FeeRefunded {
+		target.FeeRefunded = true
+		refund = target.FeeBalanceAmount
+		m.userBalance = m.userBalance.Add(decimal.NewFromFloat(refund))
+		for oid, rid := range m.activeOrders {
+			if rid == target.ID {
+				delete(m.activeOrders, oid)
+			}
+		}
+	}
+	cp := *target
+	return &cp, refund, false, nil
+}
+
+func (m *memInvoiceRepo) GetByID(_ context.Context, id int64) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *m.requests[id]
+	return &cp, nil
+}
+
+func (m *memInvoiceRepo) GetByUserAndID(_ context.Context, userID, id int64) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.requests[id]
+	if r == nil || r.UserID != userID {
+		return nil, ErrUserNotFound
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memInvoiceRepo) List(_ context.Context, _ InvoiceListParams) (*InvoiceListResult, error) {
+	return &InvoiceListResult{}, nil
+}
+
+func (m *memInvoiceRepo) GetActiveOrderInvoiceMap(_ context.Context, _ int64, _ []int64) (map[int64]OrderInvoiceSummary, error) {
+	return map[int64]OrderInvoiceSummary{}, nil
+}
+
+func (m *memInvoiceRepo) HasActiveInvoiceForOrder(_ context.Context, paymentOrderID int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activeOrders[paymentOrderID] > 0, nil
+}
+
+func TestComputeInvoiceFeePrecisionAndModes(t *testing.T) {
+	// Case 1: Multi-order merge, subscription USD->CNY exact ratio (71.50 CNY -> $10 credited), 3% + 1% = 4%.
+	orders := []InvoiceEligibleOrder{
+		{ID: 1, Amount: decimal.RequireFromString("4.00"), PayAmount: decimal.RequireFromString("28.60")},
+		{ID: 2, Amount: decimal.RequireFromString("6.00"), PayAmount: decimal.RequireFromString("42.90")},
+	}
+	calc, err := ComputeInvoiceFee(orders, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero)
+	require.NoError(t, err)
+	require.Equal(t, "71.50", calc.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "4.0000", calc.UserFeeRate.StringFixed(4))
+	require.Equal(t, "2.86", calc.FeeAmountCNY.StringFixed(2))
+	// Multiply before divide yields exact 0.40000000 with zero rounding dust!
+	require.Equal(t, "0.40000000", calc.FeeBalanceAmount.StringFixed(8))
+	require.False(t, calc.UsedOverrideRate)
+
+	// Case 2: Admin override rate (1 CNY = 0.20 balance units), 6% + 1% = 7% on 500 CNY = 35 CNY -> 7.00 balance.
+	calcOverride, err := ComputeInvoiceFee(
+		[]InvoiceEligibleOrder{{ID: 3, Amount: decimal.NewFromInt(500), PayAmount: decimal.NewFromInt(500)}},
+		decimal.NewFromInt(6),
+		decimal.NewFromInt(1),
+		decimal.RequireFromString("0.20"),
+	)
+	require.NoError(t, err)
+	require.Equal(t, "35.00", calcOverride.FeeAmountCNY.StringFixed(2))
+	require.Equal(t, "7.00000000", calcOverride.FeeBalanceAmount.StringFixed(8))
+	require.True(t, calcOverride.UsedOverrideRate)
+}
+
+func TestInvoiceConfigEncryptionAndOriginBinding(t *testing.T) {
+	settingRepo := newMemInvoiceSettingRepo()
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(newMemInvoiceRepo(), settingRepo, nil, nil, nil, encKey)
+	ctx := context.Background()
+
+	// Default disabled, surcharge 1%.
+	cfg, err := svc.GetConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, cfg.Enabled)
+	require.Equal(t, 1.0, cfg.FeeSurchargePercent)
+
+	// Cannot enable without base URL & API key.
+	tr := true
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{Enabled: &tr})
+	require.Error(t, err)
+
+	// Save valid HTTPS origin + API key -> encrypted at rest.
+	baseA := "https://invoice-a.example.com/api/v1/"
+	keyA := "test-invoice-key-a"
+	cfg, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseA,
+		APIKey:     &keyA,
+	})
+	require.NoError(t, err)
+	require.True(t, cfg.Enabled)
+	require.Equal(t, "https://invoice-a.example.com", cfg.APIBaseURL)
+	require.True(t, cfg.APIKeyConfigured)
+	storedRaw := settingRepo.vals[SettingKeyInvoiceAPIKey]
+	require.True(t, strings.HasPrefix(storedRaw, payment.ProviderConfigCipherPrefix))
+	require.NotContains(t, storedRaw, keyA)
+
+	// Float IEEE-754 2-decimal-place surcharges (0.29, 1.15, 2.3) MUST be accepted while 3-DP (1.234) rejected.
+	for _, validSur := range []float64{0.29, 1.15, 2.3} {
+		v := validSur
+		cfg, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{FeeSurchargePercent: &v})
+		require.NoError(t, err, "surcharge %v should pass", validSur)
+		require.InDelta(t, validSur, cfg.FeeSurchargePercent, 1e-9)
+	}
+	badSur := 1.234
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{FeeSurchargePercent: &badSur})
+	require.Error(t, err)
+
+	// Changing origin without supplying a new API key MUST wipe stored API key AND auto-disable invoice_enabled.
+	baseB := "https://invoice-b.example.com"
+	cfg, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		APIBaseURL: &baseB,
+	})
+	require.NoError(t, err)
+	require.False(t, cfg.Enabled, "origin change clearing credentials must auto-disable invoice_enabled")
+	require.False(t, cfg.APIKeyConfigured)
+	require.Empty(t, settingRepo.vals[SettingKeyInvoiceAPIKey])
+}
+
+func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		failMode       string
+		createCount    int
+		lastOrderID    string
+		syncReturns409 bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		mode := failMode
+		sync409 := syncReturns409
+		mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/options":
+			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3,"6%":10,"13%":17},"tax_rates":{"default_normal":["EXEMPT","6%","13%"],"default_special":["6%","13%"]},"processing_days":"2-3 个工作日"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
+			var body invoice.CreateInvoiceRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			mu.Lock()
+			createCount++
+			lastOrderID = body.OrderID
+			mu.Unlock()
+			switch mode {
+			case "insufficient_balance":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"insufficient_balance","message":"merchant balance too low"},"request_id":"r1"}`))
+				return
+			case "timeout_502":
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"error":{"code":"upstream_error","message":"gateway failed"},"request_id":"r2"}`))
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			resp := invoice.InvoiceSnapshot{
+				ID:             "inv_up_1",
+				Request:        body,
+				Charge:         "15.00",
+				Status:         invoice.StatusQueued,
+				RedFlushStatus: invoice.RedFlushStatusNone,
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync"):
+			if sync409 {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"invoice_queued","message":"queued"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"inv_up_1","request":{"order_id":"` + lastOrderID + `"},"charge":"15.00","status":"COMPLETED","downloadable":true,"refunded":false,"red_flush_status":"NONE"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/invoices/"):
+			_, _ = w.Write([]byte(`{"id":"inv_up_1","request":{"order_id":"` + lastOrderID + `"},"charge":"15.00","status":"QUEUED","downloadable":false,"refunded":false,"red_flush_status":"NONE"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/webhook":
+			_, _ = w.Write([]byte(`{"url":"https://hook.example.com/api/v1/payment/webhook/invoice","enabled":true,"secret":"whsec_live_test"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	settingRepo := newMemInvoiceSettingRepo()
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(100)
+	repo.orders[10] = InvoiceEligibleOrder{ID: 10, UserID: 7, OutTradeNo: "ord_10", OrderType: payment.OrderTypeBalance, Status: OrderStatusCompleted, Amount: decimal.NewFromInt(200), PayAmount: decimal.NewFromInt(200), Currency: "CNY"}
+	repo.orders[11] = InvoiceEligibleOrder{ID: 11, UserID: 7, OutTradeNo: "ord_11", OrderType: payment.OrderTypeBalance, Status: OrderStatusCompleted, Amount: decimal.NewFromInt(300), PayAmount: decimal.NewFromInt(300), Currency: "CNY"}
+
+	invalidator := &fakeAuthInvalidator{}
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(repo, settingRepo, nil, nil, invalidator, encKey)
+	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+
+	ctx := context.Background()
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-upstream-key"
+	minAmt := 10.0
+	_, err := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:      &tr,
+		APIBaseURL:   &baseURL,
+		APIKey:       &apiKey,
+		MinAmountCNY: &minAmt,
+	})
+	require.NoError(t, err)
+
+	// Subsite tenant context MUST be rejected with neutral white-label error (no "subsite"/"main site" leak).
+	subsiteCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 99, Status: SubsiteStatusActive})
+	_, err = svc.GetUserOptions(subsiteCtx, 7)
+	require.ErrorIs(t, err, ErrInvoiceDisabled)
+	require.NotContains(t, strings.ToLower(err.Error()), "subsite")
+	require.NotContains(t, strings.ToLower(err.Error()), "main site")
+
+	// PreviewInvoice rejects non-positive IDs, EPUSDT orders, and below-min amounts.
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{PaymentOrderIDs: []int64{0}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+	repo.orders[12] = InvoiceEligibleOrder{ID: 12, UserID: 7, OutTradeNo: "ord_usdt", OrderType: payment.OrderTypeBalance, PaymentType: "epusdt", ProviderKey: "epusdt", Status: OrderStatusCompleted, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100), Currency: "CNY"}
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{PaymentOrderIDs: []int64{12}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+	repo.orders[13] = InvoiceEligibleOrder{ID: 13, UserID: 7, OutTradeNo: "ord_small", OrderType: payment.OrderTypeBalance, PaymentType: "alipay", Status: OrderStatusCompleted, Amount: decimal.NewFromInt(5), PayAmount: decimal.NewFromInt(5), Currency: "CNY"}
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{PaymentOrderIDs: []int64{13}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.Error(t, err)
+
+	// SyncUpstreamWebhook fails BEFORE touching upstream when encryption key is missing.
+	svcNoKey := NewInvoiceService(repo, settingRepo, nil, nil, invalidator, nil)
+	setInvoiceClientForTest(svcNoKey, invoice.NewClientForTest())
+	_, err = svcNoKey.SyncUpstreamWebhook(ctx, "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.Error(t, err)
+
+	// Main-site user submits merged 2 orders (500 CNY, EXEMPT 3% + 1% = 4% -> 20 balance deducted).
+	created, replay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{10, 11},
+		IdempotencyKey:  "idem-1",
+		BuyerName:       "测试有限公司",
+		BuyerTaxID:      "91310000MA00000001",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Equal(t, InvoiceStatusPendingReview, created.Status)
+	require.Equal(t, 500.0, created.InvoiceAmountCNY)
+	require.Equal(t, 20.0, created.FeeBalanceAmount)
+	require.Equal(t, "80.00", repo.userBalance.StringFixed(2))
+	require.Len(t, invalidator.userIDs, 1)
+
+	// Idempotent replay does not double deduct.
+	replayed, isReplay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{10, 11},
+		IdempotencyKey:  "idem-1",
+		BuyerName:       "测试有限公司",
+		BuyerTaxID:      "91310000MA00000001",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.True(t, isReplay)
+	require.Equal(t, created.ID, replayed.ID)
+	require.Equal(t, "80.00", repo.userBalance.StringFixed(2))
+
+	// Definite upstream rejection (insufficient merchant balance) reverts to PENDING_REVIEW.
+	mu.Lock()
+	failMode = "insufficient_balance"
+	mu.Unlock()
+	_, err = svc.ApproveInvoiceRequest(ctx, 1, created.ID)
+	require.Error(t, err)
+	afterFail, _ := svc.GetAdminInvoice(ctx, created.ID)
+	require.Equal(t, InvoiceStatusPendingReview, afterFail.Status)
+
+	// Ambiguous 502 moves to UNKNOWN preserving InvoiceNo, and retry reuses exact InvoiceNo.
+	mu.Lock()
+	failMode = "timeout_502"
+	mu.Unlock()
+	_, err = svc.ApproveInvoiceRequest(ctx, 1, created.ID)
+	require.Error(t, err)
+	afterUnk, _ := svc.GetAdminInvoice(ctx, created.ID)
+	require.Equal(t, InvoiceStatusUnknown, afterUnk.Status)
+
+	mu.Lock()
+	failMode = ""
+	mu.Unlock()
+	approved, err := svc.ApproveInvoiceRequest(ctx, 1, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusQueued, approved.Status)
+	require.Equal(t, created.InvoiceNo, lastOrderID)
+
+	// Sync when upstream returns 409 (QUEUED) gracefully falls back to GET snapshot.
+	mu.Lock()
+	syncReturns409 = true
+	mu.Unlock()
+	synced, err := svc.SyncAdminInvoice(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusQueued, synced.Status)
+
+	// Sync webhook secret, then simulate signed red-flush webhook -> refunds 20 balance & releases orders!
+	_, err = svc.SyncUpstreamWebhook(ctx, "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.NoError(t, err)
+
+	whBody, _ := json.Marshal(map[string]any{
+		"id":         "evt_redflush_1",
+		"sequence":   55,
+		"type":       invoice.EventInvoiceUpdated,
+		"created_at": time.Now().Unix(),
+		"data": map[string]any{
+			"id":               "inv_up_1",
+			"request":          map[string]any{"order_id": created.InvoiceNo},
+			"charge":           "15.00",
+			"status":           "COMPLETED",
+			"downloadable":     false,
+			"refunded":         true,
+			"red_flush_status": "COMPLETED",
+		},
+	})
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	mac := hmac.New(sha256.New, []byte("whsec_live_test"))
+	_, _ = mac.Write([]byte(ts + "."))
+	_, _ = mac.Write(whBody)
+	headers := http.Header{}
+	headers.Set(invoice.HeaderWebhookID, "evt_redflush_1")
+	headers.Set(invoice.HeaderWebhookEvent, invoice.EventInvoiceUpdated)
+	headers.Set(invoice.HeaderWebhookTimestamp, ts)
+	headers.Set(invoice.HeaderWebhookSignature, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+
+	require.NoError(t, svc.HandleWebhook(ctx, headers, whBody))
+	require.Equal(t, "100.00", repo.userBalance.StringFixed(2))
+	hasActive, _ := svc.HasActiveInvoiceForOrder(ctx, 10)
+	require.False(t, hasActive, "orders must be released after red flush")
+}
+
+func TestSettingServiceGetPublicSettingsInvoiceDefaultOffAndSubsiteIsolated(t *testing.T) {
+	settingRepo := newMemInvoiceSettingRepo()
+	settingSvc := NewSettingService(settingRepo, nil)
+	ctx := context.Background()
+
+	// Default OFF on main site.
+	pubDefault, err := settingSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, pubDefault.InvoiceEnabled)
+
+	// Enabled on main site -> true on main site, ALWAYS false on active subsite.
+	require.NoError(t, settingRepo.Set(ctx, SettingKeyInvoiceEnabled, "true"))
+	pubMain, err := settingSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, pubMain.InvoiceEnabled)
+
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{ID: 42, Domain: "sub.example.com", Status: SubsiteStatusActive})
+	pubSub, err := settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.True(t, pubSub.TenantIsolated)
+	require.False(t, pubSub.InvoiceEnabled, "invoice_enabled must always be forced false on subsites")
+
+	// DelegatePayments=true nodes must also hide invoice entrypoints since /api/v1/payment/* is guarded.
+	delegatedSvc := NewSettingService(settingRepo, &config.Config{Server: config.ServerConfig{DelegatePayments: true}})
+	pubDelegated, err := delegatedSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.False(t, pubDelegated.InvoiceEnabled)
+}

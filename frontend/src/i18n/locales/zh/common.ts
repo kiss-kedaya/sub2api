@@ -232,6 +232,7 @@ export default {
     paymentDashboard: '支付概览',
     paymentConfig: '支付配置',
     paymentPlans: '订阅套餐',
+    invoiceManagement: '发票审核',
     channelManagement: '渠道管理',
     channelPricing: '渠道定价',
     channelMonitor: '监控配置',

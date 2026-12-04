@@ -22,6 +22,7 @@ import (
 type PaymentWebhookHandler struct {
 	paymentService *service.PaymentService
 	registry       *payment.Registry
+	invoiceService *service.InvoiceService
 }
 
 // maxWebhookBodySize is the maximum allowed webhook request body size (1 MB).

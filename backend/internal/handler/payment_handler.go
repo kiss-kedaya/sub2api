@@ -22,6 +22,7 @@ import (
 type PaymentHandler struct {
 	paymentService *service.PaymentService
 	configService  *service.PaymentConfigService
+	invoiceService *service.InvoiceService
 	cfg            *config.Config
 }
 
@@ -400,7 +401,24 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, sanitizePaymentOrdersForResponse(orders), int64(total), page, pageSize)
+	items := sanitizePaymentOrdersForResponse(orders)
+	if h.invoiceService != nil && len(items) > 0 && h.invoiceService.IsEnabled(c.Request.Context()) {
+		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); !ok || tenant == nil || !tenant.IsActive() {
+			orderIDs := make([]int64, 0, len(items))
+			for _, it := range items {
+				orderIDs = append(orderIDs, it.ID)
+			}
+			if invMap, invErr := h.invoiceService.GetActiveOrderInvoiceMap(c.Request.Context(), subject.UserID, orderIDs); invErr == nil && len(invMap) > 0 {
+				for i := range items {
+					if summary, exists := invMap[items[i].ID]; exists {
+						copied := summary
+						items[i].Invoice = &copied
+					}
+				}
+			}
+		}
+	}
+	response.Paginated(c, items, int64(total), page, pageSize)
 }
 
 // GetOrder returns a single order for the authenticated user.
@@ -683,8 +701,9 @@ type PaymentOrderResult struct {
 	RefundRequestedAt   *time.Time `json:"refund_requested_at,omitempty"`
 	RefundRequestedBy   *string    `json:"refund_requested_by,omitempty"`
 	RefundRequestReason *string    `json:"refund_request_reason,omitempty"`
-	PlanID              *int64     `json:"plan_id,omitempty"`
-	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
+	PlanID              *int64                       `json:"plan_id,omitempty"`
+	ProviderInstanceID  *string                      `json:"provider_instance_id,omitempty"`
+	Invoice             *service.OrderInvoiceSummary `json:"invoice,omitempty"`
 }
 
 func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrderResult {

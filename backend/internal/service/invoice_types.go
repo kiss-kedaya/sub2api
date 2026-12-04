@@ -1,0 +1,419 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"time"
+
+	"github.com/shopspring/decimal"
+)
+
+// Local + upstream lifecycle statuses for invoice_requests.
+const (
+	InvoiceStatusPendingReview = "PENDING_REVIEW"
+	InvoiceStatusSubmitting    = "SUBMITTING"
+	InvoiceStatusQueued        = "QUEUED"
+	InvoiceStatusUnknown       = "UNKNOWN"
+	InvoiceStatusPending       = "PENDING"
+	InvoiceStatusCompleted     = "COMPLETED"
+	InvoiceStatusRejected      = "REJECTED"
+	InvoiceStatusCancelled     = "CANCELLED"
+
+	InvoiceRedFlushNone      = "NONE"
+	InvoiceRedFlushCompleted = "COMPLETED"
+)
+
+// Invoice setting keys stored in the settings table.
+const (
+	SettingKeyInvoiceEnabled             = "invoice_enabled"
+	SettingKeyInvoiceAPIBaseURL          = "invoice_api_base_url"
+	SettingKeyInvoiceAPIKey              = "invoice_api_key"
+	SettingKeyInvoiceFeeSurchargePercent = "invoice_fee_surcharge_percent"
+	SettingKeyInvoiceCNYToBalanceRate    = "invoice_cny_to_balance_rate"
+	SettingKeyInvoiceDefaultItem         = "invoice_default_item"
+	SettingKeyInvoiceMinAmountCNY        = "invoice_min_amount_cny"
+	SettingKeyInvoiceWebhookURL          = "invoice_webhook_url"
+	SettingKeyInvoiceWebhookSecret       = "invoice_webhook_secret"
+)
+
+const (
+	DefaultInvoiceFeeSurchargePercent = 1.0
+	DefaultInvoiceItem                = "技术服务费"
+	DefaultInvoiceMinAmountCNY        = 0.01
+	MaxOrdersPerInvoiceRequest        = 100
+)
+
+// InvoiceConfig holds the sanitized administrator-visible invoice configuration.
+// Secret values are never serialized in responses.
+type InvoiceConfig struct {
+	Enabled                 bool    `json:"invoice_enabled"`
+	APIBaseURL              string  `json:"invoice_api_base_url"`
+	APIKeyConfigured        bool    `json:"invoice_api_key_configured"`
+	FeeSurchargePercent     float64 `json:"invoice_fee_surcharge_percent"`
+	CNYToBalanceRate        float64 `json:"invoice_cny_to_balance_rate"`
+	DefaultItem             string  `json:"invoice_default_item"`
+	MinAmountCNY            float64 `json:"invoice_min_amount_cny"`
+	WebhookURL              string  `json:"invoice_webhook_url"`
+	WebhookSecretConfigured bool    `json:"invoice_webhook_secret_configured"`
+}
+
+// invoiceResolvedConfig holds decrypted runtime credentials (internal use only).
+type invoiceResolvedConfig struct {
+	InvoiceConfig
+	APIKey        string
+	WebhookSecret string
+}
+
+// UpdateInvoiceConfigRequest patches invoice settings from the admin Settings panel.
+type UpdateInvoiceConfigRequest struct {
+	Enabled             *bool    `json:"invoice_enabled"`
+	APIBaseURL          *string  `json:"invoice_api_base_url"`
+	APIKey              *string  `json:"invoice_api_key"`
+	ClearAPIKey         *bool    `json:"invoice_clear_api_key"`
+	FeeSurchargePercent *float64 `json:"invoice_fee_surcharge_percent"`
+	CNYToBalanceRate    *float64 `json:"invoice_cny_to_balance_rate"`
+	DefaultItem         *string  `json:"invoice_default_item"`
+	MinAmountCNY        *float64 `json:"invoice_min_amount_cny"`
+	WebhookSecret       *string  `json:"invoice_webhook_secret"`
+}
+
+// InvoiceRequestOrder records one payment order merged into an invoice request.
+type InvoiceRequestOrder struct {
+	ID                  int64     `json:"id"`
+	InvoiceRequestID    int64     `json:"invoice_request_id"`
+	PaymentOrderID      int64     `json:"payment_order_id"`
+	UserID              int64     `json:"user_id"`
+	OrderOutTradeNo     string    `json:"order_out_trade_no"`
+	OrderType           string    `json:"order_type"`
+	OrderPayAmountCNY   float64   `json:"order_pay_amount_cny"`
+	OrderCreditedAmount float64   `json:"order_credited_amount"`
+	Active              bool      `json:"active"`
+	CreatedAt           time.Time `json:"created_at"`
+}
+
+// InvoiceRequest represents a user's merged invoice application and its review/upstream lifecycle.
+type InvoiceRequest struct {
+	ID                  int64                 `json:"id"`
+	InvoiceNo           string                `json:"invoice_no"`
+	UserID              int64                 `json:"user_id"`
+	UserEmail           string                `json:"user_email"`
+	IdempotencyKey      string                `json:"idempotency_key,omitempty"`
+	Status              string                `json:"status"`
+	UpstreamInvoiceID   string                `json:"upstream_invoice_id,omitempty"`
+	UpstreamStatus      string                `json:"upstream_status,omitempty"`
+	RedFlushStatus      string                `json:"red_flush_status"`
+	Downloadable        bool                  `json:"downloadable"`
+	UpstreamRefunded    bool                  `json:"upstream_refunded"`
+	OrderCount          int                   `json:"order_count"`
+	InvoiceAmountCNY    float64               `json:"invoice_amount_cny"`
+	CreditedAmountTotal float64               `json:"credited_amount_total"`
+	UpstreamFeeRate     float64               `json:"upstream_fee_rate"`
+	SurchargeFeeRate    float64               `json:"surcharge_fee_rate"`
+	UserFeeRate         float64               `json:"user_fee_rate"`
+	CNYToBalanceRate    float64               `json:"cny_to_balance_rate"`
+	FeeAmountCNY        float64               `json:"fee_amount_cny"`
+	FeeBalanceAmount    float64               `json:"fee_balance_amount"`
+	UpstreamChargeCNY   float64               `json:"upstream_charge_cny"`
+	FeeDeducted         bool                  `json:"fee_deducted"`
+	FeeRefunded         bool                  `json:"fee_refunded"`
+	FeeRefundedAt       *time.Time            `json:"fee_refunded_at,omitempty"`
+	FeeRefundReason     string                `json:"fee_refund_reason,omitempty"`
+	BuyerName           string                `json:"buyer_name"`
+	BuyerTaxID          string                `json:"buyer_tax_id,omitempty"`
+	Category            string                `json:"category"`
+	Seller              string                `json:"seller"`
+	TaxRate             string                `json:"tax_rate"`
+	ItemName            string                `json:"item_name"`
+	Specification       string                `json:"specification,omitempty"`
+	Unit                string                `json:"unit,omitempty"`
+	Remark              string                `json:"remark,omitempty"`
+	ReviewedBy          *int64                `json:"reviewed_by,omitempty"`
+	ReviewedAt          *time.Time            `json:"reviewed_at,omitempty"`
+	RejectReason        string                `json:"reject_reason,omitempty"`
+	SubmittedAt         *time.Time            `json:"submitted_at,omitempty"`
+	CompletedAt         *time.Time            `json:"completed_at,omitempty"`
+	LastError           string                `json:"last_error,omitempty"`
+	LastSyncedAt        *time.Time            `json:"last_synced_at,omitempty"`
+	LastWebhookSequence int64                 `json:"last_webhook_sequence,omitempty"`
+	UpstreamSnapshot    json.RawMessage       `json:"upstream_snapshot,omitempty"`
+	Orders              []InvoiceRequestOrder `json:"orders,omitempty"`
+	CreatedAt           time.Time             `json:"created_at"`
+	UpdatedAt           time.Time             `json:"updated_at"`
+}
+
+// OrderInvoiceSummary is attached to user payment orders so the UI can display
+// invoice status badges and prevent selecting already-invoiced orders.
+type OrderInvoiceSummary struct {
+	InvoiceRequestID int64  `json:"invoice_request_id"`
+	InvoiceNo        string `json:"invoice_no"`
+	Status           string `json:"status"`
+	RedFlushStatus   string `json:"red_flush_status"`
+	Downloadable     bool   `json:"downloadable"`
+}
+
+// InvoiceEligibleOrder holds the authoritative payment_orders columns used for fee math and locking.
+type InvoiceEligibleOrder struct {
+	ID              int64
+	UserID          int64
+	OutTradeNo      string
+	OrderType       string
+	PaymentType     string
+	ProviderKey     string
+	Status          string
+	Amount          decimal.Decimal
+	PayAmount       decimal.Decimal
+	RefundAmount    decimal.Decimal
+	Currency        string
+	HasSubsite      bool
+	ActiveInvoiceID int64
+}
+
+// IsInvoiceEligiblePaymentChannel returns false for crypto/USDT channels (including EPUSDT whose
+// provider_snapshot may omit explicit currency) so non-fiat CNY-incompatible orders are rejected.
+func IsInvoiceEligiblePaymentChannel(paymentType, providerKey string) bool {
+	pt := strings.ToLower(strings.TrimSpace(paymentType))
+	pk := strings.ToLower(strings.TrimSpace(providerKey))
+	for _, s := range []string{pt, pk} {
+		if s == "" {
+			continue
+		}
+		if s == "crypto" || s == "epusdt" || strings.Contains(s, "usdt") || strings.Contains(s, "crypto") {
+			return false
+		}
+	}
+	return true
+}
+
+// UserInvoiceOptionsResponse is returned to main-site users before creating an invoice.
+type UserInvoiceOptionsResponse struct {
+	Enabled          bool                `json:"enabled"`
+	UpstreamRates    map[string]float64  `json:"upstream_rates"`
+	UserRates        map[string]float64  `json:"user_rates"`
+	TaxRates         map[string][]string `json:"tax_rates"`
+	SurchargePercent float64             `json:"surcharge_percent"`
+	CNYToBalanceRate float64             `json:"cny_to_balance_rate"`
+	DefaultItem      string              `json:"default_item"`
+	MinAmountCNY     float64             `json:"min_amount_cny"`
+	ProcessingDays   string              `json:"processing_days"`
+	AvailableBalance float64             `json:"available_balance"`
+	UserBalance      float64             `json:"user_balance"`
+	UnsettledBalance float64             `json:"unsettled_balance"`
+}
+
+// InvoicePreviewRequest is sent to POST /api/v1/payment/invoices/preview.
+type InvoicePreviewRequest struct {
+	PaymentOrderIDs []int64 `json:"payment_order_ids"`
+	Category        string  `json:"category"`
+	Seller          string  `json:"seller"`
+	TaxRate         string  `json:"tax_rate"`
+}
+
+// InvoiceFeeCalculation is the exact decimal breakdown produced server-side.
+type InvoiceFeeCalculation struct {
+	OrderCount          int
+	InvoiceAmountCNY    decimal.Decimal
+	CreditedAmountTotal decimal.Decimal
+	UpstreamFeeRate     decimal.Decimal
+	SurchargeFeeRate    decimal.Decimal
+	UserFeeRate         decimal.Decimal
+	CNYToBalanceRate    decimal.Decimal
+	FeeAmountCNY        decimal.Decimal
+	FeeBalanceAmount    decimal.Decimal
+	UsedOverrideRate    bool
+}
+
+// InvoicePreviewResponse is returned to the user modal for transparent fee preview.
+type InvoicePreviewResponse struct {
+	OrderCount          int     `json:"order_count"`
+	InvoiceAmountCNY    float64 `json:"invoice_amount_cny"`
+	CreditedAmountTotal float64 `json:"credited_amount_total"`
+	UpstreamFeeRate     float64 `json:"upstream_fee_rate"`
+	SurchargeFeeRate    float64 `json:"surcharge_fee_rate"`
+	UserFeeRate         float64 `json:"user_fee_rate"`
+	CNYToBalanceRate    float64 `json:"cny_to_balance_rate"`
+	UsedOverrideRate    bool    `json:"used_override_rate"`
+	FeeAmountCNY        float64 `json:"fee_amount_cny"`
+	FeeBalanceAmount    float64 `json:"fee_balance_amount"`
+	UserBalance         float64 `json:"user_balance"`
+	UnsettledBalance    float64 `json:"unsettled_balance"`
+	AvailableBalance    float64 `json:"available_balance"`
+	RemainingBalance    float64 `json:"remaining_balance"`
+	SufficientBalance   bool    `json:"sufficient_balance"`
+}
+
+// SubmitInvoiceRequestInput is the payload for POST /api/v1/payment/invoices.
+type SubmitInvoiceRequestInput struct {
+	PaymentOrderIDs []int64 `json:"payment_order_ids"`
+	IdempotencyKey  string  `json:"idempotency_key"`
+	BuyerName       string  `json:"buyer_name"`
+	BuyerTaxID      string  `json:"buyer_tax_id"`
+	Category        string  `json:"category"`
+	Seller          string  `json:"seller"`
+	TaxRate         string  `json:"tax_rate"`
+	ItemName        string  `json:"item_name"`
+	Specification   string  `json:"specification"`
+	Unit            string  `json:"unit"`
+	Remark          string  `json:"remark"`
+}
+
+// InvoiceListParams controls pagination and filtering for user/admin invoice lists.
+type InvoiceListParams struct {
+	Page     int
+	PageSize int
+	Status   string
+	Search   string
+	UserID   int64
+}
+
+// InvoiceListResult holds paginated invoice requests.
+type InvoiceListResult struct {
+	Items []InvoiceRequest
+	Total int64
+}
+
+// CreateInvoiceRequestAtomicInput carries validated request fields into the PG transaction.
+type CreateInvoiceRequestAtomicInput struct {
+	InvoiceNo        string
+	UserID           int64
+	IdempotencyKey   string
+	PaymentOrderIDs  []int64
+	UpstreamFeeRate  decimal.Decimal
+	SurchargeFeeRate decimal.Decimal
+	OverrideCNYRate  decimal.Decimal
+	MinAmountCNY     decimal.Decimal
+	BuyerName        string
+	BuyerTaxID       string
+	Category         string
+	Seller           string
+	TaxRate          string
+	ItemName         string
+	Specification    string
+	Unit             string
+	Remark           string
+}
+
+// ApplyUpstreamStateInput describes an atomic upstream state update (from approve, sync, cancel, or webhook).
+type ApplyUpstreamStateInput struct {
+	RequestID         int64
+	InvoiceNo         string
+	WebhookEventID    string
+	WebhookEventType  string
+	WebhookSequence   int64
+	UpstreamInvoiceID string
+	UpstreamStatus    string
+	RedFlushStatus    string
+	Downloadable      bool
+	UpstreamRefunded  bool
+	UpstreamChargeCNY decimal.Decimal
+	UpstreamSnapshot  json.RawMessage
+	LastError         string
+	MarkSubmitted     bool
+	RefundReason      string
+}
+
+// InvoiceUpstreamStatusResponse summarizes upstream connectivity and merchant quota for Admin Settings.
+type InvoiceUpstreamStatusResponse struct {
+	Configured     bool               `json:"configured"`
+	Connected      bool               `json:"connected"`
+	Balance        string             `json:"balance,omitempty"`
+	Currency       string             `json:"currency,omitempty"`
+	ProcessingDays string             `json:"processing_days,omitempty"`
+	Rates          map[string]float64 `json:"rates,omitempty"`
+	WebhookURL     string             `json:"webhook_url,omitempty"`
+	WebhookEnabled bool               `json:"webhook_enabled"`
+	ErrorMessage   string             `json:"error_message,omitempty"`
+}
+
+// InvoiceRepository defines atomic persistence for invoice requests, order locks, and webhooks.
+type InvoiceRepository interface {
+	GetUserBalanceSnapshot(ctx context.Context, userID int64) (balance, unsettled decimal.Decimal, isSubsite bool, err error)
+	GetOrdersForInvoicePreview(ctx context.Context, userID int64, orderIDs []int64) ([]InvoiceEligibleOrder, error)
+	CreateInvoiceRequestAtomic(ctx context.Context, input CreateInvoiceRequestAtomicInput) (req *InvoiceRequest, balanceDelta float64, idempotentReplay bool, err error)
+	ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (*InvoiceRequest, error)
+	RevertSubmittingToPendingReview(ctx context.Context, id int64, lastError string) (*InvoiceRequest, error)
+	MarkSubmittingUnknown(ctx context.Context, id int64, lastError string) (*InvoiceRequest, error)
+	RejectPendingRequestAtomic(ctx context.Context, id, adminID int64, reason string) (req *InvoiceRequest, refundDelta float64, err error)
+	ApplyUpstreamStateAtomic(ctx context.Context, input ApplyUpstreamStateInput) (req *InvoiceRequest, refundDelta float64, skipped bool, err error)
+	GetByID(ctx context.Context, id int64) (*InvoiceRequest, error)
+	GetByUserAndID(ctx context.Context, userID, id int64) (*InvoiceRequest, error)
+	List(ctx context.Context, params InvoiceListParams) (*InvoiceListResult, error)
+	GetActiveOrderInvoiceMap(ctx context.Context, userID int64, orderIDs []int64) (map[int64]OrderInvoiceSummary, error)
+	HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error)
+}
+
+// ComputeInvoiceFee computes exact decimal invoice totals, service fee in CNY,
+// and user balance deduction without float drift.
+func ComputeInvoiceFee(
+	orders []InvoiceEligibleOrder,
+	upstreamRate decimal.Decimal,
+	surchargeRate decimal.Decimal,
+	overrideCNYToBalanceRate decimal.Decimal,
+) (InvoiceFeeCalculation, error) {
+	if len(orders) == 0 {
+		return InvoiceFeeCalculation{}, nil
+	}
+	invoiceAmountCNY := decimal.Zero
+	creditedTotal := decimal.Zero
+	for _, o := range orders {
+		invoiceAmountCNY = invoiceAmountCNY.Add(o.PayAmount.Round(2))
+		creditedTotal = creditedTotal.Add(o.Amount)
+	}
+	userRate := upstreamRate.Add(surchargeRate)
+	if userRate.IsNegative() {
+		userRate = decimal.Zero
+	}
+	hundred := decimal.NewFromInt(100)
+	feeAmountCNY := invoiceAmountCNY.Mul(userRate).Div(hundred).Round(2)
+
+	var (
+		cnyToBalanceRate decimal.Decimal
+		feeBalanceAmount decimal.Decimal
+		usedOverride     bool
+	)
+	if overrideCNYToBalanceRate.GreaterThan(decimal.Zero) {
+		usedOverride = true
+		cnyToBalanceRate = overrideCNYToBalanceRate.Round(8)
+		feeBalanceAmount = feeAmountCNY.Mul(overrideCNYToBalanceRate).Round(8)
+	} else {
+		if invoiceAmountCNY.LessThanOrEqual(decimal.Zero) || creditedTotal.LessThanOrEqual(decimal.Zero) {
+			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
+		}
+		cnyToBalanceRate = creditedTotal.Div(invoiceAmountCNY).Round(8)
+		// Multiply before dividing so proportional ratios like 10 / 71.50 yield exact decimals.
+		feeBalanceAmount = feeAmountCNY.Mul(creditedTotal).Div(invoiceAmountCNY).Round(8)
+	}
+	if feeBalanceAmount.IsNegative() {
+		feeBalanceAmount = decimal.Zero
+	}
+
+	return InvoiceFeeCalculation{
+		OrderCount:          len(orders),
+		InvoiceAmountCNY:    invoiceAmountCNY,
+		CreditedAmountTotal: creditedTotal.Round(8),
+		UpstreamFeeRate:     upstreamRate.Round(4),
+		SurchargeFeeRate:    surchargeRate.Round(4),
+		UserFeeRate:         userRate.Round(4),
+		CNYToBalanceRate:    cnyToBalanceRate,
+		FeeAmountCNY:        feeAmountCNY,
+		FeeBalanceAmount:    feeBalanceAmount,
+		UsedOverrideRate:    usedOverride,
+	}, nil
+}
+
+// invoiceCurrencyFromSnapshotJSON extracts the payment currency from payment_orders.provider_snapshot.
+func InvoiceCurrencyFromSnapshotJSON(raw []byte) string {
+	if len(raw) == 0 {
+		return "CNY"
+	}
+	var obj struct {
+		Currency string `json:"currency"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		cur := strings.ToUpper(strings.TrimSpace(obj.Currency))
+		if cur != "" {
+			return cur
+		}
+	}
+	return "CNY"
+}

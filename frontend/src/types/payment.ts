@@ -2,6 +2,8 @@
  * Payment System Type Definitions
  */
 
+import type { OrderInvoiceSummary } from './invoice'
+
 // ==================== Enums / Union Types ====================
 
 export type OrderStatus =
@@ -125,6 +127,7 @@ export interface PaymentOrder {
   plan_id?: number
   subsite_id?: number | null
   provider_instance_id?: string
+  invoice?: OrderInvoiceSummary | null
 }
 
 /** Raw plan DTO returned by GET /payment/plans and admin plan endpoints. */

@@ -219,8 +219,22 @@ type PaymentService struct {
 	// depositAddressResolver supplies the per-user on-chain address for the
 	// built-in crypto channel. Nil for deployments without that channel.
 	depositAddressResolver DepositAddressResolver
+	// invoiceChecker blocks refunds on payment orders locked by an active invoice request.
+	invoiceChecker InvoiceOrderChecker
 	// orderIDGen overrides random payment order ID generation in tests.
 	orderIDGen func() (int64, error)
+}
+
+// InvoiceOrderChecker checks whether a payment order is linked to an active invoice request.
+type InvoiceOrderChecker interface {
+	HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error)
+}
+
+// SetInvoiceChecker attaches the active-invoice guard used during refund validation.
+func (s *PaymentService) SetInvoiceChecker(checker InvoiceOrderChecker) {
+	if s != nil {
+		s.invoiceChecker = checker
+	}
 }
 
 // DepositAddressResolver returns the user's EVM deposit address. Kept as a

@@ -175,11 +175,14 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 	if r == nil || r.client == nil {
 		return nil, nil, errors.New("redeem code repository is not initialized")
 	}
-	// crypto_revoke 是链上充值扣回时写的负向余额流水行，不是卡密：后台
-	// 「卡密管理/导出」必须把它排除，否则会出现「一条 -$X 的已使用卡密」。
-	// 用户/后台的余额明细走 ListByUserPaginated，不受这里影响。
+	// crypto_revoke / invoice_fee / invoice_fee_refund 均为系统写入的合成余额流水行，
+	// 不是卡密：后台「卡密管理/导出」必须排除它们；用户/后台余额明细走 ListByUserPaginated 不受影响。
 	q := r.client.RedeemCode.Query().
-		Where(redeemcode.TypeNEQ(service.RedeemTypeCryptoRevoke))
+		Where(redeemcode.TypeNotIn(
+			service.RedeemTypeCryptoRevoke,
+			service.RedeemTypeInvoiceFee,
+			service.RedeemTypeInvoiceFeeRefund,
+		))
 
 	if codeType != "" {
 		q = q.Where(redeemcode.TypeEQ(codeType))
