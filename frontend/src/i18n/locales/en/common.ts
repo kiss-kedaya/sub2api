@@ -260,6 +260,15 @@ export default {
     sectionTools: 'AI Tools',
     sectionBilling: 'Billing & Quotas',
     sectionAccount: 'Account & Support',
+    adminSectionCore: 'Core',
+    adminSectionModules: 'Modules',
+    adminSectionSystem: 'System',
+    adminModuleCommerce: 'Orders & Billing',
+    adminModuleSecurity: 'Security & Governance',
+    adminSubPanelOpsInfra: 'Infrastructure',
+    adminSubPanelCommercePayments: 'Payments & Orders',
+    adminSubPanelCommerceTopup: 'Top-ups & Marketing',
+    adminSubPanelSecurityEcosystem: 'Ecosystem & Governance',
   },
 
   // Auth

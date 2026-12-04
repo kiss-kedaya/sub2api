@@ -233,4 +233,23 @@ describe('console navigation search', () => {
     expect(wrapper.text()).not.toContain('nav.billing')
     expect(wrapper.text()).not.toContain('nav.apiKeys')
   })
+
+  it('indexes /admin/orders/invoices and /admin/ops-center for primary admins while honoring paymentEnabled', async () => {
+    const { wrapper, push } = await render('admin')
+    await search('/admin/ops-center')
+    expect(wrapper.text()).toContain('opsCenter.title')
+
+    useAdminSettingsStore().paymentEnabled = true
+    await search('/admin/orders/invoices')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+    expect(wrapper.text()).toContain('nav.invoiceManagement')
+    await wrapper.get('input').trigger('keydown.enter')
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith('/admin/orders/invoices')
+
+    await pressCtrlK()
+    useAdminSettingsStore().paymentEnabled = false
+    await search('/admin/orders/invoices')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+  })
 })

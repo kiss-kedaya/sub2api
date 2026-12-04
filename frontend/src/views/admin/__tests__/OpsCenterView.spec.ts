@@ -48,6 +48,8 @@ describe('operations overview', () => {
     expect(wrapper.find('table').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('L0')
     expect(wrapper.text()).toContain('Needs inspection')
+    expect(wrapper.find('[data-testid="ops-attention-queue"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('common.critical')
     expect(wrapper.find('a[href="/admin/account-ops/rules"]').exists()).toBe(true)
     wrapper.unmount()
   })

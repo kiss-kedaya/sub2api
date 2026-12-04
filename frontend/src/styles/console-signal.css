@@ -132,7 +132,7 @@
 }
 
 .console-signal .table-scroll-container > .space-y-3 > .rounded-lg:has(input[data-test='select-row']:checked) {
-  background: var(--signal-accent-soft);
+  background: var(--signal-selected, var(--signal-accent-soft));
   border-color: var(--signal-accent);
 }
 
@@ -170,18 +170,26 @@
 }
 
 .dark :is(.console-signal .modal-overlay, body:has(.console-signal) > .modal-overlay, .console-signal .dialog-overlay, body:has(.console-signal) > .dialog-overlay) {
-  background: #11131580;
+  background: rgb(9 9 9 / 0.72);
   backdrop-filter: none;
 }
 
 :is(.console-signal, body:has(.console-signal) > .modal-overlay) .select-trigger {
   border-radius: calc(var(--ui-radius) * 1.5);
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay) .select-trigger {
   border-color: var(--signal-control-line);
   background: var(--signal-surface);
   color: var(--signal-text);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay) .select-trigger:hover:not(:disabled) {
+    border-color: #48484d;
+    background: var(--signal-raised);
+  }
 }
 
 .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay) :is(.select-trigger:focus, .select-trigger-open) {

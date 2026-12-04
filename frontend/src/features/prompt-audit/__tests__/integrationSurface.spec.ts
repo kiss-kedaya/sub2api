@@ -18,12 +18,25 @@ describe('Prompt Audit integration surface', () => {
     expect(route).toContain('requiresRiskControl: true')
   })
 
-  it('keeps the legacy content moderation route and adds both pages under an expand-only security group', () => {
+  it('keeps the legacy content moderation route and adds both pages under the flagRiskControl-gated security group', () => {
     const sidebar = read('../../../components/layout/AppSidebar.vue')
-    const group = sidebar.slice(sidebar.indexOf("path: '/admin/security-audit'"), sidebar.indexOf("path: '/admin/redeem'"))
-    expect(group).toContain('expandOnly: true')
-    expect(group).toContain("path: '/admin/risk-control'")
-    expect(group).toContain("path: '/admin/prompt-audit'")
+    const l2SecurityBlock = sidebar.slice(
+      sidebar.indexOf('const adminSecuritySubPanelItems'),
+      sidebar.indexOf('function buildSimpleAdminNavItems'),
+    )
+    expect(l2SecurityBlock).toContain("id: '#security-risk'")
+    expect(l2SecurityBlock).toContain("path: '/admin/risk-control'")
+    expect(l2SecurityBlock).toContain("path: '/admin/prompt-audit'")
+    expect(l2SecurityBlock).toContain('featureFlag: flagRiskControl')
+
+    const simpleGroup = sidebar.slice(
+      sidebar.indexOf("path: '/admin/security-audit'"),
+      sidebar.indexOf("path: '/admin/usage'", sidebar.indexOf("path: '/admin/security-audit'")),
+    )
+    expect(simpleGroup).toContain('expandOnly: true')
+    expect(simpleGroup).toContain('featureFlag: flagRiskControl')
+    expect(simpleGroup).toContain("path: '/admin/risk-control'")
+    expect(simpleGroup).toContain("path: '/admin/prompt-audit'")
   })
 
   it('keeps Prompt Audit locale trees symmetric and all operational controls named', () => {

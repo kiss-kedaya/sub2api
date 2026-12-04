@@ -30,7 +30,8 @@ const USER = {
   frozen_balance: 3
 }
 
-async function renderShell() {
+async function renderShell(options: { role?: 'user' | 'admin'; path?: string } = {}) {
+  const { role = 'user', path = '/dashboard' } = options
   const pinia = createPinia()
   setActivePinia(pinia)
   const app = useAppStore()
@@ -39,7 +40,7 @@ async function renderShell() {
   app.cachedPublicSettings = {} as NonNullable<typeof app.cachedPublicSettings>
   const auth = useAuthStore()
   auth.token = 'test-token'
-  auth.user = { ...USER } as NonNullable<typeof auth.user>
+  auth.user = { ...USER, role } as NonNullable<typeof auth.user>
   useAdminSettingsStore().fetch = vi.fn().mockResolvedValue(undefined)
   useSubscriptionStore().activeSubscriptions = []
 
@@ -47,11 +48,13 @@ async function renderShell() {
     history: createMemoryHistory(),
     routes: [
       { path: '/dashboard', component: { template: '<div />' }, meta: { title: 'Dashboard' } },
+      { path: '/admin/dashboard', component: { template: '<div />' }, meta: { title: 'Admin Dashboard' } },
+      { path: '/keys', component: { template: '<div />' }, meta: { title: 'API Keys' } },
       // The sidebar links to many pages; they only need to resolve.
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } }
     ]
   })
-  await router.push('/dashboard')
+  await router.push(path)
   await router.isReady()
 
   const Harness = defineComponent({ components: { AppLayout }, template: '<AppLayout><div /></AppLayout>' })
@@ -63,7 +66,7 @@ async function renderShell() {
     }
   })
   await flushPromises()
-  return auth
+  return { auth, router }
 }
 
 const chip = () => wrapper!.get('.header-balance')
@@ -109,7 +112,7 @@ describe('balance chip in the header: refresh light', () => {
   })
 
   it('flashes from the moment the request is sent, and the new balance shows without reloading the page', async () => {
-    const auth = await renderShell()
+    const { auth } = await renderShell()
     expect(value()).toBe('$20.00')
     const me = deferredMe()
 
@@ -132,7 +135,7 @@ describe('balance chip in the header: refresh light', () => {
   })
 
   it('drops the ring when the refresh fails, so nothing claims the old number is live', async () => {
-    const auth = await renderShell()
+    const { auth } = await renderShell()
     const me = deferredMe()
 
     const pending = auth.refreshUser({ force: true }).catch(() => undefined)
@@ -149,7 +152,7 @@ describe('balance chip in the header: refresh light', () => {
   })
 
   it('does not flash for an answer that is reused instead of fetched', async () => {
-    const auth = await renderShell()
+    const { auth } = await renderShell()
     const me = deferredMe()
     const first = auth.refreshUser({ force: true })
     me.answer(30)
@@ -179,7 +182,7 @@ describe('balance chip in the header: refresh light', () => {
   })
 
   it('shows bonus balance inside header balance detail only when user holds positive bonus', async () => {
-    const auth = await renderShell()
+    const { auth } = await renderShell()
     expect(wrapper!.find('[data-testid="header-subsite-bonus"]').exists()).toBe(false)
 
     // Subsite user with zero bonus must NOT see a $0.00 bonus row.
@@ -194,5 +197,15 @@ describe('balance chip in the header: refresh light', () => {
     expect(bonusRow.exists()).toBe(true)
     expect(bonusRow.text()).toContain('$18.50')
     expect(bonusRow.text()).not.toContain('分站')
+  })
+
+  it('hides the personal balance chip on /admin/* routes for admins while preserving it on personal routes', async () => {
+    const { router } = await renderShell({ role: 'admin', path: '/admin/dashboard' })
+    expect(wrapper!.find('.header-balance').exists()).toBe(false)
+
+    await router.push('/keys')
+    await flushPromises()
+    expect(wrapper!.find('.header-balance').exists()).toBe(true)
+    expect(value()).toBe('$20.00')
   })
 })

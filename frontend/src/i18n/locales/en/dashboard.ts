@@ -94,7 +94,25 @@ export default {
     viewUsage: 'View Usage',
     checkDetailedLogs: 'Check detailed usage logs',
     redeemCode: 'Redeem Code',
-    addBalanceWithCode: 'Add balance with a code'
+    addBalanceWithCode: 'Add balance with a code',
+    adminWorkbench: {
+      quickHint: 'Direct access to core management workspaces',
+      accountPoolHealthy: 'All healthy',
+      accountPoolHealthRate: '{rate}% healthy',
+      usersTitle: 'Users',
+      accountsTitle: 'Account Pool',
+      accountsErrorsBadge: '{count} err',
+      groupsTitle: 'Groups & Pricing',
+      opsCenterTitle: 'Operations Center',
+      opsCenterDesc: 'Monitor alerts and ops workspaces',
+      ordersTitle: 'Orders',
+      ordersDesc: 'Review payment orders and refunds',
+      ticketsTitle: 'Support Tickets',
+      ticketsDesc: 'Handle customer tickets and replies',
+      settingsTitle: 'System Settings',
+      usageTitle: 'Usage Analytics',
+      usageDesc: 'Inspect global requests and usage logs'
+    }
   },
 
   // Groups (shared)
