@@ -66,17 +66,17 @@
                 v-if="hasLiveKey && magpieAppDeeplink"
                 :href="magpieAppDeeplink"
                 data-testid="connect-magpie-import-link"
-                class="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl bg-primary px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                class="inline-flex min-h-10 items-center justify-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                 @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink)"
               >
                 <span>{{ t('connectHub.magpie.importBtn') }}</span>
               </a>
               <template v-else>
                 <UButton
-                  color="primary"
+                  color="neutral"
                   variant="solid"
                   size="md"
-                  class="min-h-10 rounded-xl px-5 font-medium"
+                  class="min-h-10 rounded-full bg-inverted px-5 font-medium text-inverted hover:opacity-90"
                   data-testid="connect-magpie-create-key"
                   @click="startCreateOrUnlock('magpie')"
                 >
@@ -233,6 +233,107 @@
         </header>
 
         <ConnectLowBalanceBanner :target="t('connectHub.ccSwitch.title')" />
+
+        <!-- Direct CC Switch One-Click Import Card (extracted from API Keys CcsImportModal) -->
+        <section
+          data-testid="connect-ccs-quick-card"
+          class="overflow-hidden rounded-2xl border border-default bg-default p-5 shadow-(--app-shadow-card) sm:p-6"
+        >
+          <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div class="min-w-0 flex-1 break-words">
+              <div class="flex flex-wrap items-center gap-2.5">
+                <AgentBrandIcon icon-key="ccswitch" size="sm" />
+                <h2 class="text-[16px] font-semibold text-highlighted">
+                  {{ t('connectHub.ccSwitch.quickImportTitle') }}
+                </h2>
+                <UBadge
+                  v-if="hasLiveKey"
+                  color="success"
+                  variant="subtle"
+                  size="xs"
+                  data-testid="connect-ccs-key-ready"
+                >
+                  {{ activeKeyName || t('connectHub.agent.keyStatusReady') }}
+                </UBadge>
+              </div>
+              <p class="mt-2 text-[13.5px] leading-6 text-muted">
+                {{ t('connectHub.ccSwitch.quickImportDesc') }}
+              </p>
+            </div>
+
+            <div class="flex shrink-0 flex-wrap items-center gap-2.5">
+              <UButton
+                color="neutral"
+                variant="solid"
+                size="md"
+                class="min-h-10 rounded-full bg-inverted px-5 font-medium text-inverted hover:opacity-90"
+                data-testid="connect-ccs-hub-import-btn"
+                @click="openCcsImportModal"
+              >
+                {{
+                  hasLiveKey
+                    ? t('connectHub.ccSwitch.quickImportBtn')
+                    : hasSealedSelectableKey
+                      ? t('connectHub.ccSwitch.quickImportUnlockBtn')
+                      : t('connectHub.ccSwitch.quickImportCreateBtn')
+                }}
+              </UButton>
+            </div>
+          </div>
+
+          <div
+            v-if="userKeys.length > 0 || hasLiveKey"
+            class="mt-4 flex flex-wrap items-center gap-2 border-t border-default/70 pt-3.5 text-xs"
+          >
+            <div v-if="userKeys.length > 0" class="w-full min-w-0 sm:w-auto sm:min-w-[180px] sm:max-w-xs sm:flex-1">
+              <Select
+                :model-value="selectedKeyId"
+                :options="userKeySelectOptions"
+                :placeholder="t('connectHub.agent.selectKeyBtn')"
+                :aria-label="t('connectHub.agent.selectKeyBtn')"
+                size="sm"
+                data-testid="connect-ccs-key-select"
+                @change="onSelectKeyPicked"
+              />
+            </div>
+            <UButton
+              v-if="selectedUserKey?.has_sealed_secret && !isSelectedKeyUnlocked"
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-lock-open"
+              class="rounded-xl"
+              data-testid="connect-ccs-unlock-key-btn"
+              @click="openUnlockDialog"
+            >
+              {{ t('connectHub.agent.unlockKeyBtn') }}
+            </UButton>
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-plus"
+              class="rounded-xl"
+              data-testid="connect-ccs-create-key-secondary"
+              @click="openCreateModal"
+            >
+              {{ t('connectHub.agent.createKeyBtn') }}
+            </UButton>
+          </div>
+
+          <p class="mt-3.5 text-[12.5px] leading-5 text-dimmed">
+            <span>{{ t('connectHub.ccSwitch.browserPromptPrefix') }}</span>
+            {{ ' ' }}
+            <a
+              :href="ccSwitchDownloadUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="font-medium text-toned underline decoration-default underline-offset-4 transition-colors hover:text-highlighted"
+            >
+              {{ t('connectHub.ccSwitch.downloadLink') }}
+            </a>
+          </p>
+        </section>
 
         <section class="space-y-4">
           <div>
@@ -496,17 +597,17 @@
                         v-if="hasLiveKey && directCcSwitchDeeplink && !activeRequiresModelInCcs"
                         :href="directCcSwitchDeeplink"
                         data-testid="connect-ccs-import-link"
-                        class="inline-flex min-h-10 items-center justify-center rounded-xl bg-primary px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        class="inline-flex min-h-10 items-center justify-center rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                         @click="onExternalDeeplinkClick('cc-switch', directCcSwitchDeeplink)"
                       >
                         {{ t('connectHub.ccSwitch.importToAgentBtn', { agent: activeVariantLabel }) }}
                       </a>
                       <UButton
                         v-else-if="hasLiveKey"
-                        color="primary"
+                        color="neutral"
                         variant="solid"
                         size="md"
-                        class="min-h-10 rounded-xl px-5 font-medium"
+                        class="min-h-10 rounded-full bg-inverted px-5 font-medium text-inverted hover:opacity-90"
                         data-testid="connect-ccs-open-modal"
                         @click="openCcsImportModal"
                       >
@@ -514,10 +615,10 @@
                       </UButton>
                       <UButton
                         v-else
-                        color="primary"
+                        color="neutral"
                         variant="solid"
                         size="md"
-                        class="min-h-10 rounded-xl px-5 font-medium"
+                        class="min-h-10 rounded-full bg-inverted px-5 font-medium text-inverted hover:opacity-90"
                         data-testid="connect-ccs-create-key"
                         @click="startCreateOrUnlock('cc-switch')"
                       >
@@ -596,17 +697,17 @@
                         v-if="hasLiveKey && magpieAppDeeplink"
                         :href="magpieAppDeeplink"
                         data-testid="connect-agent-magpie-link"
-                        class="inline-flex min-h-10 items-center justify-center rounded-xl bg-primary px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                        class="inline-flex min-h-10 items-center justify-center rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                         @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink)"
                       >
                         {{ t('connectHub.magpie.importBtn') }}
                       </a>
                       <template v-else>
                         <UButton
-                          color="primary"
+                          color="neutral"
                           variant="solid"
                           size="md"
-                          class="min-h-10 rounded-xl px-5 font-medium"
+                          class="min-h-10 rounded-full bg-inverted px-5 font-medium text-inverted hover:opacity-90"
                           data-testid="connect-agent-magpie-create"
                           @click="startCreateOrUnlock('magpie')"
                         >
@@ -1469,7 +1570,7 @@ function closeRevealDialog() {
     !hideCcsImport.value &&
     hasLiveKey.value &&
     pendingAction.value === 'cc-switch' &&
-    activeRequiresModelInCcs.value
+    (viewMode.value === 'cc-switch' || activeRequiresModelInCcs.value)
   ) {
     pendingAction.value = null
     showCcsImportModal.value = true
@@ -1524,7 +1625,7 @@ function closeSecretDialog() {
     !hideCcsImport.value &&
     hasLiveKey.value &&
     pendingAction.value === 'cc-switch' &&
-    activeRequiresModelInCcs.value
+    (viewMode.value === 'cc-switch' || activeRequiresModelInCcs.value)
   ) {
     pendingAction.value = null
     showCcsImportModal.value = true

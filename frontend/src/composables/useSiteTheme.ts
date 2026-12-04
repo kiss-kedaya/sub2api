@@ -86,7 +86,7 @@ export function buildSiteThemeCss(input: unknown): string {
     : paletteColor(neutral, 800)
   const darkPrimary = chromatic
     ? 'color-mix(in oklab, var(--ui-color-primary-400) 84%, var(--ui-color-neutral-400))'
-    : '#cfd6e2'
+    : '#e6e6e9'
   const light: Vars = {
     ...scale('--ui-color-primary', primary, paletteColor),
     ...neutralScale,
@@ -125,14 +125,14 @@ export function buildSiteThemeCss(input: unknown): string {
     }))
     rules.push(rule(`${DARK} ${CONSOLE_SCOPE}`, {
       '--signal-accent': darkPrimary,
-      '--signal-on-accent': '#15181f',
+      '--signal-on-accent': '#090909',
       '--signal-accent-soft': darkRgb(400, 0.13),
       '--signal-command': darkPrimary,
-      '--signal-command-text': '#15181f',
+      '--signal-command-text': '#090909',
       '--signal-command-hover': darkHex(300),
-      '--signal-nav-active': '#272d3a',
-      '--signal-nav-active-text': '#d9dfe9',
-      '--signal-nav-brand': '#d9dfe9',
+      '--signal-nav-active': '#1e1e21',
+      '--signal-nav-active-text': '#e6e6e9',
+      '--signal-nav-brand': '#e6e6e9',
       '--signal-hero-mark': darkPrimary,
       '--signal-sakura': darkPrimary
     }))
@@ -147,17 +147,17 @@ export function buildSiteThemeCss(input: unknown): string {
       '--signal-hero-mark': paletteHex(neutral, 800)
     }))
     rules.push(rule(`${DARK} ${CONSOLE_SCOPE}`, {
-      '--signal-accent': '#cfd6e2',
-      '--signal-on-accent': '#15181f',
-      '--signal-accent-soft': 'rgb(207 214 226 / 0.11)',
-      '--signal-command': '#cfd6e2',
-      '--signal-command-text': '#15181f',
-      '--signal-command-hover': '#d9dfe9',
-      '--signal-nav-active': '#272d3a',
-      '--signal-nav-active-text': '#d9dfe9',
-      '--signal-nav-brand': '#d9dfe9',
-      '--signal-hero-mark': '#cfd6e2',
-      '--signal-sakura': '#c4cbd7'
+      '--signal-accent': '#e6e6e9',
+      '--signal-on-accent': '#090909',
+      '--signal-accent-soft': 'rgb(230 230 233 / 0.11)',
+      '--signal-command': '#e6e6e9',
+      '--signal-command-text': '#090909',
+      '--signal-command-hover': '#ffffff',
+      '--signal-nav-active': '#1e1e21',
+      '--signal-nav-active-text': '#e6e6e9',
+      '--signal-nav-brand': '#e6e6e9',
+      '--signal-hero-mark': '#e6e6e9',
+      '--signal-sakura': '#d1d1d6'
     }))
   }
   rules.unshift(rule(LIGHT, light), rule(DARK, dark))
@@ -210,7 +210,7 @@ const DARK_QUERY = '(prefers-color-scheme: dark)'
  * get the same value because the class, not the media query, decides what is on screen.
  */
 const DEFAULT_THEME_COLOR_LIGHT = '#f6f6f7'
-const DEFAULT_THEME_COLOR_DARK = '#15181f'
+const DEFAULT_THEME_COLOR_DARK = '#090909'
 
 export function syncThemeColor(darkMode?: boolean): void {
   if (typeof document === 'undefined') return

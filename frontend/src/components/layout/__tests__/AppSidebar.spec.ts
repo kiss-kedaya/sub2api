@@ -484,7 +484,40 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(balanceCard.find('[data-testid="sidebar-balance-value"]').exists()).toBe(true)
     expect(balanceCard.find('[data-testid="sidebar-today-used-value"]').exists()).toBe(true)
     expect(balanceCard.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
-    expect(balanceCard.find('[data-testid="sidebar-quick-usage"]').exists()).toBe(false)
+    expect(balanceCard.find('[data-testid="sidebar-quick-usage"]').exists()).toBe(true)
+
+    // L1 main sidebar exposes CC Switch & magpie directly and keeps secondary tools collapsed into L2 sub-panels
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/usage"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('switches into focused Level-2 billing sub-sidebar on billing routes and returns to Level-1 via back button', async () => {
+    const wrapper = mountSidebar()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+
+    // Navigating to /billing activates the focused Level-2 billing sub-sidebar with all recharge methods
+    const balanceLink = wrapper.get('[data-testid="sidebar-balance-link"]')
+    await balanceLink.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
+    const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
+
+    // Clicking Back restores the Level-1 main sidebar immediately
+    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    const restoredMain = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(restoredMain.find('[data-to="/connect/magpie"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

@@ -39,15 +39,15 @@ const CATEGORICAL: Token[] = [
 
 const TOKENS = {
   /** Axis ticks, legend labels and the default single-series line. */
-  text: token('var(--ui-text-muted)', '#636d80', '#9fa8ba'),
-  grid: token('var(--ui-border-muted)', '#eceff5', '#232833'),
-  surface: token('var(--ui-bg)', '#fbfcfd', '#1c2029'),
-  tooltipBg: token('var(--ui-bg)', '#fbfcfd', '#1c2029'),
-  tooltipTitle: token('var(--ui-text-highlighted)', '#262b35', '#d9dfe9'),
-  tooltipBody: token('var(--ui-text-muted)', '#636d80', '#9fa8ba'),
-  tooltipBorder: token('var(--ui-border)', '#e3e6ee', '#2b313e'),
+  text: token('var(--ui-text-muted)', '#636d80', '#9e9ea4'),
+  grid: token('var(--ui-border-muted)', '#eceff5', '#1c1c1e'),
+  surface: token('var(--ui-bg)', '#fbfcfd', '#121213'),
+  tooltipBg: token('var(--ui-bg)', '#fbfcfd', '#121213'),
+  tooltipTitle: token('var(--ui-text-highlighted)', '#262b35', '#e6e6e9'),
+  tooltipBody: token('var(--ui-text-muted)', '#636d80', '#9e9ea4'),
+  tooltipBorder: token('var(--ui-border)', '#e3e6ee', '#242427'),
   /** The "others" slice of a ranking. */
-  other: token('var(--ui-text-dimmed)', '#737d8f', '#96a0b2'),
+  other: token('var(--ui-text-dimmed)', '#737d8f', '#8e8e93'),
   primary: token('var(--ui-primary)', '#2f63cf', '#61a3f5'),
   input: token('var(--ui-info)', '#2f63cf', '#6eb4e2'),
   output: token('var(--ui-success)', '#247650', '#65c19a'),

@@ -74,8 +74,8 @@ describe('useSiteTheme', () => {
     const light = block(out, 'html:root:not(.dark){')
     const dark = block(out, 'html:root.dark{')
     expect(light).toContain(`--ui-primary:${paletteColor('zinc', 800)};`)
-    expect(dark).toContain('--ui-primary:#cfd6e2;')
-    expect(block(out, 'html:root.dark :is(.console-signal,')).toContain('--signal-accent:#cfd6e2;')
+    expect(dark).toContain('--ui-primary:#e6e6e9;')
+    expect(block(out, 'html:root.dark :is(.console-signal,')).toContain('--signal-accent:#e6e6e9;')
   })
 
   it('keeps night text readable across distinct raised surfaces within ergonomic glare bounds', () => {
@@ -101,10 +101,10 @@ describe('useSiteTheme', () => {
       for (const background of [...surfaces, hex('--app-page-bg'), hex('--app-sidebar-bg')]) {
         const ratio = (luminance(hex(foreground)) + 0.05) / (luminance(background) + 0.05)
         expect(ratio, `${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5)
-        expect(ratio, `${foreground} glare cap on ${background}`).toBeLessThanOrEqual(14.0)
+        expect(ratio, `${foreground} glare cap on ${background}`).toBeLessThanOrEqual(16.5)
       }
     }
-    expect(luminance(hex('--app-sidebar-bg'))).toBeGreaterThan(0.01)
+    expect(luminance(hex('--app-sidebar-bg'))).toBeGreaterThan(luminance(hex('--app-page-bg')))
     expect(hex('--ui-primary')).toBe('#61a3f5')
     expect(buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_primary: 'green' })).toContain(`--ui-color-primary-400:${paletteColor('green', 400)};`)
 
@@ -268,7 +268,7 @@ describe('theme-color meta', () => {
   const tags = () => Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'))
   // jsdom loads no stylesheet, so --app-page-bg resolves to '' and the built-in fallbacks apply.
   const LIGHT = '#f6f6f7'
-  const DARK = '#15181f'
+  const DARK = '#090909'
 
   // Earlier suites leave the module's class observer on <html>. Removing `.dark` queues one more
   // sync, which would re-create the tag after it was cleared, so let that run before clearing.

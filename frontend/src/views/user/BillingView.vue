@@ -42,23 +42,36 @@
                   v-if="!authStore.isSimpleMode"
                   to="/redeem"
                   color="neutral"
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
-                  class="min-h-10 rounded-xl px-3.5 font-medium text-muted hover:text-highlighted"
+                  icon="i-lucide-gift"
+                  class="min-h-10 rounded-xl px-3.5 font-medium"
                   data-testid="billing-redeem-cta"
                 >
                   {{ t('billing.useRedeemCode') }}
                 </UButton>
                 <UButton
+                  v-if="cryptoEnabled && paymentEnabled"
+                  to="/deposit"
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  icon="i-lucide-wallet"
+                  class="min-h-10 rounded-xl px-3.5 font-medium"
+                  data-testid="billing-crypto-cta"
+                >
+                  {{ t('billing.rechargeUsdt') }}
+                </UButton>
+                <UButton
                   v-if="rechargePath"
                   :to="rechargePath"
-                  color="primary"
+                  color="neutral"
                   variant="solid"
                   size="sm"
-                  class="min-h-10 rounded-xl px-5 font-medium"
+                  class="min-h-10 rounded-xl bg-inverted px-5 font-medium text-inverted hover:opacity-90"
                   data-testid="billing-recharge-cta"
                 >
-                  {{ t('billing.recharge') }}
+                  {{ paymentEnabled ? t('billing.recharge') : cryptoEnabled ? t('billing.rechargeUsdt') : t('billing.useRedeemCode') }}
                 </UButton>
               </div>
             </div>

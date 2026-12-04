@@ -12,13 +12,29 @@
         <span>{{ t('connectHub.lowBalance.suffix', { target }) }}</span>
       </p>
     </div>
+    <UDropdownMenu
+      v-if="rechargeDropdownItems.length > 1"
+      :items="[rechargeDropdownItems]"
+      :content="{ align: 'end', sideOffset: 6 }"
+    >
+      <UButton
+        size="sm"
+        color="neutral"
+        variant="solid"
+        trailing-icon="i-lucide-chevron-down"
+        class="shrink-0 self-end rounded-xl bg-inverted px-4 font-medium text-inverted hover:opacity-90 sm:self-auto"
+        data-testid="connect-low-balance-recharge"
+      >
+        {{ t('connectHub.lowBalance.recharge') }}
+      </UButton>
+    </UDropdownMenu>
     <UButton
-      v-if="rechargePath"
+      v-else-if="rechargePath"
       :to="rechargePath"
       size="sm"
       color="neutral"
-      variant="outline"
-      class="shrink-0 self-end rounded-xl px-4 font-medium sm:self-auto"
+      variant="solid"
+      class="shrink-0 self-end rounded-xl bg-inverted px-4 font-medium text-inverted hover:opacity-90 sm:self-auto"
       data-testid="connect-low-balance-recharge"
     >
       {{ t('connectHub.lowBalance.recharge') }}
@@ -29,6 +45,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { DropdownMenuItem } from '@nuxt/ui'
 import { useAuthStore } from '@/stores'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 
@@ -43,6 +60,31 @@ const availableBalance = computed(() => Number(authStore.user?.balance ?? 0))
 const formattedBalance = computed(() =>
   Number.isFinite(availableBalance.value) ? `$${availableBalance.value.toFixed(2)}` : '$0.00',
 )
+
+const rechargeDropdownItems = computed<DropdownMenuItem[]>(() => {
+  if (authStore.isSimpleMode) return []
+  const items: DropdownMenuItem[] = []
+  if (isFeatureFlagEnabled(FeatureFlags.payment)) {
+    items.push({
+      label: t('connectHub.sidebar.rechargeOnline'),
+      icon: 'i-lucide-credit-card',
+      to: '/purchase',
+    })
+  }
+  if (isFeatureFlagEnabled(FeatureFlags.crypto)) {
+    items.push({
+      label: t('connectHub.sidebar.rechargeUsdt'),
+      icon: 'i-lucide-wallet',
+      to: '/deposit',
+    })
+  }
+  items.push({
+    label: t('connectHub.sidebar.rechargeRedeem'),
+    icon: 'i-lucide-gift',
+    to: '/redeem',
+  })
+  return items
+})
 
 const rechargePath = computed(() => {
   if (authStore.isSimpleMode) return ''

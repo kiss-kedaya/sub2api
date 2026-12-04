@@ -261,17 +261,17 @@ html[data-theme-switching]::view-transition-new(root) {
   --color-accent-900: #0f172a;
   --color-accent-950: #020617;
 
-  --color-dark-50: #d9dfe9;
-  --color-dark-100: #c4cbd7;
-  --color-dark-200: #b2bac8;
-  --color-dark-300: #9fa8ba;
-  --color-dark-400: #8791a4;
-  --color-dark-500: #697285;
-  --color-dark-600: #4d5669;
-  --color-dark-700: #2b313e;
-  --color-dark-800: #212631;
-  --color-dark-900: #1c2029;
-  --color-dark-950: #15181f;
+  --color-dark-50: #e6e6e9;
+  --color-dark-100: #d1d1d6;
+  --color-dark-200: #b5b5bb;
+  --color-dark-300: #9e9ea4;
+  --color-dark-400: #8e8e93;
+  --color-dark-500: #6b6b70;
+  --color-dark-600: #48484d;
+  --color-dark-700: #242427;
+  --color-dark-800: #171719;
+  --color-dark-900: #121213;
+  --color-dark-950: #090909;
 
   --font-sans:
     system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto,
@@ -297,8 +297,8 @@ html[data-theme-switching]::view-transition-new(root) {
   );
   --background-image-gradient-dark: linear-gradient(
     135deg,
-    #1e293b 0%,
-    #0f172a 100%
+    #141416 0%,
+    #090909 100%
   );
   --background-image-gradient-glass: linear-gradient(
     135deg,
