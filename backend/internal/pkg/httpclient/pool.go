@@ -17,6 +17,7 @@ package httpclient
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -33,7 +34,7 @@ import (
 const (
 	defaultMaxIdleConns        = 100              // 最大空闲连接数
 	defaultMaxIdleConnsPerHost = 10               // 每个主机最大空闲连接数
-	defaultIdleConnTimeout     = 90 * time.Second // 空闲连接超时时间（建议小于上游 LB 超时）
+	defaultIdleConnTimeout     = 45 * time.Second // 空闲连接超时时间（严格小于上游 Nginx/Cloudflare 常见的 60–65s 空闲断连阈值）
 	defaultDialTimeout         = 5 * time.Second  // TCP 连接超时（含代理握手），代理不通时快速失败
 	defaultTLSHandshakeTimeout = 5 * time.Second  // TLS 握手超时
 	validatedHostTTL           = 30 * time.Second // DNS Rebinding 校验缓存 TTL
@@ -111,9 +112,33 @@ func buildClient(opts Options) (*http.Client, error) {
 }
 
 // pooledTransport 保留包装后的请求链路，并将空闲连接清理交给原始连接池。
+// 当复用的空闲 keep-alive 连接已被服务端提前关闭并触发 Go 标准库
+// errServerClosedIdle 时，对可安全重放的请求仅原地重试 1 次。
 type pooledTransport struct {
 	http.RoundTripper
 	transport *http.Transport
+}
+
+func (t *pooledTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	hadBody := req != nil && req.Body != nil && req.Body != http.NoBody
+	var origEmptyBody io.ReadCloser
+	if req != nil && !hadBody {
+		origEmptyBody = req.Body
+	}
+	canReplay := CanReplayRequestBody(req)
+
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil || !canReplay || !IsServerClosedIdleError(err) {
+		return resp, err
+	}
+	retryReq, _, ok := CloneRequestForIdleConnRetry(req, origEmptyBody, hadBody)
+	if !ok {
+		return resp, err
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	return t.RoundTripper.RoundTrip(retryReq)
 }
 
 func (t *pooledTransport) CloseIdleConnections() {
