@@ -706,25 +706,43 @@ async function handleExportCsv() {
     if (canReuseCachedRows) {
       rows = [...orders.value]
     } else {
-      let currentPage = 1
+      const seenIds = new Set<number>()
+      let cursorCreatedAt: string | undefined
+      let cursorId: number | undefined
       while (rows.length < MAX_ORDER_EXPORT_ROWS) {
         const res = await subsiteAdminAPI.listOrders({
-          page: currentPage,
+          page: 1,
           page_size: ORDER_EXPORT_PAGE_SIZE,
+          ...(cursorCreatedAt && cursorId !== undefined && cursorId > 0
+            ? { before_created_at: cursorCreatedAt, before_id: cursorId }
+            : {}),
           ...(exportFilters.search ? { search: exportFilters.search } : {}),
           ...(exportFilters.status ? { status: exportFilters.status } : {}),
           ...(exportFilters.payment_type ? { payment_type: exportFilters.payment_type } : {}),
         })
         const items = res.items || []
         if (items.length === 0) break
-        rows.push(...items)
-        if (rows.length >= (res.total ?? rows.length) || items.length < ORDER_EXPORT_PAGE_SIZE) {
+        let addedCount = 0
+        for (const item of items) {
+          if (seenIds.has(item.id)) continue
+          seenIds.add(item.id)
+          rows.push(item)
+          addedCount += 1
+          if (rows.length >= MAX_ORDER_EXPORT_ROWS) break
+        }
+        if (
+          rows.length >= MAX_ORDER_EXPORT_ROWS ||
+          items.length < ORDER_EXPORT_PAGE_SIZE ||
+          addedCount === 0
+        ) {
           break
         }
-        currentPage += 1
-      }
-      if (rows.length > MAX_ORDER_EXPORT_ROWS) {
-        rows = rows.slice(0, MAX_ORDER_EXPORT_ROWS)
+        const lastItem = items[items.length - 1]
+        if (!lastItem?.created_at || !lastItem.id) {
+          break
+        }
+        cursorCreatedAt = lastItem.created_at
+        cursorId = lastItem.id
       }
     }
 

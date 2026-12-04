@@ -4331,7 +4331,15 @@ func (r *subsiteRepository) ListSubsitePaymentOrders(ctx context.Context, subsit
 	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM payment_orders po JOIN users u ON u.id = po.user_id WHERE `+whereSQL, args...).Scan(&total); err != nil {
 		return nil, nil, err
 	}
-	args = append(args, filter.Limit(), filter.Offset())
+	dataWhereSQL := whereSQL
+	dataArgs := append([]any(nil), args...)
+	offset := filter.Offset()
+	if filter.BeforeCreatedAt != nil && filter.BeforeID != nil && *filter.BeforeID > 0 {
+		dataArgs = append(dataArgs, filter.BeforeCreatedAt.UTC(), *filter.BeforeID)
+		dataWhereSQL += fmt.Sprintf(" AND (po.created_at, po.id) < ($%d, $%d)", len(dataArgs)-1, len(dataArgs))
+		offset = 0
+	}
+	dataArgs = append(dataArgs, filter.Limit(), offset)
 	rows, err := r.db.QueryContext(ctx,
 		fmt.Sprintf(`SELECT po.id, po.subsite_id, po.user_id, po.user_email, COALESCE(po.user_name, ''),
 		                    po.out_trade_no, po.order_type, po.payment_type,
@@ -4345,8 +4353,8 @@ func (r *subsiteRepository) ListSubsitePaymentOrders(ctx context.Context, subsit
 		               JOIN users u ON u.id = po.user_id
 		              WHERE %s
 		              ORDER BY po.created_at DESC, po.id DESC
-		              LIMIT $%d OFFSET $%d`, whereSQL, len(args)-1, len(args)),
-		args...,
+		              LIMIT $%d OFFSET $%d`, dataWhereSQL, len(dataArgs)-1, len(dataArgs)),
+		dataArgs...,
 	)
 	if err != nil {
 		return nil, nil, err

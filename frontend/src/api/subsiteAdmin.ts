@@ -329,6 +329,8 @@ export interface SubsiteOrderQuery extends SubsiteListQuery {
   order_type?: string
   start_date?: string
   end_date?: string
+  before_created_at?: string
+  before_id?: number
 }
 
 export interface SubsiteOrderAuditLog {

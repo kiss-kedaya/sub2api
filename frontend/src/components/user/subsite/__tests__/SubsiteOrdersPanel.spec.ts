@@ -634,21 +634,26 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     wrapper.unmount()
   })
 
-  it('does not reuse stale cached rows for CSV export after a failed filter reload and snapshots filters across pagination', async () => {
+  it('does not reuse stale cached rows for CSV export after a failed filter reload, snapshots filters, and uses keyset cursor pagination with dedup', async () => {
     const page1Items = Array.from({ length: 100 }, (_, i) => ({
       ...sampleOrders[0],
-      id: 8000 + i,
-      out_trade_no: `SUB-EXPORT-${8000 + i}`,
+      id: 8100 - i,
+      out_trade_no: `SUB-EXPORT-${8100 - i}`,
       status: 'COMPLETED',
       payment_type: 'stripe',
+      created_at: new Date(Date.UTC(2026, 9, 10, 12, 0, 100 - i)).toISOString(),
     }))
+    const lastPage1Item = page1Items[page1Items.length - 1]
     const page2Items = [
+      // Even if a mock/lagging backend overlaps the boundary item, client dedup prevents duplicate rows
+      lastPage1Item,
       {
         ...sampleOrders[0],
-        id: 8100,
-        out_trade_no: 'SUB-EXPORT-8100',
+        id: 8000,
+        out_trade_no: 'SUB-EXPORT-8000',
         status: 'COMPLETED',
         payment_type: 'stripe',
+        created_at: new Date(Date.UTC(2026, 9, 10, 12, 0, 0)).toISOString(),
       },
     ]
 
@@ -679,11 +684,11 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
         page_size: 20,
         pages: 1,
       })
-      // 5. Export page 2 (must still use the original export snapshot, not mutated query.*)
+      // 5. Export page 2 (must use keyset cursor + original filter snapshot, not offset page 2)
       .mockResolvedValueOnce({
         items: page2Items,
-        total: 101,
-        page: 2,
+        total: 102,
+        page: 1,
         page_size: 100,
         pages: 2,
       })
@@ -722,7 +727,7 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     })
     await flushPromises()
 
-    // Finish export page 1 -> page 2 must keep original snapshot ('alpha' / 'COMPLETED' / 'stripe')
+    // Finish export page 1 -> page 2 must use keyset cursor and keep original snapshot ('alpha' / 'COMPLETED' / 'stripe')
     resolveExportPage1({
       items: page1Items,
       total: 101,
@@ -734,13 +739,27 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     await flushPromises()
 
     expect(apiMock.listOrders).toHaveBeenNthCalledWith(5, {
-      page: 2,
+      page: 1,
       page_size: 100,
+      before_created_at: lastPage1Item.created_at,
+      before_id: lastPage1Item.id,
       search: 'alpha',
       status: 'COMPLETED',
       payment_type: 'stripe',
     })
     expect(saveAsMock).toHaveBeenCalledTimes(1)
+    const [blob] = saveAsMock.mock.calls[0] as [Blob, string]
+    const csvText = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result || ''))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(blob)
+    })
+    // 1 header row + 101 unique data rows (boundary duplicate stripped)
+    const lines = csvText.trim().split(/\r?\n/)
+    expect(lines).toHaveLength(102)
+    expect(csvText.match(/SUB-EXPORT-8001/g)).toHaveLength(1)
+    expect(csvText).toContain('SUB-EXPORT-8000')
     wrapper.unmount()
   })
 })
