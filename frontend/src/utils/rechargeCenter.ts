@@ -6,7 +6,15 @@ export const LEGACY_RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
 const RECHARGE_CENTER_LABEL_PATTERN =
   /充值|发卡|收银|支付|微信|购卡|买卡|卡密|recharge|top[- ]?up|checkout|alipay|wechat|pay/i
 
-const UNSAFE_URL_CHAR_PATTERN = /[\u0000-\u001f\u007f\\]/
+function hasUnsafeUrlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f || code === 0x5c) {
+      return true
+    }
+  }
+  return false
+}
 
 export type RechargeCenterMenuCandidate = Partial<CustomMenuItem> & {
   url?: string
@@ -17,7 +25,7 @@ export function isEmbeddableRechargeCenterUrl(
   baseHref?: string,
 ): boolean {
   const baseUrl = rawUrl?.trim() || ''
-  if (!baseUrl || UNSAFE_URL_CHAR_PATTERN.test(baseUrl)) {
+  if (!baseUrl || hasUnsafeUrlChars(baseUrl)) {
     return false
   }
   const resolvedBase = baseHref ?? (typeof window !== 'undefined' ? window.location.href : 'https://localhost/')
