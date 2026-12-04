@@ -585,7 +585,7 @@ describe('user KeysView column settings', () => {
   it.each([
     { baseUrl: 'https://api.example.com/prefix', app: 'codex', endpoint: 'https://api.example.com/prefix' },
     { baseUrl: 'https://api.example.com/prefix/v1', app: 'codex', endpoint: 'https://api.example.com/prefix/v1' },
-    { baseUrl: 'https://api.example.com/prefix/v1///', app: 'codex', endpoint: 'https://api.example.com/prefix/v1///' },
+    { baseUrl: 'https://api.example.com/prefix/v1///', app: 'codex', endpoint: 'https://api.example.com/prefix/v1' },
     { baseUrl: 'https://api.example.com/prefix', app: 'grokbuild', endpoint: 'https://api.example.com/prefix/v1' }
   ])('imports a balance script with exactly one /v1 for $app at $baseUrl', async ({ baseUrl, app, endpoint }) => {
     getPublicSettings.mockResolvedValue({ api_base_url: baseUrl })
