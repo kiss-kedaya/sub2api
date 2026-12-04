@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -14,12 +15,16 @@ import (
 )
 
 var (
-	ErrInvoiceDisabled          = infraerrors.Forbidden("INVOICE_DISABLED", "invoice feature is currently disabled")
-	ErrInvoiceNotConfigured     = infraerrors.ServiceUnavailable("INVOICE_NOT_CONFIGURED", "invoice upstream service is not configured")
-	ErrInvoiceInvalidOrderRatio = infraerrors.BadRequest("INVOICE_INVALID_ORDER_RATIO", "unable to determine balance conversion ratio for selected orders")
-	ErrInvoiceOrderAlreadyUsed  = infraerrors.Conflict("ORDER_ALREADY_INVOICED", "one or more selected orders are already linked to an active invoice request")
-	ErrInvoiceOrderHasActive    = infraerrors.Conflict("ORDER_HAS_ACTIVE_INVOICE", "order is linked to an active invoice request and cannot be refunded")
-	ErrInvoiceIdempConflict     = infraerrors.Conflict("INVOICE_IDEMPOTENCY_CONFLICT", "idempotency key already used with different invoice parameters")
+	ErrInvoiceDisabled              = infraerrors.Forbidden("INVOICE_DISABLED", "invoice feature is currently disabled")
+	ErrInvoiceNotConfigured         = infraerrors.ServiceUnavailable("INVOICE_NOT_CONFIGURED", "invoice upstream service is not configured")
+	ErrInvoiceInvalidOrderRatio     = infraerrors.BadRequest("INVOICE_INVALID_ORDER_RATIO", "unable to determine balance conversion ratio for selected orders")
+	ErrInvoiceOrderAlreadyUsed      = infraerrors.Conflict("ORDER_ALREADY_INVOICED", "one or more selected orders are already linked to an active invoice request")
+	ErrInvoiceOrderHasActive        = infraerrors.Conflict("ORDER_HAS_ACTIVE_INVOICE", "order is linked to an active invoice request and cannot be refunded")
+	ErrInvoiceIdempConflict         = infraerrors.Conflict("INVOICE_IDEMPOTENCY_CONFLICT", "idempotency key already used with different invoice parameters")
+	ErrInvoiceKeyAccountMismatch    = infraerrors.Conflict("INVOICE_KEY_ACCOUNT_MISMATCH", "new API key does not have access to active upstream invoice records")
+	ErrInvoiceConfigConflict        = infraerrors.Conflict("INVOICE_CONFIG_CONFLICT", "invoice configuration changed concurrently; please retry")
+	ErrInvoiceWebhookSyncInProgress = infraerrors.Conflict("INVOICE_WEBHOOK_SYNC_IN_PROGRESS", "another webhook synchronization is currently in progress; please retry shortly")
+	ErrInvoiceWebhookPersistFailed  = infraerrors.InternalServer("INVOICE_WEBHOOK_PERSIST_FAILED", "upstream webhook updated but failed to persist webhook secret; please sync webhook again")
 )
 
 var invoiceConfigSettingKeys = []string{
@@ -71,7 +76,10 @@ func (s *InvoiceService) getResolvedConfig(ctx context.Context, decryptSecrets b
 	if err != nil {
 		return nil, fmt.Errorf("load invoice config: %w", err)
 	}
+	return parseResolvedInvoiceConfig(vals, s.encryptionKey, decryptSecrets)
+}
 
+func parseResolvedInvoiceConfig(vals map[string]string, encryptionKey []byte, decryptSecrets bool) (*invoiceResolvedConfig, error) {
 	surcharge := DefaultInvoiceFeeSurchargePercent
 	if raw := strings.TrimSpace(vals[SettingKeyInvoiceFeeSurchargePercent]); raw != "" {
 		if parsed, pErr := strconv.ParseFloat(raw, 64); pErr == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed >= 0 && parsed <= 100 {
@@ -117,14 +125,14 @@ func (s *InvoiceService) getResolvedConfig(ctx context.Context, decryptSecrets b
 
 	if decryptSecrets {
 		if encAPIKey != "" {
-			plain, decErr := payment.DecryptProviderConfig(encAPIKey, s.encryptionKey)
+			plain, decErr := payment.DecryptProviderConfig(encAPIKey, encryptionKey)
 			if decErr != nil {
 				return nil, fmt.Errorf("decrypt invoice api key: %w", decErr)
 			}
 			res.APIKey = strings.TrimSpace(plain)
 		}
 		if encWebhookSecret != "" {
-			plain, decErr := payment.DecryptProviderConfig(encWebhookSecret, s.encryptionKey)
+			plain, decErr := payment.DecryptProviderConfig(encWebhookSecret, encryptionKey)
 			if decErr != nil {
 				return nil, fmt.Errorf("decrypt invoice webhook secret: %w", decErr)
 			}
@@ -138,33 +146,248 @@ func (s *InvoiceService) getResolvedConfig(ctx context.Context, decryptSecrets b
 // UpdateConfig validates and persists invoice settings with encryption, cluster-wide config locking,
 // active-upstream protection, and credential-origin binding.
 func (s *InvoiceService) UpdateConfig(ctx context.Context, req UpdateInvoiceConfigRequest) (*InvoiceConfig, error) {
+	_, after, err := s.UpdateConfigWithAuditSnapshot(ctx, req)
+	return after, err
+}
+
+// UpdateConfigWithAuditSnapshot atomically captures the lock-consistent before/after config snapshots
+// while ensuring external continuity probes run strictly outside DB transactions.
+func (s *InvoiceService) UpdateConfigWithAuditSnapshot(ctx context.Context, req UpdateInvoiceConfigRequest) (*InvoiceConfig, *InvoiceConfig, error) {
 	if s == nil || s.settingRepo == nil {
-		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "setting repository unavailable")
+		return nil, nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "setting repository unavailable")
 	}
 
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 
-	var result *InvoiceConfig
-	err := s.withConfigLock(ctx, func(lockCtx context.Context) error {
-		cfg, innerErr := s.updateConfigLocked(lockCtx, req)
-		if innerErr != nil {
-			return innerErr
+	var (
+		before           *InvoiceConfig
+		after            *InvoiceConfig
+		committedUpdates map[string]string
+		needProbe        bool
+		probeBaseURL     string
+		probeSample      *InvoiceRequest
+	)
+
+	err := s.withConfigLockTx(ctx, func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error {
+		vals, loadErr := txRepo.GetSettingsMapTx(txCtx, invoiceConfigSettingKeys)
+		if loadErr != nil {
+			return fmt.Errorf("load invoice config: %w", loadErr)
 		}
-		result = cfg
+		current, parseErr := parseResolvedInvoiceConfig(vals, s.encryptionKey, false)
+		if parseErr != nil {
+			return parseErr
+		}
+		plan, planErr := s.planConfigUpdateLocked(txCtx, txRepo, current, req)
+		if planErr != nil {
+			return planErr
+		}
+
+		if !plan.originChanged && plan.newAPIKeyProvided {
+			sample, sampleErr := txRepo.GetActiveUpstreamInvoiceSampleTx(txCtx)
+			if sampleErr != nil {
+				return fmt.Errorf("check active upstream invoice sample: %w", sampleErr)
+			}
+			if sample != nil {
+				needProbe = true
+				probeBaseURL = plan.nextBaseURL
+				probeSample = sample
+				return nil
+			}
+		}
+
+		if len(plan.updates) > 0 {
+			if saveErr := txRepo.UpsertSettingsMapTx(txCtx, plan.updates); saveErr != nil {
+				return fmt.Errorf("save invoice config: %w", saveErr)
+			}
+		}
+		beforeCopy := current.InvoiceConfig
+		before = &beforeCopy
+		after = plan.nextCfg
+		committedUpdates = plan.updates
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return result, nil
+
+	if needProbe {
+		if probeErr := s.verifyKeyContinuityForSample(ctx, probeBaseURL, strings.TrimSpace(*req.APIKey), probeSample); probeErr != nil {
+			return nil, nil, probeErr
+		}
+
+		err = s.withConfigLockTx(ctx, func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error {
+			vals, loadErr := txRepo.GetSettingsMapTx(txCtx, invoiceConfigSettingKeys)
+			if loadErr != nil {
+				return fmt.Errorf("load invoice config: %w", loadErr)
+			}
+			current, parseErr := parseResolvedInvoiceConfig(vals, s.encryptionKey, false)
+			if parseErr != nil {
+				return parseErr
+			}
+			plan, planErr := s.planConfigUpdateLocked(txCtx, txRepo, current, req)
+			if planErr != nil {
+				return planErr
+			}
+			if plan.originChanged || invoice.BaseURLOrigin(plan.nextBaseURL) != invoice.BaseURLOrigin(probeBaseURL) {
+				return ErrInvoiceConfigConflict
+			}
+			sample2, sampleErr := txRepo.GetActiveUpstreamInvoiceSampleTx(txCtx)
+			if sampleErr != nil {
+				return fmt.Errorf("re-verify active upstream invoice sample: %w", sampleErr)
+			}
+			if sample2 != nil && (sample2.InvoiceNo != probeSample.InvoiceNo ||
+				sample2.UpstreamInvoiceID != probeSample.UpstreamInvoiceID ||
+				extractSnapshotUserID(sample2.UpstreamSnapshot) != extractSnapshotUserID(probeSample.UpstreamSnapshot)) {
+				return ErrInvoiceConfigConflict
+			}
+
+			if len(plan.updates) > 0 {
+				if saveErr := txRepo.UpsertSettingsMapTx(txCtx, plan.updates); saveErr != nil {
+					return fmt.Errorf("save invoice config: %w", saveErr)
+				}
+			}
+			beforeCopy := current.InvoiceConfig
+			before = &beforeCopy
+			after = plan.nextCfg
+			committedUpdates = plan.updates
+			return nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if len(committedUpdates) > 0 {
+		s.InvalidateOptionsCache()
+		s.invalidateSettingCacheAndNotify(ctx, committedUpdates)
+	}
+	return before, after, nil
 }
 
-func (s *InvoiceService) withConfigLock(ctx context.Context, fn func(context.Context) error) error {
-	if s != nil && s.repo != nil {
-		return s.repo.WithConfigLock(ctx, fn)
+type legacyInvoiceConfigTxRepo struct {
+	repo        InvoiceRepository
+	settingRepo SettingRepository
+}
+
+func (r *legacyInvoiceConfigTxRepo) GetSettingsMapTx(ctx context.Context, keys []string) (map[string]string, error) {
+	if r == nil || r.settingRepo == nil {
+		return map[string]string{}, nil
 	}
-	return fn(ctx)
+	return r.settingRepo.GetMultiple(ctx, keys)
+}
+
+func (r *legacyInvoiceConfigTxRepo) UpsertSettingsMapTx(ctx context.Context, updates map[string]string) error {
+	if r == nil || r.settingRepo == nil || len(updates) == 0 {
+		return nil
+	}
+	return r.settingRepo.SetMultiple(ctx, updates)
+}
+
+func (r *legacyInvoiceConfigTxRepo) CountActiveUpstreamInvoicesTx(ctx context.Context) (int64, error) {
+	if r == nil || r.repo == nil {
+		return 0, nil
+	}
+	return r.repo.CountActiveUpstreamInvoices(ctx)
+}
+
+func (r *legacyInvoiceConfigTxRepo) CountUncertainUpstreamInvoicesTx(ctx context.Context) (int64, error) {
+	if r == nil || r.repo == nil {
+		return 0, nil
+	}
+	return r.repo.CountUncertainUpstreamInvoices(ctx)
+}
+
+func (r *legacyInvoiceConfigTxRepo) GetActiveUpstreamInvoiceSampleTx(ctx context.Context) (*InvoiceRequest, error) {
+	if r == nil || r.repo == nil {
+		return nil, nil
+	}
+	if reader, ok := r.repo.(InvoiceActiveSampleReader); ok && reader != nil {
+		return reader.GetActiveUpstreamInvoiceSample(ctx)
+	}
+	return nil, nil
+}
+
+func (r *legacyInvoiceConfigTxRepo) ClaimForApproveSubmitTx(ctx context.Context, id, operatorUserID int64, allowRetry bool) (*InvoiceRequest, bool, error) {
+	if r == nil || r.repo == nil {
+		return nil, false, ErrServiceUnavailable
+	}
+	return r.repo.ClaimForApproveSubmit(ctx, id, operatorUserID, allowRetry)
+}
+
+func (s *InvoiceService) withConfigLockTx(ctx context.Context, fn func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error) error {
+	if s != nil && s.repo != nil {
+		if provider, ok := s.repo.(InvoiceConfigTxProvider); ok && provider != nil {
+			return provider.WithConfigLockTx(ctx, fn)
+		}
+		return s.repo.WithConfigLock(ctx, func(lockCtx context.Context) error {
+			return fn(lockCtx, &legacyInvoiceConfigTxRepo{
+				repo:        s.repo,
+				settingRepo: s.settingRepo,
+			})
+		})
+	}
+	return fn(ctx, &legacyInvoiceConfigTxRepo{
+		settingRepo: s.settingRepo,
+	})
+}
+
+func (s *InvoiceService) invalidateSettingCacheAndNotify(ctx context.Context, updates map[string]string) {
+	if s == nil || len(updates) == 0 {
+		return
+	}
+	if inv, ok := s.settingRepo.(SettingCacheInvalidator); ok && inv != nil {
+		keys := make([]string, 0, len(updates))
+		for k := range updates {
+			keys = append(keys, k)
+		}
+		inv.InvalidateKeys(keys...)
+	}
+	if s.settingService != nil {
+		s.settingService.notifySettingsChanged()
+		s.settingService.broadcastSettingsChanged(ctx)
+	}
+}
+
+func extractSnapshotUserID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var obj struct {
+		UserID string `json:"user_id"`
+	}
+	if json.Unmarshal(raw, &obj) != nil {
+		return ""
+	}
+	return strings.TrimSpace(obj.UserID)
+}
+
+func (s *InvoiceService) verifyKeyContinuityForSample(ctx context.Context, baseURL, newAPIKey string, sample *InvoiceRequest) error {
+	if sample == nil || strings.TrimSpace(sample.InvoiceNo) == "" {
+		return nil
+	}
+	if s == nil || s.client == nil || strings.TrimSpace(baseURL) == "" {
+		return ErrInvoiceKeyAccountMismatch
+	}
+	snap, err := s.client.GetInvoice(ctx, baseURL, newAPIKey, sample.InvoiceNo)
+	if err != nil || snap == nil {
+		if err != nil {
+			return ErrInvoiceKeyAccountMismatch.WithCause(err)
+		}
+		return ErrInvoiceKeyAccountMismatch
+	}
+	if orderID := strings.TrimSpace(snap.Request.OrderID); orderID != "" && orderID != strings.TrimSpace(sample.InvoiceNo) {
+		return ErrInvoiceKeyAccountMismatch
+	}
+	if upID := strings.TrimSpace(sample.UpstreamInvoiceID); upID != "" && strings.TrimSpace(snap.ID) != upID {
+		return ErrInvoiceKeyAccountMismatch
+	}
+	if storedUserID := extractSnapshotUserID(sample.UpstreamSnapshot); storedUserID != "" {
+		if strings.TrimSpace(snap.UserID) == "" || strings.TrimSpace(snap.UserID) != storedUserID {
+			return ErrInvoiceKeyAccountMismatch
+		}
+	}
+	return nil
 }
 
 // ValidateConfigUpdate pre-validates an invoice settings patch without mutating persisted settings.
@@ -174,16 +397,65 @@ func (s *InvoiceService) ValidateConfigUpdate(ctx context.Context, req UpdateInv
 	if s == nil || s.settingRepo == nil {
 		return infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "setting repository unavailable")
 	}
-	_, _, err := s.planConfigUpdate(ctx, req)
-	return err
-}
 
-func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoiceConfigRequest) (map[string]string, *InvoiceConfig, error) {
-	current, err := s.getResolvedConfig(ctx, false)
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	var (
+		needProbe    bool
+		probeBaseURL string
+		probeSample  *InvoiceRequest
+	)
+	err := s.withConfigLockTx(ctx, func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error {
+		vals, loadErr := txRepo.GetSettingsMapTx(txCtx, invoiceConfigSettingKeys)
+		if loadErr != nil {
+			return fmt.Errorf("load invoice config: %w", loadErr)
+		}
+		current, parseErr := parseResolvedInvoiceConfig(vals, s.encryptionKey, false)
+		if parseErr != nil {
+			return parseErr
+		}
+		plan, planErr := s.planConfigUpdateLocked(txCtx, txRepo, current, req)
+		if planErr != nil {
+			return planErr
+		}
+		if !plan.originChanged && plan.newAPIKeyProvided {
+			sample, sampleErr := txRepo.GetActiveUpstreamInvoiceSampleTx(txCtx)
+			if sampleErr != nil {
+				return fmt.Errorf("check active upstream invoice sample: %w", sampleErr)
+			}
+			if sample != nil {
+				needProbe = true
+				probeBaseURL = plan.nextBaseURL
+				probeSample = sample
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 
+	if needProbe {
+		return s.verifyKeyContinuityForSample(ctx, probeBaseURL, strings.TrimSpace(*req.APIKey), probeSample)
+	}
+	return nil
+}
+
+type invoiceConfigPlan struct {
+	updates           map[string]string
+	nextCfg           *InvoiceConfig
+	nextBaseURL       string
+	originChanged     bool
+	newAPIKeyProvided bool
+}
+
+func (s *InvoiceService) planConfigUpdateLocked(
+	ctx context.Context,
+	txRepo InvoiceConfigTxRepository,
+	current *invoiceResolvedConfig,
+	req UpdateInvoiceConfigRequest,
+) (*invoiceConfigPlan, error) {
 	updates := make(map[string]string)
 	nextCfg := current.InvoiceConfig
 	nextBaseURL := current.APIBaseURL
@@ -200,7 +472,7 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 		} else {
 			normalized, normErr := invoice.NormalizeBaseURL(raw, s.allowPrivateForTest)
 			if normErr != nil {
-				return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_BASE_URL", normErr.Error())
+				return nil, infraerrors.BadRequest("INVALID_INVOICE_BASE_URL", normErr.Error())
 			}
 			if current.APIBaseURL != "" && invoice.BaseURLOrigin(current.APIBaseURL) != invoice.BaseURLOrigin(normalized) {
 				originChanged = true
@@ -220,25 +492,25 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	// - Changing origin or clearing credentials is blocked whenever any active upstream invoice exists.
 	// - Rotating a key on the SAME origin is allowed for QUEUED/PENDING recovery (e.g. revoked key),
 	//   but blocked while SUBMITTING/UNKNOWN claims exist to prevent cross-account double-issuance retries.
-	if s.repo != nil {
+	if txRepo != nil {
 		if originChanged || clearedKey {
-			activeCount, countErr := s.repo.CountActiveUpstreamInvoices(ctx)
+			activeCount, countErr := txRepo.CountActiveUpstreamInvoicesTx(ctx)
 			if countErr != nil {
-				return nil, nil, fmt.Errorf("check active upstream invoices: %w", countErr)
+				return nil, fmt.Errorf("check active upstream invoices: %w", countErr)
 			}
 			if activeCount > 0 {
-				return nil, nil, infraerrors.Conflict(
+				return nil, infraerrors.Conflict(
 					"INVOICE_ACTIVE_UPSTREAM_REQUESTS",
 					"cannot change upstream base URL or clear API key while upstream invoice requests are still in progress or unresolved",
 				)
 			}
 		} else if newAPIKeyProvided {
-			uncertainCount, countErr := s.repo.CountUncertainUpstreamInvoices(ctx)
+			uncertainCount, countErr := txRepo.CountUncertainUpstreamInvoicesTx(ctx)
 			if countErr != nil {
-				return nil, nil, fmt.Errorf("check uncertain upstream invoices: %w", countErr)
+				return nil, fmt.Errorf("check uncertain upstream invoices: %w", countErr)
 			}
 			if uncertainCount > 0 {
-				return nil, nil, infraerrors.Conflict(
+				return nil, infraerrors.Conflict(
 					"INVOICE_ACTIVE_UPSTREAM_REQUESTS",
 					"cannot rotate upstream API key while invoice submissions are in SUBMITTING or UNKNOWN state",
 				)
@@ -251,7 +523,7 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	} else if newAPIKeyProvided {
 		enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(*req.APIKey))
 		if encErr != nil {
-			return nil, nil, encErr
+			return nil, encErr
 		}
 		updates[SettingKeyInvoiceAPIKey] = enc
 	} else if originChanged {
@@ -262,13 +534,15 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	if newWebhookSecretProvided {
 		enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(*req.WebhookSecret))
 		if encErr != nil {
-			return nil, nil, encErr
+			return nil, encErr
 		}
 		updates[SettingKeyInvoiceWebhookSecret] = enc
+		updates[SettingKeyInvoiceWebhookSyncLease] = ""
 		nextCfg.WebhookSecretConfigured = true
 	} else if originChanged {
 		updates[SettingKeyInvoiceWebhookSecret] = ""
 		updates[SettingKeyInvoiceWebhookURL] = ""
+		updates[SettingKeyInvoiceWebhookSyncLease] = ""
 		nextCfg.WebhookSecretConfigured = false
 		nextCfg.WebhookURL = ""
 	}
@@ -276,11 +550,11 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	if req.FeeSurchargePercent != nil {
 		v := *req.FeeSurchargePercent
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_SURCHARGE", "invoice surcharge percent must be between 0 and 100")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_SURCHARGE", "invoice surcharge percent must be between 0 and 100")
 		}
 		d := decimal.NewFromFloat(v)
 		if !d.Equal(d.Round(2)) {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_SURCHARGE", "invoice surcharge percent allows at most 2 decimal places")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_SURCHARGE", "invoice surcharge percent allows at most 2 decimal places")
 		}
 		updates[SettingKeyInvoiceFeeSurchargePercent] = d.String()
 		nextCfg.FeeSurchargePercent, _ = d.Float64()
@@ -289,14 +563,14 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	if req.CNYToBalanceRate != nil {
 		v := *req.CNYToBalanceRate
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must be 0 (auto) or positive")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must be 0 (auto) or positive")
 		}
 		d := decimal.NewFromFloat(v)
 		if v > 0 && d.Round(8).LessThanOrEqual(decimal.Zero) {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must remain positive at 8 decimal places (or 0 for auto)")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must remain positive at 8 decimal places (or 0 for auto)")
 		}
 		if d.Round(8).GreaterThanOrEqual(decimal.New(1, 12)) {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must be less than 1000000000000")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must be less than 1000000000000")
 		}
 		updates[SettingKeyInvoiceCNYToBalanceRate] = d.String()
 		nextCfg.CNYToBalanceRate, _ = d.Float64()
@@ -308,7 +582,7 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 			item = DefaultInvoiceItem
 		}
 		if len([]rune(item)) > 200 {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_DEFAULT_ITEM", "default invoice item must be at most 200 characters")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_DEFAULT_ITEM", "default invoice item must be at most 200 characters")
 		}
 		updates[SettingKeyInvoiceDefaultItem] = item
 		nextCfg.DefaultItem = item
@@ -317,7 +591,7 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	if req.MinAmountCNY != nil {
 		v := *req.MinAmountCNY
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0.01 {
-			return nil, nil, infraerrors.BadRequest("INVALID_INVOICE_MIN_AMOUNT", "minimum invoice amount must be at least 0.01 CNY")
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_MIN_AMOUNT", "minimum invoice amount must be at least 0.01 CNY")
 		}
 		d := decimal.NewFromFloat(v).Round(2)
 		updates[SettingKeyInvoiceMinAmountCNY] = d.StringFixed(2)
@@ -330,7 +604,7 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 	if req.Enabled != nil {
 		if *req.Enabled {
 			if configIncomplete {
-				return nil, nil, infraerrors.BadRequest("INVOICE_CONFIG_INCOMPLETE", "configure invoice API base URL and API key before enabling invoice feature")
+				return nil, infraerrors.BadRequest("INVOICE_CONFIG_INCOMPLETE", "configure invoice API base URL and API key before enabling invoice feature")
 			}
 			updates[SettingKeyInvoiceEnabled] = "true"
 			nextCfg.Enabled = true
@@ -344,29 +618,13 @@ func (s *InvoiceService) planConfigUpdate(ctx context.Context, req UpdateInvoice
 		nextCfg.Enabled = false
 	}
 
-	return updates, &nextCfg, nil
-}
-
-func (s *InvoiceService) updateConfigLocked(ctx context.Context, req UpdateInvoiceConfigRequest) (*InvoiceConfig, error) {
-	updates, nextCfg, err := s.planConfigUpdate(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(updates) > 0 {
-		if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
-			return nil, fmt.Errorf("save invoice config: %w", err)
-		}
-		s.InvalidateOptionsCache()
-		if s.settingService != nil {
-			s.settingService.notifySettingsChanged()
-			s.settingService.broadcastSettingsChanged(ctx)
-		}
-	}
-
-	// Return the committed sanitized config directly so a transient post-write read glitch
-	// cannot report an already-committed update as failed.
-	return nextCfg, nil
+	return &invoiceConfigPlan{
+		updates:           updates,
+		nextCfg:           &nextCfg,
+		nextBaseURL:       nextBaseURL,
+		originChanged:     originChanged,
+		newAPIKeyProvided: newAPIKeyProvided,
+	}, nil
 }
 
 func (s *InvoiceService) encryptInvoiceSecret(plaintext string) (string, error) {

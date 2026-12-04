@@ -36,6 +36,7 @@ const (
 	SettingKeyInvoiceMinAmountCNY        = "invoice_min_amount_cny"
 	SettingKeyInvoiceWebhookURL          = "invoice_webhook_url"
 	SettingKeyInvoiceWebhookSecret       = "invoice_webhook_secret"
+	SettingKeyInvoiceWebhookSyncLease    = "invoice_webhook_sync_lease"
 )
 
 const (
@@ -346,6 +347,35 @@ type InvoiceRepository interface {
 	HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error)
 	CountActiveUpstreamInvoices(ctx context.Context) (int64, error)
 	CountUncertainUpstreamInvoices(ctx context.Context) (int64, error)
+}
+
+// InvoiceConfigTxRepository executes invoice settings and approval claim operations
+// on a single database transaction owned by InvoiceConfigTxProvider.WithConfigLockTx.
+type InvoiceConfigTxRepository interface {
+	GetSettingsMapTx(ctx context.Context, keys []string) (map[string]string, error)
+	UpsertSettingsMapTx(ctx context.Context, updates map[string]string) error
+	CountActiveUpstreamInvoicesTx(ctx context.Context) (int64, error)
+	CountUncertainUpstreamInvoicesTx(ctx context.Context) (int64, error)
+	GetActiveUpstreamInvoiceSampleTx(ctx context.Context) (*InvoiceRequest, error)
+	ClaimForApproveSubmitTx(ctx context.Context, id, operatorUserID int64, allowRetry bool) (req *InvoiceRequest, fromUnknown bool, err error)
+}
+
+// InvoiceConfigTxProvider is an optional extension of InvoiceRepository that runs
+// config lock operations on a single PostgreSQL connection without nested pool acquisitions.
+type InvoiceConfigTxProvider interface {
+	WithConfigLockTx(ctx context.Context, fn func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error) error
+}
+
+// InvoiceActiveSampleReader is an optional extension of InvoiceRepository for reading
+// an active upstream invoice sample outside a transaction.
+type InvoiceActiveSampleReader interface {
+	GetActiveUpstreamInvoiceSample(ctx context.Context) (*InvoiceRequest, error)
+}
+
+// SettingCacheInvalidator is an optional extension of SettingRepository that invalidates
+// process-local setting caches after out-of-band transactional setting writes commit.
+type SettingCacheInvalidator interface {
+	InvalidateKeys(keys ...string)
 }
 
 // SameInvoiceIdempotencyPayload checks whether an existing request matches the normalized

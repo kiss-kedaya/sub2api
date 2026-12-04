@@ -119,7 +119,7 @@ const toneClass = computed(() => {
   if (props.tone === 'upstream') {
     return 'border-sky-200/90 bg-sky-50/75 text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200 [@media(hover:hover)_and_(pointer:fine)]:hover:border-sky-400/80 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-sky-100/85 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-sky-400/50 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-sky-500/20'
   }
-  return 'border-default/80 bg-elevated/65 text-highlighted [@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/45 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/5 [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary'
+  return 'border-gray-200/80 bg-gray-100/80 text-highlighted dark:border-dark-700/80 dark:bg-dark-800/80 [@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/50 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/5 [@media(hover:hover)_and_(pointer:fine)]:hover:text-primary dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/50 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/10'
 })
 
 const buttonClass = computed(() => {
@@ -128,20 +128,20 @@ const buttonClass = computed(() => {
   if (props.variant === 'card') {
     return [
       base,
-      'flex w-full items-start justify-between gap-2.5 rounded-lg border px-2.5 py-2 text-sm font-medium active:scale-[0.99]',
+      'flex w-full max-w-full min-w-0 items-start justify-between gap-2.5 rounded-lg border px-2.5 py-2 text-sm font-medium active:scale-[0.99]',
       toneClass.value
     ]
   }
   if (props.variant === 'inline') {
     return [
       base,
-      'inline-flex max-w-full min-h-7 items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs active:scale-[0.98]',
+      'inline-flex max-w-full min-w-0 min-h-7 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs active:scale-[0.98]',
       toneClass.value
     ]
   }
   return [
     base,
-    'inline-flex max-w-[232px] min-h-8 sm:min-h-7 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs select-none active:scale-[0.98]',
+    'inline-flex max-w-full min-w-0 min-h-8 sm:min-h-7 items-center gap-1.5 rounded-lg border px-2 py-1 text-xs select-none active:scale-[0.98]',
     toneClass.value
   ]
 })

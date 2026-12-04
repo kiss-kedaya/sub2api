@@ -9,6 +9,7 @@
         color="neutral"
         variant="outline"
         icon="i-lucide-activity"
+        class="h-10 rounded-xl"
         :loading="checkingStatus"
         :disabled="checkingStatus || disabled"
         @click="checkUpstreamStatus"
@@ -44,6 +45,7 @@
             <UInput
               :model-value="modelValue.invoice_api_base_url"
               class="w-full font-mono text-sm"
+              :ui="{ base: 'h-10 rounded-xl' }"
               placeholder="https://invoice.example.com"
               @update:model-value="updateField('invoice_api_base_url', String($event))"
             />
@@ -56,21 +58,55 @@
           :on="true"
           :in-summary="false"
           persistent-summary
-          :summary="apiKeyConfigured ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet')"
+          :summary="modelValue.invoice_clear_api_key ? t('admin.settings.invoice.clearApiKeyPending') : (apiKeyConfigured ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet'))"
         >
           <template #fields>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex w-full flex-wrap items-center gap-2">
               <UInput
                 :model-value="modelValue.invoice_api_key"
                 type="password"
                 autocomplete="new-password"
-                class="min-w-0 flex-1 font-mono text-sm"
+                class="min-w-0 flex-1 basis-56 font-mono text-sm"
+                :ui="{ base: 'h-10 rounded-xl' }"
                 :placeholder="apiKeyConfigured ? t('admin.settings.invoice.apiKeyConfiguredPlaceholder') : t('admin.settings.invoice.apiKeyPlaceholder')"
-                @update:model-value="updateField('invoice_api_key', String($event))"
+                @update:model-value="handleApiKeyInput(String($event))"
               />
-              <UBadge v-if="apiKeyConfigured" color="success" variant="subtle" size="sm">
+              <UBadge
+                v-if="apiKeyConfigured && !modelValue.invoice_clear_api_key"
+                color="success"
+                variant="subtle"
+                size="sm"
+                class="rounded-full px-2.5 dark:text-emerald-300"
+              >
                 {{ t('common.settingsSummary.configured') }}
               </UBadge>
+              <UButton
+                v-if="apiKeyConfigured && !modelValue.invoice_clear_api_key"
+                color="error"
+                variant="soft"
+                size="sm"
+                icon="i-lucide-trash-2"
+                class="h-10 rounded-xl px-3 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
+                :disabled="disabled"
+                @click="toggleClearApiKey(true)"
+              >
+                {{ t('admin.settings.invoice.clearApiKey') }}
+              </UButton>
+              <template v-else-if="apiKeyConfigured && modelValue.invoice_clear_api_key">
+                <UBadge color="warning" variant="subtle" size="sm" class="rounded-full px-2.5 dark:text-amber-300">
+                  {{ t('admin.settings.invoice.clearApiKeyPending') }}
+                </UBadge>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  class="h-10 rounded-xl px-3"
+                  :disabled="disabled"
+                  @click="toggleClearApiKey(false)"
+                >
+                  {{ t('admin.settings.invoice.undoClearApiKey') }}
+                </UButton>
+              </template>
             </div>
           </template>
         </SettingRow>
@@ -91,6 +127,7 @@
               max="100"
               step="0.01"
               class="w-full sm:w-44"
+              :ui="{ base: 'h-10 rounded-xl' }"
               @update:model-value="updateField('invoice_fee_surcharge_percent', Number($event))"
             />
           </template>
@@ -111,6 +148,7 @@
               min="0"
               step="0.0001"
               class="w-full sm:w-44"
+              :ui="{ base: 'h-10 rounded-xl' }"
               @update:model-value="updateField('invoice_cny_to_balance_rate', Number($event))"
             />
           </template>
@@ -128,6 +166,7 @@
             <UInput
               :model-value="modelValue.invoice_default_item"
               class="w-full sm:w-72"
+              :ui="{ base: 'h-10 rounded-xl' }"
               :maxlength="200"
               placeholder="技术服务费"
               @update:model-value="updateField('invoice_default_item', String($event))"
@@ -150,6 +189,7 @@
               min="0.01"
               step="0.01"
               class="w-full sm:w-44"
+              :ui="{ base: 'h-10 rounded-xl' }"
               @update:model-value="updateField('invoice_min_amount_cny', Number($event))"
             />
           </template>
@@ -210,21 +250,29 @@
             <p class="text-xs text-muted">{{ t('admin.settings.invoice.webhookHint') }}</p>
 
             <!-- Live Upstream Status Result -->
-            <div v-if="upstreamStatus" class="rounded-lg border border-default bg-default px-3.5 py-2.5 text-xs">
+            <div
+              v-if="upstreamStatus"
+              class="rounded-xl border px-3.5 py-2.5 text-xs"
+              :class="
+                upstreamStatus.connected
+                  ? 'border-emerald-200/80 bg-emerald-50/75 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
+                  : 'border-rose-200/80 bg-rose-50/80 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200'
+              "
+            >
               <div v-if="upstreamStatus.connected" class="flex flex-wrap items-center justify-between gap-2">
-                <span class="inline-flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-400">
-                  <UIcon name="i-lucide-circle-check" class="size-4" />
+                <span class="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
+                  <UIcon name="i-lucide-circle-check" class="size-4 shrink-0" />
                   {{ t('admin.settings.invoice.connectedLabel') }}
                 </span>
-                <span class="tabular-nums text-highlighted">
+                <span class="tabular-nums text-emerald-950 dark:text-emerald-100">
                   {{ t('admin.settings.invoice.upstreamBalance') }}:
                   <strong>¥{{ upstreamStatus.balance || '0.00' }}</strong>
                 </span>
-                <span v-if="upstreamStatus.processing_days" class="text-muted">
+                <span v-if="upstreamStatus.processing_days" class="text-emerald-700/85 dark:text-emerald-300/85">
                   {{ upstreamStatus.processing_days }}
                 </span>
               </div>
-              <div v-else class="text-error">
+              <div v-else class="wrap-anywhere font-medium text-rose-700 dark:text-rose-300">
                 {{ upstreamStatus.error_message || t('admin.settings.invoice.disconnectedLabel') }}
               </div>
             </div>
@@ -252,6 +300,7 @@ export interface InvoiceSettingsFormModel {
   invoice_enabled: boolean
   invoice_api_base_url: string
   invoice_api_key: string
+  invoice_clear_api_key: boolean
   invoice_fee_surcharge_percent: number
   invoice_cny_to_balance_rate: number
   invoice_default_item: string
@@ -303,6 +352,22 @@ function updateField<K extends keyof InvoiceSettingsFormModel>(key: K, value: In
   emit('update:modelValue', {
     ...props.modelValue,
     [key]: value,
+  })
+}
+
+function handleApiKeyInput(value: string) {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    invoice_api_key: value,
+    invoice_clear_api_key: value.trim() ? false : props.modelValue.invoice_clear_api_key,
+  })
+}
+
+function toggleClearApiKey(clear: boolean) {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    invoice_api_key: clear ? '' : props.modelValue.invoice_api_key,
+    invoice_clear_api_key: clear,
   })
 }
 

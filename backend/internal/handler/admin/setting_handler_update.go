@@ -2385,36 +2385,27 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
-	// Pre-read and pre-validate invoice configuration BEFORE committing general/payment settings
-	// so invalid invoice fields or config read errors never leave unrelated settings partially saved.
+	// Pre-validate invoice configuration BEFORE committing general/payment settings
+	// so invalid invoice fields (including upstream continuity probes) fail fast before partial writes.
 	var (
-		beforeInvoiceCfg *service.InvoiceConfig
-		invoicePatchReq  service.UpdateInvoiceConfigRequest
-		hasInvoicePatch  = h.invoiceService != nil && hasInvoiceFields(req)
+		invoicePatchReq service.UpdateInvoiceConfigRequest
+		hasInvoicePatch = h.invoiceService != nil && hasInvoiceFields(req)
 	)
-	if h.invoiceService != nil {
-		var invReadErr error
-		beforeInvoiceCfg, invReadErr = h.invoiceService.GetConfig(c.Request.Context())
-		if invReadErr != nil {
-			response.ErrorFrom(c, invReadErr)
-			return
+	if hasInvoicePatch {
+		invoicePatchReq = service.UpdateInvoiceConfigRequest{
+			Enabled:             req.InvoiceEnabled,
+			APIBaseURL:          req.InvoiceAPIBaseURL,
+			APIKey:              req.InvoiceAPIKey,
+			ClearAPIKey:         req.InvoiceClearAPIKey,
+			FeeSurchargePercent: req.InvoiceFeeSurchargePercent,
+			CNYToBalanceRate:    req.InvoiceCNYToBalanceRate,
+			DefaultItem:         req.InvoiceDefaultItem,
+			MinAmountCNY:        req.InvoiceMinAmountCNY,
+			WebhookSecret:       req.InvoiceWebhookSecret,
 		}
-		if hasInvoicePatch {
-			invoicePatchReq = service.UpdateInvoiceConfigRequest{
-				Enabled:             req.InvoiceEnabled,
-				APIBaseURL:          req.InvoiceAPIBaseURL,
-				APIKey:              req.InvoiceAPIKey,
-				ClearAPIKey:         req.InvoiceClearAPIKey,
-				FeeSurchargePercent: req.InvoiceFeeSurchargePercent,
-				CNYToBalanceRate:    req.InvoiceCNYToBalanceRate,
-				DefaultItem:         req.InvoiceDefaultItem,
-				MinAmountCNY:        req.InvoiceMinAmountCNY,
-				WebhookSecret:       req.InvoiceWebhookSecret,
-			}
-			if valErr := h.invoiceService.ValidateConfigUpdate(c.Request.Context(), invoicePatchReq); valErr != nil {
-				response.ErrorFrom(c, valErr)
-				return
-			}
+		if valErr := h.invoiceService.ValidateConfigUpdate(c.Request.Context(), invoicePatchReq); valErr != nil {
+			response.ErrorFrom(c, valErr)
+			return
 		}
 	}
 
@@ -2476,10 +2467,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
-	// Update invoice integration settings when explicitly included in request.
-	updatedInvoiceCfg := beforeInvoiceCfg
+	// Update invoice integration settings when explicitly included in request,
+	// using lock-consistent before/after snapshots for audit logging.
+	var updatedInvoiceCfg *service.InvoiceConfig
 	if hasInvoicePatch {
-		afterInvoiceCfg, err := h.invoiceService.UpdateConfig(c.Request.Context(), invoicePatchReq)
+		beforeInvoiceCfg, afterInvoiceCfg, err := h.invoiceService.UpdateConfigWithAuditSnapshot(c.Request.Context(), invoicePatchReq)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
@@ -2489,6 +2481,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
+
+	// Load response-only invoice configuration after auditing committed settings
+	// so a transient invoice config read error never skips auditing general/payment writes.
+	if !hasInvoicePatch && h.invoiceService != nil {
+		invoiceCfg, invReadErr := h.invoiceService.GetConfig(c.Request.Context())
+		if invReadErr != nil {
+			response.ErrorFrom(c, invReadErr)
+			return
+		}
+		updatedInvoiceCfg = invoiceCfg
+	}
 
 	// 重新获取设置返回
 	updatedSettings, err := h.settingService.GetAllSettings(c.Request.Context())

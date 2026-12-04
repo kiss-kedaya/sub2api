@@ -14,43 +14,45 @@
 
       <!-- Main-site Invoice Mode Segmented Tabs (hidden when feature disabled or on subsites) -->
       <div v-if="invoiceFeatureEnabled" class="signal-orders-tabs" role="tablist" :aria-label="t('nav.myOrders')">
-        <button
-          type="button"
+        <UButton
           role="tab"
           :aria-selected="activeTab === 'orders'"
-          class="signal-orders-tab"
+          :color="activeTab === 'orders' ? 'primary' : 'neutral'"
+          :variant="activeTab === 'orders' ? 'soft' : 'ghost'"
+          icon="i-lucide-receipt"
+          class="signal-orders-tab rounded-lg"
           :class="{ 'is-active': activeTab === 'orders' }"
           @click="switchTab('orders')"
         >
-          <UIcon name="i-lucide-receipt" class="size-4" />
           <span>{{ t('invoice.tabs.rechargeOrders') }}</span>
           <span class="signal-orders-tab-count tabular-nums">{{ pagination.total }}</span>
-        </button>
-        <button
-          type="button"
+        </UButton>
+        <UButton
           role="tab"
           :aria-selected="activeTab === 'invoices'"
-          class="signal-orders-tab"
+          :color="activeTab === 'invoices' ? 'primary' : 'neutral'"
+          :variant="activeTab === 'invoices' ? 'soft' : 'ghost'"
+          icon="i-lucide-file-text"
+          class="signal-orders-tab rounded-lg"
           :class="{ 'is-active': activeTab === 'invoices' }"
           @click="switchTab('invoices')"
         >
-          <UIcon name="i-lucide-file-text" class="size-4" />
           <span>{{ t('invoice.tabs.myInvoices') }}</span>
           <span v-if="invoicePagination.total > 0" class="signal-orders-tab-count tabular-nums">{{ invoicePagination.total }}</span>
-        </button>
+        </UButton>
       </div>
 
       <!-- ==================== Recharge Orders Tab ==================== -->
       <template v-if="activeTab === 'orders' || !invoiceFeatureEnabled">
         <!-- Filters -->
-        <div class="signal-orders-toolbar rounded-lg">
+        <div class="signal-orders-toolbar rounded-xl">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
             <Select v-model="currentFilter" :options="statusFilters" class="w-40" @change="handlePageChange(1)" />
             <span v-if="invoiceFeatureEnabled" class="text-xs text-muted">
               {{ t('invoice.ordersSelectionHint') }}
             </span>
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="size-11 justify-center sm:size-[42px]" :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="loading" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="fetchOrders" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="size-11 justify-center rounded-xl sm:size-10" :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="loading" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="fetchOrders" />
         </div>
 
         <!-- Sticky Merge-Invoice Selection Bar -->
@@ -105,7 +107,7 @@
                 variant="soft"
                 size="xs"
                 icon="i-lucide-file-plus-2"
-                class="dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
+                class="rounded-lg dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
                 @click="openApplyModal([row])"
               >
                 {{ t('invoice.actions.applySingle') }}
@@ -116,18 +118,18 @@
                 variant="ghost"
                 size="xs"
                 icon="i-lucide-eye"
-                class="signal-order-action"
+                class="rounded-lg"
                 @click="openInvoiceDetailById(row.invoice.invoice_request_id)"
               >
                 {{ t('invoice.actions.viewInvoice') }}
               </UButton>
               <UButton
                 v-if="row.status === 'PENDING'"
-                color="neutral"
-                variant="ghost"
+                color="warning"
+                variant="soft"
                 size="xs"
                 icon="i-lucide-x"
-                class="signal-order-action signal-order-action--warning"
+                class="rounded-lg dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
                 @click="handleCancel(row.id)"
               >
                 {{ t('payment.orders.cancel') }}
@@ -138,7 +140,7 @@
                 variant="ghost"
                 size="xs"
                 icon="i-lucide-circle-dollar-sign"
-                class="signal-order-action"
+                class="rounded-lg"
                 @click="openRefundDialog(row)"
               >
                 {{ t('payment.orders.requestRefund') }}
@@ -160,11 +162,11 @@
 
       <!-- ==================== My Invoices Tab ==================== -->
       <template v-else>
-        <div class="signal-orders-toolbar rounded-lg">
+        <div class="signal-orders-toolbar rounded-xl">
           <div class="flex min-w-0 flex-1 flex-wrap items-center gap-3">
             <Select v-model="invoiceStatusFilter" :options="invoiceStatusFilters" class="w-44" @change="handleInvoicePageChange(1)" />
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="size-11 justify-center sm:size-[42px]" :ui="{ leadingIcon: invoicesLoading ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="invoicesLoading" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="fetchMyInvoices" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="size-11 justify-center rounded-xl sm:size-10" :ui="{ leadingIcon: invoicesLoading ? 'animate-spin motion-reduce:animate-none' : '' }" :disabled="invoicesLoading" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="fetchMyInvoices" />
         </div>
 
         <div class="payment-order-table card overflow-hidden">
@@ -186,7 +188,7 @@
             <template #cell-invoice_amount_cny="{ row }">
               <div class="text-sm tabular-nums">
                 <div class="font-semibold text-highlighted">¥{{ Number(row.invoice_amount_cny || 0).toFixed(2) }}</div>
-                <div class="text-xs text-muted">{{ row.item_name }}</div>
+                <div class="max-w-[140px] truncate text-xs text-muted" :title="row.item_name">{{ row.item_name }}</div>
               </div>
             </template>
             <template #cell-fee_balance_amount="{ row }">
@@ -208,7 +210,7 @@
             </template>
             <template #cell-actions="{ row }">
               <div class="flex flex-wrap items-center gap-1.5">
-                <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-eye" @click="detailInvoice = row">
+                <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-eye" class="rounded-lg" @click="detailInvoice = row">
                   {{ t('invoice.actions.details') }}
                 </UButton>
                 <UButton
@@ -217,6 +219,7 @@
                   variant="ghost"
                   size="xs"
                   icon="i-lucide-refresh-cw"
+                  class="rounded-lg"
                   :loading="syncingInvoiceId === row.id"
                   @click="handleSyncMyInvoice(row.id)"
                 >
@@ -228,7 +231,7 @@
                   variant="soft"
                   size="xs"
                   icon="i-lucide-download"
-                  class="dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
+                  class="rounded-lg dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
                   :loading="downloadingKey === `${row.id}:pdf`"
                   @click="handleDownload(row.id, 'pdf')"
                 >
@@ -240,6 +243,7 @@
                   variant="outline"
                   size="xs"
                   icon="i-lucide-file-down"
+                  class="rounded-lg"
                   :loading="downloadingKey === `${row.id}:original`"
                   @click="handleDownload(row.id, 'original')"
                 >
@@ -324,13 +328,13 @@
             <div
               v-for="ord in detailInvoice.orders"
               :key="ord.id"
-              class="flex items-center justify-between gap-3 px-3.5 py-2 text-xs tabular-nums"
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs tabular-nums"
             >
-              <div class="min-w-0">
+              <div class="min-w-0 flex-1">
                 <span class="font-mono font-medium text-highlighted">#{{ ord.payment_order_id }}</span>
-                <span v-if="ord.order_out_trade_no" class="ml-2 font-mono text-muted">{{ ord.order_out_trade_no }}</span>
+                <span v-if="ord.order_out_trade_no" class="ml-2 break-all font-mono text-muted">{{ ord.order_out_trade_no }}</span>
               </div>
-              <span class="font-medium text-highlighted">¥{{ Number(ord.order_pay_amount_cny || 0).toFixed(2) }}</span>
+              <span class="shrink-0 font-medium text-highlighted">¥{{ Number(ord.order_pay_amount_cny || 0).toFixed(2) }}</span>
             </div>
           </div>
         </div>
@@ -341,6 +345,7 @@
             v-if="detailInvoice && canDownload(detailInvoice)"
             color="primary"
             icon="i-lucide-download"
+            class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailInvoice.id}:pdf`"
             @click="handleDownload(detailInvoice.id, 'pdf')"
           >
@@ -351,12 +356,13 @@
             color="neutral"
             variant="outline"
             icon="i-lucide-file-down"
+            class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailInvoice.id}:original`"
             @click="handleDownload(detailInvoice.id, 'original')"
           >
             {{ t('invoice.actions.downloadOriginal') }}
           </UButton>
-          <UButton color="neutral" variant="outline" @click="detailInvoice = null">{{ t('common.close') }}</UButton>
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="detailInvoice = null">{{ t('common.close') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -365,9 +371,9 @@
     <BaseDialog :show="!!cancelTargetId" :title="t('payment.orders.cancel')" width="narrow" @close="cancelTargetId = null">
       <p class="text-sm text-muted">{{ t('payment.confirmCancel') }}</p>
       <template #footer>
-        <div class="flex justify-end gap-3">
-          <UButton color="neutral" variant="outline" @click="cancelTargetId = null">{{ t('common.cancel') }}</UButton>
-          <UButton color="error" :loading="actionLoading" :disabled="actionLoading" @click="confirmCancel">{{ actionLoading ? t('common.processing') : t('payment.orders.cancel') }}</UButton>
+        <div class="flex flex-wrap justify-end gap-3">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="cancelTargetId = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="error" class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading" @click="confirmCancel">{{ actionLoading ? t('common.processing') : t('payment.orders.cancel') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -386,13 +392,13 @@
           </div>
         </div>
         <UFormField :label="t('payment.refundReason')">
-          <UTextarea v-model="refundReason" :rows="3" class="w-full" :placeholder="t('payment.refundReasonPlaceholder')" />
+          <UTextarea v-model="refundReason" :rows="3" class="w-full" :ui="{ base: 'rounded-xl' }" :placeholder="t('payment.refundReasonPlaceholder')" />
         </UFormField>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-3">
-          <UButton color="neutral" variant="outline" @click="refundTarget = null">{{ t('common.cancel') }}</UButton>
-          <UButton :loading="actionLoading" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</UButton>
+        <div class="flex flex-wrap justify-end gap-3">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="refundTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -831,54 +837,9 @@ onMounted(() => {
   gap: 12px;
   padding: 10px 12px;
   border: 1px solid var(--orders-line);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--orders-surface);
   box-shadow: var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05));
-}
-
-.signal-order-action {
-  display: inline-flex;
-  min-height: 32px;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border: 1px solid var(--orders-line);
-  border-radius: 6px;
-  color: var(--orders-accent);
-  background: transparent;
-  font-size: 12px;
-  font-weight: 600;
-  transition:
-    transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)),
-    border-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.signal-order-action:focus-visible {
-  outline: 2px solid var(--orders-accent);
-  outline-offset: 2px;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .signal-order-action:hover {
-    border-color: var(--orders-accent);
-    background: var(--orders-accent-soft);
-  }
-}
-
-.signal-order-action--warning {
-  color: var(--orders-amber);
-}
-
-.signal-order-action--warning:focus-visible {
-  outline-color: var(--orders-amber);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .signal-order-action--warning:hover {
-    border-color: var(--orders-amber);
-    background: color-mix(in srgb, var(--orders-amber) 10%, transparent);
-  }
 }
 
 .signal-orders :deep(.payment-order-table) {
@@ -924,11 +885,6 @@ onMounted(() => {
     min-height: 44px;
   }
 
-  .signal-order-action {
-    min-height: 44px;
-    padding-inline: 12px;
-  }
-
   .signal-orders :deep(.payment-order-table) {
     overflow: visible;
     border: 0;
@@ -945,12 +901,6 @@ onMounted(() => {
   .signal-orders-toolbar > div,
   .signal-orders-toolbar :deep(.select-trigger) {
     width: 100%;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .signal-order-action {
-    transition: none;
   }
 }
 </style>

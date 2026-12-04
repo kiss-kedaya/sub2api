@@ -7,7 +7,7 @@
           <Select
             v-model="statusFilter"
             :options="statusFilterOptions"
-            class="w-44"
+            class="w-full sm:w-44"
             @change="handlePageChange(1)"
           />
           <UInput
@@ -46,10 +46,24 @@
 
       <!-- Table -->
       <div class="card overflow-hidden">
-        <DataTable :columns="columns" :data="items" :loading="loading" :sticky-actions-column="true">
+        <DataTable :columns="columns" :data="items" :loading="loading" :sticky-actions-column="false">
           <template #cell-invoice_no="{ row }">
-            <div class="max-w-[165px] space-y-0.5">
-              <div class="truncate font-mono text-xs font-semibold text-highlighted" :title="row.invoice_no">{{ row.invoice_no }}</div>
+            <div class="flex min-w-0 max-w-[200px] flex-col items-start gap-1 overflow-hidden">
+              <OpsCopyableId
+                :value="row.invoice_no"
+                :copied-message="t('invoice.messages.copySuccess')"
+                :title-prefix="t('invoice.detail.invoiceNo')"
+                variant="cell"
+              />
+              <OpsCopyableId
+                v-if="row.upstream_invoice_id"
+                :value="row.upstream_invoice_id"
+                :copied-message="t('invoice.messages.copySuccess')"
+                :title-prefix="t('invoice.detail.upstreamInvoiceId')"
+                prefix-badge="UP"
+                tone="upstream"
+                variant="cell"
+              />
               <div class="text-xs text-muted">{{ t('invoice.table.mergedOrdersCount', { count: row.order_count }) }}</div>
             </div>
           </template>
@@ -198,9 +212,9 @@
         </div>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="outline" :disabled="actionLoading" @click="approveTarget = null">{{ t('common.cancel') }}</UButton>
-          <UButton color="primary" icon="i-lucide-send" :loading="actionLoading" @click="confirmApprove">
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" :disabled="actionLoading" @click="approveTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="primary" icon="i-lucide-send" class="h-10 rounded-xl px-4" :loading="actionLoading" @click="confirmApprove">
             {{ t('invoice.admin.approveSubmitBtn') }}
           </UButton>
         </div>
@@ -214,13 +228,13 @@
           {{ t('invoice.admin.rejectConfirmDesc', { fee: formatBalance(rejectTarget.fee_balance_amount) }) }}
         </p>
         <UFormField :label="t('invoice.detail.rejectReason')" required>
-          <UTextarea v-model="reasonInput" :rows="3" class="w-full" :placeholder="t('invoice.admin.rejectReasonPlaceholder')" />
+          <UTextarea v-model="reasonInput" :rows="3" :maxlength="500" class="w-full" :ui="{ base: 'rounded-xl' }" :placeholder="t('invoice.admin.rejectReasonPlaceholder')" />
         </UFormField>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="outline" :disabled="actionLoading" @click="rejectTarget = null">{{ t('common.cancel') }}</UButton>
-          <UButton color="error" :loading="actionLoading" :disabled="actionLoading || !reasonInput.trim()" @click="confirmReject">
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" :disabled="actionLoading" @click="rejectTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="error" class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading || !reasonInput.trim()" @click="confirmReject">
             {{ t('invoice.admin.rejectConfirmBtn') }}
           </UButton>
         </div>
@@ -234,13 +248,13 @@
           {{ t('invoice.admin.cancelConfirmDesc', { fee: formatBalance(cancelTarget.fee_balance_amount) }) }}
         </p>
         <UFormField :label="t('invoice.admin.cancelReason')">
-          <UInput v-model="reasonInput" class="w-full" :placeholder="t('invoice.admin.cancelReasonPlaceholder')" />
+          <UInput v-model="reasonInput" :maxlength="500" class="w-full" :ui="{ base: 'h-10 rounded-xl' }" :placeholder="t('invoice.admin.cancelReasonPlaceholder')" />
         </UFormField>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="outline" :disabled="actionLoading" @click="cancelTarget = null">{{ t('common.cancel') }}</UButton>
-          <UButton color="warning" :loading="actionLoading" @click="confirmCancel">
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" :disabled="actionLoading" @click="cancelTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="warning" class="h-10 rounded-xl px-4" :loading="actionLoading" @click="confirmCancel">
             {{ t('invoice.admin.cancelConfirmBtn') }}
           </UButton>
         </div>
@@ -250,45 +264,57 @@
     <!-- Detail Dialog -->
     <BaseDialog :show="!!detailTarget" :title="t('invoice.detail.title')" width="wide" @close="closeDetail">
       <div v-if="detailTarget" class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/60 p-4">
-          <div>
+        <div class="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-default bg-elevated/60 p-4">
+          <div class="min-w-0 flex-1 space-y-1.5">
             <div class="text-xs text-muted">{{ t('invoice.detail.invoiceNo') }}</div>
-            <div class="mt-0.5 font-mono text-sm font-semibold text-highlighted">{{ detailTarget.invoice_no }}</div>
-            <div v-if="detailTarget.upstream_invoice_id" class="mt-0.5 font-mono text-xs text-muted">
-              Upstream ID: {{ detailTarget.upstream_invoice_id }}
+            <OpsCopyableId
+              :value="detailTarget.invoice_no"
+              :copied-message="t('invoice.messages.copySuccess')"
+              :title-prefix="t('invoice.detail.invoiceNo')"
+              variant="inline"
+            />
+            <div v-if="detailTarget.upstream_invoice_id" class="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span class="text-xs text-muted">{{ t('invoice.detail.upstreamInvoiceId') }}:</span>
+              <OpsCopyableId
+                :value="detailTarget.upstream_invoice_id"
+                :copied-message="t('invoice.messages.copySuccess')"
+                :title-prefix="t('invoice.detail.upstreamInvoiceId')"
+                tone="upstream"
+                variant="inline"
+              />
             </div>
           </div>
           <InvoiceStatusBadge :status="detailTarget.status" :red-flush-status="detailTarget.red_flush_status" />
         </div>
 
         <div class="grid grid-cols-1 gap-3 rounded-xl border border-default p-4 text-sm sm:grid-cols-2">
-          <div>
+          <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('payment.admin.colUser') }}</span>
-            <div class="mt-0.5 font-medium text-highlighted">{{ detailTarget.user_email }} (#{{ detailTarget.user_id }})</div>
+            <div class="mt-0.5 wrap-anywhere font-medium text-highlighted">{{ detailTarget.user_email }} (#{{ detailTarget.user_id }})</div>
           </div>
-          <div>
+          <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.fields.buyerName') }}</span>
-            <div class="mt-0.5 font-medium text-highlighted">{{ detailTarget.buyer_name }}</div>
+            <div class="mt-0.5 wrap-anywhere font-medium text-highlighted">{{ detailTarget.buyer_name }}</div>
           </div>
-          <div>
+          <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.fields.buyerTaxId') }}</span>
-            <div class="mt-0.5 font-mono text-default">{{ detailTarget.buyer_tax_id || '—' }}</div>
+            <div class="mt-0.5 wrap-anywhere font-mono text-default">{{ detailTarget.buyer_tax_id || '—' }}</div>
           </div>
-          <div>
+          <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.detail.categoryAndRate') }}</span>
             <div class="mt-0.5 text-default">
               {{ t(`invoice.categories.${detailTarget.category}`) }} · {{ t(`invoice.sellers.${detailTarget.seller}`) }} · {{ detailTarget.tax_rate === 'EXEMPT' ? t('invoice.taxRates.exempt') : detailTarget.tax_rate }}
             </div>
           </div>
-          <div>
+          <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.fields.itemName') }}</span>
-            <div class="mt-0.5 text-default">{{ detailTarget.item_name }}</div>
+            <div class="mt-0.5 wrap-anywhere text-default">{{ detailTarget.item_name }}</div>
           </div>
-          <div>
+          <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
             <div class="mt-0.5 font-semibold tabular-nums text-highlighted">¥{{ Number(detailTarget.invoice_amount_cny || 0).toFixed(2) }}</div>
           </div>
-          <div class="sm:col-span-2">
+          <div class="min-w-0 sm:col-span-2">
             <span class="text-xs text-muted">{{ t('invoice.admin.feeBreakdown') }}</span>
             <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-default">
               <span>{{ t('invoice.admin.rateDetail', { up: detailTarget.upstream_fee_rate, sur: detailTarget.surcharge_fee_rate, total: detailTarget.user_fee_rate }) }}</span>
@@ -300,10 +326,10 @@
           </div>
         </div>
 
-        <div v-if="detailTarget.last_error" class="rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error">
+        <div v-if="detailTarget.last_error" class="wrap-anywhere rounded-xl border border-error/30 bg-error/10 p-3 text-xs text-error">
           <strong>{{ t('invoice.admin.lastError') }}:</strong> {{ detailTarget.last_error }}
         </div>
-        <div v-if="detailTarget.reject_reason || detailTarget.fee_refund_reason" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs text-default">
+        <div v-if="detailTarget.reject_reason || detailTarget.fee_refund_reason" class="wrap-anywhere rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs text-default">
           <div v-if="detailTarget.reject_reason"><strong>{{ t('invoice.detail.rejectReason') }}:</strong> {{ detailTarget.reject_reason }}</div>
           <div v-if="detailTarget.fee_refund_reason" class="mt-1"><strong>{{ t('invoice.detail.refundReason') }}:</strong> {{ detailTarget.fee_refund_reason }}</div>
         </div>
@@ -314,15 +340,15 @@
             <div
               v-for="ord in detailTarget.orders"
               :key="ord.id"
-              class="flex items-center justify-between gap-3 px-3.5 py-2 text-xs tabular-nums"
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs tabular-nums"
             >
-              <div class="min-w-0">
+              <div class="min-w-0 flex-1">
                 <span class="font-mono font-medium text-highlighted">#{{ ord.payment_order_id }}</span>
-                <span v-if="ord.order_out_trade_no" class="ml-2 font-mono text-muted">{{ ord.order_out_trade_no }}</span>
+                <span v-if="ord.order_out_trade_no" class="ml-2 break-all font-mono text-muted">{{ ord.order_out_trade_no }}</span>
               </div>
-              <div class="text-right">
+              <div class="shrink-0 text-right">
                 <span class="font-medium text-highlighted">¥{{ Number(ord.order_pay_amount_cny || 0).toFixed(2) }}</span>
-                <span class="ml-2 text-muted">(${{ Number(ord.order_credited_amount || 0).toFixed(2) }})</span>
+                <span class="ml-1.5 text-muted">(${{ Number(ord.order_credited_amount || 0).toFixed(2) }})</span>
               </div>
             </div>
           </div>
@@ -334,6 +360,7 @@
             v-if="detailTarget && canDownload(detailTarget)"
             color="primary"
             icon="i-lucide-download"
+            class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailTarget.id}:pdf`"
             @click="handleDownload(detailTarget.id, 'pdf')"
           >
@@ -344,12 +371,13 @@
             color="neutral"
             variant="outline"
             icon="i-lucide-file-down"
+            class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailTarget.id}:original`"
             @click="handleDownload(detailTarget.id, 'original')"
           >
             {{ t('invoice.actions.downloadOriginal') }}
           </UButton>
-          <UButton color="neutral" variant="outline" @click="closeDetail">{{ t('common.close') }}</UButton>
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="closeDetail">{{ t('common.close') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -370,6 +398,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
+import OpsCopyableId from '@/views/admin/ops/components/OpsCopyableId.vue'
 
 const { t } = useI18n()
 const appStore = useAppStore()

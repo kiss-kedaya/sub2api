@@ -8047,6 +8047,7 @@ type SettingsForm = Omit<
   invoice_enabled: boolean;
   invoice_api_base_url: string;
   invoice_api_key: string;
+  invoice_clear_api_key: boolean;
   invoice_api_key_configured: boolean;
   invoice_fee_surcharge_percent: number;
   invoice_cny_to_balance_rate: number;
@@ -8175,6 +8176,7 @@ const form = reactive<SettingsForm>({
   invoice_enabled: false,
   invoice_api_base_url: "",
   invoice_api_key: "",
+  invoice_clear_api_key: false,
   invoice_api_key_configured: false,
   invoice_fee_surcharge_percent: 1,
   invoice_cny_to_balance_rate: 0,
@@ -9611,6 +9613,7 @@ async function loadSettings() {
     );
     form.oidc_connect_client_secret = "";
     form.invoice_api_key = "";
+    form.invoice_clear_api_key = false;
 
     // Load OpenAI fast/flex policy rules from bulk settings.
     // 仅当 payload 真的包含该字段时填充并标记为已加载；否则保持表单空值，
@@ -10000,7 +10003,9 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       invoice_api_base_url: form.invoice_api_base_url.trim(),
       ...(form.invoice_api_key.trim()
         ? { invoice_api_key: form.invoice_api_key.trim() }
-        : {}),
+        : form.invoice_clear_api_key
+          ? { invoice_clear_api_key: true }
+          : {}),
       invoice_fee_surcharge_percent:
         Number(form.invoice_fee_surcharge_percent) || 0,
       invoice_cny_to_balance_rate:
@@ -10339,6 +10344,8 @@ async function saveSettings() {
     );
     form.oidc_connect_client_secret = "";
     form.invoice_api_key = "";
+    form.invoice_clear_api_key = false;
+    form.invoice_api_key_configured = Boolean(updated.invoice_api_key_configured);
     // Refresh OpenAI fast/flex policy from server response
     if (
       updated.openai_fast_policy_settings &&
@@ -11058,6 +11065,7 @@ const invoiceFormModel = computed<InvoiceSettingsFormModel>({
     invoice_enabled: Boolean(form.invoice_enabled),
     invoice_api_base_url: String(form.invoice_api_base_url || ""),
     invoice_api_key: String(form.invoice_api_key || ""),
+    invoice_clear_api_key: Boolean(form.invoice_clear_api_key),
     invoice_fee_surcharge_percent: Number(form.invoice_fee_surcharge_percent ?? 1),
     invoice_cny_to_balance_rate: Number(form.invoice_cny_to_balance_rate ?? 0),
     invoice_default_item: String(form.invoice_default_item || "技术服务费"),
@@ -11067,6 +11075,7 @@ const invoiceFormModel = computed<InvoiceSettingsFormModel>({
     form.invoice_enabled = next.invoice_enabled;
     form.invoice_api_base_url = next.invoice_api_base_url;
     form.invoice_api_key = next.invoice_api_key;
+    form.invoice_clear_api_key = next.invoice_clear_api_key;
     form.invoice_fee_surcharge_percent = next.invoice_fee_surcharge_percent;
     form.invoice_cny_to_balance_rate = next.invoice_cny_to_balance_rate;
     form.invoice_default_item = next.invoice_default_item;

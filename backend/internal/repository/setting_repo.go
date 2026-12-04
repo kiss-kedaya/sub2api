@@ -46,7 +46,10 @@ type settingRepository struct {
 	loadSingle singleflight.Group
 }
 
-var _ service.AtomicSettingRepository = (*settingRepository)(nil)
+var (
+	_ service.AtomicSettingRepository = (*settingRepository)(nil)
+	_ service.SettingCacheInvalidator = (*settingRepository)(nil)
+)
 
 func NewSettingRepository(client *ent.Client) service.SettingRepository {
 	return &settingRepository{
@@ -105,6 +108,22 @@ func (r *settingRepository) invalidateAllCache() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.version++
+	r.allCache = nil
+}
+
+// InvalidateKeys invalidates the cached entries for the specified keys and clears
+// the GetAll cache while bumping the cache version so concurrent singleflight reads
+// cannot repopulate stale values after an out-of-band transactional write.
+func (r *settingRepository) InvalidateKeys(keys ...string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.version++
+	for _, key := range keys {
+		delete(r.keyCache, key)
+	}
 	r.allCache = nil
 }
 

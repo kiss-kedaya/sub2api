@@ -2,10 +2,10 @@
   <div class="payment-order-table card overflow-hidden">
     <DataTable :columns="columns" :data="orders" :loading="loading">
       <template v-if="selectable" #header-select>
-        <label class="inline-flex cursor-pointer items-center justify-center">
+        <label class="inline-flex min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 cursor-pointer items-center justify-center">
           <input
             type="checkbox"
-            class="invoice-order-checkbox"
+            class="invoice-order-checkbox border-gray-300 dark:border-dark-500 accent-primary-600 dark:accent-primary-500"
             :checked="allSelectableChecked"
             :indeterminate="someSelectableChecked && !allSelectableChecked"
             :disabled="selectableOrders.length === 0"
@@ -20,7 +20,7 @@
             {{ canSelect(row) ? t('invoice.mobileSelectLabel') : t('invoice.mobileIneligibleLabel') }}
           </span>
           <label
-            class="inline-flex items-center justify-center"
+            class="inline-flex min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 items-center justify-center"
             :class="[
               canSelect(row) ? 'cursor-pointer' : 'cursor-not-allowed opacity-45',
               !canSelect(row) ? 'hidden sm:inline-flex' : '',
@@ -28,7 +28,7 @@
           >
             <input
               type="checkbox"
-              class="invoice-order-checkbox"
+              class="invoice-order-checkbox border-gray-300 dark:border-dark-500 accent-primary-600 dark:accent-primary-500"
               :checked="selectedSet.has(row.id)"
               :disabled="!canSelect(row)"
               :aria-label="t('invoice.selectOrderAria', { id: row.id })"
@@ -172,9 +172,9 @@ const columns = computed((): Column[] => {
   height: 16px;
   width: 16px;
   border-radius: 4px;
-  border: 1.5px solid var(--ui-border-accented, #9ca3af);
+  border-width: 1.5px;
+  border-style: solid;
   background: var(--ui-bg);
-  accent-color: var(--ui-primary, #155dfc);
   cursor: inherit;
 }
 </style>
