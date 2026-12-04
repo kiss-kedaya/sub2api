@@ -107,6 +107,10 @@ func (h *PaymentHandler) ApproveInvoice(c *gin.Context) {
 	response.Success(c, item)
 }
 
+const maxAdminInvoiceReasonBodyBytes int64 = 1 << 20
+
+var errInvoiceReasonBodyTooLarge = errors.New("request body too large")
+
 type adminInvoiceReasonBody struct {
 	Reason string `json:"reason"`
 }
@@ -116,9 +120,12 @@ func bindOptionalInvoiceReasonBody(c *gin.Context) (adminInvoiceReasonBody, erro
 	if c == nil || c.Request == nil || c.Request.Body == nil {
 		return body, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxAdminInvoiceReasonBodyBytes+1))
 	if err != nil {
 		return body, err
+	}
+	if int64(len(raw)) > maxAdminInvoiceReasonBodyBytes {
+		return body, errInvoiceReasonBodyTooLarge
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return body, nil
@@ -153,6 +160,10 @@ func (h *PaymentHandler) RejectInvoice(c *gin.Context) {
 	}
 	body, err := bindOptionalInvoiceReasonBody(c)
 	if err != nil {
+		if errors.Is(err, errInvoiceReasonBodyTooLarge) {
+			response.Error(c, http.StatusRequestEntityTooLarge, "Request body too large")
+			return
+		}
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
@@ -203,6 +214,10 @@ func (h *PaymentHandler) CancelInvoice(c *gin.Context) {
 	}
 	body, err := bindOptionalInvoiceReasonBody(c)
 	if err != nil {
+		if errors.Is(err, errInvoiceReasonBodyTooLarge) {
+			response.Error(c, http.StatusRequestEntityTooLarge, "Request body too large")
+			return
+		}
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}

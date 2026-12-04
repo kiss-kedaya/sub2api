@@ -185,7 +185,7 @@
 
             <div
               v-if="!preview.sufficient_balance"
-              class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
+              class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error"
             >
               <span>{{ t('invoice.applyModal.insufficientBalanceHint') }}</span>
               <UButton size="xs" color="primary" variant="soft" class="dark:bg-blue-500/15 dark:text-blue-300" @click="goRecharge">
@@ -203,12 +203,13 @@
 
     <template #footer>
       <div class="flex flex-wrap items-center justify-end gap-3">
-        <UButton color="neutral" variant="outline" :disabled="submitting" @click="handleClose">
+        <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" :disabled="submitting" @click="handleClose">
           {{ t('common.cancel') }}
         </UButton>
         <UButton
           color="primary"
           icon="i-lucide-file-check-2"
+          class="h-10 rounded-xl px-4"
           :loading="submitting"
           :disabled="!canSubmit"
           @click="handleSubmit"

@@ -110,6 +110,7 @@ export default {
   messages: {
     submitSuccess: 'Invoice request submitted for administrator review',
     syncSuccess: 'Invoice status synced',
+    copySuccess: 'Copied to clipboard',
   },
   admin: {
     searchPlaceholder: 'Search request no / buyer / email...',
@@ -158,5 +159,9 @@ export default {
     INVOICE_UPSTREAM_UNCERTAIN: 'Upstream response timed out or is uncertain; sync status before retrying',
     INVOICE_CONFIG_INCOMPLETE: 'Configure upstream API Base URL and API Key before enabling invoicing',
     INVOICE_ACTIVE_UPSTREAM_REQUESTS: 'Cannot change upstream URL or API key while upstream invoice requests are in progress or unresolved',
+    INVOICE_KEY_ACCOUNT_MISMATCH: 'The new API key cannot access active upstream invoice records; verify it belongs to the same merchant account',
+    INVOICE_NOT_SUBMITTED: 'This invoice request has not been approved and submitted upstream',
+    INVOICE_WEBHOOK_PERSIST_FAILED: 'Upstream webhook updated, but persisting the signing secret failed; please register or rotate the webhook again',
+    INVOICE_REQUEST_BODY_TOO_LARGE: 'Request body is too large; please shorten the note or reason and try again',
   },
 }

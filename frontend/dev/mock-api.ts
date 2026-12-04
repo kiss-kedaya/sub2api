@@ -217,13 +217,6 @@ export function createMockApi(now = new Date()) {
     customUsageConfigs.set(account.id, config)
     customUsageCache.set(account.id, previewUsageResult(config))
   })
-  const adminSettings = () => ({
-    ...settings, ops_monitoring_enabled: false, ops_realtime_monitoring_enabled: false,
-    ops_query_mode_default: 'auto', custom_menu_items: [],
-    payment_recharge_center_enabled: data.checkoutInfo.recharge_center_enabled === true,
-    payment_enabled_types: data.paymentConfig.enabled_payment_types,
-    ...demoInvoiceConfig,
-  })
   const demoInvoiceConfig = {
     invoice_enabled: true,
     invoice_api_base_url: 'https://invoice.example.com',
@@ -235,6 +228,13 @@ export function createMockApi(now = new Date()) {
     invoice_webhook_url: 'https://preview.example.com/api/v1/payment/webhook/invoice',
     invoice_webhook_secret_configured: true,
   }
+  const adminSettings = () => ({
+    ...settings, ops_monitoring_enabled: true, ops_realtime_monitoring_enabled: false,
+    ops_query_mode_default: 'auto', custom_menu_items: [],
+    payment_recharge_center_enabled: data.checkoutInfo.recharge_center_enabled === true,
+    payment_enabled_types: data.paymentConfig.enabled_payment_types,
+    ...demoInvoiceConfig,
+  })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
   const demoInvoiceTaxRates: Record<string, string[]> = {
     default_normal: ['EXEMPT', '6%', '13%'],
@@ -1079,6 +1079,43 @@ export function createMockApi(now = new Date()) {
     exportSubsiteUsageCsv(query: URLSearchParams) {
       return subsiteMock.exportUsageCsv(query)
     },
+    downloadInvoice(id: number, admin = false, _format = 'pdf') {
+      const found = demoInvoices.find(
+        item => Number(item.id) === id && (admin || Number(item.user_id) === data.user.id),
+      )
+      if (!found) {
+        throw new PreviewError(404, '本地演示发票记录不存在')
+      }
+      if (found.status !== 'COMPLETED' || !found.downloadable || found.red_flush_status === 'COMPLETED') {
+        throw new PreviewError(409, '当前发票尚未生成可下载文件', 'INVOICE_NOT_DOWNLOADABLE')
+      }
+      const safeNo = String(found.invoice_no || id).replace(/[()\\]/g, '')
+      const stream = `BT\n/F1 14 Tf\n50 750 Td\n(Demo Invoice #${id} - ${safeNo}) Tj\nET\n`
+      const objects = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+        `4 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}endstream\nendobj\n`,
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+      ]
+      let pdf = '%PDF-1.4\n'
+      const offsets: number[] = []
+      for (const obj of objects) {
+        offsets.push(Buffer.byteLength(pdf, 'utf8'))
+        pdf += obj
+      }
+      const xrefStart = Buffer.byteLength(pdf, 'utf8')
+      pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+      for (const offset of offsets) {
+        pdf += `${String(offset).padStart(10, '0')} 00000 n \n`
+      }
+      pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`
+      return {
+        contentType: 'application/pdf',
+        filename: `invoice-${id}.pdf`,
+        data: Buffer.from(pdf, 'utf8'),
+      }
+    },
     assertCanUploadTicketAttachment(admin = false) {
       if (admin || data.user.role === 'admin') return
       const currentBalance = Number(data.user.balance || 0)
@@ -1187,6 +1224,10 @@ export function createMockApi(now = new Date()) {
           // A cache miss is metadata only; this path never performs a query.
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
+      }
+      if (method === 'GET' && path === '/api/v1/user/bonus-wallet') {
+        const bonusSummary = subsiteMock.handle('GET', '/api/v1/user/subsite-bonus', query, body, headers)
+        if (bonusSummary !== undefined) return bonusSummary
       }
       const subsiteResult = subsiteMock.handle(method, path, query, body, headers)
       if (subsiteResult !== undefined) return subsiteResult
@@ -1369,15 +1410,16 @@ export function createMockApi(now = new Date()) {
           return page(copy(filtered), query)
         }
         if (path === '/api/v1/admin/payment/invoices/upstream/status') {
+          const configured = Boolean(demoInvoiceConfig.invoice_api_base_url.trim() && demoInvoiceConfig.invoice_api_key_configured)
           return {
-            configured: true,
-            connected: true,
-            balance: '1280.50',
+            configured,
+            connected: configured,
+            balance: configured ? '1280.50' : '',
             currency: 'CNY',
-            processing_days: '2-3 个工作日',
+            processing_days: configured ? '2-3 个工作日' : '',
             rates: demoInvoiceRates,
             webhook_url: demoInvoiceConfig.invoice_webhook_url,
-            webhook_enabled: true,
+            webhook_enabled: demoInvoiceConfig.invoice_webhook_secret_configured,
           }
         }
         const adminInvDetail = path.match(/^\/api\/v1\/admin\/payment\/invoices\/(\d+)$/)
@@ -2450,6 +2492,202 @@ export function createMockApi(now = new Date()) {
             is_business_limited: false,
           },
         ]
+        if (path === '/api/v1/admin/ops/settings/metric-thresholds') {
+          return {
+            sla_percent_min: 99,
+            ttft_p99_ms_max: 2500,
+            request_error_rate_percent_max: 5,
+            upstream_error_rate_percent_max: 5,
+          }
+        }
+        if (path === '/api/v1/admin/ops/advanced-settings') {
+          return {
+            data_retention: {
+              cleanup_enabled: true,
+              cleanup_schedule: '0 3 * * *',
+              error_log_retention_days: 30,
+              minute_metrics_retention_days: 7,
+              hourly_metrics_retention_days: 30,
+            },
+            aggregation: { aggregation_enabled: true },
+            openai_account_quota_auto_pause: { default_threshold_5h: 0, default_threshold_7d: 0 },
+            ignore_count_tokens_errors: false,
+            ignore_context_canceled: false,
+            ignore_no_available_accounts: false,
+            ignore_invalid_api_key_errors: false,
+            ignore_insufficient_balance_errors: false,
+            display_openai_token_stats: false,
+            display_alert_events: true,
+            auto_refresh_enabled: false,
+            auto_refresh_interval_seconds: 30,
+          }
+        }
+        if (path.startsWith('/api/v1/admin/ops/dashboard/')) {
+          const endIso = now.toISOString()
+          const startIso = new Date(now.getTime() - 3600_000).toISOString()
+          const overview = {
+            start_time: startIso,
+            end_time: endIso,
+            platform: query.get('platform') || '',
+            group_id: query.get('group_id') ? Number(query.get('group_id')) : null,
+            health_score: 99.2,
+            system_metrics: {
+              id: 1,
+              created_at: endIso,
+              window_minutes: 5,
+              cpu_usage_percent: 18.4,
+              memory_used_mb: 640,
+              memory_total_mb: 4096,
+              memory_usage_percent: 15.6,
+              db_ok: true,
+              redis_ok: true,
+              db_max_open_conns: 50,
+              redis_pool_size: 64,
+              redis_conn_total: 12,
+              redis_conn_idle: 10,
+              db_conn_active: 3,
+              db_conn_idle: 8,
+              db_conn_waiting: 0,
+              goroutine_count: 142,
+              concurrency_queue_depth: 0,
+              account_switch_count: 2,
+            },
+            job_heartbeats: [],
+            success_count: 1420,
+            error_count_total: 3,
+            business_limited_count: 1,
+            error_count_sla: 2,
+            request_count_total: 1423,
+            request_count_sla: 1422,
+            token_consumed: 284600,
+            sla: 99.86,
+            error_rate: 0.21,
+            upstream_error_rate: 0.14,
+            upstream_error_count_excl_429_529: 2,
+            upstream_429_count: 1,
+            upstream_529_count: 0,
+            qps: { current: 1.8, peak: 4.2, avg: 1.5 },
+            tps: { current: 820, peak: 1940, avg: 680 },
+            duration: { p50_ms: 420, p90_ms: 980, p95_ms: 1240, p99_ms: 1850, avg_ms: 510, max_ms: 2300 },
+            ttft: { p50_ms: 210, p90_ms: 480, p95_ms: 620, p99_ms: 910, avg_ms: 260, max_ms: 1120 },
+          }
+          const throughputTrend = {
+            bucket: '15m',
+            points: [
+              { bucket_start: new Date(now.getTime() - 45 * 60_000).toISOString(), request_count: 340, token_consumed: 68000, switch_count: 0, qps: 1.4, tps: 620 },
+              { bucket_start: new Date(now.getTime() - 30 * 60_000).toISOString(), request_count: 375, token_consumed: 75400, switch_count: 1, qps: 1.6, tps: 710 },
+              { bucket_start: new Date(now.getTime() - 15 * 60_000).toISOString(), request_count: 360, token_consumed: 71200, switch_count: 1, qps: 1.7, tps: 760 },
+              { bucket_start: endIso, request_count: 348, token_consumed: 70000, switch_count: 0, qps: 1.8, tps: 820 },
+            ],
+            by_platform: [
+              { platform: 'anthropic', request_count: 820, token_consumed: 164000 },
+              { platform: 'openai', request_count: 450, token_consumed: 91600 },
+              { platform: 'gemini', request_count: 153, token_consumed: 29000 },
+            ],
+            top_groups: [
+              { group_id: 1, group_name: 'Claude 混合号池', request_count: 820, token_consumed: 164000 },
+              { group_id: 2, group_name: 'OpenAI 演示分组', request_count: 450, token_consumed: 91600 },
+            ],
+          }
+          const errorTrend = {
+            bucket: '15m',
+            points: [
+              { bucket_start: new Date(now.getTime() - 45 * 60_000).toISOString(), error_count_total: 1, business_limited_count: 0, error_count_sla: 1, upstream_error_count_excl_429_529: 1, upstream_429_count: 0, upstream_529_count: 0 },
+              { bucket_start: new Date(now.getTime() - 30 * 60_000).toISOString(), error_count_total: 1, business_limited_count: 1, error_count_sla: 0, upstream_error_count_excl_429_529: 0, upstream_429_count: 1, upstream_529_count: 0 },
+              { bucket_start: new Date(now.getTime() - 15 * 60_000).toISOString(), error_count_total: 0, business_limited_count: 0, error_count_sla: 0, upstream_error_count_excl_429_529: 0, upstream_429_count: 0, upstream_529_count: 0 },
+              { bucket_start: endIso, error_count_total: 1, business_limited_count: 0, error_count_sla: 1, upstream_error_count_excl_429_529: 1, upstream_429_count: 0, upstream_529_count: 0 },
+            ],
+          }
+          if (path === '/api/v1/admin/ops/dashboard/overview') return overview
+          if (path === '/api/v1/admin/ops/dashboard/throughput-trend') return throughputTrend
+          if (path === '/api/v1/admin/ops/dashboard/error-trend') return errorTrend
+          if (path === '/api/v1/admin/ops/dashboard/snapshot-v2') {
+            return { generated_at: endIso, overview, throughput_trend: throughputTrend, error_trend: errorTrend }
+          }
+          if (path === '/api/v1/admin/ops/dashboard/latency-histogram') {
+            return {
+              start_time: startIso,
+              end_time: endIso,
+              platform: query.get('platform') || '',
+              group_id: query.get('group_id') ? Number(query.get('group_id')) : null,
+              total_requests: 1423,
+              buckets: [
+                { range: '0-200ms', count: 310 },
+                { range: '200-500ms', count: 680 },
+                { range: '500-1000ms', count: 320 },
+                { range: '1000-2000ms', count: 95 },
+                { range: '2000ms+', count: 18 },
+              ],
+            }
+          }
+          if (path === '/api/v1/admin/ops/dashboard/error-distribution') {
+            return {
+              total: 3,
+              items: [
+                { status_code: 502, total: 2, sla: 2, business_limited: 0 },
+                { status_code: 429, total: 1, sla: 0, business_limited: 1 },
+              ],
+            }
+          }
+          if (path === '/api/v1/admin/ops/dashboard/openai-token-stats') {
+            return { time_range: '1h', start_time: startIso, end_time: endIso, items: [], total: 0, page: 1, page_size: 10 }
+          }
+        }
+        if (path === '/api/v1/admin/ops/concurrency') {
+          return { enabled: true, platform: {}, group: {}, account: {}, timestamp: now.toISOString() }
+        }
+        if (path === '/api/v1/admin/ops/user-concurrency') {
+          return { enabled: true, user: {}, timestamp: now.toISOString() }
+        }
+        if (path === '/api/v1/admin/ops/account-availability') {
+          return { enabled: true, platform: {}, group: {}, account: {}, timestamp: now.toISOString() }
+        }
+        if (path === '/api/v1/admin/ops/realtime-traffic') {
+          return { enabled: false, summary: null, timestamp: now.toISOString() }
+        }
+        if (path === '/api/v1/admin/ops/alert-events') return []
+        if (path === '/api/v1/admin/ops/alert-rules') return []
+        if (path === '/api/v1/admin/ops/system-logs') return page([], query)
+        if (path === '/api/v1/admin/ops/system-logs/health') {
+          return { queue_depth: 0, queue_capacity: 1024, dropped_count: 0, write_failed_count: 0, written_count: 128, avg_write_delay_ms: 1.2 }
+        }
+        if (path === '/api/v1/admin/ops/runtime/logging') {
+          return { level: 'info', persist_access_logs: false, enable_sampling: false, sampling_initial: 100, sampling_thereafter: 100, caller: false, stacktrace_level: 'error', retention_days: 7 }
+        }
+        if (path === '/api/v1/admin/ops/runtime/alert') {
+          return { evaluation_interval_seconds: 60, distributed_lock: { enabled: true, key: 'ops:alert:lock', ttl_seconds: 30 }, silencing: { enabled: false, global_until_rfc3339: '', global_reason: '', entries: [] }, thresholds: { sla_percent_min: 99 } }
+        }
+        if (path === '/api/v1/admin/ops/email-notification/config') {
+          return {
+            alert: { enabled: false, recipients: [], min_severity: 'critical', rate_limit_per_hour: 10, batching_window_seconds: 60, include_resolved_alerts: false },
+            report: { enabled: false, recipients: [], daily_summary_enabled: false, daily_summary_schedule: '0 9 * * *', weekly_summary_enabled: false, weekly_summary_schedule: '0 9 * * 1', error_digest_enabled: false, error_digest_schedule: '0 * * * *', error_digest_min_count: 5, account_health_enabled: false, account_health_schedule: '0 9 * * *', account_health_error_rate_threshold: 5 },
+          }
+        }
+        if (path === '/api/v1/admin/ops/requests') {
+          const allErrors = buildDemoOpsErrors()
+          return page(
+            allErrors.map((row) => ({
+              kind: 'error' as const,
+              created_at: row.created_at,
+              request_id: row.request_id,
+              platform: row.platform,
+              model: row.model,
+              duration_ms: row.upstream_latency_ms ?? 320,
+              first_token_ms: null,
+              status_code: row.status_code,
+              error_id: row.id,
+              phase: row.phase,
+              severity: row.severity,
+              message: row.message,
+              user_id: row.user_id,
+              api_key_id: row.api_key_id,
+              account_id: row.account_id,
+              group_id: row.group_id,
+              stream: row.stream,
+            })),
+            query,
+          )
+        }
         if (path === '/api/v1/admin/ops/errors' || path === '/api/v1/admin/ops/request-errors' || path === '/api/v1/admin/ops/upstream-errors') {
           const allErrors = buildDemoOpsErrors()
           const qText = (query.get('q') || '').trim().toLowerCase()
@@ -3093,8 +3331,20 @@ export function createMockApi(now = new Date()) {
       }
       const userInvSync = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)\/sync$/)
       if (method === 'POST' && userInvSync) {
-        const found = demoInvoices.find(i => Number(i.id) === Number(userInvSync[1]))
+        const found = demoInvoices.find(i => Number(i.id) === Number(userInvSync[1]) && Number(i.user_id) === data.user.id)
         if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
+        if (['QUEUED', 'PENDING', 'SUBMITTING', 'UNKNOWN'].includes(String(found.status))) {
+          found.status = 'COMPLETED'
+          found.upstream_invoice_id = found.upstream_invoice_id || `inv_demo_${found.id}`
+          found.upstream_status = 'COMPLETED'
+          found.downloadable = true
+          found.updated_at = new Date().toISOString()
+          for (const o of data.paymentOrders) {
+            if (o.invoice?.invoice_request_id === Number(found.id)) {
+              o.invoice = { ...o.invoice, status: 'COMPLETED', downloadable: true }
+            }
+          }
+        }
         return copy(found)
       }
       const adminInvAction = path.match(/^\/api\/v1\/admin\/payment\/invoices\/(\d+)\/(approve|reject|sync|cancel)$/)
@@ -3102,9 +3352,39 @@ export function createMockApi(now = new Date()) {
         const found = demoInvoices.find(i => Number(i.id) === Number(adminInvAction[1]))
         if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
         const action = adminInvAction[2]
+        const linkedOrderIds = new Set(
+          Array.isArray(found.orders)
+            ? (found.orders as Array<{ payment_order_id?: number }>).map(o => Number(o.payment_order_id))
+            : [],
+        )
+        const releaseOrders = () => {
+          for (const o of data.paymentOrders) {
+            if (linkedOrderIds.has(o.id) || o.invoice?.invoice_request_id === Number(found.id)) {
+              o.invoice = undefined
+            }
+          }
+        }
         if (action === 'approve') {
           found.status = 'QUEUED'
           found.upstream_invoice_id = `inv_demo_${found.id}`
+          found.upstream_status = 'QUEUED'
+          for (const o of data.paymentOrders) {
+            if (linkedOrderIds.has(o.id) || o.invoice?.invoice_request_id === Number(found.id)) {
+              if (o.invoice) o.invoice = { ...o.invoice, status: 'QUEUED' }
+            }
+          }
+        } else if (action === 'sync') {
+          if (['QUEUED', 'PENDING', 'SUBMITTING', 'UNKNOWN'].includes(String(found.status))) {
+            found.status = 'COMPLETED'
+            found.upstream_invoice_id = found.upstream_invoice_id || `inv_demo_${found.id}`
+            found.upstream_status = 'COMPLETED'
+            found.downloadable = true
+            for (const o of data.paymentOrders) {
+              if (linkedOrderIds.has(o.id) || o.invoice?.invoice_request_id === Number(found.id)) {
+                if (o.invoice) o.invoice = { ...o.invoice, status: 'COMPLETED', downloadable: true }
+              }
+            }
+          }
         } else if (action === 'reject') {
           found.status = 'REJECTED'
           found.reject_reason = String(body.reason || '管理员拒绝')
@@ -3113,6 +3393,7 @@ export function createMockApi(now = new Date()) {
             data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
             found.fee_refunded = true
           }
+          releaseOrders()
         } else if (action === 'cancel') {
           found.status = 'CANCELLED'
           const refundAmt = Number(found.fee_balance_amount || 0)
@@ -3120,6 +3401,7 @@ export function createMockApi(now = new Date()) {
             data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
             found.fee_refunded = true
           }
+          releaseOrders()
         }
         found.updated_at = new Date().toISOString()
         return copy(found)
@@ -3458,6 +3740,7 @@ export function createMockApi(now = new Date()) {
           settings.invoice_enabled = body.invoice_enabled
         }
         if (typeof body.invoice_api_base_url === 'string') demoInvoiceConfig.invoice_api_base_url = body.invoice_api_base_url
+        if (body.invoice_clear_api_key === true) demoInvoiceConfig.invoice_api_key_configured = false
         if (typeof body.invoice_api_key === 'string' && body.invoice_api_key.trim()) demoInvoiceConfig.invoice_api_key_configured = true
         if (typeof body.invoice_fee_surcharge_percent === 'number') demoInvoiceConfig.invoice_fee_surcharge_percent = body.invoice_fee_surcharge_percent
         if (typeof body.invoice_cny_to_balance_rate === 'number') demoInvoiceConfig.invoice_cny_to_balance_rate = body.invoice_cny_to_balance_rate

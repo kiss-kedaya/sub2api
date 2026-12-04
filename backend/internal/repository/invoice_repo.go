@@ -23,6 +23,18 @@ type invoiceRepository struct {
 	db *sql.DB
 }
 
+var (
+	_ service.InvoiceRepository         = (*invoiceRepository)(nil)
+	_ service.InvoiceConfigTxProvider   = (*invoiceRepository)(nil)
+	_ service.InvoiceActiveSampleReader = (*invoiceRepository)(nil)
+)
+
+type invoiceConfigTxRepo struct {
+	tx *sql.Tx
+}
+
+var _ service.InvoiceConfigTxRepository = (*invoiceConfigTxRepo)(nil)
+
 // NewInvoiceRepository creates the database/sql repository backing invoice requests and atomic order locks.
 func NewInvoiceRepository(db *sql.DB) service.InvoiceRepository {
 	return &invoiceRepository{db: db}
@@ -763,6 +775,110 @@ func (r *invoiceRepository) WithConfigLock(ctx context.Context, fn func(context.
 	return tx.Commit()
 }
 
+func (r *invoiceRepository) WithConfigLockTx(ctx context.Context, fn func(txCtx context.Context, txRepo service.InvoiceConfigTxRepository) error) error {
+	if r == nil || r.db == nil {
+		return service.ErrServiceUnavailable
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('invoice_config_update', 0))`); err != nil {
+		return err
+	}
+	if err := fn(ctx, &invoiceConfigTxRepo{tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (t *invoiceConfigTxRepo) GetSettingsMapTx(ctx context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	if t == nil || t.tx == nil || len(keys) == 0 {
+		return out, nil
+	}
+	rows, err := t.tx.QueryContext(ctx, `
+		SELECT key, value
+		FROM settings
+		WHERE key = ANY($1)
+	`, pq.Array(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var k, rawVal string
+		if scanErr := rows.Scan(&k, &rawVal); scanErr != nil {
+			return nil, scanErr
+		}
+		val, decErr := decodeSettingValue(k, rawVal)
+		if decErr != nil {
+			return nil, decErr
+		}
+		out[k] = val
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (t *invoiceConfigTxRepo) UpsertSettingsMapTx(ctx context.Context, updates map[string]string) error {
+	if t == nil || t.tx == nil || len(updates) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(updates))
+	for k := range updates {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	placeholders := make([]string, 0, len(keys))
+	args := make([]any, 0, len(keys)*2)
+	for i, k := range keys {
+		encoded, encErr := encodeSettingValue(k, updates[k])
+		if encErr != nil {
+			return encErr
+		}
+		placeholders = append(placeholders, fmt.Sprintf("($%d, $%d, NOW())", i*2+1, i*2+2))
+		args = append(args, k, encoded)
+	}
+	query := `INSERT INTO settings (key, value, updated_at) VALUES ` +
+		strings.Join(placeholders, ", ") +
+		` ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`
+	_, err := t.tx.ExecContext(ctx, query, args...)
+	return err
+}
+
+func (t *invoiceConfigTxRepo) CountActiveUpstreamInvoicesTx(ctx context.Context) (int64, error) {
+	if t == nil || t.tx == nil {
+		return 0, service.ErrServiceUnavailable
+	}
+	return countActiveUpstreamInvoicesQuery(ctx, t.tx)
+}
+
+func (t *invoiceConfigTxRepo) CountUncertainUpstreamInvoicesTx(ctx context.Context) (int64, error) {
+	if t == nil || t.tx == nil {
+		return 0, service.ErrServiceUnavailable
+	}
+	return countUncertainUpstreamInvoicesQuery(ctx, t.tx)
+}
+
+func (t *invoiceConfigTxRepo) GetActiveUpstreamInvoiceSampleTx(ctx context.Context) (*service.InvoiceRequest, error) {
+	if t == nil || t.tx == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	return getActiveUpstreamInvoiceSampleQuery(ctx, t.tx)
+}
+
+func (t *invoiceConfigTxRepo) ClaimForApproveSubmitTx(ctx context.Context, id, operatorUserID int64, allowRetry bool) (*service.InvoiceRequest, bool, error) {
+	if t == nil || t.tx == nil {
+		return nil, false, service.ErrServiceUnavailable
+	}
+	return claimForApproveSubmitWithTx(ctx, t.tx, id, operatorUserID, allowRetry)
+}
+
 func (r *invoiceRepository) GetByUserAndIdempotencyKey(ctx context.Context, userID int64, key string) (*service.InvoiceRequest, error) {
 	if r == nil || r.db == nil || userID <= 0 || strings.TrimSpace(key) == "" {
 		return nil, nil
@@ -797,8 +913,19 @@ func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, admin
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	req, fromUnknown, err := claimForApproveSubmitWithTx(ctx, tx, id, adminID, allowRetry)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return req, fromUnknown, nil
+}
+
+func claimForApproveSubmitWithTx(ctx context.Context, tx *sql.Tx, id, adminID int64, allowRetry bool) (*service.InvoiceRequest, bool, error) {
 	var prevStatus string
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT status
 		FROM invoice_requests
 		WHERE id = $1
@@ -833,9 +960,6 @@ func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, admin
 		return nil, false, err
 	}
 	req.Orders = ordersMap[req.ID]
-	if err := tx.Commit(); err != nil {
-		return nil, false, err
-	}
 	return req, fromUnknown, nil
 }
 
@@ -1106,6 +1230,9 @@ func (r *invoiceRepository) ApplyUpstreamStateAtomic(ctx context.Context, input 
 	}
 	if current.UserID != lockedUserID {
 		return nil, 0, false, infraerrors.Conflict("INVOICE_USER_MISMATCH", "invoice owner mismatch")
+	}
+	if current.Status == service.InvoiceStatusPendingReview {
+		return nil, 0, false, infraerrors.Conflict("INVOICE_NOT_SUBMITTED", "invoice request has not been approved and submitted upstream")
 	}
 
 	if input.WebhookSequence > 0 && current.LastWebhookSequence >= input.WebhookSequence {
@@ -1536,8 +1663,12 @@ func (r *invoiceRepository) CountActiveUpstreamInvoices(ctx context.Context) (in
 	if r == nil || r.db == nil {
 		return 0, nil
 	}
+	return countActiveUpstreamInvoicesQuery(ctx, r.db)
+}
+
+func countActiveUpstreamInvoicesQuery(ctx context.Context, q subsiteSQLQuerier) (int64, error) {
 	var count int64
-	if err := r.db.QueryRowContext(ctx, `
+	if err := q.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM invoice_requests
 		WHERE status IN ('SUBMITTING', 'UNKNOWN', 'QUEUED', 'PENDING')
@@ -1551,8 +1682,12 @@ func (r *invoiceRepository) CountUncertainUpstreamInvoices(ctx context.Context) 
 	if r == nil || r.db == nil {
 		return 0, nil
 	}
+	return countUncertainUpstreamInvoicesQuery(ctx, r.db)
+}
+
+func countUncertainUpstreamInvoicesQuery(ctx context.Context, q subsiteSQLQuerier) (int64, error) {
 	var count int64
-	if err := r.db.QueryRowContext(ctx, `
+	if err := q.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM invoice_requests
 		WHERE status IN ('SUBMITTING', 'UNKNOWN')
@@ -1560,4 +1695,28 @@ func (r *invoiceRepository) CountUncertainUpstreamInvoices(ctx context.Context) 
 		return 0, err
 	}
 	return count, nil
+}
+
+func (r *invoiceRepository) GetActiveUpstreamInvoiceSample(ctx context.Context) (*service.InvoiceRequest, error) {
+	if r == nil || r.db == nil {
+		return nil, nil
+	}
+	return getActiveUpstreamInvoiceSampleQuery(ctx, r.db)
+}
+
+func getActiveUpstreamInvoiceSampleQuery(ctx context.Context, q subsiteSQLQuerier) (*service.InvoiceRequest, error) {
+	req, err := scanInvoiceRequestRow(q.QueryRowContext(ctx, `
+		SELECT `+invoiceRequestSelectColumns+`
+		FROM invoice_requests
+		WHERE status IN ('QUEUED', 'PENDING') AND invoice_no <> ''
+		ORDER BY id DESC
+		LIMIT 1
+	`))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return req, nil
 }

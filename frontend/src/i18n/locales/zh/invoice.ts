@@ -110,6 +110,7 @@ export default {
   messages: {
     submitSuccess: '开票申请已提交，等待管理员审核',
     syncSuccess: '发票状态已刷新',
+    copySuccess: '已复制到剪贴板',
   },
   admin: {
     searchPlaceholder: '搜索单号 / 抬头 / 邮箱...',
@@ -158,5 +159,9 @@ export default {
     INVOICE_UPSTREAM_UNCERTAIN: '上游响应超时或状态未确认，请先点击「刷新状态」核实后再决定是否重试',
     INVOICE_CONFIG_INCOMPLETE: '开启发票功能前请先配置上游 API 地址与 API Key',
     INVOICE_ACTIVE_UPSTREAM_REQUESTS: '存在处理中或状态未确认的上游开票申请，请先同步完成或取消后再变更上游地址或密钥',
+    INVOICE_KEY_ACCOUNT_MISMATCH: '新 API Key 无法访问当前处理中的上游开票记录，请确认该密钥属于同一商户账号',
+    INVOICE_NOT_SUBMITTED: '该开票申请尚未审核通过并提交至上游',
+    INVOICE_WEBHOOK_PERSIST_FAILED: '上游回调已更新但本地签名密钥保存失败，请重新点击「一键注册 / 轮换回调」',
+    INVOICE_REQUEST_BODY_TOO_LARGE: '请求内容过大，请精简备注或原因后重试',
   },
 }

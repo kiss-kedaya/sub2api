@@ -8,11 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -821,4 +824,509 @@ func TestSettingServiceGetPublicSettingsInvoiceDefaultOffAndSubsiteIsolated(t *t
 	pubDelegated, err := delegatedSvc.GetPublicSettings(ctx)
 	require.NoError(t, err)
 	require.False(t, pubDelegated.InvoiceEnabled)
+}
+
+func (m *memInvoiceRepo) GetActiveUpstreamInvoiceSample(_ context.Context) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var best *InvoiceRequest
+	for _, r := range m.requests {
+		if (r.Status == InvoiceStatusQueued || r.Status == InvoiceStatusPending) && strings.TrimSpace(r.InvoiceNo) != "" {
+			if best == nil || r.ID > best.ID {
+				cp := *r
+				best = &cp
+			}
+		}
+	}
+	return best, nil
+}
+
+type spySettingRepoWithInvalidator struct {
+	*memInvoiceSettingRepo
+	mu               sync.Mutex
+	invalidatedKeys  []string
+	getMultipleCalls atomic.Int64
+	setMultipleCalls atomic.Int64
+	failGetMultiple  bool
+}
+
+func (s *spySettingRepoWithInvalidator) GetMultiple(ctx context.Context, keys []string) (map[string]string, error) {
+	s.getMultipleCalls.Add(1)
+	if s.failGetMultiple {
+		return nil, errors.New("nested settingRepo.GetMultiple forbidden during WithConfigLockTx")
+	}
+	return s.memInvoiceSettingRepo.GetMultiple(ctx, keys)
+}
+
+func (s *spySettingRepoWithInvalidator) SetMultiple(ctx context.Context, settings map[string]string) error {
+	s.setMultipleCalls.Add(1)
+	return s.memInvoiceSettingRepo.SetMultiple(ctx, settings)
+}
+
+func (s *spySettingRepoWithInvalidator) InvalidateKeys(keys ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.invalidatedKeys = append(s.invalidatedKeys, keys...)
+}
+
+type spySingleTxInvoiceRepo struct {
+	*memInvoiceRepo
+	settingRepo *memInvoiceSettingRepo
+
+	txMu             sync.Mutex
+	inTx             bool
+	txCount          int
+	nestedTxAttempts int
+	nonTxCallsInTx   int
+	claimTxCalls     int
+	upsertFailCount  int
+	onUpsertHook     func()
+	onEnterTxHook    func(txIndex int)
+}
+
+type spyInvoiceConfigTx struct {
+	parent *spySingleTxInvoiceRepo
+}
+
+func (r *spySingleTxInvoiceRepo) assertNotInTx(op string) {
+	r.txMu.Lock()
+	defer r.txMu.Unlock()
+	if r.inTx {
+		r.nonTxCallsInTx++
+		panic(fmt.Sprintf("nested pool access %s while config tx is open", op))
+	}
+}
+
+func (r *spySingleTxInvoiceRepo) WithConfigLock(_ context.Context, _ func(context.Context) error) error {
+	r.txMu.Lock()
+	r.nestedTxAttempts++
+	r.txMu.Unlock()
+	return errors.New("unexpected legacy WithConfigLock when InvoiceConfigTxProvider is implemented")
+}
+
+func (r *spySingleTxInvoiceRepo) WithConfigLockTx(ctx context.Context, fn func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error) error {
+	r.txMu.Lock()
+	if r.inTx {
+		r.nestedTxAttempts++
+		r.txMu.Unlock()
+		return errors.New("deadlock: nested WithConfigLockTx attempted")
+	}
+	r.inTx = true
+	r.txCount++
+	txIdx := r.txCount
+	enterHook := r.onEnterTxHook
+	r.txMu.Unlock()
+
+	if enterHook != nil {
+		enterHook(txIdx)
+	}
+
+	defer func() {
+		r.txMu.Lock()
+		r.inTx = false
+		r.txMu.Unlock()
+	}()
+
+	return fn(ctx, &spyInvoiceConfigTx{parent: r})
+}
+
+func (r *spySingleTxInvoiceRepo) ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (*InvoiceRequest, bool, error) {
+	r.assertNotInTx("ClaimForApproveSubmit")
+	return r.memInvoiceRepo.ClaimForApproveSubmit(ctx, id, adminID, allowRetry)
+}
+
+func (r *spySingleTxInvoiceRepo) CountActiveUpstreamInvoices(ctx context.Context) (int64, error) {
+	r.assertNotInTx("CountActiveUpstreamInvoices")
+	return r.memInvoiceRepo.CountActiveUpstreamInvoices(ctx)
+}
+
+func (r *spySingleTxInvoiceRepo) CountUncertainUpstreamInvoices(ctx context.Context) (int64, error) {
+	r.assertNotInTx("CountUncertainUpstreamInvoices")
+	return r.memInvoiceRepo.CountUncertainUpstreamInvoices(ctx)
+}
+
+func (t *spyInvoiceConfigTx) GetSettingsMapTx(ctx context.Context, keys []string) (map[string]string, error) {
+	return t.parent.settingRepo.GetMultiple(ctx, keys)
+}
+
+func (t *spyInvoiceConfigTx) UpsertSettingsMapTx(ctx context.Context, updates map[string]string) error {
+	if t.parent.onUpsertHook != nil {
+		t.parent.onUpsertHook()
+	}
+	t.parent.txMu.Lock()
+	if t.parent.upsertFailCount > 0 {
+		t.parent.upsertFailCount--
+		t.parent.txMu.Unlock()
+		return errors.New("simulated db write error")
+	}
+	t.parent.txMu.Unlock()
+	return t.parent.settingRepo.SetMultiple(ctx, updates)
+}
+
+func (t *spyInvoiceConfigTx) CountActiveUpstreamInvoicesTx(ctx context.Context) (int64, error) {
+	return t.parent.memInvoiceRepo.CountActiveUpstreamInvoices(ctx)
+}
+
+func (t *spyInvoiceConfigTx) CountUncertainUpstreamInvoicesTx(ctx context.Context) (int64, error) {
+	return t.parent.memInvoiceRepo.CountUncertainUpstreamInvoices(ctx)
+}
+
+func (t *spyInvoiceConfigTx) GetActiveUpstreamInvoiceSampleTx(ctx context.Context) (*InvoiceRequest, error) {
+	return t.parent.memInvoiceRepo.GetActiveUpstreamInvoiceSample(ctx)
+}
+
+func (t *spyInvoiceConfigTx) ClaimForApproveSubmitTx(ctx context.Context, id, operatorUserID int64, allowRetry bool) (*InvoiceRequest, bool, error) {
+	t.parent.txMu.Lock()
+	t.parent.claimTxCalls++
+	t.parent.txMu.Unlock()
+	return t.parent.memInvoiceRepo.ClaimForApproveSubmit(ctx, id, operatorUserID, allowRetry)
+}
+
+func TestApproveInvoiceRequest_SinglePoolNoDeadlock(t *testing.T) {
+	var (
+		spyRepo        *spySingleTxInvoiceRepo
+		httpUnderTxErr string
+		mu             sync.Mutex
+	)
+	checkNoTxDuringHTTP := func(route string) {
+		spyRepo.txMu.Lock()
+		inTx := spyRepo.inTx
+		spyRepo.txMu.Unlock()
+		if inTx {
+			mu.Lock()
+			httpUnderTxErr = fmt.Sprintf("HTTP %s executed while DB tx was held", route)
+			mu.Unlock()
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checkNoTxDuringHTTP(r.Method + " " + r.URL.Path)
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"inv_single_pool_1","request":{"order_id":"INV-POOL-1"},"charge":"4.00","status":"QUEUED","red_flush_status":"NONE"}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/webhook":
+			_, _ = w.Write([]byte(`{"url":"https://hook.example.com/api/v1/payment/webhook/invoice","enabled":true,"secret":"whsec_pool_ok"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/invoices/INV-POOL-1":
+			_, _ = w.Write([]byte(`{"id":"inv_single_pool_1","user_id":"merch_pool","request":{"order_id":"INV-POOL-1"},"charge":"4.00","status":"QUEUED","red_flush_status":"NONE"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	baseSettingRepo := newMemInvoiceSettingRepo()
+	spySettings := &spySettingRepoWithInvalidator{
+		memInvoiceSettingRepo: baseSettingRepo,
+		// Any direct settingRepo.GetMultiple during WithConfigLockTx would indicate a nested pool connection.
+		failGetMultiple: true,
+	}
+	memRepo := newMemInvoiceRepo()
+	memRepo.requests[1] = &InvoiceRequest{
+		ID:               1,
+		InvoiceNo:        "INV-POOL-1",
+		UserID:           7,
+		Status:           InvoiceStatusPendingReview,
+		RedFlushStatus:   InvoiceRedFlushNone,
+		InvoiceAmountCNY: 100,
+		BuyerName:        "单连接测试企业",
+		Category:         "normal",
+		Seller:           "default",
+		TaxRate:          "EXEMPT",
+		ItemName:         "技术服务费",
+	}
+	spyRepo = &spySingleTxInvoiceRepo{
+		memInvoiceRepo: memRepo,
+		settingRepo:    baseSettingRepo,
+	}
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(spyRepo, spySettings, nil, nil, nil, encKey)
+	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	ctx := context.Background()
+
+	// 1. UpdateConfigWithAuditSnapshot: reads/writes inside single tx without calling settingRepo.GetMultiple.
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-single-pool-key-1"
+	before, after, err := svc.UpdateConfigWithAuditSnapshot(ctx, UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseURL,
+		APIKey:     &apiKey,
+	})
+	require.NoError(t, err)
+	require.False(t, before.Enabled)
+	require.True(t, after.Enabled)
+	require.Equal(t, int64(0), spySettings.getMultipleCalls.Load())
+	require.Equal(t, int64(0), spySettings.setMultipleCalls.Load())
+	require.Contains(t, spySettings.invalidatedKeys, SettingKeyInvoiceAPIKey)
+
+	// 2. ApproveInvoiceRequest: single tx claim via ClaimForApproveSubmitTx, then HTTP outside tx.
+	approved, err := svc.ApproveInvoiceRequest(ctx, 99, 1)
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusQueued, approved.Status)
+	require.Equal(t, 1, spyRepo.claimTxCalls)
+
+	// 3. Same-origin key rotation with active QUEUED invoice: Phase A tx -> outside-tx GET probe -> Phase C tx.
+	rotatedKey := "test-single-pool-key-2"
+	_, _, err = svc.UpdateConfigWithAuditSnapshot(ctx, UpdateInvoiceConfigRequest{
+		APIKey: &rotatedKey,
+	})
+	require.NoError(t, err)
+
+	// 4. SyncUpstreamWebhook: Phase 1 tx -> outside-tx PUT webhook -> Phase 3 tx.
+	wh, err := svc.SyncUpstreamWebhook(ctx, "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.NoError(t, err)
+	require.Empty(t, wh.Secret)
+	require.Contains(t, spySettings.invalidatedKeys, SettingKeyInvoiceWebhookSecret)
+
+	require.Equal(t, 0, spyRepo.nestedTxAttempts)
+	require.Equal(t, 0, spyRepo.nonTxCallsInTx)
+	mu.Lock()
+	require.Empty(t, httpUnderTxErr)
+	mu.Unlock()
+}
+
+func TestUpdateConfig_SameOriginKeyRotationAccountValidation(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		keyMode        = "match"
+		getInvoiceHits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/invoices/INV-ROT-1" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		mu.Lock()
+		getInvoiceHits++
+		mode := keyMode
+		mu.Unlock()
+
+		auth := r.Header.Get("Authorization")
+		switch mode {
+		case "forbidden":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":"forbidden","message":"wrong account"}}`))
+		case "wrong_upstream_id":
+			_, _ = w.Write([]byte(`{"id":"up_other","user_id":"merch_alpha","request":{"order_id":"INV-ROT-1"},"status":"QUEUED"}`))
+		case "wrong_user_id":
+			_, _ = w.Write([]byte(`{"id":"up_rot_1","user_id":"merch_beta","request":{"order_id":"INV-ROT-1"},"status":"QUEUED"}`))
+		case "wrong_order_id":
+			_, _ = w.Write([]byte(`{"id":"up_rot_1","user_id":"merch_alpha","request":{"order_id":"INV-OTHER"},"status":"QUEUED"}`))
+		default:
+			if auth == "Bearer test-bad-key" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","message":"bad key"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"up_rot_1","user_id":"merch_alpha","request":{"order_id":"INV-ROT-1"},"status":"QUEUED"}`))
+		}
+	}))
+	defer srv.Close()
+
+	baseSettingRepo := newMemInvoiceSettingRepo()
+	memRepo := newMemInvoiceRepo()
+	spyRepo := &spySingleTxInvoiceRepo{
+		memInvoiceRepo: memRepo,
+		settingRepo:    baseSettingRepo,
+	}
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(spyRepo, baseSettingRepo, nil, nil, nil, encKey)
+	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+	ctx := context.Background()
+
+	tr := true
+	baseURL := srv.URL
+	initialKey := "test-initial-key"
+	_, err := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseURL,
+		APIKey:     &initialKey,
+	})
+	require.NoError(t, err)
+
+	// Case 1: 0 active upstream invoices -> same-origin key rotation allowed WITHOUT external GetInvoice probe.
+	rotatedOffline := "test-rotated-offline"
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{APIKey: &rotatedOffline})
+	require.NoError(t, err)
+	mu.Lock()
+	require.Equal(t, 0, getInvoiceHits)
+	mu.Unlock()
+
+	// Seed an active QUEUED invoice with upstream ID + user_id in snapshot.
+	memRepo.mu.Lock()
+	memRepo.requests[55] = &InvoiceRequest{
+		ID:                55,
+		InvoiceNo:         "INV-ROT-1",
+		UserID:            7,
+		Status:            InvoiceStatusQueued,
+		UpstreamInvoiceID: "up_rot_1",
+		UpstreamSnapshot:  json.RawMessage(`{"id":"up_rot_1","user_id":"merch_alpha"}`),
+	}
+	memRepo.mu.Unlock()
+
+	// Case 2: Mismatched accounts (403, wrong upstream ID, wrong user_id, wrong order_id) MUST fail with 409 INVOICE_KEY_ACCOUNT_MISMATCH
+	// in both ValidateConfigUpdate (fast-fail) and UpdateConfig.
+	for _, tc := range []string{"forbidden", "wrong_upstream_id", "wrong_user_id", "wrong_order_id"} {
+		mu.Lock()
+		keyMode = tc
+		mu.Unlock()
+		candidate := "test-candidate-" + tc
+		valErr := svc.ValidateConfigUpdate(ctx, UpdateInvoiceConfigRequest{APIKey: &candidate})
+		require.ErrorIs(t, valErr, ErrInvoiceKeyAccountMismatch, "ValidateConfigUpdate case=%s", tc)
+		_, updErr := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{APIKey: &candidate})
+		require.ErrorIs(t, updErr, ErrInvoiceKeyAccountMismatch, "UpdateConfig case=%s", tc)
+	}
+
+	// Case 3: Matching upstream merchant account succeeds and encrypts new key.
+	mu.Lock()
+	keyMode = "match"
+	mu.Unlock()
+	validRotated := "test-valid-same-account"
+	require.NoError(t, svc.ValidateConfigUpdate(ctx, UpdateInvoiceConfigRequest{APIKey: &validRotated}))
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{APIKey: &validRotated})
+	require.NoError(t, err)
+	resolved, err := svc.getResolvedConfig(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, validRotated, resolved.APIKey)
+
+	// Case 4: TOCTOU — if active invoice sample changes during the external probe, Phase C aborts with ErrInvoiceConfigConflict.
+	var toctouOnce sync.Once
+	svc2 := NewInvoiceService(spyRepo, baseSettingRepo, nil, nil, nil, encKey)
+	setInvoiceClientForTest(svc2, invoice.NewClientForTest())
+	// Replace server handler behavior via a dedicated server that mutates sample mid-probe.
+	toctouSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		toctouOnce.Do(func() {
+			memRepo.mu.Lock()
+			memRepo.requests[56] = &InvoiceRequest{
+				ID:                56,
+				InvoiceNo:         "INV-ROT-2",
+				UserID:            7,
+				Status:            InvoiceStatusPending,
+				UpstreamInvoiceID: "up_rot_2",
+				UpstreamSnapshot:  json.RawMessage(`{"id":"up_rot_2","user_id":"merch_alpha"}`),
+			}
+			memRepo.mu.Unlock()
+		})
+		_, _ = w.Write([]byte(`{"id":"up_rot_1","user_id":"merch_alpha","request":{"order_id":"INV-ROT-1"},"status":"QUEUED"}`))
+	}))
+	defer toctouSrv.Close()
+	baseSettingRepo.vals[SettingKeyInvoiceAPIBaseURL] = toctouSrv.URL
+	anotherKey := "test-toctou-key"
+	_, _, err = svc2.UpdateConfigWithAuditSnapshot(ctx, UpdateInvoiceConfigRequest{APIKey: &anotherKey})
+	require.ErrorIs(t, err, ErrInvoiceConfigConflict)
+}
+
+func TestSyncUpstreamWebhook_DetachedPersistenceRecovery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/webhook" {
+			_, _ = w.Write([]byte(`{"url":"https://hook.example.com/api/v1/payment/webhook/invoice","enabled":true,"secret":"whsec_rotated_detached"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	baseSettingRepo := newMemInvoiceSettingRepo()
+	spySettings := &spySettingRepoWithInvalidator{memInvoiceSettingRepo: baseSettingRepo}
+	settingSvc := NewSettingService(spySettings, &config.Config{})
+	var (
+		onUpdateCalls atomic.Int64
+		listenerCalls atomic.Int64
+	)
+	settingSvc.SetOnUpdateCallback(func() { onUpdateCalls.Add(1) })
+	settingSvc.SubscribeSettingsChange(func() { listenerCalls.Add(1) })
+
+	memRepo := newMemInvoiceRepo()
+	spyRepo := &spySingleTxInvoiceRepo{
+		memInvoiceRepo: memRepo,
+		settingRepo:    baseSettingRepo,
+	}
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(spyRepo, spySettings, settingSvc, nil, nil, encKey)
+	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-webhook-sync-key"
+	_, err := svc.UpdateConfig(context.Background(), UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseURL,
+		APIKey:     &apiKey,
+	})
+	require.NoError(t, err)
+
+	// Reset counters before webhook sync.
+	spySettings.mu.Lock()
+	spySettings.invalidatedKeys = nil
+	spySettings.mu.Unlock()
+	onUpdateCalls.Store(0)
+	listenerCalls.Store(0)
+
+	// 1. Caller cancels ctx immediately after SaveWebhook returns secret (before Phase 3 persists it)
+	// -> detached persistence still saves secret & notifies.
+	reqCtx, cancel := context.WithCancel(context.Background())
+	spyRepo.txMu.Lock()
+	phase1TxCount := spyRepo.txCount
+	spyRepo.onEnterTxHook = func(txIndex int) {
+		if txIndex > phase1TxCount+1 {
+			// Phase 3 persistence tx: caller disconnects right after SaveWebhook returned.
+			cancel()
+		}
+	}
+	spyRepo.txMu.Unlock()
+	resp, err := svc.SyncUpstreamWebhook(reqCtx, "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	cancel()
+	spyRepo.txMu.Lock()
+	spyRepo.onEnterTxHook = nil
+	spyRepo.txMu.Unlock()
+	require.NoError(t, err)
+	require.Empty(t, resp.Secret, "plaintext secret must never be returned to admin UI")
+
+	resolved, err := svc.getResolvedConfig(context.Background(), true)
+	require.NoError(t, err)
+	require.Equal(t, "whsec_rotated_detached", resolved.WebhookSecret)
+	spySettings.mu.Lock()
+	require.Contains(t, spySettings.invalidatedKeys, SettingKeyInvoiceWebhookURL)
+	require.Contains(t, spySettings.invalidatedKeys, SettingKeyInvoiceWebhookSecret)
+	spySettings.mu.Unlock()
+	require.Equal(t, int64(1), onUpdateCalls.Load())
+	require.Equal(t, int64(1), listenerCalls.Load())
+
+	// 2. Persistent DB failure after SaveWebhook -> returns INVOICE_WEBHOOK_PERSIST_FAILED without holding tx across HTTP.
+	spyRepo.txMu.Lock()
+	spyRepo.upsertFailCount = 3 // exhausts all 3 bounded attempts
+	spyRepo.txMu.Unlock()
+	onUpdateCalls.Store(0)
+	listenerCalls.Store(0)
+
+	_, err = svc.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.ErrorIs(t, err, ErrInvoiceWebhookPersistFailed)
+	require.Equal(t, int64(0), onUpdateCalls.Load())
+	require.Equal(t, int64(0), listenerCalls.Load())
+
+	// 3. Concurrent origin change between Phase 1 and Phase 3 -> returns ErrInvoiceConfigConflict without overwriting.
+	spyRepo.onUpsertHook = nil
+	baseSettingRepo.mu.Lock()
+	baseSettingRepo.vals[SettingKeyInvoiceAPIBaseURL] = srv.URL
+	baseSettingRepo.mu.Unlock()
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/webhook" {
+			// Concurrent admin switched base URL while HTTP was in flight.
+			baseSettingRepo.mu.Lock()
+			baseSettingRepo.vals[SettingKeyInvoiceAPIBaseURL] = "https://other-origin.example.com"
+			baseSettingRepo.mu.Unlock()
+			_, _ = w.Write([]byte(`{"url":"https://hook.example.com/api/v1/payment/webhook/invoice","enabled":true,"secret":"whsec_should_not_overwrite"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv2.Close()
+	baseSettingRepo.mu.Lock()
+	baseSettingRepo.vals[SettingKeyInvoiceAPIBaseURL] = srv2.URL
+	baseSettingRepo.mu.Unlock()
+
+	_, err = svc.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.ErrorIs(t, err, ErrInvoiceConfigConflict)
 }

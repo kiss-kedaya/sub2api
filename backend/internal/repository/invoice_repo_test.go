@@ -4,11 +4,13 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
@@ -181,4 +183,163 @@ func TestInvoiceStatusRankMonotonic(t *testing.T) {
 	require.Less(t, invoiceStatusRank(service.InvoiceStatusPending), invoiceStatusRank(service.InvoiceStatusCompleted))
 	require.Less(t, invoiceStatusRank(service.InvoiceStatusCompleted), invoiceStatusRank(service.InvoiceStatusCancelled))
 	require.Less(t, invoiceStatusRank(service.InvoiceStatusCompleted), invoiceStatusRank(service.InvoiceStatusRejected))
+}
+
+func newInvoiceRequestMockRows(id int64, invoiceNo string, userID int64, status string, now time.Time) *sqlmock.Rows {
+	cols := []string{
+		"id", "invoice_no", "user_id", "user_email", "idempotency_key", "status",
+		"upstream_invoice_id", "upstream_status", "red_flush_status", "downloadable", "upstream_refunded",
+		"order_count", "invoice_amount_cny", "credited_amount_total",
+		"upstream_fee_rate", "surcharge_fee_rate", "user_fee_rate",
+		"cny_to_balance_rate", "fee_amount_cny", "fee_balance_amount", "upstream_charge_cny",
+		"fee_deducted", "fee_refunded", "fee_refunded_at", "fee_refund_reason",
+		"buyer_name", "buyer_tax_id", "category", "seller", "tax_rate",
+		"item_name", "specification", "unit", "remark",
+		"reviewed_by", "reviewed_at", "reject_reason", "submitted_at", "completed_at",
+		"last_error", "last_synced_at", "last_webhook_sequence", "upstream_snapshot",
+		"created_at", "updated_at",
+	}
+	return sqlmock.NewRows(cols).AddRow(
+		id, invoiceNo, userID, "user@example.com", "idem-1", status,
+		"", "", service.InvoiceRedFlushNone, false, false,
+		1, "100.00", "100.00000000",
+		"3.0000", "1.0000", "4.0000",
+		"1.00000000", "4.00", "4.00000000", "0.00",
+		true, false, nil, "",
+		"测试有限公司", "91310000MA00000001", "normal", "default", "EXEMPT",
+		"技术服务费", "", "", "",
+		nil, nil, "", nil, nil,
+		"", nil, int64(0), []byte(`{}`),
+		now, now,
+	)
+}
+
+func TestApplyUpstreamStateAtomic_RejectsPendingReviewWebhook(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewInvoiceRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	mock.ExpectBegin()
+	// Event log insert happens inside the same tx so returning an error rolls it back cleanly.
+	mock.ExpectExec(`INSERT INTO invoice_webhook_events`).
+		WithArgs("evt_premature_1", "invoice.updated", int64(12), "INV202612040099").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectQuery(`SELECT user_id FROM invoice_requests WHERE invoice_no = \$1`).
+		WithArgs("INV202612040099").
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+
+	mock.ExpectQuery(`SELECT deleted_at IS NULL FROM users WHERE id = \$1 FOR UPDATE`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+
+	mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE invoice_no = \$1\s+FOR UPDATE`).
+		WithArgs("INV202612040099").
+		WillReturnRows(newInvoiceRequestMockRows(99, "INV202612040099", 7, service.InvoiceStatusPendingReview, now))
+
+	// Must roll back (never commit, never touch users.balance or invoice_request_orders).
+	mock.ExpectRollback()
+
+	updated, refundDelta, skipped, err := repo.ApplyUpstreamStateAtomic(ctx, service.ApplyUpstreamStateInput{
+		InvoiceNo:         "INV202612040099",
+		WebhookEventID:    "evt_premature_1",
+		WebhookEventType:  "invoice.updated",
+		WebhookSequence:   12,
+		UpstreamInvoiceID: "up_99",
+		UpstreamStatus:    service.InvoiceStatusCompleted,
+		Downloadable:      true,
+	})
+	require.Error(t, err)
+	require.Nil(t, updated)
+	require.Zero(t, refundDelta)
+	require.False(t, skipped)
+
+	var appErr *infraerrors.ApplicationError
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, int32(409), appErr.Code)
+	require.Equal(t, "INVOICE_NOT_SUBMITTED", appErr.Reason)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestInvoiceRepoWithConfigLockTx_SingleMaxOpenConnNoDeadlock(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	// Force strictly 1 open DB connection to prove WithConfigLockTx + txRepo methods never nest pool connections.
+	db.SetMaxOpenConns(1)
+
+	repo := NewInvoiceRepository(db)
+	provider, ok := repo.(service.InvoiceConfigTxProvider)
+	require.True(t, ok, "invoiceRepository must implement InvoiceConfigTxProvider")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT key, value\s+FROM settings\s+WHERE key = ANY\(\$1\)`).
+		WithArgs(pq.Array([]string{service.SettingKeyInvoiceEnabled, service.SettingKeyInvoiceAPIBaseURL})).
+		WillReturnRows(sqlmock.NewRows([]string{"key", "value"}).
+			AddRow(service.SettingKeyInvoiceEnabled, "true").
+			AddRow(service.SettingKeyInvoiceAPIBaseURL, "https://invoice.example.com"))
+	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM invoice_requests\s+WHERE status IN \('SUBMITTING', 'UNKNOWN', 'QUEUED', 'PENDING'\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+	mock.ExpectQuery(`SELECT COUNT\(\*\)\s+FROM invoice_requests\s+WHERE status IN \('SUBMITTING', 'UNKNOWN'\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+	mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE status IN \('QUEUED', 'PENDING'\)`).
+		WillReturnRows(newInvoiceRequestMockRows(88, "INV-SAMPLE-88", 7, service.InvoiceStatusQueued, now))
+	mock.ExpectQuery(`SELECT status\s+FROM invoice_requests\s+WHERE id = \$1\s+FOR UPDATE`).
+		WithArgs(int64(90)).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.InvoiceStatusPendingReview))
+	mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = 'SUBMITTING'`).
+		WithArgs(int64(90), int64(1)).
+		WillReturnRows(newInvoiceRequestMockRows(90, "INV-CLAIM-90", 7, service.InvoiceStatusSubmitting, now))
+	mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+		WithArgs(pq.Array([]int64{90})).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "invoice_request_id", "payment_order_id", "user_id",
+			"order_out_trade_no", "order_type", "order_pay_amount_cny", "order_credited_amount",
+			"active", "created_at",
+		}))
+	mock.ExpectExec(`INSERT INTO settings \(key, value, updated_at\) VALUES`).
+		WithArgs(service.SettingKeyInvoiceDefaultItem, "研发技术服务费").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	err = provider.WithConfigLockTx(ctx, func(txCtx context.Context, txRepo service.InvoiceConfigTxRepository) error {
+		vals, gErr := txRepo.GetSettingsMapTx(txCtx, []string{service.SettingKeyInvoiceEnabled, service.SettingKeyInvoiceAPIBaseURL})
+		require.NoError(t, gErr)
+		require.Equal(t, "true", vals[service.SettingKeyInvoiceEnabled])
+
+		activeCnt, aErr := txRepo.CountActiveUpstreamInvoicesTx(txCtx)
+		require.NoError(t, aErr)
+		require.Equal(t, int64(1), activeCnt)
+
+		uncertainCnt, uErr := txRepo.CountUncertainUpstreamInvoicesTx(txCtx)
+		require.NoError(t, uErr)
+		require.Equal(t, int64(0), uncertainCnt)
+
+		sample, sErr := txRepo.GetActiveUpstreamInvoiceSampleTx(txCtx)
+		require.NoError(t, sErr)
+		require.NotNil(t, sample)
+		require.Equal(t, "INV-SAMPLE-88", sample.InvoiceNo)
+
+		claimed, fromUnknown, cErr := txRepo.ClaimForApproveSubmitTx(txCtx, 90, 1, true)
+		require.NoError(t, cErr)
+		require.False(t, fromUnknown)
+		require.Equal(t, service.InvoiceStatusSubmitting, claimed.Status)
+
+		return txRepo.UpsertSettingsMapTx(txCtx, map[string]string{
+			service.SettingKeyInvoiceDefaultItem: "研发技术服务费",
+		})
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

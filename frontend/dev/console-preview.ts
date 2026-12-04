@@ -244,6 +244,33 @@ export function consolePreviewPlugin(): Plugin {
           res.end(blob.data)
           return
         }
+        const invoiceDownload = path.match(/^\/api\/v1\/(admin\/)?payment\/invoices\/(\d+)\/download$/)
+        if (req.method === 'GET' && invoiceDownload) {
+          try {
+            const isAdmin = Boolean(invoiceDownload[1])
+            const id = Number(invoiceDownload[2])
+            const format = url.searchParams.get('format') || 'pdf'
+            const file = api.downloadInvoice(id, isAdmin, format)
+            res.writeHead(200, {
+              'Content-Type': file.contentType,
+              'Content-Disposition': `attachment; filename="${file.filename}"`,
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+            })
+            res.end(file.data)
+          } catch (error) {
+            const status = error instanceof PreviewError ? error.status : 500
+            const payload: Record<string, unknown> = {
+              code: status,
+              message: error instanceof PreviewError ? error.message : '演示发票下载失败',
+            }
+            if (error instanceof PreviewError && error.reason) {
+              payload.reason = error.reason
+            }
+            send(res, status, payload)
+          }
+          return
+        }
         if (req.method === 'GET' && path === '/api/v1/subsite-admin/usage/export') {
           const csv = api.exportSubsiteUsageCsv(url.searchParams)
           res.writeHead(200, {

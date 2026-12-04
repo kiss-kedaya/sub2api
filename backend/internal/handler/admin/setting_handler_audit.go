@@ -2,6 +2,7 @@ package admin
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -41,7 +42,7 @@ func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, afte
 	if before.APIBaseURL != after.APIBaseURL {
 		changed = append(changed, "invoice_api_base_url")
 	}
-	if (req.InvoiceAPIKey != nil && *req.InvoiceAPIKey != "") || (req.InvoiceClearAPIKey != nil && *req.InvoiceClearAPIKey) || before.APIKeyConfigured != after.APIKeyConfigured {
+	if (req.InvoiceAPIKey != nil && strings.TrimSpace(*req.InvoiceAPIKey) != "") || (req.InvoiceClearAPIKey != nil && *req.InvoiceClearAPIKey) || before.APIKeyConfigured != after.APIKeyConfigured {
 		changed = append(changed, "invoice_api_key")
 	}
 	if before.FeeSurchargePercent != after.FeeSurchargePercent {
@@ -56,7 +57,7 @@ func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, afte
 	if before.MinAmountCNY != after.MinAmountCNY {
 		changed = append(changed, "invoice_min_amount_cny")
 	}
-	if (req.InvoiceWebhookSecret != nil && *req.InvoiceWebhookSecret != "") || before.WebhookSecretConfigured != after.WebhookSecretConfigured {
+	if (req.InvoiceWebhookSecret != nil && strings.TrimSpace(*req.InvoiceWebhookSecret) != "") || before.WebhookSecretConfigured != after.WebhookSecretConfigured {
 		changed = append(changed, "invoice_webhook_secret")
 	}
 	if len(changed) == 0 {

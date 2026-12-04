@@ -1597,4 +1597,94 @@ describe('local custom usage fixtures', () => {
     expect(correlated.items).toHaveLength(1)
     expect(correlated.items[0].upstream_request_id).toBe('202612040343110636313488268d9d6hBPJEqUy')
   })
+
+  it('serves invoice download, reject/cancel order release, sync progression, and clear API key parity', () => {
+    const api = createMockApi(date)
+
+    // 1. downloadInvoice: valid PDF for completed, 409 for non-downloadable, 404 for missing
+    const pdf = api.downloadInvoice(7101, false, 'pdf')
+    expect(pdf.contentType).toBe('application/pdf')
+    expect(pdf.filename).toBe('invoice-7101.pdf')
+    const pdfText = pdf.data.toString('utf8')
+    expect(pdfText.startsWith('%PDF-1.4')).toBe(true)
+    expect(pdfText).toContain('INV202612010001DEMO')
+
+    expect(() => api.downloadInvoice(7102, true, 'pdf')).toThrow(
+      expect.objectContaining({ status: 409, reason: 'INVOICE_NOT_DOWNLOADABLE' }),
+    )
+    expect(() => api.downloadInvoice(999999, false, 'pdf')).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+
+    // 2. Submit invoice on eligible order 51005 -> reject releases order.invoice and refunds balance
+    const initialBalance = api.user.balance
+    const createdForReject = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005],
+      buyer_name: '测试退回释放有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as { invoice: { id: number; status: string; fee_balance_amount: number } }
+    expect(createdForReject.invoice.status).toBe('PENDING_REVIEW')
+    expect(api.user.balance).toBeLessThan(initialBalance)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeDefined()
+
+    const rejected = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForReject.invoice.id}/reject`, query(), {
+      reason: '抬头不一致',
+    }) as { status: string; fee_refunded: boolean }
+    expect(rejected).toMatchObject({ status: 'REJECTED', fee_refunded: true })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+
+    // 3. Submit -> approve (QUEUED) -> sync advances QUEUED -> COMPLETED (downloadable)
+    const createdForSync = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005, 51003],
+      buyer_name: '测试同步开票有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as { invoice: { id: number } }
+    const approved = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForSync.invoice.id}/approve`, query(), {}) as {
+      status: string
+      upstream_invoice_id: string
+    }
+    expect(approved.status).toBe('QUEUED')
+    expect(approved.upstream_invoice_id).toBe(`inv_demo_${createdForSync.invoice.id}`)
+
+    const synced = api.handle('POST', `/api/v1/payment/invoices/${createdForSync.invoice.id}/sync`, query(), {}) as {
+      status: string
+      downloadable: boolean
+      upstream_invoice_id: string
+    }
+    expect(synced).toMatchObject({
+      status: 'COMPLETED',
+      downloadable: true,
+      upstream_invoice_id: `inv_demo_${createdForSync.invoice.id}`,
+    })
+    expect(api.downloadInvoice(createdForSync.invoice.id, false, 'pdf').data.toString('utf8')).toContain('%PDF-1.4')
+
+    // 4. Cancel releases linked orders & refunds fee
+    const cancelled = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForSync.invoice.id}/cancel`, query(), {
+      reason: '测试取消释放',
+    }) as { status: string; fee_refunded: boolean }
+    expect(cancelled).toMatchObject({ status: 'CANCELLED', fee_refunded: true })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+    expect((api.handle('GET', '/api/v1/payment/orders/51003', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+
+    // 5. invoice_clear_api_key clears configured status
+    const clearedSettings = api.handle('PUT', '/api/v1/admin/settings', query(), {
+      invoice_clear_api_key: true,
+    }) as { invoice_api_key_configured: boolean }
+    expect(clearedSettings.invoice_api_key_configured).toBe(false)
+    expect(api.handle('GET', '/api/v1/admin/settings', query())).toMatchObject({
+      invoice_api_key_configured: false,
+    })
+    expect(api.handle('GET', '/api/v1/admin/payment/invoices/upstream/status', query())).toMatchObject({
+      configured: false,
+      connected: false,
+    })
+  })
 })

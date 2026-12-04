@@ -110,4 +110,53 @@ describe('OpsCopyableId', () => {
     expect(wrapper.text()).toBe('—')
     wrapper.unmount()
   })
+
+  it('applies Light/Dark contrast borders, mobile min-w-0 truncation, and inline copy interaction', async () => {
+    const defaultWrapper = mount(OpsCopyableId, {
+      props: {
+        value: 'INV202612040002DEMO',
+        variant: 'inline',
+        prefixBadge: 'NO',
+        testId: 'inline-copy-id'
+      }
+    })
+
+    const defaultBtn = defaultWrapper.get('[data-testid="inline-copy-id"]')
+    const defaultClasses = defaultBtn.classes()
+    expect(defaultClasses).toContain('max-w-full')
+    expect(defaultClasses).toContain('min-w-0')
+    expect(defaultClasses).toContain('min-h-7')
+    expect(defaultClasses).toContain('rounded-lg')
+    expect(defaultClasses).toContain('border-gray-200/80')
+    expect(defaultClasses).toContain('dark:border-dark-700/80')
+    expect(defaultClasses).toContain('bg-gray-100/80')
+    expect(defaultClasses).toContain('dark:bg-dark-800/80')
+
+    const textSpan = defaultBtn.findAll('span').find((s) => s.text() === 'INV202612040002DEMO')
+    expect(textSpan).toBeDefined()
+    expect(textSpan!.classes()).toContain('min-w-0')
+    expect(textSpan!.classes()).toContain('truncate')
+
+    await defaultBtn.trigger('click')
+    await flushPromises()
+    expect(copyToClipboardMock).toHaveBeenCalledWith('INV202612040002DEMO', 'admin.ops.errorLog.idCopied')
+    expect(defaultBtn.classes()).toContain('border-emerald-300')
+    expect(defaultBtn.classes()).toContain('dark:border-emerald-500/40')
+    defaultWrapper.unmount()
+
+    const upstreamWrapper = mount(OpsCopyableId, {
+      props: {
+        value: 'up_long_id_0123456789abcdef',
+        tone: 'upstream',
+        variant: 'cell',
+        testId: 'cell-upstream-id'
+      }
+    })
+    const upBtn = upstreamWrapper.get('[data-testid="cell-upstream-id"]')
+    expect(upBtn.classes()).toContain('border-sky-200/90')
+    expect(upBtn.classes()).toContain('dark:border-sky-500/30')
+    expect(upBtn.classes()).toContain('max-w-full')
+    expect(upBtn.classes()).toContain('min-w-0')
+    upstreamWrapper.unmount()
+  })
 })
