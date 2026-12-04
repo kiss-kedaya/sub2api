@@ -781,25 +781,35 @@ func ValidateRedeemCodeForInvoice(userID int64, rc InvoiceEligibleRedeemCode, ra
 	return payCNY.Round(2), nil
 }
 
-func (s *InvoiceService) getPaymentRateConfig(ctx context.Context) *PaymentConfig {
+func (s *InvoiceService) getPaymentRateConfig(ctx context.Context) (*PaymentConfig, error) {
 	cfg := &PaymentConfig{
 		BalanceRechargeMultiplier: defaultBalanceRechargeMultiplier,
 	}
 	if s == nil || s.settingRepo == nil {
-		return cfg
+		return cfg, nil
 	}
 	vals, err := s.settingRepo.GetMultiple(ctx, []string{
 		SettingBalanceRechargeMult,
 		SettingSubscriptionUSDToCNYRate,
 	})
 	if err != nil {
-		return cfg
+		return nil, err
 	}
 	cfg.BalanceRechargeMultiplier = normalizeBalanceRechargeMultiplier(pcParseFloat(vals[SettingBalanceRechargeMult], defaultBalanceRechargeMultiplier))
 	cfg.SubscriptionUSDToCNYRate = normalizeSubscriptionUSDToCNYRate(pcParseFloat(vals[SettingSubscriptionUSDToCNYRate], 0))
-	return cfg
+	return cfg, nil
 }
 
-func (s *InvoiceService) resolveRedeemBalanceRate(ctx context.Context, invoiceCfg *InvoiceConfig) RedeemInvoiceBalanceRate {
-	return ResolveRedeemInvoiceBalanceRate(invoiceCfg, s.getPaymentRateConfig(ctx))
+func (s *InvoiceService) resolveRedeemBalanceRate(ctx context.Context, invoiceCfg *InvoiceConfig) (RedeemInvoiceBalanceRate, error) {
+	if invoiceCfg != nil && !math.IsNaN(invoiceCfg.CNYToBalanceRate) && !math.IsInf(invoiceCfg.CNYToBalanceRate, 0) && invoiceCfg.CNYToBalanceRate > 0 {
+		bpc := decimal.NewFromFloat(invoiceCfg.CNYToBalanceRate)
+		if bpc.GreaterThan(decimal.Zero) {
+			return RedeemInvoiceBalanceRate{BalancePerCNY: bpc}, nil
+		}
+	}
+	paymentCfg, err := s.getPaymentRateConfig(ctx)
+	if err != nil {
+		return RedeemInvoiceBalanceRate{}, err
+	}
+	return ResolveRedeemInvoiceBalanceRate(invoiceCfg, paymentCfg), nil
 }

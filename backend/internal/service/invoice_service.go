@@ -406,7 +406,10 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 		if len(redeemCodes) != len(redeemIDs) {
 			return nil, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected recharge records do not exist")
 		}
-		rate := s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+		rate, rateErr := s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+		if rateErr != nil {
+			return nil, rateErr
+		}
 		redeemOrders = make([]InvoiceEligibleOrder, 0, len(redeemCodes))
 		for _, rc := range redeemCodes {
 			payCNY, vErr := ValidateRedeemCodeForInvoice(userID, rc, rate, true)
@@ -611,7 +614,10 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 
 	var redeemRate RedeemInvoiceBalanceRate
 	if len(input.RedeemCodeIDs) > 0 {
-		redeemRate = s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+		redeemRate, err = s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 
 	req, balanceDelta, replay, err := s.repo.CreateInvoiceRequestAtomic(ctx, CreateInvoiceRequestAtomicInput{
@@ -1377,8 +1383,12 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	if err != nil {
 		return nil, err
 	}
-	rate := s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+	rate, err := s.resolveRedeemBalanceRate(ctx, &cfg.InvoiceConfig)
+	if err != nil {
+		return nil, err
+	}
 	minOneCent := decimal.RequireFromString("0.01")
+	maxAmount := decimal.RequireFromString("9999999999.99")
 
 	out := make(map[int64]RedeemInvoiceEnrichment, len(candidateIDs))
 	for i := range codes {
@@ -1402,10 +1412,11 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 			continue
 		}
 		payCNY := ResolveRedeemItemPayAmountCNY(valDec, rc.SourceRef, rate)
-		if payCNY.Round(2).LessThan(minOneCent) {
+		roundedCNY := payCNY.Round(2)
+		if roundedCNY.LessThan(minOneCent) || roundedCNY.GreaterThan(maxAmount) {
 			continue
 		}
-		amtF, _ := payCNY.Round(2).Float64()
+		amtF, _ := roundedCNY.Float64()
 		out[rc.ID] = RedeemInvoiceEnrichment{
 			InvoiceEligible:  true,
 			InvoiceAmountCNY: &amtF,

@@ -32,8 +32,9 @@ func setInvoiceClientForTest(svc *InvoiceService, client *invoice.Client) {
 }
 
 type memInvoiceSettingRepo struct {
-	mu   sync.RWMutex
-	vals map[string]string
+	mu                 sync.RWMutex
+	vals               map[string]string
+	paymentRateReadErr error
 }
 
 func newMemInvoiceSettingRepo() *memInvoiceSettingRepo {
@@ -70,6 +71,13 @@ func (r *memInvoiceSettingRepo) Set(_ context.Context, key, value string) error 
 func (r *memInvoiceSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if r.paymentRateReadErr != nil {
+		for _, k := range keys {
+			if k == SettingBalanceRechargeMult || k == SettingSubscriptionUSDToCNYRate {
+				return nil, r.paymentRateReadErr
+			}
+		}
+	}
 	out := make(map[string]string, len(keys))
 	for _, k := range keys {
 		if v, ok := r.vals[k]; ok {
@@ -426,6 +434,9 @@ func (m *memInvoiceRepo) RejectPendingRequestAtomic(_ context.Context, id, admin
 			delete(m.activeRedeemCodes, rcid)
 		}
 	}
+	for i := range r.RedeemItems {
+		r.RedeemItems[i].Active = false
+	}
 	cp := *r
 	return &cp, refund, nil
 }
@@ -470,10 +481,13 @@ func (m *memInvoiceRepo) ApplyUpstreamStateAtomic(_ context.Context, input Apply
 	target.Downloadable = input.Downloadable && target.RedFlushStatus != InvoiceRedFlushCompleted
 	target.UpstreamInvoiceID = input.UpstreamInvoiceID
 	var refund float64
-	if (target.Status == InvoiceStatusCancelled || target.Status == InvoiceStatusRejected || target.RedFlushStatus == InvoiceRedFlushCompleted) && target.FeeDeducted && !target.FeeRefunded {
-		target.FeeRefunded = true
-		refund = target.FeeBalanceAmount
-		m.userBalance = m.userBalance.Add(decimal.NewFromFloat(refund))
+	isReleased := target.Status == InvoiceStatusCancelled || target.Status == InvoiceStatusRejected || target.RedFlushStatus == InvoiceRedFlushCompleted
+	if isReleased {
+		if target.FeeDeducted && !target.FeeRefunded {
+			target.FeeRefunded = true
+			refund = target.FeeBalanceAmount
+			m.userBalance = m.userBalance.Add(decimal.NewFromFloat(refund))
+		}
 		for oid, rid := range m.activeOrders {
 			if rid == target.ID {
 				delete(m.activeOrders, oid)
@@ -483,6 +497,9 @@ func (m *memInvoiceRepo) ApplyUpstreamStateAtomic(_ context.Context, input Apply
 			if rid == target.ID {
 				delete(m.activeRedeemCodes, rcid)
 			}
+		}
+		for i := range target.RedeemItems {
+			target.RedeemItems[i].Active = false
 		}
 	}
 	cp := *target
@@ -1861,4 +1878,119 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 		})
 		require.ErrorIs(t, sErr, ErrRedeemTypeUnsupported, "SubmitInvoiceRequest must reject shadow redeem code %d", shadowID)
 	}
+}
+
+func TestInvoiceService_RedeemRateReadErrorAndMaxCapAndZeroFeeRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/options" {
+			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3},"tax_rates":{"default_normal":["EXEMPT"]},"processing_days":"2-3 个工作日"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	settingRepo := newMemInvoiceSettingRepo()
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(200)
+	repo.redeemCodes[201] = InvoiceEligibleRedeemCode{
+		ID: 201, UserID: 7, HasUsedBy: true, CodeDisplay: "RATE****",
+		Type: RedeemTypeBalance, Value: decimal.NewFromInt(25), Status: StatusUsed,
+	}
+	repo.redeemCodes[202] = InvoiceEligibleRedeemCode{
+		ID: 202, UserID: 7, HasUsedBy: true, CodeDisplay: "CENT****",
+		Type: RedeemTypeBalance, Value: decimal.RequireFromString("0.01"), Status: StatusUsed,
+	}
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
+	setInvoiceClientForTest(svc, invoice.NewClientForTest())
+
+	ctx := context.Background()
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-rate-err-key"
+	minAmt := 0.01
+	_, err := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:      &tr,
+		APIBaseURL:   &baseURL,
+		APIKey:       &apiKey,
+		MinAmountCNY: &minAmt,
+	})
+	require.NoError(t, err)
+	require.NoError(t, settingRepo.Set(ctx, SettingBalanceRechargeMult, "2"))
+
+	// Prime config cache via successful preview (25 / 2 = 12.50 CNY).
+	prevOK, err := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+		RedeemCodeIDs: []int64{201}, Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 12.5, prevOK.InvoiceAmountCNY)
+
+	// When payment settings read fails and no invoice override rate is configured, MUST fail instead of falling back to 1:1.
+	dbErr := errors.New("settings read transient failure")
+	settingRepo.mu.Lock()
+	settingRepo.paymentRateReadErr = dbErr
+	settingRepo.mu.Unlock()
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+		RedeemCodeIDs: []int64{201}, Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+	})
+	require.ErrorIs(t, err, dbErr)
+
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		RedeemCodeIDs: []int64{201}, BuyerName: "测试企业", Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+	})
+	require.ErrorIs(t, err, dbErr)
+
+	_, err = svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCode{
+		{ID: 201, Type: RedeemTypeBalance, Value: 25, Status: StatusUsed},
+	})
+	require.ErrorIs(t, err, dbErr)
+
+	// Clear error and verify override rate avoids payment settings read & enforces max invoice cap in history enrichment.
+	settingRepo.mu.Lock()
+	settingRepo.paymentRateReadErr = nil
+	settingRepo.mu.Unlock()
+	tinyOverride := 0.00000001
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{CNYToBalanceRate: &tinyOverride})
+	require.NoError(t, err)
+	settingRepo.mu.Lock()
+	settingRepo.paymentRateReadErr = dbErr
+	settingRepo.mu.Unlock()
+
+	// 100 / 0.00000001 = 10,000,000,000 CNY > 9,999,999,999.99 cap -> must NOT be marked eligible.
+	enrichedCap, err := svc.EnrichRedeemHistoryForUser(ctx, 7, []RedeemCode{
+		{ID: 201, Type: RedeemTypeBalance, Value: 100, Status: StatusUsed},
+	})
+	require.NoError(t, err)
+	_, markedOverCap := enrichedCap[201]
+	require.False(t, markedOverCap)
+
+	// Zero-fee invoice (0.01 CNY at 4% -> fee=0, FeeDeducted=false) cancellation must still release redeem code reservation.
+	settingRepo.mu.Lock()
+	settingRepo.paymentRateReadErr = nil
+	settingRepo.mu.Unlock()
+	oneToOne := 1.0
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{CNYToBalanceRate: &oneToOne})
+	require.NoError(t, err)
+
+	zeroCreated, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		RedeemCodeIDs: []int64{202}, BuyerName: "测试企业", Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.False(t, zeroCreated.FeeDeducted)
+
+	_, _, _, err = repo.ApplyUpstreamStateAtomic(ctx, ApplyUpstreamStateInput{
+		RequestID:      zeroCreated.ID,
+		UpstreamStatus: InvoiceStatusCancelled,
+	})
+	require.NoError(t, err)
+
+	// After cancellation of a zero-fee invoice, follow-up preview MUST succeed (no ErrInvoiceOrderAlreadyUsed).
+	rePrev, err := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+		RedeemCodeIDs: []int64{202}, Category: "normal", Seller: "default", TaxRate: "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0.01, rePrev.InvoiceAmountCNY)
 }

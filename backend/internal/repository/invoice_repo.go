@@ -1041,6 +1041,12 @@ func populateInvoiceRequestItems(ctx context.Context, q subsiteSQLQuerier, items
 	if err != nil {
 		return err
 	}
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		it.Orders = ordersMap[it.ID]
+	}
 	redeemMap, err := loadInvoiceRedeemItemsByRequestIDs(ctx, q, reqIDs)
 	if err != nil {
 		return err
@@ -1049,7 +1055,6 @@ func populateInvoiceRequestItems(ctx context.Context, q subsiteSQLQuerier, items
 		if it == nil {
 			continue
 		}
-		it.Orders = ordersMap[it.ID]
 		it.RedeemItems = redeemMap[it.ID]
 	}
 	return nil

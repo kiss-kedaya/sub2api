@@ -260,4 +260,112 @@ describe('BillingView regressions', () => {
     const { wrapper } = await mountBilling()
     expect(wrapper.get('[data-testid="billing-ledger-section"]').text()).toContain('ORD-ONLINE-51005')
   })
+
+  it('keeps epusdt gateway orders visible with pending actions in Section 2 while keeping them non-invoiceable', async () => {
+    const epusdtPendingOrder = {
+      id: 53001,
+      out_trade_no: 'ORD-EPUSDT-53001',
+      amount: 30,
+      pay_amount: 30,
+      currency: 'USDT',
+      payment_type: 'epusdt',
+      status: 'PENDING',
+      refund_amount: 0,
+      created_at: '2026-12-04T07:00:00Z',
+    }
+    const epusdtCompletedOrder = {
+      id: 53002,
+      out_trade_no: 'ORD-EPUSDT-53002',
+      amount: 50,
+      pay_amount: 50,
+      currency: 'USDT',
+      payment_type: 'epusdt',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-04T06:00:00Z',
+    }
+    const nativeCryptoShadowOrder = {
+      id: 53003,
+      out_trade_no: 'ORD-CRYPTO-SHADOW-53003',
+      amount: 20,
+      pay_amount: 20,
+      currency: 'USDT',
+      payment_type: 'crypto',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-04T05:00:00Z',
+    }
+
+    getMyOrdersMock.mockImplementation((params?: { status?: string }) => {
+      if (params?.status === 'COMPLETED') {
+        return Promise.resolve({ data: { items: [epusdtCompletedOrder, nativeCryptoShadowOrder], total: 2 } })
+      }
+      return Promise.resolve({ data: { items: [epusdtPendingOrder, epusdtCompletedOrder, nativeCryptoShadowOrder], total: 3 } })
+    })
+    getRedeemHistoryMock.mockResolvedValue({ items: [], total: 0 })
+
+    const { wrapper } = await mountBilling()
+    const rechargeSection = wrapper.get('[data-testid="billing-recharges-section"]')
+    expect(rechargeSection.text()).toContain('ORD-EPUSDT-53001')
+    expect(rechargeSection.text()).toContain('ORD-EPUSDT-53002')
+    expect(rechargeSection.text()).not.toContain('ORD-CRYPTO-SHADOW-53003')
+    // epusdt orders must NOT render invoice selection checkboxes
+    expect(wrapper.find('[data-testid="recharge-select-order-53002"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="invoice-select-item-order-53002"]').exists()).toBe(false)
+  })
+
+  it('allows selecting older completed orders across Section 2 pagination while preserving cross-page selections', async () => {
+    const page1Order = {
+      id: 54001,
+      out_trade_no: 'ORD-PAGE1-54001',
+      amount: 100,
+      pay_amount: 100,
+      currency: 'CNY',
+      payment_type: 'alipay',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-04T08:00:00Z',
+    }
+    const page2OlderOrder = {
+      id: 54021,
+      out_trade_no: 'ORD-PAGE2-54021',
+      amount: 80,
+      pay_amount: 80,
+      currency: 'CNY',
+      payment_type: 'alipay',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-01T08:00:00Z',
+    }
+
+    getMyOrdersMock.mockImplementation((params?: { page?: number; status?: string }) => {
+      if (params?.status === 'COMPLETED') {
+        return Promise.resolve({ data: { items: [page1Order], total: 21 } })
+      }
+      if (params?.page === 2) {
+        return Promise.resolve({ data: { items: [page2OlderOrder], total: 21 } })
+      }
+      return Promise.resolve({ data: { items: [page1Order], total: 21 } })
+    })
+    getRedeemHistoryMock.mockResolvedValue({ items: [], total: 0 })
+
+    const { wrapper } = await mountBilling()
+    await wrapper.get('[data-testid="recharge-select-order-54001"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="invoice-merge-bar"]').text()).toContain('¥100.00')
+
+    // Switch Section 2 pagination to page 2 and select order #21
+    const paginations = wrapper.findAllComponents({ name: 'Pagination' })
+    expect(paginations.length).toBeGreaterThan(0)
+    await paginations[0].vm.$emit('update:page', 2)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="recharge-select-order-54021"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="recharge-select-order-54021"]').trigger('click')
+    await flushPromises()
+
+    const mergeBar = wrapper.get('[data-testid="invoice-merge-bar"]')
+    expect(mergeBar.text()).toContain('2')
+    expect(mergeBar.text()).toContain('¥180.00')
+  })
 })

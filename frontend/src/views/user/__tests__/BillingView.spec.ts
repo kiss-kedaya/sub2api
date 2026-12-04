@@ -477,7 +477,7 @@ describe('BillingView', () => {
             amount: 30,
             pay_amount: 30,
             currency: 'USDT',
-            payment_type: 'epusdt',
+            payment_type: 'crypto',
             status: 'COMPLETED',
             created_at: '2026-12-04T04:00:00Z',
           },

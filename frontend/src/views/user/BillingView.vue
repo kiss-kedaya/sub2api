@@ -121,6 +121,38 @@
         </div>
       </section>
 
+      <!-- Sticky Merge-Invoice Selection Bar (shared by Section 2 paginated orders & Section 4 ledger) -->
+      <div
+        v-if="invoiceEnabled && totalSelectedCount > 0"
+        class="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-default/95 px-4 py-3 shadow-sm backdrop-blur-sm"
+        data-testid="invoice-merge-bar"
+      >
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div class="flex items-center gap-2 text-sm font-medium text-highlighted">
+            <UIcon name="i-lucide-layers" class="size-4 text-primary" />
+            <span>{{ t('invoice.mergeBar.selectedCount', { count: totalSelectedCount }) }}</span>
+          </div>
+          <div class="text-sm text-muted">
+            {{ t('invoice.mergeBar.totalAmount') }}
+            <span class="ml-1 font-semibold tabular-nums text-primary">¥{{ selectedTotalCNY.toFixed(2) }}</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton color="neutral" variant="ghost" size="sm" @click="clearSelection">
+            {{ t('invoice.mergeBar.clear') }}
+          </UButton>
+          <UButton
+            color="primary"
+            size="sm"
+            icon="i-lucide-file-plus-2"
+            data-testid="invoice-merge-submit-btn"
+            @click="openApplyModal(selectedOrdersList, selectedRedeemList)"
+          >
+            {{ totalSelectedCount > 1 ? t('invoice.mergeBar.mergeApply') : t('invoice.mergeBar.singleApply') }}
+          </UButton>
+        </div>
+      </div>
+
       <!-- Section 2: Recharge History & Online Orders -->
       <section class="space-y-4" data-testid="billing-recharges-section">
         <div class="flex flex-wrap items-end justify-between gap-3">
@@ -189,29 +221,42 @@
             :key="item.key"
             class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px]"
           >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
-                <UBadge :color="item.badgeColor" variant="subtle" size="xs">
-                  {{ item.statusLabel }}
-                </UBadge>
-                <UButton
-                  v-if="invoiceEnabled && item.order?.invoice"
-                  variant="ghost"
-                  color="neutral"
-                  size="xs"
-                  class="h-auto p-0"
-                  @click="openInvoiceDetailById(item.order.invoice.invoice_request_id)"
-                >
-                  <InvoiceStatusBadge
-                    :status="item.order.invoice.status"
-                    :red-flush-status="item.order.invoice.red_flush_status"
-                  />
-                </UButton>
+            <div class="flex min-w-0 flex-1 items-start gap-3">
+              <div v-if="invoiceEnabled && item.order && canSelectOrderForInvoice(item.order)" class="pt-0.5">
+                <UCheckbox
+                  :model-value="Boolean(selectedOrdersMap[item.order.id])"
+                  :aria-label="t('invoice.selectItemAria', { id: item.order.id })"
+                  :data-testid="`recharge-select-order-${item.order.id}`"
+                  @update:model-value="toggleOrderSelection(item.order)"
+                />
               </div>
-              <p class="mt-0.5 truncate font-mono text-xs text-dimmed">
-                {{ item.subtitle }} · {{ formatTime(item.createdAt) }}
-              </p>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
+                  <UBadge :color="item.badgeColor" variant="subtle" size="xs">
+                    {{ item.statusLabel }}
+                  </UBadge>
+                  <UBadge v-if="invoiceEnabled && item.order && canSelectOrderForInvoice(item.order)" color="primary" variant="subtle" size="xs">
+                    {{ t('invoice.orderEligible') }}
+                  </UBadge>
+                  <UButton
+                    v-else-if="invoiceEnabled && item.order?.invoice"
+                    variant="ghost"
+                    color="neutral"
+                    size="xs"
+                    class="h-auto p-0"
+                    @click="openInvoiceDetailById(item.order.invoice.invoice_request_id)"
+                  >
+                    <InvoiceStatusBadge
+                      :status="item.order.invoice.status"
+                      :red-flush-status="item.order.invoice.red_flush_status"
+                    />
+                  </UButton>
+                </div>
+                <p class="mt-0.5 truncate font-mono text-xs text-dimmed">
+                  {{ item.subtitle }} · {{ formatTime(item.createdAt) }}
+                </p>
+              </div>
             </div>
             <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">
               <div class="text-right font-mono tabular-nums">
@@ -221,6 +266,18 @@
                 </div>
               </div>
               <template v-if="item.order">
+                <UButton
+                  v-if="invoiceEnabled && canSelectOrderForInvoice(item.order)"
+                  color="primary"
+                  variant="soft"
+                  size="xs"
+                  icon="i-lucide-file-plus-2"
+                  class="rounded-lg"
+                  :data-testid="`recharge-apply-order-${item.order.id}`"
+                  @click="openApplyModal([item.order], [])"
+                >
+                  {{ t('invoice.actions.applySingle') }}
+                </UButton>
                 <UButton
                   v-if="item.order.status === 'PENDING'"
                   color="primary"
@@ -449,38 +506,6 @@
           </div>
         </div>
 
-        <!-- Sticky Merge-Invoice Selection Bar -->
-        <div
-          v-if="invoiceEnabled && totalSelectedCount > 0"
-          class="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-default/95 px-4 py-3 shadow-sm backdrop-blur-sm"
-          data-testid="invoice-merge-bar"
-        >
-          <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <div class="flex items-center gap-2 text-sm font-medium text-highlighted">
-              <UIcon name="i-lucide-layers" class="size-4 text-primary" />
-              <span>{{ t('invoice.mergeBar.selectedCount', { count: totalSelectedCount }) }}</span>
-            </div>
-            <div class="text-sm text-muted">
-              {{ t('invoice.mergeBar.totalAmount') }}
-              <span class="ml-1 font-semibold tabular-nums text-primary">¥{{ selectedTotalCNY.toFixed(2) }}</span>
-            </div>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <UButton color="neutral" variant="ghost" size="sm" @click="clearSelection">
-              {{ t('invoice.mergeBar.clear') }}
-            </UButton>
-            <UButton
-              color="primary"
-              size="sm"
-              icon="i-lucide-file-plus-2"
-              data-testid="invoice-merge-submit-btn"
-              @click="openApplyModal(selectedOrdersList, selectedRedeemList)"
-            >
-              {{ totalSelectedCount > 1 ? t('invoice.mergeBar.mergeApply') : t('invoice.mergeBar.singleApply') }}
-            </UButton>
-          </div>
-        </div>
-
         <div v-if="loadingLedger" class="space-y-2.5">
           <div v-for="i in 2" :key="i" class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
         </div>
@@ -564,6 +589,15 @@
         </ul>
 
         <Pagination
+          v-if="paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment'"
+          :page="ledgerOrderPagination.page"
+          :total="ledgerOrderPagination.total"
+          :page-size="ledgerOrderPagination.page_size"
+          @update:page="handleLedgerOrderPageChange"
+          @update:pageSize="handleLedgerOrderPageSizeChange"
+        />
+
+        <Pagination
           v-if="!authStore.isSimpleMode && redeemPagination.total > redeemPagination.page_size && (ledgerFilter === 'all' || ledgerFilter === 'redeem' || ledgerFilter === 'admin')"
           :page="redeemPagination.page"
           :total="redeemPagination.total"
@@ -584,7 +618,7 @@
     />
 
     <!-- Invoice Detail Dialog (no upstream+surcharge split in user-facing UI) -->
-    <BaseDialog :show="!!detailInvoice" :title="t('invoice.detail.title')" width="wide" @close="detailInvoice = null">
+    <BaseDialog :show="!!detailInvoice" :title="t('invoice.detail.title')" width="wide" @close="closeInvoiceDetail">
       <div v-if="detailInvoice" class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/60 p-4">
           <div>
@@ -691,7 +725,7 @@
           >
             {{ t('invoice.actions.downloadOriginal') }}
           </UButton>
-          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="detailInvoice = null">{{ t('common.close') }}</UButton>
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="closeInvoiceDetail">{{ t('common.close') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -908,6 +942,7 @@ const highlightEligibleRows = ref(false)
 
 const orders = ref<PaymentOrder[]>([])
 const ledgerOrders = ref<PaymentOrder[]>([])
+const ledgerOrderPagination = reactive({ page: 1, page_size: 20, total: 0 })
 const orderStatusFilter = ref('')
 const orderPagination = reactive({ page: 1, page_size: 20, total: 0 })
 const refundEligibleProviders = ref<Set<string>>(new Set())
@@ -1012,6 +1047,12 @@ function isCryptoPaymentOrder(order: PaymentOrder): boolean {
   )
 }
 
+function isNativeCryptoShadowOrder(order: PaymentOrder): boolean {
+  const pt = (order.payment_type || '').toLowerCase()
+  const pk = ((order as unknown as { provider_key?: string }).provider_key || '').toLowerCase()
+  return pt === 'crypto' || pk === 'crypto'
+}
+
 function orderStatusBadge(status: string): { label: string; color: RechargeRow['badgeColor'] } {
   switch (status) {
     case 'COMPLETED':
@@ -1035,8 +1076,9 @@ function orderStatusBadge(status: string): { label: string; color: RechargeRow['
 const allRechargeItems = computed<RechargeRow[]>(() => {
   const rows: RechargeRow[] = []
   for (const order of orders.value) {
-    // Eliminate crypto shadow duplication: crypto deposits are rendered from cryptoDeposits below.
-    if (isCryptoPaymentOrder(order)) continue
+    // Eliminate native on-chain crypto shadow duplication (rendered from cryptoDeposits below),
+    // while keeping gateway orders like epusdt visible with their pay/verify/cancel actions.
+    if (isNativeCryptoShadowOrder(order)) continue
     const status = orderStatusBadge(order.status)
     const payNum = Number(order.pay_amount ?? order.amount ?? 0)
     const credNum = Number(order.amount ?? 0)
@@ -1222,9 +1264,34 @@ const filteredLedgerItems = computed(() => {
   return allLedgerItems.value.filter((row) => row.category === ledgerFilter.value)
 })
 
-const eligibleLedgerCount = computed(
-  () => allLedgerItems.value.filter((row) => row.eligible).length,
-)
+const eligibleLedgerCount = computed(() => {
+  const seenOrderIds = new Set<number>()
+  let count = 0
+  for (const row of allLedgerItems.value) {
+    if (!row.eligible) continue
+    if (row.itemKind === 'order') seenOrderIds.add(row.itemId)
+    count++
+  }
+  for (const order of orders.value) {
+    if (!seenOrderIds.has(order.id) && canSelectOrderForInvoice(order)) {
+      count++
+    }
+  }
+  return count
+})
+
+function toggleOrderSelection(order: PaymentOrder) {
+  if (!canSelectOrderForInvoice(order)) return
+  if (selectedOrdersMap[order.id]) {
+    delete selectedOrdersMap[order.id]
+    return
+  }
+  if (totalSelectedCount.value >= 100) {
+    appStore.showError(t('invoice.errors.INVALID_ORDER_SELECTION'))
+    return
+  }
+  selectedOrdersMap[order.id] = order
+}
 
 function isEntrySelected(entry: LedgerRow): boolean {
   if (entry.itemKind === 'order') return Boolean(selectedOrdersMap[entry.itemId])
@@ -1235,15 +1302,7 @@ function isEntrySelected(entry: LedgerRow): boolean {
 function toggleEntrySelection(entry: LedgerRow) {
   if (!entry.eligible) return
   if (entry.itemKind === 'order' && entry.order) {
-    if (selectedOrdersMap[entry.itemId]) {
-      delete selectedOrdersMap[entry.itemId]
-    } else {
-      if (totalSelectedCount.value >= 100) {
-        appStore.showError(t('invoice.errors.INVALID_ORDER_SELECTION'))
-        return
-      }
-      selectedOrdersMap[entry.itemId] = entry.order
-    }
+    toggleOrderSelection(entry.order)
     return
   }
   if (entry.itemKind === 'redeem' && entry.redeemItem) {
@@ -1319,12 +1378,20 @@ function canDownload(inv: InvoiceRequest): boolean {
   return inv.status === 'COMPLETED' && inv.downloadable && inv.red_flush_status !== 'COMPLETED'
 }
 
+let invoiceDetailSeq = 0
+
+function closeInvoiceDetail() {
+  invoiceDetailSeq++
+  detailInvoice.value = null
+}
+
 async function openInvoiceDetail(inv: InvoiceRequest) {
+  const reqSeq = ++invoiceDetailSeq
   detailInvoice.value = inv
   if (typeof invoiceAPI.getMyInvoice === 'function') {
     try {
       const res = await invoiceAPI.getMyInvoice(inv.id)
-      if (detailInvoice.value?.id === inv.id) {
+      if (!disposed && reqSeq === invoiceDetailSeq && detailInvoice.value?.id === inv.id) {
         detailInvoice.value = res.data
       }
     } catch {
@@ -1334,11 +1401,16 @@ async function openInvoiceDetail(inv: InvoiceRequest) {
 }
 
 async function openInvoiceDetailById(invoiceId: number) {
+  const reqSeq = ++invoiceDetailSeq
   try {
     const res = await invoiceAPI.getMyInvoice(invoiceId)
-    detailInvoice.value = res.data
+    if (!disposed && reqSeq === invoiceDetailSeq) {
+      detailInvoice.value = res.data
+    }
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    if (!disposed && reqSeq === invoiceDetailSeq) {
+      appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    }
   }
 }
 
@@ -1592,8 +1664,13 @@ async function confirmRefund() {
 
 let disposed = false
 let billingLoadGeneration = 0
+let ordersRequestSeq = 0
+let ledgerOrdersRequestSeq = 0
+let redeemRequestSeq = 0
+let invoiceRequestSeq = 0
 
 async function fetchOrdersPage(manageLoading = true) {
+  const reqSeq = ++ordersRequestSeq
   if (!paymentEnabled.value) {
     orders.value = []
     orderPagination.total = 0
@@ -1603,7 +1680,10 @@ async function fetchOrdersPage(manageLoading = true) {
   const gen = billingLoadGeneration
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
-    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== ordersRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
   if (manageLoading) loadingRecharges.value = true
   try {
     const params: { page: number; page_size: number; status?: string } = {
@@ -1637,6 +1717,7 @@ async function fetchOrdersPage(manageLoading = true) {
 }
 
 async function fetchRedeemPage(manageLoading = true) {
+  const reqSeq = ++redeemRequestSeq
   if (authStore.isSimpleMode) {
     redeemItems.value = []
     redeemPagination.total = 0
@@ -1646,7 +1727,10 @@ async function fetchRedeemPage(manageLoading = true) {
   const gen = billingLoadGeneration
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
-    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== redeemRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
   if (manageLoading) loadingLedger.value = true
   try {
     const res = await redeemAPI.getHistory(redeemPagination.page, redeemPagination.page_size)
@@ -1670,6 +1754,7 @@ async function fetchRedeemPage(manageLoading = true) {
 }
 
 async function fetchMyInvoices() {
+  const reqSeq = ++invoiceRequestSeq
   if (!invoiceEnabled.value) {
     invoiceRecords.value = []
     invoicePagination.total = 0
@@ -1679,7 +1764,10 @@ async function fetchMyInvoices() {
   const gen = billingLoadGeneration
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
-    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== invoiceRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
   loadingInvoices.value = true
   try {
     const params: { page: number; page_size: number; status?: string } = {
@@ -1747,19 +1835,35 @@ function handleInvoicePageSizeChange(size: number) {
   void fetchMyInvoices()
 }
 
+function handleLedgerOrderPageChange(page: number) {
+  ledgerOrderPagination.page = page
+  void fetchLedgerOrders()
+}
+
+function handleLedgerOrderPageSizeChange(size: number) {
+  ledgerOrderPagination.page_size = size
+  ledgerOrderPagination.page = 1
+  void fetchLedgerOrders()
+}
+
 async function fetchLedgerOrders() {
+  const reqSeq = ++ledgerOrdersRequestSeq
   if (!paymentEnabled.value) {
     ledgerOrders.value = []
+    ledgerOrderPagination.total = 0
     return
   }
   const gen = billingLoadGeneration
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
-    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== ledgerOrdersRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
   try {
     const res = await paymentAPI.getMyOrders({
-      page: 1,
-      page_size: 20,
+      page: ledgerOrderPagination.page,
+      page_size: ledgerOrderPagination.page_size,
       status: 'COMPLETED',
     })
     if (isStale()) return
@@ -1767,6 +1871,10 @@ async function fetchLedgerOrders() {
       (o) => !isCryptoPaymentOrder(o) && o.status === 'COMPLETED',
     )
     ledgerOrders.value = completed
+    ledgerOrderPagination.total = Number(res.data?.total ?? 0)
+    if ((res.data?.page_size ?? 0) > 0) {
+      ledgerOrderPagination.page_size = res.data.page_size
+    }
     for (const o of ledgerOrders.value) {
       if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {
         delete selectedOrdersMap[o.id]
@@ -1850,12 +1958,14 @@ watch(
     invoiceRecords.value = []
     orderPagination.page = 1
     orderPagination.total = 0
+    ledgerOrderPagination.page = 1
+    ledgerOrderPagination.total = 0
     redeemPagination.page = 1
     redeemPagination.total = 0
     invoicePagination.page = 1
     invoicePagination.total = 0
     detailOrder.value = null
-    detailInvoice.value = null
+    closeInvoiceDetail()
     cancelTargetId.value = null
     refundTarget.value = null
     showInvoiceInfoDialog.value = false
@@ -1875,6 +1985,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   billingLoadGeneration += 1
+  invoiceDetailSeq += 1
   if (highlightTimer) clearTimeout(highlightTimer)
   for (const timer of revokeObjectUrlTimers) {
     clearTimeout(timer)
