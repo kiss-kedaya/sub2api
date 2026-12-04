@@ -410,6 +410,12 @@ export function getConnectHubAgents(
                   baseUrl: v1Base,
                   apiKey: key,
                   api: 'openai-completions',
+                  models: [
+                    {
+                      id: 'YOUR_MODEL_ID',
+                      name: 'YOUR_MODEL_ID',
+                    },
+                  ],
                 },
               },
             },
@@ -419,6 +425,10 @@ export function getConnectHubAgents(
         },
       ],
       manualNotes: [
+        l(
+          '请将配置中的 YOUR_MODEL_ID 替换为当前 API 密钥可用分组下的真实模型 ID（可在模型广场查看）。',
+          'Replace YOUR_MODEL_ID with a model ID available to your API key (check the Model Plaza for exact IDs).',
+        ),
         l(
           '通过 CC Switch 导入 Pi 系列应用时，弹窗会自动拉取当前密钥可用模型供您点选。',
           'When importing into Pi via CC Switch, the dialog loads models permitted by your key automatically.',
@@ -533,6 +543,11 @@ export function getConnectHubAgents(
                     baseURL: v1Base,
                     apiKey: key,
                   },
+                  models: {
+                    YOUR_MODEL_ID: {
+                      name: 'YOUR_MODEL_ID',
+                    },
+                  },
                 },
               },
             },
@@ -542,6 +557,10 @@ export function getConnectHubAgents(
         },
       ],
       manualNotes: [
+        l(
+          '请将 YOUR_MODEL_ID 替换为当前 API 密钥可用分组下的模型 ID（OpenCode 要求自定义服务商至少声明一个模型映射）。',
+          'Replace YOUR_MODEL_ID with a model ID permitted by your key (OpenCode requires at least one entry in models for custom providers).',
+        ),
         l(
           `支持将 ${v1Base}（OpenAI 兼容）或 ${origin}（Anthropic）接入 OpenCode。`,
           `Works with both ${v1Base} (OpenAI-compatible) and ${origin} (Anthropic).`,

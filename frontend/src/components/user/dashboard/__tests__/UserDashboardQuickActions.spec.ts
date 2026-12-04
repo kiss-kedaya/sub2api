@@ -25,7 +25,7 @@ import UserDashboardQuickActions from '../UserDashboardQuickActions.vue'
 const Page = { render: () => null }
 
 async function mountActions() {
-  const routes = ['/', '/keys', '/infinite-canvas', '/usage', '/batch-image', '/redeem']
+  const routes = ['/', '/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/batch-image', '/redeem']
     .map(path => ({ path, component: Page }))
   const router = createRouter({ history: createMemoryHistory(), routes })
   await router.push('/')
@@ -47,7 +47,7 @@ describe('user dashboard quick actions', () => {
   it('navigates to every quick action and loads the batch-image gate on mount', async () => {
     const { router, wrapper } = await mountActions()
     expect(refreshBatchImageAccess).toHaveBeenCalledOnce()
-    expect(hrefs(wrapper)).toEqual(['/keys', '/infinite-canvas', '/usage', '/redeem'])
+    expect(hrefs(wrapper)).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/redeem'])
 
     const links = wrapper.findAll('a[href]')
     for (const [index, link] of links.entries()) {
@@ -62,7 +62,7 @@ describe('user dashboard quick actions', () => {
     canUseBatchImage.value = true
     const { wrapper } = await mountActions()
 
-    expect(hrefs(wrapper)).toEqual(['/keys', '/infinite-canvas', '/usage', '/batch-image', '/redeem'])
+    expect(hrefs(wrapper)).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/batch-image', '/redeem'])
     wrapper.unmount()
   })
 
@@ -73,7 +73,7 @@ describe('user dashboard quick actions', () => {
     // The guard redirects /redeem to /dashboard in simple mode and the sidebar hides it, so a
     // card pointing there would be a dead click (#400).
     expect(refreshBatchImageAccess).toHaveBeenCalledOnce()
-    expect(hrefs(wrapper)).toEqual(['/keys', '/infinite-canvas', '/usage'])
+    expect(hrefs(wrapper)).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage'])
     for (const href of hrefs(wrapper)) expect(isRestrictedInSimpleMode(href ?? '')).toBe(false)
     wrapper.unmount()
   })
@@ -85,7 +85,7 @@ describe('user dashboard quick actions', () => {
 
     // /batch-image is absent from the simple sidebar but the guard still allows it, so the card
     // keeps working; only guard-blocked destinations are removed.
-    expect(hrefs(wrapper)).toEqual(['/keys', '/infinite-canvas', '/usage', '/batch-image'])
+    expect(hrefs(wrapper)).toEqual(['/keys', '/connect/magpie', '/infinite-canvas', '/usage', '/batch-image'])
     wrapper.unmount()
   })
 })

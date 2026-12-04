@@ -195,7 +195,7 @@ import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/fea
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
-import { useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -242,7 +242,7 @@ const ticketStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 const { subsiteAppPending, subsiteAppOwns, refreshSubsiteApplicationAccess } = useSubsiteApplicationAccess()
-const { todayCost, refreshTodaySpend } = useTodaySpendSummary()
+const { todayCost, todayCostUserId, refreshTodaySpend } = useTodaySpendSummary()
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
 const sidebarCollapsed = computed({
@@ -296,7 +296,13 @@ const sidebarBonusBalance = computed(() =>
 )
 const formatSidebarMoney = (value: number) => (Number.isFinite(value) ? `$${value.toFixed(2)}` : '$0.00')
 const sidebarFormattedBalance = computed(() => formatSidebarMoney(sidebarBalance.value))
-const sidebarFormattedTodayUsed = computed(() => formatSidebarMoney(todayCost.value ?? 0))
+const sidebarFormattedTodayUsed = computed(() => {
+  const currentUserId = authStore.user?.id ?? null
+  if (!currentUserId || !todayCostUserId || todayCostUserId.value !== currentUserId) {
+    return formatSidebarMoney(0)
+  }
+  return formatSidebarMoney(todayCost.value ?? 0)
+})
 const sidebarRechargePath = computed(() => {
   if (authStore.isSimpleMode) return ''
   if (isFeatureFlagEnabled(FeatureFlags.payment)) return '/purchase'
@@ -757,6 +763,8 @@ watch(
       void refreshSubsiteOwnerAccess()
       if (showSidebarBalanceCard.value && userId) {
         void refreshTodaySpend(userId, true)
+      } else {
+        resetTodaySpendCache()
       }
       if (authStore.user && !authStore.isAdminObserver && !isSubsite.value && !authStore.isSubsiteUser && !ownsSubsite.value) {
         void refreshSubsiteApplicationAccess()

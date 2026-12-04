@@ -473,9 +473,9 @@ const rechargeItems = computed<RechargeRow[]>(() => {
       amountDisplay: formatMoney(Number(order.amount ?? 0)),
     })
   }
-  for (const dep of cryptoDeposits.value) {
+  for (const [idx, dep] of cryptoDeposits.value.entries()) {
     rows.push({
-      key: `crypto-${dep.tx_hash || dep.created_at}`,
+      key: `crypto-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
       title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${dep.chain})`,
       subtitle: dep.tx_hash ? `${dep.tx_hash.slice(0, 10)}…` : dep.chain,
       createdAt: dep.created_at,
@@ -516,11 +516,11 @@ const allLedgerItems = computed<LedgerRow[]>(() => {
       positive: val >= 0,
     })
   }
-  for (const dep of cryptoDeposits.value) {
+  for (const [idx, dep] of cryptoDeposits.value.entries()) {
     const val = Number(dep.credited ?? 0)
     if (!Number.isFinite(val) || val === 0) continue
     rows.push({
-      key: `dep-${dep.tx_hash || dep.created_at}`,
+      key: `dep-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
       category: 'crypto',
       typeLabel: t('billing.ledger.typeCrypto'),
       title: `${dep.token} · ${dep.chain}`,

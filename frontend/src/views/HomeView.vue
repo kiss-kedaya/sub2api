@@ -1081,18 +1081,45 @@ const codeLanguages: Array<{ id: CodeLanguage; label: string }> = [
 const activeCodeProtocol = ref<CodeProtocol>('openai')
 const activeCodeLang = ref<CodeLanguage>('curl')
 
+const activeProtocolModelId = computed(() => {
+  const groups = plaza.value?.groups ?? []
+  if (activeCodeProtocol.value === 'gemini') {
+    for (const group of groups) {
+      for (const model of group.models ?? []) {
+        const plat = (model.platform || group.platform || '').toLowerCase()
+        if (plat === 'gemini' && model.name) return model.name
+      }
+    }
+    return 'YOUR_MODEL_ID'
+  }
+  if (activeCodeProtocol.value === 'anthropic') {
+    for (const group of groups) {
+      for (const model of group.models ?? []) {
+        const plat = (model.platform || group.platform || '').toLowerCase()
+        if (plat === 'anthropic' && model.name) return model.name
+      }
+    }
+    return 'YOUR_MODEL_ID'
+  }
+  return exampleModelId.value
+})
+
 const activeProtocolEndpointPath = computed(() => {
   if (activeCodeProtocol.value === 'anthropic') return 'POST /v1/messages'
-  if (activeCodeProtocol.value === 'gemini') return 'POST /v1beta/models/:generateContent'
+  if (activeCodeProtocol.value === 'gemini') {
+    return `POST /v1beta/models/${activeProtocolModelId.value}:generateContent`
+  }
   return 'POST /v1/chat/completions'
 })
 
 const activeProtocolEndpointUrl = computed(() => {
   const base = endpointBase.value
   if (!base) return ''
-  if (activeCodeProtocol.value === 'anthropic') return base
-  if (activeCodeProtocol.value === 'gemini') return `${base}/v1beta`
-  return `${base}/v1`
+  if (activeCodeProtocol.value === 'anthropic') return `${base}/v1/messages`
+  if (activeCodeProtocol.value === 'gemini') {
+    return `${base}/v1beta/models/${activeProtocolModelId.value}:generateContent`
+  }
+  return `${base}/v1/chat/completions`
 })
 
 // First request example: real field names, the site's real endpoint, and a model ID that this
@@ -1100,7 +1127,7 @@ const activeProtocolEndpointUrl = computed(() => {
 const requestExample = computed(() => {
   const base = endpointBase.value
   if (!base) return ''
-  const model = exampleModelId.value
+  const model = activeProtocolModelId.value
 
   if (activeCodeProtocol.value === 'openai') {
     if (activeCodeLang.value === 'python') {

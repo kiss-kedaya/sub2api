@@ -549,16 +549,33 @@ describe('HomeView code examples', () => {
 
   it('switches between OpenAI, Anthropic, and Gemini wire formats and languages cleanly', async () => {
     appStore.apiBaseUrl = 'https://api.example.com'
-    const wrapper = await mountHome()
+    plazaApi.getModelPlaza.mockResolvedValue(plazaResponse())
+    const wrapper = await mountHome({ model_plaza_enabled: true, model_plaza_require_auth: false })
+
+    // Endpoint copy pill copies the full HTTP request URL for the selected protocol
+    await byTestId(wrapper, 'home-code-endpoint-copy').trigger('click')
+    await flushPromises()
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('https://api.example.com/v1/chat/completions')
 
     await byTestId(wrapper, 'home-code-proto-anthropic').trigger('click')
     expect(byTestId(wrapper, 'home-request-example').text()).toContain('https://api.example.com/v1/messages')
+    expect(byTestId(wrapper, 'home-request-example').text()).toContain('"model":"claude-a"')
+    await byTestId(wrapper, 'home-code-endpoint-copy').trigger('click')
+    await flushPromises()
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('https://api.example.com/v1/messages')
 
     await byTestId(wrapper, 'home-code-lang-python').trigger('click')
     expect(byTestId(wrapper, 'home-request-example').text()).toContain('anthropic.Anthropic(base_url="https://api.example.com"')
 
+    // Fixture has no Gemini group, so Gemini native example must keep YOUR_MODEL_ID instead of claude-a
     await byTestId(wrapper, 'home-code-proto-gemini').trigger('click')
     expect(byTestId(wrapper, 'home-request-example').text()).toContain('genai.Client(')
+    expect(byTestId(wrapper, 'home-request-example').text()).toContain('model="YOUR_MODEL_ID"')
+    await byTestId(wrapper, 'home-code-endpoint-copy').trigger('click')
+    await flushPromises()
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+      'https://api.example.com/v1beta/models/YOUR_MODEL_ID:generateContent',
+    )
   })
 
   it('renders live pricing preview strictly from returned plaza pricing data', async () => {

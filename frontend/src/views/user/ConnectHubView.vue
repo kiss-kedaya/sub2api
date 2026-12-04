@@ -987,6 +987,8 @@ const activeAgentRaw = computed(() => {
   return agentsRaw.value.find((a) => a.id === id) ?? null
 })
 
+const activeAgentId = computed(() => activeAgent.value?.id ?? '')
+
 // Variant / tool / tab state
 const activeVariantId = ref('')
 const activeTool = ref<ConnectToolId>('cc-switch')
@@ -1204,18 +1206,28 @@ function applyKey(item: ApiKey, secret: string) {
   activeKeyPlatform.value = item.group?.platform ?? null
 }
 
-function hydrateFromEphemeralStore() {
+async function hydrateFromEphemeralStore() {
   const latest = ephemeralKeys.recallLatest()
   if (latest) {
-    const matched = userKeys.value.find((k) => k.id === latest.id)
+    let matched = userKeys.value.find((k) => k.id === latest.id)
+    if (!matched && typeof keysAPI.getById === 'function') {
+      try {
+        const fetched = await keysAPI.getById(latest.id)
+        if (fetched && fetched.id === latest.id && (!fetched.status || fetched.status === 'active')) {
+          userKeys.value = [fetched, ...userKeys.value.filter((k) => k.id !== fetched.id)]
+          matched = fetched
+        }
+      } catch {
+        // Leave secret unset if metadata cannot be fetched so we never pair a secret with another key row.
+        return
+      }
+    }
     if (matched) {
       applyKey(matched, latest.secret)
-      return
     }
-    liveApiKey.value = latest.secret
     return
   }
-  if (ephemeralKeys.pastedPlaintext) {
+  if (ephemeralKeys.pastedPlaintext && userKeys.value.length === 0) {
     liveApiKey.value = ephemeralKeys.pastedPlaintext
   }
 }
@@ -1225,13 +1237,13 @@ async function loadUserKeys() {
     const res = await keysAPI.list(1, 20, { status: 'active' })
     const items = Array.isArray(res?.items) ? res.items : []
     userKeys.value = items
-    hydrateFromEphemeralStore()
+    await hydrateFromEphemeralStore()
     if (selectedKeyId.value == null && items.length > 0) {
       const sealed = items.find((k) => k.has_sealed_secret)
       selectedKeyId.value = sealed?.id ?? items[0].id
     }
   } catch {
-    hydrateFromEphemeralStore()
+    await hydrateFromEphemeralStore()
   }
 }
 
@@ -1343,7 +1355,7 @@ function openCcsImportModal() {
 
 // Sync route query (?tool=magpie|cc-switch, ?variant=claude-desktop) & tab defaults
 watch(
-  [() => route.path, () => route.query.tool, () => route.query.variant, activeAgent],
+  [() => route.path, () => route.query.tool, () => route.query.variant, activeAgentId],
   () => {
     fallbackNotice.value = null
     clearFallbackWatch()

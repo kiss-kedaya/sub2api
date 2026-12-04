@@ -133,8 +133,10 @@ vi.mock('@/composables/useSubsiteApplicationAccess', () => ({
 }))
 
 vi.mock('@/composables/useTodaySpendSummary', () => ({
+  resetTodaySpendCache: vi.fn(),
   useTodaySpendSummary: () => ({
     todayCost: ref(0),
+    todayCostUserId: ref<number | null>(900001),
     refreshTodaySpend: vi.fn().mockResolvedValue(0),
   }),
 }))

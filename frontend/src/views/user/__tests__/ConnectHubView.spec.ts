@@ -6,7 +6,7 @@ import { reactive, ref } from 'vue'
 import ConnectHubView from '../ConnectHubView.vue'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 
-const { appState, authState, keysListMock } = vi.hoisted(() => ({
+const { appState, authState, keysListMock, keysGetByIdMock } = vi.hoisted(() => ({
   appState: {
     siteName: 'Test Gateway',
     siteLogo: '/logo.svg',
@@ -31,6 +31,7 @@ const { appState, authState, keysListMock } = vi.hoisted(() => ({
     isSubsiteUser: false,
   },
   keysListMock: vi.fn(),
+  keysGetByIdMock: vi.fn(),
 }))
 
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -57,6 +58,7 @@ vi.mock('@/stores/app', () => ({
 vi.mock('@/api', () => ({
   keysAPI: {
     list: (...args: unknown[]) => keysListMock(...args),
+    getById: (...args: unknown[]) => keysGetByIdMock(...args),
   },
 }))
 
@@ -113,6 +115,8 @@ beforeEach(() => {
   authState.isSimpleMode = false
   keysListMock.mockReset()
   keysListMock.mockResolvedValue({ items: [] })
+  keysGetByIdMock.mockReset()
+  keysGetByIdMock.mockRejectedValue(new Error('not found'))
 })
 
 describe('ConnectHubView', () => {
@@ -215,5 +219,105 @@ describe('ConnectHubView', () => {
     expect(qs.get('name')).toBe('partner.example.test')
     expect(qs.get('anthropic')).toBe('https://partner.example.test')
     expect(noKeyHref).not.toMatch(/sub2api|kedaya/i)
+  })
+
+  it('preserves selected Codex manual file tab when toggling key visibility', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ephemeral = useEphemeralKeyStore()
+    ephemeral.remember(10, 'test-key-must-not-leak')
+    keysListMock.mockResolvedValue({
+      items: [{ id: 10, name: 'codex-key', key_masked: 'sk-***1234', has_sealed_secret: true, status: 'active' }],
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/connect/:agent', name: 'ConnectAgent', component: ConnectHubView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/connect/codex')
+    await router.isReady()
+
+    const wrapper = mount(ConnectHubView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          CreateApiKeyModal: { template: '<div />' },
+          RevealApiKeyDialog: { template: '<div />' },
+          ApiKeySecretDialog: { template: '<div />' },
+          CcsImportModal: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    const authTab = wrapper.findAll('button[role="tab"]').find((b) => b.text().includes('auth.json'))
+    expect(authTab).toBeDefined()
+    await authTab!.trigger('click')
+    expect(wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('OPENAI_API_KEY')
+
+    const toggleMaskBtn = wrapper
+      .findAll('button')
+      .find((b) => b.text().includes('connectHub.agent.showPlainKey'))
+    expect(toggleMaskBtn).toBeDefined()
+    await toggleMaskBtn!.trigger('click')
+    await flushPromises()
+
+    // Must stay on auth.json instead of resetting back to config.toml
+    const codeText = wrapper.get('[data-testid="connect-manual-code"]').text()
+    expect(codeText).toContain('OPENAI_API_KEY')
+    expect(codeText).toContain('test-key-must-not-leak')
+  })
+
+  it('keeps selected key consistent when remembered key is outside page 1', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ephemeral = useEphemeralKeyStore()
+    ephemeral.remember(21, 'test-key-21-must-not-leak')
+    keysListMock.mockResolvedValue({
+      items: [{ id: 10, name: 'page1-key', key_masked: 'sk-***0010', has_sealed_secret: true, status: 'active' }],
+    })
+    // Simulate getById failing: must NOT export key 21's secret while key 10 is selected
+    keysGetByIdMock.mockRejectedValue(new Error('not found'))
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/connect/magpie', name: 'ConnectMagpie', component: ConnectHubView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/connect/magpie')
+    await router.isReady()
+
+    const wrapper = mount(ConnectHubView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          CreateApiKeyModal: { template: '<div />' },
+          RevealApiKeyDialog: { template: '<div />' },
+          ApiKeySecretDialog: { template: '<div />' },
+          CcsImportModal: { template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="connect-magpie-import-nokey"]').exists()).toBe(true)
+  })
+
+  it('includes selectable models in pi and opencode manual configs', async () => {
+    const piRes = await mountAt('/connect/pi')
+    expect(piRes.wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('"models"')
+    expect(piRes.wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('YOUR_MODEL_ID')
+
+    const ocRes = await mountAt('/connect/opencode')
+    expect(ocRes.wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('"models"')
+    expect(ocRes.wrapper.get('[data-testid="connect-manual-code"]').text()).toContain('YOUR_MODEL_ID')
   })
 })
