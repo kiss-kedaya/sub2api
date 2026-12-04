@@ -52,6 +52,7 @@ type SaveRequest struct {
 type Repository interface {
 	Preview(Input) (Preview, error)
 	List(context.Context, int64) (Snapshot, error)
+	BatchSummary(context.Context, []int64) (BatchSummaryResult, error)
 	Save(context.Context, int64, int64, SaveRequest) (Task, error)
 	Cancel(context.Context, int64, int64, string, int64) error
 	RunDue(context.Context) error

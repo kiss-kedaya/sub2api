@@ -32,6 +32,7 @@ func pageLoadReadRoutes() []adminroutepolicy.Route {
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/usage"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/models"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/schedulable-timers"},
+		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/schedulable-timers/batch-summary"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/temp-unschedulable"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/today-stats/batch"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/usage/batch"},

@@ -102,7 +102,15 @@
                 <UBadge :color="account.schedulable ? 'success' : 'neutral'" variant="subtle">
                   {{ account.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled') }}
                 </UBadge>
-                <SchedulableTimerControl v-if="showTimer" :account-id="account.id" :refresh-key="timerRefreshKey" @executed="emit('timer-executed')" />
+                <SchedulableTimerControl
+                  v-if="showTimer"
+                  :account-id="account.id"
+                  :refresh-key="timerRefreshKey"
+                  :batch-mode="timerSummary !== undefined"
+                  :summary="timerSummary ?? null"
+                  @executed="emit('timer-executed')"
+                  @summary-updated="emit('timer-summary-updated', account.id, $event)"
+                />
               </div>
             </section>
             <USeparator />
@@ -138,6 +146,7 @@ import UpstreamBalanceCell from '@/components/account/UpstreamBalanceCell.vue'
 import UpstreamKindBadge from '@/components/account/UpstreamKindBadge.vue'
 import { upstreamKindOf } from '@/components/account/upstreamBalance'
 import SchedulableTimerControl from '@/components/account/SchedulableTimerControl.vue'
+import type { TimerSummary } from '@/api/admin/schedulableTimers'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { formatMultiplier } from '@/utils/formatters'
@@ -149,6 +158,7 @@ withDefaults(defineProps<{
   todayStats?: WindowStats | null
   showTimer?: boolean
   timerRefreshKey?: number
+  timerSummary?: TimerSummary | null
   usageRefreshKey?: number
   globalProbeEnabled?: boolean
   now?: number
@@ -169,6 +179,7 @@ const emit = defineEmits<{
   stats: [account: Account]
   schedule: [account: Account]
   'timer-executed': []
+  'timer-summary-updated': [accountId: number, summary: TimerSummary]
   'show-temp-unsched': [account: Account]
   'account-updated': [account: Account]
   'probe-upstream-billing': [account: Account]

@@ -536,6 +536,13 @@ describe('admin GroupsView column settings', () => {
   })
 
   it('does not refetch for pagination or usage column changes during and after a request', async () => {
+    listGroups.mockImplementation((page = 1) => Promise.resolve({
+      items: [createGroup()],
+      total: 60,
+      page,
+      page_size: 20,
+      pages: 3,
+    }))
     const pending = deferredUsage()
     getUsageSummary.mockReturnValueOnce(pending.promise)
     const wrapper = await mountView()

@@ -277,6 +277,7 @@ func readOnlyStepUpRoutes() []stepUpRouteCase {
 		// 页面加载自动调用的批量只读聚合（POST 形式）：绝不能弹 TOTP。
 		{http.MethodPost, "/api/v1/admin/accounts/today-stats/batch", "admin"},
 		{http.MethodPost, "/api/v1/admin/accounts/usage/batch", "admin"},
+		{http.MethodPost, "/api/v1/admin/accounts/schedulable-timers/batch-summary", "admin"},
 		// 账号列表滚动时自动拉取的自定义用量（只回用量数字，无上游凭证）。
 		{http.MethodPost, "/api/v1/admin/accounts/1/custom-usage-query", "admin"},
 		{http.MethodPost, "/api/v1/admin/accounts/custom-usage-batch", "admin"},

@@ -23,6 +23,7 @@ const {
   refreshUserMock: vi.fn(),
   mockAppStore: {
     subsiteId: 0,
+    isSubsite: false,
     cachedPublicSettings: {
       payment_enabled: true,
     } as Record<string, unknown>,
@@ -116,6 +117,7 @@ describe('SubsiteApplyView', () => {
     refreshUserMock.mockReset()
     refreshUserMock.mockResolvedValue({})
     mockAppStore.subsiteId = 0
+    mockAppStore.isSubsite = false
     mockAppStore.cachedPublicSettings = { payment_enabled: true }
     mockAuthStore.isSubsiteUser = false
     mockAuthStore.user = { id: 900001, email: 'user@example.test', username: 'DemoUser', balance: 500 }
@@ -123,6 +125,7 @@ describe('SubsiteApplyView', () => {
 
   it('blocks access with main-only notice on subsite domain or downstream subsite user', async () => {
     mockAppStore.subsiteId = 101
+    mockAppStore.isSubsite = true
     const wrapperDomain = mountApplyView()
     await flushPromises()
     expect(wrapperDomain.find('[data-testid="subsite-apply-main-only"]').exists()).toBe(true)
@@ -130,6 +133,7 @@ describe('SubsiteApplyView', () => {
     wrapperDomain.unmount()
 
     mockAppStore.subsiteId = 0
+    mockAppStore.isSubsite = false
     mockAuthStore.isSubsiteUser = true
     const wrapperUser = mountApplyView()
     await flushPromises()
