@@ -1313,6 +1313,28 @@ export function createMockApi(now = new Date()) {
       if (path === '/api/v1/admin/request-captures/config' || path.startsWith('/api/v1/admin/request-captures/small') || path === '/api/v1/__preview/small-retention') {
         return copy(smallRetention(method, path, query, body))
       }
+      if (path === '/api/v1/admin/accounts/schedulable-timers/batch-summary' && method === 'POST') {
+        const rawIds = Array.isArray(body.account_ids) ? body.account_ids : []
+        if (rawIds.length > 200) throw new PreviewError(400, '批量查询账号数量超限')
+        const summaries: Record<string, unknown> = {}
+        for (const rawId of rawIds) {
+          const id = Number(rawId)
+          if (!Number.isInteger(id) || id <= 0) continue
+          const state = demoTimers(id)
+          const pending = state.tasks.filter(task => task.status === 'pending')
+          const recurring = state.recurring && state.recurring.enabled ? copy(state.recurring) : null
+          summaries[String(id)] = {
+            account_id: id,
+            has_schedule: pending.length > 0 || !!recurring,
+            pending: copy(pending),
+            recurring,
+          }
+        }
+        return {
+          summaries,
+          server_now: new Date(now.getTime()).toISOString(),
+        }
+      }
       const timerPath = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/schedulable-timers(?:\/(open|close|recurring))?$/)
       if (timerPath) {
         const id = Number(timerPath[1])

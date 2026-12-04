@@ -45,7 +45,7 @@
           <template v-if="!editing">
             <p v-if="planZone" class="text-xs text-dimmed">{{ t('admin.accounts.timer.timezone') }} · {{ planZone }}</p>
             <div data-test="timer-plan-summary" class="space-y-0.5">
-              <div v-if="snapshot?.recurring?.enabled" data-test="timer-plan-recurring" class="flex min-h-10 items-center gap-2">
+              <div v-if="activeRecurring?.enabled" data-test="timer-plan-recurring" class="flex min-h-10 items-center gap-2">
                 <span class="min-w-0 flex-1 truncate text-[13px]" :title="recurringSummary">{{ recurringSummary }}</span>
                 <UButton data-test="timer-edit-recurring" variant="link" size="xs" class="shrink-0 p-0" :disabled="busy || loading" :label="t('admin.accounts.timer.edit')" @click="begin('recurring')" />
                 <UButton data-test="timer-cancel-recurring" color="error" variant="link" size="xs" class="shrink-0 p-0" :disabled="busy || loading" :label="t('admin.accounts.timer.cancel')" @click="cancelRecurring" />
@@ -221,7 +221,7 @@ import Select from '@/components/common/Select.vue'
 import { useDialogDraft } from '@/composables/useDialogDraft'
 import timerZh from './schedulableTimer.zh'
 import timerEn from './schedulableTimer.en'
-import { schedulableTimersAPI, type SchedulableTimer, type TimerAction, type TimerAudit, type TimerInput, type TimerPreview, type TimerSnapshot } from '@/api/admin/schedulableTimers'
+import { schedulableTimersAPI, type SchedulableTimer, type TimerAction, type TimerAudit, type TimerInput, type TimerPreview, type TimerSnapshot, type TimerSummary } from '@/api/admin/schedulableTimers'
 import { COMMON_TIMEZONES, formatTimezoneOffset } from '@/components/admin/channel/types'
 
 const props = defineProps<{
@@ -230,16 +230,24 @@ const props = defineProps<{
   // The account-level scheduling switch, shown on the plan page when the caller owns one.
   schedulable?: boolean
   schedulableBusy?: boolean
+  // Passive table-cell mode: render from parent batch summary without per-row mount GETs or intervals.
+  batchMode?: boolean
+  summary?: TimerSummary | null
 }>()
 const emit = defineEmits<{
   executed: []
   'schedule-state': [hasSchedule: boolean]
+  'summary-updated': [summary: TimerSummary]
   'toggle-schedulable': []
 }>()
 const { t } = useI18n({ useScope: 'local', messages: { zh: { admin: { accounts: { timer: timerZh } } }, en: { admin: { accounts: { timer: timerEn } } } } })
 const app = useAppStore()
 const snapshot = ref<TimerSnapshot | null>(null)
-const pending = computed(() => snapshot.value?.tasks.filter(task => task.status === 'pending') ?? [])
+const activeRecurring = computed(() => snapshot.value !== null ? (snapshot.value.recurring ?? null) : (props.summary?.recurring ?? null))
+const pending = computed(() => {
+  if (snapshot.value !== null) return snapshot.value.tasks.filter(task => task.status === 'pending')
+  return (props.summary?.pending ?? []).filter(task => task.status === 'pending')
+})
 const maxMinutes = computed(() => snapshot.value?.max_delay_minutes ?? 366 * 1440)
 const expanded = ref(false)
 // The dialog has two pages: the plan itself and what the scheduler already did.
@@ -275,7 +283,11 @@ const tabOptions = computed<Array<{ value: 'plan' | 'history'; label: string }>>
   { value: 'history', label: t('admin.accounts.timer.tabHistory') },
 ])
 // The clock trigger is highlighted while a one-shot or recurring timer is active.
-const hasSchedule = computed(() => pending.value.length > 0 || !!snapshot.value?.recurring?.enabled)
+const hasSchedule = computed(() => {
+  if (snapshot.value !== null) return pending.value.length > 0 || !!snapshot.value.recurring?.enabled
+  if (props.summary != null) return props.summary.has_schedule || pending.value.length > 0 || !!props.summary.recurring?.enabled
+  return false
+})
 // History is one compact row per record, capped until the operator asks for all of it.
 const HISTORY_PREVIEW = 6
 const historyExpanded = ref(false)
@@ -293,7 +305,7 @@ const historyZone = computed(() => {
 })
 // What the trigger tooltip says: the plan in one line, since the icon itself stays wordless.
 const triggerTitle = computed(() => {
-  const schedule = snapshot.value?.recurring
+  const schedule = activeRecurring.value
   if (schedule?.enabled) return `${t('admin.accounts.timer.title')} · ${recurringSummary.value}`
   const next = pending.value[0]
   if (next) return `${t('admin.accounts.timer.title')} · ${t(`admin.accounts.timer.${next.action}`)} · ${taskLocalTime(next)}`
@@ -308,7 +320,7 @@ const modeOptions = computed<Array<{ value: TimerInput['mode']; label: string }>
   { value: 'recurring', label: t('admin.accounts.timer.recurring') },
 ])
 const planZone = computed(() => {
-  const schedule = snapshot.value?.recurring
+  const schedule = activeRecurring.value
   if (schedule?.enabled) {
     const offset = formatTimezoneOffset(schedule.timezone)
     return offset ? `${schedule.timezone} (${offset})` : schedule.timezone
@@ -327,11 +339,48 @@ let disposed = false
 let loadSequence = 0
 let previewSequence = 0
 
+function startDialogTimers() {
+  if (interval === undefined) {
+    interval = setInterval(() => {
+      if (epoch > 0) now.value = epoch + performance.now() - received
+    }, 1000)
+  }
+  if (refreshInterval === undefined) {
+    refreshInterval = setInterval(() => {
+      if (expanded.value && !busy.value && document.visibilityState === 'visible') void load()
+    }, 30000)
+  }
+}
+
+function stopDialogTimers() {
+  if (interval !== undefined) {
+    clearInterval(interval)
+    interval = undefined
+  }
+  if (refreshInterval !== undefined) {
+    clearInterval(refreshInterval)
+    refreshInterval = undefined
+  }
+}
+
 watch([form, recurringPeriods, weekdaysOnly], () => { previewSequence++; preview.value = null; confirmed.value = false; error.value = '' }, { deep: true, flush: 'sync' })
-watch(() => props.refreshKey, () => { closeDialog(); void load() })
+watch(() => props.refreshKey, () => {
+  closeDialog()
+  if (props.batchMode) {
+    snapshot.value = null
+    return
+  }
+  void load()
+})
+watch(() => props.summary, () => {
+  if (props.batchMode && !expanded.value) {
+    snapshot.value = null
+  }
+})
 watch(() => props.accountId, () => {
   loadSequence++
   previewSequence++
+  stopDialogTimers()
   busy.value = false
   snapshot.value = null
   preview.value = null
@@ -341,7 +390,7 @@ watch(() => props.accountId, () => {
   tab.value = 'plan'
   historyExpanded.value = false
   error.value = ''
-  void load()
+  if (!props.batchMode) void load()
 })
 function reasonText(reason: string) { return t(`admin.accounts.timer.errors.${reason}`) }
 function showError(err: unknown) {
@@ -361,9 +410,17 @@ async function load() {
     const recurringApplied = !!previousRecurring && !!data.recurring?.enabled &&
       previousRecurring.last_applied_at !== data.recurring.last_applied_at && !!data.recurring.last_applied_at
     snapshot.value = data
+    const nextPending = data.tasks.filter(task => task.status === 'pending')
+    const nextHasSchedule = nextPending.length > 0 || !!data.recurring?.enabled
     // The parent uses this lightweight signal to avoid showing the destructive
     // "立即切换" confirmation when this account has no timer configuration.
-    emit('schedule-state', data.tasks.some(task => task.status === 'pending') || !!data.recurring?.enabled)
+    emit('schedule-state', nextHasSchedule)
+    emit('summary-updated', {
+      account_id: props.accountId,
+      has_schedule: nextHasSchedule,
+      pending: nextPending,
+      recurring: data.recurring?.enabled ? data.recurring : null
+    })
     if (executed || recurringApplied) emit('executed')
     epoch = Date.parse(data.server_now)
     received = performance.now()
@@ -429,14 +486,15 @@ function planTaskLine(task: SchedulableTimer) {
   return `${t(`admin.accounts.timer.${task.action}`)} · ${taskLocalTime(task)}`
 }
 const recurringSummary = computed(() => {
-  const schedule = snapshot.value?.recurring
+  const schedule = activeRecurring.value
   if (!schedule) return ''
   const day = schedule.weekdays_only ? t('admin.accounts.timer.weekdaysOnly') : t('admin.accounts.timer.everyDay')
   const offset = formatTimezoneOffset(schedule.timezone)
   return `${day} · ${(schedule.periods ?? []).map(period => `${period.start}–${period.end}`).join(', ')} · ${schedule.timezone}${offset ? ` (${offset})` : ''}`
 })
 function countdown(task: SchedulableTimer) {
-  const minutes = Math.ceil((Date.parse(task.execute_at) - now.value) / 60000)
+  const currentNow = now.value || Date.now()
+  const minutes = Math.ceil((Date.parse(task.execute_at) - currentNow) / 60000)
   return minutes <= 0 ? t('admin.accounts.timer.awaiting') : t('admin.accounts.timer.remaining', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
 }
 // The dialog is the only surface now: the trigger opens it and nothing else is rendered in the cell.
@@ -446,8 +504,9 @@ async function openDialog() {
   expanded.value = true
   editing.value = false
   historyExpanded.value = false
+  startDialogTimers()
   await load()
-  if (loadFailed.value) return
+  if (disposed || !expanded.value || loadFailed.value) return
   // Nothing to summarize yet, so go straight to the form that creates the first plan.
   if (!hasSchedule.value) prepareEditor(lastOneShotAction.value)
 }
@@ -557,12 +616,13 @@ function closeForm() {
   preview.value = null
   confirmed.value = false
   error.value = ''
-  if (!hasSchedule.value) expanded.value = false
+  if (!hasSchedule.value) closeDialog()
 }
 function closeDialog() {
   expanded.value = false
   editing.value = false
   historyExpanded.value = false
+  stopDialogTimers()
 }
 
 // The timer dialog closes on an outside click, so a half-filled schedule survives it. The
@@ -632,11 +692,9 @@ async function cancelRecurring() {
   finally { busy.value = false }
 }
 onMounted(() => {
-  void load()
-  interval = setInterval(() => { now.value = epoch + performance.now() - received }, 1000)
-  refreshInterval = setInterval(() => { if (!busy.value && document.visibilityState === 'visible') void load() }, 30000)
+  if (!props.batchMode) void load()
 })
-onUnmounted(() => { disposed = true; loadSequence++; previewSequence++; clearInterval(interval); clearInterval(refreshInterval) })
+onUnmounted(() => { disposed = true; loadSequence++; previewSequence++; stopDialogTimers() })
 </script>
 
 <style scoped>

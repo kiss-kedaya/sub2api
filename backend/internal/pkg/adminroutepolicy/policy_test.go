@@ -129,6 +129,10 @@ func TestReadOnlyBatchAggregatesAreSecretFree(t *testing.T) {
 			t.Fatalf("POST /api/v1/admin/accounts/batch 必须保持 step-up，实际 %+v", write)
 		}
 	}
+	timerBatch, ok := Resolve("POST", "/api/v1/admin/accounts/schedulable-timers/batch-summary")
+	if !ok || timerBatch.Class != ClassSecretFree || timerBatch.Reason != ReasonAccountTimerBatchSummary {
+		t.Fatalf("POST /api/v1/admin/accounts/schedulable-timers/batch-summary 应为 secret_free/%s，实际 %+v ok=%v", ReasonAccountTimerBatchSummary, timerBatch, ok)
+	}
 }
 
 // 凭证可读端点（上游凭证明文回读 / 导出）单独要求 step-up，即使所属资源的
@@ -484,6 +488,7 @@ func TestLowRiskAdminProbesAreSecretFree(t *testing.T) {
 		{"POST", "/api/v1/admin/proxies/:id/quality-check", ReasonProxyConnectivityTest},
 		{"POST", "/api/v1/admin/accounts/check-mixed-channel", ReasonAccountBindingPreflight},
 		{"POST", "/api/v1/admin/accounts/:id/schedulable-timers/preview", ReasonAccountTimerPreview},
+		{"POST", "/api/v1/admin/accounts/schedulable-timers/batch-summary", ReasonAccountTimerBatchSummary},
 		{"POST", "/api/v1/admin/accounts/:id/ollama-cloud-usage/refresh", ReasonAccountUsageAggregate},
 		// 「模型限制 → 模型白名单」的两个同步按钮：只拉上游模型元数据/一次预览，
 		// 同步仅写 accounts.extra[upstream_models] 模型能力快照（公开元数据）。

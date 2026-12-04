@@ -566,7 +566,7 @@ go test -tags=unit $pkgs -skip '^(TestTrafficDelivery|TestExportAndPermissions|T
 - **生命周期测试**：用 `weak.Pointer` + `runtime.GC()` 断言大请求体在异步任务入队后可被回收（`service/content_moderation_lifecycle_test.go`）。
 - **变异检查**：关键的安全 / 计费分支写完测试后，手工把被测代码里对应的那一行改坏（去掉撤销、翻转前置条件、改掉上限常量），确认至少一个测试变红；活下来的变异就补用例。做法写在测试注释里（例：`service/twofa_admin_reset_hardening_test.go` 里的「变异：…」）和 PR 正文里（列出杀掉的和活下来的），不需要专门工具。
 - **假数据**：测试里像密钥的串必须明显是占位（含 `example`、`fake`、`dummy`、`placeholder` 等标记词），否则会被敏感扫描拦下；确需「像真的」的合成夹具，登记到 `.github/privacy-fixture-allowlist.json`（路径 + 整个文件的 SHA-256，文件一改就要重新审）。
-- **前端 vitest**：jsdom 环境，spec 放在被测文件旁的 `__tests__/`。CI 只跑固定清单：根 `Makefile` 的 `FRONTEND_CRITICAL_VITEST`、`dev/` 下的 spec、`backend-ci.yml` 里「Operator feature frontend regression」那一串，以及 `navigation-ci.yml` 的几个。其余 spec 只在本地 `pnpm --dir frontend run test:run` 才跑，**新 spec 要进 CI 就得加进清单**。
+- **前端 vitest**：jsdom 环境，spec 放在被测文件旁的 `__tests__/`。CI 通过 `backend-ci.yml` 的 `frontend-test` 3 分片矩阵（`vitest run --shard=N/3 --minWorkers=1 --maxWorkers=2 --pool=forks`）自动运行 `frontend/src/` 下 **100% 全量 spec**，`frontend-build` 负责 `lint:check`、`typecheck`、`dev/` 契约测试与生产构建，新 spec 无需再手动维护白名单。
 
 ## 九、变更规范
 

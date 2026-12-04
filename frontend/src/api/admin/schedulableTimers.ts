@@ -68,7 +68,21 @@ export interface RecurringSchedule {
   last_applied_state?: boolean | null
   last_applied_at?: string | null
 }
+export interface TimerSummary {
+  account_id: number
+  has_schedule: boolean
+  pending: SchedulableTimer[]
+  recurring?: RecurringSchedule | null
+}
+export interface BatchTimerSummaryResponse {
+  summaries: Record<string, TimerSummary>
+  server_now: string
+}
 export const schedulableTimersAPI = {
+  async batchSummary(accountIds: number[]): Promise<BatchTimerSummaryResponse> {
+    if (!accountIds.length) return { summaries: {}, server_now: new Date().toISOString() }
+    return (await apiClient.post<BatchTimerSummaryResponse>('/admin/accounts/schedulable-timers/batch-summary', { account_ids: accountIds }, SILENT_STEP_UP)).data
+  },
   async list(id: number) {
     return (await apiClient.get<TimerSnapshot>(`/admin/accounts/${id}/schedulable-timers`, SILENT_STEP_UP)).data
   },

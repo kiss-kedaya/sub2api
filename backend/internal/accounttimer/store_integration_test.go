@@ -454,3 +454,31 @@ func TestIntegrationEditRacingExecutionFencesTheOldCandidate(t *testing.T) {
 		t.Fatal("old candidate overwrote replacement")
 	}
 }
+
+func TestIntegrationBatchSummary(t *testing.T) {
+	s, _, _ := integrationStore(t)
+	if _, err := s.DB.Exec(`INSERT INTO accounts(id) VALUES (8), (9)`); err != nil {
+		t.Fatal(err)
+	}
+	saveRelative(t, s, "open", 4)
+	if _, err := s.Save(context.Background(), 8, 1, SaveRequest{
+		Input:  Input{Mode: "recurring", Timezone: "Asia/Shanghai", WeekdaysOnly: true, Periods: []Period{{Start: "09:00", End: "18:00"}}},
+		Action: "recurring",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := s.BatchSummary(context.Background(), []int64{7, 8, 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Summaries["7"].HasSchedule || len(res.Summaries["7"].Pending) != 1 || res.Summaries["7"].Recurring != nil {
+		t.Fatalf("unexpected account 7 summary: %+v", res.Summaries["7"])
+	}
+	if !res.Summaries["8"].HasSchedule || len(res.Summaries["8"].Pending) != 0 || res.Summaries["8"].Recurring == nil || !res.Summaries["8"].Recurring.Enabled {
+		t.Fatalf("unexpected account 8 summary: %+v", res.Summaries["8"])
+	}
+	if res.Summaries["9"].HasSchedule || len(res.Summaries["9"].Pending) != 0 || res.Summaries["9"].Recurring != nil {
+		t.Fatalf("unexpected account 9 summary: %+v", res.Summaries["9"])
+	}
+}

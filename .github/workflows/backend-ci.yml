@@ -372,7 +372,7 @@ jobs:
           CRYPTO_SWEEP_TEST_DSN: postgres://crypto_review@127.0.0.1:15439/postgres?sslmode=disable
         run: go test -tags=integration ./internal/cryptopay ./internal/cryptopay/sweeper -run '^TestPostgres' -count=1
 
-  frontend:
+  frontend-build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -392,11 +392,8 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      - name: Frontend typecheck and critical vitest
-        run: make test-frontend
-      - name: Operator feature frontend regression
-        working-directory: frontend
-        run: pnpm exec vitest run src/api/__tests__/groupCacheTest.spec.ts src/views/admin/__tests__/GroupCacheTestView.spec.ts src/components/account/__tests__/SchedulableTimerControl.spec.ts src/components/usage/__tests__/TrafficPanel.spec.ts src/components/account/__tests__/geminiCacheSettings.spec.ts src/components/admin/operations/__tests__ src/components/group/__tests__ src/views/admin/__tests__/OpsAutomationView.spec.ts src/views/admin/__tests__/ServerlessView.spec.ts src/views/admin/__tests__/AccountOpsView.spec.ts src/views/admin/__tests__/ChannelOperationsView.spec.ts src/views/admin/__tests__/RequestCaptureDiagnostics.spec.ts
+      - name: Frontend lint, typecheck and preview contract tests
+        run: make test-frontend-checks
       - name: Verify production frontend build
         working-directory: frontend
         run: pnpm run build
@@ -414,13 +411,53 @@ jobs:
           path: backend/internal/web/dist/
           if-no-files-found: error
           retention-days: 7
-      # 原先这里逐个 python3 执行 deploy/rollout/test_rollout329..336_guard.py。
-      # 这些脚本从未被 git 跟踪（它们只存在于 .artifacts/，而 .artifacts/ 在
-      # .gitignore 里），CI 的干净检出上根本不存在对应文件，于是这一步自 2026-09-27
-      # 起每次都以 "No such file or directory" 失败，把整个 CI 拖红。
-      # 其中 329~332、334~336 连本地 .artifacts/ 里都没有。
-      # 需要这些守卫回归进 CI，先把脚本提交到未被忽略的目录（如 deploy/tests/），
-      # 再在这里按实际路径调用。
+
+  frontend-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v6
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 9
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.22'
+          cache: 'pnpm'
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Full frontend Vitest suite (shard ${{ matrix.shard }}/3)
+        working-directory: frontend
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/3 --minWorkers=1 --maxWorkers=2 --pool=forks
+
+  # One stable check for the whole frontend pipeline (build + all sharded Vitest
+  # specs). Keeps the `frontend` check name and `build` job dependency unchanged.
+  frontend:
+    needs: [frontend-build, frontend-test]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require frontend build and all vitest shards
+        env:
+          R_BUILD: ${{ needs.frontend-build.result }}
+          R_TEST: ${{ needs.frontend-test.result }}
+        run: |
+          set -euo pipefail
+          if [ "$R_BUILD" != success ] || [ "$R_TEST" != success ]; then
+            echo "frontend-build=$R_BUILD frontend-test=$R_TEST"
+            exit 1
+          fi
 
   build:
     needs: frontend

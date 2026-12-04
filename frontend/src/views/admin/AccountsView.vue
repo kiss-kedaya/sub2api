@@ -223,8 +223,11 @@
                 :refresh-key="timerRefreshKey"
                 :schedulable="row.schedulable"
                 :schedulable-busy="togglingSchedulable === row.id"
+                :batch-mode="true"
+                :summary="timerSummariesByAccountId[String(row.id)] ?? null"
                 @executed="handleTimerExecuted"
                 @schedule-state="setTimerScheduleState(row.id, $event)"
+                @summary-updated="handleTimerSummaryUpdated(row.id, $event)"
                 @toggle-schedulable="handleToggleSchedulable(row)"
               />
             </div>
@@ -441,6 +444,7 @@
       :today-stats="detailAccount ? (todayStatsByAccountId[String(detailAccount.id)] ?? null) : null"
       :show-timer="authStore.isAdmin && !authStore.isAdminObserver"
       :timer-refresh-key="timerRefreshKey"
+      :timer-summary="detailAccount ? (timerSummariesByAccountId[String(detailAccount.id)] ?? null) : null"
       :usage-refresh-key="usageManualRefreshToken"
       :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
       :now="upstreamBillingNow"
@@ -450,6 +454,7 @@
       @stats="handleViewStats"
       @schedule="handleSchedule"
       @timer-executed="handleTimerExecuted"
+      @timer-summary-updated="handleTimerSummaryUpdated"
       @show-temp-unsched="handleShowTempUnsched"
       @account-updated="handleAccountUpdated"
       @probe-upstream-billing="handleProbeUpstreamBilling"
@@ -501,6 +506,7 @@ import SchedulableTimerControl from '@/components/account/SchedulableTimerContro
 import timerZh from '@/components/account/schedulableTimer.zh'
 import timerEn from '@/components/account/schedulableTimer.en'
 import { adminAPI } from '@/api/admin'
+import { schedulableTimersAPI, type TimerSummary } from '@/api/admin/schedulableTimers'
 import { useTableLoader } from '@/composables/useTableLoader'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
 import { useTableSelection } from '@/composables/useTableSelection'
@@ -739,6 +745,9 @@ const todayStatsLoading = ref(false)
 const todayStatsError = ref<string | null>(null)
 const todayStatsReqSeq = ref(0)
 const pendingTodayStatsRefresh = ref(false)
+const timerSummariesByAccountId = ref<Record<string, TimerSummary>>({})
+const timerSummariesReqSeq = ref(0)
+const canViewSchedulableTimers = computed(() => authStore.isAdmin && !authStore.isAdminObserver)
 const usageManualRefreshToken = ref(0)
 
 const desktopViewportQuery = '(min-width: 768px)'
@@ -1209,6 +1218,47 @@ type AccountLoadOptions = {
   refreshTodayStats?: boolean
 }
 
+const refreshTimerSummariesBatch = async () => {
+  if (!canViewSchedulableTimers.value) return
+  const accountIDs = accounts.value.map(account => account.id)
+  const reqSeq = ++timerSummariesReqSeq.value
+  if (accountIDs.length === 0) {
+    timerSummariesByAccountId.value = {}
+    return
+  }
+
+  try {
+    const merged: Record<string, TimerSummary> = {}
+    for (let offset = 0; offset < accountIDs.length; offset += 200) {
+      const chunk = accountIDs.slice(offset, offset + 200)
+      const result = await schedulableTimersAPI.batchSummary(chunk)
+      if (reqSeq !== timerSummariesReqSeq.value) return
+      Object.assign(merged, result.summaries ?? {})
+    }
+    if (reqSeq !== timerSummariesReqSeq.value) return
+    const nextSummaries: Record<string, TimerSummary> = {}
+    for (const accountID of accountIDs) {
+      const key = String(accountID)
+      const summary = merged[key] ?? {
+        account_id: accountID,
+        has_schedule: false,
+        pending: [],
+        recurring: null
+      }
+      nextSummaries[key] = summary
+      timerScheduleState.set(accountID, summary.has_schedule)
+    }
+    timerSummariesByAccountId.value = nextSummaries
+  } catch (error) {
+    if (reqSeq !== timerSummariesReqSeq.value) return
+    const status = (error as { status?: number; response?: { status?: number } })?.status
+      ?? (error as { response?: { status?: number } })?.response?.status
+    if (!isSilentStepUpReadError(error) && status !== 403) {
+      console.error('Failed to load account schedulable timer summaries:', error)
+    }
+  }
+}
+
 const load = async (options: AccountLoadOptions = {}) => {
   const requestParams = params as any
   syncAccountListDerivedParams()
@@ -1217,7 +1267,10 @@ const load = async (options: AccountLoadOptions = {}) => {
   pendingTodayStatsRefresh.value = false
   requestParams.lite = '1'
   await baseLoad()
-  if (options.refreshTodayStats !== false) await refreshTodayStatsBatch()
+  await Promise.all([
+    options.refreshTodayStats !== false ? refreshTodayStatsBatch() : Promise.resolve(),
+    refreshTimerSummariesBatch()
+  ])
 }
 
 const reload = async () => {
@@ -1226,7 +1279,7 @@ const reload = async () => {
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   await baseReload()
-  await refreshTodayStatsBatch()
+  await Promise.all([refreshTodayStatsBatch(), refreshTimerSummariesBatch()])
 }
 
 const buildUpstreamBillingRateFilters = () => {
@@ -1392,6 +1445,9 @@ watch(loading, (isLoading, wasLoading) => {
     refreshTodayStatsBatch().catch((error) => {
       console.error('Failed to refresh account today stats after table load:', error)
     })
+    refreshTimerSummariesBatch().catch((error) => {
+      console.error('Failed to refresh account schedulable timer summaries after table load:', error)
+    })
   }
 })
 
@@ -1408,6 +1464,9 @@ watch(accounts, (rows) => {
   )
   usageBatchRequestTokenByAccountId.value = Object.fromEntries(
     Object.entries(usageBatchRequestTokenByAccountId.value).filter(([key]) => visibleIDs.has(key))
+  )
+  timerSummariesByAccountId.value = Object.fromEntries(
+    Object.entries(timerSummariesByAccountId.value).filter(([key]) => visibleIDs.has(key))
   )
 })
 
@@ -1528,7 +1587,7 @@ const refreshAccountsIncrementally = async () => {
     }
     upstreamBillingNow.value = Date.now()
 
-    await refreshTodayStatsBatch()
+    await Promise.all([refreshTodayStatsBatch(), refreshTimerSummariesBatch()])
   } catch (error) {
     console.error('Auto refresh failed:', error)
   } finally {
@@ -2225,6 +2284,13 @@ const timerScheduleState = reactive(new Map<number, boolean>())
 const setTimerScheduleState = (accountId: number, hasSchedule: boolean) => {
   timerScheduleState.set(accountId, hasSchedule)
 }
+const handleTimerSummaryUpdated = (accountId: number, summary: TimerSummary) => {
+  timerSummariesByAccountId.value = {
+    ...timerSummariesByAccountId.value,
+    [String(accountId)]: summary
+  }
+  timerScheduleState.set(accountId, summary.has_schedule)
+}
 let timerListRefresh: ReturnType<typeof setTimeout> | undefined
 const handleTimerExecuted = () => {
   if (timerListRefresh !== undefined) return
@@ -2244,6 +2310,7 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
   try {
     const result = await adminAPI.accounts.bulkUpdate(accountIds, { schedulable })
     timerRefreshKey.value++
+    void refreshTimerSummariesBatch()
     const { successIds, failedIds, successCount, failedCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, accountIds)
     if (!hasIds && !hasCounts) {
       appStore.showError(t('admin.accounts.bulkSchedulableResultUnknown'))
@@ -2697,6 +2764,7 @@ const handleToggleSchedulable = async (a: Account) => {
   try {
     const updated = await adminAPI.accounts.setSchedulable(a.id, nextSchedulable)
     timerRefreshKey.value++
+    void refreshTimerSummariesBatch()
     updateSchedulableInList([a.id], updated?.schedulable ?? nextSchedulable)
     enterAutoRefreshSilentWindow()
   } catch (error) {

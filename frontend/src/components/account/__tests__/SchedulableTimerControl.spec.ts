@@ -21,7 +21,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => toast }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/components/common/BaseDialog.vue', () => ({ default: { props: ['show'], template: '<div v-if="show"><slot /></div>' } }))
 vi.mock('@/components/common/Select.vue', () => ({ default: SelectStub }))
-const mountTimer = (props: { accountId: number; refreshKey?: number }) => mount(SchedulableTimerControl, { props })
+const mountTimer = (props: { accountId: number; refreshKey?: number; batchMode?: boolean; summary?: any }) => mount(SchedulableTimerControl, { props })
 // The one-shot action is a USelect (options teleport only when open): pick through its model.
 async function selectAction(wrapper: VueWrapper, value: 'open' | 'close') {
   wrapper.getComponent(USelect).vm.$emit('update:modelValue', value)
@@ -306,6 +306,78 @@ describe('one-shot schedulable timer', () => {
     } finally {
       setDialogDraftUserIdResolver(null)
       sessionStorage.clear()
+    }
+  })
+
+  it('renders passively from batch summary with zero mount list calls and zero intervals, then lazily loads on dialog open', async () => {
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval')
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval')
+    const recurring = {
+      account_id: 2,
+      version: 1,
+      timezone: 'Asia/Shanghai',
+      weekdays_only: true,
+      periods: [{ start: '09:00', end: '18:00' }],
+      requested_by: 1,
+      enabled: true,
+      updated_at: '2026-10-21T00:00:00Z',
+      last_applied_state: null,
+      last_applied_at: null
+    }
+    const mountedRows: VueWrapper[] = []
+    try {
+      for (let i = 1; i <= 25; i++) {
+        const summary = i === 1
+          ? { account_id: 1, has_schedule: true, pending: [{ ...task, account_id: 1 }], recurring: null }
+          : i === 2
+            ? { account_id: 2, has_schedule: true, pending: [], recurring }
+            : { account_id: i, has_schedule: false, pending: [], recurring: null }
+        mountedRows.push(mountTimer({ accountId: i, refreshKey: 0, batchMode: true, summary }))
+      }
+      await flushPromises()
+
+      expect(api.list).not.toHaveBeenCalled()
+      expect(setIntervalSpy).not.toHaveBeenCalled()
+
+      expect(mountedRows[0].get('[data-test="timer-entry"]').attributes('data-scheduled')).toBe('true')
+      expect(mountedRows[0].get('[data-test="timer-entry"]').attributes('title')).toContain('2026-10-23 08:00')
+      expect(mountedRows[1].get('[data-test="timer-entry"]').attributes('data-scheduled')).toBe('true')
+      expect(mountedRows[1].get('[data-test="timer-entry"]').attributes('title')).toContain('09:00–18:00')
+      expect(mountedRows[2].get('[data-test="timer-entry"]').attributes('data-scheduled')).toBe('false')
+
+      // Parent refreshKey bumps in batch mode must not trigger N per-row list() calls.
+      await mountedRows[0].setProps({ refreshKey: 1 })
+      await flushPromises()
+      expect(api.list).not.toHaveBeenCalled()
+
+      // Opening the dialog lazily fetches the full snapshot and starts dialog timers only for that row.
+      api.list.mockResolvedValueOnce({ ...snapshot(), tasks: [{ ...task, account_id: 1 }] })
+      await mountedRows[0].get('[data-test="timer-entry"]').trigger('click')
+      await flushPromises()
+      expect(api.list).toHaveBeenCalledTimes(1)
+      expect(api.list).toHaveBeenCalledWith(1)
+      expect(setIntervalSpy).toHaveBeenCalledTimes(2)
+      expect(mountedRows[0].find('[data-test="timer-plan-open"]').exists()).toBe(true)
+
+      // Saving refreshes the single account and emits summary-updated + clears dialog timers on close.
+      api.list.mockResolvedValueOnce({ ...snapshot(), tasks: [{ ...task, account_id: 1, version: 4 }] })
+      await mountedRows[0].get('[data-test="timer-edit-open"]').trigger('click')
+      await flushPromises()
+      await mountedRows[0].get('[data-test="timer-preview"]').trigger('click')
+      await flushPromises()
+      await mountedRows[0].get('[data-test="timer-confirm"]').trigger('click')
+      api.list.mockResolvedValueOnce({ ...snapshot(), tasks: [{ ...task, account_id: 1, version: 4 }] })
+      await mountedRows[0].get('[data-test="timer-save"]').trigger('click')
+      await flushPromises()
+      expect(mountedRows[0].emitted('summary-updated')?.at(-1)?.[0]).toMatchObject({
+        account_id: 1,
+        has_schedule: true
+      })
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      mountedRows.forEach(row => row.unmount())
+      setIntervalSpy.mockRestore()
+      clearIntervalSpy.mockRestore()
     }
   })
 

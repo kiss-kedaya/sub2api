@@ -249,6 +249,7 @@
     "DELETE /admin/accounts/${id}/schedulable-timers/${action} :: src/api/admin/schedulableTimers.ts#<module>",
     "POST /admin/accounts/${id}/schedulable-timers :: src/api/admin/schedulableTimers.ts#<module>",
     "POST /admin/accounts/${id}/schedulable-timers/preview :: src/api/admin/schedulableTimers.ts#<module>",
+    "POST /admin/accounts/schedulable-timers/batch-summary :: src/api/admin/schedulableTimers.ts#<module>",
     "POST /admin/scheduled-test-plans :: src/api/admin/scheduledTests.ts#create",
     "DELETE /admin/scheduled-test-plans/${id} :: src/api/admin/scheduledTests.ts#deletePlan",
     "PUT /admin/scheduled-test-plans/${id} :: src/api/admin/scheduledTests.ts#update",

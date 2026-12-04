@@ -35,6 +35,10 @@ func (h *AccountHandler) schedulableTimerAPI() *accounttimerapi.Handler {
 		},
 	}
 }
+func (h *AccountHandler) BatchSchedulableTimerSummaries(c *gin.Context) {
+	middleware.SkipAudit(c)
+	h.schedulableTimerAPI().BatchSummary(c)
+}
 func (h *AccountHandler) ListSchedulableTimers(c *gin.Context)   { h.schedulableTimerAPI().List(c) }
 func (h *AccountHandler) PreviewSchedulableTimer(c *gin.Context) { h.schedulableTimerAPI().Preview(c) }
 func (h *AccountHandler) SaveSchedulableTimer(c *gin.Context)    { h.schedulableTimerAPI().Save(c) }

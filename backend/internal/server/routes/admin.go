@@ -519,6 +519,7 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth
 
 func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
 	accounts := admin.Group("/accounts")
+	accounts.POST("/schedulable-timers/batch-summary", h.Admin.Account.BatchSchedulableTimerSummaries)
 	accounts.GET("/:id/schedulable-timers", h.Admin.Account.ListSchedulableTimers)
 	accounts.POST("/:id/schedulable-timers/preview", h.Admin.Account.PreviewSchedulableTimer)
 	accounts.POST("/:id/schedulable-timers", h.Admin.Account.SaveSchedulableTimer)

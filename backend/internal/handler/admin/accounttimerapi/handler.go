@@ -51,6 +51,41 @@ func accountTimerError(c *gin.Context, err error) {
 	}
 	response.ErrorWithDetails(c, status, "Account timer: "+typed.Code, "TIMER_"+typed.Code, nil)
 }
+
+type batchSummaryRequest struct {
+	AccountIDs []int64 `json:"account_ids"`
+}
+
+func (h *Handler) BatchSummary(c *gin.Context) {
+	actor, role := h.Identity(c)
+	if actor != 1 || role != "admin" {
+		response.Forbidden(c, "Primary administrator access required")
+		return
+	}
+	var req batchSummaryRequest
+	if c.ShouldBindJSON(&req) != nil {
+		response.BadRequest(c, "Invalid timer batch request")
+		return
+	}
+	if len(req.AccountIDs) > accounttimer.MaxBatchSummaryAccountIDs {
+		response.BadRequest(c, "Too many account IDs")
+		return
+	}
+	repo := h.Repository()
+	if repo == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Account timers unavailable")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	result, err := repo.BatchSummary(ctx, req.AccountIDs)
+	if err != nil {
+		accountTimerError(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
 func (h *Handler) List(c *gin.Context) {
 	repo, id, _, ok := h.access(c)
 	if !ok {

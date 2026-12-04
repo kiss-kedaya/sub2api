@@ -171,17 +171,18 @@ const (
 	// The following reasons cover the 2026-11 "2FA trigger matrix" pass: admin
 	// actions that look alarming by resource name but only probe, aggregate or
 	// preview, and whose response never carries secret material.
-	ReasonProxyConnectivityTest   Reason = "proxy_connectivity_and_quality_test_no_secret"
-	ReasonAccountBindingPreflight Reason = "account_binding_preflight_check_no_secret"
-	ReasonAccountTimerPreview     Reason = "account_schedulable_timer_preview_no_secret"
-	ReasonChannelAnnouncementSync Reason = "channel_announcement_sync_counters_no_secret"
-	ReasonSMTPConnectivityTest    Reason = "smtp_connectivity_test_no_secret"
-	ReasonWebSearchEmulationProbe Reason = "web_search_emulation_probe_no_secret"
-	ReasonIPRiskPreflightCheck    Reason = "ip_risk_preflight_check_no_secret"
-	ReasonRedeemCodeReadsMasked   Reason = "redeem_code_reads_return_masked_values_only"
-	ReasonPromoUsageReadsNoCode   Reason = "promo_usage_reads_exclude_grant_code"
-	ReasonSubsiteAdminRead        Reason = "subsite_management_reads_no_secret_material"
-	ReasonTeamAdministration      Reason = "team_administration_no_secret_material"
+	ReasonProxyConnectivityTest    Reason = "proxy_connectivity_and_quality_test_no_secret"
+	ReasonAccountBindingPreflight  Reason = "account_binding_preflight_check_no_secret"
+	ReasonAccountTimerPreview      Reason = "account_schedulable_timer_preview_no_secret"
+	ReasonAccountTimerBatchSummary Reason = "account_schedulable_timer_batch_summary_no_secret"
+	ReasonChannelAnnouncementSync  Reason = "channel_announcement_sync_counters_no_secret"
+	ReasonSMTPConnectivityTest     Reason = "smtp_connectivity_test_no_secret"
+	ReasonWebSearchEmulationProbe  Reason = "web_search_emulation_probe_no_secret"
+	ReasonIPRiskPreflightCheck     Reason = "ip_risk_preflight_check_no_secret"
+	ReasonRedeemCodeReadsMasked    Reason = "redeem_code_reads_return_masked_values_only"
+	ReasonPromoUsageReadsNoCode    Reason = "promo_usage_reads_exclude_grant_code"
+	ReasonSubsiteAdminRead         Reason = "subsite_management_reads_no_secret_material"
+	ReasonTeamAdministration       Reason = "team_administration_no_secret_material"
 )
 
 // Resource names the sensitive resource family a step-up route protects.
@@ -388,6 +389,9 @@ var secretFreeExact = []exactRule{
 	// 可调度定时器预览：按请求参数回算执行时间（execute_at/local_date/local_time），
 	// 不落库、不改账号状态。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/schedulable-timers/preview", res: Resolved{ClassSecretFree, ReasonAccountTimerPreview, ResourceNone, "exact:accounts.schedulable-timer-preview"}},
+	// 可调度定时器批量摘要：账号列表页批量读取当前页账号的待执行/周期定时摘要，
+	// 只读不落库、不含凭据或审计明细，不得触发 step-up。
+	{method: "POST", path: "/api/v1/admin/accounts/schedulable-timers/batch-summary", res: Resolved{ClassSecretFree, ReasonAccountTimerBatchSummary, ResourceNone, "exact:accounts.schedulable-timer-batch-summary"}},
 	// Ollama Cloud 用量刷新：用库内会话抓官方用量，响应是脱敏后的用量窗口
 	// （used_percent/reset_at/model/request 数），不含 session/HTML/凭据。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/ollama-cloud-usage/refresh", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.ollama-usage-refresh"}},
