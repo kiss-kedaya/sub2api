@@ -9,6 +9,10 @@ import zhLanding from '@/i18n/locales/zh/landing'
 import enLanding from '@/i18n/locales/en/landing'
 import zhDocs from '@/i18n/locales/zh/docs'
 import enDocs from '@/i18n/locales/en/docs'
+import zhConnectHub from '@/i18n/locales/zh/connectHub'
+import enConnectHub from '@/i18n/locales/en/connectHub'
+import zhBilling from '@/i18n/locales/zh/billing'
+import enBilling from '@/i18n/locales/en/billing'
 import { ccswitchDemoZh } from '@/i18n/locales/zh/ccswitchDemo'
 import { ccswitchDemoEn } from '@/i18n/locales/en/ccswitchDemo'
 import zhDeposit from '@/i18n/locales/zh/deposit'
@@ -55,6 +59,8 @@ function buildEndUserLocaleTree(
   dashboard: typeof zhDashboard | typeof enDashboard,
   landing: typeof zhLanding | typeof enLanding,
   docs: typeof zhDocs | typeof enDocs,
+  connectHub: typeof zhConnectHub | typeof enConnectHub,
+  billing: typeof zhBilling | typeof enBilling,
   ccswitchDemo: typeof ccswitchDemoZh | typeof ccswitchDemoEn,
   deposit: typeof zhDeposit | typeof enDeposit,
   tickets: typeof zhTickets | typeof enTickets,
@@ -83,6 +89,8 @@ function buildEndUserLocaleTree(
     ['dashboard', dashboard],
     ['landing', omitKeys(landing as Record<string, unknown>, ['setup'])],
     ['docs', docs],
+    ['connectHub', connectHub],
+    ['billing', billing],
     ['ccswitchDemo', ccswitchDemo],
     ['deposit', deposit],
     ['tickets', tickets],
@@ -132,6 +140,8 @@ describe('end-user subsite white-label i18n guard', () => {
       zhDashboard,
       zhLanding,
       zhDocs,
+      zhConnectHub,
+      zhBilling,
       ccswitchDemoZh,
       zhDeposit,
       zhTickets,
@@ -158,6 +168,8 @@ describe('end-user subsite white-label i18n guard', () => {
       enDashboard,
       enLanding,
       enDocs,
+      enConnectHub,
+      enBilling,
       ccswitchDemoEn,
       enDeposit,
       enTickets,

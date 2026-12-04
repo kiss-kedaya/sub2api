@@ -69,6 +69,14 @@ const destinations = computed((): Destination[] => {
   const personal: Destination[] = [
     { path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard', group: 'personal' },
     { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round', group: 'personal' },
+    ...(app.cachedPublicSettings?.hide_ccs_import_button !== true
+      ? [{ path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), icon: 'i-lucide-sliders-horizontal', group: 'personal' as const, keywords: ['cc switch', 'ccswitch', 'ccs', '接入', '一键导入'] }]
+      : []),
+    { path: '/connect/magpie', label: t('nav.connectMagpie'), icon: 'i-lucide-feather', group: 'personal', keywords: ['magpie', 'usemagpie', '接入', '一键导入'] },
+    { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), icon: 'i-lucide-terminal', group: 'personal', keywords: ['claude', 'claude code', 'claude desktop', 'anthropic', '接入'] },
+    { path: '/connect/codex', label: t('nav.connectCodex'), icon: 'i-lucide-code-2', group: 'personal', keywords: ['codex', 'openai', 'responses', '接入'] },
+    { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), icon: 'i-lucide-cpu', group: 'personal', keywords: ['deepseek', 'dsh', 'harness', '接入'] },
+    { path: '/connect/pi', label: t('nav.connectPi'), icon: 'i-lucide-square-terminal', group: 'personal', keywords: ['pi', 'coding agent', '接入'] },
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal', keywords: ['canvas', '无限画布', '画布'] },
     ...(!auth.isSimpleMode && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const }] : []),
@@ -76,6 +84,7 @@ const destinations = computed((): Destination[] => {
     ...(!auth.isSimpleMode ? [{ path: '/traffic', label: t('traffic.title'), icon: 'i-lucide-arrow-left-right', group: 'personal' as const, keywords: ['traffic', '流量', '请求'] }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.availableChannels) ? [{ path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', group: 'personal' as const, keywords: ['channels', '可用渠道'] }] : []),
     ...(isFeatureFlagEnabled(FeatureFlags.channelMonitor) ? [{ path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', group: 'personal' as const, keywords: ['monitor', '渠道状态'] }] : []),
+    ...(!auth.isSimpleMode ? [{ path: '/billing', label: t('nav.billing'), icon: 'i-lucide-receipt', group: 'personal' as const, keywords: ['billing', 'invoice', '账单', '发票', '开票', '流水', '充值记录'] }] : []),
     ...(isFeatureFlagEnabled(FeatureFlags.crypto) ? [{ path: '/deposit', label: t('nav.cryptoDeposit'), icon: 'i-lucide-wallet', group: 'personal' as const, keywords: ['usdt', 'crypto', 'deposit', '链上充值'] }] : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.payment) ? [
       { path: '/purchase', label: t('nav.buySubscription'), icon: 'i-lucide-circle-dollar-sign', group: 'personal' as const, keywords: ['recharge', 'payment', '充值中心'] },

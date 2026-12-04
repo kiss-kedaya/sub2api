@@ -245,6 +245,10 @@ describe('preview server isolation', () => {
     expect(ccsEvent.preventDefault).not.toHaveBeenCalled()
     expect(ccsEvent.stopImmediatePropagation).not.toHaveBeenCalled()
 
+    const magpieEvent = dispatchAnchorClick('magpie://import?name=Preview&chat=http%3A%2F%2F127.0.0.1%3A4317%2Fv1')
+    expect(magpieEvent.preventDefault).not.toHaveBeenCalled()
+    expect(magpieEvent.stopImmediatePropagation).not.toHaveBeenCalled()
+
     const sameOriginEvent = dispatchAnchorClick('/docs')
     expect(sameOriginEvent.preventDefault).not.toHaveBeenCalled()
 

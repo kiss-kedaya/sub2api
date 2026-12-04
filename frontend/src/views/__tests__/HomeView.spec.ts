@@ -546,6 +546,37 @@ describe('HomeView code examples', () => {
     expect(copied).toContain('/v1/chat/completions')
     expect(byTestId(wrapper, 'home-copy-request').text()).toContain('common.copied')
   })
+
+  it('switches between OpenAI, Anthropic, and Gemini wire formats and languages cleanly', async () => {
+    appStore.apiBaseUrl = 'https://api.example.com'
+    const wrapper = await mountHome()
+
+    await byTestId(wrapper, 'home-code-proto-anthropic').trigger('click')
+    expect(byTestId(wrapper, 'home-request-example').text()).toContain('https://api.example.com/v1/messages')
+
+    await byTestId(wrapper, 'home-code-lang-python').trigger('click')
+    expect(byTestId(wrapper, 'home-request-example').text()).toContain('anthropic.Anthropic(base_url="https://api.example.com"')
+
+    await byTestId(wrapper, 'home-code-proto-gemini').trigger('click')
+    expect(byTestId(wrapper, 'home-request-example').text()).toContain('genai.Client(')
+  })
+
+  it('renders live pricing preview strictly from returned plaza pricing data', async () => {
+    const base = plazaResponse()
+    base.groups[0].models[0].official_pricing = {
+      input_price: 0.000003,
+      output_price: 0.000015,
+      cache_write_price: null,
+      cache_read_price: 0.0000003,
+    }
+    plazaApi.getModelPlaza.mockResolvedValue(base)
+
+    const wrapper = await mountHome({ model_plaza_enabled: true, model_plaza_require_auth: false })
+    const preview = byTestId(wrapper, 'home-pricing-preview')
+    expect(preview.text()).toContain('claude-a')
+    expect(preview.text()).toContain('$3.00')
+    expect(preview.text()).toContain('$15.00')
+  })
 })
 
 describe('HomeView footer', () => {

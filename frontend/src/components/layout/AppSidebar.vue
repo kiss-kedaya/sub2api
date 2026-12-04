@@ -38,6 +38,71 @@
         class="console-search-trigger bg-transparent ring-default"
       />
 
+      <!-- Compact balance + today-used card & stacked quick links (regular user sidebar). -->
+      <div
+        v-if="!collapsed && showSidebarBalanceCard"
+        data-testid="sidebar-balance-card"
+        class="sidebar-balance-wrap"
+      >
+        <router-link
+          to="/billing"
+          data-testid="sidebar-balance-link"
+          class="sidebar-balance-card block overflow-hidden rounded-2xl border bg-default/85 px-3.5 py-2.5 transition-colors hover:border-accented hover:bg-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          :class="isActive('/billing') ? 'border-primary/45' : 'border-default'"
+          @click="closeMobile"
+        >
+          <div class="flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
+            <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.balanceLabel') }}</span>
+            <span
+              class="shrink-0 font-mono font-semibold tabular-nums"
+              :class="sidebarBalance <= 0 ? 'text-warning' : 'text-highlighted'"
+              data-testid="sidebar-balance-value"
+            >
+              {{ sidebarFormattedBalance }}
+            </span>
+          </div>
+          <div class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
+            <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.todayUsedLabel') }}</span>
+            <span class="shrink-0 font-mono font-semibold tabular-nums text-highlighted" data-testid="sidebar-today-used-value">
+              {{ sidebarFormattedTodayUsed }}
+            </span>
+          </div>
+          <div v-if="sidebarFrozenBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
+            <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.frozenLabel') }}</span>
+            <span class="shrink-0 font-mono tabular-nums text-warning">{{ formatSidebarMoney(sidebarFrozenBalance) }}</span>
+          </div>
+          <div v-else-if="sidebarBonusBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
+            <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.bonusLabel') }}</span>
+            <span class="shrink-0 font-mono tabular-nums text-success">{{ formatSidebarMoney(sidebarBonusBalance) }}</span>
+          </div>
+        </router-link>
+
+        <div class="mt-2 flex flex-col gap-0.5">
+          <router-link
+            v-if="sidebarRechargePath"
+            :to="sidebarRechargePath"
+            data-testid="sidebar-quick-recharge"
+            class="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors hover:bg-elevated hover:text-highlighted"
+            :class="isActive('/purchase') || isActive('/deposit') ? 'bg-elevated text-highlighted' : 'text-toned'"
+            @click="closeMobile"
+          >
+            <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
+            <UIcon name="i-lucide-chevron-right" class="size-3.5 shrink-0 opacity-60" aria-hidden="true" />
+          </router-link>
+          <router-link
+            to="/usage"
+            data-testid="sidebar-quick-usage"
+            class="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors hover:bg-elevated hover:text-highlighted"
+            :class="isActive('/usage') ? 'bg-elevated text-highlighted' : 'text-toned'"
+            @click="closeMobile"
+          >
+            <UIcon name="i-lucide-trending-up" class="size-4 shrink-0" aria-hidden="true" />
+            <span class="min-w-0 truncate">{{ t('connectHub.sidebar.usage') }}</span>
+          </router-link>
+        </div>
+      </div>
+
       <!-- The links scroll on their own; the bottom group stays in view. -->
       <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :aria-label="t('common.toggleMenu')">
         <UNavigationMenu
@@ -130,6 +195,7 @@ import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/fea
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
+import { useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -176,6 +242,7 @@ const ticketStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 const { subsiteAppPending, subsiteAppOwns, refreshSubsiteApplicationAccess } = useSubsiteApplicationAccess()
+const { todayCost, refreshTodaySpend } = useTodaySpendSummary()
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
 const sidebarCollapsed = computed({
@@ -218,8 +285,27 @@ const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
+const flagCcsImportVisible = () => appStore.cachedPublicSettings?.hide_ccs_import_button !== true
 const flagSubsiteOwner = () =>
   !isSubsite.value && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
+
+const sidebarBalance = computed(() => Number(authStore.user?.balance ?? 0))
+const sidebarFrozenBalance = computed(() => Number(authStore.user?.frozen_balance ?? 0))
+const sidebarBonusBalance = computed(() =>
+  Number(authStore.user?.bonus_balance ?? authStore.user?.subsite_bonus_balance ?? 0),
+)
+const formatSidebarMoney = (value: number) => (Number.isFinite(value) ? `$${value.toFixed(2)}` : '$0.00')
+const sidebarFormattedBalance = computed(() => formatSidebarMoney(sidebarBalance.value))
+const sidebarFormattedTodayUsed = computed(() => formatSidebarMoney(todayCost.value ?? 0))
+const sidebarRechargePath = computed(() => {
+  if (authStore.isSimpleMode) return ''
+  if (isFeatureFlagEnabled(FeatureFlags.payment)) return '/purchase'
+  if (isFeatureFlagEnabled(FeatureFlags.crypto)) return '/deposit'
+  return '/billing'
+})
+const showSidebarBalanceCard = computed(
+  () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
+)
 
 // This custom menu is embedded into /purchase and should not appear as a second sidebar entry.
 const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
@@ -248,6 +334,28 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
       ],
     },
     {
+      id: '#section-connect',
+      label: t('nav.sectionConnect'),
+      items: [
+        { path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), icon: 'i-lucide-sliders-horizontal', featureFlag: flagCcsImportVisible },
+        { path: '/connect/magpie', label: t('nav.connectMagpie'), icon: 'i-lucide-feather' },
+      ],
+    },
+    ...(withDashboard
+      ? [
+          {
+            id: '#section-quickstart',
+            label: t('nav.sectionQuickStart'),
+            items: [
+              { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), icon: 'i-lucide-terminal' },
+              { path: '/connect/codex', label: t('nav.connectCodex'), icon: 'i-lucide-code-2' },
+              { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), icon: 'i-lucide-cpu' },
+              { path: '/connect/pi', label: t('nav.connectPi'), icon: 'i-lucide-square-terminal' },
+            ],
+          },
+        ]
+      : []),
+    {
       id: '#section-tools',
       label: t('nav.sectionTools'),
       items: [
@@ -261,6 +369,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
       id: '#section-billing',
       label: t('nav.sectionBilling'),
       items: [
+        { path: '/billing', label: t('nav.billing'), icon: 'i-lucide-receipt', hideInSimpleMode: true },
         { path: '/deposit', label: t('nav.cryptoDeposit'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
         { path: '/purchase', label: t('nav.buySubscription'), icon: 'i-lucide-circle-dollar-sign', hideInSimpleMode: true, featureFlag: flagPayment },
         { path: '/orders', label: t('nav.myOrders'), icon: 'i-lucide-receipt-text', hideInSimpleMode: true, featureFlag: flagPayment },
@@ -646,6 +755,9 @@ watch(
   (userId, prevUserId) => {
     if (userId !== prevUserId) {
       void refreshSubsiteOwnerAccess()
+      if (showSidebarBalanceCard.value && userId) {
+        void refreshTodaySpend(userId, true)
+      }
       if (authStore.user && !authStore.isAdminObserver && !isSubsite.value && !authStore.isSubsiteUser && !ownsSubsite.value) {
         void refreshSubsiteApplicationAccess()
       }
@@ -661,6 +773,9 @@ onMounted(() => {
   }
   if (authStore.user && !authStore.isSimpleMode && !appStore.backendModeEnabled && isFeatureFlagEnabled(FeatureFlags.teams)) {
     void teamsStore.fetchMyInvitations().catch(() => {})
+  }
+  if (showSidebarBalanceCard.value && authStore.user?.id) {
+    void refreshTodaySpend(authStore.user.id)
   }
   if (isAdmin.value && !authStore.isAdminObserver) {
     adminSettingsStore.fetch()
@@ -799,11 +914,16 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
 }
 
 /* The link list scrolls by itself; the search button and the bottom group stay put. */
+.sidebar-balance-wrap {
+  padding-top: 2px;
+}
+
 .sidebar-nav {
   min-height: 0;
   flex: 1 1 auto;
   margin-inline: -16px;
   padding-inline: 16px;
+  padding-bottom: 12px;
   overflow-y: auto;
 }
 
@@ -843,6 +963,8 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  border-top: 1px solid color-mix(in oklab, var(--ui-border) 75%, transparent);
+  padding-top: 8px;
 }
 
 /* Subscription status (SubscriptionProgressMini) drawn as a nav row: icon, label, dots. */

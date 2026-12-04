@@ -417,6 +417,7 @@ export function consolePreviewPlugin(): Plugin {
               try {
                 var targetUrl = new URL(anchor.href, location.href);
                 if (targetUrl.protocol === 'ccswitch:') return;
+                if (targetUrl.protocol === 'magpie:') return;
                 if (targetUrl.origin !== location.origin) {
                   event.preventDefault(); event.stopImmediatePropagation();
                 }

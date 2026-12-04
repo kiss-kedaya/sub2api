@@ -31,6 +31,19 @@ export default {
       antigravity: 'Antigravity',
       more: '更多'
     },
+    ecosystem: {
+      directImport: '支持一键直接导入',
+      subtitle: '兼容所有支持 OpenAI、Anthropic 或 Gemini 协议的编程 Agent 与客户端，控制台向导自动填好地址与密钥。'
+    },
+    pricing: {
+      title: '透明定价，按量计费',
+      subtitle: '以下为当前站内公开模型实付单价（美元 / 百万 Token），无隐形附加费。',
+      model: '模型',
+      input: '输入 / 1M',
+      cacheRead: '缓存输入 / 1M',
+      output: '输出 / 1M',
+      viewAll: '查看全部 {count} 个模型'
+    },
     // 使用指引：三步接入
     quickStart: {
       title: '三步接入 API',
@@ -46,18 +59,22 @@ export default {
       },
       request: {
         title: '发送第一个请求',
-        description: '把密钥放进 Authorization 头，model 使用本站模型列表里的完整 ID。',
-        docs: '查看完整接口文档'
+        description: '支持 OpenAI、Anthropic 与 Gemini 原生协议，按需切换语言与接口查看完整示例。',
+        docs: '查看完整接口文档',
+        protocolLabel: '选择 API 协议',
+        languageLabel: '选择示例语言',
+        copyEndpoint: '点击复制端点地址'
       }
     },
     agentSetup: {
       navLabel: 'Agent 配置',
       title: '选择你的 AI Agent',
-      description: '装好 CC Switch 后，从本站密钥点「导入到 CCS」即可开用。',
+      description: '支持通过 CC Switch 或 magpie 一键导入，也可以按分步向导快速手动配置。',
       viewAll: '完整配置指南',
       viewGuide: '查看配置',
-      ccSwitchStrip: '原生支持 Claude Code、Codex、Gemini CLI、OpenCode 等 14 款 CC Switch 应用一键导入。',
-      openCcSwitchGuide: '4 步图解'
+      ccSwitchStrip: '原生支持 CC Switch（14 款应用）与 magpie（一次导入全 Agent 通用）一键接入。',
+      openCcSwitchGuide: '4 步图解',
+      openMagpieConnect: 'magpie 导入'
     },
     footer: {
       allRightsReserved: '保留所有权利。',

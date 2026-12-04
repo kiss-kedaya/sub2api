@@ -132,6 +132,13 @@ vi.mock('@/composables/useSubsiteApplicationAccess', () => ({
   }),
 }))
 
+vi.mock('@/composables/useTodaySpendSummary', () => ({
+  useTodaySpendSummary: () => ({
+    todayCost: ref(0),
+    refreshTodaySpend: vi.fn().mockResolvedValue(0),
+  }),
+}))
+
 import AppSidebar from '@/components/layout/AppSidebar.vue'
 
 const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AppSidebar.vue')
@@ -291,6 +298,10 @@ function mountSidebar() {
     routes: [
       { path: '/', component: { template: '<div />' } },
       { path: '/dashboard', component: { template: '<div />' } },
+      { path: '/billing', component: { template: '<div />' } },
+      { path: '/purchase', component: { template: '<div />' } },
+      { path: '/deposit', component: { template: '<div />' } },
+      { path: '/usage', component: { template: '<div />' } },
       { path: '/subsite-apply', component: { template: '<div />' } },
       { path: '/subsite-admin', component: { template: '<div />' } },
       { path: '/model-plaza', component: { template: '<div />' } },

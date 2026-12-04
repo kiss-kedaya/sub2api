@@ -281,6 +281,43 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/connect',
+    redirect: '/connect/magpie'
+  },
+  {
+    path: '/connect/magpie',
+    name: 'ConnectMagpie',
+    component: () => import('@/views/user/ConnectHubView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'magpie',
+      titleKey: 'connectHub.magpie.title'
+    }
+  },
+  {
+    path: '/connect/cc-switch',
+    name: 'ConnectCcSwitch',
+    component: () => import('@/views/user/ConnectHubView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'CC Switch',
+      titleKey: 'connectHub.ccSwitch.title'
+    }
+  },
+  {
+    path: '/connect/:agent',
+    name: 'ConnectAgent',
+    component: () => import('@/views/user/ConnectHubView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Connect',
+      titleKey: 'connectHub.title'
+    }
+  },
+  {
     path: '/batch-image',
     name: 'BatchImageGuide',
     alias: '/docs/batch-image',
@@ -315,6 +352,17 @@ export const routes: RouteRecordRaw[] = [
       title: 'Usage Records',
       titleKey: 'usage.title',
       descriptionKey: 'usage.description'
+    }
+  },
+  {
+    path: '/billing',
+    name: 'Billing',
+    component: () => import('@/views/user/BillingView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Billing',
+      titleKey: 'billing.title'
     }
   },
   {

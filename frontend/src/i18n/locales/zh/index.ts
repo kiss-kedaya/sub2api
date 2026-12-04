@@ -14,6 +14,8 @@ import admin from './admin'
 import misc from './misc'
 import deposit from './deposit'
 import docs from './docs'
+import connectHub from './connectHub'
+import billing from './billing'
 import connections from './connections'
 import requestTiming from './requestTiming'
 import traffic from './traffic'
@@ -50,5 +52,7 @@ export default {
   ...misc,
   ...deposit,
   ...docs,
+  connectHub,
+  billing,
   connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,invoice,ipAudit,moderationCategories,
 }

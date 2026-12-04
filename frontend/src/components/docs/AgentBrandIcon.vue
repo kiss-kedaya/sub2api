@@ -54,6 +54,44 @@
     <circle cx="9.5" cy="13.5" r="1" fill="currentColor" stroke="none" />
     <circle cx="14.5" cy="13.5" r="1" fill="currentColor" stroke="none" />
   </svg>
+  <!-- Magpie mark -->
+  <svg
+    v-else-if="iconKey === 'magpie'"
+    :class="[sizeClass, 'text-highlighted']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.85"
+    aria-hidden="true"
+  >
+    <path stroke-linecap="round" stroke-linejoin="round" d="M20.5 7.2c-1.8.3-3.1 1-4.1 2.2-1.5-2.6-4.4-4-7.8-3.4 1.6 1.5 2.4 3.2 2.4 5.1-2.5.4-4.7 1.7-6.5 3.9 2.3.5 4.4.4 6.4-.3-.7 1.3-1.7 2.5-3.1 3.5 3.6.2 6.8-1 9.2-3.7 1.4-1.6 2.1-3.6 2.2-5.7l1.3-1.6Z" />
+    <circle cx="15.2" cy="10.2" r="0.9" fill="currentColor" stroke="none" />
+  </svg>
+  <!-- DeepSeek Harness (dsh) mark -->
+  <svg
+    v-else-if="iconKey === 'deepseek-harness' || iconKey === 'dsh'"
+    :class="[sizeClass, 'text-sky-600 dark:text-sky-400']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.85"
+    aria-hidden="true"
+  >
+    <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 14.5c1.8-5 5.4-8 10-8 2.4 0 4.3 1.1 5 2.8-1.4.4-2.5 1.3-3 2.5 1.1.4 2.1 1.2 2.7 2.3-1.6 2.5-4.7 3.9-8.3 3.9-2.8 0-5-1.1-6.4-3.5Z" />
+    <circle cx="13.2" cy="11.2" r="1" fill="currentColor" stroke="none" />
+  </svg>
+  <!-- Pi coding agent mark -->
+  <svg
+    v-else-if="iconKey === 'pi'"
+    :class="[sizeClass, 'text-highlighted']"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="2"
+    aria-hidden="true"
+  >
+    <path stroke-linecap="round" stroke-linejoin="round" d="M5.5 7.5h13M9.5 7.5v8.5c0 1.4-.7 2.2-1.8 2.5M14.75 7.5v7.8c0 1.7.8 2.7 2.2 2.7.6 0 1.1-.15 1.55-.45" />
+  </svg>
   <!-- CC Switch mark -->
   <svg
     v-else-if="iconKey === 'ccswitch'"
