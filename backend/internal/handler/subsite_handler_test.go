@@ -1027,13 +1027,14 @@ func TestSubsiteHandler_TLSAskDualKeyRotation(t *testing.T) {
 			validKeys: []string{"tls-ask-secret-v2", "tls-ask-secret-v1"},
 		},
 		{
-			name: "comma-separated dual secrets",
+			name: "opaque secret with comma is not split",
 			subCfg: config.SubsiteConfig{
-				EdgeSecret:                 "tls-ask-new, tls-ask-old",
+				EdgeSecret:                 "tls-ask,with-comma",
+				EdgeSecretPrevious:         "tls-ask-prev",
 				TLSCertRatePerDomainPerDay: 5,
 				TLSCertGlobalPerMinute:     10,
 			},
-			validKeys: []string{"tls-ask-new", "tls-ask-old"},
+			validKeys: []string{"tls-ask,with-comma", "tls-ask-prev"},
 		},
 	}
 

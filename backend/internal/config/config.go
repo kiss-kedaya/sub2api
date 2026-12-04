@@ -174,10 +174,10 @@ type SubsiteConfig struct {
 }
 
 // EdgeSecrets returns the deduplicated, trimmed, non-empty secrets accepted for
-// X-Subsite-Edge-Secret verification. Supports up to 2 comma-separated secrets
-// in EdgeSecret as well as an optional EdgeSecretPrevious
-// (SUBSITE_EDGE_SECRET_PREVIOUS) for zero-downtime key rotation across edge and
-// backend replicas.
+// X-Subsite-Edge-Secret verification. EdgeSecret is treated as one opaque
+// literal secret (never split on commas so existing secrets containing commas
+// remain compatible with Caddy/Nginx templates); zero-downtime key rotation is
+// performed via EdgeSecretPrevious (SUBSITE_EDGE_SECRET_PREVIOUS).
 func (c SubsiteConfig) EdgeSecrets() []string {
 	out := make([]string, 0, 2)
 	seen := make(map[string]struct{}, 2)
@@ -192,18 +192,7 @@ func (c SubsiteConfig) EdgeSecrets() []string {
 		seen[s] = struct{}{}
 		out = append(out, s)
 	}
-	fromPrimary := 0
-	for _, part := range strings.Split(c.EdgeSecret, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed == "" {
-			continue
-		}
-		if fromPrimary >= 2 {
-			break
-		}
-		add(trimmed)
-		fromPrimary++
-	}
+	add(c.EdgeSecret)
 	add(c.EdgeSecretPrevious)
 	return out
 }
@@ -3499,8 +3488,16 @@ func (c *Config) Validate() error {
 	if c.Subsite.TLSCertGlobalPerMinute < 0 || c.Subsite.TLSCertGlobalPerMinute > 10000 {
 		return fmt.Errorf("subsite.tls_cert_global_per_minute must be between 0 and 10000")
 	}
-	c.Subsite.EdgeSecret = strings.TrimSpace(c.Subsite.EdgeSecret)
-	c.Subsite.EdgeSecretPrevious = strings.TrimSpace(c.Subsite.EdgeSecretPrevious)
+	rawEdgeSecret := c.Subsite.EdgeSecret
+	c.Subsite.EdgeSecret = strings.TrimSpace(rawEdgeSecret)
+	if rawEdgeSecret != "" && c.Subsite.EdgeSecret == "" {
+		return fmt.Errorf("subsite.edge_secret must not be whitespace-only")
+	}
+	rawEdgeSecretPrevious := c.Subsite.EdgeSecretPrevious
+	c.Subsite.EdgeSecretPrevious = strings.TrimSpace(rawEdgeSecretPrevious)
+	if rawEdgeSecretPrevious != "" && c.Subsite.EdgeSecretPrevious == "" {
+		return fmt.Errorf("subsite.edge_secret_previous must not be whitespace-only")
+	}
 	c.Subsite.CnameTarget = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Subsite.CnameTarget), "."))
 	if c.Server.ReadHeaderTimeout < 1 || c.Server.ReadHeaderTimeout > 60 {
 		return fmt.Errorf("server.read_header_timeout must be between 1 and 60 seconds")

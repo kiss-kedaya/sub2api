@@ -297,31 +297,12 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 	var lastErr, lastHardErr error
 	sawRangeLimit := false
 	for round := 0; round < maxCallRounds; round++ {
-		candidates := health.candidatesFor(endpoints, method)
+		candidates, splitLimit, splitRequired := health.candidatesForCall(endpoints, method, span, hasSpan)
+		if splitRequired {
+			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(splitLimit))
+		}
 		if len(candidates) == 0 {
 			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
-		}
-		if hasSpan {
-			capable := health.capableOfSpan(endpoints, span)
-			if len(capable) == 0 {
-				// Every configured endpoint is known to refuse a query this wide.
-				// Say so as the splittable failure it is rather than burning a
-				// request on each of them to hear it again.
-				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(health.widestLimit(endpoints)))
-			}
-			if narrowed := intersectEndpoints(candidates, capable); len(narrowed) > 0 {
-				candidates = narrowed
-			} else {
-				// Every node that can serve a query this wide is cooling down (a rate
-				// limit, a spent quota) while the healthy ones only take narrower ones.
-				// (When the whole pool is cooling, eligible() already returned all of it,
-				// so the capable nodes would have been kept above.) Do not probe the
-				// cooling nodes: that returns their hard error, which the scanner cannot
-				// act on, keeps them rate limited and defeats the quota cooldown. Say the
-				// query is too wide instead; the scanner splits it into pieces the
-				// healthy nodes accept, which is what happened before limits were learned.
-				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(health.widestLimit(candidates)))
-			}
 		}
 		start := int(p.next.Add(1)-1) % len(candidates)
 		for i := 0; i < len(candidates); i++ {

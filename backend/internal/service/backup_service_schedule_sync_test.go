@@ -41,6 +41,10 @@ func (b *fakeBackupInvalidationBus) SubscribeSettingsChanged(ctx context.Context
 	return ctx.Err()
 }
 
+func (s *BackupService) runScheduledBackup() {
+	s.runScheduledBackupForCron(s.currentActiveCronExpr())
+}
+
 func mustSetBackupSchedule(t *testing.T, repo *mockSettingRepo, cfg BackupScheduleConfig) {
 	t.Helper()
 	raw, err := json.Marshal(cfg)
@@ -220,4 +224,82 @@ func TestBackupService_GetOrCreateStore_RebuildsOnS3ConfigChange(t *testing.T) {
 	require.NoError(t, err)
 	require.NotSame(t, store1, store3, "changed S3 config must rebuild store instead of serving stale handle")
 	require.Equal(t, []string{"bucket-a", "bucket-b"}, createdBuckets)
+}
+
+func TestBackupService_StaleCronCallbackClosureSkipsAfterPollerUpdatedOrDisabledCron(t *testing.T) {
+	repo := newMockSettingRepo()
+	seedS3Config(t, repo)
+	store := newMockObjectStore()
+	dumper := &mockDumper{dumpData: []byte("-- dump\n")}
+	svc := newTestBackupService(repo, dumper, store)
+	svc.cronSched = cron.New()
+
+	_, err := svc.UpdateSchedule(context.Background(), BackupScheduleConfig{
+		Enabled:     true,
+		CronExpr:    "0 3 * * *",
+		RetainDays:  7,
+		RetainCount: 5,
+	})
+	require.NoError(t, err)
+
+	// Poller/admin updates the installed cron to a new expression while an old
+	// cron callback capturing "0 3 * * *" is still about to execute.
+	_, err = svc.UpdateSchedule(context.Background(), BackupScheduleConfig{
+		Enabled:     true,
+		CronExpr:    "15 4 * * *",
+		RetainDays:  7,
+		RetainCount: 5,
+	})
+	require.NoError(t, err)
+
+	svc.runScheduledBackupForCron("0 3 * * *")
+	store.mu.Lock()
+	require.Empty(t, store.objects, "stale callback capturing old cron expression must skip")
+	store.mu.Unlock()
+
+	// Disable schedule: stale callback capturing "15 4 * * *" must also skip.
+	_, err = svc.UpdateSchedule(context.Background(), BackupScheduleConfig{
+		Enabled:     false,
+		CronExpr:    "15 4 * * *",
+		RetainDays:  7,
+		RetainCount: 5,
+	})
+	require.NoError(t, err)
+
+	svc.runScheduledBackupForCron("15 4 * * *")
+	store.mu.Lock()
+	require.Empty(t, store.objects, "stale callback after cron removal must skip")
+	store.mu.Unlock()
+}
+
+func TestBackupService_SyncScheduleFromDB_ReconcilesMismatchedCronStateEvenWhenHashMatches(t *testing.T) {
+	repo := newMockSettingRepo()
+	seedS3Config(t, repo)
+	svc := newTestBackupService(repo, &mockDumper{dumpData: []byte("-- dump\n")}, newMockObjectStore())
+	svc.cronSched = cron.New()
+
+	_, err := svc.UpdateSchedule(context.Background(), BackupScheduleConfig{
+		Enabled:     true,
+		CronExpr:    "0 3 * * *",
+		RetainDays:  7,
+		RetainCount: 5,
+	})
+	require.NoError(t, err)
+
+	// Simulate an uninstalled local cron entry while lastScheduleRawHash still
+	// matches DB (e.g. after a race or failed apply).
+	svc.removeCronSchedule()
+	svc.cronMu.Lock()
+	require.Zero(t, svc.cronEntryID)
+	require.True(t, svc.hasScheduleRawHash)
+	svc.cronMu.Unlock()
+
+	// syncScheduleFromDB must notice the installed cron mismatch and re-apply it.
+	_, err = svc.syncScheduleFromDB(context.Background())
+	require.NoError(t, err)
+
+	svc.cronMu.Lock()
+	require.NotZero(t, svc.cronEntryID, "syncScheduleFromDB must reconcile uninstalled cron even when raw hash matches")
+	require.Equal(t, "0 3 * * *", svc.activeCronExpr)
+	svc.cronMu.Unlock()
 }

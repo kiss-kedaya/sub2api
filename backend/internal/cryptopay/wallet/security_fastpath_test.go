@@ -10,13 +10,10 @@ import (
 
 func expectDigestRead(mock sqlmock.Sqlmock, d securityFullDigest) {
 	rows := sqlmock.NewRows([]string{
-		"vault_sha", "sec_sha",
-		"pool_cnt", "pool_max", "pool_sum_id", "pool_sum_idx",
-		"assign_cnt", "assign_max", "assign_sum_id", "assign_sum_uid", "assign_sum_idx",
+		"vault_sha", "sec_sha", "pool_sha", "assign_sha",
 	}).AddRow(
 		d.vaultSHA256, d.securitySHA256,
-		d.addresses.poolCount, d.addresses.poolMaxID, d.addresses.poolSumID, d.addresses.poolSumIndex,
-		d.addresses.assignCount, d.addresses.assignMaxID, d.addresses.assignSumID, d.addresses.assignSumUserID, d.addresses.assignSumIndex,
+		d.addresses.poolSHA256, d.addresses.assignmentsSHA256,
 	)
 	mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT encode\(sha256`).WithArgs(settingVault, settingSecurity).WillReturnRows(rows)
 }
@@ -47,7 +44,7 @@ func TestCheckSecurityFastPathSkipsForUpdateAndFullScanWhenUnchanged(t *testing.
 		t.Fatalf("cold CheckSecurity failed: status=%+v err=%v", status, err)
 	}
 
-	// 2. Warm call within 5m runs ONLY the single read-only digest query (no BeginTx, no FOR UPDATE, no snapshot scan).
+	// 2. Warm call within 5m runs ONLY the single read-only canonical digest query (no BeginTx, no FOR UPDATE, no snapshot scan).
 	now = now.Add(30 * time.Second)
 	wantDigest := securityFullDigest{
 		vaultSHA256:    sha256Hex(raw),
@@ -124,7 +121,7 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		}
 	})
 
-	t.Run("address table deletion changes digest and triggers full lock", func(t *testing.T) {
+	t.Run("in-place single-row address tampering invalidates fast path and triggers lock", func(t *testing.T) {
 		m, mock, raw := guardedManager(t)
 		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 		m.clock = func() time.Time { return now }
@@ -148,18 +145,28 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Deleted row -> assignCount drops to 0 -> digest mismatch -> full FOR UPDATE check locks wallet.
-		tamperedDigest := securityFullDigest{
+		// Tamper address IN PLACE on the exact same row (same id, user_id, derivation_index, count).
+		tamperedRow := existing
+		tamperedRow.Address = "0x000000000000000000000000000000000000dead"
+		tamperedMap := map[string]addressSnapshot{
+			snapshotKey(tamperedRow.UserID, tamperedRow.Family): tamperedRow,
+		}
+		cleanDigest := computeAddressDigest(state.Assignments, state.Pool)
+		tamperedAddrDigest := computeAddressDigest(tamperedMap, state.Pool)
+		if cleanDigest == tamperedAddrDigest {
+			t.Fatal("in-place address tampering must produce a different canonical digest")
+		}
+
+		expectDigestRead(mock, securityFullDigest{
 			vaultSHA256:    sha256Hex(raw),
 			securitySHA256: sha256Hex(encodedClean),
-			addresses:      securityAddressDigest{},
-		}
-		expectDigestRead(mock, tamperedDigest)
+			addresses:      tamperedAddrDigest,
+		})
 		mock.ExpectBegin()
 		securityVaultRead(mock, raw)
 		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
-		snapshotRead(mock, addressRows())
+		snapshotRead(mock, addressRows(tamperedRow))
 		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectExec("INSERT INTO crypto_signer_audit").WithArgs("security_lock", "", 0, 0, "", "", "", "locked", "deposit_address_changed",
 			nil, nil, nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(1, 1))
@@ -167,7 +174,71 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 
 		status, err := m.CheckSecurity(t.Context())
 		if !errors.Is(err, ErrSecurityLocked) || !status.Locked {
-			t.Fatalf("expected ErrSecurityLocked on deleted address, got status=%+v err=%v", status, err)
+			t.Fatalf("expected ErrSecurityLocked on in-place address tamper, got status=%+v err=%v", status, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("swapping two user assignments invalidates fast path and triggers lock", func(t *testing.T) {
+		m, mock, raw := guardedManager(t)
+		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+		m.clock = func() time.Time { return now }
+
+		state := emptySecurityState()
+		rowA := securityAddress(t, m, 100, 1)
+		rowB := securityAddress(t, m, 200, 2)
+		state.Assignments[snapshotKey(rowA.UserID, rowA.Family)] = rowA
+		state.Assignments[snapshotKey(rowB.UserID, rowB.Family)] = rowB
+		encodedClean, err := m.encodeSecurity(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Warm cache.
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+		snapshotRead(mock, addressRows(rowA, rowB))
+		mock.ExpectCommit()
+		if _, err := m.CheckSecurity(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		// Swap user_id between rowA and rowB (identical row count, MAX(id), SUM(id), SUM(user_id), SUM(index)!).
+		swappedA := rowA
+		swappedB := rowB
+		swappedA.UserID, swappedB.UserID = rowB.UserID, rowA.UserID
+		swappedMap := map[string]addressSnapshot{
+			snapshotKey(swappedA.UserID, swappedA.Family): swappedA,
+			snapshotKey(swappedB.UserID, swappedB.Family): swappedB,
+		}
+		cleanDigest := computeAddressDigest(state.Assignments, state.Pool)
+		swappedDigest := computeAddressDigest(swappedMap, state.Pool)
+		if cleanDigest == swappedDigest {
+			t.Fatal("swapping two assignments must produce a different canonical digest")
+		}
+
+		expectDigestRead(mock, securityFullDigest{
+			vaultSHA256:    sha256Hex(raw),
+			securitySHA256: sha256Hex(encodedClean),
+			addresses:      swappedDigest,
+		})
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+		snapshotRead(mock, addressRows(swappedA, swappedB))
+		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("INSERT INTO crypto_signer_audit").WithArgs("security_lock", "", 0, 0, "", "", "", "locked", "deposit_address_changed",
+			nil, nil, nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		status, err := m.CheckSecurity(t.Context())
+		if !errors.Is(err, ErrSecurityLocked) || !status.Locked {
+			t.Fatalf("expected ErrSecurityLocked on swapped assignments, got status=%+v err=%v", status, err)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("unmet expectations: %v", err)

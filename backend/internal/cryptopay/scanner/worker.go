@@ -320,6 +320,10 @@ type chainCoverage struct {
 	ranges      []securityCoverageRange
 	head        uint64
 	hasHead     bool
+	// observeAuthQuotaFailed records an auth/quota failure from best-effort head
+	// observation during this pass so noteChainPass preserves/records the pause
+	// even when the forward scan returns nil, without double-counting.
+	observeAuthQuotaFailed bool
 }
 
 type chainHeadSnapshot struct {
@@ -355,6 +359,18 @@ func (w *Worker) noteCursor(chain string, cursor uint64) {
 	if !c.hasStart {
 		c.startCursor, c.hasStart = cursor, true
 	}
+}
+
+func (w *Worker) markObserveAuthQuotaFailed(chain string) {
+	w.replayMu.Lock()
+	w.chainCoverageLocked(chain).observeAuthQuotaFailed = true
+	w.replayMu.Unlock()
+}
+
+func (w *Worker) hadObserveAuthQuotaFailure(chain string) bool {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	return w.coverage[chain] != nil && w.coverage[chain].observeAuthQuotaFailed
 }
 
 func (w *Worker) noteHead(chain string, head uint64) {
@@ -855,8 +871,8 @@ const (
 	maxAuthQuotaChainPause  = 5 * time.Minute
 )
 
-// isAuthOrQuotaError reports whether err (or any joined leaf) is a persistent
-// endpoint auth/config refusal (401/403) or exhausted provider quota.
+// isAuthOrQuotaError reports whether err (or any wrapped/joined leaf) is a
+// persistent endpoint auth/config refusal (401/403) or exhausted provider quota.
 func isAuthOrQuotaError(err error) bool {
 	if err == nil {
 		return false
@@ -868,6 +884,9 @@ func isAuthOrQuotaError(err error) bool {
 			}
 		}
 		return false
+	}
+	if inner := errors.Unwrap(err); inner != nil && isAuthOrQuotaError(inner) {
+		return true
 	}
 	var failure *rpc.Failure
 	if errors.As(err, &failure) {
@@ -1037,16 +1056,16 @@ func (w *Worker) forwardStalled(chain ChainConfig) bool {
 // extends the pause. A pass whose forward scan was itself skipped, or that never
 // got past the head lookup, is neither.
 func (w *Worker) noteChainPass(chain ChainConfig, scanErr error, now time.Time) {
-	var skipped *chainPausedError
-	if errors.As(scanErr, &skipped) {
-		return
-	}
 	var authPaused *authQuotaPausedError
 	if errors.As(scanErr, &authPaused) {
 		return
 	}
-	if isAuthOrQuotaError(scanErr) {
+	if isAuthOrQuotaError(scanErr) || w.hadObserveAuthQuotaFailure(chain.Chain) {
 		w.noteAuthQuotaFailure(chain.Chain, now)
+		return
+	}
+	var skipped *chainPausedError
+	if errors.As(scanErr, &skipped) {
 		return
 	}
 	// A pass that could not even read the chain head never reached the forward scan,
@@ -1564,11 +1583,17 @@ func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *
 	}
 	pool, err := verifiedChainPool(observeCtx, pool, chain.Chain)
 	if err != nil {
+		if isPeriodicPass(ctx) && isAuthOrQuotaError(err) {
+			w.markObserveAuthQuotaFailed(chain.Chain)
+		}
 		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", err: err})
 		return nil
 	}
 	head, _, err := pool.BlockNumberEndpoint(observeCtx)
 	if err != nil {
+		if isPeriodicPass(ctx) && isAuthOrQuotaError(err) {
+			w.markObserveAuthQuotaFailed(chain.Chain)
+		}
 		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", err: err})
 		return nil
 	}
@@ -1579,6 +1604,9 @@ func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *
 			w.nativeBlockCache().invalidateChain(chain.Chain)
 		}
 		if err := w.observeHead(observeCtx, pool, chain, head); err != nil {
+			if isPeriodicPass(ctx) && isAuthOrQuotaError(err) {
+				w.markObserveAuthQuotaFailed(chain.Chain)
+			}
 			w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
 		} else {
 			w.recordHeadObserved(chain.Chain, head, now)
@@ -1685,7 +1713,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 			}
 			if err := w.observeHead(ctx, pool, chain, head); err != nil {
 				if isPeriodicPass(parent) && isAuthOrQuotaError(err) {
-					w.noteAuthQuotaFailure(chain.Chain, w.now())
+					w.markObserveAuthQuotaFailed(chain.Chain)
 				}
 				w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
 			} else {

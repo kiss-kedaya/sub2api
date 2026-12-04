@@ -84,24 +84,54 @@ func TestSubsiteConfig_DualEdgeSecretRotation(t *testing.T) {
 		require.False(t, MatchSubsiteEdgeSecrets("", secrets))
 	})
 
-	t.Run("comma-separated dual secrets deduplicated and capped to 2 from primary", func(t *testing.T) {
+	t.Run("opaque secret containing commas is never split", func(t *testing.T) {
 		cfg := SubsiteConfig{
-			EdgeSecret:         " sec-a , sec-b , sec-c-ignored ",
-			EdgeSecretPrevious: "sec-b",
+			EdgeSecret:         "sec-part1,sec-part2",
+			EdgeSecretPrevious: "sec-prev,part2",
 		}
 		secrets := cfg.EdgeSecrets()
-		require.Equal(t, []string{"sec-a", "sec-b"}, secrets)
-		require.True(t, MatchSubsiteEdgeSecrets("sec-a", secrets))
-		require.True(t, MatchSubsiteEdgeSecrets("sec-b", secrets))
-		require.False(t, MatchSubsiteEdgeSecrets("sec-c-ignored", secrets))
+		require.Equal(t, []string{"sec-part1,sec-part2", "sec-prev,part2"}, secrets)
+		require.True(t, MatchSubsiteEdgeSecrets("sec-part1,sec-part2", secrets))
+		require.True(t, MatchSubsiteEdgeSecrets("sec-prev,part2", secrets))
+		require.False(t, MatchSubsiteEdgeSecrets("sec-part1", secrets))
+		require.False(t, MatchSubsiteEdgeSecrets("sec-part2", secrets))
+		require.False(t, MatchSubsiteEdgeSecrets("sec-prev", secrets))
+	})
+
+	t.Run("identical primary and previous secrets deduplicated", func(t *testing.T) {
+		cfg := SubsiteConfig{
+			EdgeSecret:         "same-secret",
+			EdgeSecretPrevious: "same-secret",
+		}
+		require.Equal(t, []string{"same-secret"}, cfg.EdgeSecrets())
 	})
 
 	t.Run("previous secret alone still counts as configured", func(t *testing.T) {
 		cfg := SubsiteConfig{
-			EdgeSecret:         " , ",
+			EdgeSecret:         "",
 			EdgeSecretPrevious: "prev-only",
 		}
 		require.Equal(t, []string{"prev-only"}, cfg.EdgeSecrets())
 		require.True(t, MatchSubsiteEdgeSecrets("prev-only", cfg.EdgeSecrets()))
+	})
+
+	t.Run("validate rejects whitespace-only edge secrets while allowing empty", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		setRequiredBaseConfigEnv(t)
+
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.NoError(t, cfg.Validate())
+
+		cfg.Subsite.EdgeSecret = "   \t  "
+		require.Error(t, cfg.Validate())
+
+		cfg.Subsite.EdgeSecret = "valid-secret"
+		cfg.Subsite.EdgeSecretPrevious = "   "
+		require.Error(t, cfg.Validate())
+
+		cfg.Subsite.EdgeSecretPrevious = ""
+		require.NoError(t, cfg.Validate())
 	})
 }

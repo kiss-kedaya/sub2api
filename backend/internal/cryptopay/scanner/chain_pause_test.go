@@ -2,8 +2,13 @@ package scanner
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -395,5 +400,144 @@ func TestAuthQuotaPauseThrottlesHeadOutflowObserveWhileAllowingManualScans(t *te
 	}
 	if _, paused := w.authQuotaPauseState("bsc", now); paused {
 		t.Fatal("healthy periodic pass must clear authQuotaPause")
+	}
+}
+
+func TestIsAuthOrQuotaErrorUnwrapsSingleWrappedJoinedErrors(t *testing.T) {
+	joinedWith403 := fmt.Errorf("wrapped: %w", errors.Join(
+		&rpc.Failure{Kind: "http", HTTPStatus: http.StatusServiceUnavailable},
+		&rpc.Failure{Kind: "http", HTTPStatus: http.StatusForbidden},
+	))
+	if !isAuthOrQuotaError(joinedWith403) {
+		t.Fatal("single-error wrapper around errors.Join containing HTTP 403 must match")
+	}
+
+	joinedWithQuota := fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", errors.Join(
+		errors.New("other"),
+		&rpc.Failure{Kind: "http", HTTPStatus: http.StatusTooManyRequests, Quota: true},
+	)))
+	if !isAuthOrQuotaError(joinedWithQuota) {
+		t.Fatal("nested single-error wrappers around errors.Join containing quota 429 must match")
+	}
+
+	joinedTransient := fmt.Errorf("wrapped: %w", errors.Join(
+		&rpc.Failure{Kind: "http", HTTPStatus: http.StatusServiceUnavailable},
+		&rpc.Failure{Kind: "http", HTTPStatus: http.StatusTooManyRequests, Quota: false},
+	))
+	if isAuthOrQuotaError(joinedTransient) {
+		t.Fatal("joined transient errors without auth/quota leaf must not match")
+	}
+}
+
+func TestObserveHeadAuthQuotaFailurePreservesPauseAcrossPeriodicPass(t *testing.T) {
+	cases := []struct {
+		name       string
+		chain      string
+		chainIDHex string
+		headHex    string
+		wantRunErr bool
+	}{
+		// Caught up (last_block=100, head=105, confirmations=5 => confirmed=100):
+		// observeHead fails with 403 while forward scan has nothing to do (returns nil).
+		{name: "non-bsc caught up", chain: "polygon", chainIDHex: "0x89", headHex: "0x69", wantRunErr: false},
+		{name: "bsc caught up", chain: "bsc", chainIDHex: "0x38", headHex: "0x69", wantRunErr: false},
+		// Backlog on BSC (head=110 => confirmed=105 > 100): both observeConfiguredHead
+		// and forward eth_getLogs see 403, yet pause failure counter must increment once.
+		{name: "bsc backlog single count", chain: "bsc", chainIDHex: "0x38", headHex: "0x6e", wantRunErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var failLogs atomic.Bool
+			failLogs.Store(true)
+			var headCalls, logCalls atomic.Int32
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Method string `json:"method"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				switch req.Method {
+				case "eth_chainId":
+					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":%q}`, tc.chainIDHex)
+				case "eth_blockNumber":
+					headCalls.Add(1)
+					_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":%q}`, tc.headHex)
+				case "eth_getLogs":
+					logCalls.Add(1)
+					if failLogs.Load() {
+						http.Error(w, "forbidden", http.StatusForbidden)
+						return
+					}
+					_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+				default:
+					_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":[]}`))
+				}
+			}))
+			defer srv.Close()
+
+			pg := &scannerMockPG{}
+			db := sql.OpenDB(pg)
+			db.SetMaxOpenConns(2)
+			db.SetMaxIdleConns(2)
+			t.Cleanup(func() { _ = db.Close() })
+
+			tr := testTransfer()
+			pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+			w := NewWorker(db, map[string]*rpc.Pool{tc.chain: pool},
+				[]ChainConfig{{Chain: tc.chain, Tokens: []string{tr.Token}, Confirmations: 5}},
+				NewCursorStore(db), &recordingHandler{},
+				func(context.Context, string) ([]string, error) { return []string{tr.To}, nil }, 0, 0)
+			w.liveProgress = true
+			now := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
+			w.clock = func() time.Time { return now }
+
+			timer := context.WithValue(t.Context(), periodicPassKey{}, true)
+			err := w.RunOnce(timer)
+			if tc.wantRunErr && err == nil {
+				t.Fatal("expected scan error when forward scan fails")
+			}
+			if !tc.wantRunErr && err != nil {
+				t.Fatalf("expected best-effort observe failure not to fail caught-up pass, got %v", err)
+			}
+			if logCalls.Load() == 0 {
+				t.Fatal("expected observeHead to invoke eth_getLogs")
+			}
+
+			pauseState, paused := w.authQuotaPauseState(tc.chain, now)
+			if !paused {
+				t.Fatal("auth/quota failure in observeHead must preserve authQuotaPause through noteChainPass")
+			}
+			if pauseState.failures != 1 {
+				t.Fatalf("expected failures=1 (never double-counted), got %d", pauseState.failures)
+			}
+
+			// Next periodic pass within pause window must be throttled with zero RPC traffic.
+			headsBefore := headCalls.Load()
+			logsBefore := logCalls.Load()
+			now = now.Add(5 * time.Second)
+			err = w.RunOnce(timer)
+			var authPaused *authQuotaPausedError
+			if !errors.As(err, &authPaused) {
+				t.Fatalf("expected authQuotaPausedError on throttled pass, got %v", err)
+			}
+			if headCalls.Load() != headsBefore || logCalls.Load() != logsBefore {
+				t.Fatalf("throttled pass must not call RPC: head %d->%d logs %d->%d",
+					headsBefore, headCalls.Load(), logsBefore, logCalls.Load())
+			}
+
+			// Once pause expires and RPC recovers, a healthy pass clears authQuotaPause.
+			// Replace the pool to simulate the endpoint's wall-clock 5m hard cooldown
+			// having lapsed alongside w.clock advancing past maxAuthQuotaChainPause.
+			failLogs.Store(false)
+			w.pools[tc.chain] = rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+			now = now.Add(maxAuthQuotaChainPause + time.Minute)
+			if err := w.RunOnce(timer); err != nil {
+				t.Fatalf("recovered pass failed: %v", err)
+			}
+			if _, paused := w.authQuotaPauseState(tc.chain, now); paused {
+				t.Fatal("healthy pass without auth/quota failures must clear authQuotaPause")
+			}
+		})
 	}
 }

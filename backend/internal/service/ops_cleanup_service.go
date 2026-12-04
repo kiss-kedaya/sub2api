@@ -27,6 +27,7 @@ const (
 	opsCleanupScheduleChangedChannel      = "ops:cleanup:schedule:changed"
 	defaultOpsCleanupScheduleSyncInterval = 60 * time.Second
 	opsCleanupSyncPublishTimeout          = 750 * time.Millisecond
+	opsCleanupSubscribeHandshakeTimeout   = 5 * time.Second
 )
 
 var opsCleanupCronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -206,11 +207,19 @@ func (s *OpsCleanupService) runScheduleNotificationSubscriber(syncCtx context.Co
 
 func (s *OpsCleanupService) subscribeScheduleNotificationsOnce(ctx context.Context, rdb *redis.Client) error {
 	pubsub := rdb.Subscribe(ctx, opsCleanupScheduleChangedChannel)
-	if _, err := pubsub.Receive(ctx); err != nil {
+	// Close pubsub proactively when ctx is canceled so ReceiveTimeout cannot stall
+	// Stop() if Redis stops answering during the SUBSCRIBE handshake.
+	stopClose := context.AfterFunc(ctx, func() {
 		_ = pubsub.Close()
+	})
+	defer func() {
+		stopClose()
+		_ = pubsub.Close()
+	}()
+
+	if _, err := pubsub.ReceiveTimeout(ctx, opsCleanupSubscribeHandshakeTimeout); err != nil {
 		return err
 	}
-	defer func() { _ = pubsub.Close() }()
 
 	ch := pubsub.Channel()
 	for {
@@ -339,7 +348,8 @@ func (s *OpsCleanupService) ensureCronRunningLocked() *time.Location {
 func (s *OpsCleanupService) replaceCronEntryLocked(schedule string) error {
 	s.removeCronEntryLocked()
 	loc := s.ensureCronRunningLocked()
-	entryID, err := s.cron.AddFunc(schedule, func() { s.runScheduled() })
+	capturedSchedule := schedule
+	entryID, err := s.cron.AddFunc(schedule, func() { s.runScheduledForSchedule(capturedSchedule) })
 	if err != nil {
 		return fmt.Errorf("invalid schedule %q: %w", schedule, err)
 	}
@@ -358,12 +368,16 @@ func (s *OpsCleanupService) replaceCronEntryLocked(schedule string) error {
 }
 
 // applyScheduleLocked 重新计算 effective 配置并按其 schedule 更新 cron。调用方持锁。
+// 若 DB 读取失败，返回错误并保持原有 s.effective 与 cron 状态不变（避免瞬时 DB 错误
+// 回退 cfg 默认值并误启已被 DB 关闭的清理任务）。
 // 若 effective.Enabled=false（用户在 UI 关闭清理），摘除旧任务后直接返回，不创建新任务。
 func (s *OpsCleanupService) applyScheduleLocked(ctx context.Context) error {
 	if BackgroundJobsDisabled() {
 		return nil
 	}
-	s.computeEffectiveLocked(ctx)
+	if err := s.computeEffectiveLocked(ctx); err != nil {
+		return err
+	}
 
 	if !s.effective.Enabled {
 		wasEnabled := s.activeEnabled || s.cronEntryID != 0
@@ -413,17 +427,17 @@ func (s *OpsCleanupService) Reload(ctx context.Context) error {
 //
 // System log retention has a separate owner: settings.ops_runtime_log_config.retention_days.
 // Missing or invalid settings fall back independently instead of disabling all cleanup overlays.
-func (s *OpsCleanupService) computeEffectiveLocked(ctx context.Context) {
+func (s *OpsCleanupService) computeEffectiveLocked(ctx context.Context) error {
 	base := opsCleanupEffectiveConfig{
 		SystemLogRetentionDays: defaultOpsRuntimeLogConfig(s.cfg).RetentionDays,
 	}
 	if s.cfg != nil {
 		base.OpsCleanupConfig = s.cfg.Ops.Cleanup
 	}
-	defer func() { s.effective = base }()
 
 	if s.settingRepo == nil {
-		return
+		s.effective = base
+		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -434,8 +448,8 @@ func (s *OpsCleanupService) computeEffectiveLocked(ctx context.Context) {
 	})
 	if err != nil {
 		logger.LegacyPrintf("service.ops_cleanup",
-			"[OpsCleanup] read cleanup settings failed, using defaults: %v", err)
-		return
+			"[OpsCleanup] read cleanup settings failed, preserving previous effective config: %v", err)
+		return err
 	}
 	if raw, ok := values[SettingKeyOpsAdvancedSettings]; ok {
 		adv := defaultOpsAdvancedSettingsForConfig(s.cfg)
@@ -472,6 +486,8 @@ func (s *OpsCleanupService) computeEffectiveLocked(ctx context.Context) {
 			}
 		}
 	}
+	s.effective = base
+	return nil
 }
 
 // snapshotEffective 取一份 effective 副本（runCleanupOnce 等读路径使用）。
@@ -482,17 +498,17 @@ func (s *OpsCleanupService) snapshotEffective() opsCleanupEffectiveConfig {
 }
 
 // refreshEffectiveBeforeRun 在 cron 触发时刷新 effective，让 retention 改动当次即生效。
-func (s *OpsCleanupService) refreshEffectiveBeforeRun(ctx context.Context) {
+func (s *OpsCleanupService) refreshEffectiveBeforeRun(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.computeEffectiveLocked(ctx)
+	return s.computeEffectiveLocked(ctx)
 }
 
 // verifyScheduleAfterRefresh verifies the refreshed effective settings before a
 // scheduled execution, aborting and removing the local cron entry when cleanup
 // has been disabled, and hot-reloading + skipping stale firings when the DB
-// schedule expression drifted from this instance's installed cron.
-func (s *OpsCleanupService) verifyScheduleAfterRefresh() bool {
+// schedule expression or callback closure drifted from this instance's installed cron.
+func (s *OpsCleanupService) verifyScheduleAfterRefresh(capturedSchedule string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.effective.Enabled {
@@ -504,6 +520,15 @@ func (s *OpsCleanupService) verifyScheduleAfterRefresh() bool {
 	if desiredSchedule == "" {
 		desiredSchedule = opsCleanupDefaultSchedule
 	}
+	if capturedSchedule != "" && (s.activeSchedule != capturedSchedule || desiredSchedule != capturedSchedule) {
+		logger.LegacyPrintf("service.ops_cleanup", "[OpsCleanup] scheduled run skipped: stale callback (captured=%q active=%q db=%q)", capturedSchedule, s.activeSchedule, desiredSchedule)
+		if s.activeSchedule != desiredSchedule {
+			if err := s.replaceCronEntryLocked(desiredSchedule); err != nil {
+				logger.LegacyPrintf("service.ops_cleanup", "[OpsCleanup] reload schedule failed: %v", err)
+			}
+		}
+		return false
+	}
 	if s.activeSchedule != "" && desiredSchedule != s.activeSchedule {
 		logger.LegacyPrintf("service.ops_cleanup", "[OpsCleanup] scheduled run skipped: schedule changed (%q -> %q), reloading local cron", s.activeSchedule, desiredSchedule)
 		if err := s.replaceCronEntryLocked(desiredSchedule); err != nil {
@@ -514,17 +539,29 @@ func (s *OpsCleanupService) verifyScheduleAfterRefresh() bool {
 	return true
 }
 
-func (s *OpsCleanupService) runScheduled() {
+func (s *OpsCleanupService) runScheduledForSchedule(capturedSchedule string) {
 	if s == nil || s.db == nil || s.opsRepo == nil {
 		return
+	}
+	if capturedSchedule != "" {
+		s.mu.Lock()
+		stale := !s.activeEnabled || s.activeSchedule != capturedSchedule
+		s.mu.Unlock()
+		if stale {
+			logger.LegacyPrintf("service.ops_cleanup", "[OpsCleanup] scheduled run skipped: stale callback %q", capturedSchedule)
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), opsCleanupRunTimeout)
 	defer cancel()
 
-	// 触发前先刷新 DB 配置；若已关闭清理或 cron 表达式已漂移，热重载并立即跳过本次过期触发。
-	s.refreshEffectiveBeforeRun(ctx)
-	if !s.verifyScheduleAfterRefresh() {
+	// 触发前先刷新 DB 配置；DB 读取失败时宁可跳过本次清理也不使用过期或回退配置；
+	// 若已关闭清理或 cron 表达式已漂移，热重载并立即跳过本次过期触发。
+	if err := s.refreshEffectiveBeforeRun(ctx); err != nil {
+		return
+	}
+	if !s.verifyScheduleAfterRefresh(capturedSchedule) {
 		return
 	}
 

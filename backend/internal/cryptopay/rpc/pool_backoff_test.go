@@ -249,3 +249,82 @@ func TestPoolHardCooldownSuppressesHTTPStormAndProbesSingleEndpointAfterInterval
 		t.Fatalf("expected single probe on earliest-expiring srvA only; hits=(%d,%d)", hitsA.Load(), hitsB.Load())
 	}
 }
+
+func TestTrackerWideHardProbeIntervalThrottlesDisjointMethodSubsets(t *testing.T) {
+	tracker := newEndpointHealthTracker()
+	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+
+	eps := []string{"https://a.example", "https://b.example"}
+	// Both endpoints enter hard cooldown; A expires earlier than B.
+	tracker.fail(eps[0], &Failure{Kind: "http", HTTPStatus: 403})
+	tracker.fail(eps[1], &Failure{Kind: "http", HTTPStatus: 429, Quota: true})
+	// Exclude A from serving eth_getLogs so eth_getLogs has disjoint serving subset [B].
+	for i := 0; i < methodRefusalThreshold; i++ {
+		now = now.Add(methodRefusalEventWindow + time.Second)
+		tracker.noteMethodFailure(eps[0], "eth_getLogs", &Failure{Kind: "remote", RPCCode: -32005})
+	}
+
+	// Advance past hardCooldownProbeInterval: eth_blockNumber consumes the single probe slot on A.
+	now = now.Add(hardCooldownProbeInterval)
+	gotHead, _, split := tracker.candidatesForCall(eps, "eth_blockNumber", 0, false)
+	if split || len(gotHead) != 1 || gotHead[0] != eps[0] {
+		t.Fatalf("expected single probe on A, got candidates=%v split=%v", gotHead, split)
+	}
+
+	// Immediately afterward, eth_getLogs (serving subset [B]) must still be throttled
+	// by the tracker-wide lastHardProbeAt rather than probing B right away.
+	now = now.Add(time.Second)
+	gotLogs, _, split := tracker.candidatesForCall(eps, "eth_getLogs", 10, true)
+	if split || len(gotLogs) != 0 {
+		t.Fatalf("disjoint method subset must respect tracker-wide probe interval, got candidates=%v split=%v", gotLogs, split)
+	}
+}
+
+func TestCandidatesForCallChecksSpanCapabilityBeforeConsumingHardProbeSlot(t *testing.T) {
+	t.Run("picks span-capable hard-cooling endpoint over narrower earliest-expiring one", func(t *testing.T) {
+		tracker := newEndpointHealthTracker()
+		now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+		nowFunc = func() time.Time { return now }
+		t.Cleanup(func() { nowFunc = time.Now })
+
+		eps := []string{"https://narrow.example", "https://wide.example"}
+		tracker.learnSpan(eps[0], 100)
+		tracker.fail(eps[0], &Failure{Kind: "http", HTTPStatus: 403})
+		tracker.fail(eps[1], &Failure{Kind: "http", HTTPStatus: 429, Quota: true})
+
+		now = now.Add(hardCooldownProbeInterval + time.Second)
+		got, _, split := tracker.candidatesForCall(eps, "eth_getLogs", 500, true)
+		if split || len(got) != 1 || got[0] != eps[1] {
+			t.Fatalf("expected span-capable probe [%s], got candidates=%v split=%v", eps[1], got, split)
+		}
+	})
+
+	t.Run("span split does not waste hard probe slot before immediate split retry", func(t *testing.T) {
+		tracker := newEndpointHealthTracker()
+		now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+		nowFunc = func() time.Time { return now }
+		t.Cleanup(func() { nowFunc = time.Now })
+
+		eps := []string{"https://a.example", "https://b.example"}
+		tracker.learnSpan(eps[0], 100)
+		tracker.learnSpan(eps[1], 100)
+		tracker.fail(eps[0], &Failure{Kind: "http", HTTPStatus: 403})
+		now = now.Add(time.Second)
+		tracker.fail(eps[1], &Failure{Kind: "http", HTTPStatus: 403})
+
+		// Advance past probe interval and ask for span 500 -> must request split without consuming probe slot.
+		now = now.Add(hardCooldownProbeInterval)
+		got, widest, split := tracker.candidatesForCall(eps, "eth_getLogs", 500, true)
+		if !split || widest != 100 || len(got) != 0 {
+			t.Fatalf("expected splitRequired=true widest=100, got candidates=%v widest=%d split=%v", got, widest, split)
+		}
+
+		// Immediate retry at span 100 must still get the recovery probe slot on earliest-expiring A.
+		gotRetry, _, splitRetry := tracker.candidatesForCall(eps, "eth_getLogs", 100, true)
+		if splitRetry || len(gotRetry) != 1 || gotRetry[0] != eps[0] {
+			t.Fatalf("expected immediate split retry to still get probe [%s], got candidates=%v split=%v", eps[0], gotRetry, splitRetry)
+		}
+	})
+}

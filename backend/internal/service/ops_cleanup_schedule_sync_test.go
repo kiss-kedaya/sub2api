@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,6 +13,10 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
+
+func (s *OpsCleanupService) runScheduled() {
+	s.runScheduledForSchedule("")
+}
 
 type opsCleanupOpsRepoStub struct {
 	OpsRepository
@@ -192,4 +197,103 @@ func TestOpsCleanupService_PeriodicSyncHotReloadsCronAcrossInstances(t *testing.
 		defer svc.mu.Unlock()
 		return svc.activeEnabled && svc.cronEntryID != 0 && svc.activeSchedule == "25 * * * *"
 	}, 2*time.Second, 10*time.Millisecond, "poller must reinstall local cron when re-enabled")
+}
+
+func TestOpsCleanupService_TransientDBErrorPreservesEffectiveAndCronState(t *testing.T) {
+	repo := newRuntimeSettingRepoStub()
+	// DB explicitly disables cleanup even though static cfg has Enabled=true.
+	writeAdvancedSettings(t, repo, OpsDataRetentionSettings{
+		CleanupEnabled:             false,
+		CleanupSchedule:            "43 4 * * *",
+		ErrorLogRetentionDays:      7,
+		MinuteMetricsRetentionDays: 30,
+		HourlyMetricsRetentionDays: 30,
+	})
+
+	svc, mock := newTestOpsCleanupServiceForSync(t, repo, config.OpsCleanupConfig{
+		Enabled:  true,
+		Schedule: "43 4 * * *",
+	})
+	svc.mu.Lock()
+	svc.started = true
+	require.NoError(t, svc.applyScheduleLocked(context.Background()))
+	require.False(t, svc.effective.Enabled)
+	require.Zero(t, svc.cronEntryID)
+	svc.mu.Unlock()
+	t.Cleanup(svc.Stop)
+
+	// Simulate transient DB error during periodic sync: must NOT fall back to cfg.Enabled=true.
+	repo.setGetMultipleErr(errors.New("transient db timeout"))
+	require.Error(t, svc.syncScheduleFromDB(context.Background()))
+	svc.mu.Lock()
+	require.False(t, svc.effective.Enabled, "transient DB error must not overwrite DB-disabled effective state with cfg fallback")
+	require.Zero(t, svc.cronEntryID, "transient DB error must not re-install cron for a DB-disabled cleanup")
+	svc.mu.Unlock()
+
+	// Clear error and enable in DB.
+	repo.setGetMultipleErr(nil)
+	writeAdvancedSettings(t, repo, OpsDataRetentionSettings{
+		CleanupEnabled:             true,
+		CleanupSchedule:            "17 * * * *",
+		ErrorLogRetentionDays:      7,
+		MinuteMetricsRetentionDays: 30,
+		HourlyMetricsRetentionDays: 30,
+	})
+	require.NoError(t, svc.syncScheduleFromDB(context.Background()))
+	svc.mu.Lock()
+	require.True(t, svc.effective.Enabled)
+	require.NotZero(t, svc.cronEntryID)
+	require.Equal(t, "17 * * * *", svc.activeSchedule)
+	svc.mu.Unlock()
+
+	// Transient DB error during runScheduled must skip DB cleanup fail-closed while preserving installed cron.
+	repo.setGetMultipleErr(errors.New("transient db timeout"))
+	svc.runScheduled()
+	require.NoError(t, mock.ExpectationsWereMet())
+	svc.mu.Lock()
+	require.True(t, svc.effective.Enabled)
+	require.NotZero(t, svc.cronEntryID)
+	require.Equal(t, "17 * * * *", svc.activeSchedule)
+	svc.mu.Unlock()
+}
+
+func TestOpsCleanupService_StaleCronCallbackClosureSkipsAfterReload(t *testing.T) {
+	repo := newRuntimeSettingRepoStub()
+	writeAdvancedSettings(t, repo, OpsDataRetentionSettings{
+		CleanupEnabled:             true,
+		CleanupSchedule:            "43 4 * * *",
+		ErrorLogRetentionDays:      7,
+		MinuteMetricsRetentionDays: 30,
+		HourlyMetricsRetentionDays: 30,
+	})
+
+	svc, mock := newTestOpsCleanupServiceForSync(t, repo, config.OpsCleanupConfig{
+		Enabled:  true,
+		Schedule: "43 4 * * *",
+	})
+	svc.mu.Lock()
+	svc.started = true
+	require.NoError(t, svc.applyScheduleLocked(context.Background()))
+	require.Equal(t, "43 4 * * *", svc.activeSchedule)
+	svc.mu.Unlock()
+	t.Cleanup(svc.Stop)
+
+	// Poller/reload installs a new hourly schedule before the old daily callback executes.
+	writeAdvancedSettings(t, repo, OpsDataRetentionSettings{
+		CleanupEnabled:             true,
+		CleanupSchedule:            "17 * * * *",
+		ErrorLogRetentionDays:      7,
+		MinuteMetricsRetentionDays: 30,
+		HourlyMetricsRetentionDays: 30,
+	})
+	require.NoError(t, svc.Reload(context.Background()))
+
+	// Old callback closure capturing "43 4 * * *" must skip cleanly without touching DB.
+	svc.runScheduledForSchedule("43 4 * * *")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	svc.mu.Lock()
+	require.True(t, svc.activeEnabled)
+	require.Equal(t, "17 * * * *", svc.activeSchedule)
+	svc.mu.Unlock()
 }

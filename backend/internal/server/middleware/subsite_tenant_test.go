@@ -213,27 +213,27 @@ func TestSubsiteTenantMiddleware_DualSecretRotationAndFailClosed(t *testing.T) {
 		require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
 	})
 
-	t.Run("comma-separated dual secret in EdgeSecret", func(t *testing.T) {
+	t.Run("opaque secret with comma is not split and rejects halves", func(t *testing.T) {
 		r := buildRouter(config.SubsiteConfig{
-			EdgeSecret: "edge-secret-new, edge-secret-old",
+			EdgeSecret: "edge-secret,with-comma",
 		})
-		for _, secret := range []string{"edge-secret-new", "edge-secret-old"} {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
-			req.Header.Set(SubsiteEdgeSecretHeader, secret)
-			req.Header.Set(SubsiteHostHeader, "active.example.com")
-			w := httptest.NewRecorder()
-			r.ServeHTTP(w, req)
-			require.Equal(t, http.StatusOK, w.Code)
-			require.Contains(t, w.Body.String(), `"tenant":"active.example.com"`)
-		}
-
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
-		req.Header.Set(SubsiteEdgeSecretHeader, "edge-secret-third")
+		req.Header.Set(SubsiteEdgeSecretHeader, "edge-secret,with-comma")
 		req.Header.Set(SubsiteHostHeader, "active.example.com")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		require.Equal(t, http.StatusServiceUnavailable, w.Code)
-		require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"tenant":"active.example.com"`)
+
+		for _, half := range []string{"edge-secret", "with-comma"} {
+			req = httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
+			req.Header.Set(SubsiteEdgeSecretHeader, half)
+			req.Header.Set(SubsiteHostHeader, "active.example.com")
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+		}
 	})
 }
 

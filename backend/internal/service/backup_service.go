@@ -443,12 +443,15 @@ type BackupService struct {
 
 	recordsMu sync.Mutex // 保护 records 的 load/save 操作
 
-	cronMu              sync.Mutex
-	cronSched           *cron.Cron
-	cronEntryID         cron.EntryID
-	activeCronExpr      string
-	lastScheduleRawHash [32]byte
-	hasScheduleRawHash  bool
+	scheduleOpMu         sync.Mutex // serializes schedule DB read/write + cron apply/remove + hash tracking
+	cronMu               sync.Mutex
+	cronSched            *cron.Cron
+	cronEntryID          cron.EntryID
+	activeCronExpr       string
+	lastScheduleRawHash  [32]byte
+	lastScheduleEnabled  bool
+	lastScheduleCronExpr string
+	hasScheduleRawHash   bool
 
 	syncMu               sync.Mutex
 	invalidationBus      SettingCacheInvalidationBus
@@ -1425,13 +1428,16 @@ func (s *BackupService) GetSchedule(ctx context.Context) (*BackupScheduleConfig,
 	return parseBackupScheduleRaw(raw)
 }
 
-// syncScheduleFromDB compares the raw DB schedule JSON hash against the last
-// applied snapshot and hot-reloads or removes the local cron entry when DB
-// settings changed on another replica.
+// syncScheduleFromDB compares the raw DB schedule JSON hash and installed cron
+// state against the last applied snapshot and hot-reloads or removes the local
+// cron entry when DB settings changed on another replica.
 func (s *BackupService) syncScheduleFromDB(ctx context.Context) (*BackupScheduleConfig, error) {
 	if s == nil || s.settingRepo == nil {
 		return nil, nil
 	}
+	s.scheduleOpMu.Lock()
+	defer s.scheduleOpMu.Unlock()
+
 	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupSchedule)
 	if err != nil {
 		if errors.Is(err, ErrSettingNotFound) {
@@ -1442,7 +1448,15 @@ func (s *BackupService) syncScheduleFromDB(ctx context.Context) (*BackupSchedule
 	}
 	hash := sha256.Sum256([]byte(raw))
 	s.cronMu.Lock()
-	unchanged := s.hasScheduleRawHash && s.lastScheduleRawHash == hash
+	cronMatches := true
+	if s.cronSched != nil && !BackgroundJobsDisabled() {
+		if s.lastScheduleEnabled && s.lastScheduleCronExpr != "" {
+			cronMatches = s.cronEntryID != 0 && s.activeCronExpr == s.lastScheduleCronExpr
+		} else {
+			cronMatches = s.cronEntryID == 0 && s.activeCronExpr == ""
+		}
+	}
+	unchanged := s.hasScheduleRawHash && s.lastScheduleRawHash == hash && cronMatches
 	s.cronMu.Unlock()
 	if unchanged {
 		return nil, nil
@@ -1467,13 +1481,15 @@ func (s *BackupService) syncScheduleFromDB(ctx context.Context) (*BackupSchedule
 		s.removeCronSchedule()
 	}
 
-	s.recordScheduleRawHash(hash)
+	s.recordScheduleSnapshot(hash, schedule.Enabled, cronExpr)
 	return schedule, nil
 }
 
-func (s *BackupService) recordScheduleRawHash(hash [32]byte) {
+func (s *BackupService) recordScheduleSnapshot(hash [32]byte, enabled bool, cronExpr string) {
 	s.cronMu.Lock()
 	s.lastScheduleRawHash = hash
+	s.lastScheduleEnabled = enabled
+	s.lastScheduleCronExpr = strings.TrimSpace(cronExpr)
 	s.hasScheduleRawHash = true
 	s.cronMu.Unlock()
 }
@@ -1542,19 +1558,25 @@ func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleCo
 	if err != nil {
 		return nil, fmt.Errorf("marshal schedule config: %w", err)
 	}
+
+	s.scheduleOpMu.Lock()
 	if err := s.settingRepo.Set(ctx, settingKeyBackupSchedule, string(data)); err != nil {
+		s.scheduleOpMu.Unlock()
 		return nil, fmt.Errorf("save schedule config: %w", err)
 	}
 
 	// 应用或停止定时任务
 	if cfg.Enabled {
 		if err := s.applyCronSchedule(&cfg); err != nil {
+			s.scheduleOpMu.Unlock()
 			return nil, err
 		}
 	} else {
 		s.removeCronSchedule()
 	}
-	s.recordScheduleRawHash(sha256.Sum256(data))
+	s.recordScheduleSnapshot(sha256.Sum256(data), cfg.Enabled, cfg.CronExpr)
+	s.scheduleOpMu.Unlock()
+
 	s.publishBackupConfigChanged(ctx)
 
 	return &cfg, nil
@@ -1579,8 +1601,9 @@ func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
 		s.activeCronExpr = ""
 	}
 
+	registeredExpr := cronExpr
 	entryID, err := s.cronSched.AddFunc(cronExpr, func() {
-		s.runScheduledBackup()
+		s.runScheduledBackupForCron(registeredExpr)
 	})
 	if err != nil {
 		return infraerrors.BadRequest("INVALID_CRON", fmt.Sprintf("failed to schedule: %v", err))
@@ -1613,9 +1636,16 @@ func (s *BackupService) removeCronSchedule() {
 	}
 }
 
-func (s *BackupService) runScheduledBackup() {
+func (s *BackupService) runScheduledBackupForCron(expectedCronExpr string) {
 	s.wg.Add(1)
 	defer s.wg.Done()
+
+	if expectedCronExpr != "" {
+		if activeCronExpr := s.currentActiveCronExpr(); activeCronExpr != expectedCronExpr {
+			logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: 过期回调 (%s != 当前 %s)", expectedCronExpr, activeCronExpr)
+			return
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(s.bgCtx, 30*time.Minute)
 	defer cancel()
@@ -1643,10 +1673,13 @@ func (s *BackupService) runScheduledBackup() {
 		return
 	}
 	dbCronExpr := strings.TrimSpace(schedule.CronExpr)
-	if activeCronExpr := s.currentActiveCronExpr(); activeCronExpr != "" && dbCronExpr != activeCronExpr {
-		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: cron 表达式已变更 (%s -> %s)，热重载本地调度", activeCronExpr, dbCronExpr)
-		if applyErr := s.applyCronSchedule(schedule); applyErr != nil {
-			logger.LegacyPrintf("service.backup", "[Backup] 热重载定时备份配置失败: %v", applyErr)
+	activeCronExpr := s.currentActiveCronExpr()
+	if (expectedCronExpr != "" && dbCronExpr != expectedCronExpr) || (activeCronExpr != "" && dbCronExpr != activeCronExpr) {
+		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: cron 表达式已变更 (回调=%s 当前=%s DB=%s)，热重载本地调度", expectedCronExpr, activeCronExpr, dbCronExpr)
+		if activeCronExpr != dbCronExpr {
+			if applyErr := s.applyCronSchedule(schedule); applyErr != nil {
+				logger.LegacyPrintf("service.backup", "[Backup] 热重载定时备份配置失败: %v", applyErr)
+			}
 		}
 		return
 	}

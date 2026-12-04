@@ -93,6 +93,11 @@ type methodRefusal struct {
 type endpointHealthTracker struct {
 	mu     sync.Mutex
 	states map[string]*endpointHealth
+	// lastHardProbeAt tracks the latest hard-cooldown failure or recovery probe
+	// across the entire tracker (independent of any method-filtered subset) so
+	// probes on endpoints excluded by one method still throttle recovery probes
+	// on other methods.
+	lastHardProbeAt time.Time
 	// methods is kept apart from states on purpose: succeed() forgets an endpoint's
 	// state on any success, and a node that answers blocks fine must not be
 	// forgiven for refusing logs.
@@ -175,17 +180,6 @@ func (t *endpointHealthTracker) noteMethodSuccess(endpoint, method string) {
 	}
 }
 
-// candidatesFor is the endpoints a call of method may be sent to. The ORDER of the
-// two filters matters: first the nodes that serve the method, then, among those,
-// the ones not cooling down. Each filter falls back to its whole input when it
-// would leave nothing, and the fallback must never reach a node that is known to
-// refuse the method: when the only log-serving node is cooling down, a log query
-// is better sent to it anyway (a retryable 429 or timeout) than to a node that
-// answers -32005, which is final and sends the scanner off to split the query.
-func (t *endpointHealthTracker) candidatesFor(endpoints []string, method string) []string {
-	return t.eligible(t.servingMethod(endpoints, method))
-}
-
 // servingMethod drops the endpoints currently left out of method. When that would
 // leave none it returns them all: asking a node that probably refuses is better
 // than not asking, exactly as eligible() does for cooldowns.
@@ -212,6 +206,98 @@ func (t *endpointHealthTracker) servingMethod(endpoints []string, method string)
 	return out
 }
 
+// candidatesForCall selects the endpoints for a call of method (with optional
+// eth_getLogs block span filtering). In the all-hard-cooling recovery-probe
+// path, span-capable endpoints are filtered BEFORE consuming lastHardProbeAt
+// so a non-capable earliest-expiring endpoint never wastes the recovery probe
+// slot, and normal span splitting is preserved when healthy/transient nodes
+// only accept narrower spans.
+func (t *endpointHealthTracker) candidatesForCall(endpoints []string, method string, span uint64, hasSpan bool) (candidates []string, widestLimit uint64, splitRequired bool) {
+	if len(endpoints) == 0 {
+		return nil, 0, false
+	}
+	serving := t.servingMethod(endpoints, method)
+	var capable []string
+	if hasSpan {
+		capable = t.capableOfSpan(endpoints, span)
+		if len(capable) == 0 {
+			return nil, t.widestLimit(endpoints), true
+		}
+	}
+
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	out := make([]string, 0, len(serving))
+	nonHard := make([]string, 0, len(serving))
+	for _, endpoint := range serving {
+		state := t.states[endpoint]
+		if state == nil || !now.Before(state.until) {
+			out = append(out, endpoint)
+		} else if !state.hardCooldown {
+			nonHard = append(nonHard, endpoint)
+		}
+	}
+	if len(out) > 0 || len(nonHard) > 0 {
+		base := out
+		if len(base) == 0 {
+			base = nonHard
+		}
+		if hasSpan {
+			if narrowed := intersectEndpoints(base, capable); len(narrowed) > 0 {
+				return narrowed, 0, false
+			}
+			return nil, t.widestLimitLocked(base, now), true
+		}
+		return base, 0, false
+	}
+
+	probePool := serving
+	if hasSpan {
+		probePool = intersectEndpoints(serving, capable)
+		if len(probePool) == 0 {
+			return nil, t.widestLimitLocked(serving, now), true
+		}
+	}
+	probe := t.selectHardCooldownProbeLocked(probePool, now)
+	if probe == "" {
+		return nil, 0, false
+	}
+	return []string{probe}, 0, false
+}
+
+// selectHardCooldownProbeLocked picks at most 1 earliest-expiring endpoint from
+// probePool when the tracker-wide hardCooldownProbeInterval has elapsed, updating
+// lastHardProbeAt only when a probe is actually granted. Caller holds t.mu.
+func (t *endpointHealthTracker) selectHardCooldownProbeLocked(probePool []string, now time.Time) string {
+	var earliest string
+	var earliestUntil time.Time
+	latestProbe := t.lastHardProbeAt
+	for _, endpoint := range probePool {
+		state := t.states[endpoint]
+		if state == nil {
+			continue
+		}
+		if !state.lastProbeAt.IsZero() && state.lastProbeAt.After(latestProbe) {
+			latestProbe = state.lastProbeAt
+		}
+		if earliest == "" || state.until.Before(earliestUntil) {
+			earliest = endpoint
+			earliestUntil = state.until
+		}
+	}
+	if earliest == "" {
+		return ""
+	}
+	if !latestProbe.IsZero() && now.Sub(latestProbe) < hardCooldownProbeInterval {
+		return ""
+	}
+	t.lastHardProbeAt = now
+	t.states[earliest].lastProbeAt = now
+	return earliest
+}
+
 // eligible drops endpoints inside their cooldown window. When every endpoint
 // is cooling down:
 //   - If at least one endpoint is only in short transient cooldown, return only
@@ -219,7 +305,7 @@ func (t *endpointHealthTracker) servingMethod(endpoints []string, method string)
 //   - If EVERY endpoint is in CategoryAuthConfig or Quota cooldown with
 //     remaining cooldown > 0, never release all of them: allow at most 1
 //     earliest-expiring endpoint as a rate-limited recovery probe (at most once
-//     per hardCooldownProbeInterval across the pool), returning nil otherwise.
+//     per hardCooldownProbeInterval across the tracker), returning nil otherwise.
 func (t *endpointHealthTracker) eligible(endpoints []string) []string {
 	if len(endpoints) == 0 {
 		return nil
@@ -243,30 +329,11 @@ func (t *endpointHealthTracker) eligible(endpoints []string) []string {
 	if len(nonHard) > 0 {
 		return nonHard
 	}
-	var earliest string
-	var earliestUntil time.Time
-	var latestProbe time.Time
-	for _, endpoint := range endpoints {
-		state := t.states[endpoint]
-		if state == nil {
-			continue
-		}
-		if !state.lastProbeAt.IsZero() && state.lastProbeAt.After(latestProbe) {
-			latestProbe = state.lastProbeAt
-		}
-		if earliest == "" || state.until.Before(earliestUntil) {
-			earliest = endpoint
-			earliestUntil = state.until
-		}
-	}
-	if earliest == "" {
+	probe := t.selectHardCooldownProbeLocked(endpoints, now)
+	if probe == "" {
 		return nil
 	}
-	if !latestProbe.IsZero() && now.Sub(latestProbe) < hardCooldownProbeInterval {
-		return nil
-	}
-	t.states[earliest].lastProbeAt = now
-	return []string{earliest}
+	return []string{probe}
 }
 
 // cooldownFailure returns a sanitized copy of the failure that placed endpoints
@@ -327,6 +394,9 @@ func (t *endpointHealthTracker) fail(endpoint string, err error) {
 		if isHard && !state.hardCooldown {
 			state.hardCooldown = true
 			state.lastProbeAt = now
+			if now.After(t.lastHardProbeAt) {
+				t.lastHardProbeAt = now
+			}
 			state.cooldownErr = sanitizeCooldownFailure(err)
 			if hardUntil := now.Add(cooldown); hardUntil.After(state.until) {
 				state.until = hardUntil
@@ -356,6 +426,9 @@ func (t *endpointHealthTracker) fail(endpoint string, err error) {
 	state.hardCooldown = isHard
 	if isHard {
 		state.lastProbeAt = now
+		if now.After(t.lastHardProbeAt) {
+			t.lastHardProbeAt = now
+		}
 		state.cooldownErr = sanitizeCooldownFailure(err)
 	} else {
 		state.lastProbeAt = time.Time{}
@@ -477,6 +550,10 @@ func (t *endpointHealthTracker) widestLimit(endpoints []string) uint64 {
 	now := nowFunc()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	return t.widestLimitLocked(endpoints, now)
+}
+
+func (t *endpointHealthTracker) widestLimitLocked(endpoints []string, now time.Time) uint64 {
 	var widest uint64
 	for _, endpoint := range endpoints {
 		state := t.states[endpoint]

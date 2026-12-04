@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"cmp"
 	"context"
 	"crypto/hkdf"
 	"crypto/hmac"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,15 +26,8 @@ const settingSecurity = "crypto.wallet.security.v1"
 var securityFullVerifyInterval = 5 * time.Minute
 
 type securityAddressDigest struct {
-	poolCount       int64
-	poolMaxID       int64
-	poolSumID       int64
-	poolSumIndex    int64
-	assignCount     int64
-	assignMaxID     int64
-	assignSumID     int64
-	assignSumUserID int64
-	assignSumIndex  int64
+	poolSHA256        string
+	assignmentsSHA256 string
 }
 
 type securityFullDigest struct {
@@ -48,18 +43,43 @@ type securityFastCacheEntry struct {
 	fullVerifiedAt time.Time
 }
 
+// securityDigestQuery computes canonical SHA-256 digests inside PostgreSQL for:
+//   - the vault ciphertext setting,
+//   - the authenticated security snapshot setting,
+//   - every row and identity column of crypto_address_pool, and
+//   - every row and identity column of deposit_addresses.
+//
+// Each row uses length-prefixed fields in deterministic C-collation order matching
+// computeAddressDigest in Go byte-for-byte, so in-place address tampering or
+// swapping assignments between rows changes the digest immediately while still
+// returning only four 64-byte hex strings (zero Go row allocations on steady state).
 const securityDigestQuery = `SELECT
 	COALESCE((SELECT encode(sha256(convert_to(value, 'UTF8')), 'hex') FROM settings WHERE key = $1), ''),
 	COALESCE((SELECT encode(sha256(convert_to(value, 'UTF8')), 'hex') FROM settings WHERE key = $2), ''),
-	(SELECT COUNT(*) FROM crypto_address_pool),
-	(SELECT COALESCE(MAX(id), 0) FROM crypto_address_pool),
-	(SELECT COALESCE(SUM(id), 0) FROM crypto_address_pool),
-	(SELECT COALESCE(SUM(derivation_index), 0) FROM crypto_address_pool),
-	(SELECT COUNT(*) FROM deposit_addresses),
-	(SELECT COALESCE(MAX(id), 0) FROM deposit_addresses),
-	(SELECT COALESCE(SUM(id), 0) FROM deposit_addresses),
-	(SELECT COALESCE(SUM(user_id), 0) FROM deposit_addresses),
-	(SELECT COALESCE(SUM(derivation_index), 0) FROM deposit_addresses)`
+	(SELECT encode(sha256(convert_to(COALESCE(string_agg(
+		id::text || ':' || derivation_index::text || ':' ||
+		octet_length(chain_family)::text || ':' || chain_family || ':' ||
+		octet_length(CASE WHEN chain_family = 'evm' THEN lower(address) ELSE address END)::text || ':' ||
+		CASE WHEN chain_family = 'evm' THEN lower(address) ELSE address END,
+		E'\n' ORDER BY
+			id ASC,
+			derivation_index ASC,
+			chain_family COLLATE "C" ASC,
+			(CASE WHEN chain_family = 'evm' THEN lower(address) ELSE address END) COLLATE "C" ASC
+	), ''), 'UTF8')), 'hex') FROM crypto_address_pool),
+	(SELECT encode(sha256(convert_to(COALESCE(string_agg(
+		id::text || ':' || user_id::text || ':' || derivation_index::text || ':' ||
+		octet_length(CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE chain END)::text || ':' ||
+		CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE chain END || ':' ||
+		octet_length(CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN lower(address) ELSE address END)::text || ':' ||
+		CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN lower(address) ELSE address END,
+		E'\n' ORDER BY
+			id ASC,
+			user_id ASC,
+			derivation_index ASC,
+			(CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE chain END) COLLATE "C" ASC,
+			(CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN lower(address) ELSE address END) COLLATE "C" ASC
+	), ''), 'UTF8')), 'hex') FROM deposit_addresses)`
 
 func sha256Hex(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
@@ -67,25 +87,53 @@ func sha256Hex(raw string) string {
 }
 
 func computeAddressDigest(assignments, pool map[string]addressSnapshot) securityAddressDigest {
-	var d securityAddressDigest
-	d.poolCount = int64(len(pool))
+	poolRows := make([]addressSnapshot, 0, len(pool))
 	for _, row := range pool {
-		if row.ID > d.poolMaxID {
-			d.poolMaxID = row.ID
-		}
-		d.poolSumID += row.ID
-		d.poolSumIndex += row.Index
+		poolRows = append(poolRows, row)
 	}
-	d.assignCount = int64(len(assignments))
+	slices.SortFunc(poolRows, func(a, b addressSnapshot) int {
+		return cmp.Or(
+			cmp.Compare(a.ID, b.ID),
+			cmp.Compare(a.Index, b.Index),
+			cmp.Compare(a.Family, b.Family),
+			cmp.Compare(a.Address, b.Address),
+		)
+	})
+	poolHash := sha256.New()
+	for i, row := range poolRows {
+		if i > 0 {
+			_, _ = poolHash.Write([]byte{'\n'})
+		}
+		_, _ = fmt.Fprintf(poolHash, "%d:%d:%d:%s:%d:%s",
+			row.ID, row.Index, len(row.Family), row.Family, len(row.Address), row.Address)
+	}
+
+	assignRows := make([]addressSnapshot, 0, len(assignments))
 	for _, row := range assignments {
-		if row.ID > d.assignMaxID {
-			d.assignMaxID = row.ID
-		}
-		d.assignSumID += row.ID
-		d.assignSumUserID += row.UserID
-		d.assignSumIndex += row.Index
+		assignRows = append(assignRows, row)
 	}
-	return d
+	slices.SortFunc(assignRows, func(a, b addressSnapshot) int {
+		return cmp.Or(
+			cmp.Compare(a.ID, b.ID),
+			cmp.Compare(a.UserID, b.UserID),
+			cmp.Compare(a.Index, b.Index),
+			cmp.Compare(a.Family, b.Family),
+			cmp.Compare(a.Address, b.Address),
+		)
+	})
+	assignHash := sha256.New()
+	for i, row := range assignRows {
+		if i > 0 {
+			_, _ = assignHash.Write([]byte{'\n'})
+		}
+		_, _ = fmt.Fprintf(assignHash, "%d:%d:%d:%d:%s:%d:%s",
+			row.ID, row.UserID, row.Index, len(row.Family), row.Family, len(row.Address), row.Address)
+	}
+
+	return securityAddressDigest{
+		poolSHA256:        hex.EncodeToString(poolHash.Sum(nil)),
+		assignmentsSHA256: hex.EncodeToString(assignHash.Sum(nil)),
+	}
 }
 
 func querySecurityDigest(ctx context.Context, db *sql.DB) (securityFullDigest, error) {
@@ -93,15 +141,8 @@ func querySecurityDigest(ctx context.Context, db *sql.DB) (securityFullDigest, e
 	err := db.QueryRowContext(ctx, securityDigestQuery, settingVault, settingSecurity).Scan(
 		&d.vaultSHA256,
 		&d.securitySHA256,
-		&d.addresses.poolCount,
-		&d.addresses.poolMaxID,
-		&d.addresses.poolSumID,
-		&d.addresses.poolSumIndex,
-		&d.addresses.assignCount,
-		&d.addresses.assignMaxID,
-		&d.addresses.assignSumID,
-		&d.addresses.assignSumUserID,
-		&d.addresses.assignSumIndex,
+		&d.addresses.poolSHA256,
+		&d.addresses.assignmentsSHA256,
 	)
 	return d, err
 }
