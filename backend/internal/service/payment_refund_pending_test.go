@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -752,4 +753,338 @@ func (p *countingRefundProvider) Refund(context.Context, payment.RefundRequest) 
 
 func (p *countingRefundProvider) QueryRefund(context.Context, payment.RefundQueryRequest) (*payment.RefundResponse, error) {
 	return p.response, nil
+}
+
+type revokableRefundSubscriptionRepo struct {
+	userSubRepoNoop
+	sub          *UserSubscription
+	deleteCalls  int
+	restoreCalls int
+	extendCalls  int
+	restoreCtx   context.Context
+}
+
+func (r *revokableRefundSubscriptionRepo) GetByID(context.Context, int64) (*UserSubscription, error) {
+	if r.sub == nil || r.sub.DeletedAt != nil {
+		return nil, ErrSubscriptionNotFound
+	}
+	cp := *r.sub
+	return &cp, nil
+}
+
+func (r *revokableRefundSubscriptionRepo) GetByIDIncludeDeleted(context.Context, int64) (*UserSubscription, error) {
+	if r.sub == nil {
+		return nil, ErrSubscriptionNotFound
+	}
+	cp := *r.sub
+	return &cp, nil
+}
+
+func (r *revokableRefundSubscriptionRepo) Delete(_ context.Context, _ int64) error {
+	r.deleteCalls++
+	now := time.Now()
+	r.sub.DeletedAt = &now
+	return nil
+}
+
+func (r *revokableRefundSubscriptionRepo) ExistsActiveByUserIDAndGroupID(context.Context, int64, int64) (bool, error) {
+	return r.sub != nil && r.sub.DeletedAt == nil && r.sub.Status == SubscriptionStatusActive, nil
+}
+
+func (r *revokableRefundSubscriptionRepo) Restore(ctx context.Context, _ int64, restoredStatus string) (*UserSubscription, error) {
+	r.restoreCalls++
+	r.restoreCtx = ctx
+	r.sub.DeletedAt = nil
+	r.sub.Status = restoredStatus
+	cp := *r.sub
+	return &cp, nil
+}
+
+func (r *revokableRefundSubscriptionRepo) ExtendExpiry(_ context.Context, _ int64, expiresAt time.Time) error {
+	r.extendCalls++
+	r.sub.ExpiresAt = expiresAt
+	return nil
+}
+
+type failingRefundProvider struct {
+	refundProviderTestDouble
+	refundErr error
+}
+
+func (p *failingRefundProvider) Refund(context.Context, payment.RefundRequest) (*payment.RefundResponse, error) {
+	return nil, p.refundErr
+}
+
+type capturingWxpayRefundQueryProvider struct {
+	refundProviderTestDouble
+	metadata       map[string]string
+	queryResponse  *payment.RefundResponse
+	queryCalls     int
+	lastQueryInput payment.RefundQueryRequest
+}
+
+func (p *capturingWxpayRefundQueryProvider) ProviderKey() string { return payment.TypeWxpay }
+
+func (p *capturingWxpayRefundQueryProvider) SupportedTypes() []payment.PaymentType {
+	return []payment.PaymentType{payment.TypeWxpay}
+}
+
+func (p *capturingWxpayRefundQueryProvider) MerchantIdentityMetadata() map[string]string {
+	return p.metadata
+}
+
+func (p *capturingWxpayRefundQueryProvider) QueryRefund(_ context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
+	p.queryCalls++
+	p.lastQueryInput = req
+	return p.queryResponse, nil
+}
+
+func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t *testing.T) {
+	t.Run("sync gateway failure after RevokeSubscription restores subscription without adding days", func(t *testing.T) {
+		ctx := context.Background()
+		client := newPaymentConfigServiceTestClient(t)
+		order := createPendingRefundOrderForTest(t, ctx, client, "sync-revoke-rollback")
+		order, err := client.PaymentOrder.UpdateOneID(order.ID).
+			SetOrderType(payment.OrderTypeSubscription).
+			SetStatus(OrderStatusCompleted).
+			SetRefundAmount(0).
+			Save(ctx)
+		require.NoError(t, err)
+
+		origExpiry := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
+		subRepo := &revokableRefundSubscriptionRepo{
+			sub: &UserSubscription{
+				ID:        701,
+				UserID:    order.UserID,
+				GroupID:   9,
+				Status:    SubscriptionStatusActive,
+				ExpiresAt: origExpiry,
+			},
+		}
+		restore := replacePaymentProviderFactoryForTest(t, &failingRefundProvider{
+			refundErr: errors.New("gateway rejected"),
+		})
+		defer restore()
+
+		svc := &PaymentService{
+			entClient:       client,
+			loadBalancer:    &captureLoadBalancer{},
+			subscriptionSvc: NewSubscriptionService(groupRepoNoop{}, subRepo, nil, nil, nil),
+		}
+		plan := &RefundPlan{
+			OrderID:         order.ID,
+			Order:           order,
+			RefundAmount:    100,
+			GatewayAmount:   100,
+			Reason:          "full sub refund",
+			DeductBalance:   true,
+			DeductionType:   payment.DeductionTypeSubscription,
+			SubDaysToDeduct: 30, // > 5 days remaining -> triggers ErrAdjustWouldExpire -> RevokeSubscription
+			SubscriptionID:  701,
+		}
+
+		res, err := svc.ExecuteRefund(ctx, plan)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.Success)
+		require.Contains(t, res.Warning, "rolled back")
+
+		require.Equal(t, 1, subRepo.deleteCalls)
+		require.Equal(t, 1, subRepo.restoreCalls, "revoked subscription must be restored via RestoreSubscription")
+		require.Zero(t, subRepo.extendCalls, "must not call ExtendSubscription(+30) after restoring revoked sub")
+		require.Nil(t, subRepo.sub.DeletedAt)
+		require.Equal(t, origExpiry, subRepo.sub.ExpiresAt, "restored subscription must retain exact original ExpiresAt")
+
+		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusCompleted, reloaded.Status)
+
+		rollbackFailedCount, err := client.PaymentAuditLog.Query().
+			Where(
+				paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
+				paymentauditlog.ActionHasPrefix("REFUND_ROLLBACK_FAILED"),
+			).Count(ctx)
+		require.NoError(t, err)
+		require.Zero(t, rollbackFailedCount)
+	})
+
+	t.Run("async REFUND_PENDING failure after RevokeSubscription restores subscription and marks REFUND_FAILED", func(t *testing.T) {
+		ctx := context.Background()
+		client := newPaymentConfigServiceTestClient(t)
+		order := createPendingRefundOrderForTest(t, ctx, client, "async-revoke-failed")
+		order, err := client.PaymentOrder.UpdateOneID(order.ID).
+			SetOrderType(payment.OrderTypeSubscription).
+			SetStatus(OrderStatusCompleted).
+			SetRefundAmount(0).
+			Save(ctx)
+		require.NoError(t, err)
+
+		origExpiry := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
+		subRepo := &revokableRefundSubscriptionRepo{
+			sub: &UserSubscription{
+				ID:        702,
+				UserID:    order.UserID,
+				GroupID:   9,
+				Status:    SubscriptionStatusActive,
+				ExpiresAt: origExpiry,
+			},
+		}
+		restorePending := replacePaymentProviderFactoryForTest(t, &countingRefundProvider{
+			response: &payment.RefundResponse{Status: payment.ProviderStatusPending, RefundID: "rf-sub-pending"},
+		})
+		svc := &PaymentService{
+			entClient:       client,
+			loadBalancer:    &captureLoadBalancer{},
+			subscriptionSvc: NewSubscriptionService(groupRepoNoop{}, subRepo, nil, nil, nil),
+		}
+		plan := &RefundPlan{
+			OrderID:         order.ID,
+			Order:           order,
+			RefundAmount:    100,
+			GatewayAmount:   100,
+			Reason:          "async full sub refund",
+			DeductBalance:   true,
+			DeductionType:   payment.DeductionTypeSubscription,
+			SubDaysToDeduct: 30,
+			SubscriptionID:  702,
+		}
+
+		pendingRes, err := svc.ExecuteRefund(ctx, plan)
+		restorePending()
+		require.NoError(t, err)
+		require.False(t, pendingRes.Success)
+		require.Equal(t, 1, subRepo.deleteCalls)
+		require.NotNil(t, subRepo.sub.DeletedAt)
+
+		// Verify subscriptionRevoked was persisted into REFUND_PENDING audit detail.
+		pendingDetail, err := svc.latestRefundPendingDetail(ctx, order.ID)
+		require.NoError(t, err)
+		require.True(t, pendingDetail.SubscriptionRevoked)
+
+		// Now provider reports refund FAILED asynchronously.
+		restoreFailed := replacePaymentProviderFactoryForTest(t, &refundQueryProviderTestDouble{
+			refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusFailed, RefundID: "rf-sub-pending"},
+		})
+		defer restoreFailed()
+
+		finalRes, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+		require.NoError(t, err)
+		require.NotNil(t, finalRes)
+		require.False(t, finalRes.Success)
+		require.Equal(t, 1, subRepo.restoreCalls)
+		require.Zero(t, subRepo.extendCalls)
+		require.NotNil(t, dbent.TxFromContext(subRepo.restoreCtx), "RestoreSubscription must run inside finalizeRefundFailed tx")
+		require.Nil(t, subRepo.sub.DeletedAt)
+		require.Equal(t, origExpiry, subRepo.sub.ExpiresAt)
+
+		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
+		require.Zero(t, reloaded.RefundAmount)
+	})
+}
+
+func TestQueryAndFinalizeRefundUsesGatewayCurrencyAmountAndValidatesSnapshot(t *testing.T) {
+	setupWxpayPendingOrder := func(t *testing.T, suffix string) (*dbent.Client, *dbent.PaymentOrder) {
+		t.Helper()
+		ctx := context.Background()
+		client := newPaymentConfigServiceTestClient(t)
+		order := createPendingRefundOrderForTest(t, ctx, client, suffix)
+		instID, err := strconv.ParseInt(psStringValue(order.ProviderInstanceID), 10, 64)
+		require.NoError(t, err)
+		_, err = client.PaymentProviderInstance.UpdateOneID(instID).
+			SetProviderKey(payment.TypeWxpay).
+			SetSupportedTypes(payment.TypeWxpay).
+			Save(ctx)
+		require.NoError(t, err)
+		snap := map[string]any{
+			"provider_key":         payment.TypeWxpay,
+			"provider_instance_id": psStringValue(order.ProviderInstanceID),
+			"currency":             "CNY",
+			"merchant_app_id":      "wx-app-1",
+			"merchant_id":          "mch-1",
+		}
+
+		// Balance amount is $10, gateway paid CNY is 71.50, RefundAmount stores balance unit $10.
+		order, err = client.PaymentOrder.UpdateOneID(order.ID).
+			SetPaymentType(payment.TypeWxpay).
+			SetAmount(10.0).
+			SetPayAmount(71.50).
+			SetRefundAmount(10.0).
+			SetProviderSnapshot(snap).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Replace REFUND_PENDING audit with empty RefundID (so WxPay derives out_refund_no from Amount).
+		_, err = client.PaymentAuditLog.Delete().
+			Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10))).
+			Exec(ctx)
+		require.NoError(t, err)
+		_, err = client.PaymentAuditLog.Create().
+			SetOrderID(strconv.FormatInt(order.ID, 10)).
+			SetAction("REFUND_PENDING").
+			SetOperator("admin").
+			SetDetail(`{"refundID":"","deductionState":"retained","balanceDeducted":10,"refundAmount":10}`).
+			Save(ctx)
+		require.NoError(t, err)
+		return client, order
+	}
+
+	t.Run("passes gateway currency amount 71.50 instead of balance amount 10.00", func(t *testing.T) {
+		ctx := context.Background()
+		client, order := setupWxpayPendingOrder(t, "wxpay-query-amount")
+		prov := &capturingWxpayRefundQueryProvider{
+			metadata: map[string]string{
+				"appid":    "wx-app-1",
+				"mchid":    "mch-1",
+				"currency": "CNY",
+			},
+			queryResponse: &payment.RefundResponse{
+				Status:   payment.ProviderStatusSuccess,
+				RefundID: "wx-rf-7150",
+			},
+		}
+		restore := replacePaymentProviderFactoryForTest(t, prov)
+		defer restore()
+
+		svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}}
+		res, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+		require.NoError(t, err)
+		require.True(t, res.Success)
+		require.Equal(t, 1, prov.queryCalls)
+		require.Equal(t, "", prov.lastQueryInput.RefundID)
+		require.Equal(t, "71.50", prov.lastQueryInput.Amount, "QueryRefund must receive gateway CNY amount (71.50), not balance amount (10.00)")
+	})
+
+	t.Run("rejects mismatched provider snapshot metadata before calling QueryRefund", func(t *testing.T) {
+		ctx := context.Background()
+		client, order := setupWxpayPendingOrder(t, "wxpay-query-mismatch")
+		prov := &capturingWxpayRefundQueryProvider{
+			metadata: map[string]string{
+				"appid":    "wx-app-1",
+				"mchid":    "mch-other",
+				"currency": "CNY",
+			},
+			queryResponse: &payment.RefundResponse{
+				Status:   payment.ProviderStatusSuccess,
+				RefundID: "wx-rf-should-not-run",
+			},
+		}
+		restore := replacePaymentProviderFactoryForTest(t, prov)
+		defer restore()
+
+		svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}}
+		res, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+		require.Nil(t, res)
+		require.ErrorContains(t, err, "mchid mismatch")
+		require.Zero(t, prov.queryCalls, "QueryRefund must not be called when snapshot metadata mismatches")
+
+		mismatchAuditCount, err := client.PaymentAuditLog.Query().
+			Where(
+				paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
+				paymentauditlog.ActionEQ("REFUND_PROVIDER_METADATA_MISMATCH"),
+			).Count(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, mismatchAuditCount)
+	})
 }

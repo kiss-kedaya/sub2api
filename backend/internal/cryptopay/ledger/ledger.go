@@ -404,6 +404,19 @@ func (l *Ledger) process(ctx context.Context, t scanner.Transfer, decimals int, 
 //     the settled amount permanently;
 //   - any failure returns an error and leaves the row pending, never credited.
 func (l *Ledger) processNative(ctx context.Context, t scanner.Transfer, decimals int, state depositState, provisional bool) (bool, error) {
+	userID, isOurs, err := l.resolver.ResolveDeposit(ctx, t.Chain, t.To)
+	if err != nil {
+		return false, fmt.Errorf("resolve deposit: %w", err)
+	}
+	if !isOurs {
+		// Not our address at all: nothing to record, price, or alert.
+		return false, nil
+	}
+	if userID == 0 {
+		// Ours but unassigned (pool) or disabled: record for reconciliation.
+		return false, l.ignore(ctx, t, decimals, ReasonUnassigned, "address is not assigned to a user")
+	}
+
 	status, err := l.insertPending(ctx, t, decimals)
 	if err != nil {
 		return false, err
@@ -444,17 +457,6 @@ func (l *Ledger) processNative(ctx context.Context, t scanner.Transfer, decimals
 	if l.maxAmount > 0 && notional.GreaterThan(decimal.NewFromFloat(l.maxAmount)) {
 		reason := fmt.Sprintf("above the per-deposit maximum (%g USD)", l.maxAmount)
 		return false, l.ignore(ctx, t, decimals, ReasonAboveMax, reason)
-	}
-
-	userID, isOurs, err := l.resolver.ResolveDeposit(ctx, t.Chain, t.To)
-	if err != nil {
-		return false, fmt.Errorf("resolve deposit: %w", err)
-	}
-	if !isOurs {
-		return false, nil
-	}
-	if userID == 0 {
-		return false, l.ignore(ctx, t, decimals, ReasonUnassigned, "address is not assigned to a user")
 	}
 
 	rateQuote, err := l.resolveCreditRate(ctx)

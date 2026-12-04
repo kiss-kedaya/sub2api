@@ -538,12 +538,17 @@ func (b *AccountCircuitBreaker) observe(ctx context.Context, accountID int64, st
 // stateFor 取（必要时创建）账号状态。map 里只会存 *accountCircuitState，类型断言失败不可能发生，
 // 但仍然按 comma-ok 写，失败时退回一个临时状态而不是 panic。
 func (b *AccountCircuitBreaker) stateFor(id int64) *accountCircuitState {
+	return b.stateForAt(id, uint64(b.now().UnixNano()/b.bucketNanos))
+}
+
+func (b *AccountCircuitBreaker) stateForAt(id int64, epoch uint64) *accountCircuitState {
 	if v, ok := b.states.Load(id); ok {
 		if st, ok := v.(*accountCircuitState); ok {
 			return st
 		}
 	}
 	fresh := &accountCircuitState{id: id}
+	fresh.lastEpoch.Store(epoch)
 	actual, _ := b.states.LoadOrStore(id, fresh)
 	if st, ok := actual.(*accountCircuitState); ok {
 		return st
@@ -553,7 +558,8 @@ func (b *AccountCircuitBreaker) stateFor(id int64) *accountCircuitState {
 
 func (b *AccountCircuitBreaker) record(id int64, ctx context.Context, failed bool) {
 	nowN := b.now().UnixNano()
-	st := b.stateFor(id)
+	epoch := uint64(nowN / b.bucketNanos)
+	st := b.stateForAt(id, epoch)
 	b.noteIdentity(st, ctx)
 
 	if open := st.openUntil.Load(); open != 0 {
@@ -565,9 +571,10 @@ func (b *AccountCircuitBreaker) record(id int64, ctx context.Context, failed boo
 		b.recoverState(st, open, nowN)
 	}
 
-	epoch := uint64(nowN / b.bucketNanos)
-	if st.lastEpoch.Load() != epoch {
-		st.lastEpoch.Store(epoch)
+	for prev := st.lastEpoch.Load(); epoch > prev; prev = st.lastEpoch.Load() {
+		if st.lastEpoch.CompareAndSwap(prev, epoch) {
+			break
+		}
 	}
 	b.addSample(st, ctx, epoch, nowN, failed)
 	b.stats.observed.Add(1)
@@ -1004,8 +1011,9 @@ func (b *AccountCircuitBreaker) sweep(nowN int64) {
 			}
 			b.recoverState(st, open, nowN)
 		}
-		if curEpoch-st.lastEpoch.Load() > idleEpochs {
-			b.states.Delete(k)
+		last := st.lastEpoch.Load()
+		if last != 0 && curEpoch > last && curEpoch-last > idleEpochs && st.openUntil.Load() == 0 {
+			b.states.CompareAndDelete(k, st)
 		}
 		return true
 	})

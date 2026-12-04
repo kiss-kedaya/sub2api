@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -525,6 +526,60 @@ func (s *PaymentConfigService) GetUserRefundEligibleInstanceIDs(ctx context.Cont
 	return ids, nil
 }
 
+func normalizeProviderEndpointOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	port := parsed.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, true
+	}
+	return scheme + "://" + host, true
+}
+
+func providerConfigHasKey(cfg map[string]string, fieldName string) (string, bool) {
+	for k, v := range cfg {
+		if strings.EqualFold(k, fieldName) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func providerConfigOriginOrEnvChanged(existing, newConfig map[string]string) bool {
+	if newAPIBase, ok := providerConfigHasKey(newConfig, "apiBase"); ok {
+		oldAPIBase := providerConfigFieldValue(existing, "apiBase")
+		oldOrigin, oldOK := normalizeProviderEndpointOrigin(oldAPIBase)
+		newOrigin, newOK := normalizeProviderEndpointOrigin(newAPIBase)
+		if !oldOK || !newOK {
+			if strings.TrimSpace(oldAPIBase) != strings.TrimSpace(newAPIBase) {
+				return true
+			}
+		} else if oldOrigin != newOrigin {
+			return true
+		}
+	}
+	for _, envField := range []string{"env", "environment", "sandbox", "isSandbox", "mode"} {
+		if newVal, ok := providerConfigHasKey(newConfig, envField); ok {
+			oldVal := providerConfigFieldValue(existing, envField)
+			if !strings.EqualFold(strings.TrimSpace(oldVal), strings.TrimSpace(newVal)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newConfig map[string]string) (map[string]string, error) {
 	inst, err := s.entClient.PaymentProviderInstance.Get(ctx, id)
 	if err != nil {
@@ -537,10 +592,33 @@ func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newCon
 	if existing == nil {
 		existing = map[string]string{}
 	}
+	originOrEnvChanged := providerConfigOriginOrEnvChanged(existing, newConfig)
+	if originOrEnvChanged {
+		// Credential-origin binding: never carry stored secrets across a changed
+		// apiBase origin or environment (e.g., EasyPay/Airwallex/EPUSDT).
+		for k, oldVal := range existing {
+			if !isSensitiveProviderConfigField(inst.ProviderKey, k) || strings.TrimSpace(oldVal) == "" {
+				continue
+			}
+			newVal, _ := providerConfigHasKey(newConfig, k)
+			if strings.TrimSpace(newVal) == "" {
+				return nil, infraerrors.BadRequest(
+					"PROVIDER_CREDENTIALS_REQUIRED",
+					"provider credentials must be re-entered when changing API base origin or environment",
+				)
+			}
+		}
+		for k := range existing {
+			if isSensitiveProviderConfigField(inst.ProviderKey, k) {
+				delete(existing, k)
+			}
+		}
+	}
 	for k, v := range newConfig {
 		// Preserve existing secrets when the client submits an empty value
-		// (admin UI omits the value to indicate "leave unchanged").
-		if v == "" && isSensitiveProviderConfigField(inst.ProviderKey, k) {
+		// (admin UI omits the value to indicate "leave unchanged"), as long
+		// as the outbound origin/environment did not change.
+		if v == "" && !originOrEnvChanged && isSensitiveProviderConfigField(inst.ProviderKey, k) {
 			continue
 		}
 		existing[k] = v

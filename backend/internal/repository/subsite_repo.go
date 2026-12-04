@@ -2499,7 +2499,14 @@ func debitSubsiteOwnerTx(ctx context.Context, tx *sql.Tx, subsiteID, ownerUserID
 			return err
 		}
 		_ = frozenRaw
-		spendable := subsiteParseDecimal(balRaw)
+		unsettledPersonal, err := sumUnsettledPersonalSettlementsQuery(ctx, tx, ownerUserID)
+		if err != nil {
+			return err
+		}
+		spendable := subsiteTrunc8(subsiteParseDecimal(balRaw).Sub(unsettledPersonal))
+		if spendable.IsNegative() {
+			spendable = decimal.Zero
+		}
 		if spendable.LessThan(amount) {
 			return service.ErrSubsiteInsufficientBalance
 		}
@@ -5792,7 +5799,14 @@ func (r *subsiteRepository) CreateSubsiteApplicationAtomic(ctx context.Context, 
 	}
 	if qualType == service.SubsiteQualificationBalanceFee && feeDec.IsPositive() {
 		_ = frozenRaw
-		spendable := subsiteParseDecimal(balRaw)
+		unsettledPersonal, uErr := sumUnsettledPersonalSettlementsQuery(ctx, tx, input.UserID)
+		if uErr != nil {
+			return nil, fmt.Errorf("sum unsettled personal settlements: %w", uErr)
+		}
+		spendable := subsiteTrunc8(subsiteParseDecimal(balRaw).Sub(unsettledPersonal))
+		if spendable.IsNegative() {
+			spendable = decimal.Zero
+		}
 		if spendable.LessThan(feeDec) {
 			return nil, service.ErrSubsiteInsufficientBalance
 		}

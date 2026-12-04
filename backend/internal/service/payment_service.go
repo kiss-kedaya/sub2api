@@ -149,6 +149,7 @@ type RefundPlan struct {
 	BalanceToDeduct          float64
 	SubDaysToDeduct          int
 	SubscriptionID           int64
+	SubscriptionRevoked      bool
 }
 
 type RefundResult struct {

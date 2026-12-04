@@ -198,3 +198,46 @@ func TestStablecoinCreditIgnoresMarketPrice(t *testing.T) {
 	require.Empty(t, creditor.requests[0].NativePriceUSD)
 	require.Zero(t, pricer.calls, "the stablecoin path must not consult the price feed")
 }
+
+// Non-platform native transfers must be discarded via ResolveDeposit BEFORE
+// inserting a pending row, fetching a market price, or emitting unmatched alerts.
+func TestProcessNativeChecksOwnershipBeforeInsertingPendingOrPricing(t *testing.T) {
+	t.Run("foreign address leaves no pending row and skips pricer", func(t *testing.T) {
+		db := nativeDepositDB(t)
+		creditor := &countingCreditor{}
+		l := New(db, creditor, fixedResolver{userID: 0, ours: false}, 10, 10000, 6.7)
+		pricer := &stubPricer{price: decimal.NewFromInt(2000)}
+		l.SetNativePricer(pricer)
+
+		// Even a tiny amount below minAmount must not trigger ignore() or insertPending()
+		// when the recipient address does not belong to us.
+		credited, err := l.Process(t.Context(), nativeLedgerTransfer(big.NewInt(1_000)), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Zero(t, creditor.calls)
+		require.Zero(t, pricer.calls, "foreign address must not trigger native price lookup")
+
+		var count int
+		require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM deposit_transactions`).Scan(&count))
+		require.Zero(t, count, "foreign native transfer must not leave an orphan deposit row")
+	})
+
+	t.Run("unassigned owned address records ignored without calling pricer", func(t *testing.T) {
+		db := nativeDepositDB(t)
+		creditor := &countingCreditor{}
+		l := New(db, creditor, fixedResolver{userID: 0, ours: true}, 10, 10000, 6.7)
+		pricer := &stubPricer{price: decimal.NewFromInt(2000)}
+		l.SetNativePricer(pricer)
+
+		credited, err := l.Process(t.Context(), nativeLedgerTransfer(big.NewInt(1_000_000_000_000_000_000)), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Zero(t, creditor.calls)
+		require.Zero(t, pricer.calls, "unassigned address should be ignored before price lookup")
+
+		var status, reason string
+		require.NoError(t, db.QueryRow(`SELECT status, reason FROM deposit_transactions`).Scan(&status, &reason))
+		require.Equal(t, "ignored", status)
+		require.Equal(t, ReasonUnassigned, reason)
+	})
+}

@@ -114,6 +114,9 @@ func TestSubsiteRepo_IssueRedeemCodesAtomic_DualWritesRedeemCodeHashes(t *testin
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(50)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("100.00000000", "0.00000000"))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+		WithArgs(int64(50)).
+		WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`)).
 		WithArgs("10.00000000", int64(50)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -497,6 +500,9 @@ func TestSubsiteRepo_P2_3_TransferFromOwnerToSubUserLocksUsersInAscendingIDOrder
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(900)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("50.00000000", "0.00000000"))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+		WithArgs(int64(900)).
+		WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`)).
 		WithArgs("10.00000000", int64(900)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1048,6 +1054,9 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(11)).
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(11)).
+			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`)).
 			WithArgs("188.00000000", int64(11)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1095,6 +1104,9 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(12)).
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(12)).
+			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 		mock.ExpectRollback()
 
 		_, err = repo.CreateSubsiteApplicationAtomic(context.Background(), service.SubmitSubsiteApplicationAtomicInput{
@@ -1159,6 +1171,9 @@ func TestSubsiteRepo_SelfApply_DualThresholdDebitAndRefundIdempotency(t *testing
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
 			WithArgs(int64(13)).
 			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(13)).
+			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL`)).
 			WithArgs("188.00000000", int64(13)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -2097,4 +2112,123 @@ func TestUsageStatsCacheKey_GateOwnerSubsiteScope(t *testing.T) {
 	}
 	require.Equal(t, "s77", keySubsiteWide.gateOwner())
 	require.True(t, keySubsiteWide.endUserScoped())
+}
+
+func TestSubsiteRepo_BalanceDebitSubtractsUnsettledPersonalSettlements(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("TransferFromOwnerToSubUserAtomic rejects when unsettled settlements exhaust owner balance", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(7)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(SUM(ABS(spread_amount)), 0)::text`)).
+			WithArgs(int64(7), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id IN ($1, $2) AND deleted_at IS NULL ORDER BY id ASC FOR UPDATE`)).
+			WithArgs(int64(100), int64(900)).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)).AddRow(int64(900)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(100), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
+		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+			WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:unsettled", int64(100), "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(702)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(900)).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("100.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(900)).WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("95.00000000"))
+		mock.ExpectRollback()
+
+		err = repo.TransferFromOwnerToSubUserAtomic(ctx, service.SubsiteOwnerTransferInput{
+			SubsiteID:          7,
+			OwnerUserID:        900,
+			TargetUserID:       100,
+			Amount:             decimal.NewFromInt(10),
+			FundingSource:      "balance",
+			DailyTransferLimit: decimal.NewFromInt(1000),
+			Note:               "topup",
+			RefID:              "xfer:unsettled",
+		})
+		require.ErrorIs(t, err, service.ErrSubsiteInsufficientBalance)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("IssueSubsiteRedeemCodesAtomic rejects when unsettled settlements exhaust owner balance", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db)
+
+		code := service.RedeemCode{
+			CodeHash:   "hash-unsettled-1",
+			CodePrefix: "SUBUNSET",
+			Type:       service.RedeemTypeBalance,
+			Value:      100,
+			Status:     service.StatusUnused,
+			Notes:      "subsite issued",
+		}
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
+			WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(7)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(SUM(ABS(spread_amount)), 0)::text`)).
+			WithArgs(int64(7), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+			WithArgs(int64(7), service.SubsiteLedgerSourceRedeemCodeIssue, "issue:unsettled", int64(50), "-100.00000000", service.SubsiteLedgerStatusSettled, "batch-unsettled").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(802)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+			WithArgs(int64(50)).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("100.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(50)).WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("100.00000000"))
+		mock.ExpectRollback()
+
+		err = repo.IssueSubsiteRedeemCodesAtomic(ctx, service.SubsiteIssueRedeemCodesInput{
+			SubsiteID:          7,
+			OwnerUserID:        50,
+			UnitValue:          decimal.NewFromInt(100),
+			Codes:              []service.RedeemCode{code},
+			FundingSource:      "balance",
+			DailyTransferLimit: decimal.NewFromInt(1000),
+			Note:               "batch-unsettled",
+			RefID:              "issue:unsettled",
+		})
+		require.ErrorIs(t, err, service.ErrSubsiteInsufficientBalance)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("CreateSubsiteApplicationAtomic rejects when unsettled settlements exhaust applicant balance", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status, subsite_id, balance::text, frozen_balance::text, total_recharged::text`)).
+			WithArgs(int64(15)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "subsite_id", "balance", "frozen_balance", "total_recharged"}).
+				AddRow(int64(15), service.StatusActive, nil, "100.00000000", "0.00000000", "0.00000000"))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 FOR UPDATE`)).
+			WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsite_applications WHERE user_id = $1 AND status = 'pending' FOR UPDATE`)).
+			WithArgs(int64(15)).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(15)).WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("100.00000000"))
+		mock.ExpectRollback()
+
+		_, err = repo.CreateSubsiteApplicationAtomic(ctx, service.SubmitSubsiteApplicationAtomicInput{
+			UserID:            15,
+			SiteName:          "DoubleSpend",
+			ApplyReason:       "Unsettled queue",
+			MinTotalRecharged: decimal.NewFromInt(1000),
+			BalanceFee:        decimal.NewFromInt(100),
+			FeeRefID:          "subsite-app-fee:15:unsettled",
+		})
+		require.ErrorIs(t, err, service.ErrSubsiteInsufficientBalance)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

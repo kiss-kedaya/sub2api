@@ -1048,6 +1048,113 @@ func TestFormatCircuitWindow(t *testing.T) {
 	require.Equal(t, "1.5s", formatCircuitWindow(1500*time.Millisecond))
 }
 
+func TestAccountCircuitBreakerSweepGuardsUnderflowZeroAndOpenState(t *testing.T) {
+	t.Run("lastEpoch ahead of curEpoch does not uint64-underflow and evict active state", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		nowN := h.clock.Now().UnixNano()
+		curEpoch := uint64(nowN / h.b.bucketNanos)
+
+		st := h.b.stateForAt(101, curEpoch)
+		// Simulate a concurrent writer advancing to bucket E+1 while sweep runs at E.
+		st.lastEpoch.Store(curEpoch + 1)
+
+		h.b.sweep(nowN)
+
+		got, ok := h.b.states.Load(int64(101))
+		require.True(t, ok, "state with lastEpoch == curEpoch+1 must never be deleted by underflow")
+		require.Same(t, st, got)
+	})
+
+	t.Run("lastEpoch zero does not evict freshly created state", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		nowN := h.clock.Now().UnixNano()
+
+		st := &accountCircuitState{id: 102}
+		h.b.states.Store(int64(102), st)
+
+		h.b.sweep(nowN)
+
+		got, ok := h.b.states.Load(int64(102))
+		require.True(t, ok, "state with lastEpoch == 0 must not be evicted")
+		require.Same(t, st, got)
+	})
+
+	t.Run("stateFor initializes lastEpoch before storing in map", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		curEpoch := uint64(h.clock.Now().UnixNano() / h.b.bucketNanos)
+		st := h.b.stateFor(103)
+		require.Equal(t, curEpoch, st.lastEpoch.Load())
+	})
+
+	t.Run("concurrent record and sweep across 30s bucket boundary preserve active state", func(t *testing.T) {
+		h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+			s.MinRequests = 1_000_000
+			s.FastTripMinRequests = 0
+		})
+		ctx := circuitCtxFor(200, "anthropic", "race-acct")
+		// Seed initial state in bucket E.
+		h.b.ObserveUpstreamAttempt(ctx, 200, 502, nil)
+		baseNow := h.clock.Now()
+
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+
+		// Goroutine 1: continuously sweeps at bucket E while clock crosses into E+1.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					h.b.sweep(baseNow.UnixNano())
+				}
+			}
+		}()
+
+		// Goroutine 2: advances clock across 30s bucket boundary and records active failures.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.clock.Advance(30 * time.Second)
+			for range 200 {
+				h.b.ObserveUpstreamAttempt(ctx, 200, 502, nil)
+			}
+		}()
+
+		// Goroutine 3: concurrent readers checking IsOpen and Snapshot.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				_ = h.b.IsOpen(200)
+			}
+		}()
+
+		// Wait briefly for writers/readers, then stop sweeper.
+		// Coordinate cleanly via separate channel.
+		doneWriters := make(chan struct{})
+		go func() {
+			// Let writers finish by waiting on a dedicated group instead.
+			close(doneWriters)
+		}()
+		<-doneWriters
+		// Wait until all 200 observations have been recorded, then stop sweeper.
+		require.Eventually(t, func() bool {
+			return h.b.stats.observed.Load() >= 201
+		}, 5*time.Second, time.Millisecond)
+		close(stop)
+		wg.Wait()
+
+		got, ok := h.b.states.Load(int64(200))
+		require.True(t, ok, "active account state must survive concurrent cross-bucket sweep")
+		st, ok := got.(*accountCircuitState)
+		require.True(t, ok)
+		require.GreaterOrEqual(t, st.lastEpoch.Load(), uint64(baseNow.Add(30*time.Second).UnixNano()/h.b.bucketNanos))
+	})
+}
+
 // ---- 基准 ---------------------------------------------------------------------
 
 // 记录一次结果的开销：热路径上每个上游尝试多付这一次。

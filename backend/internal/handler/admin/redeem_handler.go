@@ -525,13 +525,13 @@ func (h *RedeemHandler) Export(c *gin.Context) {
 		}
 		if err := writer.Write([]string{
 			fmt.Sprintf("%d", code.ID),
-			code.DisplayCode(),
-			codePrefix,
-			code.Type,
+			SanitizeCSVCell(code.DisplayCode()),
+			SanitizeCSVCell(codePrefix),
+			SanitizeCSVCell(code.Type),
 			fmt.Sprintf("%.2f", code.Value),
-			code.Status,
+			SanitizeCSVCell(code.Status),
 			usedBy,
-			usedByEmail,
+			SanitizeCSVCell(usedByEmail),
 			usedAt,
 			expiresAt,
 			code.CreatedAt.Format("2006-01-02 15:04:05"),

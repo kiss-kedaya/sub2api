@@ -259,14 +259,17 @@ func syncCommittedLiveBalanceAdjustment(cache *BillingCacheService, userID int64
 		return
 	}
 	if cache.mergeSettlementEnabled() && delta < 0 {
-		syncCommittedLiveBalanceAdjustmentWith(
-			func(ctx context.Context) error {
-				return cache.DeductBalanceCache(ctx, userID, -delta)
-			},
-			userID,
-			eventID,
-			delta,
-		)
+		// DeductBalanceCache is a relative Redis DECRBYFLOAT; on an ambiguous
+		// transport error (timeout/EOF) Redis may already have applied the
+		// deduction, so blindly retrying would double/triple-deduct the cached
+		// balance. Unlike team wallets, we also must not invalidate
+		// billing:balance:{uid} in merge-settlement mode because reloading raw
+		// users.balance would resurrect unsettled queued charges. Attempt once.
+		ctx, cancel := context.WithTimeout(context.Background(), liveBalanceAdjustmentTimeout)
+		defer cancel()
+		if err := cache.DeductBalanceCache(ctx, userID, -delta); err != nil {
+			logger.LegacyPrintf("service.billing_cache", "Warning: relative balance cache deduction failed (not retried to avoid double-deduction); user_id=%d event_id=%q delta=%.8f err=%v", userID, eventID, delta, err)
+		}
 		return
 	}
 	syncCommittedLiveBalanceAdjustmentWith(

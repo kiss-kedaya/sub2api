@@ -41,6 +41,7 @@ type fakeChain struct {
 	mu        sync.Mutex
 	chainID   string
 	receipts  map[string]*chainReceipt
+	txs       map[string]map[string]any
 	canonical map[uint64]string
 	calls     map[string]int
 	httpFail  map[string]int
@@ -49,7 +50,7 @@ type fakeChain struct {
 
 func newFakeChain(t *testing.T) *fakeChain {
 	t.Helper()
-	c := &fakeChain{chainID: "0x38", receipts: map[string]*chainReceipt{}, canonical: map[uint64]string{},
+	c := &fakeChain{chainID: "0x38", receipts: map[string]*chainReceipt{}, txs: map[string]map[string]any{}, canonical: map[uint64]string{},
 		calls: map[string]int{}, httpFail: map[string]int{}}
 	c.server = httptest.NewServer(c.handler(t))
 	t.Cleanup(c.server.Close)
@@ -88,6 +89,12 @@ func (c *fakeChain) handler(t *testing.T) http.HandlerFunc {
 			_, _ = fmt.Sscanf(number, "0x%x", &n)
 			if hash, ok := c.canonical[n]; ok {
 				result = map[string]any{"number": number, "hash": hash}
+			}
+		case "eth_getTransactionByHash":
+			var hash string
+			_ = json.Unmarshal(req.Params[0], &hash)
+			if tx, ok := c.txs[strings.ToLower(hash)]; ok {
+				result = tx
 			}
 		default:
 			t.Errorf("unexpected RPC method %q", req.Method)

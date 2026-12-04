@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"sync"
 	"testing"
@@ -109,6 +110,11 @@ func (s *liveBalanceAdjustmentCacheStub) DeductUserBalance(_ context.Context, us
 	s.deductCalls++
 	s.deductUserID = userID
 	s.deductAmount = amount
+	if s.cachedBalances != nil {
+		if cur, ok := s.cachedBalances[userID]; ok {
+			s.cachedBalances[userID] = cur - amount
+		}
+	}
 	return s.deductErr
 }
 
@@ -571,6 +577,23 @@ func TestSyncCommittedLiveBalanceAdjustment_MergeSettlementDeductsDebitsRelative
 
 		require.Equal(t, 1, cache.invalidateCalls)
 		require.Zero(t, cache.deductCalls)
+	})
+
+	t.Run("merge on does not retry relative deduction on ambiguous Redis EOF error", func(t *testing.T) {
+		// Simulate Redis applying DECRBYFLOAT server-side before returning io.EOF
+		// to the client. Retrying would deduct 2x-3x from billing:balance:{uid},
+		// and invalidating would resurrect unsettled queued charges.
+		cache := &liveBalanceAdjustmentCacheStub{
+			cachedBalances: map[int64]float64{42: 100.0},
+			deductErr:      io.EOF,
+		}
+		svc := &BillingCacheService{cache: cache, cfg: mergeOn}
+
+		syncCommittedLiveBalanceAdjustment(svc, 42, "admin-balance:eof", -12.5)
+
+		require.Equal(t, 1, cache.deductCalls, "relative DeductUserBalance must execute at most once")
+		require.Zero(t, cache.invalidateCalls, "must not invalidate legacy cache under merge settlement")
+		require.InDelta(t, 87.5, cache.cachedBalances[42], 1e-9, "cached balance must only be deducted 1x")
 	})
 
 	t.Run("ignores non-finite deltas", func(t *testing.T) {

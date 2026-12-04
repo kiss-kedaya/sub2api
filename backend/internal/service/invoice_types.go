@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/shopspring/decimal"
 )
 
@@ -435,9 +436,21 @@ func ComputeInvoiceFee(
 	}
 	invoiceAmountCNY := decimal.Zero
 	creditedTotal := decimal.Zero
+	ratePayAmountCNY := decimal.Zero
+	rateCreditedTotal := decimal.Zero
 	for _, o := range orders {
-		invoiceAmountCNY = invoiceAmountCNY.Add(o.PayAmount.Round(2))
+		payCNY := o.PayAmount.Round(2)
+		invoiceAmountCNY = invoiceAmountCNY.Add(payCNY)
 		creditedTotal = creditedTotal.Add(o.Amount)
+		// Only balance top-up orders (or legacy fixtures without OrderType) carry
+		// a balance-unit Amount vs CNY PayAmount ratio. Subscription orders with
+		// default SubscriptionUSDToCNYRate=0 store CNY in both Amount and PayAmount,
+		// so mixing them into the auto rate inflates balance fees by ~7.15x.
+		orderType := strings.TrimSpace(o.OrderType)
+		if orderType == payment.OrderTypeBalance || orderType == "" {
+			ratePayAmountCNY = ratePayAmountCNY.Add(payCNY)
+			rateCreditedTotal = rateCreditedTotal.Add(o.Amount)
+		}
 	}
 	userRate := upstreamRate.Add(surchargeRate)
 	if userRate.IsNegative() {
@@ -459,15 +472,15 @@ func ComputeInvoiceFee(
 		}
 		feeBalanceAmount = feeAmountCNY.Mul(overrideCNYToBalanceRate).Round(8)
 	} else {
-		if invoiceAmountCNY.LessThanOrEqual(decimal.Zero) || creditedTotal.LessThanOrEqual(decimal.Zero) {
+		if invoiceAmountCNY.LessThanOrEqual(decimal.Zero) || ratePayAmountCNY.LessThanOrEqual(decimal.Zero) || rateCreditedTotal.LessThanOrEqual(decimal.Zero) {
 			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
 		}
-		cnyToBalanceRate = creditedTotal.Div(invoiceAmountCNY).Round(8)
+		cnyToBalanceRate = rateCreditedTotal.Div(ratePayAmountCNY).Round(8)
 		if cnyToBalanceRate.LessThanOrEqual(decimal.Zero) {
 			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
 		}
 		// Multiply before dividing so proportional ratios like 10 / 71.50 yield exact decimals.
-		feeBalanceAmount = feeAmountCNY.Mul(creditedTotal).Div(invoiceAmountCNY).Round(8)
+		feeBalanceAmount = feeAmountCNY.Mul(rateCreditedTotal).Div(ratePayAmountCNY).Round(8)
 	}
 	if feeBalanceAmount.IsNegative() {
 		feeBalanceAmount = decimal.Zero

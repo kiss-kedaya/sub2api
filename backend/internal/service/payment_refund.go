@@ -687,6 +687,7 @@ type refundRollbackMarker struct {
 	BalanceDeducted     float64 `json:"balanceDeducted"`
 	SubDaysDeducted     int     `json:"subDaysDeducted"`
 	SubscriptionID      int64   `json:"subscriptionID"`
+	SubscriptionRevoked bool    `json:"subscriptionRevoked"`
 }
 
 func refundRollbackMarkerMatchesPlan(marker refundRollbackMarker, p *RefundPlan) bool {
@@ -1112,7 +1113,7 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 		s.restoreStatus(ctx, p)
 		return nil, fmt.Errorf("read rollback marker: %w", markerErr)
 	}
-	if hasMarker && (marker.BalanceDeducted > 0 || marker.SubDaysDeducted > 0) {
+	if hasMarker && (marker.BalanceDeducted > 0 || marker.SubDaysDeducted > 0 || marker.SubscriptionRevoked) {
 		if p.DeductionType == payment.DeductionTypeNone {
 			s.restoreStatus(ctx, p)
 			return nil, infraerrors.Conflict("REFUND_RETRY_DEDUCTION_REQUIRED", "previous attempt still holds a retained deduction; retry with deduction enabled to settle or release it")
@@ -1167,11 +1168,12 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 			)
 		}
 	}
-	if p.DeductionType == payment.DeductionTypeSubscription && ((p.SubDaysToDeduct > 0 && p.SubscriptionID > 0) || (hasMarker && marker.SubDaysDeducted > 0)) {
-		if hasMarker && marker.SubDaysDeducted > 0 {
-			slog.Warn("skipping subscription deduction on retry (previous rollback failed)", "orderID", p.OrderID, "recordedDays", marker.SubDaysDeducted)
+	if p.DeductionType == payment.DeductionTypeSubscription && ((p.SubDaysToDeduct > 0 && p.SubscriptionID > 0) || (hasMarker && (marker.SubDaysDeducted > 0 || marker.SubscriptionRevoked))) {
+		if hasMarker && (marker.SubDaysDeducted > 0 || marker.SubscriptionRevoked) {
+			slog.Warn("skipping subscription deduction on retry (previous rollback failed)", "orderID", p.OrderID, "recordedDays", marker.SubDaysDeducted, "revoked", marker.SubscriptionRevoked)
 			p.ConsumedRollbackMarker = marker.Action
 			p.RetainedSubDaysDeducted = marker.SubDaysDeducted
+			p.SubscriptionRevoked = marker.SubscriptionRevoked
 			if marker.SubscriptionID > 0 {
 				p.SubscriptionID = marker.SubscriptionID
 			}
@@ -1189,6 +1191,7 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 						s.restoreStatus(ctx, p)
 						return nil, fmt.Errorf("revoke subscription: %w", revokeErr)
 					}
+					p.SubscriptionRevoked = true
 				} else {
 					// Other errors (DB failure, not found) — abort refund
 					s.restoreStatus(ctx, p)
@@ -1198,7 +1201,7 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 		}
 	}
 	if err := s.ensureRefundInstallmentID(ctx, p); err != nil {
-		if p.ConsumedRollbackMarker == "" && (p.BalanceToDeduct > 0 || p.SubDaysToDeduct > 0) {
+		if p.ConsumedRollbackMarker == "" && (p.BalanceToDeduct > 0 || p.SubDaysToDeduct > 0 || p.SubscriptionRevoked) {
 			if s.RollbackRefund(ctx, p, err) {
 				s.restoreStatus(ctx, p)
 			} else {
@@ -1307,6 +1310,12 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	if err != nil {
 		return nil, fmt.Errorf("get refund provider: %w", err)
 	}
+	if err := validateProviderSnapshotMetadata(o, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
+		s.writeAuditLog(ctx, o.ID, "REFUND_PROVIDER_METADATA_MISMATCH", "admin", map[string]any{
+			"detail": err.Error(),
+		})
+		return nil, err
+	}
 	queryProvider, ok := prov.(payment.RefundQueryProvider)
 	if !ok {
 		return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "this payment provider does not support refund status query; please verify manually")
@@ -1316,12 +1325,13 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	if err != nil {
 		return nil, err
 	}
+	gatewayRefundAmount := calculateGatewayRefundAmount(o.Amount, o.PayAmount, o.RefundAmount, PaymentOrderCurrency(o))
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := queryProvider.QueryRefund(ctx, payment.RefundQueryRequest{
 		TradeNo:  o.PaymentTradeNo,
 		OrderID:  o.OutTradeNo,
 		RefundID: pendingDetail.RefundID,
-		Amount:   formatGatewayRefundAmount(o.RefundAmount, o),
+		Amount:   formatGatewayRefundAmount(gatewayRefundAmount, o),
 	})
 	finishProviderCall()
 	if err != nil {
@@ -1479,6 +1489,7 @@ func (s *PaymentService) applyRefundFinalDeduction(ctx context.Context, p *Refun
 				if revokeErr := s.subscriptionSvc.RevokeSubscription(ctx, p.SubscriptionID); revokeErr != nil {
 					return fmt.Errorf("revoke subscription: %w", revokeErr)
 				}
+				p.SubscriptionRevoked = true
 			} else {
 				return fmt.Errorf("deduct subscription days: %w", err)
 			}
@@ -1532,9 +1543,17 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 				return nil, fmt.Errorf("release retained refund balance: %w", err)
 			}
 		}
-		if plan.DeductionType == payment.DeductionTypeSubscription && plan.SubDaysToDeduct > 0 && plan.SubscriptionID > 0 {
-			if _, err = s.subscriptionSvc.ExtendSubscription(txCtx, plan.SubscriptionID, plan.SubDaysToDeduct); err != nil {
-				return nil, fmt.Errorf("release retained refund subscription: %w", err)
+		if plan.DeductionType == payment.DeductionTypeSubscription && plan.SubscriptionID > 0 && (plan.SubscriptionRevoked || plan.SubDaysToDeduct > 0) {
+			if plan.SubscriptionRevoked {
+				// RevokeSubscription soft-deleted the subscription without
+				// shortening ExpiresAt; restore it directly without adding days.
+				if _, err = s.subscriptionSvc.RestoreSubscription(txCtx, plan.SubscriptionID); err != nil {
+					return nil, fmt.Errorf("release retained revoked refund subscription: %w", err)
+				}
+			} else {
+				if _, err = s.subscriptionSvc.ExtendSubscription(txCtx, plan.SubscriptionID, plan.SubDaysToDeduct); err != nil {
+					return nil, fmt.Errorf("release retained refund subscription: %w", err)
+				}
 			}
 		}
 	}
@@ -1567,6 +1586,9 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 		"balanceReleased":          balanceReleased,
 		"subscriptionDaysReleased": subscriptionDaysReleased,
 		"providerFailed":           true,
+	}
+	if releaseRetained && plan.SubscriptionRevoked {
+		failPayload["subscriptionRestored"] = true
 	}
 	if aid := strings.TrimSpace(pendingDetail.AttemptID); aid != "" {
 		failPayload["attemptID"] = aid
@@ -1614,6 +1636,7 @@ type refundPendingAuditDetail struct {
 	BalanceDeducted        float64 `json:"balanceDeducted"`
 	SubDaysDeducted        int     `json:"subDaysDeducted"`
 	SubscriptionID         int64   `json:"subscriptionID"`
+	SubscriptionRevoked    bool    `json:"subscriptionRevoked"`
 	BalanceRolledBack      float64 `json:"balanceRolledBack"`
 	SubDaysRolledBack      int     `json:"subDaysRolledBack"`
 	DeductionRollbackOK    *bool   `json:"deductionRollbackOK"`
@@ -1639,6 +1662,7 @@ func (d refundPendingAuditDetail) applyToFinalizationPlan(p *RefundPlan) bool {
 	p.BalanceToDeduct = 0
 	p.SubDaysToDeduct = 0
 	p.SubscriptionID = 0
+	p.SubscriptionRevoked = false
 	return false
 }
 
@@ -1651,6 +1675,7 @@ func (d refundPendingAuditDetail) applyRetainedDeduction(p *RefundPlan) bool {
 	p.BalanceToDeduct = d.BalanceDeducted
 	p.SubDaysToDeduct = d.SubDaysDeducted
 	p.SubscriptionID = d.SubscriptionID
+	p.SubscriptionRevoked = d.SubscriptionRevoked
 	return true
 }
 
@@ -1738,6 +1763,9 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 			"detail":          psErrMsg(gErr),
 			"balanceReturned": balReturned,
 			"subDaysReturned": subDaysReturned,
+		}
+		if p.SubscriptionRevoked {
+			gwFailDetail["subscriptionRestored"] = true
 		}
 		if confirmedProviderFailed {
 			gwFailDetail["providerFailed"] = true
@@ -1880,6 +1908,9 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 		"subDaysDeducted": effectiveSub,
 		"force":           p.Force,
 	}
+	if p.SubscriptionRevoked {
+		auditPayload["subscriptionRevoked"] = true
+	}
 	if refundPlanPriorRefunded(p) > 0 {
 		auditPayload["cumulativeRefundAmount"] = cumulativeRefunded
 	}
@@ -1939,6 +1970,9 @@ func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, r
 		"balanceDeducted": effectiveBal,
 		"subDaysDeducted": effectiveSub,
 		"subscriptionID":  p.SubscriptionID,
+	}
+	if p.SubscriptionRevoked {
+		detail["subscriptionRevoked"] = true
 	}
 	if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
 		detail["priorRefundedAmount"] = priorRefunded
@@ -2159,18 +2193,29 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 			balToRestore,
 		)
 	}
-	if p.DeductionType == payment.DeductionTypeSubscription && subDaysToRestore > 0 && p.SubscriptionID > 0 {
-		if _, err := s.subscriptionSvc.ExtendSubscription(ctx, p.SubscriptionID, subDaysToRestore); err != nil {
-			slog.Error("[CRITICAL] subscription rollback failed", "orderID", p.OrderID, "subID", p.SubscriptionID, "days", subDaysToRestore, "error", err)
+	if p.DeductionType == payment.DeductionTypeSubscription && p.SubscriptionID > 0 && (p.SubscriptionRevoked || subDaysToRestore > 0) {
+		var rollbackErr error
+		if p.SubscriptionRevoked {
+			// RevokeSubscription soft-deleted the subscription without shortening
+			// ExpiresAt; restoring it recovers the exact original expiry.
+			_, rollbackErr = s.subscriptionSvc.RestoreSubscription(ctx, p.SubscriptionID)
+		} else {
+			_, rollbackErr = s.subscriptionSvc.ExtendSubscription(ctx, p.SubscriptionID, subDaysToRestore)
+		}
+		if rollbackErr != nil {
+			slog.Error("[CRITICAL] subscription rollback failed", "orderID", p.OrderID, "subID", p.SubscriptionID, "days", subDaysToRestore, "revoked", p.SubscriptionRevoked, "error", rollbackErr)
 			if strings.TrimSpace(p.ConsumedRollbackMarker) == "" {
 				markerDetail := map[string]any{
 					"gatewayError":        psErrMsg(gErr),
-					"rollbackError":       psErrMsg(err),
+					"rollbackError":       psErrMsg(rollbackErr),
 					"subDaysDeducted":     subDaysToRestore,
 					"subscriptionID":      p.SubscriptionID,
 					"priorRefundedAmount": refundPlanPriorRefunded(p),
 					"refundAmount":        p.RefundAmount,
 					"gatewayAmount":       p.GatewayAmount,
+				}
+				if p.SubscriptionRevoked {
+					markerDetail["subscriptionRevoked"] = true
 				}
 				if aid := strings.TrimSpace(p.InstallmentID); aid != "" {
 					markerDetail["attemptID"] = aid
