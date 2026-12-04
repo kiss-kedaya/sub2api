@@ -19,6 +19,106 @@ import (
 
 const settingSecurity = "crypto.wallet.security.v1"
 
+// securityFullVerifyInterval bounds how long CheckSecurity may rely on the
+// read-first digest fast path before forcing a full FOR UPDATE snapshot scan.
+var securityFullVerifyInterval = 5 * time.Minute
+
+type securityAddressDigest struct {
+	poolCount       int64
+	poolMaxID       int64
+	poolSumID       int64
+	poolSumIndex    int64
+	assignCount     int64
+	assignMaxID     int64
+	assignSumID     int64
+	assignSumUserID int64
+	assignSumIndex  int64
+}
+
+type securityFullDigest struct {
+	vaultSHA256    string
+	securitySHA256 string
+	addresses      securityAddressDigest
+}
+
+type securityFastCacheEntry struct {
+	digest         securityFullDigest
+	status         SecurityStatus
+	seedless       bool
+	fullVerifiedAt time.Time
+}
+
+const securityDigestQuery = `SELECT
+	COALESCE((SELECT encode(sha256(convert_to(value, 'UTF8')), 'hex') FROM settings WHERE key = $1), ''),
+	COALESCE((SELECT encode(sha256(convert_to(value, 'UTF8')), 'hex') FROM settings WHERE key = $2), ''),
+	(SELECT COUNT(*) FROM crypto_address_pool),
+	(SELECT COALESCE(MAX(id), 0) FROM crypto_address_pool),
+	(SELECT COALESCE(SUM(id), 0) FROM crypto_address_pool),
+	(SELECT COALESCE(SUM(derivation_index), 0) FROM crypto_address_pool),
+	(SELECT COUNT(*) FROM deposit_addresses),
+	(SELECT COALESCE(MAX(id), 0) FROM deposit_addresses),
+	(SELECT COALESCE(SUM(id), 0) FROM deposit_addresses),
+	(SELECT COALESCE(SUM(user_id), 0) FROM deposit_addresses),
+	(SELECT COALESCE(SUM(derivation_index), 0) FROM deposit_addresses)`
+
+func sha256Hex(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func computeAddressDigest(assignments, pool map[string]addressSnapshot) securityAddressDigest {
+	var d securityAddressDigest
+	d.poolCount = int64(len(pool))
+	for _, row := range pool {
+		if row.ID > d.poolMaxID {
+			d.poolMaxID = row.ID
+		}
+		d.poolSumID += row.ID
+		d.poolSumIndex += row.Index
+	}
+	d.assignCount = int64(len(assignments))
+	for _, row := range assignments {
+		if row.ID > d.assignMaxID {
+			d.assignMaxID = row.ID
+		}
+		d.assignSumID += row.ID
+		d.assignSumUserID += row.UserID
+		d.assignSumIndex += row.Index
+	}
+	return d
+}
+
+func querySecurityDigest(ctx context.Context, db *sql.DB) (securityFullDigest, error) {
+	var d securityFullDigest
+	err := db.QueryRowContext(ctx, securityDigestQuery, settingVault, settingSecurity).Scan(
+		&d.vaultSHA256,
+		&d.securitySHA256,
+		&d.addresses.poolCount,
+		&d.addresses.poolMaxID,
+		&d.addresses.poolSumID,
+		&d.addresses.poolSumIndex,
+		&d.addresses.assignCount,
+		&d.addresses.assignMaxID,
+		&d.addresses.assignSumID,
+		&d.addresses.assignSumUserID,
+		&d.addresses.assignSumIndex,
+	)
+	return d, err
+}
+
+func (m *Manager) now() time.Time {
+	if m != nil && m.clock != nil {
+		return m.clock()
+	}
+	return time.Now()
+}
+
+func (m *Manager) invalidateSecurityCacheLocked() {
+	m.securityFastCache.Store(nil)
+	m.decodedSecurityHash = [32]byte{}
+	m.decodedSecurityState = nil
+}
+
 // ErrSecurityLocked means both signing and new deposit addresses are suspended.
 var ErrSecurityLocked = errors.New("wallet security lock is active; operator review is required")
 
@@ -142,7 +242,45 @@ func (m *Manager) decodeSecurity(raw string) (*securityState, error) {
 	return &state, nil
 }
 
+// decodeSecurityReadOnly verifies and decodes raw, reusing the cached read-only
+// securityState when the raw envelope SHA-256 matches. Callers MUST hold m.mu
+// and MUST NOT mutate the returned state.
+func (m *Manager) decodeSecurityReadOnly(raw string) (*securityState, error) {
+	if len(m.securityKey) != 32 || len(raw) > 16<<20 {
+		return nil, ErrSecurityLocked
+	}
+	sum := sha256.Sum256([]byte(raw))
+	if m.decodedSecurityState != nil && m.decodedSecurityHash == sum {
+		return m.decodedSecurityState, nil
+	}
+	state, err := m.decodeSecurity(raw)
+	if err != nil {
+		return nil, err
+	}
+	m.decodedSecurityHash = sum
+	m.decodedSecurityState = state
+	return state, nil
+}
+
+func (m *Manager) loadSecurityRaw(ctx context.Context, tx *sql.Tx, lock string) (*securityState, string, bool, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1 `+lock, settingSecurity).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", false, nil
+	}
+	if err != nil {
+		return nil, "", false, ErrVaultUnavailable
+	}
+	state, err := m.decodeSecurity(raw)
+	return state, raw, true, err
+}
+
 func (m *Manager) loadSecurity(ctx context.Context, tx *sql.Tx, lock string) (*securityState, bool, error) {
+	state, _, found, err := m.loadSecurityRaw(ctx, tx, lock)
+	return state, found, err
+}
+
+func (m *Manager) loadSecurityReadOnly(ctx context.Context, tx *sql.Tx, lock string) (*securityState, bool, error) {
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1 `+lock, settingSecurity).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -151,20 +289,26 @@ func (m *Manager) loadSecurity(ctx context.Context, tx *sql.Tx, lock string) (*s
 	if err != nil {
 		return nil, false, ErrVaultUnavailable
 	}
-	state, err := m.decodeSecurity(raw)
+	state, err := m.decodeSecurityReadOnly(raw)
 	return state, true, err
 }
 
-func (m *Manager) storeSecurity(ctx context.Context, tx *sql.Tx, state *securityState) error {
+func (m *Manager) storeSecurityRaw(ctx context.Context, tx *sql.Tx, state *securityState) (string, error) {
+	m.securityFastCache.Store(nil)
 	raw, err := m.encodeSecurity(state)
 	if err != nil {
-		return ErrVaultUnavailable
+		return "", ErrVaultUnavailable
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2,NOW()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()`, settingSecurity, raw)
 	if err != nil {
-		return ErrVaultUnavailable
+		return "", ErrVaultUnavailable
 	}
-	return nil
+	return raw, nil
+}
+
+func (m *Manager) storeSecurity(ctx context.Context, tx *sql.Tx, state *securityState) error {
+	_, err := m.storeSecurityRaw(ctx, tx, state)
+	return err
 }
 
 func securityView(state *securityState) SecurityStatus {
@@ -332,6 +476,7 @@ func (m *Manager) persistIncident(ctx context.Context, tx *sql.Tx, state *securi
 }
 
 func (m *Manager) localIncident(reason, chain, txHash string) {
+	m.invalidateSecurityCacheLocked()
 	m.revokeSigningGrants()
 	if m.securityIncident == nil {
 		m.securityIncident = &securityIncident{reason, chain, txHash}
@@ -345,10 +490,50 @@ func (m *Manager) localIncident(reason, chain, txHash string) {
 // CheckSecurity validates persistent snapshots. It runs on a five-second
 // scanner/background cadence, not on AI request hot paths. New rows are accepted
 // only after deterministic derivation; changing/deleting an old row locks.
+//
+// Steady-state fast path: after a full FOR UPDATE verification succeeds, we
+// cache the verified SHA-256 digests of the vault/security settings and the
+// address table summaries in-process. Subsequent calls within
+// securityFullVerifyInterval run a single lock-free read-only digest query;
+// when everything matches, they return immediately without FOR UPDATE, without
+// transferring or decoding the full JSON snapshot, and without scanning all
+// rows. Any mismatch, error, local incident, or periodic expiry falls through
+// to the authoritative full FOR UPDATE check (fail-closed).
 func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return SecurityStatus{}, err
 	}
+	m.mu.Lock()
+	if !m.securityEnabled {
+		m.mu.Unlock()
+		return SecurityStatus{}, nil
+	}
+	if m.db == nil || len(m.securityKey) != 32 {
+		m.mu.Unlock()
+		return unavailableSecurityStatus("security_unavailable"), ErrVaultUnavailable
+	}
+	db := m.db
+	cached := m.securityFastCache.Load()
+	currentSeedless := m.vaultVersion == 3 && !m.dataKeyUsable()
+	canFastPath := m.securityIncident == nil &&
+		!m.securityStatus.Locked &&
+		m.securityStatus.Initialized &&
+		cached != nil &&
+		!cached.status.Locked &&
+		cached.seedless == currentSeedless &&
+		m.now().Sub(cached.fullVerifiedAt) < securityFullVerifyInterval
+	m.mu.Unlock()
+
+	if canFastPath {
+		digest, err := querySecurityDigest(ctx, db)
+		if err == nil && digest == cached.digest && m.securityFastCache.Load() == cached {
+			return cached.status, nil
+		}
+		if ctx.Err() != nil {
+			return SecurityStatus{}, ErrVaultUnavailable
+		}
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.securityEnabled {
@@ -365,6 +550,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	var raw string
 	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1 FOR UPDATE`, settingVault).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
+		m.invalidateSecurityCacheLocked()
 		return SecurityStatus{Enabled: true}, ErrWalletNotConfigured
 	}
 	if err != nil {
@@ -373,13 +559,14 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	seedless := false
 	if err = m.refreshContents(raw); err != nil {
 		if !errors.Is(err, ErrSignerShareRequired) {
+			m.invalidateSecurityCacheLocked()
 			return unavailableSecurityStatus("vault_unavailable"), err
 		}
 		// A locked v3 vault cannot derive addresses, but the durable snapshot
 		// check must keep running or every deposit assignment would fail.
 		seedless = true
 	}
-	state, found, err := m.loadSecurity(ctx, tx, "FOR UPDATE")
+	state, securityRaw, found, err := m.loadSecurityRaw(ctx, tx, "FOR UPDATE")
 	if err != nil {
 		if !errors.Is(err, ErrSecurityLocked) {
 			return SecurityStatus{}, err
@@ -400,6 +587,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		state = emptySecurityState()
 	}
 	if state.Locked {
+		m.invalidateSecurityCacheLocked()
 		m.securityStatus = securityView(state)
 		return m.securityStatus, ErrSecurityLocked
 	}
@@ -423,11 +611,14 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 			return SecurityStatus{}, err
 		}
 	}
+	finalSecurityRaw := securityRaw
 	if changed {
-		if err = m.storeSecurity(ctx, tx, state); err != nil {
+		finalSecurityRaw, err = m.storeSecurityRaw(ctx, tx, state)
+		if err != nil {
 			return SecurityStatus{}, err
 		}
 	}
+	finalVaultRaw := raw
 	if !m.securityRegistered && !seedless {
 		contents, err := m.openContents(raw)
 		if err != nil {
@@ -446,6 +637,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 			return SecurityStatus{}, ErrVaultUnavailable
 		}
 		m.securityRegistered = true
+		finalVaultRaw = sealed
 		if err = m.refreshContents(sealed); err != nil {
 			return SecurityStatus{}, err
 		}
@@ -453,6 +645,20 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		return SecurityStatus{}, ErrVaultUnavailable
 	}
 	m.securityStatus = securityView(state)
+	if finalSecurityRaw != "" {
+		m.decodedSecurityHash = sha256.Sum256([]byte(finalSecurityRaw))
+		m.decodedSecurityState = state
+		m.securityFastCache.Store(&securityFastCacheEntry{
+			digest: securityFullDigest{
+				vaultSHA256:    sha256Hex(finalVaultRaw),
+				securitySHA256: sha256Hex(finalSecurityRaw),
+				addresses:      computeAddressDigest(assignments, pool),
+			},
+			status:         m.securityStatus,
+			seedless:       seedless,
+			fullVerifiedAt: m.now(),
+		})
+	}
 	return m.securityStatus, nil
 }
 
@@ -465,7 +671,7 @@ func (m *Manager) checkSecurityInTx(ctx context.Context, tx *sql.Tx) error {
 	if m.securityIncident != nil {
 		return ErrSecurityLocked
 	}
-	state, found, err := m.loadSecurity(ctx, tx, "FOR SHARE")
+	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
 	if err != nil {
 		return err
 	}
@@ -508,7 +714,7 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 		m.mu.Unlock()
 		return err
 	}
-	state, found, err := m.loadSecurity(ctx, tx, "FOR SHARE")
+	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
 	reason := ""
 	if err == nil && found && !state.Locked && m.securityIncident == nil {
 		address := row.Address

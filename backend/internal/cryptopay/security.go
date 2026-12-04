@@ -544,9 +544,16 @@ func (s *Service) validateWalletAssignment(ctx context.Context, row addresses.As
 // scanWalletOutflows is shared by live windows, contiguous catch-up and manual
 // backfills. RPC errors stop cursor advancement; they never prove an incident.
 func (s *Service) scanWalletOutflows(ctx context.Context, evm *scanner.EVMScanner, pool *rpc.Pool, chain scanner.ChainConfig, from, to uint64) error {
+	if s == nil || s.wallet == nil {
+		return wallet.ErrVaultUnavailable
+	}
 	// A sealed v3 vault must not fail the range; see scanWalletSecurityGuard.
-	if err := s.scanWalletSecurityGuard(ctx); err != nil {
-		return err
+	// Skip redundant per-batch CheckSecurity when this pass already verified it
+	// and no local security lock has been raised.
+	if !scanner.IsPassSecurityChecked(ctx) || s.wallet.SecurityLocked() {
+		if err := s.scanWalletSecurityGuard(ctx); err != nil {
+			return err
+		}
 	}
 	watch, err := s.wallet.SecurityWatchEVMAddresses(ctx)
 	if err != nil {

@@ -132,6 +132,9 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 	}
 	health := p.healthTracker()
 	candidates := health.eligible(endpoints)
+	if len(candidates) == 0 {
+		return 0, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
+	}
 	var best uint64
 	var lastErr error
 	for _, endpoint := range candidates {
@@ -189,6 +192,9 @@ func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool,
 	}
 	health := p.healthTracker()
 	candidates := health.eligible(endpoints)
+	if len(candidates) == 0 {
+		return 0, false, health.cooldownFailure(endpoints)
+	}
 	var best uint64
 	var answered bool
 	var failure *Failure
@@ -292,6 +298,9 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 	sawRangeLimit := false
 	for round := 0; round < maxCallRounds; round++ {
 		candidates := health.candidatesFor(endpoints, method)
+		if len(candidates) == 0 {
+			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
+		}
 		if hasSpan {
 			capable := health.capableOfSpan(endpoints, span)
 			if len(capable) == 0 {

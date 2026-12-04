@@ -111,6 +111,9 @@ func (p *Pool) robustGasPrice(ctx context.Context) (*big.Int, error) {
 	}
 	health := p.healthTracker()
 	candidates := health.eligible(endpoints)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
+	}
 	samples := make([]*big.Int, 0, len(candidates))
 	var lastErr error
 	for _, endpoint := range candidates {

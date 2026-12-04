@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"crypto/subtle"
 	"net"
 	"net/http"
 	"strings"
@@ -166,16 +165,20 @@ func (h *SubsiteHandler) authorizeTLSAskRequest(c *gin.Context) bool {
 			return false
 		}
 	}
-	expectedSecret := ""
+	var expectedSecrets []string
 	if h.cfg != nil {
-		expectedSecret = strings.TrimSpace(h.cfg.Subsite.EdgeSecret)
+		expectedSecrets = h.cfg.Subsite.EdgeSecrets()
 	}
-	headerSecret := c.GetHeader(middleware2.SubsiteEdgeSecretHeader)
-	if expectedSecret != "" {
-		// Whenever SUBSITE_EDGE_SECRET is configured (all production deployments),
-		// NEVER fall back to loopback IP: behind local Nginx (127.0.0.1:8443 -> sub2api),
-		// public requests also arrive from 127.0.0.1 with X-Subsite-Edge-Secret stripped.
-		return headerSecret != "" && subtle.ConstantTimeCompare([]byte(headerSecret), []byte(expectedSecret)) == 1
+	headerVals := c.Request.Header.Values(middleware2.SubsiteEdgeSecretHeader)
+	if len(expectedSecrets) > 0 {
+		// Whenever SUBSITE_EDGE_SECRET (or SUBSITE_EDGE_SECRET_PREVIOUS) is configured
+		// (all production deployments), NEVER fall back to loopback IP: behind local
+		// Nginx (127.0.0.1:8443 -> sub2api), public requests also arrive from 127.0.0.1
+		// with X-Subsite-Edge-Secret stripped.
+		if len(headerVals) != 1 {
+			return false
+		}
+		return config.MatchSubsiteEdgeSecrets(headerVals[0], expectedSecrets)
 	}
 
 	// Fail closed when SUBSITE_EDGE_SECRET is unset unless explicitly running in

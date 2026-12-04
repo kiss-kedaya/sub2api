@@ -3,8 +3,11 @@ package scanner
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 )
 
 func TestChainPauseDelayGrowsAndIsCapped(t *testing.T) {
@@ -289,5 +292,108 @@ func TestStalledForwardScanBacksOffWhileHeadStageAndManualScansKeepRunning(t *te
 	w.replayMu.Unlock()
 	if tracked {
 		t.Fatal("a successful pass must drop the chain's stall record")
+	}
+}
+
+func TestAuthQuotaPauseDelayGrowsToFiveMinutesAndSuppressesRateLimitRetry(t *testing.T) {
+	if got := authQuotaPauseDelay(0); got != 0 {
+		t.Fatalf("failures=0: got %v, want 0", got)
+	}
+	within := func(got, want time.Duration) bool {
+		return got >= want-want/5 && got <= want+want/5
+	}
+	for failures, want := range map[int]time.Duration{
+		1: 30 * time.Second,
+		2: time.Minute,
+		3: 2 * time.Minute,
+		4: 4 * time.Minute,
+		5: maxAuthQuotaChainPause,
+		9: maxAuthQuotaChainPause,
+	} {
+		for i := 0; i < 30; i++ {
+			if got := authQuotaPauseDelay(failures); !within(got, want) {
+				t.Fatalf("failures=%d delay=%v, want about %v", failures, got, want)
+			}
+		}
+	}
+
+	// Quota-exhausted HTTP 429 must NOT trigger scanAll's immediate 3s burst retry.
+	quotaErr := &rpc.Failure{Kind: "http", HTTPStatus: http.StatusTooManyRequests, Quota: true}
+	if isRateLimitedScan(quotaErr) {
+		t.Fatal("quota-exhausted 429 must not trigger immediate burst retry")
+	}
+	burstErr := &rpc.Failure{Kind: "http", HTTPStatus: http.StatusTooManyRequests, Quota: false}
+	if !isRateLimitedScan(burstErr) {
+		t.Fatal("ordinary burst 429 must still trigger immediate retry")
+	}
+	if !isAuthOrQuotaError(quotaErr) {
+		t.Fatal("quota 429 must classify as auth/quota error")
+	}
+	if !isAuthOrQuotaError(&rpc.Failure{Kind: "http", HTTPStatus: http.StatusForbidden}) {
+		t.Fatal("HTTP 403 must classify as auth/quota error")
+	}
+	if isAuthOrQuotaError(burstErr) {
+		t.Fatal("ordinary burst 429 must not classify as persistent auth/quota error")
+	}
+}
+
+func TestAuthQuotaPauseThrottlesHeadOutflowObserveWhileAllowingManualScans(t *testing.T) {
+	pg := &scannerMockPG{}
+	w, fixture := scannerLockFixture(t, pg)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	w.clock = func() time.Time { return now }
+
+	// Simulate persistent HTTP 403 on head outflow / eth_getLogs (like plasma).
+	securityCalls := 0
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, _, _ uint64) error {
+		securityCalls++
+		return &rpc.Failure{Kind: "http", HTTPStatus: http.StatusForbidden}
+	})
+
+	timer := context.WithValue(t.Context(), periodicPassKey{}, true)
+	if err := w.RunOnce(timer); err == nil {
+		t.Fatal("expected HTTP 403 failure on first periodic pass")
+	}
+	if _, paused := w.authQuotaPauseState("bsc", now); !paused {
+		t.Fatal("HTTP 403 must activate authQuotaPause immediately")
+	}
+	headsAfterFirst := fixture.callCount("eth_blockNumber")
+	logsAfterFirst := fixture.callCount("eth_getLogs")
+	secAfterFirst := securityCalls
+
+	// Next periodic pass within pause window skips head, outflow, observeHead, and forward completely.
+	now = now.Add(5 * time.Second)
+	err := w.RunOnce(timer)
+	var authPaused *authQuotaPausedError
+	if !errors.As(err, &authPaused) {
+		t.Fatalf("expected authQuotaPausedError on throttled periodic pass, got %v", err)
+	}
+	if fixture.callCount("eth_blockNumber") != headsAfterFirst ||
+		fixture.callCount("eth_getLogs") != logsAfterFirst ||
+		securityCalls != secAfterFirst {
+		t.Fatalf("paused periodic pass must not probe head/outflow/logs: heads %d->%d logs %d->%d sec %d->%d",
+			headsAfterFirst, fixture.callCount("eth_blockNumber"),
+			logsAfterFirst, fixture.callCount("eth_getLogs"),
+			secAfterFirst, securityCalls)
+	}
+
+	// Manual scan still bypasses authQuotaPause so operators can verify immediately.
+	if err := w.RunOnce(t.Context()); err == nil {
+		t.Fatal("manual scan should run and see the 403")
+	}
+	if fixture.callCount("eth_blockNumber") <= headsAfterFirst {
+		t.Fatal("manual scan must bypass authQuotaPause")
+	}
+
+	// Once pause expires and RPC recovers, authQuotaPause clears cleanly.
+	w.SetSecurityGuards(nil, func(_ context.Context, _ *EVMScanner, _ *rpc.Pool, _ ChainConfig, _, _ uint64) error {
+		return nil
+	})
+	now = now.Add(maxAuthQuotaChainPause + time.Minute)
+	if err := w.RunOnce(timer); err != nil {
+		t.Fatalf("recovered periodic pass failed: %v", err)
+	}
+	if _, paused := w.authQuotaPauseState("bsc", now); paused {
+		t.Fatal("healthy periodic pass must clear authQuotaPause")
 	}
 }

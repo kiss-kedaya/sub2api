@@ -29,12 +29,21 @@ var (
 	// Variables so tests can shrink the delays without sleeping for seconds.
 	callRetryBaseDelay = 200 * time.Millisecond
 	callRetryMaxDelay  = 2 * time.Second
-	nowFunc            = time.Now
+	// hardCooldownProbeInterval bounds how often a pool whose endpoints are ALL
+	// cooling down from CategoryAuthConfig (401/403) or provider Quota exhaustion
+	// may issue a single recovery probe to its earliest-expiring endpoint.
+	hardCooldownProbeInterval = 2 * time.Minute
+	nowFunc                   = time.Now
 )
 
 type endpointHealth struct {
 	failures int
 	until    time.Time
+	// hardCooldown marks auth/config (401/403) or exhausted-quota cooldowns,
+	// which must not be bypassed by eligible() when all endpoints are cooling.
+	hardCooldown bool
+	lastProbeAt  time.Time
+	cooldownErr  *Failure
 	// maxSpan is the largest eth_getLogs block span this endpoint said it
 	// accepts, valid until spanUntil. It is independent of the failure cooldown:
 	// a node that refuses wide queries is healthy for narrow ones.
@@ -204,22 +213,98 @@ func (t *endpointHealthTracker) servingMethod(endpoints []string, method string)
 }
 
 // eligible drops endpoints inside their cooldown window. When every endpoint
-// is cooling down it returns the full list: probing one node is better than
-// stalling the scanner until a cooldown expires.
+// is cooling down:
+//   - If at least one endpoint is only in short transient cooldown, return only
+//     those transient endpoints (leaving hard auth/quota nodes cooling).
+//   - If EVERY endpoint is in CategoryAuthConfig or Quota cooldown with
+//     remaining cooldown > 0, never release all of them: allow at most 1
+//     earliest-expiring endpoint as a rate-limited recovery probe (at most once
+//     per hardCooldownProbeInterval across the pool), returning nil otherwise.
 func (t *endpointHealthTracker) eligible(endpoints []string) []string {
+	if len(endpoints) == 0 {
+		return nil
+	}
 	now := nowFunc()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := make([]string, 0, len(endpoints))
+	nonHard := make([]string, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		if state := t.states[endpoint]; state == nil || !now.Before(state.until) {
+		state := t.states[endpoint]
+		if state == nil || !now.Before(state.until) {
 			out = append(out, endpoint)
+		} else if !state.hardCooldown {
+			nonHard = append(nonHard, endpoint)
 		}
 	}
-	if len(out) == 0 {
-		return append([]string(nil), endpoints...)
+	if len(out) > 0 {
+		return out
 	}
-	return out
+	if len(nonHard) > 0 {
+		return nonHard
+	}
+	var earliest string
+	var earliestUntil time.Time
+	var latestProbe time.Time
+	for _, endpoint := range endpoints {
+		state := t.states[endpoint]
+		if state == nil {
+			continue
+		}
+		if !state.lastProbeAt.IsZero() && state.lastProbeAt.After(latestProbe) {
+			latestProbe = state.lastProbeAt
+		}
+		if earliest == "" || state.until.Before(earliestUntil) {
+			earliest = endpoint
+			earliestUntil = state.until
+		}
+	}
+	if earliest == "" {
+		return nil
+	}
+	if !latestProbe.IsZero() && now.Sub(latestProbe) < hardCooldownProbeInterval {
+		return nil
+	}
+	t.states[earliest].lastProbeAt = now
+	return []string{earliest}
+}
+
+// cooldownFailure returns a sanitized copy of the failure that placed endpoints
+// into hard cooldown so callers can fail closed without issuing an HTTP call.
+func (t *endpointHealthTracker) cooldownFailure(endpoints []string) *Failure {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, endpoint := range endpoints {
+		if state := t.states[endpoint]; state != nil && state.cooldownErr != nil {
+			cp := *state.cooldownErr
+			return &cp
+		}
+	}
+	return &Failure{Kind: "http", HTTPStatus: 429, Quota: true}
+}
+
+func isHardCooldownError(err error) bool {
+	var failure *Failure
+	if errors.As(err, &failure) && failure.Quota {
+		return true
+	}
+	return CategoryOf(err) == CategoryAuthConfig
+}
+
+func sanitizeCooldownFailure(err error) *Failure {
+	var failure *Failure
+	if errors.As(err, &failure) && failure != nil {
+		return &Failure{
+			Kind:       failure.Kind,
+			HTTPStatus: failure.HTTPStatus,
+			RPCCode:    failure.RPCCode,
+			Reason:     failure.Reason,
+			Message:    failure.Message,
+			Host:       failure.Host,
+			Quota:      failure.Quota,
+		}
+	}
+	return &Failure{Kind: "http", HTTPStatus: 403}
 }
 
 func (t *endpointHealthTracker) fail(endpoint string, err error) {
@@ -229,6 +314,8 @@ func (t *endpointHealthTracker) fail(endpoint string, err error) {
 		// nothing about node health; only transport/auth categories cool down.
 		return
 	}
+	isHard := isHardCooldownError(err)
+	now := nowFunc()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	state := t.states[endpoint]
@@ -236,7 +323,17 @@ func (t *endpointHealthTracker) fail(endpoint string, err error) {
 		state = &endpointHealth{}
 		t.states[endpoint] = state
 	}
-	if nowFunc().Before(state.until) {
+	if now.Before(state.until) {
+		if isHard && !state.hardCooldown {
+			state.hardCooldown = true
+			state.lastProbeAt = now
+			state.cooldownErr = sanitizeCooldownFailure(err)
+			if hardUntil := now.Add(cooldown); hardUntil.After(state.until) {
+				state.until = hardUntil
+			}
+		} else if isHard {
+			state.cooldownErr = sanitizeCooldownFailure(err)
+		}
 		// The endpoint is already cooling down: this failure belongs to a call that
 		// started before the cooldown. A burst of N concurrent calls hitting one
 		// rate limit is one event, not N, and counting it N times would push the
@@ -255,7 +352,15 @@ func (t *endpointHealthTracker) fail(endpoint string, err error) {
 	if delay > limit {
 		delay = limit
 	}
-	state.until = nowFunc().Add(delay)
+	state.until = now.Add(delay)
+	state.hardCooldown = isHard
+	if isHard {
+		state.lastProbeAt = now
+		state.cooldownErr = sanitizeCooldownFailure(err)
+	} else {
+		state.lastProbeAt = time.Time{}
+		state.cooldownErr = nil
+	}
 }
 
 func (t *endpointHealthTracker) succeed(endpoint string) {
@@ -269,6 +374,9 @@ func (t *endpointHealthTracker) succeed(endpoint string) {
 	// recent observed head is not a fault, and one narrow success must not erase it.
 	state.failures = 0
 	state.until = time.Time{}
+	state.hardCooldown = false
+	state.lastProbeAt = time.Time{}
+	state.cooldownErr = nil
 	now := nowFunc()
 	hasSpan := state.maxSpan != 0 && now.Before(state.spanUntil)
 	hasHead := !state.headAt.IsZero() && now.Sub(state.headAt) < endpointHeadRetainTTL

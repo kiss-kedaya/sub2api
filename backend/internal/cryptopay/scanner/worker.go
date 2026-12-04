@@ -140,6 +140,10 @@ type Worker struct {
 	// chainPause paces the retries of a chain whose forward scan keeps failing
 	// without moving its cursor. Guarded by replayMu.
 	chainPause map[string]*chainPause
+	// authQuotaPause paces ALL stages (head, outflow security, observeHead,
+	// forward, replay) of a chain hitting persistent HTTP 401/403 or quota 429
+	// errors up to maxAuthQuotaChainPause (5m). Guarded by replayMu.
+	authQuotaPause map[string]*chainPause
 	// lockKey is the advisory lock this worker's passes take; zero means the
 	// shared scanLockKey. Set before Start and never changed afterwards.
 	lockKey int64
@@ -165,6 +169,7 @@ type Worker struct {
 	recentReplayInterval         time.Duration
 	recentReplayWindow           uint64
 	recentReplayBatchBlocks      uint64
+	recentReplayBudget           time.Duration
 	creditedRecheckInterval      time.Duration
 	provisionalRecheckInterval   time.Duration
 	creditedRecheckWindowMinutes int
@@ -738,6 +743,26 @@ func (w *Worker) run(ctx context.Context) {
 	}
 }
 
+// passSecurityCheckedKey marks a pass context after beforePass (or an earlier
+// security check in the same pass) already validated wallet.CheckSecurity, so
+// per-batch outflow scans do not repeat CheckSecurity redundantly.
+type passSecurityCheckedKey struct{}
+
+// WithPassSecurityChecked annotates ctx to indicate wallet.CheckSecurity already
+// succeeded during the current scan pass.
+func WithPassSecurityChecked(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, passSecurityCheckedKey{}, true)
+}
+
+// IsPassSecurityChecked reports whether wallet.CheckSecurity already succeeded
+// during the current scan pass.
+func IsPassSecurityChecked(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(passSecurityCheckedKey{}) != nil
+}
+
 // periodicPassKey marks the context of a timer-driven pass. Only those passes
 // are paced by a chain's failure backoff: a manual scan or backfill is an
 // operator asking to try now, and always runs.
@@ -821,6 +846,96 @@ type chainPause struct {
 
 // maxChainPause caps how long a stalled chain's forward scan is left alone.
 const maxChainPause = time.Minute
+
+// maxAuthQuotaChainPause caps backoff for chains failing with persistent
+// CategoryAuthConfig (401/403) or provider quota exhaustion (402/429 quota),
+// throttling head, outflow security, observeHead and forward probes together.
+const (
+	authQuotaPauseBaseDelay = 30 * time.Second
+	maxAuthQuotaChainPause  = 5 * time.Minute
+)
+
+// isAuthOrQuotaError reports whether err (or any joined leaf) is a persistent
+// endpoint auth/config refusal (401/403) or exhausted provider quota.
+func isAuthOrQuotaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, inner := range joined.Unwrap() {
+			if isAuthOrQuotaError(inner) {
+				return true
+			}
+		}
+		return false
+	}
+	var failure *rpc.Failure
+	if errors.As(err, &failure) {
+		return failure.Quota || failure.Category() == rpc.CategoryAuthConfig
+	}
+	return false
+}
+
+// authQuotaPauseDelay backs off persistent auth/quota failures from 30s up to
+// maxAuthQuotaChainPause (5m) with +-20% jitter.
+func authQuotaPauseDelay(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	delay := authQuotaPauseBaseDelay
+	for i := 1; i < failures && delay < maxAuthQuotaChainPause; i++ {
+		delay *= 2
+	}
+	if delay > maxAuthQuotaChainPause {
+		delay = maxAuthQuotaChainPause
+	}
+	jitter := time.Duration(rand.Int63n(int64(delay)/5*2+1)) - delay/5
+	return delay + jitter
+}
+
+type authQuotaPausedError struct {
+	failures int
+	wait     time.Duration
+}
+
+func (e *authQuotaPausedError) Error() string {
+	return fmt.Sprintf("chain scan paused after %d consecutive auth/quota failures; next probe in %s", e.failures, e.wait.Round(time.Second))
+}
+
+func (w *Worker) authQuotaPauseState(chain string, now time.Time) (*authQuotaPausedError, bool) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	st := w.authQuotaPause[chain]
+	if st == nil || !now.Before(st.next) {
+		return nil, false
+	}
+	return &authQuotaPausedError{failures: st.failures, wait: st.next.Sub(now)}, true
+}
+
+func (w *Worker) noteAuthQuotaFailure(chain string, now time.Time) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if w.authQuotaPause == nil {
+		w.authQuotaPause = make(map[string]*chainPause)
+	}
+	st := w.authQuotaPause[chain]
+	if st == nil {
+		st = &chainPause{}
+		w.authQuotaPause[chain] = st
+	}
+	st.failures++
+	st.next = now.Add(authQuotaPauseDelay(st.failures))
+	if st.failures == 1 || st.failures == 2 || st.failures%10 == 0 {
+		slog.Warn("[cryptopay] chain hit auth/quota failure; throttling head/outflow/forward probes",
+			"chain", chain, "consecutive_auth_quota_failures", st.failures, "next_probe_in", st.next.Sub(now).Round(time.Second).String())
+	}
+}
+
+func (w *Worker) clearAuthQuotaPause(chain string) {
+	w.replayMu.Lock()
+	delete(w.authQuotaPause, chain)
+	w.replayMu.Unlock()
+}
 
 // chainPauseDelay is how long a chain's forward scan waits before the next
 // timer-driven attempt after `failures` consecutive passes that needed to move
@@ -926,6 +1041,14 @@ func (w *Worker) noteChainPass(chain ChainConfig, scanErr error, now time.Time) 
 	if errors.As(scanErr, &skipped) {
 		return
 	}
+	var authPaused *authQuotaPausedError
+	if errors.As(scanErr, &authPaused) {
+		return
+	}
+	if isAuthOrQuotaError(scanErr) {
+		w.noteAuthQuotaFailure(chain.Chain, now)
+		return
+	}
 	// A pass that could not even read the chain head never reached the forward scan,
 	// and the head stage is not paced by this gate. It says nothing about the forward
 	// scan: counting it as a stall renewed the pause on every rate limited head call
@@ -934,6 +1057,7 @@ func (w *Worker) noteChainPass(chain ChainConfig, scanErr error, now time.Time) 
 	if scanErr != nil && headStageFailed(scanErr) {
 		return
 	}
+	w.clearAuthQuotaPause(chain.Chain)
 	blocked := scanErr != nil && w.forwardStalled(chain)
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
@@ -1047,10 +1171,11 @@ func isRateLimitedScan(err error) bool {
 	}
 	var failure *rpc.Failure
 	if errors.As(err, &failure) {
-		// A refusal by this process's own pacing (Throttled) is not a node saying "wait
-		// a moment": waiting 3 s and repeating the whole pass only meets the limiter
-		// again, so it is left to the chain's own backoff.
-		return !failure.Throttled && (failure.HTTPStatus == http.StatusTooManyRequests || failure.RPCCode == 429)
+		// A refusal by this process's own pacing (Throttled) or an exhausted
+		// provider daily/monthly quota (Quota) is not a short burst limit:
+		// repeating the whole pass 3s later only burns more refusals, so leave
+		// it to the endpoint/chain backoff.
+		return !failure.Throttled && !failure.Quota && (failure.HTTPStatus == http.StatusTooManyRequests || failure.RPCCode == 429)
 	}
 	return false
 }
@@ -1190,6 +1315,7 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 		if err := w.beforePass(ctx); err != nil {
 			return err
 		}
+		ctx = WithPassSecurityChecked(ctx)
 	}
 	release, err := w.tryScanLock(ctx)
 	if err != nil {
@@ -1380,6 +1506,7 @@ func (w *Worker) ScanOnce(ctx context.Context) (err error) {
 		if err := w.beforePass(ctx); err != nil {
 			return err
 		}
+		ctx = WithPassSecurityChecked(ctx)
 	}
 	// Reset per-pass coverage so long-lived workers (such as cached idle guard
 	// workers in RunGuardScan) never accumulate unbounded ranges across passes.
@@ -1424,6 +1551,11 @@ func (w *Worker) scanChainFrom(ctx context.Context, chain ChainConfig, manualFro
 }
 
 func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *chainHeadSnapshot {
+	if isPeriodicPass(ctx) {
+		if _, paused := w.authQuotaPauseState(chain.Chain, w.now()); paused {
+			return nil
+		}
+	}
 	observeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	pool := w.pools[chain.Chain]
@@ -1467,6 +1599,11 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	// stage for the per-chain report; cursor/address steps default to deposit.
 	defer func() { scanErr = tagStage(chain.Chain, "deposit", scanErr) }()
 	parent := ctx
+	if manualFromBlock == 0 && isPeriodicPass(parent) {
+		if paused, ok := w.authQuotaPauseState(chain.Chain, w.now()); ok {
+			return stageErr(chain.Chain, "head", 0, 0, paused)
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, maxScanTimePerChain)
 	defer cancel()
 	pool := w.pools[chain.Chain]
@@ -1511,6 +1648,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	// passes (range eth_getLogs cannot cryptographically bind empty results to a
 	// specific fork branch). A security failure still records the deposit as
 	// pending (no funds move) and the confirmation path owns it.
+	headAuthQuotaErr := false
 	if w.securityRange != nil && head > 0 {
 		// Security incidents do not wait for deposit finality. Examine a
 		// bounded head window even when the credited-deposit cursor is caught
@@ -1524,6 +1662,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		span = min(span, head)
 		wantFrom := head - span + 1
 		if err := w.securityRange(ctx, passScanner, pool, chain, wantFrom, head); err != nil {
+			if isAuthOrQuotaError(err) {
+				headAuthQuotaErr = true
+			}
 			// This head window is an early warning only. A slow public node
 			// failing it must not freeze deposit discovery: every deposit range
 			// below still runs securityRange itself before credit or cursor
@@ -1534,7 +1675,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 			w.markSecurityCovered(chain.Chain, wantFrom, head)
 		}
 	}
-	if snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
+	if !headAuthQuotaErr && snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
 		// Recording pending deposits does not move the cursor; the security
 		// window above already decided whether a fresh observation may be
 		// credited instantly.
@@ -1543,6 +1684,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 				w.nativeBlockCache().invalidateChain(chain.Chain)
 			}
 			if err := w.observeHead(ctx, pool, chain, head); err != nil {
+				if isPeriodicPass(parent) && isAuthOrQuotaError(err) {
+					w.noteAuthQuotaFailure(chain.Chain, w.now())
+				}
 				w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
 			} else {
 				w.recordHeadObserved(chain.Chain, head, now)

@@ -948,9 +948,11 @@ func ProvideBackupService(
 	dumper DBDumper,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	settingsInvalidationBus SettingCacheInvalidationBus,
 ) *BackupService {
 	svc := NewBackupService(settingRepo, cfg, encryptor, storeFactory, dumper)
 	svc.SetLeaderLock(lockCache, db)
+	svc.SetSettingsInvalidationBus(settingsInvalidationBus)
 	startBackgroundJob(svc.Start)
 	return svc
 }

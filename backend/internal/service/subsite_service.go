@@ -1865,10 +1865,10 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 	return sub, nil
 }
 
-// EdgeSecretConfigured reports whether SUBSITE_EDGE_SECRET is non-empty.
-// Never exposes the secret value itself.
+// EdgeSecretConfigured reports whether at least one SUBSITE_EDGE_SECRET
+// (primary or previous) is non-empty. Never exposes any secret value.
 func (s *SubsiteService) EdgeSecretConfigured() bool {
-	return s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.Subsite.EdgeSecret) != ""
+	return s != nil && s.cfg != nil && len(s.cfg.Subsite.EdgeSecrets()) > 0
 }
 
 func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) error {

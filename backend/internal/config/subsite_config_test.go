@@ -62,3 +62,46 @@ func TestSubsiteConfig_ValidateBounds(t *testing.T) {
 	cfg.Subsite.TLSCertGlobalPerMinute = 10001
 	require.Error(t, cfg.Validate())
 }
+
+func TestSubsiteConfig_DualEdgeSecretRotation(t *testing.T) {
+	t.Run("env binds primary and previous secrets", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		setRequiredBaseConfigEnv(t)
+
+		t.Setenv("SUBSITE_EDGE_SECRET", "  new-primary-secret  ")
+		t.Setenv("SUBSITE_EDGE_SECRET_PREVIOUS", "  old-previous-secret  ")
+
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, "new-primary-secret", cfg.Subsite.EdgeSecret)
+		require.Equal(t, "old-previous-secret", cfg.Subsite.EdgeSecretPrevious)
+		secrets := cfg.Subsite.EdgeSecrets()
+		require.Equal(t, []string{"new-primary-secret", "old-previous-secret"}, secrets)
+		require.True(t, MatchSubsiteEdgeSecrets("new-primary-secret", secrets))
+		require.True(t, MatchSubsiteEdgeSecrets("old-previous-secret", secrets))
+		require.False(t, MatchSubsiteEdgeSecrets("wrong-secret", secrets))
+		require.False(t, MatchSubsiteEdgeSecrets("", secrets))
+	})
+
+	t.Run("comma-separated dual secrets deduplicated and capped to 2 from primary", func(t *testing.T) {
+		cfg := SubsiteConfig{
+			EdgeSecret:         " sec-a , sec-b , sec-c-ignored ",
+			EdgeSecretPrevious: "sec-b",
+		}
+		secrets := cfg.EdgeSecrets()
+		require.Equal(t, []string{"sec-a", "sec-b"}, secrets)
+		require.True(t, MatchSubsiteEdgeSecrets("sec-a", secrets))
+		require.True(t, MatchSubsiteEdgeSecrets("sec-b", secrets))
+		require.False(t, MatchSubsiteEdgeSecrets("sec-c-ignored", secrets))
+	})
+
+	t.Run("previous secret alone still counts as configured", func(t *testing.T) {
+		cfg := SubsiteConfig{
+			EdgeSecret:         " , ",
+			EdgeSecretPrevious: "prev-only",
+		}
+		require.Equal(t, []string{"prev-only"}, cfg.EdgeSecrets())
+		require.True(t, MatchSubsiteEdgeSecrets("prev-only", cfg.EdgeSecrets()))
+	})
+}

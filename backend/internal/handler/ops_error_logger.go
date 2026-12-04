@@ -97,10 +97,7 @@ func apiKeyDisplayPrefix(apiKey *service.APIKey) string {
 	if apiKey == nil {
 		return ""
 	}
-	if prefix := apiKey.DisplayPrefix(); prefix != "" {
-		return prefix
-	}
-	return apiKeyDisplayPrefix(apiKey)
+	return apiKey.DisplayPrefix()
 }
 
 type opsErrorLogJob struct {

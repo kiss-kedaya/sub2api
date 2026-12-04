@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"crypto/subtle"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -28,17 +28,21 @@ const neutralSubsiteNotFoundHTML = `<!doctype html><html lang="en"><head><meta c
 //
 // Security invariants:
 //   - NEVER trusts raw X-Forwarded-Host.
-//   - Requests without a matching X-Subsite-Edge-Secret fall through as main site
+//   - Requests with NO X-Subsite-Edge-Secret header fall through as main site
 //     (and never trust X-Subsite-Host / X-Forwarded-Host).
+//   - Requests carrying a NON-EMPTY X-Subsite-Edge-Secret that does not match
+//     any configured secret (primary or previous during rotation) fail closed
+//     with neutral 503 rather than falling back to the main site and leaking
+//     main-site HTML/config on a subsite domain.
 //   - Once a request presents a valid X-Subsite-Edge-Secret (arriving via the
 //     subsite edge ingress instead of main-site WAF), it MUST NEVER fall through
 //     to the main site: resolution errors return neutral 503, blocked subsites
 //     return neutral 503, and unknown/inactive/pending hosts return neutral 421/404.
 //   - Appends Vary: Host on every response to prevent cross-domain cache poisoning.
 func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) gin.HandlerFunc {
-	expectedSecret := ""
+	var expectedSecrets []string
 	if cfg != nil {
-		expectedSecret = strings.TrimSpace(cfg.Subsite.EdgeSecret)
+		expectedSecrets = cfg.Subsite.EdgeSecrets()
 	}
 
 	return func(c *gin.Context) {
@@ -48,14 +52,41 @@ func SubsiteTenant(subsiteService *service.SubsiteService, cfg *config.Config) g
 		}
 		AppendVaryHeader(c, "Host")
 
-		if subsiteService == nil || expectedSecret == "" {
+		if subsiteService == nil || len(expectedSecrets) == 0 {
 			c.Next()
 			return
 		}
 
-		providedSecret := c.GetHeader(SubsiteEdgeSecretHeader)
-		if providedSecret == "" || subtle.ConstantTimeCompare([]byte(providedSecret), []byte(expectedSecret)) != 1 {
+		var secretVals []string
+		if c.Request != nil {
+			secretVals = c.Request.Header.Values(SubsiteEdgeSecretHeader)
+		}
+		hasNonEmptySecret := false
+		for _, v := range secretVals {
+			if v != "" {
+				hasNonEmptySecret = true
+				break
+			}
+		}
+		if !hasNonEmptySecret {
 			c.Next()
+			return
+		}
+		if len(secretVals) != 1 || !config.MatchSubsiteEdgeSecrets(secretVals[0], expectedSecrets) {
+			path := ""
+			remoteAddr := ""
+			if c.Request != nil {
+				if c.Request.URL != nil {
+					path = c.Request.URL.Path
+				}
+				remoteAddr = c.Request.RemoteAddr
+			}
+			slog.Warn("edge ingress secret mismatch; failing closed",
+				"path", path,
+				"has_host_header", strings.TrimSpace(c.GetHeader(SubsiteHostHeader)) != "",
+				"remote_addr", remoteAddr,
+			)
+			abortSubsiteNeutralError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "This site is temporarily unavailable", neutralSubsiteUnavailableHTML)
 			return
 		}
 

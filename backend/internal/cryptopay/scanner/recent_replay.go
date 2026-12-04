@@ -14,12 +14,72 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 )
 
-const recentReplayPrefix = "recent-replay:"
-const recentReplayBudget = 5 * time.Second
-const recentReplayBatchBlocks = uint64(50)
-const defaultRecentReplayInterval = 20 * time.Second
-const defaultRecentReplayWindow = uint64(2000)
-const recentReplayTransfersPerPass = 64
+const (
+	recentReplayPrefix            = "recent-replay:"
+	recentReplayBudgetBase        = 15 * time.Second
+	recentReplayBudgetPerBatch    = 2 * time.Second
+	recentReplayBudgetMin         = 20 * time.Second
+	recentReplayBudgetMax         = 45 * time.Second
+	recentReplayMinYieldRemaining = 2 * time.Second
+	recentReplayBatchBlocks       = uint64(50)
+	defaultRecentReplayInterval   = 20 * time.Second
+	defaultRecentReplayWindow     = uint64(2000)
+	recentReplayTransfersPerPass  = 64
+)
+
+// recentReplayBudgetForBatches scales the replay pass timeout by the number of
+// recipient address batches so large watched address sets (e.g. 3,200+ addresses
+// = 17 batches) can finish and persist durable progress instead of timing out at
+// a fixed 5s ceiling.
+func recentReplayBudgetForBatches(addressBatches int) time.Duration {
+	if addressBatches < 0 {
+		addressBatches = 0
+	}
+	budget := recentReplayBudgetBase + time.Duration(addressBatches)*recentReplayBudgetPerBatch
+	if budget < recentReplayBudgetMin {
+		return recentReplayBudgetMin
+	}
+	if budget > recentReplayBudgetMax {
+		return recentReplayBudgetMax
+	}
+	return budget
+}
+
+// recentReplayMaxBatchesForPass bounds block-range batches executed in a single
+// replay pass so large address pools commit checkpoint progress incrementally.
+func recentReplayMaxBatchesForPass(addressBatches int) int {
+	switch {
+	case addressBatches >= 8:
+		return 1
+	case addressBatches >= 4:
+		return 2
+	default:
+		return maxScanBatchesPerChain
+	}
+}
+
+func (w *Worker) recentReplayBudgetDuration(addressBatches int) time.Duration {
+	if w != nil {
+		w.replayMu.Lock()
+		override := w.recentReplayBudget
+		w.replayMu.Unlock()
+		if override > 0 {
+			return override
+		}
+	}
+	return recentReplayBudgetForBatches(addressBatches)
+}
+
+// SetRecentReplayBudget overrides the adaptive recentReplay per-pass timeout.
+// Zero restores the adaptive clamp(15s + 2s*addressBatches, 20s, 45s) policy.
+func (w *Worker) SetRecentReplayBudget(budget time.Duration) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	w.recentReplayBudget = budget
+	w.replayMu.Unlock()
+}
 
 func (w *Worker) recentReplayIntervalDuration() time.Duration {
 	if w != nil {
@@ -149,7 +209,13 @@ func (w *Worker) saveRecentReplay(ctx context.Context, chain string, state *rece
 // forward cursor and its deadline. Checkpoint each persisted transfer, including
 // within a dense single block, so every bounded pass makes cumulative progress.
 func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, pool *rpc.Pool, chain ChainConfig, state *recentReplayState, maxRange uint64, recipients []string) error {
-	ctx, cancel := context.WithTimeout(ctx, recentReplayBudget)
+	replayScanner := scanner.withHistoricalWitness()
+	addrBatchSize := replayScanner.effectiveBatchSize()
+	addressBatches := 1
+	if len(recipients) > 0 {
+		addressBatches = (len(recipients) + addrBatchSize - 1) / addrBatchSize
+	}
+	ctx, cancel := context.WithTimeout(ctx, w.recentReplayBudgetDuration(addressBatches))
 	defer cancel()
 	if state.After >= 0 {
 		err := verifyCanonicalBlock(ctx, pool, &ReceiptCheck{BlockNumber: state.Next, BlockHash: state.Hash})
@@ -163,8 +229,14 @@ func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, poo
 		}
 	}
 	completed := 0
-	replayScanner := scanner.withHistoricalWitness()
-	for batch := 0; batch < maxScanBatchesPerChain && state.Next <= state.Through; batch++ {
+	maxBatches := recentReplayMaxBatchesForPass(addressBatches)
+	batchCtx := ctx
+	for batch := 0; batch < maxBatches && state.Next <= state.Through; batch++ {
+		if batch > 0 {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < recentReplayMinYieldRemaining {
+				return nil // Durable yield after prior batch progress; resume next tick.
+			}
+		}
 		span := w.recentReplayBatchSpan(maxRange)
 		to := state.Next + min(span-1, state.Through-state.Next)
 		if w.securityRange != nil {
@@ -172,8 +244,13 @@ func (w *Worker) replayRecentRange(ctx context.Context, scanner *EVMScanner, poo
 			// neither the durable cursor nor height-only same-pass coverage can
 			// prove that an RPC provider did not index a late outgoing log or
 			// reorg onto replacement blocks since the earlier scan.
-			if err := w.securityRange(ctx, replayScanner, pool, chain, state.Next, to); err != nil {
+			if err := w.securityRange(batchCtx, replayScanner, pool, chain, state.Next, to); err != nil {
 				return err
+			}
+			// Avoid redundant wallet.CheckSecurity across subsequent batches in
+			// this same replay pass once the first check succeeded.
+			if !IsPassSecurityChecked(batchCtx) {
+				batchCtx = WithPassSecurityChecked(batchCtx)
 			}
 			w.markSecurityCovered(chain.Chain, state.Next, to)
 		}

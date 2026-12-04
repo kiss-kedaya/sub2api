@@ -90,6 +90,12 @@ const (
 	// worst-case runtime (the scheduled backup context is bounded at 30m) so the
 	// lock cannot expire mid-dump and let a peer start a second backup.
 	backupScheduledLeaderLockTTL = 35 * time.Minute
+
+	// defaultBackupScheduleSyncInterval controls how often each instance polls DB
+	// for cross-instance backup_schedule changes as a fallback when Redis pub/sub
+	// notifications are unavailable or dropped.
+	defaultBackupScheduleSyncInterval = 60 * time.Second
+	backupSyncPublishTimeout          = 750 * time.Millisecond
 )
 
 var (
@@ -437,9 +443,19 @@ type BackupService struct {
 
 	recordsMu sync.Mutex // 保护 records 的 load/save 操作
 
-	cronMu      sync.Mutex
-	cronSched   *cron.Cron
-	cronEntryID cron.EntryID
+	cronMu              sync.Mutex
+	cronSched           *cron.Cron
+	cronEntryID         cron.EntryID
+	activeCronExpr      string
+	lastScheduleRawHash [32]byte
+	hasScheduleRawHash  bool
+
+	syncMu               sync.Mutex
+	invalidationBus      SettingCacheInvalidationBus
+	scheduleSyncInterval time.Duration
+	syncCancel           context.CancelFunc
+	syncWG               sync.WaitGroup
+	syncTriggerCh        chan struct{}
 
 	// lockCache/db elect a single leader for the scheduled backup across
 	// instances; instanceID identifies this process as the lock owner. Injected
@@ -495,6 +511,62 @@ func NewBackupService(
 		ageEncrypt:              age.Encrypt,
 		criticalMaxArchiveBytes: defaultCriticalMaxArchiveBytes,
 		createArchiveFile:       createStagedArchive,
+		scheduleSyncInterval:    defaultBackupScheduleSyncInterval,
+		syncTriggerCh:           make(chan struct{}, 1),
+	}
+}
+
+// SetSettingsInvalidationBus injects an optional cross-instance pub/sub bus so
+// backup schedule and storage updates notify sibling instances immediately
+// instead of waiting for the 60s periodic poller.
+func (s *BackupService) SetSettingsInvalidationBus(bus SettingCacheInvalidationBus) {
+	if s == nil {
+		return
+	}
+	s.syncMu.Lock()
+	s.invalidationBus = bus
+	s.syncMu.Unlock()
+}
+
+func (s *BackupService) getSettingsInvalidationBus() SettingCacheInvalidationBus {
+	if s == nil {
+		return nil
+	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+	return s.invalidationBus
+}
+
+// TriggerScheduleSync nudges the background schedule poller to re-check DB immediately.
+func (s *BackupService) TriggerScheduleSync() {
+	if s == nil {
+		return
+	}
+	s.syncMu.Lock()
+	ch := s.syncTriggerCh
+	s.syncMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (s *BackupService) publishBackupConfigChanged(ctx context.Context) {
+	bus := s.getSettingsInvalidationBus()
+	if bus == nil {
+		return
+	}
+	publishCtx := context.Background()
+	if ctx != nil {
+		publishCtx = context.WithoutCancel(ctx)
+	}
+	publishCtx, cancel := context.WithTimeout(publishCtx, backupSyncPublishTimeout)
+	defer cancel()
+	if err := bus.PublishSettingsChanged(publishCtx); err != nil {
+		logger.LegacyPrintf("service.backup", "[Backup] 广播配置变更通知失败（对端将由周期轮询收敛）: %v", err)
 	}
 }
 
@@ -799,27 +871,107 @@ func (s *BackupService) Start() {
 	if s.nonDefaultBackup() {
 		s.sweepStaleBackupFiles(time.Now())
 	}
-	s.cronSched = cron.New()
-	s.cronSched.Start()
+	s.cronMu.Lock()
+	if s.cronSched == nil {
+		s.cronSched = cron.New()
+		s.cronSched.Start()
+	}
+	s.cronMu.Unlock()
 
 	// 清理重启后孤立的 running 记录
 	s.recoverStaleRecords()
 
-	// 加载已有的定时配置
+	// 加载已有的定时配置（失败时不阻断后台轮询，以便 DB 恢复后自动收敛）
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	schedule, err := s.GetSchedule(ctx)
+	schedule, err := s.syncScheduleFromDB(ctx)
+	cancel()
 	if err != nil {
 		logger.LegacyPrintf("service.backup", "[Backup] 加载定时备份配置失败: %v", err)
-		return
-	}
-	if !s.nonDefaultBackup() && (schedule.CriticalOnly || len(schedule.AgeRecipients) > 0) {
+	} else if schedule != nil && !s.nonDefaultBackup() && (schedule.CriticalOnly || len(schedule.AgeRecipients) > 0) {
 		s.sweepStaleBackupFiles(time.Now())
 	}
-	if schedule.Enabled && schedule.CronExpr != "" {
-		if err := s.applyCronSchedule(schedule); err != nil {
-			logger.LegacyPrintf("service.backup", "[Backup] 应用定时备份配置失败: %v", err)
+
+	s.startScheduleSyncLoop()
+}
+
+func (s *BackupService) startScheduleSyncLoop() {
+	if s == nil || s.settingRepo == nil {
+		return
+	}
+	s.syncMu.Lock()
+	if s.syncCancel != nil || s.shuttingDown.Load() {
+		s.syncMu.Unlock()
+		return
+	}
+	if s.syncTriggerCh == nil {
+		s.syncTriggerCh = make(chan struct{}, 1)
+	}
+	interval := s.scheduleSyncInterval
+	if interval <= 0 {
+		interval = defaultBackupScheduleSyncInterval
+	}
+	syncCtx, syncCancel := context.WithCancel(context.Background())
+	s.syncCancel = syncCancel
+	triggerCh := s.syncTriggerCh
+	bus := s.invalidationBus
+	s.syncWG.Add(1)
+	s.syncMu.Unlock()
+
+	go func() {
+		defer s.syncWG.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-syncCtx.Done():
+				return
+			case <-ticker.C:
+			case <-triggerCh:
+			}
+			pollCtx, pollCancel := context.WithTimeout(syncCtx, 10*time.Second)
+			if _, err := s.syncScheduleFromDB(pollCtx); err != nil && syncCtx.Err() == nil {
+				logger.LegacyPrintf("service.backup", "[Backup] 周期同步定时备份配置失败: %v", err)
+			}
+			pollCancel()
 		}
+	}()
+
+	if bus != nil {
+		s.syncMu.Lock()
+		if syncCtx.Err() != nil {
+			s.syncMu.Unlock()
+			return
+		}
+		s.syncWG.Add(1)
+		s.syncMu.Unlock()
+		go func() {
+			defer s.syncWG.Done()
+			backoff := settingsInvalidationRetryMin
+			for {
+				err := bus.SubscribeSettingsChanged(syncCtx, func() {
+					s.TriggerScheduleSync()
+				})
+				if syncCtx.Err() != nil {
+					return
+				}
+				if err != nil {
+					logger.LegacyPrintf("service.backup", "[Backup] 配置变更订阅中断，稍后重试: %v", err)
+				}
+				timer := time.NewTimer(backoff)
+				select {
+				case <-syncCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				if backoff < settingsInvalidationRetryMax {
+					backoff *= 2
+					if backoff > settingsInvalidationRetryMax {
+						backoff = settingsInvalidationRetryMax
+					}
+				}
+			}
+		}()
 	}
 }
 
@@ -934,6 +1086,15 @@ func (s *BackupService) cleanupStaleBackupObjects(record *BackupRecord) error {
 func (s *BackupService) Stop() {
 	s.shuttingDown.Store(true)
 
+	s.syncMu.Lock()
+	syncCancel := s.syncCancel
+	s.syncCancel = nil
+	s.syncMu.Unlock()
+	if syncCancel != nil {
+		syncCancel()
+	}
+	s.syncWG.Wait()
+
 	s.cronMu.Lock()
 	if s.cronSched != nil {
 		s.cronSched.Stop()
@@ -1034,6 +1195,7 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	s.store = nil
 	s.s3Cfg = nil
 	s.storeMu.Unlock()
+	s.publishBackupConfigChanged(ctx)
 
 	cfg.SecretAccessKey = ""
 	return &cfg, nil
@@ -1184,6 +1346,7 @@ func (s *BackupService) UpdateGitHubConfig(ctx context.Context, cfg BackupGitHub
 	s.githubStore = nil
 	s.githubCfg = nil
 	s.githubStoreMu.Unlock()
+	s.publishBackupConfigChanged(ctx)
 
 	cfg.Token = ""
 	cfg.TokenConfigured = tokenConfigured
@@ -1235,14 +1398,7 @@ func (s *BackupService) TestGitHubConnection(ctx context.Context, cfg BackupGitH
 
 // ─── 定时备份管理 ───
 
-func (s *BackupService) GetSchedule(ctx context.Context) (*BackupScheduleConfig, error) {
-	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupSchedule)
-	if err != nil {
-		if errors.Is(err, ErrSettingNotFound) {
-			return &BackupScheduleConfig{}, nil
-		}
-		return nil, err
-	}
+func parseBackupScheduleRaw(raw string) (*BackupScheduleConfig, error) {
 	if raw == "" {
 		return &BackupScheduleConfig{}, nil
 	}
@@ -1258,7 +1414,78 @@ func (s *BackupService) GetSchedule(ctx context.Context) (*BackupScheduleConfig,
 	return &cfg, nil
 }
 
+func (s *BackupService) GetSchedule(ctx context.Context) (*BackupScheduleConfig, error) {
+	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupSchedule)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return &BackupScheduleConfig{}, nil
+		}
+		return nil, err
+	}
+	return parseBackupScheduleRaw(raw)
+}
+
+// syncScheduleFromDB compares the raw DB schedule JSON hash against the last
+// applied snapshot and hot-reloads or removes the local cron entry when DB
+// settings changed on another replica.
+func (s *BackupService) syncScheduleFromDB(ctx context.Context) (*BackupScheduleConfig, error) {
+	if s == nil || s.settingRepo == nil {
+		return nil, nil
+	}
+	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupSchedule)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			raw = ""
+		} else {
+			return nil, err
+		}
+	}
+	hash := sha256.Sum256([]byte(raw))
+	s.cronMu.Lock()
+	unchanged := s.hasScheduleRawHash && s.lastScheduleRawHash == hash
+	s.cronMu.Unlock()
+	if unchanged {
+		return nil, nil
+	}
+
+	schedule, err := parseBackupScheduleRaw(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	cronExpr := strings.TrimSpace(schedule.CronExpr)
+	if schedule.Enabled && cronExpr != "" {
+		s.cronMu.Lock()
+		needsApply := s.cronSched != nil && (s.cronEntryID == 0 || s.activeCronExpr != cronExpr)
+		s.cronMu.Unlock()
+		if needsApply {
+			if err := s.applyCronSchedule(schedule); err != nil {
+				return schedule, err
+			}
+		}
+	} else {
+		s.removeCronSchedule()
+	}
+
+	s.recordScheduleRawHash(hash)
+	return schedule, nil
+}
+
+func (s *BackupService) recordScheduleRawHash(hash [32]byte) {
+	s.cronMu.Lock()
+	s.lastScheduleRawHash = hash
+	s.hasScheduleRawHash = true
+	s.cronMu.Unlock()
+}
+
+func (s *BackupService) currentActiveCronExpr() string {
+	s.cronMu.Lock()
+	defer s.cronMu.Unlock()
+	return s.activeCronExpr
+}
+
 func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleConfig) (*BackupScheduleConfig, error) {
+	cfg.CronExpr = strings.TrimSpace(cfg.CronExpr)
 	if cfg.Enabled && cfg.CronExpr == "" {
 		return nil, infraerrors.BadRequest("INVALID_CRON", "cron expression is required when schedule is enabled")
 	}
@@ -1327,6 +1554,8 @@ func (s *BackupService) UpdateSchedule(ctx context.Context, cfg BackupScheduleCo
 	} else {
 		s.removeCronSchedule()
 	}
+	s.recordScheduleRawHash(sha256.Sum256(data))
+	s.publishBackupConfigChanged(ctx)
 
 	return &cfg, nil
 }
@@ -1335,6 +1564,7 @@ func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
 	if BackgroundJobsDisabled() {
 		return nil
 	}
+	cronExpr := strings.TrimSpace(cfg.CronExpr)
 	s.cronMu.Lock()
 	defer s.cronMu.Unlock()
 
@@ -1346,21 +1576,23 @@ func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
 	if s.cronEntryID != 0 {
 		s.cronSched.Remove(s.cronEntryID)
 		s.cronEntryID = 0
+		s.activeCronExpr = ""
 	}
 
-	entryID, err := s.cronSched.AddFunc(cfg.CronExpr, func() {
+	entryID, err := s.cronSched.AddFunc(cronExpr, func() {
 		s.runScheduledBackup()
 	})
 	if err != nil {
 		return infraerrors.BadRequest("INVALID_CRON", fmt.Sprintf("failed to schedule: %v", err))
 	}
 	s.cronEntryID = entryID
+	s.activeCronExpr = cronExpr
 	provider := cfg.StorageProvider
 	if provider == "" {
 		provider = BackupStorageProviderS3
 	}
 	logger.LegacyPrintf("service.backup", "[Backup] 定时备份已启用: %s (存储: %s, 仅关键表: %v, 加密: %v, 不自动清理: %v, 限速MB/s: %d)",
-		cfg.CronExpr,
+		cronExpr,
 		provider,
 		cfg.CriticalOnly || s.ServerCriticalModeForced(),
 		s.AgeEncryptionEnabledForSchedule(cfg),
@@ -1373,6 +1605,7 @@ func (s *BackupService) applyCronSchedule(cfg *BackupScheduleConfig) error {
 func (s *BackupService) removeCronSchedule() {
 	s.cronMu.Lock()
 	defer s.cronMu.Unlock()
+	s.activeCronExpr = ""
 	if s.cronSched != nil && s.cronEntryID != 0 {
 		s.cronSched.Remove(s.cronEntryID)
 		s.cronEntryID = 0
@@ -1402,6 +1635,19 @@ func (s *BackupService) runScheduledBackup() {
 	schedule, err := s.GetSchedule(ctx)
 	if err != nil {
 		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: 读取定时备份配置失败: %v", err)
+		return
+	}
+	if schedule == nil || !schedule.Enabled || strings.TrimSpace(schedule.CronExpr) == "" {
+		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: 定时备份已停用或未配置 cron 表达式")
+		s.removeCronSchedule()
+		return
+	}
+	dbCronExpr := strings.TrimSpace(schedule.CronExpr)
+	if activeCronExpr := s.currentActiveCronExpr(); activeCronExpr != "" && dbCronExpr != activeCronExpr {
+		logger.LegacyPrintf("service.backup", "[Backup] 定时备份跳过: cron 表达式已变更 (%s -> %s)，热重载本地调度", activeCronExpr, dbCronExpr)
+		if applyErr := s.applyCronSchedule(schedule); applyErr != nil {
+			logger.LegacyPrintf("service.backup", "[Backup] 热重载定时备份配置失败: %v", applyErr)
+		}
 		return
 	}
 	expireDays := 14 // 默认14天过期
@@ -2798,14 +3044,20 @@ func newObjectStoreSafeHTTPClient() *http.Client {
 	return client
 }
 
-func (s *BackupService) getOrCreateStore(ctx context.Context, cfg *BackupS3Config) (BackupObjectStore, error) {
-	s.storeMu.Lock()
-	defer s.storeMu.Unlock()
-
-	if s.store != nil && s.s3Cfg != nil {
-		return s.store, nil
+func s3ConfigsMatch(a, b *BackupS3Config) bool {
+	if a == nil || b == nil {
+		return false
 	}
+	return strings.TrimRight(strings.TrimSpace(a.Endpoint), "/") == strings.TrimRight(strings.TrimSpace(b.Endpoint), "/") &&
+		strings.TrimSpace(a.Region) == strings.TrimSpace(b.Region) &&
+		strings.TrimSpace(a.Bucket) == strings.TrimSpace(b.Bucket) &&
+		strings.TrimSpace(a.AccessKeyID) == strings.TrimSpace(b.AccessKeyID) &&
+		strings.TrimSpace(a.SecretAccessKey) == strings.TrimSpace(b.SecretAccessKey) &&
+		strings.TrimSpace(a.Prefix) == strings.TrimSpace(b.Prefix) &&
+		a.ForcePathStyle == b.ForcePathStyle
+}
 
+func (s *BackupService) getOrCreateStore(ctx context.Context, cfg *BackupS3Config) (BackupObjectStore, error) {
 	if cfg == nil {
 		return nil, ErrBackupS3NotConfigured
 	}
@@ -2819,6 +3071,13 @@ func (s *BackupService) getOrCreateStore(ctx context.Context, cfg *BackupS3Confi
 		validated.Endpoint = normalized
 	} else {
 		validated.Endpoint = ""
+	}
+
+	s.storeMu.Lock()
+	defer s.storeMu.Unlock()
+
+	if s.store != nil && s.s3Cfg != nil && s3ConfigsMatch(s.s3Cfg, &validated) {
+		return s.store, nil
 	}
 
 	storeCtx := ctx

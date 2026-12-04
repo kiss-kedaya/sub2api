@@ -134,3 +134,118 @@ func TestEndpointCooldownByCategory(t *testing.T) {
 		t.Fatalf("request-specific rejection must not cool the node down, got %v", got)
 	}
 }
+
+func TestEligibleDoesNotReleaseAllHardCoolingEndpoints(t *testing.T) {
+	tracker := newEndpointHealthTracker()
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+
+	eps := []string{"https://a.example", "https://b.example", "https://c.example"}
+	// a & c get 5m auth cooldown; b gets 15m quota cooldown.
+	tracker.fail(eps[0], &Failure{Kind: "http", HTTPStatus: 403})
+	tracker.fail(eps[1], &Failure{Kind: "http", HTTPStatus: 429, Quota: true})
+	now = now.Add(time.Second) // make eps[0] strictly earliest-expiring
+	tracker.fail(eps[2], &Failure{Kind: "http", HTTPStatus: 403})
+
+	// Within the 2-minute probe window: must return empty instead of releasing all 3.
+	now = now.Add(30 * time.Second)
+	if got := tracker.eligible(eps); len(got) != 0 {
+		t.Fatalf("expected no eligible endpoints within hard-cooldown probe window, got %v", got)
+	}
+
+	// After hardCooldownProbeInterval (2m): allow at most 1 earliest-expiring endpoint.
+	now = now.Add(hardCooldownProbeInterval)
+	got := tracker.eligible(eps)
+	if len(got) != 1 || got[0] != eps[0] {
+		t.Fatalf("expected single earliest-expiring probe [%s], got %v", eps[0], got)
+	}
+
+	// Immediately after issuing the 1 probe: must return empty again for another 2m.
+	now = now.Add(time.Second)
+	if got2 := tracker.eligible(eps); len(got2) != 0 {
+		t.Fatalf("second probe within window must be suppressed, got %v", got2)
+	}
+}
+
+func TestEligiblePrefersTransientOverHardCoolingEndpoints(t *testing.T) {
+	tracker := newEndpointHealthTracker()
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+
+	eps := []string{"https://auth-dead.example", "https://blip.example"}
+	tracker.fail(eps[0], &Failure{Kind: "http", HTTPStatus: 403})
+	tracker.fail(eps[1], &Failure{Kind: "http", HTTPStatus: 503})
+
+	got := tracker.eligible(eps)
+	if len(got) != 1 || got[0] != eps[1] {
+		t.Fatalf("expected only transient-cooling endpoint [%s], got %v", eps[1], got)
+	}
+}
+
+func TestPoolHardCooldownSuppressesHTTPStormAndProbesSingleEndpointAfterInterval(t *testing.T) {
+	shrinkRetryDelays(t)
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return now }
+	t.Cleanup(func() { nowFunc = time.Now })
+
+	var hitsA, hitsB atomic.Int32
+	var recoverA atomic.Bool
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsA.Add(1)
+		if recoverA.Load() {
+			jsonRPCSuccess(w)
+			return
+		}
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}))
+	defer srvA.Close()
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitsB.Add(1)
+		http.Error(w, "daily quota exhausted", http.StatusTooManyRequests)
+	}))
+	defer srvB.Close()
+
+	pool := NewPoolWithHTTPClient(srvA.URL+","+srvB.URL, srvA.Client())
+
+	// 1. First call tries both endpoints and places both into hard cooldown.
+	_, err := pool.Call(context.Background(), "eth_blockNumber", nil)
+	if err == nil {
+		t.Fatal("expected initial failure")
+	}
+	if hitsA.Load() != 1 || hitsB.Load() != 1 {
+		t.Fatalf("initial call hits = (%d, %d), want (1, 1)", hitsA.Load(), hitsB.Load())
+	}
+
+	// 2. Subsequent calls (Call, MaxBlockNumber, MaxBlockTagHeight, robustGasPrice)
+	// within 2m make ZERO HTTP requests and fail closed cleanly.
+	now = now.Add(10 * time.Second)
+	for i := 0; i < 5; i++ {
+		if _, err := pool.Call(context.Background(), "eth_blockNumber", nil); err == nil {
+			t.Fatal("expected cooldown failure")
+		}
+	}
+	if _, err := pool.MaxBlockNumber(context.Background()); err == nil {
+		t.Fatal("MaxBlockNumber must fail when all endpoints are hard-cooling")
+	}
+	if _, _, err := pool.MaxBlockTagHeight(context.Background(), "finalized"); err == nil {
+		t.Fatal("MaxBlockTagHeight must fail when all endpoints are hard-cooling")
+	}
+	if _, err := pool.robustGasPrice(context.Background()); err == nil {
+		t.Fatal("robustGasPrice must fail when all endpoints are hard-cooling")
+	}
+	if hitsA.Load() != 1 || hitsB.Load() != 1 {
+		t.Fatalf("hard cooldown must suppress HTTP storm; hits=(%d,%d), want (1,1)", hitsA.Load(), hitsB.Load())
+	}
+
+	// 3. After hardCooldownProbeInterval (2m), exactly 1 probe hits earliest-expiring srvA (5m vs 15m).
+	now = now.Add(hardCooldownProbeInterval)
+	recoverA.Store(true)
+	if _, err := pool.Call(context.Background(), "eth_blockNumber", nil); err != nil {
+		t.Fatalf("expected recovery probe on srvA to succeed, got %v", err)
+	}
+	if hitsA.Load() != 2 || hitsB.Load() != 1 {
+		t.Fatalf("expected single probe on earliest-expiring srvA only; hits=(%d,%d)", hitsA.Load(), hitsB.Load())
+	}
+}

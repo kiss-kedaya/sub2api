@@ -50,7 +50,7 @@ func (m *Manager) AuthorizedTokenTransfer(ctx context.Context, chain string, cha
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	state, found, err := m.loadSecurity(ctx, tx, "FOR SHARE")
+	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
 	if err != nil {
 		return false, err
 	}
@@ -104,7 +104,7 @@ func (m *Manager) SecurityWatchEVMAddresses(ctx context.Context) ([]string, erro
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	state, found, err := m.loadSecurity(ctx, tx, "FOR SHARE")
+	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
 	if err != nil {
 		return nil, err
 	}
