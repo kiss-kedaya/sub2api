@@ -21,6 +21,8 @@ type PlazaOfficialPricing struct {
 	CacheWrite1hPrice  *float64 // 1h 缓存写入，仅计费会区分 5m/1h 时给出
 	CacheWrite12hPrice *float64 // OpenAI 12h 缓存写入，未配置时为空（沿用通用写入价）
 	CacheReadPrice     *float64
+	// PerRequestPrice 非 token 模型的同单位官方参考价（如 DeepSeek 工具端点官方单价）。
+	PerRequestPrice *float64
 	// Intervals 长上下文阶梯（多档时给出）。目录价不受分组开关影响；
 	// 配置价（分组价卡/渠道改价）取计费阶梯表，与实付逐档对应。
 	Intervals []PricingInterval
@@ -228,6 +230,9 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 				} else if m.Platform != pg.Platform {
 					continue
 				}
+				if m.Platform == PlatformDeepseek && IsDeepSeekToolAlias(m.Name) {
+					continue
+				}
 				key := modelKey{platform: m.Platform, name: m.Name}
 				if at, seen := idx[key]; seen {
 					// 先见者胜；仅当已存条目无定价而新条目有定价时升级。
@@ -276,6 +281,10 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			sched := s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			if isDeepSeekTool {
+				pg.Models[j].OfficialPricing = deepSeekToolOfficialPricing(pg.Models[j].Name)
+			} else if pg.Models[j].Pricing != nil && isNonTokenBillingMode(pg.Models[j].Pricing.BillingMode) {
+				// Non-token models (per_request / image / video) must not display
+				// per-million-token catalog prices in the official reference column.
 				pg.Models[j].OfficialPricing = nil
 			} else {
 				official := s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
@@ -293,6 +302,17 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func deepSeekToolOfficialPricing(modelName string) *PlazaOfficialPricing {
+	unitPrice, ok := DeepSeekToolOfficialUnitPrice(modelName)
+	if !ok {
+		return nil
+	}
+	p := unitPrice
+	return &PlazaOfficialPricing{
+		PerRequestPrice: &p,
+	}
 }
 
 // resolvePlazaMetadata resolves descriptive metadata through the shared

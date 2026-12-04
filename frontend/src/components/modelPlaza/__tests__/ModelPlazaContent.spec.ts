@@ -74,4 +74,79 @@ describe('ModelPlazaContent', () => {
 
     expect(wrapper.find('.plaza-description').exists()).toBe(false)
   })
+
+  it('matches DeepSeek tool rows by endpoint path, short alias, and localized title in search', async () => {
+    const wrapper = mount(ModelPlazaContent, {
+      props: {
+        loading: false,
+        response: {
+          description: '',
+          groups: [
+            {
+              id: 99,
+              name: 'DeepSeek',
+              description: '',
+              platform: 'deepseek',
+              subscription_type: 'standard',
+              rate_multiplier: 0.3,
+              peak_rate_enabled: false,
+              peak_start: '',
+              peak_end: '',
+              peak_rate_multiplier: 1,
+              is_exclusive: false,
+              image_rate_independent: false,
+              image_rate_multiplier: 1,
+              long_context_pricing_enabled: false,
+              models: [
+                {
+                  name: 'deepseek-tools-tts',
+                  platform: 'deepseek',
+                  pricing: {
+                    billing_mode: 'per_request',
+                    input_price: null,
+                    output_price: null,
+                    cache_write_price: null,
+                    cache_read_price: null,
+                    image_input_price: null,
+                    image_output_price: null,
+                    per_request_price: 300,
+                    intervals: [],
+                  },
+                  official_pricing: {
+                    input_price: null,
+                    output_price: null,
+                    cache_write_price: null,
+                    cache_read_price: null,
+                    per_request_price: 300,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      global: {
+        stubs: {
+          UserPageHeader: true,
+          Icon: true,
+          PlazaFilterBar: {
+            props: ['search'],
+            emits: ['update:search'],
+            template: '<input data-testid="search" :value="search" @input="$emit(\'update:search\', $event.target.value)" />',
+          },
+          PlazaGroupSection: {
+            props: ['group'],
+            template: '<div data-testid="group">{{ group.models.map(m => m.name).join(",") }}</div>',
+          },
+        },
+      },
+    })
+
+    for (const q of ['/v1/tools/tts', 'deepseek-tts', '语音合成', 'Speech TTS']) {
+      await wrapper.find('[data-testid="search"]').setValue(q)
+      expect(wrapper.find('[data-testid="group"]').text()).toBe('deepseek-tools-tts')
+    }
+    await wrapper.find('[data-testid="search"]').setValue('nonexistent-xyz')
+    expect(wrapper.find('[data-testid="group"]').exists()).toBe(false)
+  })
 })

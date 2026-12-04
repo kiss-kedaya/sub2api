@@ -135,11 +135,25 @@
               <template v-for="row in pageRows" :key="row.key">
                 <tr class="border-t border-default align-top">
                   <td class="px-5 py-3">
-                    <p class="font-medium text-highlighted">{{ row.name }}</p>
-                    <p class="mt-0.5 text-xs text-muted">
-                      {{ row.platform }} · {{ row.offers.length }} {{ text('个分组', 'groups') }}
-                      <span v-if="row.multiTier" class="badge badge-gray ml-1">{{ text('多档', 'Tiered') }}</span>
-                    </p>
+                    <template v-if="getDeepSeekToolSpec(row.name)">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="inline-flex items-center rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-sky-700 ring-1 ring-inset ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25">
+                          {{ getDeepSeekToolSpec(row.name)!.method }}
+                        </span>
+                        <span class="font-mono text-sm font-medium text-highlighted">{{ getDeepSeekToolSpec(row.name)!.path }}</span>
+                        <span class="badge badge-gray">{{ text(getDeepSeekToolSpec(row.name)!.titleZh, getDeepSeekToolSpec(row.name)!.titleEn) }}</span>
+                      </div>
+                      <p class="mt-0.5 text-xs text-muted">
+                        <code class="font-mono text-[11px]">{{ row.name }}</code> · {{ row.platform }} · {{ row.offers.length }} {{ text('个分组', 'groups') }}
+                      </p>
+                    </template>
+                    <template v-else>
+                      <p class="font-medium text-highlighted">{{ row.name }}</p>
+                      <p class="mt-0.5 text-xs text-muted">
+                        {{ row.platform }} · {{ row.offers.length }} {{ text('个分组', 'groups') }}
+                        <span v-if="row.multiTier" class="badge badge-gray ml-1">{{ text('多档', 'Tiered') }}</span>
+                      </p>
+                    </template>
                   </td>
                   <td class="px-4 py-3">
                     <template v-if="row.cheapest">

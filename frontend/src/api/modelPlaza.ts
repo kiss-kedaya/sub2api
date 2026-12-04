@@ -18,6 +18,8 @@ export interface PlazaOfficialPricing {
   /** OpenAI 12h 缓存写入（管理员配置或 GPT-5.6/GPT-6 目录兜底），未配置时缺失。 */
   cache_write_12h_price?: number | null
   cache_read_price: number | null
+  /** 非 token 模型的同单位官方参考价（如 DeepSeek 工具端点官方单价）。 */
+  per_request_price?: number | null
   /** 官方长上下文阶梯（多档模型才有），不受分组开关影响。 */
   intervals?: UserPricingInterval[]
   /** true 表示起步价来自该分组的自定义价卡，而不是官方目录价。 */

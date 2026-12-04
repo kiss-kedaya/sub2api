@@ -1,5 +1,5 @@
 import { BILLING_MODE_IMAGE, BILLING_MODE_TOKEN, BILLING_MODE_VIDEO } from '@/constants/channel'
-import { isDeepSeekToolModel } from '@/utils/deepseekTools'
+import { isDeepSeekToolModel, matchesDeepSeekToolQuery } from '@/utils/deepseekTools'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
 
 export interface ModelOffer {
@@ -207,7 +207,7 @@ export function filterComparisons(models: ModelComparison[], filters: Comparison
     if (filters.billingMode && !model.offers.some(offer => offer.billingMode === filters.billingMode)) return false
     if (query) {
       const haystack = `${model.name} ${model.platform}`.toLowerCase()
-      if (!haystack.includes(query)) return false
+      if (!haystack.includes(query) && !matchesDeepSeekToolQuery(model.name, query)) return false
     }
     return true
   })
