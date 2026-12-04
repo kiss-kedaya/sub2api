@@ -1213,12 +1213,14 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
+	var requestedMaxOutputTokens int
 	hasFinalOutput := false
 	if req.Stream {
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
 				estimatedInputTokens = estimateRequestInputTokens(body)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -1325,7 +1327,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		if balanceAborted {
 			event = "gemini_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithEstimate(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+		applyIncompleteGeminiUsageWithCap(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
 	}
 
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
@@ -1869,6 +1871,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
+	var requestedMaxOutputTokens int
 	hasFinalOutput := false
 	var groundingQueries geminiGroundingQueries
 	var observeGrounding func([]byte)
@@ -1882,6 +1885,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
 				estimatedInputTokens = estimateRequestInputTokens(body)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -1995,7 +1999,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		if balanceAborted {
 			event = "gemini_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithEstimate(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+		applyIncompleteGeminiUsageWithCap(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
 	}
 
 	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)

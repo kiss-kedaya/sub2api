@@ -107,15 +107,18 @@ func newProducedProgress(text string) *anthropicStreamProgress {
 }
 
 func fillIncompleteAnthropicUsage(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte) (filledOutput, filledInput int) {
-	return fillIncompleteAnthropicUsageWithEstimate(usage, progress, requestBody, 0, false)
+	filledOutput, _, _, filledInput = fillIncompleteAnthropicUsageWithCap(usage, progress, requestBody, 0, false, 0)
+	return filledOutput, filledInput
 }
 
 func estimateIncompleteAnthropicUsage(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte, clientDisconnect bool) (outputTokens, inputTokens int) {
-	return estimateIncompleteAnthropicUsageWithEstimate(usage, progress, requestBody, 0, false, clientDisconnect)
+	outputTokens, _, _, inputTokens = estimateIncompleteAnthropicUsageWithCap(usage, progress, requestBody, 0, false, 0, clientDisconnect)
+	return outputTokens, inputTokens
 }
 
 func applyIncompleteAnthropicStreamUsage(account *Account, result *streamingResult, requestBody []byte, model, requestID string, streamErr error) (outputTokens, inputTokens int) {
-	return applyIncompleteAnthropicStreamUsageWithEstimate(account, result, requestBody, 0, false, model, requestID, streamErr)
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), resolveModelMaxOutputTokens(nil, account, model))
+	return applyIncompleteAnthropicStreamUsageWithCap(account, result, requestBody, 0, false, outputCap, model, requestID, streamErr)
 }
 
 func TestFillIncompleteAnthropicUsage(t *testing.T) {

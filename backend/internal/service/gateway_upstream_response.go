@@ -1049,9 +1049,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	// 这样 Anthropic SDK / Claude Code 等客户端能按标准 error 类型解析，UI 能显示具体错误文案，
 	// 服务端 ExtractUpstreamErrorMessage 也能从透传的 body 中提取 message。
 	errorEventSent := false
-	sendErrorEvent := func(reason, message string) {
+	sendErrorEvent := func(reason, message string) bool {
 		if errorEventSent {
-			return
+			return false
 		}
 		errorEventSent = true
 		if message == "" {
@@ -1068,18 +1068,22 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			// json.Marshal 不可能在已知 string-only 输入上失败，保守 fallback
 			body = []byte(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":%q}}`, reason, message))
 		}
-		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", body)
+		if _, werr := fmt.Fprintf(w, "event: error\ndata: %s\n\n", body); werr != nil {
+			return false
+		}
 		flusher.Flush()
 		if !clientOutputCommitted {
 			clientOutputCommitted = true
 			TriggerRequestBodyRelease(ctx, c, account)
 		}
+		return true
 	}
 
 	needModelReplace := originalModel != mappedModel
 	clientDisconnected := false // 客户端断开标志；断开后立即关闭上游，不再排空
 	sawTerminalEvent := false
 	progress := &anthropicStreamProgress{}
+	runawayOutputLimit := resolveRunawayStreamOutputLimit(resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
 	clientWatch := newAnthropicClientWatch(ctx, c, resp.Body)
 	defer clientWatch.stop()
 	defer func() {
@@ -1359,6 +1363,35 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true, nonBillableUpstreamError: true}, nil
 					}
 					return nil, err
+				}
+				if runawayOutputLimit > 0 && !sawTerminalEvent && progress.bpeApproxTokens() > runawayOutputLimit {
+					_ = resp.Body.Close()
+					logger.LegacyPrintf("service.gateway", "[Anthropic] Aborting runaway upstream stream: account=%d model=%s bpe_approx_tokens=%d limit=%d", accountID, originalModel, progress.bpeApproxTokens(), runawayOutputLimit)
+					setOpsUpstreamError(c, http.StatusBadGateway, anthropicRunawayStreamErrorMessage, "")
+					MarkOpsStreamFailure(c, "upstream_stream_runaway", "", anthropicRunawayStreamErrorMessage, http.StatusBadGateway)
+					wroteErr := false
+					if !clientDisconnected {
+						wroteErr = sendErrorEvent("upstream_error", anthropicRunawayStreamErrorMessage)
+						if !wroteErr {
+							markClientGone("runaway error event write failed")
+						}
+					}
+					if clientDisconnected {
+						MarkResponseCommitted(c)
+					}
+					res := &streamingResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         clientDisconnected,
+						nonBillableUpstreamError: true,
+					}
+					streamErr := &AnthropicPassthroughStreamError{
+						StatusCode:      http.StatusBadGateway,
+						ErrorType:       "upstream_error",
+						Message:         anthropicRunawayStreamErrorMessage,
+						ResponseWritten: wroteErr || clientDisconnected,
+					}
+					return res, streamErr
 				}
 
 				for _, block := range outputBlocks {

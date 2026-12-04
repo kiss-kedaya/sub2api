@@ -58,6 +58,20 @@ func (m *anthropicOutputMeter) tokens() int {
 	return m.runes
 }
 
+// bpeApproxTokens returns a smooth, cliff-free BPE token approximation (~4 ASCII
+// chars per token, ~1 token per non-ASCII rune) used exclusively for runaway-stream
+// abort detection so mixed ASCII/CJK output near 80% ASCII never hits a 4x jump.
+func (m *anthropicOutputMeter) bpeApproxTokens() int {
+	if m == nil || m.runes <= 0 {
+		return 0
+	}
+	nonASCII := m.runes - m.ascii
+	if nonASCII < 0 {
+		nonASCII = 0
+	}
+	return (m.ascii+3)/4 + nonASCII
+}
+
 // anthropicStreamProgress is what a stream handler learned about the upstream
 // answer: how much it produced, and whether a message_delta ever reported the
 // cumulative output (message_start only carries a provisional count).
@@ -74,6 +88,13 @@ func (p *anthropicStreamProgress) producedTokens() int {
 		return 0
 	}
 	return p.text.tokens() + p.thinking.tokens() + p.tool.tokens()
+}
+
+func (p *anthropicStreamProgress) bpeApproxTokens() int {
+	if p == nil {
+		return 0
+	}
+	return p.text.bpeApproxTokens() + p.thinking.bpeApproxTokens() + p.tool.bpeApproxTokens()
 }
 
 // observeData reads one SSE data payload (native, passthrough and Bedrock) and
@@ -117,7 +138,7 @@ func (p *anthropicStreamProgress) observeData(data string) int {
 			return len(partial)
 		}
 	case "message_delta":
-		if v := parsed.Get("usage.output_tokens"); v.Exists() && v.Type != gjson.Null {
+		if v := parsed.Get("usage.output_tokens"); v.Type == gjson.Number {
 			p.outputReported = true
 		}
 	}
@@ -159,20 +180,34 @@ func (p *anthropicStreamProgress) observeEvent(event *apicompat.AnthropicStreamE
 	}
 }
 
-// fillIncompleteAnthropicUsageWithEstimate applies the estimates field by field and
+const (
+	anthropicRunawayStreamErrorMessage = "Upstream stream exceeded maximum output limit"
+	anthropicRunawayStreamErrorPayload = `{"type":"error","error":{"type":"upstream_error","message":"Upstream stream exceeded maximum output limit"}}`
+)
+
+// fillIncompleteAnthropicUsageWithCap applies the estimates field by field and
 // returns what it filled in (0 when untouched). Output is raised to the produced content
-// only when no message_delta reported the cumulative output, and never lowered.
-// Input is estimated from the request (or a precomputed token estimate) only when the
-// upstream reported no input side at all; InputTokens then holds the normal-priced share
-// and CacheReadInputTokens the cache-priced share.
-func fillIncompleteAnthropicUsageWithEstimate(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool) (filledOutput, filledInput int) {
+// only when no message_delta reported the cumulative output, bounded by outputCap
+// (falling back to the request's max_tokens or defaultIncompleteOutputTokensCap), and
+// never lowered. Input is estimated from the request (or a precomputed token estimate)
+// only when the upstream reported no input side at all; InputTokens then holds the
+// normal-priced share and CacheReadInputTokens the cache-priced share.
+func fillIncompleteAnthropicUsageWithCap(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
 	if progress != nil && !progress.outputReported && usage.ImageOutputTokens == 0 {
-		if produced := progress.producedTokens(); produced > usage.OutputTokens {
-			usage.OutputTokens = produced
-			filledOutput = produced
+		rawOutput = progress.producedTokens()
+		if rawOutput > 0 {
+			effectiveCap = outputCap
+			if effectiveCap <= 0 {
+				effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
+			}
+			clamped, _ := clampIncompleteOutputTokens(rawOutput, effectiveCap)
+			if clamped > usage.OutputTokens {
+				usage.OutputTokens = clamped
+				filledOutput = clamped
+			}
 		}
 	}
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {
@@ -188,20 +223,20 @@ func fillIncompleteAnthropicUsageWithEstimate(usage *ClaudeUsage, progress *anth
 			filledInput = split.Total
 		}
 	}
-	return filledOutput, filledInput
+	return filledOutput, rawOutput, effectiveCap, filledInput
 }
 
-// estimateIncompleteAnthropicUsageWithEstimate gates fillIncompleteAnthropicUsageWithEstimate:
+// estimateIncompleteAnthropicUsageWithCap gates fillIncompleteAnthropicUsageWithCap:
 // input is billed once the request was dispatched and the client then left, or whenever
 // output was produced. An upstream break that produced nothing stays free.
-func estimateIncompleteAnthropicUsageWithEstimate(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, clientDisconnect bool) (outputTokens, inputTokens int) {
+func estimateIncompleteAnthropicUsageWithCap(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, clientDisconnect bool) (outputTokens, rawOutput, effectiveCap, inputTokens int) {
 	if usage == nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
 	if !clientDisconnect && progress.producedTokens() <= 0 {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
-	return fillIncompleteAnthropicUsageWithEstimate(usage, progress, requestBody, precomputedInputTokens, hasPrecomputed)
+	return fillIncompleteAnthropicUsageWithCap(usage, progress, requestBody, precomputedInputTokens, hasPrecomputed, outputCap)
 }
 
 // anthropicEstimateSkippedForError lists the failures that keep their own
@@ -218,11 +253,11 @@ func anthropicEstimateSkippedForError(err error) bool {
 	return errors.As(err, &failoverErr) || errors.As(err, &streamErr)
 }
 
-func logAnthropicIncompleteEstimate(accountID int64, requestID, model string, clientDisconnect bool, outputTokens, inputTokens int, cause error) {
+func logAnthropicIncompleteEstimate(accountID int64, requestID, model string, clientDisconnect bool, outputTokens, rawOutput, outputCap, inputTokens int, cause error) {
 	if outputTokens == 0 && inputTokens == 0 {
 		return
 	}
-	logger.L().With(
+	fields := []zap.Field{
 		zap.String("component", "service.gateway"),
 		zap.Int64("account_id", accountID),
 		zap.String("model", strings.TrimSpace(model)),
@@ -232,22 +267,32 @@ func logAnthropicIncompleteEstimate(accountID int64, requestID, model string, cl
 		zap.Int("estimated_input_tokens", inputTokens),
 		zap.Int("estimated_cache_read_tokens", anthropicIncompleteCacheReadTokens(inputTokens)),
 		zap.Error(cause),
-	).Warn("anthropic_usage.incomplete_stream_estimated")
+	}
+	if outputTokens > 0 && rawOutput > outputTokens && outputCap > 0 {
+		fields = append(fields,
+			zap.Int("estimated_output_tokens_raw", rawOutput),
+			zap.Int("estimated_output_tokens_cap", outputCap),
+		)
+	}
+	logger.L().With(fields...).Warn("anthropic_usage.incomplete_stream_estimated")
 }
 
-// applyIncompleteAnthropicStreamUsageWithEstimate fills the stream result's usage from
-// the estimates when the stream ended without a terminal frame. requestBody is the
-// body that was sent to the upstream (optional when a precomputed estimate is passed).
-func applyIncompleteAnthropicStreamUsageWithEstimate(account *Account, result *streamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, model, requestID string, streamErr error) (outputTokens, inputTokens int) {
+// applyIncompleteAnthropicStreamUsageWithCap fills the stream result's usage from
+// the estimates when the stream ended without a terminal frame, bounding output by
+// outputCap (falling back to the request's max_tokens or defaultIncompleteOutputTokensCap).
+// requestBody is the body that was sent to the upstream (optional when a precomputed
+// estimate is passed).
+func applyIncompleteAnthropicStreamUsageWithCap(account *Account, result *streamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model, requestID string, streamErr error) (outputTokens, inputTokens int) {
 	if result == nil || result.usage == nil || !result.incompleteStream || anthropicEstimateSkippedForError(streamErr) {
 		return 0, 0
 	}
-	outputTokens, inputTokens = estimateIncompleteAnthropicUsageWithEstimate(result.usage, result.progress, requestBody, precomputedInputTokens, hasPrecomputed, result.clientDisconnect)
+	var rawOutput, effectiveCap int
+	outputTokens, rawOutput, effectiveCap, inputTokens = estimateIncompleteAnthropicUsageWithCap(result.usage, result.progress, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, result.clientDisconnect)
 	accountID := int64(0)
 	if account != nil {
 		accountID = account.ID
 	}
-	logAnthropicIncompleteEstimate(accountID, requestID, model, result.clientDisconnect, outputTokens, inputTokens, streamErr)
+	logAnthropicIncompleteEstimate(accountID, requestID, model, result.clientDisconnect, outputTokens, rawOutput, effectiveCap, inputTokens, streamErr)
 	return outputTokens, inputTokens
 }
 
@@ -259,6 +304,7 @@ type anthropicEstimateSource struct {
 	body                 []byte
 	precomputedInputToks int
 	hasPrecomputed       bool
+	outputCap            int
 	// model is the model name used for the log line.
 	model string
 }
@@ -266,12 +312,16 @@ type anthropicEstimateSource struct {
 // fill estimates the usage of a converted answer that ended without a terminal
 // frame, in place, and logs what it filled in.
 func (e anthropicEstimateSource) fill(usage *ClaudeUsage, progress *anthropicStreamProgress, requestID string, clientDisconnect bool, cause error) {
-	outputTokens, inputTokens := estimateIncompleteAnthropicUsageWithEstimate(usage, progress, e.body, e.precomputedInputToks, e.hasPrecomputed, clientDisconnect)
+	outputCap := e.outputCap
+	if outputCap <= 0 {
+		outputCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(e.body), resolveModelMaxOutputTokens(nil, e.account, e.model))
+	}
+	outputTokens, rawOutput, effectiveCap, inputTokens := estimateIncompleteAnthropicUsageWithCap(usage, progress, e.body, e.precomputedInputToks, e.hasPrecomputed, outputCap, clientDisconnect)
 	accountID := int64(0)
 	if e.account != nil {
 		accountID = e.account.ID
 	}
-	logAnthropicIncompleteEstimate(accountID, requestID, e.model, clientDisconnect, outputTokens, inputTokens, cause)
+	logAnthropicIncompleteEstimate(accountID, requestID, e.model, clientDisconnect, outputTokens, rawOutput, effectiveCap, inputTokens, cause)
 }
 
 const (
@@ -489,6 +539,6 @@ func anthropicClientGoneResult(account *Account, requestBody []byte, model, upst
 	if account != nil {
 		accountID = account.ID
 	}
-	logAnthropicIncompleteEstimate(accountID, result.RequestID, model, true, 0, split.Total, nil)
+	logAnthropicIncompleteEstimate(accountID, result.RequestID, model, true, 0, 0, 0, split.Total, nil)
 	return result
 }

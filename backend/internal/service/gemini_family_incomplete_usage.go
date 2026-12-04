@@ -239,31 +239,40 @@ func geminiUsageReported(usage *ClaudeUsage) bool {
 		usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0 || usage.ImageOutputTokens > 0)
 }
 
-// fillIncompleteGeminiUsage applies the estimates field by field and returns what it
+// fillIncompleteGeminiUsageWithCap applies the estimates field by field and returns what it
 // filled in (0 when untouched). When hasFinalOutput is true, a positive upstream
 // OutputTokens is authoritative and preserved verbatim (even if the client leaves
 // afterward); when hasFinalOutput is false (no output reported yet, or only
 // provisional counts like message_start output_tokens=1 or interim
 // candidatesTokenCount before finishReason), OutputTokens is raised to outputTokens
-// whenever outputTokens is larger. Input is filled from the request only when the
-// upstream reported no input side at all: InputTokens takes the normal share and
-// CacheReadInputTokens the cache share, flagged as an estimate so a model without a
-// cache price bills it at the input price.
-func fillIncompleteGeminiUsage(usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool) (filledOutput, filledInput int) {
-	return fillIncompleteGeminiUsageWithEstimate(usage, outputTokens, requestBody, 0, false, hasFinalOutput)
-}
-
-// fillIncompleteGeminiUsageWithEstimate behaves like fillIncompleteGeminiUsage while
-// allowing callers that released requestBody mid-stream to pass a precomputed input
-// token estimate.
-func fillIncompleteGeminiUsageWithEstimate(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, hasFinalOutput bool) (filledOutput, filledInput int) {
+// (bounded by outputCap or request/default limits) whenever larger. Input is filled
+// from the request only when the upstream reported no input side at all: InputTokens
+// takes the normal share and CacheReadInputTokens the cache share, flagged as an
+// estimate so a model without a cache price bills it at the input price.
+func fillIncompleteGeminiUsageWithCap(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
-	if outputTokens > 0 && usage.ImageOutputTokens == 0 &&
-		(usage.OutputTokens == 0 || (!hasFinalOutput && outputTokens > usage.OutputTokens)) {
-		usage.OutputTokens = outputTokens
-		filledOutput = outputTokens
+	if usage.ImageOutputTokens == 0 && (outputTokens > 0 || (!hasFinalOutput && usage.OutputTokens > 0)) {
+		effectiveCap = outputCap
+		if effectiveCap <= 0 {
+			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), 0)
+		}
+		if !hasFinalOutput && usage.OutputTokens > effectiveCap {
+			rawOutput = usage.OutputTokens
+			usage.OutputTokens = effectiveCap
+			filledOutput = effectiveCap
+		}
+		if outputTokens > 0 {
+			if outputTokens > rawOutput {
+				rawOutput = outputTokens
+			}
+			clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
+			if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
+				usage.OutputTokens = clamped
+				filledOutput = clamped
+			}
+		}
 	}
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {
 		total := precomputedInputTokens
@@ -278,27 +287,34 @@ func fillIncompleteGeminiUsageWithEstimate(usage *ClaudeUsage, outputTokens int,
 			filledInput = split.Total
 		}
 	}
-	return filledOutput, filledInput
+	return filledOutput, rawOutput, effectiveCap, filledInput
 }
 
 // applyIncompleteGeminiUsage fills the missing usage of a request whose client left
 // or whose balance hold aborted after the upstream accepted it, and logs the estimate.
 // event names the log line.
-func applyIncompleteGeminiUsage(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool) {
-	filledOutput, filledInput := fillIncompleteGeminiUsage(usage, outputTokens, requestBody, hasFinalOutput)
-	logIncompleteGeminiUsage(event, account, model, filledOutput, filledInput)
+func applyIncompleteGeminiUsage(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool, fallbackModels ...string) {
+	models := append([]string{model}, fallbackModels...)
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(requestBody), resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCap(usage, outputTokens, requestBody, 0, false, outputCap, hasFinalOutput)
+	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
 }
 
-// applyIncompleteGeminiUsageWithEstimate fills the missing usage of a request whose
+// applyIncompleteGeminiUsageWithCap fills the missing usage of a request whose
 // client left or whose balance hold aborted after the upstream accepted it (using a
-// precomputed input token estimate when requestBody was released mid-stream), and logs
-// the estimate. event names the log line.
-func applyIncompleteGeminiUsageWithEstimate(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, hasFinalOutput bool) {
-	filledOutput, filledInput := fillIncompleteGeminiUsageWithEstimate(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, hasFinalOutput)
-	logIncompleteGeminiUsage(event, account, model, filledOutput, filledInput)
+// precomputed input token estimate and requested output limit when requestBody was
+// released mid-stream), and logs the estimate. event names the log line.
+func applyIncompleteGeminiUsageWithCap(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, requestedMaxOutputTokens int, hasFinalOutput bool, fallbackModels ...string) {
+	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
+		requestedMaxOutputTokens = extractRequestedMaxOutputTokens(requestBody)
+	}
+	models := append([]string{model}, fallbackModels...)
+	outputCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCap(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput)
+	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
 }
 
-func logIncompleteGeminiUsage(event string, account *Account, model string, filledOutput, filledInput int) {
+func logIncompleteGeminiUsage(event string, account *Account, model string, filledOutput, rawOutput, outputCap, filledInput int) {
 	if filledOutput == 0 && filledInput == 0 {
 		return
 	}
@@ -306,7 +322,7 @@ func logIncompleteGeminiUsage(event string, account *Account, model string, fill
 	if account != nil {
 		accountID = account.ID
 	}
-	logger.L().With(
+	fields := []zap.Field{
 		zap.String("component", "service.gemini_family"),
 		zap.Int64("account_id", accountID),
 		zap.String("model", strings.TrimSpace(model)),
@@ -314,7 +330,14 @@ func logIncompleteGeminiUsage(event string, account *Account, model string, fill
 		zap.Int("estimated_output_tokens", filledOutput),
 		zap.Int("estimated_input_tokens", filledInput),
 		zap.Int("estimated_cache_read_tokens", geminiIncompleteCacheReadTokens(filledInput)),
-	).Warn(event)
+	}
+	if filledOutput > 0 && rawOutput > filledOutput && outputCap > 0 {
+		fields = append(fields,
+			zap.Int("estimated_output_tokens_raw", rawOutput),
+			zap.Int("estimated_output_tokens_cap", outputCap),
+		)
+	}
+	logger.L().With(fields...).Warn(event)
 }
 
 // geminiUpstreamAttempt tracks whether a single Gemini/Antigravity upstream try
@@ -381,7 +404,7 @@ func geminiClientGoneForwardResult(
 	startTime time.Time,
 ) *ForwardResult {
 	var usage ClaudeUsage
-	applyIncompleteGeminiUsage(event, account, upstreamModel, &usage, 0, requestBody, false)
+	applyIncompleteGeminiUsage(event, account, upstreamModel, &usage, 0, requestBody, false, originalModel)
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 {
 		return nil
 	}

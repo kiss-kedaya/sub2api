@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+
+	"github.com/tidwall/gjson"
 )
 
 // Billing policy for a request that ends without any usage report (the client left,
@@ -169,6 +171,343 @@ func clampIncompleteInputTokens(tokens int) int {
 		return maxIncompleteInputTokens
 	}
 	return tokens
+}
+
+// defaultIncompleteOutputTokensCap bounds an estimated incomplete-stream output
+// when neither the model catalog nor the request specifies a tighter ceiling.
+// Matches the 128k output ceiling of flagship Claude/GPT models.
+const defaultIncompleteOutputTokensCap = 128_000
+
+// maxIncompleteOutputTokensHardCap is the absolute upper bound for estimated
+// incomplete-stream output tokens even if a catalog entry or request claims a
+// larger limit (matches the largest real text model in catalog: 1M output).
+const maxIncompleteOutputTokensHardCap = 1_048_576
+
+// minRunawayModelMaxOutputTokens floors the model limit used for mid-stream
+// runaway-flood detection so a malformed tiny metadata entry (e.g. 10 tokens)
+// can never prematurely abort a normal response.
+const minRunawayModelMaxOutputTokens = 4_096
+
+// defaultOutputCapPricingService stores the process-wide PricingService registered
+// at startup so protocol services that do not carry a *BillingService field
+// (Gemini/Antigravity, OpenAI compat/WS helpers) can still resolve deterministic
+// catalog max_output_tokens without constructor churn.
+var defaultOutputCapPricingService atomic.Pointer[PricingService]
+
+// SetDefaultOutputCapPricingService registers the fallback PricingService used
+// by resolveModelMaxOutputTokens when a caller has no explicit *BillingService.
+func SetDefaultOutputCapPricingService(ps *PricingService) {
+	defaultOutputCapPricingService.Store(ps)
+}
+
+func parsePositiveJSONIntSpan(body []byte, start, end int) int {
+	for start < end && isJSONSpace(body[start]) {
+		start++
+	}
+	for end > start && isJSONSpace(body[end-1]) {
+		end--
+	}
+	if start >= end || body[start] < '0' || body[start] > '9' {
+		return 0
+	}
+	val := 0
+	overflow := false
+	for i := start; i < end; i++ {
+		c := body[i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		if overflow {
+			continue
+		}
+		if val > (maxIncompleteOutputTokensHardCap-int(c-'0'))/10 {
+			val = maxIncompleteOutputTokensHardCap
+			overflow = true
+			continue
+		}
+		val = val*10 + int(c-'0')
+	}
+	return val
+}
+
+func extractNestedPositiveIntField(body []byte, objStart, objEnd int, keys ...string) (int, bool) {
+	if objEnd-objStart < 2 || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return 0, true
+	}
+	best := 0
+	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		for _, want := range keys {
+			if key == want {
+				if v := parsePositiveJSONIntSpan(body, valStart, valEnd); v > best {
+					best = v
+				}
+				break
+			}
+		}
+		return true
+	})
+	return best, walkOK
+}
+
+func parsePositiveJSONIntResult(v gjson.Result) int {
+	if v.Type != gjson.Number || v.Raw == "" {
+		return 0
+	}
+	raw := []byte(v.Raw)
+	return parsePositiveJSONIntSpan(raw, 0, len(raw))
+}
+
+func extractNestedPositiveIntResult(obj gjson.Result, keys ...string) int {
+	if !obj.IsObject() {
+		return 0
+	}
+	best := 0
+	obj.ForEach(func(k, v gjson.Result) bool {
+		key := k.String()
+		for _, want := range keys {
+			if key == want {
+				if n := parsePositiveJSONIntResult(v); n > best {
+					best = n
+				}
+				break
+			}
+		}
+		return true
+	})
+	return best
+}
+
+func extractRequestedMaxOutputTokensFallback(body []byte) int {
+	trimmed := bytes.TrimPrefix(body, utf8BOM)
+	if !gjson.ValidBytes(trimmed) {
+		return 0
+	}
+	root := parseRawJSONView(trimmed)
+	if !root.IsObject() {
+		return 0
+	}
+	explicitCap := 0
+	thinkingBudget := 0
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch k.String() {
+		case "max_tokens", "max_output_tokens", "max_completion_tokens":
+			if n := parsePositiveJSONIntResult(v); n > explicitCap {
+				explicitCap = n
+			}
+		case "thinking":
+			if n := extractNestedPositiveIntResult(v, "budget_tokens"); n > thinkingBudget {
+				thinkingBudget = n
+			}
+		case "generationConfig", "generation_config":
+			if v.IsObject() {
+				v.ForEach(func(sk, sv gjson.Result) bool {
+					switch sk.String() {
+					case "maxOutputTokens", "max_output_tokens":
+						if n := parsePositiveJSONIntResult(sv); n > explicitCap {
+							explicitCap = n
+						}
+					case "thinkingConfig", "thinking_config":
+						if n := extractNestedPositiveIntResult(sv, "thinkingBudget", "thinking_budget"); n > thinkingBudget {
+							thinkingBudget = n
+						}
+					}
+					return true
+				})
+			}
+		}
+		return true
+	})
+	if explicitCap <= 0 {
+		return 0
+	}
+	if thinkingBudget > explicitCap {
+		explicitCap = thinkingBudget
+	}
+	if explicitCap > maxIncompleteOutputTokensHardCap {
+		return maxIncompleteOutputTokensHardCap
+	}
+	return explicitCap
+}
+
+// extractRequestedMaxOutputTokens reads the caller's requested output token limit
+// from an Anthropic, OpenAI (Chat Completions / Responses), or Gemini request body
+// in a single zero-allocation pass, falling back to gjson when JSON keys contain
+// escape sequences. Returns 0 when absent or invalid.
+func extractRequestedMaxOutputTokens(body []byte) int {
+	if len(body) == 0 {
+		return 0
+	}
+	objStart, objEnd, ok := trimJSONObjectBounds(body)
+	if !ok {
+		return 0
+	}
+	explicitCap := 0
+	thinkingBudget := 0
+	nestedWalkOK := true
+	walkOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		switch key {
+		case "max_tokens", "max_output_tokens", "max_completion_tokens":
+			if v := parsePositiveJSONIntSpan(body, valStart, valEnd); v > explicitCap {
+				explicitCap = v
+			}
+		case "thinking":
+			v, subOK := extractNestedPositiveIntField(body, valStart, valEnd, "budget_tokens")
+			if !subOK {
+				nestedWalkOK = false
+				return false
+			}
+			if v > thinkingBudget {
+				thinkingBudget = v
+			}
+		case "generationConfig", "generation_config":
+			if valEnd-valStart >= 2 && body[valStart] == '{' && body[valEnd-1] == '}' {
+				subOK := jsonForEachMemberSpan(body, valStart, valEnd, func(subKey string, subStart, subEnd, _, _ int) bool {
+					switch subKey {
+					case "maxOutputTokens", "max_output_tokens":
+						if v := parsePositiveJSONIntSpan(body, subStart, subEnd); v > explicitCap {
+							explicitCap = v
+						}
+					case "thinkingConfig", "thinking_config":
+						v, deepOK := extractNestedPositiveIntField(body, subStart, subEnd, "thinkingBudget", "thinking_budget")
+						if !deepOK {
+							nestedWalkOK = false
+							return false
+						}
+						if v > thinkingBudget {
+							thinkingBudget = v
+						}
+					}
+					return true
+				})
+				if !subOK {
+					nestedWalkOK = false
+					return false
+				}
+			}
+		}
+		return true
+	})
+	if !walkOK || !nestedWalkOK {
+		return extractRequestedMaxOutputTokensFallback(body)
+	}
+	if explicitCap <= 0 {
+		return 0
+	}
+	if thinkingBudget > explicitCap {
+		explicitCap = thinkingBudget
+	}
+	if explicitCap > maxIncompleteOutputTokensHardCap {
+		return maxIncompleteOutputTokensHardCap
+	}
+	return explicitCap
+}
+
+// resolveModelMaxOutputTokens looks up the physical max_output_tokens of a model
+// deterministically per candidate: for each candidate model (typically upstreamModel
+// followed by originalModel), it checks PricingService.GetIdentifiedModelPricing
+// first and then account-level upstream_model_metadata before advancing to the next
+// fallback candidate. Returns 0 when unknown.
+func resolveModelMaxOutputTokens(billing *BillingService, account *Account, models ...string) int {
+	var ps *PricingService
+	if billing != nil && billing.pricingService != nil {
+		ps = billing.pricingService
+	} else {
+		ps = defaultOutputCapPricingService.Load()
+	}
+	var snapshot *UpstreamModelMetadataSnapshot
+	snapshotLoaded := false
+	for _, raw := range models {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			continue
+		}
+		if ps != nil {
+			if p := ps.GetIdentifiedModelPricing(m); p != nil && p.MaxOutputTokens > 0 {
+				if p.MaxOutputTokens > maxIncompleteOutputTokensHardCap {
+					return maxIncompleteOutputTokensHardCap
+				}
+				return p.MaxOutputTokens
+			}
+		}
+		if account != nil {
+			if !snapshotLoaded {
+				snapshot = account.GetUpstreamModelMetadataSnapshot()
+				snapshotLoaded = true
+			}
+			if snapshot != nil {
+				if meta, ok := snapshot.Models[m]; ok && meta.MaxOutputTokens > 0 {
+					if meta.MaxOutputTokens > int64(maxIncompleteOutputTokensHardCap) {
+						return maxIncompleteOutputTokensHardCap
+					}
+					return int(meta.MaxOutputTokens)
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// resolveIncompleteOutputTokenCap combines the request's explicit output limit and
+// the model's physical output limit into a single positive ceiling for estimated
+// incomplete-stream output tokens.
+func resolveIncompleteOutputTokenCap(requestedMaxTokens, modelMaxOutputTokens int) int {
+	if requestedMaxTokens > maxIncompleteOutputTokensHardCap {
+		requestedMaxTokens = maxIncompleteOutputTokensHardCap
+	}
+	if modelMaxOutputTokens > maxIncompleteOutputTokensHardCap {
+		modelMaxOutputTokens = maxIncompleteOutputTokensHardCap
+	}
+	switch {
+	case requestedMaxTokens > 0 && modelMaxOutputTokens > 0:
+		if requestedMaxTokens < modelMaxOutputTokens {
+			return requestedMaxTokens
+		}
+		return modelMaxOutputTokens
+	case modelMaxOutputTokens > 0:
+		return modelMaxOutputTokens
+	case requestedMaxTokens > 0:
+		return requestedMaxTokens
+	default:
+		return defaultIncompleteOutputTokensCap
+	}
+}
+
+// clampIncompleteOutputTokens bounds an estimated incomplete-stream output count to
+// capTokens (defaulting to defaultIncompleteOutputTokensCap when capTokens <= 0).
+func clampIncompleteOutputTokens(estimated, capTokens int) (clamped int, wasCapped bool) {
+	if estimated <= 0 {
+		return 0, false
+	}
+	if capTokens <= 0 {
+		capTokens = defaultIncompleteOutputTokensCap
+	}
+	if estimated > capTokens {
+		return capTokens, true
+	}
+	return estimated, false
+}
+
+// runawayStreamOutputMultiplier scales the model's physical max_output_tokens
+// when enforcing mid-stream runaway SSE flood protection. 5x leaves headroom for
+// repetitive ASCII/JSON/whitespace BPE compression (often 8-12 chars/token),
+// extended-output betas (e.g. 128k on 64k catalog models), and 1 MiB single
+// normal deltas, while still aborting multi-megabyte runaway upstream floods.
+const runawayStreamOutputMultiplier = 5
+
+// resolveRunawayStreamOutputLimit returns the cliff-free BPE-approx token ceiling
+// above which an uncompleted upstream stream is aborted as a runaway SSE flood.
+// Uses 5x the model's physical max_output_tokens (never below 5*4096) so legitimate
+// completions across ASCII/CJK/mixed languages and repetitive code/JSON never false-positive.
+func resolveRunawayStreamOutputLimit(modelMaxOutputTokens int) int {
+	base := modelMaxOutputTokens
+	if base <= 0 {
+		base = defaultIncompleteOutputTokensCap
+	} else if base < minRunawayModelMaxOutputTokens {
+		base = minRunawayModelMaxOutputTokens
+	} else if base > maxIncompleteOutputTokensHardCap {
+		base = maxIncompleteOutputTokensHardCap
+	}
+	return base * runawayStreamOutputMultiplier
 }
 
 // estimateRequestInputTokens is the input estimate for billing a request that ended

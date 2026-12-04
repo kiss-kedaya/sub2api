@@ -148,8 +148,14 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		defer stopClosing()
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
+		var requestedMaxOutputTokens int
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
+			if len(chatBody) > 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(chatBody)
+			} else if len(body) > 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
+			}
 			if len(body) > 0 {
 				estimatedInputTokens = estimateRequestInputTokens(body)
 				hasEstimatedInputTokens = true
@@ -172,7 +178,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if !result.ClientDisconnect {
 				event = "gemini_usage.balance_abort_estimated"
 			}
-			applyIncompleteGeminiUsageWithEstimate(event, account, mappedModel, &result.Usage, outputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+			applyIncompleteGeminiUsageWithCap(event, account, mappedModel, &result.Usage, outputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
 		}
 		return result, err
 	}

@@ -224,7 +224,12 @@ func (s *GatewayService) ForwardAsChatCompletions(
 
 	// 14. Handle normal response
 	// Read Anthropic SSE → convert to Responses events → convert to CC format
-	estimate := anthropicEstimateSource{account: account, body: wireBody, model: originalModel}
+	estimate := anthropicEstimateSource{
+		account:   account,
+		body:      wireBody,
+		outputCap: resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(wireBody), resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)),
+		model:     originalModel,
+	}
 	var result *ForwardResult
 	var handleErr error
 	if clientStream {

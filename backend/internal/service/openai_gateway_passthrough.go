@@ -491,9 +491,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	inPassthroughStream := false
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
+	requestedMaxOutputTokens := 0
 	ctx, releasePassthroughSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if inPassthroughStream && !hasEstimatedInputTokens && len(body) > 0 {
 			estimatedInputTokens, _ = estimateIncompleteResponsesInput(body)
+			requestedMaxOutputTokens = extractRequestedMaxOutputTokens(body)
 			hasEstimatedInputTokens = true
 		}
 		body = nil
@@ -731,7 +733,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				_ = resp.Body.Close()
 				// The stream ended without a terminal frame after the upstream accepted
 				// the request: bill an estimate instead of dropping the work for free.
-				applyIncompletePassthroughStreamUsageWithEstimate(account, result, body, estimatedInputTokens, hasEstimatedInputTokens, upstreamPassthroughModel, handleErr)
+				reqMaxOut := requestedMaxOutputTokens
+				if reqMaxOut <= 0 && len(body) > 0 {
+					reqMaxOut = extractRequestedMaxOutputTokens(body)
+				}
+				outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamPassthroughModel, reqModel))
+				applyIncompletePassthroughStreamUsageWithCap(account, result, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamPassthroughModel, handleErr)
 				return preserveOpenAIStreamingResultOnError(buildForwardResult(), handleErr)
 			}
 			usage = result.usage
@@ -753,7 +760,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 					if usage == nil {
 						usage = &OpenAIUsage{}
 					}
-					fillIncompleteStreamUsage(usage, result.incompleteOutputTokens, body)
+					outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokens(body), resolveModelMaxOutputTokens(s.billingService, account, upstreamPassthroughModel, reqModel))
+					fillIncompleteStreamUsageWithCap(usage, result.incompleteOutputTokens, body, 0, false, outputCap, false)
 					_ = resp.Body.Close()
 					return buildForwardResult(), handleErr
 				}

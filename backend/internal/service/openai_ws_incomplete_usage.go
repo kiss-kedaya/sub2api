@@ -20,9 +20,11 @@ import (
 // estimate log line.
 type incompleteOpenAIWSTurn struct {
 	// mode is the ingress path: ctx_pool, http_bridge, passthrough or forward_v2.
-	mode       string
-	model      string
-	responseID string
+	mode          string
+	model         string
+	originalModel string
+	responseID    string
+	outputCap     int
 }
 
 // applyIncompleteOpenAIWSTurnUsage fills usage from the estimates. Output comes from
@@ -52,7 +54,16 @@ func applyIncompleteOpenAIWSTurnUsageWithEstimate(
 	if usage == nil {
 		return
 	}
-	outputTokens, inputTokens := fillIncompleteStreamUsageWithEstimate(usage, estimateIncompleteStreamOutputTokens(output), requestBody, precomputedInputTokens, hasPrecomputed, false)
+	outputCap := turn.outputCap
+	if outputCap <= 0 {
+		outputCap = resolveIncompleteOutputTokenCap(
+			extractRequestedMaxOutputTokens(requestBody),
+			resolveModelMaxOutputTokens(nil, account, turn.model, turn.originalModel),
+		)
+	}
+	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCap(
+		usage, estimateIncompleteStreamOutputTokens(output), requestBody, precomputedInputTokens, hasPrecomputed, outputCap, false,
+	)
 	if outputTokens == 0 && inputTokens == 0 {
 		return
 	}
@@ -60,7 +71,7 @@ func applyIncompleteOpenAIWSTurnUsageWithEstimate(
 	if account != nil {
 		accountID = account.ID
 	}
-	logger.L().With(
+	fields := []zap.Field{
 		zap.String("component", "service.openai_gateway"),
 		zap.Int64("account_id", accountID),
 		zap.String("ws_mode", turn.mode),
@@ -70,5 +81,12 @@ func applyIncompleteOpenAIWSTurnUsageWithEstimate(
 		zap.Int("estimated_output_tokens", outputTokens),
 		zap.Int("estimated_input_tokens", inputTokens),
 		zap.Int("estimated_cache_read_tokens", openAIIncompleteCacheReadTokens(inputTokens)),
-	).Warn("openai_usage.incomplete_ws_turn_estimated")
+	}
+	if outputTokens > 0 && rawOutput > outputTokens && effectiveCap > 0 {
+		fields = append(fields,
+			zap.Int("estimated_output_tokens_raw", rawOutput),
+			zap.Int("estimated_output_tokens_cap", effectiveCap),
+		)
+	}
+	logger.L().With(fields...).Warn("openai_usage.incomplete_ws_turn_estimated")
 }

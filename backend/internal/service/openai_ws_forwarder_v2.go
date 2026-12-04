@@ -385,12 +385,18 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	usage := &OpenAIUsage{}
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
+	requestedMaxOutputTokens := 0
 	wsReleaseCtx, releaseWSBody := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
-		if !hasEstimatedInputTokens && len(payload) > 0 &&
-			usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
-			usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload)
-			hasEstimatedInputTokens = true
+		if len(payload) > 0 {
+			if requestedMaxOutputTokens == 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokens(payload)
+			}
+			if !hasEstimatedInputTokens &&
+				usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
+				usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
+				estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload)
+				hasEstimatedInputTokens = true
+			}
 		}
 		reqBody = nil
 		rawBody = nil
@@ -860,10 +866,17 @@ readLoop:
 					result.ImageCount = imageCounter.Count()
 					result.ImageOutputSizes = imageCounter.Sizes()
 				}
+				reqMaxOut := requestedMaxOutputTokens
+				if reqMaxOut <= 0 && len(payload) > 0 {
+					reqMaxOut = extractRequestedMaxOutputTokens(payload)
+				}
+				wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
 				applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
-					mode:       "forward_v2",
-					model:      mappedModel,
-					responseID: responseID,
+					mode:          "forward_v2",
+					model:         mappedModel,
+					originalModel: originalModel,
+					responseID:    responseID,
+					outputCap:     wsOutputCap,
 				})
 				return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
 			}
@@ -887,10 +900,17 @@ readLoop:
 		// leaving: bill an estimate of what was produced.
 		result := resultWithUsage()
 		result.NonBillableUpstreamError = false
+		reqMaxOut := requestedMaxOutputTokens
+		if reqMaxOut <= 0 && len(payload) > 0 {
+			reqMaxOut = extractRequestedMaxOutputTokens(payload)
+		}
+		wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
 		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
-			mode:       "forward_v2",
-			model:      mappedModel,
-			responseID: responseID,
+			mode:          "forward_v2",
+			model:         mappedModel,
+			originalModel: originalModel,
+			responseID:    responseID,
+			outputCap:     wsOutputCap,
 		})
 		return result, fmt.Errorf("openai ws stream incomplete after client disconnect: %w", context.Canceled)
 	}
