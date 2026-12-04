@@ -1547,7 +1547,7 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, o *dbent.Paym
 			if plan.SubscriptionRevoked {
 				// RevokeSubscription soft-deleted the subscription without
 				// shortening ExpiresAt; restore it directly without adding days.
-				if _, err = s.subscriptionSvc.RestoreSubscription(txCtx, plan.SubscriptionID); err != nil {
+				if err = s.restoreRevokedSubscriptionForRefund(txCtx, plan.SubscriptionID); err != nil {
 					return nil, fmt.Errorf("release retained revoked refund subscription: %w", err)
 				}
 			} else {
@@ -2163,6 +2163,25 @@ func refundResponseID(resp *payment.RefundResponse) string {
 	return strings.TrimSpace(resp.RefundID)
 }
 
+func (s *PaymentService) restoreRevokedSubscriptionForRefund(ctx context.Context, subID int64) error {
+	_, err := s.subscriptionSvc.RestoreSubscription(ctx, subID)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrSubscriptionNotRevoked) {
+		// Subscription was already restored in DB (e.g. an earlier rollback committed
+		// Restore but failed during post-commit cache invalidation). Do best-effort
+		// cache invalidation and treat restoration as complete so recovery never loops.
+		if sub, getErr := s.subscriptionSvc.GetByID(ctx, subID); getErr == nil && sub != nil {
+			if invErr := s.subscriptionSvc.invalidateSubscriptionCaches(sub.UserID, sub.GroupID); invErr != nil {
+				slog.Warn("best-effort subscription cache invalidation failed after already-restored check", "subID", subID, "error", invErr)
+			}
+		}
+		return nil
+	}
+	return err
+}
+
 func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr error) bool {
 	balToRestore, subDaysToRestore := effectiveRefundDeductions(p)
 	if p.DeductionType == payment.DeductionTypeBalance && balToRestore > 0 {
@@ -2198,7 +2217,7 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 		if p.SubscriptionRevoked {
 			// RevokeSubscription soft-deleted the subscription without shortening
 			// ExpiresAt; restoring it recovers the exact original expiry.
-			_, rollbackErr = s.subscriptionSvc.RestoreSubscription(ctx, p.SubscriptionID)
+			rollbackErr = s.restoreRevokedSubscriptionForRefund(ctx, p.SubscriptionID)
 		} else {
 			_, rollbackErr = s.subscriptionSvc.ExtendSubscription(ctx, p.SubscriptionID, subDaysToRestore)
 		}

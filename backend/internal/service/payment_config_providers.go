@@ -537,6 +537,9 @@ func normalizeProviderEndpointOrigin(raw string) (string, bool) {
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
 	port := parsed.Port()
 	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 		port = ""
@@ -580,7 +583,25 @@ func providerConfigOriginOrEnvChanged(existing, newConfig map[string]string) boo
 	return false
 }
 
+func validateNoDuplicateProviderConfigKeys(cfg map[string]string) error {
+	seen := make(map[string]string, len(cfg))
+	for k := range cfg {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if prev, exists := seen[lower]; exists {
+			return infraerrors.BadRequest(
+				"DUPLICATE_PROVIDER_CONFIG_KEY",
+				fmt.Sprintf("duplicate provider config key %q (conflicts with %q)", k, prev),
+			)
+		}
+		seen[lower] = k
+	}
+	return nil
+}
+
 func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newConfig map[string]string) (map[string]string, error) {
+	if err := validateNoDuplicateProviderConfigKeys(newConfig); err != nil {
+		return nil, err
+	}
 	inst, err := s.entClient.PaymentProviderInstance.Get(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("load existing provider: %w", err)
@@ -620,6 +641,13 @@ func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newCon
 		// as the outbound origin/environment did not change.
 		if v == "" && !originOrEnvChanged && isSensitiveProviderConfigField(inst.ProviderKey, k) {
 			continue
+		}
+		// Remove any differently-cased variant in existing so merged config
+		// never retains duplicate case-insensitive keys.
+		for ek := range existing {
+			if ek != k && strings.EqualFold(ek, k) {
+				delete(existing, ek)
+			}
 		}
 		existing[k] = v
 	}

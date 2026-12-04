@@ -261,10 +261,43 @@ func syncCommittedLiveBalanceAdjustment(cache *BillingCacheService, userID int64
 	if cache.mergeSettlementEnabled() && delta < 0 {
 		// DeductBalanceCache is a relative Redis DECRBYFLOAT; on an ambiguous
 		// transport error (timeout/EOF) Redis may already have applied the
-		// deduction, so blindly retrying would double/triple-deduct the cached
-		// balance. Unlike team wallets, we also must not invalidate
-		// billing:balance:{uid} in merge-settlement mode because reloading raw
-		// users.balance would resurrect unsettled queued charges. Attempt once.
+		// deduction, so blindly retrying it would double/triple-deduct the cached
+		// balance. Unlike team wallets, we also must not delete billing:balance:{uid}
+		// in merge-settlement mode because reloading raw users.balance would
+		// resurrect unsettled queued charges.
+		//
+		// On retry after an ambiguous failure, if monotonic SetUserBalanceIfLower
+		// and userRepo are available, reload committed users.balance and apply an
+		// idempotent upper-bound clamp (SetUserBalanceIfLower):
+		//   - if Redis already applied DECRBYFLOAT, cached <= committed PG balance
+		//     so SetUserBalanceIfLower is a safe no-op (zero double-deduction,
+		//     zero unsettled-charge resurrection);
+		//   - if Redis never applied DECRBYFLOAT, SetUserBalanceIfLower clamps
+		//     the stale higher cached balance down to the post-debit PG balance.
+		monotonicSetter, canClamp := cache.cache.(balanceCacheSetIfLower)
+		if canClamp && cache.userRepo != nil {
+			var deducted bool
+			syncCommittedLiveBalanceAdjustmentWith(
+				func(ctx context.Context) error {
+					if !deducted {
+						deducted = true
+						return cache.DeductBalanceCache(ctx, userID, -delta)
+					}
+					user, err := cache.userRepo.GetByID(ctx, userID)
+					if err != nil {
+						return err
+					}
+					if math.IsNaN(user.Balance) || math.IsInf(user.Balance, 0) {
+						return nil
+					}
+					return monotonicSetter.SetUserBalanceIfLower(ctx, userID, user.Balance)
+				},
+				userID,
+				eventID,
+				delta,
+			)
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), liveBalanceAdjustmentTimeout)
 		defer cancel()
 		if err := cache.DeductBalanceCache(ctx, userID, -delta); err != nil {

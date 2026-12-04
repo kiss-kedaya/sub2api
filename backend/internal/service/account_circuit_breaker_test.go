@@ -237,6 +237,10 @@ func TestCircuitWindowConcurrentAdds(t *testing.T) {
 // ---- 触发阈值：严格大于 + 最小样本 --------------------------------------------
 
 // seed 直接往当前桶里写样本（不触发评估），用来构造精确的边界状态。
+func (b *AccountCircuitBreaker) stateFor(id int64) *accountCircuitState {
+	return b.stateForAt(id, uint64(b.now().UnixNano()/b.bucketNanos))
+}
+
 func (h *circuitHarness) seed(id int64, platform string, total, failed int) {
 	st := h.b.stateFor(id)
 	ctx := circuitCtxFor(id, platform, fmt.Sprintf("acct-%d", id))

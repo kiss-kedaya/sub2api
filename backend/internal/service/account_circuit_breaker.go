@@ -537,10 +537,6 @@ func (b *AccountCircuitBreaker) observe(ctx context.Context, accountID int64, st
 
 // stateFor 取（必要时创建）账号状态。map 里只会存 *accountCircuitState，类型断言失败不可能发生，
 // 但仍然按 comma-ok 写，失败时退回一个临时状态而不是 panic。
-func (b *AccountCircuitBreaker) stateFor(id int64) *accountCircuitState {
-	return b.stateForAt(id, uint64(b.now().UnixNano()/b.bucketNanos))
-}
-
 func (b *AccountCircuitBreaker) stateForAt(id int64, epoch uint64) *accountCircuitState {
 	if v, ok := b.states.Load(id); ok {
 		if st, ok := v.(*accountCircuitState); ok {

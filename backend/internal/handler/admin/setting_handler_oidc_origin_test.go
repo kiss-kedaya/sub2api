@@ -154,4 +154,21 @@ func TestUpdateSettings_OIDCCredentialOriginBinding(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		require.Equal(t, "false", repo.values[service.SettingKeyOIDCConnectEnabled])
 	})
+
+	t.Run("IPv6 literal host with port never collides with distinct IPv6 host (CWE-180)", func(t *testing.T) {
+		require.False(t, sameOIDCOrigin("https://[2606:4700::1111]:8443/token", "https://[2606:4700::1111:8443]/token"))
+		require.True(t, sameOIDCOrigin("https://[2606:4700::1111]:443/token", "https://[2606:4700::1111]/oauth2/token"))
+
+		stored := baseStored()
+		stored[service.SettingKeyOIDCConnectTokenURL] = "https://[2606:4700::1111]:8443/token"
+		h, repo := newSMTPTestHandler(t, stored)
+		rec := doUpdateSettingsWithPublicDNS(t, h, map[string]any{
+			"oidc_connect_enabled":       true,
+			"oidc_connect_token_url":     "https://[2606:4700::1111:8443]/token",
+			"oidc_connect_client_secret": "",
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "OIDC Client Secret is required")
+		require.Equal(t, "https://[2606:4700::1111]:8443/token", repo.values[service.SettingKeyOIDCConnectTokenURL])
+	})
 }

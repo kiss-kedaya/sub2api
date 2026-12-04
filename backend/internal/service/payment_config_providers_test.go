@@ -956,4 +956,59 @@ func TestPaymentConfigService_MergeConfigCredentialOriginBinding(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 400, infraerrors.Code(err))
 	})
+
+	t.Run("rejects duplicate case-insensitive config keys deterministically", func(t *testing.T) {
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay Duplicate Key Test",
+			Config:         validEasyPayProviderConfig(t),
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://pay.example.com",
+				"apibase": "https://evil.example.com",
+				"pkey":    "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "DUPLICATE_PROVIDER_CONFIG_KEY", infraerrors.Reason(err))
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"pkey": "new-secret",
+				"PKEY": "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "DUPLICATE_PROVIDER_CONFIG_KEY", infraerrors.Reason(err))
+	})
+
+	t.Run("IPv6 literal host with port never collides with distinct IPv6 host", func(t *testing.T) {
+		cfg := validEasyPayProviderConfig(t)
+		cfg["apiBase"] = "https://[2606:4700::1111]:8443"
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay IPv6 Origin Test",
+			Config:         cfg,
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://[2606:4700::1111:8443]",
+				"pkey":    "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "PROVIDER_CREDENTIALS_REQUIRED", infraerrors.Reason(err))
+	})
 }

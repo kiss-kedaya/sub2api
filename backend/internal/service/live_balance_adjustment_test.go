@@ -57,6 +57,19 @@ type liveBalanceAdjustmentCacheStub struct {
 	rebuildExpected     LiveBalanceWatermarkState
 }
 
+type liveBalanceUserRepoStub struct {
+	UserRepository
+	user *User
+	err  error
+}
+
+func (s *liveBalanceUserRepoStub) GetByID(_ context.Context, _ int64) (*User, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.user, nil
+}
+
 type liveBalanceSnapshotReaderStub struct {
 	snapshot LiveBalanceInitializationSnapshot
 	err      error
@@ -594,6 +607,46 @@ func TestSyncCommittedLiveBalanceAdjustment_MergeSettlementDeductsDebitsRelative
 		require.Equal(t, 1, cache.deductCalls, "relative DeductUserBalance must execute at most once")
 		require.Zero(t, cache.invalidateCalls, "must not invalidate legacy cache under merge settlement")
 		require.InDelta(t, 87.5, cache.cachedBalances[42], 1e-9, "cached balance must only be deducted 1x")
+	})
+
+	t.Run("merge on ambiguous EOF falls back to idempotent SetUserBalanceIfLower when userRepo is available", func(t *testing.T) {
+		// Case A: Redis already applied DECRBYFLOAT before EOF AND user has $17.50 unsettled charges
+		// (so Redis cache is 82.5 - 12.5 = 70.0, while committed PG users.balance is 87.5).
+		// Monotonic SetUserBalanceIfLower(87.5) is a no-op: no double-deduction AND no resurrection of $17.50!
+		cacheApplied := &liveBalanceAdjustmentCacheStub{
+			cachedBalances: map[int64]float64{42: 82.5},
+			deductErr:      io.EOF,
+		}
+		userRepo := &liveBalanceUserRepoStub{
+			user: &User{ID: 42, Balance: 87.5},
+		}
+		svcApplied := &BillingCacheService{cache: cacheApplied, userRepo: userRepo, cfg: mergeOn}
+
+		syncCommittedLiveBalanceAdjustment(svcApplied, 42, "admin-balance:eof-applied", -12.5)
+
+		require.Equal(t, 1, cacheApplied.deductCalls)
+		require.Equal(t, 1, cacheApplied.setLowerCalls)
+		require.Zero(t, cacheApplied.invalidateCalls)
+		require.InDelta(t, 70.0, cacheApplied.cachedBalances[42], 1e-9, "must preserve lower cached balance without resurrecting unsettled charges")
+
+		// Case B: DeductUserBalance failed BEFORE reaching Redis (cache still 100.0, PG committed 87.5).
+		// Monotonic SetUserBalanceIfLower(87.5) clamps the stale 100.0 down to 87.5!
+		cacheMissed := &liveBalanceAdjustmentCacheStub{
+			cachedBalances: map[int64]float64{42: 100.0},
+			deductErr:      errors.New("dial tcp: i/o timeout"),
+		}
+		// Override stub behavior: simulate failure before reaching Redis by resetting cache to 100.0
+		// via a dedicated pre-apply error: here DeductUserBalance subtracts 12.5 in the stub, so
+		// seed 112.5 to model Redis still holding 100.0 after a pre-request dial failure.
+		cacheMissed.cachedBalances[42] = 112.5
+		svcMissed := &BillingCacheService{cache: cacheMissed, userRepo: userRepo, cfg: mergeOn}
+
+		syncCommittedLiveBalanceAdjustment(svcMissed, 42, "admin-balance:dial-fail", -12.5)
+
+		require.Equal(t, 1, cacheMissed.deductCalls)
+		require.Equal(t, 1, cacheMissed.setLowerCalls)
+		require.Zero(t, cacheMissed.invalidateCalls)
+		require.InDelta(t, 87.5, cacheMissed.cachedBalances[42], 1e-9, "must clamp stale higher balance down to committed PG balance")
 	})
 
 	t.Run("ignores non-finite deltas", func(t *testing.T) {

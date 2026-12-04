@@ -982,6 +982,81 @@ func TestSubscriptionRevokedRefundRollbackAndAsyncFailureRestoresSubscription(t 
 		require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
 		require.Zero(t, reloaded.RefundAmount)
 	})
+
+	t.Run("already-restored subscription (ErrSubscriptionNotRevoked) completes rollback and async failure cleanly", func(t *testing.T) {
+		ctx := context.Background()
+		client := newPaymentConfigServiceTestClient(t)
+		order := createPendingRefundOrderForTest(t, ctx, client, "already-restored-rollback")
+		order, err := client.PaymentOrder.UpdateOneID(order.ID).
+			SetOrderType(payment.OrderTypeSubscription).
+			SetStatus(OrderStatusRefundPending).
+			SetRefundAmount(100).
+			Save(ctx)
+		require.NoError(t, err)
+
+		// Replace REFUND_PENDING audit with subscriptionRevoked=true while DB row
+		// already has DeletedAt=nil (simulating an earlier Restore commit followed
+		// by a post-commit cache invalidation error).
+		_, err = client.PaymentAuditLog.Delete().
+			Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10))).
+			Exec(ctx)
+		require.NoError(t, err)
+		_, err = client.PaymentAuditLog.Create().
+			SetOrderID(strconv.FormatInt(order.ID, 10)).
+			SetAction("REFUND_PENDING").
+			SetOperator("admin").
+			SetDetail(`{"refundID":"rf-already-restored","deductionState":"retained","subDaysDeducted":30,"subscriptionID":703,"subscriptionRevoked":true}`).
+			Save(ctx)
+		require.NoError(t, err)
+
+		origExpiry := time.Now().Add(5 * 24 * time.Hour).UTC().Truncate(time.Second)
+		subRepo := &revokableRefundSubscriptionRepo{
+			sub: &UserSubscription{
+				ID:        703,
+				UserID:    order.UserID,
+				GroupID:   9,
+				Status:    SubscriptionStatusActive,
+				ExpiresAt: origExpiry,
+				DeletedAt: nil, // already restored in DB -> RestoreSubscription returns ErrSubscriptionNotRevoked
+			},
+		}
+		svc := &PaymentService{
+			entClient:       client,
+			loadBalancer:    &captureLoadBalancer{},
+			subscriptionSvc: NewSubscriptionService(groupRepoNoop{}, subRepo, nil, nil, nil),
+		}
+
+		// 1. Sync RollbackRefund treats ErrSubscriptionNotRevoked as already restored.
+		plan := &RefundPlan{
+			OrderID:             order.ID,
+			Order:               order,
+			RefundAmount:        100,
+			GatewayAmount:       100,
+			DeductionType:       payment.DeductionTypeSubscription,
+			SubDaysToDeduct:     30,
+			SubscriptionID:      703,
+			SubscriptionRevoked: true,
+		}
+		require.True(t, svc.RollbackRefund(ctx, plan, errors.New("retry rollback")))
+		require.Zero(t, subRepo.extendCalls)
+		require.Equal(t, origExpiry, subRepo.sub.ExpiresAt)
+
+		// 2. Async finalizeRefundFailed via QueryAndFinalizeRefund also succeeds cleanly instead of looping.
+		restoreFailed := replacePaymentProviderFactoryForTest(t, &refundQueryProviderTestDouble{
+			refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusFailed, RefundID: "rf-already-restored"},
+		})
+		defer restoreFailed()
+
+		res, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.Success)
+
+		reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		require.Equal(t, OrderStatusRefundFailed, reloaded.Status)
+		require.Zero(t, subRepo.extendCalls)
+	})
 }
 
 func TestQueryAndFinalizeRefundUsesGatewayCurrencyAmountAndValidatesSnapshot(t *testing.T) {
