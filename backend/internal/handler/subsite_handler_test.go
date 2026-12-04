@@ -998,3 +998,82 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	require.Contains(t, w.Body.String(), `"owns_subsite":false`)
 	require.Contains(t, w.Body.String(), `"block_reason":"pending_application"`)
 }
+
+func TestSubsiteHandler_TLSAskDualKeyRotation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	verifiedAt := time.Now().UTC()
+	repo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubA"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub-a.example.com": {ID: 1, SubsiteID: 1, Domain: "sub-a.example.com", Status: service.SubsiteDomainStatusDNSVerified, VerifyToken: "verify-tok", DNSVerifiedAt: &verifiedAt},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		subCfg    config.SubsiteConfig
+		validKeys []string
+	}{
+		{
+			name: "primary and previous env fields",
+			subCfg: config.SubsiteConfig{
+				EdgeSecret:                 "tls-ask-secret-v2",
+				EdgeSecretPrevious:         "tls-ask-secret-v1",
+				TLSCertRatePerDomainPerDay: 5,
+				TLSCertGlobalPerMinute:     10,
+			},
+			validKeys: []string{"tls-ask-secret-v2", "tls-ask-secret-v1"},
+		},
+		{
+			name: "opaque secret with comma is not split",
+			subCfg: config.SubsiteConfig{
+				EdgeSecret:                 "tls-ask,with-comma",
+				EdgeSecretPrevious:         "tls-ask-prev",
+				TLSCertRatePerDomainPerDay: 5,
+				TLSCertGlobalPerMinute:     10,
+			},
+			validKeys: []string{"tls-ask,with-comma", "tls-ask-prev"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Subsite: tc.subCfg}
+			subSvc := service.NewSubsiteService(repo, cfg, nil, nil, &stubHandlerTLSRateLimiter{allowed: true}, nil)
+			subSvc.SetDNSResolver(&stubHandlerDNS{txt: map[string][]string{"_kedaya-verify.sub-a.example.com": {"verify-tok"}}})
+			require.True(t, subSvc.EdgeSecretConfigured())
+
+			h := NewSubsiteHandler(subSvc, cfg)
+			r := gin.New()
+			r.GET("/internal/subsites/tls-ask", h.TLSAsk)
+
+			for _, key := range tc.validKeys {
+				req := httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+				req.RemoteAddr = "198.51.100.25:55555"
+				req.Header.Set(middleware2.SubsiteEdgeSecretHeader, key)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				require.Equal(t, http.StatusOK, w.Code, "expected secret %q to pass", key)
+			}
+
+			// Mismatched secret denied (even on loopback)
+			req := httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+			req.RemoteAddr = "127.0.0.1:44444"
+			req.Header.Set(middleware2.SubsiteEdgeSecretHeader, "wrong-secret")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code)
+
+			// Duplicate secret headers denied
+			req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+			req.RemoteAddr = "127.0.0.1:44444"
+			req.Header.Add(middleware2.SubsiteEdgeSecretHeader, tc.validKeys[0])
+			req.Header.Add(middleware2.SubsiteEdgeSecretHeader, tc.validKeys[1])
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code)
+		})
+	}
+}

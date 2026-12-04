@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -80,14 +81,32 @@ func TestSubsiteTenantMiddleware_SecurityAndBlocking(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"tenant":"main"`)
 	require.Contains(t, w.Header().Get("Vary"), "Host")
 
-	// 2. Wrong secret -> still ignored
+	// 2. Non-empty mismatched secret -> MUST fail closed with neutral 503 (never fall back to main site)
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
 	req.Header.Set(SubsiteEdgeSecretHeader, "wrong-secret")
 	req.Header.Set(SubsiteHostHeader, "active.example.com")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"tenant":"main"`)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "main")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "kedaya")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "sub2api")
+
+	reqHTML := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqHTML.Header.Set(SubsiteEdgeSecretHeader, "wrong-secret")
+	reqHTML.Header.Set(SubsiteHostHeader, "active.example.com")
+	wHTML := httptest.NewRecorder()
+	r.ServeHTTP(wHTML, reqHTML)
+	require.Equal(t, http.StatusServiceUnavailable, wHTML.Code)
+	require.Equal(t, "no-store", wHTML.Header().Get("Cache-Control"))
+	require.Contains(t, wHTML.Body.String(), "Service Temporarily Unavailable")
+	require.NotContains(t, wHTML.Body.String(), "main-html")
+	require.NotContains(t, strings.ToLower(wHTML.Body.String()), "subsite")
+	require.NotContains(t, strings.ToLower(wHTML.Body.String()), "kedaya")
+	require.NotContains(t, strings.ToLower(wHTML.Body.String()), "sub2api")
 
 	// 3. Valid secret -> resolves active subsite from X-Subsite-Host (ignores X-Forwarded-Host)
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
@@ -126,6 +145,96 @@ func TestSubsiteTenantMiddleware_SecurityAndBlocking(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Equal(t, "ask-ok", w.Body.String())
+}
+
+func TestSubsiteTenantMiddleware_DualSecretRotationAndFailClosed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	subSvc := newTestSubsiteServiceForMiddleware()
+
+	buildRouter := func(subsiteCfg config.SubsiteConfig) *gin.Engine {
+		r := gin.New()
+		r.Use(SubsiteTenant(subSvc, &config.Config{Subsite: subsiteCfg}))
+		r.GET("/api/v1/ping", func(c *gin.Context) {
+			tenant, ok := service.SubsiteTenantFromContext(c.Request.Context())
+			if !ok {
+				c.JSON(http.StatusOK, gin.H{"tenant": "main"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"tenant": tenant.Domain, "id": tenant.ID})
+		})
+		r.GET("/", func(c *gin.Context) {
+			c.String(http.StatusOK, "main-site-index-html")
+		})
+		return r
+	}
+
+	t.Run("primary and previous secret both authenticate", func(t *testing.T) {
+		r := buildRouter(config.SubsiteConfig{
+			EdgeSecret:         "edge-secret-v2",
+			EdgeSecretPrevious: "edge-secret-v1",
+		})
+		for _, secret := range []string{"edge-secret-v2", "edge-secret-v1"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
+			req.Header.Set(SubsiteEdgeSecretHeader, secret)
+			req.Header.Set(SubsiteHostHeader, "active.example.com")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Contains(t, w.Body.String(), `"tenant":"active.example.com"`)
+		}
+
+		// Empty secret header continues normal main-site routing unchanged
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"tenant":"main"`)
+
+		// Non-empty mismatched secret fails closed with neutral 503 (never main-site fallback)
+		req = httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(SubsiteEdgeSecretHeader, "stale-secret-v0")
+		req.Header.Set(SubsiteHostHeader, "active.example.com")
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code)
+		require.NotContains(t, w.Body.String(), "main-site-index-html")
+		require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
+		require.NotContains(t, strings.ToLower(w.Body.String()), "kedaya")
+		require.NotContains(t, strings.ToLower(w.Body.String()), "sub2api")
+
+		// Duplicate edge secret headers fail closed with neutral 503
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
+		req.Header.Add(SubsiteEdgeSecretHeader, "")
+		req.Header.Add(SubsiteEdgeSecretHeader, "edge-secret-v2")
+		req.Header.Set(SubsiteHostHeader, "active.example.com")
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code)
+		require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+	})
+
+	t.Run("opaque secret with comma is not split and rejects halves", func(t *testing.T) {
+		r := buildRouter(config.SubsiteConfig{
+			EdgeSecret: "edge-secret,with-comma",
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
+		req.Header.Set(SubsiteEdgeSecretHeader, "edge-secret,with-comma")
+		req.Header.Set(SubsiteHostHeader, "active.example.com")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"tenant":"active.example.com"`)
+
+		for _, half := range []string{"edge-secret", "with-comma"} {
+			req = httptest.NewRequest(http.MethodGet, "/api/v1/ping", nil)
+			req.Header.Set(SubsiteEdgeSecretHeader, half)
+			req.Header.Set(SubsiteHostHeader, "active.example.com")
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code)
+			require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+		}
+	})
 }
 
 func TestCORSWithDynamicOriginValidator_ActiveSubsites(t *testing.T) {

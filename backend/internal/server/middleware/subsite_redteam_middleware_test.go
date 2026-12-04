@@ -170,7 +170,8 @@ func TestRedTeamMiddleware_HostAndXForwardedHostSpoofing(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"tenant":"main"`)
 	require.Contains(t, w.Header().Get("Vary"), "Host")
 
-	// 2. Wrong X-Subsite-Edge-Secret -> MUST ignore all host headers
+	// 2. Non-empty mismatched X-Subsite-Edge-Secret -> MUST fail closed with neutral 503
+	// (never leak main-site HTML/API on edge secret rotation mismatch or spoofed header)
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	req.Host = "sub-a.example.test"
 	req.Header.Set(SubsiteEdgeSecretHeader, "wrong-edge-secret")
@@ -178,8 +179,11 @@ func TestRedTeamMiddleware_HostAndXForwardedHostSpoofing(t *testing.T) {
 	req.Header.Set(SubsiteHostHeader, "sub-a.example.test")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"tenant":"main"`)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	require.Contains(t, w.Body.String(), "SERVICE_UNAVAILABLE")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "main")
+	require.NotContains(t, strings.ToLower(w.Body.String()), "subsite")
 
 	// 3. Even WITH valid secret, X-Forwarded-Host MUST NEVER be trusted when X-Subsite-Host is empty;
 	// and because a valid X-Subsite-Edge-Secret means the request came via subsite edge ingress

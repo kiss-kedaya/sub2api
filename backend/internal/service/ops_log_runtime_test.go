@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -11,12 +12,14 @@ import (
 )
 
 type runtimeSettingRepoStub struct {
+	mu               sync.Mutex
 	values           map[string]string
 	deleted          map[string]bool
 	setCalls         int
 	getValueCalls    int
 	getMultipleCalls int
 	getValueFn       func(key string) (string, error)
+	getMultipleErr   error
 	setFn            func(key, value string) error
 	deleteFn         func(key string) error
 }
@@ -46,11 +49,15 @@ func (s *runtimeSettingRepoStub) Get(ctx context.Context, key string) (*Setting,
 }
 
 func (s *runtimeSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+	s.mu.Lock()
 	s.getValueCalls++
-	if s.getValueFn != nil {
-		return s.getValueFn(key)
+	fn := s.getValueFn
+	if fn != nil {
+		s.mu.Unlock()
+		return fn(key)
 	}
 	value, ok := s.values[key]
+	s.mu.Unlock()
 	if !ok {
 		return "", ErrSettingNotFound
 	}
@@ -58,18 +65,28 @@ func (s *runtimeSettingRepoStub) GetValue(_ context.Context, key string) (string
 }
 
 func (s *runtimeSettingRepoStub) Set(_ context.Context, key, value string) error {
-	if s.setFn != nil {
-		if err := s.setFn(key, value); err != nil {
+	s.mu.Lock()
+	fn := s.setFn
+	s.mu.Unlock()
+	if fn != nil {
+		if err := fn(key, value); err != nil {
 			return err
 		}
 	}
+	s.mu.Lock()
 	s.values[key] = value
 	s.setCalls++
+	s.mu.Unlock()
 	return nil
 }
 
 func (s *runtimeSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.getMultipleCalls++
+	if s.getMultipleErr != nil {
+		return nil, s.getMultipleErr
+	}
 	out := make(map[string]string, len(keys))
 	for _, key := range keys {
 		if value, ok := s.values[key]; ok {
@@ -80,6 +97,8 @@ func (s *runtimeSettingRepoStub) GetMultiple(_ context.Context, keys []string) (
 }
 
 func (s *runtimeSettingRepoStub) SetMultiple(_ context.Context, settings map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for key, value := range settings {
 		s.values[key] = value
 	}
@@ -87,6 +106,8 @@ func (s *runtimeSettingRepoStub) SetMultiple(_ context.Context, settings map[str
 }
 
 func (s *runtimeSettingRepoStub) GetAll(_ context.Context) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	out := make(map[string]string, len(s.values))
 	for key, value := range s.values {
 		out[key] = value
@@ -95,11 +116,16 @@ func (s *runtimeSettingRepoStub) GetAll(_ context.Context) (map[string]string, e
 }
 
 func (s *runtimeSettingRepoStub) Delete(_ context.Context, key string) error {
-	if s.deleteFn != nil {
-		if err := s.deleteFn(key); err != nil {
+	s.mu.Lock()
+	fn := s.deleteFn
+	s.mu.Unlock()
+	if fn != nil {
+		if err := fn(key); err != nil {
 			return err
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if _, ok := s.values[key]; !ok {
 		return ErrSettingNotFound
 	}

@@ -695,6 +695,7 @@ func TestBackupService_RunScheduledBackup_LeaderElection(t *testing.T) {
 	t.Run("leader runs and releases", func(t *testing.T) {
 		repo := newMockSettingRepo()
 		seedS3Config(t, repo)
+		require.NoError(t, repo.Set(context.Background(), settingKeyBackupSchedule, `{"enabled":true,"cron_expr":"0 3 * * *","retain_days":7,"retain_count":5}`))
 		store := newMockObjectStore()
 		svc := newTestBackupService(repo, &mockDumper{dumpData: []byte("-- dump\n")}, store)
 

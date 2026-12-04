@@ -3,6 +3,7 @@ package config
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -165,10 +166,53 @@ type Config struct {
 // SubsiteConfig 控制分站边缘层认证、DNS CNAME 目标、保留域名与 On-Demand TLS 签发限流。
 type SubsiteConfig struct {
 	EdgeSecret                 string   `mapstructure:"edge_secret"`
+	EdgeSecretPrevious         string   `mapstructure:"edge_secret_previous"`
 	CnameTarget                string   `mapstructure:"cname_target"`
 	ReservedDomains            []string `mapstructure:"reserved_domains"`
 	TLSCertRatePerDomainPerDay int      `mapstructure:"tls_cert_rate_per_domain_per_day"`
 	TLSCertGlobalPerMinute     int      `mapstructure:"tls_cert_global_per_minute"`
+}
+
+// EdgeSecrets returns the deduplicated, trimmed, non-empty secrets accepted for
+// X-Subsite-Edge-Secret verification. EdgeSecret is treated as one opaque
+// literal secret (never split on commas so existing secrets containing commas
+// remain compatible with Caddy/Nginx templates); zero-downtime key rotation is
+// performed via EdgeSecretPrevious (SUBSITE_EDGE_SECRET_PREVIOUS).
+func (c SubsiteConfig) EdgeSecrets() []string {
+	out := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	add(c.EdgeSecret)
+	add(c.EdgeSecretPrevious)
+	return out
+}
+
+// MatchSubsiteEdgeSecrets checks whether provided matches any configured secret
+// in expected using constant-time comparison across all slots without
+// short-circuiting.
+func MatchSubsiteEdgeSecrets(provided string, expected []string) bool {
+	if provided == "" || len(expected) == 0 {
+		return false
+	}
+	providedBytes := []byte(provided)
+	matched := 0
+	for _, secret := range expected {
+		if secret == "" {
+			continue
+		}
+		matched |= subtle.ConstantTimeCompare(providedBytes, []byte(secret))
+	}
+	return matched == 1
 }
 
 // PluginConfig 控制管理员手动上传的本地进程插件。
@@ -3383,6 +3427,7 @@ func setEnvReachableDefaults() {
 
 	// Subsite edge / TLS / DNS configuration (SUBSITE_* env vars).
 	viper.SetDefault("subsite.edge_secret", "")
+	viper.SetDefault("subsite.edge_secret_previous", "")
 	viper.SetDefault("subsite.cname_target", "")
 	viper.SetDefault("subsite.reserved_domains", []string{})
 	viper.SetDefault("subsite.tls_cert_rate_per_domain_per_day", 5)
@@ -3443,7 +3488,16 @@ func (c *Config) Validate() error {
 	if c.Subsite.TLSCertGlobalPerMinute < 0 || c.Subsite.TLSCertGlobalPerMinute > 10000 {
 		return fmt.Errorf("subsite.tls_cert_global_per_minute must be between 0 and 10000")
 	}
-	c.Subsite.EdgeSecret = strings.TrimSpace(c.Subsite.EdgeSecret)
+	rawEdgeSecret := c.Subsite.EdgeSecret
+	c.Subsite.EdgeSecret = strings.TrimSpace(rawEdgeSecret)
+	if rawEdgeSecret != "" && c.Subsite.EdgeSecret == "" {
+		return fmt.Errorf("subsite.edge_secret must not be whitespace-only")
+	}
+	rawEdgeSecretPrevious := c.Subsite.EdgeSecretPrevious
+	c.Subsite.EdgeSecretPrevious = strings.TrimSpace(rawEdgeSecretPrevious)
+	if rawEdgeSecretPrevious != "" && c.Subsite.EdgeSecretPrevious == "" {
+		return fmt.Errorf("subsite.edge_secret_previous must not be whitespace-only")
+	}
 	c.Subsite.CnameTarget = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Subsite.CnameTarget), "."))
 	if c.Server.ReadHeaderTimeout < 1 || c.Server.ReadHeaderTimeout > 60 {
 		return fmt.Errorf("server.read_header_timeout must be between 1 and 60 seconds")

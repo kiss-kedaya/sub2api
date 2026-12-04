@@ -43,7 +43,9 @@ func TestComputeEffective_FallbackToCfgWhenSettingsAbsent(t *testing.T) {
 	}
 	svc := makeOverlayService(repo, base)
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	want := opsCleanupEffectiveConfig{OpsCleanupConfig: base, SystemLogRetentionDays: 30}
 	if svc.effective != want {
@@ -69,7 +71,9 @@ func TestComputeEffective_SettingsOverridesAll(t *testing.T) {
 	}
 	svc := makeOverlayService(repo, base)
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	want := opsCleanupEffectiveConfig{
 		OpsCleanupConfig: config.OpsCleanupConfig{
@@ -104,7 +108,9 @@ func TestComputeEffective_EmptyScheduleFallbackToCfg(t *testing.T) {
 	}
 	svc := makeOverlayService(repo, base)
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	if svc.effective.Schedule != "0 2 * * *" {
 		t.Fatalf("expected schedule fallback to cfg, got %q", svc.effective.Schedule)
@@ -135,7 +141,9 @@ func TestComputeEffective_NegativeRetentionFallsBackToCfg(t *testing.T) {
 	}
 	svc := makeOverlayService(repo, base)
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	if svc.effective.ErrorLogRetentionDays != 30 ||
 		svc.effective.MinuteMetricsRetentionDays != 60 ||
@@ -158,7 +166,9 @@ func TestComputeEffective_BadJSONFallsBackToCfg(t *testing.T) {
 	}
 	svc := makeOverlayService(repo, base)
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	want := opsCleanupEffectiveConfig{OpsCleanupConfig: base, SystemLogRetentionDays: 30}
 	if svc.effective != want {
@@ -176,7 +186,9 @@ func TestComputeEffective_RuntimeConfigOwnsSystemLogRetention(t *testing.T) {
 	repo.values[SettingKeyOpsRuntimeLogConfig] = `{"retention_days":7}`
 	svc := makeOverlayService(repo, config.OpsCleanupConfig{ErrorLogRetentionDays: 30})
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	if svc.effective.ErrorLogRetentionDays != 90 {
 		t.Fatalf("error log retention = %d, want 90", svc.effective.ErrorLogRetentionDays)
@@ -196,7 +208,9 @@ func TestComputeEffective_InvalidRuntimeConfigDoesNotDiscardAdvancedSettings(t *
 	repo.values[SettingKeyOpsRuntimeLogConfig] = `{invalid-json}`
 	svc := makeOverlayService(repo, config.OpsCleanupConfig{ErrorLogRetentionDays: 30})
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	if !svc.effective.Enabled || svc.effective.ErrorLogRetentionDays != 14 {
 		t.Fatalf("advanced settings were discarded: %#v", svc.effective)
@@ -216,7 +230,9 @@ func TestComputeEffective_PartialAdvancedSettingsUseSafeDefaults(t *testing.T) {
 		HourlyMetricsRetentionDays: 90,
 	})
 
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	// 诊断日志默认保留 7 天（线上统一口径），其它维度仍是 30。
 	if svc.effective.Schedule != opsCleanupDefaultSchedule ||
@@ -302,7 +318,9 @@ func TestRefreshEffectiveBeforeRun_UpdatesSnapshot(t *testing.T) {
 		ErrorLogRetentionDays: 30,
 	}
 	svc := makeOverlayService(repo, base)
-	svc.computeEffectiveLocked(context.Background())
+	if err := svc.computeEffectiveLocked(context.Background()); err != nil {
+		t.Fatalf("computeEffectiveLocked: %v", err)
+	}
 
 	if svc.effective.ErrorLogRetentionDays != 30 {
 		t.Fatalf("initial retention should be 30, got %d", svc.effective.ErrorLogRetentionDays)
@@ -315,7 +333,9 @@ func TestRefreshEffectiveBeforeRun_UpdatesSnapshot(t *testing.T) {
 		ErrorLogRetentionDays: 7,
 	})
 
-	svc.refreshEffectiveBeforeRun(context.Background())
+	if err := svc.refreshEffectiveBeforeRun(context.Background()); err != nil {
+		t.Fatalf("refreshEffectiveBeforeRun: %v", err)
+	}
 	snap := svc.snapshotEffective()
 	if snap.ErrorLogRetentionDays != 7 {
 		t.Fatalf("after refresh, retention should be 7, got %d", snap.ErrorLogRetentionDays)

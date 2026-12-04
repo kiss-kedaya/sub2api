@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
@@ -52,6 +53,20 @@ type Manager struct {
 	// (setup, unlock, auto unlock, re-split, import/export with a share), so
 	// two operators cannot combine different shares at the same time.
 	signerOpMu sync.Mutex
+
+	// securityFastCache holds the last full CheckSecurity verification digest so
+	// steady-state calls can verify unchanged settings & address summaries with a
+	// lock-free read-only query instead of SELECT ... FOR UPDATE + full scan.
+	securityFastCache atomic.Pointer[securityFastCacheEntry]
+
+	// decodedSecurityHash/State cache the latest HMAC-verified read-only
+	// securityState keyed by SHA-256 of the raw JSON envelope (guarded by mu),
+	// avoiding repeated ~1MB JSON unmarshals across read-only security checks.
+	decodedSecurityHash  [32]byte
+	decodedSecurityState *securityState
+
+	// clock is an optional test seam; nil falls back to time.Now.
+	clock func() time.Time
 }
 
 // New uses only the supplied persistent installation key. A missing or invalid
@@ -106,6 +121,7 @@ func (m *Manager) Close() {
 	defer m.mu.Unlock()
 	m.clearSeeds()
 	m.clearDataKey()
+	m.invalidateSecurityCacheLocked()
 	m.revokeSigningGrants()
 	clear(m.signingAuthority)
 	m.signingAuthority = nil
@@ -122,6 +138,7 @@ func (m *Manager) clearSeeds() {
 	}
 	m.deposit, m.hot = nil, nil
 	m.vaultFingerprint = [32]byte{}
+	m.securityFastCache.Store(nil)
 }
 
 // clearDataKey 清除内存中的数据密钥。调用方必须持有 m.mu 或独占管理器的
@@ -185,7 +202,7 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 		if m.db != nil && st.Ready {
 			var securityRaw string
 			if err := m.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingSecurity).Scan(&securityRaw); err == nil {
-				if state, err := m.decodeSecurity(securityRaw); err == nil {
+				if state, err := m.decodeSecurityReadOnly(securityRaw); err == nil {
 					status = securityView(state)
 				} else {
 					status = unavailableSecurityStatus("security_snapshot_authentication_failed")
