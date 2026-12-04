@@ -376,13 +376,15 @@ type SubsiteAuditFilter struct {
 }
 
 type SubsiteOrderFilter struct {
-	Status      string
-	PaymentType string
-	OrderType   string
-	UserID      *int64
-	Search      string
-	StartTime   *time.Time
-	EndTime     *time.Time
+	Status          string
+	PaymentType     string
+	OrderType       string
+	UserID          *int64
+	Search          string
+	StartTime       *time.Time
+	EndTime         *time.Time
+	BeforeCreatedAt *time.Time
+	BeforeID        *int64
 	pagination.PaginationParams
 }
 

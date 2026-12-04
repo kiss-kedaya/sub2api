@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -329,34 +328,15 @@ func filterAdminUsageInflightRequestID(rows []service.UsageInflightSnapshot, inp
 
 // Short LIKE patterns have no useful trigrams; require a bounded date range.
 func validateAdminUsageRequestIDSearch(input string, start, end *time.Time) error {
-	if input == "" {
-		return nil
-	}
-	exact := strings.HasPrefix(input, "=")
-	if exact || strings.HasPrefix(input, "^") {
-		input = strings.TrimSpace(input[1:])
-	}
-	if service.NormalizeUsageRequestIDKey(input) == "" {
+	err := ValidateUsageRequestIDSearch(input, start, end)
+	switch {
+	case errors.Is(err, ErrUsageRequestIDEmpty):
 		return fmt.Errorf("请求 ID 不能为空")
-	}
-	if exact {
-		return nil
-	}
-	run := 0
-	for _, r := range service.NormalizeUsageRequestIDKey(input) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			run++
-		} else {
-			run = 0
-		}
-		if run >= 3 {
-			return nil
-		}
-	}
-	if start == nil || end == nil || end.Sub(*start) > 24*time.Hour+time.Second {
+	case errors.Is(err, ErrUsageRequestIDRangeWide):
 		return fmt.Errorf("短 ID 或特殊字符搜索请限定在 24 小时内，或使用 =完整ID 精确查找")
+	default:
+		return err
 	}
-	return nil
 }
 
 // Stats handles getting usage statistics with filters

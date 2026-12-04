@@ -23,7 +23,9 @@ import type { TicketAttachment } from './tickets'
 import type {
   AdminUsageLog,
   ClaudeModel,
+  ModelStat,
   PaginatedResponse,
+  TrendDataPoint,
   UpstreamBillingProbeResult,
   UpstreamBillingProbeSnapshot,
   UpstreamBillingRatesResponse,
@@ -327,6 +329,8 @@ export interface SubsiteOrderQuery extends SubsiteListQuery {
   order_type?: string
   start_date?: string
   end_date?: string
+  before_created_at?: string
+  before_id?: number
 }
 
 export interface SubsiteOrderAuditLog {
@@ -1239,6 +1243,7 @@ export interface SubsiteSelfOperatedAccount {
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
   } & Record<string, unknown>)
   concurrency: number
+  current_concurrency?: number | null
   load_factor?: number | null
   priority: number
   rate_multiplier?: number | null
@@ -1797,6 +1802,44 @@ export async function getUsageStats(
   return data
 }
 
+export interface SubsiteUsageChartParams extends Omit<SubsiteUsageQueryParams, 'request_id'> {
+  granularity?: 'day' | 'hour'
+  timezone?: string
+}
+
+export interface SubsiteUsageTrendResponse {
+  trend: TrendDataPoint[]
+  start_date: string
+  end_date: string
+  granularity: 'day' | 'hour'
+}
+
+export interface SubsiteUsageModelsResponse {
+  models: ModelStat[]
+  start_date: string
+  end_date: string
+}
+
+export async function getUsageTrend(
+  params: SubsiteUsageChartParams,
+): Promise<SubsiteUsageTrendResponse> {
+  const { data } = await apiClient.get<SubsiteUsageTrendResponse>(
+    '/subsite-admin/usage/dashboard/trend',
+    { params },
+  )
+  return data
+}
+
+export async function getUsageModels(
+  params: SubsiteUsageChartParams,
+): Promise<SubsiteUsageModelsResponse> {
+  const { data } = await apiClient.get<SubsiteUsageModelsResponse>(
+    '/subsite-admin/usage/dashboard/models',
+    { params },
+  )
+  return data
+}
+
 export async function exportUsageCsv(params: SubsiteUsageQueryParams): Promise<Blob> {
   const { data } = await apiClient.get<Blob>('/subsite-admin/usage/export', {
     params,
@@ -2157,6 +2200,8 @@ export const subsiteAdminAPI = {
   batchUpdateTickets,
   listUsage,
   getUsageStats,
+  getUsageTrend,
+  getUsageModels,
   exportUsageCsv,
   searchUsageUsers,
   searchUsageApiKeys,

@@ -425,13 +425,5 @@ func (h *UpstreamMonitorHandler) Export(c *gin.Context) {
 // csvSafe neutralizes spreadsheet formula injection without changing the value
 // for anything that is not a comma, quote or formula trigger.
 func csvSafe(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return ""
-	}
-	switch trimmed[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + value
-	}
-	return value
+	return SanitizeCSVCell(value)
 }

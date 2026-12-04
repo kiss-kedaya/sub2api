@@ -1,230 +1,62 @@
 <template>
   <div class="space-y-4" data-testid="subsite-panel-orders">
     <div class="surface-card overflow-hidden">
-      <!-- Filter & Refresh Toolbar -->
-      <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
-        <SearchInput
-          v-model="query.search"
-          class="min-w-0 flex-1 sm:min-w-56"
-          :placeholder="t('subsiteAdmin.finance.ordersSearchPlaceholder')"
-          data-testid="subsite-orders-search"
-          @search="handleFilterChange"
-        />
-        <div class="w-full sm:w-44">
-          <Select
-            v-model="query.status"
-            :options="statusFilterOptions"
-            :searchable="false"
-            data-testid="subsite-orders-status-filter"
-            @update:model-value="handleFilterChange"
-          />
-        </div>
-        <div class="w-full sm:w-44">
-          <Select
-            v-model="query.payment_type"
-            :options="paymentTypeFilterOptions"
-            :searchable="false"
-            data-testid="subsite-orders-payment-type-filter"
-            @update:model-value="handleFilterChange"
-          />
-        </div>
-        <UButton
-          color="neutral"
-          variant="outline"
-          icon="i-lucide-refresh-cw"
-          square
-          class="max-sm:w-full max-sm:justify-center sm:shrink-0"
-          :disabled="loading"
-          :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
-          :title="t('common.refresh')"
-          :aria-label="t('common.refresh')"
-          data-testid="subsite-orders-refresh"
-          @click="refresh"
-        />
-      </div>
-
-      <!-- Orders Table + Responsive Mobile Cards -->
-      <div class="max-md:bg-elevated/35 max-md:p-3">
-        <DataTable
-          :columns="columns"
-          :data="orders"
-          :loading="loading"
-          :sticky-actions-column="false"
-          row-key="id"
-        >
-          <template #cell-id="{ row }">
-            <div class="inline-flex items-center gap-1">
-              <span class="font-mono text-xs tabular-nums text-highlighted">#{{ row.id }}</span>
-              <button
-                type="button"
-                class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
-                :title="t('subsiteAdmin.copy.id')"
-                :aria-label="t('subsiteAdmin.copy.id')"
-                :data-testid="`copy-order-id-${row.id}`"
-                @click.stop="copyValue(String(row.id))"
-              >
-                <Icon name="copy" size="xs" />
-              </button>
-            </div>
-          </template>
-
-          <template #cell-out_trade_no="{ row }">
-            <div class="flex max-w-xs items-center gap-1 whitespace-normal break-words max-md:justify-end">
-              <code class="font-mono text-xs text-highlighted wrap-anywhere">{{ row.out_trade_no }}</code>
-              <button
-                v-if="row.out_trade_no"
-                type="button"
-                class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
-                :title="t('subsiteAdmin.copy.orderNo')"
-                :aria-label="t('subsiteAdmin.copy.orderNo')"
-                :data-testid="`copy-order-no-${row.id}`"
-                @click.stop="copyValue(row.out_trade_no)"
-              >
-                <Icon name="copy" size="xs" />
-              </button>
-            </div>
-          </template>
-
-          <template #cell-user="{ row }">
-            <div class="space-y-0.5 text-xs">
-              <div class="flex items-center gap-1 whitespace-normal break-words text-default wrap-anywhere max-md:justify-end">
-                <span>{{ row.user_email || row.user_name || `#${row.user_id}` }}</span>
-                <button
-                  v-if="row.user_email"
-                  type="button"
-                  class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
-                  :title="t('subsiteAdmin.copy.email')"
-                  :aria-label="t('subsiteAdmin.copy.email')"
-                  :data-testid="`copy-order-email-${row.id}`"
-                  @click.stop="copyValue(row.user_email)"
-                >
-                  <Icon name="copy" size="xs" />
-                </button>
-              </div>
-              <div class="font-mono text-[11px] tabular-nums text-dimmed">#{{ row.user_id }}</div>
-            </div>
-          </template>
-
-          <template #cell-amount="{ row }">
-            <div class="space-y-0.5 text-right text-xs">
-              <div class="font-semibold tabular-nums text-highlighted">
-                {{ formatSubsiteUsd(row.amount) }}
-              </div>
-              <div
-                v-if="settledRefundAmount(row) > 0"
-                class="tabular-nums text-error"
-              >
-                -{{ formatSubsiteUsd(settledRefundAmount(row)) }}
-              </div>
-              <div
-                v-if="Number(row.subsite_commission_reversed || 0) > 0"
-                class="tabular-nums text-warning"
-                :data-testid="`order-commission-reversed-${row.id}`"
-              >
-                {{ t('subsiteAdmin.finance.ordersCommissionReversedBadge', { amount: formatSubsiteUsd(row.subsite_commission_reversed) }) }}
-              </div>
-            </div>
-          </template>
-
-          <template #cell-pay_amount="{ row }">
-            <div class="text-right text-xs tabular-nums">
-              <span class="font-medium text-default">
-                {{ currencySymbol(row.currency) }}{{ Number(row.pay_amount || 0).toFixed(2) }}
-              </span>
-              <div v-if="Number(row.fee_rate || 0) > 0" class="text-[11px] text-dimmed">
-                {{ t('payment.orders.fee') }} {{ row.fee_rate }}%
-              </div>
-            </div>
-          </template>
-
-          <template #cell-payment_type="{ row }">
-            <span class="text-xs text-muted">{{ paymentTypeLabel(row.payment_type) }}</span>
-          </template>
-
-          <template #cell-status="{ row }">
-            <div class="flex flex-wrap items-center gap-1 max-md:justify-end">
-              <OrderStatusBadge :status="(row.status as OrderStatus)" />
+      <AdminOrderTable
+        ref="orderTableRef"
+        mode="subsite"
+        :orders="orders"
+        :loading="loading"
+        :page="query.page"
+        :page-size="query.page_size"
+        :total="total"
+        :read-only="readOnly"
+        :show-export="true"
+        :exporting="exportingCsv"
+        @filter="handleTableFilter"
+        @refresh="refresh"
+        @export-csv="handleExportCsv"
+        @copy="copyValue"
+        @detail="openDetailDialog"
+        @update:page="handlePageChange"
+        @update:page-size="handlePageSizeChange"
+      >
+        <template #actions="{ row }">
+          <div class="flex flex-wrap items-center justify-end gap-1">
+            <AdminRowAction
+              :label="t('common.view')"
+              icon="eye"
+              :data-testid="`view-order-${row.id}`"
+              @click="openDetailDialog(row)"
+            />
+            <template v-if="row.status === 'REFUND_REQUESTED'">
               <UBadge
-                v-if="hasRejectedMarker(row)"
-                color="neutral"
+                color="warning"
                 variant="subtle"
                 size="xs"
-                :label="t('subsiteAdmin.finance.ordersRefundRejectedBadge')"
-                :data-testid="`order-refund-rejected-badge-${row.id}`"
+                class="tabular-nums"
+                :label="
+                  Number(row.refund_amount || 0) > 0
+                    ? `${t('subsiteAdmin.finance.ordersRefundRequestedBadge')} · ${formatSubsiteUsd(row.refund_amount)}`
+                    : t('subsiteAdmin.finance.ordersRefundRequestedBadge')
+                "
+                :data-testid="`order-refund-requested-badge-${row.id}`"
               />
-            </div>
-          </template>
-
-          <template #cell-created_at="{ row }">
-            <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
-          </template>
-
-          <template #cell-actions="{ row }">
-            <div class="flex flex-wrap items-center justify-end gap-1">
-              <AdminRowAction
-                :label="t('common.view')"
-                icon="eye"
-                :data-testid="`view-order-${row.id}`"
-                @click="openDetailDialog(row)"
-              />
-              <template v-if="row.status === 'REFUND_REQUESTED'">
-                <UBadge
-                  color="warning"
-                  variant="subtle"
-                  size="xs"
-                  class="tabular-nums"
-                  :label="
-                    Number(row.refund_amount || 0) > 0
-                      ? `${t('subsiteAdmin.finance.ordersRefundRequestedBadge')} · ${formatSubsiteUsd(row.refund_amount)}`
-                      : t('subsiteAdmin.finance.ordersRefundRequestedBadge')
-                  "
-                  :data-testid="`order-refund-requested-badge-${row.id}`"
-                />
-              </template>
-              <UButton
-                v-else-if="canRequestRefund(row)"
-                color="warning"
-                variant="ghost"
-                size="xs"
-                icon="i-lucide-rotate-ccw"
-                class="max-sm:min-h-11 pointer-coarse:min-h-11"
-                :disabled="readOnly"
-                :label="t('subsiteAdmin.finance.ordersRequestRefund')"
-                :data-testid="`request-refund-order-${row.id}`"
-                @click="openRefundRequestDialog(row)"
-              />
-            </div>
-          </template>
-
-          <template #empty>
-            <EmptyState
-              icon="i-lucide-shopping-bag"
-              :title="t('subsiteAdmin.finance.ordersEmpty')"
-            >
-              <template v-if="hasActiveFilters" #action>
-                <UButton
-                  size="sm"
-                  color="neutral"
-                  variant="outline"
-                  icon="i-lucide-rotate-ccw"
-                  :label="t('subsiteAdmin.finance.ordersResetFilters')"
-                  data-testid="subsite-orders-reset-filters"
-                  @click="resetFilters"
-                />
-              </template>
-            </EmptyState>
-          </template>
-        </DataTable>
-      </div>
-
-      <Pagination
-        v-if="total > 0"
-        :page="query.page"
-        :total="total"
-        :page-size="query.page_size"
-        @update:page="handlePageChange"
-        @update:pageSize="handlePageSizeChange"
-      />
+            </template>
+            <UButton
+              v-else-if="canRequestRefund(row)"
+              color="warning"
+              variant="ghost"
+              size="xs"
+              icon="i-lucide-rotate-ccw"
+              class="max-sm:min-h-11 pointer-coarse:min-h-11"
+              :disabled="readOnly"
+              :label="t('subsiteAdmin.finance.ordersRequestRefund')"
+              :data-testid="`request-refund-order-${row.id}`"
+              @click="openRefundRequestDialog(row)"
+            />
+          </div>
+        </template>
+      </AdminOrderTable>
     </div>
 
     <!-- Order Detail Dialog -->
@@ -557,14 +389,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { saveAs } from 'file-saver'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
+import AdminOrderTable from '@/components/admin/payment/AdminOrderTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import DataTable from '@/components/common/DataTable.vue'
-import EmptyState from '@/components/common/EmptyState.vue'
-import Pagination from '@/components/common/Pagination.vue'
-import SearchInput from '@/components/common/SearchInput.vue'
-import Select from '@/components/common/Select.vue'
-import type { Column } from '@/components/common/types'
 import Icon from '@/components/icons/Icon.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import { currencySymbol } from '@/components/payment/currency'
@@ -577,6 +405,7 @@ import {
   type SubsiteOrderItem,
 } from '@/api/subsiteAdmin'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
+import { buildCsvContent } from '@/utils/csv'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/utils/stepUpErrors'
 import {
   extractSubsiteErrorMessage,
@@ -584,6 +413,9 @@ import {
   formatSubsiteUsd,
   summarizeAuditDetail,
 } from '@/utils/subsiteFormat'
+
+const MAX_ORDER_EXPORT_ROWS = 2000
+const ORDER_EXPORT_PAGE_SIZE = 100
 
 const props = withDefaults(
   defineProps<{
@@ -602,8 +434,10 @@ const { t, te } = useI18n()
 const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 
+const orderTableRef = ref<InstanceType<typeof AdminOrderTable> | null>(null)
 const loading = ref(false)
 const loaded = ref(false)
+const exportingCsv = ref(false)
 const orders = ref<SubsiteOrderItem[]>([])
 const total = ref(0)
 const query = reactive({
@@ -619,8 +453,16 @@ const detailLoading = ref(false)
 const detailOrder = ref<SubsiteOrderItem | null>(null)
 const detailUserBalance = ref<number | null>(null)
 const detailAuditLogs = ref<SubsiteOrderAuditLog[]>([])
+interface OrderFilterSnapshot {
+  search: string
+  status: string
+  payment_type: string
+}
+
 let detailLookupSeq = 0
 let listLoadSeq = 0
+let lastLoadedFilters: OrderFilterSnapshot | null = null
+let lastLoadedPage: number | null = null
 
 const requestDialogOpen = ref(false)
 const requestTargetOrder = ref<SubsiteOrderItem | null>(null)
@@ -633,46 +475,6 @@ const requestForm = reactive({
   amount: 0,
   reason: '',
 })
-
-const hasActiveFilters = computed(() =>
-  Boolean(query.search.trim() || query.status || query.payment_type),
-)
-
-const columns = computed<Column[]>(() => [
-  { key: 'id', label: t('subsiteAdmin.finance.ordersColumns.id') },
-  { key: 'out_trade_no', label: t('subsiteAdmin.finance.ordersColumns.orderNo') },
-  { key: 'user', label: t('subsiteAdmin.finance.ordersColumns.user') },
-  { key: 'amount', label: t('subsiteAdmin.finance.ordersColumns.amount'), class: 'text-right' },
-  { key: 'pay_amount', label: t('subsiteAdmin.finance.ordersColumns.payAmount'), class: 'text-right' },
-  { key: 'payment_type', label: t('subsiteAdmin.finance.ordersColumns.type') },
-  { key: 'status', label: t('subsiteAdmin.finance.ordersColumns.status') },
-  { key: 'created_at', label: t('subsiteAdmin.finance.ordersColumns.time') },
-  { key: 'actions', label: t('subsiteAdmin.finance.ordersColumns.actions'), class: 'text-right' },
-])
-
-const statusFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allStatuses'), icon: 'i-lucide-layers' },
-  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-  { value: 'PAID', label: t('payment.status.paid'), icon: 'i-lucide-badge-check', iconClass: 'text-sky-500' },
-  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-purple-500' },
-  { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-lucide-message-square-warning', iconClass: 'text-amber-500' },
-  { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-lucide-loader-circle', iconClass: 'text-amber-500' },
-  { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), icon: 'i-lucide-triangle-alert', iconClass: 'text-error' },
-  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
-  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-circle-slash' },
-  { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-lucide-calendar-off' },
-])
-
-const paymentTypeFilterOptions = computed(() => [
-  { value: '', label: t('payment.admin.allPaymentTypes'), icon: 'i-lucide-layers' },
-  { value: 'alipay', label: t('payment.methods.alipay'), icon: 'i-lucide-qr-code', iconClass: 'text-sky-500' },
-  { value: 'wxpay', label: t('payment.methods.wxpay'), icon: 'i-lucide-qr-code', iconClass: 'text-emerald-500' },
-  { value: 'stripe', label: t('payment.methods.stripe'), icon: 'i-lucide-credit-card', iconClass: 'text-indigo-500' },
-  { value: 'airwallex', label: t('payment.methods.airwallex'), icon: 'i-lucide-landmark', iconClass: 'text-primary' },
-  { value: 'epusdt', label: t('payment.methods.epusdt'), icon: 'i-lucide-coins', iconClass: 'text-emerald-500' },
-])
 
 function generateIdempotencyKey(): string {
   return globalThis.crypto?.randomUUID?.() ?? `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
@@ -698,11 +500,6 @@ function canRequestRefund(order: SubsiteOrderItem | null | undefined): boolean {
   if (!order) return false
   if (order.status !== 'COMPLETED' && order.status !== 'PARTIALLY_REFUNDED') return false
   return remainingRefundable(order) > 0
-}
-
-function hasRejectedMarker(row: SubsiteOrderItem): boolean {
-  if (row.status !== 'COMPLETED' && row.status !== 'PARTIALLY_REFUNDED') return false
-  return row.refund_decision === 'rejected' || Boolean(row.refund_reject_reason)
 }
 
 const requestAlreadySettled = computed(() => settledRefundAmount(requestTargetOrder.value))
@@ -834,18 +631,26 @@ function copyValue(value: string) {
 async function loadOrders() {
   const seq = ++listLoadSeq
   loading.value = true
+  const reqPage = query.page
+  const reqPageSize = query.page_size
+  const reqFilters: OrderFilterSnapshot = {
+    search: query.search.trim(),
+    status: query.status,
+    payment_type: query.payment_type,
+  }
   try {
-    const search = query.search.trim()
     const res = await subsiteAdminAPI.listOrders({
-      page: query.page,
-      page_size: query.page_size,
-      ...(search ? { search } : {}),
-      ...(query.status ? { status: query.status } : {}),
-      ...(query.payment_type ? { payment_type: query.payment_type } : {}),
+      page: reqPage,
+      page_size: reqPageSize,
+      ...(reqFilters.search ? { search: reqFilters.search } : {}),
+      ...(reqFilters.status ? { status: reqFilters.status } : {}),
+      ...(reqFilters.payment_type ? { payment_type: reqFilters.payment_type } : {}),
     })
     if (seq !== listLoadSeq) return
     orders.value = res.items || []
     total.value = res.total ?? orders.value.length
+    lastLoadedFilters = reqFilters
+    lastLoadedPage = reqPage
     loaded.value = true
   } catch (error) {
     if (seq !== listLoadSeq) return
@@ -870,17 +675,126 @@ async function refresh() {
   await loadOrders()
 }
 
-function handleFilterChange() {
+function handleTableFilter(next: { keyword?: string; status?: string; payment_type?: string }) {
+  query.search = next.keyword ?? ''
+  query.status = next.status ?? ''
+  query.payment_type = next.payment_type ?? ''
   query.page = 1
   void loadOrders()
 }
 
-function resetFilters() {
-  query.search = ''
-  query.status = ''
-  query.payment_type = ''
-  query.page = 1
-  void loadOrders()
+async function handleExportCsv() {
+  if (exportingCsv.value) return
+  exportingCsv.value = true
+  try {
+    const exportFilters: OrderFilterSnapshot = {
+      search: query.search.trim(),
+      status: query.status,
+      payment_type: query.payment_type,
+    }
+    const canReuseCachedRows =
+      loaded.value &&
+      lastLoadedPage === 1 &&
+      query.page === 1 &&
+      orders.value.length >= total.value &&
+      lastLoadedFilters !== null &&
+      lastLoadedFilters.search === exportFilters.search &&
+      lastLoadedFilters.status === exportFilters.status &&
+      lastLoadedFilters.payment_type === exportFilters.payment_type
+
+    let rows: SubsiteOrderItem[] = []
+    if (canReuseCachedRows) {
+      rows = [...orders.value]
+    } else {
+      const seenIds = new Set<number>()
+      let cursorCreatedAt: string | undefined
+      let cursorId: number | undefined
+      while (rows.length < MAX_ORDER_EXPORT_ROWS) {
+        const res = await subsiteAdminAPI.listOrders({
+          page: 1,
+          page_size: ORDER_EXPORT_PAGE_SIZE,
+          ...(cursorCreatedAt && cursorId !== undefined && cursorId > 0
+            ? { before_created_at: cursorCreatedAt, before_id: cursorId }
+            : {}),
+          ...(exportFilters.search ? { search: exportFilters.search } : {}),
+          ...(exportFilters.status ? { status: exportFilters.status } : {}),
+          ...(exportFilters.payment_type ? { payment_type: exportFilters.payment_type } : {}),
+        })
+        const items = res.items || []
+        if (items.length === 0) break
+        let addedCount = 0
+        for (const item of items) {
+          if (seenIds.has(item.id)) continue
+          seenIds.add(item.id)
+          rows.push(item)
+          addedCount += 1
+          if (rows.length >= MAX_ORDER_EXPORT_ROWS) break
+        }
+        if (
+          rows.length >= MAX_ORDER_EXPORT_ROWS ||
+          items.length < ORDER_EXPORT_PAGE_SIZE ||
+          addedCount === 0
+        ) {
+          break
+        }
+        const lastItem = items[items.length - 1]
+        if (!lastItem?.created_at || !lastItem.id) {
+          break
+        }
+        cursorCreatedAt = lastItem.created_at
+        cursorId = lastItem.id
+      }
+    }
+
+    if (rows.length === 0) {
+      appStore.showInfo(t('subsiteAdmin.finance.ordersExportEmpty'))
+      return
+    }
+
+    const csv = buildCsvContent(
+      [
+        'id',
+        'out_trade_no',
+        'user_id',
+        'user_email',
+        'order_type',
+        'credited_usd',
+        'settled_refund_usd',
+        'subsite_commission_reversed_usd',
+        'pay_amount',
+        'currency',
+        'fee_rate',
+        'payment_type',
+        'status',
+        'created_at',
+      ],
+      rows.map((row) => [
+        row.id,
+        row.out_trade_no || '',
+        row.user_id,
+        row.user_email || row.user_name || '',
+        row.order_type || 'balance',
+        Number(row.amount || 0).toFixed(2),
+        settledRefundAmount(row).toFixed(2),
+        Number(row.subsite_commission_reversed || 0).toFixed(2),
+        Number(row.pay_amount || 0).toFixed(2),
+        row.currency || 'CNY',
+        Number(row.fee_rate || 0),
+        row.payment_type || '',
+        row.status || '',
+        row.created_at || '',
+      ]),
+    )
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    saveAs(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `subsite_orders_${stamp}.csv`)
+    appStore.showSuccess(t('subsiteAdmin.finance.ordersExportSuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractOrderErrorMessage(error, t('subsiteAdmin.finance.ordersExportFailed')))
+  } finally {
+    exportingCsv.value = false
+  }
 }
 
 function handlePageChange(page: number) {

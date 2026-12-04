@@ -22,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -479,14 +480,7 @@ func (h *CryptoHandler) AdminHotWalletAddress(c *gin.Context) {
 // csvCell neutralises spreadsheet formula injection: a wallet-controlled
 // address starting with = + - @ would otherwise execute on open.
 func csvCell(value string) string {
-	if value == "" {
-		return value
-	}
-	switch value[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + value
-	}
-	return value
+	return admin.SanitizeCSVCell(value)
 }
 
 // AdminExportDeposits prepares the ledger before sending the attachment. A

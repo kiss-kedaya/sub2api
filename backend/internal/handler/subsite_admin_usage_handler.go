@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -61,6 +61,34 @@ type SubsiteUsageStatsDTO struct {
 	TotalActualCost          float64                   `json:"total_actual_cost"`
 	AverageDurationMs        float64                   `json:"average_duration_ms"`
 	Endpoints                []usagestats.EndpointStat `json:"endpoints,omitempty"`
+}
+
+// SubsiteUsageTrendPointDTO is the tenant-scoped trend point returned to subsite owners.
+// Account-level wholesale costs and upstream/account identifiers are strictly omitted.
+type SubsiteUsageTrendPointDTO struct {
+	Date                string  `json:"date"`
+	Requests            int64   `json:"requests"`
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	TotalTokens         int64   `json:"total_tokens"`
+	Cost                float64 `json:"cost"`
+	ActualCost          float64 `json:"actual_cost"`
+}
+
+// SubsiteUsageModelStatDTO is the tenant-scoped requested-model breakdown returned to
+// subsite owners. AccountStatsCost / AccountCost and upstream mapping fields are omitted.
+type SubsiteUsageModelStatDTO struct {
+	Model               string  `json:"model"`
+	Requests            int64   `json:"requests"`
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	CacheReadTokens     int64   `json:"cache_read_tokens"`
+	TotalTokens         int64   `json:"total_tokens"`
+	Cost                float64 `json:"cost"`
+	ActualCost          float64 `json:"actual_cost"`
 }
 
 func subsiteUpstreamReasoningEffort(l *service.UsageLog) *string {
@@ -165,60 +193,11 @@ func (h *SubsiteAdminHandler) resolveOwnedUsageChannelIDs(ctx context.Context, s
 }
 
 func parseSubsiteUsageDateBoundary(value, userTZ string, end bool) (time.Time, error) {
-	value = strings.TrimSpace(value)
-	if len(value) == len("2006-01-02") {
-		t, err := timezone.ParseInUserLocation("2006-01-02", value, userTZ)
-		if err == nil && end {
-			t = t.AddDate(0, 0, 1)
-		}
-		return t, err
-	}
-	var parsed time.Time
-	var err error
-	for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05", "2006-01-02T15:04"} {
-		parsed, err = timezone.ParseInUserLocation(layout, value, userTZ)
-		if err == nil {
-			if parsed.Nanosecond() != 0 {
-				return time.Time{}, fmt.Errorf("time precision must not exceed seconds")
-			}
-			if end {
-				parsed = parsed.Add(time.Second)
-			}
-			return parsed, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("invalid date/time, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss: %w", err)
+	return admin.ParseUsageDateBoundary(value, userTZ, end)
 }
 
 func validateSubsiteUsageRequestIDSearch(input string, start, end *time.Time) error {
-	if input == "" {
-		return nil
-	}
-	exact := strings.HasPrefix(input, "=")
-	if exact || strings.HasPrefix(input, "^") {
-		input = strings.TrimSpace(input[1:])
-	}
-	if service.NormalizeUsageRequestIDKey(input) == "" {
-		return fmt.Errorf("request_id must not be empty")
-	}
-	if exact {
-		return nil
-	}
-	run := 0
-	for _, r := range service.NormalizeUsageRequestIDKey(input) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			run++
-		} else {
-			run = 0
-		}
-		if run >= 3 {
-			return nil
-		}
-	}
-	if start == nil || end == nil || end.Sub(*start) > 24*time.Hour+time.Second {
-		return fmt.Errorf("short request_id searches require a date range within 24 hours or exact =id")
-	}
-	return nil
+	return admin.ValidateUsageRequestIDSearch(input, start, end)
 }
 
 func (h *SubsiteAdminHandler) parseSubsiteUsageFilters(c *gin.Context, subsite *service.Subsite, statsMode, exportMode bool) (usagestats.UsageLogFilters, bool) {
@@ -398,21 +377,162 @@ func (h *SubsiteAdminHandler) parseSubsiteUsageFilters(c *gin.Context, subsite *
 
 // subsiteCSVSafe neutralizes spreadsheet formula injection on all CSV string cells.
 func subsiteCSVSafe(value string) string {
-	if value == "" {
-		return ""
-	}
-	switch value[0] {
-	case '\t', '\r', '\n', '=', '+', '-', '@':
-		return "'" + value
-	}
-	trimmed := strings.TrimLeft(value, " \t\r\n")
-	if trimmed != "" {
-		switch trimmed[0] {
-		case '=', '+', '-', '@':
-			return "'" + value
+	return admin.SanitizeCSVCell(value)
+}
+
+// resolveSubsiteUsageChartWindow ensures chart queries always run inside a
+// bounded [start, end) window with mandatory UserSubsiteID and OmitAccountCost.
+func (h *SubsiteAdminHandler) resolveSubsiteUsageChartFilters(
+	c *gin.Context,
+	subsite *service.Subsite,
+) (usagestats.UsageLogFilters, time.Time, time.Time, bool) {
+	// Defense-in-depth: if ActorScope is attached by auth middleware, confirm it allows this subsite.
+	if scope, hasScope := service.ActorScopeFromContext(c.Request.Context()); hasScope {
+		if !scope.AllowsSubsite(subsite.ID) {
+			response.ErrorWithDetails(c, http.StatusForbidden, "Subsite scope mismatch", "FORBIDDEN", nil)
+			return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
 		}
 	}
-	return value
+	if strings.TrimSpace(c.Query("request_id")) != "" {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "request_id filter is not supported on usage chart endpoints", "INVALID_REQUEST", nil)
+		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
+	}
+	filters, valid := h.parseSubsiteUsageFilters(c, subsite, false, false)
+	if !valid {
+		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
+	}
+
+	userTZ := strings.TrimSpace(c.Query("timezone"))
+	now := timezone.NowInUserLocation(userTZ)
+	var startTime, endTime time.Time
+	if filters.StartTime != nil {
+		startTime = *filters.StartTime
+	} else {
+		switch strings.TrimSpace(c.Query("period")) {
+		case "today":
+			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
+		case "month", "30d":
+			startTime = now.AddDate(0, -1, 0)
+		default:
+			startTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -7), userTZ)
+		}
+	}
+	if filters.EndTime != nil {
+		endTime = *filters.EndTime
+	} else {
+		endTime = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, 1), userTZ)
+	}
+	if !startTime.Before(endTime) {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "start_date must be before end_date", "INVALID_DATE_RANGE", nil)
+		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
+	}
+	if endTime.Sub(startTime) > subsiteMaxUsageExportDays+time.Second {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Date range cannot exceed 90 days", "INVALID_DATE_RANGE", nil)
+		return usagestats.UsageLogFilters{}, time.Time{}, time.Time{}, false
+	}
+
+	// Enforce strict tenant isolation and zero wholesale/account cost leakage.
+	filters.UserSubsiteID = subsite.ID
+	filters.AccountID = 0
+	filters.OmitAccountCost = true
+	filters.ModelFilterSource = usagestats.ModelSourceRequested
+	filters.ExcludeUpstreamRequestIDSearch = true
+	filters.StartTime = &startTime
+	filters.EndTime = &endTime
+	return filters, startTime, endTime, true
+}
+
+// GetUsageTrend GET /api/v1/subsite-admin/usage/dashboard/trend
+func (h *SubsiteAdminHandler) GetUsageTrend(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if h.usageSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	granularity := strings.TrimSpace(c.DefaultQuery("granularity", "day"))
+	if granularity != "day" && granularity != "hour" {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid granularity, use day or hour", "INVALID_REQUEST", nil)
+		return
+	}
+	filters, startTime, endTime, valid := h.resolveSubsiteUsageChartFilters(c, subsite)
+	if !valid {
+		return
+	}
+	points, err := h.usageSvc.GetUsageTrendWithFilters(c.Request.Context(), startTime, endTime, granularity, filters)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]SubsiteUsageTrendPointDTO, 0, len(points))
+	for _, p := range points {
+		out = append(out, SubsiteUsageTrendPointDTO{
+			Date:                p.Date,
+			Requests:            p.Requests,
+			InputTokens:         p.InputTokens,
+			OutputTokens:        p.OutputTokens,
+			CacheCreationTokens: p.CacheCreationTokens,
+			CacheReadTokens:     p.CacheReadTokens,
+			TotalTokens:         p.TotalTokens,
+			Cost:                p.Cost,
+			ActualCost:          p.ActualCost,
+		})
+	}
+	response.Success(c, gin.H{
+		"trend":       out,
+		"start_date":  startTime.Format("2006-01-02"),
+		"end_date":    endTime.Add(-time.Second).Format("2006-01-02"),
+		"granularity": granularity,
+	})
+}
+
+// GetUsageModels GET /api/v1/subsite-admin/usage/dashboard/models
+func (h *SubsiteAdminHandler) GetUsageModels(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if h.usageSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	filters, startTime, endTime, valid := h.resolveSubsiteUsageChartFilters(c, subsite)
+	if !valid {
+		return
+	}
+	// Subsite owners always query requested models only (never upstream/mapping internals).
+	stats, err := h.usageSvc.GetModelStatsWithFiltersBySource(
+		c.Request.Context(),
+		startTime,
+		endTime,
+		filters,
+		usagestats.ModelSourceRequested,
+	)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]SubsiteUsageModelStatDTO, 0, len(stats))
+	for _, m := range stats {
+		out = append(out, SubsiteUsageModelStatDTO{
+			Model:               m.Model,
+			Requests:            m.Requests,
+			InputTokens:         m.InputTokens,
+			OutputTokens:        m.OutputTokens,
+			CacheCreationTokens: m.CacheCreationTokens,
+			CacheReadTokens:     m.CacheReadTokens,
+			TotalTokens:         m.TotalTokens,
+			Cost:                m.Cost,
+			ActualCost:          m.ActualCost,
+		})
+	}
+	response.Success(c, gin.H{
+		"models":     out,
+		"start_date": startTime.Format("2006-01-02"),
+		"end_date":   endTime.Add(-time.Second).Format("2006-01-02"),
+	})
 }
 
 // ListUsage GET /api/v1/subsite-admin/usage

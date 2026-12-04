@@ -114,10 +114,12 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.GET("/affiliate-user-rates", h.SubsiteAdmin.ListAffiliateUserRates)
 	group.POST("/affiliate-user-rates/batch", stepUp, h.SubsiteAdmin.BatchAffiliateUserRates)
 
-	// Customer Usage Logs, Stats, Filter Helpers & CSV Export (R1)
+	// Customer Usage Logs, Stats, Charts, Filter Helpers & CSV Export (R1 / Wave C)
 	usage := group.Group("/usage")
 	usage.GET("", h.SubsiteAdmin.ListUsage)
 	usage.GET("/stats", h.SubsiteAdmin.GetUsageStats)
+	usage.GET("/dashboard/trend", h.SubsiteAdmin.GetUsageTrend)
+	usage.GET("/dashboard/models", h.SubsiteAdmin.GetUsageModels)
 	usage.GET("/export", stepUp, h.SubsiteAdmin.ExportUsage)
 	usage.GET("/users", h.SubsiteAdmin.SearchUsageUsers)
 	usage.GET("/api-keys", h.SubsiteAdmin.SearchUsageAPIKeys)

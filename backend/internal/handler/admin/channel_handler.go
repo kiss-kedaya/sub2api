@@ -481,29 +481,12 @@ func (h *ChannelHandler) Create(c *gin.Context) {
 		return
 	}
 
-	pricing := pricingRequestToService(req.ModelPricing, true)
-	// Main model_pricing requires a platform; default to anthropic for backward compatibility.
-	for i := range pricing {
-		if pricing[i].Platform == "" {
-			pricing[i].Platform = service.PlatformAnthropic
-		}
-	}
+	pricing := NormalizeChannelPricingPlatforms(pricingRequestToService(req.ModelPricing, true))
 
-	var statsRules []service.AccountStatsPricingRule
-	for i, r := range req.AccountStatsPricingRules {
-		if len(r.GroupIDs) == 0 && len(r.AccountIDs) == 0 {
-			response.ErrorFrom(c, infraerrors.BadRequest("PRICING_RULE_EMPTY_SCOPE",
-				fmt.Sprintf("pricing rule #%d must have at least one group or account", i+1)))
-			return
-		}
-		if len(r.Pricing) == 0 {
-			response.ErrorFrom(c, infraerrors.BadRequest("PRICING_RULE_EMPTY_PRICING",
-				fmt.Sprintf("pricing rule #%d must have at least one pricing entry", i+1)))
-			return
-		}
-		rule := accountStatsPricingRuleRequestToService(r)
-		rule.SortOrder = i
-		statsRules = append(statsRules, rule)
+	statsRules, err := ParseAccountStatsPricingRules(req.AccountStatsPricingRules, nil)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 
 	channel, err := h.channelService.Create(c.Request.Context(), &service.CreateChannelInput{
@@ -555,30 +538,14 @@ func (h *ChannelHandler) Update(c *gin.Context) {
 		ApplyPricingToAccountStats: req.ApplyPricingToAccountStats,
 	}
 	if req.ModelPricing != nil {
-		pricing := pricingRequestToService(*req.ModelPricing, true)
-		for i := range pricing {
-			if pricing[i].Platform == "" {
-				pricing[i].Platform = service.PlatformAnthropic
-			}
-		}
+		pricing := NormalizeChannelPricingPlatforms(pricingRequestToService(*req.ModelPricing, true))
 		input.ModelPricing = &pricing
 	}
 	if req.AccountStatsPricingRules != nil {
-		statsRules := make([]service.AccountStatsPricingRule, 0, len(*req.AccountStatsPricingRules))
-		for i, r := range *req.AccountStatsPricingRules {
-			if len(r.GroupIDs) == 0 && len(r.AccountIDs) == 0 {
-				response.ErrorFrom(c, infraerrors.BadRequest("PRICING_RULE_EMPTY_SCOPE",
-					fmt.Sprintf("pricing rule #%d must have at least one group or account", i+1)))
-				return
-			}
-			if len(r.Pricing) == 0 {
-				response.ErrorFrom(c, infraerrors.BadRequest("PRICING_RULE_EMPTY_PRICING",
-					fmt.Sprintf("pricing rule #%d must have at least one pricing entry", i+1)))
-				return
-			}
-			rule := accountStatsPricingRuleRequestToService(r)
-			rule.SortOrder = i
-			statsRules = append(statsRules, rule)
+		statsRules, err := ParseAccountStatsPricingRules(*req.AccountStatsPricingRules, nil)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
 		}
 		input.AccountStatsPricingRules = &statsRules
 	}
@@ -617,16 +584,12 @@ func (h *ChannelHandler) Duplicate(c *gin.Context) {
 		response.ErrorFrom(c, infraerrors.BadRequest("INVALID_CHANNEL_ID", "Invalid channel ID"))
 		return
 	}
-	var req struct {
-		Name string `json:"name"`
+	dupName, bindErr := BindOptionalDuplicateName(c)
+	if bindErr != nil {
+		response.ErrorFrom(c, infraerrors.BadRequest("VALIDATION_ERROR", bindErr.Error()))
+		return
 	}
-	if c.Request != nil && c.Request.Body != nil {
-		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
-			response.ErrorFrom(c, infraerrors.BadRequest("VALIDATION_ERROR", bindErr.Error()))
-			return
-		}
-	}
-	dup, err := h.channelService.DuplicateChannel(c.Request.Context(), id, nil, req.Name)
+	dup, err := h.channelService.DuplicateChannel(c.Request.Context(), id, nil, dupName)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -649,6 +612,61 @@ func PricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 
 func AccountStatsPricingRuleRequestToService(r AccountStatsPricingRuleRequest) service.AccountStatsPricingRule {
 	return accountStatsPricingRuleRequestToService(r)
+}
+
+// NormalizeChannelPricingPlatforms ensures every channel model-pricing row has
+// a platform set, defaulting blank entries to Anthropic for backward compatibility.
+func NormalizeChannelPricingPlatforms(pricing []service.ChannelModelPricing) []service.ChannelModelPricing {
+	for i := range pricing {
+		if pricing[i].Platform == "" {
+			pricing[i].Platform = service.PlatformAnthropic
+		}
+	}
+	return pricing
+}
+
+// ParseAccountStatsPricingRules validates and converts channel account-stats
+// pricing rules for both main-site admin and subsite self-operated channels.
+func ParseAccountStatsPricingRules(
+	reqs []AccountStatsPricingRuleRequest,
+	sanitizeName func(string) string,
+) ([]service.AccountStatsPricingRule, error) {
+	if len(reqs) == 0 {
+		return []service.AccountStatsPricingRule{}, nil
+	}
+	rules := make([]service.AccountStatsPricingRule, 0, len(reqs))
+	for i, r := range reqs {
+		if len(r.GroupIDs) == 0 && len(r.AccountIDs) == 0 {
+			return nil, infraerrors.BadRequest("PRICING_RULE_EMPTY_SCOPE",
+				fmt.Sprintf("pricing rule #%d must have at least one group or account", i+1))
+		}
+		if len(r.Pricing) == 0 {
+			return nil, infraerrors.BadRequest("PRICING_RULE_EMPTY_PRICING",
+				fmt.Sprintf("pricing rule #%d must have at least one pricing entry", i+1))
+		}
+		rule := accountStatsPricingRuleRequestToService(r)
+		if sanitizeName != nil {
+			rule.Name = sanitizeName(rule.Name)
+		}
+		rule.SortOrder = i
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+// BindOptionalDuplicateName binds an optional JSON payload containing {"name": "..."}
+// on duplicate endpoints, treating an empty request body (io.EOF) as no override.
+func BindOptionalDuplicateName(c *gin.Context) (string, error) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if c == nil || c.Request == nil || c.Request.Body == nil {
+		return "", nil
+	}
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return req.Name, nil
 }
 
 func RespondChannelModelDefaultPricing(c *gin.Context, billingService *service.BillingService) {

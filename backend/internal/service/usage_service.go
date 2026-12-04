@@ -331,6 +331,9 @@ func (s *UsageService) GetUsageTrendWithFilters(ctx context.Context, startTime, 
 		}
 		return trend, nil
 	}
+	if filters.UserSubsiteID > 0 {
+		return nil, ErrServiceUnavailable
+	}
 	trend, err := s.usageRepo.GetUsageTrendWithFilters(ctx, startTime, endTime, granularity, filters.UserID, filters.APIKeyID, filters.AccountID, filters.GroupID, filters.Model, filters.RequestType, filters.Stream, filters.BillingType)
 	if err != nil {
 		return nil, fmt.Errorf("get usage trend with filters: %w", err)
@@ -359,6 +362,9 @@ func (s *UsageService) GetModelStatsWithFiltersBySource(ctx context.Context, sta
 			return nil, fmt.Errorf("get model stats with filters by source: %w", err)
 		}
 		return stats, nil
+	}
+	if filters.UserSubsiteID > 0 {
+		return nil, ErrServiceUnavailable
 	}
 	type modelStatsBySourceRepo interface {
 		GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8, source string) ([]usagestats.ModelStat, error)

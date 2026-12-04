@@ -63,8 +63,13 @@ import { useI18n } from 'vue-i18n'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import type { Group } from '@/types'
 
+export type AccountGroupCellItem = Pick<
+  Group,
+  'id' | 'name' | 'platform' | 'subscription_type' | 'rate_multiplier'
+>
+
 interface Props {
-  groups: Group[] | null | undefined
+  groups: AccountGroupCellItem[] | null | undefined
   maxDisplay?: number
 }
 

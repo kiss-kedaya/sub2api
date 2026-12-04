@@ -476,6 +476,26 @@ func TestSubsiteOrders_ListOrdersFiltersAndRedaction(t *testing.T) {
 
 	wBadDate := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders?start_date=2026-12-05&end_date=2026-12-01", nil)
 	require.Equal(t, http.StatusBadRequest, wBadDate.Code)
+
+	// Keyset cursor pagination validation & passthrough.
+	wOnlyTime := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders?before_created_at=2026-12-03T12:00:00Z", nil)
+	require.Equal(t, http.StatusBadRequest, wOnlyTime.Code)
+
+	wOnlyID := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders?before_id=801", nil)
+	require.Equal(t, http.StatusBadRequest, wOnlyID.Code)
+
+	wBadTime := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders?before_created_at=not-a-time&before_id=801", nil)
+	require.Equal(t, http.StatusBadRequest, wBadTime.Code)
+
+	wBadID := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders?before_created_at=2026-12-03T12:00:00Z&before_id=0", nil)
+	require.Equal(t, http.StatusBadRequest, wBadID.Code)
+
+	wCursorOK := runSubsiteHandlerReq(h.ListOrders, sub, http.MethodGet, "/api/v1/subsite-admin/orders?before_created_at=2026-12-03T12:34:56.789123Z&before_id=801", nil)
+	require.Equal(t, http.StatusOK, wCursorOK.Code)
+	require.NotNil(t, orderRepo.lastFilter.BeforeCreatedAt)
+	require.NotNil(t, orderRepo.lastFilter.BeforeID)
+	require.Equal(t, int64(801), *orderRepo.lastFilter.BeforeID)
+	require.Equal(t, "2026-12-03T12:34:56.789123Z", orderRepo.lastFilter.BeforeCreatedAt.UTC().Format(time.RFC3339Nano))
 }
 
 func TestSubsiteOrders_GetOrderDetailAndCrossTenant404(t *testing.T) {

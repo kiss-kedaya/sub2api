@@ -16,7 +16,7 @@
       :hint="concurrencyHint"
       :used="currentConcurrency"
       :max="account.concurrency"
-      :tone="toneOf(concurrencyClass)"
+      :tone="concurrencyTone"
       icon="i-lucide-layout-grid"
     />
 
@@ -58,7 +58,7 @@ import { supportsAccountQuota } from '@/utils/accountQuota'
 import CapacityMeterBadge from '@/components/common/CapacityMeterBadge.vue'
 import QuotaBadge from '@/components/account/QuotaBadge.vue'
 
-type BadgeTone = 'full' | 'active' | 'idle'
+type BadgeTone = 'full' | 'active' | 'idle' | 'unknown'
 
 const props = defineProps<{
   account: Account
@@ -83,21 +83,25 @@ const showUsers = computed(() =>
 const activeSessions = computed(() => props.account.active_sessions ?? 0)
 
 // ====== 并发 ======
-const currentConcurrency = computed(() => props.account.current_concurrency || 0)
+const currentConcurrency = computed<number | null>(() => {
+  const raw = props.account.current_concurrency
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
+})
 
-const concurrencyClass = computed(() => {
+const concurrencyTone = computed<BadgeTone>(() => {
   const current = currentConcurrency.value
+  if (current === null) return 'unknown'
   const max = props.account.concurrency
-  if (current >= max) return 'text-error'
-  if (current > 0) return 'text-warning'
-  return 'text-muted'
+  if (current >= max) return 'full'
+  if (current > 0) return 'active'
+  return 'idle'
 })
 
 const concurrencyHint = computed(() => {
   const base = t('admin.accounts.capacity.concurrency.hint')
   const current = currentConcurrency.value
   const max = props.account.concurrency || 0
-  if (max > 0 && current >= max) {
+  if (current !== null && max > 0 && current >= max) {
     return `${base} ${t('admin.accounts.capacity.concurrency.full')}`
   }
   return base

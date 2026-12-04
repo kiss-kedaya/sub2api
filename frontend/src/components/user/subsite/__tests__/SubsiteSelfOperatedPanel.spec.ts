@@ -115,8 +115,11 @@ function mountPanel() {
                   @change="$emit('update:selectedKeys', ($event.target.checked ? [...(selectedKeys || []), row.id] : (selectedKeys || []).filter((id) => id !== row.id)))"
                 />
                 <slot name="cell-name" :row="row" />
+                <slot name="cell-concurrency" :row="row" />
                 <slot name="cell-rate_multiplier" :row="row" />
                 <slot name="cell-upstream_billing" :row="row" />
+                <slot name="cell-groups" :row="row" />
+                <slot name="cell-status" :row="row" />
                 <slot name="cell-actions" :row="row" />
               </div>
             </div>
@@ -145,6 +148,21 @@ function mountPanel() {
           props: ['account', 'now', 'probing', 'globalProbeEnabled'],
           emits: ['probe'],
           template: '<button type="button" :data-testid="\'probe-billing-\' + account.id" :data-synced-rate="String(account?.extra?.upstream_billing_probe?.synced_rate_multiplier ?? \'\')" @click="$emit(\'probe\')">probe</button>',
+        },
+        AccountCapacityCell: {
+          name: 'AccountCapacityCell',
+          props: ['account'],
+          template: '<span :data-testid="\'account-capacity-cell-\' + account.id">{{ account.concurrency }}</span>',
+        },
+        AccountGroupsCell: {
+          name: 'AccountGroupsCell',
+          props: ['groups', 'maxDisplay'],
+          template: '<span data-testid="account-groups-cell">{{ (groups || []).map((g) => g.name).join(",") }}</span>',
+        },
+        AccountStatusIndicator: {
+          name: 'AccountStatusIndicator',
+          props: ['account'],
+          template: '<span :data-testid="\'account-status-indicator-\' + account.id">{{ account.status }}</span>',
         },
         ModelWhitelistSelector: {
           name: 'ModelWhitelistSelector',
@@ -1131,6 +1149,123 @@ describe('SubsiteSelfOperatedPanel', () => {
     await wrapper.get('[data-testid="group-modal-goto-channels-btn"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="subsite-channels-panel-stub"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('reuses main-site AccountCapacityCell, AccountGroupsCell, and AccountStatusIndicator while omitting main-site-only columns', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+
+    const table = wrapper.findComponent({ name: 'DataTable' })
+    const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
+    expect(columnKeys).not.toContain('proxy')
+    expect(columnKeys).not.toContain('account_stats_cost')
+    expect(columnKeys).not.toContain('today_stats')
+
+    expect(wrapper.get('[data-testid="account-capacity-cell-9101"]').text()).toBe('10')
+    expect(wrapper.get('[data-testid="self-operated-account-priority-9101"]').text()).toContain('P50')
+    expect(wrapper.get('[data-testid="account-status-indicator-9101"]').text()).toBe('active')
+    expect(wrapper.get('[data-testid="account-groups-cell"]').text()).toContain('Self Claude')
+    wrapper.unmount()
+  })
+
+  it('renders real AccountCapacityCell with unknown usage (—/limit) when current_concurrency is absent instead of 0', async () => {
+    apiMock.listSelfOperatedAccounts.mockResolvedValueOnce({
+      items: [
+        {
+          id: 9201,
+          name: 'No Live Concurrency Key',
+          platform: 'anthropic',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 12,
+          priority: 40,
+          rate_multiplier: 1.2,
+          group_ids: [8101],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 9202,
+          name: 'Live Concurrency Key',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 10,
+          current_concurrency: 3,
+          priority: 30,
+          rate_multiplier: 1.0,
+          group_ids: [8101],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mount(SubsiteSelfOperatedPanel, {
+      global: {
+        stubs: {
+          DataTable: {
+            name: 'DataTable',
+            props: ['columns', 'data', 'loading', 'selectable', 'selectedKeys', 'rowKey'],
+            template: `
+              <div data-testid="datatable-real-capacity">
+                <div v-for="row in data" :key="row.id" :data-testid="'acct-row-' + row.id">
+                  <slot name="cell-concurrency" :row="row" />
+                </div>
+              </div>
+            `,
+          },
+          UIcon: { template: '<i />' },
+          UBadge: { template: '<span><slot /></span>' },
+          UButton: { props: ['label'], template: '<button @click="$emit(\'click\')">{{ label }}</button>' },
+          UAlert: { template: '<div />' },
+          BaseDialog: { template: '<div />' },
+          ConfirmDialog: { template: '<div />' },
+          Pagination: { template: '<div />' },
+          SearchInput: { template: '<input />' },
+          Select: { template: '<div />' },
+          PlatformTypeBadge: { template: '<span />' },
+          EmptyState: { template: '<div />' },
+          LoadingSpinner: { template: '<div />' },
+          AdminRowAction: { template: '<button />' },
+          AccountGroupsCell: { template: '<span />' },
+          AccountStatusIndicator: { template: '<span />' },
+          UpstreamBillingRateCell: { template: '<span />' },
+          AccountTestModal: { template: '<div />' },
+          AccountBatchTestModal: { template: '<div />' },
+          SubsiteAccountModelsModal: { template: '<div />' },
+          ModelWhitelistSelector: { template: '<div />' },
+          ChannelManagementPanel: { template: '<div />' },
+          MonitorDashboardPanel: { template: '<div />' },
+        },
+      },
+    })
+
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+
+    const unknownMeter = wrapper.get('[data-testid="acct-row-9201"] [data-tone]')
+    expect(unknownMeter.attributes('data-tone')).toBe('unknown')
+    expect(unknownMeter.text().replace(/\s+/g, '')).toBe('—/12')
+    expect(unknownMeter.text().replace(/\s+/g, '')).not.toBe('0/12')
+
+    const liveMeter = wrapper.get('[data-testid="acct-row-9202"] [data-tone]')
+    expect(liveMeter.attributes('data-tone')).toBe('active')
+    expect(liveMeter.text().replace(/\s+/g, '')).toBe('3/10')
+
     wrapper.unmount()
   })
 })

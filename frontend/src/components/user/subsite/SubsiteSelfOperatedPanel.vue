@@ -581,9 +581,18 @@
           </template>
 
           <template #cell-concurrency="{ row }">
-            <span class="text-xs tabular-nums text-highlighted">
-              {{ row.concurrency ?? 0 }} / P{{ row.priority ?? 0 }}
-            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <AccountCapacityCell :account="toVisualAccount(row)" />
+              <UBadge
+                color="neutral"
+                variant="subtle"
+                size="xs"
+                class="tabular-nums"
+                :data-testid="`self-operated-account-priority-${row.id}`"
+              >
+                P{{ row.priority ?? 0 }}
+              </UBadge>
+            </div>
           </template>
 
           <template #cell-rate_multiplier="{ row }">
@@ -638,13 +647,14 @@
           </template>
 
           <template #cell-groups="{ row }">
-            <span class="text-xs tabular-nums text-muted">
-              {{ Array.isArray(row.group_ids) ? row.group_ids.length : 0 }}
-            </span>
+            <AccountGroupsCell
+              :groups="resolveAccountGroups(row)"
+              :max-display="3"
+            />
           </template>
 
           <template #cell-status="{ row }">
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <USwitch
                 :model-value="row.status === 'active'"
                 size="sm"
@@ -652,9 +662,7 @@
                 :data-testid="`toggle-self-operated-account-status-${row.id}`"
                 @update:model-value="(val: boolean) => handleToggleAccountStatus(row, val)"
               />
-              <span class="text-xs text-muted">
-                {{ row.status === 'active' ? t('subsiteAdmin.selfOperated.accounts.statusActive') : t('subsiteAdmin.selfOperated.accounts.statusDisabled') }}
-              </span>
+              <AccountStatusIndicator :account="toVisualAccount(row)" />
             </div>
           </template>
 
@@ -1473,6 +1481,9 @@ import AccountBatchTestModal from '@/components/admin/account/AccountBatchTestMo
 import AccountTestModal from '@/components/admin/account/AccountTestModal.vue'
 import ChannelManagementPanel from '@/components/admin/channel/ChannelManagementPanel.vue'
 import type { ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
+import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
+import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
+import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -1493,7 +1504,7 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useClipboard } from '@/composables/useClipboard'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore } from '@/stores'
-import type { Account, GroupPlatform } from '@/types'
+import type { Account, Group, GroupPlatform } from '@/types'
 import type { BatchTestAccount } from '@/utils/accountModelTest'
 import { formatMultiplier } from '@/utils/formatters'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
@@ -1967,7 +1978,76 @@ async function loadAccounts() {
 }
 
 function toBillingCellAccount(row: SubsiteSelfOperatedAccount): Account {
-  return row as unknown as Account
+  return toVisualAccount(row)
+}
+
+function toAccountPlatform(platform: string | null | undefined): Account['platform'] {
+  const gp = toGroupPlatform(platform)
+  return gp === 'composite' ? 'anthropic' : gp
+}
+
+function toVisualAccount(row: SubsiteSelfOperatedAccount): Account {
+  return {
+    id: row.id,
+    name: row.name,
+    notes: row.notes ?? null,
+    platform: toAccountPlatform(row.platform),
+    type: row.type as Account['type'],
+    credentials: row.credentials ?? {},
+    extra: row.extra ?? {},
+    proxy_id: null,
+    concurrency: row.concurrency ?? 0,
+    current_concurrency:
+      typeof row.current_concurrency === 'number' && Number.isFinite(row.current_concurrency)
+        ? row.current_concurrency
+        : undefined,
+    priority: row.priority ?? 0,
+    rate_multiplier: row.rate_multiplier ?? 1,
+    status: (row.status === 'active' || row.status === 'inactive' || row.status === 'error'
+      ? row.status
+      : 'inactive') as Account['status'],
+    error_message: row.error_message ?? null,
+    last_used_at: row.last_used_at ?? null,
+    expires_at: null,
+    auto_pause_on_expired: false,
+    schedulable: Boolean(row.schedulable),
+    rate_limited_at: null,
+    rate_limit_reset_at: null,
+    overload_until: null,
+    temp_unschedulable_until: null,
+    temp_unschedulable_reason: null,
+    session_window_start: null,
+    session_window_end: null,
+    session_window_status: null,
+    group_ids: Array.isArray(row.group_ids) ? row.group_ids : [],
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  }
+}
+
+const groupsById = computed(() => {
+  const map = new Map<number, SubsiteSelfOperatedGroup>()
+  for (const g of groups.value) {
+    map.set(g.id, g)
+  }
+  return map
+})
+
+function resolveAccountGroups(
+  row: SubsiteSelfOperatedAccount,
+): Array<Pick<Group, 'id' | 'name' | 'platform' | 'subscription_type' | 'rate_multiplier'>> {
+  const ids = Array.isArray(row.group_ids) ? row.group_ids : []
+  if (ids.length === 0) return []
+  return ids.map((id) => {
+    const matched = groupsById.value.get(id)
+    return {
+      id,
+      name: matched?.name || `#${id}`,
+      platform: toGroupPlatform(matched?.platform || row.platform),
+      rate_multiplier: matched?.rate_multiplier ?? 1,
+      subscription_type: 'standard',
+    }
+  })
 }
 
 function rateAnomalyTooltip(row: SubsiteSelfOperatedAccount): string {

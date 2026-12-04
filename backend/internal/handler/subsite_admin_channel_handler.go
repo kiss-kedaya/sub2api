@@ -1,9 +1,6 @@
 package handler
 
 import (
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -99,12 +96,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedChannel(c *gin.Context) {
 		return
 	}
 
-	pricing := admin.PricingRequestToService(req.ModelPricing, true)
-	for i := range pricing {
-		if pricing[i].Platform == "" {
-			pricing[i].Platform = service.PlatformAnthropic
-		}
-	}
+	pricing := admin.NormalizeChannelPricingPlatforms(admin.PricingRequestToService(req.ModelPricing, true))
 
 	statsRules, rulesOK := parseSubsiteChannelStatsRules(c, req.AccountStatsPricingRules)
 	if !rulesOK {
@@ -176,12 +168,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedChannel(c *gin.Context) {
 		input.Features = &feat
 	}
 	if req.ModelPricing != nil {
-		pricing := admin.PricingRequestToService(*req.ModelPricing, true)
-		for i := range pricing {
-			if pricing[i].Platform == "" {
-				pricing[i].Platform = service.PlatformAnthropic
-			}
-		}
+		pricing := admin.NormalizeChannelPricingPlatforms(admin.PricingRequestToService(*req.ModelPricing, true))
 		input.ModelPricing = &pricing
 	}
 	if req.AccountStatsPricingRules != nil {
@@ -241,17 +228,13 @@ func (h *SubsiteAdminHandler) DuplicateSelfOperatedChannel(c *gin.Context) {
 	if !valid {
 		return
 	}
-	var req struct {
-		Name string `json:"name"`
-	}
-	if c.Request != nil && c.Request.Body != nil {
-		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
-			return
-		}
+	dupName, bindErr := admin.BindOptionalDuplicateName(c)
+	if bindErr != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
 	}
 	subID := subsite.ID
-	dup, err := h.channelSvc.DuplicateChannel(c.Request.Context(), id, &subID, req.Name)
+	dup, err := h.channelSvc.DuplicateChannel(c.Request.Context(), id, &subID, dupName)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -314,25 +297,12 @@ func (h *SubsiteAdminHandler) SyncSelfOperatedChannelPricingModels(c *gin.Contex
 }
 
 func parseSubsiteChannelStatsRules(c *gin.Context, reqs []admin.AccountStatsPricingRuleRequest) ([]service.AccountStatsPricingRule, bool) {
-	if len(reqs) == 0 {
-		return []service.AccountStatsPricingRule{}, true
-	}
-	rules := make([]service.AccountStatsPricingRule, 0, len(reqs))
-	for i, r := range reqs {
-		if len(r.GroupIDs) == 0 && len(r.AccountIDs) == 0 {
-			response.ErrorFrom(c, infraerrors.BadRequest("PRICING_RULE_EMPTY_SCOPE",
-				fmt.Sprintf("pricing rule #%d must have at least one group or account", i+1)))
-			return nil, false
-		}
-		if len(r.Pricing) == 0 {
-			response.ErrorFrom(c, infraerrors.BadRequest("PRICING_RULE_EMPTY_PRICING",
-				fmt.Sprintf("pricing rule #%d must have at least one pricing entry", i+1)))
-			return nil, false
-		}
-		rule := admin.AccountStatsPricingRuleRequestToService(r)
-		rule.Name = service.SanitizeSubsitePlainText(rule.Name, 100)
-		rule.SortOrder = i
-		rules = append(rules, rule)
+	rules, err := admin.ParseAccountStatsPricingRules(reqs, func(name string) string {
+		return service.SanitizeSubsitePlainText(name, 100)
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return nil, false
 	}
 	return rules, true
 }

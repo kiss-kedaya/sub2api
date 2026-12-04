@@ -145,6 +145,9 @@ func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) Subsi
 		}
 
 		c.Set(ContextKeySubsiteOwnerSubsite, subsite)
+		c.Request = c.Request.WithContext(
+			service.WithActorScope(c.Request.Context(), service.SubsiteOwnerActorScope(subject.UserID, subsite.ID)),
+		)
 
 		// Read-only methods remain visible for pending/suspended/closed owners so
 		// they can inspect status banners, ledger history, and audit logs.

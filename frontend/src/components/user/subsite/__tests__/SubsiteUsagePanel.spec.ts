@@ -8,6 +8,8 @@ const {
   showErrorMock,
   listUsageMock,
   getUsageStatsMock,
+  getUsageTrendMock,
+  getUsageModelsMock,
   exportUsageCsvMock,
   searchUsageUsersMock,
   searchUsageApiKeysMock,
@@ -18,6 +20,8 @@ const {
   showErrorMock: vi.fn(),
   listUsageMock: vi.fn(),
   getUsageStatsMock: vi.fn(),
+  getUsageTrendMock: vi.fn(),
+  getUsageModelsMock: vi.fn(),
   exportUsageCsvMock: vi.fn(),
   searchUsageUsersMock: vi.fn(),
   searchUsageApiKeysMock: vi.fn(),
@@ -51,6 +55,8 @@ vi.mock('@/api/subsiteAdmin', () => ({
   subsiteAdminAPI: {
     listUsage: (...args: unknown[]) => listUsageMock(...args),
     getUsageStats: (...args: unknown[]) => getUsageStatsMock(...args),
+    getUsageTrend: (...args: unknown[]) => getUsageTrendMock(...args),
+    getUsageModels: (...args: unknown[]) => getUsageModelsMock(...args),
     exportUsageCsv: (...args: unknown[]) => exportUsageCsvMock(...args),
     searchUsageUsers: (...args: unknown[]) => searchUsageUsersMock(...args),
     searchUsageApiKeys: (...args: unknown[]) => searchUsageApiKeysMock(...args),
@@ -66,6 +72,31 @@ function mountPanel() {
           name: 'UsageStatsCards',
           props: ['stats', 'loading', 'showAccountCost', 'strikeStandardCost'],
           template: '<div data-testid="usage-stats-cards-stub" />',
+        },
+        TokenUsageTrend: {
+          name: 'TokenUsageTrend',
+          props: ['trendData', 'loading', 'error'],
+          template: '<div data-testid="token-usage-trend-stub" :data-error="String(Boolean(error))" />',
+        },
+        ModelDistributionChart: {
+          name: 'ModelDistributionChart',
+          props: [
+            'modelStats',
+            'loading',
+            'modelStatsError',
+            'metric',
+            'showSourceToggle',
+            'showMetricToggle',
+            'enableBreakdown',
+            'showAccountCost',
+          ],
+          template: '<div data-testid="model-distribution-chart-stub" :data-error="String(Boolean(modelStatsError))" />',
+        },
+        Select: {
+          name: 'Select',
+          props: ['modelValue', 'options'],
+          emits: ['update:modelValue'],
+          template: '<select data-testid="granularity-select-stub" :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>',
         },
         UsageFilters: {
           name: 'UsageFilters',
@@ -140,6 +171,41 @@ describe('SubsiteUsagePanel', () => {
       average_duration_ms: 420,
     })
     exportUsageCsvMock.mockResolvedValue(new Blob(['\ufeffid\n7001\n'], { type: 'text/csv' }))
+    getUsageTrendMock.mockResolvedValue({
+      trend: [
+        {
+          date: '2026-10-01',
+          requests: 1,
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_creation_tokens: 0,
+          cache_read_tokens: 0,
+          total_tokens: 150,
+          cost: 0.015,
+          actual_cost: 0.02,
+        },
+      ],
+      start_date: '2026-10-01',
+      end_date: '2026-10-01',
+      granularity: 'hour',
+    })
+    getUsageModelsMock.mockResolvedValue({
+      models: [
+        {
+          model: 'claude-sonnet-4-6',
+          requests: 1,
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_creation_tokens: 0,
+          cache_read_tokens: 0,
+          total_tokens: 150,
+          cost: 0.015,
+          actual_cost: 0.02,
+        },
+      ],
+      start_date: '2026-10-01',
+      end_date: '2026-10-01',
+    })
     searchUsageUsersMock.mockResolvedValue([])
     searchUsageApiKeysMock.mockResolvedValue([])
     listUsageGroupsMock.mockResolvedValue([])
@@ -151,10 +217,23 @@ describe('SubsiteUsagePanel', () => {
 
     expect(listUsageMock).toHaveBeenCalledTimes(1)
     expect(getUsageStatsMock).toHaveBeenCalledTimes(1)
+    expect(getUsageTrendMock).toHaveBeenCalledTimes(1)
+    expect(getUsageModelsMock).toHaveBeenCalledTimes(1)
 
     const statsCards = wrapper.findComponent({ name: 'UsageStatsCards' })
     expect(statsCards.props('showAccountCost')).toBe(false)
     expect(statsCards.props('strikeStandardCost')).toBe(false)
+
+    const trendChart = wrapper.findComponent({ name: 'TokenUsageTrend' })
+    expect(trendChart.exists()).toBe(true)
+    expect(trendChart.props('trendData')).toHaveLength(1)
+
+    const modelChart = wrapper.findComponent({ name: 'ModelDistributionChart' })
+    expect(modelChart.exists()).toBe(true)
+    expect(modelChart.props('showAccountCost')).toBe(false)
+    expect(modelChart.props('showSourceToggle')).toBe(false)
+    expect(modelChart.props('enableBreakdown')).toBe(false)
+    expect(modelChart.props('modelStats')).toHaveLength(1)
 
     const filters = wrapper.findComponent({ name: 'UsageFilters' })
     expect(filters.props('showCleanup')).toBe(false)
@@ -252,5 +331,46 @@ describe('SubsiteUsagePanel', () => {
     ])
 
     wrapper.unmount()
+  })
+
+  it('tracks trendError and modelStatsError independently and suppresses step-up cancellation errors', async () => {
+    // 1. Trend fails while model stats succeeds
+    getUsageTrendMock.mockRejectedValueOnce(new Error('trend backend timeout'))
+    const wrapper1 = mountPanel()
+    await flushPromises()
+
+    expect(wrapper1.findComponent({ name: 'TokenUsageTrend' }).props('error')).toBe(true)
+    expect(wrapper1.findComponent({ name: 'TokenUsageTrend' }).props('trendData')).toEqual([])
+    expect(wrapper1.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(false)
+    expect(wrapper1.findComponent({ name: 'ModelDistributionChart' }).props('modelStats')).toHaveLength(1)
+    expect(showErrorMock).toHaveBeenCalledWith('trend backend timeout')
+    wrapper1.unmount()
+
+    vi.clearAllMocks()
+
+    // 2. Model stats fails while trend succeeds
+    getUsageModelsMock.mockRejectedValueOnce(new Error('models backend failure'))
+    const wrapper2 = mountPanel()
+    await flushPromises()
+
+    expect(wrapper2.findComponent({ name: 'TokenUsageTrend' }).props('error')).toBe(false)
+    expect(wrapper2.findComponent({ name: 'TokenUsageTrend' }).props('trendData')).toHaveLength(1)
+    expect(wrapper2.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(true)
+    expect(wrapper2.findComponent({ name: 'ModelDistributionChart' }).props('modelStats')).toEqual([])
+    expect(showErrorMock).toHaveBeenCalledWith('models backend failure')
+    wrapper2.unmount()
+
+    vi.clearAllMocks()
+
+    // 3. Step-up cancellation errors are suppressed (neither error prop nor error toast)
+    getUsageTrendMock.mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+    getUsageModelsMock.mockRejectedValueOnce({ code: 'STEP_UP_CANCELLED' })
+    const wrapper3 = mountPanel()
+    await flushPromises()
+
+    expect(wrapper3.findComponent({ name: 'TokenUsageTrend' }).props('error')).toBe(false)
+    expect(wrapper3.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(false)
+    expect(showErrorMock).not.toHaveBeenCalled()
+    wrapper3.unmount()
   })
 })

@@ -1555,6 +1555,29 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "start_date must not be after end_date", "INVALID_DATE_RANGE", nil)
 		return
 	}
+	rawBeforeCreatedAt := strings.TrimSpace(c.Query("before_created_at"))
+	rawBeforeID := strings.TrimSpace(c.Query("before_id"))
+	var beforeCreatedAt *time.Time
+	var beforeID *int64
+	if rawBeforeCreatedAt != "" || rawBeforeID != "" {
+		if rawBeforeCreatedAt == "" || rawBeforeID == "" {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "before_created_at and before_id must be provided together", "INVALID_REQUEST", nil)
+			return
+		}
+		parsedBeforeAt, err := time.Parse(time.RFC3339Nano, rawBeforeCreatedAt)
+		if err != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid before_created_at format", "INVALID_REQUEST", nil)
+			return
+		}
+		parsedBeforeID, err := strconv.ParseInt(rawBeforeID, 10, 64)
+		if err != nil || parsedBeforeID <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid before_id", "INVALID_REQUEST", nil)
+			return
+		}
+		utcBeforeAt := parsedBeforeAt.UTC()
+		beforeCreatedAt = &utcBeforeAt
+		beforeID = &parsedBeforeID
+	}
 
 	items, pageRes, err := h.consoleSvc.ListOwnerPaymentOrders(c.Request.Context(), subsite, service.SubsiteOrderFilter{
 		Status:           strings.TrimSpace(c.Query("status")),
@@ -1564,6 +1587,8 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 		Search:           search,
 		StartTime:        startTime,
 		EndTime:          endTime,
+		BeforeCreatedAt:  beforeCreatedAt,
+		BeforeID:         beforeID,
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
 	})
 	if err != nil {
