@@ -156,12 +156,54 @@ var providerPendingOrderProtectedConfigFields = map[string]map[string]struct{}{
 	payment.TypeAirwallex: {"clientid": {}, "apikey": {}, "webhooksecret": {}, "apibase": {}, "accountid": {}, "currency": {}},
 }
 
+// providerCanonicalConfigKeys maps lowercase provider config field names to
+// their exact canonical casing read by internal/payment/provider constructors.
+var providerCanonicalConfigKeys = map[string]string{
+	"accountid":       "accountId",
+	"alipaypublickey": "alipayPublicKey",
+	"apibase":         "apiBase",
+	"apikey":          "apiKey",
+	"apiv3key":        "apiV3Key",
+	"appid":           "appId",
+	"certserial":      "certSerial",
+	"cid":             "cid",
+	"cidalipay":       "cidAlipay",
+	"cidwxpay":        "cidWxpay",
+	"clientid":        "clientId",
+	"countrycode":     "countryCode",
+	"currency":        "currency",
+	"custommethods":   "customMethods",
+	"descriptor":      "descriptor",
+	"env":             "env",
+	"environment":     "environment",
+	"h5appname":       "h5AppName",
+	"h5appurl":        "h5AppUrl",
+	"issandbox":       "isSandbox",
+	"mchid":           "mchId",
+	"mode":            "mode",
+	"mpappid":         "mpAppId",
+	"network":         "network",
+	"notifyurl":       "notifyUrl",
+	"paymentmode":     "paymentMode",
+	"pid":             "pid",
+	"pkey":            "pkey",
+	"privatekey":      "privateKey",
+	"publickey":       "publicKey",
+	"publickeyid":     "publicKeyId",
+	"publishablekey":  "publishableKey",
+	"returnurl":       "returnUrl",
+	"sandbox":         "sandbox",
+	"secretkey":       "secretKey",
+	"token":           "token",
+	"webhooksecret":   "webhookSecret",
+}
+
 func isSensitiveProviderConfigField(providerKey, fieldName string) bool {
 	fields, ok := providerSensitiveConfigFields[providerKey]
 	if !ok {
 		return false
 	}
-	_, found := fields[strings.ToLower(fieldName)]
+	_, found := fields[strings.ToLower(strings.TrimSpace(fieldName))]
 	return found
 }
 
@@ -179,8 +221,9 @@ func hasPendingOrderProtectedConfigChange(providerKey string, currentConfig, nex
 }
 
 func providerConfigFieldValue(config map[string]string, fieldName string) string {
+	target := strings.TrimSpace(fieldName)
 	for key, value := range config {
-		if strings.EqualFold(key, fieldName) {
+		if strings.EqualFold(strings.TrimSpace(key), target) {
 			return value
 		}
 	}
@@ -551,12 +594,33 @@ func normalizeProviderEndpointOrigin(raw string) (string, bool) {
 }
 
 func providerConfigHasKey(cfg map[string]string, fieldName string) (string, bool) {
+	target := strings.TrimSpace(fieldName)
 	for k, v := range cfg {
-		if strings.EqualFold(k, fieldName) {
+		if strings.EqualFold(strings.TrimSpace(k), target) {
 			return v, true
 		}
 	}
 	return "", false
+}
+
+func resolveCanonicalProviderConfigKey(existing map[string]string, incomingKey string) string {
+	normalized := strings.ToLower(strings.TrimSpace(incomingKey))
+	if canonical, ok := providerCanonicalConfigKeys[normalized]; ok {
+		return canonical
+	}
+	var existingMatch string
+	for ek := range existing {
+		if strings.ToLower(strings.TrimSpace(ek)) != normalized {
+			continue
+		}
+		if existingMatch == "" || ek < existingMatch {
+			existingMatch = ek
+		}
+	}
+	if existingMatch != "" {
+		return existingMatch
+	}
+	return incomingKey
 }
 
 func providerConfigOriginOrEnvChanged(existing, newConfig map[string]string) bool {
@@ -642,14 +706,15 @@ func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newCon
 		if v == "" && !originOrEnvChanged && isSensitiveProviderConfigField(inst.ProviderKey, k) {
 			continue
 		}
-		// Remove any differently-cased variant in existing so merged config
+		targetKey := resolveCanonicalProviderConfigKey(existing, k)
+		// Remove any non-canonical case aliases in existing so merged config
 		// never retains duplicate case-insensitive keys.
 		for ek := range existing {
-			if ek != k && strings.EqualFold(ek, k) {
+			if ek != targetKey && strings.EqualFold(strings.TrimSpace(ek), strings.TrimSpace(targetKey)) {
 				delete(existing, ek)
 			}
 		}
-		existing[k] = v
+		existing[targetKey] = v
 	}
 	return existing, nil
 }

@@ -989,6 +989,60 @@ func TestPaymentConfigService_MergeConfigCredentialOriginBinding(t *testing.T) {
 		require.Equal(t, "DUPLICATE_PROVIDER_CONFIG_KEY", infraerrors.Reason(err))
 	})
 
+	t.Run("case-insensitive alias updates canonical key in place without leaving alias behind", func(t *testing.T) {
+		cfg := validAirwallexProviderConfig(t)
+		cfg["customOpt"] = "before"
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeAirwallex,
+			Name:           "Airwallex Canonical Key Test",
+			Config:         cfg,
+			SupportedTypes: []string{payment.TypeAirwallex},
+			Enabled:        true,
+		})
+		require.NoError(t, err)
+
+		// Updating with uppercase ACCOUNTID and CUSTOMOPT must preserve canonical
+		// keys so exact-key provider lookups (e.g. airwallex.go config["accountId"])
+		// keep working and no alias key is stored.
+		updated, err := svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"ACCOUNTID": "acct-updated",
+				"CUSTOMOPT": "after",
+			},
+		})
+		require.NoError(t, err)
+		dec, err := svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "acct-updated", dec["accountId"])
+		_, hasUpperAccountID := dec["ACCOUNTID"]
+		require.False(t, hasUpperAccountID, "non-canonical alias ACCOUNTID must not remain in stored config")
+		require.Equal(t, "after", dec["customOpt"])
+		_, hasUpperCustomOpt := dec["CUSTOMOPT"]
+		require.False(t, hasUpperCustomOpt, "non-canonical alias CUSTOMOPT must not remain in stored config")
+
+		// Switching origin with upper-cased secret keys must also write under
+		// canonical camelCase keys so enabled provider validation succeeds.
+		updated, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"APIBASE":       "https://api.airwallex.com/api/v1",
+				"APIKEY":        "new-prod-api-key",
+				"WEBHOOKSECRET": "new-prod-whsec",
+			},
+		})
+		require.NoError(t, err)
+		dec, err = svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "https://api.airwallex.com/api/v1", dec["apiBase"])
+		require.Equal(t, "new-prod-api-key", dec["apiKey"])
+		require.Equal(t, "new-prod-whsec", dec["webhookSecret"])
+		_, hasUpperAPIBase := dec["APIBASE"]
+		_, hasUpperAPIKey := dec["APIKEY"]
+		_, hasUpperWebhookSecret := dec["WEBHOOKSECRET"]
+		require.False(t, hasUpperAPIBase)
+		require.False(t, hasUpperAPIKey)
+		require.False(t, hasUpperWebhookSecret)
+	})
+
 	t.Run("IPv6 literal host with port never collides with distinct IPv6 host", func(t *testing.T) {
 		cfg := validEasyPayProviderConfig(t)
 		cfg["apiBase"] = "https://[2606:4700::1111]:8443"
