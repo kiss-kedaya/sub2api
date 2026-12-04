@@ -18,14 +18,17 @@ func TestServerlessGeoJSUsesExistingProviderAndSharedCache(t *testing.T) {
 	cache := cacheFor(t)
 	g := NewGeoJSResolver(cache)
 	var calls atomic.Int32
-	g.client.Transport = geoTransport(func(r *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		require.Equal(t, "https://get.geojs.io/v1/ip/geo/8.8.8.8.json", r.URL.String())
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ip":"8.8.8.8","country_code":"US"}`))}, nil
-	})
+	client := &http.Client{
+		Transport: geoTransport(func(r *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			require.Equal(t, "https://get.geojs.io/v1/ip/geo/8.8.8.8.json", r.URL.String())
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ip":"8.8.8.8","country_code":"US"}`))}, nil
+		}),
+	}
+	g.SetHTTPClient(client)
 	require.Equal(t, "US", g.Country(context.Background(), "8.8.8.8"))
 	other := NewGeoJSResolver(cache)
-	other.client = g.client
+	other.SetHTTPClient(client)
 	require.Equal(t, "US", other.Country(context.Background(), "8.8.8.8"))
 	require.Equal(t, int32(1), calls.Load())
 	require.Empty(t, g.Country(context.Background(), "127.0.0.1"))
@@ -36,9 +39,11 @@ func TestServerlessGeoJSUsesExistingProviderAndSharedCache(t *testing.T) {
 func TestServerlessGeoJSRejectsMismatchedIPAndCachesUnknown(t *testing.T) {
 	g := NewGeoJSResolver(cacheFor(t))
 	calls := 0
-	g.client.Transport = geoTransport(func(*http.Request) (*http.Response, error) {
-		calls++
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ip":"1.1.1.1","country_code":"US"}`))}, nil
+	g.SetHTTPClient(&http.Client{
+		Transport: geoTransport(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ip":"1.1.1.1","country_code":"US"}`))}, nil
+		}),
 	})
 	require.Empty(t, g.Country(context.Background(), "8.8.4.4"))
 	require.Empty(t, g.Country(context.Background(), "8.8.4.4"))

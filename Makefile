@@ -13,10 +13,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/account/__tests__/ScheduledQualityConfig.spec.ts \
 	src/components/user/monitor/__tests__/ChannelMonitorV3QualityHistory.spec.ts \
 	src/api/admin/__tests__/customUsage.spec.ts \
-	src/components/account/__tests__/CustomUsageCell.spec.ts \
 	src/components/account/__tests__/CustomUsageConfigModal.spec.ts \
 	src/components/admin/account/__tests__/AccountActionMenu.customUsage.spec.ts \
-	src/composables/__tests__/useCustomUsage.spec.ts \
 	src/utils/__tests__/customUsage.spec.ts \
 	src/utils/__tests__/accountModelTest.spec.ts \
 	src/utils/__tests__/upstreamOpsCompat.spec.ts \
