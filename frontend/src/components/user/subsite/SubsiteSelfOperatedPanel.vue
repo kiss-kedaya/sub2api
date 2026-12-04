@@ -525,12 +525,13 @@
           :loading="accountsLoading"
           :selectable="!readOnly"
           :selected-keys="accountSelection.selectedIds.value"
+          :sticky-actions-column="false"
           row-key="id"
           @update:selected-keys="(keys) => accountSelection.setSelectedIds(keys.map(Number))"
         >
           <template #cell-name="{ row }">
-            <div class="min-w-0 whitespace-normal break-words">
-              <div class="flex flex-wrap items-center gap-1.5 font-medium text-highlighted wrap-anywhere">
+            <div class="min-w-0 max-w-[185px] whitespace-normal break-words">
+              <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
                 <span>{{ row.name }}</span>
                 <button
                   type="button"
@@ -553,12 +554,12 @@
               </div>
               <div
                 v-if="safeAccountBaseUrl(row)"
-                class="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted"
+                class="mt-0.5 flex items-center gap-1 text-xs text-muted"
               >
-                <span class="max-w-xs truncate font-mono">{{ safeAccountBaseUrl(row) }}</span>
+                <span class="max-w-[140px] truncate font-mono">{{ safeAccountBaseUrl(row) }}</span>
                 <button
                   type="button"
-                  class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                  class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
                   :title="t('subsiteAdmin.selfOperated.accounts.copyBaseUrl')"
                   :data-testid="`copy-self-operated-account-url-${row.id}`"
                   @click.stop="copyValue(safeAccountBaseUrl(row), t('subsiteAdmin.selfOperated.accounts.baseUrlCopied'))"
@@ -566,13 +567,13 @@
                   <Icon name="copy" size="xs" />
                 </button>
               </div>
-              <p v-if="row.notes" class="mt-0.5 text-xs text-muted">{{ row.notes }}</p>
+              <p v-if="row.notes" class="mt-0.5 line-clamp-2 text-xs text-muted">{{ row.notes }}</p>
               <p v-if="row.error_message" class="mt-0.5 text-xs text-error">{{ row.error_message }}</p>
             </div>
           </template>
 
           <template #cell-platform_type="{ row }">
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex flex-col items-start gap-1">
               <PlatformTypeBadge :platform="toGroupPlatform(row.platform)" />
               <UBadge color="neutral" variant="outline" size="xs">
                 {{ accountTypeLabel(row.type) }}
@@ -581,7 +582,7 @@
           </template>
 
           <template #cell-concurrency="{ row }">
-            <div class="flex flex-wrap items-center gap-1.5">
+            <div class="flex flex-col items-start gap-1">
               <AccountCapacityCell :account="toVisualAccount(row)" />
               <UBadge
                 color="neutral"
@@ -610,7 +611,7 @@
           </template>
 
           <template #cell-upstream_billing="{ row }">
-            <div class="space-y-1">
+            <div class="max-w-[165px] space-y-1">
               <UpstreamBillingRateCell
                 :account="toBillingCellAccount(row)"
                 :now="upstreamBillingNow"
@@ -620,7 +621,7 @@
               />
               <div
                 v-if="row.extra?.upstream_billing_probe?.rate_sync_rejected_reason"
-                class="flex flex-wrap items-center gap-1.5"
+                class="mt-1 flex flex-col items-start gap-0.5"
                 :data-testid="`self-operated-account-rate-anomaly-${row.id}`"
               >
                 <UBadge
@@ -647,42 +648,43 @@
           </template>
 
           <template #cell-groups="{ row }">
-            <AccountGroupsCell
-              :groups="resolveAccountGroups(row)"
-              :max-display="3"
-            />
-          </template>
-
-          <template #cell-status="{ row }">
-            <div class="flex flex-wrap items-center gap-2">
-              <USwitch
-                :model-value="row.status === 'active'"
-                size="sm"
-                :disabled="readOnly"
-                :data-testid="`toggle-self-operated-account-status-${row.id}`"
-                @update:model-value="(val: boolean) => handleToggleAccountStatus(row, val)"
+            <div class="max-w-[130px]">
+              <AccountGroupsCell
+                :groups="resolveAccountGroups(row)"
+                :max-display="1"
               />
-              <AccountStatusIndicator :account="toVisualAccount(row)" />
             </div>
           </template>
 
-          <template #cell-schedulable="{ row }">
-            <div class="flex items-center gap-2">
-              <USwitch
-                :model-value="Boolean(row.schedulable)"
-                size="sm"
-                :disabled="readOnly"
-                :data-testid="`toggle-self-operated-account-schedulable-${row.id}`"
-                @update:model-value="(val: boolean) => handleToggleAccountSchedulable(row, val)"
-              />
-              <span class="text-xs text-muted">
-                {{ row.schedulable ? t('subsiteAdmin.selfOperated.accounts.schedulableOn') : t('subsiteAdmin.selfOperated.accounts.schedulableOff') }}
-              </span>
+          <template #cell-status="{ row }">
+            <div class="flex flex-col items-start gap-1.5">
+              <div class="flex items-center gap-1.5">
+                <USwitch
+                  :model-value="row.status === 'active'"
+                  size="xs"
+                  :disabled="readOnly"
+                  :data-testid="`toggle-self-operated-account-status-${row.id}`"
+                  @update:model-value="(val: boolean) => handleToggleAccountStatus(row, val)"
+                />
+                <AccountStatusIndicator :account="toVisualAccount(row)" />
+              </div>
+              <div class="flex items-center gap-1.5">
+                <USwitch
+                  :model-value="Boolean(row.schedulable)"
+                  size="xs"
+                  :disabled="readOnly"
+                  :data-testid="`toggle-self-operated-account-schedulable-${row.id}`"
+                  @update:model-value="(val: boolean) => handleToggleAccountSchedulable(row, val)"
+                />
+                <span class="whitespace-nowrap text-[11px] text-muted">
+                  {{ row.schedulable ? t('subsiteAdmin.selfOperated.accounts.schedulableOn') : t('subsiteAdmin.selfOperated.accounts.schedulableOff') }}
+                </span>
+              </div>
             </div>
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center justify-end gap-1">
+            <div class="flex items-center justify-end gap-0.5">
               <AdminRowAction
                 :label="t('subsiteAdmin.selfOperated.accounts.testConnection')"
                 icon="play"
@@ -1843,13 +1845,12 @@ const groupColumns = computed<Column[]>(() => [
 const accountColumns = computed<Column[]>(() => [
   { key: 'name', label: t('subsiteAdmin.selfOperated.accounts.columns.name') },
   { key: 'platform_type', label: t('subsiteAdmin.selfOperated.accounts.columns.platformType') },
+  { key: 'status', label: t('subsiteAdmin.selfOperated.accounts.columns.status') },
   { key: 'concurrency', label: t('subsiteAdmin.selfOperated.accounts.columns.concurrencyPriority') },
   { key: 'rate_multiplier', label: t('subsiteAdmin.selfOperated.accounts.columns.rate') },
   { key: 'upstream_billing', label: t('subsiteAdmin.selfOperated.accounts.columns.upstreamBilling') },
   { key: 'groups', label: t('subsiteAdmin.selfOperated.accounts.columns.groups') },
-  { key: 'status', label: t('subsiteAdmin.selfOperated.accounts.columns.status') },
-  { key: 'schedulable', label: t('subsiteAdmin.selfOperated.accounts.columns.schedulable') },
-  { key: 'actions', label: t('subsiteAdmin.selfOperated.accounts.columns.actions'), class: 'text-right' },
+  { key: 'actions', label: t('subsiteAdmin.selfOperated.accounts.columns.actions'), class: 'whitespace-nowrap text-right' },
 ])
 
 function isBindAccountLossRisk(acc: SubsiteSelfOperatedAccount): boolean {
