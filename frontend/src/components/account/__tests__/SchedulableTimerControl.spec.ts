@@ -381,4 +381,33 @@ describe('one-shot schedulable timer', () => {
     }
   })
 
+  it('invalidates an in-flight lazy list() and clears loading when refreshKey bumps in batch mode', async () => {
+    let resolveList!: (value: unknown) => void
+    api.list.mockReturnValueOnce(new Promise(resolve => { resolveList = resolve }))
+    wrapper = mountTimer({
+      accountId: 7,
+      refreshKey: 0,
+      batchMode: true,
+      summary: { account_id: 7, has_schedule: false, pending: [], recurring: null }
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-test="timer-entry"]').trigger('click')
+    expect(api.list).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-test="timer-entry"]').attributes('disabled')).toBeDefined()
+
+    // Parent toggles schedulable and increments refreshKey before list() settles.
+    await wrapper.setProps({ refreshKey: 1 })
+    await flushPromises()
+    expect(api.list).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-test="timer-entry"]').attributes('disabled')).toBeUndefined()
+
+    // Stale response arriving later must be discarded.
+    resolveList({ ...snapshot(), tasks: [task] })
+    await flushPromises()
+    expect(wrapper.emitted('summary-updated')).toBeUndefined()
+    expect(wrapper.emitted('schedule-state')).toBeUndefined()
+    expect(wrapper.get('[data-test="timer-entry"]').attributes('data-scheduled')).toBe('false')
+  })
+
 })

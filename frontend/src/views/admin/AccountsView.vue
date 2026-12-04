@@ -747,6 +747,7 @@ const todayStatsReqSeq = ref(0)
 const pendingTodayStatsRefresh = ref(false)
 const timerSummariesByAccountId = ref<Record<string, TimerSummary>>({})
 const timerSummariesReqSeq = ref(0)
+const timerSummaryRevisionByAccountId = new Map<number, number>()
 const canViewSchedulableTimers = computed(() => authStore.isAdmin && !authStore.isAdminObserver)
 const usageManualRefreshToken = ref(0)
 
@@ -1227,6 +1228,11 @@ const refreshTimerSummariesBatch = async () => {
     return
   }
 
+  const revisionSnapshot = new Map<number, number>()
+  for (const accountID of accountIDs) {
+    revisionSnapshot.set(accountID, timerSummaryRevisionByAccountId.get(accountID) ?? 0)
+  }
+
   try {
     const merged: Record<string, TimerSummary> = {}
     for (let offset = 0; offset < accountIDs.length; offset += 200) {
@@ -1239,6 +1245,11 @@ const refreshTimerSummariesBatch = async () => {
     const nextSummaries: Record<string, TimerSummary> = {}
     for (const accountID of accountIDs) {
       const key = String(accountID)
+      if ((timerSummaryRevisionByAccountId.get(accountID) ?? 0) !== revisionSnapshot.get(accountID)) {
+        const current = timerSummariesByAccountId.value[key]
+        if (current) nextSummaries[key] = current
+        continue
+      }
       const summary = merged[key] ?? {
         account_id: accountID,
         has_schedule: false,
@@ -1251,6 +1262,14 @@ const refreshTimerSummariesBatch = async () => {
     timerSummariesByAccountId.value = nextSummaries
   } catch (error) {
     if (reqSeq !== timerSummariesReqSeq.value) return
+    for (const accountID of accountIDs) {
+      if ((timerSummaryRevisionByAccountId.get(accountID) ?? 0) !== revisionSnapshot.get(accountID)) {
+        continue
+      }
+      if (timerScheduleState.get(accountID) === false) {
+        timerScheduleState.delete(accountID)
+      }
+    }
     const status = (error as { status?: number; response?: { status?: number } })?.status
       ?? (error as { response?: { status?: number } })?.response?.status
     if (!isSilentStepUpReadError(error) && status !== 403) {
@@ -2285,6 +2304,7 @@ const setTimerScheduleState = (accountId: number, hasSchedule: boolean) => {
   timerScheduleState.set(accountId, hasSchedule)
 }
 const handleTimerSummaryUpdated = (accountId: number, summary: TimerSummary) => {
+  timerSummaryRevisionByAccountId.set(accountId, (timerSummaryRevisionByAccountId.get(accountId) ?? 0) + 1)
   timerSummariesByAccountId.value = {
     ...timerSummariesByAccountId.value,
     [String(accountId)]: summary

@@ -367,6 +367,8 @@ watch([form, recurringPeriods, weekdaysOnly], () => { previewSequence++; preview
 watch(() => props.refreshKey, () => {
   closeDialog()
   if (props.batchMode) {
+    loadSequence++
+    loading.value = false
     snapshot.value = null
     return
   }
@@ -381,6 +383,7 @@ watch(() => props.accountId, () => {
   loadSequence++
   previewSequence++
   stopDialogTimers()
+  loading.value = false
   busy.value = false
   snapshot.value = null
   preview.value = null
