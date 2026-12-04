@@ -1,6 +1,8 @@
 package admin
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -109,6 +111,29 @@ type adminInvoiceReasonBody struct {
 	Reason string `json:"reason"`
 }
 
+func bindOptionalInvoiceReasonBody(c *gin.Context) (adminInvoiceReasonBody, error) {
+	var body adminInvoiceReasonBody
+	if c == nil || c.Request == nil || c.Request.Body == nil {
+		return body, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
+	if err != nil {
+		return body, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return body, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(&body); err != nil {
+		return body, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return body, errors.New("unexpected trailing content after JSON object")
+	}
+	return body, nil
+}
+
 // RejectInvoice rejects a PENDING_REVIEW invoice request, refunds user balance fee, and releases orders.
 // POST /api/v1/admin/payment/invoices/:id/reject
 func (h *PaymentHandler) RejectInvoice(c *gin.Context) {
@@ -126,8 +151,8 @@ func (h *PaymentHandler) RejectInvoice(c *gin.Context) {
 		response.BadRequest(c, "Invalid invoice ID")
 		return
 	}
-	var body adminInvoiceReasonBody
-	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+	body, err := bindOptionalInvoiceReasonBody(c)
+	if err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
@@ -176,8 +201,8 @@ func (h *PaymentHandler) CancelInvoice(c *gin.Context) {
 		response.BadRequest(c, "Invalid invoice ID")
 		return
 	}
-	var body adminInvoiceReasonBody
-	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+	body, err := bindOptionalInvoiceReasonBody(c)
+	if err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}

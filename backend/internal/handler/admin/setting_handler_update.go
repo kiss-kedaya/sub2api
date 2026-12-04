@@ -2385,6 +2385,39 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
+	// Pre-read and pre-validate invoice configuration BEFORE committing general/payment settings
+	// so invalid invoice fields or config read errors never leave unrelated settings partially saved.
+	var (
+		beforeInvoiceCfg *service.InvoiceConfig
+		invoicePatchReq  service.UpdateInvoiceConfigRequest
+		hasInvoicePatch  = h.invoiceService != nil && hasInvoiceFields(req)
+	)
+	if h.invoiceService != nil {
+		var invReadErr error
+		beforeInvoiceCfg, invReadErr = h.invoiceService.GetConfig(c.Request.Context())
+		if invReadErr != nil {
+			response.ErrorFrom(c, invReadErr)
+			return
+		}
+		if hasInvoicePatch {
+			invoicePatchReq = service.UpdateInvoiceConfigRequest{
+				Enabled:             req.InvoiceEnabled,
+				APIBaseURL:          req.InvoiceAPIBaseURL,
+				APIKey:              req.InvoiceAPIKey,
+				ClearAPIKey:         req.InvoiceClearAPIKey,
+				FeeSurchargePercent: req.InvoiceFeeSurchargePercent,
+				CNYToBalanceRate:    req.InvoiceCNYToBalanceRate,
+				DefaultItem:         req.InvoiceDefaultItem,
+				MinAmountCNY:        req.InvoiceMinAmountCNY,
+				WebhookSecret:       req.InvoiceWebhookSecret,
+			}
+			if valErr := h.invoiceService.ValidateConfigUpdate(c.Request.Context(), invoicePatchReq); valErr != nil {
+				response.ErrorFrom(c, valErr)
+				return
+			}
+		}
+	}
+
 	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2444,24 +2477,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// Update invoice integration settings when explicitly included in request.
-	if h.invoiceService != nil && hasInvoiceFields(req) {
-		beforeInvoiceCfg, _ := h.invoiceService.GetConfig(c.Request.Context())
-		afterInvoiceCfg, err := h.invoiceService.UpdateConfig(c.Request.Context(), service.UpdateInvoiceConfigRequest{
-			Enabled:             req.InvoiceEnabled,
-			APIBaseURL:          req.InvoiceAPIBaseURL,
-			APIKey:              req.InvoiceAPIKey,
-			ClearAPIKey:         req.InvoiceClearAPIKey,
-			FeeSurchargePercent: req.InvoiceFeeSurchargePercent,
-			CNYToBalanceRate:    req.InvoiceCNYToBalanceRate,
-			DefaultItem:         req.InvoiceDefaultItem,
-			MinAmountCNY:        req.InvoiceMinAmountCNY,
-			WebhookSecret:       req.InvoiceWebhookSecret,
-		})
+	updatedInvoiceCfg := beforeInvoiceCfg
+	if hasInvoicePatch {
+		afterInvoiceCfg, err := h.invoiceService.UpdateConfig(c.Request.Context(), invoicePatchReq)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
 		h.auditInvoiceSettingsUpdate(c, beforeInvoiceCfg, afterInvoiceCfg, req)
+		updatedInvoiceCfg = afterInvoiceCfg
 	}
 
 	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
@@ -2493,15 +2517,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if updatedPaymentCfg == nil {
 		updatedPaymentCfg = &service.PaymentConfig{}
-	}
-	var updatedInvoiceCfg *service.InvoiceConfig
-	if h.invoiceService != nil {
-		var invErr error
-		updatedInvoiceCfg, invErr = h.invoiceService.GetConfig(c.Request.Context())
-		if invErr != nil {
-			response.ErrorFrom(c, invErr)
-			return
-		}
 	}
 	if updatedInvoiceCfg == nil {
 		updatedInvoiceCfg = &service.InvoiceConfig{

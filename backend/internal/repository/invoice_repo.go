@@ -578,28 +578,20 @@ func insertInvoiceBalanceLedgerRowTx(
 }
 
 func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedIDs []int64, input service.CreateInvoiceRequestAtomicInput) bool {
-	if existing == nil || len(existing.Orders) != len(sortedIDs) {
-		return false
-	}
-	existingIDs := make([]int64, len(existing.Orders))
-	for i, o := range existing.Orders {
-		existingIDs[i] = o.PaymentOrderID
-	}
-	sort.Slice(existingIDs, func(i, j int) bool { return existingIDs[i] < existingIDs[j] })
-	for i := range sortedIDs {
-		if existingIDs[i] != sortedIDs[i] {
-			return false
-		}
-	}
-	return existing.BuyerName == input.BuyerName &&
-		existing.BuyerTaxID == input.BuyerTaxID &&
-		existing.Category == input.Category &&
-		existing.Seller == input.Seller &&
-		existing.TaxRate == input.TaxRate &&
-		existing.ItemName == input.ItemName &&
-		existing.Specification == input.Specification &&
-		existing.Unit == input.Unit &&
-		existing.Remark == input.Remark
+	return service.SameInvoiceIdempotencyPayload(
+		existing,
+		sortedIDs,
+		input.BuyerName,
+		input.BuyerTaxID,
+		input.Category,
+		input.Seller,
+		input.TaxRate,
+		input.ItemName,
+		input.ItemNameOmitted,
+		input.Specification,
+		input.Unit,
+		input.Remark,
+	)
 }
 
 const invoiceRequestSelectColumns = `
@@ -819,7 +811,7 @@ func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, admin
 		return nil, false, err
 	}
 	fromUnknown := prevStatus == service.InvoiceStatusUnknown
-	if prevStatus != service.InvoiceStatusPendingReview && !(allowRetry && fromUnknown) {
+	if prevStatus != service.InvoiceStatusPendingReview && (!allowRetry || !fromUnknown) {
 		return nil, false, infraerrors.Conflict("INVOICE_STATUS_CONFLICT", "invoice request is not in a reviewable state or is already being submitted")
 	}
 
@@ -847,7 +839,7 @@ func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, admin
 	return req, fromUnknown, nil
 }
 
-func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context, id int64, lastError string) (*service.InvoiceRequest, error) {
+func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context, id int64, expectedUpdatedAt time.Time, lastError string) (*service.InvoiceRequest, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
@@ -856,8 +848,12 @@ func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context,
 		SET status = 'PENDING_REVIEW',
 			last_error = $2,
 			updated_at = NOW()
-		WHERE id = $1 AND status = 'SUBMITTING'
-		RETURNING `+invoiceRequestSelectColumns, id, strings.TrimSpace(lastError)))
+		WHERE id = $1 AND status = 'SUBMITTING' AND updated_at = $3
+		RETURNING `+invoiceRequestSelectColumns, id, strings.TrimSpace(lastError), expectedUpdatedAt))
+	if errors.Is(err, sql.ErrNoRows) {
+		// Claim was already superseded by sync recovery or a newer approval; leave untouched.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1545,6 +1541,21 @@ func (r *invoiceRepository) CountActiveUpstreamInvoices(ctx context.Context) (in
 		SELECT COUNT(*)
 		FROM invoice_requests
 		WHERE status IN ('SUBMITTING', 'UNKNOWN', 'QUEUED', 'PENDING')
+	`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *invoiceRepository) CountUncertainUpstreamInvoices(ctx context.Context) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	var count int64
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM invoice_requests
+		WHERE status IN ('SUBMITTING', 'UNKNOWN')
 	`).Scan(&count); err != nil {
 		return 0, err
 	}

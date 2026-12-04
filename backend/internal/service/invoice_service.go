@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,10 +28,15 @@ import (
 const invoiceOptionsCacheTTL = 5 * time.Minute
 
 type cachedInvoiceOptions struct {
-	rev       uint64
-	baseURL   string
-	options   *invoice.OptionsResponse
-	expiresAt time.Time
+	rev         uint64
+	fingerprint string
+	options     *invoice.OptionsResponse
+	expiresAt   time.Time
+}
+
+func invoiceConfigFingerprint(baseURL, apiKey string) string {
+	sum := sha256.Sum256([]byte(baseURL + "\x00" + apiKey))
+	return hex.EncodeToString(sum[:])
 }
 
 // InvoiceService orchestrates user invoice applications, fee calculation & atomic balance
@@ -131,16 +137,19 @@ func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invo
 	if s == nil || s.client == nil {
 		return nil, ErrInvoiceNotConfigured
 	}
+	fp := invoiceConfigFingerprint(cfg.APIBaseURL, cfg.APIKey)
 	rev := s.optionsRev.Load()
 	now := time.Now()
 	s.optionsMu.RLock()
 	cached := s.optionsCache
 	s.optionsMu.RUnlock()
-	if cached != nil && cached.rev == rev && cached.baseURL == cfg.APIBaseURL && cached.options != nil && now.Before(cached.expiresAt) {
+	if cached != nil && cached.fingerprint == fp && cached.options != nil && now.Before(cached.expiresAt) {
 		return cached.options, nil
 	}
 
-	sfKey := fmt.Sprintf("options:%d:%s", rev, cfg.APIBaseURL)
+	// Key singleflight strictly by exact (baseURL, apiKey) fingerprint so a paused request holding
+	// an old key can never join or overwrite the cache entry for a newly rotated key.
+	sfKey := "options:" + fp
 	s.optionsMu.Lock()
 	s.optionsLastKey = sfKey
 	s.optionsMu.Unlock()
@@ -157,10 +166,10 @@ func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invo
 			s.optionsMu.Lock()
 			if s.optionsRev.Load() == rev {
 				s.optionsCache = &cachedInvoiceOptions{
-					rev:       rev,
-					baseURL:   cfg.APIBaseURL,
-					options:   opts,
-					expiresAt: time.Now().Add(invoiceOptionsCacheTTL),
+					rev:         rev,
+					fingerprint: fp,
+					options:     opts,
+					expiresAt:   time.Now().Add(invoiceOptionsCacheTTL),
 				}
 			}
 			s.optionsMu.Unlock()
@@ -489,7 +498,8 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	}
 	buyerTaxID := strings.ToUpper(sanitizeInvoicePlainText(input.BuyerTaxID, 64))
 	itemName := sanitizeInvoicePlainText(input.ItemName, 200)
-	if itemName == "" {
+	itemNameOmitted := itemName == ""
+	if itemNameOmitted {
 		itemName = cfg.DefaultItem
 	}
 	spec := sanitizeInvoicePlainText(input.Specification, 200)
@@ -499,7 +509,15 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 
 	// Fast-path idempotent replay lookup BEFORE fetching upstream /options so retries succeed
 	// even if upstream is momentarily unreachable after the original commit.
+	// Enforce subsite user isolation before exposing any stored request.
 	if idempKey != "" {
+		_, _, isSubsite, snapErr := s.repo.GetUserBalanceSnapshot(ctx, userID)
+		if snapErr != nil {
+			return nil, false, snapErr
+		}
+		if isSubsite {
+			return nil, false, ErrInvoiceDisabled
+		}
 		existing, idempErr := s.repo.GetByUserAndIdempotencyKey(ctx, userID, idempKey)
 		if idempErr != nil {
 			return nil, false, idempErr
@@ -517,7 +535,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 			if normTaxRate == "" && normCat == invoice.CategoryNormal {
 				normTaxRate = "EXEMPT"
 			}
-			if !SameInvoiceIdempotencyPayload(existing, orderIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, spec, unit, remark) {
+			if !SameInvoiceIdempotencyPayload(existing, orderIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
 				return nil, false, ErrInvoiceIdempConflict
 			}
 			return existing, true, nil
@@ -551,6 +569,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 		Seller:           seller,
 		TaxRate:          taxRate,
 		ItemName:         itemName,
+		ItemNameOmitted:  itemNameOmitted,
 		Specification:    spec,
 		Unit:             unit,
 		Remark:           remark,
@@ -691,14 +710,26 @@ func (s *InvoiceService) GetAdminInvoice(ctx context.Context, id int64) (*Invoic
 // ApproveInvoiceRequest atomically transitions PENDING_REVIEW (or UNKNOWN retry) -> SUBMITTING
 // and submits the invoice request to the upstream OpenAPI v2 service using the persisted InvoiceNo.
 func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id int64) (*InvoiceRequest, error) {
-	cfg, err := s.requireUpstreamConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	claimed, fromUnknown, err := s.repo.ClaimForApproveSubmit(ctx, id, adminID, true)
-	if err != nil {
-		return nil, err
+	var (
+		cfg         *invoiceResolvedConfig
+		claimed     *InvoiceRequest
+		fromUnknown bool
+	)
+	// Serialize upstream config read + SUBMITTING claim with UpdateConfig so a concurrent
+	// credential/origin change can never slip between config load and claim commit.
+	s.configMu.Lock()
+	claimErr := s.withConfigLock(ctx, func(lockCtx context.Context) error {
+		var err error
+		cfg, err = s.requireUpstreamConfig(lockCtx)
+		if err != nil {
+			return err
+		}
+		claimed, fromUnknown, err = s.repo.ClaimForApproveSubmit(lockCtx, id, adminID, true)
+		return err
+	})
+	s.configMu.Unlock()
+	if claimErr != nil {
+		return nil, claimErr
 	}
 
 	upstreamReq := invoice.CreateInvoiceRequest{
@@ -725,8 +756,9 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 		// Only revert to PENDING_REVIEW if this was the very first submission attempt (never UNKNOWN before).
 		// Retrying an UNKNOWN request that hits a rejection must stay UNKNOWN because the earlier attempt
 		// could already have been accepted upstream and must be reconciled via Sync, never locally refunded.
+		// Pass claimed.UpdatedAt so a delayed rejection can never revert a newer claim.
 		if !fromUnknown && errors.As(err, &ue) && ue.IsDefiniteRejection() {
-			if _, revErr := s.repo.RevertSubmittingToPendingReview(persistCtx, claimed.ID, ue.Error()); revErr != nil {
+			if _, revErr := s.repo.RevertSubmittingToPendingReview(persistCtx, claimed.ID, claimed.UpdatedAt, ue.Error()); revErr != nil {
 				slog.Error("invoice: revert submitting to pending review failed", "id", claimed.ID, "error", revErr)
 			}
 			return nil, infraerrors.Conflict("INVOICE_UPSTREAM_REJECTED", ue.Message).WithCause(ue)

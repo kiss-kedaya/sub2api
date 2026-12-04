@@ -184,6 +184,9 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 	if input.IdempotencyKey != "" {
 		for _, r := range m.requests {
 			if r.UserID == input.UserID && r.IdempotencyKey == input.IdempotencyKey {
+				if !SameInvoiceIdempotencyPayload(r, input.PaymentOrderIDs, input.BuyerName, input.BuyerTaxID, input.Category, input.Seller, input.TaxRate, input.ItemName, input.ItemNameOmitted, input.Specification, input.Unit, input.Remark) {
+					return nil, 0, false, ErrInvoiceIdempConflict
+				}
 				cp := *r
 				return &cp, 0, true, nil
 			}
@@ -236,6 +239,9 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 		Seller:           input.Seller,
 		TaxRate:          input.TaxRate,
 		ItemName:         input.ItemName,
+		Specification:    input.Specification,
+		Unit:             input.Unit,
+		Remark:           input.Remark,
 	}
 	linkedOrders := make([]InvoiceRequestOrder, 0, len(orders))
 	for _, o := range orders {
@@ -275,10 +281,13 @@ func (m *memInvoiceRepo) ClaimForApproveSubmit(_ context.Context, id, adminID in
 	return &cp, fromUnknown, nil
 }
 
-func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id int64, lastError string) (*InvoiceRequest, error) {
+func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id int64, expectedUpdatedAt time.Time, lastError string) (*InvoiceRequest, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.requests[id]
+	if r.Status != InvoiceStatusSubmitting || !r.UpdatedAt.Equal(expectedUpdatedAt) {
+		return nil, nil
+	}
 	r.Status = InvoiceStatusPendingReview
 	r.LastError = lastError
 	r.UpdatedAt = time.Now()
@@ -424,6 +433,19 @@ func (m *memInvoiceRepo) CountActiveUpstreamInvoices(_ context.Context) (int64, 
 	return n, nil
 }
 
+func (m *memInvoiceRepo) CountUncertainUpstreamInvoices(_ context.Context) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for _, r := range m.requests {
+		switch r.Status {
+		case InvoiceStatusSubmitting, InvoiceStatusUnknown:
+			n++
+		}
+	}
+	return n, nil
+}
+
 func TestComputeInvoiceFeePrecisionAndModes(t *testing.T) {
 	// Case 1: Multi-order merge, subscription USD->CNY exact ratio (71.50 CNY -> $10 credited), 3% + 1% = 4%.
 	orders := []InvoiceEligibleOrder{
@@ -496,9 +518,12 @@ func TestInvoiceConfigEncryptionAndOriginBinding(t *testing.T) {
 	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{FeeSurchargePercent: &badSur})
 	require.Error(t, err)
 
-	// Nonzero CNY->balance override that rounds to zero at 8 decimal places MUST be rejected.
+	// Nonzero CNY->balance override that rounds to zero at 8 decimal places or overflows NUMERIC(20,8) MUST be rejected.
 	tinyRate := 0.000000001
 	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{CNYToBalanceRate: &tinyRate})
+	require.Error(t, err)
+	hugeRate := 1e12
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{CNYToBalanceRate: &hugeRate})
 	require.Error(t, err)
 
 	// ClearAPIKey=true MUST take precedence over a simultaneous APIKey field when validating enablement.

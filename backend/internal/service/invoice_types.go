@@ -289,6 +289,7 @@ type CreateInvoiceRequestAtomicInput struct {
 	Seller           string
 	TaxRate          string
 	ItemName         string
+	ItemNameOmitted  bool
 	Specification    string
 	Unit             string
 	Remark           string
@@ -334,7 +335,7 @@ type InvoiceRepository interface {
 	GetByUserAndIdempotencyKey(ctx context.Context, userID int64, key string) (*InvoiceRequest, error)
 	CreateInvoiceRequestAtomic(ctx context.Context, input CreateInvoiceRequestAtomicInput) (req *InvoiceRequest, balanceDelta float64, idempotentReplay bool, err error)
 	ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (req *InvoiceRequest, fromUnknown bool, err error)
-	RevertSubmittingToPendingReview(ctx context.Context, id int64, lastError string) (*InvoiceRequest, error)
+	RevertSubmittingToPendingReview(ctx context.Context, id int64, expectedUpdatedAt time.Time, lastError string) (*InvoiceRequest, error)
 	MarkSubmittingUnknown(ctx context.Context, id int64, expectedUpdatedAt *time.Time, lastError string) (*InvoiceRequest, error)
 	RejectPendingRequestAtomic(ctx context.Context, id, adminID int64, reason string) (req *InvoiceRequest, refundDelta float64, err error)
 	ApplyUpstreamStateAtomic(ctx context.Context, input ApplyUpstreamStateInput) (req *InvoiceRequest, refundDelta float64, skipped bool, err error)
@@ -344,11 +345,14 @@ type InvoiceRepository interface {
 	GetActiveOrderInvoiceMap(ctx context.Context, userID int64, orderIDs []int64) (map[int64]OrderInvoiceSummary, error)
 	HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error)
 	CountActiveUpstreamInvoices(ctx context.Context) (int64, error)
+	CountUncertainUpstreamInvoices(ctx context.Context) (int64, error)
 }
 
 // SameInvoiceIdempotencyPayload checks whether an existing request matches the normalized
 // order set and invoice fields for idempotency replay validation.
-func SameInvoiceIdempotencyPayload(existing *InvoiceRequest, orderIDs []int64, buyerName, buyerTaxID, category, seller, taxRate, itemName, spec, unit, remark string) bool {
+// When itemNameOmitted is true, any stored item name matches so changing the site default
+// between an initial commit and an idempotent retry never causes a false conflict.
+func SameInvoiceIdempotencyPayload(existing *InvoiceRequest, orderIDs []int64, buyerName, buyerTaxID, category, seller, taxRate, itemName string, itemNameOmitted bool, spec, unit, remark string) bool {
 	if existing == nil {
 		return false
 	}
@@ -376,12 +380,13 @@ func SameInvoiceIdempotencyPayload(existing *InvoiceRequest, orderIDs []int64, b
 			return false
 		}
 	}
+	itemMatches := itemNameOmitted || existing.ItemName == itemName
 	return existing.BuyerName == buyerName &&
 		existing.BuyerTaxID == buyerTaxID &&
 		existing.Category == category &&
 		existing.Seller == seller &&
 		strings.EqualFold(existing.TaxRate, taxRate) &&
-		existing.ItemName == itemName &&
+		itemMatches &&
 		existing.Specification == spec &&
 		existing.Unit == unit &&
 		existing.Remark == remark
