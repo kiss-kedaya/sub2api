@@ -2586,7 +2586,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           })
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
         if (cursorMs !== null && cursorId !== null) {
-          const pageSize = Math.max(1, Math.min(200, Number(query.get('page_size') || 20)))
+          const parsedPageSize = Number(query.get('page_size'))
+          const pageSize = Math.max(
+            1,
+            Math.min(200, Number.isFinite(parsedPageSize) && parsedPageSize > 0 ? Math.floor(parsedPageSize) : 20),
+          )
           const afterCursor = filtered.filter((row) => {
             const rowMs = Date.parse(row.created_at)
             return rowMs < cursorMs || (rowMs === cursorMs && row.id < cursorId)
