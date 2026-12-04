@@ -308,6 +308,7 @@ function mountSidebar() {
       { path: '/subsite-admin', component: { template: '<div />' } },
       { path: '/model-plaza', component: { template: '<div />' } },
       { path: '/docs', component: { template: '<div />' } },
+      { path: '/custom/:id', component: { template: '<div />' } },
     ],
   })
   const DashboardSidebarStub = {
@@ -524,6 +525,29 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
     const restoredMain = wrapper.findAll('[data-testid="nav-menu"]')[0]
     expect(restoredMain.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('surfaces user custom menu items directly on the Level-1 user sidebar while hiding the legacy recharge slot', async () => {
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      subsite_self_apply_enabled: true,
+      custom_menu_items: [
+        { id: 'c30d923cb086202b', label: '充值中心（100以上免手续费）', icon_svg: '', url: 'https://shop-a.example.test', visibility: 'user', sort_order: 0 },
+        { id: 'fe4bcedb31be1e0a', label: '支付宝和微信充值入口', icon_svg: '', url: 'https://shop-b.example.test', visibility: 'user', sort_order: 1 },
+        { id: '322273f5aaa4d036', label: 'Legacy Embedded Slot', icon_svg: '', url: 'https://legacy.example.test', visibility: 'user', sort_order: 2 },
+        { id: 'admin-only-menu', label: 'Admin Tool', icon_svg: '', url: 'https://admin.example.test', visibility: 'admin', sort_order: 3 },
+      ],
+    }
+    const wrapper = mountSidebar()
+    await flushPromises()
+
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.find('[data-to="/custom/c30d923cb086202b"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/custom/fe4bcedb31be1e0a"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/custom/322273f5aaa4d036"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/custom/admin-only-menu"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

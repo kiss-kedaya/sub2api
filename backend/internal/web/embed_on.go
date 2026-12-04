@@ -625,7 +625,7 @@ func (s *FrontendServer) cachedSiteLogo(reqCtx context.Context) *siteLogoAsset {
 }
 
 func decodeSiteLogoDataURL(value string) (string, []byte, bool) {
-	contentType, content, err := service.DecodeAndValidateRasterDataURL(value, 2*1024*1024)
+	contentType, content, err := service.DecodeAndValidateRasterDataURLCanonical(value, 2*1024*1024)
 	if err != nil {
 		return "", nil, false
 	}

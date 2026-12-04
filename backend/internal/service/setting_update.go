@@ -369,11 +369,13 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 
 	// OEM设置
-	if err := validateSiteLogoSetting(settings.SiteLogo); err != nil {
+	normalizedSiteLogo, err := normalizeAndValidateSiteLogoSetting(settings.SiteLogo)
+	if err != nil {
 		return nil, err
 	}
+	settings.SiteLogo = normalizedSiteLogo
 	updates[SettingKeySiteName] = settings.SiteName
-	updates[SettingKeySiteLogo] = strings.TrimSpace(settings.SiteLogo)
+	updates[SettingKeySiteLogo] = normalizedSiteLogo
 	updates[SettingKeySiteSubtitle] = settings.SiteSubtitle
 	updates[SettingKeyAPIBaseURL] = settings.APIBaseURL
 	updates[SettingKeyContactInfo] = settings.ContactInfo
@@ -900,22 +902,25 @@ func (s *SettingService) validateDefaultSubscriptionGroups(ctx context.Context, 
 	return nil
 }
 
-func validateSiteLogoSetting(raw string) error {
+func normalizeAndValidateSiteLogoSetting(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil
+		return "", nil
 	}
 	for i := 0; i < len(trimmed); i++ {
 		if trimmed[i] < 0x20 || trimmed[i] == 0x7f || trimmed[i] == '\\' {
-			return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo contains invalid characters")
+			return "", infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo contains invalid characters")
 		}
 	}
 	lower := strings.ToLower(trimmed)
 	if strings.HasPrefix(lower, "data:") {
-		if _, _, err := DecodeAndValidateRasterDataURL(trimmed, 2*1024*1024); err != nil {
-			return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must be a valid PNG, JPEG, WebP, or GIF image")
+		detectedMIME, _, err := DecodeAndValidateRasterDataURLCanonical(trimmed, 2*1024*1024)
+		if err != nil {
+			return "", infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must be a valid PNG, JPEG, WebP, or GIF image")
 		}
-		return nil
+		comma := strings.IndexByte(trimmed, ',')
+		payload := strings.TrimSpace(trimmed[comma+1:])
+		return "data:" + detectedMIME + ";base64," + payload, nil
 	}
 	hasDisallowedExt := func(p string) bool {
 		ext := strings.ToLower(path.Ext(strings.TrimSpace(p)))
@@ -929,13 +934,13 @@ func validateSiteLogoSetting(raw string) error {
 	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
 		u, err := url.Parse(trimmed)
 		if err != nil || hasDisallowedExt(u.Path) {
-			return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must not reference SVG or HTML assets")
+			return "", infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must not reference SVG or HTML assets")
 		}
-		return nil
+		return trimmed, nil
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || strings.TrimSpace(u.Host) == "" || hasDisallowedExt(u.Path) {
-		return infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must be a valid HTTP(S) URL, relative raster path, or PNG/JPEG/WebP/GIF data URL")
+		return "", infraerrors.BadRequest("INVALID_SITE_LOGO", "site_logo must be a valid HTTP(S) URL, relative raster path, or PNG/JPEG/WebP/GIF data URL")
 	}
-	return nil
+	return trimmed, nil
 }

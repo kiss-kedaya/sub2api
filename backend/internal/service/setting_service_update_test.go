@@ -3,9 +3,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"math"
 	"strconv"
 	"testing"
@@ -907,6 +912,7 @@ func TestSettingService_StalePasskeyTrueWithoutConfigReportsDisabled(t *testing.
 func TestSettingService_UpdateSettings_SiteLogoRejectsSVGAndAcceptsValidPNG(t *testing.T) {
 	for _, badLogo := range []string{
 		"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==",
+		"data:image/png;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==",
 		"data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
 		"data:image/png;base64,aGVsbG8=",
 		"https://cdn.example.com/logo.svg",
@@ -933,4 +939,19 @@ func TestSettingService_UpdateSettings_SiteLogoRejectsSVGAndAcceptsValidPNG(t *t
 		require.NoError(t, err, "expected site_logo %q to be accepted", goodLogo)
 		require.Equal(t, goodLogo, repo.updates[SettingKeySiteLogo])
 	}
+
+	// Mismatched raster prefix (e.g. JPEG file uploaded with .png extension) must be
+	// accepted after full raster decoding and canonicalized to the real detected MIME.
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 37, G: 99, B: 235, A: 255})
+	var jpegBuf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&jpegBuf, img, &jpeg.Options{Quality: 85}))
+	jpegB64 := base64.StdEncoding.EncodeToString(jpegBuf.Bytes())
+	repo := &settingUpdateRepoStub{}
+	svc := NewSettingService(repo, &config.Config{})
+	err := svc.UpdateSettings(context.Background(), &SystemSettings{
+		SiteLogo: "data:image/png;base64," + jpegB64,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "data:image/jpeg;base64,"+jpegB64, repo.updates[SettingKeySiteLogo])
 }

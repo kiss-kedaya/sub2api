@@ -204,6 +204,29 @@
                   </a>
                 </div>
               </div>
+              <div
+                v-if="rechargeCenterItems.length > 1"
+                class="recharge-center-channels"
+                role="group"
+                :aria-label="t('payment.rechargeCenterTitle')"
+              >
+                <button
+                  v-for="(channel, idx) in rechargeCenterItems"
+                  :key="channel.id || idx"
+                  type="button"
+                  :data-recharge-channel-id="channel.id || String(idx)"
+                  :aria-pressed="(channel.id || String(idx)) === activeRechargeCenterKey"
+                  :class="[
+                    'recharge-center-channel-btn',
+                    (channel.id || String(idx)) === activeRechargeCenterKey
+                      ? 'recharge-center-channel-btn--active'
+                      : '',
+                  ]"
+                  @click="selectedRechargeCenterId = channel.id || String(idx)"
+                >
+                  {{ channel.label || t('payment.rechargeCenterTitle') }}
+                </button>
+              </div>
               <div v-if="rechargeCenterUrl && rechargeCenterFailed" class="recharge-center-fallback" role="status">
                 <p class="text-base font-semibold text-highlighted">{{ t('payment.rechargeCenterNetworkTitle') }}</p>
                 <p class="mt-2 text-sm text-muted">{{ t('payment.rechargeCenterNetworkBody') }}</p>
@@ -451,6 +474,7 @@ import { planValiditySuffix as validitySuffixOf } from '@/components/payment/val
 import type { PaymentMethodOption } from '@/components/payment/PaymentMethodSelector.vue'
 import { buildPaymentErrorToastMessage, describePaymentScenarioError } from './paymentUx'
 import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
+import { isEmbeddableRechargeCenterUrl, resolveRechargeCenterItems } from '@/utils/rechargeCenter'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
 import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
@@ -877,19 +901,31 @@ const localeCode = computed(() => {
   return undefined
 })
 
-const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
+const selectedRechargeCenterId = ref('')
+const rechargeCenterItems = computed(() => {
+  if (!rechargeCenterEnabled.value) return []
+  return resolveRechargeCenterItems(appStore.cachedPublicSettings?.custom_menu_items)
+})
+const activeRechargeCenterItem = computed(() => {
+  const items = rechargeCenterItems.value
+  if (items.length === 0) return null
+  if (selectedRechargeCenterId.value) {
+    const matched = items.find((item, index) => (item.id || String(index)) === selectedRechargeCenterId.value)
+    if (matched) return matched
+  }
+  return items[0]
+})
+const activeRechargeCenterKey = computed(() => {
+  const items = rechargeCenterItems.value
+  const active = activeRechargeCenterItem.value
+  if (!active) return ''
+  const idx = items.indexOf(active)
+  return active.id || String(idx >= 0 ? idx : 0)
+})
 const rechargeCenterUrl = computed(() => {
   if (!rechargeCenterEnabled.value) return ''
-  const item = appStore.cachedPublicSettings?.custom_menu_items?.find(
-    candidate => candidate.id === RECHARGE_CENTER_MENU_ID,
-  )
-  const baseUrl = item?.url?.trim() || ''
-  if (!baseUrl) return ''
-  try {
-    if (!['https:', 'http:'].includes(new URL(baseUrl, window.location.href).protocol)) return ''
-  } catch {
-    return ''
-  }
+  const baseUrl = activeRechargeCenterItem.value?.url?.trim() || ''
+  if (!isEmbeddableRechargeCenterUrl(baseUrl)) return ''
   return buildEmbeddedUrl(
     baseUrl,
     authStore.user?.id,
@@ -1628,9 +1664,14 @@ onUnmounted(() => {
 
 .recharge-center-shell { overflow: hidden; }
 .recharge-center-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--ui-border); }
+.recharge-center-channels { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--ui-border); background: var(--payment-muted-bg); }
+.recharge-center-channel-btn { display: inline-flex; min-height: 36px; max-width: 100%; align-items: center; padding: 6px 12px; border: 1px solid var(--ui-border-accented); border-radius: 10px; background: var(--ui-bg); color: var(--ui-text-muted); font-size: 13px; font-weight: 500; line-height: 1.3; text-align: left; cursor: pointer; transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease; }
+.recharge-center-channel-btn:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 2px; }
+.recharge-center-channel-btn--active { border-color: var(--payment-accent); background: var(--payment-accent-soft); color: var(--payment-text); font-weight: 600; }
 .signal-tool-button { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px; border-radius: 6px; color: var(--ui-text-highlighted); background: var(--ui-bg); box-shadow: inset 0 0 0 1px var(--ui-border-accented); font-size: 13px; font-weight: 500; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 @media (hover: hover) and (pointer: fine) {
   .signal-tool-button:hover { background: var(--ui-bg-elevated); }
+  .recharge-center-channel-btn:hover { color: var(--payment-text); background: var(--ui-bg-elevated); }
 }
 .recharge-center-frame { padding: 8px; background: var(--payment-muted-bg); border-top: 1px solid var(--ui-border); }
 .recharge-center-fallback { display: flex; min-height: 320px; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px; text-align: center; background: var(--payment-muted-bg); }
@@ -1686,11 +1727,12 @@ onUnmounted(() => {
 
 @media (max-width: 639px) {
   .signal-exchange-link,
-  .signal-tool-button { min-height: 44px; }
+  .signal-tool-button,
+  .recharge-center-channel-btn { min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .signal-exchange-link, .signal-tool-button { transition: none; }
+  .signal-exchange-link, .signal-tool-button, .recharge-center-channel-btn { transition: none; }
 }
 </style>
 
