@@ -248,7 +248,7 @@
     </BaseDialog>
 
     <!-- Detail Dialog -->
-    <BaseDialog :show="!!detailTarget" :title="t('invoice.detail.title')" width="wide" @close="detailTarget = null">
+    <BaseDialog :show="!!detailTarget" :title="t('invoice.detail.title')" width="wide" @close="closeDetail">
       <div v-if="detailTarget" class="space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/60 p-4">
           <div>
@@ -349,7 +349,7 @@
           >
             {{ t('invoice.actions.downloadOriginal') }}
           </UButton>
-          <UButton color="neutral" variant="outline" @click="detailTarget = null">{{ t('common.close') }}</UButton>
+          <UButton color="neutral" variant="outline" @click="closeDetail">{{ t('common.close') }}</UButton>
         </div>
       </template>
     </BaseDialog>
@@ -442,7 +442,11 @@ function canDownload(row: InvoiceRequest): boolean {
   return row.status === 'COMPLETED' && row.downloadable && row.red_flush_status !== 'COMPLETED'
 }
 
+let listRequestSeq = 0
+let detailRequestSeq = 0
+
 async function fetchList() {
+  const seq = ++listRequestSeq
   loading.value = true
   try {
     const res = await adminInvoicesAPI.list({
@@ -451,13 +455,17 @@ async function fetchList() {
       status: statusFilter.value || undefined,
       search: searchQuery.value.trim() || undefined,
     })
+    if (seq !== listRequestSeq) return
     items.value = res.data.items || []
     pagination.total = res.data.total || 0
     if (res.data.page_size > 0) pagination.page_size = res.data.page_size
   } catch (err: unknown) {
+    if (seq !== listRequestSeq) return
     appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
   } finally {
-    loading.value = false
+    if (seq === listRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -487,13 +495,20 @@ function handlePageSizeChange(size: number) {
 }
 
 async function openDetail(row: InvoiceRequest) {
+  const seq = ++detailRequestSeq
   detailTarget.value = row
   try {
     const res = await adminInvoicesAPI.getDetail(row.id)
+    if (seq !== detailRequestSeq || detailTarget.value?.id !== row.id) return
     detailTarget.value = res.data
   } catch {
     // Keep row data visible.
   }
+}
+
+function closeDetail() {
+  detailRequestSeq++
+  detailTarget.value = null
 }
 
 function openRejectDialog(row: InvoiceRequest) {

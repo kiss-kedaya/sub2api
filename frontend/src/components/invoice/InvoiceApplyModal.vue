@@ -347,6 +347,12 @@ let previewSeq = 0
 
 function schedulePreview() {
   if (previewTimer) clearTimeout(previewTimer)
+  // Invalidate any previously displayed preview and in-flight response immediately on input change
+  // so canSubmit stays false during the debounce delay and stale fees can never be submitted.
+  previewSeq++
+  preview.value = null
+  previewError.value = ''
+  previewLoading.value = false
   if (!props.show || props.orders.length === 0 || !form.tax_rate) return
   previewTimer = setTimeout(() => {
     void fetchPreview()

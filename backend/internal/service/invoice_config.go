@@ -135,12 +135,39 @@ func (s *InvoiceService) getResolvedConfig(ctx context.Context, decryptSecrets b
 	return res, nil
 }
 
-// UpdateConfig validates and persists invoice settings with encryption and credential-origin binding.
+// UpdateConfig validates and persists invoice settings with encryption, cluster-wide config locking,
+// active-upstream protection, and credential-origin binding.
 func (s *InvoiceService) UpdateConfig(ctx context.Context, req UpdateInvoiceConfigRequest) (*InvoiceConfig, error) {
 	if s == nil || s.settingRepo == nil {
 		return nil, infraerrors.ServiceUnavailable("SERVICE_UNAVAILABLE", "setting repository unavailable")
 	}
 
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	var result *InvoiceConfig
+	err := s.withConfigLock(ctx, func(lockCtx context.Context) error {
+		cfg, innerErr := s.updateConfigLocked(lockCtx, req)
+		if innerErr != nil {
+			return innerErr
+		}
+		result = cfg
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *InvoiceService) withConfigLock(ctx context.Context, fn func(context.Context) error) error {
+	if s != nil && s.repo != nil {
+		return s.repo.WithConfigLock(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+func (s *InvoiceService) updateConfigLocked(ctx context.Context, req UpdateInvoiceConfigRequest) (*InvoiceConfig, error) {
 	current, err := s.getResolvedConfig(ctx, false)
 	if err != nil {
 		return nil, err
@@ -173,8 +200,25 @@ func (s *InvoiceService) UpdateConfig(ctx context.Context, req UpdateInvoiceConf
 
 	// Credential-origin binding: changing the upstream origin without supplying a new
 	// secret clears previously encrypted credentials so they can never be replayed to a new host.
-	newAPIKeyProvided := req.APIKey != nil && strings.TrimSpace(*req.APIKey) != ""
-	if req.ClearAPIKey != nil && *req.ClearAPIKey {
+	clearedKey := req.ClearAPIKey != nil && *req.ClearAPIKey
+	newAPIKeyProvided := !clearedKey && req.APIKey != nil && strings.TrimSpace(*req.APIKey) != ""
+
+	// Guard against changing upstream origin or rotating/clearing credentials while in-flight
+	// or unresolved upstream requests exist, preventing stranded reservations or cross-account double issuance.
+	if (originChanged || clearedKey || newAPIKeyProvided) && s.repo != nil {
+		activeCount, countErr := s.repo.CountActiveUpstreamInvoices(ctx)
+		if countErr != nil {
+			return nil, fmt.Errorf("check active upstream invoices: %w", countErr)
+		}
+		if activeCount > 0 {
+			return nil, infraerrors.Conflict(
+				"INVOICE_ACTIVE_UPSTREAM_REQUESTS",
+				"cannot change upstream base URL or API key while upstream invoice requests are still in progress or unresolved",
+			)
+		}
+	}
+
+	if clearedKey {
 		updates[SettingKeyInvoiceAPIKey] = ""
 	} else if newAPIKeyProvided {
 		enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(*req.APIKey))
@@ -215,7 +259,11 @@ func (s *InvoiceService) UpdateConfig(ctx context.Context, req UpdateInvoiceConf
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must be 0 (auto) or positive")
 		}
-		updates[SettingKeyInvoiceCNYToBalanceRate] = decimal.NewFromFloat(v).String()
+		d := decimal.NewFromFloat(v)
+		if v > 0 && d.Round(8).LessThanOrEqual(decimal.Zero) {
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_CONVERSION_RATE", "cny to balance rate must remain positive at 8 decimal places (or 0 for auto)")
+		}
+		updates[SettingKeyInvoiceCNYToBalanceRate] = d.String()
 	}
 
 	if req.DefaultItem != nil {
@@ -237,7 +285,7 @@ func (s *InvoiceService) UpdateConfig(ctx context.Context, req UpdateInvoiceConf
 		updates[SettingKeyInvoiceMinAmountCNY] = decimal.NewFromFloat(v).Round(2).StringFixed(2)
 	}
 
-	hasKeyAfter := (current.APIKeyConfigured && !originChanged && (req.ClearAPIKey == nil || !*req.ClearAPIKey)) || newAPIKeyProvided
+	hasKeyAfter := !clearedKey && ((current.APIKeyConfigured && !originChanged) || newAPIKeyProvided)
 	configIncomplete := strings.TrimSpace(nextBaseURL) == "" || !hasKeyAfter
 	if req.Enabled != nil {
 		if *req.Enabled {

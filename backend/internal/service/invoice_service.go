@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -26,6 +27,7 @@ import (
 const invoiceOptionsCacheTTL = 5 * time.Minute
 
 type cachedInvoiceOptions struct {
+	rev       uint64
 	baseURL   string
 	options   *invoice.OptionsResponse
 	expiresAt time.Time
@@ -42,9 +44,12 @@ type InvoiceService struct {
 	encryptionKey        []byte
 	client               *invoice.Client
 
-	optionsMu    sync.RWMutex
-	optionsCache *cachedInvoiceOptions
-	optionsSF    singleflight.Group
+	configMu       sync.Mutex
+	optionsRev     atomic.Uint64
+	optionsMu      sync.RWMutex
+	optionsCache   *cachedInvoiceOptions
+	optionsLastKey string
+	optionsSF      singleflight.Group
 
 	allowPrivateForTest bool
 }
@@ -69,20 +74,20 @@ func NewInvoiceService(
 	}
 }
 
-// InvalidateOptionsCache clears the cached upstream /api/v1/options snapshot.
+// InvalidateOptionsCache bumps the config revision and clears the cached upstream /api/v1/options snapshot
+// so in-flight fetches started under older credentials cannot repopulate the cache.
 func (s *InvoiceService) InvalidateOptionsCache() {
 	if s == nil {
 		return
 	}
+	s.optionsRev.Add(1)
 	s.optionsMu.Lock()
-	var prevBaseURL string
-	if s.optionsCache != nil {
-		prevBaseURL = s.optionsCache.baseURL
-	}
+	prevKey := s.optionsLastKey
 	s.optionsCache = nil
+	s.optionsLastKey = ""
 	s.optionsMu.Unlock()
-	if prevBaseURL != "" {
-		s.optionsSF.Forget("options:" + prevBaseURL)
+	if prevKey != "" {
+		s.optionsSF.Forget(prevKey)
 	}
 }
 
@@ -126,15 +131,19 @@ func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invo
 	if s == nil || s.client == nil {
 		return nil, ErrInvoiceNotConfigured
 	}
+	rev := s.optionsRev.Load()
 	now := time.Now()
 	s.optionsMu.RLock()
 	cached := s.optionsCache
 	s.optionsMu.RUnlock()
-	if cached != nil && cached.baseURL == cfg.APIBaseURL && cached.options != nil && now.Before(cached.expiresAt) {
+	if cached != nil && cached.rev == rev && cached.baseURL == cfg.APIBaseURL && cached.options != nil && now.Before(cached.expiresAt) {
 		return cached.options, nil
 	}
 
-	sfKey := "options:" + cfg.APIBaseURL
+	sfKey := fmt.Sprintf("options:%d:%s", rev, cfg.APIBaseURL)
+	s.optionsMu.Lock()
+	s.optionsLastKey = sfKey
+	s.optionsMu.Unlock()
 	val, err, _ := s.optionsSF.Do(sfKey, func() (any, error) {
 		// Detach caller cancellation so one client aborting never cancels shared singleflight waiters.
 		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
@@ -143,13 +152,19 @@ func (s *InvoiceService) getUpstreamOptionsCached(ctx context.Context, cfg *invo
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
-		s.optionsMu.Lock()
-		s.optionsCache = &cachedInvoiceOptions{
-			baseURL:   cfg.APIBaseURL,
-			options:   opts,
-			expiresAt: time.Now().Add(invoiceOptionsCacheTTL),
+		// Only publish into cache if no configuration rotation occurred while this fetch was in flight.
+		if s.optionsRev.Load() == rev {
+			s.optionsMu.Lock()
+			if s.optionsRev.Load() == rev {
+				s.optionsCache = &cachedInvoiceOptions{
+					rev:       rev,
+					baseURL:   cfg.APIBaseURL,
+					options:   opts,
+					expiresAt: time.Now().Add(invoiceOptionsCacheTTL),
+				}
+			}
+			s.optionsMu.Unlock()
 		}
-		s.optionsMu.Unlock()
 		return opts, nil
 	})
 	if err != nil {
@@ -482,6 +497,33 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	remark := sanitizeInvoicePlainText(input.Remark, 500)
 	idempKey := sanitizeInvoicePlainText(input.IdempotencyKey, 128)
 
+	// Fast-path idempotent replay lookup BEFORE fetching upstream /options so retries succeed
+	// even if upstream is momentarily unreachable after the original commit.
+	if idempKey != "" {
+		existing, idempErr := s.repo.GetByUserAndIdempotencyKey(ctx, userID, idempKey)
+		if idempErr != nil {
+			return nil, false, idempErr
+		}
+		if existing != nil {
+			normCat := strings.ToLower(strings.TrimSpace(input.Category))
+			if normCat == "" {
+				normCat = invoice.CategoryNormal
+			}
+			normSeller := strings.ToLower(strings.TrimSpace(input.Seller))
+			if normSeller == "" {
+				normSeller = invoice.SellerDefault
+			}
+			normTaxRate := strings.TrimSpace(input.TaxRate)
+			if normTaxRate == "" && normCat == invoice.CategoryNormal {
+				normTaxRate = "EXEMPT"
+			}
+			if !SameInvoiceIdempotencyPayload(existing, orderIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, spec, unit, remark) {
+				return nil, false, ErrInvoiceIdempConflict
+			}
+			return existing, true, nil
+		}
+	}
+
 	opts, err := s.getUpstreamOptionsCached(ctx, cfg)
 	if err != nil {
 		return nil, false, err
@@ -654,7 +696,7 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 		return nil, err
 	}
 
-	claimed, err := s.repo.ClaimForApproveSubmit(ctx, id, adminID, true)
+	claimed, fromUnknown, err := s.repo.ClaimForApproveSubmit(ctx, id, adminID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -680,13 +722,16 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 	defer cancelPersist()
 	if err != nil {
 		var ue *invoice.UpstreamError
-		if errors.As(err, &ue) && ue.IsDefiniteRejection() {
+		// Only revert to PENDING_REVIEW if this was the very first submission attempt (never UNKNOWN before).
+		// Retrying an UNKNOWN request that hits a rejection must stay UNKNOWN because the earlier attempt
+		// could already have been accepted upstream and must be reconciled via Sync, never locally refunded.
+		if !fromUnknown && errors.As(err, &ue) && ue.IsDefiniteRejection() {
 			if _, revErr := s.repo.RevertSubmittingToPendingReview(persistCtx, claimed.ID, ue.Error()); revErr != nil {
 				slog.Error("invoice: revert submitting to pending review failed", "id", claimed.ID, "error", revErr)
 			}
 			return nil, infraerrors.Conflict("INVOICE_UPSTREAM_REJECTED", ue.Message).WithCause(ue)
 		}
-		if _, unkErr := s.repo.MarkSubmittingUnknown(persistCtx, claimed.ID, err.Error()); unkErr != nil {
+		if _, unkErr := s.repo.MarkSubmittingUnknown(persistCtx, claimed.ID, &claimed.UpdatedAt, err.Error()); unkErr != nil {
 			slog.Error("invoice: mark submitting unknown failed", "id", claimed.ID, "error", unkErr)
 		}
 		return nil, infraerrors.ServiceUnavailable("INVOICE_UPSTREAM_UNCERTAIN", "upstream submission outcome is uncertain; use Sync before retrying").WithCause(err)
@@ -741,11 +786,12 @@ func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoice
 	if err != nil {
 		var ue *invoice.UpstreamError
 		// Recovery path for a request stuck in SUBMITTING after an abrupt process crash or disconnect:
-		// if upstream confirms 404 and the claim is older than 30s, transition to UNKNOWN so admin can retry.
+		// if upstream confirms 404 and the claim is older than 30s, transition to UNKNOWN only if the row's
+		// updated_at still matches the exact claim observed before Sync (preventing races with newer approvals).
 		if req.Status == InvoiceStatusSubmitting && errors.As(err, &ue) && ue.StatusCode == http.StatusNotFound && time.Since(req.UpdatedAt) >= 30*time.Second {
 			persistCtx, cancelPersist := detachInvoicePersistContext(ctx)
 			defer cancelPersist()
-			if recovered, recErr := s.repo.MarkSubmittingUnknown(persistCtx, req.ID, "upstream invoice not found after submit interruption; retry approval"); recErr == nil && recovered != nil {
+			if recovered, recErr := s.repo.MarkSubmittingUnknown(persistCtx, req.ID, &req.UpdatedAt, "upstream invoice not found after submit interruption; retry approval"); recErr == nil && recovered != nil {
 				return recovered, nil
 			}
 		}
@@ -921,49 +967,60 @@ func (s *InvoiceService) GetUpstreamStatus(ctx context.Context) (*InvoiceUpstrea
 
 // SyncUpstreamWebhook registers or rotates the webhook on upstream and atomically encrypts & saves the one-time secret.
 func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL string, enabled bool) (*invoice.WebhookConfigResponse, error) {
-	cfg, err := s.requireUpstreamConfig(ctx)
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+
+	var sanitized *invoice.WebhookConfigResponse
+	err := s.withConfigLock(ctx, func(lockCtx context.Context) error {
+		cfg, cfgErr := s.requireUpstreamConfig(lockCtx)
+		if cfgErr != nil {
+			return cfgErr
+		}
+		urlClean := strings.TrimSpace(webhookURL)
+		if urlClean == "" {
+			return infraerrors.BadRequest("WEBHOOK_URL_REQUIRED", "webhook callback URL is required")
+		}
+		if !s.allowPrivateForTest {
+			if vErr := validateInvoiceWebhookCallbackURL(urlClean); vErr != nil {
+				return infraerrors.BadRequest("INVALID_WEBHOOK_URL", vErr.Error())
+			}
+		}
+
+		if len(s.encryptionKey) != payment.AES256KeySize {
+			return infraerrors.InternalServer("ENCRYPTION_KEY_UNAVAILABLE", "persistent encryption key is not configured; cannot store invoice webhook secret")
+		}
+
+		resp, saveErr := s.client.SaveWebhook(lockCtx, cfg.APIBaseURL, cfg.APIKey, invoice.SaveWebhookRequest{
+			URL:     urlClean,
+			Enabled: enabled,
+		})
+		if saveErr != nil {
+			return infraerrors.ServiceUnavailable("INVOICE_WEBHOOK_SYNC_FAILED", "failed to save webhook configuration on upstream").WithCause(saveErr)
+		}
+
+		updates := map[string]string{
+			SettingKeyInvoiceWebhookURL: resp.URL,
+		}
+		if strings.TrimSpace(resp.Secret) != "" {
+			enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(resp.Secret))
+			if encErr != nil {
+				return encErr
+			}
+			updates[SettingKeyInvoiceWebhookSecret] = enc
+		}
+		if err := s.settingRepo.SetMultiple(lockCtx, updates); err != nil {
+			return fmt.Errorf("persist invoice webhook secret: %w", err)
+		}
+		// Never echo plaintext webhook secret back to admin UI responses.
+		cp := *resp
+		cp.Secret = ""
+		sanitized = &cp
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	webhookURL = strings.TrimSpace(webhookURL)
-	if webhookURL == "" {
-		return nil, infraerrors.BadRequest("WEBHOOK_URL_REQUIRED", "webhook callback URL is required")
-	}
-	if !s.allowPrivateForTest {
-		if err := validateInvoiceWebhookCallbackURL(webhookURL); err != nil {
-			return nil, infraerrors.BadRequest("INVALID_WEBHOOK_URL", err.Error())
-		}
-	}
-
-	if len(s.encryptionKey) != payment.AES256KeySize {
-		return nil, infraerrors.InternalServer("ENCRYPTION_KEY_UNAVAILABLE", "persistent encryption key is not configured; cannot store invoice webhook secret")
-	}
-
-	resp, err := s.client.SaveWebhook(ctx, cfg.APIBaseURL, cfg.APIKey, invoice.SaveWebhookRequest{
-		URL:     webhookURL,
-		Enabled: enabled,
-	})
-	if err != nil {
-		return nil, infraerrors.ServiceUnavailable("INVOICE_WEBHOOK_SYNC_FAILED", "failed to save webhook configuration on upstream").WithCause(err)
-	}
-
-	updates := map[string]string{
-		SettingKeyInvoiceWebhookURL: resp.URL,
-	}
-	if strings.TrimSpace(resp.Secret) != "" {
-		enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(resp.Secret))
-		if encErr != nil {
-			return nil, encErr
-		}
-		updates[SettingKeyInvoiceWebhookSecret] = enc
-	}
-	if err := s.settingRepo.SetMultiple(ctx, updates); err != nil {
-		return nil, fmt.Errorf("persist invoice webhook secret: %w", err)
-	}
-	// Never echo plaintext webhook secret back to admin UI responses.
-	sanitized := *resp
-	sanitized.Secret = ""
-	return &sanitized, nil
+	return sanitized, nil
 }
 
 func validateInvoiceWebhookCallbackURL(raw string) error {

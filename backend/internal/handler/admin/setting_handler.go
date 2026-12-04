@@ -144,7 +144,12 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	}
 	var invoiceCfg *service.InvoiceConfig
 	if h.invoiceService != nil {
-		invoiceCfg, _ = h.invoiceService.GetConfig(c.Request.Context())
+		var invErr error
+		invoiceCfg, invErr = h.invoiceService.GetConfig(c.Request.Context())
+		if invErr != nil {
+			response.ErrorFrom(c, invErr)
+			return
+		}
 	}
 	if invoiceCfg == nil {
 		invoiceCfg = &service.InvoiceConfig{

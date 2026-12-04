@@ -589,8 +589,11 @@ async function fetchOrders() {
   }
 }
 
+let invoiceRequestSeq = 0
+
 async function fetchMyInvoices() {
   if (!invoiceFeatureEnabled.value) return
+  const seq = ++invoiceRequestSeq
   invoicesLoading.value = true
   try {
     const res = await invoiceAPI.listMyInvoices({
@@ -598,13 +601,17 @@ async function fetchMyInvoices() {
       page_size: invoicePagination.page_size,
       status: invoiceStatusFilter.value || undefined,
     })
+    if (seq !== invoiceRequestSeq) return
     invoices.value = res.data.items || []
     invoicePagination.total = res.data.total || 0
     if (res.data.page_size > 0) invoicePagination.page_size = res.data.page_size
   } catch (err: unknown) {
+    if (seq !== invoiceRequestSeq) return
     appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
   } finally {
-    invoicesLoading.value = false
+    if (seq === invoiceRequestSeq) {
+      invoicesLoading.value = false
+    }
   }
 }
 
@@ -633,7 +640,7 @@ async function handleSyncMyInvoice(invoiceId: number) {
     if (idx >= 0) invoices.value[idx] = res.data
     if (detailInvoice.value?.id === invoiceId) detailInvoice.value = res.data
     appStore.showSuccess(t('invoice.messages.syncSuccess'))
-    void authStore.refreshUser()
+    void authStore.refreshUser({ force: true, bypassInflight: true })
   } catch (err: unknown) {
     appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
   } finally {
@@ -666,7 +673,7 @@ async function handleInvoiceSubmitted(created: InvoiceRequest) {
   clearSelection()
   detailInvoice.value = created
   activeTab.value = 'invoices'
-  await Promise.all([fetchOrders(), fetchMyInvoices(), authStore.refreshUser()])
+  await Promise.all([fetchOrders(), fetchMyInvoices(), authStore.refreshUser({ force: true, bypassInflight: true })])
 }
 
 function handlePageChange(page: number) { pagination.page = page; void fetchOrders() }

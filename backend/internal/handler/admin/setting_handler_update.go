@@ -2496,7 +2496,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	var updatedInvoiceCfg *service.InvoiceConfig
 	if h.invoiceService != nil {
-		updatedInvoiceCfg, _ = h.invoiceService.GetConfig(c.Request.Context())
+		var invErr error
+		updatedInvoiceCfg, invErr = h.invoiceService.GetConfig(c.Request.Context())
+		if invErr != nil {
+			response.ErrorFrom(c, invErr)
+			return
+		}
 	}
 	if updatedInvoiceCfg == nil {
 		updatedInvoiceCfg = &service.InvoiceConfig{

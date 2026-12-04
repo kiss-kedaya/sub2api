@@ -73,16 +73,16 @@ const (
 	// instant (provisional) crypto deposit credit is clawed back after a chain
 	// reorg/revert. It is server-written only, never redeemable, and carries a
 	// negative value so it can never be counted as a recharge.
-	RedeemTypeCryptoRevoke     = "crypto_revoke"
+	RedeemTypeCryptoRevoke = "crypto_revoke"
 	// RedeemTypeInvoiceFee and RedeemTypeInvoiceFeeRefund are synthetic balance-ledger rows
 	// written atomically when charging or refunding invoice service fees. They are server-written
 	// only, never redeemable, and excluded from cumulative recharge totals.
 	RedeemTypeInvoiceFee       = "invoice_fee"
 	RedeemTypeInvoiceFeeRefund = "invoice_fee_refund"
 	RedeemTypeConcurrency      = "concurrency"
-	RedeemTypeSubscription = "subscription"
-	RedeemTypeInvitation   = "invitation"
-	RedeemTypeSubsiteBonus = "subsite_bonus"
+	RedeemTypeSubscription     = "subscription"
+	RedeemTypeInvitation       = "invitation"
+	RedeemTypeSubsiteBonus     = "subsite_bonus"
 )
 
 // Subsite self-operated funding mode constants

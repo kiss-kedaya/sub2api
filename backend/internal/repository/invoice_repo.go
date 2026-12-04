@@ -753,37 +753,36 @@ func loadInvoiceRequestByIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, userI
 	return req, nil
 }
 
-func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (*service.InvoiceRequest, error) {
+func (r *invoiceRepository) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
 	if r == nil || r.db == nil {
-		return nil, service.ErrServiceUnavailable
+		return fn(ctx)
 	}
-	var query string
-	if allowRetry {
-		query = `
-			UPDATE invoice_requests
-			SET status = 'SUBMITTING',
-				reviewed_by = COALESCE(reviewed_by, $2),
-				reviewed_at = COALESCE(reviewed_at, NOW()),
-				last_error = '',
-				updated_at = NOW()
-			WHERE id = $1
-			  AND status IN ('PENDING_REVIEW', 'UNKNOWN')
-			RETURNING ` + invoiceRequestSelectColumns
-	} else {
-		query = `
-			UPDATE invoice_requests
-			SET status = 'SUBMITTING',
-				reviewed_by = $2,
-				reviewed_at = NOW(),
-				last_error = '',
-				updated_at = NOW()
-			WHERE id = $1
-			  AND status = 'PENDING_REVIEW'
-			RETURNING ` + invoiceRequestSelectColumns
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	req, err := scanInvoiceRequestRow(r.db.QueryRowContext(ctx, query, id, adminID))
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('invoice_config_update', 0))`); err != nil {
+		return err
+	}
+	if err := fn(ctx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *invoiceRepository) GetByUserAndIdempotencyKey(ctx context.Context, userID int64, key string) (*service.InvoiceRequest, error) {
+	if r == nil || r.db == nil || userID <= 0 || strings.TrimSpace(key) == "" {
+		return nil, nil
+	}
+	row := r.db.QueryRowContext(ctx, `
+		SELECT `+invoiceRequestSelectColumns+`
+		FROM invoice_requests
+		WHERE user_id = $1 AND idempotency_key = $2
+	`, userID, key)
+	req, err := scanInvoiceRequestRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, infraerrors.Conflict("INVOICE_STATUS_CONFLICT", "invoice request is not in a reviewable state or is already being submitted")
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -794,6 +793,58 @@ func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, admin
 	}
 	req.Orders = ordersMap[req.ID]
 	return req, nil
+}
+
+func (r *invoiceRepository) ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (*service.InvoiceRequest, bool, error) {
+	if r == nil || r.db == nil {
+		return nil, false, service.ErrServiceUnavailable
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var prevStatus string
+	err = tx.QueryRowContext(ctx, `
+		SELECT status
+		FROM invoice_requests
+		WHERE id = $1
+		FOR UPDATE
+	`, id).Scan(&prevStatus)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, infraerrors.NotFound("INVOICE_NOT_FOUND", "invoice request not found")
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	fromUnknown := prevStatus == service.InvoiceStatusUnknown
+	if prevStatus != service.InvoiceStatusPendingReview && !(allowRetry && fromUnknown) {
+		return nil, false, infraerrors.Conflict("INVOICE_STATUS_CONFLICT", "invoice request is not in a reviewable state or is already being submitted")
+	}
+
+	req, err := scanInvoiceRequestRow(tx.QueryRowContext(ctx, `
+		UPDATE invoice_requests
+		SET status = 'SUBMITTING',
+			reviewed_by = COALESCE(reviewed_by, $2),
+			reviewed_at = COALESCE(reviewed_at, NOW()),
+			last_error = '',
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+invoiceRequestSelectColumns, id, adminID))
+	if err != nil {
+		return nil, false, err
+	}
+	// Load linked orders inside the same transaction so any read failure rolls back SUBMITTING cleanly.
+	ordersMap, err := loadInvoiceOrdersByRequestIDs(ctx, tx, []int64{req.ID})
+	if err != nil {
+		return nil, false, err
+	}
+	req.Orders = ordersMap[req.ID]
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return req, fromUnknown, nil
 }
 
 func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context, id int64, lastError string) (*service.InvoiceRequest, error) {
@@ -815,17 +866,33 @@ func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context,
 	return req, nil
 }
 
-func (r *invoiceRepository) MarkSubmittingUnknown(ctx context.Context, id int64, lastError string) (*service.InvoiceRequest, error) {
+func (r *invoiceRepository) MarkSubmittingUnknown(ctx context.Context, id int64, expectedUpdatedAt *time.Time, lastError string) (*service.InvoiceRequest, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
-	req, err := scanInvoiceRequestRow(r.db.QueryRowContext(ctx, `
-		UPDATE invoice_requests
-		SET status = 'UNKNOWN',
-			last_error = $2,
-			updated_at = NOW()
-		WHERE id = $1 AND status = 'SUBMITTING'
-		RETURNING `+invoiceRequestSelectColumns, id, strings.TrimSpace(lastError)))
+	var row *sql.Row
+	if expectedUpdatedAt != nil && !expectedUpdatedAt.IsZero() {
+		row = r.db.QueryRowContext(ctx, `
+			UPDATE invoice_requests
+			SET status = 'UNKNOWN',
+				last_error = $2,
+				updated_at = NOW()
+			WHERE id = $1 AND status = 'SUBMITTING' AND updated_at = $3
+			RETURNING `+invoiceRequestSelectColumns, id, strings.TrimSpace(lastError), *expectedUpdatedAt)
+	} else {
+		row = r.db.QueryRowContext(ctx, `
+			UPDATE invoice_requests
+			SET status = 'UNKNOWN',
+				last_error = $2,
+				updated_at = NOW()
+			WHERE id = $1 AND status = 'SUBMITTING'
+			RETURNING `+invoiceRequestSelectColumns, id, strings.TrimSpace(lastError))
+	}
+	req, err := scanInvoiceRequestRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Row was already updated by a newer approval or webhook; leave untouched.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1467,4 +1534,19 @@ func (r *invoiceRepository) HasActiveInvoiceForOrder(ctx context.Context, paymen
 		return false, err
 	}
 	return exists, nil
+}
+
+func (r *invoiceRepository) CountActiveUpstreamInvoices(ctx context.Context) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, nil
+	}
+	var count int64
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM invoice_requests
+		WHERE status IN ('SUBMITTING', 'UNKNOWN', 'QUEUED', 'PENDING')
+	`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }

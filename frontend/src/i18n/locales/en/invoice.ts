@@ -157,5 +157,6 @@ export default {
     INVOICE_UPSTREAM_REJECTED: 'Upstream invoice API rejected this submission; check details before retrying',
     INVOICE_UPSTREAM_UNCERTAIN: 'Upstream response timed out or is uncertain; sync status before retrying',
     INVOICE_CONFIG_INCOMPLETE: 'Configure upstream API Base URL and API Key before enabling invoicing',
+    INVOICE_ACTIVE_UPSTREAM_REQUESTS: 'Cannot change upstream URL or API key while upstream invoice requests are in progress or unresolved',
   },
 }

@@ -157,5 +157,6 @@ export default {
     INVOICE_UPSTREAM_REJECTED: '上游开票服务拒绝了本次提交，请查看异常详情后处理',
     INVOICE_UPSTREAM_UNCERTAIN: '上游响应超时或状态未确认，请先点击「刷新状态」核实后再决定是否重试',
     INVOICE_CONFIG_INCOMPLETE: '开启发票功能前请先配置上游 API 地址与 API Key',
+    INVOICE_ACTIVE_UPSTREAM_REQUESTS: '存在处理中或状态未确认的上游开票申请，请先同步完成或取消后再变更上游地址或密钥',
   },
 }

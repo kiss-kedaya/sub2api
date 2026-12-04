@@ -140,10 +140,26 @@ func newMemInvoiceRepo() *memInvoiceRepo {
 	}
 }
 
+func (m *memInvoiceRepo) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
 func (m *memInvoiceRepo) GetUserBalanceSnapshot(_ context.Context, _ int64) (decimal.Decimal, decimal.Decimal, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.userBalance, m.userUnsettled, m.userIsSubsite, nil
+}
+
+func (m *memInvoiceRepo) GetByUserAndIdempotencyKey(_ context.Context, userID int64, key string) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.requests {
+		if r.UserID == userID && r.IdempotencyKey == key {
+			cp := *r
+			return &cp, nil
+		}
+	}
+	return nil, nil
 }
 
 func (m *memInvoiceRepo) GetOrdersForInvoicePreview(_ context.Context, userID int64, orderIDs []int64) ([]InvoiceEligibleOrder, error) {
@@ -221,29 +237,42 @@ func (m *memInvoiceRepo) CreateInvoiceRequestAtomic(_ context.Context, input Cre
 		TaxRate:          input.TaxRate,
 		ItemName:         input.ItemName,
 	}
+	linkedOrders := make([]InvoiceRequestOrder, 0, len(orders))
 	for _, o := range orders {
 		m.activeOrders[o.ID] = id
+		linkedOrders = append(linkedOrders, InvoiceRequestOrder{
+			InvoiceRequestID: id,
+			PaymentOrderID:   o.ID,
+			UserID:           input.UserID,
+			OrderOutTradeNo:  o.OutTradeNo,
+			OrderType:        o.OrderType,
+			Active:           true,
+		})
 	}
+	req.Orders = linkedOrders
+	req.UpdatedAt = time.Now()
 	m.userBalance = m.userBalance.Sub(calc.FeeBalanceAmount)
 	m.requests[id] = req
 	cp := *req
 	return &cp, -feeBal, false, nil
 }
 
-func (m *memInvoiceRepo) ClaimForApproveSubmit(_ context.Context, id, adminID int64, allowRetry bool) (*InvoiceRequest, error) {
+func (m *memInvoiceRepo) ClaimForApproveSubmit(_ context.Context, id, adminID int64, allowRetry bool) (*InvoiceRequest, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.requests[id]
 	if !ok {
-		return nil, ErrUserNotFound
+		return nil, false, ErrUserNotFound
 	}
-	if r.Status != InvoiceStatusPendingReview && !(allowRetry && r.Status == InvoiceStatusUnknown) {
-		return nil, ErrInvoiceOrderAlreadyUsed
+	fromUnknown := r.Status == InvoiceStatusUnknown
+	if r.Status != InvoiceStatusPendingReview && !(allowRetry && fromUnknown) {
+		return nil, false, ErrInvoiceOrderAlreadyUsed
 	}
 	r.Status = InvoiceStatusSubmitting
 	r.ReviewedBy = &adminID
+	r.UpdatedAt = time.Now()
 	cp := *r
-	return &cp, nil
+	return &cp, fromUnknown, nil
 }
 
 func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id int64, lastError string) (*InvoiceRequest, error) {
@@ -252,16 +281,24 @@ func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id i
 	r := m.requests[id]
 	r.Status = InvoiceStatusPendingReview
 	r.LastError = lastError
+	r.UpdatedAt = time.Now()
 	cp := *r
 	return &cp, nil
 }
 
-func (m *memInvoiceRepo) MarkSubmittingUnknown(_ context.Context, id int64, lastError string) (*InvoiceRequest, error) {
+func (m *memInvoiceRepo) MarkSubmittingUnknown(_ context.Context, id int64, expectedUpdatedAt *time.Time, lastError string) (*InvoiceRequest, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := m.requests[id]
+	if r.Status != InvoiceStatusSubmitting {
+		return nil, nil
+	}
+	if expectedUpdatedAt != nil && !expectedUpdatedAt.IsZero() && !r.UpdatedAt.Equal(*expectedUpdatedAt) {
+		return nil, nil
+	}
 	r.Status = InvoiceStatusUnknown
 	r.LastError = lastError
+	r.UpdatedAt = time.Now()
 	cp := *r
 	return &cp, nil
 }
@@ -374,6 +411,19 @@ func (m *memInvoiceRepo) HasActiveInvoiceForOrder(_ context.Context, paymentOrde
 	return m.activeOrders[paymentOrderID] > 0, nil
 }
 
+func (m *memInvoiceRepo) CountActiveUpstreamInvoices(_ context.Context) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for _, r := range m.requests {
+		switch r.Status {
+		case InvoiceStatusSubmitting, InvoiceStatusUnknown, InvoiceStatusQueued, InvoiceStatusPending:
+			n++
+		}
+	}
+	return n, nil
+}
+
 func TestComputeInvoiceFeePrecisionAndModes(t *testing.T) {
 	// Case 1: Multi-order merge, subscription USD->CNY exact ratio (71.50 CNY -> $10 credited), 3% + 1% = 4%.
 	orders := []InvoiceEligibleOrder{
@@ -446,6 +496,21 @@ func TestInvoiceConfigEncryptionAndOriginBinding(t *testing.T) {
 	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{FeeSurchargePercent: &badSur})
 	require.Error(t, err)
 
+	// Nonzero CNY->balance override that rounds to zero at 8 decimal places MUST be rejected.
+	tinyRate := 0.000000001
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{CNYToBalanceRate: &tinyRate})
+	require.Error(t, err)
+
+	// ClearAPIKey=true MUST take precedence over a simultaneous APIKey field when validating enablement.
+	clearTrue := true
+	newKeyIgnored := "ignored-when-clear-true"
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:     &tr,
+		ClearAPIKey: &clearTrue,
+		APIKey:      &newKeyIgnored,
+	})
+	require.Error(t, err)
+
 	// Changing origin without supplying a new API key MUST wipe stored API key AND auto-disable invoice_enabled.
 	baseB := "https://invoice-b.example.com"
 	cfg, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
@@ -464,19 +529,33 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 		createCount    int
 		lastOrderID    string
 		syncReturns409 bool
+		optionsDown    bool
+		decodeErr      error
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		mode := failMode
 		sync409 := syncReturns409
+		optsDown := optionsDown
 		mu.Unlock()
 
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/options":
+			if optsDown {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":"service_unavailable","message":"down"}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3,"6%":10,"13%":17},"tax_rates":{"default_normal":["EXEMPT","6%","13%"],"default_special":["6%","13%"]},"processing_days":"2-3 个工作日"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
 			var body invoice.CreateInvoiceRequest
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				mu.Lock()
+				decodeErr = err
+				mu.Unlock()
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			mu.Lock()
 			createCount++
 			lastOrderID = body.OrderID
@@ -582,7 +661,11 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	require.Equal(t, "80.00", repo.userBalance.StringFixed(2))
 	require.Len(t, invalidator.userIDs, 1)
 
-	// Idempotent replay does not double deduct.
+	// Idempotent replay succeeds even when upstream /options is down and cache is invalidated (does not double deduct).
+	svc.InvalidateOptionsCache()
+	mu.Lock()
+	optionsDown = true
+	mu.Unlock()
 	replayed, isReplay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
 		PaymentOrderIDs: []int64{10, 11},
 		IdempotencyKey:  "idem-1",
@@ -596,8 +679,11 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	require.True(t, isReplay)
 	require.Equal(t, created.ID, replayed.ID)
 	require.Equal(t, "80.00", repo.userBalance.StringFixed(2))
+	mu.Lock()
+	optionsDown = false
+	mu.Unlock()
 
-	// Definite upstream rejection (insufficient merchant balance) reverts to PENDING_REVIEW.
+	// Definite upstream rejection on first attempt (insufficient merchant balance) reverts to PENDING_REVIEW.
 	mu.Lock()
 	failMode = "insufficient_balance"
 	mu.Unlock()
@@ -606,7 +692,7 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	afterFail, _ := svc.GetAdminInvoice(ctx, created.ID)
 	require.Equal(t, InvoiceStatusPendingReview, afterFail.Status)
 
-	// Ambiguous 502 moves to UNKNOWN preserving InvoiceNo, and retry reuses exact InvoiceNo.
+	// Ambiguous 502 moves to UNKNOWN preserving InvoiceNo; rotating credentials MUST be blocked while UNKNOWN!
 	mu.Lock()
 	failMode = "timeout_502"
 	mu.Unlock()
@@ -615,6 +701,20 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	afterUnk, _ := svc.GetAdminInvoice(ctx, created.ID)
 	require.Equal(t, InvoiceStatusUnknown, afterUnk.Status)
 
+	rotatedKey := "test-rotated-key"
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{APIKey: &rotatedKey})
+	require.Error(t, err, "rotating API key while an UNKNOWN invoice exists must be blocked")
+
+	// Retrying an UNKNOWN invoice that hits a definite rejection MUST stay UNKNOWN (never revert to PENDING_REVIEW).
+	mu.Lock()
+	failMode = "insufficient_balance"
+	mu.Unlock()
+	_, err = svc.ApproveInvoiceRequest(ctx, 1, created.ID)
+	require.Error(t, err)
+	afterUnkRetryFail, _ := svc.GetAdminInvoice(ctx, created.ID)
+	require.Equal(t, InvoiceStatusUnknown, afterUnkRetryFail.Status)
+
+	// Successful retry from UNKNOWN moves to QUEUED reusing the exact InvoiceNo.
 	mu.Lock()
 	failMode = ""
 	mu.Unlock()
@@ -622,6 +722,9 @@ func TestInvoiceServiceLifecycleAndSubsiteIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, InvoiceStatusQueued, approved.Status)
 	require.Equal(t, created.InvoiceNo, lastOrderID)
+	mu.Lock()
+	require.NoError(t, decodeErr)
+	mu.Unlock()
 
 	// Sync when upstream returns 409 (QUEUED) gracefully falls back to GET snapshot.
 	mu.Lock()

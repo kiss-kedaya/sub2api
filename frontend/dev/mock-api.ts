@@ -3108,10 +3108,18 @@ export function createMockApi(now = new Date()) {
         } else if (action === 'reject') {
           found.status = 'REJECTED'
           found.reject_reason = String(body.reason || '管理员拒绝')
-          found.fee_refunded = true
+          const refundAmt = Number(found.fee_balance_amount || 0)
+          if (found.fee_deducted && !found.fee_refunded && refundAmt > 0) {
+            data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
+            found.fee_refunded = true
+          }
         } else if (action === 'cancel') {
           found.status = 'CANCELLED'
-          found.fee_refunded = true
+          const refundAmt = Number(found.fee_balance_amount || 0)
+          if (found.fee_deducted && !found.fee_refunded && refundAmt > 0) {
+            data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
+            found.fee_refunded = true
+          }
         }
         found.updated_at = new Date().toISOString()
         return copy(found)

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 
@@ -327,12 +328,14 @@ type InvoiceUpstreamStatusResponse struct {
 
 // InvoiceRepository defines atomic persistence for invoice requests, order locks, and webhooks.
 type InvoiceRepository interface {
+	WithConfigLock(ctx context.Context, fn func(context.Context) error) error
 	GetUserBalanceSnapshot(ctx context.Context, userID int64) (balance, unsettled decimal.Decimal, isSubsite bool, err error)
 	GetOrdersForInvoicePreview(ctx context.Context, userID int64, orderIDs []int64) ([]InvoiceEligibleOrder, error)
+	GetByUserAndIdempotencyKey(ctx context.Context, userID int64, key string) (*InvoiceRequest, error)
 	CreateInvoiceRequestAtomic(ctx context.Context, input CreateInvoiceRequestAtomicInput) (req *InvoiceRequest, balanceDelta float64, idempotentReplay bool, err error)
-	ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (*InvoiceRequest, error)
+	ClaimForApproveSubmit(ctx context.Context, id, adminID int64, allowRetry bool) (req *InvoiceRequest, fromUnknown bool, err error)
 	RevertSubmittingToPendingReview(ctx context.Context, id int64, lastError string) (*InvoiceRequest, error)
-	MarkSubmittingUnknown(ctx context.Context, id int64, lastError string) (*InvoiceRequest, error)
+	MarkSubmittingUnknown(ctx context.Context, id int64, expectedUpdatedAt *time.Time, lastError string) (*InvoiceRequest, error)
 	RejectPendingRequestAtomic(ctx context.Context, id, adminID int64, reason string) (req *InvoiceRequest, refundDelta float64, err error)
 	ApplyUpstreamStateAtomic(ctx context.Context, input ApplyUpstreamStateInput) (req *InvoiceRequest, refundDelta float64, skipped bool, err error)
 	GetByID(ctx context.Context, id int64) (*InvoiceRequest, error)
@@ -340,6 +343,48 @@ type InvoiceRepository interface {
 	List(ctx context.Context, params InvoiceListParams) (*InvoiceListResult, error)
 	GetActiveOrderInvoiceMap(ctx context.Context, userID int64, orderIDs []int64) (map[int64]OrderInvoiceSummary, error)
 	HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error)
+	CountActiveUpstreamInvoices(ctx context.Context) (int64, error)
+}
+
+// SameInvoiceIdempotencyPayload checks whether an existing request matches the normalized
+// order set and invoice fields for idempotency replay validation.
+func SameInvoiceIdempotencyPayload(existing *InvoiceRequest, orderIDs []int64, buyerName, buyerTaxID, category, seller, taxRate, itemName, spec, unit, remark string) bool {
+	if existing == nil {
+		return false
+	}
+	seen := make(map[int64]struct{}, len(orderIDs))
+	sortedIDs := make([]int64, 0, len(orderIDs))
+	for _, id := range orderIDs {
+		if id > 0 {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				sortedIDs = append(sortedIDs, id)
+			}
+		}
+	}
+	sort.Slice(sortedIDs, func(i, j int) bool { return sortedIDs[i] < sortedIDs[j] })
+	if len(existing.Orders) != len(sortedIDs) {
+		return false
+	}
+	existingIDs := make([]int64, len(existing.Orders))
+	for i, o := range existing.Orders {
+		existingIDs[i] = o.PaymentOrderID
+	}
+	sort.Slice(existingIDs, func(i, j int) bool { return existingIDs[i] < existingIDs[j] })
+	for i := range sortedIDs {
+		if existingIDs[i] != sortedIDs[i] {
+			return false
+		}
+	}
+	return existing.BuyerName == buyerName &&
+		existing.BuyerTaxID == buyerTaxID &&
+		existing.Category == category &&
+		existing.Seller == seller &&
+		strings.EqualFold(existing.TaxRate, taxRate) &&
+		existing.ItemName == itemName &&
+		existing.Specification == spec &&
+		existing.Unit == unit &&
+		existing.Remark == remark
 }
 
 // ComputeInvoiceFee computes exact decimal invoice totals, service fee in CNY,
@@ -374,12 +419,18 @@ func ComputeInvoiceFee(
 	if overrideCNYToBalanceRate.GreaterThan(decimal.Zero) {
 		usedOverride = true
 		cnyToBalanceRate = overrideCNYToBalanceRate.Round(8)
+		if cnyToBalanceRate.LessThanOrEqual(decimal.Zero) {
+			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
+		}
 		feeBalanceAmount = feeAmountCNY.Mul(overrideCNYToBalanceRate).Round(8)
 	} else {
 		if invoiceAmountCNY.LessThanOrEqual(decimal.Zero) || creditedTotal.LessThanOrEqual(decimal.Zero) {
 			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
 		}
 		cnyToBalanceRate = creditedTotal.Div(invoiceAmountCNY).Round(8)
+		if cnyToBalanceRate.LessThanOrEqual(decimal.Zero) {
+			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
+		}
 		// Multiply before dividing so proportional ratios like 10 / 71.50 yield exact decimals.
 		feeBalanceAmount = feeAmountCNY.Mul(creditedTotal).Div(invoiceAmountCNY).Round(8)
 	}

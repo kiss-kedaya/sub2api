@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -125,7 +127,10 @@ func (h *PaymentHandler) RejectInvoice(c *gin.Context) {
 		return
 	}
 	var body adminInvoiceReasonBody
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
 	item, err := svc.RejectInvoiceRequest(c.Request.Context(), subject.UserID, id, body.Reason)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -172,7 +177,10 @@ func (h *PaymentHandler) CancelInvoice(c *gin.Context) {
 		return
 	}
 	var body adminInvoiceReasonBody
-	_ = c.ShouldBindJSON(&body)
+	if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
 	item, err := svc.CancelInvoiceRequest(c.Request.Context(), subject.UserID, id, body.Reason)
 	if err != nil {
 		response.ErrorFrom(c, err)
