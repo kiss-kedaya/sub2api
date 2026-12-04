@@ -17,6 +17,18 @@ export type DeepSeekToolModel = (typeof DEEPSEEK_TOOL_MODELS)[number]
 
 export interface DeepSeekToolSpec {
   model: DeepSeekToolModel
+  method: 'POST'
+  path: string
+  endpoint: string
+  titleKey:
+    | 'modelPlaza.table.toolSearch'
+    | 'modelPlaza.table.toolFetch'
+    | 'modelPlaza.table.toolOcr'
+    | 'modelPlaza.table.toolTts'
+    | 'modelPlaza.table.toolAsr'
+  titleZh: string
+  titleEn: string
+  docsPage: string
   unitKey: 'perUnitRequest' | 'perUnitPage' | 'perUnitMillionChars' | 'perUnitHour'
   unitZh: string
   unitEn: string
@@ -31,6 +43,13 @@ export interface DeepSeekToolSpec {
 export const DEEPSEEK_TOOL_SPECS: Record<DeepSeekToolModel, DeepSeekToolSpec> = {
   'deepseek-tools-search': {
     model: 'deepseek-tools-search',
+    method: 'POST',
+    path: '/v1/tools/search',
+    endpoint: 'POST /v1/tools/search',
+    titleKey: 'modelPlaza.table.toolSearch',
+    titleZh: '网页搜索',
+    titleEn: 'Web Search',
+    docsPage: 'deepseek-search',
     unitKey: 'perUnitRequest',
     unitZh: '次',
     unitEn: 'call',
@@ -40,6 +59,13 @@ export const DEEPSEEK_TOOL_SPECS: Record<DeepSeekToolModel, DeepSeekToolSpec> = 
   },
   'deepseek-tools-fetch': {
     model: 'deepseek-tools-fetch',
+    method: 'POST',
+    path: '/v1/tools/fetch',
+    endpoint: 'POST /v1/tools/fetch',
+    titleKey: 'modelPlaza.table.toolFetch',
+    titleZh: '网页抓取',
+    titleEn: 'Web Fetch',
+    docsPage: 'deepseek-fetch',
     unitKey: 'perUnitRequest',
     unitZh: '次',
     unitEn: 'call',
@@ -49,6 +75,13 @@ export const DEEPSEEK_TOOL_SPECS: Record<DeepSeekToolModel, DeepSeekToolSpec> = 
   },
   'deepseek-tools-ocr': {
     model: 'deepseek-tools-ocr',
+    method: 'POST',
+    path: '/v1/tools/ocr',
+    endpoint: 'POST /v1/tools/ocr',
+    titleKey: 'modelPlaza.table.toolOcr',
+    titleZh: '文档识别 OCR',
+    titleEn: 'Document OCR',
+    docsPage: 'deepseek-ocr',
     unitKey: 'perUnitPage',
     unitZh: '页',
     unitEn: 'page',
@@ -58,6 +91,13 @@ export const DEEPSEEK_TOOL_SPECS: Record<DeepSeekToolModel, DeepSeekToolSpec> = 
   },
   'deepseek-tools-tts': {
     model: 'deepseek-tools-tts',
+    method: 'POST',
+    path: '/v1/tools/tts',
+    endpoint: 'POST /v1/tools/tts',
+    titleKey: 'modelPlaza.table.toolTts',
+    titleZh: '语音合成 TTS',
+    titleEn: 'Speech TTS',
+    docsPage: 'deepseek-tts',
     unitKey: 'perUnitMillionChars',
     unitZh: '百万字符',
     unitEn: '1M chars',
@@ -67,6 +107,13 @@ export const DEEPSEEK_TOOL_SPECS: Record<DeepSeekToolModel, DeepSeekToolSpec> = 
   },
   'deepseek-tools-asr': {
     model: 'deepseek-tools-asr',
+    method: 'POST',
+    path: '/v1/tools/asr',
+    endpoint: 'POST /v1/tools/asr',
+    titleKey: 'modelPlaza.table.toolAsr',
+    titleZh: '语音识别 ASR',
+    titleEn: 'Speech ASR',
+    docsPage: 'deepseek-asr',
     unitKey: 'perUnitHour',
     unitZh: '小时',
     unitEn: 'hr',
@@ -83,6 +130,17 @@ export function getDeepSeekToolSpec(model: string): DeepSeekToolSpec | null {
 
 export function isDeepSeekToolModel(model: string): boolean {
   return getDeepSeekToolSpec(model) !== null
+}
+
+export function matchesDeepSeekToolQuery(model: string, queryLower: string): boolean {
+  const spec = getDeepSeekToolSpec(model)
+  if (!spec || !queryLower) return false
+  return (
+    spec.endpoint.toLowerCase().includes(queryLower) ||
+    spec.docsPage.toLowerCase().includes(queryLower) ||
+    spec.titleZh.toLowerCase().includes(queryLower) ||
+    spec.titleEn.toLowerCase().includes(queryLower)
+  )
 }
 
 export function deepSeekToolSortOrder(model: string): number {

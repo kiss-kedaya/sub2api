@@ -49,6 +49,8 @@ type modelPlazaOfficialPricing struct {
 	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price,omitempty"`
 	CacheWrite12hPrice *float64 `json:"cache_write_12h_price,omitempty"`
 	CacheReadPrice     *float64 `json:"cache_read_price"`
+	// PerRequestPrice 非 token 模型的同单位官方参考价（如 DeepSeek 工具端点官方单价）。
+	PerRequestPrice *float64 `json:"per_request_price,omitempty"`
 	// Intervals 官方长上下文阶梯，仅多档模型给出。
 	Intervals []userPricingIntervalDTO `json:"intervals,omitempty"`
 	// Custom 为 true 表示起步价来自分组自定义价卡，而不是官方目录价。
@@ -432,6 +434,7 @@ func toModelPlazaOfficialPricing(p *service.PlazaOfficialPricing) *modelPlazaOff
 		CacheWrite1hPrice:  p.CacheWrite1hPrice,
 		CacheWrite12hPrice: p.CacheWrite12hPrice,
 		CacheReadPrice:     p.CacheReadPrice,
+		PerRequestPrice:    p.PerRequestPrice,
 		Intervals:          toUserPricingIntervals(p.Intervals),
 		Custom:             p.Custom,
 	}

@@ -180,11 +180,28 @@ describe('filter and sort', () => {
   ])
   const models = compareModels(offers)
 
-  it('filters by platform, group and comparable state', () => {
+  it('filters by platform, group, comparable state and DeepSeek tool endpoint/title', () => {
     expect(filterComparisons(models, { platform: 'openai' })).toHaveLength(1)
     expect(filterComparisons(models, { groupId: 3 })).toHaveLength(1)
     expect(filterComparisons(models, { onlyComparable: true })).toHaveLength(1)
     expect(filterComparisons(models, { search: 'gemini' })).toHaveLength(1)
+
+    const toolModels = compareModels(buildModelOffers([
+      group({
+        id: 9,
+        name: 'ds',
+        platform: 'deepseek',
+        models: [{
+          name: 'deepseek-tools-tts',
+          platform: 'deepseek',
+          pricing: { ...tokenPricing(0, 0), billing_mode: 'per_request', per_request_price: 300 },
+          official_pricing: { input_price: null, output_price: null, cache_write_price: null, cache_read_price: null, per_request_price: 300 },
+        }],
+      }),
+    ]))
+    expect(filterComparisons(toolModels, { search: '/v1/tools/tts' })).toHaveLength(1)
+    expect(filterComparisons(toolModels, { search: 'deepseek-tts' })).toHaveLength(1)
+    expect(filterComparisons(toolModels, { search: '语音合成' })).toHaveLength(1)
   })
 
   it('sorts by spread desc and name', () => {

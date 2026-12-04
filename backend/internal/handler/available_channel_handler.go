@@ -301,6 +301,9 @@ func toUserSupportedModels(
 				continue
 			}
 		}
+		if m.Platform == service.PlatformDeepseek && service.IsDeepSeekToolAlias(m.Name) {
+			continue
+		}
 		out = append(out, userSupportedModel{
 			Name:     m.Name,
 			Platform: m.Platform,

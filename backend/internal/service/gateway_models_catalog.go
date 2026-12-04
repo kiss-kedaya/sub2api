@@ -220,6 +220,12 @@ func modelsFromSchedulableAccounts(accounts []Account, platform string) []string
 			return nil
 		}
 		for model := range acc.GetModelMapping() {
+			// DeepSeek standalone tools are POST /v1/tools/* endpoints with no
+			// model parameter; exclude non-official short aliases and billing
+			// labels injected by third-party relays from /v1/models catalogs.
+			if acc.Platform == PlatformDeepseek && IsDeepSeekToolModelOrAlias(model) {
+				continue
+			}
 			modelSet[model] = struct{}{}
 		}
 	}

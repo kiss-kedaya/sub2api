@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -954,4 +955,174 @@ func TestListGroups_DeepSeekToolPricingAndOverrides(t *testing.T) {
 	require.InDelta(t, 0.002, *m20[DeepSeekToolsLabelOCR].Pricing.PerRequestPrice, 1e-12, "channel OCR card overrides official default")
 	require.InDelta(t, 300.0, *m20[DeepSeekToolsLabelTTS].Pricing.PerRequestPrice, 1e-12)
 	require.InDelta(t, 0.78, *m20[DeepSeekToolsLabelASR].Pricing.PerRequestPrice, 1e-12)
+}
+
+type stubListedModelCatalog struct {
+	byKey map[string][]string
+}
+
+func (s *stubListedModelCatalog) GetAvailableModels(_ context.Context, groupID *int64, platform string) []string {
+	if s == nil || groupID == nil {
+		return nil
+	}
+	return s.byKey[plazaModelKey(platform, fmt.Sprintf("%d", *groupID))]
+}
+
+func TestListGroups_DeepSeekToolAliasesFilteredAndOfficialPricingSafe(t *testing.T) {
+	// 复现线上 #99 场景：
+	// - 上游中转把 deepseek-{tts,ocr,asr,search,fetch} 写进账号 model_mapping；
+	// - 渠道按次规则同时配了 deepseek-search/deepseek-fetch/deepseek-tools-*，还带旧 token 价；
+	// - 非 DeepSeek 按次模型命中了 token 目录（如 claude-sonnet 按次计费）。
+	catalog := newStubPricingServiceFromMap(map[string]*LiteLLMModelPricing{
+		"deepseek-v4.1-flash": {Mode: "chat", LiteLLMProvider: "deepseek", InputCostPerToken: 0.22e-6, OutputCostPerToken: 0.66e-6, CacheReadInputTokenCost: 0.007e-6},
+		"deepseek-chat":       {Mode: "chat", LiteLLMProvider: "deepseek", InputCostPerToken: 0.22e-6, OutputCostPerToken: 0.66e-6, CacheReadInputTokenCost: 0.007e-6},
+		"claude-sonnet":       {Mode: "chat", LiteLLMProvider: "anthropic", InputCostPerToken: 3e-6, OutputCostPerToken: 15e-6},
+	})
+	channels := []Channel{
+		{
+			ID: 8, Name: "峰谷", Status: StatusActive, GroupIDs: []int64{99, 101},
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:       PlatformDeepseek,
+					Models:         []string{"deepseek-v4.1-flash"},
+					BillingMode:    BillingModeToken,
+					InputPrice:     testPtrFloat64(1e-6),
+					OutputPrice:    testPtrFloat64(4e-6),
+					CacheReadPrice: testPtrFloat64(0.02e-6),
+				},
+				{
+					Platform:        PlatformDeepseek,
+					Models:          []string{"deepseek-search", "deepseek-fetch", DeepSeekToolsLabelSearch, DeepSeekToolsLabelFetch},
+					BillingMode:     BillingModePerRequest,
+					InputPrice:      testPtrFloat64(0.22e-6),
+					OutputPrice:     testPtrFloat64(0.66e-6),
+					PerRequestPrice: testPtrFloat64(0.005),
+				},
+			},
+		},
+		{
+			ID: 12, Name: "non-token-ch", Status: StatusActive, GroupIDs: []int64{102},
+			ModelPricing: []ChannelModelPricing{
+				{
+					Platform:        PlatformAnthropic,
+					Models:          []string{"claude-sonnet"},
+					BillingMode:     BillingModePerRequest,
+					PerRequestPrice: testPtrFloat64(0.05),
+				},
+			},
+		},
+	}
+	groups := []Group{
+		{ID: 99, Name: "DeepSeek 官key", Platform: PlatformDeepseek, RateMultiplier: 0.3},
+		{ID: 101, Name: "Composite Mix", Platform: PlatformComposite, RateMultiplier: 0.5},
+		{ID: 102, Name: "Anthropic Fixed", Platform: PlatformAnthropic, RateMultiplier: 1.0},
+	}
+
+	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{
+		99:  PlatformDeepseek,
+		101: PlatformComposite,
+		102: PlatformAnthropic,
+	}, catalog)
+	svc.SetListedModelCatalog(&stubListedModelCatalog{
+		byKey: map[string][]string{
+			plazaModelKey(PlatformDeepseek, "99"): {
+				"deepseek-v4.1-flash",
+				"deepseek-tts",
+				"deepseek-ocr",
+				"deepseek-asr",
+				"deepseek-search",
+				"deepseek-fetch",
+			},
+			plazaModelKey(PlatformDeepseek, "101"): {
+				"deepseek-v4.1-flash",
+				"deepseek-tts",
+				"deepseek-ocr",
+			},
+		},
+	})
+
+	byID := plazaGroupsByID(t, svc)
+
+	// 1. DeepSeek 分组：仅保留真实对话模型 + 5 个规范工具行；5 个假短别名全部过滤。
+	dsModels := plazaModelsByName(byID[99].Models)
+	for _, alias := range []string{"deepseek-search", "deepseek-fetch", "deepseek-ocr", "deepseek-tts", "deepseek-asr"} {
+		_, leaked := dsModels[alias]
+		require.Falsef(t, leaked, "DeepSeek group must not expose fake tool alias %s", alias)
+	}
+	require.Contains(t, dsModels, "deepseek-v4.1-flash")
+
+	wantOfficial := map[string]float64{
+		DeepSeekToolsLabelSearch: 0.005,
+		DeepSeekToolsLabelFetch:  0.005,
+		DeepSeekToolsLabelOCR:    0.0015,
+		DeepSeekToolsLabelTTS:    300.0,
+		DeepSeekToolsLabelASR:    0.78,
+	}
+	for toolName, wantPrice := range wantOfficial {
+		tm, ok := dsModels[toolName]
+		require.Truef(t, ok, "DeepSeek group must keep canonical tool %s", toolName)
+		require.NotNil(t, tm.Pricing)
+		require.Equal(t, BillingModePerRequest, tm.Pricing.BillingMode)
+		require.NotNil(t, tm.OfficialPricing, "tool %s must expose same-unit official reference price", toolName)
+		require.NotNil(t, tm.OfficialPricing.PerRequestPrice)
+		require.InDelta(t, wantPrice, *tm.OfficialPricing.PerRequestPrice, 1e-12)
+		require.Nil(t, tm.OfficialPricing.InputPrice)
+		require.Nil(t, tm.OfficialPricing.OutputPrice)
+		require.Nil(t, tm.OfficialPricing.CacheWritePrice)
+		require.Nil(t, tm.OfficialPricing.CacheReadPrice)
+	}
+
+	// 2. Composite 分组同样不得泄漏 DeepSeek 假短别名。
+	compModels := plazaModelsByName(byID[101].Models)
+	for _, alias := range []string{"deepseek-search", "deepseek-fetch", "deepseek-ocr", "deepseek-tts", "deepseek-asr"} {
+		_, leaked := compModels[alias]
+		require.Falsef(t, leaked, "Composite group must not expose fake DeepSeek tool alias %s", alias)
+	}
+	require.Contains(t, compModels, "deepseek-v4.1-flash")
+
+	// 3. 普通非 token（per_request）模型即使命中 token 目录，也不得在 OfficialPricing 里泄漏 token 参考价。
+	fixed := plazaModelsByName(byID[102].Models)["claude-sonnet"]
+	require.NotNil(t, fixed.Pricing)
+	require.Equal(t, BillingModePerRequest, fixed.Pricing.BillingMode)
+	require.Nil(t, fixed.OfficialPricing, "non-token model must never leak per-million-token official reference pricing")
+}
+
+func TestModelsFromSchedulableAccounts_FiltersDeepSeekToolAliases(t *testing.T) {
+	accounts := []Account{
+		{
+			ID:       1,
+			Platform: PlatformDeepseek,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"deepseek-v4.1-flash":   "deepseek-v4.1-flash",
+					"deepseek-v4-pro":       "deepseek-v4-pro",
+					"deepseek-tts":          "deepseek-tts",
+					"deepseek-ocr":          "deepseek-ocr",
+					"deepseek-asr":          "deepseek-asr",
+					"deepseek-search":       "deepseek-search",
+					"deepseek-fetch":        "deepseek-fetch",
+					"deepseek-tools-search": "deepseek-tools-search",
+				},
+			},
+		},
+		{
+			ID:       2,
+			Platform: PlatformOpenAI,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"gpt-5":        "gpt-5",
+					"deepseek-tts": "deepseek-tts", // 非 DeepSeek 平台不受该过滤影响
+				},
+			},
+		},
+	}
+
+	dsModels := modelsFromSchedulableAccounts(accounts, PlatformDeepseek)
+	require.Equal(t, []string{"deepseek-v4-pro", "deepseek-v4.1-flash"}, dsModels)
+
+	allModels := modelsFromSchedulableAccounts(accounts, "")
+	require.Contains(t, allModels, "deepseek-v4.1-flash")
+	require.Contains(t, allModels, "gpt-5")
+	require.NotContains(t, allModels, "deepseek-ocr")
+	require.NotContains(t, allModels, "deepseek-tools-search")
 }

@@ -272,3 +272,21 @@ func TestBuildPlatformSections_CompositeWithoutModelsKeepsEmptyCompositeSection(
 	require.Len(t, sections[0].Groups, 1)
 	require.Empty(t, sections[0].SupportedModels)
 }
+
+func TestToUserSupportedModels_FiltersDeepSeekToolAliases(t *testing.T) {
+	src := []service.SupportedModel{
+		{Name: "deepseek-v4.1-flash", Platform: service.PlatformDeepseek},
+		{Name: "deepseek-search", Platform: service.PlatformDeepseek},
+		{Name: "deepseek-fetch", Platform: service.PlatformDeepseek},
+		{Name: "deepseek-ocr", Platform: service.PlatformDeepseek},
+		{Name: "deepseek-tts", Platform: service.PlatformDeepseek},
+		{Name: "deepseek-asr", Platform: service.PlatformDeepseek},
+		{Name: "deepseek-tools-search", Platform: service.PlatformDeepseek},
+	}
+	got := toUserSupportedModels(src, map[string]struct{}{service.PlatformDeepseek: {}})
+	names := make([]string, 0, len(got))
+	for _, m := range got {
+		names = append(names, m.Name)
+	}
+	require.Equal(t, []string{"deepseek-v4.1-flash", "deepseek-tools-search"}, names)
+}

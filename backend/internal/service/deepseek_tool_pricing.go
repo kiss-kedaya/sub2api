@@ -42,6 +42,31 @@ func IsDeepSeekToolLabel(model string) bool {
 	}
 }
 
+// IsDeepSeekToolAlias reports whether model is one of the five non-official
+// short tool aliases ("deepseek-{search,fetch,ocr,tts,asr}") commonly exposed
+// by third-party relay /v1/models lists. DeepSeek's official standalone tools
+// are POST /v1/tools/* endpoints without a model parameter, so these aliases
+// are filtered out of DeepSeek model listings and Model Plaza.
+func IsDeepSeekToolAlias(model string) bool {
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "deepseek-search",
+		"deepseek-fetch",
+		"deepseek-ocr",
+		"deepseek-tts",
+		"deepseek-asr":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsDeepSeekToolModelOrAlias reports whether model is either a canonical
+// DeepSeek tool billing label ("deepseek-tools-*") or a non-official short
+// tool alias ("deepseek-{search,fetch,ocr,tts,asr}").
+func IsDeepSeekToolModelOrAlias(model string) bool {
+	return IsDeepSeekToolLabel(model) || IsDeepSeekToolAlias(model)
+}
+
 // DeepSeekToolOfficialUnitPrice returns the built-in official DeepSeek base
 // unit price in each tool's canonical billing unit:
 //   - search / fetch: per call (5.0 / 1,000 calls = 0.005)

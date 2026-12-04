@@ -6,6 +6,7 @@ import {
   formatDeepSeekToolAmount,
   getDeepSeekToolSpec,
   isDeepSeekToolModel,
+  matchesDeepSeekToolQuery,
   resolveEffectiveDeepSeekToolMultiplier,
 } from '../deepseekTools'
 
@@ -29,6 +30,13 @@ describe('deepseekTools helpers', () => {
     expect(getDeepSeekToolSpec('deepseek-tools-ocr')?.unitKey).toBe('perUnitPage')
     expect(getDeepSeekToolSpec('deepseek-tools-tts')?.unitKey).toBe('perUnitMillionChars')
     expect(getDeepSeekToolSpec('deepseek-tools-asr')?.unitKey).toBe('perUnitHour')
+    expect(getDeepSeekToolSpec('deepseek-tools-tts')?.endpoint).toBe('POST /v1/tools/tts')
+    expect(getDeepSeekToolSpec('deepseek-tools-ocr')?.path).toBe('/v1/tools/ocr')
+    expect(matchesDeepSeekToolQuery('deepseek-tools-tts', '/v1/tools/tts')).toBe(true)
+    expect(matchesDeepSeekToolQuery('deepseek-tools-tts', 'deepseek-tts')).toBe(true)
+    expect(matchesDeepSeekToolQuery('deepseek-tools-tts', '语音合成')).toBe(true)
+    expect(matchesDeepSeekToolQuery('deepseek-tools-tts', 'speech tts')).toBe(true)
+    expect(matchesDeepSeekToolQuery('deepseek-chat', 'tts')).toBe(false)
   })
 
   it('computes effective prices following group multiplier when tool_rate_independent is false', () => {

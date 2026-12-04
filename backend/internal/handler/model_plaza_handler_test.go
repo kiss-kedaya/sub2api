@@ -174,6 +174,21 @@ func TestToModelPlazaOfficialPricing_CustomFlag(t *testing.T) {
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(raw, &decoded))
 	require.Equal(t, true, decoded["custom"])
+	_, hasPerRequest := decoded["per_request_price"]
+	require.False(t, hasPerRequest, "token official pricing must omit per_request_price")
+}
+
+func TestToModelPlazaOfficialPricing_PerRequestPrice(t *testing.T) {
+	dto := toModelPlazaOfficialPricing(&service.PlazaOfficialPricing{
+		PerRequestPrice: testPtr(0.005),
+	})
+	raw, err := json.Marshal(dto)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	require.InDelta(t, 0.005, decoded["per_request_price"].(float64), 1e-12)
+	require.Nil(t, decoded["input_price"])
+	require.Nil(t, decoded["output_price"])
 }
 
 func TestToModelPlazaGroupDTO_LongContextTiersAndBasis(t *testing.T) {

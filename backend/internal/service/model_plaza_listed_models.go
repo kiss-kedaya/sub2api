@@ -73,6 +73,9 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 			if name == "" || strings.Contains(name, "*") {
 				continue
 			}
+			if platform == PlatformDeepseek && IsDeepSeekToolAlias(name) {
+				continue
+			}
 			if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(name) {
 				continue
 			}

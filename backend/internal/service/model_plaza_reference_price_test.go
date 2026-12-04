@@ -109,8 +109,18 @@ func TestListGroups_ReferencePriceEqualsBilledBasePrice(t *testing.T) {
 		for _, m := range g.Models {
 			require.NotNil(t, m.Pricing, "group %d %s", id, m.Name)
 			if m.Pricing.BillingMode != BillingModeToken {
-				require.Nil(t, m.OfficialPricing, "group %d non-token %s should not carry token official pricing", id, m.Name)
 				require.NotNil(t, m.Pricing.PerRequestPrice, "group %d non-token %s", id, m.Name)
+				if IsDeepSeekToolLabel(m.Name) {
+					require.NotNil(t, m.OfficialPricing, "group %d DeepSeek tool %s should carry same-unit official pricing", id, m.Name)
+					require.Nil(t, m.OfficialPricing.InputPrice)
+					require.Nil(t, m.OfficialPricing.OutputPrice)
+					require.Nil(t, m.OfficialPricing.CacheWritePrice)
+					require.Nil(t, m.OfficialPricing.CacheReadPrice)
+					require.NotNil(t, m.OfficialPricing.PerRequestPrice)
+					require.InDelta(t, *m.Pricing.PerRequestPrice, *m.OfficialPricing.PerRequestPrice, 1e-15, "group %d %s tool official", id, m.Name)
+				} else {
+					require.Nil(t, m.OfficialPricing, "group %d non-token %s should not carry token official pricing", id, m.Name)
+				}
 				continue
 			}
 			require.NotNil(t, m.OfficialPricing, "group %d %s", id, m.Name)
