@@ -673,9 +673,9 @@ gateway:
   # Max connections per host
   # 每个主机的最大连接数
   max_conns_per_host: 1024
-  # Idle connection timeout (seconds)
-  # 空闲连接超时时间（秒）
-  idle_conn_timeout_seconds: 90
+  # Idle connection timeout (seconds; keep below upstream 60-65s keep-alive)
+  # 空闲连接超时时间（秒，建议小于上游常见的 60-65s keep-alive 阈值）
+  idle_conn_timeout_seconds: 45
   # Upstream client cache settings
   # 上游连接池客户端缓存配置
   # max_upstream_clients: Max cached clients, evicts least recently used when exceeded
