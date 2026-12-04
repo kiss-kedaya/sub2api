@@ -780,15 +780,30 @@ const resetForm = () => {
   selectedKeyProvider.value = null
 }
 
+let modalSessionGen = 0
+
 watch(
   () => props.show,
   (show) => {
+    modalSessionGen += 1
     if (show) {
       resetForm()
       void loadModalData()
+    } else {
+      submitting.value = false
     }
   },
   { immediate: true },
+)
+
+watch(
+  () => authStore.user?.id ?? null,
+  (nextId, prevId) => {
+    if (nextId !== prevId) {
+      modalSessionGen += 1
+      submitting.value = false
+    }
+  },
 )
 
 const closeModal = () => {
@@ -857,6 +872,8 @@ const handleSubmit = async () => {
     expiresInDays = diffDays > 0 ? diffDays : 1
   }
 
+  const submitGen = modalSessionGen
+  const submitAccountId = authStore.user?.id ?? null
   submitting.value = true
   try {
     const customKey = formData.value.use_custom_key ? formData.value.custom_key : undefined
@@ -876,6 +893,10 @@ const handleSubmit = async () => {
         ...(verification ? { verification } : {}),
       },
     )
+
+    if (!props.show || submitGen !== modalSessionGen || (authStore.user?.id ?? null) !== submitAccountId) {
+      return
+    }
 
     const { key: createdSecret, ...createdMasked } = created
     const primaryGroupId =
@@ -933,9 +954,13 @@ const handleSubmit = async () => {
         : reason === 'API_KEY_GROUP_REQUIRED'
           ? t('keys.groupRequiredByServer')
           : err?.response?.data?.detail || t('keys.failedToSave')
-    appStore.showError(errorMsg)
+    if (props.show && submitGen === modalSessionGen && (authStore.user?.id ?? null) === submitAccountId) {
+      appStore.showError(errorMsg)
+    }
   } finally {
-    submitting.value = false
+    if (submitGen === modalSessionGen) {
+      submitting.value = false
+    }
   }
 }
 </script>

@@ -13,6 +13,10 @@ describe('magpieImport', () => {
   it('normalizes trailing /v1 and /v1beta suffixes and strips query/hash/credentials', () => {
     expect(normalizeMagpieSiteRoot('https://relay.example.com/v1/')).toBe('https://relay.example.com')
     expect(normalizeMagpieSiteRoot('https://relay.example.com/v1beta')).toBe('https://relay.example.com')
+    expect(normalizeMagpieSiteRoot('https://relay.example.com/prefix/v1beta///?tenant=one')).toBe(
+      'https://relay.example.com/prefix',
+    )
+    expect(normalizeMagpieSiteRoot('https://relay.example.com/prefix/')).toBe('https://relay.example.com/prefix')
     expect(normalizeMagpieSiteRoot('https://user:pass@relay.example.com/v1?foo=1#bar')).toBe(
       'https://relay.example.com',
     )
@@ -136,6 +140,9 @@ describe('magpieImport', () => {
         'http://0.0.0.0:4317/v1',
         'http://[::]:4317/v1',
         'http://[fe80::1]/v1',
+        'https:///2130706433/v1',
+        'https:///0x08080808/v1',
+        'http:///127.0.0.1/v1',
       ]) {
         expect(normalizeMagpieSiteRoot(bad), bad).toBe('')
         expect(
@@ -183,6 +190,7 @@ describe('magpieImport', () => {
         'https://[64:ff9b:1::1]/logo.png',
         'https://[fe80::1]/logo.png',
         'https://[fc00::1]/logo.png',
+        'https:///0x08080808/logo.png',
       ]) {
         const params = buildMagpieImportParams({
           baseUrl: 'https://api.partner.test',

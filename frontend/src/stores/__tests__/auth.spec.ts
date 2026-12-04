@@ -1090,5 +1090,56 @@ describe('useAuthStore', () => {
       await inflightB
       expect(store.user?.id).toBe(3)
     })
+
+    it('overlapping setToken and adoptCookieSession failures do not clear a newer adopted session', async () => {
+      const userB = { ...fakeUser, id: 2, username: 'user-b' }
+      const userD = { ...fakeUser, id: 4, username: 'user-d' }
+
+      let rejectFirstSetToken!: (err: Error) => void
+      let resolveSecondSetToken!: (val: unknown) => void
+      let rejectFirstAdopt!: (err: Error) => void
+      let resolveSecondAdopt!: (val: unknown) => void
+
+      mockGetCurrentUser
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectFirstSetToken = reject }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveSecondSetToken = resolve }))
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectFirstAdopt = reject }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveSecondAdopt = resolve }))
+
+      const store = useAuthStore()
+      const firstSet = store.setToken('tok-stale')
+      const secondSet = store.setToken('tok-fresh')
+
+      resolveSecondSetToken({ data: userB })
+      await expect(secondSet).resolves.toMatchObject({ id: 2 })
+      expect(store.user?.id).toBe(2)
+      expect(store.token).toBe('tok-fresh')
+
+      rejectFirstSetToken(new Error('stale token failed'))
+      await expect(firstSet).rejects.toThrow('stale token failed')
+      // Newer session must stay authenticated
+      expect(store.user?.id).toBe(2)
+      expect(store.token).toBe('tok-fresh')
+      expect(store.isAuthenticated).toBe(true)
+
+      mockGetBffAuthSession
+        .mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+        .mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+
+      const firstAdopt = store.adoptCookieSession()
+      await vi.advanceTimersByTimeAsync(0)
+      const secondAdopt = store.adoptCookieSession()
+      await vi.advanceTimersByTimeAsync(0)
+
+      resolveSecondAdopt({ data: userD })
+      await expect(secondAdopt).resolves.toMatchObject({ id: 4 })
+      expect(store.user?.id).toBe(4)
+
+      rejectFirstAdopt(new Error('stale cookie failed'))
+      await expect(firstAdopt).rejects.toThrow('stale cookie failed')
+      expect(store.user?.id).toBe(4)
+      expect(store.cookieSession).toBe(true)
+      expect(store.isAuthenticated).toBe(true)
+    })
   })
 })

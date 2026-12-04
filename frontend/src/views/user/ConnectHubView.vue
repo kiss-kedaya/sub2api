@@ -67,7 +67,7 @@
                 :href="magpieAppDeeplink"
                 data-testid="connect-magpie-import-link"
                 class="inline-flex min-h-10 items-center justify-center gap-2 rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink)"
+                @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink, magpieWebFallbackUrl)"
               >
                 <span>{{ t('connectHub.magpie.importBtn') }}</span>
               </a>
@@ -87,7 +87,7 @@
                   :href="magpieAppDeeplinkNoKey"
                   data-testid="connect-magpie-import-nokey"
                   class="inline-flex min-h-10 items-center justify-center rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
-                  @click="onExternalDeeplinkClick('magpie', magpieAppDeeplinkNoKey)"
+                  @click="onExternalDeeplinkClick('magpie', magpieAppDeeplinkNoKey, magpieWebFallbackUrlNoKey)"
                 >
                   {{ t('connectHub.magpie.importWithoutKeyBtn') }}
                 </a>
@@ -161,7 +161,7 @@
                 :href="fallbackNotice.deeplink"
                 data-testid="connect-magpie-retry"
                 class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-default bg-default px-3 text-xs font-medium text-highlighted transition-colors hover:bg-elevated"
-                @click="onExternalDeeplinkClick('magpie', fallbackNotice.deeplink)"
+                @click="onExternalDeeplinkClick('magpie', fallbackNotice.deeplink, fallbackNotice.webUrl)"
               >
                 <UIcon name="i-lucide-rotate-cw" class="size-3" aria-hidden="true" />
                 <span>{{ t('connectHub.magpie.retryOpen') }}</span>
@@ -176,8 +176,8 @@
                 {{ copiedId === 'magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}
               </UButton>
               <a
-                v-if="magpieWebFallbackUrl"
-                :href="magpieWebFallbackUrl"
+                v-if="fallbackNotice.webUrl"
+                :href="fallbackNotice.webUrl"
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="connect-magpie-web-fallback"
@@ -698,7 +698,7 @@
                         :href="magpieAppDeeplink"
                         data-testid="connect-agent-magpie-link"
                         class="inline-flex min-h-10 items-center justify-center rounded-full bg-inverted px-5 text-[13.5px] font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-                        @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink)"
+                        @click="onExternalDeeplinkClick('magpie', magpieAppDeeplink, magpieWebFallbackUrl)"
                       >
                         {{ t('connectHub.magpie.importBtn') }}
                       </a>
@@ -717,7 +717,7 @@
                           v-if="magpieAppDeeplinkNoKey"
                           :href="magpieAppDeeplinkNoKey"
                           class="inline-flex min-h-10 items-center justify-center rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
-                          @click="onExternalDeeplinkClick('magpie', magpieAppDeeplinkNoKey)"
+                          @click="onExternalDeeplinkClick('magpie', magpieAppDeeplinkNoKey, magpieWebFallbackUrlNoKey)"
                         >
                           {{ t('connectHub.magpie.importWithoutKeyBtn') }}
                         </a>
@@ -746,7 +746,7 @@
                       <a
                         :href="fallbackNotice.deeplink"
                         class="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-default bg-default px-3 text-xs font-medium text-highlighted transition-colors hover:bg-elevated"
-                        @click="onExternalDeeplinkClick('magpie', fallbackNotice.deeplink)"
+                        @click="onExternalDeeplinkClick('magpie', fallbackNotice.deeplink, fallbackNotice.webUrl)"
                       >
                         <UIcon name="i-lucide-rotate-cw" class="size-3" aria-hidden="true" />
                         <span>{{ t('connectHub.magpie.retryOpen') }}</span>
@@ -761,8 +761,8 @@
                         {{ copiedId === 'magpie-deeplink' ? t('connectHub.magpie.deeplinkCopied') : t('connectHub.magpie.copyDeeplink') }}
                       </UButton>
                       <a
-                        v-if="magpieWebFallbackUrl"
-                        :href="magpieWebFallbackUrl"
+                        v-if="fallbackNotice.webUrl"
+                        :href="fallbackNotice.webUrl"
                         target="_blank"
                         rel="noopener noreferrer"
                         class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-default bg-default px-3 text-xs font-medium text-toned transition-colors hover:bg-elevated hover:text-highlighted"
@@ -1051,7 +1051,7 @@ function normalizeEndpointOrigin(raw: string): string {
       ? window.location.origin.replace(/\/+$/, '')
       : 'https://api.example.com'
   const candidate = raw.trim()
-  if (!candidate || hasUnsafeControlOrBackslash(candidate) || /[\s"'`<>\\$();|&{}!]/.test(candidate)) {
+  if (!candidate || hasUnsafeControlOrBackslash(candidate)) {
     return fallback
   }
   try {
@@ -1064,7 +1064,11 @@ function normalizeEndpointOrigin(raw: string): string {
     parsed.password = ''
     parsed.search = ''
     parsed.hash = ''
-    return apiSiteRoot(parsed.toString()) || fallback
+    const root = apiSiteRoot(parsed.toString())
+    if (!root || /[\s"'`<>\\$();|&{}!]/.test(root)) {
+      return fallback
+    }
+    return root
   } catch {
     return fallback
   }
@@ -1278,6 +1282,14 @@ const magpieWebFallbackUrl = computed(() =>
     isSubsite: isSubsite.value,
   }),
 )
+const magpieWebFallbackUrlNoKey = computed(() =>
+  buildMagpieWebFallbackUrl({
+    baseUrl: endpointOrigin.value,
+    providerName: siteName.value,
+    iconUrl: siteLogo.value,
+    isSubsite: isSubsite.value,
+  }),
+)
 
 const directCcSwitchDeeplink = computed(() => {
   const key = liveApiKey.value.trim()
@@ -1309,7 +1321,7 @@ const directCcSwitchDeeplink = computed(() => {
 })
 
 // Calm fallback detection (blur/visibilitychange, never red toast or 100ms timer)
-const fallbackNotice = ref<{ tool: ConnectToolId; deeplink: string } | null>(null)
+const fallbackNotice = ref<{ tool: ConnectToolId; deeplink: string; webUrl?: string } | null>(null)
 let fallbackTimer: ReturnType<typeof setTimeout> | null = null
 let fallbackCleanup: (() => void) | null = null
 let fallbackWatchGen = 0
@@ -1326,13 +1338,14 @@ function clearFallbackWatch() {
   }
 }
 
-function onExternalDeeplinkClick(tool: ConnectToolId, deeplink: string) {
+function onExternalDeeplinkClick(tool: ConnectToolId, deeplink: string, webUrl?: string) {
   clearFallbackWatch()
   if (!deeplink || typeof window === 'undefined') return
   const watchGen = fallbackWatchGen
   const expectedKey = liveApiKey.value.trim()
   const expectedPath = route.fullPath
   const expectedAccountId = authStore.user?.id ?? null
+  const expectedEndpoint = endpointOrigin.value
   let left = false
   const markLeft = () => {
     left = true
@@ -1354,10 +1367,11 @@ function onExternalDeeplinkClick(tool: ConnectToolId, deeplink: string) {
       watchGen === fallbackWatchGen &&
       liveApiKey.value.trim() === expectedKey &&
       route.fullPath === expectedPath &&
-      (authStore.user?.id ?? null) === expectedAccountId
+      (authStore.user?.id ?? null) === expectedAccountId &&
+      endpointOrigin.value === expectedEndpoint
     clearFallbackWatch()
     if (stillValid) {
-      fallbackNotice.value = { tool, deeplink }
+      fallbackNotice.value = { tool, deeplink, webUrl }
     }
   }, LAUNCH_FALLBACK_DELAY_MS)
 }
@@ -1394,14 +1408,23 @@ const pendingAction = ref<ConnectToolId | null>(null)
 let disposed = false
 let listGeneration = 0
 let keySelectionVersion = 0
+let createModalAccountId: number | null = null
 
 function selectVariant(id: string) {
   activeVariantId.value = id
+  const nextQuery = {
+    ...route.query,
+    variant: id === activeAgent.value?.id ? undefined : id,
+  }
+  if (routeAgentParam.value === 'claude-desktop' && activeAgent.value?.id) {
+    void router.replace({
+      path: `/connect/${activeAgent.value.id}`,
+      query: nextQuery,
+    })
+    return
+  }
   void router.replace({
-    query: {
-      ...route.query,
-      variant: id === activeAgent.value?.id ? undefined : id,
-    },
+    query: nextQuery,
   })
 }
 
@@ -1546,11 +1569,13 @@ function startCreateOrUnlock(tool: ConnectToolId) {
 }
 
 function openCreateModal() {
+  createModalAccountId = authStore.user?.id ?? null
   showCreateModal.value = true
 }
 
 function closeCreateModal() {
   showCreateModal.value = false
+  createModalAccountId = null
   if (!showSecretDialog.value) {
     pendingAction.value = null
   }
@@ -1580,6 +1605,17 @@ function closeRevealDialog() {
 }
 
 function onKeyCreated(payload: CreatedApiKeyPayload) {
+  const currentAccountId = authStore.user?.id ?? null
+  if (
+    disposed ||
+    !showCreateModal.value ||
+    currentAccountId !== createModalAccountId ||
+    (currentAccountId != null &&
+      typeof payload.key.user_id === 'number' &&
+      payload.key.user_id !== currentAccountId)
+  ) {
+    return
+  }
   keySelectionVersion += 1
   fallbackNotice.value = null
   clearFallbackWatch()
@@ -1668,10 +1704,10 @@ watch(
     }
 
     const qVariant = typeof route.query.variant === 'string' ? route.query.variant.trim().toLowerCase() : ''
-    if (routeAgentParam.value === 'claude-desktop') {
-      activeVariantId.value = 'claude-desktop'
-    } else if (activeAgent.value?.variants?.some((v) => v.id === qVariant)) {
+    if (activeAgent.value?.variants?.some((v) => v.id === qVariant)) {
       activeVariantId.value = qVariant
+    } else if (routeAgentParam.value === 'claude-desktop') {
+      activeVariantId.value = 'claude-desktop'
     } else if (activeAgent.value?.variants?.length) {
       activeVariantId.value = activeAgent.value.variants[0].id
     } else {
@@ -1711,12 +1747,18 @@ watch(activeVariantId, () => {
   activeManualTabId.value = activeManualTabs.value[0]?.id ?? ''
 })
 
+watch(endpointOrigin, () => {
+  fallbackNotice.value = null
+  clearFallbackWatch()
+})
+
 watch(
   () => authStore.user?.id ?? null,
   (nextId, prevId) => {
     if (nextId === prevId) return
     keySelectionVersion += 1
     listGeneration += 1
+    createModalAccountId = null
     if (prevId != null) {
       ephemeralKeys.clear()
     }

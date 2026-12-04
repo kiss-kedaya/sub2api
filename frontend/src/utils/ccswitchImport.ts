@@ -3,6 +3,7 @@ import { extractHostname } from '@/utils/siteBrand'
 import { hasUnsafeControlOrBackslash } from '@/utils/url'
 import {
   hasControlChars,
+  hasExplicitHttpAuthority,
   hasNonCanonicalIPv4Authority,
   isLocalOrPrivateHost,
   isUnsafeNonRoutableHost,
@@ -123,7 +124,7 @@ function encodeBase64Utf8(value: string): string {
 export function normalizeCcSwitchBaseUrl(baseUrl: string): string {
   if (typeof baseUrl !== 'string' || hasUnsafeControlOrBackslash(baseUrl)) return ''
   const trimmed = baseUrl.trim()
-  if (!trimmed || hasNonCanonicalIPv4Authority(trimmed)) return ''
+  if (!trimmed || !hasExplicitHttpAuthority(trimmed) || hasNonCanonicalIPv4Authority(trimmed)) return ''
   let url: URL
   try {
     url = new URL(trimmed)

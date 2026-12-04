@@ -503,6 +503,20 @@ const rechargeItems = computed<RechargeRow[]>(() => {
     .slice(0, 5)
 })
 
+function isMonetaryRedeemType(type: string | undefined): boolean {
+  return (
+    type === 'balance' ||
+    type === 'admin_balance' ||
+    type === 'payment_balance' ||
+    type === 'affiliate_balance' ||
+    type === 'crypto_revoke' ||
+    type === 'invoice_fee' ||
+    type === 'invoice_fee_refund' ||
+    type === 'bonus' ||
+    type === 'subsite_bonus'
+  )
+}
+
 const allLedgerItems = computed<LedgerRow[]>(() => {
   const rows: LedgerRow[] = []
   for (const order of orders.value) {
@@ -518,8 +532,9 @@ const allLedgerItems = computed<LedgerRow[]>(() => {
     })
   }
   for (const item of redeemItems.value) {
+    if (!isMonetaryRedeemType(item.type)) continue
     const val = Number(item.value ?? 0)
-    const isAdminAdjust = item.type === 'admin_balance' || item.type === 'admin_concurrency'
+    const isAdminAdjust = item.type === 'admin_balance'
     rows.push({
       key: `redeem-${item.id}`,
       category: 'redeem',

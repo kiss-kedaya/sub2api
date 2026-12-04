@@ -572,11 +572,14 @@ describe('ConnectHubView', () => {
     expect(ephemeral.recall(10)).toBeUndefined()
     expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
 
-    // Null/empty/invalid Select values must be ignored instead of coercing to 0
+    // Null/empty/invalid Select values must be ignored instead of coercing to 0 (key 11 stays selected)
     selectComp.vm.$emit('change', null, null)
     selectComp.vm.$emit('change', '', null)
     await flushPromises()
-    expect(wrapper.get('[data-testid="connect-unlock-key-btn"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="connect-unlock-key-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="reveal-modal"]').attributes('data-show')).toBe('true')
+    expect(wrapper.get('[data-testid="reveal-modal"]').attributes('data-key-id')).toBe('11')
   })
 
   it('SEC-5: respects autoFillSuppressed for pastedPlaintext when userKeys is empty', async () => {
@@ -655,5 +658,69 @@ describe('ConnectHubView', () => {
     } as never
     await flushPromises()
     expect(lateRes.router.currentRoute.value.path).toBe('/connect/magpie')
+  })
+
+  it('ignores stale created key payload after modal closes or account switches (CWE-362)', async () => {
+    const { wrapper } = await mountAt('/connect/magpie')
+    const ephemeral = useEphemeralKeyStore()
+
+    // Open create modal under account 42, then switch to account 99 before modal emits created
+    await wrapper.get('[data-testid="connect-magpie-create-key"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="create-modal"]').attributes('data-show')).toBe('true')
+
+    useAuthStore().user = { id: 99, email: 'other@example.test', balance: 10 } as never
+    await flushPromises()
+    expect(wrapper.get('[data-testid="create-modal"]').attributes('data-show')).toBe('false')
+
+    const createComp =
+      wrapper.findAllComponents({ name: 'CreateApiKeyModal' })[0] ??
+      wrapper.findComponent('[data-testid="create-modal"]')
+    createComp.vm.$emit('created', {
+      key: { id: 777, user_id: 42, name: 'stale-acct-42-key', key_masked: 'sk-***0777', status: 'active' },
+      secret: 'test-stale-secret-must-not-leak',
+      canSeal: true,
+      authFactor: 'password',
+      verifiedPassword: '',
+    })
+    await flushPromises()
+
+    expect(ephemeral.recall(777)).toBeUndefined()
+    expect(wrapper.get('[data-testid="secret-modal"]').attributes('data-show')).toBe('false')
+    expect(wrapper.find('[data-testid="connect-magpie-import-link"]').exists()).toBe(false)
+  })
+
+  it('preserves query-ampersand base URLs, validates endpoint on launch fallback, and switches Claude Code on claude-desktop alias', async () => {
+    vi.useFakeTimers()
+    try {
+      appState.apiBaseUrl = 'https://relay.example.test/prefix/v1?a=1&b=2'
+      const { wrapper, router } = await mountAt('/connect/claude-desktop?variant=claude-desktop')
+
+      // Configured gateway with & in query string must not fall back to console origin
+      expect(wrapper.text()).toContain('https://relay.example.test/prefix')
+
+      // Clicking Claude Code variant on /connect/claude-desktop alias stays on Claude Code
+      const claudeCodeBtn = wrapper.get('[data-testid="connect-variant-claude-code"]')
+      await claudeCodeBtn.trigger('click')
+      await flushPromises()
+      expect(claudeCodeBtn.attributes('aria-selected')).toBe('true')
+      expect(router.currentRoute.value.path).toBe('/connect/claude-code')
+
+      // Launch fallback must not display if endpoint changes before timer fires
+      const magpieTab = wrapper.get('[data-testid="connect-tool-magpie"]')
+      await magpieTab.trigger('click')
+      await flushPromises()
+      const nokeyLink = wrapper.find('a[href^="magpie://import?"]')
+      expect(nokeyLink.exists()).toBe(true)
+      await nokeyLink.trigger('click')
+
+      useAppStore().apiBaseUrl = 'https://other.example.test'
+      await flushPromises()
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="connect-agent-magpie-fallback"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

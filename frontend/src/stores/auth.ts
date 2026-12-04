@@ -148,6 +148,7 @@ export const useAuthStore = defineStore('auth', () => {
   let inflightRefresh: Promise<User> | null = null
   let inflightRefreshForced = false
   let refreshGeneration = 0
+  let sessionGeneration = 0
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
   // Dialog drafts are keyed by user id so one account never reads another's half-typed
@@ -476,13 +477,15 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  function resetSessionRefreshState(): void {
+  function resetSessionRefreshState(): number {
     lastRefreshAt = 0
     inflightRefresh = null
     inflightRefreshForced = false
     userRefreshing.value = false
     userRefreshFailed.value = false
     refreshGeneration += 1
+    sessionGeneration += 1
+    return sessionGeneration
   }
 
   /**
@@ -574,7 +577,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
     stopAutoRefresh()
     stopTokenRefresh()
-    resetSessionRefreshState()
+    const adoptionGen = resetSessionRefreshState()
     token.value = null
     cookieSession.value = false
     user.value = null
@@ -595,6 +598,9 @@ export const useAuthStore = defineStore('auth', () => {
 
     try {
       const userData = await refreshUser({ force: true, bypassInflight: true })
+      if (adoptionGen !== sessionGeneration) {
+        return user.value ?? userData
+      }
       startAutoRefresh()
 
       // Start proactive token refresh if we have refresh token and expiry info
@@ -606,7 +612,9 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (adoptionGen === sessionGeneration) {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
       throw error
     }
   }
@@ -616,7 +624,7 @@ export const useAuthStore = defineStore('auth', () => {
     resetTodaySpendCache()
     stopAutoRefresh()
     stopTokenRefresh()
-    resetSessionRefreshState()
+    const adoptionGen = resetSessionRefreshState()
     token.value = null
     cookieSession.value = true
     refreshTokenValue.value = null
@@ -629,15 +637,24 @@ export const useAuthStore = defineStore('auth', () => {
     }
     try {
       const probe = await authAPI.getBffAuthSession()
+      if (adoptionGen !== sessionGeneration) {
+        if (user.value) return user.value
+        throw new Error('Session adoption superseded')
+      }
       if (!probe.data.authenticated || !probe.data.session_managed) {
         throw new Error('OAuth session was not established by the server')
       }
       const userData = await refreshUser({ force: true, bypassInflight: true })
+      if (adoptionGen !== sessionGeneration) {
+        return user.value ?? userData
+      }
       clearPendingAuthSession()
       startAutoRefresh()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (adoptionGen === sessionGeneration) {
+        clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      }
       throw error
     }
   }

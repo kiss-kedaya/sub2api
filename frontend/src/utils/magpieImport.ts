@@ -178,6 +178,10 @@ function isDisallowedIPv6(rawHost: string): boolean {
   return false
 }
 
+export function hasExplicitHttpAuthority(rawUrl: string): boolean {
+  return /^https?:\/\/[^/?#]/i.test(rawUrl)
+}
+
 export function hasNonCanonicalIPv4Authority(rawUrl: string): boolean {
   const match = rawUrl.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i)
   if (!match) return false
@@ -259,6 +263,7 @@ function resolveHttpsPublicAssetUrl(raw: string | undefined, siteRoot: string): 
   if (hasUnsafeControlOrBackslash(rawValue)) return ''
   const candidate = rawValue.trim()
   if (!candidate || candidate.startsWith('//')) return ''
+  if (/^https?:/i.test(candidate) && !hasExplicitHttpAuthority(candidate)) return ''
   if (hasNonCanonicalIPv4Authority(candidate)) return ''
   try {
     const resolved = new URL(candidate, siteRoot)
@@ -275,6 +280,7 @@ export function normalizeMagpieSiteRoot(baseUrl: string): string {
   if (typeof baseUrl !== 'string' || hasUnsafeControlOrBackslash(baseUrl)) return ''
   const stripped = apiSiteRoot(baseUrl)
   if (!stripped || hasUnsafeControlOrBackslash(stripped)) return ''
+  if (!hasExplicitHttpAuthority(stripped)) return ''
   if (hasNonCanonicalIPv4Authority(stripped)) return ''
   try {
     const parsed = new URL(stripped)
@@ -286,7 +292,8 @@ export function normalizeMagpieSiteRoot(baseUrl: string): string {
     parsed.hash = ''
     parsed.username = ''
     parsed.password = ''
-    parsed.pathname = parsed.pathname.replace(/(?:\/(?:v1beta|v1))+\/?$/i, '')
+    const trimmedPath = parsed.pathname.replace(/\/+$/, '')
+    parsed.pathname = trimmedPath.replace(/(?:\/(?:v1beta|v1))+$/i, '')
     return parsed.toString().replace(/\/+$/, '')
   } catch {
     return ''

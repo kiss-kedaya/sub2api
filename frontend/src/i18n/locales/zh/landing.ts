@@ -37,7 +37,7 @@ export default {
     },
     pricing: {
       title: '透明定价，按量计费',
-      subtitle: '以下为当前站内公开模型实付单价（美元 / 百万 Token），无隐形附加费。',
+      subtitle: '以下为当前站内公开模型标准时段单价（美元 / 百万 Token）；部分模型含分时倍率，详见模型广场。',
       model: '模型',
       input: '输入 / 1M',
       cacheRead: '缓存输入 / 1M',

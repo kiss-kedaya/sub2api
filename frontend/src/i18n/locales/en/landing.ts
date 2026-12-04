@@ -37,7 +37,7 @@ export default {
     },
     pricing: {
       title: 'Transparent pay-as-you-go pricing',
-      subtitle: 'Live effective rates for public models on this site (USD per 1M tokens).',
+      subtitle: 'Standard-period rates for public models on this site (USD per 1M tokens); time-of-day multipliers apply where configured in Model Plaza.',
       model: 'Model',
       input: 'Input / 1M',
       cacheRead: 'Cache read / 1M',

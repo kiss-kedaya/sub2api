@@ -384,4 +384,49 @@ describe('BillingView', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="billing-recharges-empty"]').exists()).toBe(true)
   })
+
+  it('excludes non-monetary concurrency and subscription redeem records from the balance ledger', async () => {
+    authState.user = { id: 7, email: 'user@example.test', balance: 25, frozen_balance: 0 }
+    getRedeemHistoryMock.mockResolvedValue({
+      items: [
+        {
+          id: 11,
+          code: 'CONC-001',
+          type: 'admin_concurrency',
+          value: 5,
+          status: 'used',
+          notes: 'Admin concurrency boost',
+          used_at: '2026-12-04T03:00:00Z',
+          created_at: '2026-12-04T03:00:00Z',
+        },
+        {
+          id: 12,
+          code: 'CONC-002',
+          type: 'concurrency',
+          value: 3,
+          status: 'used',
+          used_at: '2026-12-04T03:10:00Z',
+          created_at: '2026-12-04T03:10:00Z',
+        },
+        {
+          id: 13,
+          code: 'BAL-003',
+          type: 'admin_balance',
+          value: 10,
+          status: 'used',
+          notes: 'Manual credit',
+          used_at: '2026-12-04T03:20:00Z',
+          created_at: '2026-12-04T03:20:00Z',
+        },
+      ],
+    })
+
+    const { wrapper } = await mountBilling()
+    const ledgerText = wrapper.get('[data-testid="billing-ledger-section"]').text()
+    expect(ledgerText).toContain('Manual credit')
+    expect(ledgerText).toContain('+$10.00')
+    expect(ledgerText).not.toContain('Admin concurrency boost')
+    expect(ledgerText).not.toContain('CONC-002')
+    expect(ledgerText).not.toContain('+$5.00')
+  })
 })
