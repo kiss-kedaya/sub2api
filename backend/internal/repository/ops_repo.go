@@ -289,6 +289,16 @@ func opsErrorLogsOrderBy(filter *service.OpsErrorLogFilter) string {
 	return fmt.Sprintf("%s %s, e.id %s", column, dir, dir)
 }
 
+// opsUpstreamRequestIDSelectExpr 统一列表与详情查询的上游请求 ID 提取口径，
+// 避免列表可见上游 ID 而点进错误详情丢失。
+const opsUpstreamRequestIDSelectExpr = `COALESCE(
+    NULLIF(e.upstream_response_headers->>'x-request-id', ''),
+    NULLIF(e.upstream_response_headers->>'x-oneapi-request-id', ''),
+    NULLIF(e.upstream_response_headers->>'request-id', ''),
+    NULLIF(e.upstream_request_headers->>'x-request-id', ''),
+    ''
+  )`
+
 func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsErrorLogFilter) (*service.OpsErrorLogList, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
@@ -346,12 +356,7 @@ SELECT
   COALESCE(u2.email, ''),
   COALESCE(e.client_request_id, ''),
   COALESCE(e.request_id, ''),
-  COALESCE(
-    NULLIF(e.upstream_response_headers->>'x-request-id', ''),
-    NULLIF(e.upstream_response_headers->>'x-oneapi-request-id', ''),
-    NULLIF(e.upstream_request_headers->>'x-request-id', ''),
-    ''
-  ),
+  ` + opsUpstreamRequestIDSelectExpr + `,
   COALESCE(e.error_message, ''),
   e.user_id,
   COALESCE(u.email, ''),
@@ -535,6 +540,7 @@ SELECT
   e.resolved_by_user_id,
   COALESCE(e.client_request_id, ''),
   COALESCE(e.request_id, ''),
+  ` + opsUpstreamRequestIDSelectExpr + `,
   COALESCE(e.error_message, ''),
   COALESCE(e.error_body, ''),
   e.upstream_status_code,
@@ -615,6 +621,7 @@ LIMIT 1`
 		&resolvedBy,
 		&out.ClientRequestID,
 		&out.RequestID,
+		&out.UpstreamRequestID,
 		&out.Message,
 		&out.ErrorBody,
 		&upstreamStatusCode,

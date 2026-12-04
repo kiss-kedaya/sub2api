@@ -1569,4 +1569,32 @@ describe('local custom usage fixtures', () => {
       owner_net_funded_remaining: 4,
     })
   })
+
+  it('serves demo admin ops error list, detail and correlated upstream errors with request/upstream IDs', () => {
+    const api = createMockApi(date)
+    const list = api.handle('GET', '/api/v1/admin/ops/errors', query('page=1&page_size=20')) as PaginatedResponse<{
+      id: number
+      request_id: string
+      upstream_request_id: string
+    }>
+    expect(list.items.length).toBeGreaterThanOrEqual(3)
+    expect(list.items[0]).toMatchObject({
+      id: 8801,
+      request_id: 'req_550e8400e29b41d4a716446655448801',
+      upstream_request_id: '202612040343110636313488268d9d6hBPJEqUy',
+    })
+    const detail = api.handle('GET', '/api/v1/admin/ops/request-errors/8801', query()) as {
+      id: number
+      upstream_request_id: string
+    }
+    expect(detail).toMatchObject({
+      id: 8801,
+      upstream_request_id: '202612040343110636313488268d9d6hBPJEqUy',
+    })
+    const correlated = api.handle('GET', '/api/v1/admin/ops/request-errors/8801/upstream-errors', query()) as PaginatedResponse<{
+      upstream_request_id: string
+    }>
+    expect(correlated.items).toHaveLength(1)
+    expect(correlated.items[0].upstream_request_id).toBe('202612040343110636313488268d9d6hBPJEqUy')
+  })
 })

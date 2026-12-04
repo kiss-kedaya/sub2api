@@ -90,18 +90,44 @@ func TestListErrorLogsReadsUpstreamRequestIDFromHeaders(t *testing.T) {
 	_, _ = integrationDB.ExecContext(ctx, "TRUNCATE ops_error_logs RESTART IDENTITY CASCADE")
 	repo := NewOpsRepository(integrationDB).(*opsRepository)
 
-	_, err := integrationDB.ExecContext(ctx, `
+	var oneapiID int64
+	err := integrationDB.QueryRowContext(ctx, `
 		INSERT INTO ops_error_logs (
 			error_phase, error_type, severity, status_code, created_at,
 			upstream_response_headers
 		) VALUES (
 			'upstream', 'upstream_error', 'error', 503, NOW(),
 			'{"x-oneapi-request-id":"rid-from-header"}'::jsonb
-		)`)
+		) RETURNING id`).Scan(&oneapiID)
+	require.NoError(t, err)
+
+	var anthropicID int64
+	err = integrationDB.QueryRowContext(ctx, `
+		INSERT INTO ops_error_logs (
+			error_phase, error_type, severity, status_code, created_at,
+			upstream_response_headers
+		) VALUES (
+			'upstream', 'upstream_error', 'error', 529, NOW(),
+			'{"request-id":"req_anthropic_header_01"}'::jsonb
+		) RETURNING id`).Scan(&anthropicID)
 	require.NoError(t, err)
 
 	list, err := repo.ListErrorLogs(ctx, &service.OpsErrorLogFilter{Page: 1, PageSize: 20})
 	require.NoError(t, err)
-	require.Len(t, list.Errors, 1)
-	require.Equal(t, "rid-from-header", list.Errors[0].UpstreamRequestID)
+	require.Len(t, list.Errors, 2)
+
+	byID := make(map[int64]string, len(list.Errors))
+	for _, item := range list.Errors {
+		byID[item.ID] = item.UpstreamRequestID
+	}
+	require.Equal(t, "rid-from-header", byID[oneapiID])
+	require.Equal(t, "req_anthropic_header_01", byID[anthropicID])
+
+	detailOneAPI, err := repo.GetErrorLogByID(ctx, oneapiID)
+	require.NoError(t, err)
+	require.Equal(t, "rid-from-header", detailOneAPI.UpstreamRequestID)
+
+	detailAnthropic, err := repo.GetErrorLogByID(ctx, anthropicID)
+	require.NoError(t, err)
+	require.Equal(t, "req_anthropic_header_01", detailAnthropic.UpstreamRequestID)
 }
