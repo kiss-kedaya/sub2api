@@ -3,10 +3,16 @@ package cryptopay
 import (
 	"context"
 	"errors"
+	"math/big"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,4 +166,73 @@ func TestManualConfirmStopsStartingNewIDsOnceTheBatchContextIsDone(t *testing.T)
 	require.Contains(t, summary.Results[0].Message, "可安全重试")
 	require.Zero(t, e.chain.totalCalls())
 	require.Equal(t, "pending", e.status(t, id))
+}
+
+type staticConfirmNativePricer struct {
+	usd decimal.Decimal
+}
+
+func (p staticConfirmNativePricer) Quote(_ context.Context, _ string) (nativeprice.Quote, error) {
+	return nativeprice.Quote{USD: p.usd, At: time.Now(), Source: "test-pricer"}, nil
+}
+
+func TestManualConfirmCreditsNativeBNBAndRejectsMismatch(t *testing.T) {
+	e := newConfirmEnv(t)
+	innerLedger, ok := e.processor.inner.(*ledger.Ledger)
+	require.True(t, ok)
+	innerLedger.SetNativePricer(staticConfirmNativePricer{usd: decimal.NewFromInt(600)})
+
+	oneBNB := new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	spec := e.spec(10)
+	spec.token = scanner.NativeToken
+	spec.index = 2_000_000_000
+	spec.amount = "1.000000000000000000"
+
+	e.chain.mu.Lock()
+	e.chain.receipts[spec.tx] = &chainReceipt{status: "0x1", block: spec.block, blockHash: spec.blockHash, logs: []map[string]any{}}
+	e.chain.canonical[spec.block] = spec.blockHash
+	e.chain.txs[spec.tx] = map[string]any{
+		"hash":  spec.tx,
+		"from":  spec.from,
+		"to":    spec.to,
+		"value": "0x" + oneBNB.Text(16),
+	}
+	e.chain.mu.Unlock()
+	id := e.insert(t, spec)
+	// Seed a fresh stored native quote so the sqlite test harness does not invoke
+	// Postgres-only NOW() inside persistNativePrice; this exercises VerifyStoredDeposit
+	// -> ledger.processNative -> DepositCreditor end-to-end.
+	_, err := e.db.ExecContext(t.Context(), `UPDATE deposit_transactions
+		SET native_price_usd = '600', native_price_at = $1, native_price_source = 'test-pricer'
+		WHERE id = $2`, time.Now().UTC(), id)
+	require.NoError(t, err)
+
+	res := e.confirm(id)
+	require.Equal(t, DepositConfirmCredited, res.Status, res.Message)
+	require.NotNil(t, res.OrderID)
+	// 1 BNB * $600 * 6.7 = 4020 balance units
+	require.InDelta(t, 4020.0, e.balance(t), 1e-9)
+	require.Equal(t, "credited", e.status(t, id))
+	require.Equal(t, 1, e.chain.callCount("eth_getTransactionByHash"))
+
+	// Mismatched recipient must be rejected cleanly.
+	badSpec := e.spec(11)
+	badSpec.token = scanner.NativeToken
+	badSpec.index = 2_000_000_000
+	badSpec.amount = "1.000000000000000000"
+	e.chain.mu.Lock()
+	e.chain.receipts[badSpec.tx] = &chainReceipt{status: "0x1", block: badSpec.block, blockHash: badSpec.blockHash, logs: []map[string]any{}}
+	e.chain.canonical[badSpec.block] = badSpec.blockHash
+	e.chain.txs[badSpec.tx] = map[string]any{
+		"hash":  badSpec.tx,
+		"from":  badSpec.from,
+		"to":    confirmStranger,
+		"value": "0x" + oneBNB.Text(16),
+	}
+	e.chain.mu.Unlock()
+	badID := e.insert(t, badSpec)
+
+	badRes := e.confirm(badID)
+	require.Equal(t, DepositConfirmRejected, badRes.Status, badRes.Message)
+	require.Equal(t, "pending", e.status(t, badID))
 }

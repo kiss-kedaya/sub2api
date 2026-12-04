@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -1479,14 +1480,44 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return
 			}
 		}
+		// 凭据-源绑定：ClientID 或任一 OIDC 端点 origin 变更且未提交新 secret 时，
+		// 严禁复用已保存的旧 OIDCClientSecret，防止密钥明文发往新目标地址。
+		oidcOriginChanged := req.OIDCConnectClientID != strings.TrimSpace(previousSettings.OIDCConnectClientID) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectIssuerURL, req.OIDCConnectIssuerURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectDiscoveryURL, req.OIDCConnectDiscoveryURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectAuthorizeURL, req.OIDCConnectAuthorizeURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectTokenURL, req.OIDCConnectTokenURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectUserInfoURL, req.OIDCConnectUserInfoURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectJWKSURL, req.OIDCConnectJWKSURL)
 		if req.OIDCConnectTokenAuthMethod == "" || req.OIDCConnectTokenAuthMethod == "client_secret_post" || req.OIDCConnectTokenAuthMethod == "client_secret_basic" {
 			if req.OIDCConnectClientSecret == "" {
+				if oidcOriginChanged {
+					response.BadRequest(c, "OIDC Client Secret is required when changing OIDC Client ID or endpoint origin")
+					return
+				}
 				if previousSettings.OIDCConnectClientSecret == "" {
 					response.BadRequest(c, "OIDC Client Secret is required when enabled")
 					return
 				}
 				req.OIDCConnectClientSecret = previousSettings.OIDCConnectClientSecret
 			}
+		} else if oidcOriginChanged && req.OIDCConnectClientSecret == "" && previousSettings.OIDCConnectClientSecret != "" {
+			response.BadRequest(c, "OIDC Client Secret is required when changing OIDC Client ID or endpoint origin")
+			return
+		}
+	} else if previousSettings.OIDCConnectClientSecret != "" && strings.TrimSpace(req.OIDCConnectClientSecret) == "" {
+		// 防止两步绕过：先在 disabled 状态下把 OIDC ClientID/URL 改成外部地址同时留空 secret，
+		// 下一次再启用时因 previousSettings 与新地址一致而复用旧 secret。
+		disabledOriginChanged := (sentFieldPresent(sentFields, service.SettingKeyOIDCConnectClientID) && strings.TrimSpace(req.OIDCConnectClientID) != strings.TrimSpace(previousSettings.OIDCConnectClientID)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectIssuerURL) && !sameOIDCOrigin(previousSettings.OIDCConnectIssuerURL, req.OIDCConnectIssuerURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectDiscoveryURL) && !sameOIDCOrigin(previousSettings.OIDCConnectDiscoveryURL, req.OIDCConnectDiscoveryURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectAuthorizeURL) && !sameOIDCOrigin(previousSettings.OIDCConnectAuthorizeURL, req.OIDCConnectAuthorizeURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectTokenURL) && !sameOIDCOrigin(previousSettings.OIDCConnectTokenURL, req.OIDCConnectTokenURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectUserInfoURL) && !sameOIDCOrigin(previousSettings.OIDCConnectUserInfoURL, req.OIDCConnectUserInfoURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectJWKSURL) && !sameOIDCOrigin(previousSettings.OIDCConnectJWKSURL, req.OIDCConnectJWKSURL))
+		if disabledOriginChanged {
+			response.BadRequest(c, "OIDC Client Secret is required when changing OIDC Client ID or endpoint origin")
+			return
 		}
 	}
 
@@ -2915,4 +2946,45 @@ func (h *SettingHandler) ensureUserAttributeDefinition(ctx context.Context, key,
 		return
 	}
 	slog.Info("dingtalk: created user attribute definition", "key", key, "name", name, "type", attrType)
+}
+
+func sentFieldPresent(sentFields map[string]json.RawMessage, key string) bool {
+	if len(sentFields) == 0 {
+		return false
+	}
+	_, ok := sentFields[key]
+	return ok
+}
+
+func normalizeOIDCOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := parsed.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, true
+	}
+	return scheme + "://" + host, true
+}
+
+func sameOIDCOrigin(prevRaw, nextRaw string) bool {
+	prevOrigin, prevOK := normalizeOIDCOrigin(prevRaw)
+	nextOrigin, nextOK := normalizeOIDCOrigin(nextRaw)
+	if !prevOK || !nextOK {
+		return strings.TrimSpace(prevRaw) == strings.TrimSpace(nextRaw)
+	}
+	return prevOrigin == nextOrigin
 }

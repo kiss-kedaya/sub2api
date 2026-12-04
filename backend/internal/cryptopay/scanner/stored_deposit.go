@@ -80,15 +80,22 @@ func VerifyStoredDeposit(ctx context.Context, pool *rpc.Pool, stored StoredDepos
 	if err := verifyCanonicalBlock(ctx, pool, receipt); err != nil {
 		return Transfer{}, err
 	}
-	err = verifyReceiptTransfer(transfer, receipt)
+	isNative := transfer.Native || strings.EqualFold(transfer.Token, NativeToken)
+	if isNative {
+		transfer.Native = true
+		err = verifyNativeTransfer(ctx, pool, transfer, receipt)
+	} else {
+		err = verifyReceiptTransfer(transfer, receipt)
+	}
 	if err == nil {
 		transfer.Decimals = decimals
 		return transfer, nil
 	}
-	// Reuse reconcile's content match only to explain the failure. A row with no
+	// Reuse reconcile's content match only to explain the failure. Native
+	// transfers have no ERC-20 Transfer log to relocate, and a row with no
 	// usable stored block hash is a data problem, not a reorg, so it stays a
 	// plain mismatch.
-	if errors.Is(err, ErrTransferMismatch) && validHash(stored.BlockHash) {
+	if !isNative && errors.Is(err, ErrTransferMismatch) && validHash(stored.BlockHash) {
 		if _, relocated := findReincludedTransfer(receipt, observation, decimals); relocated == nil {
 			return Transfer{}, ErrTransferReincluded
 		}

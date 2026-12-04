@@ -477,6 +477,58 @@ func TestComputeInvoiceFeePrecisionAndModes(t *testing.T) {
 	require.True(t, calcOverride.UsedOverrideRate)
 }
 
+func TestComputeInvoiceFeeSubscriptionOrdersDoNotInflateAutoRate(t *testing.T) {
+	// Case 1: Pure subscription order (default SubscriptionUSDToCNYRate=0: Amount=71.50 CNY, PayAmount=71.50 CNY)
+	// with auto rate (overrideCNYToBalanceRate=0) must be rejected instead of inferring 1 CNY = 1 USD (~7.15x overcharge).
+	subOnly := []InvoiceEligibleOrder{
+		{
+			ID:        10,
+			OrderType: payment.OrderTypeSubscription,
+			Amount:    decimal.RequireFromString("71.50"),
+			PayAmount: decimal.RequireFromString("71.50"),
+		},
+	}
+	_, err := ComputeInvoiceFee(subOnly, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero)
+	require.ErrorIs(t, err, ErrInvoiceInvalidOrderRatio)
+
+	// Case 2: Pure subscription order succeeds when admin explicitly configures overrideCNYToBalanceRate > 0.
+	calcSubOverride, err := ComputeInvoiceFee(
+		subOnly,
+		decimal.NewFromInt(3),
+		decimal.NewFromInt(1),
+		decimal.RequireFromString("0.14"),
+	)
+	require.NoError(t, err)
+	require.Equal(t, "71.50", calcSubOverride.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "2.86", calcSubOverride.FeeAmountCNY.StringFixed(2))
+	require.Equal(t, "0.40040000", calcSubOverride.FeeBalanceAmount.StringFixed(8))
+	require.True(t, calcSubOverride.UsedOverrideRate)
+
+	// Case 3: Mixed balance ($10 / 71.50 CNY) + subscription (71.50 CNY / 71.50 CNY) with override=0
+	// must derive CNY->Balance strictly from the balance order (10 / 71.50), never mixing CNY Amount into USD.
+	mixed := []InvoiceEligibleOrder{
+		{
+			ID:        11,
+			OrderType: payment.OrderTypeBalance,
+			Amount:    decimal.RequireFromString("10.00"),
+			PayAmount: decimal.RequireFromString("71.50"),
+		},
+		{
+			ID:        12,
+			OrderType: payment.OrderTypeSubscription,
+			Amount:    decimal.RequireFromString("71.50"),
+			PayAmount: decimal.RequireFromString("71.50"),
+		},
+	}
+	calcMixed, err := ComputeInvoiceFee(mixed, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero)
+	require.NoError(t, err)
+	require.Equal(t, "143.00", calcMixed.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "5.72", calcMixed.FeeAmountCNY.StringFixed(2))
+	// 5.72 * 10 / 71.50 = 0.80000000 exact USD balance (not ~3.26 USD).
+	require.Equal(t, "0.80000000", calcMixed.FeeBalanceAmount.StringFixed(8))
+	require.False(t, calcMixed.UsedOverrideRate)
+}
+
 func TestInvoiceConfigEncryptionAndOriginBinding(t *testing.T) {
 	settingRepo := newMemInvoiceSettingRepo()
 	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))

@@ -822,3 +822,247 @@ func validWxpayProviderConfigWithJSAPIAppID(t *testing.T) map[string]string {
 	cfg["mpAppId"] = "wx-mp-app-test"
 	return cfg
 }
+
+func TestPaymentConfigService_MergeConfigCredentialOriginBinding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	svc := NewPaymentConfigService(client, nil, []byte("0123456789abcdef0123456789abcdef"))
+
+	t.Run("EasyPay changing apiBase origin with empty or omitted pkey returns 400", func(t *testing.T) {
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay Origin Test",
+			Config:         validEasyPayProviderConfig(t),
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		// Empty pkey with changed apiBase host -> rejected with 400.
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"pid":       "pid-test",
+				"pkey":      "",
+				"apiBase":   "https://evil.example.com",
+				"notifyUrl": "https://merchant.example.com/easypay/notify",
+				"returnUrl": "https://merchant.example.com/easypay/return",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "PROVIDER_CREDENTIALS_REQUIRED", infraerrors.Reason(err))
+
+		// Omitted pkey with changed apiBase port -> rejected with 400.
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://pay.example.com:8443",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+
+		// Same origin (default :443 / path suffix) with empty pkey -> preserves stored secret.
+		updated, err := svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://pay.example.com:443/epay/",
+				"pkey":    "",
+			},
+		})
+		require.NoError(t, err)
+		dec, err := svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "pkey-test", dec["pkey"])
+
+		// Changed apiBase origin WITH explicit new pkey -> succeeds and updates secret.
+		updated, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://pay2.example.com",
+				"pkey":    "pkey-new-secret",
+			},
+		})
+		require.NoError(t, err)
+		dec, err = svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "pkey-new-secret", dec["pkey"])
+		require.Equal(t, "https://pay2.example.com", dec["apiBase"])
+	})
+
+	t.Run("Airwallex switching sandbox to prod apiBase without new secrets returns 400", func(t *testing.T) {
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeAirwallex,
+			Name:           "Airwallex Origin Test",
+			Config:         validAirwallexProviderConfig(t),
+			SupportedTypes: []string{payment.TypeAirwallex},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		// Switching apiBase from sandbox to prod while leaving apiKey empty -> 400.
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase":       "https://api.airwallex.com/api/v1",
+				"apiKey":        "",
+				"webhookSecret": "new-prod-whsec",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "PROVIDER_CREDENTIALS_REQUIRED", infraerrors.Reason(err))
+
+		// Switching apiBase from sandbox to prod while omitting webhookSecret -> 400.
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://api.airwallex.com/api/v1",
+				"apiKey":  "new-prod-api-key",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+
+		// Providing both new secrets -> succeeds.
+		updated, err := svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase":       "https://api.airwallex.com/api/v1",
+				"apiKey":        "new-prod-api-key",
+				"webhookSecret": "new-prod-whsec",
+			},
+		})
+		require.NoError(t, err)
+		dec, err := svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "new-prod-api-key", dec["apiKey"])
+		require.Equal(t, "new-prod-whsec", dec["webhookSecret"])
+	})
+
+	t.Run("env switch without re-entering secrets returns 400", func(t *testing.T) {
+		cfg := validEasyPayProviderConfig(t)
+		cfg["sandbox"] = "true"
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay Env Switch Test",
+			Config:         cfg,
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"sandbox": "false",
+				"pkey":    "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+	})
+
+	t.Run("rejects duplicate case-insensitive config keys deterministically", func(t *testing.T) {
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay Duplicate Key Test",
+			Config:         validEasyPayProviderConfig(t),
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://pay.example.com",
+				"apibase": "https://evil.example.com",
+				"pkey":    "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "DUPLICATE_PROVIDER_CONFIG_KEY", infraerrors.Reason(err))
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"pkey": "new-secret",
+				"PKEY": "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "DUPLICATE_PROVIDER_CONFIG_KEY", infraerrors.Reason(err))
+	})
+
+	t.Run("case-insensitive alias updates canonical key in place without leaving alias behind", func(t *testing.T) {
+		cfg := validAirwallexProviderConfig(t)
+		cfg["customOpt"] = "before"
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeAirwallex,
+			Name:           "Airwallex Canonical Key Test",
+			Config:         cfg,
+			SupportedTypes: []string{payment.TypeAirwallex},
+			Enabled:        true,
+		})
+		require.NoError(t, err)
+
+		// Updating with uppercase ACCOUNTID and CUSTOMOPT must preserve canonical
+		// keys so exact-key provider lookups (e.g. airwallex.go config["accountId"])
+		// keep working and no alias key is stored.
+		updated, err := svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"ACCOUNTID": "acct-updated",
+				"CUSTOMOPT": "after",
+			},
+		})
+		require.NoError(t, err)
+		dec, err := svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "acct-updated", dec["accountId"])
+		_, hasUpperAccountID := dec["ACCOUNTID"]
+		require.False(t, hasUpperAccountID, "non-canonical alias ACCOUNTID must not remain in stored config")
+		require.Equal(t, "after", dec["customOpt"])
+		_, hasUpperCustomOpt := dec["CUSTOMOPT"]
+		require.False(t, hasUpperCustomOpt, "non-canonical alias CUSTOMOPT must not remain in stored config")
+
+		// Switching origin with upper-cased secret keys must also write under
+		// canonical camelCase keys so enabled provider validation succeeds.
+		updated, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"APIBASE":       "https://api.airwallex.com/api/v1",
+				"APIKEY":        "new-prod-api-key",
+				"WEBHOOKSECRET": "new-prod-whsec",
+			},
+		})
+		require.NoError(t, err)
+		dec, err = svc.decryptConfig(updated.Config)
+		require.NoError(t, err)
+		require.Equal(t, "https://api.airwallex.com/api/v1", dec["apiBase"])
+		require.Equal(t, "new-prod-api-key", dec["apiKey"])
+		require.Equal(t, "new-prod-whsec", dec["webhookSecret"])
+		_, hasUpperAPIBase := dec["APIBASE"]
+		_, hasUpperAPIKey := dec["APIKEY"]
+		_, hasUpperWebhookSecret := dec["WEBHOOKSECRET"]
+		require.False(t, hasUpperAPIBase)
+		require.False(t, hasUpperAPIKey)
+		require.False(t, hasUpperWebhookSecret)
+	})
+
+	t.Run("IPv6 literal host with port never collides with distinct IPv6 host", func(t *testing.T) {
+		cfg := validEasyPayProviderConfig(t)
+		cfg["apiBase"] = "https://[2606:4700::1111]:8443"
+		inst, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay IPv6 Origin Test",
+			Config:         cfg,
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        false,
+		})
+		require.NoError(t, err)
+
+		_, err = svc.UpdateProviderInstance(ctx, int64(inst.ID), UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://[2606:4700::1111:8443]",
+				"pkey":    "",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, 400, infraerrors.Code(err))
+		require.Equal(t, "PROVIDER_CREDENTIALS_REQUIRED", infraerrors.Reason(err))
+	})
+}

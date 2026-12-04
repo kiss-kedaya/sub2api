@@ -460,6 +460,46 @@ VALUES ($1, 'accrue', $2, $3, $4, NOW(), NOW())`, inviterID, accrueAmount, invit
 	return applied, nil
 }
 
+func sumUnsettledPersonalSettlementsEntTx(ctx context.Context, client *dbent.Client, userID int64) (decimal.Decimal, error) {
+	rows, err := client.QueryContext(ctx, `
+		SELECT COALESCE(SUM(
+			CASE
+				WHEN s.status IN (0, 1) AND s.expires_at > NOW() THEN s.hold_usd
+				WHEN s.status = 2 AND COALESCE(s.request_fingerprint, '') NOT LIKE 'pg-direct-hold:%' THEN s.amount_usd
+				WHEN s.status = 3 THEN s.amount_usd
+				ELSE 0
+			END
+		), 0)::text
+		FROM billing_balance_settlements AS s
+		WHERE s.user_id = $1
+		  AND s.team_id IS NULL
+		  AND s.status IN (0, 1, 2, 3)
+	`, userID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	var unsettledStr string
+	if rows.Next() {
+		if scanErr := rows.Scan(&unsettledStr); scanErr != nil {
+			_ = rows.Close()
+			return decimal.Zero, scanErr
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return decimal.Zero, rErr
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return decimal.Zero, closeErr
+	}
+	d, _ := decimal.NewFromString(strings.TrimSpace(unsettledStr))
+	d = d.Truncate(8)
+	if d.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return d, nil
+}
+
 // AccrueSubsiteSplitQuotaWithCap atomically accrues a subsite invite rebate
 // split between platform share (up to baseline rate) and subsite owner excess
 // share (funded from subsite_wallets.available_commission first, then owner
@@ -613,7 +653,12 @@ func (r *affiliateRepository) AccrueSubsiteSplitQuotaWithCap(ctx context.Context
 			ownerSpendable := decimal.Zero
 			if hasOwner {
 				_ = frozenRaw
-				ownerSpendable, _ = decimal.NewFromString(strings.TrimSpace(balRaw))
+				ownerBal, _ := decimal.NewFromString(strings.TrimSpace(balRaw))
+				unsettledPersonal, uErr := sumUnsettledPersonalSettlementsEntTx(txCtx, txClient, input.OwnerUserID)
+				if uErr != nil {
+					return fmt.Errorf("sum unsettled personal settlements for subsite owner: %w", uErr)
+				}
+				ownerSpendable = ownerBal.Sub(unsettledPersonal).Truncate(8)
 				if ownerSpendable.IsNegative() {
 					ownerSpendable = decimal.Zero
 				}

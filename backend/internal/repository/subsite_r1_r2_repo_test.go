@@ -109,6 +109,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_ExactSQL(t *testing.
 		mock.ExpectQuery(`SELECT balance::text, frozen_balance::text FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
 			WithArgs(int64(900)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("10.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 		// Excess = 9.0 -> commission takes 5.0, owner balance takes 4.0
 		mock.ExpectExec(`UPDATE subsite_wallets SET available_commission = \$1, total_withdrawn = \$2, updated_at = NOW\(\) WHERE subsite_id = \$3`).
 			WithArgs("0.00000000", "5.00000000", int64(10)).
@@ -162,6 +165,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_ExactSQL(t *testing.
 		mock.ExpectQuery(`SELECT balance::text, frozen_balance::text FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
 			WithArgs(int64(900)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("2.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 		// Available 1 + 2 = 3 < 9 excess -> insufficient! Audits and keeps only platform 3.0.
 		mock.ExpectExec(`(?s)INSERT INTO subsite_audit_logs`).
 			WithArgs(int64(10), int64(900), "order", "502", sqlmock.AnyArg()).
@@ -185,6 +191,56 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_ExactSQL(t *testing.
 			EffectiveRatePercent: 12,
 			BaselineRatePercent:  3,
 			SourceOrderID:        &oid2,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 3.0, res.TotalAccrued, 1e-9)
+		require.Zero(t, res.OwnerCommissionDeducted)
+		require.Zero(t, res.OwnerBalanceDeducted)
+		require.True(t, res.OwnerInsufficientFunds)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("unsettled_personal_settlements_blocks_owner_balance_overdraft", func(t *testing.T) {
+		repo, mock := newMockAffiliateRepo(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT user_id FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+		mock.ExpectExec(`INSERT INTO subsite_wallets \(subsite_id\) VALUES \(\$1\) ON CONFLICT \(subsite_id\) DO NOTHING`).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text FROM subsite_wallets WHERE subsite_id = \$1 FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"available_commission", "total_withdrawn", "debt_balance"}).AddRow("0.00000000", "0.00000000", "0.00000000"))
+		// PG balance is 100.00, but 100.00 is queued in unsettled billing_balance_settlements -> spendable = 0.
+		mock.ExpectQuery(`SELECT balance::text, frozen_balance::text FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
+			WithArgs(int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("100.00000000", "0.00000000"))
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+			WithArgs(int64(900)).
+			WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("100.00000000"))
+		mock.ExpectExec(`(?s)INSERT INTO subsite_audit_logs`).
+			WithArgs(int64(10), int64(900), "order", "503", sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(`UPDATE user_affiliates SET aff_quota = aff_quota \+ \$1, aff_history_quota = aff_history_quota \+ \$1`).
+			WithArgs("3.00000000", int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`(?s)INSERT INTO user_affiliate_ledger.*RETURNING id`).
+			WithArgs(int64(7), "3.00000000", int64(8), int64(503), "3.00000000", "0.00000000", int64(10), "0.00000000", "0.00000000").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(80)))
+		mock.ExpectCommit()
+
+		oid3 := int64(503)
+		res, err := repo.AccrueSubsiteSplitQuotaWithCap(ctx, service.AffiliateSubsiteSplitAccrualInput{
+			InviterID:            7,
+			InviteeUserID:        8,
+			SubsiteID:            10,
+			OwnerUserID:          900,
+			PlatformAmount:       decimal.NewFromInt(3),
+			OwnerExcessAmount:    decimal.NewFromInt(9),
+			EffectiveRatePercent: 12,
+			BaselineRatePercent:  3,
+			SourceOrderID:        &oid3,
 		})
 		require.NoError(t, err)
 		require.InDelta(t, 3.0, res.TotalAccrued, 1e-9)
@@ -340,6 +396,9 @@ func TestAffiliateRepository_AccrueSubsiteSplitQuotaWithCap_IgnoresFrozenBalance
 	mock.ExpectQuery(`SELECT balance::text, frozen_balance::text FROM users WHERE id = \$1 AND deleted_at IS NULL FOR UPDATE`).
 		WithArgs(int64(900)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow("5.00000000", "4.00000000"))
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s\s+WHERE s\.user_id = \$1\s+AND s\.team_id IS NULL`).
+		WithArgs(int64(900)).
+		WillReturnRows(sqlmock.NewRows([]string{"unsettled"}).AddRow("0.00000000"))
 	mock.ExpectExec(`UPDATE users SET balance = balance - \$1, updated_at = NOW\(\) WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1`).
 		WithArgs("4.50000000", int64(900)).
 		WillReturnResult(sqlmock.NewResult(0, 1))

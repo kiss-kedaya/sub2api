@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -155,12 +156,54 @@ var providerPendingOrderProtectedConfigFields = map[string]map[string]struct{}{
 	payment.TypeAirwallex: {"clientid": {}, "apikey": {}, "webhooksecret": {}, "apibase": {}, "accountid": {}, "currency": {}},
 }
 
+// providerCanonicalConfigKeys maps lowercase provider config field names to
+// their exact canonical casing read by internal/payment/provider constructors.
+var providerCanonicalConfigKeys = map[string]string{
+	"accountid":       "accountId",
+	"alipaypublickey": "alipayPublicKey",
+	"apibase":         "apiBase",
+	"apikey":          "apiKey",
+	"apiv3key":        "apiV3Key",
+	"appid":           "appId",
+	"certserial":      "certSerial",
+	"cid":             "cid",
+	"cidalipay":       "cidAlipay",
+	"cidwxpay":        "cidWxpay",
+	"clientid":        "clientId",
+	"countrycode":     "countryCode",
+	"currency":        "currency",
+	"custommethods":   "customMethods",
+	"descriptor":      "descriptor",
+	"env":             "env",
+	"environment":     "environment",
+	"h5appname":       "h5AppName",
+	"h5appurl":        "h5AppUrl",
+	"issandbox":       "isSandbox",
+	"mchid":           "mchId",
+	"mode":            "mode",
+	"mpappid":         "mpAppId",
+	"network":         "network",
+	"notifyurl":       "notifyUrl",
+	"paymentmode":     "paymentMode",
+	"pid":             "pid",
+	"pkey":            "pkey",
+	"privatekey":      "privateKey",
+	"publickey":       "publicKey",
+	"publickeyid":     "publicKeyId",
+	"publishablekey":  "publishableKey",
+	"returnurl":       "returnUrl",
+	"sandbox":         "sandbox",
+	"secretkey":       "secretKey",
+	"token":           "token",
+	"webhooksecret":   "webhookSecret",
+}
+
 func isSensitiveProviderConfigField(providerKey, fieldName string) bool {
 	fields, ok := providerSensitiveConfigFields[providerKey]
 	if !ok {
 		return false
 	}
-	_, found := fields[strings.ToLower(fieldName)]
+	_, found := fields[strings.ToLower(strings.TrimSpace(fieldName))]
 	return found
 }
 
@@ -178,8 +221,9 @@ func hasPendingOrderProtectedConfigChange(providerKey string, currentConfig, nex
 }
 
 func providerConfigFieldValue(config map[string]string, fieldName string) string {
+	target := strings.TrimSpace(fieldName)
 	for key, value := range config {
-		if strings.EqualFold(key, fieldName) {
+		if strings.EqualFold(strings.TrimSpace(key), target) {
 			return value
 		}
 	}
@@ -525,7 +569,103 @@ func (s *PaymentConfigService) GetUserRefundEligibleInstanceIDs(ctx context.Cont
 	return ids, nil
 }
 
+func normalizeProviderEndpointOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := parsed.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, true
+	}
+	return scheme + "://" + host, true
+}
+
+func providerConfigHasKey(cfg map[string]string, fieldName string) (string, bool) {
+	target := strings.TrimSpace(fieldName)
+	for k, v := range cfg {
+		if strings.EqualFold(strings.TrimSpace(k), target) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func resolveCanonicalProviderConfigKey(existing map[string]string, incomingKey string) string {
+	normalized := strings.ToLower(strings.TrimSpace(incomingKey))
+	if canonical, ok := providerCanonicalConfigKeys[normalized]; ok {
+		return canonical
+	}
+	var existingMatch string
+	for ek := range existing {
+		if strings.ToLower(strings.TrimSpace(ek)) != normalized {
+			continue
+		}
+		if existingMatch == "" || ek < existingMatch {
+			existingMatch = ek
+		}
+	}
+	if existingMatch != "" {
+		return existingMatch
+	}
+	return incomingKey
+}
+
+func providerConfigOriginOrEnvChanged(existing, newConfig map[string]string) bool {
+	if newAPIBase, ok := providerConfigHasKey(newConfig, "apiBase"); ok {
+		oldAPIBase := providerConfigFieldValue(existing, "apiBase")
+		oldOrigin, oldOK := normalizeProviderEndpointOrigin(oldAPIBase)
+		newOrigin, newOK := normalizeProviderEndpointOrigin(newAPIBase)
+		if !oldOK || !newOK {
+			if strings.TrimSpace(oldAPIBase) != strings.TrimSpace(newAPIBase) {
+				return true
+			}
+		} else if oldOrigin != newOrigin {
+			return true
+		}
+	}
+	for _, envField := range []string{"env", "environment", "sandbox", "isSandbox", "mode"} {
+		if newVal, ok := providerConfigHasKey(newConfig, envField); ok {
+			oldVal := providerConfigFieldValue(existing, envField)
+			if !strings.EqualFold(strings.TrimSpace(oldVal), strings.TrimSpace(newVal)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateNoDuplicateProviderConfigKeys(cfg map[string]string) error {
+	seen := make(map[string]string, len(cfg))
+	for k := range cfg {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if prev, exists := seen[lower]; exists {
+			return infraerrors.BadRequest(
+				"DUPLICATE_PROVIDER_CONFIG_KEY",
+				fmt.Sprintf("duplicate provider config key %q (conflicts with %q)", k, prev),
+			)
+		}
+		seen[lower] = k
+	}
+	return nil
+}
+
 func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newConfig map[string]string) (map[string]string, error) {
+	if err := validateNoDuplicateProviderConfigKeys(newConfig); err != nil {
+		return nil, err
+	}
 	inst, err := s.entClient.PaymentProviderInstance.Get(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("load existing provider: %w", err)
@@ -537,13 +677,44 @@ func (s *PaymentConfigService) mergeConfig(ctx context.Context, id int64, newCon
 	if existing == nil {
 		existing = map[string]string{}
 	}
+	originOrEnvChanged := providerConfigOriginOrEnvChanged(existing, newConfig)
+	if originOrEnvChanged {
+		// Credential-origin binding: never carry stored secrets across a changed
+		// apiBase origin or environment (e.g., EasyPay/Airwallex/EPUSDT).
+		for k, oldVal := range existing {
+			if !isSensitiveProviderConfigField(inst.ProviderKey, k) || strings.TrimSpace(oldVal) == "" {
+				continue
+			}
+			newVal, _ := providerConfigHasKey(newConfig, k)
+			if strings.TrimSpace(newVal) == "" {
+				return nil, infraerrors.BadRequest(
+					"PROVIDER_CREDENTIALS_REQUIRED",
+					"provider credentials must be re-entered when changing API base origin or environment",
+				)
+			}
+		}
+		for k := range existing {
+			if isSensitiveProviderConfigField(inst.ProviderKey, k) {
+				delete(existing, k)
+			}
+		}
+	}
 	for k, v := range newConfig {
 		// Preserve existing secrets when the client submits an empty value
-		// (admin UI omits the value to indicate "leave unchanged").
-		if v == "" && isSensitiveProviderConfigField(inst.ProviderKey, k) {
+		// (admin UI omits the value to indicate "leave unchanged"), as long
+		// as the outbound origin/environment did not change.
+		if v == "" && !originOrEnvChanged && isSensitiveProviderConfigField(inst.ProviderKey, k) {
 			continue
 		}
-		existing[k] = v
+		targetKey := resolveCanonicalProviderConfigKey(existing, k)
+		// Remove any non-canonical case aliases in existing so merged config
+		// never retains duplicate case-insensitive keys.
+		for ek := range existing {
+			if ek != targetKey && strings.EqualFold(strings.TrimSpace(ek), strings.TrimSpace(targetKey)) {
+				delete(existing, ek)
+			}
+		}
+		existing[targetKey] = v
 	}
 	return existing, nil
 }

@@ -1,7 +1,12 @@
 package scanner
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -196,4 +201,118 @@ func TestVerifyStoredDepositRPCFailureIsNotAChainVerdict(t *testing.T) {
 	if strings.Contains(rpc.SafeError(err), "127.0.0.1") {
 		t.Fatalf("sanitised error leaked the endpoint: %q", rpc.SafeError(err))
 	}
+}
+
+func newNativeStoredDepositPool(t *testing.T, chainID string, stored StoredDeposit, txFrom, txTo string, txValue *big.Int) *rpc.Pool {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode rpc: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "eth_chainId":
+			result = chainID
+		case "eth_getTransactionReceipt":
+			// Native ETH/BNB transfer has zero ERC-20 Transfer logs.
+			result = map[string]any{
+				"status":          "0x1",
+				"blockNumber":     fmt.Sprintf("0x%x", stored.BlockNumber),
+				"blockHash":       stored.BlockHash,
+				"transactionHash": strings.ToLower(stored.TxHash),
+				"logs":            []any{},
+			}
+		case "eth_getBlockByNumber":
+			result = map[string]any{
+				"number": fmt.Sprintf("0x%x", stored.BlockNumber),
+				"hash":   stored.BlockHash,
+			}
+		case "eth_getTransactionByHash":
+			result = map[string]any{
+				"hash":  strings.ToLower(stored.TxHash),
+				"from":  txFrom,
+				"to":    txTo,
+				"value": "0x" + txValue.Text(16),
+			}
+		default:
+			t.Errorf("unexpected RPC method %q", req.Method)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	t.Cleanup(server.Close)
+	pool, err := VerifiedChainPool(t.Context(), rpc.NewPoolWithHTTPClient(server.URL, server.Client()), stored.Chain)
+	if err != nil {
+		t.Fatalf("verify chain pool: %v", err)
+	}
+	return pool
+}
+
+func TestVerifyStoredDepositNativeETHAndBNB(t *testing.T) {
+	oneCoin := new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil)
+	baseStored := func(chain string) StoredDeposit {
+		return StoredDeposit{
+			Chain:       chain,
+			TxHash:      "0x" + strings.Repeat("ab", 32),
+			LogIndex:    2_000_000_000,
+			From:        "0x" + strings.Repeat("11", 20),
+			To:          "0x" + strings.Repeat("22", 20),
+			Token:       NativeToken,
+			Amount:      "1.000000000000000000",
+			BlockNumber: 12345,
+			BlockHash:   "0x" + strings.Repeat("cd", 32),
+		}
+	}
+
+	for _, tc := range []struct {
+		chain   string
+		chainID string
+	}{
+		{chain: "ethereum", chainID: "0x1"},
+		{chain: "bsc", chainID: "0x38"},
+	} {
+		t.Run("accepts valid native "+tc.chain+" deposit", func(t *testing.T) {
+			stored := baseStored(tc.chain)
+			pool := newNativeStoredDepositPool(t, tc.chainID, stored, stored.From, stored.To, oneCoin)
+
+			got, err := VerifyStoredDeposit(t.Context(), pool, stored, 18)
+			if err != nil {
+				t.Fatalf("native %s deposit rejected: %v", tc.chain, err)
+			}
+			if !got.Native || got.Token != NativeToken || got.Decimals != 18 || got.Amount.Cmp(oneCoin) != 0 {
+				t.Fatalf("unexpected verified transfer: %+v", got)
+			}
+		})
+	}
+
+	t.Run("rejects native deposit when chain value differs without reporting ErrTransferReincluded", func(t *testing.T) {
+		stored := baseStored("ethereum")
+		twoCoin := new(big.Int).Mul(big.NewInt(2), oneCoin)
+		pool := newNativeStoredDepositPool(t, "0x1", stored, stored.From, stored.To, twoCoin)
+
+		_, err := VerifyStoredDeposit(t.Context(), pool, stored, 18)
+		if !errors.Is(err, ErrTransferMismatch) {
+			t.Fatalf("got %v, want ErrTransferMismatch", err)
+		}
+		if errors.Is(err, ErrTransferReincluded) {
+			t.Fatalf("native transfer must not fall into ERC-20 relocation branch")
+		}
+	})
+
+	t.Run("rejects native deposit when recipient differs", func(t *testing.T) {
+		stored := baseStored("bsc")
+		wrongTo := "0x" + strings.Repeat("99", 20)
+		pool := newNativeStoredDepositPool(t, "0x38", stored, stored.From, wrongTo, oneCoin)
+
+		_, err := VerifyStoredDeposit(t.Context(), pool, stored, 18)
+		if !errors.Is(err, ErrTransferMismatch) {
+			t.Fatalf("got %v, want ErrTransferMismatch", err)
+		}
+	})
 }
