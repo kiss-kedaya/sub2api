@@ -18,6 +18,7 @@ import requestTiming from './requestTiming'
 import traffic from './traffic'
 import subsiteApply from './subsiteApply'
 import teams from './teams'
+import invoice from './invoice'
 
 export default {
   ...landing,
@@ -50,4 +51,5 @@ export default {
   traffic,
   subsiteApply,
   teams,
+  invoice,
 }

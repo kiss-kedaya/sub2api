@@ -1,0 +1,354 @@
+<template>
+  <SettingsSection
+    id="settings-invoice"
+    :title="t('admin.settings.invoice.title')"
+    :description="t('admin.settings.invoice.description')"
+  >
+    <template #actions>
+      <UButton
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-activity"
+        :loading="checkingStatus"
+        :disabled="checkingStatus || disabled"
+        @click="checkUpstreamStatus"
+      >
+        {{ t('admin.settings.invoice.checkConnection') }}
+      </UButton>
+    </template>
+
+    <SettingPanel>
+      <SettingGroup>
+        <SettingRow
+          :label="t('admin.settings.invoice.enabled')"
+          :description="t('admin.settings.invoice.enabledHint')"
+          :on="modelValue.invoice_enabled"
+        >
+          <template #control>
+            <Toggle
+              :model-value="modelValue.invoice_enabled"
+              @update:model-value="updateField('invoice_enabled', $event)"
+            />
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('admin.settings.invoice.apiBaseUrl')"
+          :description="t('admin.settings.invoice.apiBaseUrlHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="modelValue.invoice_api_base_url ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet')"
+        >
+          <template #fields>
+            <UInput
+              :model-value="modelValue.invoice_api_base_url"
+              class="w-full font-mono text-sm"
+              placeholder="https://invoice.example.com"
+              @update:model-value="updateField('invoice_api_base_url', String($event))"
+            />
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('admin.settings.invoice.apiKey')"
+          :description="t('admin.settings.invoice.apiKeyHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="apiKeyConfigured ? t('common.settingsSummary.configured') : t('common.settingsSummary.notSet')"
+        >
+          <template #fields>
+            <div class="flex flex-wrap items-center gap-2">
+              <UInput
+                :model-value="modelValue.invoice_api_key"
+                type="password"
+                autocomplete="new-password"
+                class="min-w-0 flex-1 font-mono text-sm"
+                :placeholder="apiKeyConfigured ? t('admin.settings.invoice.apiKeyConfiguredPlaceholder') : t('admin.settings.invoice.apiKeyPlaceholder')"
+                @update:model-value="updateField('invoice_api_key', String($event))"
+              />
+              <UBadge v-if="apiKeyConfigured" color="success" variant="subtle" size="sm">
+                {{ t('common.settingsSummary.configured') }}
+              </UBadge>
+            </div>
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('admin.settings.invoice.surchargePercent')"
+          :description="t('admin.settings.invoice.surchargePercentHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="`+${modelValue.invoice_fee_surcharge_percent}%`"
+        >
+          <template #fields>
+            <UInput
+              :model-value="modelValue.invoice_fee_surcharge_percent"
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              class="w-full sm:w-44"
+              @update:model-value="updateField('invoice_fee_surcharge_percent', Number($event))"
+            />
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('admin.settings.invoice.cnyToBalanceRate')"
+          :description="t('admin.settings.invoice.cnyToBalanceRateHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="Number(modelValue.invoice_cny_to_balance_rate) > 0 ? `1 CNY = $${modelValue.invoice_cny_to_balance_rate}` : t('admin.settings.invoice.autoOrderRatio')"
+        >
+          <template #fields>
+            <UInput
+              :model-value="modelValue.invoice_cny_to_balance_rate"
+              type="number"
+              min="0"
+              step="0.0001"
+              class="w-full sm:w-44"
+              @update:model-value="updateField('invoice_cny_to_balance_rate', Number($event))"
+            />
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('admin.settings.invoice.defaultItem')"
+          :description="t('admin.settings.invoice.defaultItemHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="modelValue.invoice_default_item || '技术服务费'"
+        >
+          <template #fields>
+            <UInput
+              :model-value="modelValue.invoice_default_item"
+              class="w-full sm:w-72"
+              :maxlength="200"
+              placeholder="技术服务费"
+              @update:model-value="updateField('invoice_default_item', String($event))"
+            />
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('admin.settings.invoice.minAmountCny')"
+          :description="t('admin.settings.invoice.minAmountCnyHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="`¥${Number(modelValue.invoice_min_amount_cny || 0.01).toFixed(2)}`"
+        >
+          <template #fields>
+            <UInput
+              :model-value="modelValue.invoice_min_amount_cny"
+              type="number"
+              min="0.01"
+              step="0.01"
+              class="w-full sm:w-44"
+              @update:model-value="updateField('invoice_min_amount_cny', Number($event))"
+            />
+          </template>
+        </SettingRow>
+
+        <!-- Upstream Health & Webhook Registration Card -->
+        <div class="border-t border-default pt-4">
+          <div class="rounded-xl border border-default bg-elevated/50 p-4 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <UIcon name="i-lucide-webhook" class="size-4 text-primary" />
+                <span class="text-sm font-semibold text-highlighted">{{ t('admin.settings.invoice.webhookTitle') }}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <UBadge v-if="webhookSecretConfigured" color="success" variant="subtle" size="sm" class="rounded-full px-2.5 dark:text-emerald-300">
+                  {{ t('admin.settings.invoice.webhookSecretReady') }}
+                </UBadge>
+                <UBadge v-else color="neutral" variant="subtle" size="sm" class="rounded-full px-2.5">
+                  {{ t('admin.settings.invoice.webhookSecretNotSet') }}
+                </UBadge>
+              </div>
+            </div>
+
+            <div class="flex flex-col gap-2.5">
+              <UInput
+                v-model="webhookURLInput"
+                class="w-full font-mono text-xs"
+                :ui="{ base: 'h-10 rounded-xl' }"
+                :placeholder="defaultCallbackURL"
+              />
+              <div class="flex flex-wrap items-center gap-2">
+                <UButton
+                  color="primary"
+                  variant="soft"
+                  size="sm"
+                  icon="i-lucide-refresh-cw"
+                  class="rounded-xl dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
+                  :loading="syncingWebhook"
+                  :disabled="syncingWebhook || !apiKeyConfigured"
+                  @click="handleSyncWebhook"
+                >
+                  {{ t('admin.settings.invoice.syncWebhookBtn') }}
+                </UButton>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  icon="i-lucide-send"
+                  class="rounded-xl"
+                  :loading="testingWebhook"
+                  :disabled="testingWebhook || !webhookSecretConfigured"
+                  @click="handleTestWebhook"
+                >
+                  {{ t('admin.settings.invoice.testWebhookBtn') }}
+                </UButton>
+              </div>
+            </div>
+            <p class="text-xs text-muted">{{ t('admin.settings.invoice.webhookHint') }}</p>
+
+            <!-- Live Upstream Status Result -->
+            <div v-if="upstreamStatus" class="rounded-lg border border-default bg-default px-3.5 py-2.5 text-xs">
+              <div v-if="upstreamStatus.connected" class="flex flex-wrap items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-400">
+                  <UIcon name="i-lucide-circle-check" class="size-4" />
+                  {{ t('admin.settings.invoice.connectedLabel') }}
+                </span>
+                <span class="tabular-nums text-highlighted">
+                  {{ t('admin.settings.invoice.upstreamBalance') }}:
+                  <strong>¥{{ upstreamStatus.balance || '0.00' }}</strong>
+                </span>
+                <span v-if="upstreamStatus.processing_days" class="text-muted">
+                  {{ upstreamStatus.processing_days }}
+                </span>
+              </div>
+              <div v-else class="text-error">
+                {{ upstreamStatus.error_message || t('admin.settings.invoice.disconnectedLabel') }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </SettingGroup>
+    </SettingPanel>
+  </SettingsSection>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useAppStore } from '@/stores'
+import { adminInvoicesAPI } from '@/api/admin/invoices'
+import { extractI18nErrorMessage } from '@/utils/apiError'
+import type { InvoiceUpstreamStatusResponse } from '@/types/invoice'
+import SettingsSection from '@/views/admin/settings/SettingsSection.vue'
+import SettingPanel from '@/components/common/SettingPanel.vue'
+import SettingGroup from '@/components/common/SettingGroup.vue'
+import SettingRow from '@/components/common/SettingRow.vue'
+import Toggle from '@/components/common/Toggle.vue'
+
+export interface InvoiceSettingsFormModel {
+  invoice_enabled: boolean
+  invoice_api_base_url: string
+  invoice_api_key: string
+  invoice_fee_surcharge_percent: number
+  invoice_cny_to_balance_rate: number
+  invoice_default_item: string
+  invoice_min_amount_cny: number
+}
+
+const props = defineProps<{
+  modelValue: InvoiceSettingsFormModel
+  apiKeyConfigured: boolean
+  webhookSecretConfigured: boolean
+  webhookUrl: string
+  frontendUrl?: string
+  disabled?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: InvoiceSettingsFormModel): void
+  (e: 'webhook-synced', url: string): void
+}>()
+
+const { t } = useI18n()
+const appStore = useAppStore()
+
+const checkingStatus = ref(false)
+const syncingWebhook = ref(false)
+const testingWebhook = ref(false)
+const upstreamStatus = ref<InvoiceUpstreamStatusResponse | null>(null)
+
+const defaultCallbackURL = computed(() => {
+  const origin = (props.frontendUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
+  return origin ? `${origin}/api/v1/payment/webhook/invoice` : 'https://your-domain.example.com/api/v1/payment/webhook/invoice'
+})
+
+const webhookURLInput = ref(props.webhookUrl || defaultCallbackURL.value)
+
+watch(
+  () => props.webhookUrl,
+  (val) => {
+    if (val) {
+      webhookURLInput.value = val
+    } else if (!webhookURLInput.value) {
+      webhookURLInput.value = defaultCallbackURL.value
+    }
+  },
+  { immediate: true },
+)
+
+function updateField<K extends keyof InvoiceSettingsFormModel>(key: K, value: InvoiceSettingsFormModel[K]) {
+  emit('update:modelValue', {
+    ...props.modelValue,
+    [key]: value,
+  })
+}
+
+async function checkUpstreamStatus() {
+  checkingStatus.value = true
+  try {
+    const res = await adminInvoicesAPI.getUpstreamStatus()
+    upstreamStatus.value = res.data
+    if (res.data.connected) {
+      appStore.showSuccess(t('admin.settings.invoice.connectionSuccess'))
+    } else if (!res.data.configured) {
+      appStore.showError(t('admin.settings.invoice.notConfigured'))
+    } else {
+      appStore.showError(res.data.error_message || t('admin.settings.invoice.disconnectedLabel'))
+    }
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    checkingStatus.value = false
+  }
+}
+
+async function handleSyncWebhook() {
+  const url = webhookURLInput.value.trim() || defaultCallbackURL.value
+  syncingWebhook.value = true
+  try {
+    const res = await adminInvoicesAPI.syncWebhook({ url, enabled: true })
+    webhookURLInput.value = res.data.url || url
+    emit('webhook-synced', webhookURLInput.value)
+    appStore.showSuccess(t('admin.settings.invoice.webhookSyncSuccess'))
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    syncingWebhook.value = false
+  }
+}
+
+async function handleTestWebhook() {
+  testingWebhook.value = true
+  try {
+    await adminInvoicesAPI.testWebhook()
+    appStore.showSuccess(t('admin.settings.invoice.webhookTestQueued'))
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    testingWebhook.value = false
+  }
+}
+</script>

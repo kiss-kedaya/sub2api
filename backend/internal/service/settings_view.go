@@ -385,6 +385,7 @@ type PublicSettings struct {
 	WeChatOAuthMobileEnabled bool
 	BackendModeEnabled       bool
 	PaymentEnabled           bool
+	InvoiceEnabled           bool
 	// CryptoEnabled reflects the built-in crypto deposit channel's own
 	// enabled flag (crypto.config JSON). The user sidebar hides /deposit
 	// while it is off; the default config ships disabled.

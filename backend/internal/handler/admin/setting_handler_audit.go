@@ -30,6 +30,48 @@ func (h *SettingHandler) auditSettingsUpdate(c *gin.Context, before *service.Sys
 	)
 }
 
+func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, after *service.InvoiceConfig, req UpdateSettingsRequest) {
+	if before == nil || after == nil {
+		return
+	}
+	changed := make([]string, 0, 8)
+	if before.Enabled != after.Enabled {
+		changed = append(changed, "invoice_enabled")
+	}
+	if before.APIBaseURL != after.APIBaseURL {
+		changed = append(changed, "invoice_api_base_url")
+	}
+	if (req.InvoiceAPIKey != nil && *req.InvoiceAPIKey != "") || (req.InvoiceClearAPIKey != nil && *req.InvoiceClearAPIKey) || before.APIKeyConfigured != after.APIKeyConfigured {
+		changed = append(changed, "invoice_api_key")
+	}
+	if before.FeeSurchargePercent != after.FeeSurchargePercent {
+		changed = append(changed, "invoice_fee_surcharge_percent")
+	}
+	if before.CNYToBalanceRate != after.CNYToBalanceRate {
+		changed = append(changed, "invoice_cny_to_balance_rate")
+	}
+	if before.DefaultItem != after.DefaultItem {
+		changed = append(changed, "invoice_default_item")
+	}
+	if before.MinAmountCNY != after.MinAmountCNY {
+		changed = append(changed, "invoice_min_amount_cny")
+	}
+	if (req.InvoiceWebhookSecret != nil && *req.InvoiceWebhookSecret != "") || before.WebhookSecretConfigured != after.WebhookSecretConfigured {
+		changed = append(changed, "invoice_webhook_secret")
+	}
+	if len(changed) == 0 {
+		return
+	}
+	subject, _ := middleware.GetAuthSubjectFromContext(c)
+	role, _ := middleware.GetUserRoleFromContext(c)
+	slog.Info("invoice settings updated",
+		"audit", true,
+		"user_id", subject.UserID,
+		"role", role,
+		"changed", changed,
+	)
+}
+
 func diffSettings(before *service.SystemSettings, after *service.SystemSettings, beforeAuthSourceDefaults *service.AuthSourceDefaultSettings, afterAuthSourceDefaults *service.AuthSourceDefaultSettings, req UpdateSettingsRequest) []string {
 	changed := make([]string, 0, 20)
 	if before.RegistrationEnabled != after.RegistrationEnabled {

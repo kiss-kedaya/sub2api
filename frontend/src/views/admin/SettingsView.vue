@@ -6752,6 +6752,17 @@
             @toggle-type="handleToggleType"
             @reorder="handleReorderProviders"
           />
+
+          <!-- Invoice Integration Settings -->
+          <InvoiceSettingsSection
+            v-model="invoiceFormModel"
+            :api-key-configured="Boolean(form.invoice_api_key_configured)"
+            :webhook-secret-configured="Boolean(form.invoice_webhook_secret_configured)"
+            :webhook-url="String(form.invoice_webhook_url || '')"
+            :frontend-url="form.frontend_url"
+            :disabled="loadFailed"
+            @webhook-synced="handleInvoiceWebhookSynced"
+          />
         </div>
 
         <div v-show="activeTab === 'email'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
@@ -7198,6 +7209,7 @@ import Select from "@/components/common/Select.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
+import InvoiceSettingsSection, { type InvoiceSettingsFormModel } from "@/components/admin/settings/InvoiceSettingsSection.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
@@ -8032,6 +8044,16 @@ type SettingsForm = Omit<
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
   payment_recharge_center_enabled: boolean;
+  invoice_enabled: boolean;
+  invoice_api_base_url: string;
+  invoice_api_key: string;
+  invoice_api_key_configured: boolean;
+  invoice_fee_surcharge_percent: number;
+  invoice_cny_to_balance_rate: number;
+  invoice_default_item: string;
+  invoice_min_amount_cny: number;
+  invoice_webhook_url: string;
+  invoice_webhook_secret_configured: boolean;
   smtp_password: string;
   turnstile_secret_key: string;
   tencent_captcha_app_secret_key: string;
@@ -8150,6 +8172,16 @@ const form = reactive<SettingsForm>({
   payment_cancel_rate_limit_window_mode: "rolling",
   payment_alipay_force_qrcode: false,
   payment_alipay_mobile_precreate_deep_link: false,
+  invoice_enabled: false,
+  invoice_api_base_url: "",
+  invoice_api_key: "",
+  invoice_api_key_configured: false,
+  invoice_fee_surcharge_percent: 1,
+  invoice_cny_to_balance_rate: 0,
+  invoice_default_item: "技术服务费",
+  invoice_min_amount_cny: 0.01,
+  invoice_webhook_url: "",
+  invoice_webhook_secret_configured: false,
   table_default_page_size: tablePageSizeDefault,
   table_page_size_options: [10, 20, 50, 100],
   custom_menu_items: [] as Array<{
@@ -9578,6 +9610,7 @@ async function loadSettings() {
       form.wechat_connect_mode,
     );
     form.oidc_connect_client_secret = "";
+    form.invoice_api_key = "";
 
     // Load OpenAI fast/flex policy rules from bulk settings.
     // 仅当 payload 真的包含该字段时填充并标记为已加载；否则保持表单空值，
@@ -9962,6 +9995,21 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       payment_alipay_force_qrcode: form.payment_alipay_force_qrcode,
       payment_alipay_mobile_precreate_deep_link:
         form.payment_alipay_mobile_precreate_deep_link,
+      // Invoice integration configuration
+      invoice_enabled: form.invoice_enabled,
+      invoice_api_base_url: form.invoice_api_base_url.trim(),
+      ...(form.invoice_api_key.trim()
+        ? { invoice_api_key: form.invoice_api_key.trim() }
+        : {}),
+      invoice_fee_surcharge_percent:
+        Number(form.invoice_fee_surcharge_percent) || 0,
+      invoice_cny_to_balance_rate:
+        Number(form.invoice_cny_to_balance_rate) || 0,
+      invoice_default_item: form.invoice_default_item.trim() || "技术服务费",
+      invoice_min_amount_cny: Math.max(
+        0.01,
+        Number(form.invoice_min_amount_cny) || 0.01,
+      ),
       openai_low_upstream_rate_priority_enabled:
         form.openai_low_upstream_rate_priority_enabled,
       openai_oauth_scheduling_rate_multiplier:
@@ -10290,6 +10338,7 @@ async function saveSettings() {
       form.wechat_connect_mode,
     );
     form.oidc_connect_client_secret = "";
+    form.invoice_api_key = "";
     // Refresh OpenAI fast/flex policy from server response
     if (
       updated.openai_fast_policy_settings &&
@@ -11002,6 +11051,32 @@ const allPaymentTypes = computed(() => [
 
 function isPaymentTypeEnabled(type: string): boolean {
   return form.payment_enabled_types.includes(type);
+}
+
+const invoiceFormModel = computed<InvoiceSettingsFormModel>({
+  get: () => ({
+    invoice_enabled: Boolean(form.invoice_enabled),
+    invoice_api_base_url: String(form.invoice_api_base_url || ""),
+    invoice_api_key: String(form.invoice_api_key || ""),
+    invoice_fee_surcharge_percent: Number(form.invoice_fee_surcharge_percent ?? 1),
+    invoice_cny_to_balance_rate: Number(form.invoice_cny_to_balance_rate ?? 0),
+    invoice_default_item: String(form.invoice_default_item || "技术服务费"),
+    invoice_min_amount_cny: Number(form.invoice_min_amount_cny ?? 0.01),
+  }),
+  set: (next) => {
+    form.invoice_enabled = next.invoice_enabled;
+    form.invoice_api_base_url = next.invoice_api_base_url;
+    form.invoice_api_key = next.invoice_api_key;
+    form.invoice_fee_surcharge_percent = next.invoice_fee_surcharge_percent;
+    form.invoice_cny_to_balance_rate = next.invoice_cny_to_balance_rate;
+    form.invoice_default_item = next.invoice_default_item;
+    form.invoice_min_amount_cny = next.invoice_min_amount_cny;
+  },
+});
+
+function handleInvoiceWebhookSynced(url: string) {
+  form.invoice_webhook_url = url;
+  form.invoice_webhook_secret_configured = true;
 }
 
 const hasAnyPaymentTypeEnabled = computed(

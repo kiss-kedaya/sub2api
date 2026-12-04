@@ -58,6 +58,7 @@ type SettingHandler struct {
 	opsService               *service.OpsService
 	paymentConfigService     *service.PaymentConfigService
 	paymentService           *service.PaymentService
+	invoiceService           *service.InvoiceService
 	userAttributeService     *service.UserAttributeService
 	notificationEmailService *service.NotificationEmailService
 	totpService              *service.TotpService
@@ -81,6 +82,11 @@ func NewSettingHandler(settingService *service.SettingService, emailService *ser
 // the constructor signature used by existing unit tests.
 func (h *SettingHandler) SetNotificationEmailService(notificationEmailService *service.NotificationEmailService) {
 	h.notificationEmailService = notificationEmailService
+}
+
+// SetInvoiceService attaches the invoice service without changing the constructor signature.
+func (h *SettingHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+	h.invoiceService = invoiceService
 }
 
 // SetAliyunCaptchaService attaches the Aliyun captcha credential validator without
@@ -135,6 +141,22 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	}
 	if paymentCfg == nil {
 		paymentCfg = &service.PaymentConfig{}
+	}
+	var invoiceCfg *service.InvoiceConfig
+	if h.invoiceService != nil {
+		var invErr error
+		invoiceCfg, invErr = h.invoiceService.GetConfig(c.Request.Context())
+		if invErr != nil {
+			response.ErrorFrom(c, invErr)
+			return
+		}
+	}
+	if invoiceCfg == nil {
+		invoiceCfg = &service.InvoiceConfig{
+			FeeSurchargePercent: service.DefaultInvoiceFeeSurchargePercent,
+			DefaultItem:         service.DefaultInvoiceItem,
+			MinAmountCNY:        service.DefaultInvoiceMinAmountCNY,
+		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
@@ -390,6 +412,15 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PaymentCancelRateLimitMode:                             paymentCfg.CancelRateLimitMode,
 		PaymentAlipayForceQRCode:                               paymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   paymentCfg.AlipayMobilePrecreateDeepLink,
+		InvoiceEnabled:                                         invoiceCfg.Enabled,
+		InvoiceAPIBaseURL:                                      invoiceCfg.APIBaseURL,
+		InvoiceAPIKeyConfigured:                                invoiceCfg.APIKeyConfigured,
+		InvoiceFeeSurchargePercent:                             invoiceCfg.FeeSurchargePercent,
+		InvoiceCNYToBalanceRate:                                invoiceCfg.CNYToBalanceRate,
+		InvoiceDefaultItem:                                     invoiceCfg.DefaultItem,
+		InvoiceMinAmountCNY:                                    invoiceCfg.MinAmountCNY,
+		InvoiceWebhookURL:                                      invoiceCfg.WebhookURL,
+		InvoiceWebhookSecretConfigured:                         invoiceCfg.WebhookSecretConfigured,
 
 		ChannelMonitorEnabled:                settings.ChannelMonitorEnabled,
 		ChannelMonitorMode:                   settings.ChannelMonitorMode,

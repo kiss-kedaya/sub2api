@@ -222,7 +222,130 @@ export function createMockApi(now = new Date()) {
     ops_query_mode_default: 'auto', custom_menu_items: [],
     payment_recharge_center_enabled: data.checkoutInfo.recharge_center_enabled === true,
     payment_enabled_types: data.paymentConfig.enabled_payment_types,
+    ...demoInvoiceConfig,
   })
+  const demoInvoiceConfig = {
+    invoice_enabled: true,
+    invoice_api_base_url: 'https://invoice.example.com',
+    invoice_api_key_configured: true,
+    invoice_fee_surcharge_percent: 1,
+    invoice_cny_to_balance_rate: 0,
+    invoice_default_item: '技术服务费',
+    invoice_min_amount_cny: 0.01,
+    invoice_webhook_url: 'https://preview.example.com/api/v1/payment/webhook/invoice',
+    invoice_webhook_secret_configured: true,
+  }
+  const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
+  const demoInvoiceTaxRates: Record<string, string[]> = {
+    default_normal: ['EXEMPT', '6%', '13%'],
+    default_special: ['6%', '13%'],
+    tech_normal: ['EXEMPT'],
+    tech_special: ['6%', '13%'],
+  }
+  let nextDemoInvoiceId = 7103
+  const demoInvoices: Array<Record<string, unknown>> = [
+    {
+      id: 7102,
+      invoice_no: 'INV202612040002DEMO',
+      user_id: data.user.id,
+      user_email: data.user.email,
+      status: 'PENDING_REVIEW',
+      upstream_invoice_id: '',
+      upstream_status: '',
+      red_flush_status: 'NONE',
+      downloadable: false,
+      upstream_refunded: false,
+      order_count: 1,
+      invoice_amount_cny: 128.0,
+      credited_amount_total: 128.0,
+      upstream_fee_rate: 3,
+      surcharge_fee_rate: 1,
+      user_fee_rate: 4,
+      cny_to_balance_rate: 1,
+      fee_amount_cny: 5.12,
+      fee_balance_amount: 5.12,
+      upstream_charge_cny: 0,
+      fee_deducted: true,
+      fee_refunded: false,
+      buyer_name: '示例智能科技有限公司',
+      buyer_tax_id: '91310000MA00000001',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+      created_at: new Date(now.getTime() - 2 * 3600_000).toISOString(),
+      updated_at: new Date(now.getTime() - 2 * 3600_000).toISOString(),
+      orders: [
+        { id: 1, invoice_request_id: 7102, payment_order_id: 50998, user_id: data.user.id, order_out_trade_no: 'LOCAL-DEMO-20260910-098', order_type: 'balance', order_pay_amount_cny: 128, order_credited_amount: 128, active: true, created_at: new Date(now.getTime() - 2 * 3600_000).toISOString() },
+      ],
+    },
+    {
+      id: 7101,
+      invoice_no: 'INV202612010001DEMO',
+      user_id: data.user.id,
+      user_email: data.user.email,
+      status: 'COMPLETED',
+      upstream_invoice_id: 'inv_demo_completed',
+      upstream_status: 'COMPLETED',
+      red_flush_status: 'NONE',
+      downloadable: true,
+      upstream_refunded: false,
+      order_count: 2,
+      invoice_amount_cny: 500.0,
+      credited_amount_total: 500.0,
+      upstream_fee_rate: 6,
+      surcharge_fee_rate: 1,
+      user_fee_rate: 7,
+      cny_to_balance_rate: 1,
+      fee_amount_cny: 35.0,
+      fee_balance_amount: 35.0,
+      upstream_charge_cny: 30.0,
+      fee_deducted: true,
+      fee_refunded: false,
+      buyer_name: '星河云计算有限公司',
+      buyer_tax_id: '91440300MA00000088',
+      category: 'special',
+      seller: 'default',
+      tax_rate: '6%',
+      item_name: '技术服务费',
+      created_at: new Date(now.getTime() - 4 * 86400_000).toISOString(),
+      updated_at: new Date(now.getTime() - 3 * 86400_000).toISOString(),
+      orders: [
+        { id: 2, invoice_request_id: 7101, payment_order_id: 50991, user_id: data.user.id, order_out_trade_no: 'LOCAL-DEMO-20260901-091', order_type: 'balance', order_pay_amount_cny: 200, order_credited_amount: 200, active: true, created_at: new Date(now.getTime() - 4 * 86400_000).toISOString() },
+        { id: 3, invoice_request_id: 7101, payment_order_id: 50992, user_id: data.user.id, order_out_trade_no: 'LOCAL-DEMO-20260902-092', order_type: 'balance', order_pay_amount_cny: 300, order_credited_amount: 300, active: true, created_at: new Date(now.getTime() - 4 * 86400_000).toISOString() },
+      ],
+    },
+  ]
+  const computeDemoInvoicePreview = (orderIds: number[], taxRate: string) => {
+    const matched = data.paymentOrders.filter(o => orderIds.includes(o.id) && o.user_id === data.user.id)
+    const invoiceAmountCNY = Number(matched.reduce((s, o) => s + o.pay_amount, 0).toFixed(2))
+    const creditedTotal = Number(matched.reduce((s, o) => s + o.amount, 0).toFixed(8))
+    const upRate = demoInvoiceRates[taxRate] ?? 3
+    const surRate = demoInvoiceConfig.invoice_fee_surcharge_percent
+    const userRate = upRate + surRate
+    const feeCNY = Number(((invoiceAmountCNY * userRate) / 100).toFixed(2))
+    const usedOverride = demoInvoiceConfig.invoice_cny_to_balance_rate > 0
+    const convRate = usedOverride ? demoInvoiceConfig.invoice_cny_to_balance_rate : (invoiceAmountCNY > 0 ? creditedTotal / invoiceAmountCNY : 1)
+    const feeBal = Number((usedOverride ? feeCNY * convRate : (invoiceAmountCNY > 0 ? (feeCNY * creditedTotal) / invoiceAmountCNY : 0)).toFixed(4))
+    const avail = Number(data.user.balance.toFixed(4))
+    return {
+      order_count: matched.length,
+      invoice_amount_cny: invoiceAmountCNY,
+      credited_amount_total: creditedTotal,
+      upstream_fee_rate: upRate,
+      surcharge_fee_rate: surRate,
+      user_fee_rate: userRate,
+      cny_to_balance_rate: Number(convRate.toFixed(6)),
+      used_override_rate: usedOverride,
+      fee_amount_cny: feeCNY,
+      fee_balance_amount: feeBal,
+      user_balance: avail,
+      unsettled_balance: 0,
+      available_balance: avail,
+      remaining_balance: Number((avail - feeBal).toFixed(4)),
+      sufficient_balance: avail >= feeBal,
+    }
+  }
   const scheduledPlanOverrides = new Map<number, Record<string, unknown>>()
   let nextScheduledPlanID = 99
   let nextId = data.keys.length + 1
@@ -1234,6 +1357,35 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/admin/payment/plans') return data.paymentPlans
         if (path === '/api/v1/admin/payment/providers') return []
+        if (path === '/api/v1/admin/payment/invoices') {
+          const st = (query.get('status') || '').toUpperCase()
+          const q = (query.get('search') || '').trim().toLowerCase()
+          const filtered = demoInvoices.filter(item => {
+            if (st && st !== 'PROCESSING' && String(item.status) !== st) return false
+            if (st === 'PROCESSING' && !['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status))) return false
+            if (q && !`${item.invoice_no} ${item.buyer_name} ${item.user_email}`.toLowerCase().includes(q)) return false
+            return true
+          })
+          return page(copy(filtered), query)
+        }
+        if (path === '/api/v1/admin/payment/invoices/upstream/status') {
+          return {
+            configured: true,
+            connected: true,
+            balance: '1280.50',
+            currency: 'CNY',
+            processing_days: '2-3 个工作日',
+            rates: demoInvoiceRates,
+            webhook_url: demoInvoiceConfig.invoice_webhook_url,
+            webhook_enabled: true,
+          }
+        }
+        const adminInvDetail = path.match(/^\/api\/v1\/admin\/payment\/invoices\/(\d+)$/)
+        if (adminInvDetail) {
+          const found = demoInvoices.find(i => Number(i.id) === Number(adminInvDetail[1]))
+          if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
+          return copy(found)
+        }
         if (path === '/api/v1/admin/plugins') {
           const plugins: PluginInstallation[] = [
             {
@@ -2514,6 +2666,37 @@ export function createMockApi(now = new Date()) {
           return page(orders, query)
         }
         if (path === '/api/v1/payment/orders/refund-eligible-providers') return { provider_instance_ids: ['local-demo-alipay', 'local-demo-wxpay'] }
+        if (path === '/api/v1/payment/invoices/options') {
+          const userRates: Record<string, number> = {}
+          for (const [k, v] of Object.entries(demoInvoiceRates)) {
+            userRates[k] = v + demoInvoiceConfig.invoice_fee_surcharge_percent
+          }
+          return {
+            enabled: demoInvoiceConfig.invoice_enabled,
+            upstream_rates: demoInvoiceRates,
+            user_rates: userRates,
+            tax_rates: demoInvoiceTaxRates,
+            surcharge_percent: demoInvoiceConfig.invoice_fee_surcharge_percent,
+            cny_to_balance_rate: demoInvoiceConfig.invoice_cny_to_balance_rate,
+            default_item: demoInvoiceConfig.invoice_default_item,
+            min_amount_cny: demoInvoiceConfig.invoice_min_amount_cny,
+            processing_days: '2–3 个工作日',
+            available_balance: data.user.balance,
+            user_balance: data.user.balance,
+            unsettled_balance: 0,
+          }
+        }
+        if (path === '/api/v1/payment/invoices') {
+          const st = (query.get('status') || '').toUpperCase()
+          const mine = demoInvoices.filter(item => Number(item.user_id) === data.user.id && (!st || (st === 'PROCESSING' ? ['SUBMITTING', 'QUEUED', 'UNKNOWN', 'PENDING'].includes(String(item.status)) : String(item.status) === st)))
+          return page(copy(mine), query)
+        }
+        const myInvDetail = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)$/)
+        if (myInvDetail) {
+          const found = demoInvoices.find(i => Number(i.id) === Number(myInvDetail[1]) && Number(i.user_id) === data.user.id)
+          if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
+          return copy(found)
+        }
         const paymentOrder = path.match(/^\/api\/v1\/payment\/orders\/(\d+)$/)
         if (paymentOrder) return findUserOrder(Number(paymentOrder[1]))
         if (path === '/api/v1/subscriptions') return data.subscriptions
@@ -2855,6 +3038,100 @@ export function createMockApi(now = new Date()) {
         return order
       }
       if (method === 'POST' && path === '/api/v1/payment/orders/verify') return orderByTradeNo(body.out_trade_no)
+      if (method === 'POST' && path === '/api/v1/payment/invoices/preview') {
+        const ids = Array.isArray(body.payment_order_ids) ? body.payment_order_ids.map(Number) : []
+        return computeDemoInvoicePreview(ids, String(body.tax_rate || 'EXEMPT'))
+      }
+      if (method === 'POST' && path === '/api/v1/payment/invoices') {
+        const ids = Array.isArray(body.payment_order_ids) ? body.payment_order_ids.map(Number) : []
+        const taxRate = String(body.tax_rate || 'EXEMPT')
+        const calc = computeDemoInvoicePreview(ids, taxRate)
+        const id = nextDemoInvoiceId++
+        const invoiceNo = `INV20261204${String(id).padStart(4, '0')}DEMO`
+        const matched = data.paymentOrders.filter(o => ids.includes(o.id))
+        const created: Record<string, unknown> = {
+          id,
+          invoice_no: invoiceNo,
+          user_id: data.user.id,
+          user_email: data.user.email,
+          status: 'PENDING_REVIEW',
+          red_flush_status: 'NONE',
+          downloadable: false,
+          upstream_refunded: false,
+          order_count: matched.length,
+          invoice_amount_cny: calc.invoice_amount_cny,
+          credited_amount_total: calc.credited_amount_total,
+          upstream_fee_rate: calc.upstream_fee_rate,
+          surcharge_fee_rate: calc.surcharge_fee_rate,
+          user_fee_rate: calc.user_fee_rate,
+          cny_to_balance_rate: calc.cny_to_balance_rate,
+          fee_amount_cny: calc.fee_amount_cny,
+          fee_balance_amount: calc.fee_balance_amount,
+          upstream_charge_cny: 0,
+          fee_deducted: true,
+          fee_refunded: false,
+          buyer_name: String(body.buyer_name || '本地演示企业'),
+          buyer_tax_id: String(body.buyer_tax_id || ''),
+          category: String(body.category || 'normal'),
+          seller: String(body.seller || 'default'),
+          tax_rate: taxRate,
+          item_name: String(body.item_name || '技术服务费'),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          orders: matched.map((o, idx) => ({
+            id: idx + 1, invoice_request_id: id, payment_order_id: o.id, user_id: data.user.id,
+            order_out_trade_no: o.out_trade_no, order_type: o.order_type, order_pay_amount_cny: o.pay_amount,
+            order_credited_amount: o.amount, active: true, created_at: new Date().toISOString(),
+          })),
+        }
+        data.user.balance = Math.max(0, Number((data.user.balance - calc.fee_balance_amount).toFixed(4)))
+        for (const o of matched) {
+          o.invoice = { invoice_request_id: id, invoice_no: invoiceNo, status: 'PENDING_REVIEW', red_flush_status: 'NONE', downloadable: false }
+        }
+        demoInvoices.unshift(created)
+        return { invoice: copy(created), idempotent_replay: false }
+      }
+      const userInvSync = path.match(/^\/api\/v1\/payment\/invoices\/(\d+)\/sync$/)
+      if (method === 'POST' && userInvSync) {
+        const found = demoInvoices.find(i => Number(i.id) === Number(userInvSync[1]))
+        if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
+        return copy(found)
+      }
+      const adminInvAction = path.match(/^\/api\/v1\/admin\/payment\/invoices\/(\d+)\/(approve|reject|sync|cancel)$/)
+      if (method === 'POST' && adminInvAction) {
+        const found = demoInvoices.find(i => Number(i.id) === Number(adminInvAction[1]))
+        if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
+        const action = adminInvAction[2]
+        if (action === 'approve') {
+          found.status = 'QUEUED'
+          found.upstream_invoice_id = `inv_demo_${found.id}`
+        } else if (action === 'reject') {
+          found.status = 'REJECTED'
+          found.reject_reason = String(body.reason || '管理员拒绝')
+          const refundAmt = Number(found.fee_balance_amount || 0)
+          if (found.fee_deducted && !found.fee_refunded && refundAmt > 0) {
+            data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
+            found.fee_refunded = true
+          }
+        } else if (action === 'cancel') {
+          found.status = 'CANCELLED'
+          const refundAmt = Number(found.fee_balance_amount || 0)
+          if (found.fee_deducted && !found.fee_refunded && refundAmt > 0) {
+            data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
+            found.fee_refunded = true
+          }
+        }
+        found.updated_at = new Date().toISOString()
+        return copy(found)
+      }
+      if (method === 'POST' && path === '/api/v1/admin/payment/invoices/upstream/webhook/sync') {
+        demoInvoiceConfig.invoice_webhook_url = String(body.url || demoInvoiceConfig.invoice_webhook_url)
+        demoInvoiceConfig.invoice_webhook_secret_configured = true
+        return { url: demoInvoiceConfig.invoice_webhook_url, enabled: true, updated_at: Math.floor(Date.now() / 1000) }
+      }
+      if (method === 'POST' && path === '/api/v1/admin/payment/invoices/upstream/webhook/test') {
+        return { queued: true }
+      }
       if (method === 'POST' && path === '/api/v1/payment/public/orders/verify') return publicOrder(orderByTradeNo(body.out_trade_no))
       if (method === 'POST' && path === '/api/v1/payment/public/orders/resolve') {
         if (typeof body.resume_token !== 'string' || !/^local-demo-resume-\d+$/.test(body.resume_token)) throw new PreviewError(404, '本地演示恢复令牌不存在')
@@ -3170,11 +3447,22 @@ export function createMockApi(now = new Date()) {
         return copy({ ticket: entry.ticket, messages: entry.messages, has_more: false })
       }
       if (method === 'PUT' && path === '/api/v1/admin/settings') {
-        if (!('payment_recharge_center_enabled' in body)) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        const hasInvoicePatch = Object.keys(body).some(k => k.startsWith('invoice_'))
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
         if ('payment_recharge_center_enabled' in body) {
           if (typeof body.payment_recharge_center_enabled !== 'boolean') throw new PreviewError(422, '页面开关必须是布尔值')
           data.checkoutInfo.recharge_center_enabled = body.payment_recharge_center_enabled
         }
+        if (typeof body.invoice_enabled === 'boolean') {
+          demoInvoiceConfig.invoice_enabled = body.invoice_enabled
+          settings.invoice_enabled = body.invoice_enabled
+        }
+        if (typeof body.invoice_api_base_url === 'string') demoInvoiceConfig.invoice_api_base_url = body.invoice_api_base_url
+        if (typeof body.invoice_api_key === 'string' && body.invoice_api_key.trim()) demoInvoiceConfig.invoice_api_key_configured = true
+        if (typeof body.invoice_fee_surcharge_percent === 'number') demoInvoiceConfig.invoice_fee_surcharge_percent = body.invoice_fee_surcharge_percent
+        if (typeof body.invoice_cny_to_balance_rate === 'number') demoInvoiceConfig.invoice_cny_to_balance_rate = body.invoice_cny_to_balance_rate
+        if (typeof body.invoice_default_item === 'string') demoInvoiceConfig.invoice_default_item = body.invoice_default_item
+        if (typeof body.invoice_min_amount_cny === 'number') demoInvoiceConfig.invoice_min_amount_cny = body.invoice_min_amount_cny
         return adminSettings()
       }
       const planWrite = path.match(/^\/api\/v1\/admin\/scheduled-test-plans(?:\/(\d+))?$/)

@@ -394,8 +394,9 @@ const adminNavItems = computed((): NavItem[] => {
       featureFlag: flagAdminPayment,
       children: [
         { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard') },
-        { path: '/admin/orders', label: t('nav.orderManagement') },
+        { path: '/admin/orders', label: t('nav.orderManagement'), active: route.path === '/admin/orders' },
         { path: '/admin/orders/plans', label: t('nav.paymentPlans') },
+        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement') },
       ],
     },
     { path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' },

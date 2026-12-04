@@ -341,6 +341,17 @@ type UpdateSettingsRequest struct {
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	PaymentAlipayMobilePrecreateDeepLink *bool `json:"payment_alipay_mobile_precreate_deep_link"`
 
+	// Invoice integration configuration (default disabled; main-site only).
+	InvoiceEnabled             *bool    `json:"invoice_enabled"`
+	InvoiceAPIBaseURL          *string  `json:"invoice_api_base_url"`
+	InvoiceAPIKey              *string  `json:"invoice_api_key"`
+	InvoiceClearAPIKey         *bool    `json:"invoice_clear_api_key"`
+	InvoiceFeeSurchargePercent *float64 `json:"invoice_fee_surcharge_percent"`
+	InvoiceCNYToBalanceRate    *float64 `json:"invoice_cny_to_balance_rate"`
+	InvoiceDefaultItem         *string  `json:"invoice_default_item"`
+	InvoiceMinAmountCNY        *float64 `json:"invoice_min_amount_cny"`
+	InvoiceWebhookSecret       *string  `json:"invoice_webhook_secret"`
+
 	// Channel Monitor feature switch
 	ChannelMonitorEnabled                *bool   `json:"channel_monitor_enabled"`
 	ChannelMonitorMode                   *string `json:"channel_monitor_mode"`
@@ -2374,6 +2385,39 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
+	// Pre-read and pre-validate invoice configuration BEFORE committing general/payment settings
+	// so invalid invoice fields or config read errors never leave unrelated settings partially saved.
+	var (
+		beforeInvoiceCfg *service.InvoiceConfig
+		invoicePatchReq  service.UpdateInvoiceConfigRequest
+		hasInvoicePatch  = h.invoiceService != nil && hasInvoiceFields(req)
+	)
+	if h.invoiceService != nil {
+		var invReadErr error
+		beforeInvoiceCfg, invReadErr = h.invoiceService.GetConfig(c.Request.Context())
+		if invReadErr != nil {
+			response.ErrorFrom(c, invReadErr)
+			return
+		}
+		if hasInvoicePatch {
+			invoicePatchReq = service.UpdateInvoiceConfigRequest{
+				Enabled:             req.InvoiceEnabled,
+				APIBaseURL:          req.InvoiceAPIBaseURL,
+				APIKey:              req.InvoiceAPIKey,
+				ClearAPIKey:         req.InvoiceClearAPIKey,
+				FeeSurchargePercent: req.InvoiceFeeSurchargePercent,
+				CNYToBalanceRate:    req.InvoiceCNYToBalanceRate,
+				DefaultItem:         req.InvoiceDefaultItem,
+				MinAmountCNY:        req.InvoiceMinAmountCNY,
+				WebhookSecret:       req.InvoiceWebhookSecret,
+			}
+			if valErr := h.invoiceService.ValidateConfigUpdate(c.Request.Context(), invoicePatchReq); valErr != nil {
+				response.ErrorFrom(c, valErr)
+				return
+			}
+		}
+	}
+
 	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2432,6 +2476,18 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
+	// Update invoice integration settings when explicitly included in request.
+	updatedInvoiceCfg := beforeInvoiceCfg
+	if hasInvoicePatch {
+		afterInvoiceCfg, err := h.invoiceService.UpdateConfig(c.Request.Context(), invoicePatchReq)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		h.auditInvoiceSettingsUpdate(c, beforeInvoiceCfg, afterInvoiceCfg, req)
+		updatedInvoiceCfg = afterInvoiceCfg
+	}
+
 	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
 
 	// 重新获取设置返回
@@ -2461,6 +2517,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if updatedPaymentCfg == nil {
 		updatedPaymentCfg = &service.PaymentConfig{}
+	}
+	if updatedInvoiceCfg == nil {
+		updatedInvoiceCfg = &service.InvoiceConfig{
+			FeeSurchargePercent: service.DefaultInvoiceFeeSurchargePercent,
+			DefaultItem:         service.DefaultInvoiceItem,
+			MinAmountCNY:        service.DefaultInvoiceMinAmountCNY,
+		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
@@ -2711,6 +2774,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentCancelRateLimitMode:                             updatedPaymentCfg.CancelRateLimitMode,
 		PaymentAlipayForceQRCode:                               updatedPaymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   updatedPaymentCfg.AlipayMobilePrecreateDeepLink,
+		InvoiceEnabled:                                         updatedInvoiceCfg.Enabled,
+		InvoiceAPIBaseURL:                                      updatedInvoiceCfg.APIBaseURL,
+		InvoiceAPIKeyConfigured:                                updatedInvoiceCfg.APIKeyConfigured,
+		InvoiceFeeSurchargePercent:                             updatedInvoiceCfg.FeeSurchargePercent,
+		InvoiceCNYToBalanceRate:                                updatedInvoiceCfg.CNYToBalanceRate,
+		InvoiceDefaultItem:                                     updatedInvoiceCfg.DefaultItem,
+		InvoiceMinAmountCNY:                                    updatedInvoiceCfg.MinAmountCNY,
+		InvoiceWebhookURL:                                      updatedInvoiceCfg.WebhookURL,
+		InvoiceWebhookSecretConfigured:                         updatedInvoiceCfg.WebhookSecretConfigured,
 
 		ChannelMonitorEnabled:                updatedSettings.ChannelMonitorEnabled,
 		ChannelMonitorMode:                   updatedSettings.ChannelMonitorMode,
@@ -2780,6 +2852,13 @@ func hasPaymentFields(req UpdateSettingsRequest) bool {
 		req.PaymentCancelRateLimitMax != nil || req.PaymentCancelRateLimitWindow != nil ||
 		req.PaymentCancelRateLimitUnit != nil || req.PaymentCancelRateLimitMode != nil ||
 		req.PaymentAlipayForceQRCode != nil || req.PaymentAlipayMobilePrecreateDeepLink != nil
+}
+
+func hasInvoiceFields(req UpdateSettingsRequest) bool {
+	return req.InvoiceEnabled != nil || req.InvoiceAPIBaseURL != nil || req.InvoiceAPIKey != nil ||
+		req.InvoiceClearAPIKey != nil || req.InvoiceFeeSurchargePercent != nil ||
+		req.InvoiceCNYToBalanceRate != nil || req.InvoiceDefaultItem != nil ||
+		req.InvoiceMinAmountCNY != nil || req.InvoiceWebhookSecret != nil
 }
 
 // ensureDingTalkSyncAttributes 在保存 settings 后，按 admin 配置的 (attr key, attr name)

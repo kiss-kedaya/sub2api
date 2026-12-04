@@ -373,6 +373,17 @@ type SystemSettings struct {
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	PaymentAlipayMobilePrecreateDeepLink bool `json:"payment_alipay_mobile_precreate_deep_link"`
 
+	// Invoice integration configuration (default disabled; main-site only).
+	InvoiceEnabled                 bool    `json:"invoice_enabled"`
+	InvoiceAPIBaseURL              string  `json:"invoice_api_base_url"`
+	InvoiceAPIKeyConfigured        bool    `json:"invoice_api_key_configured"`
+	InvoiceFeeSurchargePercent     float64 `json:"invoice_fee_surcharge_percent"`
+	InvoiceCNYToBalanceRate        float64 `json:"invoice_cny_to_balance_rate"`
+	InvoiceDefaultItem             string  `json:"invoice_default_item"`
+	InvoiceMinAmountCNY            float64 `json:"invoice_min_amount_cny"`
+	InvoiceWebhookURL              string  `json:"invoice_webhook_url"`
+	InvoiceWebhookSecretConfigured bool    `json:"invoice_webhook_secret_configured"`
+
 	// 余额、订阅到期与账号限额通知
 	BalanceLowNotifyEnabled         bool               `json:"balance_low_notify_enabled"`
 	BalanceLowNotifyThreshold       float64            `json:"balance_low_notify_threshold"`
@@ -487,6 +498,7 @@ type PublicSettings struct {
 	GoogleOAuthEnabled                  bool                     `json:"google_oauth_enabled"`
 	BackendModeEnabled                  bool                     `json:"backend_mode_enabled"`
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
+	InvoiceEnabled                      bool                     `json:"invoice_enabled"`
 	CryptoEnabled                       bool                     `json:"crypto_enabled"`
 	Version                             string                   `json:"version,omitempty"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移，如 "Asia/Shanghai" / "+08:00"）。

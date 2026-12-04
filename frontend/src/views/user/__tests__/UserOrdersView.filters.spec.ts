@@ -6,7 +6,10 @@ import Pagination from '@/components/common/Pagination.vue'
 
 const api = vi.hoisted(() => ({ getMyOrders: vi.fn(), getRefundEligibleProviders: vi.fn() }))
 vi.mock('@/api/payment', () => ({ paymentAPI: api }))
-vi.mock('@/stores', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
+vi.mock('@/stores', () => ({
+  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), cachedPublicSettings: null }),
+  useAuthStore: () => ({ user: null, refreshUser: vi.fn() }),
+}))
 // UButton renders through Nuxt UI's router-aware ULink, which also reads useRoute.
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ path: '/', query: {}, hash: '' }) }))
 vi.mock('vue-i18n', async (importOriginal) => ({

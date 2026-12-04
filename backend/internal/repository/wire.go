@@ -137,6 +137,7 @@ var ProviderSet = wire.NewSet(
 	NewContentModerationRepository,
 	NewAffiliateRepository,
 	NewSubsiteRepository,
+	NewInvoiceRepository,
 	NewSubsiteBonusRepository,
 	NewSubsiteSecurityRepository,
 	NewTeamRepository,

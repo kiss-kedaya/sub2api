@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
@@ -213,11 +214,12 @@ func ProvideSettingHandler(settingService *service.SettingService, buildInfo Bui
 }
 
 // ProvideAdminSettingHandler creates admin.SettingHandler with notification template APIs.
-func ProvideAdminSettingHandler(settingService *service.SettingService, emailService *service.EmailService, turnstileService *service.TurnstileService, aliyunCaptchaService *service.AliyunCaptchaService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, userAttributeService *service.UserAttributeService, notificationEmailService *service.NotificationEmailService, totpService *service.TotpService, userService *service.UserService) *admin.SettingHandler {
+func ProvideAdminSettingHandler(settingService *service.SettingService, emailService *service.EmailService, turnstileService *service.TurnstileService, aliyunCaptchaService *service.AliyunCaptchaService, opsService *service.OpsService, paymentConfigService *service.PaymentConfigService, paymentService *service.PaymentService, invoiceService *service.InvoiceService, userAttributeService *service.UserAttributeService, notificationEmailService *service.NotificationEmailService, totpService *service.TotpService, userService *service.UserService) *admin.SettingHandler {
 	h := admin.NewSettingHandler(settingService, emailService, turnstileService, opsService, paymentConfigService, paymentService, userAttributeService)
 	h.SetNotificationEmailService(notificationEmailService)
 	h.SetAliyunCaptchaService(aliyunCaptchaService)
 	h.SetStepUpDeps(totpService, userService)
+	h.SetInvoiceService(invoiceService)
 	return h
 }
 
@@ -432,14 +434,38 @@ func ProvideAPIKeyHandler(
 }
 
 // ProvidePaymentHandler attaches runtime server config (trusted proxy policy)
-// while keeping NewPaymentHandler's constructor signature unchanged for tests.
+// and InvoiceService while keeping NewPaymentHandler's constructor signature unchanged for tests.
 func ProvidePaymentHandler(
 	paymentService *service.PaymentService,
 	configService *service.PaymentConfigService,
+	invoiceService *service.InvoiceService,
 	cfg *config.Config,
 ) *PaymentHandler {
 	h := NewPaymentHandler(paymentService, configService)
 	h.SetConfig(cfg)
+	h.SetInvoiceService(invoiceService)
+	return h
+}
+
+// ProvidePaymentWebhookHandler attaches InvoiceService to PaymentWebhookHandler.
+func ProvidePaymentWebhookHandler(
+	paymentService *service.PaymentService,
+	registry *payment.Registry,
+	invoiceService *service.InvoiceService,
+) *PaymentWebhookHandler {
+	h := NewPaymentWebhookHandler(paymentService, registry)
+	h.SetInvoiceService(invoiceService)
+	return h
+}
+
+// ProvideAdminPaymentHandler attaches InvoiceService to admin.PaymentHandler.
+func ProvideAdminPaymentHandler(
+	paymentService *service.PaymentService,
+	configService *service.PaymentConfigService,
+	invoiceService *service.InvoiceService,
+) *admin.PaymentHandler {
+	h := admin.NewPaymentHandler(paymentService, configService)
+	h.SetInvoiceService(invoiceService)
 	return h
 }
 
@@ -532,7 +558,7 @@ var ProviderSet = wire.NewSet(
 	ProvidePasskeyHandler,
 	ProvideSettingHandler,
 	ProvidePaymentHandler,
-	NewPaymentWebhookHandler,
+	ProvidePaymentWebhookHandler,
 	NewUserBarkHandler,
 	NewKeyRotationHandler,
 	NewIPWhitelistAssistHandler,
@@ -582,7 +608,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewChannelMonitorHandler,
 	admin.NewChannelMonitorRequestTemplateHandler,
 	admin.NewContentModerationHandler,
-	admin.NewPaymentHandler,
+	ProvideAdminPaymentHandler,
 	admin.NewAffiliateHandler,
 	admin.NewComplianceHandler,
 	admin.NewAuditLogHandler,

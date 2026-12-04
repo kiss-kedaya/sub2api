@@ -219,6 +219,17 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if c == 0 {
 		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
+	// Post-lock re-check closes the TOCTOU window between RequestRefund and CreateInvoiceRequestAtomic,
+	// reusing the current transaction connection to avoid borrowing a second DB pool slot.
+	if s.invoiceChecker != nil {
+		hasInv, invErr := hasActiveInvoiceForOrderInTx(txCtx, tx, oid)
+		if invErr != nil {
+			return fmt.Errorf("check active invoice for refund: %w", invErr)
+		}
+		if hasInv {
+			return ErrInvoiceOrderHasActive
+		}
+	}
 
 	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d:%d", uid, now.UnixNano()))
 	if err != nil {
@@ -271,6 +282,15 @@ func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int
 	}
 	if !inst.AllowUserRefund {
 		return nil, infraerrors.Forbidden("USER_REFUND_DISABLED", "user refund is not enabled for this provider")
+	}
+	if s.invoiceChecker != nil {
+		hasInv, invErr := s.invoiceChecker.HasActiveInvoiceForOrder(ctx, o.ID)
+		if invErr != nil {
+			return nil, infraerrors.InternalServer("INVOICE_STATE_LOOKUP_FAILED", "failed to check invoice status for order").WithCause(invErr)
+		}
+		if hasInv {
+			return nil, ErrInvoiceOrderHasActive
+		}
 	}
 	return o, nil
 }
@@ -397,6 +417,15 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	}
 	if !inst.RefundEnabled {
 		return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not enabled for this provider")
+	}
+	if s.invoiceChecker != nil {
+		hasInv, invErr := s.invoiceChecker.HasActiveInvoiceForOrder(ctx, o.ID)
+		if invErr != nil {
+			return nil, nil, infraerrors.InternalServer("INVOICE_STATE_LOOKUP_FAILED", "failed to check invoice status for order").WithCause(invErr)
+		}
+		if hasInv {
+			return nil, nil, ErrInvoiceOrderHasActive
+		}
 	}
 	priorRefunded := snap.PriorRefunded
 	activeMarker := snap.ActiveMarker
@@ -941,20 +970,47 @@ func (s *PaymentService) ensureRefundInstallmentID(ctx context.Context, p *Refun
 	return nil
 }
 
-func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *RefundPlan) error {
-	if p != nil && p.Order != nil && (p.Order.Status == OrderStatusRefundRequested || p.RequireRequestAuditMatch) {
-		tx, err := s.entClient.Tx(ctx)
-		if err != nil {
-			return fmt.Errorf("begin refund claim: %w", err)
+func hasActiveInvoiceForOrderInTx(ctx context.Context, tx *dbent.Tx, orderID int64) (bool, error) {
+	if tx == nil || orderID <= 0 {
+		return false, nil
+	}
+	rows, err := tx.Client().QueryContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM invoice_request_orders
+			WHERE payment_order_id = $1 AND active = TRUE
+		)
+	`, orderID)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	var exists bool
+	if rows.Next() {
+		if scanErr := rows.Scan(&exists); scanErr != nil {
+			return false, scanErr
 		}
-		committed := false
-		defer func() {
-			if !committed {
-				_ = tx.Rollback()
-			}
-		}()
-		txCtx := dbent.NewTxContext(ctx, tx)
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
 
+func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *RefundPlan) error {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin refund claim: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	txCtx := dbent.NewTxContext(ctx, tx)
+
+	if p != nil && p.Order != nil && (p.Order.Status == OrderStatusRefundRequested || p.RequireRequestAuditMatch) {
 		claimUpdate := tx.PaymentOrder.Update().Where(
 			paymentorder.IDEQ(p.OrderID),
 			paymentorder.StatusEQ(p.Order.Status),
@@ -975,6 +1031,15 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 				return infraerrors.Conflict("REFUND_REQUEST_CHANGED", "refund request changed")
 			}
 			return infraerrors.Conflict("CONFLICT", "order status changed")
+		}
+		if s.invoiceChecker != nil {
+			hasInv, invErr := hasActiveInvoiceForOrderInTx(txCtx, tx, p.OrderID)
+			if invErr != nil {
+				return fmt.Errorf("check active invoice for refund: %w", invErr)
+			}
+			if hasInv {
+				return ErrInvoiceOrderHasActive
+			}
 		}
 		if p.RequireRequestAuditMatch {
 			activeReq, checkErr := latestActiveRefundRequestAuditWithClient(txCtx, tx.Client(), p.OrderID)
@@ -999,7 +1064,7 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 		return nil
 	}
 
-	claimUpdate := s.entClient.PaymentOrder.Update()
+	claimUpdate := tx.PaymentOrder.Update()
 	if p.Order != nil && (p.Order.Status == OrderStatusPartiallyRefunded || p.Order.Status == OrderStatusRefundFailed) {
 		// CAS against exact status and stored refund_amount so concurrent partial refunds or retries cannot race.
 		claimUpdate = claimUpdate.Where(
@@ -1013,13 +1078,28 @@ func (s *PaymentService) claimRefundOrderForExecution(ctx context.Context, p *Re
 			paymentorder.StatusEQ(OrderStatusCompleted),
 		)
 	}
-	c, err := claimUpdate.SetStatus(OrderStatusRefunding).Save(ctx)
+	c, err := claimUpdate.SetStatus(OrderStatusRefunding).Save(txCtx)
 	if err != nil {
 		return fmt.Errorf("lock: %w", err)
 	}
 	if c == 0 {
 		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
+	// Post-lock re-check closes the TOCTOU window between refund execution and CreateInvoiceRequestAtomic,
+	// reusing the transaction connection so any active-invoice conflict rolls back cleanly without sticking REFUNDING.
+	if s.invoiceChecker != nil {
+		hasInv, invErr := hasActiveInvoiceForOrderInTx(txCtx, tx, p.OrderID)
+		if invErr != nil {
+			return fmt.Errorf("check active invoice for refund: %w", invErr)
+		}
+		if hasInv {
+			return ErrInvoiceOrderHasActive
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit refund claim: %w", err)
+	}
+	committed = true
 	return nil
 }
 

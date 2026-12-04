@@ -20,6 +20,7 @@ import traffic from './traffic'
 import subsiteAdmin from './subsiteAdmin'
 import subsiteApply from './subsiteApply'
 import teams from './teams'
+import invoice from './invoice'
 import ipAudit from '@/features/ip-audit/locale.zh'
 import {zh as moderationCategories} from '@/features/ip-risk/moderationCategories.locale'
 
@@ -49,5 +50,5 @@ export default {
   ...misc,
   ...deposit,
   ...docs,
-  connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,ipAudit,moderationCategories,
+  connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,invoice,ipAudit,moderationCategories,
 }
