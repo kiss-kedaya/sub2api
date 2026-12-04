@@ -3,14 +3,19 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,7 +23,9 @@ type historyRepo struct {
 	service.RedeemCodeRepository
 	userID      int64
 	params      pagination.PaginationParams
+	codeType    string
 	legacyLimit int
+	items       []service.RedeemCode
 }
 
 func TestRedeemHistoryConfiguredPageLimit(t *testing.T) {
@@ -37,10 +44,22 @@ func TestRedeemHistoryConfiguredPageLimit(t *testing.T) {
 
 func (r *historyRepo) ListByUser(_ context.Context, userID int64, limit int) ([]service.RedeemCode, error) {
 	r.userID, r.legacyLimit = userID, limit
+	if r.items != nil {
+		return r.items, nil
+	}
 	return []service.RedeemCode{}, nil
 }
 func (r *historyRepo) ListByUserPaginated(_ context.Context, userID int64, params pagination.PaginationParams, codeType string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
-	r.userID, r.params = userID, params
+	r.userID, r.params, r.codeType = userID, params, codeType
+	if r.items != nil {
+		filtered := make([]service.RedeemCode, 0, len(r.items))
+		for _, it := range r.items {
+			if codeType == "" || it.Type == codeType || (codeType == service.RedeemTypeBalance && it.Type == service.RedeemTypePaymentBalance) {
+				filtered = append(filtered, it)
+			}
+		}
+		return filtered, &pagination.PaginationResult{Total: int64(len(filtered))}, nil
+	}
 	return []service.RedeemCode{}, &pagination.PaginationResult{Total: 101}, nil
 }
 func TestRedeemHistory(t *testing.T) {
@@ -101,4 +120,258 @@ func TestRedeemHistory(t *testing.T) {
 			require.Equal(t, tt.size, data.Size)
 		})
 	}
+}
+
+type redeemHistoryInvoiceSettingRepo struct {
+	vals map[string]string
+}
+
+func (s *redeemHistoryInvoiceSettingRepo) Get(_ context.Context, key string) (*service.Setting, error) {
+	v, ok := s.vals[key]
+	if !ok {
+		return nil, service.ErrSettingNotFound
+	}
+	return &service.Setting{Key: key, Value: v}, nil
+}
+func (s *redeemHistoryInvoiceSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	v, ok := s.vals[key]
+	if !ok {
+		return "", service.ErrSettingNotFound
+	}
+	return v, nil
+}
+func (s *redeemHistoryInvoiceSettingRepo) Set(_ context.Context, key, value string) error {
+	s.vals[key] = value
+	return nil
+}
+func (s *redeemHistoryInvoiceSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := s.vals[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+func (s *redeemHistoryInvoiceSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	for k, v := range settings {
+		s.vals[k] = v
+	}
+	return nil
+}
+func (s *redeemHistoryInvoiceSettingRepo) GetAll(context.Context) (map[string]string, error) {
+	return s.vals, nil
+}
+func (s *redeemHistoryInvoiceSettingRepo) Delete(_ context.Context, key string) error {
+	delete(s.vals, key)
+	return nil
+}
+
+type redeemHistoryInvoiceRepoStub struct {
+	userIsSubsite bool
+	activeMap     map[int64]service.OrderInvoiceSummary
+}
+
+func (r *redeemHistoryInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+func (r *redeemHistoryInvoiceRepoStub) GetUserBalanceSnapshot(context.Context, int64) (decimal.Decimal, decimal.Decimal, bool, error) {
+	return decimal.NewFromInt(100), decimal.Zero, r.userIsSubsite, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleOrder, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetRedeemCodesForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleRedeemCode, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetByUserAndIdempotencyKey(context.Context, int64, string) (*service.InvoiceRequest, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) CreateInvoiceRequestAtomic(context.Context, service.CreateInvoiceRequestAtomicInput) (*service.InvoiceRequest, float64, bool, error) {
+	return nil, 0, false, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*service.InvoiceRequest, bool, error) {
+	return nil, false, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) RevertSubmittingToPendingReview(context.Context, int64, time.Time, string) (*service.InvoiceRequest, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) MarkSubmittingUnknown(context.Context, int64, *time.Time, string) (*service.InvoiceRequest, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) RejectPendingRequestAtomic(context.Context, int64, int64, string) (*service.InvoiceRequest, float64, error) {
+	return nil, 0, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) ApplyUpstreamStateAtomic(context.Context, service.ApplyUpstreamStateInput) (*service.InvoiceRequest, float64, bool, error) {
+	return nil, 0, false, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetByID(context.Context, int64) (*service.InvoiceRequest, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetByUserAndID(context.Context, int64, int64) (*service.InvoiceRequest, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) List(context.Context, service.InvoiceListParams) (*service.InvoiceListResult, error) {
+	return &service.InvoiceListResult{}, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+	return nil, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) GetActiveRedeemInvoiceMap(_ context.Context, _ int64, ids []int64) (map[int64]service.OrderInvoiceSummary, error) {
+	out := make(map[int64]service.OrderInvoiceSummary)
+	for _, id := range ids {
+		if s, ok := r.activeMap[id]; ok {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) HasActiveInvoiceForOrder(context.Context, int64) (bool, error) {
+	return false, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) CountActiveUpstreamInvoices(context.Context) (int64, error) {
+	return 0, nil
+}
+func (r *redeemHistoryInvoiceRepoStub) CountUncertainUpstreamInvoices(context.Context) (int64, error) {
+	return 0, nil
+}
+
+func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	now := time.Now().UTC()
+	usedBy := int64(7)
+	sampleItems := []service.RedeemCode{
+		{ID: 1, Code: "REDEEM-SECRET-PLAIN-1", CodePrefix: "REDE1111", Type: service.RedeemTypeBalance, Value: 25, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 2, Code: "ADMIN-SECRET-PLAIN-2", CodePrefix: "ADMN2222", Type: service.AdjustmentTypeAdminBalance, Value: 40, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 3, Code: "ADMIN-SECRET-PLAIN-3", CodePrefix: "ADMN3333", Type: service.AdjustmentTypeAdminBalance, Value: -10, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 4, Code: "PAY-SECRET-PLAIN-4", CodePrefix: "PAYB4444", Type: service.RedeemTypePaymentBalance, Value: 50, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 5, Code: "CONC-SECRET-PLAIN-5", CodePrefix: "CONC5555", Type: service.RedeemTypeConcurrency, Value: 2, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 6, Code: "PAY-7-1700000000", CodePrefix: "PAY-7-17", Type: service.RedeemTypeBalance, Value: 100, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 7, Code: "crypto-deadbeef01", CodePrefix: "crypto-d", Type: service.RedeemTypeBalance, Value: 50, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+	}
+
+	repo := &historyRepo{items: sampleItems}
+	settingRepo := &redeemHistoryInvoiceSettingRepo{
+		vals: map[string]string{
+			service.SettingKeyInvoiceEnabled:        "true",
+			service.SettingSubscriptionUSDToCNYRate: "7.2", // must NOT affect 1:1 balance rate
+		},
+	}
+	invRepo := &redeemHistoryInvoiceRepoStub{
+		activeMap: map[int64]service.OrderInvoiceSummary{
+			2: {InvoiceRequestID: 90, InvoiceNo: "INV-2", Status: service.InvoiceStatusCompleted, RedFlushStatus: service.InvoiceRedFlushNone, Downloadable: true},
+		},
+	}
+	invSvc := service.NewInvoiceService(invRepo, settingRepo, nil, nil, nil, payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef")))
+
+	h := NewRedeemHandler(service.NewRedeemService(repo, nil, nil, nil, nil, nil, nil, nil))
+	h.SetInvoiceService(invSvc)
+
+	// 1. Invalid ?type= rejected with 400 Bad Request.
+	wBad := httptest.NewRecorder()
+	cBad, _ := gin.CreateTestContext(wBad)
+	cBad.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1&type=invalid_type", nil)
+	cBad.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cBad)
+	require.Equal(t, http.StatusBadRequest, wBad.Code)
+
+	// 2. Valid ?type=admin_balance filters and enriches consistently.
+	wType := httptest.NewRecorder()
+	cType, _ := gin.CreateTestContext(wType)
+	cType.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1&type=admin_balance", nil)
+	cType.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cType)
+	require.Equal(t, http.StatusOK, wType.Code)
+	require.Equal(t, service.AdjustmentTypeAdminBalance, repo.codeType)
+
+	// 3. Paginated enrichment parity + no plaintext code leak.
+	wPag := httptest.NewRecorder()
+	cPag, _ := gin.CreateTestContext(wPag)
+	cPag.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1&page_size=20", nil)
+	cPag.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cPag)
+	require.Equal(t, http.StatusOK, wPag.Code)
+	require.NotContains(t, wPag.Body.String(), "SECRET-PLAIN")
+	var pagResp struct {
+		Data struct {
+			Items []dto.RedeemCode `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wPag.Body.Bytes(), &pagResp))
+	require.Len(t, pagResp.Data.Items, 7)
+	// Item 1: eligible balance, 1:1 CNY = 25.00
+	require.True(t, pagResp.Data.Items[0].InvoiceEligible)
+	require.NotNil(t, pagResp.Data.Items[0].InvoiceAmountCNY)
+	require.Equal(t, 25.0, *pagResp.Data.Items[0].InvoiceAmountCNY)
+	require.Equal(t, "REDE****", pagResp.Data.Items[0].Code)
+	// Item 2: already invoiced admin_balance
+	require.False(t, pagResp.Data.Items[1].InvoiceEligible)
+	require.NotNil(t, pagResp.Data.Items[1].Invoice)
+	require.Equal(t, "INV-2", pagResp.Data.Items[1].Invoice.InvoiceNo)
+	// Items 3..7: negative, payment_balance, concurrency, legacy PAY-*, legacy crypto-* -> not eligible
+	for _, idx := range []int{2, 3, 4, 5, 6} {
+		require.False(t, pagResp.Data.Items[idx].InvoiceEligible)
+		require.Nil(t, pagResp.Data.Items[idx].Invoice)
+		require.Nil(t, pagResp.Data.Items[idx].InvoiceAmountCNY)
+	}
+
+	// 4. Legacy non-paginated branch returns exact same enrichment & masking.
+	wLegacy := httptest.NewRecorder()
+	cLegacy, _ := gin.CreateTestContext(wLegacy)
+	cLegacy.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history", nil)
+	cLegacy.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cLegacy)
+	require.Equal(t, http.StatusOK, wLegacy.Code)
+	require.NotContains(t, wLegacy.Body.String(), "SECRET-PLAIN")
+	var legacyResp struct {
+		Data []dto.RedeemCode `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wLegacy.Body.Bytes(), &legacyResp))
+	require.Len(t, legacyResp.Data, 7)
+	require.True(t, legacyResp.Data[0].InvoiceEligible)
+	require.NotNil(t, legacyResp.Data[0].InvoiceAmountCNY)
+	require.Equal(t, 25.0, *legacyResp.Data[0].InvoiceAmountCNY)
+	require.NotNil(t, legacyResp.Data[1].Invoice)
+	for _, idx := range []int{5, 6} {
+		require.False(t, legacyResp.Data[idx].InvoiceEligible)
+		require.Nil(t, legacyResp.Data[idx].InvoiceAmountCNY)
+	}
+
+	// 5. Subsite tenant context omits all invoice fields.
+	wSubCtx := httptest.NewRecorder()
+	cSubCtx, _ := gin.CreateTestContext(wSubCtx)
+	reqSubCtx := httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1", nil)
+	reqSubCtx = reqSubCtx.WithContext(service.WithSubsiteTenant(reqSubCtx.Context(), &service.SubsiteTenant{ID: 42, Status: service.SubsiteStatusActive}))
+	cSubCtx.Request = reqSubCtx
+	cSubCtx.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cSubCtx)
+	require.Equal(t, http.StatusOK, wSubCtx.Code)
+	require.NotContains(t, wSubCtx.Body.String(), "invoice_eligible")
+	require.NotContains(t, wSubCtx.Body.String(), "invoice_amount_cny")
+	require.NotContains(t, wSubCtx.Body.String(), `"invoice":`)
+
+	// 6. Subsite user (users.subsite_id IS NOT NULL) omits all invoice fields.
+	invRepo.userIsSubsite = true
+	wSubUser := httptest.NewRecorder()
+	cSubUser, _ := gin.CreateTestContext(wSubUser)
+	cSubUser.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history?page=1", nil)
+	cSubUser.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cSubUser)
+	require.Equal(t, http.StatusOK, wSubUser.Code)
+	require.NotContains(t, wSubUser.Body.String(), "invoice_eligible")
+	require.NotContains(t, wSubUser.Body.String(), "invoice_amount_cny")
+	require.NotContains(t, wSubUser.Body.String(), `"invoice":`)
+	invRepo.userIsSubsite = false
+
+	// 7. Disabled invoice feature omits all invoice fields.
+	settingRepo.vals[service.SettingKeyInvoiceEnabled] = "false"
+	wOff := httptest.NewRecorder()
+	cOff, _ := gin.CreateTestContext(wOff)
+	cOff.Request = httptest.NewRequest(http.MethodGet, "/api/v1/redeem/history", nil)
+	cOff.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+	h.GetHistory(cOff)
+	require.Equal(t, http.StatusOK, wOff.Code)
+	require.NotContains(t, wOff.Body.String(), "invoice_eligible")
+	require.NotContains(t, wOff.Body.String(), "invoice_amount_cny")
+	require.NotContains(t, wOff.Body.String(), `"invoice":`)
 }

@@ -1,4 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { routes } from '@/router/records'
+import { isRestrictedInSimpleMode } from '@/router/simpleMode'
 
 type NavigationGuard = (
   to: Record<string, any>,
@@ -265,5 +267,38 @@ describe('feature route guard', () => {
 
     expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
     expect(next).toHaveBeenCalledWith()
+  })
+
+  it('R4: aligns /orders route guard parity with /billing under payment_enabled=false and simpleMode', async () => {
+    const ordersRecord = routes.find((r) => r.path === '/orders')
+    const billingRecord = routes.find((r) => r.path === '/billing')
+    expect(ordersRecord).toBeDefined()
+    expect(billingRecord).toBeDefined()
+    expect(ordersRecord?.meta?.requiresPayment).not.toBe(true)
+    expect(billingRecord?.meta?.requiresPayment).not.toBe(true)
+
+    expect(isRestrictedInSimpleMode('/orders')).toBe(true)
+    expect(isRestrictedInSimpleMode('/billing')).toBe(true)
+
+    // When payment_enabled === false, both /orders and /billing remain reachable (redeem/crypto/history)
+    appStore.publicSettingsLoaded = true
+    appStore.cachedPublicSettings = { payment_enabled: false }
+    const ordersRes = runGuard({ ...(ordersRecord?.meta ?? {}) }, '/orders')
+    await ordersRes.navigation
+    expect(ordersRes.next).toHaveBeenCalledWith()
+
+    const billingRes = runGuard({ ...(billingRecord?.meta ?? {}) }, '/billing')
+    await billingRes.navigation
+    expect(billingRes.next).toHaveBeenCalledWith()
+
+    // In simple mode, both /orders and /billing redirect to /dashboard
+    authStore.isSimpleMode = true
+    const simpleOrders = runGuard({ ...(ordersRecord?.meta ?? {}) }, '/orders')
+    await simpleOrders.navigation
+    expect(simpleOrders.next).toHaveBeenCalledWith('/dashboard')
+
+    const simpleBilling = runGuard({ ...(billingRecord?.meta ?? {}) }, '/billing')
+    await simpleBilling.navigation
+    expect(simpleBilling.next).toHaveBeenCalledWith('/dashboard')
   })
 })

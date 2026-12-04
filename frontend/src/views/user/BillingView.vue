@@ -1,7 +1,7 @@
 <template>
   <AppLayout>
     <div
-      class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7 pb-12 pt-1 sm:gap-8"
+      class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7 pb-16 pt-1 sm:gap-8"
       data-testid="billing-view"
     >
       <!-- Page Title -->
@@ -121,7 +121,39 @@
         </div>
       </section>
 
-      <!-- Section 2: Recharge History -->
+      <!-- Sticky Merge-Invoice Selection Bar (shared by Section 2 paginated orders & Section 4 ledger) -->
+      <div
+        v-if="invoiceEnabled && totalSelectedCount > 0"
+        class="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-default/95 px-4 py-3 shadow-sm backdrop-blur-sm"
+        data-testid="invoice-merge-bar"
+      >
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div class="flex items-center gap-2 text-sm font-medium text-highlighted">
+            <UIcon name="i-lucide-layers" class="size-4 text-primary" />
+            <span>{{ t('invoice.mergeBar.selectedCount', { count: totalSelectedCount }) }}</span>
+          </div>
+          <div class="text-sm text-muted">
+            {{ t('invoice.mergeBar.totalAmount') }}
+            <span class="ml-1 font-semibold tabular-nums text-primary">¥{{ selectedTotalCNY.toFixed(2) }}</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton color="neutral" variant="ghost" size="sm" @click="clearSelection">
+            {{ t('invoice.mergeBar.clear') }}
+          </UButton>
+          <UButton
+            color="primary"
+            size="sm"
+            icon="i-lucide-file-plus-2"
+            data-testid="invoice-merge-submit-btn"
+            @click="openApplyModal(selectedOrdersList, selectedRedeemList)"
+          >
+            {{ totalSelectedCount > 1 ? t('invoice.mergeBar.mergeApply') : t('invoice.mergeBar.singleApply') }}
+          </UButton>
+        </div>
+      </div>
+
+      <!-- Section 2: Recharge History & Online Orders -->
       <section class="space-y-4" data-testid="billing-recharges-section">
         <div class="flex flex-wrap items-end justify-between gap-3">
           <div class="min-w-0">
@@ -132,14 +164,42 @@
               {{ t('billing.rechargeRecords.subtitle') }}
             </p>
           </div>
-          <router-link
-            v-if="paymentEnabled"
-            to="/orders"
-            data-testid="billing-orders-all"
-            class="text-[13px] font-medium text-muted transition-colors hover:text-highlighted"
-          >
-            {{ t('billing.rechargeRecords.viewAll') }}
-          </router-link>
+          <div v-if="paymentEnabled" class="flex flex-wrap items-center gap-2">
+            <div class="w-36 sm:w-40">
+              <Select
+                v-model="orderStatusFilter"
+                :options="orderStatusFilterOptions"
+                :searchable="false"
+                size="sm"
+                :aria-label="t('billing.rechargeRecords.statusFilterLabel')"
+                data-testid="billing-order-status-filter"
+                @change="handleOrderPageChange(1)"
+              />
+            </div>
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-refresh-cw"
+              class="min-h-8 rounded-lg"
+              :ui="{ leadingIcon: loadingRecharges ? 'animate-spin motion-reduce:animate-none' : '' }"
+              :disabled="loadingRecharges"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              @click="refreshOrdersOnly"
+            />
+            <UButton
+              v-if="hasMoreRecharges && !orderStatusFilter && orderPagination.page === 1"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="min-h-8 rounded-lg text-[13px] font-medium"
+              data-testid="billing-recharges-expand-toggle"
+              @click="rechargesExpanded = !rechargesExpanded"
+            >
+              {{ rechargesExpanded ? t('billing.rechargeRecords.collapse') : t('billing.rechargeRecords.viewAll') }}
+            </UButton>
+          </div>
         </div>
 
         <div v-if="loadingRecharges" class="space-y-2.5">
@@ -147,7 +207,7 @@
         </div>
 
         <div
-          v-else-if="rechargeItems.length === 0"
+          v-else-if="visibleRechargeItems.length === 0"
           data-testid="billing-recharges-empty"
           class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
         >
@@ -157,26 +217,135 @@
 
         <ul v-else class="divide-y divide-default border-y border-default">
           <li
-            v-for="item in rechargeItems"
+            v-for="item in visibleRechargeItems"
             :key="item.key"
             class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px]"
           >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
-                <UBadge :color="item.badgeColor" variant="subtle" size="xs">
-                  {{ item.statusLabel }}
-                </UBadge>
+            <div class="flex min-w-0 flex-1 items-start gap-3">
+              <div v-if="invoiceEnabled && item.order && canSelectOrderForInvoice(item.order)" class="pt-0.5">
+                <UCheckbox
+                  :model-value="Boolean(selectedOrdersMap[item.order.id])"
+                  :aria-label="t('invoice.selectItemAria', { id: item.order.id })"
+                  :data-testid="`recharge-select-order-${item.order.id}`"
+                  @update:model-value="toggleOrderSelection(item.order)"
+                />
               </div>
-              <p class="mt-0.5 truncate font-mono text-xs text-dimmed">
-                {{ item.subtitle }} · {{ formatTime(item.createdAt) }}
-              </p>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate font-medium text-highlighted">{{ item.title }}</span>
+                  <UBadge :color="item.badgeColor" variant="subtle" size="xs">
+                    {{ item.statusLabel }}
+                  </UBadge>
+                  <UBadge v-if="invoiceEnabled && item.order && canSelectOrderForInvoice(item.order)" color="primary" variant="subtle" size="xs">
+                    {{ t('invoice.orderEligible') }}
+                  </UBadge>
+                  <UButton
+                    v-else-if="invoiceEnabled && item.order?.invoice"
+                    variant="ghost"
+                    color="neutral"
+                    size="xs"
+                    class="h-auto p-0"
+                    @click="openInvoiceDetailById(item.order.invoice.invoice_request_id)"
+                  >
+                    <InvoiceStatusBadge
+                      :status="item.order.invoice.status"
+                      :red-flush-status="item.order.invoice.red_flush_status"
+                    />
+                  </UButton>
+                </div>
+                <p class="mt-0.5 truncate font-mono text-xs text-dimmed">
+                  {{ item.subtitle }} · {{ formatTime(item.createdAt) }}
+                </p>
+              </div>
             </div>
-            <span class="shrink-0 font-mono text-[14px] font-medium tabular-nums text-highlighted">
-              {{ item.amountDisplay }}
-            </span>
+            <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">
+              <div class="text-right font-mono tabular-nums">
+                <div class="text-[14px] font-medium text-highlighted">{{ item.amountDisplay }}</div>
+                <div v-if="item.creditedDisplay" class="text-[11px] text-muted">
+                  {{ item.creditedDisplay }}
+                </div>
+              </div>
+              <template v-if="item.order">
+                <UButton
+                  v-if="invoiceEnabled && canSelectOrderForInvoice(item.order)"
+                  color="primary"
+                  variant="soft"
+                  size="xs"
+                  icon="i-lucide-file-plus-2"
+                  class="rounded-lg"
+                  :data-testid="`recharge-apply-order-${item.order.id}`"
+                  @click="openApplyModal([item.order], [])"
+                >
+                  {{ t('invoice.actions.applySingle') }}
+                </UButton>
+                <UButton
+                  v-if="item.order.status === 'PENDING'"
+                  color="primary"
+                  variant="soft"
+                  size="xs"
+                  icon="i-lucide-refresh-cw"
+                  class="rounded-lg"
+                  :loading="verifyingOrderId === item.order.id"
+                  @click="handleVerifyOrder(item.order)"
+                >
+                  {{ t('billing.rechargeRecords.verifyOrder') }}
+                </UButton>
+                <UButton
+                  v-if="item.order.status === 'PENDING'"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  icon="i-lucide-arrow-right"
+                  class="rounded-lg"
+                  @click="handleContinuePay(item.order)"
+                >
+                  {{ t('billing.rechargeRecords.continuePay') }}
+                </UButton>
+                <UButton
+                  v-if="item.order.status === 'PENDING'"
+                  color="warning"
+                  variant="soft"
+                  size="xs"
+                  icon="i-lucide-x"
+                  class="rounded-lg"
+                  @click="cancelTargetId = item.order.id"
+                >
+                  {{ t('payment.orders.cancel') }}
+                </UButton>
+                <UButton
+                  v-if="canRequestRefund(item.order)"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-circle-dollar-sign"
+                  class="rounded-lg"
+                  @click="openRefundDialog(item.order)"
+                >
+                  {{ t('payment.orders.requestRefund') }}
+                </UButton>
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-eye"
+                  class="rounded-lg"
+                  @click="detailOrder = item.order"
+                >
+                  {{ t('billing.rechargeRecords.viewDetail') }}
+                </UButton>
+              </template>
+            </div>
           </li>
         </ul>
+
+        <Pagination
+          v-if="paymentEnabled && orderPagination.total > 0"
+          :page="orderPagination.page"
+          :total="orderPagination.total"
+          :page-size="orderPagination.page_size"
+          @update:page="handleOrderPageChange"
+          @update:pageSize="handleOrderPageSizeChange"
+        />
       </section>
 
       <!-- Section 3: Invoices (Main-site only; auto-binds when invoice_enabled is active) -->
@@ -194,17 +363,29 @@
               {{ t('billing.invoices.subtitle') }}
             </p>
           </div>
-          <UButton
-            color="neutral"
-            variant="outline"
-            size="sm"
-            icon="i-lucide-file-text"
-            class="min-h-9 shrink-0 rounded-xl px-4 font-medium"
-            data-testid="billing-apply-invoice-btn"
-            @click="handleApplyInvoice"
-          >
-            {{ t('billing.invoices.applyBtn') }}
-          </UButton>
+          <div class="flex flex-wrap items-center gap-2">
+            <div v-if="invoiceEnabled && (invoiceRecords.length > 0 || invoiceStatusFilter !== '')" class="w-36">
+              <Select
+                v-model="invoiceStatusFilter"
+                :options="invoiceStatusFilters"
+                :searchable="false"
+                size="sm"
+                :aria-label="t('invoice.table.status')"
+                @change="handleInvoicePageChange(1)"
+              />
+            </div>
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              icon="i-lucide-file-text"
+              class="min-h-9 shrink-0 rounded-xl px-4 font-medium"
+              data-testid="billing-apply-invoice-btn"
+              @click="handleApplyInvoice"
+            >
+              {{ t('billing.invoices.applyBtn') }}
+            </UButton>
+          </div>
         </div>
 
         <div v-if="loadingInvoices" class="space-y-2.5">
@@ -229,42 +410,89 @@
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="truncate font-medium text-highlighted">{{ inv.buyer_name || inv.invoice_no }}</span>
-                <UBadge :color="invoiceStatusColor(inv.status)" variant="subtle" size="xs">
-                  {{ invoiceStatusLabel(inv.status) }}
-                </UBadge>
+                <InvoiceStatusBadge :status="inv.status" :red-flush-status="inv.red_flush_status" />
               </div>
               <p class="mt-0.5 truncate font-mono text-xs text-dimmed">
-                {{ inv.invoice_no }} · {{ formatTime(inv.created_at) }}
+                {{ inv.invoice_no }}
+                <template v-if="inv.order_count">
+                  · {{ t('invoice.table.mergedOrdersCount', { count: inv.order_count }) }}
+                </template>
+                · {{ formatTime(inv.created_at) }}
               </p>
             </div>
-            <div class="flex shrink-0 items-center gap-3">
+            <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">
               <span class="font-mono text-[14px] font-medium tabular-nums text-highlighted">
                 ¥{{ Number(inv.invoice_amount_cny || 0).toFixed(2) }}
               </span>
               <UButton
-                v-if="inv.downloadable"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-eye"
+                class="rounded-lg"
+                @click="openInvoiceDetail(inv)"
+              >
+                {{ t('invoice.actions.details') }}
+              </UButton>
+              <UButton
+                v-if="canUserSync(inv)"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-refresh-cw"
+                class="rounded-lg"
+                :loading="syncingInvoiceId === inv.id"
+                @click="handleSyncMyInvoice(inv.id)"
+              >
+                {{ t('invoice.actions.sync') }}
+              </UButton>
+              <UButton
+                v-if="canDownload(inv)"
                 color="neutral"
                 variant="ghost"
                 size="xs"
                 icon="i-lucide-download"
-                @click="downloadInvoicePdf(inv.id)"
+                class="rounded-lg"
+                :loading="downloadingKey === `${inv.id}:pdf`"
+                @click="downloadInvoicePdf(inv.id, 'pdf')"
               >
                 {{ t('billing.invoices.downloadPdf') }}
+              </UButton>
+              <UButton
+                v-if="canDownload(inv)"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                icon="i-lucide-file-down"
+                class="rounded-lg"
+                :loading="downloadingKey === `${inv.id}:original`"
+                @click="downloadInvoicePdf(inv.id, 'original')"
+              >
+                {{ t('billing.invoices.downloadOriginal') }}
               </UButton>
             </div>
           </li>
         </ul>
+
+        <Pagination
+          v-if="invoiceEnabled && invoicePagination.total > invoicePagination.page_size"
+          :page="invoicePagination.page"
+          :total="invoicePagination.total"
+          :page-size="invoicePagination.page_size"
+          @update:page="handleInvoicePageChange"
+          @update:pageSize="handleInvoicePageSizeChange"
+        />
       </section>
 
-      <!-- Section 4: Balance Transactions / Ledger -->
-      <section class="space-y-4" data-testid="billing-ledger-section">
+      <!-- Section 4: Full-Channel Ledger & Multi-Select Invoicing -->
+      <section ref="ledgerSectionRef" class="space-y-4" data-testid="billing-ledger-section">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0">
             <h2 class="text-[16px] font-semibold text-highlighted">
               {{ t('billing.ledger.title') }}
             </h2>
             <p class="mt-1 text-[13px] text-muted">
-              {{ t('billing.ledger.subtitle') }}
+              {{ invoiceEnabled ? t('invoice.ordersSelectionHint') : t('billing.ledger.subtitle') }}
             </p>
           </div>
           <div class="w-full shrink-0 sm:w-44">
@@ -295,29 +523,302 @@
           <li
             v-for="entry in filteredLedgerItems"
             :key="entry.key"
-            class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px]"
+            class="flex flex-wrap items-center justify-between gap-3 py-3.5 text-[13.5px] transition-colors"
+            :class="highlightEligibleRows && entry.eligible ? 'bg-primary/5 px-2 -mx-2 rounded-lg' : ''"
           >
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <UBadge color="neutral" variant="subtle" size="xs">
-                  {{ entry.typeLabel }}
-                </UBadge>
-                <span class="truncate font-medium text-highlighted">{{ entry.title }}</span>
+            <div class="flex min-w-0 flex-1 items-start gap-3">
+              <div v-if="invoiceEnabled && entry.eligible" class="pt-0.5">
+                <UCheckbox
+                  :model-value="isEntrySelected(entry)"
+                  :aria-label="t('invoice.selectItemAria', { id: entry.itemId })"
+                  :data-testid="`invoice-select-item-${entry.itemKind}-${entry.itemId}`"
+                  @update:model-value="toggleEntrySelection(entry)"
+                />
               </div>
-              <p class="mt-0.5 truncate text-xs text-dimmed">
-                {{ formatTime(entry.createdAt) }}
-              </p>
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <UBadge color="neutral" variant="subtle" size="xs">
+                    {{ entry.typeLabel }}
+                  </UBadge>
+                  <span class="truncate font-medium text-highlighted">{{ entry.title }}</span>
+                  <UBadge v-if="invoiceEnabled && entry.eligible" color="primary" variant="subtle" size="xs">
+                    {{ t('invoice.orderEligible') }}
+                  </UBadge>
+                  <UButton
+                    v-else-if="invoiceEnabled && entry.invoice"
+                    variant="ghost"
+                    color="neutral"
+                    size="xs"
+                    class="h-auto p-0"
+                    @click="openInvoiceDetailById(entry.invoice.invoice_request_id)"
+                  >
+                    <InvoiceStatusBadge
+                      :status="entry.invoice.status"
+                      :red-flush-status="entry.invoice.red_flush_status"
+                    />
+                  </UButton>
+                </div>
+                <p class="mt-0.5 truncate text-xs text-dimmed">
+                  {{ formatTime(entry.createdAt) }}
+                  <template v-if="invoiceEnabled && entry.eligible && entry.invoiceAmountCNY > 0">
+                    · ¥{{ entry.invoiceAmountCNY.toFixed(2) }}
+                  </template>
+                </p>
+              </div>
             </div>
-            <span
-              class="shrink-0 font-mono text-[14px] font-medium tabular-nums"
-              :class="entry.positive ? 'text-(--app-amount-positive)' : 'text-(--app-amount-negative)'"
-            >
-              {{ entry.amountText }}
-            </span>
+            <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">
+              <span
+                class="font-mono text-[14px] font-medium tabular-nums"
+                :class="entry.positive ? 'text-(--app-amount-positive)' : 'text-(--app-amount-negative)'"
+              >
+                {{ entry.amountText }}
+              </span>
+              <UButton
+                v-if="invoiceEnabled && entry.eligible"
+                color="primary"
+                variant="soft"
+                size="xs"
+                icon="i-lucide-file-plus-2"
+                class="rounded-lg"
+                @click="openSingleApply(entry)"
+              >
+                {{ t('invoice.actions.applySingle') }}
+              </UButton>
+            </div>
           </li>
         </ul>
+
+        <Pagination
+          v-if="paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment'"
+          :page="ledgerOrderPagination.page"
+          :total="ledgerOrderPagination.total"
+          :page-size="ledgerOrderPagination.page_size"
+          @update:page="handleLedgerOrderPageChange"
+          @update:pageSize="handleLedgerOrderPageSizeChange"
+        />
+
+        <Pagination
+          v-if="!authStore.isSimpleMode && redeemPagination.total > redeemPagination.page_size && (ledgerFilter === 'all' || ledgerFilter === 'redeem' || ledgerFilter === 'admin')"
+          :page="redeemPagination.page"
+          :total="redeemPagination.total"
+          :page-size="redeemPagination.page_size"
+          @update:page="handleRedeemPageChange"
+          @update:pageSize="handleRedeemPageSizeChange"
+        />
       </section>
     </div>
+
+    <!-- Apply Invoice Modal -->
+    <InvoiceApplyModal
+      :show="applyModalOpen"
+      :orders="applyTargetOrders"
+      :redeem-items="applyTargetRedeemItems"
+      @close="applyModalOpen = false"
+      @submitted="handleInvoiceSubmitted"
+    />
+
+    <!-- Invoice Detail Dialog (no upstream+surcharge split in user-facing UI) -->
+    <BaseDialog :show="!!detailInvoice" :title="t('invoice.detail.title')" width="wide" @close="closeInvoiceDetail">
+      <div v-if="detailInvoice" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/60 p-4">
+          <div>
+            <div class="text-xs text-muted">{{ t('invoice.detail.invoiceNo') }}</div>
+            <div class="mt-0.5 font-mono text-sm font-semibold text-highlighted">{{ detailInvoice.invoice_no }}</div>
+          </div>
+          <InvoiceStatusBadge :status="detailInvoice.status" :red-flush-status="detailInvoice.red_flush_status" />
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 rounded-xl border border-default p-4 text-sm sm:grid-cols-2">
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.fields.buyerName') }}</span>
+            <div class="mt-0.5 font-medium text-highlighted">{{ detailInvoice.buyer_name }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.fields.buyerTaxId') }}</span>
+            <div class="mt-0.5 font-mono text-default">{{ detailInvoice.buyer_tax_id || '—' }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.detail.categoryAndRate') }}</span>
+            <div class="mt-0.5 text-default">
+              {{ t(`invoice.categories.${detailInvoice.category}`) }} · {{ t(`invoice.sellers.${detailInvoice.seller}`) }} · {{ detailInvoice.tax_rate === 'EXEMPT' ? t('invoice.taxRates.exempt') : detailInvoice.tax_rate }}
+            </div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.fields.itemName') }}</span>
+            <div class="mt-0.5 text-default">{{ detailInvoice.item_name }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
+            <div class="mt-0.5 font-semibold tabular-nums text-highlighted">¥{{ Number(detailInvoice.invoice_amount_cny || 0).toFixed(2) }}</div>
+          </div>
+          <div>
+            <span class="text-xs text-muted">{{ t('invoice.applyModal.balanceDeduction') }}</span>
+            <div class="mt-0.5 flex flex-wrap items-center gap-2 tabular-nums">
+              <span class="font-semibold text-highlighted">${{ formatBalance(detailInvoice.fee_balance_amount) }}</span>
+              <span class="text-xs text-muted">(¥{{ Number(detailInvoice.fee_amount_cny || 0).toFixed(2) }} · {{ detailInvoice.user_fee_rate }}%)</span>
+              <UBadge v-if="detailInvoice.fee_refunded" color="success" variant="subtle" size="xs">{{ t('invoice.feeRefunded') }}</UBadge>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="detailInvoice.reject_reason || detailInvoice.fee_refund_reason" class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs text-default">
+          <div v-if="detailInvoice.reject_reason"><strong>{{ t('invoice.detail.rejectReason') }}:</strong> {{ detailInvoice.reject_reason }}</div>
+          <div v-if="detailInvoice.fee_refund_reason" class="mt-1"><strong>{{ t('invoice.detail.refundReason') }}:</strong> {{ detailInvoice.fee_refund_reason }}</div>
+        </div>
+
+        <div v-if="detailInvoice.orders?.length" class="space-y-2">
+          <div class="text-xs font-medium text-muted">{{ t('invoice.detail.linkedOrders') }} ({{ detailInvoice.orders.length }})</div>
+          <div class="max-h-48 overflow-y-auto rounded-xl border border-default divide-y divide-default">
+            <div
+              v-for="ord in detailInvoice.orders"
+              :key="ord.id"
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs tabular-nums"
+            >
+              <div class="min-w-0 flex-1">
+                <span class="font-mono font-medium text-highlighted">#{{ ord.payment_order_id }}</span>
+                <span v-if="ord.order_out_trade_no" class="ml-2 break-all font-mono text-muted">{{ ord.order_out_trade_no }}</span>
+              </div>
+              <span class="shrink-0 font-medium text-highlighted">¥{{ Number(ord.order_pay_amount_cny || 0).toFixed(2) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="detailInvoice.redeem_items?.length" class="space-y-2">
+          <div class="text-xs font-medium text-muted">{{ t('invoice.detail.linkedRedeemItems') }} ({{ detailInvoice.redeem_items.length }})</div>
+          <div class="max-h-48 overflow-y-auto rounded-xl border border-default divide-y divide-default">
+            <div
+              v-for="rdm in detailInvoice.redeem_items"
+              :key="rdm.id"
+              class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs tabular-nums"
+            >
+              <div class="min-w-0 flex-1">
+                <span class="font-mono font-medium text-highlighted">{{ rdm.code_display || `#${rdm.redeem_code_id}` }}</span>
+                <UBadge color="neutral" variant="subtle" size="xs" class="ml-2">
+                  {{ t(`invoice.redeemTypes.${rdm.redeem_type}`, rdm.redeem_type) }}
+                </UBadge>
+              </div>
+              <span class="shrink-0 font-medium text-highlighted">¥{{ Number(rdm.item_pay_amount_cny || 0).toFixed(2) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <UButton
+            v-if="detailInvoice && canDownload(detailInvoice)"
+            color="primary"
+            icon="i-lucide-download"
+            class="h-10 rounded-xl px-4"
+            :loading="downloadingKey === `${detailInvoice.id}:pdf`"
+            @click="downloadInvoicePdf(detailInvoice.id, 'pdf')"
+          >
+            {{ t('invoice.actions.downloadPdf') }}
+          </UButton>
+          <UButton
+            v-if="detailInvoice && canDownload(detailInvoice)"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-file-down"
+            class="h-10 rounded-xl px-4"
+            :loading="downloadingKey === `${detailInvoice.id}:original`"
+            @click="downloadInvoicePdf(detailInvoice.id, 'original')"
+          >
+            {{ t('invoice.actions.downloadOriginal') }}
+          </UButton>
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="closeInvoiceDetail">{{ t('common.close') }}</UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Order Detail Dialog -->
+    <BaseDialog :show="!!detailOrder" :title="t('billing.rechargeRecords.orderDetailTitle')" width="normal" @close="detailOrder = null">
+      <div v-if="detailOrder" class="space-y-3 text-sm">
+        <div class="flex items-center justify-between rounded-xl border border-default bg-elevated/60 px-4 py-3">
+          <span class="font-mono font-semibold text-highlighted">#{{ detailOrder.id }}</span>
+          <OrderStatusBadge :status="detailOrder.status" />
+        </div>
+        <div class="space-y-2 rounded-xl border border-default p-4 text-xs">
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.orders.orderNo') }}</span>
+            <span class="break-all font-mono text-highlighted">{{ detailOrder.out_trade_no }}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.orders.orderType') }}</span>
+            <span class="text-default">
+              {{ detailOrder.order_type === 'subscription' ? t('billing.rechargeRecords.orderTypeSubscription') : t('billing.rechargeRecords.orderTypeBalance') }}
+            </span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.orders.paymentMethod') }}</span>
+            <span class="text-default">{{ t(`payment.methods.${detailOrder.payment_type}`, detailOrder.payment_type) }}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.orders.payAmount') }}</span>
+            <span class="font-semibold tabular-nums text-highlighted">
+              {{ currencySymbol(detailOrder.currency) }}{{ Number(detailOrder.pay_amount ?? 0).toFixed(2) }}
+            </span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.orders.creditedAmount') }}</span>
+            <span class="tabular-nums text-highlighted">${{ Number(detailOrder.amount ?? 0).toFixed(2) }}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.orders.createdAt') }}</span>
+            <span class="tabular-nums text-muted">{{ formatTime(detailOrder.created_at) }}</span>
+          </div>
+          <div v-if="detailOrder.completed_at" class="flex justify-between gap-2">
+            <span class="text-muted">{{ t('payment.status.completed') }}</span>
+            <span class="tabular-nums text-muted">{{ formatTime(detailOrder.completed_at) }}</span>
+          </div>
+          <div v-if="detailOrder.refund_reject_reason" class="rounded-lg border border-warning/30 bg-warning/10 p-2 text-default">
+            {{ detailOrder.refund_reject_reason }}
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-2">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="detailOrder = null">
+            {{ t('common.close') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Cancel Confirm Dialog -->
+    <BaseDialog :show="!!cancelTargetId" :title="t('payment.orders.cancel')" width="narrow" @close="cancelTargetId = null">
+      <p class="text-sm text-muted">{{ t('payment.confirmCancel') }}</p>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-3">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="cancelTargetId = null">{{ t('common.cancel') }}</UButton>
+          <UButton color="error" class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading" @click="confirmCancel">{{ actionLoading ? t('common.processing') : t('payment.orders.cancel') }}</UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
+    <!-- Refund Dialog -->
+    <BaseDialog :show="!!refundTarget" :title="t('payment.orders.requestRefund')" @close="refundTarget = null">
+      <div v-if="refundTarget" class="space-y-4">
+        <div class="rounded-xl bg-muted p-4 ring ring-default">
+          <div class="flex justify-between text-sm">
+            <span class="text-muted">{{ t('payment.orders.orderId') }}</span>
+            <span class="font-mono tabular-nums text-highlighted">#{{ refundTarget.id }}</span>
+          </div>
+          <div class="mt-2 flex justify-between text-sm">
+            <span class="text-muted">{{ t('payment.orders.amount') }}</span>
+            <span class="tabular-nums text-highlighted">${{ Number(refundTarget.amount ?? 0).toFixed(2) }}</span>
+          </div>
+        </div>
+        <UFormField :label="t('payment.refundReason')">
+          <UTextarea v-model="refundReason" :rows="3" class="w-full" :ui="{ base: 'rounded-xl' }" :placeholder="t('payment.refundReasonPlaceholder')" />
+        </UFormField>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-3">
+          <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" @click="refundTarget = null">{{ t('common.cancel') }}</UButton>
+          <UButton class="h-10 rounded-xl px-4" :loading="actionLoading" :disabled="actionLoading || !refundReason.trim()" @click="confirmRefund">{{ actionLoading ? t('common.processing') : t('payment.orders.requestRefund') }}</UButton>
+        </div>
+      </template>
+    </BaseDialog>
 
     <!-- Invoice guidance dialog when self-service invoicing backend flag is off -->
     <BaseDialog
@@ -337,8 +838,8 @@
           <UButton color="neutral" variant="outline" to="/tickets" @click="showInvoiceInfoDialog = false">
             {{ t('billing.invoices.dialogGoTickets') }}
           </UButton>
-          <UButton v-if="paymentEnabled" color="neutral" variant="solid" to="/orders" @click="showInvoiceInfoDialog = false">
-            {{ t('billing.invoices.dialogGoOrders') }}
+          <UButton color="neutral" variant="solid" @click="showInvoiceInfoDialog = false">
+            {{ t('common.close') }}
           </UButton>
         </div>
       </template>
@@ -347,31 +848,32 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
+import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
+import InvoiceApplyModal from '@/components/invoice/InvoiceApplyModal.vue'
+import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
+import { currencySymbol } from '@/components/payment/currency'
+import { PAYMENT_RECOVERY_STORAGE_KEY, readPaymentRecoverySnapshot } from '@/components/payment/paymentFlow'
 import { useAppStore, useAuthStore } from '@/stores'
 import { apiClient } from '@/api/client'
 import { paymentAPI } from '@/api/payment'
+import { invoiceAPI } from '@/api/invoice'
 import { redeemAPI, type RedeemHistoryItem } from '@/api/redeem'
 import { getDepositHistory, type DepositRecord } from '@/api/crypto'
 import { useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
+import { extractI18nErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
 import type { PaymentOrder } from '@/types/payment'
+import type { InvoiceRequest, OrderInvoiceSummary } from '@/types/invoice'
 
-interface InvoiceRow {
-  id: number
-  invoice_no: string
-  buyer_name?: string
-  status: string
-  invoice_amount_cny: number
-  downloadable?: boolean
-  created_at: string
-}
+type LedgerFilterType = 'all' | 'payment' | 'crypto' | 'redeem' | 'admin'
 
 interface RechargeRow {
   key: string
@@ -381,16 +883,25 @@ interface RechargeRow {
   statusLabel: string
   badgeColor: 'success' | 'warning' | 'error' | 'neutral' | 'info'
   amountDisplay: string
+  creditedDisplay?: string
+  order?: PaymentOrder
 }
 
 interface LedgerRow {
   key: string
-  category: 'payment' | 'redeem' | 'crypto'
+  itemKind: 'order' | 'redeem' | 'crypto'
+  itemId: number
+  category: Exclude<LedgerFilterType, 'all'>
   typeLabel: string
   title: string
   createdAt: string
   amountText: string
   positive: boolean
+  eligible: boolean
+  invoice: OrderInvoiceSummary | null
+  invoiceAmountCNY: number
+  order?: PaymentOrder
+  redeemItem?: RedeemHistoryItem
 }
 
 const router = useRouter()
@@ -425,27 +936,94 @@ const rechargePath = computed(() => {
 const loadingRecharges = ref(false)
 const loadingInvoices = ref(false)
 const loadingLedger = ref(false)
+const actionLoading = ref(false)
+const rechargesExpanded = ref(false)
+const highlightEligibleRows = ref(false)
+
 const orders = ref<PaymentOrder[]>([])
+const ledgerOrders = ref<PaymentOrder[]>([])
+const ledgerOrderPagination = reactive({ page: 1, page_size: 20, total: 0 })
+const orderStatusFilter = ref('')
+const orderPagination = reactive({ page: 1, page_size: 20, total: 0 })
+const refundEligibleProviders = ref<Set<string>>(new Set())
+const verifyingOrderId = ref<number | null>(null)
+const detailOrder = ref<PaymentOrder | null>(null)
+const cancelTargetId = ref<number | null>(null)
+const refundTarget = ref<PaymentOrder | null>(null)
+const refundReason = ref('')
+
 const cryptoDeposits = ref<DepositRecord[]>([])
 const redeemItems = ref<RedeemHistoryItem[]>([])
-const invoiceRecords = ref<InvoiceRow[]>([])
-const ledgerFilter = ref<'all' | 'payment' | 'redeem' | 'crypto'>('all')
+const redeemPagination = reactive({ page: 1, page_size: 20, total: 0 })
+
+const invoiceRecords = ref<InvoiceRequest[]>([])
+const invoiceStatusFilter = ref('')
+const invoicePagination = reactive({ page: 1, page_size: 10, total: 0 })
+const detailInvoice = ref<InvoiceRequest | null>(null)
+const syncingInvoiceId = ref<number | null>(null)
+const downloadingKey = ref<string | null>(null)
 const showInvoiceInfoDialog = ref(false)
 
+const ledgerFilter = ref<LedgerFilterType>('all')
+const ledgerSectionRef = ref<HTMLElement | null>(null)
+
+// Cross-page persistent selection maps keyed by order ID / redeem ID
+const selectedOrdersMap = reactive<Record<number, PaymentOrder>>({})
+const selectedRedeemMap = reactive<Record<number, RedeemHistoryItem>>({})
+const selectedOrdersList = computed(() => Object.values(selectedOrdersMap))
+const selectedRedeemList = computed(() => Object.values(selectedRedeemMap))
+const totalSelectedCount = computed(() => selectedOrdersList.value.length + selectedRedeemList.value.length)
+const selectedTotalCNY = computed(() => {
+  const orderSum = selectedOrdersList.value.reduce((sum, o) => sum + Number(o.pay_amount || 0), 0)
+  const redeemSum = selectedRedeemList.value.reduce((sum, r) => sum + Number(r.invoice_amount_cny || 0), 0)
+  return orderSum + redeemSum
+})
+
+const applyModalOpen = ref(false)
+const applyTargetOrders = ref<PaymentOrder[]>([])
+const applyTargetRedeemItems = ref<RedeemHistoryItem[]>([])
+
 const completedOrderCount = computed(
-  () => orders.value.filter((o) => o.status === 'COMPLETED').length,
+  () => ledgerOrders.value.filter((o) => !isCryptoPaymentOrder(o) && o.status === 'COMPLETED').length,
 )
+
+const orderStatusFilterOptions = computed(() => [
+  { value: '', label: t('billing.rechargeRecords.statusFilterAll'), icon: 'i-lucide-layers' },
+  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
+  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
+  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
+])
+
+const invoiceStatusFilters = computed(() => [
+  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
+  { value: 'PENDING_REVIEW', label: t('invoice.status.pendingReview'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
+  { value: 'PROCESSING', label: t('invoice.status.processing'), icon: 'i-lucide-loader-circle', iconClass: 'text-sky-500' },
+  { value: 'COMPLETED', label: t('invoice.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
+])
 
 const ledgerFilterOptions = computed(() => [
   { value: 'all', label: t('billing.ledger.filterAll') },
   { value: 'payment', label: t('billing.ledger.filterPayment') },
-  { value: 'redeem', label: t('billing.ledger.filterRedeem') },
   { value: 'crypto', label: t('billing.ledger.filterCrypto') },
+  { value: 'redeem', label: t('billing.ledger.filterRedeem') },
+  { value: 'admin', label: t('billing.ledger.filterAdmin') },
 ])
 
 function formatMoney(value: number): string {
   if (!Number.isFinite(value)) return '$0.00'
   return `$${value.toFixed(2)}`
+}
+
+function formatBalance(val: number): string {
+  const num = Number(val || 0)
+  if (Math.abs(num - Math.round(num * 100) / 100) < 1e-6) {
+    return num.toFixed(2)
+  }
+  return num.toFixed(4)
 }
 
 function formatTime(iso: string | undefined): string {
@@ -457,57 +1035,111 @@ function formatTime(iso: string | undefined): string {
   }
 }
 
+function isCryptoPaymentOrder(order: PaymentOrder): boolean {
+  const pt = (order.payment_type || '').toLowerCase()
+  const pk = ((order as unknown as { provider_key?: string }).provider_key || '').toLowerCase()
+  return (
+    pt === 'crypto' ||
+    pt === 'epusdt' ||
+    pt.includes('usdt') ||
+    pt.includes('crypto') ||
+    pk === 'crypto'
+  )
+}
+
+function isNativeCryptoShadowOrder(order: PaymentOrder): boolean {
+  const pt = (order.payment_type || '').toLowerCase()
+  const pk = ((order as unknown as { provider_key?: string }).provider_key || '').toLowerCase()
+  return pt === 'crypto' || pk === 'crypto'
+}
+
 function orderStatusBadge(status: string): { label: string; color: RechargeRow['badgeColor'] } {
   switch (status) {
     case 'COMPLETED':
       return { label: t('payment.status.completed'), color: 'success' }
     case 'PENDING':
-      return { label: t('payment.status.pending'), color: 'warning' }
+    case 'PAID':
+    case 'RECHARGING':
+      return { label: t(`payment.status.${status.toLowerCase()}`, status), color: 'warning' }
     case 'REFUNDED':
-      return { label: t('payment.status.refunded'), color: 'info' }
+    case 'PARTIALLY_REFUNDED':
+      return { label: t(`payment.status.${status.toLowerCase()}`, status), color: 'info' }
     case 'FAILED':
     case 'CANCELLED':
-      return { label: t('payment.status.failed'), color: 'error' }
+    case 'EXPIRED':
+      return { label: t(`payment.status.${status.toLowerCase()}`, status), color: 'error' }
     default:
       return { label: status, color: 'neutral' }
   }
 }
 
-const rechargeItems = computed<RechargeRow[]>(() => {
+const allRechargeItems = computed<RechargeRow[]>(() => {
   const rows: RechargeRow[] = []
   for (const order of orders.value) {
+    // Eliminate native on-chain crypto shadow duplication (rendered from cryptoDeposits below),
+    // while keeping gateway orders like epusdt visible with their pay/verify/cancel actions.
+    if (isNativeCryptoShadowOrder(order)) continue
     const status = orderStatusBadge(order.status)
+    const payNum = Number(order.pay_amount ?? order.amount ?? 0)
+    const credNum = Number(order.amount ?? 0)
+    const sym = currencySymbol(order.currency)
     rows.push({
       key: `order-${order.id}`,
-      title: `${t('billing.rechargeRecords.channelOnline')} · ${order.payment_type || 'Order'}`,
+      title: `${t('billing.rechargeRecords.channelOnline')} · ${t(`payment.methods.${order.payment_type}`, order.payment_type || 'Order')}`,
       subtitle: order.out_trade_no || `#${order.id}`,
       createdAt: order.created_at,
       statusLabel: status.label,
       badgeColor: status.color,
-      amountDisplay: formatMoney(Number(order.amount ?? 0)),
+      amountDisplay: order.currency ? `${sym}${payNum.toFixed(2)}` : formatMoney(credNum),
+      creditedDisplay: order.currency && order.pay_amount !== order.amount ? `+${formatMoney(credNum)}` : undefined,
+      order,
     })
   }
-  for (const [idx, dep] of cryptoDeposits.value.entries()) {
-    rows.push({
-      key: `crypto-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
-      title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${dep.chain})`,
-      subtitle: dep.tx_hash ? `${dep.tx_hash.slice(0, 10)}…` : dep.chain,
-      createdAt: dep.created_at,
-      statusLabel: dep.status,
-      badgeColor: dep.status === 'confirmed' || dep.status === 'credited' ? 'success' : 'neutral',
-      amountDisplay: formatMoney(Number(dep.credited ?? 0)),
-    })
+  if (!orderStatusFilter.value && orderPagination.page === 1) {
+    for (const [idx, dep] of cryptoDeposits.value.entries()) {
+      rows.push({
+        key: `crypto-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
+        title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${dep.chain})`,
+        subtitle: dep.tx_hash ? `${dep.tx_hash.slice(0, 10)}…` : dep.chain,
+        createdAt: dep.created_at,
+        statusLabel: dep.status,
+        badgeColor: dep.status === 'confirmed' || dep.status === 'credited' ? 'success' : 'neutral',
+        amountDisplay: formatMoney(Number(dep.credited ?? 0)),
+      })
+    }
   }
-  return rows
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .slice(0, 5)
+  return rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
 })
 
+const hasMoreRecharges = computed(() => allRechargeItems.value.length > 5 || orderPagination.total > 5)
+
+const visibleRechargeItems = computed<RechargeRow[]>(() => {
+  if (rechargesExpanded.value || orderStatusFilter.value !== '' || orderPagination.page > 1) {
+    return allRechargeItems.value
+  }
+  return allRechargeItems.value.slice(0, 5)
+})
+
+function isShadowPaymentRedeemItem(item: RedeemHistoryItem): boolean {
+  if (item.type === 'payment_balance') return true
+  const code = String(item.code || '').trim().toLowerCase()
+  const codePrefix = String(item.code_prefix || '').trim().toLowerCase()
+  const codeDisplay = String((item as unknown as { code_display?: string }).code_display || '').trim().toLowerCase()
+  return (
+    code.startsWith('pay-') ||
+    code.startsWith('crypto-') ||
+    codePrefix.startsWith('pay-') ||
+    codePrefix.startsWith('crypto-') ||
+    codeDisplay.startsWith('pay-') ||
+    codeDisplay.startsWith('crypto-')
+  )
+}
+
 function isMonetaryRedeemType(type: string | undefined): boolean {
+  // Strictly exclude payment_balance (shadow of online/crypto order) and non-monetary types.
   return (
     type === 'balance' ||
     type === 'admin_balance' ||
-    type === 'payment_balance' ||
     type === 'affiliate_balance' ||
     type === 'crypto_revoke' ||
     type === 'invoice_fee' ||
@@ -517,32 +1149,93 @@ function isMonetaryRedeemType(type: string | undefined): boolean {
   )
 }
 
+function resolveRedeemTypeLabel(type: string | undefined): string {
+  switch (type) {
+    case 'balance':
+      return t('billing.ledger.typeRedeem')
+    case 'admin_balance':
+      return t('billing.ledger.typeAdminAdjust')
+    case 'affiliate_balance':
+      return t('billing.ledger.typeAffiliate')
+    case 'crypto_revoke':
+      return t('billing.ledger.typeCryptoRevoke')
+    case 'invoice_fee':
+      return t('billing.ledger.typeInvoiceFee')
+    case 'invoice_fee_refund':
+      return t('billing.ledger.typeInvoiceFeeRefund')
+    case 'bonus':
+    case 'subsite_bonus':
+      return t('billing.ledger.typeBonus')
+    default:
+      return t('billing.ledger.typeRedeem')
+  }
+}
+
+function canSelectOrderForInvoice(order: PaymentOrder): boolean {
+  if (!invoiceEnabled.value) return false
+  if (order.status !== 'COMPLETED') return false
+  if (Number(order.refund_amount || 0) > 0) return false
+  if (order.order_type && order.order_type !== 'balance' && order.order_type !== 'subscription') return false
+  if (order.currency && order.currency.toUpperCase() !== 'CNY') return false
+  if (isCryptoPaymentOrder(order)) return false
+  const payAmountCNY = Number(order.pay_amount ?? order.amount ?? 0)
+  if (payAmountCNY < 0.01) return false
+  if (order.subsite_id) return false
+  if (order.invoice) return false
+  return true
+}
+
+function canSelectRedeemForInvoice(item: RedeemHistoryItem): boolean {
+  if (!invoiceEnabled.value) return false
+  if (isShadowPaymentRedeemItem(item)) return false
+  if (item.status !== 'used') return false
+  if (item.type !== 'balance' && item.type !== 'admin_balance') return false
+  if (!(Number(item.value || 0) > 0)) return false
+  if (item.invoice_eligible !== true) return false
+  if (Number(item.invoice_amount_cny || 0) < 0.01) return false
+  if (item.invoice) return false
+  return true
+}
+
 const allLedgerItems = computed<LedgerRow[]>(() => {
   const rows: LedgerRow[] = []
-  for (const order of orders.value) {
-    if (order.status !== 'COMPLETED') continue
+  for (const order of ledgerOrders.value) {
+    if (order.status !== 'COMPLETED' || isCryptoPaymentOrder(order)) continue
+    const payAmountCNY = Number(order.pay_amount ?? order.amount ?? 0)
     rows.push({
       key: `pay-${order.id}`,
+      itemKind: 'order',
+      itemId: order.id,
       category: 'payment',
       typeLabel: t('billing.ledger.typePayment'),
       title: order.out_trade_no || `#${order.id}`,
       createdAt: order.completed_at || order.paid_at || order.created_at,
       amountText: `+${formatMoney(Number(order.amount ?? 0))}`,
       positive: true,
+      eligible: canSelectOrderForInvoice(order),
+      invoice: order.invoice ?? null,
+      invoiceAmountCNY: payAmountCNY,
+      order,
     })
   }
   for (const item of redeemItems.value) {
-    if (!isMonetaryRedeemType(item.type)) continue
+    if (isShadowPaymentRedeemItem(item) || !isMonetaryRedeemType(item.type)) continue
     const val = Number(item.value ?? 0)
-    const isAdminAdjust = item.type === 'admin_balance'
+    const isAdminCredit = item.type === 'admin_balance'
     rows.push({
       key: `redeem-${item.id}`,
-      category: 'redeem',
-      typeLabel: isAdminAdjust ? t('billing.ledger.typeAdminAdjust') : t('billing.ledger.typeRedeem'),
+      itemKind: 'redeem',
+      itemId: item.id,
+      category: isAdminCredit ? 'admin' : 'redeem',
+      typeLabel: resolveRedeemTypeLabel(item.type),
       title: item.notes?.trim() || item.code,
       createdAt: item.used_at || item.created_at,
       amountText: `${val >= 0 ? '+' : '-'}${formatMoney(Math.abs(val))}`,
       positive: val >= 0,
+      eligible: canSelectRedeemForInvoice(item),
+      invoice: item.invoice ?? null,
+      invoiceAmountCNY: Number(item.invoice_amount_cny || 0),
+      redeemItem: item,
     })
   }
   for (const [idx, dep] of cryptoDeposits.value.entries()) {
@@ -550,12 +1243,17 @@ const allLedgerItems = computed<LedgerRow[]>(() => {
     if (!Number.isFinite(val) || val === 0) continue
     rows.push({
       key: `dep-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
+      itemKind: 'crypto',
+      itemId: idx,
       category: 'crypto',
       typeLabel: t('billing.ledger.typeCrypto'),
       title: `${dep.token} · ${dep.chain}`,
       createdAt: dep.credited_at || dep.created_at,
       amountText: `+${formatMoney(val)}`,
       positive: true,
+      eligible: false,
+      invoice: null,
+      invoiceAmountCNY: 0,
     })
   }
   return rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -566,38 +1264,170 @@ const filteredLedgerItems = computed(() => {
   return allLedgerItems.value.filter((row) => row.category === ledgerFilter.value)
 })
 
-function invoiceStatusLabel(status: string): string {
-  const key = `billing.invoices.status.${status}`
-  const translated = t(key)
-  return translated === key ? status : translated
+const eligibleLedgerCount = computed(() => {
+  const seenOrderIds = new Set<number>()
+  let count = 0
+  for (const row of allLedgerItems.value) {
+    if (!row.eligible) continue
+    if (row.itemKind === 'order') seenOrderIds.add(row.itemId)
+    count++
+  }
+  for (const order of orders.value) {
+    if (!seenOrderIds.has(order.id) && canSelectOrderForInvoice(order)) {
+      count++
+    }
+  }
+  return count
+})
+
+function toggleOrderSelection(order: PaymentOrder) {
+  if (!canSelectOrderForInvoice(order)) return
+  if (selectedOrdersMap[order.id]) {
+    delete selectedOrdersMap[order.id]
+    return
+  }
+  if (totalSelectedCount.value >= 100) {
+    appStore.showError(t('invoice.errors.INVALID_ORDER_SELECTION'))
+    return
+  }
+  selectedOrdersMap[order.id] = order
 }
 
-function invoiceStatusColor(status: string): 'success' | 'warning' | 'error' | 'neutral' | 'info' {
-  switch (status) {
-    case 'COMPLETED':
-      return 'success'
-    case 'PENDING_REVIEW':
-    case 'SUBMITTING':
-    case 'QUEUED':
-    case 'PENDING':
-      return 'warning'
-    case 'REJECTED':
-    case 'CANCELLED':
-      return 'error'
-    default:
-      return 'neutral'
+function isEntrySelected(entry: LedgerRow): boolean {
+  if (entry.itemKind === 'order') return Boolean(selectedOrdersMap[entry.itemId])
+  if (entry.itemKind === 'redeem') return Boolean(selectedRedeemMap[entry.itemId])
+  return false
+}
+
+function toggleEntrySelection(entry: LedgerRow) {
+  if (!entry.eligible) return
+  if (entry.itemKind === 'order' && entry.order) {
+    toggleOrderSelection(entry.order)
+    return
+  }
+  if (entry.itemKind === 'redeem' && entry.redeemItem) {
+    if (selectedRedeemMap[entry.itemId]) {
+      delete selectedRedeemMap[entry.itemId]
+    } else {
+      if (totalSelectedCount.value >= 100) {
+        appStore.showError(t('invoice.errors.INVALID_ORDER_SELECTION'))
+        return
+      }
+      selectedRedeemMap[entry.itemId] = entry.redeemItem
+    }
   }
 }
+
+function clearSelection() {
+  for (const key of Object.keys(selectedOrdersMap)) {
+    delete selectedOrdersMap[Number(key)]
+  }
+  for (const key of Object.keys(selectedRedeemMap)) {
+    delete selectedRedeemMap[Number(key)]
+  }
+}
+
+function openApplyModal(targetOrders: PaymentOrder[], targetRedeemItems: RedeemHistoryItem[]) {
+  if (targetOrders.length + targetRedeemItems.length === 0) return
+  applyTargetOrders.value = [...targetOrders]
+  applyTargetRedeemItems.value = [...targetRedeemItems]
+  applyModalOpen.value = true
+}
+
+function openSingleApply(entry: LedgerRow) {
+  if (!entry.eligible) return
+  if (entry.itemKind === 'order' && entry.order) {
+    openApplyModal([entry.order], [])
+  } else if (entry.itemKind === 'redeem' && entry.redeemItem) {
+    openApplyModal([], [entry.redeemItem])
+  }
+}
+
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
+const revokeObjectUrlTimers = new Set<ReturnType<typeof setTimeout>>()
 
 function handleApplyInvoice() {
   if (isSubsite.value || authStore.isSubsiteUser || authStore.isSimpleMode || (!invoiceEnabled.value && !paymentEnabled.value)) {
     return
   }
-  if (invoiceEnabled.value && paymentEnabled.value) {
-    void router.push('/orders')
+  if (!invoiceEnabled.value) {
+    showInvoiceInfoDialog.value = true
     return
   }
-  showInvoiceInfoDialog.value = true
+  if (totalSelectedCount.value > 0) {
+    openApplyModal(selectedOrdersList.value, selectedRedeemList.value)
+    return
+  }
+  ledgerSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (eligibleLedgerCount.value > 0) {
+    highlightEligibleRows.value = true
+    if (highlightTimer) clearTimeout(highlightTimer)
+    highlightTimer = setTimeout(() => {
+      highlightEligibleRows.value = false
+    }, 2200)
+  } else {
+    appStore.showError(t('billing.invoices.noEligibleHint'))
+  }
+}
+
+function canUserSync(inv: InvoiceRequest): boolean {
+  return inv.status !== 'PENDING_REVIEW' && inv.status !== 'REJECTED' && inv.status !== 'CANCELLED'
+}
+
+function canDownload(inv: InvoiceRequest): boolean {
+  return inv.status === 'COMPLETED' && inv.downloadable && inv.red_flush_status !== 'COMPLETED'
+}
+
+let invoiceDetailSeq = 0
+
+function closeInvoiceDetail() {
+  invoiceDetailSeq++
+  detailInvoice.value = null
+}
+
+async function openInvoiceDetail(inv: InvoiceRequest) {
+  const reqSeq = ++invoiceDetailSeq
+  detailInvoice.value = inv
+  if (typeof invoiceAPI.getMyInvoice === 'function') {
+    try {
+      const res = await invoiceAPI.getMyInvoice(inv.id)
+      if (!disposed && reqSeq === invoiceDetailSeq && detailInvoice.value?.id === inv.id) {
+        detailInvoice.value = res.data
+      }
+    } catch {
+      // Keep list snapshot visible if detail fetch fails.
+    }
+  }
+}
+
+async function openInvoiceDetailById(invoiceId: number) {
+  const reqSeq = ++invoiceDetailSeq
+  try {
+    const res = await invoiceAPI.getMyInvoice(invoiceId)
+    if (!disposed && reqSeq === invoiceDetailSeq) {
+      detailInvoice.value = res.data
+    }
+  } catch (err: unknown) {
+    if (!disposed && reqSeq === invoiceDetailSeq) {
+      appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    }
+  }
+}
+
+async function handleSyncMyInvoice(invoiceId: number) {
+  syncingInvoiceId.value = invoiceId
+  try {
+    const res = await invoiceAPI.syncMyInvoice(invoiceId)
+    const idx = invoiceRecords.value.findIndex((i) => i.id === invoiceId)
+    if (idx >= 0) invoiceRecords.value[idx] = res.data
+    if (detailInvoice.value?.id === invoiceId) detailInvoice.value = res.data
+    appStore.showSuccess(t('invoice.messages.syncSuccess'))
+    void authStore.refreshUser?.({ force: true, bypassInflight: true })
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+  } finally {
+    syncingInvoiceId.value = null
+  }
 }
 
 const ALLOWED_INVOICE_PDF_MIMES = new Set(['', 'application/pdf', 'application/octet-stream'])
@@ -619,29 +1449,53 @@ function extractContentTypeHeader(headers: unknown): string {
   return ''
 }
 
+function extractFilenameFromHeaders(headers: unknown, fallback: string): string {
+  if (!headers || typeof headers !== 'object') return fallback
+  const maybeGetter = (headers as { get?: (name: string) => unknown }).get
+  let disposition = ''
+  if (typeof maybeGetter === 'function') {
+    const val = maybeGetter.call(headers, 'content-disposition')
+    if (typeof val === 'string') disposition = val
+  } else {
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+      if (key.toLowerCase() === 'content-disposition' && typeof value === 'string') {
+        disposition = value
+        break
+      }
+    }
+  }
+  const match = disposition.match(/filename="?([^";]+)"?/i)
+  return match?.[1] || fallback
+}
+
 async function isLikelyPdfPayload(blob: Blob): Promise<boolean> {
   try {
     const head = await blob.slice(0, 64).text()
     const trimmed = head.trimStart()
-    if (trimmed.startsWith('%PDF-')) return true
-    const lower = trimmed.toLowerCase()
-    if (
+    return trimmed.startsWith('%PDF-')
+  } catch {
+    return false
+  }
+}
+
+async function isHtmlOrJsonErrorPayload(blob: Blob): Promise<boolean> {
+  try {
+    const head = await blob.slice(0, 64).text()
+    const lower = head.trimStart().toLowerCase()
+    return (
       lower.startsWith('<!doctype') ||
       lower.startsWith('<html') ||
       lower.startsWith('<svg') ||
       lower.startsWith('<?xml') ||
       lower.startsWith('{') ||
       lower.startsWith('[')
-    ) {
-      return false
-    }
-    return false
+    )
   } catch {
-    return false
+    return true
   }
 }
 
-async function downloadInvoicePdf(id: number) {
+async function downloadInvoicePdf(id: number, format: 'pdf' | 'original' = 'pdf') {
   if (!Number.isSafeInteger(id) || id <= 0) {
     appStore.showError(t('common.error'))
     return
@@ -651,9 +1505,11 @@ async function downloadInvoicePdf(id: number) {
     appStore.showError(t('common.error'))
     return
   }
+  const key = `${safeId}:${format}`
+  downloadingKey.value = key
   try {
     const response = await apiClient.get(`/payment/invoices/${safeId}/download`, {
-      params: { format: 'pdf' },
+      params: { format },
       responseType: 'blob',
     })
     const blob = response?.data
@@ -663,30 +1519,384 @@ async function downloadInvoicePdf(id: number) {
     }
     const blobMime = (blob.type || '').split(';')[0].trim().toLowerCase()
     const headerMime = extractContentTypeHeader((response as { headers?: unknown })?.headers)
-    if (!ALLOWED_INVOICE_PDF_MIMES.has(blobMime) || !ALLOWED_INVOICE_PDF_MIMES.has(headerMime)) {
+    if (format === 'pdf') {
+      if (!ALLOWED_INVOICE_PDF_MIMES.has(blobMime) || !ALLOWED_INVOICE_PDF_MIMES.has(headerMime)) {
+        appStore.showError(t('common.error'))
+        return
+      }
+      if (!blobMime && !headerMime && !(await isLikelyPdfPayload(blob))) {
+        appStore.showError(t('common.error'))
+        return
+      }
+    } else if (blobMime.includes('html') || headerMime.includes('html') || (await isHtmlOrJsonErrorPayload(blob))) {
       appStore.showError(t('common.error'))
       return
     }
-    if (!blobMime && !headerMime && !(await isLikelyPdfPayload(blob))) {
-      appStore.showError(t('common.error'))
-      return
-    }
+    const fallbackName = `invoice-${safeId}.${format === 'pdf' ? 'pdf' : 'bin'}`
+    const filename = extractFilenameFromHeaders((response as { headers?: unknown })?.headers, fallbackName)
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `invoice-${safeId}.pdf`
+    link.download = filename
     link.rel = 'noopener noreferrer'
     document.body.appendChild(link)
     link.click()
     link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    const revokeTimer = setTimeout(() => {
+      revokeObjectUrlTimers.delete(revokeTimer)
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url)
+      }
+    }, 1000)
+    revokeObjectUrlTimers.add(revokeTimer)
   } catch {
     appStore.showError(t('common.error'))
+  } finally {
+    downloadingKey.value = null
+  }
+}
+
+function canRequestRefund(order: PaymentOrder): boolean {
+  if (!paymentEnabled.value) return false
+  if (order.status !== 'COMPLETED') return false
+  if (order.invoice) return false
+  if (!order.provider_instance_id) return false
+  return refundEligibleProviders.value.has(order.provider_instance_id)
+}
+
+async function loadRefundEligibility() {
+  if (!paymentEnabled.value || typeof paymentAPI.getRefundEligibleProviders !== 'function') return
+  try {
+    const res = await paymentAPI.getRefundEligibleProviders()
+    refundEligibleProviders.value = new Set(res.data?.provider_instance_ids || [])
+  } catch {
+    // Ignore — default to hiding refund button.
+  }
+}
+
+async function handleVerifyOrder(order: PaymentOrder) {
+  if (typeof paymentAPI.verifyOrder !== 'function') return
+  verifyingOrderId.value = order.id
+  try {
+    const res = await paymentAPI.verifyOrder(order.out_trade_no)
+    if (res.data?.status === 'COMPLETED') {
+      appStore.showSuccess(t('billing.rechargeRecords.verifySuccess'))
+      await Promise.all([
+        fetchOrdersPage(),
+        fetchLedgerOrders(),
+        authStore.refreshUser?.({ force: true, bypassInflight: true }),
+      ])
+    } else {
+      appStore.showSuccess(t('billing.rechargeRecords.verifyPending'))
+      await fetchOrdersPage()
+    }
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    verifyingOrderId.value = null
+  }
+}
+
+function handleContinuePay(order: PaymentOrder) {
+  if (typeof window !== 'undefined') {
+    try {
+      const snapshot = readPaymentRecoverySnapshot(
+        window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY),
+      )
+      if (snapshot && snapshot.orderId === order.id && snapshot.qrCode) {
+        void router.push({
+          path: '/payment/qrcode',
+          query: {
+            order_id: String(order.id),
+            qr: snapshot.qrCode,
+            pay_url: snapshot.payUrl || undefined,
+            payment_type: snapshot.paymentType || order.payment_type,
+            expires_at: snapshot.expiresAt || order.expires_at,
+          },
+        })
+        return
+      }
+    } catch {
+      // Fall back to /purchase
+    }
+  }
+  void router.push({ path: '/purchase', query: { tab: 'recharge' } })
+}
+
+async function confirmCancel() {
+  if (!cancelTargetId.value || typeof paymentAPI.cancelOrder !== 'function') return
+  actionLoading.value = true
+  try {
+    await paymentAPI.cancelOrder(cancelTargetId.value)
+    appStore.showSuccess(t('billing.rechargeRecords.cancelSuccess'))
+    cancelTargetId.value = null
+    await fetchOrdersPage()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    actionLoading.value = false
+  }
+}
+
+function openRefundDialog(order: PaymentOrder) {
+  refundTarget.value = order
+  refundReason.value = ''
+}
+
+async function confirmRefund() {
+  if (!refundTarget.value || !refundReason.value.trim() || typeof paymentAPI.requestRefund !== 'function') return
+  actionLoading.value = true
+  try {
+    await paymentAPI.requestRefund(refundTarget.value.id, { reason: refundReason.value.trim() })
+    appStore.showSuccess(t('billing.rechargeRecords.refundSuccess'))
+    refundTarget.value = null
+    refundReason.value = ''
+    await Promise.all([
+      fetchOrdersPage(),
+      fetchLedgerOrders(),
+    ])
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    actionLoading.value = false
   }
 }
 
 let disposed = false
 let billingLoadGeneration = 0
+let ordersRequestSeq = 0
+let ledgerOrdersRequestSeq = 0
+let redeemRequestSeq = 0
+let invoiceRequestSeq = 0
+
+async function fetchOrdersPage(manageLoading = true) {
+  const reqSeq = ++ordersRequestSeq
+  if (!paymentEnabled.value) {
+    orders.value = []
+    orderPagination.total = 0
+    if (manageLoading) loadingRecharges.value = false
+    return
+  }
+  const gen = billingLoadGeneration
+  const accountId = authStore.user?.id ?? null
+  const isStale = () =>
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== ordersRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
+  if (manageLoading) loadingRecharges.value = true
+  try {
+    const params: { page: number; page_size: number; status?: string } = {
+      page: orderPagination.page,
+      page_size: orderPagination.page_size,
+      status: orderStatusFilter.value || undefined,
+    }
+    const res = await paymentAPI.getMyOrders(params)
+    if (isStale()) return
+    const nextOrders = Array.isArray(res.data?.items) ? res.data.items : []
+    orders.value = nextOrders
+    orderPagination.total = Number(res.data?.total ?? 0)
+    if ((res.data?.page_size ?? 0) > 0) {
+      orderPagination.page_size = res.data.page_size
+    }
+    for (const o of orders.value) {
+      if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {
+        delete selectedOrdersMap[o.id]
+      }
+    }
+  } catch (err: unknown) {
+    if (!isStale()) {
+      orders.value = []
+      appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    }
+  } finally {
+    if (manageLoading && !isStale()) {
+      loadingRecharges.value = false
+    }
+  }
+}
+
+async function fetchRedeemPage(manageLoading = true) {
+  const reqSeq = ++redeemRequestSeq
+  if (authStore.isSimpleMode) {
+    redeemItems.value = []
+    redeemPagination.total = 0
+    if (manageLoading) loadingLedger.value = false
+    return
+  }
+  const gen = billingLoadGeneration
+  const accountId = authStore.user?.id ?? null
+  const isStale = () =>
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== redeemRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
+  if (manageLoading) loadingLedger.value = true
+  try {
+    const res = await redeemAPI.getHistory(redeemPagination.page, redeemPagination.page_size)
+    if (isStale()) return
+    redeemItems.value = Array.isArray(res?.items) ? res.items : []
+    redeemPagination.total = Number(res?.total ?? 0)
+    for (const r of redeemItems.value) {
+      if (selectedRedeemMap[r.id] && !canSelectRedeemForInvoice(r)) {
+        delete selectedRedeemMap[r.id]
+      }
+    }
+  } catch {
+    if (!isStale()) {
+      redeemItems.value = []
+    }
+  } finally {
+    if (manageLoading && !isStale()) {
+      loadingLedger.value = false
+    }
+  }
+}
+
+async function fetchMyInvoices() {
+  const reqSeq = ++invoiceRequestSeq
+  if (!invoiceEnabled.value) {
+    invoiceRecords.value = []
+    invoicePagination.total = 0
+    loadingInvoices.value = false
+    return
+  }
+  const gen = billingLoadGeneration
+  const accountId = authStore.user?.id ?? null
+  const isStale = () =>
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== invoiceRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
+  loadingInvoices.value = true
+  try {
+    const params: { page: number; page_size: number; status?: string } = {
+      page: invoicePagination.page,
+      page_size: invoicePagination.page_size,
+    }
+    if (invoiceStatusFilter.value) {
+      params.status = invoiceStatusFilter.value
+    }
+    const res = await invoiceAPI.listMyInvoices(params)
+    if (isStale()) return
+    invoiceRecords.value = Array.isArray(res.data?.items) ? res.data.items : []
+    invoicePagination.total = Number(res.data?.total ?? 0)
+    if ((res.data?.page_size ?? 0) > 0) {
+      invoicePagination.page_size = res.data.page_size
+    }
+  } catch {
+    if (!isStale()) {
+      invoiceRecords.value = []
+    }
+  } finally {
+    if (!isStale()) {
+      loadingInvoices.value = false
+    }
+  }
+}
+
+function handleOrderPageChange(page: number) {
+  orderPagination.page = page
+  void fetchOrdersPage()
+}
+
+function handleOrderPageSizeChange(size: number) {
+  orderPagination.page_size = size
+  orderPagination.page = 1
+  void fetchOrdersPage()
+}
+
+function refreshOrdersOnly() {
+  if (paymentEnabled.value) {
+    void fetchLedgerOrders()
+  }
+  void fetchOrdersPage()
+}
+
+function handleRedeemPageChange(page: number) {
+  redeemPagination.page = page
+  void fetchRedeemPage()
+}
+
+function handleRedeemPageSizeChange(size: number) {
+  redeemPagination.page_size = size
+  redeemPagination.page = 1
+  void fetchRedeemPage()
+}
+
+function handleInvoicePageChange(page: number) {
+  invoicePagination.page = page
+  void fetchMyInvoices()
+}
+
+function handleInvoicePageSizeChange(size: number) {
+  invoicePagination.page_size = size
+  invoicePagination.page = 1
+  void fetchMyInvoices()
+}
+
+function handleLedgerOrderPageChange(page: number) {
+  ledgerOrderPagination.page = page
+  void fetchLedgerOrders()
+}
+
+function handleLedgerOrderPageSizeChange(size: number) {
+  ledgerOrderPagination.page_size = size
+  ledgerOrderPagination.page = 1
+  void fetchLedgerOrders()
+}
+
+async function fetchLedgerOrders() {
+  const reqSeq = ++ledgerOrdersRequestSeq
+  if (!paymentEnabled.value) {
+    ledgerOrders.value = []
+    ledgerOrderPagination.total = 0
+    return
+  }
+  const gen = billingLoadGeneration
+  const accountId = authStore.user?.id ?? null
+  const isStale = () =>
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== ledgerOrdersRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
+  try {
+    const res = await paymentAPI.getMyOrders({
+      page: ledgerOrderPagination.page,
+      page_size: ledgerOrderPagination.page_size,
+      status: 'COMPLETED',
+    })
+    if (isStale()) return
+    const completed = (Array.isArray(res.data?.items) ? res.data.items : []).filter(
+      (o) => !isCryptoPaymentOrder(o) && o.status === 'COMPLETED',
+    )
+    ledgerOrders.value = completed
+    ledgerOrderPagination.total = Number(res.data?.total ?? 0)
+    if ((res.data?.page_size ?? 0) > 0) {
+      ledgerOrderPagination.page_size = res.data.page_size
+    }
+    for (const o of ledgerOrders.value) {
+      if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {
+        delete selectedOrdersMap[o.id]
+      }
+    }
+  } catch {
+    // Keep existing ledger snapshot on transient refresh failure.
+  }
+}
+
+async function handleInvoiceSubmitted(created: InvoiceRequest) {
+  applyModalOpen.value = false
+  clearSelection()
+  detailInvoice.value = created
+  await Promise.all([
+    fetchOrdersPage(),
+    fetchLedgerOrders(),
+    fetchRedeemPage(),
+    fetchMyInvoices(),
+    authStore.refreshUser?.({ force: true, bypassInflight: true }),
+  ])
+}
 
 async function loadBillingData() {
   const gen = ++billingLoadGeneration
@@ -703,22 +1913,11 @@ async function loadBillingData() {
     void refreshTodaySpend(accountId)
   }
 
+  tasks.push(fetchOrdersPage(false))
   if (paymentEnabled.value) {
-    tasks.push(
-      paymentAPI
-        .getMyOrders({ page: 1, page_size: 10 })
-        .then((res) => {
-          if (isStale()) return
-          orders.value = Array.isArray(res.data?.items) ? res.data.items : []
-        })
-        .catch(() => {
-          if (isStale()) return
-          orders.value = []
-        }),
-    )
-  } else {
-    orders.value = []
+    tasks.push(fetchLedgerOrders())
   }
+  tasks.push(loadRefundEligibility())
 
   if (cryptoEnabled.value) {
     tasks.push(
@@ -736,46 +1935,8 @@ async function loadBillingData() {
     cryptoDeposits.value = []
   }
 
-  if (!authStore.isSimpleMode) {
-    tasks.push(
-      redeemAPI
-        .getHistory(1, 20)
-        .then((res) => {
-          if (isStale()) return
-          redeemItems.value = Array.isArray(res?.items) ? res.items : []
-        })
-        .catch(() => {
-          if (isStale()) return
-          redeemItems.value = []
-        }),
-    )
-  } else {
-    redeemItems.value = []
-  }
-
-  if (invoiceEnabled.value) {
-    loadingInvoices.value = true
-    tasks.push(
-      apiClient
-        .get<{ items?: InvoiceRow[] }>('/payment/invoices', { params: { page: 1, page_size: 10 } })
-        .then((res) => {
-          if (isStale()) return
-          invoiceRecords.value = Array.isArray(res.data?.items) ? res.data.items : []
-        })
-        .catch(() => {
-          if (isStale()) return
-          invoiceRecords.value = []
-        })
-        .finally(() => {
-          if (!isStale()) {
-            loadingInvoices.value = false
-          }
-        }),
-    )
-  } else {
-    invoiceRecords.value = []
-    loadingInvoices.value = false
-  }
+  tasks.push(fetchRedeemPage(false))
+  tasks.push(fetchMyInvoices())
 
   await Promise.allSettled(tasks)
   if (!isStale()) {
@@ -789,10 +1950,24 @@ watch(
   (nextId, prevId) => {
     if (nextId === prevId) return
     billingLoadGeneration += 1
+    clearSelection()
     orders.value = []
+    ledgerOrders.value = []
     cryptoDeposits.value = []
     redeemItems.value = []
     invoiceRecords.value = []
+    orderPagination.page = 1
+    orderPagination.total = 0
+    ledgerOrderPagination.page = 1
+    ledgerOrderPagination.total = 0
+    redeemPagination.page = 1
+    redeemPagination.total = 0
+    invoicePagination.page = 1
+    invoicePagination.total = 0
+    detailOrder.value = null
+    closeInvoiceDetail()
+    cancelTargetId.value = null
+    refundTarget.value = null
     showInvoiceInfoDialog.value = false
     loadingRecharges.value = false
     loadingInvoices.value = false
@@ -810,5 +1985,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   disposed = true
   billingLoadGeneration += 1
+  invoiceDetailSeq += 1
+  if (highlightTimer) clearTimeout(highlightTimer)
+  for (const timer of revokeObjectUrlTimers) {
+    clearTimeout(timer)
+  }
+  revokeObjectUrlTimers.clear()
 })
 </script>

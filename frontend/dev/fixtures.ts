@@ -784,6 +784,12 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     monthly: usageWindow(item.monthly_usage_usd, item.group?.monthly_limit_usd, item.monthly_window_start, 1_555_200),
   }))
   const redeemHistory: RedeemHistoryItem[] = [
+    { id: 9106, code: 'DEMO-ADMIN-CREDIT-60', type: 'admin_balance', value: 60, status: 'used', used_at: at(-1 * DAY), created_at: at(-1 * DAY), notes: '管理员余额充值（本地演示）' },
+    { id: 9104, code: 'DEMO-PAY-SHADOW', type: 'payment_balance', value: 100, status: 'used', used_at: at(-2 * DAY), created_at: at(-2 * DAY), notes: '订单支付入账影子记录' },
+    { id: 9105, code: 'DEMO-BALANCE-40', type: 'balance', value: 40, status: 'used', used_at: at(-3 * DAY), created_at: at(-3 * DAY) },
+    { id: 9108, code: 'PAY-900001-LEGACY', type: 'balance', value: 50, status: 'used', used_at: at(-4 * DAY), created_at: at(-4 * DAY), notes: '历史支付入账影子记录' },
+    { id: 9109, code: 'crypto-deadbeef01', type: 'balance', value: 30, status: 'used', used_at: at(-5 * DAY), created_at: at(-5 * DAY), notes: '历史链上入账影子记录' },
+    { id: 9107, code: 'DEMO-CONCURRENCY-2', type: 'admin_concurrency', value: 2, status: 'used', used_at: at(-6 * DAY), created_at: at(-6 * DAY), notes: '管理员并发调整（非金额）' },
     { id: 9103, code: 'DEMO-SUB-USED', type: 'subscription', value: 30, status: 'used', used_at: at(-12 * DAY), created_at: at(-15 * DAY), group_id: groups[0].id, validity_days: 30, group: { id: groups[0].id, name: groups[0].name } },
     { id: 9102, code: 'DEMO-BALANCE-USED', type: 'balance', value: 25, status: 'used', used_at: at(-28 * DAY), created_at: at(-29 * DAY) },
     { id: 9101, code: 'DEMO-ADJUSTMENT', type: 'admin_balance', value: -3.5, status: 'used', used_at: at(-40 * DAY), created_at: at(-40 * DAY), notes: '本地演示调整记录' },

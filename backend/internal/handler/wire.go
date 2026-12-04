@@ -433,6 +433,17 @@ func ProvideAPIKeyHandler(
 	return h
 }
 
+// ProvideRedeemHandler attaches optional InvoiceService to RedeemHandler while
+// preserving NewRedeemHandler's 1-argument signature for unit tests.
+func ProvideRedeemHandler(
+	redeemService *service.RedeemService,
+	invoiceService *service.InvoiceService,
+) *RedeemHandler {
+	h := NewRedeemHandler(redeemService)
+	h.SetInvoiceService(invoiceService)
+	return h
+}
+
 // ProvidePaymentHandler attaches runtime server config (trusted proxy policy)
 // and InvoiceService while keeping NewPaymentHandler's constructor signature unchanged for tests.
 func ProvidePaymentHandler(
@@ -544,7 +555,7 @@ var ProviderSet = wire.NewSet(
 	ProvideUserHandler,
 	ProvideAPIKeyHandler,
 	ProvideUsageHandler,
-	NewRedeemHandler,
+	ProvideRedeemHandler,
 	NewSubscriptionHandler,
 	NewAnnouncementHandler,
 	NewTicketHandler,

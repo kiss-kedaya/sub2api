@@ -11,10 +11,14 @@ const {
   appState,
   authState,
   getMyOrdersMock,
+  getRefundEligibleProvidersMock,
+  cancelOrderMock,
+  requestRefundMock,
   getRedeemHistoryMock,
   getDepositHistoryMock,
   getDashboardStatsMock,
   apiGetMock,
+  apiPostMock,
 } = vi.hoisted(() => ({
   appState: {
     subsiteId: 0,
@@ -27,17 +31,23 @@ const {
       invoice_enabled: false,
     } as Record<string, unknown>,
     showError: vi.fn(),
+    showSuccess: vi.fn(),
   },
   authState: {
     user: { id: 7, email: 'user@example.test', balance: 0, frozen_balance: 0 } as Record<string, unknown> | null,
     isSimpleMode: false,
     isSubsiteUser: false,
+    refreshUser: vi.fn().mockResolvedValue(undefined),
   },
   getMyOrdersMock: vi.fn(),
+  getRefundEligibleProvidersMock: vi.fn(),
+  cancelOrderMock: vi.fn(),
+  requestRefundMock: vi.fn(),
   getRedeemHistoryMock: vi.fn(),
   getDepositHistoryMock: vi.fn(),
   getDashboardStatsMock: vi.fn(),
   apiGetMock: vi.fn(),
+  apiPostMock: vi.fn(),
 }))
 
 vi.mock('vue-i18n', async (importOriginal) => {
@@ -67,6 +77,9 @@ vi.mock('@/stores/app', () => ({
 vi.mock('@/api/payment', () => ({
   paymentAPI: {
     getMyOrders: (...args: unknown[]) => getMyOrdersMock(...args),
+    getRefundEligibleProviders: (...args: unknown[]) => getRefundEligibleProvidersMock(...args),
+    cancelOrder: (...args: unknown[]) => cancelOrderMock(...args),
+    requestRefund: (...args: unknown[]) => requestRefundMock(...args),
   },
 }))
 
@@ -89,22 +102,24 @@ vi.mock('@/api/usage', () => ({
 vi.mock('@/api/client', () => ({
   apiClient: {
     get: (...args: unknown[]) => apiGetMock(...args),
+    post: (...args: unknown[]) => apiPostMock(...args),
   },
 }))
 
 enableAutoUnmount(afterEach)
 
-async function mountBilling() {
+async function mountBilling(initialPath = '/billing') {
   const pinia = createPinia()
   setActivePinia(pinia)
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/billing', name: 'Billing', component: BillingView },
+      { path: '/orders', name: 'OrderList', component: BillingView },
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
     ],
   })
-  await router.push('/billing')
+  await router.push(initialPath)
   await router.isReady()
 
   const wrapper = mount(BillingView, {
@@ -112,6 +127,7 @@ async function mountBilling() {
       plugins: [pinia, router],
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
+        teleport: true,
       },
     },
   })
@@ -133,10 +149,14 @@ beforeEach(() => {
   authState.isSimpleMode = false
   authState.isSubsiteUser = false
   getMyOrdersMock.mockReset().mockResolvedValue({ data: { items: [], total: 0 } })
+  getRefundEligibleProvidersMock.mockReset().mockResolvedValue({ data: { provider_instance_ids: [] } })
+  cancelOrderMock.mockReset().mockResolvedValue({ data: {} })
+  requestRefundMock.mockReset().mockResolvedValue({ data: {} })
   getRedeemHistoryMock.mockReset().mockResolvedValue({ items: [], total: 0 })
   getDepositHistoryMock.mockReset().mockResolvedValue([])
   getDashboardStatsMock.mockReset().mockResolvedValue({ today_actual_cost: 0 })
   apiGetMock.mockReset().mockResolvedValue({ data: { items: [] } })
+  apiPostMock.mockReset().mockResolvedValue({ data: {} })
 })
 
 describe('BillingView', () => {
@@ -317,10 +337,11 @@ describe('BillingView', () => {
       expect(createObjectUrlSpy).not.toHaveBeenCalled()
       expect(appState.showError).toHaveBeenCalledTimes(2)
 
-      // Case 3: valid PDF passes
+      // Case 3: valid PDF passes and cleans up blob URL after timeout
       await dlBtn!.trigger('click')
       await flushPromises()
       expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(revokeObjectUrlSpy).toHaveBeenCalledTimes(1), { timeout: 2000 })
     } finally {
       if (origCreateObjectURL === undefined) {
         delete (URL as unknown as Record<string, unknown>).createObjectURL
@@ -428,5 +449,307 @@ describe('BillingView', () => {
     expect(ledgerText).not.toContain('Admin concurrency boost')
     expect(ledgerText).not.toContain('CONC-002')
     expect(ledgerText).not.toContain('+$5.00')
+  })
+
+  it('R4: supports 5-option ledger filter and eliminates crypto & payment_balance shadow duplication', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: true,
+      invoice_enabled: true,
+    }
+    authState.user = { id: 7, email: 'user@example.test', balance: 200, frozen_balance: 0 }
+    getMyOrdersMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 51005,
+            out_trade_no: 'ORD-ONLINE-51005',
+            amount: 100,
+            pay_amount: 100.6,
+            currency: 'CNY',
+            payment_type: 'wxpay',
+            status: 'COMPLETED',
+            created_at: '2026-12-04T05:00:00Z',
+          },
+          {
+            id: 51004,
+            out_trade_no: 'ORD-CRYPTO-SHADOW',
+            amount: 30,
+            pay_amount: 30,
+            currency: 'USDT',
+            payment_type: 'crypto',
+            status: 'COMPLETED',
+            created_at: '2026-12-04T04:00:00Z',
+          },
+        ],
+        total: 2,
+      },
+    })
+    getDepositHistoryMock.mockResolvedValue([
+      {
+        chain: 'ethereum',
+        tx_hash: '0xabc123',
+        token: 'USDT',
+        amount: '30',
+        status: 'credited',
+        credited: 30,
+        created_at: '2026-12-04T04:30:00Z',
+      },
+    ])
+    getRedeemHistoryMock.mockResolvedValue({
+      items: [
+        {
+          id: 9104,
+          code: 'SHADOW-PAY-BAL',
+          type: 'payment_balance',
+          value: 100,
+          status: 'used',
+          notes: 'Shadow payment_balance',
+          used_at: '2026-12-04T05:00:00Z',
+          created_at: '2026-12-04T05:00:00Z',
+        },
+        {
+          id: 9105,
+          code: 'RDM-BAL-40',
+          type: 'balance',
+          value: 40,
+          status: 'used',
+          used_at: '2026-12-04T03:00:00Z',
+          created_at: '2026-12-04T03:00:00Z',
+          invoice_eligible: true,
+          invoice_amount_cny: 40,
+        },
+        {
+          id: 9106,
+          code: 'RDM-ADM-60',
+          type: 'admin_balance',
+          value: 60,
+          status: 'used',
+          notes: 'Admin Topup 60',
+          used_at: '2026-12-04T02:00:00Z',
+          created_at: '2026-12-04T02:00:00Z',
+          invoice_eligible: true,
+          invoice_amount_cny: 60,
+        },
+      ],
+      total: 3,
+    })
+
+    const { wrapper } = await mountBilling('/orders')
+    const rechargeText = wrapper.get('[data-testid="billing-recharges-section"]').text()
+    expect(rechargeText).toContain('ORD-ONLINE-51005')
+    expect(rechargeText).not.toContain('ORD-CRYPTO-SHADOW')
+    expect(rechargeText).toContain('USDT (ethereum)')
+
+    const ledgerSection = wrapper.get('[data-testid="billing-ledger-section"]')
+    expect(ledgerSection.text()).toContain('ORD-ONLINE-51005')
+    expect(ledgerSection.text()).toContain('USDT · ethereum')
+    expect(ledgerSection.text()).toContain('RDM-BAL-40')
+    expect(ledgerSection.text()).toContain('Admin Topup 60')
+    expect(ledgerSection.text()).not.toContain('ORD-CRYPTO-SHADOW')
+    expect(ledgerSection.text()).not.toContain('Shadow payment_balance')
+    expect(ledgerSection.text()).not.toContain('SHADOW-PAY-BAL')
+
+    // Switch across all 5 ledger filter options
+    const filterTrigger = wrapper.get('[data-testid="billing-ledger-filter"] button')
+    const pickFilter = async (label: string) => {
+      await filterTrigger.trigger('click')
+      await flushPromises()
+      const opt = wrapper.findAll('[role="option"]').find((o) => o.text() === label)
+      expect(opt, `missing ledger option ${label}`).toBeDefined()
+      await opt!.trigger('click')
+      await flushPromises()
+    }
+
+    await pickFilter('billing.ledger.filterPayment')
+    expect(ledgerSection.text()).toContain('ORD-ONLINE-51005')
+    expect(ledgerSection.text()).not.toContain('RDM-BAL-40')
+    expect(ledgerSection.text()).not.toContain('Admin Topup 60')
+
+    await pickFilter('billing.ledger.filterCrypto')
+    expect(ledgerSection.text()).toContain('USDT · ethereum')
+    expect(ledgerSection.text()).not.toContain('ORD-ONLINE-51005')
+
+    await pickFilter('billing.ledger.filterRedeem')
+    expect(ledgerSection.text()).toContain('RDM-BAL-40')
+    expect(ledgerSection.text()).not.toContain('Admin Topup 60')
+
+    await pickFilter('billing.ledger.filterAdmin')
+    expect(ledgerSection.text()).toContain('Admin Topup 60')
+    expect(ledgerSection.text()).not.toContain('RDM-BAL-40')
+  })
+
+  it('R2 & R4: allows multi-selecting eligible orders and positive balance/admin_balance redeems while blocking negative/non-monetary/crypto rows', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: true,
+      invoice_enabled: true,
+    }
+    authState.user = { id: 7, email: 'user@example.test', balance: 200, frozen_balance: 0 }
+    getMyOrdersMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 51005,
+            out_trade_no: 'ORD-51005',
+            amount: 100,
+            pay_amount: 100.6,
+            currency: 'CNY',
+            payment_type: 'wxpay',
+            status: 'COMPLETED',
+            refund_amount: 0,
+            created_at: '2026-12-04T05:00:00Z',
+          },
+        ],
+        total: 1,
+      },
+    })
+    getDepositHistoryMock.mockResolvedValue([
+      {
+        chain: 'ethereum',
+        tx_hash: '0x111',
+        token: 'USDT',
+        amount: '10',
+        status: 'credited',
+        credited: 10,
+        created_at: '2026-12-04T04:00:00Z',
+      },
+    ])
+    getRedeemHistoryMock.mockResolvedValue({
+      items: [
+        {
+          id: 9105,
+          code: 'RDM-BAL-40',
+          type: 'balance',
+          value: 40,
+          status: 'used',
+          used_at: '2026-12-04T03:00:00Z',
+          created_at: '2026-12-04T03:00:00Z',
+          invoice_eligible: true,
+          invoice_amount_cny: 40,
+        },
+        {
+          id: 9106,
+          code: 'RDM-ADM-60',
+          type: 'admin_balance',
+          value: 60,
+          status: 'used',
+          used_at: '2026-12-04T02:00:00Z',
+          created_at: '2026-12-04T02:00:00Z',
+          invoice_eligible: true,
+          invoice_amount_cny: 60,
+        },
+        {
+          id: 9101,
+          code: 'RDM-NEG-ADJ',
+          type: 'admin_balance',
+          value: -5,
+          status: 'used',
+          used_at: '2026-12-04T01:00:00Z',
+          created_at: '2026-12-04T01:00:00Z',
+        },
+      ],
+      total: 3,
+    })
+    apiGetMock.mockImplementation((url: string) => {
+      if (url === '/payment/invoices/options') {
+        return Promise.resolve({
+          data: {
+            enabled: true,
+            upstream_rates: { EXEMPT: 3 },
+            user_rates: { EXEMPT: 4 },
+            tax_rates: { default_normal: ['EXEMPT'] },
+            surcharge_percent: 1,
+            cny_to_balance_rate: 0,
+            default_item: '技术服务费',
+            min_amount_cny: 0.01,
+            processing_days: '2-3',
+            available_balance: 200,
+            user_balance: 200,
+            unsettled_balance: 0,
+          },
+        })
+      }
+      return Promise.resolve({ data: { items: [], total: 0 } })
+    })
+
+    const { wrapper } = await mountBilling()
+
+    // Eligible rows render selection checkboxes; negative adjustment and crypto rows never do
+    expect(wrapper.find('[data-testid="invoice-select-item-order-51005"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="invoice-select-item-redeem-9105"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="invoice-select-item-redeem-9106"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="invoice-select-item-redeem-9101"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="invoice-select-item-crypto-0"]').exists()).toBe(false)
+
+    // Multi-select order + positive balance + positive admin_balance
+    await wrapper.get('[data-testid="invoice-select-item-order-51005"]').trigger('click')
+    await wrapper.get('[data-testid="invoice-select-item-redeem-9105"]').trigger('click')
+    await wrapper.get('[data-testid="invoice-select-item-redeem-9106"]').trigger('click')
+    await flushPromises()
+
+    const mergeBar = wrapper.get('[data-testid="invoice-merge-bar"]')
+    expect(mergeBar.text()).toContain('3')
+    expect(mergeBar.text()).toContain('¥200.60')
+
+    await wrapper.get('[data-testid="invoice-merge-submit-btn"]').trigger('click')
+    await flushPromises()
+
+    // InvoiceApplyModal opens with selected order + redeem items and never renders split formula
+    expect(wrapper.text()).toContain('invoice.applyModal.title')
+    expect(wrapper.text()).toContain('RDM-BAL-40')
+    expect(wrapper.text()).toContain('RDM-ADM-60')
+    expect(wrapper.text()).not.toContain('（上游 + 平台附加）')
+  })
+
+  it('R2: renders redeem_items alongside orders in invoice detail modal without split formula', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: false,
+      invoice_enabled: true,
+    }
+    const detailRecord = {
+      id: 7109,
+      invoice_no: 'INV-7109',
+      buyer_name: 'Detail Corp',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+      status: 'PENDING_REVIEW',
+      red_flush_status: 'NONE',
+      order_count: 2,
+      invoice_amount_cny: 160,
+      user_fee_rate: 4,
+      upstream_fee_rate: 3,
+      surcharge_fee_rate: 1,
+      fee_amount_cny: 6.4,
+      fee_balance_amount: 6.4,
+      downloadable: false,
+      created_at: '2026-12-04T04:00:00Z',
+      orders: [
+        { id: 1, payment_order_id: 51005, order_out_trade_no: 'ORD-51005', order_pay_amount_cny: 100 },
+      ],
+      redeem_items: [
+        { id: 2, redeem_code_id: 9106, code_display: 'DEMO-ADMIN-60', redeem_type: 'admin_balance', item_pay_amount_cny: 60 },
+      ],
+    }
+    apiGetMock.mockImplementation((url: string) => {
+      if (url === '/payment/invoices/7109') {
+        return Promise.resolve({ data: detailRecord })
+      }
+      return Promise.resolve({ data: { items: [detailRecord], total: 1 } })
+    })
+
+    const { wrapper } = await mountBilling()
+    const detailBtn = wrapper.findAll('button').find((b) => b.text().includes('invoice.actions.details'))
+    expect(detailBtn).toBeDefined()
+    await detailBtn!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('ORD-51005')
+    expect(wrapper.text()).toContain('DEMO-ADMIN-60')
+    expect(wrapper.text()).toContain('invoice.redeemTypes.admin_balance')
+    expect(wrapper.text()).not.toContain('3% + 1%')
   })
 })

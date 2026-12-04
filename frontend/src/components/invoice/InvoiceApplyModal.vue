@@ -12,7 +12,7 @@
           <div class="flex items-center gap-2">
             <UIcon name="i-lucide-receipt-text" class="size-4 text-primary" />
             <span class="text-sm font-semibold text-highlighted">
-              {{ t('invoice.applyModal.selectedSummary', { count: orders.length }) }}
+              {{ t('invoice.applyModal.selectedSummary', { count: totalSelectedCount }) }}
             </span>
           </div>
           <div class="text-right">
@@ -22,14 +22,23 @@
             </span>
           </div>
         </div>
-        <div class="mt-2.5 flex max-h-20 flex-wrap gap-1.5 overflow-y-auto">
+        <div class="mt-2.5 flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
           <span
             v-for="ord in orders"
-            :key="ord.id"
+            :key="`order-${ord.id}`"
             class="inline-flex items-center gap-1.5 rounded-lg border border-default bg-default px-2.5 py-1 text-xs tabular-nums text-default"
           >
             <span class="font-mono text-muted">#{{ ord.id }}</span>
-            <span class="font-medium text-highlighted">¥{{ ord.pay_amount.toFixed(2) }}</span>
+            <span class="font-medium text-highlighted">¥{{ Number(ord.pay_amount || 0).toFixed(2) }}</span>
+          </span>
+          <span
+            v-for="rdm in redeemItems"
+            :key="`redeem-${rdm.id}`"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-default bg-default px-2.5 py-1 text-xs tabular-nums text-default"
+          >
+            <span class="font-mono text-muted">{{ rdm.code || `#${rdm.id}` }}</span>
+            <span class="text-muted">{{ t(`invoice.redeemTypes.${rdm.type}`, rdm.type) }}</span>
+            <span class="font-medium text-highlighted">¥{{ Number(rdm.invoice_amount_cny || 0).toFixed(2) }}</span>
           </span>
         </div>
       </div>
@@ -148,12 +157,9 @@
           </div>
 
           <div v-else-if="preview" class="mt-2.5 space-y-1.5 text-sm">
-            <div class="flex items-center justify-between gap-2">
+            <div data-testid="invoice-fee-rate-row" class="flex items-center justify-between gap-2">
               <span class="text-muted">{{ t('invoice.applyModal.feeRateFormula') }}</span>
-              <span class="tabular-nums text-default">
-                {{ preview.upstream_fee_rate }}% + {{ preview.surcharge_fee_rate }}% =
-                <strong class="text-highlighted">{{ preview.user_fee_rate }}%</strong>
-              </span>
+              <strong class="tabular-nums text-highlighted">{{ preview.user_fee_rate }}%</strong>
             </div>
             <div class="flex items-center justify-between gap-2">
               <span class="text-muted">{{ t('invoice.applyModal.feeCNY') }}</span>
@@ -227,10 +233,12 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores'
 import { invoiceAPI } from '@/api/invoice'
+import type { RedeemHistoryItem } from '@/api/redeem'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import type { PaymentOrder } from '@/types/payment'
 import type {
   InvoiceCategory,
+  InvoicePreviewRequest,
   InvoicePreviewResponse,
   InvoiceRequest,
   InvoiceSeller,
@@ -239,10 +247,17 @@ import type {
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 
-const props = defineProps<{
-  show: boolean
-  orders: PaymentOrder[]
-}>()
+const props = withDefaults(
+  defineProps<{
+    show: boolean
+    orders?: PaymentOrder[]
+    redeemItems?: RedeemHistoryItem[]
+  }>(),
+  {
+    orders: () => [],
+    redeemItems: () => [],
+  },
+)
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -285,9 +300,16 @@ const form = reactive<{
   remark: '',
 })
 
-const mergedAmountCNY = computed(() =>
-  props.orders.reduce((sum, item) => sum + Number(item.pay_amount || 0), 0),
-)
+const totalSelectedCount = computed(() => props.orders.length + props.redeemItems.length)
+
+const mergedAmountCNY = computed(() => {
+  if (preview.value) {
+    return Number(preview.value.invoice_amount_cny || 0)
+  }
+  const orderSum = props.orders.reduce((sum, item) => sum + Number(item.pay_amount || 0), 0)
+  const redeemSum = props.redeemItems.reduce((sum, item) => sum + Number(item.invoice_amount_cny || 0), 0)
+  return orderSum + redeemSum
+})
 
 const categoryOptions = computed(() => [
   { value: 'normal', label: t('invoice.categories.normal') },
@@ -319,7 +341,7 @@ const taxRateOptions = computed(() =>
 
 const canSubmit = computed(() => {
   if (submitting.value || optionsLoading.value || previewLoading.value) return false
-  if (props.orders.length === 0 || !options.value || !preview.value) return false
+  if (totalSelectedCount.value === 0 || !options.value || !preview.value) return false
   const minAmount = Math.max(0.01, Number(options.value.min_amount_cny || 0.01))
   if (mergedAmountCNY.value + 1e-6 < minAmount) return false
   if (!preview.value.sufficient_balance || !!previewError.value || !!optionsError.value) return false
@@ -354,7 +376,7 @@ function schedulePreview() {
   preview.value = null
   previewError.value = ''
   previewLoading.value = false
-  if (!props.show || props.orders.length === 0 || !form.tax_rate) return
+  if (!props.show || totalSelectedCount.value === 0 || !form.tax_rate) return
   previewTimer = setTimeout(() => {
     void fetchPreview()
   }, 180)
@@ -390,17 +412,21 @@ function ensureValidTaxRate() {
 }
 
 async function fetchPreview() {
-  if (!props.show || props.orders.length === 0 || !form.tax_rate) return
+  if (!props.show || totalSelectedCount.value === 0 || !form.tax_rate) return
   const seq = ++previewSeq
   previewLoading.value = true
   previewError.value = ''
   try {
-    const res = await invoiceAPI.preview({
-      payment_order_ids: props.orders.map((o) => o.id),
+    const orderIds = props.orders.map((o) => o.id)
+    const redeemIds = props.redeemItems.map((r) => r.id)
+    const payload: InvoicePreviewRequest = {
+      payment_order_ids: orderIds,
+      ...(redeemIds.length > 0 ? { redeem_code_ids: redeemIds } : {}),
       category: form.category,
       seller: form.seller,
       tax_rate: form.tax_rate,
-    })
+    }
+    const res = await invoiceAPI.preview(payload)
     if (seq !== previewSeq) return
     preview.value = res.data
   } catch (err: unknown) {
@@ -418,8 +444,11 @@ async function handleSubmit() {
   if (!canSubmit.value) return
   submitting.value = true
   try {
+    const orderIds = props.orders.map((o) => o.id)
+    const redeemIds = props.redeemItems.map((r) => r.id)
     const res = await invoiceAPI.submit({
-      payment_order_ids: props.orders.map((o) => o.id),
+      payment_order_ids: orderIds,
+      ...(redeemIds.length > 0 ? { redeem_code_ids: redeemIds } : {}),
       idempotency_key: idempotencyKey.value,
       buyer_name: form.buyer_name.trim(),
       buyer_tax_id: form.buyer_tax_id.trim().toUpperCase() || undefined,
@@ -461,6 +490,15 @@ watch(
     preview.value = null
     previewError.value = ''
     void fetchOptions()
+  },
+)
+
+watch(
+  [() => props.orders, () => props.redeemItems],
+  () => {
+    if (!props.show) return
+    idempotencyKey.value = generateKey()
+    schedulePreview()
   },
 )
 

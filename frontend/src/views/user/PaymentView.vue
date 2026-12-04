@@ -28,7 +28,7 @@
         />
         <UserPageHeader v-if="paymentPhase === 'select' && !selectedPlan" flush :title="t('nav.buySubscription')">
           <template #actions>
-            <UButton to="/orders" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('payment.orders.title') }}</UButton>
+            <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('payment.orders.title') }}</UButton>
           </template>
         </UserPageHeader>
         <div
@@ -210,10 +210,12 @@
                 role="group"
                 :aria-label="t('payment.rechargeCenterTitle')"
               >
-                <button
+                <UButton
                   v-for="(channel, idx) in rechargeCenterItems"
                   :key="channel.id || idx"
-                  type="button"
+                  color="neutral"
+                  variant="ghost"
+                  size="sm"
                   :data-recharge-channel-id="channel.id || String(idx)"
                   :aria-pressed="(channel.id || String(idx)) === activeRechargeCenterKey"
                   :class="[
@@ -225,7 +227,7 @@
                   @click="selectedRechargeCenterId = channel.id || String(idx)"
                 >
                   {{ channel.label || t('payment.rechargeCenterTitle') }}
-                </button>
+                </UButton>
               </div>
               <div v-if="rechargeCenterUrl && rechargeCenterFailed" class="recharge-center-fallback" role="status">
                 <p class="text-base font-semibold text-highlighted">{{ t('payment.rechargeCenterNetworkTitle') }}</p>

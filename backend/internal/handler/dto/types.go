@@ -646,6 +646,11 @@ type RedeemCode struct {
 	NewBonusBalance        *float64 `json:"new_bonus_balance,omitempty"`
 	NewSubsiteBonusBalance *float64 `json:"new_subsite_bonus_balance,omitempty"`
 	NewConcurrency         *int     `json:"new_concurrency,omitempty"`
+
+	// Invoice enrichment (main-site only; omitted for subsites or when invoicing is disabled).
+	Invoice          *service.OrderInvoiceSummary `json:"invoice,omitempty"`
+	InvoiceEligible  bool                         `json:"invoice_eligible,omitempty"`
+	InvoiceAmountCNY *float64                     `json:"invoice_amount_cny,omitempty"`
 }
 
 // GeneratedRedeemCode 是「生成卡密」接口的一次性响应元素。

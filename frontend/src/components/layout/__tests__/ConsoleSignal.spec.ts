@@ -19,7 +19,7 @@ vi.mock('@/composables/useBatchImageAccess', () => ({
 }))
 
 const userPaths = ['/dashboard', '/keys', '/usage', '/monitor', '/available-channels', '/purchase',
-  '/orders', '/subscriptions', '/profile', '/redeem', '/affiliate',
+  '/billing', '/orders', '/subscriptions', '/profile', '/redeem', '/affiliate',
   '/payment/qrcode', '/payment/result', '/payment/stripe', '/payment/airwallex',
   '/model-plaza', '/batch-image', '/infinite-canvas', '/custom/demo']
 const adminPaths = ['/admin/dashboard', '/admin/accounts', '/admin/groups', '/admin/users', '/admin/keys', '/admin/usage']
@@ -246,5 +246,20 @@ describe('console frame (Nuxt UI dashboard)', () => {
     await renderShell('/purchase')
     expect(navbar().classes()).toEqual(expect.arrayContaining(['relative', 'z-40']))
     expect(wrapper!.get('.console-toolbar').classes()).toEqual(expect.arrayContaining(['relative', 'z-30']))
+  })
+
+  it('R3: clicking sidebar quick-recharge on /dashboard switches into L2 billing sub-sidebar without popover or /orders duplicate', async () => {
+    const { router } = await renderShell('/dashboard')
+    expect(wrapper!.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    const rechargeBtn = wrapper!.get('[data-testid="sidebar-quick-recharge"]')
+    expect(rechargeBtn.attributes('aria-haspopup')).toBeUndefined()
+
+    await rechargeBtn.trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/billing'))
+    await flushPromises()
+
+    expect(wrapper!.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/billing"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/orders"]').exists()).toBe(false)
   })
 })

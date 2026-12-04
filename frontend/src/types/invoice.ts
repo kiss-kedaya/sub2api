@@ -37,6 +37,19 @@ export interface InvoiceRequestOrder {
   created_at: string
 }
 
+export interface InvoiceRequestRedeemItem {
+  id: number
+  invoice_request_id: number
+  redeem_code_id: number
+  user_id: number
+  code_display: string
+  redeem_type: string
+  item_pay_amount_cny: number
+  item_credited_amount: number
+  active: boolean
+  created_at: string
+}
+
 export interface InvoiceRequest {
   id: number
   invoice_no: string
@@ -81,6 +94,7 @@ export interface InvoiceRequest {
   created_at: string
   updated_at: string
   orders?: InvoiceRequestOrder[]
+  redeem_items?: InvoiceRequestRedeemItem[]
 }
 
 export interface UserInvoiceOptionsResponse {
@@ -99,7 +113,8 @@ export interface UserInvoiceOptionsResponse {
 }
 
 export interface InvoicePreviewRequest {
-  payment_order_ids: number[]
+  payment_order_ids?: number[]
+  redeem_code_ids?: number[]
   category: InvoiceCategory
   seller: InvoiceSeller
   tax_rate: string
@@ -124,7 +139,8 @@ export interface InvoicePreviewResponse {
 }
 
 export interface SubmitInvoiceRequestPayload {
-  payment_order_ids: number[]
+  payment_order_ids?: number[]
+  redeem_code_ids?: number[]
   idempotency_key: string
   buyer_name: string
   buyer_tax_id?: string

@@ -54,4 +54,19 @@ func TestInvoiceRequestsMigrationInvariants(t *testing.T) {
 		},
 		[]string{"REFERENCES users(id)"},
 	)
+
+	// 408 touches only redeem_codes as an existing hot table.
+	checkFile(
+		"408_invoice_request_redeem_codes.sql",
+		[]string{
+			"CREATE TABLE IF NOT EXISTS invoice_request_redeem_codes",
+			"REFERENCES invoice_requests(id) ON DELETE CASCADE",
+			"REFERENCES redeem_codes(id) ON DELETE RESTRICT",
+			"CHECK (item_pay_amount_cny >= 0.01)",
+			"CHECK (item_credited_amount > 0)",
+			"CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_request_redeem_codes_active ON invoice_request_redeem_codes (redeem_code_id) WHERE active = TRUE",
+			"CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_request_redeem_codes_req_code ON invoice_request_redeem_codes (invoice_request_id, redeem_code_id)",
+		},
+		[]string{"REFERENCES users(id)", "REFERENCES payment_orders(id)"},
+	)
 }

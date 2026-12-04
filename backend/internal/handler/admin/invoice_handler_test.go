@@ -38,6 +38,10 @@ func (s *adminInvoiceRepoStub) GetOrdersForInvoicePreview(context.Context, int64
 	return nil, nil
 }
 
+func (s *adminInvoiceRepoStub) GetRedeemCodesForInvoicePreview(context.Context, int64, []int64) ([]service.InvoiceEligibleRedeemCode, error) {
+	return nil, nil
+}
+
 func (s *adminInvoiceRepoStub) GetByUserAndIdempotencyKey(context.Context, int64, string) (*service.InvoiceRequest, error) {
 	return nil, nil
 }
@@ -92,6 +96,10 @@ func (s *adminInvoiceRepoStub) List(context.Context, service.InvoiceListParams) 
 }
 
 func (s *adminInvoiceRepoStub) GetActiveOrderInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
+	return nil, nil
+}
+
+func (s *adminInvoiceRepoStub) GetActiveRedeemInvoiceMap(context.Context, int64, []int64) (map[int64]service.OrderInvoiceSummary, error) {
 	return nil, nil
 }
 

@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import InvoiceApplyModal from '../InvoiceApplyModal.vue'
 import type { PaymentOrder } from '@/types/payment'
+import type { RedeemHistoryItem } from '@/api/redeem'
 
 const {
   getOptionsMock,
@@ -92,19 +93,45 @@ const sampleOrders: PaymentOrder[] = [
   },
 ]
 
-async function mountModal() {
+const sampleRedeemItems: RedeemHistoryItem[] = [
+  {
+    id: 9105,
+    code: 'DEMO-BALANCE-40',
+    type: 'balance',
+    value: 40,
+    status: 'used',
+    used_at: '2026-12-02T00:00:00Z',
+    created_at: '2026-12-02T00:00:00Z',
+    invoice_eligible: true,
+    invoice_amount_cny: 40,
+  },
+  {
+    id: 9106,
+    code: 'DEMO-ADMIN-60',
+    type: 'admin_balance',
+    value: 60,
+    status: 'used',
+    used_at: '2026-12-03T00:00:00Z',
+    created_at: '2026-12-03T00:00:00Z',
+    invoice_eligible: true,
+    invoice_amount_cny: 60,
+  },
+]
+
+async function mountModal(orders: PaymentOrder[] = sampleOrders, redeemItems: RedeemHistoryItem[] = []) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', name: 'any', component: { template: '<div />' } }],
   })
-  await router.push('/orders')
+  await router.push('/billing')
   await router.isReady()
   const pushSpy = vi.spyOn(router, 'push')
 
   const wrapper = mount(InvoiceApplyModal, {
     props: {
       show: false,
-      orders: sampleOrders,
+      orders,
+      redeemItems,
     },
     global: {
       plugins: [router],
@@ -190,7 +217,10 @@ describe('InvoiceApplyModal', () => {
     expect(text).toContain('#101')
     expect(text).toContain('#102')
     expect(text).toContain('¥300.00')
-    expect(text).toContain('3% + 1% = 4%')
+    expect(wrapper.get('[data-testid="invoice-fee-rate-row"]').text()).toContain('4%')
+    expect(text).not.toContain('3% + 1% =')
+    expect(text).not.toContain('（上游 + 平台附加）')
+    expect(text).not.toContain('(Upstream + Platform)')
     expect(text).toContain('¥12.00')
     expect(text).toContain('-$12.00')
     expect(text).toContain('$100.00')
@@ -316,6 +346,68 @@ describe('InvoiceApplyModal', () => {
       .find((b) => b.text().includes('payment.result.backToRecharge'))!
     await rechargeBtn.trigger('click')
     expect(pushSpy).toHaveBeenCalledWith('/purchase')
+    wrapper.unmount()
+  })
+
+  it('R2: renders redeemItems chips and submits redeem_code_ids with and without payment_order_ids', async () => {
+    previewMock.mockResolvedValue({
+      data: {
+        order_count: 2,
+        invoice_amount_cny: 100,
+        credited_amount_total: 100,
+        upstream_fee_rate: 3,
+        surcharge_fee_rate: 1,
+        user_fee_rate: 4,
+        cny_to_balance_rate: 1,
+        used_override_rate: false,
+        fee_amount_cny: 4,
+        fee_balance_amount: 4,
+        user_balance: 100,
+        unsettled_balance: 0,
+        available_balance: 100,
+        remaining_balance: 96,
+        sufficient_balance: true,
+      },
+    })
+    submitMock.mockResolvedValue({
+      data: {
+        invoice: { id: 902, invoice_no: 'INV-902', status: 'PENDING_REVIEW' },
+        idempotent_replay: false,
+      },
+    })
+
+    const { wrapper } = await mountModal([], sampleRedeemItems)
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('DEMO-BALANCE-40')
+    expect(text).toContain('DEMO-ADMIN-60')
+    expect(text).toContain('invoice.redeemTypes.balance')
+    expect(text).toContain('invoice.redeemTypes.admin_balance')
+    expect(text).toContain('¥100.00')
+    expect(previewMock).toHaveBeenCalledWith({
+      payment_order_ids: [],
+      redeem_code_ids: [9105, 9106],
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+    })
+
+    await wrapper.findAll('input')[0].setValue('兑换开票测试有限公司')
+    const submitBtn = wrapper.findAll('button').find((b) => b.text().includes('invoice.applyModal.submitBtn'))!
+    await submitBtn.trigger('click')
+    await flushPromises()
+
+    expect(submitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment_order_ids: [],
+        redeem_code_ids: [9105, 9106],
+        buyer_name: '兑换开票测试有限公司',
+      }),
+    )
     wrapper.unmount()
   })
 })

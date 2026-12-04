@@ -94,5 +94,7 @@ export default {
     rechargeRedeem: 'Redeem Code',
     rechargeRedeemDesc: 'Apply a voucher or gift code',
     viewBillingInvoices: 'Billing & Invoices',
+    navAccount: 'Account',
+    navSecurity: 'Security',
   },
 }

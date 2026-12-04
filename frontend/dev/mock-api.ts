@@ -316,20 +316,182 @@ export function createMockApi(now = new Date()) {
       ],
     },
   ]
-  const computeDemoInvoicePreview = (orderIds: number[], taxRate: string) => {
-    const matched = data.paymentOrders.filter(o => orderIds.includes(o.id) && o.user_id === data.user.id)
-    const invoiceAmountCNY = Number(matched.reduce((s, o) => s + o.pay_amount, 0).toFixed(2))
-    const creditedTotal = Number(matched.reduce((s, o) => s + o.amount, 0).toFixed(8))
+  const ALLOWED_REDEEM_HISTORY_TYPES = new Set([
+    'balance',
+    'payment_balance',
+    'admin_balance',
+    'concurrency',
+    'admin_concurrency',
+    'subscription',
+    'invitation',
+    'subsite_bonus',
+    'affiliate_balance',
+    'crypto_revoke',
+    'invoice_fee',
+    'invoice_fee_refund',
+  ])
+  const isCallerSubsite = () => Boolean(data.user.subsite_id && data.user.subsite_id > 0)
+  const isInvoiceActive = () => !isCallerSubsite() && demoInvoiceConfig.invoice_enabled === true
+  const resolveDemoRedeemBalanceRate = (): { balancePerCNY: number; cnyPerBalance: number } => {
+    if (Number.isFinite(demoInvoiceConfig.invoice_cny_to_balance_rate) && demoInvoiceConfig.invoice_cny_to_balance_rate > 0) {
+      return { balancePerCNY: demoInvoiceConfig.invoice_cny_to_balance_rate, cnyPerBalance: 0 }
+    }
+    if (Number.isFinite(data.paymentConfig.balance_recharge_multiplier) && data.paymentConfig.balance_recharge_multiplier > 0) {
+      return { balancePerCNY: data.paymentConfig.balance_recharge_multiplier, cnyPerBalance: 0 }
+    }
+    if (Number.isFinite(data.paymentConfig.subscription_usd_to_cny_rate) && data.paymentConfig.subscription_usd_to_cny_rate > 0) {
+      return { balancePerCNY: 0, cnyPerBalance: data.paymentConfig.subscription_usd_to_cny_rate }
+    }
+    return { balancePerCNY: 1, cnyPerBalance: 0 }
+  }
+  const parseRedeemSourceRefCNY = (sourceRef?: string): number | null => {
+    if (!sourceRef || !sourceRef.trim()) return null
+    for (const part of sourceRef.split(/[|;,]/)) {
+      const seg = part.trim()
+      if (seg.length <= 4 || !seg.slice(0, 4).toLowerCase().startsWith('cny:')) continue
+      const parsed = Number(seg.slice(4).trim())
+      if (!Number.isFinite(parsed)) continue
+      const rounded = Number(parsed.toFixed(2))
+      if (rounded >= 0.01 && rounded <= 9_999_999_999.99) return rounded
+    }
+    return null
+  }
+  const resolveDemoRedeemPayCNY = (item: { value: number; source_ref?: string }): number => {
+    const explicit = parseRedeemSourceRefCNY(item.source_ref)
+    if (explicit !== null) return explicit
+    const val = Number(item.value || 0)
+    const rate = resolveDemoRedeemBalanceRate()
+    if (rate.balancePerCNY > 0) {
+      return Number((val / rate.balancePerCNY).toFixed(2))
+    }
+    if (rate.cnyPerBalance > 0) {
+      return Number((val * rate.cnyPerBalance).toFixed(2))
+    }
+    return Number(val.toFixed(2))
+  }
+  const isLegacyShadowRedeemCode = (item: { code?: string; code_prefix?: string }) => {
+    const code = String(item.code || '').trim()
+    const prefix = String(item.code_prefix || '').trim()
+    return (
+      code.startsWith('PAY-') ||
+      code.toLowerCase().startsWith('crypto-') ||
+      prefix.startsWith('PAY-') ||
+      prefix.toLowerCase().startsWith('crypto-')
+    )
+  }
+  const enrichRedeemHistoryItem = (item: (typeof data.redeemHistory)[number]) => {
+    const cloned = copy(item) as (typeof data.redeemHistory)[number] & {
+      subsite_id?: number | null
+      source_ref?: string
+      code_prefix?: string
+    }
+    delete cloned.invoice
+    delete cloned.invoice_eligible
+    delete cloned.invoice_amount_cny
+    if (!isInvoiceActive()) return cloned
+    if (cloned.subsite_id != null && cloned.subsite_id > 0) return cloned
+    if (cloned.status !== 'used' || (cloned.type !== 'balance' && cloned.type !== 'admin_balance')) {
+      return cloned
+    }
+    if (isLegacyShadowRedeemCode(cloned)) {
+      return cloned
+    }
+    if (!(Number(cloned.value || 0) > 0)) return cloned
+    if (item.invoice) {
+      cloned.invoice = copy(item.invoice)
+      cloned.invoice_eligible = false
+      return cloned
+    }
+    const payCNY = resolveDemoRedeemPayCNY(cloned)
+    if (payCNY < 0.01) return cloned
+    cloned.invoice_eligible = true
+    cloned.invoice_amount_cny = payCNY
+    return cloned
+  }
+  const parseUniquePositiveIds = (raw: unknown): number[] => {
+    if (raw === undefined || raw === null) return []
+    if (!Array.isArray(raw)) throw new PreviewError(400, '无效的开票条目参数', 'INVALID_ORDER_SELECTION')
+    const seen = new Set<number>()
+    for (const entry of raw) {
+      const id = Number(entry)
+      if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new PreviewError(400, '开票条目 ID 必须为正整数', 'INVALID_ORDER_SELECTION')
+      }
+      seen.add(id)
+    }
+    return [...seen]
+  }
+  const validateInvoiceSelections = (rawOrderIds: unknown, rawRedeemIds: unknown) => {
+    if (!isInvoiceActive()) {
+      throw new PreviewError(403, '发票功能暂未开启', 'INVOICE_DISABLED')
+    }
+    const orderIds = parseUniquePositiveIds(rawOrderIds)
+    const redeemIds = parseUniquePositiveIds(rawRedeemIds)
+    const totalCount = orderIds.length + redeemIds.length
+    if (totalCount < 1 || totalCount > 100) {
+      throw new PreviewError(400, '请至少选择 1 笔（最多 100 笔）符合条件的记录', 'INVALID_ORDER_SELECTION')
+    }
+    const matchedOrders = orderIds.map((id) => {
+      const order = data.paymentOrders.find(o => o.id === id)
+      if (!order) throw new PreviewError(404, '本地演示订单不存在', 'ORDER_NOT_FOUND')
+      if (order.user_id !== data.user.id) throw new PreviewError(403, '订单不属于当前用户', 'ORDER_FORBIDDEN')
+      if (order.subsite_id) throw new PreviewError(403, '发票功能暂未开启', 'INVOICE_DISABLED')
+      if (order.invoice) throw new PreviewError(409, '所选订单中存在已申请开票的订单', 'ORDER_ALREADY_INVOICED')
+      if (order.status !== 'COMPLETED') throw new PreviewError(400, '仅已完成订单支持开票', 'ORDER_NOT_COMPLETED')
+      if (Number(order.refund_amount || 0) > 0) throw new PreviewError(400, '已退款订单不支持开票', 'ORDER_REFUNDED')
+      if (order.currency && order.currency.toUpperCase() !== 'CNY') {
+        throw new PreviewError(400, '仅人民币支付订单支持开票', 'ORDER_CURRENCY_UNSUPPORTED')
+      }
+      if (Number(order.pay_amount || 0) < 0.01) {
+        throw new PreviewError(400, '订单金额低于最小开票金额', 'ORDER_AMOUNT_TOO_SMALL')
+      }
+      return order
+    })
+    const matchedRedeems = redeemIds.map((id) => {
+      const item = data.redeemHistory.find(r => r.id === id) as ((typeof data.redeemHistory)[number] & { subsite_id?: number | null; source_ref?: string }) | undefined
+      if (!item) throw new PreviewError(404, '本地演示充值记录不存在', 'REDEEM_NOT_FOUND')
+      if (item.subsite_id != null && item.subsite_id > 0) {
+        throw new PreviewError(403, '发票功能暂未开启', 'INVOICE_DISABLED')
+      }
+      if (item.invoice) throw new PreviewError(409, '所选充值记录已关联有效开票申请', 'ORDER_ALREADY_INVOICED')
+      if (item.status !== 'used') throw new PreviewError(400, '仅已使用的充值记录支持开票', 'REDEEM_NOT_USED')
+      if (item.type !== 'balance' && item.type !== 'admin_balance') {
+        throw new PreviewError(400, '仅支持正向余额兑换充值与管理员充值记录开票', 'REDEEM_TYPE_UNSUPPORTED')
+      }
+      if (isLegacyShadowRedeemCode(item)) {
+        throw new PreviewError(400, '仅支持正向余额兑换充值与管理员充值记录开票', 'REDEEM_TYPE_UNSUPPORTED')
+      }
+      if (!(Number(item.value || 0) > 0)) {
+        throw new PreviewError(400, '仅正向入账金额支持开票', 'REDEEM_AMOUNT_NON_POSITIVE')
+      }
+      const payCNY = resolveDemoRedeemPayCNY(item)
+      if (payCNY < 0.01) {
+        throw new PreviewError(400, '记录折合人民币面额低于最小开票金额', 'ORDER_AMOUNT_TOO_SMALL')
+      }
+      return { item, payCNY }
+    })
+    return { matchedOrders, matchedRedeems }
+  }
+  const computeDemoInvoicePreview = (orderIds: number[], redeemIds: number[], taxRate: string) => {
+    const { matchedOrders, matchedRedeems } = validateInvoiceSelections(orderIds, redeemIds)
+    const orderPaySum = matchedOrders.reduce((s, o) => s + Number(o.pay_amount || 0), 0)
+    const redeemPaySum = matchedRedeems.reduce((s, r) => s + r.payCNY, 0)
+    const invoiceAmountCNY = Number((orderPaySum + redeemPaySum).toFixed(2))
+    const orderCreditedSum = matchedOrders.reduce((s, o) => s + Number(o.amount || 0), 0)
+    const redeemCreditedSum = matchedRedeems.reduce((s, r) => s + Number(r.item.value || 0), 0)
+    const creditedTotal = Number((orderCreditedSum + redeemCreditedSum).toFixed(8))
     const upRate = demoInvoiceRates[taxRate] ?? 3
     const surRate = demoInvoiceConfig.invoice_fee_surcharge_percent
     const userRate = upRate + surRate
     const feeCNY = Number(((invoiceAmountCNY * userRate) / 100).toFixed(2))
     const usedOverride = demoInvoiceConfig.invoice_cny_to_balance_rate > 0
-    const convRate = usedOverride ? demoInvoiceConfig.invoice_cny_to_balance_rate : (invoiceAmountCNY > 0 ? creditedTotal / invoiceAmountCNY : 1)
+    const convRate = usedOverride
+      ? demoInvoiceConfig.invoice_cny_to_balance_rate
+      : (invoiceAmountCNY > 0 ? creditedTotal / invoiceAmountCNY : 1)
     const feeBal = Number((usedOverride ? feeCNY * convRate : (invoiceAmountCNY > 0 ? (feeCNY * creditedTotal) / invoiceAmountCNY : 0)).toFixed(4))
     const avail = Number(data.user.balance.toFixed(4))
     return {
-      order_count: matched.length,
+      order_count: matchedOrders.length + matchedRedeems.length,
       invoice_amount_cny: invoiceAmountCNY,
       credited_amount_total: creditedTotal,
       upstream_fee_rate: upRate,
@@ -344,6 +506,8 @@ export function createMockApi(now = new Date()) {
       available_balance: avail,
       remaining_balance: Number((avail - feeBal).toFixed(4)),
       sufficient_balance: avail >= feeBal,
+      matchedOrders,
+      matchedRedeems,
     }
   }
   const scheduledPlanOverrides = new Map<number, Record<string, unknown>>()
@@ -2957,7 +3121,14 @@ export function createMockApi(now = new Date()) {
           })) }
         }
         if (path === '/api/v1/redeem/history') {
-          return query.has('page') || query.has('page_size') ? page(data.redeemHistory, query) : data.redeemHistory
+          const rawType = query.get('type')?.trim() ?? ''
+          if (rawType && !ALLOWED_REDEEM_HISTORY_TYPES.has(rawType)) {
+            throw new PreviewError(400, 'Invalid type')
+          }
+          const filtered = data.redeemHistory
+            .filter(item => !rawType || item.type === rawType)
+            .map(enrichRedeemHistoryItem)
+          return query.has('page') || query.has('page_size') ? page(filtered, query) : filtered
         }
         if (path === '/api/v1/user/aff') {
           return {
@@ -3277,16 +3448,22 @@ export function createMockApi(now = new Date()) {
       }
       if (method === 'POST' && path === '/api/v1/payment/orders/verify') return orderByTradeNo(body.out_trade_no)
       if (method === 'POST' && path === '/api/v1/payment/invoices/preview') {
-        const ids = Array.isArray(body.payment_order_ids) ? body.payment_order_ids.map(Number) : []
-        return computeDemoInvoicePreview(ids, String(body.tax_rate || 'EXEMPT'))
+        const orderIds = Array.isArray(body.payment_order_ids) ? body.payment_order_ids.map(Number) : []
+        const redeemIds = Array.isArray(body.redeem_code_ids) ? body.redeem_code_ids.map(Number) : []
+        const { matchedOrders: _o, matchedRedeems: _r, ...preview } = computeDemoInvoicePreview(orderIds, redeemIds, String(body.tax_rate || 'EXEMPT'))
+        return preview
       }
       if (method === 'POST' && path === '/api/v1/payment/invoices') {
-        const ids = Array.isArray(body.payment_order_ids) ? body.payment_order_ids.map(Number) : []
+        const orderIds = Array.isArray(body.payment_order_ids) ? body.payment_order_ids.map(Number) : []
+        const redeemIds = Array.isArray(body.redeem_code_ids) ? body.redeem_code_ids.map(Number) : []
         const taxRate = String(body.tax_rate || 'EXEMPT')
-        const calc = computeDemoInvoicePreview(ids, taxRate)
+        const calc = computeDemoInvoicePreview(orderIds, redeemIds, taxRate)
+        if (!calc.sufficient_balance) {
+          throw new PreviewError(400, '账户可用余额不足，无法扣除开票服务费', 'INSUFFICIENT_BALANCE')
+        }
         const id = nextDemoInvoiceId++
         const invoiceNo = `INV20261204${String(id).padStart(4, '0')}DEMO`
-        const matched = data.paymentOrders.filter(o => ids.includes(o.id))
+        const createdAt = new Date().toISOString()
         const created: Record<string, unknown> = {
           id,
           invoice_no: invoiceNo,
@@ -3296,7 +3473,7 @@ export function createMockApi(now = new Date()) {
           red_flush_status: 'NONE',
           downloadable: false,
           upstream_refunded: false,
-          order_count: matched.length,
+          order_count: calc.order_count,
           invoice_amount_cny: calc.invoice_amount_cny,
           credited_amount_total: calc.credited_amount_total,
           upstream_fee_rate: calc.upstream_fee_rate,
@@ -3314,17 +3491,26 @@ export function createMockApi(now = new Date()) {
           seller: String(body.seller || 'default'),
           tax_rate: taxRate,
           item_name: String(body.item_name || '技术服务费'),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          orders: matched.map((o, idx) => ({
+          created_at: createdAt,
+          updated_at: createdAt,
+          orders: calc.matchedOrders.map((o, idx) => ({
             id: idx + 1, invoice_request_id: id, payment_order_id: o.id, user_id: data.user.id,
             order_out_trade_no: o.out_trade_no, order_type: o.order_type, order_pay_amount_cny: o.pay_amount,
-            order_credited_amount: o.amount, active: true, created_at: new Date().toISOString(),
+            order_credited_amount: o.amount, active: true, created_at: createdAt,
+          })),
+          redeem_items: calc.matchedRedeems.map((entry, idx) => ({
+            id: idx + 1, invoice_request_id: id, redeem_code_id: entry.item.id, user_id: data.user.id,
+            code_display: entry.item.code, redeem_type: entry.item.type, item_pay_amount_cny: entry.payCNY,
+            item_credited_amount: entry.item.value, active: true, created_at: createdAt,
           })),
         }
         data.user.balance = Math.max(0, Number((data.user.balance - calc.fee_balance_amount).toFixed(4)))
-        for (const o of matched) {
-          o.invoice = { invoice_request_id: id, invoice_no: invoiceNo, status: 'PENDING_REVIEW', red_flush_status: 'NONE', downloadable: false }
+        const summary = { invoice_request_id: id, invoice_no: invoiceNo, status: 'PENDING_REVIEW' as const, red_flush_status: 'NONE', downloadable: false }
+        for (const o of calc.matchedOrders) {
+          o.invoice = { ...summary }
+        }
+        for (const entry of calc.matchedRedeems) {
+          entry.item.invoice = { ...summary }
         }
         demoInvoices.unshift(created)
         return { invoice: copy(created), idempotent_replay: false }
@@ -3344,6 +3530,11 @@ export function createMockApi(now = new Date()) {
               o.invoice = { ...o.invoice, status: 'COMPLETED', downloadable: true }
             }
           }
+          for (const r of data.redeemHistory) {
+            if (r.invoice?.invoice_request_id === Number(found.id)) {
+              r.invoice = { ...r.invoice, status: 'COMPLETED', downloadable: true }
+            }
+          }
         }
         return copy(found)
       }
@@ -3353,11 +3544,22 @@ export function createMockApi(now = new Date()) {
         if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
         const action = adminInvAction[2]
         const invoiceId = Number(found.id)
-        const releaseOrders = () => {
+        const releaseItems = () => {
           for (const o of data.paymentOrders) {
             if (o.invoice?.invoice_request_id === invoiceId) {
               o.invoice = undefined
             }
+          }
+          for (const r of data.redeemHistory) {
+            if (r.invoice?.invoice_request_id === invoiceId) {
+              r.invoice = undefined
+            }
+          }
+          if (Array.isArray(found.orders)) {
+            for (const o of found.orders as Array<{ active?: boolean }>) o.active = false
+          }
+          if (Array.isArray(found.redeem_items)) {
+            for (const r of found.redeem_items as Array<{ active?: boolean }>) r.active = false
           }
         }
         if (action === 'approve') {
@@ -3367,6 +3569,11 @@ export function createMockApi(now = new Date()) {
           for (const o of data.paymentOrders) {
             if (o.invoice?.invoice_request_id === invoiceId) {
               o.invoice = { ...o.invoice, status: 'QUEUED' }
+            }
+          }
+          for (const r of data.redeemHistory) {
+            if (r.invoice?.invoice_request_id === invoiceId) {
+              r.invoice = { ...r.invoice, status: 'QUEUED' }
             }
           }
         } else if (action === 'sync') {
@@ -3380,6 +3587,11 @@ export function createMockApi(now = new Date()) {
                 o.invoice = { ...o.invoice, status: 'COMPLETED', downloadable: true }
               }
             }
+            for (const r of data.redeemHistory) {
+              if (r.invoice?.invoice_request_id === invoiceId) {
+                r.invoice = { ...r.invoice, status: 'COMPLETED', downloadable: true }
+              }
+            }
           }
         } else if (action === 'reject') {
           found.status = 'REJECTED'
@@ -3389,7 +3601,7 @@ export function createMockApi(now = new Date()) {
             data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
             found.fee_refunded = true
           }
-          releaseOrders()
+          releaseItems()
         } else if (action === 'cancel') {
           const cancellableStatuses = ['PENDING_REVIEW', 'QUEUED', 'PENDING', 'SUBMITTING', 'UNKNOWN']
           if (!cancellableStatuses.includes(String(found.status))) {
@@ -3401,7 +3613,7 @@ export function createMockApi(now = new Date()) {
             data.user.balance = Number((data.user.balance + refundAmt).toFixed(4))
             found.fee_refunded = true
           }
-          releaseOrders()
+          releaseItems()
         }
         found.updated_at = new Date().toISOString()
         return copy(found)

@@ -308,6 +308,13 @@ func TestInvoiceRepoWithConfigLockTx_SingleMaxOpenConnNoDeadlock(t *testing.T) {
 			"order_out_trade_no", "order_type", "order_pay_amount_cny", "order_credited_amount",
 			"active", "created_at",
 		}))
+	mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+		WithArgs(pq.Array([]int64{90})).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "invoice_request_id", "redeem_code_id", "user_id",
+			"code_display", "redeem_type", "item_pay_amount_cny", "item_credited_amount",
+			"active", "created_at",
+		}))
 	mock.ExpectExec(`INSERT INTO settings \(key, value, updated_at\) VALUES`).
 		WithArgs(service.SettingKeyInvoiceDefaultItem, "研发技术服务费").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -342,4 +349,438 @@ func TestInvoiceRepoWithConfigLockTx_SingleMaxOpenConnNoDeadlock(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func newInvoiceOrderItemMockRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{
+		"id", "invoice_request_id", "payment_order_id", "user_id",
+		"order_out_trade_no", "order_type", "order_pay_amount_cny", "order_credited_amount",
+		"active", "created_at",
+	})
+}
+
+func newInvoiceRedeemItemMockRows(reqID, redeemID, userID int64, codeDisplay, redeemType, payCNY, credited string, active bool, now time.Time) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{
+		"id", "invoice_request_id", "redeem_code_id", "user_id",
+		"code_display", "redeem_type", "item_pay_amount_cny", "item_credited_amount",
+		"active", "created_at",
+	})
+	if reqID > 0 && redeemID > 0 {
+		rows.AddRow(int64(701), reqID, redeemID, userID, codeDisplay, redeemType, payCNY, credited, active, now)
+	}
+	return rows
+}
+
+func TestInvoiceRepoCreateAtomicRedeemCodesOnlyAndLockOrder(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewInvoiceRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	mock.ExpectBegin()
+	// Lock 1: users FOR UPDATE
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
+			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil))
+
+	// Lock 2 skipped (empty PaymentOrderIDs); Lock 3: redeem_codes ORDER BY id ASC FOR UPDATE
+	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+ORDER BY id ASC\s+FOR UPDATE`).
+		WithArgs(pq.Array([]int64{301, 302})).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
+		}).
+			AddRow(int64(301), int64(7), "", "ABCD1234", service.RedeemTypeBalance, "25.00000000", service.StatusUsed, "", nil).
+			AddRow(int64(302), int64(7), "", "ADMN5678", service.AdjustmentTypeAdminBalance, "75.00000000", service.StatusUsed, "", nil))
+
+	mock.ExpectQuery(`FROM billing_balance_settlements`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
+
+	mock.ExpectQuery(`INSERT INTO invoice_requests`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(120), now, now))
+
+	mock.ExpectQuery(`INSERT INTO invoice_request_redeem_codes`).
+		WithArgs(int64(120), int64(301), int64(7), "ABCD****", service.RedeemTypeBalance, "25.00", "25.00000000").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(601), now))
+
+	mock.ExpectQuery(`INSERT INTO invoice_request_redeem_codes`).
+		WithArgs(int64(120), int64(302), int64(7), "ADMN****", service.AdjustmentTypeAdminBalance, "75.00", "75.00000000").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(602), now))
+
+	mock.ExpectExec(`UPDATE users\s+SET balance = balance - \$1`).
+		WithArgs("4.00000000", int64(7)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectQuery(`INSERT INTO redeem_codes`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(901)))
+	mock.ExpectExec(`INSERT INTO redeem_code_hashes`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	req, delta, replay, err := repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+		InvoiceNo:           "INV202612040120",
+		UserID:              7,
+		PaymentOrderIDs:     nil,
+		RedeemCodeIDs:       []int64{302, 301}, // intentionally unsorted
+		RedeemBalancePerCNY: decimal.NewFromInt(1),
+		UpstreamFeeRate:     decimal.NewFromInt(3),
+		SurchargeFeeRate:    decimal.NewFromInt(1),
+		MinAmountCNY:        decimal.RequireFromString("0.01"),
+		BuyerName:           "测试有限公司",
+		Category:            "normal",
+		Seller:              "default",
+		TaxRate:             "EXEMPT",
+		ItemName:            "技术服务费",
+	})
+	require.NoError(t, err)
+	require.False(t, replay)
+	require.Equal(t, -4.0, delta)
+	require.Equal(t, 2, req.OrderCount)
+	require.Equal(t, 100.0, req.InvoiceAmountCNY)
+	require.Empty(t, req.Orders)
+	require.Len(t, req.RedeemItems, 2)
+	require.Equal(t, "ABCD****", req.RedeemItems[0].CodeDisplay)
+	require.Equal(t, "ADMN****", req.RedeemItems[1].CodeDisplay)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestInvoiceRepoCreateAtomicDuplicateRedeemConflict(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewInvoiceRepository(db)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
+			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil))
+
+	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes`).
+		WithArgs(pq.Array([]int64{301})).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
+		}).
+			AddRow(int64(301), int64(7), "", "ABCD1234", service.RedeemTypeBalance, "50.00000000", service.StatusUsed, "", nil))
+
+	mock.ExpectQuery(`FROM billing_balance_settlements`).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
+
+	mock.ExpectQuery(`INSERT INTO invoice_requests`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(121), now, now))
+
+	mock.ExpectQuery(`INSERT INTO invoice_request_redeem_codes`).
+		WillReturnError(&pq.Error{Code: "23505", Constraint: "uq_invoice_request_redeem_codes_active"})
+	mock.ExpectRollback()
+
+	_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+		InvoiceNo:           "INV202612040121",
+		UserID:              7,
+		RedeemCodeIDs:       []int64{301},
+		RedeemBalancePerCNY: decimal.NewFromInt(1),
+		UpstreamFeeRate:     decimal.NewFromInt(3),
+		SurchargeFeeRate:    decimal.NewFromInt(1),
+		MinAmountCNY:        decimal.RequireFromString("0.01"),
+		BuyerName:           "测试有限公司",
+		Category:            "normal",
+		Seller:              "default",
+		TaxRate:             "EXEMPT",
+		ItemName:            "技术服务费",
+	})
+	require.ErrorIs(t, err, service.ErrInvoiceOrderAlreadyUsed)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestInvoiceRepoRejectAndRedFlushReleaseRedeemCodes(t *testing.T) {
+	now := time.Now().UTC()
+
+	t.Run("RejectPendingRequestAtomic releases redeem codes and loads RedeemItems", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT user_id FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(130)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+		mock.ExpectQuery(`SELECT deleted_at IS NULL FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(130)).
+			WillReturnRows(newInvoiceRequestMockRows(130, "INV-R-130", 7, service.InvoiceStatusPendingReview, now))
+		mock.ExpectQuery(`SELECT fee_balance_amount::text FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(130)).
+			WillReturnRows(sqlmock.NewRows([]string{"fee_balance_amount"}).AddRow("4.00000000"))
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = 'REJECTED'`).
+			WillReturnRows(newInvoiceRequestMockRows(130, "INV-R-130", 7, service.InvoiceStatusRejected, now))
+		mock.ExpectExec(`UPDATE invoice_request_orders\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(130)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE invoice_request_redeem_codes\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(130)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE users\s+SET balance = balance \+ \$1`).
+			WithArgs("4.00000000", int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`INSERT INTO redeem_codes`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(902)))
+		mock.ExpectExec(`INSERT INTO redeem_code_hashes`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{130})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{130})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(130, 301, 7, "ABCD****", service.RedeemTypeBalance, "100.00", "100.00000000", false, now))
+		mock.ExpectCommit()
+
+		req, refundDelta, err := repo.RejectPendingRequestAtomic(context.Background(), 130, 1, "抬头错误")
+		require.NoError(t, err)
+		require.Equal(t, 4.0, refundDelta)
+		require.Len(t, req.RedeemItems, 1)
+		require.False(t, req.RedeemItems[0].Active)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ApplyUpstreamStateAtomic red-flush releases redeem codes", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT user_id FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(131)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+		mock.ExpectQuery(`SELECT deleted_at IS NULL FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(131)).
+			WillReturnRows(newInvoiceRequestMockRows(131, "INV-R-131", 7, service.InvoiceStatusCompleted, now))
+		mock.ExpectQuery(`SELECT fee_balance_amount::text FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(131)).
+			WillReturnRows(sqlmock.NewRows([]string{"fee_balance_amount"}).AddRow("4.00000000"))
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = \$2`).
+			WillReturnRows(newInvoiceRequestMockRows(131, "INV-R-131", 7, service.InvoiceStatusCompleted, now))
+		mock.ExpectExec(`UPDATE invoice_request_orders\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(131)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE invoice_request_redeem_codes\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(131)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE users\s+SET balance = balance \+ \$1`).
+			WithArgs("4.00000000", int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`INSERT INTO redeem_codes`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(903)))
+		mock.ExpectExec(`INSERT INTO redeem_code_hashes`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{131})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{131})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(131, 302, 7, "ADMN****", service.AdjustmentTypeAdminBalance, "100.00", "100.00000000", false, now))
+		mock.ExpectCommit()
+
+		req, refundDelta, skipped, err := repo.ApplyUpstreamStateAtomic(context.Background(), service.ApplyUpstreamStateInput{
+			RequestID:        131,
+			InvoiceNo:        "INV-R-131",
+			UpstreamStatus:   service.InvoiceStatusCompleted,
+			RedFlushStatus:   service.InvoiceRedFlushCompleted,
+			UpstreamRefunded: true,
+		})
+		require.NoError(t, err)
+		require.False(t, skipped)
+		require.Equal(t, 4.0, refundDelta)
+		require.Len(t, req.RedeemItems, 1)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T) {
+	now := time.Now().UTC()
+	ctx := context.Background()
+
+	expectItemQueries := func(mock sqlmock.Sqlmock, reqID, redeemID int64) {
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{reqID})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{reqID})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(reqID, redeemID, 7, "ABCD****", service.RedeemTypeBalance, "100.00", "100.00000000", true, now))
+	}
+
+	t.Run("GetByID, GetByUserAndID, GetByUserAndIdempotencyKey, List", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE id = \$1`).
+			WithArgs(int64(201)).
+			WillReturnRows(newInvoiceRequestMockRows(201, "INV-201", 7, service.InvoiceStatusPendingReview, now))
+		expectItemQueries(mock, 201, 401)
+		r1, err := repo.GetByID(ctx, 201)
+		require.NoError(t, err)
+		require.Len(t, r1.RedeemItems, 1)
+
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE id = \$1 AND user_id = \$2`).
+			WithArgs(int64(201), int64(7)).
+			WillReturnRows(newInvoiceRequestMockRows(201, "INV-201", 7, service.InvoiceStatusPendingReview, now))
+		expectItemQueries(mock, 201, 401)
+		r2, err := repo.GetByUserAndID(ctx, 7, 201)
+		require.NoError(t, err)
+		require.Len(t, r2.RedeemItems, 1)
+
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE user_id = \$1 AND idempotency_key = \$2`).
+			WithArgs(int64(7), "idem-201").
+			WillReturnRows(newInvoiceRequestMockRows(201, "INV-201", 7, service.InvoiceStatusPendingReview, now))
+		expectItemQueries(mock, 201, 401)
+		r3, err := repo.GetByUserAndIdempotencyKey(ctx, 7, "idem-201")
+		require.NoError(t, err)
+		require.Len(t, r3.RedeemItems, 1)
+
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM invoice_requests`).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+ORDER BY created_at DESC`).
+			WithArgs(20, 0).
+			WillReturnRows(newInvoiceRequestMockRows(201, "INV-201", 7, service.InvoiceStatusPendingReview, now))
+		expectItemQueries(mock, 201, 401)
+		listRes, err := repo.List(ctx, service.InvoiceListParams{Page: 1, PageSize: 20})
+		require.NoError(t, err)
+		require.Len(t, listRes.Items, 1)
+		require.Len(t, listRes.Items[0].RedeemItems, 1)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("RevertSubmittingToPendingReview and MarkSubmittingUnknown load RedeemItems", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = 'PENDING_REVIEW'`).
+			WillReturnRows(newInvoiceRequestMockRows(202, "INV-202", 7, service.InvoiceStatusPendingReview, now))
+		expectItemQueries(mock, 202, 402)
+		rev, err := repo.RevertSubmittingToPendingReview(ctx, 202, now, "err")
+		require.NoError(t, err)
+		require.Len(t, rev.RedeemItems, 1)
+
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = 'UNKNOWN'`).
+			WillReturnRows(newInvoiceRequestMockRows(202, "INV-202", 7, service.InvoiceStatusUnknown, now))
+		expectItemQueries(mock, 202, 402)
+		unk, err := repo.MarkSubmittingUnknown(ctx, 202, &now, "timeout")
+		require.NoError(t, err)
+		require.Len(t, unk.RedeemItems, 1)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("GetRedeemCodesForInvoicePreview and GetActiveRedeemInvoiceMap", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectQuery(`SELECT\s+rc\.id,\s+rc\.used_by,.*FROM redeem_codes AS rc`).
+			WithArgs(pq.Array([]int64{401}), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id", "active_invoice_id",
+			}).AddRow(int64(401), int64(7), "SECRET-PLAIN-MUST-MASK", "SECR1234", service.RedeemTypeBalance, "30.00000000", service.StatusUsed, "", nil, int64(0)))
+
+		previewRows, err := repo.GetRedeemCodesForInvoicePreview(ctx, 7, []int64{401})
+		require.NoError(t, err)
+		require.Len(t, previewRows, 1)
+		require.Equal(t, "SECR****", previewRows[0].CodeDisplay)
+		require.NotContains(t, previewRows[0].CodeDisplay, "PLAIN")
+
+		mock.ExpectQuery(`SELECT\s+irrc\.redeem_code_id,\s+ir\.id,\s+ir\.invoice_no.*FROM invoice_request_redeem_codes AS irrc`).
+			WithArgs(int64(7), pq.Array([]int64{401})).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"redeem_code_id", "id", "invoice_no", "status", "red_flush_status", "downloadable",
+			}).AddRow(int64(401), int64(201), "INV-201", service.InvoiceStatusPendingReview, service.InvoiceRedFlushNone, false))
+
+		activeMap, err := repo.GetActiveRedeemInvoiceMap(ctx, 7, []int64{401})
+		require.NoError(t, err)
+		require.Contains(t, activeMap, int64(401))
+		require.Equal(t, "INV-201", activeMap[401].InvoiceNo)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("CreateInvoiceRequestAtomic and GetRedeemCodesForInvoicePreview reject legacy PAY-/crypto- balance shadow rows", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		// Preview returns CodePrefix/Code so ValidateRedeemCodeForInvoice rejects shadow rows even when CodeDisplay masks crypto- -> cryp****.
+		mock.ExpectQuery(`SELECT\s+rc\.id,\s+rc\.used_by,.*FROM redeem_codes AS rc`).
+			WithArgs(pq.Array([]int64{501, 502}), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id", "active_invoice_id",
+			}).
+				AddRow(int64(501), int64(7), "", "PAY-7-17", service.RedeemTypeBalance, "100.00000000", service.StatusUsed, "", nil, int64(0)).
+				AddRow(int64(502), int64(7), "", "crypto-d", service.RedeemTypeBalance, "50.00000000", service.StatusUsed, "", nil, int64(0)))
+
+		previewRows, err := repo.GetRedeemCodesForInvoicePreview(ctx, 7, []int64{501, 502})
+		require.NoError(t, err)
+		require.Len(t, previewRows, 2)
+		require.Equal(t, "PAY-7-17", previewRows[0].CodePrefix)
+		require.Equal(t, "crypto-d", previewRows[1].CodePrefix)
+		rate := service.RedeemInvoiceBalanceRate{BalancePerCNY: decimal.NewFromInt(1)}
+		_, vErr0 := service.ValidateRedeemCodeForInvoice(7, previewRows[0], rate, true)
+		require.ErrorIs(t, vErr0, service.ErrRedeemTypeUnsupported)
+		_, vErr1 := service.ValidateRedeemCodeForInvoice(7, previewRows[1], rate, true)
+		require.ErrorIs(t, vErr1, service.ErrRedeemTypeUnsupported)
+
+		// Atomic submit rejects PAY-* and crypto-* rows with ErrRedeemTypeUnsupported.
+		for _, tc := range []struct {
+			id         int64
+			code       string
+			codePrefix string
+		}{
+			{501, "PAY-7-1700000000", "PAY-7-17"},
+			{502, "", "crypto-a"},
+		} {
+			mock.ExpectBegin()
+			mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+				WithArgs(int64(7)).
+				WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
+					AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil))
+			mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+ORDER BY id ASC\s+FOR UPDATE`).
+				WithArgs(pq.Array([]int64{tc.id})).
+				WillReturnRows(sqlmock.NewRows([]string{
+					"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
+				}).AddRow(tc.id, int64(7), tc.code, tc.codePrefix, service.RedeemTypeBalance, "50.00000000", service.StatusUsed, "", nil))
+			mock.ExpectRollback()
+
+			_, _, _, aErr := repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+				InvoiceNo:           "INV-SHADOW-TEST",
+				UserID:              7,
+				RedeemCodeIDs:       []int64{tc.id},
+				RedeemBalancePerCNY: decimal.NewFromInt(1),
+				UpstreamFeeRate:     decimal.NewFromInt(3),
+				SurchargeFeeRate:    decimal.NewFromInt(1),
+				MinAmountCNY:        decimal.RequireFromString("0.01"),
+				BuyerName:           "测试企业",
+				Category:            "normal",
+				Seller:              "default",
+				TaxRate:             "EXEMPT",
+				ItemName:            "技术服务费",
+			})
+			require.ErrorIs(t, aErr, service.ErrRedeemTypeUnsupported)
+		}
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

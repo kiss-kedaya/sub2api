@@ -435,7 +435,11 @@ describe('PaymentView recharge center visibility', () => {
       methods: { epusdt: { ...method, currency: 'CNY' } }, ...overrides,
     }))
     const wrapper = shallowMount(PaymentView, { global: { stubs: {
-      AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false,
+      AppLayout: { template: '<div><slot /></div>' },
+      UButton: { template: '<button type="button"><slot /></button>' },
+      Button: { template: '<button type="button"><slot /></button>' },
+      Teleport: true,
+      Transition: false,
     } } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -742,7 +746,11 @@ describe('PaymentView administrator tab layout', () => {
       ...overrides,
     }))
     const wrapper = shallowMount(PaymentView, { global: { stubs: {
-      AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false,
+      AppLayout: { template: '<div><slot /></div>' },
+      UButton: { template: '<button type="button"><slot /></button>' },
+      Button: { template: '<button type="button"><slot /></button>' },
+      Teleport: true,
+      Transition: false,
     } } })
     wrappers.push(wrapper)
     await flushPromises()

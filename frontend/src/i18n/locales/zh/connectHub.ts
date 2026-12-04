@@ -94,5 +94,7 @@ export default {
     rechargeRedeem: '兑换码充值',
     rechargeRedeemDesc: '输入卡密 / 兑换码立即可用',
     viewBillingInvoices: '账单与开票',
+    navAccount: '账户',
+    navSecurity: '安全',
   },
 }
