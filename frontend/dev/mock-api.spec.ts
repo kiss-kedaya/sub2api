@@ -1637,7 +1637,38 @@ describe('local custom usage fixtures', () => {
     expect(api.user.balance).toBeCloseTo(initialBalance, 4)
     expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
 
-    // 3. Submit -> approve (QUEUED) -> sync advances QUEUED -> COMPLETED (downloadable)
+    // 3. Submit -> approve (QUEUED) -> cancel while QUEUED releases linked orders & refunds fee
+    const createdForCancel = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005, 51003],
+      buyer_name: '测试取消开票有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as { invoice: { id: number } }
+
+    // Repeating reject on previously rejected invoice A must NOT clear order 51005's association with invoice B
+    api.handle('POST', `/api/v1/admin/payment/invoices/${createdForReject.invoice.id}/reject`, query(), {
+      reason: '重复点击拒绝',
+    })
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: { invoice_request_id: number } }).invoice?.invoice_request_id).toBe(createdForCancel.invoice.id)
+
+    const approvedForCancel = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForCancel.invoice.id}/approve`, query(), {}) as {
+      status: string
+      upstream_invoice_id: string
+    }
+    expect(approvedForCancel.status).toBe('QUEUED')
+    expect(approvedForCancel.upstream_invoice_id).toBe(`inv_demo_${createdForCancel.invoice.id}`)
+
+    const cancelled = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForCancel.invoice.id}/cancel`, query(), {
+      reason: '测试取消释放',
+    }) as { status: string; fee_refunded: boolean }
+    expect(cancelled).toMatchObject({ status: 'CANCELLED', fee_refunded: true })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+    expect((api.handle('GET', '/api/v1/payment/orders/51003', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+
+    // 4. Submit -> approve (QUEUED) -> sync advances QUEUED -> COMPLETED (downloadable); cancelling COMPLETED rejects 409
     const createdForSync = api.handle('POST', '/api/v1/payment/invoices', query(), {
       payment_order_ids: [51005, 51003],
       buyer_name: '测试同步开票有限公司',
@@ -1665,14 +1696,12 @@ describe('local custom usage fixtures', () => {
     })
     expect(api.downloadInvoice(createdForSync.invoice.id, false, 'pdf').data.toString('utf8')).toContain('%PDF-1.4')
 
-    // 4. Cancel releases linked orders & refunds fee
-    const cancelled = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForSync.invoice.id}/cancel`, query(), {
-      reason: '测试取消释放',
-    }) as { status: string; fee_refunded: boolean }
-    expect(cancelled).toMatchObject({ status: 'CANCELLED', fee_refunded: true })
-    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
-    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
-    expect((api.handle('GET', '/api/v1/payment/orders/51003', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+    expect(() =>
+      api.handle('POST', `/api/v1/admin/payment/invoices/${createdForSync.invoice.id}/cancel`, query(), {
+        reason: '已完成不可取消',
+      })
+    ).toThrow(/cannot be cancelled/i)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: { invoice_request_id: number } }).invoice?.invoice_request_id).toBe(createdForSync.invoice.id)
 
     // 5. invoice_clear_api_key clears configured status
     const clearedSettings = api.handle('PUT', '/api/v1/admin/settings', query(), {

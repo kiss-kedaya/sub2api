@@ -3352,14 +3352,10 @@ export function createMockApi(now = new Date()) {
         const found = demoInvoices.find(i => Number(i.id) === Number(adminInvAction[1]))
         if (!found) throw new PreviewError(404, '本地演示发票记录不存在')
         const action = adminInvAction[2]
-        const linkedOrderIds = new Set(
-          Array.isArray(found.orders)
-            ? (found.orders as Array<{ payment_order_id?: number }>).map(o => Number(o.payment_order_id))
-            : [],
-        )
+        const invoiceId = Number(found.id)
         const releaseOrders = () => {
           for (const o of data.paymentOrders) {
-            if (linkedOrderIds.has(o.id) || o.invoice?.invoice_request_id === Number(found.id)) {
+            if (o.invoice?.invoice_request_id === invoiceId) {
               o.invoice = undefined
             }
           }
@@ -3369,8 +3365,8 @@ export function createMockApi(now = new Date()) {
           found.upstream_invoice_id = `inv_demo_${found.id}`
           found.upstream_status = 'QUEUED'
           for (const o of data.paymentOrders) {
-            if (linkedOrderIds.has(o.id) || o.invoice?.invoice_request_id === Number(found.id)) {
-              if (o.invoice) o.invoice = { ...o.invoice, status: 'QUEUED' }
+            if (o.invoice?.invoice_request_id === invoiceId) {
+              o.invoice = { ...o.invoice, status: 'QUEUED' }
             }
           }
         } else if (action === 'sync') {
@@ -3380,8 +3376,8 @@ export function createMockApi(now = new Date()) {
             found.upstream_status = 'COMPLETED'
             found.downloadable = true
             for (const o of data.paymentOrders) {
-              if (linkedOrderIds.has(o.id) || o.invoice?.invoice_request_id === Number(found.id)) {
-                if (o.invoice) o.invoice = { ...o.invoice, status: 'COMPLETED', downloadable: true }
+              if (o.invoice?.invoice_request_id === invoiceId) {
+                o.invoice = { ...o.invoice, status: 'COMPLETED', downloadable: true }
               }
             }
           }
@@ -3395,6 +3391,10 @@ export function createMockApi(now = new Date()) {
           }
           releaseOrders()
         } else if (action === 'cancel') {
+          const cancellableStatuses = ['PENDING_REVIEW', 'QUEUED', 'PENDING', 'SUBMITTING', 'UNKNOWN']
+          if (!cancellableStatuses.includes(String(found.status))) {
+            throw new PreviewError(409, 'invoice request cannot be cancelled in its current state', 'INVOICE_CANNOT_CANCEL')
+          }
           found.status = 'CANCELLED'
           const refundAmt = Number(found.fee_balance_amount || 0)
           if (found.fee_deducted && !found.fee_refunded && refundAmt > 0) {

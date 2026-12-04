@@ -36,6 +36,7 @@ const (
 	SettingKeyInvoiceMinAmountCNY        = "invoice_min_amount_cny"
 	SettingKeyInvoiceWebhookURL          = "invoice_webhook_url"
 	SettingKeyInvoiceWebhookSecret       = "invoice_webhook_secret"
+	SettingKeyInvoiceWebhookSyncLease    = "invoice_webhook_sync_lease"
 )
 
 const (

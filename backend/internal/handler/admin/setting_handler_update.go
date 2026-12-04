@@ -2478,7 +2478,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 		h.auditInvoiceSettingsUpdate(c, beforeInvoiceCfg, afterInvoiceCfg, req)
 		updatedInvoiceCfg = afterInvoiceCfg
-	} else if h.invoiceService != nil {
+	}
+
+	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
+
+	// Load response-only invoice configuration after auditing committed settings
+	// so a transient invoice config read error never skips auditing general/payment writes.
+	if !hasInvoicePatch && h.invoiceService != nil {
 		invoiceCfg, invReadErr := h.invoiceService.GetConfig(c.Request.Context())
 		if invReadErr != nil {
 			response.ErrorFrom(c, invReadErr)
@@ -2486,8 +2492,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 		updatedInvoiceCfg = invoiceCfg
 	}
-
-	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
 
 	// 重新获取设置返回
 	updatedSettings, err := h.settingService.GetAllSettings(c.Request.Context())

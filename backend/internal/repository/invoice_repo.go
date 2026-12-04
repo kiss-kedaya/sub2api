@@ -946,9 +946,9 @@ func claimForApproveSubmitWithTx(ctx context.Context, tx *sql.Tx, id, adminID in
 		UPDATE invoice_requests
 		SET status = 'SUBMITTING',
 			reviewed_by = COALESCE(reviewed_by, $2),
-			reviewed_at = COALESCE(reviewed_at, NOW()),
+			reviewed_at = COALESCE(reviewed_at, clock_timestamp()),
 			last_error = '',
-			updated_at = NOW()
+			updated_at = clock_timestamp()
 		WHERE id = $1
 		RETURNING `+invoiceRequestSelectColumns, id, adminID))
 	if err != nil {

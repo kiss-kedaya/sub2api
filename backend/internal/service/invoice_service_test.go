@@ -917,15 +917,18 @@ func (r *spySingleTxInvoiceRepo) WithConfigLockTx(ctx context.Context, fn func(t
 	enterHook := r.onEnterTxHook
 	r.txMu.Unlock()
 
-	if enterHook != nil {
-		enterHook(txIdx)
-	}
-
 	defer func() {
 		r.txMu.Lock()
 		r.inTx = false
 		r.txMu.Unlock()
 	}()
+
+	if enterHook != nil {
+		enterHook(txIdx)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	return fn(ctx, &spyInvoiceConfigTx{parent: r})
 }
@@ -946,10 +949,16 @@ func (r *spySingleTxInvoiceRepo) CountUncertainUpstreamInvoices(ctx context.Cont
 }
 
 func (t *spyInvoiceConfigTx) GetSettingsMapTx(ctx context.Context, keys []string) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return t.parent.settingRepo.GetMultiple(ctx, keys)
 }
 
 func (t *spyInvoiceConfigTx) UpsertSettingsMapTx(ctx context.Context, updates map[string]string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if t.parent.onUpsertHook != nil {
 		t.parent.onUpsertHook()
 	}
@@ -1294,14 +1303,27 @@ func TestSyncUpstreamWebhook_DetachedPersistenceRecovery(t *testing.T) {
 	require.Equal(t, int64(1), onUpdateCalls.Load())
 	require.Equal(t, int64(1), listenerCalls.Load())
 
-	// 2. Persistent DB failure after SaveWebhook -> returns INVOICE_WEBHOOK_PERSIST_FAILED without holding tx across HTTP.
+	// 2. Persistent DB failure during Phase 3 after SaveWebhook -> returns INVOICE_WEBHOOK_PERSIST_FAILED
+	// without holding tx across HTTP, and releases the lease so the next retry is not blocked.
 	spyRepo.txMu.Lock()
-	spyRepo.upsertFailCount = 3 // exhausts all 3 bounded attempts
+	phase2StartTxCount := spyRepo.txCount
+	spyRepo.onEnterTxHook = func(txIndex int) {
+		if txIndex == phase2StartTxCount+2 {
+			// Inject 3 failures specifically for Phase 3 persistence retries (after Phase 1 lease acquire).
+			spyRepo.txMu.Lock()
+			spyRepo.upsertFailCount = 3
+			spyRepo.txMu.Unlock()
+		}
+	}
 	spyRepo.txMu.Unlock()
 	onUpdateCalls.Store(0)
 	listenerCalls.Store(0)
 
 	_, err = svc.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	spyRepo.txMu.Lock()
+	spyRepo.onEnterTxHook = nil
+	spyRepo.upsertFailCount = 0
+	spyRepo.txMu.Unlock()
 	require.ErrorIs(t, err, ErrInvoiceWebhookPersistFailed)
 	require.Equal(t, int64(0), onUpdateCalls.Load())
 	require.Equal(t, int64(0), listenerCalls.Load())
@@ -1329,4 +1351,88 @@ func TestSyncUpstreamWebhook_DetachedPersistenceRecovery(t *testing.T) {
 
 	_, err = svc.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
 	require.ErrorIs(t, err, ErrInvoiceConfigConflict)
+}
+
+func TestSyncUpstreamWebhook_CrossReplicaLeaseSerializationAndStaleFencing(t *testing.T) {
+	var (
+		upstreamCalls atomic.Int64
+		enteredA      = make(chan struct{})
+		releaseA      = make(chan struct{})
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/webhook" {
+			n := upstreamCalls.Add(1)
+			if n == 1 {
+				close(enteredA)
+				<-releaseA
+				_, _ = w.Write([]byte(`{"url":"https://hook.example.com/api/v1/payment/webhook/invoice","enabled":true,"secret":"whsec_replica_A"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"url":"https://hook.example.com/api/v1/payment/webhook/invoice","enabled":true,"secret":"whsec_replica_B"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	// Two independent InvoiceService instances (simulating two replicas sharing PG settings).
+	sharedSettings := newMemInvoiceSettingRepo()
+	sharedMemRepo := newMemInvoiceRepo()
+	repoA := &spySingleTxInvoiceRepo{memInvoiceRepo: sharedMemRepo, settingRepo: sharedSettings}
+	repoB := &spySingleTxInvoiceRepo{memInvoiceRepo: sharedMemRepo, settingRepo: sharedSettings}
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+
+	replicaA := NewInvoiceService(repoA, sharedSettings, nil, nil, nil, encKey)
+	replicaB := NewInvoiceService(repoB, sharedSettings, nil, nil, nil, encKey)
+	setInvoiceClientForTest(replicaA, invoice.NewClientForTest())
+	setInvoiceClientForTest(replicaB, invoice.NewClientForTest())
+
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-cross-replica-key"
+	_, err := replicaA.UpdateConfig(context.Background(), UpdateInvoiceConfigRequest{
+		Enabled:    &tr,
+		APIBaseURL: &baseURL,
+		APIKey:     &apiKey,
+	})
+	require.NoError(t, err)
+
+	// 1. Replica A starts SyncUpstreamWebhook and holds the cross-replica lease during HTTP.
+	errACh := make(chan error, 1)
+	go func() {
+		_, syncErr := replicaA.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+		errACh <- syncErr
+	}()
+	<-enteredA
+
+	// 2. While Replica A's lease is active, Replica B MUST fail fast with ErrInvoiceWebhookSyncInProgress
+	// without issuing a second upstream SaveWebhook rotation.
+	_, errB := replicaB.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.ErrorIs(t, errB, ErrInvoiceWebhookSyncInProgress)
+	require.Equal(t, int64(1), upstreamCalls.Load(), "Replica B must not rotate upstream secret while lease is active")
+
+	// 3. Simulate Replica A's lease expiring (e.g. prolonged pause): Replica B can now take over,
+	// rotate to whsec_replica_B, and commit it.
+	expiredLease, mErr := json.Marshal(invoiceWebhookSyncLease{
+		Token:     "expired-token-from-A",
+		ExpiresAt: time.Now().UTC().Add(-1 * time.Second).UnixNano(),
+	})
+	require.NoError(t, mErr)
+	sharedSettings.mu.Lock()
+	sharedSettings.vals[SettingKeyInvoiceWebhookSyncLease] = string(expiredLease)
+	sharedSettings.mu.Unlock()
+
+	_, errB = replicaB.SyncUpstreamWebhook(context.Background(), "https://hook.example.com/api/v1/payment/webhook/invoice", true)
+	require.NoError(t, errB)
+	require.Equal(t, int64(2), upstreamCalls.Load())
+
+	// 4. Now let slow Replica A finish Phase 2 and enter Phase 3 with stale whsec_replica_A:
+	// Replica A MUST be fenced with ErrInvoiceConfigConflict and MUST NOT overwrite whsec_replica_B!
+	close(releaseA)
+	errA := <-errACh
+	require.ErrorIs(t, errA, ErrInvoiceConfigConflict)
+
+	resolved, err := replicaB.getResolvedConfig(context.Background(), true)
+	require.NoError(t, err)
+	require.Equal(t, "whsec_replica_B", resolved.WebhookSecret, "stale replica A must never overwrite newer replica B secret")
 }

@@ -1012,6 +1012,61 @@ func (s *InvoiceService) GetUpstreamStatus(ctx context.Context) (*InvoiceUpstrea
 	return resp, nil
 }
 
+const (
+	invoiceWebhookSyncLeaseTTL    = 45 * time.Second
+	invoiceWebhookSyncHTTPTimeout = 25 * time.Second
+)
+
+type invoiceWebhookSyncLease struct {
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+func parseInvoiceWebhookSyncLease(raw string) *invoiceWebhookSyncLease {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var lease invoiceWebhookSyncLease
+	if err := json.Unmarshal([]byte(trimmed), &lease); err != nil {
+		return nil
+	}
+	lease.Token = strings.TrimSpace(lease.Token)
+	if lease.Token == "" || lease.ExpiresAt <= 0 {
+		return nil
+	}
+	return &lease
+}
+
+func newInvoiceWebhookSyncLeaseToken() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate webhook sync lease token: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func (s *InvoiceService) releaseWebhookSyncLeaseBestEffort(ctx context.Context, leaseToken string) {
+	if s == nil || leaseToken == "" {
+		return
+	}
+	relCtx, cancel := detachInvoicePersistContext(ctx, 3*time.Second)
+	defer cancel()
+	_ = s.withConfigLockTx(relCtx, func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error {
+		vals, err := txRepo.GetSettingsMapTx(txCtx, []string{SettingKeyInvoiceWebhookSyncLease})
+		if err != nil {
+			return err
+		}
+		cur := parseInvoiceWebhookSyncLease(vals[SettingKeyInvoiceWebhookSyncLease])
+		if cur == nil || cur.Token != leaseToken {
+			return nil
+		}
+		return txRepo.UpsertSettingsMapTx(txCtx, map[string]string{
+			SettingKeyInvoiceWebhookSyncLease: "",
+		})
+	})
+}
+
 // SyncUpstreamWebhook registers or rotates the webhook on upstream and atomically encrypts & saves the one-time secret.
 func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL string, enabled bool) (*invoice.WebhookConfigResponse, error) {
 	if s == nil || s.settingRepo == nil {
@@ -1033,11 +1088,24 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 	if len(s.encryptionKey) != payment.AES256KeySize {
 		return nil, infraerrors.InternalServer("ENCRYPTION_KEY_UNAVAILABLE", "persistent encryption key is not configured; cannot store invoice webhook secret")
 	}
+	if s.client == nil {
+		return nil, ErrInvoiceNotConfigured
+	}
 
-	// Phase 1: short config lock read (never hold DB tx across external HTTP I/O).
+	leaseToken, err := newInvoiceWebhookSyncLeaseToken()
+	if err != nil {
+		return nil, infraerrors.InternalServer("INVOICE_WEBHOOK_SYNC_FAILED", err.Error())
+	}
+
+	// Phase 1: short config lock transaction to load config and claim a cross-replica
+	// DB-backed lease without holding any DB transaction or pool connection across HTTP.
+	phase1Keys := make([]string, 0, len(invoiceConfigSettingKeys)+1)
+	phase1Keys = append(phase1Keys, invoiceConfigSettingKeys...)
+	phase1Keys = append(phase1Keys, SettingKeyInvoiceWebhookSyncLease)
+
 	var cfg *invoiceResolvedConfig
 	if err := s.withConfigLockTx(ctx, func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error {
-		vals, loadErr := txRepo.GetSettingsMapTx(txCtx, invoiceConfigSettingKeys)
+		vals, loadErr := txRepo.GetSettingsMapTx(txCtx, phase1Keys)
 		if loadErr != nil {
 			return fmt.Errorf("load invoice config: %w", loadErr)
 		}
@@ -1048,6 +1116,22 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 		if strings.TrimSpace(resolved.APIBaseURL) == "" || strings.TrimSpace(resolved.APIKey) == "" {
 			return ErrInvoiceNotConfigured
 		}
+		now := time.Now().UTC()
+		if existing := parseInvoiceWebhookSyncLease(vals[SettingKeyInvoiceWebhookSyncLease]); existing != nil && existing.ExpiresAt > now.UnixNano() {
+			return ErrInvoiceWebhookSyncInProgress
+		}
+		leaseJSON, marshalErr := json.Marshal(invoiceWebhookSyncLease{
+			Token:     leaseToken,
+			ExpiresAt: now.Add(invoiceWebhookSyncLeaseTTL).UnixNano(),
+		})
+		if marshalErr != nil {
+			return fmt.Errorf("encode webhook sync lease: %w", marshalErr)
+		}
+		if saveLeaseErr := txRepo.UpsertSettingsMapTx(txCtx, map[string]string{
+			SettingKeyInvoiceWebhookSyncLease: string(leaseJSON),
+		}); saveLeaseErr != nil {
+			return fmt.Errorf("acquire webhook sync lease: %w", saveLeaseErr)
+		}
 		cfg = resolved
 		return nil
 	}); err != nil {
@@ -1056,23 +1140,26 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 	phase1Origin := invoice.BaseURLOrigin(cfg.APIBaseURL)
 
 	// Phase 2: external SaveWebhook call with zero DB transactions or pool connections held.
-	if s.client == nil {
-		return nil, ErrInvoiceNotConfigured
-	}
-	resp, saveErr := s.client.SaveWebhook(ctx, cfg.APIBaseURL, cfg.APIKey, invoice.SaveWebhookRequest{
+	// Bound the HTTP call strictly below invoiceWebhookSyncLeaseTTL so Phase 3 runs well before expiry.
+	httpCtx, cancelHTTP := context.WithTimeout(ctx, invoiceWebhookSyncHTTPTimeout)
+	resp, saveErr := s.client.SaveWebhook(httpCtx, cfg.APIBaseURL, cfg.APIKey, invoice.SaveWebhookRequest{
 		URL:     urlClean,
 		Enabled: enabled,
 	})
+	cancelHTTP()
 	if saveErr != nil {
+		s.releaseWebhookSyncLeaseBestEffort(ctx, leaseToken)
 		return nil, infraerrors.ServiceUnavailable("INVOICE_WEBHOOK_SYNC_FAILED", "failed to save webhook configuration on upstream").WithCause(saveErr)
 	}
 
 	updates := map[string]string{
-		SettingKeyInvoiceWebhookURL: resp.URL,
+		SettingKeyInvoiceWebhookURL:       resp.URL,
+		SettingKeyInvoiceWebhookSyncLease: "",
 	}
 	if strings.TrimSpace(resp.Secret) != "" {
 		enc, encErr := s.encryptInvoiceSecret(strings.TrimSpace(resp.Secret))
 		if encErr != nil {
+			s.releaseWebhookSyncLeaseBestEffort(ctx, leaseToken)
 			return nil, encErr
 		}
 		updates[SettingKeyInvoiceWebhookSecret] = enc
@@ -1080,6 +1167,8 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 
 	// Phase 3: detached persistence context with bounded retries so caller disconnects
 	// after SaveWebhook rotates the one-time secret do not lose the secret.
+	// Fencing on both origin and our lease token guarantees an expired/slow replica
+	// can never overwrite a newer replica's rotated secret or an origin change.
 	persistCtx, cancelPersist := detachInvoicePersistContext(ctx, 10*time.Second)
 	defer cancelPersist()
 
@@ -1090,9 +1179,16 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 			break
 		}
 		persistErr = s.withConfigLockTx(persistCtx, func(txCtx context.Context, txRepo InvoiceConfigTxRepository) error {
-			vals, loadErr := txRepo.GetSettingsMapTx(txCtx, []string{SettingKeyInvoiceAPIBaseURL})
+			vals, loadErr := txRepo.GetSettingsMapTx(txCtx, []string{
+				SettingKeyInvoiceAPIBaseURL,
+				SettingKeyInvoiceWebhookSyncLease,
+			})
 			if loadErr != nil {
-				return fmt.Errorf("verify invoice origin before webhook persist: %w", loadErr)
+				return fmt.Errorf("verify invoice origin and lease before webhook persist: %w", loadErr)
+			}
+			curLease := parseInvoiceWebhookSyncLease(vals[SettingKeyInvoiceWebhookSyncLease])
+			if curLease == nil || curLease.Token != leaseToken {
+				return ErrInvoiceConfigConflict
 			}
 			currentOrigin := invoice.BaseURLOrigin(strings.TrimSpace(vals[SettingKeyInvoiceAPIBaseURL]))
 			if currentOrigin != phase1Origin {
@@ -1113,6 +1209,7 @@ func (s *InvoiceService) SyncUpstreamWebhook(ctx context.Context, webhookURL str
 		}
 	}
 	if persistErr != nil {
+		s.releaseWebhookSyncLeaseBestEffort(ctx, leaseToken)
 		if errors.Is(persistErr, ErrInvoiceConfigConflict) {
 			return nil, ErrInvoiceConfigConflict
 		}

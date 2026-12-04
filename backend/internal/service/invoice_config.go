@@ -15,15 +15,16 @@ import (
 )
 
 var (
-	ErrInvoiceDisabled             = infraerrors.Forbidden("INVOICE_DISABLED", "invoice feature is currently disabled")
-	ErrInvoiceNotConfigured        = infraerrors.ServiceUnavailable("INVOICE_NOT_CONFIGURED", "invoice upstream service is not configured")
-	ErrInvoiceInvalidOrderRatio    = infraerrors.BadRequest("INVOICE_INVALID_ORDER_RATIO", "unable to determine balance conversion ratio for selected orders")
-	ErrInvoiceOrderAlreadyUsed     = infraerrors.Conflict("ORDER_ALREADY_INVOICED", "one or more selected orders are already linked to an active invoice request")
-	ErrInvoiceOrderHasActive       = infraerrors.Conflict("ORDER_HAS_ACTIVE_INVOICE", "order is linked to an active invoice request and cannot be refunded")
-	ErrInvoiceIdempConflict        = infraerrors.Conflict("INVOICE_IDEMPOTENCY_CONFLICT", "idempotency key already used with different invoice parameters")
-	ErrInvoiceKeyAccountMismatch   = infraerrors.Conflict("INVOICE_KEY_ACCOUNT_MISMATCH", "new API key does not have access to active upstream invoice records")
-	ErrInvoiceConfigConflict       = infraerrors.Conflict("INVOICE_CONFIG_CONFLICT", "invoice configuration changed concurrently; please retry")
-	ErrInvoiceWebhookPersistFailed = infraerrors.InternalServer("INVOICE_WEBHOOK_PERSIST_FAILED", "upstream webhook updated but failed to persist webhook secret; please sync webhook again")
+	ErrInvoiceDisabled              = infraerrors.Forbidden("INVOICE_DISABLED", "invoice feature is currently disabled")
+	ErrInvoiceNotConfigured         = infraerrors.ServiceUnavailable("INVOICE_NOT_CONFIGURED", "invoice upstream service is not configured")
+	ErrInvoiceInvalidOrderRatio     = infraerrors.BadRequest("INVOICE_INVALID_ORDER_RATIO", "unable to determine balance conversion ratio for selected orders")
+	ErrInvoiceOrderAlreadyUsed      = infraerrors.Conflict("ORDER_ALREADY_INVOICED", "one or more selected orders are already linked to an active invoice request")
+	ErrInvoiceOrderHasActive        = infraerrors.Conflict("ORDER_HAS_ACTIVE_INVOICE", "order is linked to an active invoice request and cannot be refunded")
+	ErrInvoiceIdempConflict         = infraerrors.Conflict("INVOICE_IDEMPOTENCY_CONFLICT", "idempotency key already used with different invoice parameters")
+	ErrInvoiceKeyAccountMismatch    = infraerrors.Conflict("INVOICE_KEY_ACCOUNT_MISMATCH", "new API key does not have access to active upstream invoice records")
+	ErrInvoiceConfigConflict        = infraerrors.Conflict("INVOICE_CONFIG_CONFLICT", "invoice configuration changed concurrently; please retry")
+	ErrInvoiceWebhookSyncInProgress = infraerrors.Conflict("INVOICE_WEBHOOK_SYNC_IN_PROGRESS", "another webhook synchronization is currently in progress; please retry shortly")
+	ErrInvoiceWebhookPersistFailed  = infraerrors.InternalServer("INVOICE_WEBHOOK_PERSIST_FAILED", "upstream webhook updated but failed to persist webhook secret; please sync webhook again")
 )
 
 var invoiceConfigSettingKeys = []string{
@@ -536,10 +537,12 @@ func (s *InvoiceService) planConfigUpdateLocked(
 			return nil, encErr
 		}
 		updates[SettingKeyInvoiceWebhookSecret] = enc
+		updates[SettingKeyInvoiceWebhookSyncLease] = ""
 		nextCfg.WebhookSecretConfigured = true
 	} else if originChanged {
 		updates[SettingKeyInvoiceWebhookSecret] = ""
 		updates[SettingKeyInvoiceWebhookURL] = ""
+		updates[SettingKeyInvoiceWebhookSyncLease] = ""
 		nextCfg.WebhookSecretConfigured = false
 		nextCfg.WebhookURL = ""
 	}

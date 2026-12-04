@@ -102,6 +102,7 @@ export default {
   detail: {
     title: 'Invoice Request Details',
     invoiceNo: 'Request No.',
+    upstreamInvoiceId: 'Upstream Invoice ID',
     categoryAndRate: 'Type & Tax Rate',
     rejectReason: 'Rejection Reason',
     refundReason: 'Refund Note',
@@ -161,6 +162,7 @@ export default {
     INVOICE_ACTIVE_UPSTREAM_REQUESTS: 'Cannot change upstream URL or API key while upstream invoice requests are in progress or unresolved',
     INVOICE_KEY_ACCOUNT_MISMATCH: 'The new API key cannot access active upstream invoice records; verify it belongs to the same merchant account',
     INVOICE_NOT_SUBMITTED: 'This invoice request has not been approved and submitted upstream',
+    INVOICE_WEBHOOK_SYNC_IN_PROGRESS: 'Another webhook synchronization is currently in progress; please retry shortly',
     INVOICE_WEBHOOK_PERSIST_FAILED: 'Upstream webhook updated, but persisting the signing secret failed; please register or rotate the webhook again',
     INVOICE_REQUEST_BODY_TOO_LARGE: 'Request body is too large; please shorten the note or reason and try again',
   },

@@ -135,7 +135,7 @@ describe('OpsCopyableId', () => {
     const textSpan = defaultBtn.findAll('span').find((s) => s.text() === 'INV202612040002DEMO')
     expect(textSpan).toBeDefined()
     expect(textSpan!.classes()).toContain('min-w-0')
-    expect(textSpan!.classes()).toContain('truncate')
+    expect(textSpan!.classes()).toContain('wrap-anywhere')
 
     await defaultBtn.trigger('click')
     await flushPromises()
@@ -157,6 +157,9 @@ describe('OpsCopyableId', () => {
     expect(upBtn.classes()).toContain('dark:border-sky-500/30')
     expect(upBtn.classes()).toContain('max-w-full')
     expect(upBtn.classes()).toContain('min-w-0')
+    const upTextSpan = upBtn.findAll('span').find((s) => s.text().includes('…'))
+    expect(upTextSpan).toBeDefined()
+    expect(upTextSpan!.classes()).toContain('truncate')
     upstreamWrapper.unmount()
   })
 })

@@ -148,7 +148,7 @@ const buttonClass = computed(() => {
 
 const textClass = computed(() => {
   if (props.variant === 'card') return 'min-w-0 flex-1 wrap-anywhere leading-snug'
-  if (props.variant === 'inline') return 'min-w-0 truncate leading-snug'
+  if (props.variant === 'inline') return 'min-w-0 wrap-anywhere leading-snug'
   return 'min-w-0 truncate leading-none'
 })
 

@@ -59,7 +59,7 @@
                 v-if="row.upstream_invoice_id"
                 :value="row.upstream_invoice_id"
                 :copied-message="t('invoice.messages.copySuccess')"
-                title-prefix="Upstream ID"
+                :title-prefix="t('invoice.detail.upstreamInvoiceId')"
                 prefix-badge="UP"
                 tone="upstream"
                 variant="cell"
@@ -274,11 +274,11 @@
               variant="inline"
             />
             <div v-if="detailTarget.upstream_invoice_id" class="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <span class="text-xs text-muted">Upstream ID:</span>
+              <span class="text-xs text-muted">{{ t('invoice.detail.upstreamInvoiceId') }}:</span>
               <OpsCopyableId
                 :value="detailTarget.upstream_invoice_id"
                 :copied-message="t('invoice.messages.copySuccess')"
-                title-prefix="Upstream ID"
+                :title-prefix="t('invoice.detail.upstreamInvoiceId')"
                 tone="upstream"
                 variant="inline"
               />

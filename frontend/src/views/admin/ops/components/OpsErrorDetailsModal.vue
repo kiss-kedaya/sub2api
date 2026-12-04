@@ -99,9 +99,12 @@ function onSort(nextSortBy: string, nextSortOrder: 'asc' | 'desc') {
   void fetchErrorLogs()
 }
 
+let latestFetchId = 0
+
 async function fetchErrorLogs() {
   if (!props.show) return
 
+  const fetchId = ++latestFetchId
   loading.value = true
   try {
     const params: Record<string, any> = {
@@ -142,14 +145,18 @@ async function fetchErrorLogs() {
     const res = props.errorType === 'upstream'
       ? await opsAPI.listUpstreamErrors(params)
       : await opsAPI.listRequestErrors(params)
+    if (fetchId !== latestFetchId) return
     rows.value = res.items || []
     total.value = res.total || 0
   } catch (err) {
+    if (fetchId !== latestFetchId) return
     console.error('[OpsErrorDetailsModal] Failed to fetch error logs', err)
     rows.value = []
     total.value = 0
   } finally {
-    loading.value = false
+    if (fetchId === latestFetchId) {
+      loading.value = false
+    }
   }
 }
 
@@ -167,7 +174,11 @@ async function fetchErrorLogs() {
 watch(
   () => props.show,
   (open) => {
-    if (!open) return
+    if (!open) {
+      latestFetchId++
+      loading.value = false
+      return
+    }
     if (props.resumeState) return
     page.value = 1
     pageSize.value = 10
