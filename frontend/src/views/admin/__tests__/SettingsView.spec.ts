@@ -2370,12 +2370,13 @@ describe("admin SettingsView command-palette deep links", () => {
     expect(warnings).not.toContain('injection "Symbol(route location)" not found');
   });
 
-  it("lazily mounts only the active tab, merges security/gateway containers, and preserves unsaved form edits across tab switches", async () => {
+  it("mounts tabs lazily on first visit, merges security/gateway containers, and preserves visited tab instances and unsaved form edits across tab switches", async () => {
     const wrapper = mountView();
     await flushPromises();
 
-    // Default tab is general: inactive security/gateway sections must not be mounted.
+    // Default tab is general: unvisited security/gateway tabs must not be mounted yet.
     expect(wrapper.find("#settings-site").exists()).toBe(true);
+    expect(wrapper.get("#settings-site").isVisible()).toBe(true);
     expect(wrapper.find("#settings-admin-api-key").exists()).toBe(false);
     expect(wrapper.find("#settings-registration").exists()).toBe(false);
     expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(false);
@@ -2384,26 +2385,35 @@ describe("admin SettingsView command-palette deep links", () => {
     const compactToggle = wrapper.get<HTMLInputElement>('[data-testid="compact-home-toggle"]');
     await compactToggle.setValue(true);
 
-    // Switch to security: both previously-split sections mount inside one shared container.
+    // Switch to security: both previously-split sections mount inside one shared container;
+    // previously visited general tab stays mounted (hidden via v-show) to preserve child state.
     await openSecurityTab(wrapper);
-    expect(wrapper.find("#settings-site").exists()).toBe(false);
+    expect(wrapper.find("#settings-site").exists()).toBe(true);
+    expect(wrapper.get("#settings-site").isVisible()).toBe(false);
     const apiKeySection = wrapper.get("#settings-admin-api-key");
     const regSection = wrapper.get("#settings-registration");
+    expect(apiKeySection.isVisible()).toBe(true);
+    expect(regSection.isVisible()).toBe(true);
     expect(apiKeySection.element.parentElement).toBe(regSection.element.parentElement);
+    // Unvisited gateway tab is still not mounted.
+    expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(false);
 
-    // Switch to gateway: both previously-split halves mount inside one shared container.
+    // Switch to gateway: both previously-split halves mount inside one shared container,
+    // while visited security tab stays mounted (hidden) to keep child drafts intact.
     await openGatewayTab(wrapper);
-    expect(wrapper.find("#settings-admin-api-key").exists()).toBe(false);
-    expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(true);
-    expect(wrapper.find('[data-testid="openai-low-rate-priority-toggle"]').exists()).toBe(true);
+    expect(wrapper.find("#settings-admin-api-key").exists()).toBe(true);
+    expect(wrapper.get("#settings-admin-api-key").isVisible()).toBe(false);
+    expect(wrapper.get("#codex-ticket-enabled").isVisible()).toBe(true);
+    expect(wrapper.get('[data-testid="openai-low-rate-priority-toggle"]').isVisible()).toBe(true);
 
-    // Switch back to general: unsaved reactive form state is preserved.
+    // Switch back to general: general is visible again and unsaved reactive form state is preserved.
     const generalTabButton = wrapper
       .findAll("button")
       .find((node) => node.text().includes("admin.settings.tabs.general"));
     expect(generalTabButton).toBeDefined();
     await generalTabButton!.trigger("mousedown");
     await flushPromises();
+    expect(wrapper.get("#settings-site").isVisible()).toBe(true);
     expect(wrapper.get<HTMLInputElement>('[data-testid="compact-home-toggle"]').element.checked).toBe(true);
 
     wrapper.unmount();

@@ -71,40 +71,139 @@ func validateNewMigrations(fsys fs.FS, baseline int) []string {
 	return violations
 }
 
-// containsActiveLockTimeout strips SQL line comments (--) and block comments (/* ... */)
-// before checking for SET LOCAL lock_timeout so commented-out lines do not satisfy the guard.
+func isSQLIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isSQLIdentCont(c byte) bool {
+	return isSQLIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+// dollarQuoteTag parses a PostgreSQL dollar-quote delimiter ($$ or $tag$) at s[pos].
+func dollarQuoteTag(s string, pos int) (string, bool) {
+	if pos >= len(s) || s[pos] != '$' {
+		return "", false
+	}
+	if pos+1 < len(s) && s[pos+1] == '$' {
+		return "$$", true
+	}
+	if pos+1 >= len(s) || !isSQLIdentStart(s[pos+1]) {
+		return "", false
+	}
+	for j := pos + 2; j < len(s); j++ {
+		if s[j] == '$' {
+			return s[pos : j+1], true
+		}
+		if !isSQLIdentCont(s[j]) {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// containsActiveLockTimeout strips PostgreSQL comments (-- line comments and nested /* ... */
+// block comments), quoted identifiers ("..."), and string literals ('...' and $tag$...$tag$)
+// before checking for SET LOCAL lock_timeout so commented-out lines or string contents cannot
+// fool the guard (and comment-like sequences inside string literals cannot swallow real SQL).
 func containsActiveLockTimeout(sqlContent string) bool {
 	var b strings.Builder
 	b.Grow(len(sqlContent))
 
-	inBlockComment := false
 	inLineComment := false
+	blockCommentDepth := 0
+	inSingleQuote := false
+	singleQuoteEscape := false
+	inDoubleQuote := false
+	dollarTag := ""
+
 	for i := 0; i < len(sqlContent); i++ {
 		if inLineComment {
 			if sqlContent[i] == '\n' {
 				inLineComment = false
-				b.WriteByte('\n')
+				_ = b.WriteByte('\n')
 			}
 			continue
 		}
-		if inBlockComment {
-			if sqlContent[i] == '*' && i+1 < len(sqlContent) && sqlContent[i+1] == '/' {
-				inBlockComment = false
+		if blockCommentDepth > 0 {
+			if sqlContent[i] == '/' && i+1 < len(sqlContent) && sqlContent[i+1] == '*' {
+				blockCommentDepth++
 				i++
+				continue
+			}
+			if sqlContent[i] == '*' && i+1 < len(sqlContent) && sqlContent[i+1] == '/' {
+				blockCommentDepth--
+				i++
+				if blockCommentDepth == 0 {
+					_ = b.WriteByte(' ')
+				}
 			}
 			continue
 		}
+		if inSingleQuote {
+			if singleQuoteEscape && sqlContent[i] == '\\' && i+1 < len(sqlContent) {
+				i++
+				continue
+			}
+			if sqlContent[i] == '\'' {
+				if i+1 < len(sqlContent) && sqlContent[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingleQuote = false
+				singleQuoteEscape = false
+				_ = b.WriteByte(' ')
+			}
+			continue
+		}
+		if inDoubleQuote {
+			if sqlContent[i] == '"' {
+				if i+1 < len(sqlContent) && sqlContent[i+1] == '"' {
+					i++
+					continue
+				}
+				inDoubleQuote = false
+				_ = b.WriteByte(' ')
+			}
+			continue
+		}
+		if dollarTag != "" {
+			if strings.HasPrefix(sqlContent[i:], dollarTag) {
+				i += len(dollarTag) - 1
+				dollarTag = ""
+				_ = b.WriteByte(' ')
+			}
+			continue
+		}
+
 		if sqlContent[i] == '-' && i+1 < len(sqlContent) && sqlContent[i+1] == '-' {
 			inLineComment = true
 			i++
 			continue
 		}
 		if sqlContent[i] == '/' && i+1 < len(sqlContent) && sqlContent[i+1] == '*' {
-			inBlockComment = true
+			blockCommentDepth = 1
 			i++
 			continue
 		}
-		b.WriteByte(sqlContent[i])
+		if sqlContent[i] == '\'' {
+			inSingleQuote = true
+			singleQuoteEscape = i > 0 &&
+				(sqlContent[i-1] == 'e' || sqlContent[i-1] == 'E') &&
+				(i == 1 || !isSQLIdentCont(sqlContent[i-2]))
+			continue
+		}
+		if sqlContent[i] == '"' {
+			inDoubleQuote = true
+			continue
+		}
+		if sqlContent[i] == '$' {
+			if tag, ok := dollarQuoteTag(sqlContent, i); ok {
+				dollarTag = tag
+				i += len(tag) - 1
+				continue
+			}
+		}
+		_ = b.WriteByte(sqlContent[i])
 	}
 
 	return lockTimeoutStmtRe.MatchString(b.String())
@@ -149,6 +248,39 @@ func TestValidateNewMigrationsRules(t *testing.T) {
 		got := validateNewMigrations(mockFS, migrationGuardBaseline)
 		if len(got) != 1 || !strings.Contains(got[0], "must contain SET LOCAL lock_timeout") {
 			t.Fatalf("expected missing lock_timeout violation, got %v", got)
+		}
+	})
+
+	t.Run("rejects nested block comment containing SET LOCAL lock_timeout", func(t *testing.T) {
+		mockFS := fstest.MapFS{
+			"408_nested_comment.sql": &fstest.MapFile{Data: []byte("/* outer /* inner */ SET LOCAL lock_timeout = '5s'; */\nSELECT 1;")},
+		}
+		got := validateNewMigrations(mockFS, migrationGuardBaseline)
+		if len(got) != 1 || !strings.Contains(got[0], "must contain SET LOCAL lock_timeout") {
+			t.Fatalf("expected nested block comment violation, got %v", got)
+		}
+	})
+
+	t.Run("rejects SET LOCAL lock_timeout inside single-quoted or dollar-quoted string literals", func(t *testing.T) {
+		mockFS := fstest.MapFS{
+			"408_single_quoted.sql": &fstest.MapFile{Data: []byte("SELECT 'SET LOCAL lock_timeout = ''5s''';")},
+			"409_dollar_quoted.sql": &fstest.MapFile{Data: []byte("SELECT $$SET LOCAL lock_timeout = '5s';$$;")},
+			"410_tagged_dollar.sql": &fstest.MapFile{Data: []byte("CREATE FUNCTION f() RETURNS void AS $fn$ BEGIN SET LOCAL lock_timeout = '5s'; END; $fn$ LANGUAGE plpgsql;")},
+		}
+		got := validateNewMigrations(mockFS, migrationGuardBaseline)
+		if len(got) != 3 {
+			t.Fatalf("expected 3 violations for quoted literals, got %v", got)
+		}
+	})
+
+	t.Run("does not treat comment openers inside string or dollar-quoted literals as real comments", func(t *testing.T) {
+		mockFS := fstest.MapFS{
+			"408_quoted_slash_star.sql": &fstest.MapFile{Data: []byte("SELECT '/*';\nSET LOCAL lock_timeout = '5s';\nSELECT 1;")},
+			"409_dollar_slash_star.sql": &fstest.MapFile{Data: []byte("SELECT $tag$/*$tag$;\nSET LOCAL lock_timeout = '5s';\nSELECT 1;")},
+			"410_escape_quote.sql":      &fstest.MapFile{Data: []byte("SELECT E'foo\\'/*';\nSET LOCAL lock_timeout = '5s';\nSELECT 1;")},
+		}
+		if got := validateNewMigrations(mockFS, migrationGuardBaseline); len(got) != 0 {
+			t.Fatalf("expected no violations when comment openers appear inside literals, got %v", got)
 		}
 	})
 }

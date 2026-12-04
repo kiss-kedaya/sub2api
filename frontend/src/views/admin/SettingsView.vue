@@ -42,7 +42,7 @@
 
         <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 sm:gap-6 lg:gap-12">
         <!-- Tab: Security -->
-        <div v-if="activeTab === 'security'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('security')" v-show="activeTab === 'security'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <GatewayIPNoticeSettings />
           <KeyRotationRiskAckSettings />
           <!-- 分权管理密钥：多 key、范围/过期/IP 白名单/撤销审计 -->
@@ -2368,7 +2368,7 @@
         <!-- /Tab: Security -->
 
         <!-- Tab: Gateway -->
-        <div v-if="activeTab === 'gateway'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('gateway')" v-show="activeTab === 'gateway'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <!-- Overload Cooldown (529) Settings -->
           <SettingsSection
             :title="t('admin.settings.overloadCooldown.title')"
@@ -4518,7 +4518,7 @@
         <!-- /Tab: Gateway -->
 
         <!-- Tab: Users -->
-        <div v-if="activeTab === 'users'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('users')" v-show="activeTab === 'users'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <!-- Default Settings -->
           <SettingsSection
             id="settings-defaults"
@@ -5009,7 +5009,7 @@
         <!-- /Tab: Users -->
 
         <!-- Tab: General -->
-        <div v-if="activeTab === 'general'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('general')" v-show="activeTab === 'general'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <!-- Site Settings -->
           <SettingsSection id="settings-site" :title="t('admin.settings.site.title')" :description="t('admin.settings.site.description')">
             <SettingPanel>
@@ -5490,7 +5490,7 @@
         <!-- /Tab: General -->
 
         <!-- Tab: Login Agreement -->
-        <div v-if="activeTab === 'agreement'" id="settings-agreement" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('agreement')" v-show="activeTab === 'agreement'" id="settings-agreement" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <SettingsSection>
             <SettingPanel hide-summary>
               <SettingGroup>
@@ -5661,7 +5661,7 @@
         <!-- /Tab: Login Agreement -->
 
         <!-- Tab: Features (功能开关) -->
-        <div v-if="activeTab === 'features'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('features')" v-show="activeTab === 'features'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
         <SettingsSection id="settings-features-channel-monitor" :title="t('admin.settings.features.channelMonitor.title')">
           <template #description>
             <span class="block">
@@ -6400,7 +6400,7 @@
         </div><!-- /Tab: Features -->
 
         <!-- Tab: Payment -->
-        <div v-if="activeTab === 'payment'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('payment')" v-show="activeTab === 'payment'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <!-- Payment System Settings -->
           <SettingsSection id="settings-payment" :title="t('admin.settings.payment.title')">
             <template #description>
@@ -6757,7 +6757,7 @@
         </div>
 
         <!-- Tab: Email -->
-        <div v-if="activeTab === 'email'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
+        <div v-if="visitedTabs.has('email')" v-show="activeTab === 'email'" class="flex flex-col gap-4 sm:gap-6 lg:gap-12">
           <!-- SMTP Settings (independent of registration email_verify_enabled so balance/ticket/expiry notifications work with email verification off) -->
           <SettingsSection
             id="settings-smtp"
@@ -7110,13 +7110,13 @@
         <!-- /Tab: Email -->
 
         <!-- Tab: Backup -->
-        <div v-if="activeTab === 'backup'" id="settings-backup">
+        <div v-if="visitedTabs.has('backup')" v-show="activeTab === 'backup'" id="settings-backup">
           <BackupSettings />
         </div>
 
 
         <!-- Tab: Appearance (site theme; the panel loads and saves on its own) -->
-        <div v-if="activeTab === 'appearance'" data-testid="settings-appearance">
+        <div v-if="visitedTabs.has('appearance')" v-show="activeTab === 'appearance'" data-testid="settings-appearance">
           <ThemeCustomizer />
         </div>
         </div>
@@ -7299,6 +7299,14 @@ type SettingsTab =
   | "email"
   | "backup";
 const activeTab = ref<SettingsTab>("general");
+const visitedTabs = reactive(new Set<SettingsTab>([activeTab.value]));
+watch(
+  activeTab,
+  (tab) => {
+    visitedTabs.add(tab);
+  },
+  { immediate: true, flush: "sync" },
+);
 const settingsTabs = [
   { key: "general" as SettingsTab, icon: "i-lucide-house" },
   { key: "appearance" as SettingsTab, icon: "i-lucide-palette" },
