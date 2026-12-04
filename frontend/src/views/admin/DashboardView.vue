@@ -24,69 +24,137 @@
         :aria-label="t('common.loading')"
         data-testid="admin-dashboard-skeleton"
       >
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div v-for="i in 8" :key="i" class="h-28 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div class="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4 lg:gap-px">
+          <div
+            v-for="i in 8"
+            :key="i"
+            class="h-32 animate-pulse motion-reduce:animate-none bg-default p-4 ring-1 ring-default sm:p-5"
+            :class="corner(i - 1)"
+          >
+            <div class="mb-3 size-8 rounded-lg bg-elevated/80" />
+            <div class="h-3 w-20 rounded bg-elevated/80" />
+            <div class="mt-2.5 h-7 w-28 rounded bg-elevated/80" />
+          </div>
         </div>
-        <div class="h-14 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
-        <div class="h-72 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
-        <div class="h-64 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+        <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+          <div v-for="i in 4" :key="i" class="h-16 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
+        </div>
+        <div class="h-72 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
+        <div class="h-64 animate-pulse motion-reduce:animate-none rounded-xl bg-default ring-1 ring-default" />
       </div>
 
-      <div v-else-if="dashboardError" class="flex flex-col items-center justify-center gap-4 py-12 text-sm text-muted">
-        <p>{{ t('admin.dashboard.failedToLoad') }}</p>
-        <UButton color="neutral" variant="outline" @click="loadDashboardStats">
-          {{ t('common.refresh') }}
-        </UButton>
-      </div>
+      <UAlert
+        v-else-if="dashboardError"
+        role="alert"
+        color="error"
+        variant="subtle"
+        orientation="horizontal"
+        icon="i-lucide-circle-alert"
+        :title="t('admin.dashboard.failedToLoad')"
+      >
+        <template #actions>
+          <UButton color="neutral" variant="outline" size="sm" @click="loadDashboardStats">
+            {{ t('common.refresh') }}
+          </UButton>
+        </template>
+      </UAlert>
 
       <template v-else-if="stats">
-        <!-- Stats: two rows of four, joined like the template's HomeStats -->
+        <!-- Stats: two rows of four, joined matte-carbon KPI grid -->
         <UPageGrid :class="statGridClass">
           <DashboardStat icon="i-lucide-key-round" :title="t('admin.dashboard.apiKeys')" :value="formatNumber(stats.total_api_keys)" :class="corner(0)">
             <template #badge>
-              <UBadge color="success" variant="subtle">{{ stats.active_api_keys }} {{ t('common.active') }}</UBadge>
+              <UBadge color="success" variant="subtle" size="xs">{{ stats.active_api_keys }} {{ t('common.active') }}</UBadge>
             </template>
           </DashboardStat>
-          <DashboardStat icon="i-lucide-server" :title="t('admin.dashboard.accounts')" :value="formatNumber(stats.total_accounts)" :class="corner(1)">
+          <DashboardStat
+            icon="i-lucide-server"
+            :title="t('admin.dashboard.accounts')"
+            :value="formatNumber(stats.total_accounts)"
+            :tone="accountPoolTone"
+            :class="corner(1)"
+          >
             <template #badge>
-              <UBadge color="success" variant="subtle">{{ stats.normal_accounts }} {{ t('common.active') }}</UBadge>
-              <UBadge v-if="stats.error_accounts > 0" color="error" variant="subtle">{{ stats.error_accounts }} {{ t('common.error') }}</UBadge>
+              <UBadge color="success" variant="subtle" size="xs">{{ stats.normal_accounts }} {{ t('common.active') }}</UBadge>
+              <UBadge v-if="stats.error_accounts > 0" color="error" variant="subtle" size="xs">{{ stats.error_accounts }} {{ t('common.error') }}</UBadge>
+              <UBadge v-if="stats.ratelimit_accounts > 0" color="warning" variant="subtle" size="xs">{{ stats.ratelimit_accounts }} {{ t('opsCenter.rateLimited') }}</UBadge>
+              <UBadge v-if="stats.overload_accounts > 0" color="warning" variant="subtle" size="xs">{{ stats.overload_accounts }} {{ t('opsCenter.overloaded') }}</UBadge>
+            </template>
+            <template v-if="stats.total_accounts > 0" #sub>
+              <div class="flex items-center gap-2 pt-0.5">
+                <span class="h-1.5 flex-1 overflow-hidden rounded-full bg-elevated">
+                  <span
+                    class="block h-full rounded-full transition-[width] duration-300"
+                    :class="accountHealthBarClass"
+                    :style="{ width: `${accountHealthRate}%` }"
+                  />
+                </span>
+                <span class="shrink-0 font-medium" :class="accountHealthTextClass">
+                  {{ accountPoolHealthy ? t('dashboard.adminWorkbench.accountPoolHealthy') : t('dashboard.adminWorkbench.accountPoolHealthRate', { rate: accountHealthRate }) }}
+                </span>
+              </div>
             </template>
           </DashboardStat>
 
           <DashboardStat icon="i-lucide-chart-column" :title="t('admin.dashboard.todayRequests')" :value="formatNumber(stats.today_requests)" :class="corner(2)">
-            <template #sub>{{ t('common.total') }}: <span class="text-highlighted">{{ formatNumber(stats.total_requests) }}</span></template>
+            <template #sub>{{ t('common.total') }}: <span class="font-medium text-highlighted">{{ formatNumber(stats.total_requests) }}</span></template>
           </DashboardStat>
           <DashboardStat icon="i-lucide-users" :title="t('admin.dashboard.users')" :value="formatNumber(stats.total_users)" :class="corner(3)">
             <template #badge>
-              <UBadge :color="stats.today_new_users > 0 ? 'success' : 'neutral'" variant="subtle" :title="t('admin.dashboard.newUsersToday')">+{{ stats.today_new_users }}</UBadge>
+              <UBadge :color="stats.today_new_users > 0 ? 'success' : 'neutral'" variant="subtle" size="xs" :title="t('admin.dashboard.newUsersToday')">+{{ stats.today_new_users }}</UBadge>
+            </template>
+            <template v-if="stats.active_users > 0" #sub>
+              {{ t('admin.dashboard.activeUsers') }}: <span class="font-medium text-highlighted">{{ formatNumber(stats.active_users) }}</span>
             </template>
           </DashboardStat>
 
           <DashboardStat icon="i-lucide-box" :title="t('admin.dashboard.todayTokens')" :value="formatTokens(stats.today_tokens)" :class="corner(4)">
             <template #sub>
-              <div class="flex flex-wrap gap-x-3"><span>{{ t('admin.dashboard.actual') }} <span class="text-highlighted">${{ formatCost(stats.today_actual_cost) }}</span></span> <span>{{ t('admin.dashboard.accountCost') }} <span class="text-highlighted">${{ formatCost(stats.today_account_cost) }}</span></span> <span>{{ t('admin.dashboard.standard') }} ${{ formatCost(stats.today_cost) }}</span></div>
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.actual') }} <span class="font-medium text-highlighted">${{ formatCost(stats.today_actual_cost) }}</span></span>
+                <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.accountCost') }} <span class="font-medium text-toned">${{ formatCost(stats.today_account_cost) }}</span></span>
+                <span class="inline-flex items-baseline gap-1 text-dimmed">{{ t('admin.dashboard.standard') }} ${{ formatCost(stats.today_cost) }}</span>
+              </div>
             </template>
           </DashboardStat>
 
           <DashboardStat icon="i-lucide-database" :title="t('admin.dashboard.totalTokens')" :value="formatTokens(stats.total_tokens)" :class="corner(5)">
             <template #sub>
-              <div class="flex flex-wrap gap-x-3"><span>{{ t('admin.dashboard.actual') }} <span class="text-highlighted">${{ formatCost(stats.total_actual_cost) }}</span></span> <span>{{ t('admin.dashboard.accountCost') }} <span class="text-highlighted">${{ formatCost(stats.total_account_cost) }}</span></span> <span>{{ t('admin.dashboard.standard') }} ${{ formatCost(stats.total_cost) }}</span></div>
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.actual') }} <span class="font-medium text-highlighted">${{ formatCost(stats.total_actual_cost) }}</span></span>
+                <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.accountCost') }} <span class="font-medium text-toned">${{ formatCost(stats.total_account_cost) }}</span></span>
+                <span class="inline-flex items-baseline gap-1 text-dimmed">{{ t('admin.dashboard.standard') }} ${{ formatCost(stats.total_cost) }}</span>
+              </div>
             </template>
           </DashboardStat>
 
           <DashboardStat icon="i-lucide-zap" :title="t('admin.dashboard.performance')" :class="corner(6)">
             <template #value>{{ formatTokens(stats.rpm) }} <span class="text-sm font-normal text-muted">RPM</span></template>
-            <template #sub><span class="text-highlighted">{{ formatTokens(stats.tpm) }}</span> TPM</template>
+            <template #sub>
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span><span class="font-medium text-highlighted">{{ formatTokens(stats.tpm) }}</span> TPM</span>
+                <span v-if="stats.average_duration_ms > 0" class="text-dimmed">· {{ formatDuration(stats.average_duration_ms) }}</span>
+              </div>
+            </template>
           </DashboardStat>
           <!-- 余额卡：上面是有余额用户的总余额，下面是这些用户的数量。 -->
           <DashboardStat icon="i-lucide-wallet" :title="t('admin.dashboard.usersWithBalance')" :value="formatCost(stats.users_with_balance_total)" :class="corner(7)">
-            <template #sub>{{ stats.users_with_balance }} {{ t('admin.dashboard.usersWithBalanceUnit') }}</template>
+            <template #sub><span class="font-medium text-toned">{{ stats.users_with_balance }}</span> {{ t('admin.dashboard.usersWithBalanceUnit') }}</template>
           </DashboardStat>
         </UPageGrid>
 
-        <!-- Quick Actions -->
-        <DashboardQuickLinks :items="quickLinks" :label="t('admin.dashboard.quickActions')" />
+        <!-- Quick Management Command Grid -->
+        <section v-if="quickLinks.length" class="space-y-2.5" :aria-label="t('admin.dashboard.quickActions')" data-testid="admin-quick-actions">
+          <div class="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+            <h2 class="text-[11px] font-medium tracking-[0.04em] uppercase text-muted">
+              {{ t('admin.dashboard.quickActions') }}
+            </h2>
+            <span class="hidden text-xs text-dimmed sm:inline">
+              {{ t('dashboard.adminWorkbench.quickHint') }}
+            </span>
+          </div>
+          <DashboardQuickLinks :items="quickLinks" :label="t('admin.dashboard.quickActions')" />
+        </section>
 
         <!-- Charts: trend first (HomeChart), then the model table, then the per-user trend -->
         <DashboardChartCard
@@ -164,6 +232,9 @@ import DashboardQuickLinks from '@/components/dashboard/DashboardQuickLinks.vue'
 import { statCorners, statGridClass, type DashboardQuickLink } from '@/components/dashboard/dashboardUi'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { useAuthStore } from '@/stores/auth'
+import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { useTicketNotificationStore } from '@/stores/ticketNotifications'
 
 import {
   Chart as ChartJS,
@@ -189,6 +260,9 @@ ChartJS.register(
 )
 
 const router = useRouter()
+const authStore = useAuthStore()
+const adminSettingsStore = useAdminSettingsStore()
+const ticketNotificationStore = useTicketNotificationStore()
 const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const stats = ref<DashboardStats | null>(null)
 const loading = ref(false)
@@ -247,10 +321,125 @@ const setGranularity = (value: string) => {
 // Eight stat tiles, two rows of four
 const corner = (index: number) => statCorners(index, 8)
 
-const quickLinks = computed<DashboardQuickLink[]>(() => [
-  ...(canUseBatchImage.value ? [{ label: t('admin.dashboard.batchImage'), to: '/batch-image', icon: 'i-lucide-sparkles' }] : []),
-  { label: t('admin.dashboard.groupPricing'), to: '/admin/groups', icon: 'i-lucide-layout-grid' }
-])
+const accountHealthRate = computed(() => {
+  const total = toFiniteNumber(stats.value?.total_accounts)
+  if (total <= 0) return 0
+  const normal = toFiniteNumber(stats.value?.normal_accounts)
+  return Math.min(100, Math.max(0, Math.round((normal / total) * 100)))
+})
+
+const accountPoolHealthy = computed(() => {
+  const s = stats.value
+  if (!s || s.total_accounts <= 0) return false
+  return s.error_accounts === 0 && s.ratelimit_accounts === 0 && s.overload_accounts === 0 && s.normal_accounts >= s.total_accounts
+})
+
+const accountPoolTone = computed<'default' | 'success' | 'warning' | 'error'>(() => {
+  const s = stats.value
+  if (!s || s.total_accounts <= 0) return 'default'
+  if (s.error_accounts > 0) return 'error'
+  if (s.ratelimit_accounts > 0 || s.overload_accounts > 0) return 'warning'
+  return 'success'
+})
+
+const accountHealthBarClass = computed(() => {
+  if (accountPoolTone.value === 'error') return 'bg-error'
+  if (accountPoolTone.value === 'warning') return 'bg-warning'
+  return 'bg-success'
+})
+
+const accountHealthTextClass = computed(() => {
+  if (accountPoolTone.value === 'error') return 'text-error'
+  if (accountPoolTone.value === 'warning') return 'text-warning'
+  return 'text-success'
+})
+
+const quickLinks = computed<DashboardQuickLink[]>(() => {
+  if (authStore.isAdminObserver) {
+    return [
+      {
+        label: t('dashboard.adminWorkbench.usageTitle'),
+        description: t('dashboard.adminWorkbench.usageDesc'),
+        to: '/admin/usage',
+        icon: 'i-lucide-chart-column',
+      },
+    ]
+  }
+
+  const links: DashboardQuickLink[] = []
+  if (!authStore.isSimpleMode) {
+    links.push({
+      label: t('dashboard.adminWorkbench.usersTitle'),
+      description: t('admin.dashboard.viewUserAccounts'),
+      to: '/admin/users',
+      icon: 'i-lucide-users',
+    })
+  }
+
+  const errorAccounts = stats.value?.error_accounts ?? 0
+  links.push(
+    {
+      label: t('dashboard.adminWorkbench.accountsTitle'),
+      description: t('admin.dashboard.configureAiAccounts'),
+      to: '/admin/accounts',
+      icon: 'i-lucide-server',
+      ...(errorAccounts > 0
+        ? { badge: t('dashboard.adminWorkbench.accountsErrorsBadge', { count: errorAccounts }), badgeColor: 'error' as const }
+        : {}),
+    },
+    {
+      label: t('dashboard.adminWorkbench.groupsTitle'),
+      description: t('admin.dashboard.groupPricingDesc'),
+      to: '/admin/groups',
+      icon: 'i-lucide-layout-grid',
+    },
+    {
+      label: t('dashboard.adminWorkbench.opsCenterTitle'),
+      description: t('dashboard.adminWorkbench.opsCenterDesc'),
+      to: '/admin/ops-center',
+      icon: 'i-lucide-gauge',
+    },
+  )
+
+  if (!authStore.isSimpleMode && adminSettingsStore.paymentEnabled) {
+    links.push({
+      label: t('dashboard.adminWorkbench.ordersTitle'),
+      description: t('dashboard.adminWorkbench.ordersDesc'),
+      to: '/admin/orders',
+      icon: 'i-lucide-receipt-text',
+    })
+  }
+
+  const unreadTickets = ticketNotificationStore.unreadFor('admin') ?? 0
+  links.push(
+    {
+      label: t('dashboard.adminWorkbench.ticketsTitle'),
+      description: t('dashboard.adminWorkbench.ticketsDesc'),
+      to: '/admin/tickets',
+      icon: 'i-lucide-life-buoy',
+      ...(unreadTickets > 0
+        ? { badge: unreadTickets > 99 ? '99+' : unreadTickets, badgeColor: 'warning' as const }
+        : {}),
+    },
+    {
+      label: t('dashboard.adminWorkbench.settingsTitle'),
+      description: t('admin.dashboard.configureSystem'),
+      to: '/admin/settings',
+      icon: 'i-lucide-sliders-horizontal',
+    },
+  )
+
+  if (canUseBatchImage.value) {
+    links.push({
+      label: t('admin.dashboard.batchImage'),
+      description: t('admin.dashboard.batchImageDesc'),
+      to: '/batch-image',
+      icon: 'i-lucide-sparkles',
+    })
+  }
+
+  return links
+})
 
 // Chart header numbers: tokens over the chosen range
 const trendTotalTokens = computed(() =>
@@ -418,6 +607,13 @@ const formatCost = (value: number | null | undefined): string => {
     return safeValue.toFixed(3)
   }
   return safeValue.toFixed(4)
+}
+
+const formatDuration = (value: number | null | undefined): string => {
+  const safeMs = toFiniteNumber(value)
+  if (safeMs <= 0) return ''
+  if (safeMs >= 1000) return `${(safeMs / 1000).toFixed(2)}s`
+  return `${Math.round(safeMs)}ms`
 }
 
 const goToUserUsage = (item: UserSpendingRankingItem) => {

@@ -145,4 +145,12 @@ describe('area tabs', () => {
       wrapper.unmount()
     }
   })
+
+  it('renders a rounded matte-carbon pill tab tray constrained against horizontal overflow', async () => {
+    const { wrapper } = await render('/admin/channels/pricing')
+    const tray = wrapper.get('.operations-area-tabs')
+    expect(tray.classes()).toEqual(expect.arrayContaining(['rounded-xl', 'max-w-full', 'overflow-x-auto']))
+    expect(wrapper.find('a[href="/admin/ops-center"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

@@ -10,63 +10,192 @@
       <UAlert v-if="error" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="error" role="alert" />
       <UAlert v-if="observer" color="neutral" variant="subtle" :title="t('opsCenter.observer')" />
 
-      <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" :aria-label="t('opsCenter.areas.overview')" :aria-busy="loading">
-        <UPageCard variant="subtle" :title="t('opsCenter.balance')" :ui="statUi">
-          <div class="space-y-0.5 text-2xl font-semibold tabular-nums text-highlighted">
+      <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" :aria-label="t('opsCenter.areas.overview')" :aria-busy="loading">
+        <UPageCard variant="subtle" icon="i-lucide-wallet" :title="t('opsCenter.balance')" :ui="statUi">
+          <div class="space-y-0.5 text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">
             <p v-for="total in balanceTotals.slice(0, 2)" :key="total.unit">{{ formatMoney(total.total, total.unit) }}</p>
             <p v-if="!balanceTotals.length">—</p>
           </div>
           <p v-if="balanceTotals.length > 2" class="text-xs text-muted">{{ t('opsCenter.currencies', { count: balanceTotals.length - 2 }) }}</p>
-          <p class="text-xs text-muted">{{ t('opsCenter.balanceSnapshots', { count: accountsWithBalance }) }}</p>
+          <p class="text-xs text-muted tabular-nums">{{ t('opsCenter.balanceSnapshots', { count: accountsWithBalance }) }}</p>
         </UPageCard>
-        <UPageCard variant="subtle" :title="t('opsCenter.spend')" :ui="statUi">
-          <p class="text-2xl font-semibold tabular-nums text-highlighted">${{ formatCost(stats?.today_actual_cost) }}</p>
-          <p class="text-xs text-muted">{{ t('opsCenter.requests') }} {{ stats?.today_requests ?? 0 }}</p>
+
+        <UPageCard variant="subtle" icon="i-lucide-circle-dollar-sign" :title="t('opsCenter.spend')" :ui="statUi">
+          <p class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">${{ formatCost(stats?.today_actual_cost) }}</p>
+          <p class="text-xs text-muted tabular-nums">
+            {{ t('opsCenter.requests') }} <span class="font-medium text-highlighted">{{ stats?.today_requests ?? 0 }}</span>
+          </p>
         </UPageCard>
-        <UPageCard variant="subtle" :title="t('opsCenter.health')" :ui="statUi">
-          <p class="text-2xl font-semibold tabular-nums text-highlighted">{{ stats?.normal_accounts ?? 0 }} <span class="text-sm font-normal text-muted">/ {{ stats?.total_accounts ?? 0 }}</span></p>
-          <p class="text-xs text-muted">{{ t('opsCenter.errors') }} {{ stats?.error_accounts ?? 0 }} · {{ t('opsCenter.rateLimited') }} {{ stats?.ratelimit_accounts ?? 0 }} · {{ t('opsCenter.overloaded') }} {{ stats?.overload_accounts ?? 0 }}</p>
+
+        <UPageCard variant="subtle" icon="i-lucide-activity" :title="t('opsCenter.health')" :ui="healthStatUi">
+          <p class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">
+            {{ stats?.normal_accounts ?? 0 }} <span class="text-sm font-normal text-muted">/ {{ stats?.total_accounts ?? 0 }}</span>
+          </p>
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tabular-nums">
+            <span :class="(stats?.error_accounts ?? 0) > 0 ? 'font-medium text-error' : 'text-muted'">
+              {{ t('opsCenter.errors') }} {{ stats?.error_accounts ?? 0 }}
+            </span>
+            <span class="text-dimmed" aria-hidden="true">·</span>
+            <span :class="(stats?.ratelimit_accounts ?? 0) > 0 ? 'font-medium text-warning' : 'text-muted'">
+              {{ t('opsCenter.rateLimited') }} {{ stats?.ratelimit_accounts ?? 0 }}
+            </span>
+            <span class="text-dimmed" aria-hidden="true">·</span>
+            <span :class="(stats?.overload_accounts ?? 0) > 0 ? 'font-medium text-warning' : 'text-muted'">
+              {{ t('opsCenter.overloaded') }} {{ stats?.overload_accounts ?? 0 }}
+            </span>
+          </div>
         </UPageCard>
-        <UPageCard variant="subtle" :title="t('opsCenter.attention')" :ui="statUi">
-          <p class="text-2xl font-semibold tabular-nums" :class="attentionAll.length ? 'text-warning' : 'text-highlighted'">{{ attentionAll.length }}</p>
-          <p class="text-xs text-muted">{{ t('opsCenter.alerts') }} {{ pendingEvents }} · {{ t('opsCenter.risks') }} {{ riskAccounts.length }} · {{ t('opsCenter.notifications') }} {{ settings ? (settings.config.enabled ? t('opsCenter.on') : t('opsCenter.off')) : '—' }}</p>
+
+        <UPageCard variant="subtle" icon="i-lucide-shield-alert" :title="t('opsCenter.attention')" :ui="attentionStatUi">
+          <div class="flex flex-wrap items-center gap-2">
+            <p
+              class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums"
+              :class="hasCriticalAttention ? 'text-error' : attentionAll.length ? 'text-warning' : 'text-highlighted'"
+            >
+              {{ attentionAll.length }}
+            </p>
+            <UBadge
+              v-if="settings"
+              :color="settings.config.enabled ? 'success' : 'neutral'"
+              variant="subtle"
+              size="xs"
+            >
+              {{ t('opsCenter.notifications') }} {{ settings.config.enabled ? t('opsCenter.on') : t('opsCenter.off') }}
+            </UBadge>
+          </div>
+          <p class="text-xs text-muted tabular-nums">
+            {{ t('opsCenter.alerts') }} <span class="font-medium text-toned">{{ pendingEvents }}</span>
+            · {{ t('opsCenter.risks') }} <span class="font-medium text-toned">{{ riskAccounts.length }}</span>
+            <template v-if="!settings"> · {{ t('opsCenter.notifications') }} —</template>
+          </p>
         </UPageCard>
       </section>
 
-      <section v-if="navigation.length" class="rounded-xl border border-default" :aria-label="t('opsCenter.attention')">
-        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-5 py-4">
-          <div>
-            <h2 class="font-semibold text-highlighted">{{ t('opsCenter.attention') }}</h2>
-            <p class="mt-1 text-sm text-muted">{{ t('opsCenter.attentionDescription') }}</p>
+      <section
+        v-if="navigation.length"
+        class="overflow-hidden rounded-xl border border-default bg-default shadow-(--app-shadow-card)"
+        :aria-label="t('opsCenter.attention')"
+        data-testid="ops-attention-queue"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default bg-muted/35 px-4 py-3.5 sm:px-5 sm:py-4">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-sm font-semibold text-highlighted">{{ t('opsCenter.attention') }}</h2>
+              <UBadge
+                :color="hasCriticalAttention ? 'error' : attentionAll.length ? 'warning' : 'success'"
+                variant="subtle"
+                size="xs"
+                class="rounded-full tabular-nums"
+              >
+                {{ attentionAll.length ? t('opsCenter.attentionCount', { count: attentionAll.length }) : t('opsCenter.allHealthy') }}
+              </UBadge>
+            </div>
+            <p class="mt-1 text-xs text-muted">{{ t('opsCenter.attentionDescription') }}</p>
           </div>
-          <UButton to="/admin/account-ops" color="neutral" variant="link" :label="t('opsCenter.openNotifications')" />
+          <UButton
+            to="/admin/account-ops"
+            color="neutral"
+            variant="outline"
+            size="sm"
+            trailing-icon="i-lucide-arrow-right"
+            :label="t('opsCenter.openNotifications')"
+          />
         </div>
-        <ul v-if="attention.length" class="divide-y divide-default">
-          <li v-for="item in attention" :key="item.key" class="flex flex-wrap items-center gap-3 px-5 py-3">
-            <UIcon :name="item.severity === 'critical' ? 'i-lucide-circle-alert' : 'i-lucide-triangle-alert'" class="size-4 shrink-0" :class="item.severity === 'critical' ? 'text-error' : 'text-warning'" />
+        <div v-if="loading && !attention.length" class="divide-y divide-default" role="status" :aria-label="t('common.loading')">
+          <div v-for="i in 3" :key="i" class="flex items-center gap-3 px-4 py-3.5 sm:px-5">
+            <div class="h-5 w-14 animate-pulse motion-reduce:animate-none rounded-full bg-elevated/80" />
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="h-4 w-40 animate-pulse motion-reduce:animate-none rounded bg-elevated/80" />
+              <div class="h-3 w-64 max-w-full animate-pulse motion-reduce:animate-none rounded bg-elevated/60" />
+            </div>
+            <div class="h-7 w-16 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/80" />
+          </div>
+          <span class="sr-only">{{ t('common.loading') }}</span>
+        </div>
+        <ul v-else-if="attention.length" class="divide-y divide-default">
+          <li
+            v-for="item in attention"
+            :key="item.key"
+            class="flex flex-wrap items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/45 sm:px-5"
+          >
+            <UBadge
+              :color="item.severity === 'critical' ? 'error' : 'warning'"
+              variant="subtle"
+              size="xs"
+              class="shrink-0 gap-1 rounded-full"
+            >
+              <UIcon
+                :name="item.severity === 'critical' ? 'i-lucide-circle-alert' : 'i-lucide-triangle-alert'"
+                class="size-3 shrink-0"
+                aria-hidden="true"
+              />
+              {{ item.severity === 'critical' ? t('common.critical') : t('common.warning') }}
+            </UBadge>
             <div class="min-w-0 flex-1">
               <p class="text-sm font-medium text-highlighted">{{ item.title }}</p>
               <p class="mt-0.5 break-words text-xs text-muted">{{ item.detail }}</p>
             </div>
-            <span class="text-xs text-dimmed">#{{ item.accountId }}</span>
-            <UButton :to="item.href" color="neutral" variant="outline" size="sm" :label="t('opsCenter.resolve')" />
+            <div class="ml-auto flex shrink-0 items-center gap-2">
+              <span class="rounded-md bg-elevated/80 px-2 py-0.5 font-mono text-xs tabular-nums text-muted ring-1 ring-inset ring-default">#{{ item.accountId }}</span>
+              <UButton
+                :to="item.href"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                trailing-icon="i-lucide-arrow-up-right"
+                :label="t('opsCenter.resolve')"
+              />
+            </div>
           </li>
         </ul>
-        <p v-else class="px-5 py-8 text-center text-sm text-muted" role="status">{{ loading ? t('common.loading') : t('opsCenter.noAttention') }}</p>
+        <div v-else class="flex flex-col items-center justify-center gap-2 px-5 py-9 text-center" role="status">
+          <span class="inline-flex size-9 items-center justify-center rounded-xl bg-success/10 text-success ring-1 ring-inset ring-success/25">
+            <UIcon name="i-lucide-check-circle-2" class="size-4.5" aria-hidden="true" />
+          </span>
+          <p class="text-sm text-muted">{{ t('opsCenter.noAttention') }}</p>
+        </div>
       </section>
 
       <section v-if="navigation.length" class="space-y-3" :aria-label="t('opsCenter.workspaces')">
-        <h2 class="font-semibold text-highlighted">{{ t('opsCenter.workspaces') }}</h2>
+        <div class="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+          <h2 class="text-[11px] font-medium tracking-[0.04em] uppercase text-muted">{{ t('opsCenter.workspaces') }}</h2>
+        </div>
         <div class="grid gap-4 md:grid-cols-2">
-          <UPageCard v-for="area in workspaces" :key="area.id" variant="outline" :ui="{ container: 'gap-y-4 h-full' }" :data-testid="`ops-workspace-${area.id}`">
+          <UPageCard
+            v-for="area in workspaces"
+            :key="area.id"
+            variant="outline"
+            :ui="workspaceCardUi"
+            :data-testid="`ops-workspace-${area.id}`"
+          >
             <div class="flex items-center gap-3">
-              <UIcon :name="area.icon" class="size-5 text-muted" />
-              <h3 class="font-semibold text-highlighted">{{ t(area.labelKey) }}</h3>
-              <UButton :to="area.items[0].path" icon="i-lucide-arrow-up-right" color="neutral" variant="ghost" class="ml-auto" :aria-label="`${t('opsCenter.openWorkspace')}: ${t(area.labelKey)}`" />
+              <span class="inline-flex size-9 shrink-0 items-center justify-center rounded-xl bg-elevated/80 text-highlighted ring-1 ring-inset ring-default">
+                <UIcon :name="area.icon" class="size-4.5" aria-hidden="true" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <h3 class="truncate text-sm font-semibold text-highlighted">{{ t(area.labelKey) }}</h3>
+                <p class="text-xs text-dimmed tabular-nums">{{ t('opsCenter.workspacePages', { count: area.items.length }) }}</p>
+              </div>
+              <UButton
+                :to="area.items[0].path"
+                icon="i-lucide-arrow-up-right"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                class="ml-auto shrink-0 rounded-lg"
+                :aria-label="`${t('opsCenter.openWorkspace')}: ${t(area.labelKey)}`"
+              />
             </div>
             <p class="text-sm leading-6 text-muted">{{ t(area.descriptionKey) }}</p>
-            <div class="flex flex-wrap gap-x-3 gap-y-1">
-              <RouterLink v-for="item in area.items" :key="item.path" :to="item.path" class="rounded text-xs leading-6 text-toned underline-offset-4 hover:text-highlighted hover:underline focus-visible:outline-2 focus-visible:outline-primary">{{ t(item.labelKey) }}</RouterLink>
+            <div class="mt-auto flex flex-wrap gap-2 border-t border-default pt-3">
+              <RouterLink
+                v-for="item in area.items"
+                :key="item.path"
+                :to="item.path"
+                class="inline-flex items-center rounded-lg border border-default bg-muted/60 px-2.5 py-1 text-xs font-medium text-toned transition-colors hover:border-accented hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                {{ t(item.labelKey) }}
+              </RouterLink>
             </div>
           </UPageCard>
         </div>
@@ -100,7 +229,19 @@ const auth = useAuthStore()
 const navigation = useOperationsNavigation()
 // The overview is this page; a card that links to itself is noise.
 const workspaces = computed(() => navigation.value.filter(area => area.id !== 'overview'))
-const statUi = { container: 'gap-y-2', title: 'text-xs font-normal text-muted' }
+const statUi = {
+  root: 'bg-default transition-colors duration-150 hover:bg-muted/60 dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.035)]',
+  container: 'gap-y-2 p-4 sm:p-5 content-start',
+  wrapper: 'flex-none items-start',
+  leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-elevated/80 p-2 text-toned ring-1 ring-inset ring-default',
+  leadingIcon: 'size-4 text-toned',
+  title: 'text-[11px] font-medium tracking-[0.04em] uppercase text-muted',
+}
+const workspaceCardUi = {
+  root: 'bg-default ring-default transition-colors duration-150 hover:ring-accented dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.035)]',
+  container: 'gap-y-3.5 h-full p-4 sm:p-5',
+  body: 'flex h-full flex-col gap-3',
+}
 const loading = ref(false)
 const error = ref('')
 const stats = ref<DashboardStats | null>(null)
@@ -117,6 +258,51 @@ const balanceTotals = computed(() => summarizeBalances(accounts.value))
 const accountsWithBalance = computed(() => accounts.value.filter(account => typeof account.balance === 'number' && Number.isFinite(account.balance)).length)
 const attentionAll = computed(() => buildAttentionItems(accounts.value, events.value, 100, t))
 const attention = computed(() => attentionAll.value.slice(0, 8))
+const hasCriticalAttention = computed(() => attentionAll.value.some(item => item.severity === 'critical'))
+const healthStatUi = computed(() => {
+  const s = stats.value
+  if (!s || !s.total_accounts) return statUi
+  if (s.error_accounts > 0) {
+    return {
+      ...statUi,
+      leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-error/10 p-2 text-error ring-1 ring-inset ring-error/25',
+      leadingIcon: 'size-4 text-error',
+    }
+  }
+  if (s.ratelimit_accounts > 0 || s.overload_accounts > 0) {
+    return {
+      ...statUi,
+      leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-warning/10 p-2 text-warning ring-1 ring-inset ring-warning/25',
+      leadingIcon: 'size-4 text-warning',
+    }
+  }
+  return {
+    ...statUi,
+    leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-success/10 p-2 text-success ring-1 ring-inset ring-success/25',
+    leadingIcon: 'size-4 text-success',
+  }
+})
+const attentionStatUi = computed(() => {
+  if (hasCriticalAttention.value) {
+    return {
+      ...statUi,
+      leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-error/10 p-2 text-error ring-1 ring-inset ring-error/25',
+      leadingIcon: 'size-4 text-error',
+    }
+  }
+  if (attentionAll.value.length > 0) {
+    return {
+      ...statUi,
+      leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-warning/10 p-2 text-warning ring-1 ring-inset ring-warning/25',
+      leadingIcon: 'size-4 text-warning',
+    }
+  }
+  return {
+    ...statUi,
+    leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-success/10 p-2 text-success ring-1 ring-inset ring-success/25',
+    leadingIcon: 'size-4 text-success',
+  }
+})
 const pendingEvents = computed(() => events.value.filter(event => ['pending', 'sending', 'failed'].includes(event.state)).length)
 const riskAccounts = computed(() => accounts.value.filter(account => riskScore(account) > 0))
 

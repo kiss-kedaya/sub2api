@@ -94,7 +94,25 @@ export default {
     viewUsage: '查看使用记录',
     checkDetailedLogs: '查看详细的使用日志',
     redeemCode: '兑换码',
-    addBalanceWithCode: '使用兑换码充值'
+    addBalanceWithCode: '使用兑换码充值',
+    adminWorkbench: {
+      quickHint: '高频管理与运维入口',
+      accountPoolHealthy: '全部正常',
+      accountPoolHealthRate: '可用率 {rate}%',
+      usersTitle: '用户管理',
+      accountsTitle: '账号池',
+      accountsErrorsBadge: '{count} 异常',
+      groupsTitle: '分组与定价',
+      opsCenterTitle: '运营中心',
+      opsCenterDesc: '巡检待处理告警与运维工作区',
+      ordersTitle: '订单管理',
+      ordersDesc: '查看充值订单与退款审核',
+      ticketsTitle: '待处理工单',
+      ticketsDesc: '处理用户咨询与售后工单',
+      settingsTitle: '系统设置',
+      usageTitle: '使用统计',
+      usageDesc: '查看全局请求与用量明细'
+    }
   },
 
   // Groups (shared)

@@ -260,6 +260,15 @@ export default {
     sectionTools: 'AI 工具',
     sectionBilling: '计费与额度',
     sectionAccount: '账户与支持',
+    adminSectionCore: '核心管理',
+    adminSectionModules: '管理模块',
+    adminSectionSystem: '系统',
+    adminModuleCommerce: '订单与资金',
+    adminModuleSecurity: '安全与生态',
+    adminSubPanelOpsInfra: '基础设施',
+    adminSubPanelCommercePayments: '支付与订单',
+    adminSubPanelCommerceTopup: '充值与营销',
+    adminSubPanelSecurityEcosystem: '生态与治理',
   },
 
   // Auth

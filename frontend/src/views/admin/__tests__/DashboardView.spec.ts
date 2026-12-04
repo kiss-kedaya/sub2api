@@ -3,12 +3,22 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 import type { DashboardStats } from '@/types'
+import { useAuthStore } from '@/stores/auth'
+import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { useTicketNotificationStore } from '@/stores/ticketNotifications'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, ticketsStats } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
-  getUserSpendingRanking: vi.fn()
+  getUserSpendingRanking: vi.fn(),
+  ticketsStats: vi.fn()
+}))
+
+vi.mock('@/api/tickets', () => ({
+  ticketsAPI: () => ({
+    stats: ticketsStats
+  })
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -104,6 +114,8 @@ describe('admin DashboardView', () => {
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
+    ticketsStats.mockReset()
+    ticketsStats.mockResolvedValue({ unread: 0, total: 0 })
 
     getSnapshotV2.mockResolvedValue({
       stats: createDashboardStats(),
@@ -237,6 +249,92 @@ describe('admin DashboardView', () => {
     ]) expect(text).toContain(value)
     const links = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
     expect(links).toContain('/admin/groups')
+    expect(links).toContain('/admin/users')
+    expect(links).toContain('/admin/accounts')
+    expect(links).toContain('/admin/ops-center')
+    expect(links).toContain('/admin/tickets')
+    expect(links).toContain('/admin/settings')
     wrapper.unmount()
+  })
+
+  it('surfaces account pool ratelimit/overload badges and gates quick actions by role, simple mode, payment and unread tickets', async () => {
+    const authStore = useAuthStore()
+    const adminSettingsStore = useAdminSettingsStore()
+    const ticketStore = useTicketNotificationStore()
+    authStore.user = { id: 1, role: 'admin' } as NonNullable<typeof authStore.user>
+    adminSettingsStore.setPaymentEnabledLocal(true)
+    ticketsStats.mockResolvedValue({ unread: 5, total: 12 })
+    await ticketStore.fetchSummary('admin', true)
+
+    getSnapshotV2.mockResolvedValue({
+      stats: {
+        ...createDashboardStats(),
+        total_accounts: 10,
+        normal_accounts: 7,
+        error_accounts: 1,
+        ratelimit_accounts: 1,
+        overload_accounts: 1
+      },
+      trend: [],
+      models: []
+    })
+
+    const mountView = () =>
+      mount(DashboardView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<div><slot /></div>' },
+            LoadingSpinner: true,
+            ModelDistributionChart: true,
+            TokenUsageTrend: true,
+            Line: true
+          }
+        }
+      })
+
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('1 opsCenter.rateLimited')
+      expect(wrapper.text()).toContain('1 opsCenter.overloaded')
+      expect(wrapper.text()).toContain('5')
+      const links = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
+      expect(links).toEqual([
+        '/admin/users',
+        '/admin/accounts',
+        '/admin/groups',
+        '/admin/ops-center',
+        '/admin/orders',
+        '/admin/tickets',
+        '/admin/settings'
+      ])
+
+      // Simple mode hides user management & orders
+      authStore.setAuthFromResponse({
+        access_token: 'test-token',
+        token_type: 'Bearer',
+        user: { id: 1, role: 'admin', run_mode: 'simple' } as NonNullable<typeof authStore.user>
+      })
+      await flushPromises()
+      const simpleLinks = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
+      expect(simpleLinks).not.toContain('/admin/users')
+      expect(simpleLinks).not.toContain('/admin/orders')
+      expect(simpleLinks).toContain('/admin/accounts')
+      expect(simpleLinks).toContain('/admin/settings')
+
+      // Admin observer sees usage only
+      authStore.setAuthFromResponse({
+        access_token: 'test-token',
+        token_type: 'Bearer',
+        user: { id: 2, role: 'admin', run_mode: 'standard' } as NonNullable<typeof authStore.user>
+      })
+      await flushPromises()
+      const observerLinks = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
+      expect(observerLinks).toEqual(['/admin/usage'])
+    } finally {
+      authStore.clearAuth()
+      wrapper.unmount()
+    }
   })
 })

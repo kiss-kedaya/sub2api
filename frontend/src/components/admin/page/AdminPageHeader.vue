@@ -80,15 +80,16 @@ claimFrameTitle(frame, () => props.title ?? '', () => !!slots.title)
   margin: 0;
   overflow: hidden;
   color: var(--ui-text-highlighted);
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
-  line-height: 28px;
+  letter-spacing: -0.02em;
+  line-height: 30px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .admin-page-header__description {
-  margin-top: 2px;
+  margin-top: 4px;
   color: var(--ui-text-muted);
   font-size: 13px;
   line-height: 20px;
@@ -117,9 +118,14 @@ claimFrameTitle(frame, () => props.title ?? '', () => !!slots.title)
     align-items: stretch;
   }
 
+  .admin-page-header__text {
+    flex-basis: 100%;
+  }
+
   .admin-page-header__title {
-    font-size: 18px;
+    font-size: 19px;
     line-height: 26px;
+    white-space: normal;
   }
 
   .admin-page-header__actions {

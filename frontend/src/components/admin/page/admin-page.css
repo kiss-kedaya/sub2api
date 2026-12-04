@@ -1,51 +1,50 @@
 /* Admin page helpers in the Nuxt UI manner (tokens, so Appearance applies). Legacy
    status buttons (.btn-danger / -success / -warning) are flat fills in style.css. */
-/* Hand-rolled toolbar menus (column/filter pickers): the Nuxt UI menu look in light mode.
-   The night theme keeps each menu's own classes. */
-html:not(.dark) .admin-menu {
+/* Hand-rolled toolbar menus (column/filter pickers): matte-carbon in dark mode, Nuxt UI look in light mode. */
+.admin-menu {
   padding: 4px;
   border: 1px solid var(--ui-border);
   border-radius: calc(var(--ui-radius) * 1.5);
   background: var(--ui-bg);
-  box-shadow: 0 10px 15px -3px rgba(10, 10, 10, 0.08), 0 4px 6px -4px rgba(10, 10, 10, 0.06);
+  box-shadow: var(--app-shadow-popover);
 }
 
-html:not(.dark) .admin-menu .admin-menu-item {
+.admin-menu .admin-menu-item {
   min-height: 34px;
   padding: 6px 8px;
   border-radius: var(--ui-radius);
   color: var(--ui-text);
   font-size: 14px;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 /* Hover, not touch: without the query a tap leaves the row highlighted until the visitor taps
    somewhere else. */
 @media (hover: hover) and (pointer: fine) {
-  html:not(.dark) .admin-menu .admin-menu-item:hover:not(:disabled) {
+  .admin-menu .admin-menu-item:hover:not(:disabled) {
     background: var(--ui-bg-elevated);
     color: var(--ui-text-highlighted);
   }
 }
 
-html:not(.dark) .admin-menu .admin-menu-item:active:not(:disabled) {
+.admin-menu .admin-menu-item:active:not(:disabled) {
   background: var(--ui-bg-accented);
   color: var(--ui-text-highlighted);
 }
 
-html:not(.dark) .admin-menu .admin-menu-item:disabled {
+.admin-menu .admin-menu-item:disabled {
   color: var(--ui-text-dimmed);
 }
 
-/* Stat and shortcut icon chips: neutral with a hairline ring in light mode (Nuxt UI
-   dashboard stats). The night theme keeps each chip's tinted classes. */
-html:not(.dark) .admin-stat-icon {
-  border-radius: 9999px;
+/* Stat and shortcut icon chips: hairline squircle plate in both light and matte-carbon dark themes. */
+.admin-stat-icon {
+  border-radius: calc(var(--ui-radius) * 2);
   background: var(--ui-bg-elevated);
   box-shadow: inset 0 0 0 1px var(--ui-border);
   color: var(--ui-text-highlighted);
 }
 
-html:not(.dark) .admin-stat-icon > svg {
+.admin-stat-icon > svg {
   color: var(--ui-text-highlighted);
 }
 

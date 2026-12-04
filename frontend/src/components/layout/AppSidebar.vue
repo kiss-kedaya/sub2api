@@ -31,17 +31,24 @@
     </template>
 
     <template #default="{ collapsed }">
-      <!-- Fixed-height top slot (exact h-9 shrink-0) so swapping Search <-> Back never jitters the balance block below. -->
+      <!-- Fixed-height top slot (exact h-9 shrink-0) so swapping Search <-> Back never jitters the content below. -->
       <div v-if="!collapsed" class="sidebar-top-slot flex h-9 shrink-0 items-center">
         <button
           v-if="activeSubPanel"
           type="button"
           data-testid="sidebar-subpanel-back"
-          class="sidebar-subpanel-back flex h-9 w-full items-center gap-2 rounded-xl px-2.5 text-[13px] font-medium text-muted transition-colors hover:bg-elevated/80 hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="sidebar-subpanel-back flex h-9 w-full items-center gap-2 rounded-xl border border-transparent px-2.5 text-[13px] font-medium text-muted transition-colors hover:border-default/70 hover:bg-elevated/80 hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           @click="backToMainSidebar"
         >
           <UIcon name="i-lucide-arrow-left" class="size-4 shrink-0" aria-hidden="true" />
           <span class="truncate">{{ t('connectHub.sidebar.backToMain') }}</span>
+          <span
+            v-if="activeAdminSubPanelTitle"
+            data-testid="sidebar-subpanel-title"
+            class="ml-auto max-w-[9.5rem] truncate rounded-md border border-default/80 bg-elevated/80 px-2 py-0.5 text-[11px] font-medium leading-4 text-toned"
+          >
+            {{ activeAdminSubPanelTitle }}
+          </span>
         </button>
         <UDashboardSearchButton
           v-else
@@ -257,7 +264,13 @@ import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
 
-type SidebarSubPanel = 'billing' | 'tools' | 'account'
+type UserSidebarSubPanel = 'billing' | 'tools' | 'account'
+type AdminSidebarSubPanel = 'admin-ops' | 'admin-commerce' | 'admin-security' | 'admin-personal'
+type SidebarSubPanel = UserSidebarSubPanel | AdminSidebarSubPanel
+
+function isAdminSubPanel(panel: SidebarSubPanel): panel is AdminSidebarSubPanel {
+  return panel.startsWith('admin-')
+}
 
 interface NavItem {
   path: string
@@ -422,9 +435,64 @@ const showSidebarBalanceCard = computed(
   () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
 )
 
-// Focused Level-2 sub-sidebar state (matches tokens-anywhere's clean L1 main rail + L2 focused rail).
+// Focused Level-2 sub-sidebar state (shared clean L1 main rail + L2 focused rail for both users and admins).
 const subPanelOverride = ref<SidebarSubPanel | 'main' | null>(null)
+const isAdminOpsRoute = computed(() =>
+  operationsNavigation.value.some(area => area.items.some(item => isOperationsPageActive(item.path, route.path))) ||
+  isActive('/admin/proxies') ||
+  isActive('/admin/plugins'),
+)
+const isAdminCommerceRoute = computed(() =>
+  isActive('/admin/orders') ||
+  isActive('/admin/crypto') ||
+  isActive('/admin/redeem') ||
+  isActive('/admin/promo-codes') ||
+  isActive('/admin/subscriptions') ||
+  isActive('/admin/affiliates'),
+)
+const isAdminSecurityRoute = computed(() =>
+  isActive('/admin/risk-control') ||
+  isActive('/admin/ip-risk') ||
+  isActive('/admin/ip-audit') ||
+  isActive('/admin/prompt-audit') ||
+  isActive('/admin/security-penalties') ||
+  isActive('/admin/subsites') ||
+  isActive('/admin/teams') ||
+  isActive('/admin/announcements') ||
+  isActive('/admin/audit-logs'),
+)
+const isAdminPersonalRoute = computed(() =>
+  isActive('/keys') ||
+  isActive('/usage') ||
+  isActive('/teams') ||
+  isActive('/traffic') ||
+  isActive('/connect') ||
+  isActive('/infinite-canvas') ||
+  isActive('/batch-image') ||
+  isActive('/available-channels') ||
+  isActive('/monitor') ||
+  isActive('/billing') ||
+  isActive('/deposit') ||
+  isActive('/purchase') ||
+  isActive('/orders') ||
+  isActive('/redeem') ||
+  isActive('/affiliate') ||
+  isActive('/subscriptions') ||
+  isActive('/subsite-admin') ||
+  isActive('/tickets') ||
+  isActive('/profile') ||
+  isActive('/security') ||
+  customMenuItemsForUser.value.some(item => isActive(`/custom/${item.id}`)),
+)
 const routeSubPanel = computed<SidebarSubPanel | null>(() => {
+  if (isAdmin.value) {
+    if (authStore.isAdminObserver) return null
+    if (isAdminOpsRoute.value) return 'admin-ops'
+    if (isAdminCommerceRoute.value) return 'admin-commerce'
+    if (isAdminSecurityRoute.value) return 'admin-security'
+    if (isAdminPersonalRoute.value) return 'admin-personal'
+    return null
+  }
   if (isActive('/billing') || isActive('/purchase') || isActive('/deposit') || isActive('/redeem') || isActive('/orders')) {
     return 'billing'
   }
@@ -443,11 +511,35 @@ const routeSubPanel = computed<SidebarSubPanel | null>(() => {
   return null
 })
 const activeSubPanel = computed<SidebarSubPanel | null>(() => {
-  if (isAdmin.value || authStore.isSimpleMode || appStore.backendModeEnabled || sidebarCollapsed.value) {
+  if (authStore.isSimpleMode || sidebarCollapsed.value) {
+    return null
+  }
+  if (isAdmin.value) {
+    if (authStore.isAdminObserver) return null
+    if (subPanelOverride.value === 'main') return null
+    const candidate = subPanelOverride.value ?? routeSubPanel.value
+    return candidate && isAdminSubPanel(candidate) ? candidate : null
+  }
+  if (appStore.backendModeEnabled) {
     return null
   }
   if (subPanelOverride.value === 'main') return null
-  return subPanelOverride.value ?? routeSubPanel.value
+  const candidate = subPanelOverride.value ?? routeSubPanel.value
+  return candidate && !isAdminSubPanel(candidate) ? candidate : null
+})
+const activeAdminSubPanelTitle = computed(() => {
+  switch (activeSubPanel.value) {
+    case 'admin-ops':
+      return t('opsCenter.title')
+    case 'admin-commerce':
+      return t('nav.adminModuleCommerce')
+    case 'admin-security':
+      return t('nav.adminModuleSecurity')
+    case 'admin-personal':
+      return t('nav.myAccount')
+    default:
+      return ''
+  }
 })
 
 function openSubPanel(panel: SidebarSubPanel) {
@@ -478,7 +570,7 @@ interface NavSection {
 //
 // 分组结构：工作台 → AI 工具与渠道 → 计费与额度 → 账户与支持；
 // 精简模式或折叠栏下隐藏分组标题，保持导航简洁。
-function buildSelfNavItems(withDashboard: boolean): NavItem[] {
+function buildSelfNavItems(withDashboard: boolean, includeFirstSection = withDashboard): NavItem[] {
   const sections: NavSection[] = [
     {
       id: '#section-workspace',
@@ -554,7 +646,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
   return sections.flatMap((section, index) => {
     const visible = finalizeNav(section.items)
     if (visible.length === 0) return []
-    if (!withDashboard && index === 0) return visible
+    if (!includeFirstSection && index === 0) return visible
     return [{ path: section.id, label: section.label, section: true }, ...visible]
   })
 }
@@ -688,10 +780,10 @@ function buildFocusedUserNavItems(): NavItem[] {
 // User navigation items (for regular users)
 const userNavItems = computed((): NavItem[] => buildFocusedUserNavItems())
 
-// Personal navigation items (for admin's "My Account" section, without Dashboard).
+// Personal navigation items (for admin's "My Account" L2 sub-panel & collapsed rail flyout, without Dashboard).
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
-const personalNavItems = computed((): NavItem[] => buildSelfNavItems(false))
+const personalNavItems = computed((): NavItem[] => buildSelfNavItems(false, true))
 
 // Custom menu items filtered by visibility (keep legacy embedded recharge-center slot hidden from sidebar)
 const customMenuItemsForUser = computed(() => {
@@ -717,12 +809,121 @@ const customMenuItemsForAdmin = computed(() => {
     .sort((a, b) => a.sort_order - b.sort_order)
 })
 
-// Admin navigation items
-const adminNavItems = computed((): NavItem[] => {
-  if (authStore.isAdminObserver) {
-    return [{ path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' }]
+const customAdminNavItems = computed<NavItem[]>(() =>
+  customMenuItemsForAdmin.value.map((cm): NavItem => ({
+    path: `/custom/${cm.id}`,
+    label: cm.label,
+    icon: 'i-lucide-file-text',
+    iconSvg: cm.icon_svg,
+  })),
+)
+
+function flattenNavSections(sections: NavSection[]): NavItem[] {
+  return sections.flatMap((section) => {
+    const visible = finalizeNav(section.items)
+    return visible.length ? [{ path: section.id, label: section.label, section: true }, ...visible] : []
+  })
+}
+
+// Focused Admin L2 sub-panel builders (also reused as flyout children in the collapsed 4rem icon rail).
+const adminOpsSubPanelItems = computed<NavItem[]>(() => {
+  const items: NavItem[] = []
+  for (const area of operationsNavigation.value) {
+    if (area.id === 'overview') {
+      const overview = area.items[0]
+      if (overview) {
+        items.push({
+          path: overview.path,
+          label: t(overview.labelKey),
+          icon: area.icon,
+          active: isOperationsPageActive(overview.path, route.path),
+        })
+      }
+      continue
+    }
+    if (area.items.length === 0) continue
+    items.push({ path: `#ops-area-${area.id}`, label: t(area.labelKey), section: true })
+    for (const page of area.items) {
+      items.push({
+        path: page.path,
+        label: t(page.labelKey),
+        icon: area.icon,
+        active: isOperationsPageActive(page.path, route.path),
+      })
+    }
   }
-  const baseItems: NavItem[] = [
+  const infra = finalizeNav([
+    { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-lucide-server' },
+    { path: '/admin/plugins', label: t('nav.plugins'), icon: 'i-lucide-box', featureFlag: flagPluginManagement },
+  ])
+  if (infra.length > 0) {
+    items.push({ path: '#ops-infra', label: t('nav.adminSubPanelOpsInfra'), section: true }, ...infra)
+  }
+  return items
+})
+
+const adminCommerceSubPanelItems = computed<NavItem[]>(() =>
+  flattenNavSections([
+    {
+      id: '#commerce-payments',
+      label: t('nav.adminSubPanelCommercePayments'),
+      items: [
+        { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-bar-chart-3', hideInSimpleMode: true, featureFlag: flagAdminPayment },
+        { path: '/admin/orders', label: t('nav.orderManagement'), icon: 'i-lucide-clipboard-list', hideInSimpleMode: true, active: route.path === '/admin/orders', featureFlag: flagAdminPayment },
+        { path: '/admin/orders/plans', label: t('nav.paymentPlans'), icon: 'i-lucide-package', hideInSimpleMode: true, featureFlag: flagAdminPayment },
+        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement'), icon: 'i-lucide-file-text', hideInSimpleMode: true, featureFlag: flagAdminPayment },
+      ],
+    },
+    {
+      id: '#commerce-topup',
+      label: t('nav.adminSubPanelCommerceTopup'),
+      items: [
+        { path: '/admin/crypto', label: t('nav.cryptoDeposits'), icon: 'i-lucide-wallet', hideInSimpleMode: true },
+        { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: 'i-lucide-ticket', hideInSimpleMode: true },
+        { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: 'i-lucide-badge-percent', hideInSimpleMode: true },
+        { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: 'i-lucide-credit-card', hideInSimpleMode: true },
+      ],
+    },
+    {
+      id: '#commerce-affiliate',
+      label: t('nav.affiliateManagement'),
+      items: [
+        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-lucide-coins', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-arrow-left-right', hideInSimpleMode: true, featureFlag: flagAffiliate },
+      ],
+    },
+  ]),
+)
+
+const adminSecuritySubPanelItems = computed<NavItem[]>(() =>
+  flattenNavSections([
+    {
+      id: '#security-risk',
+      label: t('nav.securityAudit'),
+      items: [
+        { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: 'i-lucide-shield-alert', featureFlag: flagRiskControl },
+        { path: '/admin/ip-risk', label: t('nav.ipRisk'), icon: 'i-lucide-shield-ban', featureFlag: flagRiskControl },
+        { path: '/admin/ip-audit', label: t('nav.ipAudit'), icon: 'i-lucide-radar', featureFlag: flagRiskControl },
+        { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: 'i-lucide-file-search', featureFlag: flagRiskControl },
+        { path: '/admin/security-penalties', label: t('nav.securityPenalties'), icon: 'i-lucide-gavel', featureFlag: flagRiskControl },
+      ],
+    },
+    {
+      id: '#security-ecosystem',
+      label: t('nav.adminSubPanelSecurityEcosystem'),
+      items: [
+        { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true },
+        { path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', hideInSimpleMode: true },
+        { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-lucide-megaphone' },
+        { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: 'i-lucide-scroll-text', hideInSimpleMode: true },
+      ],
+    },
+  ]),
+)
+
+function buildSimpleAdminNavItems(): NavItem[] {
+  const simpleItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' },
     {
       path: '/admin/ops-center',
@@ -735,9 +936,7 @@ const adminNavItems = computed((): NavItem[] => {
         active: area.items.some(item => isOperationsPageActive(item.path, route.path)),
       })),
     },
-    { path: '/admin/users', label: t('nav.users'), icon: 'i-lucide-users', hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: 'i-lucide-folder' },
-    { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: 'i-lucide-credit-card', hideInSimpleMode: true },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-lucide-globe' },
     { path: '/admin/plugins', label: t('nav.plugins'), icon: 'i-lucide-box', featureFlag: flagPluginManagement },
     { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-lucide-megaphone' },
@@ -757,71 +956,165 @@ const adminNavItems = computed((): NavItem[] => {
         { path: '/admin/security-penalties', label: t('nav.securityPenalties') },
       ],
     },
-    { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: 'i-lucide-ticket', hideInSimpleMode: true },
-    { path: '/admin/crypto', label: t('nav.cryptoDeposits'), icon: 'i-lucide-wallet', hideInSimpleMode: true },
-    { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: 'i-lucide-badge-percent', hideInSimpleMode: true },
-    {
-      path: '/admin/affiliates',
-      label: t('nav.affiliateManagement'),
-      icon: 'i-lucide-user-plus',
-      hideInSimpleMode: true,
-      expandOnly: true,
-      featureFlag: flagAffiliate,
-      children: [
-        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords') },
-        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords') },
-        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords') },
-      ],
-    },
-    { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true },
-    { path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', hideInSimpleMode: true },
-    {
-      path: '/admin/orders',
-      label: t('nav.orderManagement'),
-      icon: 'i-lucide-clipboard-list',
-      hideInSimpleMode: true,
-      expandOnly: true,
-      featureFlag: flagAdminPayment,
-      children: [
-        { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard') },
-        { path: '/admin/orders', label: t('nav.orderManagement'), active: route.path === '/admin/orders' },
-        { path: '/admin/orders/plans', label: t('nav.paymentPlans') },
-        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement') },
-      ],
-    },
     { path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' },
-    { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: 'i-lucide-scroll-text', hideInSimpleMode: true }
+    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
+    { path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' },
+    ...customAdminNavItems.value,
   ]
+  return finalizeNav(simpleItems)
+}
 
-  const visible = applyFeatureFlags(baseItems)
+function buildCollapsedAdminNavItems(): NavItem[] {
+  return finalizeNav([
+    { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' },
+    { path: '/admin/users', label: t('nav.users'), icon: 'i-lucide-users', hideInSimpleMode: true },
+    { path: '/admin/groups', label: t('nav.groups'), icon: 'i-lucide-folder' },
+    { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-lucide-globe' },
+    { path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' },
+    { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-lucide-message-circle' },
+    ...(adminOpsSubPanelItems.value.length > 0
+      ? [{
+          path: '/admin/ops-center',
+          label: t('opsCenter.title'),
+          icon: 'i-lucide-gauge',
+          expandOnly: true,
+          children: adminOpsSubPanelItems.value,
+        }]
+      : []),
+    ...(adminCommerceSubPanelItems.value.length > 0
+      ? [{
+          path: '/admin/commerce',
+          label: t('nav.adminModuleCommerce'),
+          icon: 'i-lucide-landmark',
+          hideInSimpleMode: true,
+          expandOnly: true,
+          children: adminCommerceSubPanelItems.value,
+        }]
+      : []),
+    ...(adminSecuritySubPanelItems.value.length > 0
+      ? [{
+          path: '/admin/security-audit',
+          label: t('nav.adminModuleSecurity'),
+          icon: 'i-lucide-shield',
+          hideInSimpleMode: true,
+          expandOnly: true,
+          children: adminSecuritySubPanelItems.value,
+        }]
+      : []),
+    { path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' },
+    ...(personalNavItems.value.length > 0
+      ? [{
+          path: '#admin-personal-rail',
+          label: t('nav.myAccount'),
+          icon: 'i-lucide-user-cog',
+          hideInSimpleMode: true,
+          expandOnly: true,
+          children: personalNavItems.value,
+        }]
+      : []),
+    ...customAdminNavItems.value,
+  ])
+}
 
-  // 简单模式下，在系统设置前插入 API密钥
+// Focused Two-Level Admin navigation: L1 stays crisp (~11 items across Core / Modules / System);
+// clicking a module switches into its dedicated L2 sub-sidebar with ← Back in the fixed top slot.
+const adminNavItems = computed((): NavItem[] => {
+  if (authStore.isAdminObserver) {
+    return [{ path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' }]
+  }
   if (authStore.isSimpleMode) {
-    const filtered = visible.filter(item => !item.hideInSimpleMode)
-    filtered.push({ path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' })
-    filtered.push({ path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' })
-    for (const cm of customMenuItemsForAdmin.value) {
-      filtered.push({ path: `/custom/${cm.id}`, label: cm.label, icon: 'i-lucide-file-text', iconSvg: cm.icon_svg })
-    }
-    return filtered
+    return buildSimpleAdminNavItems()
+  }
+  if (sidebarCollapsed.value) {
+    return buildCollapsedAdminNavItems()
   }
 
-  visible.push({ path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' })
-  for (const cm of customMenuItemsForAdmin.value) {
-    visible.push({ path: `/custom/${cm.id}`, label: cm.label, icon: 'i-lucide-file-text', iconSvg: cm.icon_svg })
+  if (activeSubPanel.value === 'admin-ops') {
+    return adminOpsSubPanelItems.value
   }
-  return visible
+  if (activeSubPanel.value === 'admin-commerce') {
+    return adminCommerceSubPanelItems.value
+  }
+  if (activeSubPanel.value === 'admin-security') {
+    return adminSecuritySubPanelItems.value
+  }
+  if (activeSubPanel.value === 'admin-personal') {
+    return personalNavItems.value
+  }
+
+  const mainSections: NavSection[] = [
+    {
+      id: '#admin-core',
+      label: t('nav.adminSectionCore'),
+      items: [
+        { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' },
+        { path: '/admin/users', label: t('nav.users'), icon: 'i-lucide-users', hideInSimpleMode: true },
+        { path: '/admin/groups', label: t('nav.groups'), icon: 'i-lucide-folder' },
+        { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-lucide-globe' },
+        { path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' },
+        { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-lucide-message-circle' },
+      ],
+    },
+    {
+      id: '#admin-modules',
+      label: t('nav.adminSectionModules'),
+      items: [
+        ...(adminOpsSubPanelItems.value.length > 0
+          ? [{
+              path: '#panel-admin-ops',
+              label: t('opsCenter.title'),
+              icon: 'i-lucide-gauge',
+              subPanel: 'admin-ops' as const,
+              active: routeSubPanel.value === 'admin-ops',
+            }]
+          : []),
+        ...(adminCommerceSubPanelItems.value.length > 0
+          ? [{
+              path: '#panel-admin-commerce',
+              label: t('nav.adminModuleCommerce'),
+              icon: 'i-lucide-landmark',
+              hideInSimpleMode: true,
+              subPanel: 'admin-commerce' as const,
+              active: routeSubPanel.value === 'admin-commerce',
+            }]
+          : []),
+        ...(adminSecuritySubPanelItems.value.length > 0
+          ? [{
+              path: '#panel-admin-security',
+              label: t('nav.adminModuleSecurity'),
+              icon: 'i-lucide-shield',
+              hideInSimpleMode: true,
+              subPanel: 'admin-security' as const,
+              active: routeSubPanel.value === 'admin-security',
+            }]
+          : []),
+      ],
+    },
+    {
+      id: '#admin-system',
+      label: t('nav.adminSectionSystem'),
+      items: [
+        { path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' },
+        {
+          path: '#panel-admin-personal',
+          label: t('nav.myAccount'),
+          icon: 'i-lucide-user-cog',
+          hideInSimpleMode: true,
+          subPanel: 'admin-personal' as const,
+          active: routeSubPanel.value === 'admin-personal',
+          customBadge: adminPersonalBadge(),
+        },
+        ...customAdminNavItems.value,
+      ],
+    },
+  ]
+  return flattenNavSections(mainSections)
 })
 
-/** Admins: admin menu, then "My account" (hidden in simple mode). Users: their own menu. */
+/** Admins: focused two-level admin menu (usage-only for observers). Users: their focused menu. */
 const mainNavItems = computed((): NavItem[] => {
   if (isAdmin.value) {
-    if (authStore.isSimpleMode) return adminNavItems.value
-    return [
-      ...adminNavItems.value,
-      { path: '#my-account', label: t('nav.myAccount'), section: true },
-      ...personalNavItems.value
-    ]
+    return adminNavItems.value
   }
   return appStore.backendModeEnabled ? [] : userNavItems.value
 })
@@ -878,6 +1171,17 @@ function teamsBadge(): NavigationMenuItem['badge'] | undefined {
   return { label: pending > 99 ? '99+' : pending, color: 'primary', variant: 'subtle', size: 'sm' }
 }
 
+function adminPersonalBadge(): NavigationMenuItem['badge'] | undefined {
+  if (ticketStore.errorFor('user')) {
+    return { label: '!', color: 'warning', variant: 'subtle', size: 'sm' }
+  }
+  const unreadTickets = ticketStore.unreadFor('user') ?? 0
+  const pendingTeams = isFeatureFlagEnabled(FeatureFlags.teams) ? teamsStore.pendingInvitesCount : 0
+  const total = unreadTickets + pendingTeams
+  if (!total) return undefined
+  return { label: total > 99 ? '99+' : total, color: 'neutral', variant: 'subtle', size: 'sm' }
+}
+
 // Onboarding tour anchors (components/Guide/steps.ts) on the matching links.
 function tourAttrs(path: string): Record<string, string> {
   const anchor = SIDEBAR_TOUR_ANCHORS[path]
@@ -924,6 +1228,7 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
         active: Boolean(item.active),
         badge: item.customBadge,
         'aria-label': item.label,
+        'data-subpanel': panel,
         onSelect: () => openSubPanel(panel)
       }
     }
@@ -933,7 +1238,7 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
       iconSvg: item.iconSvg,
       to: item.path,
       value: item.path,
-      active: isActive(item.path),
+      active: item.active ?? isActive(item.path),
       badge: ticketBadge(item.path),
       ...(item.path === '/teams' && teamsBadge() ? { badge: teamsBadge() } : {}),
       'aria-label': item.label,
@@ -1224,15 +1529,18 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
 }
 
 /* Balance card live sync breathing ring: mirrors AppHeader's .header-balance indicator. */
-.console-sidebar .sidebar-balance-card {
+.console-sidebar .sidebar-balance-card,
+.console-sidebar-drawer .sidebar-balance-card {
   --balance-live: #4ade80;
 }
 
-.dark .console-sidebar .sidebar-balance-card {
+.dark .console-sidebar .sidebar-balance-card,
+.dark .console-sidebar-drawer .sidebar-balance-card {
   --balance-live: #9bd4b3;
 }
 
-.console-sidebar .sidebar-balance-card::after {
+.console-sidebar .sidebar-balance-card::after,
+.console-sidebar-drawer .sidebar-balance-card::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -1242,14 +1550,16 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   pointer-events: none;
 }
 
-.console-sidebar .sidebar-balance-card[data-sync='loading']::after {
+.console-sidebar .sidebar-balance-card[data-sync='loading']::after,
+.console-sidebar-drawer .sidebar-balance-card[data-sync='loading']::after {
   box-shadow:
     inset 0 0 0 1px var(--ui-primary),
     0 0 10px 0 color-mix(in oklab, var(--ui-primary) 50%, transparent);
   animation: sidebar-balance-flash var(--balance-flash, 700ms) ease-in-out infinite;
 }
 
-.console-sidebar .sidebar-balance-card[data-sync='fresh']::after {
+.console-sidebar .sidebar-balance-card[data-sync='fresh']::after,
+.console-sidebar-drawer .sidebar-balance-card[data-sync='fresh']::after {
   box-shadow:
     inset 0 0 0 1px var(--balance-live),
     0 0 10px 0 color-mix(in oklab, var(--balance-live) 45%, transparent);
@@ -1278,7 +1588,9 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
 
 @media (prefers-reduced-motion: reduce) {
   .console-sidebar .sidebar-balance-card[data-sync='loading']::after,
-  .console-sidebar .sidebar-balance-card[data-sync='fresh']::after {
+  .console-sidebar .sidebar-balance-card[data-sync='fresh']::after,
+  .console-sidebar-drawer .sidebar-balance-card[data-sync='loading']::after,
+  .console-sidebar-drawer .sidebar-balance-card[data-sync='fresh']::after {
     animation: none;
     opacity: 0.7;
   }
@@ -1291,6 +1603,10 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
+}
+
+.sidebar-nav [data-slot='list'] > [data-slot='item']:first-child .sidebar-section-label {
+  padding-top: 6px;
 }
 
 .sidebar-child-section,
@@ -1414,8 +1730,11 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
 }
 
 /* Nav density & Studio quiet active pill (aiforui / Antigravity style):
-   clean neutral active surface + hairline edge + crisp highlighted text + primary leading icon. */
-.console-sidebar:not([data-collapsed='true']) [data-slot='link'] {
+   clean neutral active surface + hairline edge + crisp highlighted text + primary leading icon.
+   Mirror every rule onto `.console-sidebar-drawer` because UDashboardSidebar teleports the
+   mobile slideover outside `.console-sidebar`. */
+.console-sidebar:not([data-collapsed='true']) [data-slot='link'],
+.console-sidebar-drawer [data-slot='link'] {
   min-height: 2.5rem;
   gap: 0.75rem;
   padding: 0.5rem 0.75rem;
@@ -1426,41 +1745,53 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
 }
 
 .console-sidebar [data-slot='link']:active,
-.console-sidebar [data-slot='childLink']:active {
+.console-sidebar [data-slot='childLink']:active,
+.console-sidebar-drawer [data-slot='link']:active,
+.console-sidebar-drawer [data-slot='childLink']:active {
   transform: scale(0.985);
 }
 
 .console-sidebar [data-slot='link'][aria-current='page'],
-.console-sidebar [data-slot='link'][data-active] {
+.console-sidebar [data-slot='link'][data-active],
+.console-sidebar-drawer [data-slot='link'][aria-current='page'],
+.console-sidebar-drawer [data-slot='link'][data-active] {
   background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
   color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
   box-shadow: inset 0 0 0 1px var(--ui-border-muted);
 }
 
 html.dark .console-sidebar [data-slot='link'][aria-current='page'],
-html.dark .console-sidebar [data-slot='link'][data-active] {
+html.dark .console-sidebar [data-slot='link'][data-active],
+html.dark .console-sidebar-drawer [data-slot='link'][aria-current='page'],
+html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
   color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045), inset 0 0 0 1px rgb(255 255 255 / 0.04);
 }
 
 .console-sidebar [data-slot='link'][aria-current='page']::before,
-.console-sidebar [data-slot='link'][data-active]::before {
+.console-sidebar [data-slot='link'][data-active]::before,
+.console-sidebar-drawer [data-slot='link'][aria-current='page']::before,
+.console-sidebar-drawer [data-slot='link'][data-active]::before {
   background-color: transparent !important;
 }
 
 .console-sidebar [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
-.console-sidebar [data-slot='link'][data-active] [data-slot='linkLeadingIcon'] {
+.console-sidebar [data-slot='link'][data-active] [data-slot='linkLeadingIcon'],
+.console-sidebar-drawer [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
+.console-sidebar-drawer [data-slot='link'][data-active] [data-slot='linkLeadingIcon'] {
   color: var(--ui-text-highlighted) !important;
 }
 
-.console-sidebar [data-slot='childLink'][aria-current='page'] {
+.console-sidebar [data-slot='childLink'][aria-current='page'],
+.console-sidebar-drawer [data-slot='childLink'][aria-current='page'] {
   background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
   color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
   font-weight: 500;
 }
 
-.console-sidebar:not([data-collapsed='true']) [data-slot='childLink'] {
+.console-sidebar:not([data-collapsed='true']) [data-slot='childLink'],
+.console-sidebar-drawer [data-slot='childLink'] {
   gap: 0.5rem;
   padding: 0.45rem 0.75rem;
   border-radius: 0.5rem;
@@ -1470,18 +1801,22 @@ html.dark .console-sidebar [data-slot='link'][data-active] {
 /* Touch: finger-sized rows in the phone drawer (40px is a mouse target). */
 @media (pointer: coarse) {
   .console-sidebar [data-slot='link'],
-  .console-sidebar [data-slot='childLink'] {
+  .console-sidebar [data-slot='childLink'],
+  .console-sidebar-drawer [data-slot='link'],
+  .console-sidebar-drawer [data-slot='childLink'] {
     min-height: 2.75rem;
   }
 }
 
-.console-sidebar [data-slot='label'] {
+.console-sidebar [data-slot='label'],
+.console-sidebar-drawer [data-slot='label'] {
   padding-inline: 0.75rem;
 }
 
 /* Phone / tablet drawer. Nuxt UI leaves the slideover at w-full below sm, so the drawer
    covered the whole viewport; cap it and leave a tappable strip of the page behind. */
 .console-sidebar-drawer {
+  background-color: var(--app-sidebar-bg);
   padding-top: env(safe-area-inset-top, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
