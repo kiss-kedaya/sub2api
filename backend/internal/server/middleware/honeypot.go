@@ -81,6 +81,48 @@ var honeypotPrefixes = []string{
 
 var honeypotExts = []string{".php", ".asp", ".aspx", ".jsp", ".cgi", ".axd", ".sql"}
 
+// honeypotPrefixesByFirstKey 按首段主干（首个非位置 0 的 '.' 之前）索引蜜罐前缀，
+// 使常规路径（/v1/*、/v1beta/*、/api/v1/* 等）在 O(1) 零分配内完成前缀判定。
+var honeypotPrefixesByFirstKey = buildHoneypotPrefixIndex(honeypotPrefixes)
+
+func buildHoneypotPrefixIndex(prefixes []string) map[string][]string {
+	idx := make(map[string][]string, len(prefixes))
+	for _, prefix := range prefixes {
+		key := honeypotFirstSegmentKey(honeypotFirstSegment(prefix))
+		idx[key] = append(idx[key], prefix)
+	}
+	return idx
+}
+
+func honeypotFirstSegment(p string) string {
+	rest := p[1:]
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		return rest[:slash]
+	}
+	return rest
+}
+
+func honeypotFirstSegmentKey(seg string) string {
+	if len(seg) <= 1 {
+		return seg
+	}
+	if dot := strings.IndexByte(seg[1:], '.'); dot >= 0 {
+		return seg[:1+dot]
+	}
+	return seg
+}
+
+func matchHoneypotPrefix(p, prefix string) bool {
+	if !strings.HasPrefix(p, prefix) {
+		return false
+	}
+	if len(p) == len(prefix) {
+		return true
+	}
+	next := p[len(prefix)]
+	return next == '/' || next == '.'
+}
+
 const (
 	honeypotBanTTL       = 24 * time.Hour
 	honeypotBanKeyPrefix = "kedaya:security:v1:ban:"
@@ -144,18 +186,19 @@ func Honeypot(rdb *redis.Client, exemptNets ...string) gin.HandlerFunc {
 
 func honeypotClass(c *gin.Context) string {
 	path, rawPath, rawQuery := honeypotRequestParts(c)
-	if honeypotTraversal(path) || honeypotTraversal(rawPath) || honeypotQuery(rawQuery) {
+	if honeypotTraversal(path) || (rawPath != path && honeypotTraversal(rawPath)) || honeypotQuery(rawQuery) {
 		return "scanner"
 	}
 	// SigV4 只在“本网关根本不存在的路径”上才算扫描（如把这里当 S3/aws 端点扫）。
 	// 合法的 S3 预签名回链、任何正常 SigV4 调用方走真实 API 路径时，这里放行，
 	// 由后续鉴权返回 401，不再直接 404 + 封 IP。honeypotPath 已覆盖 /.aws、/.env 等
 	// 扫描器特征路径，所以拦得住的仍然是扫描器。
-	if honeypotPath(path) {
+	norm := honeypotNorm(path)
+	if honeypotPathNormalized(norm) {
 		if honeypotSignature(c) {
 			return "scanner"
 		}
-		if strings.HasSuffix(honeypotNorm(path), ".php") {
+		if strings.HasSuffix(norm, ".php") {
 			return "unknown_php"
 		}
 		return "trap"
@@ -227,6 +270,9 @@ func honeypotTraversal(s string) bool {
 	if strings.Contains(s, "..") || strings.Contains(s, "\x00") {
 		return true
 	}
+	if strings.IndexByte(s, '%') < 0 {
+		return false
+	}
 	lower := strings.ToLower(s)
 	return strings.Contains(lower, "%2e%2e") || strings.Contains(lower, "%00") || strings.Contains(lower, "%252e")
 }
@@ -272,28 +318,55 @@ func honeypotSignature(c *gin.Context) bool {
 }
 
 func honeypotPath(path string) bool {
-	p := honeypotNorm(path)
+	return honeypotPathNormalized(honeypotNorm(path))
+}
+
+func honeypotPathNormalized(p string) bool {
 	if p == "" || p == "/" {
 		return false
 	}
-	for _, prefix := range honeypotPrefixes {
-		if p == prefix || strings.HasPrefix(p, prefix+"/") || strings.HasPrefix(p, prefix+".") {
+	key := honeypotFirstSegmentKey(honeypotFirstSegment(p))
+	for _, prefix := range honeypotPrefixesByFirstKey[key] {
+		if matchHoneypotPrefix(p, prefix) {
 			return true
 		}
 	}
 	base := p
-	if i := strings.LastIndex(p, "/"); i >= 0 {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
 		base = p[i+1:]
 	}
-	for _, ext := range honeypotExts {
-		if strings.HasSuffix(base, ext) {
-			return true
+	if strings.IndexByte(base, '.') >= 0 {
+		for _, ext := range honeypotExts {
+			if strings.HasSuffix(base, ext) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
+func isASCIIWhitespaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
 func honeypotNorm(path string) string {
+	// 绝大多数真实 API/前端请求已满足小写 ASCII、以 / 开头、无 //、无尾部 / 与空白，
+	// 单趟扫描确认后直接原样返回，零分配。
+	if len(path) >= 2 && path[0] == '/' && path[len(path)-1] != '/' && !isASCIIWhitespaceByte(path[len(path)-1]) {
+		clean := true
+		prevSlash := true
+		for i := 1; i < len(path); i++ {
+			b := path[i]
+			if (b >= 'A' && b <= 'Z') || b >= 0x80 || (b == '/' && prevSlash) {
+				clean = false
+				break
+			}
+			prevSlash = b == '/'
+		}
+		if clean {
+			return path
+		}
+	}
 	p := strings.ToLower(strings.TrimSpace(path))
 	if p == "" {
 		return ""

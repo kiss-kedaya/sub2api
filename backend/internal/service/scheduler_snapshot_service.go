@@ -151,16 +151,16 @@ type SchedulerSnapshotService struct {
 	// decodeCache avoids decoding every account JSON payload on every request.
 	// Scheduler snapshots are immutable in this cache; derefAccounts clones the
 	// request-mutable JSON maps while preserving ordering and overlay semantics.
-	decodeCache sync.Map // bucket.String() -> *schedulerSnapshotDecodeCacheEntry
+	decodeCache sync.Map // SchedulerBucket -> *schedulerSnapshotDecodeCacheEntry
 
 	// snapshotVersionCache bounds the number of cache-version reads to one per
 	// bucket per second when a cache implementation exposes GetSnapshotVersion.
 	// The current Redis cache does not require that optional method, so a local
 	// generation is also maintained and TTL remains the cross-instance safety net.
 	snapshotVersionCacheTTL time.Duration
-	snapshotVersionCache    sync.Map // bucket.String() -> *schedulerSnapshotVersionCacheEntry
+	snapshotVersionCache    sync.Map // SchedulerBucket -> *schedulerSnapshotVersionCacheEntry
 	snapshotGenerationMu    sync.Mutex
-	snapshotGenerations     map[string]uint64
+	snapshotGenerations     map[SchedulerBucket]uint64
 	invalidationListenersMu sync.RWMutex
 	invalidationListeners   []func(groupID *int64)
 
@@ -333,7 +333,7 @@ func NewSchedulerSnapshotService(
 		stopCh:                  make(chan struct{}),
 		fallbackLimit:           newFallbackLimiter(maxQPS),
 		snapshotVersionCacheTTL: snapshotVersionCacheWindow,
-		snapshotGenerations:     make(map[string]uint64),
+		snapshotGenerations:     make(map[SchedulerBucket]uint64),
 		groupCache:              make(map[int64]schedulerGroupCacheEntry),
 		groupRefreshState:       make(map[int64]schedulerGroupRefreshState),
 	}
@@ -454,7 +454,6 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	type pendingPlatform struct {
 		platform string
 		bucket   SchedulerBucket
-		cacheKey string
 	}
 	var missing []pendingPlatform
 	missingBuckets := make([]SchedulerBucket, 0, len(platforms))
@@ -462,16 +461,15 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	for _, platform := range platforms {
 		mode := s.resolveMode(platform, hasForcePlatform)
 		bucket := s.bucketFor(groupID, platform, mode)
-		cacheKey := bucket.String()
-		if entry, ok := s.decodeCache.Load(cacheKey); ok {
+		if entry, ok := s.decodeCache.Load(bucket); ok {
 			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && now.Before(e.exp) {
-				if version, fresh := s.cachedSnapshotVersion(cacheKey, now); fresh && e.version == version {
+				if version, fresh := s.cachedSnapshotVersion(bucket, now); fresh && e.version == version {
 					out[platform] = derefAccounts(e.accounts)
 					continue
 				}
 				if s.snapshotVersionCacheTTL > 0 {
-					localVer := s.localSnapshotVersion(cacheKey)
-					s.storeSnapshotVersion(cacheKey, localVer, now)
+					localVer := s.localSnapshotVersion(bucket)
+					s.storeSnapshotVersion(bucket, localVer, now)
 					if e.version == localVer {
 						out[platform] = derefAccounts(e.accounts)
 						continue
@@ -485,7 +483,6 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 		missing = append(missing, pendingPlatform{
 			platform: platform,
 			bucket:   bucket,
-			cacheKey: cacheKey,
 		})
 		missingBuckets = append(missingBuckets, bucket)
 	}
@@ -498,9 +495,9 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	if s.snapshotVersionCacheTTL > 0 {
 		captureAt := time.Now()
 		for _, item := range missing {
-			version := s.localSnapshotVersion(item.cacheKey)
+			version := s.localSnapshotVersion(item.bucket)
 			capturedVersions[item.bucket] = version
-			s.storeSnapshotVersion(item.cacheKey, version, captureAt)
+			s.storeSnapshotVersion(item.bucket, version, captureAt)
 		}
 	}
 
@@ -532,7 +529,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 				if s.snapshotVersionCacheTTL > 0 {
 					version = capturedVersions[item.bucket]
 				}
-				s.decodeCache.Store(item.cacheKey, &schedulerSnapshotDecodeCacheEntry{
+				s.decodeCache.Store(item.bucket, &schedulerSnapshotDecodeCacheEntry{
 					accounts: cached,
 					version:  version,
 					exp:      loadedAt.Add(snapshotDecodeCacheTTL),
@@ -561,13 +558,12 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 	}
 
 	if s.cache != nil {
-		cacheKey := bucket.String()
 		// Fast path: reuse the decoded snapshot locally.  A local publication
 		// bumps the generation immediately; other instances are covered by the
 		// short TTL when the cache has no version introspection method.
-		if entry, ok := s.decodeCache.Load(cacheKey); ok {
+		if entry, ok := s.decodeCache.Load(bucket); ok {
 			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && time.Now().Before(e.exp) {
-				if version, fresh := s.cachedSnapshotVersion(cacheKey, time.Now()); fresh {
+				if version, fresh := s.cachedSnapshotVersion(bucket, time.Now()); fresh {
 					if e.version == version {
 						if err := ctx.Err(); err != nil {
 							return nil, useMixed, err
@@ -575,7 +571,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 						return derefAccounts(e.accounts), useMixed, nil
 					}
 				} else if version, ok := s.readSnapshotVersion(ctx, bucket); ok {
-					s.storeSnapshotVersion(cacheKey, version, time.Now())
+					s.storeSnapshotVersion(bucket, version, time.Now())
 					if e.version == version {
 						if err := ctx.Err(); err != nil {
 							return nil, useMixed, err
@@ -596,7 +592,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		version, versionAvailable := s.readSnapshotVersion(ctx, bucket)
 		versioned := snapshotVersionHasRemoteAuthority(version)
 		if versionAvailable {
-			s.storeSnapshotVersion(cacheKey, version, time.Now())
+			s.storeSnapshotVersion(bucket, version, time.Now())
 		}
 		cached, hit, err := s.cache.GetSnapshot(ctx, bucket)
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -616,7 +612,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 			if versioned {
 				ttl = snapshotDecodeVersionedTTL
 			}
-			s.decodeCache.Store(cacheKey, &schedulerSnapshotDecodeCacheEntry{
+			s.decodeCache.Store(bucket, &schedulerSnapshotDecodeCacheEntry{
 				accounts: cached,
 				version:  version,
 				exp:      time.Now().Add(ttl),
@@ -738,11 +734,10 @@ func (s *SchedulerSnapshotService) storeDecodedSnapshot(bucket SchedulerBucket, 
 	if s == nil {
 		return
 	}
-	key := bucket.String()
 	// 空快照不进本地解码缓存（与 listSchedulableAccounts 的读路径同口径）。
 	// 但必须删掉旧条目：否则上一份非空快照会继续命中，删掉的号还会被选中。
 	if len(accounts) == 0 {
-		s.decodeCache.Delete(key)
+		s.decodeCache.Delete(bucket)
 		return
 	}
 	// Publishing a snapshot must not inherit an unbounded cache-version read:
@@ -754,13 +749,13 @@ func (s *SchedulerSnapshotService) storeDecodedSnapshot(bucket SchedulerBucket, 
 	versionCancel()
 	versioned := snapshotVersionHasRemoteAuthority(version)
 	if !versionAvailable {
-		version = s.localSnapshotVersion(key)
+		version = s.localSnapshotVersion(bucket)
 	}
 	ttl := snapshotDecodeCacheTTL
 	if versioned {
 		ttl = snapshotDecodeVersionedTTL
 	}
-	s.decodeCache.Store(key, &schedulerSnapshotDecodeCacheEntry{
+	s.decodeCache.Store(bucket, &schedulerSnapshotDecodeCacheEntry{
 		accounts: accountsToPointers(accounts),
 		version:  version,
 		exp:      time.Now().Add(ttl),
@@ -790,11 +785,11 @@ func cloneSnapshotAccounts(accounts []Account) []Account {
 	return out
 }
 
-func (s *SchedulerSnapshotService) cachedSnapshotVersion(cacheKey string, now time.Time) (string, bool) {
+func (s *SchedulerSnapshotService) cachedSnapshotVersion(bucket SchedulerBucket, now time.Time) (string, bool) {
 	if s == nil || s.snapshotVersionCacheTTL <= 0 {
 		return "", false
 	}
-	if raw, ok := s.snapshotVersionCache.Load(cacheKey); ok {
+	if raw, ok := s.snapshotVersionCache.Load(bucket); ok {
 		if entry, ok := raw.(*schedulerSnapshotVersionCacheEntry); ok && entry.version != "" && now.Sub(entry.readAt) < s.snapshotVersionCacheTTL {
 			return entry.version, true
 		}
@@ -802,11 +797,11 @@ func (s *SchedulerSnapshotService) cachedSnapshotVersion(cacheKey string, now ti
 	return "", false
 }
 
-func (s *SchedulerSnapshotService) storeSnapshotVersion(cacheKey, version string, now time.Time) {
+func (s *SchedulerSnapshotService) storeSnapshotVersion(bucket SchedulerBucket, version string, now time.Time) {
 	if s == nil || s.snapshotVersionCacheTTL <= 0 || version == "" {
 		return
 	}
-	s.snapshotVersionCache.Store(cacheKey, &schedulerSnapshotVersionCacheEntry{version: version, readAt: now})
+	s.snapshotVersionCache.Store(bucket, &schedulerSnapshotVersionCacheEntry{version: version, readAt: now})
 }
 
 // readSnapshotVersion uses an optional remote version reader when available;
@@ -832,18 +827,28 @@ func (s *SchedulerSnapshotService) readSnapshotVersion(ctx context.Context, buck
 	if s.snapshotVersionCacheTTL <= 0 {
 		return "", false
 	}
-	return s.localSnapshotVersion(bucket.String()), true
+	return s.localSnapshotVersion(bucket), true
 }
 
 func snapshotVersionHasRemoteAuthority(version string) bool {
 	return strings.HasPrefix(version, "remote:")
 }
 
-func (s *SchedulerSnapshotService) localSnapshotVersion(cacheKey string) string {
+func formatLocalSnapshotVersion(version uint64) string {
+	if version == 0 {
+		return "local:0"
+	}
+	var buf [32]byte
+	out := append(buf[:0], "local:"...)
+	out = strconv.AppendUint(out, version, 10)
+	return string(out)
+}
+
+func (s *SchedulerSnapshotService) localSnapshotVersion(bucket SchedulerBucket) string {
 	s.snapshotGenerationMu.Lock()
-	version := s.snapshotGenerations[cacheKey]
+	version := s.snapshotGenerations[bucket]
 	s.snapshotGenerationMu.Unlock()
-	return "local:" + strconv.FormatUint(version, 10)
+	return formatLocalSnapshotVersion(version)
 }
 
 // RegisterBucketInvalidationListener registers a callback invoked whenever a
@@ -874,17 +879,16 @@ func (s *SchedulerSnapshotService) bumpSnapshotGeneration(bucket SchedulerBucket
 	if s == nil {
 		return
 	}
-	key := bucket.String()
 	s.snapshotGenerationMu.Lock()
 	if s.snapshotGenerations == nil {
-		s.snapshotGenerations = make(map[string]uint64)
+		s.snapshotGenerations = make(map[SchedulerBucket]uint64)
 	}
-	s.snapshotGenerations[key]++
-	version := "local:" + strconv.FormatUint(s.snapshotGenerations[key], 10)
+	s.snapshotGenerations[bucket]++
+	version := formatLocalSnapshotVersion(s.snapshotGenerations[bucket])
 	s.snapshotGenerationMu.Unlock()
 	// Refresh the version cache timestamp so the just-published generation is
 	// immediately visible to concurrent readers without a Redis lookup.
-	s.storeSnapshotVersion(key, version, time.Now())
+	s.storeSnapshotVersion(bucket, version, time.Now())
 	if bucket.GroupID > 0 {
 		gid := bucket.GroupID
 		s.notifyBucketInvalidation(&gid)

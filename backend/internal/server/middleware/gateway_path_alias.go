@@ -182,6 +182,10 @@ func (h *gatewayPathAliasHandler) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	path := r.URL.Path
+	if h.index.isFastPassthrough(r.Method, path) {
+		h.next.ServeHTTP(w, r)
+		return
+	}
 
 	info, ok := h.index.canonicalGatewayPath(r.Method, path)
 	if !ok {

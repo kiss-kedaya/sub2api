@@ -989,9 +989,20 @@ func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expa
 	return out
 }
 
+var (
+	cacheControlKeyBytes     = []byte("cache_control")
+	unicodeEscapePrefixBytes = []byte(`\u`)
+)
+
 type cacheControlPath struct {
 	path string
 	log  string
+}
+
+type cacheControlInvalidSlot struct {
+	inSystem   bool
+	msgIdx     int
+	contentIdx int
 }
 
 func collectCacheControlPaths(body []byte) (invalidThinking []cacheControlPath, messagePaths []string, toolPaths []string, systemPaths []string) {
@@ -1065,7 +1076,301 @@ func enforceCacheControlLimit(body []byte) []byte {
 	if len(body) == 0 {
 		return body
 	}
+	// R5 \u 护栏快跳：既不含字面 "cache_control" 也不含 \u 转义时不可能存在任何 cache_control 键。
+	if !bytes.Contains(body, cacheControlKeyBytes) && !bytes.Contains(body, unicodeEscapePrefixBytes) {
+		return body
+	}
+	if out, handled := enforceCacheControlLimitFast(body); handled {
+		return out
+	}
+	return enforceCacheControlLimitGJSON(body)
+}
 
+func stringMayContainCacheControl(s string) bool {
+	return strings.Contains(s, "cache_control") || strings.Contains(s, `\u`)
+}
+
+// enforceCacheControlLimitFast 在单趟顶层扫描中收集 system/messages/tools/顶层 cache_control，
+// 跳过不含 cache_control 且无 \u 的消息块；常见未超限路径零分配直接返回原切片。
+// 遇到转义键、重复顶层键或非标准语法时返回 handled=false 回退至 enforceCacheControlLimitGJSON。
+func enforceCacheControlLimitFast(body []byte) ([]byte, bool) {
+	var topCC, system, messages, tools string
+	var haveTopCC, haveSystem, haveMessages, haveTools bool
+	dupTopKey := false
+
+	complete := jsonForEachMember(jsonView(body), func(key, val string) bool {
+		switch key {
+		case "cache_control":
+			if haveTopCC {
+				dupTopKey = true
+				return false
+			}
+			haveTopCC, topCC = true, val
+		case "system":
+			if haveSystem {
+				dupTopKey = true
+				return false
+			}
+			haveSystem, system = true, val
+		case "messages":
+			if haveMessages {
+				dupTopKey = true
+				return false
+			}
+			haveMessages, messages = true, val
+		case "tools":
+			if haveTools {
+				dupTopKey = true
+				return false
+			}
+			haveTools, tools = true, val
+		}
+		return true
+	})
+	if !complete || dupTopKey {
+		return nil, false
+	}
+
+	limit := maxCacheControlBlocks
+	if haveTopCC && len(topCC) > 0 && topCC[0] == '{' {
+		limit--
+	}
+
+	var (
+		sysBuf      [8]int
+		toolBuf     [8]int
+		msgBuf      [8][2]int
+		invalidBuf  [4]cacheControlInvalidSlot
+		sysIdxs     = sysBuf[:0]
+		toolIdxs    = toolBuf[:0]
+		msgIdxs     = msgBuf[:0]
+		invalidList = invalidBuf[:0]
+		failed      bool
+	)
+
+	if haveSystem && len(system) > 0 && system[0] == '[' && stringMayContainCacheControl(system) {
+		sysIndex := 0
+		walkOK := jsonForEachElement(system, func(item string) bool {
+			if len(item) > 0 && item[0] == '{' && stringMayContainCacheControl(item) {
+				hasCC, isThinking, ok := inspectBlockCacheControlFast(item)
+				if !ok {
+					failed = true
+					return false
+				}
+				if hasCC {
+					if isThinking {
+						invalidList = append(invalidList, cacheControlInvalidSlot{inSystem: true, contentIdx: sysIndex})
+					} else {
+						sysIdxs = append(sysIdxs, sysIndex)
+					}
+				}
+			}
+			sysIndex++
+			return true
+		})
+		if !walkOK || failed {
+			return nil, false
+		}
+	}
+
+	if haveMessages && len(messages) > 0 && messages[0] == '[' && stringMayContainCacheControl(messages) {
+		msgIndex := 0
+		walkOK := jsonForEachElement(messages, func(msg string) bool {
+			if len(msg) > 0 && msg[0] == '{' && stringMayContainCacheControl(msg) {
+				content := ""
+				haveContent := false
+				msgOK := jsonForEachMember(msg, func(key, val string) bool {
+					if key == "content" {
+						haveContent, content = true, val
+						return false
+					}
+					return true
+				})
+				if !msgOK {
+					failed = true
+					return false
+				}
+				if haveContent && len(content) > 0 && content[0] == '[' && stringMayContainCacheControl(content) {
+					contentIndex := 0
+					contentOK := jsonForEachElement(content, func(item string) bool {
+						if len(item) > 0 && item[0] == '{' && stringMayContainCacheControl(item) {
+							hasCC, isThinking, ok := inspectBlockCacheControlFast(item)
+							if !ok {
+								failed = true
+								return false
+							}
+							if hasCC {
+								if isThinking {
+									invalidList = append(invalidList, cacheControlInvalidSlot{msgIdx: msgIndex, contentIdx: contentIndex})
+								} else {
+									msgIdxs = append(msgIdxs, [2]int{msgIndex, contentIndex})
+								}
+							}
+						}
+						contentIndex++
+						return true
+					})
+					if !contentOK || failed {
+						failed = true
+						return false
+					}
+				}
+			}
+			msgIndex++
+			return true
+		})
+		if !walkOK || failed {
+			return nil, false
+		}
+	}
+
+	if haveTools && len(tools) > 0 && tools[0] == '[' && stringMayContainCacheControl(tools) {
+		toolIndex := 0
+		walkOK := jsonForEachElement(tools, func(tool string) bool {
+			if len(tool) > 0 && tool[0] == '{' && stringMayContainCacheControl(tool) {
+				hasCC := false
+				toolOK := jsonForEachMember(tool, func(key, _ string) bool {
+					if key == "cache_control" {
+						hasCC = true
+						return false
+					}
+					return true
+				})
+				if !toolOK {
+					failed = true
+					return false
+				}
+				if hasCC {
+					toolIdxs = append(toolIdxs, toolIndex)
+				}
+			}
+			toolIndex++
+			return true
+		})
+		if !walkOK || failed {
+			return nil, false
+		}
+	}
+
+	count := len(msgIdxs) + len(toolIdxs) + len(sysIdxs)
+	if len(invalidList) == 0 && count <= limit {
+		return body, true
+	}
+
+	out := body
+	modified := false
+
+	for _, slot := range invalidList {
+		var path, logMsg string
+		if slot.inSystem {
+			path = "system." + strconv.Itoa(slot.contentIdx) + ".cache_control"
+			logMsg = "[Warning] Removed illegal cache_control from thinking block in system"
+		} else {
+			path = "messages." + strconv.Itoa(slot.msgIdx) + ".content." + strconv.Itoa(slot.contentIdx) + ".cache_control"
+			logMsg = fmt.Sprintf("[Warning] Removed illegal cache_control from thinking block in messages[%d].content[%d]", slot.msgIdx, slot.contentIdx)
+		}
+		if !gjson.Get(jsonView(out), path).Exists() {
+			continue
+		}
+		next, ok := deleteJSONPathBytes(out, path)
+		if !ok {
+			continue
+		}
+		out = next
+		modified = true
+		logger.LegacyPrintf("service.gateway", "%s", logMsg)
+	}
+
+	if count <= limit {
+		if modified {
+			return out, true
+		}
+		return body, true
+	}
+
+	remaining := count - limit
+	for i := len(toolIdxs) - 1; i >= 0 && remaining > 0; i-- {
+		path := "tools." + strconv.Itoa(toolIdxs[i]) + ".cache_control"
+		if !gjson.Get(jsonView(out), path).Exists() {
+			continue
+		}
+		next, ok := deleteJSONPathBytes(out, path)
+		if !ok {
+			continue
+		}
+		out = next
+		modified = true
+		remaining--
+	}
+
+	for _, pair := range msgIdxs {
+		if remaining <= 0 {
+			break
+		}
+		path := "messages." + strconv.Itoa(pair[0]) + ".content." + strconv.Itoa(pair[1]) + ".cache_control"
+		if !gjson.Get(jsonView(out), path).Exists() {
+			continue
+		}
+		next, ok := deleteJSONPathBytes(out, path)
+		if !ok {
+			continue
+		}
+		out = next
+		modified = true
+		remaining--
+	}
+
+	for i := len(sysIdxs) - 1; i >= 0 && remaining > 0; i-- {
+		path := "system." + strconv.Itoa(sysIdxs[i]) + ".cache_control"
+		if !gjson.Get(jsonView(out), path).Exists() {
+			continue
+		}
+		next, ok := deleteJSONPathBytes(out, path)
+		if !ok {
+			continue
+		}
+		out = next
+		modified = true
+		remaining--
+	}
+
+	if modified {
+		return out, true
+	}
+	return body, true
+}
+
+func inspectBlockCacheControlFast(item string) (hasCC bool, isThinking bool, ok bool) {
+	var typeVal string
+	var haveType bool
+	mOK := jsonForEachMember(item, func(key, val string) bool {
+		switch key {
+		case "cache_control":
+			hasCC = true
+		case "type":
+			if !haveType {
+				haveType, typeVal = true, val
+			}
+		}
+		return true
+	})
+	if !mOK {
+		return false, false, false
+	}
+	if !hasCC {
+		return false, false, true
+	}
+	if !haveType {
+		return true, false, true
+	}
+	typeText, plain := jsonPlainString(typeVal)
+	if !plain {
+		return false, false, false
+	}
+	return true, typeText == "thinking", true
+}
+
+func enforceCacheControlLimitGJSON(body []byte) []byte {
 	invalidThinking, messagePaths, toolPaths, systemPaths := collectCacheControlPaths(body)
 	out := body
 	modified := false

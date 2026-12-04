@@ -64,6 +64,7 @@ func (s *customToolInputStream) append(arguments string) (string, error) {
 		s.offset, s.started = pos, true
 	}
 	start, pos := s.offset, s.offset
+	hasEscape := false
 	for pos < len(arguments) {
 		ch := arguments[pos]
 		if ch == '"' {
@@ -100,14 +101,22 @@ func (s *customToolInputStream) append(arguments string) (string, error) {
 			if pos+width > len(arguments) {
 				break
 			}
+			hasEscape = true
 			pos += width
 			continue
+		}
+		if ch < 0x20 {
+			return "", errors.New("invalid custom tool input string")
 		}
 		if ch >= utf8.RuneSelf {
 			if !utf8.FullRuneInString(arguments[pos:]) {
 				break
 			}
-			_, width := utf8.DecodeRuneInString(arguments[pos:])
+			r, width := utf8.DecodeRuneInString(arguments[pos:])
+			if r == utf8.RuneError && width == 1 {
+				// Invalid UTF-8 bytes are normalized to U+FFFD by encoding/json.
+				hasEscape = true
+			}
 			pos += width
 		} else {
 			pos++
@@ -116,15 +125,33 @@ func (s *customToolInputStream) append(arguments string) (string, error) {
 	if pos == start {
 		return "", nil
 	}
-	raw := make([]byte, pos-start+2)
+	var delta string
+	if !hasEscape {
+		delta = arguments[start:pos]
+	} else {
+		var err error
+		delta, err = decodeCustomToolInputEscaped(arguments[start:pos])
+		if err != nil {
+			return "", err
+		}
+	}
+	s.offset = pos
+	_, _ = s.sent.WriteString(delta)
+	return delta, nil
+}
+
+// decodeCustomToolInputEscaped is kept out-of-line so its escaping json.Unmarshal
+// buffer never triggers heap allocations on the zero-copy unescaped fast path.
+//
+//go:noinline
+func decodeCustomToolInputEscaped(segment string) (string, error) {
+	raw := make([]byte, len(segment)+2)
 	raw[0], raw[len(raw)-1] = '"', '"'
-	copy(raw[1:], arguments[start:pos])
+	copy(raw[1:], segment)
 	var delta string
 	if err := json.Unmarshal(raw, &delta); err != nil {
 		return "", errors.New("invalid custom tool input string")
 	}
-	s.offset = pos
-	_, _ = s.sent.WriteString(delta)
 	return delta, nil
 }
 

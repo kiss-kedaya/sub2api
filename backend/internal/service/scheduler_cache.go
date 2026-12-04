@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -51,7 +50,13 @@ type SchedulerBucket struct {
 }
 
 func (b SchedulerBucket) String() string {
-	return fmt.Sprintf("%d:%s:%s", b.GroupID, b.Platform, b.Mode)
+	var buf [64]byte
+	out := strconv.AppendInt(buf[:0], b.GroupID, 10)
+	out = append(out, ':')
+	out = append(out, b.Platform...)
+	out = append(out, ':')
+	out = append(out, b.Mode...)
+	return string(out)
 }
 
 func ParseSchedulerBucket(raw string) (SchedulerBucket, bool) {
