@@ -2554,16 +2554,51 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const paymentTypeFilter = (query.get('payment_type') || '').trim().toLowerCase()
         const orderTypeFilter = (query.get('order_type') || '').trim().toLowerCase()
         const searchFilter = (query.get('search') || query.get('keyword') || '').trim().toLowerCase()
-        const filtered = orders.filter((row) => {
-          if (statusFilter && row.status.toUpperCase() !== statusFilter) return false
-          if (paymentTypeFilter && row.payment_type.toLowerCase() !== paymentTypeFilter) return false
-          if (orderTypeFilter && (row.order_type || 'balance').toLowerCase() !== orderTypeFilter) return false
-          if (searchFilter) {
-            const haystack = `${row.id} ${row.out_trade_no} ${row.user_email} ${row.user_name || ''} ${row.user_id}`.toLowerCase()
-            if (!haystack.includes(searchFilter)) return false
+        const rawBeforeAt = (query.get('before_created_at') || '').trim()
+        const rawBeforeId = (query.get('before_id') || '').trim()
+        if ((rawBeforeAt && !rawBeforeId) || (!rawBeforeAt && rawBeforeId)) {
+          throw new PreviewError(400, 'before_created_at and before_id must be provided together', 'INVALID_REQUEST')
+        }
+        let cursorMs: number | null = null
+        let cursorId: number | null = null
+        if (rawBeforeAt && rawBeforeId) {
+          const parsedMs = Date.parse(rawBeforeAt)
+          const parsedId = Number(rawBeforeId)
+          if (Number.isNaN(parsedMs)) {
+            throw new PreviewError(400, 'Invalid before_created_at format', 'INVALID_REQUEST')
           }
-          return true
-        })
+          if (!Number.isInteger(parsedId) || parsedId <= 0) {
+            throw new PreviewError(400, 'Invalid before_id', 'INVALID_REQUEST')
+          }
+          cursorMs = parsedMs
+          cursorId = parsedId
+        }
+        const filtered = orders
+          .filter((row) => {
+            if (statusFilter && row.status.toUpperCase() !== statusFilter) return false
+            if (paymentTypeFilter && row.payment_type.toLowerCase() !== paymentTypeFilter) return false
+            if (orderTypeFilter && (row.order_type || 'balance').toLowerCase() !== orderTypeFilter) return false
+            if (searchFilter) {
+              const haystack = `${row.id} ${row.out_trade_no} ${row.user_email} ${row.user_name || ''} ${row.user_id}`.toLowerCase()
+              if (!haystack.includes(searchFilter)) return false
+            }
+            return true
+          })
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
+        if (cursorMs !== null && cursorId !== null) {
+          const pageSize = Math.max(1, Math.min(200, Number(query.get('page_size') || 20)))
+          const afterCursor = filtered.filter((row) => {
+            const rowMs = Date.parse(row.created_at)
+            return rowMs < cursorMs || (rowMs === cursorMs && row.id < cursorId)
+          })
+          return {
+            items: clone(afterCursor.slice(0, pageSize)),
+            total: filtered.length,
+            page: 1,
+            page_size: pageSize,
+            pages: Math.max(1, Math.ceil(filtered.length / pageSize)),
+          }
+        }
         return paginate(clone(filtered), query)
       }
       const orderDetailMatch = path.match(/^\/api\/v1\/subsite-admin\/orders\/(\d+)$/)
@@ -3145,6 +3180,118 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           average_duration_ms: rows.length
             ? rows.reduce((sum, r) => sum + (r.duration_ms ?? 0), 0) / rows.length
             : 0,
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage/dashboard/trend') {
+        if ((query.get('request_id') || '').trim()) {
+          throw new PreviewError(400, 'request_id filter is not supported on usage chart endpoints', 'INVALID_REQUEST')
+        }
+        const granularity = (query.get('granularity') || 'day').trim()
+        if (granularity !== 'day' && granularity !== 'hour') {
+          throw new PreviewError(400, 'Invalid granularity, use day or hour', 'INVALID_REQUEST')
+        }
+        const rows = filterSubsiteUsage(query)
+        const buckets = new Map<
+          string,
+          {
+            date: string
+            requests: number
+            input_tokens: number
+            output_tokens: number
+            cache_creation_tokens: number
+            cache_read_tokens: number
+            total_tokens: number
+            cost: number
+            actual_cost: number
+          }
+        >()
+        for (const r of rows) {
+          const d = new Date(r.created_at)
+          const yyyy = d.getUTCFullYear()
+          const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
+          const dd = String(d.getUTCDate()).padStart(2, '0')
+          const hh = String(d.getUTCHours()).padStart(2, '0')
+          const key = granularity === 'hour' ? `${yyyy}-${mm}-${dd} ${hh}:00` : `${yyyy}-${mm}-${dd}`
+          const cur = buckets.get(key) ?? {
+            date: key,
+            requests: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_read_tokens: 0,
+            total_tokens: 0,
+            cost: 0,
+            actual_cost: 0,
+          }
+          const cacheCreate = r.cache_creation_tokens || 0
+          const cacheRead = r.cache_read_tokens || 0
+          cur.requests += 1
+          cur.input_tokens += r.input_tokens || 0
+          cur.output_tokens += r.output_tokens || 0
+          cur.cache_creation_tokens += cacheCreate
+          cur.cache_read_tokens += cacheRead
+          cur.total_tokens += (r.input_tokens || 0) + (r.output_tokens || 0) + cacheCreate + cacheRead
+          cur.cost += r.total_cost || 0
+          cur.actual_cost += r.actual_cost || 0
+          buckets.set(key, cur)
+        }
+        const trend = Array.from(buckets.values()).sort((a, b) => a.date.localeCompare(b.date))
+        return {
+          trend,
+          start_date: (query.get('start_date') || '').slice(0, 10),
+          end_date: (query.get('end_date') || '').slice(0, 10),
+          granularity,
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/usage/dashboard/models') {
+        if ((query.get('request_id') || '').trim()) {
+          throw new PreviewError(400, 'request_id filter is not supported on usage chart endpoints', 'INVALID_REQUEST')
+        }
+        const rows = filterSubsiteUsage(query)
+        const byModel = new Map<
+          string,
+          {
+            model: string
+            requests: number
+            input_tokens: number
+            output_tokens: number
+            cache_creation_tokens: number
+            cache_read_tokens: number
+            total_tokens: number
+            cost: number
+            actual_cost: number
+          }
+        >()
+        for (const r of rows) {
+          const modelName = r.model || 'unknown'
+          const cur = byModel.get(modelName) ?? {
+            model: modelName,
+            requests: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_read_tokens: 0,
+            total_tokens: 0,
+            cost: 0,
+            actual_cost: 0,
+          }
+          const cacheCreate = r.cache_creation_tokens || 0
+          const cacheRead = r.cache_read_tokens || 0
+          cur.requests += 1
+          cur.input_tokens += r.input_tokens || 0
+          cur.output_tokens += r.output_tokens || 0
+          cur.cache_creation_tokens += cacheCreate
+          cur.cache_read_tokens += cacheRead
+          cur.total_tokens += (r.input_tokens || 0) + (r.output_tokens || 0) + cacheCreate + cacheRead
+          cur.cost += r.total_cost || 0
+          cur.actual_cost += r.actual_cost || 0
+          byModel.set(modelName, cur)
+        }
+        const models = Array.from(byModel.values()).sort((a, b) => b.total_tokens - a.total_tokens)
+        return {
+          models,
+          start_date: (query.get('start_date') || '').slice(0, 10),
+          end_date: (query.get('end_date') || '').slice(0, 10),
         }
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/usage/users') {

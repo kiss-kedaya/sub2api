@@ -1450,6 +1450,30 @@ describe('local custom usage fixtures', () => {
     expect(filteredOrders.items).toHaveLength(1)
     expect(filteredOrders.items[0].id).toBe(702)
 
+    const firstOrder = allOrders.items[0] as { id: number; created_at?: string }
+    if (firstOrder?.created_at) {
+      const nextCursorOrders = api.handle(
+        'GET',
+        '/api/v1/subsite-admin/orders',
+        query(`before_created_at=${encodeURIComponent(firstOrder.created_at)}&before_id=${firstOrder.id}&page_size=2`),
+      ) as { items: Array<{ id: number }>; total: number }
+      expect(nextCursorOrders.total).toBeGreaterThanOrEqual(5)
+      expect(nextCursorOrders.items.every((row) => row.id !== firstOrder.id)).toBe(true)
+    }
+
+    const usageTrend = api.handle(
+      'GET',
+      '/api/v1/subsite-admin/usage/dashboard/trend',
+      query('granularity=day'),
+    ) as { trend: Array<{ date: string; requests: number }> }
+    expect(Array.isArray(usageTrend.trend)).toBe(true)
+    const usageModels = api.handle(
+      'GET',
+      '/api/v1/subsite-admin/usage/dashboard/models',
+      query(),
+    ) as { models: Array<{ model: string; total_tokens: number }> }
+    expect(Array.isArray(usageModels.models)).toBe(true)
+
     const order703Detail = api.handle('GET', '/api/v1/subsite-admin/orders/703', query()) as {
       order: { id: number; status: string; settled_refund_amount?: number; refund_decision?: string }
       user_balance: number
