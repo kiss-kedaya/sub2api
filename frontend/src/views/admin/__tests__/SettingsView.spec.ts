@@ -941,6 +941,7 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     const wrapper = mountView();
     await flushPromises();
+    await openGatewayTab(wrapper);
     const toggle = wrapper.get("#codex-ticket-enabled");
     await toggle.setValue(true);
     await wrapper.find("form").trigger("submit.prevent");
@@ -957,6 +958,7 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     const wrapper = mountView();
     await flushPromises();
+    await openGatewayTab(wrapper);
     const input = wrapper.get<HTMLInputElement>("#codex-ticket-harvest-proxy");
     expect(input.element.value).toBe("http://user:***@old.example.com:8080");
     await input.setValue("socks5h://user:new-secret@new.example.com:1080");
@@ -1043,6 +1045,7 @@ describe("admin SettingsView payment visible method controls", () => {
 
     const wrapper = mountView();
     await flushPromises();
+    await openSecurityTab(wrapper);
 
     expect(getPanelRateLimitSettings).toHaveBeenCalled();
     expect(wrapper.text()).toContain("admin.settings.panelRateLimit.title");
@@ -1728,6 +1731,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
 
     expect(wrapper.text()).toContain("OpenAI 实验调度策略");
     expect(wrapper.text()).toContain(
@@ -1885,6 +1889,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const wrapper = mountView();
 
     await flushPromises();
+    await openGatewayTab(wrapper);
     expect(
       wrapper.find('[data-testid="openai-oauth-scheduling-rate-multiplier"]').exists(),
     ).toBe(false);
@@ -2363,6 +2368,45 @@ describe("admin SettingsView command-palette deep links", () => {
     warn.mockRestore();
 
     expect(warnings).not.toContain('injection "Symbol(route location)" not found');
+  });
+
+  it("lazily mounts only the active tab, merges security/gateway containers, and preserves unsaved form edits across tab switches", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    // Default tab is general: inactive security/gateway sections must not be mounted.
+    expect(wrapper.find("#settings-site").exists()).toBe(true);
+    expect(wrapper.find("#settings-admin-api-key").exists()).toBe(false);
+    expect(wrapper.find("#settings-registration").exists()).toBe(false);
+    expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(false);
+
+    // Edit an unsaved field on general tab.
+    const compactToggle = wrapper.get<HTMLInputElement>('[data-testid="compact-home-toggle"]');
+    await compactToggle.setValue(true);
+
+    // Switch to security: both previously-split sections mount inside one shared container.
+    await openSecurityTab(wrapper);
+    expect(wrapper.find("#settings-site").exists()).toBe(false);
+    const apiKeySection = wrapper.get("#settings-admin-api-key");
+    const regSection = wrapper.get("#settings-registration");
+    expect(apiKeySection.element.parentElement).toBe(regSection.element.parentElement);
+
+    // Switch to gateway: both previously-split halves mount inside one shared container.
+    await openGatewayTab(wrapper);
+    expect(wrapper.find("#settings-admin-api-key").exists()).toBe(false);
+    expect(wrapper.find("#codex-ticket-enabled").exists()).toBe(true);
+    expect(wrapper.find('[data-testid="openai-low-rate-priority-toggle"]').exists()).toBe(true);
+
+    // Switch back to general: unsaved reactive form state is preserved.
+    const generalTabButton = wrapper
+      .findAll("button")
+      .find((node) => node.text().includes("admin.settings.tabs.general"));
+    expect(generalTabButton).toBeDefined();
+    await generalTabButton!.trigger("mousedown");
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('[data-testid="compact-home-toggle"]').element.checked).toBe(true);
+
+    wrapper.unmount();
   });
 });
 

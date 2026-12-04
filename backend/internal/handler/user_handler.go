@@ -24,7 +24,6 @@ type UserHandler struct {
 	emailCache            service.EmailCache
 	affiliateService      *service.AffiliateService
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
-	cfAllowlist           *service.CFAllowlistService
 	// totpService 用于「校验当前密码」类入口的 5 分钟 2FA 凭证门控。
 	// 由 wire 装配（ProvideUserHandler）；为 nil 时保持门控引入前的行为。
 	totpService *service.TotpService
