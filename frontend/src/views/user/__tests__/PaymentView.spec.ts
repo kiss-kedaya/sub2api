@@ -668,6 +668,52 @@ describe('PaymentView recharge center visibility', () => {
     expect(wrapper.find('iframe').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('resolves non-legacy user custom recharge menus and switches between multiple channels', async () => {
+    const wrapper = await mountCenter()
+    const vm = wrapper.vm as unknown as {
+      appStore: {
+        cachedPublicSettings: {
+          custom_menu_items: Array<{
+            id: string
+            label: string
+            url: string
+            visibility: 'user' | 'admin'
+            sort_order: number
+          }>
+        }
+      }
+    }
+    vm.appStore.cachedPublicSettings.custom_menu_items = [
+      {
+        id: 'shop-primary',
+        label: '充值中心（100以上免手续费）',
+        url: 'https://shop-a.example.test/checkout',
+        visibility: 'user',
+        sort_order: 0,
+      },
+      {
+        id: 'shop-backup',
+        label: '支付宝和微信充值入口',
+        url: 'https://shop-b.example.test/checkout',
+        visibility: 'user',
+        sort_order: 1,
+      },
+    ]
+    await flushPromises()
+
+    expect(wrapper.get('iframe').attributes('src')).toContain('https://shop-a.example.test/checkout')
+    const buttons = wrapper.findAll('.recharge-center-channel-btn')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0].attributes('aria-pressed')).toBe('true')
+    expect(buttons[1].attributes('aria-pressed')).toBe('false')
+
+    await buttons[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('iframe').attributes('src')).toContain('https://shop-b.example.test/checkout')
+    expect(wrapper.get('.recharge-center-toolbar a').attributes('href')).toContain('https://shop-b.example.test/checkout')
+    expect(buttons[1].attributes('aria-pressed')).toBe('true')
+  })
 })
 
 describe('PaymentView administrator tab layout', () => {

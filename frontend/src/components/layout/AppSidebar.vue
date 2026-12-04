@@ -246,6 +246,7 @@ import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { isExternalDocsUrl, INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
+import { LEGACY_RECHARGE_CENTER_MENU_ID } from '@/utils/rechargeCenter'
 import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/featureFlags'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
@@ -432,8 +433,7 @@ const routeSubPanel = computed<SidebarSubPanel | null>(() => {
     isActive('/batch-image') ||
     isActive('/available-channels') ||
     isActive('/monitor') ||
-    isActive('/teams') ||
-    route.path.startsWith('/custom/')
+    isActive('/teams')
   ) {
     return 'tools'
   }
@@ -466,9 +466,6 @@ watch(
     subPanelOverride.value = null
   },
 )
-
-// This custom menu is embedded into /purchase and should not appear as a second sidebar entry.
-const RECHARGE_CENTER_MENU_ID = '322273f5aaa4d036'
 
 interface NavSection {
   id: string
@@ -545,12 +542,7 @@ function buildSelfNavItems(withDashboard: boolean): NavItem[] {
         { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
         { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
         { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check' },
-        ...customMenuItemsForUser.value.map((item): NavItem => ({
-          path: `/custom/${item.id}`,
-          label: item.label,
-          icon: 'i-lucide-file-text',
-          iconSvg: item.icon_svg,
-        })),
+        ...customUserNavItems.value,
       ],
     },
   ]
@@ -582,12 +574,6 @@ const userToolsSubPanelItems = computed<NavItem[]>(() =>
     { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
     { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', featureFlag: flagChannelMonitor },
     { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
-    ...customMenuItemsForUser.value.map((item): NavItem => ({
-      path: `/custom/${item.id}`,
-      label: item.label,
-      icon: 'i-lucide-file-text',
-      iconSvg: item.icon_svg,
-    })),
   ]),
 )
 
@@ -670,6 +656,7 @@ function buildFocusedUserNavItems(): NavItem[] {
           active: routeSubPanel.value === 'account' || routeSubPanel.value === 'billing',
           customBadge: ticketBadge('/tickets'),
         },
+        ...customUserNavItems.value,
       ],
     },
     {
@@ -706,13 +693,22 @@ const userNavItems = computed((): NavItem[] => buildFocusedUserNavItems())
 // separate admin entry, since the page is purely a user-facing view.
 const personalNavItems = computed((): NavItem[] => buildSelfNavItems(false))
 
-// Custom menu items filtered by visibility
+// Custom menu items filtered by visibility (keep legacy embedded recharge-center slot hidden from sidebar)
 const customMenuItemsForUser = computed(() => {
   const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
   return items
-    .filter((item) => item.visibility === 'user' && item.id !== RECHARGE_CENTER_MENU_ID)
+    .filter((item) => item.visibility === 'user' && item.id !== LEGACY_RECHARGE_CENTER_MENU_ID)
     .sort((a, b) => a.sort_order - b.sort_order)
 })
+
+const customUserNavItems = computed<NavItem[]>(() =>
+  customMenuItemsForUser.value.map((item): NavItem => ({
+    path: `/custom/${item.id}`,
+    label: item.label,
+    icon: 'i-lucide-file-text',
+    iconSvg: item.icon_svg,
+  })),
+)
 
 const customMenuItemsForAdmin = computed(() => {
   if (authStore.isAdminObserver) return []

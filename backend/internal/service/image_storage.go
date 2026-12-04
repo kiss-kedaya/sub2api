@@ -330,6 +330,18 @@ func ValidateRasterImageBytes(data []byte) (string, error) {
 // DecodeAndValidateRasterDataURL 解析 data:image/{png,jpeg,webp,gif};base64,...
 // 并执行大小上限、魔数嗅探、尺寸限制与完整解码校验，严禁 SVG/HTML/XML 或伪造字节载荷。
 func DecodeAndValidateRasterDataURL(raw string, maxDecodedBytes int) (string, []byte, error) {
+	return decodeAndValidateRasterDataURL(raw, maxDecodedBytes, false)
+}
+
+// DecodeAndValidateRasterDataURLCanonical 执行与 DecodeAndValidateRasterDataURL 相同的大小、
+// 魔数、尺寸与完整光栅解码安全校验（仍严禁非光栅前缀与 SVG/HTML/XML/多态载荷），
+// 仅对合法光栅格式之间的声明前缀偏差（如历史 JPEG 字节误标为 data:image/png;base64,）
+// 返回真实解码得到的 Content-Type（如 image/jpeg）。
+func DecodeAndValidateRasterDataURLCanonical(raw string, maxDecodedBytes int) (string, []byte, error) {
+	return decodeAndValidateRasterDataURL(raw, maxDecodedBytes, true)
+}
+
+func decodeAndValidateRasterDataURL(raw string, maxDecodedBytes int, allowMismatchedRasterMIME bool) (string, []byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(strings.ToLower(trimmed), "data:") {
 		return "", nil, errors.New("not a data url")
@@ -369,7 +381,7 @@ func DecodeAndValidateRasterDataURL(raw string, maxDecodedBytes int) (string, []
 	if err != nil {
 		return "", nil, err
 	}
-	if detectedMIME != declaredMIME {
+	if !allowMismatchedRasterMIME && detectedMIME != declaredMIME {
 		return "", nil, fmt.Errorf("image format mismatch: declared %q, decoded %q", declaredMIME, detectedMIME)
 	}
 	return detectedMIME, decoded, nil
