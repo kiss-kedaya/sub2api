@@ -2,13 +2,21 @@ package service
 
 import (
 	"context"
-	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	gocache "github.com/patrickmn/go-cache"
 	"golang.org/x/sync/singleflight"
 )
+
+func formatUserGroupRateKey(userID, groupID int64) string {
+	var buf [48]byte
+	out := strconv.AppendInt(buf[:0], userID, 10)
+	out = append(out, ':')
+	out = strconv.AppendInt(out, groupID, 10)
+	return string(out)
+}
 
 type userGroupRateResolver struct {
 	repo           UserGroupRateRepository
@@ -74,7 +82,11 @@ func (r *userGroupRateResolver) ResolveWithSubsiteMeta(ctx context.Context, user
 		}
 	}
 
-	key := fmt.Sprintf("%d:%d", userID, groupID)
+	if r.cache == nil && r.repo == nil {
+		return groupDefaultMultiplier, fallback
+	}
+
+	key := formatUserGroupRateKey(userID, groupID)
 	if r.cache != nil {
 		if cached, ok := r.cache.Get(key); ok {
 			if multiplier, castOK := cached.(float64); castOK {
@@ -88,7 +100,11 @@ func (r *userGroupRateResolver) ResolveWithSubsiteMeta(ctx context.Context, user
 	}
 	userGroupRateCacheMissTotal.Add(1)
 
-	value, err, shared := r.sf.Do(key, func() (any, error) {
+	sf := r.sf
+	if sf == nil {
+		sf = &singleflight.Group{}
+	}
+	value, err, shared := sf.Do(key, func() (any, error) {
 		if r.cache != nil {
 			if cached, ok := r.cache.Get(key); ok {
 				if multiplier, castOK := cached.(float64); castOK {
@@ -146,13 +162,14 @@ func (r *userGroupRateResolver) ResolveSnapshotOnly(userID, groupID int64, group
 			return rate
 		}
 	}
-	key := fmt.Sprintf("%d:%d", userID, groupID)
-	if r.cache != nil {
-		if cached, ok := r.cache.Get(key); ok {
-			if multiplier, castOK := cached.(float64); castOK {
-				userGroupRateCacheHitTotal.Add(1)
-				return multiplier
-			}
+	if r.cache == nil {
+		return groupDefaultMultiplier
+	}
+	key := formatUserGroupRateKey(userID, groupID)
+	if cached, ok := r.cache.Get(key); ok {
+		if multiplier, castOK := cached.(float64); castOK {
+			userGroupRateCacheHitTotal.Add(1)
+			return multiplier
 		}
 	}
 	return groupDefaultMultiplier

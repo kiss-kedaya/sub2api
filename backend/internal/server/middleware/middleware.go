@@ -78,6 +78,9 @@ func NewErrorResponse(code, message string) ErrorResponse {
 
 // AbortWithError 中断请求并返回JSON错误
 func AbortWithError(c *gin.Context, statusCode int, code, message string) {
+	if c != nil && code != "" {
+		c.Set("response_error_reason", code)
+	}
 	c.JSON(statusCode, NewErrorResponse(code, message))
 	c.Abort()
 }
@@ -131,13 +134,44 @@ func GoogleErrorWriter(c *gin.Context, status int, message string) {
 	})
 }
 
-// OpenAIErrorWriter 按 OpenAI API 规范输出模型级错误（model_not_found）。
+// OpenAIErrorWriter 按 OpenAI API 规范输出错误，并按 HTTP 状态码映射 type/code
+// （404 保持 invalid_request_error/model_not_found，401/403/429/5xx 等分别对齐协议语义）。
 func OpenAIErrorWriter(c *gin.Context, status int, message string) {
+	errorType := "server_error"
+	errorCode := "server_error"
+	switch status {
+	case http.StatusBadRequest:
+		errorType = "invalid_request_error"
+		errorCode = "invalid_request_error"
+	case http.StatusUnauthorized:
+		errorType = "authentication_error"
+		errorCode = "invalid_api_key"
+	case http.StatusForbidden:
+		errorType = "permission_error"
+		errorCode = "permission_denied"
+	case http.StatusNotFound:
+		errorType = "invalid_request_error"
+		errorCode = "model_not_found"
+	case http.StatusRequestEntityTooLarge:
+		errorType = "invalid_request_error"
+		errorCode = "request_too_large"
+	case http.StatusTooManyRequests:
+		errorType = "rate_limit_error"
+		errorCode = "rate_limit_exceeded"
+	case http.StatusServiceUnavailable:
+		errorType = "server_error"
+		errorCode = "service_unavailable"
+	default:
+		if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+			errorType = "invalid_request_error"
+			errorCode = "invalid_request_error"
+		}
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"message": message,
-			"type":    "invalid_request_error",
-			"code":    "model_not_found",
+			"type":    errorType,
+			"code":    errorCode,
 		},
 	})
 }

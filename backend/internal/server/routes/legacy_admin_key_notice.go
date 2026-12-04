@@ -17,10 +17,19 @@ import (
 // 旧版密钥只保留「读取与使用」，新建/轮换入口已停止。这里只读一次设置并
 // 输出提示，不输出密钥内容，也不阻塞启动（由调用方放到 goroutine 中执行）。
 func MigrateAndWarnLegacyAdminAPIKey(settingService *service.SettingService) {
+	MigrateAndWarnLegacyAdminAPIKeyContext(context.Background(), settingService)
+}
+
+// MigrateAndWarnLegacyAdminAPIKeyContext 与 MigrateAndWarnLegacyAdminAPIKey 相同，
+// 但绑定可取消的父 context，便于服务优雅停机时及时取消尚未完成的启动迁移检查。
+func MigrateAndWarnLegacyAdminAPIKeyContext(parent context.Context, settingService *service.SettingService) {
 	if settingService == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	migrated, err := settingService.MigrateAdminAPIKeyStorage(ctx)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,6 +32,99 @@ var upstreamMonitorStarted atomic.Bool
 // upstreamChannelStarted guards the announcement sync loop against repeated
 // router setup in tests.
 var upstreamChannelStarted atomic.Bool
+
+var (
+	routerFallbackShutdownMu    sync.Mutex
+	routerFallbackShutdownHooks []func(context.Context)
+)
+
+// registerRouterShutdownHook wires a router-owned background task stop hook into
+// GatewayHandler's graceful shutdown registry (invoked by app.Cleanup before
+// Redis/PostgreSQL close). When GatewayHandler is absent (e.g. lightweight setup),
+// hooks are retained in a package fallback list drained by ShutdownRouterTasks.
+func registerRouterShutdownHook(handlers *handler.Handlers, fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	var once sync.Once
+	wrapped := func(ctx context.Context) {
+		once.Do(func() {
+			fn(ctx)
+		})
+	}
+	if handlers != nil && handlers.Gateway != nil {
+		handlers.Gateway.RegisterShutdownHook(wrapped)
+		return
+	}
+	routerFallbackShutdownMu.Lock()
+	routerFallbackShutdownHooks = append(routerFallbackShutdownHooks, wrapped)
+	routerFallbackShutdownMu.Unlock()
+}
+
+// ShutdownRouterTasks drains any router-owned fallback shutdown hooks.
+// Production servers also invoke GatewayHandler-registered hooks during
+// app.Cleanup(); calling ShutdownRouterTasks on shutdown ensures background
+// router goroutines stop cleanly even if GatewayHandler was nil.
+func ShutdownRouterTasks(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	routerFallbackShutdownMu.Lock()
+	hooks := routerFallbackShutdownHooks
+	routerFallbackShutdownHooks = nil
+	routerFallbackShutdownMu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, fn := range hooks {
+		if fn == nil {
+			continue
+		}
+		hook := fn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hook(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func startRouterLoopWithShutdown(handlers *handler.Handlers, started *atomic.Bool, start func(context.Context)) {
+	if started != nil && started.Swap(true) {
+		return
+	}
+	loopCtx, cancelLoop := context.WithCancel(context.Background())
+	start(loopCtx)
+	registerRouterShutdownHook(handlers, func(context.Context) {
+		cancelLoop()
+		if started != nil {
+			started.Store(false)
+		}
+	})
+}
+
+func startLegacyAdminAPIKeyNoticeWithShutdown(handlers *handler.Handlers, settingService *service.SettingService, run func(context.Context, *service.SettingService)) {
+	if settingService == nil || run == nil {
+		return
+	}
+	noticeCtx, cancelNotice := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(noticeCtx, settingService)
+	}()
+	registerRouterShutdownHook(handlers, func(shutdownCtx context.Context) {
+		cancelNotice()
+		if shutdownCtx == nil {
+			<-done
+			return
+		}
+		select {
+		case <-done:
+		case <-shutdownCtx.Done():
+		}
+	})
+}
 
 // configureAccountVerificationBudgets 装配账号维度的校验失败预算（Redis 滑动窗口，60 秒内
 // 最多 5 次，成功清零，按用户 ID 而不是 IP）：
@@ -130,8 +224,8 @@ func SetupRouter(
 		}
 		monitorService.SetNotificationHub(service.DefaultNotificationHub())
 		handlers.Admin.UpstreamMonitor = adminhandler.NewUpstreamMonitorHandler(monitorService)
-		if gin.Mode() != gin.TestMode && !upstreamMonitorStarted.Swap(true) {
-			monitorService.Start(context.Background())
+		if gin.Mode() != gin.TestMode {
+			startRouterLoopWithShutdown(handlers, &upstreamMonitorStarted, monitorService.Start)
 		}
 	}
 	if db != nil && handlers.Admin != nil && handlers.Admin.UpstreamChannel == nil && cfg != nil {
@@ -148,8 +242,8 @@ func SetupRouter(
 			channelService.SetNotificationHub(service.DefaultNotificationHub())
 			channelService.SetOutboundURLPolicy(cfg)
 			handlers.Admin.UpstreamChannel = adminhandler.NewUpstreamChannelHandler(channelService)
-			if gin.Mode() != gin.TestMode && !upstreamChannelStarted.Swap(true) {
-				channelService.Start(context.Background())
+			if gin.Mode() != gin.TestMode {
+				startRouterLoopWithShutdown(handlers, &upstreamChannelStarted, channelService.Start)
 			}
 		}
 	}
@@ -319,7 +413,7 @@ func registerRoutes(
 	}
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, adminAuthProbe)
 	// 旧版全权管理员 API Key 只保留读取与使用；启动时提示迁移，避免遗忘。
-	go routes.MigrateAndWarnLegacyAdminAPIKey(settingService)
+	startLegacyAdminAPIKeyNoticeWithShutdown(h, settingService, routes.MigrateAndWarnLegacyAdminAPIKeyContext)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, stepUpAuth, keyRotationGate, settingService, panelRateLimiter)
 	routes.RegisterCryptoRoutes(v1, h.Crypto, h.CryptoDeposit, jwtAuth, keyRotationGate, settingService, panelRateLimiter)

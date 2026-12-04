@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"math"
+	"runtime"
 	"testing"
 	"time"
 
@@ -80,4 +83,41 @@ func TestGatewayServiceGetUserGroupRateMultiplier_FallbacksAndUsesExistingResolv
 	got := svc.getUserGroupRateMultiplier(context.Background(), 101, 202, 1.2)
 	require.Equal(t, rate, got)
 	require.Equal(t, 1, repo.calls)
+}
+
+func TestNilUserGroupRateResolver_NoGoroutineLeak(t *testing.T) {
+	gw := &GatewayService{}
+	oai := &OpenAIGatewayService{}
+
+	runtime.GC()
+	before := runtime.NumGoroutine()
+
+	for i := 0; i < 64; i++ {
+		require.Equal(t, 1.25, gw.getUserGroupRateMultiplierSnapshotOnly(10, 20, 1.25))
+		require.Equal(t, 1.25, gw.resolveAPIKeyRateMultiplierSnapshotOnly(nil, 10, 20, 1.25))
+		require.Equal(t, 1.25, gw.getUserGroupRateMultiplier(context.Background(), 10, 20, 1.25))
+		require.Equal(t, 1.5, oai.resolveUserGroupRateMultiplierSnapshotOnly(10, 20, 1.5))
+		require.Equal(t, 1.5, oai.resolveAPIKeyRateMultiplierSnapshotOnly(nil, 10, 20, 1.5))
+		require.Equal(t, 1.5, oai.ResolveUserGroupRateMultiplier(context.Background(), 10, 20, 1.5))
+	}
+
+	runtime.GC()
+	after := runtime.NumGoroutine()
+	// Previously each call spawned a gocache janitor goroutine (+384 goroutines).
+	require.Less(t, after-before, 16, "nil userGroupRateResolver must not leak gocache janitor goroutines (before=%d after=%d)", before, after)
+}
+
+func TestSchedulerBucketStringMatchesFmt(t *testing.T) {
+	cases := []SchedulerBucket{
+		{GroupID: 0, Platform: PlatformAnthropic, Mode: SchedulerModeSingle},
+		{GroupID: 42, Platform: PlatformOpenAI, Mode: SchedulerModeMixed},
+		{GroupID: -1, Platform: PlatformGemini, Mode: SchedulerModeForced},
+		{GroupID: math.MaxInt64, Platform: PlatformAntigravity, Mode: SchedulerModeSingle},
+	}
+	for _, b := range cases {
+		require.Equal(t, fmt.Sprintf("%d:%s:%s", b.GroupID, b.Platform, b.Mode), b.String())
+		parsed, ok := ParseSchedulerBucket(b.String())
+		require.True(t, ok)
+		require.Equal(t, b, parsed)
+	}
 }

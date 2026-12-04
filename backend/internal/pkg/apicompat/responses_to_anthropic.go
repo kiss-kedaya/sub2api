@@ -166,6 +166,9 @@ func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
 	if name != "Read" || raw == "" {
 		return json.RawMessage(raw)
 	}
+	if !strings.Contains(raw, `"pages"`) && !strings.Contains(raw, `\u`) {
+		return json.RawMessage(raw)
+	}
 
 	var input map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &input); err != nil {
@@ -182,6 +185,72 @@ func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
 		return json.RawMessage(raw)
 	}
 	return sanitized
+}
+
+// jsonChunkTracker incrementally tracks string state and container nesting depth
+// across streaming argument deltas so Read tool buffering only invokes json.Valid
+// once the top-level JSON object/array closes (O(N) instead of O(N²)).
+type jsonChunkTracker struct {
+	started     bool
+	isContainer bool
+	inString    bool
+	escaped     bool
+	malformed   bool
+	depth       int
+}
+
+func (t *jsonChunkTracker) feed(delta string) {
+	for i := 0; i < len(delta); i++ {
+		b := delta[i]
+		if !t.started {
+			switch b {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '{', '[':
+				t.started = true
+				t.isContainer = true
+				t.depth = 1
+			default:
+				t.started = true
+				t.isContainer = false
+			}
+			continue
+		}
+		if !t.isContainer || t.malformed {
+			continue
+		}
+		if t.inString {
+			if t.escaped {
+				t.escaped = false
+			} else if b == '\\' {
+				t.escaped = true
+			} else if b == '"' {
+				t.inString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			t.inString = true
+		case '{', '[':
+			t.depth++
+		case '}', ']':
+			t.depth--
+			if t.depth < 0 {
+				t.malformed = true
+			}
+		}
+	}
+}
+
+func (t *jsonChunkTracker) maybeComplete() bool {
+	if !t.started || t.malformed {
+		return false
+	}
+	if !t.isContainer {
+		return true
+	}
+	return !t.inString && t.depth == 0
 }
 
 // ---------------------------------------------------------------------------
@@ -201,6 +270,8 @@ type ResponsesEventToAnthropicState struct {
 	CurrentToolName     string
 	CurrentToolArgs     string
 	CurrentToolHadDelta bool
+	currentToolArgsBuf  strings.Builder
+	currentToolArgsTrk  jsonChunkTracker
 	// PendingThinkingSignature is filled from reasoning.encrypted_content and
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
@@ -370,7 +441,7 @@ func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 			name = defaultLocalShellToolName
 		}
 		state.CurrentToolName = name
-		state.CurrentToolArgs = ""
+		state.resetCurrentToolArgs()
 		state.CurrentToolHadDelta = false
 		state.HasToolCall = true
 
@@ -457,17 +528,30 @@ func resToAnthHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEve
 	}
 
 	if state.CurrentBlockType == "tool_use" && state.CurrentToolName == "Read" {
-		state.CurrentToolArgs += evt.Delta
-		if state.CurrentToolHadDelta || !json.Valid([]byte(state.CurrentToolArgs)) {
+		if state.currentToolArgsBuf.Len() == 0 && state.CurrentToolArgs != "" {
+			_, _ = state.currentToolArgsBuf.WriteString(state.CurrentToolArgs)
+			state.currentToolArgsTrk.feed(state.CurrentToolArgs)
+		}
+		_, _ = state.currentToolArgsBuf.WriteString(evt.Delta)
+		if state.CurrentToolHadDelta {
 			return nil
 		}
+		state.currentToolArgsTrk.feed(evt.Delta)
+		if !state.currentToolArgsTrk.maybeComplete() {
+			return nil
+		}
+		args := state.currentToolArgsBuf.String()
+		if !json.Valid([]byte(args)) {
+			return nil
+		}
+		state.CurrentToolArgs = args
 
 		blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
 		if !ok {
 			return nil
 		}
 		state.CurrentToolHadDelta = true
-		sanitized := sanitizeAnthropicToolUseInput(state.CurrentToolName, state.CurrentToolArgs)
+		sanitized := sanitizeAnthropicToolUseInput(state.CurrentToolName, args)
 		return []AnthropicStreamEvent{{
 			Type:  "content_block_delta",
 			Index: &blockIdx,
@@ -507,7 +591,7 @@ func resToAnthHandleFuncArgsDone(evt *ResponsesStreamEvent, state *ResponsesEven
 
 	raw := evt.Arguments
 	if raw == "" {
-		raw = state.CurrentToolArgs
+		raw = state.currentToolArgsValue()
 	}
 	if raw == "" || state.CurrentToolHadDelta {
 		return closeCurrentBlock(state)
@@ -848,11 +932,24 @@ func closeCurrentBlock(state *ResponsesEventToAnthropicState) []AnthropicStreamE
 	state.ContentBlockOpen = false
 	state.ContentBlockIndex++
 	state.CurrentToolName = ""
-	state.CurrentToolArgs = ""
+	state.resetCurrentToolArgs()
 	state.CurrentToolHadDelta = false
 	events = append(events, AnthropicStreamEvent{
 		Type:  "content_block_stop",
 		Index: &idx,
 	})
 	return events
+}
+
+func (state *ResponsesEventToAnthropicState) resetCurrentToolArgs() {
+	state.CurrentToolArgs = ""
+	state.currentToolArgsBuf.Reset()
+	state.currentToolArgsTrk = jsonChunkTracker{}
+}
+
+func (state *ResponsesEventToAnthropicState) currentToolArgsValue() string {
+	if state.currentToolArgsBuf.Len() > 0 {
+		state.CurrentToolArgs = state.currentToolArgsBuf.String()
+	}
+	return state.CurrentToolArgs
 }
