@@ -18,6 +18,12 @@ func (s *OpsCleanupService) runScheduled() {
 	s.runScheduledForSchedule("")
 }
 
+func (s *runtimeSettingRepoStub) setGetMultipleErr(err error) {
+	s.mu.Lock()
+	s.getMultipleErr = err
+	s.mu.Unlock()
+}
+
 type opsCleanupOpsRepoStub struct {
 	OpsRepository
 }

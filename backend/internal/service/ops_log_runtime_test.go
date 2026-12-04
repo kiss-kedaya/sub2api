@@ -80,12 +80,6 @@ func (s *runtimeSettingRepoStub) Set(_ context.Context, key, value string) error
 	return nil
 }
 
-func (s *runtimeSettingRepoStub) setGetMultipleErr(err error) {
-	s.mu.Lock()
-	s.getMultipleErr = err
-	s.mu.Unlock()
-}
-
 func (s *runtimeSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
