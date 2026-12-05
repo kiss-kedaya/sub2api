@@ -1107,7 +1107,8 @@ export const routes: RouteRecordRaw[] = [
       title: 'Invoice Management',
       titleKey: 'nav.invoiceManagement',
       mainSiteOnly: true,
-      requiresPayment: true
+      requiresPayment: true,
+      requiresInvoice: true
     }
   },
 

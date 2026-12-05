@@ -359,6 +359,8 @@ const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
+const flagInvoice = makeSidebarFlag(FeatureFlags.invoice)
+const flagAdminInvoice = () => flagAdminPayment() && flagInvoice()
 const flagBatchImageAccess = () => canUseBatchImage.value
 const flagCcsImportVisible = () => appStore.cachedPublicSettings?.hide_ccs_import_button !== true
 const flagSubsiteOwner = () =>
@@ -686,7 +688,7 @@ function buildFocusedUserNavItems(): NavItem[] {
   if (activeSubPanel.value === 'account') {
     const visible = finalizeNav([
       { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
-      { path: '/billing', label: t('connectHub.sidebar.viewBillingInvoices'), icon: 'i-lucide-receipt', hideInSimpleMode: true },
+      { path: '/billing', label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'), icon: 'i-lucide-receipt', hideInSimpleMode: true },
       { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check' },
       { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
       { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
@@ -846,7 +848,7 @@ const adminCommerceSubPanelItems = computed<NavItem[]>(() =>
         { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-bar-chart-3', hideInSimpleMode: true, featureFlag: flagAdminPayment },
         { path: '/admin/orders', label: t('nav.orderManagement'), icon: 'i-lucide-clipboard-list', hideInSimpleMode: true, active: route.path === '/admin/orders', featureFlag: flagAdminPayment },
         { path: '/admin/orders/plans', label: t('nav.paymentPlans'), icon: 'i-lucide-package', hideInSimpleMode: true, featureFlag: flagAdminPayment },
-        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement'), icon: 'i-lucide-file-text', hideInSimpleMode: true, featureFlag: flagAdminPayment },
+        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement'), icon: 'i-lucide-file-text', hideInSimpleMode: true, featureFlag: flagAdminInvoice },
       ],
     },
     {

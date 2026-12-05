@@ -236,6 +236,11 @@ describe('console navigation search', () => {
 
   it('indexes /admin/orders/invoices and /admin/ops-center for primary admins while honoring paymentEnabled', async () => {
     const { wrapper, push } = await render('admin')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: false,
+      invoice_enabled: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
     await search('/admin/ops-center')
     expect(wrapper.text()).toContain('opsCenter.title')
 
@@ -251,5 +256,33 @@ describe('console navigation search', () => {
     useAdminSettingsStore().paymentEnabled = false
     await search('/admin/orders/invoices')
     expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+  })
+
+  it('#870: drops the invoice review destination and invoice keywords while invoice_enabled is off', async () => {
+    const { wrapper } = await render('admin')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: false,
+      invoice_enabled: false,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    useAdminSettingsStore().paymentEnabled = true
+
+    await search('/admin/orders/invoices')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+    await search('/admin/orders/plans')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+    await search('发票')
+    expect(wrapper.text()).not.toContain('nav.invoiceManagement')
+    expect(wrapper.text()).not.toContain('nav.billing')
+
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: false,
+      invoice_enabled: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    await search('')
+    await search('发票')
+    expect(wrapper.text()).toContain('nav.invoiceManagement')
+    expect(wrapper.text()).toContain('nav.billing')
   })
 })

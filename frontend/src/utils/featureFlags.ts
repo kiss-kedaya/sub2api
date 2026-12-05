@@ -144,6 +144,11 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'Teams',
   }),
+  invoice: defineFlag({
+    key: 'invoice_enabled',
+    mode: 'opt-in',
+    label: 'Invoice',
+  }),
 } as const
 
 export type RegisteredFeatureFlag = keyof typeof FeatureFlags

@@ -585,6 +585,24 @@ describe('AppSidebar secondary subsite application entry', () => {
     wrapper.unmount()
   })
 
+  it('#870: labels the account sub-panel billing entry by invoice_enabled', async () => {
+    const accountBillingLabel = async () => {
+      const { wrapper } = mountSidebar('/dashboard')
+      await flushPromises()
+      await wrapper.get('[data-subpanel="account"]').trigger('click')
+      await flushPromises()
+      const label = wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-to="/billing"]').attributes('data-label')
+      wrapper.unmount()
+      return label
+    }
+
+    sidebarAppState.cachedPublicSettings = { ...sidebarAppState.cachedPublicSettings, invoice_enabled: false }
+    expect(await accountBillingLabel()).toBe('nav.billing')
+
+    sidebarAppState.cachedPublicSettings = { ...sidebarAppState.cachedPublicSettings, invoice_enabled: true }
+    expect(await accountBillingLabel()).toBe('connectHub.sidebar.viewBillingInvoices')
+  })
+
   it('surfaces user custom menu items directly on the Level-1 user sidebar while hiding the legacy recharge slot', async () => {
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
@@ -621,6 +639,7 @@ describe('AppSidebar two-level focused admin navigation', () => {
       plugin_management_enabled: true,
       affiliate_enabled: true,
       risk_control_enabled: true,
+      invoice_enabled: true,
       custom_menu_items: [],
     }
     sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'Admin' }
@@ -752,6 +771,21 @@ describe('AppSidebar two-level focused admin navigation', () => {
     expect(subMenu.find('[data-to="/tickets"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/profile"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/security"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('#870: hides the invoice review entry while invoice_enabled is off and keeps the other order entries', async () => {
+    sidebarAppState.cachedPublicSettings = { ...sidebarAppState.cachedPublicSettings, invoice_enabled: false }
+    const { wrapper } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+
+    await wrapper.get('[data-subpanel="admin-commerce"]').trigger('click')
+    await flushPromises()
+    const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(subMenu.find('[data-to="/admin/orders/invoices"]').exists()).toBe(false)
+    expect(subMenu.find('[data-to="/admin/orders/dashboard"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/admin/orders"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/admin/orders/plans"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

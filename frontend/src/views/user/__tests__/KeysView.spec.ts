@@ -3893,6 +3893,74 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
     }
   })
 
+  describe('inline group switch (#888)', () => {
+    const switchGroups = [
+      { id: 1, name: 'Claude', platform: 'anthropic' },
+      { id: 2, name: 'GPT', platform: 'openai' },
+      { id: 3, name: 'Gemini', platform: 'gemini' },
+    ]
+
+    const mountSingleRouteKey = async () => {
+      getAvailableGroups.mockResolvedValue(switchGroups)
+      listKeys.mockResolvedValue({
+        items: [{ ...createApiKey(), group_id: 1 }],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+      return mountView()
+    }
+
+    const boundGroupId = (wrapper: VueWrapper) =>
+      wrapper.get('[data-test="key-bound-group"]').attributes('data-group-id')
+
+    const pickGroup = async (wrapper: VueWrapper, groupId: number) => {
+      await wrapper.get('[data-group-cell]').trigger('click')
+      await nextTick()
+      await wrapper.get(`[data-test="group-selector-option"][data-group-id="${groupId}"]`).trigger('click')
+      await flushPromises()
+      await nextTick()
+    }
+
+    it('updates the bound group badge on every switch, not only the first', async () => {
+      // Single-route update responses omit group_ids, exactly like the server's omitempty DTO.
+      updateKey.mockImplementation(async (id: number, payload: { group_id: number | null }) => ({
+        ...createApiKey(),
+        id,
+        group_id: payload.group_id,
+        group: null,
+        route_mode: 'single',
+      }))
+      const wrapper = await mountSingleRouteKey()
+      expect(boundGroupId(wrapper)).toBe('1')
+
+      await pickGroup(wrapper, 2)
+      expect(updateKey).toHaveBeenLastCalledWith(1, { group_id: 2 })
+      expect(boundGroupId(wrapper)).toBe('2')
+
+      await pickGroup(wrapper, 3)
+      expect(updateKey).toHaveBeenLastCalledWith(1, { group_id: 3 })
+      expect(boundGroupId(wrapper)).toBe('3')
+
+      await pickGroup(wrapper, 1)
+      expect(boundGroupId(wrapper)).toBe('1')
+      expect(updateKey).toHaveBeenCalledTimes(3)
+      expect(showSuccess).toHaveBeenCalledTimes(3)
+      wrapper.unmount()
+    })
+
+    it('rolls the badge back when the switch request fails', async () => {
+      updateKey.mockRejectedValue(new Error('boom'))
+      const wrapper = await mountSingleRouteKey()
+
+      await pickGroup(wrapper, 2)
+      expect(boundGroupId(wrapper)).toBe('1')
+      expect(showError).toHaveBeenCalledWith('keys.failedToChangeGroup')
+      wrapper.unmount()
+    })
+  })
+
   it('gates rotation spinners with motion-reduce:animate-none and adds coarse target + focus ring to CCS model reload', async () => {
     let resolveRotate!: (value: ApiKey) => void
     rotateKey.mockImplementation(() => new Promise<ApiKey>((resolve) => { resolveRotate = resolve }))
