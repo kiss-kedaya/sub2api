@@ -58,20 +58,37 @@ const demoSharedReceiveAddress = '0x' + 'ab'.repeat(20)
 // lifelike animation instead of a placeholder.
 const qualityDemoArtwork = readFileSync(new URL('./quality-demo-artwork.html', import.meta.url), 'utf8')
 const qualityDemoEvents = [
-  { id: 906, minutesAgo: 6, status: 'success', errorMessage: '' },
-  { id: 905, minutesAgo: 14, status: 'degraded', errorMessage: 'feet do not plausibly contact crank pedals; pedaling and wheel motion are not coordinated' },
-  { id: 904, minutesAgo: 26, status: 'success', errorMessage: '' },
-  { id: 903, minutesAgo: 41, status: 'success', errorMessage: '' },
-  { id: 902, minutesAgo: 58, status: 'success', errorMessage: '' },
-  { id: 901, minutesAgo: 73, status: 'degraded', errorMessage: 'bicycle structure is disconnected or incomplete' },
+  { id: 914, minutesAgo: 6, provider: 'chanshui' as const, model: 'gpt-6-astra', status: 'success' as const, score: 100, candidate: 'gpt-6-astra', errorMessage: '' },
+  { id: 913, minutesAgo: 19, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'degraded' as const, score: 0, candidate: '', errorMessage: 'feet do not plausibly contact crank pedals; pedaling and wheel motion are not coordinated' },
+  { id: 912, minutesAgo: 35, provider: 'chanshui' as const, model: 'claude-opus-5-5', status: 'success' as const, score: 96, candidate: 'claude-opus-5-5', errorMessage: '' },
+  { id: 911, minutesAgo: 54, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'success' as const, score: 0, candidate: '', errorMessage: '' },
+  { id: 910, minutesAgo: 82, provider: 'chanshui' as const, model: 'gpt-6-astra', status: 'degraded' as const, score: 42, candidate: 'gpt-5.6-luna', errorMessage: 'reasoning depth and tool-call structure diverged from baseline' },
+  { id: 909, minutesAgo: 120, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'success' as const, score: 0, candidate: '', errorMessage: '' },
+  { id: 908, minutesAgo: 185, provider: 'chanshui' as const, model: 'claude-sonnet-5-5', status: 'success' as const, score: 98, candidate: 'claude-sonnet-5-5', errorMessage: '' },
+  { id: 907, minutesAgo: 260, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'success' as const, score: 0, candidate: '', errorMessage: '' },
+  { id: 906, minutesAgo: 420, provider: 'chanshui' as const, model: 'gpt-6-astra', status: 'success' as const, score: 95, candidate: 'gpt-6-astra', errorMessage: '' },
+  { id: 905, minutesAgo: 780, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'degraded' as const, score: 0, candidate: '', errorMessage: 'bicycle structure is disconnected or incomplete' },
+  { id: 904, minutesAgo: 1480, provider: 'chanshui' as const, model: 'claude-opus-5-5', status: 'success' as const, score: 99, candidate: 'claude-opus-5-5', errorMessage: '' },
+  { id: 903, minutesAgo: 1620, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'success' as const, score: 0, candidate: '', errorMessage: '' },
+  { id: 902, minutesAgo: 1790, provider: 'chanshui' as const, model: 'gpt-6-astra', status: 'success' as const, score: 97, candidate: 'gpt-6-astra', errorMessage: '' },
+  { id: 901, minutesAgo: 1940, provider: 'pelican' as const, model: 'gpt-5.6-sol', status: 'degraded' as const, score: 0, candidate: '', errorMessage: 'wheel spokes misaligned and frame proportions distorted' },
 ].map((entry, index) => ({
   id: entry.id,
   group_id: 1,
   account_id: 29170 - index,
-  model_id: index === 0 ? 'gpt-6-astra' : 'gpt-5.6-sol',
-  quality_provider: index === 0 ? 'chanshui' : 'pelican',
+  model_id: entry.model,
+  quality_provider: entry.provider,
   // Synthetic public summary; no external audit request or private report.
-  audit_summary: index === 0 ? { score: 100, candidate_model: 'gpt-6-astra', sections: [{ name: 'fingerprint', status: '', score: null }] } : undefined,
+  audit_summary: entry.provider === 'chanshui'
+    ? {
+        score: entry.score,
+        candidate_model: entry.candidate,
+        sections: [
+          { name: 'fingerprint', status: '', score: null },
+          { name: 'thinking', status: entry.status === 'degraded' ? 'degraded' : 'pass', score: entry.score },
+        ],
+      }
+    : undefined,
   status: entry.status,
   error_message: entry.errorMessage,
   created_at: new Date(Date.now() - entry.minutesAgo * 60_000).toISOString(),

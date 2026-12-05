@@ -140,3 +140,36 @@ func TestGroupQualityRepository_ListGroupBucketsUsesPQArray(t *testing.T) {
 	require.Equal(t, int64(43), rows[0].GroupID)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestGroupQualityRepository_ListRecentResultsAndBucketsOrdering(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := repository.NewGroupQualityCheckRepository(db)
+	now := time.Now().UTC()
+
+	// ListRecentResults must pick the newest verdict per account via CTE latest
+	// and sort the outer result set by created_at DESC, id DESC before LIMIT.
+	mock.ExpectQuery(`(?s)WITH latest AS \(.*SELECT DISTINCT ON \(p\.account_id\).*ORDER BY p\.account_id, r\.created_at DESC, r\.id DESC.*\).*SELECT id, account_id, status, error_message, latency_ms, created_at\s+FROM latest\s+ORDER BY created_at DESC, id DESC\s+LIMIT \$3`).
+		WithArgs(int64(43), now, 50).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "account_id", "status", "error_message", "latency_ms", "created_at"}).
+			AddRow(int64(20), int64(9), "success", "", 120, now))
+
+	results, err := repo.ListRecentResults(context.Background(), 43, now, 50)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, int64(20), results[0].ID)
+
+	// ListGroupBuckets must filter verdict-bearing statuses INSIDE the latest CTE
+	// with r.id DESC tie-breaking so failed/inconclusive probes cannot mask verdicts.
+	mock.ExpectQuery(`(?s)WITH latest AS \(.*SELECT DISTINCT ON \(ag\.group_id, p\.account_id\).*AND r\.status IN \('success', 'degraded', 'audit_pass', 'audit_fail'\).*ORDER BY ag\.group_id, p\.account_id, r\.created_at DESC, r\.id DESC.*\).*FROM latest\s+GROUP BY group_id, bucket_start`).
+		WithArgs(pq.Array([]int64{43}), now, int64(300)).
+		WillReturnRows(sqlmock.NewRows([]string{"group_id", "bucket_start", "checked", "degraded"}).
+			AddRow(int64(43), now, 3, 1))
+
+	buckets, err := repo.ListGroupBuckets(context.Background(), []int64{43}, now, 300)
+	require.NoError(t, err)
+	require.Len(t, buckets, 1)
+	require.Equal(t, 3, buckets[0].Checked)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

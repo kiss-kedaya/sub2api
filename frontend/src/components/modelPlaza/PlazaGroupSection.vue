@@ -27,7 +27,7 @@
           class="plaza-chip rounded-md"
           :class="group.quality_status === 'suspect' ? 'plaza-chip-warn' : 'plaza-chip-ok'"
         >
-          <Icon name="checkCircle" size="xs" class="h-3 w-3" />
+          <Icon :name="group.quality_status === 'suspect' ? 'exclamationTriangle' : 'checkCircle'" size="xs" class="h-3 w-3" />
           {{ t(`modelPlaza.badges.quality.${group.quality_status}`) }}
         </span>
       </div>

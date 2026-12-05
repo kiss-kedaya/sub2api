@@ -10,7 +10,7 @@
       <MonitorHero
         class="signal-channel-controls"
         :overall-status="overallStatus"
-        :interval-seconds="DEFAULT_INTERVAL_SECONDS"
+        :interval-seconds="autoRefresh.intervalSeconds.value"
         :window="currentWindow"
         :loading="loading"
         :auto-refresh="autoRefresh"
@@ -114,7 +114,7 @@ async function reload(silent = false) {
   } finally {
     if (abortController === ctrl) {
       if (!silent) loading.value = false
-      countdown.value = DEFAULT_INTERVAL_SECONDS
+      if (autoRefresh.enabled.value) autoRefresh.resetCountdown()
       abortController = null
     }
   }

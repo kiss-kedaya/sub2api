@@ -278,6 +278,22 @@ function policyError(key: NumericPolicyKey): string {
     const max = Number(props.modelValue.max_amount)
     return !Number.isFinite(max) || max < min || max > 1000000 ? t('admin.crypto.sharedAddress.validationMaxAmount') : ''
   }
+  if (key === 'order_ttl_minutes') {
+    const ttl = Number(props.modelValue.order_ttl_minutes)
+    return !Number.isFinite(ttl) || ttl < 5 || ttl > 120 ? t('admin.crypto.sharedAddress.validationTtl') : ''
+  }
+  if (key === 'max_active_orders_per_user') {
+    const maxActive = Number(props.modelValue.max_active_orders_per_user)
+    return !Number.isFinite(maxActive) || maxActive < 1 || maxActive > 5 ? t('admin.crypto.sharedAddress.validationMaxActive') : ''
+  }
+  if (key === 'user_cooldown_seconds') {
+    const cooldown = Number(props.modelValue.user_cooldown_seconds)
+    return !Number.isFinite(cooldown) || cooldown < 0 || cooldown > 3600 ? t('admin.crypto.sharedAddress.validationUserCooldown') : ''
+  }
+  if (key === 'slot_reuse_cooldown_minutes') {
+    const slotCooldown = Number(props.modelValue.slot_reuse_cooldown_minutes)
+    return !Number.isFinite(slotCooldown) || slotCooldown < 5 || slotCooldown > 120 ? t('admin.crypto.sharedAddress.validationSlotCooldown') : ''
+  }
   return ''
 }
 

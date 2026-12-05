@@ -26,7 +26,7 @@ describe('low cache rate black band', () => {
     ['0.01% rounding noise', 0.0001],
   ])('paints %s black', (_label, value) => {
     expect(isLowCacheRate(value)).toBe(true)
-    expect(monitorBarClass(value, availability)).toBe('bg-black')
+    expect(monitorBarClass(value, availability)).toBe('bg-black dark:ring-1 dark:ring-white/25')
     expect(cacheTextClass(value)).toBe('text-black dark:text-white')
   })
 
@@ -48,14 +48,14 @@ describe('low cache rate black band', () => {
     // The timeline never calls monitorBarClass for an unknown bucket; the
     // helper must still fall back to the availability greys, never black.
     expect(monitorBarClass(value, null)).toBe('bg-gray-300 dark:bg-dark-600')
-    expect(monitorBarClass(value, null)).not.toBe('bg-black')
+    expect(monitorBarClass(value, null)).not.toContain('bg-black')
     expect(cacheTextClass(value)).toBe('text-gray-900 dark:text-gray-100')
   })
 
   it('ignores availability, even when availability is perfect', () => {
     for (const availabilityValue of [100, 50, 10, null]) {
-      expect(monitorBarClass(0, availabilityValue)).toBe('bg-black')
-      expect(monitorBarClass(0.29, availabilityValue)).toBe('bg-black')
+      expect(monitorBarClass(0, availabilityValue)).toBe('bg-black dark:ring-1 dark:ring-white/25')
+      expect(monitorBarClass(0.29, availabilityValue)).toBe('bg-black dark:ring-1 dark:ring-white/25')
     }
   })
 

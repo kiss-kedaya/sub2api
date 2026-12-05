@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,8 @@ const (
 	cloudflareEmailAPIHost           = "api.cloudflare.com"
 	cloudflareEmailAPIDefaultBaseURL = "https://api.cloudflare.com/client/v4"
 	cloudflareEmailMaxResponseBytes  = 64 * 1024
+	cloudflareEmailRetryAfterMin     = 5 * time.Second
+	cloudflareEmailRetryAfterMax     = 10 * time.Minute
 )
 
 var (
@@ -135,6 +138,8 @@ type cloudflareEmailAPIError struct {
 	Message          string
 	RecipientOnly    bool
 	SenderSuppressed bool
+	AllowFailover    bool
+	RetryAfter       time.Duration
 }
 
 func (e *cloudflareEmailAPIError) Error() string {
@@ -197,6 +202,34 @@ func firstCloudflareAPIError(items []cloudflareAPIErrorItem, httpStatus int) (in
 	return 0, http.StatusText(httpStatus)
 }
 
+func parseCloudflareRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	var d time.Duration
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		d = time.Duration(secs) * time.Second
+	} else if t, err := http.ParseTime(raw); err == nil {
+		d = t.Sub(now)
+		if d <= 0 {
+			return 0
+		}
+	} else {
+		return 0
+	}
+	if d < cloudflareEmailRetryAfterMin {
+		return cloudflareEmailRetryAfterMin
+	}
+	if d > cloudflareEmailRetryAfterMax {
+		return cloudflareEmailRetryAfterMax
+	}
+	return d
+}
+
 func classifyCloudflareEmailAPIError(apiErr *cloudflareEmailAPIError) (class string, recipientOnly bool, initialCooldown time.Duration) {
 	if apiErr == nil {
 		return "", false, 0
@@ -211,10 +244,15 @@ func classifyCloudflareEmailAPIError(apiErr *cloudflareEmailAPIError) (class str
 
 	// Code 10205 can indicate either a suppressed recipient or a suppressed sender.
 	// Callers that resolved sender suppression set SenderSuppressed=true above;
-	// fallback string check handles direct error construction.
+	// when the disambiguation probe fails, AllowFailover=true fails open to backup
+	// relays instead of misclassifying as recipient-only; fallback string check
+	// handles direct error construction.
 	if apiErr.Code == 10205 {
 		if strings.Contains(msg, "sender") {
 			return "sender_suppressed", false, 10 * time.Minute
+		}
+		if apiErr.AllowFailover {
+			return "cloudflare_api_error", false, 30 * time.Second
 		}
 		return "recipient_invalid", true, 0
 	}
@@ -237,7 +275,11 @@ func classifyCloudflareEmailAPIError(apiErr *cloudflareEmailAPIError) (class str
 	// Rate limit (429 / 10004) or setup in progress (409 / 10206).
 	if apiErr.HTTPStatus == http.StatusTooManyRequests || apiErr.HTTPStatus == http.StatusConflict ||
 		apiErr.Code == 10004 || apiErr.Code == 10206 {
-		return "rate_or_policy", false, 30 * time.Second
+		cooldown := 30 * time.Second
+		if (apiErr.HTTPStatus == http.StatusTooManyRequests || apiErr.Code == 10004) && apiErr.RetryAfter > 0 {
+			cooldown = apiErr.RetryAfter
+		}
+		return "rate_or_policy", false, cooldown
 	}
 
 	// 5xx transient server / upstream auth errors.
@@ -394,12 +436,7 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 			return smtpAmbiguousSubmissionError{err: fmt.Errorf("cloudflare email api decode 2xx response: %w", unmarshalErr)}
 		}
 		if !parsed.Success {
-			code, msg := firstCloudflareAPIError(parsed.Errors, resp.StatusCode)
-			return &cloudflareEmailAPIError{
-				HTTPStatus: resp.StatusCode,
-				Code:       code,
-				Message:    msg,
-			}
+			return s.buildCloudflareEmailAPIError(reqCtx, resp.StatusCode, resp.Header.Get("Retry-After"), parsed.Errors, accountID, apiToken, fromAddress.Address)
 		}
 		if parsed.Result != nil && len(parsed.Result.Delivered) == 0 && len(parsed.Result.Queued) == 0 {
 			if len(parsed.Result.PermanentBounces) > 0 {
@@ -422,16 +459,54 @@ func (s *EmailService) sendViaCloudflareEmailAPI(ctx context.Context, config *SM
 		return nil
 	}
 
-	code, msg := firstCloudflareAPIError(parsed.Errors, resp.StatusCode)
-	senderSuppressed := code == 10205 && (strings.Contains(strings.ToLower(msg), "sender") ||
-		s.isCloudflareSenderSuppressed(reqCtx, accountID, apiToken, fromAddress.Address))
-	recipientOnly := code == 10205 && !senderSuppressed
+	return s.buildCloudflareEmailAPIError(reqCtx, resp.StatusCode, resp.Header.Get("Retry-After"), parsed.Errors, accountID, apiToken, fromAddress.Address)
+}
+
+func (s *EmailService) buildCloudflareEmailAPIError(
+	ctx context.Context,
+	httpStatus int,
+	retryAfterHeader string,
+	errorsList []cloudflareAPIErrorItem,
+	accountID, apiToken, senderAddress string,
+) *cloudflareEmailAPIError {
+	code, msg := firstCloudflareAPIError(errorsList, httpStatus)
+	var (
+		senderSuppressed bool
+		recipientOnly    bool
+		allowFailover    bool
+	)
+	if code == 10205 {
+		if strings.Contains(strings.ToLower(msg), "sender") {
+			senderSuppressed = true
+		} else {
+			suppressed, probeErr := s.checkCloudflareSenderSuppressed(ctx, accountID, apiToken, senderAddress)
+			switch {
+			case probeErr != nil:
+				// Probe failed (network/timeout/5xx/429/invalid JSON): fail open to failover.
+				allowFailover = true
+			case suppressed:
+				senderSuppressed = true
+			default:
+				recipientOnly = true
+			}
+		}
+	}
+	var retryAfter time.Duration
+	if httpStatus == http.StatusTooManyRequests || code == 10004 {
+		now := time.Now()
+		if s != nil {
+			now = s.ensureRelayPool().currentTime()
+		}
+		retryAfter = parseCloudflareRetryAfter(retryAfterHeader, now)
+	}
 	return &cloudflareEmailAPIError{
-		HTTPStatus:       resp.StatusCode,
+		HTTPStatus:       httpStatus,
 		Code:             code,
 		Message:          msg,
 		RecipientOnly:    recipientOnly,
 		SenderSuppressed: senderSuppressed,
+		AllowFailover:    allowFailover,
+		RetryAfter:       retryAfter,
 	}
 }
 
@@ -446,13 +521,14 @@ type cloudflareSuppressionsListResponse struct {
 	Result  []cloudflareSuppressionEntry `json:"result"`
 }
 
-// isCloudflareSenderSuppressed disambiguates Cloudflare's 10205 error code
+// checkCloudflareSenderSuppressed disambiguates Cloudflare's 10205 error code
 // (which uses the same message for both suppressed senders and suppressed recipients)
 // by checking the account's suppression list for the configured sender address.
-func (s *EmailService) isCloudflareSenderSuppressed(ctx context.Context, accountID, apiToken, senderAddress string) bool {
+// Returns a non-nil error if the probe could not be completed so callers can fail open.
+func (s *EmailService) checkCloudflareSenderSuppressed(ctx context.Context, accountID, apiToken, senderAddress string) (bool, error) {
 	sender := strings.ToLower(strings.TrimSpace(senderAddress))
 	if sender == "" || !IsValidCloudflareAccountID(accountID) || strings.TrimSpace(apiToken) == "" {
-		return false
+		return false, errors.New("incomplete cloudflare suppression probe parameters")
 	}
 	baseCtx := ctx
 	if baseCtx == nil {
@@ -469,26 +545,29 @@ func (s *EmailService) isCloudflareSenderSuppressed(ctx context.Context, account
 	)
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return false
+		return false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+apiToken)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := getCloudflareEmailHTTPClient().Do(req)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false
+		return false, fmt.Errorf("cloudflare suppressions probe returned status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, cloudflareEmailMaxResponseBytes))
 	if err != nil {
-		return false
+		return false, err
 	}
 	var parsed cloudflareSuppressionsListResponse
-	if err := json.Unmarshal(raw, &parsed); err != nil || !parsed.Success {
-		return false
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false, err
+	}
+	if !parsed.Success {
+		return false, errors.New("cloudflare suppressions probe returned success=false")
 	}
 	for _, entry := range parsed.Result {
 		if entry.Direction != "" && !strings.EqualFold(strings.TrimSpace(entry.Direction), "from") {
@@ -496,10 +575,10 @@ func (s *EmailService) isCloudflareSenderSuppressed(ctx context.Context, account
 		}
 		if strings.EqualFold(strings.TrimSpace(entry.Address), sender) ||
 			strings.EqualFold(strings.TrimSpace(entry.Email), sender) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *EmailService) testCloudflareEmailConnection(ctx context.Context, config *SMTPConfig) error {

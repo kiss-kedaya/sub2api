@@ -1882,6 +1882,7 @@ describe('SubsiteAdminView', () => {
         smtp_cloudflare_account_id: '0123456789abcdef0123456789abcdef',
         smtp_from_email: 'noreply@partner.example.test',
         smtp_password: 'cf-subsite-token-demo',
+        email_verify_enabled: false,
       }),
     )
 

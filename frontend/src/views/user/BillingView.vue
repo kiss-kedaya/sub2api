@@ -1214,6 +1214,30 @@ function orderStatusBadge(status: string): { label: string; color: RechargeRow['
   }
 }
 
+function formatCryptoChainLabel(chain: string, token?: string): string {
+  const normalizedToken = (token || '').trim().toUpperCase()
+  switch ((chain || '').trim().toLowerCase()) {
+    case 'bsc':
+      return normalizedToken === 'BNB' ? 'BSC' : 'BSC (BEP20)'
+    case 'ethereum':
+      return normalizedToken === 'ETH' ? 'Ethereum' : 'Ethereum (ERC20)'
+    case 'polygon':
+      return 'Polygon (PoS)'
+    case 'plasma':
+      return 'Plasma'
+    case 'arbitrum':
+      return 'Arbitrum One'
+    case 'base':
+      return 'Base'
+    case 'xlayer':
+      return 'X Layer'
+    case 'solana':
+      return 'Solana'
+    default:
+      return chain
+  }
+}
+
 const allRechargeItems = computed<RechargeRow[]>(() => {
   const rows: RechargeRow[] = []
   for (const order of orders.value) {
@@ -1239,10 +1263,11 @@ const allRechargeItems = computed<RechargeRow[]>(() => {
   if (!orderStatusFilter.value && orderPagination.page === 1) {
     for (const [idx, dep] of cryptoDeposits.value.entries()) {
       const depStatus = formatCryptoDepositStatus(dep.status)
+      const chainLabel = formatCryptoChainLabel(dep.chain, dep.token)
       rows.push({
         key: `crypto-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
-        title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${dep.chain})`,
-        subtitle: dep.tx_hash ? `${dep.tx_hash.slice(0, 10)}…` : dep.chain,
+        title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${chainLabel})`,
+        subtitle: dep.tx_hash ? `${dep.tx_hash.slice(0, 10)}…` : chainLabel,
         createdAt: dep.created_at,
         statusLabel: depStatus.label,
         badgeColor: depStatus.color,
@@ -1437,7 +1462,7 @@ const allLedgerItems = computed<LedgerRow[]>(() => {
       itemId: idx,
       category: 'crypto',
       typeLabel: t('billing.ledger.typeCrypto'),
-      title: `${dep.token} · ${dep.chain}`,
+      title: `${dep.token} · ${formatCryptoChainLabel(dep.chain, dep.token)}`,
       createdAt: dep.credited_at || dep.created_at,
       amountText: `+${formatMoney(val)}`,
       positive: true,

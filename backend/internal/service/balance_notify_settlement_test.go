@@ -70,7 +70,7 @@ func (r *settlementUserReaderStub) GetByID(_ context.Context, id int64) (*User, 
 	if !ok {
 		return nil, ErrUserNotFound
 	}
-	return user, nil
+	return cloneUserForBalanceNotify(user), nil
 }
 
 func (r *settlementUserReaderStub) setError(err error) {
@@ -152,14 +152,16 @@ func (f *settlementNotifyFixture) neverPushed(t *testing.T, userID int64) {
 
 func TestSettlementLowBalance_AlertsOnceWhenAFlushCrossesTheThreshold(t *testing.T) {
 	f := newSettlementNotifyFixture(t, 1)
+	f.users.users[1].Balance = 9
 
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, 11, 9)})
 	f.pushed(t, 1, 1)
-	require.Contains(t, f.push.snapshot()[0].body, "9.00", "the alert carries the exact balance after the flush")
+	require.Contains(t, f.push.snapshot()[0].body, "9.00", "the alert carries the live balance after the flush")
 	require.Contains(t, f.push.snapshot()[0].body, "10.00")
 
 	// Every later flush of the same user is already below the threshold: silent,
 	// no matter how many requests it coalesced.
+	f.users.users[1].Balance = 3
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, 9, 7), settled(1, 7, 3)})
 	f.neverPushedMore(t, 1, 1)
 }
@@ -191,6 +193,7 @@ func TestSettlementLowBalance_CrossingBoundaries(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newSettlementNotifyFixture(t, 1)
+			f.users.users[1].Balance = tt.after
 			f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, tt.before, tt.after)})
 			if tt.wantPush {
 				f.pushed(t, 1, 1)
@@ -210,11 +213,14 @@ func TestSettlementLowBalance_PreferencesDecideTheThreshold(t *testing.T) {
 	t.Run("per-user fixed threshold overrides the global one", func(t *testing.T) {
 		f := newSettlementNotifyFixture(t, 1)
 		custom := 5.0
+		f.users.users[1].BalanceNotifyThreshold = &custom
+		f.users.users[1].Balance = 9
 		r := settled(1, 11, 9) // crosses the global 10, not the user's 5
 		r.NotifyThreshold = &custom
 		f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 		f.neverPushed(t, 1)
 
+		f.users.users[1].Balance = 4
 		r = settled(1, 6, 4) // crosses the user's 5, not the global 10 (already below it)
 		r.NotifyThreshold = &custom
 		f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
@@ -223,6 +229,10 @@ func TestSettlementLowBalance_PreferencesDecideTheThreshold(t *testing.T) {
 	t.Run("percentage threshold uses total recharged", func(t *testing.T) {
 		f := newSettlementNotifyFixture(t, 1)
 		percent := 10.0
+		f.users.users[1].BalanceNotifyThreshold = &percent
+		f.users.users[1].BalanceNotifyThresholdType = "percentage"
+		f.users.users[1].TotalRecharged = 200
+		f.users.users[1].Balance = 15
 		r := settled(1, 25, 15) // 10% of 200 recharged = $20
 		r.NotifyThreshold = &percent
 		r.NotifyThresholdType = "percentage"
@@ -273,7 +283,7 @@ func TestSettlementLowBalance_CooldownStopsRepeatAlertsPerUser(t *testing.T) {
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(2, 11, 9)})
 	f.pushed(t, 2, 1)
 
-	// Past the 1-minute cooldown the next deduction alerts again.
+	// Past both push (1m) and email (15m) cooldowns the next deduction alerts again.
 	f.advance(balanceLowRepeatEmailInterval)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, 10.5, 9.5)})
 	f.pushed(t, 1, 2)
@@ -299,6 +309,26 @@ func TestSettlementLowBalance_CooldownTableStaysBounded(t *testing.T) {
 	require.LessOrEqual(t, len(tracker.at), 2)
 	// Entries still inside their cooldown are never pruned.
 	require.False(t, tracker.claim(1_000_000, start.Add(2*time.Minute+time.Second), time.Minute))
+}
+
+func TestSettlementLowBalance_CooldownTableRetainsActiveEntriesAtCapacity(t *testing.T) {
+	var tracker settlementAlertTracker
+	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	for id := int64(1); id <= settlementLowBalanceCooldownMaxEntries; id++ {
+		require.True(t, tracker.claim(id, start.Add(time.Duration(id)*time.Millisecond), 15*time.Minute))
+	}
+	require.Len(t, tracker.at, settlementLowBalanceCooldownMaxEntries)
+
+	// When every entry is still active, new claims are rejected at capacity so
+	// existing users never lose their active cooldown protection.
+	for i := int64(1); i <= 25; i++ {
+		now := start.Add(time.Duration(settlementLowBalanceCooldownMaxEntries+i) * time.Millisecond)
+		require.False(t, tracker.claim(1_000_000+i, now, 15*time.Minute))
+		require.Len(t, tracker.at, settlementLowBalanceCooldownMaxEntries)
+	}
+	_, oldestStillPresent := tracker.at[1]
+	require.True(t, oldestStillPresent, "active cooldown entry must be retained when tracker is at capacity")
+	require.False(t, tracker.claim(1, start.Add(time.Minute), 15*time.Minute))
 }
 
 func TestSettlementLowBalance_UserReadFailureDoesNotConsumeTheCooldown(t *testing.T) {
@@ -353,6 +383,10 @@ func TestSettlementLowBalance_UserWhoJustDisabledAlertsIsNotAlerted(t *testing.T
 
 func TestSettlementLowBalance_OnlyThresholdEligibleUsersInABatchAreAlerted(t *testing.T) {
 	f := newSettlementNotifyFixture(t, 1, 2, 3, 4)
+	f.users.users[1].Balance = 9
+	f.users.users[2].Balance = 90
+	f.users.users[3].Balance = 8
+	f.users.users[4].Balance = 10
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{
 		settled(1, 11, 9),    // crosses below threshold
 		settled(2, 100, 90),  // far above threshold: never read or alerted

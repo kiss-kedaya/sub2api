@@ -163,9 +163,11 @@ import { useI18n } from "vue-i18n";
 const props = withDefaults(
   defineProps<{
     defaultOpen?: boolean;
+    openTrigger?: number;
   }>(),
   {
     defaultOpen: false,
+    openTrigger: 0,
   },
 );
 
@@ -176,6 +178,15 @@ watch(
   () => props.defaultOpen,
   (next) => {
     if (next) {
+      expanded.value = true;
+    }
+  },
+);
+
+watch(
+  () => props.openTrigger,
+  (next) => {
+    if (next > 0) {
       expanded.value = true;
     }
   },

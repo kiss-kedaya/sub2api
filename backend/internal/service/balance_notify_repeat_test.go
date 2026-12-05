@@ -17,6 +17,9 @@ func TestSettlementLowBalance_BelowThresholdRepeatsBarkEveryMinute(t *testing.T)
 	f.users.users[10814].BalanceNotifyThreshold = &custom
 
 	mkResult := func(before, after float64) UsageBalanceSettlementResult {
+		f.users.mu.Lock()
+		f.users.users[10814].Balance = after
+		f.users.mu.Unlock()
 		r := settled(10814, before, after)
 		r.NotifyThreshold = &custom
 		r.BarkNotifyEnabled = true
@@ -59,7 +62,7 @@ func TestSettlementLowBalance_BelowThresholdRepeatsBarkEveryMinute(t *testing.T)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(150, 140)})
 	f.neverPushedMore(t, 10814, 3)
 
-	// 6. Re-crossing inside the 30m email cooldown still sends the 1-minute Bark push.
+	// 6. Re-crossing inside the 15m email cooldown still sends the 1-minute Bark push.
 	f.advance(2 * time.Minute)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(105, 92)})
 	f.pushed(t, 10814, 4)
@@ -69,14 +72,16 @@ func TestSettlementLowBalance_BelowThresholdRepeatsBarkEveryMinute(t *testing.T)
 func TestSettlementLowBalance_BelowThresholdSkipsNonBarkUsersForPush(t *testing.T) {
 	f := newSettlementNotifyFixture(t, 99)
 	custom := 100.0
+	f.users.users[99].BalanceNotifyThreshold = &custom
+	f.users.users[99].Balance = 80
 	r := settled(99, 90, 80) // already below threshold, BarkNotifyEnabled == false
 	r.NotifyThreshold = &custom
 
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 	f.neverPushed(t, 99)
-	require.Equal(t, 1, f.users.loadCalls(), "checked once for 1-minute email eligibility")
+	require.Equal(t, 1, f.users.loadCalls(), "checked once for email eligibility")
 
-	// Inside the 1-minute email cooldown, repeat flushes perform zero extra DB lookups.
+	// Inside the no-email negative cache / 15-minute email cooldown, repeat flushes perform zero extra DB lookups.
 	f.advance(30 * time.Second)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 	f.neverPushed(t, 99)
@@ -94,6 +99,38 @@ func TestSettlementLowBalance_BarkOnlyServiceZeroUserReadsOnRepeat(t *testing.T)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 	f.pushed(t, 88, 1)
 	require.Zero(t, f.users.loadCalls(), "Bark-only repeat push needs zero user DB reads")
+}
+
+func TestSettlementLowBalance_BarkRepeatDuringEmailCooldownValidatesLiveUser(t *testing.T) {
+	f := newSettlementNotifyFixture(t, 10815)
+	custom := 100.0
+	f.users.users[10815] = &User{
+		ID:                     10815,
+		Email:                  "live-check@example.com",
+		Status:                 StatusActive,
+		Balance:                85,
+		BalanceNotifyEnabled:   true,
+		BalanceNotifyThreshold: &custom,
+	}
+	mkResult := func(before, after float64) UsageBalanceSettlementResult {
+		r := settled(10815, before, after)
+		r.NotifyThreshold = &custom
+		r.BarkNotifyEnabled = true
+		return r
+	}
+
+	// 1. Initial drop below threshold triggers both email (15m cooldown) and Bark push (1m cooldown).
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(110, 85)})
+	f.pushed(t, 10815, 1)
+	require.Equal(t, 1, f.users.loadCalls())
+
+	// 2. At +70s, push cooldown expired while email is still inside its 15m cooldown.
+	//    User has already topped up above threshold in DB, so a delayed settlement must NOT push stale balance.
+	f.advance(70 * time.Second)
+	f.users.users[10815].Balance = 250
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(85, 80)})
+	f.neverPushedMore(t, 10815, 1)
+	require.Equal(t, 2, f.users.loadCalls(), "Bark repeat during 15m email cooldown must verify live user balance")
 }
 
 func TestNotifyInsufficientBalance_UsesCustomThresholdAndRepeatsEveryMinute(t *testing.T) {
@@ -168,6 +205,7 @@ func TestNotifyInsufficientBalance_PercentageThreshold(t *testing.T) {
 func TestCheckBalanceAfterDeduction_RepeatsBarkEveryMinuteBelowThreshold(t *testing.T) {
 	f := newSettlementNotifyFixture(t, 55)
 	custom := 100.0
+	f.users.users[55].BalanceNotifyThreshold = &custom
 	user := &User{
 		ID:                         55,
 		Status:                     StatusActive,
@@ -177,17 +215,26 @@ func TestCheckBalanceAfterDeduction_RepeatsBarkEveryMinuteBelowThreshold(t *test
 	}
 
 	// First crossing 105 -> 95.
+	f.users.mu.Lock()
+	f.users.users[55].Balance = 95
+	f.users.mu.Unlock()
 	f.svc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 105, 10, "k1")
 	f.pushed(t, 55, 1)
 	require.Contains(t, f.push.snapshot()[0].body, "当前余额 95.00，已低于提醒阈值 100.00")
 
 	// 30s later: still below, inside 1m cooldown.
 	f.advance(30 * time.Second)
+	f.users.mu.Lock()
+	f.users.users[55].Balance = 88
+	f.users.mu.Unlock()
 	f.svc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 95, 7, "k2")
 	f.neverPushedMore(t, 55, 1)
 
 	// 60s later: still below, reminds again.
 	f.advance(30 * time.Second)
+	f.users.mu.Lock()
+	f.users.users[55].Balance = 80
+	f.users.mu.Unlock()
 	f.svc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 88, 8, "k3")
 	f.pushed(t, 55, 2)
 	require.Contains(t, f.push.snapshot()[1].body, "当前余额 80.00，已低于提醒阈值 100.00")
@@ -412,8 +459,8 @@ func TestBalanceLowEmail_SettlementRepeatsEveryMinuteUntilRecharged(t *testing.T
 	require.Contains(t, body1, "100.00")
 	require.Contains(t, body1, "https://kedaya.ai/purchase")
 
-	// 2. +30s: balance keeps dropping (100 -> 92), inside 1-minute cooldown -> suppressed, zero extra DB reads.
-	advance(30 * time.Second)
+	// 2. +10m: balance keeps dropping (100 -> 92), inside 15-minute cooldown -> suppressed, zero extra DB reads.
+	advance(10 * time.Minute)
 	users.mu.Lock()
 	users.users[10814].Balance = 92
 	users.mu.Unlock()
@@ -421,8 +468,8 @@ func TestBalanceLowEmail_SettlementRepeatsEveryMinuteUntilRecharged(t *testing.T
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 1 }, 150*time.Millisecond, 10*time.Millisecond)
 	require.Equal(t, 1, users.loadCalls())
 
-	// 3. +60s: still below threshold and dropping (92 -> 80) -> sends Email #2.
-	advance(30 * time.Second)
+	// 3. +15m: still below threshold and dropping (92 -> 80) -> sends Email #2.
+	advance(balanceLowRepeatEmailInterval - 10*time.Minute)
 	users.mu.Lock()
 	users.users[10814].Balance = 80
 	users.mu.Unlock()
@@ -430,8 +477,8 @@ func TestBalanceLowEmail_SettlementRepeatsEveryMinuteUntilRecharged(t *testing.T
 	require.Eventually(t, func() bool { return smtpSrv.messageCount() == 2 }, 3*time.Second, 10*time.Millisecond)
 	require.Contains(t, smtpSrv.lastMessageBody(t), "80.00")
 
-	// 4. +120s: zero deduction (balance not dropping) -> silent.
-	advance(time.Minute)
+	// 4. +30m: zero deduction (balance not dropping) -> silent.
+	advance(balanceLowRepeatEmailInterval)
 	balSvc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(80, 80)})
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 2 }, 150*time.Millisecond, 10*time.Millisecond)
 
@@ -443,7 +490,7 @@ func TestBalanceLowEmail_SettlementRepeatsEveryMinuteUntilRecharged(t *testing.T
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 2 }, 150*time.Millisecond, 10*time.Millisecond)
 
 	// 6. Normal spending above threshold (250 -> 240) -> silent.
-	advance(time.Minute)
+	advance(balanceLowRepeatEmailInterval)
 	balSvc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(250, 240)})
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 2 }, 150*time.Millisecond, 10*time.Millisecond)
 }
@@ -462,40 +509,52 @@ func TestBalanceLowEmail_CheckBalanceAfterDeductionRepeatsEveryMinute(t *testing
 		nowMu.Unlock()
 	}
 
-	balSvc, _, smtpSrv, _ := newBalanceLowEmailTestFixture(t, nil, getNow)
+	balSvc, _, smtpSrv, users := newBalanceLowEmailTestFixture(t, nil, getNow)
 	custom := 50.0
 	user := &User{
 		ID:                         202,
 		Username:                   "bob",
 		Email:                      "bob@example.com",
 		Status:                     StatusActive,
+		Balance:                    50,
 		BalanceNotifyEnabled:       true,
 		BalanceNotifyThresholdType: thresholdTypeFixed,
 		BalanceNotifyThreshold:     &custom,
 	}
+	users.users[202] = user
+	snapshot := cloneUserForBalanceNotify(user)
 
 	// Drops onto exact threshold (55 -> 50): Email #1.
-	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 55, 5, "k1")
+	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 55, 5, "k1")
 	require.Eventually(t, func() bool { return smtpSrv.messageCount() == 1 }, 3*time.Second, 10*time.Millisecond)
 
-	// +30s: still dropping (50 -> 45), inside 1m cooldown -> suppressed.
-	advance(30 * time.Second)
-	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 50, 5, "k2")
+	// +10m: still dropping (50 -> 45), inside 15m cooldown -> suppressed.
+	advance(10 * time.Minute)
+	users.mu.Lock()
+	users.users[202].Balance = 45
+	users.mu.Unlock()
+	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 50, 5, "k2")
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 1 }, 150*time.Millisecond, 10*time.Millisecond)
 
-	// +60s: still dropping (45 -> 38) -> Email #2.
-	advance(30 * time.Second)
-	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 45, 7, "k3")
+	// +15m: still dropping (45 -> 38) -> Email #2.
+	advance(balanceLowRepeatEmailInterval - 10*time.Minute)
+	users.mu.Lock()
+	users.users[202].Balance = 38
+	users.mu.Unlock()
+	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 45, 7, "k3")
 	require.Eventually(t, func() bool { return smtpSrv.messageCount() == 2 }, 3*time.Second, 10*time.Millisecond)
 	require.Contains(t, smtpSrv.lastMessageBody(t), "38.00")
 
-	// +120s: cost == 0 (not dropping) -> silent.
-	advance(time.Minute)
-	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 38, 0, "k4")
+	// +30m: cost == 0 (not dropping) -> silent.
+	advance(balanceLowRepeatEmailInterval)
+	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 38, 0, "k4")
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 2 }, 150*time.Millisecond, 10*time.Millisecond)
 
 	// After top-up above threshold (120 -> 115) -> silent.
-	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), user, 120, 5, "k5")
+	users.mu.Lock()
+	users.users[202].Balance = 115
+	users.mu.Unlock()
+	balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 120, 5, "k5")
 	require.Never(t, func() bool { return smtpSrv.messageCount() > 2 }, 150*time.Millisecond, 10*time.Millisecond)
 }
 
@@ -534,29 +593,29 @@ func TestBalanceLowEmail_NotifyInsufficientBalanceRepeatsEveryMinuteAcrossReplic
 	usersB.users[303] = mkUser(0)
 	staleSnapshot := mkUser(0)
 
-	// T=0: nodeA acquires cluster 1m email cooldown and sends Email #1.
+	// T=0: nodeA acquires cluster 15m email cooldown and sends Email #1.
 	nodeA.NotifyInsufficientBalance(context.Background(), staleSnapshot)
 	require.Eventually(t, func() bool { return smtpA.messageCount() == 1 }, 3*time.Second, 10*time.Millisecond)
 
-	// T=20s: nodeB hits shared Redis cluster cooldown and sends 0 emails.
-	advance(20 * time.Second)
+	// T=5m: nodeB hits shared Redis cluster cooldown and sends 0 emails.
+	advance(5 * time.Minute)
 	nodeB.NotifyInsufficientBalance(context.Background(), staleSnapshot)
 	require.Never(t, func() bool { return smtpB.messageCount() > 0 }, 150*time.Millisecond, 10*time.Millisecond)
 
-	// T=61s: cluster TTL expired; nodeB sends Email #2 on time.
-	advance(41 * time.Second)
+	// T=15m1s: cluster TTL expired; nodeB sends Email #2 on time.
+	advance(balanceLowRepeatEmailInterval - 5*time.Minute + time.Second)
 	nodeB.NotifyInsufficientBalance(context.Background(), staleSnapshot)
 	require.Eventually(t, func() bool { return smtpB.messageCount() == 1 }, 3*time.Second, 10*time.Millisecond)
 
-	// T=70s: settlement flush on nodeA shares the same cluster email cooldown -> no duplicate inside the minute.
+	// T=15m10s: settlement flush on nodeA shares the same cluster email cooldown -> no duplicate inside 15m.
 	advance(9 * time.Second)
 	r := settled(303, 5, 0)
 	r.NotifyThreshold = &custom
 	nodeA.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 	require.Never(t, func() bool { return smtpA.messageCount() > 1 }, 150*time.Millisecond, 10*time.Millisecond)
 
-	// T=130s: user tops up above threshold in DB -> stale auth snapshot sends 0 emails.
-	advance(60 * time.Second)
+	// T=30m10s: user tops up above threshold in DB -> stale auth snapshot sends 0 emails.
+	advance(balanceLowRepeatEmailInterval)
 	usersA.mu.Lock()
 	usersA.users[303].Balance = 200
 	usersA.mu.Unlock()
@@ -587,4 +646,196 @@ func TestBalanceLowEmail_RateGuardExemptsDailyCapButSkipsSyntheticDomains(t *tes
 		require.False(t, allowed)
 		require.Equal(t, "synthetic_domain", reason)
 	}
+}
+
+func TestCheckBalanceAfterDeduction_LiveUserRefreshNoEmailCacheAndZeroRecipientRelease(t *testing.T) {
+	cur := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
+	getNow := func() time.Time { return cur }
+
+	t.Run("stale snapshot skips when live DB user topped up and releases cooldown", func(t *testing.T) {
+		balSvc, _, smtpSrv, users := newBalanceLowEmailTestFixture(t, nil, getNow)
+		push := &settlementPushSpy{}
+		balSvc.SetPushNotifier(push)
+		custom := 100.0
+		users.users[401] = &User{
+			ID:                         401,
+			Username:                   "dave",
+			Email:                      "dave@example.com",
+			Status:                     StatusActive,
+			Balance:                    250,
+			BalanceNotifyEnabled:       true,
+			BalanceNotifyThresholdType: thresholdTypeFixed,
+			BalanceNotifyThreshold:     &custom,
+		}
+		staleSnapshot := &User{
+			ID:                         401,
+			Username:                   "dave",
+			Email:                      "dave@example.com",
+			Status:                     StatusActive,
+			Balance:                    50,
+			BalanceNotifyEnabled:       true,
+			BalanceNotifyThresholdType: thresholdTypeFixed,
+			BalanceNotifyThreshold:     &custom,
+		}
+
+		balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), staleSnapshot, 55, 5, "k-stale")
+		require.Eventually(t, func() bool { return users.loadCalls() == 1 }, 2*time.Second, 5*time.Millisecond)
+		require.Never(t, func() bool { return smtpSrv.messageCount() > 0 || push.forUser(401) > 0 }, 150*time.Millisecond, 10*time.Millisecond)
+
+		// Because skipped notification released both cooldowns, a genuine low balance alerts immediately.
+		users.mu.Lock()
+		users.users[401].Balance = 40
+		users.mu.Unlock()
+		balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), staleSnapshot, 45, 5, "k-real")
+		require.Eventually(t, func() bool { return smtpSrv.messageCount() == 1 && push.forUser(401) == 1 }, 3*time.Second, 10*time.Millisecond)
+		require.Contains(t, push.snapshot()[0].body, "当前余额 40.00，已低于提醒阈值 100.00")
+		require.Contains(t, smtpSrv.lastMessageBody(t), "40.00")
+	})
+
+	t.Run("zero recipients marks noEmailCache and releases email cooldown", func(t *testing.T) {
+		balSvc, _, smtpSrv, users := newBalanceLowEmailTestFixture(t, nil, getNow)
+		custom := 100.0
+		users.users[402] = &User{
+			ID:                         402,
+			Username:                   "eve",
+			Email:                      "eve@internal.local",
+			Status:                     StatusActive,
+			Balance:                    40,
+			BalanceNotifyEnabled:       true,
+			BalanceNotifyThresholdType: thresholdTypeFixed,
+			BalanceNotifyThreshold:     &custom,
+		}
+		snapshot := cloneUserForBalanceNotify(users.users[402])
+
+		// 1st deduction resolves 0 routable recipients -> caches noEmail and releases email cooldown.
+		balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 45, 5, "k-no-email-1")
+		require.Eventually(t, func() bool { return balSvc.noEmailCache.has(402, cur) }, 2*time.Second, 5*time.Millisecond)
+		require.Zero(t, smtpSrv.messageCount())
+		require.False(t, balSvc.emailAlerts.isInCooldown(402, cur, balanceLowRepeatEmailInterval), "0-recipient path must release email cooldown")
+
+		// 2nd deduction hits noEmailCache before claiming cooldown or querying DB.
+		balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 40, 5, "k-no-email-2")
+		require.Never(t, func() bool { return users.loadCalls() > 1 }, 120*time.Millisecond, 10*time.Millisecond)
+
+		// Once user adds a real email and invalidates negative cache, alert fires immediately without waiting 15m.
+		users.mu.Lock()
+		users.users[402].Email = "eve@example.com"
+		users.mu.Unlock()
+		balSvc.InvalidateUserNoEmailCache(402)
+		balSvc.CheckBalanceAfterDeductionWithKey(context.Background(), snapshot, 35, 5, "k-email-added")
+		require.Eventually(t, func() bool { return smtpSrv.messageCount() == 1 }, 3*time.Second, 10*time.Millisecond)
+	})
+}
+
+func TestSettlementLowBalance_UsesLiveDBThresholdAndBalance(t *testing.T) {
+	f := newSettlementNotifyFixture(t, 501)
+	oldThreshold := 100.0
+	loweredThreshold := 50.0
+	f.users.users[501].BalanceNotifyThreshold = &loweredThreshold
+	f.users.users[501].Balance = 95
+
+	r := settled(501, 105, 95)
+	r.NotifyThreshold = &oldThreshold
+	r.BarkNotifyEnabled = true
+
+	// Flush saw old threshold 100, but live DB threshold was lowered to 50 while balance is 95 -> skip & release cooldown.
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+	f.neverPushed(t, 501)
+	require.Equal(t, 1, f.users.loadCalls())
+
+	// Live DB now has threshold 60 and balance 42.50 while stale flush carries 80/100 -> alert must carry live 42.50 / 60.00.
+	updatedThreshold := 60.0
+	f.users.mu.Lock()
+	f.users.users[501].BalanceNotifyThreshold = &updatedThreshold
+	f.users.users[501].Balance = 42.50
+	f.users.mu.Unlock()
+
+	r2 := settled(501, 90, 80)
+	r2.NotifyThreshold = &oldThreshold
+	r2.BarkNotifyEnabled = true
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r2})
+	f.pushed(t, 501, 1)
+	require.Contains(t, f.push.snapshot()[0].body, "当前余额 42.50，已低于提醒阈值 60.00")
+}
+
+type cooldownCtxCall struct {
+	key         string
+	ttl         time.Duration
+	hasDeadline bool
+	remaining   time.Duration
+	ctxErr      error
+}
+
+type cooldownCtxSpy struct {
+	mu    sync.Mutex
+	calls []cooldownCtxCall
+}
+
+func (c *cooldownCtxSpy) AcquireCooldown(ctx context.Context, key string, ttl time.Duration) (bool, time.Duration, error) {
+	deadline, hasDeadline := ctx.Deadline()
+	var rem time.Duration
+	if hasDeadline {
+		rem = time.Until(deadline)
+	}
+	c.mu.Lock()
+	c.calls = append(c.calls, cooldownCtxCall{
+		key:         key,
+		ttl:         ttl,
+		hasDeadline: hasDeadline,
+		remaining:   rem,
+		ctxErr:      ctx.Err(),
+	})
+	c.mu.Unlock()
+	return true, ttl, nil
+}
+
+func (c *cooldownCtxSpy) snapshot() []cooldownCtxCall {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]cooldownCtxCall(nil), c.calls...)
+}
+
+func TestNotifyInsufficientBalance_ClusterCooldownUsesDedicatedContext(t *testing.T) {
+	cur := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	spy := &cooldownCtxSpy{}
+	balSvc, _, smtpSrv, users := newBalanceLowEmailTestFixture(t, spy, func() time.Time { return cur })
+	push := &settlementPushSpy{}
+	balSvc.SetPushNotifier(push)
+
+	custom := 100.0
+	u := &User{
+		ID:                         601,
+		Username:                   "frank",
+		Email:                      "frank@example.com",
+		Status:                     StatusActive,
+		Balance:                    0,
+		BalanceNotifyEnabled:       true,
+		BalanceNotifyThresholdType: thresholdTypeFixed,
+		BalanceNotifyThreshold:     &custom,
+	}
+	users.users[601] = u
+
+	balSvc.NotifyInsufficientBalance(context.Background(), u)
+	require.Eventually(t, func() bool {
+		return len(spy.snapshot()) == 2 && push.forUser(601) == 1 && smtpSrv.messageCount() == 1
+	}, 3*time.Second, 10*time.Millisecond)
+
+	calls := spy.snapshot()
+	var sawPush, sawEmail bool
+	for _, call := range calls {
+		require.NoError(t, call.ctxErr)
+		require.True(t, call.hasDeadline)
+		require.Greater(t, call.remaining, time.Duration(0))
+		require.LessOrEqual(t, call.remaining, balanceLowCooldownAcquireTimeout+100*time.Millisecond)
+		switch call.key {
+		case balanceLowPushCooldownKeyPrefix + "601":
+			sawPush = true
+			require.Equal(t, balanceLowRepeatPushInterval, call.ttl)
+		case balanceLowEmailCooldownKeyPrefix + "601":
+			sawEmail = true
+			require.Equal(t, balanceLowRepeatEmailInterval, call.ttl)
+		}
+	}
+	require.True(t, sawPush, "expected push cluster cooldown call")
+	require.True(t, sawEmail, "expected email cluster cooldown call")
 }

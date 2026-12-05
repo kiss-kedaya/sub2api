@@ -74,6 +74,7 @@ import {
 import { Line } from 'vue-chartjs'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { useSiteColorMode } from '@/composables/useSiteTheme'
 import type { MonitorCoverage, MonitorMetric, MonitorHealth } from '@/api/channelMonitorV2'
 import { formatMonitorMs, formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
 import {
@@ -98,9 +99,7 @@ const chartRef = ref<HTMLElement | null>(null)
 const zoom = ref<ZoomState>(resetZoom())
 const zoomed = computed(() => isZoomed(zoom.value))
 
-const isDark = computed(() =>
-  typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
-)
+const { isDark } = useSiteColorMode()
 
 const bucketLabel = computed(() => {
   const seconds = props.coverage?.bucket_seconds || 60
@@ -114,14 +113,16 @@ const bucketLabel = computed(() => {
 const chartData = computed(() => {
   const points = visibleTrend.value
   if (!points.length) return null
-  const labels = points.map((p) =>
-    new Intl.DateTimeFormat(locale.value || undefined, {
+  const labels = points.map((p) => {
+    const date = new Date(p.bucket_start)
+    if (Number.isNaN(date.getTime())) return '-'
+    return new Intl.DateTimeFormat(locale.value || undefined, {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(new Date(p.bucket_start))
-  )
+    }).format(date)
+  })
   const errorRates = smoothTrend(points.map((p) => (p.metrics.error_rate || 0) * 100))
   const cacheRates = smoothTrend(points.map((p) => (p.metrics.cache_rate || 0) * 100))
   const ttftP50 = smoothTrend(points.map((p) => p.metrics.ttft?.p50_ms ?? null))
@@ -180,18 +181,52 @@ const visibleTrend = computed(() => sliceByZoom(props.trend || [], zoom.value))
 
 function onChartWheel(event: WheelEvent) {
   // Plain vertical wheel zooms X (narrower time range); shift/horizontal pans.
-  event.preventDefault()
+  const isPan = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
+  if (!isPan && !event.ctrlKey && !event.metaKey && !zoomed.value && event.deltaY > 0) return
+  if (isPan && !zoomed.value) return
   const ratio = clientXRatio(event.clientX, chartRef.value)
-  zoom.value = applyWheelZoom(zoom.value, event, ratio)
+  const next = applyWheelZoom(zoom.value, event, ratio)
+  const changed =
+    Math.abs(next.span - zoom.value.span) > 1e-6 ||
+    Math.abs(next.offset - zoom.value.offset) > 1e-6
+  if (!changed) return
+  event.preventDefault()
+  zoom.value = next
 }
 
 function resetChartZoom() {
   zoom.value = resetZoom()
 }
 
-watch(() => props.trend, () => {
-  zoom.value = resetZoom()
-})
+watch(
+  [
+    () => props.coverage?.requested_start,
+    () => props.coverage?.requested_end,
+    () => props.coverage?.bucket_seconds,
+    () => props.trend?.length ?? 0,
+  ],
+  ([nextStart, nextEnd, nextBucket, nextLen], [prevStart, prevEnd, prevBucket, prevLen]) => {
+    if (nextBucket !== prevBucket) {
+      zoom.value = resetZoom()
+      return
+    }
+    if (nextLen === 0 || prevLen === 0) {
+      zoom.value = resetZoom()
+      return
+    }
+    if (nextStart && nextEnd && prevStart && prevEnd) {
+      const nextSpan = Date.parse(nextEnd) - Date.parse(nextStart)
+      const prevSpan = Date.parse(prevEnd) - Date.parse(prevStart)
+      const stepMs = Math.max(60, nextBucket || 60) * 1000
+      if (Number.isFinite(nextSpan) && Number.isFinite(prevSpan)) {
+        if (Math.abs(nextSpan - prevSpan) > stepMs) {
+          zoom.value = resetZoom()
+        }
+        return
+      }
+    }
+  },
+)
 
 function smoothTrend(values: Array<number | null>): Array<number | null> {
   if (values.length <= 2) return values

@@ -76,7 +76,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(defineProps<{
@@ -99,6 +99,8 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const motionPhase = ref<'idle' | 'ringing' | 'muting'>('idle')
 let motionTimer: number | null = null
+let motionFrame: number | null = null
+let motionSeq = 0
 
 const KNOWN_PLATFORMS = new Set([
   'anthropic',
@@ -130,18 +132,50 @@ const tooltipText = computed(() => (
     : t('channelMonitorV3.watchSubscribeTooltip')
 ))
 
-function triggerMotion(phase: 'ringing' | 'muting', durationMs: number) {
+function clearMotionHandles() {
   if (motionTimer !== null) {
     window.clearTimeout(motionTimer)
     motionTimer = null
   }
+  if (motionFrame !== null && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(motionFrame)
+    motionFrame = null
+  }
+}
+
+function triggerMotion(phase: 'ringing' | 'muting', durationMs: number) {
+  const seq = ++motionSeq
+  const wasActive = motionPhase.value !== 'idle'
+  clearMotionHandles()
+
+  const startPhase = () => {
+    if (seq !== motionSeq) return
+    motionPhase.value = phase
+    motionTimer = window.setTimeout(() => {
+      if (seq !== motionSeq) return
+      motionPhase.value = 'idle'
+      motionTimer = null
+    }, durationMs)
+  }
+
+  if (!wasActive) {
+    startPhase()
+    return
+  }
+
+  // Force a DOM + paint frame break so rapid consecutive clicks replay CSS keyframes cleanly.
   motionPhase.value = 'idle'
-  // Force a microtask/frame reset only when needed so rapid clicks replay cleanly.
-  motionPhase.value = phase
-  motionTimer = window.setTimeout(() => {
-    motionPhase.value = 'idle'
-    motionTimer = null
-  }, durationMs)
+  void nextTick(() => {
+    if (seq !== motionSeq) return
+    if (typeof window.requestAnimationFrame === 'function') {
+      motionFrame = window.requestAnimationFrame(() => {
+        motionFrame = null
+        startPhase()
+      })
+    } else {
+      startPhase()
+    }
+  })
 }
 
 watch(
@@ -162,10 +196,8 @@ function handleClick() {
 }
 
 onBeforeUnmount(() => {
-  if (motionTimer !== null) {
-    window.clearTimeout(motionTimer)
-    motionTimer = null
-  }
+  motionSeq++
+  clearMotionHandles()
 })
 </script>
 

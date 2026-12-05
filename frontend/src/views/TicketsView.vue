@@ -478,9 +478,18 @@ const canSubmitProactive = computed(() =>
 )
 
 const dateLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en-GB')
-const formatDate = (value: string) => new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
-const shortDate = (value: string) => new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit' }).format(new Date(value))
-const quotaTime = (value: string) => new Intl.DateTimeFormat(dateLocale.value, { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
+const formatDate = (value: string) => {
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+}
+const shortDate = (value: string) => {
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit' }).format(d)
+}
+const quotaTime = (value: string) => {
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(dateLocale.value, { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+}
 
 watch(revision, async () => {
   if (!detail.value) return

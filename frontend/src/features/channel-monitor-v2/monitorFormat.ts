@@ -126,7 +126,7 @@ export function monitorBarClass(
   cacheRate: number | null | undefined,
   availabilityPercent: number | null | undefined,
 ): string {
-  if (isLowCacheRate(cacheRate)) return 'bg-black'
+  if (isLowCacheRate(cacheRate)) return 'bg-black dark:ring-1 dark:ring-white/25'
   return availabilityBarClass(availabilityPercent)
 }
 

@@ -871,7 +871,8 @@ function chainLabel(chain: string): string {
 
 function formatTime(iso: string): string {
   if (!iso) return '—'
-  return new Date(iso).toLocaleString()
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
 }
 
 // Credited amounts are exact balance units (0.01 USDT × 6.7 = 0.067). A

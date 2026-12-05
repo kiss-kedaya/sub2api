@@ -199,6 +199,7 @@ const watchPendingIds = ref<Set<number>>(new Set())
 const watchSubscriptionsState = ref<'loading' | 'ready' | 'error'>('loading')
 let watchLoadSeq = 0
 const countdownSeconds = ref(0)
+let lastRefreshInterval = 60
 let controller: AbortController | null = null
 let refreshTimer: number | null = null
 let countdownTimer: number | null = null
@@ -241,7 +242,12 @@ const latestSnapshotMetrics = computed(() => {
 })
 
 function formatPercent(value: number) { return formatMonitorPercent(value, locale.value || 'zh-CN') }
-function formatTime(value?: string) { if (!value) return '-'; return new Intl.DateTimeFormat(locale.value || undefined, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value)) }
+function formatTime(value?: string) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+  return new Intl.DateTimeFormat(locale.value || undefined, { dateStyle: 'short', timeStyle: 'short' }).format(date)
+}
 function setRange(value: MonitorRange) { filter.value = { ...filter.value, range: value } }
 
 function getUserRateMultiplier(groupId?: number) {
@@ -360,6 +366,7 @@ async function reload(silent = true) {
 
 function scheduleRefresh(seconds: number) {
   const interval = Math.max(10, seconds)
+  lastRefreshInterval = interval
   if (refreshTimer) window.clearInterval(refreshTimer)
   if (countdownTimer) window.clearInterval(countdownTimer)
   countdownSeconds.value = interval
@@ -371,9 +378,24 @@ function scheduleRefresh(seconds: number) {
   }, interval * 1000)
 }
 
+function handleVisibilityChange() {
+  if (document.hidden) return
+  if (!loading.value && !refreshing.value) {
+    countdownSeconds.value = lastRefreshInterval
+    void reload(true)
+  }
+}
+
 watch(() => filter.value.range, () => void reload(false))
-onMounted(() => { void loadVendorStatus(); void loadUserGroupRates(); void loadWatchSubscriptions(); void reload(false) })
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  void loadVendorStatus()
+  void loadUserGroupRates()
+  void loadWatchSubscriptions()
+  void reload(false)
+})
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
   controller?.abort()
   if (refreshTimer) window.clearInterval(refreshTimer)
   if (countdownTimer) window.clearInterval(countdownTimer)

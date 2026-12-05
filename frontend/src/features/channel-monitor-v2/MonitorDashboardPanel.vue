@@ -80,7 +80,7 @@
     <template v-else>
       <section
         class="signal-channel-toolbar overflow-hidden rounded-lg bg-default shadow-(--app-shadow-card) ring ring-default"
-        :class="embedded ? 'relative z-10' : 'sticky top-0 z-20'"
+        :class="embedded ? 'relative z-10' : 'relative z-20 sm:sticky sm:top-0'"
       >
         <!-- First-upgrade silent backfill: show until 30d product window is covered -->
         <div
@@ -782,6 +782,11 @@ async function loadMetrics(signal?: AbortSignal, id = sequence, silent = false) 
   await loadTab(signal, id, silent)
 }
 
+function isCancelError(error: unknown): boolean {
+  const e = error as { name?: string; code?: string } | null
+  return e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED'
+}
+
 async function reload(silent = true) {
   controller?.abort()
   const request = new AbortController()
@@ -795,7 +800,7 @@ async function reload(silent = true) {
       loadMetrics(request.signal, id, silent),
     ])
   } catch (error) {
-    if ((error as { name?: string }).name !== 'CanceledError') {
+    if (!isCancelError(error)) {
       appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.loadFailed')))
     }
   } finally {
@@ -817,7 +822,7 @@ async function reloadMetricsOnly(silent = true) {
   try {
     await loadMetrics(request.signal, id, silent)
   } catch (error) {
-    if ((error as { name?: string }).name !== 'CanceledError') {
+    if (!isCancelError(error)) {
       appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.loadFailed')))
     }
   } finally {
@@ -842,8 +847,7 @@ async function loadTab(signal?: AbortSignal, id = sequence, silent = false) {
       userRows.value = []
     }
   } catch (error) {
-    const e = error as { name?: string; code?: string }
-    if (e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED') return
+    if (isCancelError(error)) return
     appStore.showError(extractApiErrorMessage(error, t('channelMonitorV2.detailLoadFailed')))
   } finally {
     if (id === sequence) tabLoading.value = false
@@ -872,7 +876,7 @@ function scheduleAutoRefresh() {
     ? 10
     : snapshot.value?.config?.refresh_interval_seconds || 300
   autoRefreshTimer = window.setInterval(() => {
-    if (!loading.value && !refreshing.value) {
+    if (!loading.value && !refreshing.value && !document.hidden) {
       void reload(true)
     }
   }, Math.max(bootstrapActive.value ? 10 : 60, seconds) * 1000)
@@ -931,12 +935,14 @@ function latencyKpiSecondary(metric: {
 }
 
 function formatTime(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
   return new Intl.DateTimeFormat(locale.value || undefined, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(new Date(value))
+  }).format(date)
 }
 
 function statusDot(health?: MonitorHealth | HealthState) {

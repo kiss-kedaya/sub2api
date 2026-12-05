@@ -634,11 +634,11 @@ describe('BillingView', () => {
     const rechargeText = wrapper.get('[data-testid="billing-recharges-section"]').text()
     expect(rechargeText).toContain('ORD-ONLINE-51005')
     expect(rechargeText).not.toContain('ORD-CRYPTO-SHADOW')
-    expect(rechargeText).toContain('USDT (ethereum)')
+    expect(rechargeText).toContain('USDT (Ethereum (ERC20))')
 
     const ledgerSection = wrapper.get('[data-testid="billing-ledger-section"]')
     expect(ledgerSection.text()).toContain('ORD-ONLINE-51005')
-    expect(ledgerSection.text()).toContain('USDT · ethereum')
+    expect(ledgerSection.text()).toContain('USDT · Ethereum (ERC20)')
     expect(ledgerSection.text()).toContain('RDM-BAL-40')
     expect(ledgerSection.text()).toContain('Admin Topup 60')
     expect(ledgerSection.text()).not.toContain('ORD-CRYPTO-SHADOW')
@@ -662,7 +662,7 @@ describe('BillingView', () => {
     expect(ledgerSection.text()).not.toContain('Admin Topup 60')
 
     await pickFilter('billing.ledger.filterCrypto')
-    expect(ledgerSection.text()).toContain('USDT · ethereum')
+    expect(ledgerSection.text()).toContain('USDT · Ethereum (ERC20)')
     expect(ledgerSection.text()).not.toContain('ORD-ONLINE-51005')
 
     await pickFilter('billing.ledger.filterRedeem')

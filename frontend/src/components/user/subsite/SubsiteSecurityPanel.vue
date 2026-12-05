@@ -623,6 +623,25 @@
           />
         </UFormField>
 
+        <div class="flex items-start justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5">
+          <div class="min-w-0 space-y-0.5">
+            <p class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.security.smtp.emailVerifyLabel') }}</p>
+            <p class="text-xs text-muted">
+              {{
+                smtpForm.smtp_mode === 'disabled'
+                  ? t('subsiteAdmin.security.smtp.emailVerifyDisabledBySmtpHint')
+                  : t('subsiteAdmin.security.smtp.emailVerifyHint')
+              }}
+            </p>
+          </div>
+          <USwitch
+            v-model="smtpForm.email_verify_enabled"
+            :aria-label="t('subsiteAdmin.security.smtp.emailVerifyLabel')"
+            :disabled="Boolean(securityConfig.admin_disabled_smtp) || smtpForm.smtp_mode === 'disabled'"
+            data-testid="security-smtp-email-verify"
+          />
+        </div>
+
         <div v-if="smtpForm.smtp_mode === 'custom'" class="space-y-4">
           <UFormField :label="t('subsiteAdmin.security.smtp.providerLabel')">
             <Select
@@ -852,7 +871,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
 import Select from '@/components/common/Select.vue'
@@ -1044,8 +1063,18 @@ const smtpForm = reactive({
   smtp_use_tls: true,
   smtp_password: '',
   cloudflare_api_token: '',
+  email_verify_enabled: false,
   test_email: '',
 })
+
+watch(
+  () => smtpForm.smtp_mode,
+  (mode) => {
+    if (mode === 'disabled') {
+      smtpForm.email_verify_enabled = false
+    }
+  },
+)
 
 const canTestSecuritySMTP = computed(() => {
   if (smtpForm.smtp_provider === 'cloudflare') {
@@ -1115,6 +1144,7 @@ function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
   smtpForm.smtp_use_tls = dto.smtp_use_tls ?? true
   smtpForm.smtp_password = ''
   smtpForm.cloudflare_api_token = ''
+  smtpForm.email_verify_enabled = Boolean(dto.email_verify_enabled) && smtpForm.smtp_mode !== 'disabled'
 }
 
 let securityLoadSeq = 0
@@ -1252,6 +1282,7 @@ async function handleSaveSecuritySMTP() {
   savingSecuritySMTP.value = true
   try {
     const isCloudflare = smtpForm.smtp_provider === 'cloudflare'
+    const emailVerifyEnabled = smtpForm.smtp_mode === 'disabled' ? false : smtpForm.email_verify_enabled
     const updated = await subsiteAdminAPI.updateSecuritySMTP(
       isCloudflare
         ? {
@@ -1260,6 +1291,7 @@ async function handleSaveSecuritySMTP() {
             smtp_cloudflare_account_id: smtpForm.smtp_cloudflare_account_id,
             smtp_from_email: smtpForm.smtp_from_email,
             smtp_from_name: smtpForm.smtp_from_name,
+            email_verify_enabled: emailVerifyEnabled,
             ...(smtpForm.cloudflare_api_token ? { smtp_password: smtpForm.cloudflare_api_token } : {}),
           }
         : {
@@ -1271,6 +1303,7 @@ async function handleSaveSecuritySMTP() {
             smtp_from_email: smtpForm.smtp_from_email,
             smtp_from_name: smtpForm.smtp_from_name,
             smtp_use_tls: smtpForm.smtp_use_tls,
+            email_verify_enabled: emailVerifyEnabled,
             ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
           },
     )

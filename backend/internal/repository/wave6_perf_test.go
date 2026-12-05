@@ -122,7 +122,7 @@ func TestWave6OpsRequestDetails_ParallelCountAndListAndInvalidSortShortCircuit(t
 	mock.ExpectQuery(`SELECT COUNT\(1\) FROM \(SELECT 1 FROM combined LIMIT \$3\) _c`).
 		WithArgs(start, end, 10001).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-	mock.ExpectQuery(`(?s)FROM combined.*ORDER BY created_at DESC\s+LIMIT \$3 OFFSET \$4`).
+	mock.ExpectQuery(`(?s)FROM combined.*ORDER BY created_at DESC, request_id DESC, error_id DESC NULLS LAST\s+LIMIT \$3 OFFSET \$4`).
 		WithArgs(start, end, 10, 0).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"kind", "created_at", "request_id", "platform", "model", "duration_ms", "first_token_ms",

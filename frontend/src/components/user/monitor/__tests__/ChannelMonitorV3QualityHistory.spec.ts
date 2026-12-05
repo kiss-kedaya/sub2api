@@ -92,10 +92,10 @@ describe('ChannelMonitorV3QualityHistory', () => {
     expect(wrapper.find('[data-testid="channel-quality-history"]').exists()).toBe(false)
   })
 
-  it('left-aligns completed checks from oldest to newest and marks degraded ones', async () => {
+  it('left-aligns completed checks from newest to oldest and marks degraded ones', async () => {
     mockedEvents.mockResolvedValue([
-      { ...event(2, 'degraded'), created_at: '2026-11-17T12:00:00Z' },
       { ...event(1, 'success'), created_at: '2026-11-17T11:55:00Z' },
+      { ...event(2, 'degraded'), created_at: '2026-11-17T12:00:00Z' },
     ])
     const wrapper = mountHistory()
     await flushPromises()
@@ -103,9 +103,28 @@ describe('ChannelMonitorV3QualityHistory', () => {
     expect(wrapper.get('.quality-history-strip').classes()).toContain('justify-start')
     const chips = wrapper.findAll('.quality-history-chip')
     expect(chips).toHaveLength(2)
-    expect(chips.map(chip => chip.attributes('data-testid'))).toEqual(['quality-history-chip-1', 'quality-history-chip-2'])
-    expect(chips[0].classes()).toContain('is-pass')
-    expect(chips[1].classes()).toContain('is-degraded')
+    expect(chips.map(chip => chip.attributes('data-testid'))).toEqual(['quality-history-chip-2', 'quality-history-chip-1'])
+    expect(chips[0].classes()).toContain('is-degraded')
+    expect(chips[1].classes()).toContain('is-pass')
+  })
+
+  it('sorts invalid timestamps after valid checks and renders MM-DD HH:mm across multiple days', async () => {
+    mockedEvents.mockResolvedValue([
+      { ...event(10, 'success'), created_at: 'not-a-date' },
+      { ...event(11, 'success'), created_at: '2026-11-15T12:00:00Z' },
+      { ...event(12, 'degraded'), created_at: '2026-11-17T12:05:00Z' },
+    ])
+    const wrapper = mountHistory()
+    await flushPromises()
+    const chips = wrapper.findAll('.quality-history-chip')
+    expect(chips.map(chip => chip.attributes('data-testid'))).toEqual([
+      'quality-history-chip-12',
+      'quality-history-chip-11',
+      'quality-history-chip-10',
+    ])
+    expect(chips[0].find('.quality-history-chip__time').text()).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
+    expect(chips[1].find('.quality-history-chip__time').text()).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
+    expect(chips[2].find('.quality-history-chip__time').text()).toBe('--:--')
   })
 
   it('shows the empty state when no completed checks exist', async () => {
@@ -188,6 +207,26 @@ describe('ChannelMonitorV3QualityHistory', () => {
       resolveRefresh([])
       await flushPromises()
       expect(wrapper.text()).toContain('monitorCommon.qualityHistoryEmpty')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves existing chips when a 60s silent background poll fails', async () => {
+    vi.useFakeTimers()
+    mockedEvents
+      .mockResolvedValueOnce([event(1, 'success'), event(2, 'degraded')])
+      .mockRejectedValueOnce(new Error('network blip'))
+    const wrapper = mountHistory()
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.quality-history-chip')).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(60000)
+      await flushPromises()
+      expect(mockedEvents).toHaveBeenCalledTimes(2)
+      expect(wrapper.findAll('.quality-history-chip')).toHaveLength(2)
+      expect(wrapper.text()).not.toContain('monitorCommon.qualityHistoryFailed')
     } finally {
       wrapper.unmount()
       vi.useRealTimers()

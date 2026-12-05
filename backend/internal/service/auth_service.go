@@ -380,20 +380,27 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		invitationRedeemCode = redeemCode
 	}
 
-	// 检查是否需要邮件验证
-	if s.settingService != nil && s.settingService.IsEmailVerifyEnabled(ctx) {
-		// 如果邮件验证已开启但邮件服务未配置，拒绝注册
-		// 这是一个配置错误，不应该允许绕过验证
-		if s.emailService == nil {
-			logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verification enabled but email service not configured, rejecting registration")
+	// 检查是否需要邮件验证（读取分站策略失败时 fail-closed 拒绝注册，避免绕过验证）
+	if s.settingService != nil {
+		emailVerifyRequired, verifyCheckErr := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+		if verifyCheckErr != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy, rejecting registration: %v", verifyCheckErr)
 			return "", nil, ErrServiceUnavailable
 		}
-		if verifyCode == "" {
-			return "", nil, ErrEmailVerifyRequired
-		}
-		// 验证邮箱验证码
-		if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
-			return "", nil, fmt.Errorf("verify code: %w", err)
+		if emailVerifyRequired {
+			// 如果邮件验证已开启但邮件服务未配置，拒绝注册
+			// 这是一个配置错误，不应该允许绕过验证
+			if s.emailService == nil {
+				logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verification enabled but email service not configured, rejecting registration")
+				return "", nil, ErrServiceUnavailable
+			}
+			if verifyCode == "" {
+				return "", nil, ErrEmailVerifyRequired
+			}
+			// 验证邮箱验证码
+			if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
+				return "", nil, fmt.Errorf("verify code: %w", err)
+			}
 		}
 	}
 
@@ -605,9 +612,16 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 // 当邮箱验证开启且已提交验证码时，说明验证码发送阶段已完成验证码校验，
 // 此处跳过二次校验，避免一次性 token 在注册提交时重复使用导致误报失败。
 func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof CaptchaProof, remoteIP, verifyCode string) error {
-	if s.IsEmailVerifyEnabled(ctx) && strings.TrimSpace(verifyCode) != "" {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verify flow detected, skip duplicate captcha check on register")
-		return nil
+	if strings.TrimSpace(verifyCode) != "" && s.settingService != nil {
+		enabled, err := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+		if err != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy for register captcha: %v", err)
+			return ErrServiceUnavailable
+		}
+		if enabled {
+			logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verify flow detected, skip duplicate captcha check on register")
+			return nil
+		}
 	}
 	return s.VerifyCaptcha(ctx, proof, remoteIP)
 }
@@ -1831,13 +1845,8 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldTokenString string) (
 }
 
 // IsPasswordResetEnabled 检查是否启用密码重置功能
-// 要求：必须同时开启邮件验证且 SMTP 配置正确
 func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 	if s.settingService == nil {
-		return false
-	}
-	// Must have email verification enabled and SMTP configured
-	if !s.settingService.IsEmailVerifyEnabled(ctx) {
 		return false
 	}
 	return s.settingService.IsPasswordResetEnabled(ctx)

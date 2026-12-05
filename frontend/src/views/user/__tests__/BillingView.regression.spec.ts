@@ -245,7 +245,7 @@ describe('BillingView regressions', () => {
 
     const { wrapper } = await mountBilling()
     const ledgerText = wrapper.get('[data-testid="billing-ledger-section"]').text()
-    expect(ledgerText).toContain('USDT · ethereum')
+    expect(ledgerText).toContain('USDT · Ethereum (ERC20)')
     expect(ledgerText).not.toContain('cryp****')
   })
 

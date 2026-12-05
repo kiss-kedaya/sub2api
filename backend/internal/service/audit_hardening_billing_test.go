@@ -627,7 +627,7 @@ func TestBalanceNotify_AuditHardening_905(t *testing.T) {
 		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 		require.Equal(t, int64(1), users.calls.Load())
 
-		// Advance past 1-minute cooldown (2m), still inside 5m negative cache: 0 DB reads!
+		// Email cooldown was released on 0 recipients; inside the 5m negative cache, repeat checks do 0 DB reads!
 		mu.Lock()
 		*now = now.Add(2 * time.Minute)
 		mu.Unlock()

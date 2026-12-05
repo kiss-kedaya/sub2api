@@ -45,7 +45,7 @@ func TestBalanceLowEmailsDoNotPersistSettingsDeliveryReceipts(t *testing.T) {
 	balSvc.CheckBalanceAfterDeductionWithKey(ctx, user, 12, 4, "42:req-1")
 	require.Eventually(t, func() bool { return smtpServer.messageCount() == 1 }, 3*time.Second, 10*time.Millisecond)
 
-	now = now.Add(time.Minute)
+	now = now.Add(balanceLowRepeatEmailInterval)
 	balSvc.CheckBalanceAfterDeductionWithKey(ctx, user, 8, 2, "42:req-2")
 	require.Eventually(t, func() bool { return smtpServer.messageCount() == 2 }, 3*time.Second, 10*time.Millisecond)
 
@@ -53,7 +53,7 @@ func TestBalanceLowEmailsDoNotPersistSettingsDeliveryReceipts(t *testing.T) {
 	defer repo.mu.RUnlock()
 	for k := range repo.values {
 		require.False(t, strings.HasPrefix(k, notificationEmailDeliveryKeyPrefix),
-			"1-minute balance-low reminders must not bloat settings with delivery receipt key %q", k)
+			"15-minute balance-low reminders must not bloat settings with delivery receipt key %q", k)
 	}
 }
 

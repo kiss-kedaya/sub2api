@@ -349,7 +349,7 @@ func (r *upstreamChannelRepository) ListUpstreamAnnouncements(ctx context.Contex
 		FROM upstream_channel_announcements a
 		LEFT JOIN upstream_channels c ON c.id = a.channel_id
 		WHERE ($1 = 0 OR a.channel_id = $1)
-		ORDER BY COALESCE(a.published_at, a.first_seen_at) DESC
+		ORDER BY COALESCE(a.published_at, a.first_seen_at) DESC, a.id DESC
 		LIMIT $2 OFFSET $3`, channelID, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return nil, 0, err
