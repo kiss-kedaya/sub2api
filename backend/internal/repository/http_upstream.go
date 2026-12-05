@@ -172,6 +172,9 @@ type httpUpstreamService struct {
 	openAIHTTP2Fallbacks sync.Map
 	// attemptObserver 观察每次上游 HTTP 尝试的结果（账号错误率断路器），启动时挂一次，可为空。
 	attemptObserver atomic.Pointer[upstreamAttemptObserverBox]
+	// reqGzipOnce 延迟编译白名单主机配置，未配置时零额外锁竞争。
+	reqGzipOnce sync.Once
+	reqGzip     *upstreamRequestGzipState
 }
 
 type upstreamAttemptObserverBox struct {
@@ -315,7 +318,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 
 	// 执行请求
 	client := s.httpClientForUpstreamRequest(entry.client, req)
-	finalReq, resp, releaseWrappedPayload, err := executeUpstreamRequestWithIdleConnRetry(client, req)
+	finalReq, resp, releaseWrappedPayload, err := s.executeRequestWithOptionalGzip(client, req)
 	captureUpstreamHeadersForOps(finalReq, resp)
 	s.observeUpstreamAttempt(finalReq, accountID, resp, err)
 	releaseWrappedPayload()
@@ -393,7 +396,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	}
 
 	client := s.httpClientForUpstreamRequest(entry.client, req)
-	finalReq, resp, releaseWrappedPayload, err := executeUpstreamRequestWithIdleConnRetry(client, req)
+	finalReq, resp, releaseWrappedPayload, err := s.executeRequestWithOptionalGzip(client, req)
 	captureUpstreamHeadersForOps(finalReq, resp)
 	s.observeUpstreamAttempt(finalReq, accountID, resp, err)
 	releaseWrappedPayload()
