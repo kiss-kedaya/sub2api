@@ -44,6 +44,12 @@ type upstreamResponseModelObserver struct {
 }
 
 func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
+	if o == nil || model == "" {
+		return
+	}
+	if !terminal && o.terminal == "" && o.first != "" && model == o.first {
+		return
+	}
 	model = normalizeObservedUpstreamResponseModel(model)
 	if model == "" {
 		return
@@ -63,8 +69,8 @@ func (o *upstreamResponseModelObserver) Observe(model string, terminal bool) {
 
 func normalizeObservedUpstreamResponseModel(model string) string {
 	model = strings.TrimSpace(model)
-	if model == "" {
-		return ""
+	if model == "" || len(model) <= upstreamResponseModelMaxLength {
+		return model
 	}
 	runes := []rune(model)
 	if len(runes) > upstreamResponseModelMaxLength {
@@ -73,9 +79,36 @@ func normalizeObservedUpstreamResponseModel(model string) string {
 	return model
 }
 
+// openAIEventMayDeclareResponseModel reports whether an OpenAI SSE event type
+// can carry a response.model / model declaration. High-frequency Responses API
+// delta/item/part events never carry a Response envelope and skip gjson scans.
+func openAIEventMayDeclareResponseModel(eventType string) bool {
+	if eventType == "" {
+		return true
+	}
+	if strings.HasPrefix(eventType, "response.") {
+		switch eventType {
+		case "response.created", "response.in_progress", "response.queued",
+			"response.completed", "response.done", "response.failed",
+			"response.incomplete", "response.cancelled", "response.canceled":
+			return true
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType string) {
+	if o == nil {
+		return
+	}
+	trimmedEventType := strings.TrimSpace(eventType)
+	if !openAIEventMayDeclareResponseModel(trimmedEventType) {
+		return
+	}
 	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
-	terminal := isUpstreamResponseModelTerminalEvent(eventType)
+	terminal := isUpstreamResponseModelTerminalEvent(trimmedEventType)
 	o.Observe(model, terminal)
 	// Every payload that declares a service tier also declares a model, so
 	// model-free delta frames skip the extra lookups entirely.
@@ -85,7 +118,7 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 	// Non-terminal Responses API events echo the requested tier rather than the
 	// tier actually used. Only terminal events and untyped payloads (chat
 	// completions chunks, non-streaming bodies) report the processing tier.
-	if !terminal && strings.TrimSpace(eventType) != "" {
+	if !terminal && trimmedEventType != "" {
 		return
 	}
 	tier := normalizeObservedOpenAIServiceTier(firstValidTrimmedGJSONString(payload, "response.service_tier", "service_tier"))
@@ -93,7 +126,7 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 }
 
 func (o *upstreamResponseModelObserver) ObserveOpenAIFrame(frame openAISSEDataFrame) {
-	if !frame.validJSON {
+	if o == nil || !frame.validJSON || !openAIEventMayDeclareResponseModel(frame.eventType) {
 		return
 	}
 	model := firstTrimmedGJSONResultString(frame.root, "response.model", "model")
@@ -158,9 +191,11 @@ func normalizeUsageTraceID(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	runes := []rune(trimmed)
-	if len(runes) > upstreamResponseMessageIDMaxLength {
-		trimmed = string(runes[:upstreamResponseMessageIDMaxLength])
+	if len(trimmed) > upstreamResponseMessageIDMaxLength {
+		runes := []rune(trimmed)
+		if len(runes) > upstreamResponseMessageIDMaxLength {
+			trimmed = string(runes[:upstreamResponseMessageIDMaxLength])
+		}
 	}
 	return strings.Clone(trimmed)
 }

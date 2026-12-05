@@ -60,21 +60,26 @@ func (t *openAIRawStreamTerminalState) ObserveRoot(root gjson.Result, payload st
 		return
 	}
 	t.sawDataLine = true
+	if t.sawUsage && t.sawFinishReason {
+		return
+	}
+	checkUsage := !t.sawUsage && rawStreamUsageMayBeObject(payload)
+	checkFinish := !t.sawFinishReason && rawStreamFinishReasonMayBeNonNull(payload)
+	if !checkUsage && !checkFinish {
+		return
+	}
 	lookup := func(path string) gjson.Result {
 		if root.IsObject() {
 			return root.Get(path)
 		}
 		return gjson.Get(payload, path)
 	}
-	if !t.sawUsage && jsonMayContainText(payload, "usage") {
+	if checkUsage {
 		if usage := lookup("usage"); usage.Exists() && usage.IsObject() {
 			t.sawUsage = true
 		}
 	}
-	if t.sawFinishReason {
-		return
-	}
-	if !jsonMayContainText(payload, "finish_reason") {
+	if !checkFinish {
 		return
 	}
 	choices := lookup("choices")
@@ -91,6 +96,77 @@ func (t *openAIRawStreamTerminalState) ObserveRoot(root gjson.Result, payload st
 		if strings.TrimSpace(choices.Get("finish_reason").String()) != "" {
 			t.sawFinishReason = true
 		}
+	}
+}
+
+// rawStreamUsageMayBeObject is a one-sided byte pre-filter that skips gjson
+// lookups on Chat Completions delta chunks carrying `"usage":null`. Escaped
+// keys (`\u`) or comments conservatively return true.
+func rawStreamUsageMayBeObject(payload string) bool {
+	if !jsonMayContainText(payload, "usage") {
+		return false
+	}
+	if strings.Contains(payload, `\u`) {
+		return true
+	}
+	const key = `"usage"`
+	for pos := 0; pos < len(payload); {
+		idx := strings.Index(payload[pos:], key)
+		if idx < 0 {
+			return false
+		}
+		i := jsonSkipSpace(payload, pos+idx+len(key))
+		if i < len(payload) && payload[i] == ':' {
+			i = jsonSkipSpace(payload, i+1)
+			if i < len(payload) && (payload[i] == '{' || payload[i] == '/') {
+				return true
+			}
+		}
+		pos += idx + len(key)
+	}
+	return false
+}
+
+// rawStreamFinishReasonMayBeNonNull is a one-sided byte pre-filter that skips
+// gjson lookups on Chat Completions delta chunks where every `"finish_reason"`
+// member has literal value `null`. Escaped keys (`\u`) conservatively return true.
+func rawStreamFinishReasonMayBeNonNull(payload string) bool {
+	if !jsonMayContainText(payload, "finish_reason") {
+		return false
+	}
+	if strings.Contains(payload, `\u`) {
+		return true
+	}
+	const key = `"finish_reason"`
+	for pos := 0; pos < len(payload); {
+		idx := strings.Index(payload[pos:], key)
+		if idx < 0 {
+			return false
+		}
+		i := jsonSkipSpace(payload, pos+idx+len(key))
+		if i < len(payload) && payload[i] == ':' {
+			i = jsonSkipSpace(payload, i+1)
+			if !isJSONNullTokenAt(payload, i) {
+				return true
+			}
+		}
+		pos += idx + len(key)
+	}
+	return false
+}
+
+func isJSONNullTokenAt(s string, i int) bool {
+	if i+4 > len(s) || s[i:i+4] != "null" {
+		return false
+	}
+	if i+4 == len(s) {
+		return true
+	}
+	switch s[i+4] {
+	case ',', '}', ']', ' ', '\t', '\r', '\n':
+		return true
+	default:
+		return false
 	}
 }
 

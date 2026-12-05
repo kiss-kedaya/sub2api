@@ -198,7 +198,16 @@ func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) 
 
 	sessionID := explicitOpenAIRequestSessionID(c, body)
 	if sessionID == "" && len(body) > 0 {
-		sessionID = deriveOpenAIContentSessionSeed(body)
+		prefix := ""
+		if isGrokRequestContext(c, body) {
+			prefix = grokStickyAffinityPrefixCtx(c, body)
+		}
+		currentHash, legacyHash := deriveOpenAIContentSessionHashes(body, prefix)
+		if currentHash == "" {
+			return ""
+		}
+		attachOpenAILegacySessionHashToGin(c, legacyHash)
+		return currentHash
 	}
 	if sessionID == "" {
 		return ""
@@ -211,6 +220,17 @@ func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) 
 	currentHash, legacyHash := deriveOpenAISessionHashes(sessionID)
 	attachOpenAILegacySessionHashToGin(c, legacyHash)
 	return currentHash
+}
+
+func grokStickyAffinityPrefixCtx(c *gin.Context, body []byte) string {
+	model := ""
+	if len(body) > 0 {
+		model = strings.ToLower(strings.TrimSpace(RequestBodyTop(c, body).Get("model").String()))
+	}
+	if model == "" {
+		return "grok-affinity:v1:"
+	}
+	return "grok-affinity:v1:" + model + ":"
 }
 
 // grokStickyAffinitySeedCtx scopes sticky routing by model without changing the

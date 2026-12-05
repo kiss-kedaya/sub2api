@@ -2,8 +2,15 @@ package service
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"hash"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/tidwall/gjson"
 )
 
@@ -297,6 +304,558 @@ func appendSessionSeedPrefixedRawString(dst []byte, prefix, raw string) []byte {
 	return dst
 }
 
+const (
+	sessionSeedStreamBufSize       = 4 << 10
+	sessionSeedStreamMaxWSOverflow = 4 << 10
+	sessionSeedHexDigits           = "0123456789abcdef"
+)
+
+type sessionSeedStreamHasher struct {
+	h64        xxhash.Digest
+	h256       hash.Hash
+	prefix     string
+	started    bool
+	buf        [sessionSeedStreamBufSize]byte
+	bufLen     int
+	wsBuf      [64]byte
+	wsLen      int
+	wsOverflow []byte
+}
+
+// bodytop-ok: pooled streaming session-seed hashers + 4 KiB chunk buffer; never retains request body byte slices.
+var sessionSeedHasherPool = sync.Pool{
+	New: func() any {
+		return &sessionSeedStreamHasher{
+			h256: sha256.New(),
+		}
+	},
+}
+
+func getSessionSeedHasher(prefix string) *sessionSeedStreamHasher {
+	var h *sessionSeedStreamHasher
+	if v, ok := sessionSeedHasherPool.Get().(*sessionSeedStreamHasher); ok && v != nil {
+		h = v
+	} else {
+		h = &sessionSeedStreamHasher{h256: sha256.New()}
+	}
+	h.prefix = prefix
+	h.started = false
+	h.bufLen = 0
+	h.wsLen = 0
+	h.wsOverflow = h.wsOverflow[:0]
+	return h
+}
+
+func putSessionSeedHasher(h *sessionSeedStreamHasher) {
+	if h == nil {
+		return
+	}
+	h.prefix = ""
+	h.started = false
+	h.bufLen = 0
+	h.wsLen = 0
+	if cap(h.wsOverflow) > sessionSeedStreamMaxWSOverflow {
+		h.wsOverflow = nil
+	} else {
+		h.wsOverflow = h.wsOverflow[:0]
+	}
+	sessionSeedHasherPool.Put(h)
+}
+
+func (h *sessionSeedStreamHasher) ensureStarted() {
+	if h.started {
+		return
+	}
+	h.started = true
+	h.h64.Reset()
+	h.h256.Reset()
+	if h.prefix != "" {
+		h.writeRawString(h.prefix)
+	}
+	h.writeRawString(contentSessionSeedPrefix)
+}
+
+func (h *sessionSeedStreamHasher) flushBuf() {
+	if h.bufLen == 0 {
+		return
+	}
+	chunk := h.buf[:h.bufLen]
+	_, _ = h.h64.Write(chunk)
+	_, _ = h.h256.Write(chunk)
+	h.bufLen = 0
+}
+
+func (h *sessionSeedStreamHasher) writeRawBytes(p []byte) {
+	for len(p) > 0 {
+		if h.bufLen == 0 && len(p) >= len(h.buf) {
+			_, _ = h.h64.Write(p)
+			_, _ = h.h256.Write(p)
+			return
+		}
+		n := copy(h.buf[h.bufLen:], p)
+		h.bufLen += n
+		p = p[n:]
+		if h.bufLen == len(h.buf) {
+			h.flushBuf()
+		}
+	}
+}
+
+func (h *sessionSeedStreamHasher) writeRawString(s string) {
+	for len(s) > 0 {
+		n := copy(h.buf[h.bufLen:], s)
+		h.bufLen += n
+		s = s[n:]
+		if h.bufLen == len(h.buf) {
+			h.flushBuf()
+		}
+	}
+}
+
+func (h *sessionSeedStreamHasher) flushPendingWS() {
+	if h.wsLen > 0 {
+		h.writeRawBytes(h.wsBuf[:h.wsLen])
+		h.wsLen = 0
+	}
+	if len(h.wsOverflow) > 0 {
+		h.writeRawBytes(h.wsOverflow)
+		h.wsOverflow = h.wsOverflow[:0]
+	}
+}
+
+func (h *sessionSeedStreamHasher) appendPendingWSBytes(p []byte) {
+	if len(h.wsOverflow) == 0 && h.wsLen+len(p) <= len(h.wsBuf) {
+		h.wsLen += copy(h.wsBuf[h.wsLen:], p)
+		return
+	}
+	if h.wsLen > 0 {
+		h.wsOverflow = append(h.wsOverflow, h.wsBuf[:h.wsLen]...)
+		h.wsLen = 0
+	}
+	h.wsOverflow = append(h.wsOverflow, p...)
+}
+
+func trimRightUnicodeSpaceIndex(p []byte) int {
+	end := len(p)
+	for end > 0 {
+		b := p[end-1]
+		if b < utf8.RuneSelf {
+			switch b {
+			case ' ', '\t', '\n', '\v', '\f', '\r':
+				end--
+				continue
+			default:
+				return end
+			}
+		}
+		r, size := utf8.DecodeLastRune(p[:end])
+		if r == utf8.RuneError && size == 1 {
+			return end
+		}
+		if !unicode.IsSpace(r) {
+			return end
+		}
+		end -= size
+	}
+	return end
+}
+
+// writePayload streams seed bytes while holding trailing Unicode whitespace so
+// Finish() produces the exact xxhash64 + sha256 digests of strings.TrimSpace(seed).
+func (h *sessionSeedStreamHasher) writePayloadBytes(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	h.ensureStarted()
+	last := p[len(p)-1]
+	if last < utf8.RuneSelf && last > ' ' {
+		h.flushPendingWS()
+		h.writeRawBytes(p)
+		return
+	}
+	split := trimRightUnicodeSpaceIndex(p)
+	if split > 0 {
+		h.flushPendingWS()
+		h.writeRawBytes(p[:split])
+	}
+	if split < len(p) {
+		h.appendPendingWSBytes(p[split:])
+	}
+}
+
+func (h *sessionSeedStreamHasher) writePayloadString(s string) {
+	if len(s) == 0 {
+		return
+	}
+	h.ensureStarted()
+	last := s[len(s)-1]
+	if last < utf8.RuneSelf && last > ' ' {
+		h.flushPendingWS()
+		h.writeRawString(s)
+		return
+	}
+	h.writePayloadBytes([]byte(s))
+}
+
+func (h *sessionSeedStreamHasher) writePrefixedRawString(prefix, raw string, scratch *canonScratch) {
+	if raw == "" || raw == "null" || raw == `""` {
+		return
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		inner := raw[1 : len(raw)-1]
+		if strings.IndexByte(inner, '\\') < 0 {
+			if len(inner) > 0 {
+				h.writePayloadString(prefix)
+				h.writePayloadString(inner)
+			}
+			return
+		}
+	}
+	decoded := appendGJSONRawAsString(scratch.outBuf[:0], raw)
+	scratch.outBuf = decoded
+	if len(decoded) == 0 {
+		return
+	}
+	h.writePayloadString(prefix)
+	h.writePayloadBytes(decoded)
+	scratch.outBuf = scratch.outBuf[:0]
+}
+
+func (h *sessionSeedStreamHasher) writeCompatField(label, raw string, scratch *canonScratch) {
+	h.writePayloadString(label)
+	if raw == "" {
+		return
+	}
+	out := appendCompatSeedJSON(scratch.outBuf[:0], raw, scratch)
+	scratch.outBuf = out
+	h.writePayloadBytes(out)
+	scratch.outBuf = scratch.outBuf[:0]
+}
+
+func (h *sessionSeedStreamHasher) finish() (currentHash string, legacyHash string) {
+	if !h.started {
+		return "", ""
+	}
+	// Discard pending trailing whitespace to match strings.TrimSpace(seed).
+	h.wsLen = 0
+	h.wsOverflow = h.wsOverflow[:0]
+	h.flushBuf()
+
+	v := h.h64.Sum64()
+	var hex64 [16]byte
+	for i := 15; i >= 0; i-- {
+		hex64[i] = sessionSeedHexDigits[v&0xf]
+		v >>= 4
+	}
+	var sum256 [sha256.Size]byte
+	h.h256.Sum(sum256[:0])
+	return string(hex64[:]), hex.EncodeToString(sum256[:])
+}
+
+// deriveOpenAIContentSessionHashes computes the exact xxhash64 + sha256 session
+// hashes of prefix + strings.TrimSpace(deriveOpenAIContentSessionSeed(body)) by
+// streaming each canonicalized field through a pooled 4 KiB buffer, avoiding
+// both cross-field buffer concatenation and giant heap string allocations.
+func deriveOpenAIContentSessionHashes(body []byte, prefix string) (currentHash string, legacyHash string) {
+	if len(body) == 0 {
+		return "", ""
+	}
+	root, ok := findOpenAISessionRoot(body)
+	if !ok {
+		return "", ""
+	}
+
+	spans, seen, fastOK := scanOpenAIRootSessionFields(root)
+	if !fastOK {
+		seed := deriveOpenAIContentSessionSeed(body)
+		if seed == "" {
+			return "", ""
+		}
+		if prefix != "" {
+			seed = prefix + strings.TrimSpace(seed)
+		}
+		return deriveOpenAISessionHashes(seed)
+	}
+
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	h := getSessionSeedHasher(prefix)
+	defer putSessionSeedHasher(h)
+
+	rootStr := jsonView(root)
+
+	if seen&(1<<sessionSeedModelField) != 0 {
+		sp := spans[sessionSeedModelField]
+		h.writePrefixedRawString("model=", rootStr[sp.start:sp.end], scratch)
+	}
+
+	if seen&(1<<sessionSeedToolsField) != 0 {
+		sp := spans[sessionSeedToolsField]
+		toolsRaw := rootStr[sp.start:sp.end]
+		if len(toolsRaw) > 0 && toolsRaw[0] == '[' && toolsRaw != "[]" {
+			h.writeCompatField("|tools=", toolsRaw, scratch)
+		}
+	}
+
+	if seen&(1<<sessionSeedFunctionsField) != 0 {
+		sp := spans[sessionSeedFunctionsField]
+		funcsRaw := rootStr[sp.start:sp.end]
+		if len(funcsRaw) > 0 && funcsRaw[0] == '[' && funcsRaw != "[]" {
+			h.writeCompatField("|functions=", funcsRaw, scratch)
+		}
+	}
+
+	if seen&(1<<sessionSeedInstructionsField) != 0 {
+		sp := spans[sessionSeedInstructionsField]
+		h.writePrefixedRawString("|instructions=", rootStr[sp.start:sp.end], scratch)
+	}
+
+	hasMsgsArray := false
+	if seen&(1<<sessionSeedMessagesField) != 0 {
+		sp := spans[sessionSeedMessagesField]
+		if sp.end > sp.start && root[sp.start] == '[' {
+			hasMsgsArray = true
+			if !streamSessionSeedMessagesFast(h, root, rootStr, sp.start, sp.end, scratch) {
+				// Malformed inner array element: fall back cleanly to exact seed derivation.
+				seed := deriveOpenAIContentSessionSeed(body)
+				if seed == "" {
+					return "", ""
+				}
+				if prefix != "" {
+					seed = prefix + strings.TrimSpace(seed)
+				}
+				return deriveOpenAISessionHashes(seed)
+			}
+		}
+	}
+	if !hasMsgsArray && seen&(1<<sessionSeedInputField) != 0 {
+		sp := spans[sessionSeedInputField]
+		if sp.end > sp.start {
+			switch root[sp.start] {
+			case '"':
+				raw := rootStr[sp.start:sp.end]
+				h.writePayloadString("|input=")
+				if len(raw) >= 2 && raw[len(raw)-1] == '"' && strings.IndexByte(raw[1:len(raw)-1], '\\') < 0 {
+					h.writePayloadString(raw[1 : len(raw)-1])
+				} else {
+					decoded := appendGJSONRawAsString(scratch.outBuf[:0], raw)
+					scratch.outBuf = decoded
+					h.writePayloadBytes(decoded)
+					scratch.outBuf = scratch.outBuf[:0]
+				}
+			case '[':
+				if !streamSessionSeedInputFast(h, root, rootStr, sp.start, sp.end, scratch) {
+					seed := deriveOpenAIContentSessionSeed(body)
+					if seed == "" {
+						return "", ""
+					}
+					if prefix != "" {
+						seed = prefix + strings.TrimSpace(seed)
+					}
+					return deriveOpenAISessionHashes(seed)
+				}
+			}
+		}
+	}
+
+	return h.finish()
+}
+
+func streamSessionSeedMessagesFast(h *sessionSeedStreamHasher, root []byte, rootStr string, arrStart, arrEnd int, scratch *canonScratch) bool {
+	systemPrefixOpen := true
+	firstUserCaptured := false
+
+	return jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
+		if root[elemStart] != '{' {
+			systemPrefixOpen = false
+			return !firstUserCaptured
+		}
+		var roleRaw, contentRaw string
+		var hasRole, hasContent bool
+		mOK := jsonForEachMemberSpan(root, elemStart, elemEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "role":
+				if !hasRole {
+					roleRaw = rootStr[valStart:valEnd]
+					hasRole = true
+					if hasContent {
+						return false
+					}
+					if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
+						switch roleRaw[1 : len(roleRaw)-1] {
+						case "system", "developer":
+							if !systemPrefixOpen {
+								return false
+							}
+						case "user":
+							if firstUserCaptured {
+								return false
+							}
+						default:
+							return false
+						}
+					}
+				}
+			case "content":
+				if !hasContent {
+					contentRaw = rootStr[valStart:valEnd]
+					hasContent = true
+					if hasRole {
+						return false
+					}
+				}
+			}
+			return true
+		})
+		if !mOK {
+			msg := gjson.Parse(rootStr[elemStart:elemEnd])
+			out, nextSys, nextUser := appendSessionSeedMessageGJSON(scratch.outBuf[:0], msg, systemPrefixOpen, firstUserCaptured, scratch)
+			scratch.outBuf = out
+			h.writePayloadBytes(out)
+			scratch.outBuf = scratch.outBuf[:0]
+			systemPrefixOpen, firstUserCaptured = nextSys, nextUser
+			return systemPrefixOpen || !firstUserCaptured
+		}
+
+		role := ""
+		if hasRole {
+			role = jsonAnyRawStringValue(roleRaw)
+		}
+		switch role {
+		case "system", "developer":
+			if systemPrefixOpen {
+				if hasContent {
+					h.writeCompatField("|system=", contentRaw, scratch)
+				} else {
+					h.writePayloadString("|system=")
+				}
+			}
+		case "user":
+			systemPrefixOpen = false
+			if !firstUserCaptured {
+				if hasContent {
+					h.writeCompatField("|first_user=", contentRaw, scratch)
+				} else {
+					h.writePayloadString("|first_user=")
+				}
+				firstUserCaptured = true
+			}
+		default:
+			systemPrefixOpen = false
+		}
+		return systemPrefixOpen || !firstUserCaptured
+	})
+}
+
+func streamSessionSeedInputFast(h *sessionSeedStreamHasher, root []byte, rootStr string, arrStart, arrEnd int, scratch *canonScratch) bool {
+	firstUserCaptured := false
+
+	return jsonForEachElementSpan(root, arrStart, arrEnd, func(elemStart, elemEnd int) bool {
+		if root[elemStart] != '{' {
+			return true
+		}
+		var roleRaw, contentRaw, typeRaw, textRaw string
+		var hasRole, hasContent, hasType, hasText bool
+		mOK := jsonForEachMemberSpan(root, elemStart, elemEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "role":
+				if !hasRole {
+					roleRaw = rootStr[valStart:valEnd]
+					hasRole = true
+					if firstUserCaptured {
+						if hasContent {
+							return false
+						}
+						if len(roleRaw) >= 2 && roleRaw[0] == '"' && roleRaw[len(roleRaw)-1] == '"' && strings.IndexByte(roleRaw[1:len(roleRaw)-1], '\\') < 0 {
+							r := roleRaw[1 : len(roleRaw)-1]
+							if r != "system" && r != "developer" {
+								return false
+							}
+						}
+					} else if hasContent && hasType && hasText {
+						return false
+					}
+				}
+			case "content":
+				if !hasContent {
+					contentRaw = rootStr[valStart:valEnd]
+					hasContent = true
+					if firstUserCaptured && hasRole {
+						return false
+					}
+					if !firstUserCaptured && hasRole && hasType && hasText {
+						return false
+					}
+				}
+			case "type":
+				if !firstUserCaptured && !hasType {
+					typeRaw = rootStr[valStart:valEnd]
+					hasType = true
+					if hasRole && hasContent && hasText {
+						return false
+					}
+				}
+			case "text":
+				if !firstUserCaptured && !hasText {
+					textRaw = rootStr[valStart:valEnd]
+					hasText = true
+					if hasRole && hasContent && hasType {
+						return false
+					}
+				}
+			}
+			return true
+		})
+		if !mOK {
+			item := gjson.Parse(rootStr[elemStart:elemEnd])
+			out, nextUser := appendSessionSeedInputItemGJSON(scratch.outBuf[:0], item, firstUserCaptured, scratch)
+			scratch.outBuf = out
+			h.writePayloadBytes(out)
+			scratch.outBuf = scratch.outBuf[:0]
+			firstUserCaptured = nextUser
+			return true
+		}
+
+		role := ""
+		if hasRole {
+			role = jsonAnyRawStringValue(roleRaw)
+		}
+		switch role {
+		case "system", "developer":
+			if hasContent {
+				h.writeCompatField("|system=", contentRaw, scratch)
+			} else {
+				h.writePayloadString("|system=")
+			}
+		case "user":
+			if !firstUserCaptured {
+				if hasContent {
+					h.writeCompatField("|first_user=", contentRaw, scratch)
+				} else {
+					h.writePayloadString("|first_user=")
+				}
+				firstUserCaptured = true
+			}
+		}
+		if !firstUserCaptured && hasType && jsonAnyRawStringValue(typeRaw) == "input_text" {
+			h.writePayloadString("|first_user=")
+			if hasText {
+				if len(textRaw) >= 2 && textRaw[0] == '"' && textRaw[len(textRaw)-1] == '"' && strings.IndexByte(textRaw[1:len(textRaw)-1], '\\') < 0 {
+					h.writePayloadString(textRaw[1 : len(textRaw)-1])
+				} else {
+					decoded := appendGJSONRawAsString(scratch.outBuf[:0], textRaw)
+					scratch.outBuf = decoded
+					h.writePayloadBytes(decoded)
+					scratch.outBuf = scratch.outBuf[:0]
+				}
+			}
+			firstUserCaptured = true
+		}
+		return true
+	})
+}
+
 // deriveOpenAIContentSessionSeed builds a stable session seed from an
 // OpenAI-format request body. Only fields constant across conversation turns
 // are included: model, tools/functions definitions, the leading system/developer
@@ -312,13 +871,11 @@ func deriveOpenAIContentSessionSeed(body []byte) string {
 		return ""
 	}
 
-	scratch := getCanonScratch()
-	defer putCanonScratch(scratch)
-
-	out := append(scratch.outBuf[:0], contentSessionSeedPrefix...)
-
 	spans, seen, fastOK := scanOpenAIRootSessionFields(root)
 	if !fastOK {
+		scratch := getCanonScratch()
+		defer putCanonScratch(scratch)
+		out := append(scratch.outBuf[:0], contentSessionSeedPrefix...)
 		out = appendOpenAIContentSessionSeedGJSON(out, root, scratch)
 		scratch.outBuf = out
 		if len(out) == len(contentSessionSeedPrefix) {
@@ -328,6 +885,46 @@ func deriveOpenAIContentSessionSeed(body []byte) string {
 	}
 
 	rootStr := jsonView(root)
+
+	// Fast stack-buffered path for scalar-only requests (model/instructions/string input)
+	// that never invoke appendCompatSeedJSON: stays completely off the canonScratchPool
+	// and avoids escaping a stack buffer into any heap struct.
+	const arrayFieldsMask = (1 << sessionSeedToolsField) | (1 << sessionSeedFunctionsField) | (1 << sessionSeedMessagesField)
+	needsScratch := seen&arrayFieldsMask != 0
+	if !needsScratch && seen&(1<<sessionSeedInputField) != 0 {
+		sp := spans[sessionSeedInputField]
+		if sp.end > sp.start && root[sp.start] == '[' {
+			needsScratch = true
+		}
+	}
+	if !needsScratch {
+		var stackBuf [sessionSeedStreamBufSize]byte
+		out := append(stackBuf[:0], contentSessionSeedPrefix...)
+		if seen&(1<<sessionSeedModelField) != 0 {
+			sp := spans[sessionSeedModelField]
+			out = appendSessionSeedPrefixedRawString(out, "model=", rootStr[sp.start:sp.end])
+		}
+		if seen&(1<<sessionSeedInstructionsField) != 0 {
+			sp := spans[sessionSeedInstructionsField]
+			out = appendSessionSeedPrefixedRawString(out, "|instructions=", rootStr[sp.start:sp.end])
+		}
+		if seen&(1<<sessionSeedInputField) != 0 {
+			sp := spans[sessionSeedInputField]
+			if sp.end > sp.start && root[sp.start] == '"' {
+				out = append(out, "|input="...)
+				out = appendGJSONRawAsString(out, rootStr[sp.start:sp.end])
+			}
+		}
+		if len(out) == len(contentSessionSeedPrefix) {
+			return ""
+		}
+		return string(out)
+	}
+
+	scratch := getCanonScratch()
+	defer putCanonScratch(scratch)
+
+	out := append(scratch.outBuf[:0], contentSessionSeedPrefix...)
 
 	if seen&(1<<sessionSeedModelField) != 0 {
 		sp := spans[sessionSeedModelField]

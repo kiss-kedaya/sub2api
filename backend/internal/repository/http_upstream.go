@@ -1109,10 +1109,12 @@ func (s *httpUpstreamService) clientIdleTTL() time.Duration {
 //   - 这确保了单账户不会占用过多连接资源
 func (s *httpUpstreamService) resolvePoolSettings(isolation string, accountConcurrency int) poolSettings {
 	settings := defaultPoolSettings(s.cfg)
-	// 账户隔离模式下，根据账户并发数调整连接池大小
+	// 账户隔离模式下，根据账户并发数调整连接池大小，同时保留至少 4 个空闲连接槽位
+	// 以避免低并发账号反复重建 TCP/TLS 连接。
 	if (isolation == config.ConnectionPoolIsolationAccount || isolation == config.ConnectionPoolIsolationAccountProxy) && accountConcurrency > 0 {
-		settings.maxIdleConns = accountConcurrency
-		settings.maxIdleConnsPerHost = accountConcurrency
+		idleConns := max(accountConcurrency, 4)
+		settings.maxIdleConns = idleConns
+		settings.maxIdleConnsPerHost = idleConns
 		settings.maxConnsPerHost = accountConcurrency
 	}
 	return settings
@@ -1592,6 +1594,10 @@ func buildUpstreamTransport(settings poolSettings, proxyURL *url.URL, protocolMo
 	return buildUpstreamTransportWithPolicy(settings, proxyURL, protocolMode, false)
 }
 
+// sharedUpstreamTLSSessionCache enables TLS 1.2/1.3 session resumption across
+// non-fingerprint upstream transports to reduce handshake CPU overhead.
+var sharedUpstreamTLSSessionCache = tls.NewLRUClientSessionCache(4096)
+
 func buildUpstreamTransportWithPolicy(settings poolSettings, proxyURL *url.URL, protocolMode string, enforcePublicHosts bool) (*http.Transport, error) {
 	dial := newUpstreamDialer().DialContext
 	if proxyURL == nil {
@@ -1609,6 +1615,11 @@ func buildUpstreamTransportWithPolicy(settings poolSettings, proxyURL *url.URL, 
 		ResponseHeaderTimeout: settings.responseHeaderTimeout,
 		ReadBufferSize:        defaultUpstreamReadBufferSize,
 		WriteBufferSize:       defaultUpstreamWriteBufferSize,
+	}
+	if protocolMode != upstreamProtocolModeOpenAIH1NoReuse {
+		transport.TLSClientConfig = &tls.Config{
+			ClientSessionCache: sharedUpstreamTLSSessionCache,
+		}
 	}
 	switch protocolMode {
 	case upstreamProtocolModeLongStreamH2:

@@ -714,18 +714,24 @@ func (w *requestedModelResponseWriter) ensurePending(need int) {
 func (w *requestedModelResponseWriter) resetPending() {
 	if cap(w.pending) <= requestedModelPendingRetainCap {
 		w.pending = w.pending[:0]
-	} else {
-		w.pending = nil
-		if w.pendingPoolBuf != nil {
-			*w.pendingPoolBuf = nil
-			w.pendingPoolBuf = nil
-		}
+		return
+	}
+	if w.pendingPoolBuf != nil && cap(*w.pendingPoolBuf) >= requestedModelBufPoolInitCap && cap(*w.pendingPoolBuf) <= requestedModelPendingRetainCap {
+		w.pending = (*w.pendingPoolBuf)[:0]
+		return
+	}
+	w.pending = nil
+	if w.pendingPoolBuf != nil {
+		*w.pendingPoolBuf = nil
+		w.pendingPoolBuf = nil
 	}
 }
 
 func (w *requestedModelResponseWriter) releasePending() {
 	if w.pendingPoolBuf != nil {
-		*w.pendingPoolBuf = w.pending
+		if cap(w.pending) >= requestedModelBufPoolInitCap && cap(w.pending) <= requestedModelPendingRetainCap {
+			*w.pendingPoolBuf = w.pending
+		}
 		w.pending = nil
 		putRequestedModelBuf(w.pendingPoolBuf)
 		w.pendingPoolBuf = nil
@@ -752,18 +758,24 @@ func (w *requestedModelResponseWriter) ensureScratch(need int) []byte {
 func (w *requestedModelResponseWriter) resetScratch() {
 	if cap(w.scratch) <= requestedModelPendingRetainCap {
 		w.scratch = w.scratch[:0]
-	} else {
-		w.scratch = nil
-		if w.scratchPoolBuf != nil {
-			*w.scratchPoolBuf = nil
-			w.scratchPoolBuf = nil
-		}
+		return
+	}
+	if w.scratchPoolBuf != nil && cap(*w.scratchPoolBuf) >= requestedModelBufPoolInitCap && cap(*w.scratchPoolBuf) <= requestedModelPendingRetainCap {
+		w.scratch = (*w.scratchPoolBuf)[:0]
+		return
+	}
+	w.scratch = nil
+	if w.scratchPoolBuf != nil {
+		*w.scratchPoolBuf = nil
+		w.scratchPoolBuf = nil
 	}
 }
 
 func (w *requestedModelResponseWriter) releaseScratch() {
 	if w.scratchPoolBuf != nil {
-		*w.scratchPoolBuf = w.scratch
+		if cap(w.scratch) >= requestedModelBufPoolInitCap && cap(w.scratch) <= requestedModelPendingRetainCap {
+			*w.scratchPoolBuf = w.scratch
+		}
 		w.scratch = nil
 		putRequestedModelBuf(w.scratchPoolBuf)
 		w.scratchPoolBuf = nil
@@ -853,6 +865,7 @@ func (w *requestedModelResponseWriter) writeTransformed(original, updated []byte
 func (w *requestedModelResponseWriter) writeSSE(data []byte) (int, error) {
 	originalLength := len(data)
 	if len(w.pending) > 0 {
+		w.pending = slices.Grow(w.pending, len(data))
 		w.pending = append(w.pending, data...)
 		return w.writeSSEFrom(w.pending, originalLength, true)
 	}
@@ -983,6 +996,7 @@ func (w *requestedModelResponseWriter) writeSSEFrom(data []byte, originalLength 
 func (w *requestedModelResponseWriter) writeSSEString(value string) (int, error) {
 	originalLength := len(value)
 	if len(w.pending) > 0 {
+		w.pending = slices.Grow(w.pending, len(value))
 		w.pending = append(w.pending, value...)
 		return w.writeSSEFrom(w.pending, originalLength, true)
 	}

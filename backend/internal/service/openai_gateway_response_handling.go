@@ -3395,12 +3395,30 @@ func normalizeCompletedImageGenerationStatusFrame(frame openAISSEDataFrame) ([]b
 // therefore cannot preserve item identity, per-item status/phase, ordering, or
 // item types it does not know about. The streaming path had no equivalent
 // because it never sees the whole body at once; this collector gives it one.
+const (
+	// responsesStreamOutputItemsMaxBytes caps retained raw output_item.done
+	// payloads per stream so multi-image / massive tool outputs cannot blow up
+	// heap allocations during long streaming turns.
+	responsesStreamOutputItemsMaxBytes = 2 << 20
+	// responsesStreamLargeImageItemSkipBytes skips copying large base64
+	// image_generation_call items already tracked by imageCounter and
+	// streamImageOutputs.
+	responsesStreamLargeImageItemSkipBytes = 256 << 10
+)
+
 type responsesStreamOutputItems struct {
-	items map[int]json.RawMessage
+	items             map[int]json.RawMessage
+	seenIndexes       map[int]struct{}
+	totalBytes        int
+	skippedLargeImage bool
+	capped            bool
 }
 
 func newResponsesStreamOutputItems() *responsesStreamOutputItems {
-	return &responsesStreamOutputItems{items: make(map[int]json.RawMessage)}
+	return &responsesStreamOutputItems{
+		items:       make(map[int]json.RawMessage),
+		seenIndexes: make(map[int]struct{}),
+	}
 }
 
 // Observe records the item of a response.output_item.done event verbatim. The
@@ -3408,6 +3426,16 @@ func newResponsesStreamOutputItems() *responsesStreamOutputItems {
 // the rebuild.
 func (r *responsesStreamOutputItems) Observe(data []byte) {
 	r.ObserveFrame(parseOpenAISSEDataFrame(data, ""))
+}
+
+func isResponsesLargeBase64ImageItem(item gjson.Result) bool {
+	if len(item.Raw) <= responsesStreamLargeImageItemSkipBytes {
+		return false
+	}
+	if item.Get("type").String() != "image_generation_call" {
+		return false
+	}
+	return strings.TrimSpace(item.Get("result").String()) != ""
 }
 
 func (r *responsesStreamOutputItems) ObserveFrame(frame openAISSEDataFrame) {
@@ -3418,12 +3446,41 @@ func (r *responsesStreamOutputItems) ObserveFrame(frame openAISSEDataFrame) {
 	if !item.Exists() || !item.IsObject() {
 		return
 	}
+	if r.items == nil {
+		r.items = make(map[int]json.RawMessage)
+	}
+	if r.seenIndexes == nil {
+		r.seenIndexes = make(map[int]struct{})
+	}
 	index := int(frame.root.Get("output_index").Int())
+	r.seenIndexes[index] = struct{}{}
+
+	if isResponsesLargeBase64ImageItem(item) {
+		if prev, exists := r.items[index]; exists {
+			r.totalBytes -= len(prev)
+			delete(r.items, index)
+		}
+		r.skippedLargeImage = true
+		return
+	}
+
+	prevLen := len(r.items[index])
+	nextTotal := r.totalBytes - prevLen + len(item.Raw)
+	if nextTotal > responsesStreamOutputItemsMaxBytes {
+		if prevLen > 0 {
+			r.totalBytes -= prevLen
+			delete(r.items, index)
+		}
+		r.capped = true
+		return
+	}
+
 	r.items[index] = json.RawMessage(append([]byte(nil), item.Raw...))
+	r.totalBytes = nextTotal
 }
 
 func (r *responsesStreamOutputItems) HasItems() bool {
-	return r != nil && len(r.items) > 0
+	return r != nil && (len(r.items) > 0 || len(r.seenIndexes) > 0)
 }
 
 // Count reports how many distinct output items the stream reported as done.
@@ -3431,12 +3488,19 @@ func (r *responsesStreamOutputItems) Count() int {
 	if r == nil {
 		return 0
 	}
+	if len(r.seenIndexes) > 0 {
+		return len(r.seenIndexes)
+	}
 	return len(r.items)
 }
 
 // BuildOutput returns the remembered items ordered by output_index.
 func (r *responsesStreamOutputItems) BuildOutput() ([]byte, bool) {
-	if !r.HasItems() {
+	return r.buildOutputWithExtra(nil)
+}
+
+func (r *responsesStreamOutputItems) buildOutputWithExtra(extra []json.RawMessage) ([]byte, bool) {
+	if r == nil || (len(r.items) == 0 && len(extra) == 0) {
 		return nil, false
 	}
 	indexes := make([]int, 0, len(r.items))
@@ -3444,10 +3508,11 @@ func (r *responsesStreamOutputItems) BuildOutput() ([]byte, bool) {
 		indexes = append(indexes, index)
 	}
 	sort.Ints(indexes)
-	ordered := make([]json.RawMessage, 0, len(indexes))
+	ordered := make([]json.RawMessage, 0, len(indexes)+len(extra))
 	for _, index := range indexes {
 		ordered = append(ordered, r.items[index])
 	}
+	ordered = append(ordered, extra...)
 	encoded, err := json.Marshal(ordered)
 	if err != nil {
 		return nil, false
@@ -3481,6 +3546,9 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 		if terminalCount > 0 && terminalCount >= doneItems.Count() {
 			return data, false
 		}
+		if terminalCount > 0 && doneItems != nil && doneItems.capped && terminalCount >= len(doneItems.items) {
+			return data, false
+		}
 		if terminalCount == 0 && !hasAccumulatedOutput {
 			return data, false
 		}
@@ -3489,8 +3557,13 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 	outputJSON := []byte("[]")
 	// Same precedence as reconstructResponseOutputFromSSE: the items the stream
 	// actually reported win over anything rebuilt from deltas. Image generation
-	// items arrive as done events too, so imageOutputs would duplicate them here.
-	if reconstructed, ok := doneItems.BuildOutput(); ok {
+	// items arrive as done events too, so imageOutputs would duplicate them here
+	// unless large base64 image items were intentionally skipped by doneItems.
+	if doneItems != nil && doneItems.skippedLargeImage && len(doneItems.items) > 0 && len(imageOutputs) > 0 {
+		if reconstructed, ok := doneItems.buildOutputWithExtra(imageOutputs); ok {
+			outputJSON = reconstructed
+		}
+	} else if reconstructed, ok := doneItems.BuildOutput(); ok {
 		outputJSON = reconstructed
 	} else if reconstructed, ok := buildResponsesOutputJSON(acc, imageOutputs); ok {
 		outputJSON = reconstructed
