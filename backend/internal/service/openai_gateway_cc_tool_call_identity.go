@@ -65,14 +65,14 @@ func stripEmptyChatToolCallIdentityFromSSELine(line string) string {
 			size += len(e.replacement) - (e.end - e.start)
 		}
 		sb.Grow(size)
-		sb.WriteString(line[:prefixLen])
+		_, _ = sb.WriteString(line[:prefixLen])
 		prev := 0
 		for _, e := range edits {
-			sb.WriteString(payload[prev:e.start])
-			sb.WriteString(e.replacement)
+			_, _ = sb.WriteString(payload[prev:e.start])
+			_, _ = sb.WriteString(e.replacement)
 			prev = e.end
 		}
-		sb.WriteString(payload[prev:])
+		_, _ = sb.WriteString(payload[prev:])
 		return sb.String()
 	}
 
