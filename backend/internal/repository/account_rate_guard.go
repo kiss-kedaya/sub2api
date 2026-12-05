@@ -309,24 +309,62 @@ func (r *accountRepository) ListUpstreamRateGuardAccounts(ctx context.Context, a
 	}
 
 	groupRows, err := r.sql.QueryContext(ctx, `
-		SELECT account_id, group_id
-		FROM account_groups
-		WHERE account_id = ANY($1)
-		ORDER BY account_id ASC, priority ASC, group_id ASC
+		SELECT ag.account_id, g.id, g.name, g.status, g.subscription_type, g.rate_multiplier,
+			g.peak_rate_enabled, g.peak_start, g.peak_end, g.peak_rate_multiplier, g.updated_at
+		FROM account_groups ag
+		INNER JOIN groups g ON g.id = ag.group_id
+		WHERE ag.account_id = ANY($1)
+			AND g.deleted_at IS NULL
+		ORDER BY ag.account_id ASC, ag.priority ASC, g.id ASC
 	`, pq.Array(ids))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = groupRows.Close() }()
 
+	groupsByID := make(map[int64]*service.Group)
 	for groupRows.Next() {
-		var accountID, groupID int64
-		if err := groupRows.Scan(&accountID, &groupID); err != nil {
+		var (
+			accountID        int64
+			groupID          int64
+			name             string
+			status           string
+			subscriptionType sql.NullString
+			rateMult         float64
+			peakEnabled      bool
+			peakStart        sql.NullString
+			peakEnd          sql.NullString
+			peakMult         float64
+			groupUpdatedAt   time.Time
+		)
+		if err := groupRows.Scan(
+			&accountID, &groupID, &name, &status, &subscriptionType, &rateMult,
+			&peakEnabled, &peakStart, &peakEnd, &peakMult, &groupUpdatedAt,
+		); err != nil {
 			return nil, err
 		}
-		if idx, ok := idxByID[accountID]; ok {
-			accounts[idx].GroupIDs = append(accounts[idx].GroupIDs, groupID)
+		idx, ok := idxByID[accountID]
+		if !ok {
+			continue
 		}
+		accounts[idx].GroupIDs = append(accounts[idx].GroupIDs, groupID)
+		grp, cached := groupsByID[groupID]
+		if !cached {
+			grp = &service.Group{
+				ID:                 groupID,
+				Name:               name,
+				Status:             status,
+				SubscriptionType:   subscriptionType.String,
+				RateMultiplier:     rateMult,
+				PeakRateEnabled:    peakEnabled,
+				PeakStart:          peakStart.String,
+				PeakEnd:            peakEnd.String,
+				PeakRateMultiplier: peakMult,
+				UpdatedAt:          groupUpdatedAt,
+			}
+			groupsByID[groupID] = grp
+		}
+		accounts[idx].Groups = append(accounts[idx].Groups, grp)
 	}
 	if err := groupRows.Err(); err != nil {
 		return nil, err

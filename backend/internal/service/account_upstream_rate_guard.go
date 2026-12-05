@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"strings"
@@ -495,7 +496,12 @@ func evaluateAndApplyLoadedAccountUpstreamRateGuard(
 	var groups []*Group
 	var groupStamps map[int64]time.Time
 	if cfg.Mode == UpstreamRateGuardModeSellingPrice || cfg.Mode == UpstreamRateGuardModeBoth {
-		groups = resolveGroupsForRateGuard(ctx, groupRepo, account)
+		var resolveErr error
+		groups, resolveErr = resolveGroupsForRateGuard(ctx, groupRepo, account)
+		if resolveErr != nil {
+			slog.Warn("upstream_rate_guard_group_resolve_failed", "account_id", account.ID, "error", resolveErr)
+			return
+		}
 		groupStamps = activeGroupUpdatedAtsForRateGuard(groups)
 	}
 	eval := EvaluateUpstreamRateGuard(account, groups, now)
@@ -585,15 +591,18 @@ func activeGroupUpdatedAtsForRateGuard(groups []*Group) map[int64]time.Time {
 	return stamps
 }
 
-func resolveGroupsForRateGuard(ctx context.Context, groupRepo GroupRepository, account *Account) []*Group {
+func resolveGroupsForRateGuard(ctx context.Context, groupRepo GroupRepository, account *Account) ([]*Group, error) {
 	if account == nil {
-		return nil
+		return nil, nil
 	}
 	if len(account.Groups) > 0 {
-		return account.Groups
+		return account.Groups, nil
 	}
-	if groupRepo == nil || len(account.GroupIDs) == 0 {
-		return nil
+	if len(account.GroupIDs) == 0 {
+		return nil, nil
+	}
+	if groupRepo == nil {
+		return nil, errors.New("group repository unavailable")
 	}
 	groups := make([]*Group, 0, len(account.GroupIDs))
 	seen := make(map[int64]struct{}, len(account.GroupIDs))
@@ -606,12 +615,18 @@ func resolveGroupsForRateGuard(ctx context.Context, groupRepo GroupRepository, a
 		}
 		seen[gid] = struct{}{}
 		g, err := groupRepo.GetByID(ctx, gid)
-		if err != nil || g == nil {
+		if err != nil {
+			if errors.Is(err, ErrGroupNotFound) {
+				continue
+			}
+			return nil, err
+		}
+		if g == nil {
 			continue
 		}
 		groups = append(groups, g)
 	}
-	return groups
+	return groups, nil
 }
 
 func sameRateGuardPause(prev *UpstreamRateGuardPause, eval UpstreamRateGuardEvaluation) bool {

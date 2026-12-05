@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -458,6 +459,42 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 		require.Empty(t, guard.pausedCalls, "fresh evaluation sees matching pause and keeps account paused without re-clearing")
 	})
 
+	t.Run("group lookup error fails closed and keeps guard pause intact, while deleted group allows normal recovery", func(t *testing.T) {
+		acc := &Account{
+			ID:             91,
+			Status:         StatusActive,
+			Schedulable:    false,
+			RateMultiplier: float64Ptr(2.0),
+			GroupIDs:       []int64{11},
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":     true,
+					"mode":        UpstreamRateGuardModeSellingPrice,
+					"auto_resume": true,
+				},
+				UpstreamRateGuardPauseExtraKey: map[string]any{
+					"reason":        UpstreamRateGuardReasonSellingPrice,
+					"upstream_rate": 2.0,
+					"threshold":     1.0,
+					"group_id":      int64(11),
+				},
+			},
+		}
+
+		// Transient DB error during group resolution must NOT clear the pause.
+		failGuard := &stubRateGuardRepo{}
+		failGroupRepo := &stubRateGuardGroupRepo{err: errors.New("db connection reset")}
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, failGuard, failGroupRepo, acc, now, true)
+		require.Empty(t, failGuard.clearCalls, "group lookup failure must fail closed and retain pause")
+		require.Empty(t, failGuard.pausedCalls)
+
+		// Confirmed missing/deleted group (ErrGroupNotFound) allows normal recovery.
+		missingGuard := &stubRateGuardRepo{}
+		missingGroupRepo := &stubRateGuardGroupRepo{err: ErrGroupNotFound}
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, missingGuard, missingGroupRepo, acc, now, true)
+		require.Equal(t, []bool{true}, missingGuard.clearCalls)
+	})
+
 	t.Run("auto_resume=false keeps pause marker when rate recovers so automatic recovery cannot reopen", func(t *testing.T) {
 		repo := &stubRateGuardRepo{}
 		acc := &Account{
@@ -532,6 +569,15 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, acc, now, true)
 		require.Equal(t, []bool{true}, repo.clearCalls)
 	})
+}
+
+type stubRateGuardGroupRepo struct {
+	GroupRepository
+	err error
+}
+
+func (r *stubRateGuardGroupRepo) GetByID(_ context.Context, _ int64) (*Group, error) {
+	return nil, r.err
 }
 
 type stubPaginatedRateGuardAccountRepo struct {
