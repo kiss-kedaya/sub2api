@@ -20,6 +20,7 @@ import (
 
 const missingReceiptPrefix = "reorg_missing_receipt:"
 const missingReceiptThreshold = 3
+const pendingSharedMissingReceiptThreshold = 6
 const reconcileRPCBudget = 2 * time.Second
 const reconcilePersistenceReserve = 500 * time.Millisecond
 
@@ -376,6 +377,9 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 		}
 		reason, status := p.reason, p.status
 		reincluded := false
+		observedThisTick := false
+		obs, hasObs := w.handler.(headConfirmingObserver)
+		isShared := hasObs && obs.TracksSharedTransfer(ctx, p.chain, p.to)
 		// An RPC failure breaks a sequence of confirmed absences; it is never
 		// evidence of a reorg. Successful observations clear the suspicion too.
 		if strings.HasPrefix(reason, missingReceiptPrefix) {
@@ -402,18 +406,22 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 			receipt, receiptErr := VerifyTransaction(rpcCtx, pool, p.txHash)
 			switch {
 			case errors.Is(receiptErr, ErrReceiptNotFound):
-				if p.status == "pending" {
-					// A pending transfer is not evidence of a reorg. RPC nodes may
+				if p.status == "pending" && !isShared {
+					// A pending HD transfer is not evidence of a reorg. RPC nodes may
 					// lag receipt indexing after exposing a log; keep it retryable.
 					status, reason = "pending", ""
 					break
+				}
+				threshold := missingReceiptThreshold
+				if p.status == "pending" && isShared {
+					threshold = pendingSharedMissingReceiptThreshold
 				}
 				count := 0
 				if strings.HasPrefix(p.reason, missingReceiptPrefix) {
 					count, _ = strconv.Atoi(strings.TrimPrefix(p.reason, missingReceiptPrefix))
 				}
 				count++
-				if count >= missingReceiptThreshold {
+				if count >= threshold {
 					status, reason = "reverted", "reorg_receipt_missing"
 				} else {
 					reason = missingReceiptPrefix + strconv.Itoa(count)
@@ -422,7 +430,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 				verifyErr = receiptErr
 			default:
 				var blockTime time.Time
-				blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache)
+				blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache, isShared)
 				if errors.Is(verifyErr, ErrNonCanonicalBlock) {
 					status, reason, verifyErr = "reverted", "reorg_noncanonical_block", nil
 				} else if verifyErr == nil && errors.Is(receiptErr, ErrTransactionReverted) {
@@ -484,7 +492,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							// A mid-batch tip regression flushed cached canonical
 							// headers after our earlier check; re-verify live before
 							// crediting or promoting provisional credit.
-							recheckTime, recheckErr := verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache)
+							recheckTime, recheckErr := verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache, isShared)
 							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
 								status, reason, final = "reverted", "reorg_noncanonical_block", false
 							} else if recheckErr != nil {
@@ -517,6 +525,12 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							if !changed {
 								continue
 							}
+							if reincluded && hasObs {
+								if reErr := obs.OnPendingReincluded(ctx, p.chain, p.txHash, p.logIndex, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp); reErr != nil {
+									errs = append(errs, reErr)
+									continue
+								}
+							}
 							if !reincluded && status != "pending" {
 								continue
 							}
@@ -528,16 +542,16 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							}
 							continue
 						}
-						if verifyErr == nil && status == "pending" && !final && !reincluded {
-							if obs, ok := w.handler.(headConfirmingObserver); ok {
-								var conf uint64
-								if head, hasHead := w.passHead(p.chain); hasHead {
-									conf = confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
-								}
-								if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
-									slog.Warn("[cryptopay] confirming observation failed during reconcile",
-										"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "cause", rpc.SafeError(obsErr))
-								}
+						if verifyErr == nil && status == "pending" && !final && !reincluded && hasObs {
+							var conf uint64
+							if head, hasHead := w.passHead(p.chain); hasHead {
+								conf = confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
+							}
+							if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
+								slog.Warn("[cryptopay] confirming observation failed during reconcile",
+									"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "cause", rpc.SafeError(obsErr))
+							} else {
+								observedThisTick = true
 							}
 						}
 						if verifyErr == nil && status == "pending" && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
@@ -600,18 +614,16 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 				if err := w.updatePendingConfirmations(ctx, p.chain, p.txHash, p.logIndex, conf); err != nil {
 					errs = append(errs, err)
 				}
-				if obs, ok := w.handler.(headConfirmingObserver); ok {
+				if hasObs && !observedThisTick {
 					if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, conf, chain.Confirmations); err != nil {
 						errs = append(errs, err)
 					}
 				}
 			}
 		}
-		if changed && p.status == "pending" && status == "reverted" {
-			if obs, ok := w.handler.(headConfirmingObserver); ok {
-				if err := obs.OnPendingReverted(ctx, p.chain, p.txHash, p.logIndex, reason); err != nil {
-					errs = append(errs, err)
-				}
+		if changed && p.status == "pending" && status == "reverted" && hasObs {
+			if err := obs.OnPendingReverted(ctx, p.chain, p.txHash, p.logIndex, reason); err != nil {
+				errs = append(errs, err)
 			}
 		}
 		// Persist first, notify once on the guarded credited -> reverted

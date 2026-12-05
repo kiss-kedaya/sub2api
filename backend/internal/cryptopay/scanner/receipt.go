@@ -556,22 +556,22 @@ func fetchCanonicalBlockHeader(ctx context.Context, pool *rpc.Pool, blockNumber 
 }
 
 // VerifyCanonicalBlockTimestamp proves receipt's block is on the canonical chain
-// and returns the block's UTC timestamp parsed from the same header response.
+// and returns the block's non-zero UTC timestamp parsed from the same header response.
 func VerifyCanonicalBlockTimestamp(ctx context.Context, pool *rpc.Pool, receipt *ReceiptCheck) (time.Time, error) {
-	return verifyCanonicalBlockCachedWithTime(ctx, pool, "", receipt, nil)
+	return verifyCanonicalBlockCachedWithTime(ctx, pool, "", receipt, nil, true)
 }
 
 func verifyCanonicalBlock(ctx context.Context, pool *rpc.Pool, receipt *ReceiptCheck) error {
-	_, err := verifyCanonicalBlockCachedWithTime(ctx, pool, "", receipt, nil)
+	_, err := verifyCanonicalBlockCachedWithTime(ctx, pool, "", receipt, nil, false)
 	return err
 }
 
 func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache) error {
-	_, err := verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache)
+	_, err := verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache, false)
 	return err
 }
 
-func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache) (time.Time, error) {
+func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache, requireTS bool) (time.Time, error) {
 	entry := cache.chain(chain)
 	contested := false
 	if entry != nil && entry.canonical != nil {
@@ -581,9 +581,12 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 				if entry.canonicalTimestamps != nil {
 					ts = entry.canonicalTimestamps[receipt.BlockNumber]
 				}
-				return ts, nil
+				if !requireTS || !ts.IsZero() {
+					return ts, nil
+				}
+			} else {
+				contested = true
 			}
-			contested = true
 		}
 	}
 	header, err := fetchCanonicalBlockHeader(ctx, pool, receipt.BlockNumber)
@@ -596,6 +599,9 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 			delete(entry.canonicalTimestamps, receipt.BlockNumber)
 		}
 		return time.Time{}, err
+	}
+	if requireTS && header.timestamp.IsZero() {
+		return time.Time{}, fmt.Errorf("canonical block timestamp missing")
 	}
 	if entry != nil {
 		sameHeightConflict := false

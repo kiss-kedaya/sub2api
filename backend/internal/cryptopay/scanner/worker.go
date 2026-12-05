@@ -91,6 +91,9 @@ type ChainConfig struct {
 	// AddressBatchSize overrides how many addresses go into one eth_getLogs
 	// filter (clamped by rpc_limits.max_addresses). Zero keeps the default 200.
 	AddressBatchSize int
+	// SharedOnly marks a chain scanned solely for shared-address orders (not HD).
+	// Head observation is skipped on idle SharedOnly chains when no active orders exist.
+	SharedOnly bool
 }
 
 // NativeBlockScan reports whether a worker pass must read blocks for native
@@ -670,11 +673,14 @@ type provisionalCreditHandler interface {
 // headConfirmingObserver is an optional hook implemented by handlers (such as
 // shared-address order matching) that track verified unconfirmed transfers as
 // "confirming" without issuing provisional balance credit, refresh confirmation
-// progress, and release confirming state if an unconfirmed tx is later reverted.
+// progress, sync reorg-reincluded log indices, and release confirming state on revert.
 type headConfirmingObserver interface {
 	ObserveVerifiedUnconfirmed(ctx context.Context, t Transfer, decimals int, confirmations, required uint64) error
 	UpdateConfirmingProgress(ctx context.Context, chain, txHash string, logIndex int, confirmations, required uint64) error
 	OnPendingReverted(ctx context.Context, chain, txHash string, logIndex int, reason string) error
+	OnPendingReincluded(ctx context.Context, chain, txHash string, oldLogIndex, newLogIndex int, blockNumber uint64, blockHash string, blockTS time.Time) error
+	TracksSharedTransfer(ctx context.Context, chain, to string) bool
+	ShouldObserveSharedHead(ctx context.Context, chain string) bool
 }
 
 // NewWorker builds the scan loop. addresses returns the watched recipient
@@ -1580,6 +1586,11 @@ func (w *Worker) scanChainFrom(ctx context.Context, chain ChainConfig, manualFro
 }
 
 func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *chainHeadSnapshot {
+	if chain.SharedOnly {
+		if obs, ok := w.handler.(headConfirmingObserver); ok && !obs.ShouldObserveSharedHead(ctx, chain.Chain) {
+			return nil
+		}
+	}
 	if isPeriodicPass(ctx) {
 		if _, paused := w.authQuotaPauseState(chain.Chain, w.now()); paused {
 			return nil
@@ -1909,6 +1920,7 @@ func (w *Worker) processScanRange(ctx context.Context, scanner *EVMScanner, pool
 		transfers = append(transfers, nativeTransfers...)
 	}
 	own := w.ownAddressSet(ctx, chain.Chain)
+	batchCache := newReconcileBatchCache()
 	for _, transfer := range transfers {
 		// Ignore out-of-range results even if a faulty endpoint returns them.
 		if transfer.BlockNumber < from || transfer.BlockNumber > to {
@@ -1934,7 +1946,7 @@ func (w *Worker) processScanRange(ctx context.Context, scanner *EVMScanner, pool
 			}
 			continue
 		}
-		if err := w.processTransfer(ctx, pool, chain, transfer, decimals); err != nil {
+		if err := w.processTransferWithCache(ctx, pool, chain, transfer, decimals, batchCache); err != nil {
 			return err
 		}
 	}
@@ -1986,10 +1998,15 @@ func (w *Worker) creditProvisional(ctx context.Context, chain ChainConfig, trans
 // balance moves. A verification failure is not evidence against the deposit;
 // the row stays pending and the confirmation-gated retry path owns it.
 func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) (credited bool, handled bool, err error) {
+	credited, handled, _, err = w.verifyAndCreditProvisionalWithCache(ctx, pool, chain, transfer, decimals, nil)
+	return credited, handled, err
+}
+
+func (w *Worker) verifyAndCreditProvisionalWithCache(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int, cache *reconcileBatchCache) (credited bool, handled bool, observed bool, err error) {
 	_, supportsProvisional := w.handler.(provisionalCreditHandler)
 	obs, supportsConfirming := w.handler.(headConfirmingObserver)
 	if !supportsProvisional && !supportsConfirming {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	verifyCtx := ctx
 	if deadline, ok := ctx.Deadline(); ok {
@@ -1998,10 +2015,11 @@ func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool,
 		verifyCtx, cancel = context.WithDeadline(ctx, deadline.Add(-500*time.Millisecond))
 		defer cancel()
 	}
+	requireTS := supportsConfirming && obs.TracksSharedTransfer(ctx, transfer.Chain, transfer.To)
 	receipt, verifyErr := VerifyTransaction(verifyCtx, pool, transfer.TxHash)
 	var blockTime time.Time
 	if verifyErr == nil {
-		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, "", receipt, nil)
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, cache, requireTS)
 	}
 	if verifyErr == nil {
 		transfer.BlockTimestamp = blockTime
@@ -2012,7 +2030,7 @@ func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool,
 		}
 	}
 	if verifyErr != nil {
-		return false, supportsProvisional, nil
+		return false, supportsProvisional, false, nil
 	}
 	if supportsConfirming {
 		var conf uint64
@@ -2022,12 +2040,15 @@ func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool,
 		if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
 			slog.Warn("[cryptopay] confirming observation failed",
 				"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex, "cause", rpc.SafeError(obsErr))
+		} else {
+			observed = true
 		}
 	}
 	if !supportsProvisional {
-		return false, false, nil
+		return false, false, observed, nil
 	}
-	return w.creditProvisional(ctx, chain, transfer, decimals)
+	credited, handled, err = w.creditProvisional(ctx, chain, transfer, decimals)
+	return credited, handled, observed, err
 }
 
 // finalizeProvisional promotes an instant credit once its transaction reached
@@ -2052,6 +2073,10 @@ type recordedTransferHandler interface {
 }
 
 func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) error {
+	return w.processTransferWithCache(ctx, pool, chain, transfer, decimals, nil)
+}
+
+func (w *Worker) processTransferWithCache(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int, cache *reconcileBatchCache) error {
 	if transfer.Amount == nil || transfer.Amount.Sign() <= 0 {
 		// ERC20 permits zero-value events. They cannot create a deposit and
 		// must not turn inexpensive dust into repeated receipt/finality RPCs.
@@ -2074,10 +2099,12 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 		verifyCtx, cancel = context.WithDeadline(ctx, deadline.Add(-500*time.Millisecond))
 		defer cancel()
 	}
+	obs, hasObs := w.handler.(headConfirmingObserver)
+	requireTS := hasObs && obs.TracksSharedTransfer(ctx, transfer.Chain, transfer.To)
 	receipt, verifyErr := VerifyTransaction(verifyCtx, pool, transfer.TxHash)
 	var blockTime time.Time
 	if verifyErr == nil {
-		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, "", receipt, nil)
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, cache, requireTS)
 	}
 	if verifyErr == nil {
 		transfer.BlockTimestamp = blockTime
@@ -2183,6 +2210,11 @@ func observeHeadCap(confirmations, maxRange uint64) uint64 {
 // moves the cursor and never credits. Rows already recorded only get their
 // confirmation counter refreshed.
 func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainConfig, head uint64) error {
+	if chain.SharedOnly {
+		if obs, ok := w.handler.(headConfirmingObserver); ok && !obs.ShouldObserveSharedHead(ctx, chain.Chain) {
+			return nil
+		}
+	}
 	maxRange := w.effectiveMaxRange(chain)
 	limit := observeHeadCap(chain.Confirmations, maxRange)
 	if limit == 0 || head == 0 {
@@ -2228,6 +2260,8 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 		transfers = kept
 	}
 	recorded, _ := w.handler.(recordedTransferHandler)
+	obs, hasObs := w.handler.(headConfirmingObserver)
+	batchCache := newReconcileBatchCache()
 	var errs []error
 	if scanErr != nil {
 		errs = append(errs, scanErr)
@@ -2247,6 +2281,7 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 				continue
 			}
 		}
+		observedThisTick := false
 		if !known {
 			if err := w.handler.ProcessPending(ctx, transfer, decimals); err != nil {
 				errs = append(errs, fmt.Errorf("observe pending %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, err))
@@ -2257,7 +2292,9 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 			// observation pass, so coverage is already recorded when it
 			// succeeded; a transient security failure leaves the row pending.
 			if w.securityRange == nil || w.securityCovered(chain.Chain, transfer.BlockNumber) {
-				credited, _, creditErr := w.verifyAndCreditProvisional(ctx, pool, chain, transfer, decimals)
+				var credited bool
+				var creditErr error
+				credited, _, observedThisTick, creditErr = w.verifyAndCreditProvisionalWithCache(ctx, pool, chain, transfer, decimals, batchCache)
 				if creditErr != nil {
 					errs = append(errs, fmt.Errorf("observe instant credit %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, creditErr))
 					continue
@@ -2272,7 +2309,7 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 		if err := w.updatePendingConfirmations(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex, conf); err != nil {
 			errs = append(errs, err)
 		}
-		if obs, ok := w.handler.(headConfirmingObserver); ok {
+		if hasObs && !observedThisTick {
 			if err := obs.UpdateConfirmingProgress(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex, conf, chain.Confirmations); err != nil {
 				errs = append(errs, err)
 			}

@@ -56,9 +56,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_crypto_shared_orders_tx_log
 CREATE INDEX IF NOT EXISTS idx_crypto_shared_orders_user_created
     ON crypto_shared_orders (user_id, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_crypto_shared_orders_user_active
+    ON crypto_shared_orders (user_id, created_at DESC)
+    WHERE status IN ('pending', 'confirming');
+
 CREATE INDEX IF NOT EXISTS idx_crypto_shared_orders_status_expires
     ON crypto_shared_orders (status, expires_at)
     WHERE status IN ('pending', 'confirming');
 
 CREATE INDEX IF NOT EXISTS idx_crypto_shared_orders_slot_cooldown
-    ON crypto_shared_orders (chain, lower(receive_address), lower(token_contract), payable_raw_units, cooldown_until DESC);
+    ON crypto_shared_orders (chain, lower(receive_address), lower(token_contract), cooldown_until DESC)
+    INCLUDE (payable_raw_units);
+
+CREATE INDEX IF NOT EXISTS idx_crypto_shared_orders_chain_expires
+    ON crypto_shared_orders (chain, expires_at DESC)
+    INCLUDE (receive_address, token_contract, cooldown_until);

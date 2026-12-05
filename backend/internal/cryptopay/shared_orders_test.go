@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
+	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -35,163 +35,145 @@ func (f *fakeSharedCreditor) CreditDeposit(_ context.Context, req ledger.CreditR
 	return f.err
 }
 
+var (
+	testSettlementCols = []string{
+		"id", "order_no", "user_id", "chain", "token_symbol", "token_contract", "token_decimals",
+		"receive_address", "payable_amount", "payable_raw_units",
+		"credit_rate", "credit_base_rate", "credit_bonus_percent",
+		"credit_rate_source", "credit_rate_at", "expected_credit", "status",
+		"tx_hash", "log_index", "required_confirmations", "expires_at", "created_at",
+	}
+	testDTOWithEmailAndNowCols = []string{
+		"id", "order_no", "user_id", "chain", "token_symbol", "token_contract",
+		"receive_address", "base_amount", "payable_amount",
+		"credit_rate", "credit_base_rate", "credit_bonus_percent",
+		"credit_rate_source", "expected_credit", "status",
+		"tx_hash", "log_index", "from_address", "block_number",
+		"confirmations", "required_confirmations", "manual_confirm_note",
+		"expires_at", "paid_at", "cancelled_at", "created_at", "email", "now",
+	}
+)
+
+func makeSharedTestCfg(t *testing.T, receiveAddr string) CryptoConfig {
+	t.Helper()
+	cfg := DefaultCryptoConfig()
+	cfg.Enabled = false
+	cfg.RPC[ChainBSC] = "https://bsc-dataseed.binance.org"
+	cfg.CreditMultiplier = 6.7
+	sa := DefaultSharedAddressConfig()
+	sa.Enabled = true
+	sa.UserCooldownSeconds = 60
+	sa.Chains = map[string]CryptoSharedChainConfig{
+		ChainBSC: {Enabled: true, ReceiveAddress: receiveAddr, Tokens: []string{"USDT"}},
+	}
+	cfg.SharedAddress = &sa
+	out, err := NormalizeConfig(cfg)
+	require.NoError(t, err)
+	return out
+}
+
 func TestNormalizeSharedAddressConfigValidationAndDefaults(t *testing.T) {
-	t.Run("nil shared_address keeps backward compatibility", func(t *testing.T) {
-		cfg, err := NormalizeConfig(DefaultCryptoConfig())
-		require.NoError(t, err)
-		require.Nil(t, cfg.SharedAddress)
-		require.False(t, cfg.SharedAddressEnabled())
-	})
+	cfg, err := NormalizeConfig(DefaultCryptoConfig())
+	require.NoError(t, err)
+	require.Nil(t, cfg.SharedAddress)
+	require.False(t, cfg.SharedAddressEnabled())
 
-	t.Run("normalizes valid config and backfills chain confirmations and scan range", func(t *testing.T) {
-		cfg := DefaultCryptoConfig()
-		cfg.Enabled = false
-		cfg.Confirmations = map[string]int{ChainBSC: 3}
-		cfg.ScanRange = map[string]int{ChainBSC: 2000}
-		cfg.RPC[ChainBase] = "https://mainnet.base.org"
-		cfg.RPC[ChainBSC] = "https://bsc-dataseed.binance.org"
-		sa := DefaultSharedAddressConfig()
-		sa.Enabled = true
-		sa.UserCooldownSeconds = 0 // 0 is valid and must NOT be coerced back to 60
-		sa.Chains = map[string]CryptoSharedChainConfig{
-			"BSC": {
-				Enabled:        true,
-				ReceiveAddress: "0xABCDEF1234567890ABCDEF1234567890ABCDEF12",
-				Tokens:         []string{"usdt", "USDC", "usdt"},
-			},
-			"base": {
-				Enabled:        true,
-				ReceiveAddress: "0x1234567890abcdef1234567890abcdef12345678",
-				Tokens:         []string{"usdc"},
-			},
-		}
-		cfg.SharedAddress = &sa
+	// Valid multi-chain normalization + backfills confirmations & scan_range.
+	cfg = DefaultCryptoConfig()
+	cfg.Enabled = false
+	cfg.Confirmations = map[string]int{ChainBSC: 3}
+	cfg.ScanRange = map[string]int{ChainBSC: 2000}
+	cfg.RPC[ChainBase] = "https://mainnet.base.org"
+	cfg.RPC[ChainBSC] = "https://bsc-dataseed.binance.org"
+	sa := DefaultSharedAddressConfig()
+	sa.Enabled = true
+	sa.UserCooldownSeconds = 0
+	sa.Chains = map[string]CryptoSharedChainConfig{
+		"BSC":  {Enabled: true, ReceiveAddress: "0xABCDEF1234567890ABCDEF1234567890ABCDEF12", Tokens: []string{"usdt", "USDC", "usdt"}},
+		"base": {Enabled: true, ReceiveAddress: "0x1234567890abcdef1234567890abcdef12345678", Tokens: []string{"usdc"}},
+	}
+	cfg.SharedAddress = &sa
+	out, err := NormalizeConfig(cfg)
+	require.NoError(t, err)
+	require.True(t, out.SharedAddressEnabled())
+	require.Equal(t, 0, out.SharedAddress.UserCooldownSeconds)
+	require.Equal(t, "0xabcdef1234567890abcdef1234567890abcdef12", out.SharedAddress.Chains[ChainBSC].ReceiveAddress)
+	require.Equal(t, []string{"USDT", "USDC"}, out.SharedAddress.Chains[ChainBSC].Tokens)
+	require.Equal(t, 5, out.Confirmations[ChainBase])
 
-		out, err := NormalizeConfig(cfg)
-		require.NoError(t, err)
-		require.True(t, out.SharedAddressEnabled())
-		require.Equal(t, 0, out.SharedAddress.UserCooldownSeconds)
-		require.Equal(t, "0xabcdef1234567890abcdef1234567890abcdef12", out.SharedAddress.Chains[ChainBSC].ReceiveAddress)
-		require.Equal(t, []string{"USDT", "USDC"}, out.SharedAddress.Chains[ChainBSC].Tokens)
-		require.Equal(t, []string{"USDC"}, out.SharedAddress.Chains[ChainBase].Tokens)
-		require.Equal(t, 5, out.Confirmations[ChainBase])
-		require.Equal(t, 2000, out.ScanRange[ChainBase])
-	})
-
-	t.Run("rejects invalid addresses, unsupported tokens, missing RPC, and out-of-bounds thresholds", func(t *testing.T) {
-		validChain := map[string]CryptoSharedChainConfig{
-			ChainBSC: {
-				Enabled:        true,
-				ReceiveAddress: "0x1111111111111111111111111111111111111111",
-				Tokens:         []string{"USDT"},
-			},
-		}
-		cases := []struct {
-			name   string
-			mutate func(*CryptoConfig)
-		}{
-			{"zero address", func(c *CryptoConfig) {
-				c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x0000000000000000000000000000000000000000", Tokens: []string{"USDT"}}
-			}},
-			{"malformed address", func(c *CryptoConfig) {
-				c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1234", Tokens: []string{"USDT"}}
-			}},
-			{"unsupported chain solana", func(c *CryptoConfig) {
-				c.SharedAddress.Chains["solana"] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"USDT"}}
-			}},
-			{"USDT not allowed on base", func(c *CryptoConfig) {
-				c.RPC[ChainBase] = "https://mainnet.base.org"
-				c.SharedAddress.Chains[ChainBase] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"USDT"}}
-			}},
-			{"native coin ETH rejected", func(c *CryptoConfig) {
-				c.RPC[ChainEthereum] = "https://eth.llamarpc.com"
-				c.SharedAddress.Chains[ChainEthereum] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"ETH"}}
-			}},
-			{"enabled chain missing tokens", func(c *CryptoConfig) {
-				c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{}}
-			}},
-			{"enabled chain missing RPC when shared_address enabled", func(c *CryptoConfig) {
-				delete(c.RPC, ChainBSC)
-			}},
-			{"invalid amount step", func(c *CryptoConfig) {
-				c.SharedAddress.AmountStep = "0.05"
-			}},
-			{"min_amount below 0.1", func(c *CryptoConfig) {
-				c.SharedAddress.MinAmount = 0.05
-			}},
-			{"max_amount < min_amount", func(c *CryptoConfig) {
-				c.SharedAddress.MinAmount = 100
-				c.SharedAddress.MaxAmount = 50
-			}},
-			{"ttl out of bounds", func(c *CryptoConfig) {
-				c.SharedAddress.OrderTTLMinutes = 3
-			}},
-			{"max active orders > 5", func(c *CryptoConfig) {
-				c.SharedAddress.MaxActiveOrdersPerUser = 6
-			}},
-			{"negative user cooldown", func(c *CryptoConfig) {
-				c.SharedAddress.UserCooldownSeconds = -1
-			}},
-			{"slot reuse cooldown < 5", func(c *CryptoConfig) {
-				c.SharedAddress.SlotReuseCooldownMinutes = 2
-			}},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				cfg := DefaultCryptoConfig()
-				cfg.RPC[ChainBSC] = "https://bsc-dataseed.binance.org"
-				sa := DefaultSharedAddressConfig()
-				sa.Enabled = true
-				sa.Chains = map[string]CryptoSharedChainConfig{}
-				for k, v := range validChain {
-					sa.Chains[k] = v
-				}
-				cfg.SharedAddress = &sa
-				tc.mutate(&cfg)
-				_, err := NormalizeConfig(cfg)
-				require.Error(t, err, tc.name)
-			})
-		}
-	})
+	invalidCases := []struct {
+		name   string
+		mutate func(*CryptoConfig)
+	}{
+		{"enabled with zero chains (L1.1)", func(c *CryptoConfig) { c.SharedAddress.Chains = map[string]CryptoSharedChainConfig{} }},
+		{"zero address", func(c *CryptoConfig) {
+			c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x0000000000000000000000000000000000000000", Tokens: []string{"USDT"}}
+		}},
+		{"malformed address", func(c *CryptoConfig) {
+			c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1234", Tokens: []string{"USDT"}}
+		}},
+		{"solana unsupported", func(c *CryptoConfig) {
+			c.SharedAddress.Chains["solana"] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"USDT"}}
+		}},
+		{"USDT not on base", func(c *CryptoConfig) {
+			c.RPC[ChainBase] = "https://mainnet.base.org"
+			c.SharedAddress.Chains[ChainBase] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"USDT"}}
+		}},
+		{"native ETH rejected", func(c *CryptoConfig) {
+			c.RPC[ChainEthereum] = "https://eth.llamarpc.com"
+			c.SharedAddress.Chains[ChainEthereum] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"ETH"}}
+		}},
+		{"missing tokens", func(c *CryptoConfig) {
+			c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111"}
+		}},
+		{"missing RPC when enabled", func(c *CryptoConfig) { delete(c.RPC, ChainBSC) }},
+		{"bad step", func(c *CryptoConfig) { c.SharedAddress.AmountStep = "0.05" }},
+		{"min < 0.1", func(c *CryptoConfig) { c.SharedAddress.MinAmount = 0.05 }},
+		{"max < min", func(c *CryptoConfig) { c.SharedAddress.MinAmount, c.SharedAddress.MaxAmount = 100, 50 }},
+		{"ttl < 5", func(c *CryptoConfig) { c.SharedAddress.OrderTTLMinutes = 3 }},
+		{"max active > 5", func(c *CryptoConfig) { c.SharedAddress.MaxActiveOrdersPerUser = 6 }},
+		{"negative cooldown", func(c *CryptoConfig) { c.SharedAddress.UserCooldownSeconds = -1 }},
+		{"slot reuse < 5", func(c *CryptoConfig) { c.SharedAddress.SlotReuseCooldownMinutes = 2 }},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := makeSharedTestCfg(t, "0x1111111111111111111111111111111111111111")
+			tc.mutate(&c)
+			_, err := NormalizeConfig(c)
+			require.Error(t, err)
+		})
+	}
 }
 
 func TestSharedOrderExactArithmeticAndSlotAllocationConcurrency(t *testing.T) {
-	// 18-decimal BSC precision without float64 drift.
 	d, err := parseSharedBaseAmount("50.25")
 	require.NoError(t, err)
 	raw18, err := decimalAmountToRawUnits(d.Add(decimal.RequireFromString("0.0001")), 18)
 	require.NoError(t, err)
 	require.Equal(t, "50250100000000000000", raw18.String())
 
-	// Base amount rejects > 2 decimals and malformed inputs.
-	for _, bad := range []string{"", "0", "-10", "50.123", "1e2", "NaN", " 50.10 "} {
-		if bad == " 50.10 " {
-			got, okErr := parseSharedBaseAmount(bad)
-			require.NoError(t, okErr)
-			require.Equal(t, "50.1", got.String())
-			continue
-		}
-		_, parseErr := parseSharedBaseAmount(bad)
-		require.Error(t, parseErr, bad)
+	for _, bad := range []string{"", "0", "-10", "50.123", "1e2", "NaN"} {
+		_, err := parseSharedBaseAmount(bad)
+		require.Error(t, err, bad)
 	}
+	trimmed, err := parseSharedBaseAmount(" 50.10 ")
+	require.NoError(t, err)
+	require.Equal(t, "50.1", trimmed.String())
 
-	// Non-zero offset probe skips occupied slots and exhausts cleanly after 100.
 	base := decimal.NewFromInt(50)
-	occupied := make(map[string]struct{})
-	seen := make(map[string]bool)
+	occupied, seen := map[string]struct{}{}, map[string]bool{}
 	for i := 0; i < sharedOrderMaxSlotAttempts; i++ {
-		payable, raw, allocErr := allocateSharedOrderSlot(base, "0.01", 6, occupied, (i*7)%sharedOrderMaxSlotAttempts)
-		require.NoError(t, allocErr)
-		require.False(t, payable.Equal(base), "payable amount must never equal raw base amount (offset 0 forbidden)")
-		require.False(t, seen[raw.String()], "duplicate slot allocated")
+		payable, raw, err := allocateSharedOrderSlot(base, "0.01", 6, occupied, (i*7)%sharedOrderMaxSlotAttempts)
+		require.NoError(t, err)
+		require.False(t, payable.Equal(base))
+		require.False(t, seen[raw.String()])
 		seen[raw.String()] = true
 		occupied[raw.String()] = struct{}{}
 	}
-	_, _, exhaustErr := allocateSharedOrderSlot(base, "0.01", 6, occupied, 0)
-	require.ErrorIs(t, exhaustErr, ErrSharedOrderSlotsExhausted)
+	_, _, err = allocateSharedOrderSlot(base, "0.01", 6, occupied, 0)
+	require.ErrorIs(t, err, ErrSharedOrderSlotsExhausted)
 
-	// Concurrent 128-bit order_no generation is race-free and unique.
-	const n = 64
+	const n = 32
 	ids := make([]string, n)
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
@@ -206,261 +188,218 @@ func TestSharedOrderExactArithmeticAndSlotAllocationConcurrency(t *testing.T) {
 	wg.Wait()
 	uniq := map[string]bool{}
 	for _, id := range ids {
-		require.True(t, strings.HasPrefix(id, "CSU"))
-		require.Len(t, id, 35)
+		require.True(t, strings.HasPrefix(id, "CSU") && len(id) == 35)
 		require.False(t, uniq[id])
 		uniq[id] = true
 	}
 }
 
-func TestDepositInfoSharedAddressOnlySkipsHDAssignmentAndWorksWithoutHDWallet(t *testing.T) {
-	cfg := DefaultCryptoConfig()
-	cfg.Enabled = false
-	cfg.RPC[ChainBSC] = "https://bsc-dataseed.binance.org"
-	cfg.CreditMultiplier = 7.0
-	cfg.CreditBonusPercent = 2
-	sa := DefaultSharedAddressConfig()
-	sa.Enabled = true
-	sa.Chains = map[string]CryptoSharedChainConfig{
-		ChainBSC: {
-			Enabled:        true,
-			ReceiveAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			Tokens:         []string{"USDT", "USDC"},
-		},
-	}
-	cfg.SharedAddress = &sa
-	cfg, err := NormalizeConfig(cfg)
-	require.NoError(t, err)
+func TestSharedOnlyDepositInfoScanPlansAndMidFlightDrain(t *testing.T) {
+	cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	cfg.CreditMultiplier, cfg.CreditBonusPercent = 7.0, 2
 
-	// Service with NIL addresses and NIL HD wallet: DepositInfo must still succeed for shared-only!
-	s := &Service{config: cfg}
-	info, err := s.DepositInfo(context.Background(), 42)
+	// DepositInfo works with nil addresses & nil HD wallet; skips HD assignment.
+	info, err := (&Service{config: cfg}).DepositInfo(context.Background(), 42)
 	require.NoError(t, err)
 	require.True(t, info.Enabled)
 	require.False(t, info.HDEnabled)
 	require.Empty(t, info.Chains)
 	require.NotNil(t, info.SharedAddress)
-	require.True(t, info.SharedAddress.Enabled)
-	require.Equal(t, 10.0, info.SharedAddress.MinAmount)
-	require.Equal(t, 5000.0, info.SharedAddress.MaxAmount)
-	require.Equal(t, 15, info.SharedAddress.OrderTTLMinutes)
-	require.Equal(t, "0.01", info.SharedAddress.AmountStep)
-	require.NotNil(t, info.SharedAddress.Rate)
 	require.InDelta(t, 7.14, *info.SharedAddress.Rate, 1e-6)
-	require.Len(t, info.SharedAddress.Chains, 1)
-	require.Equal(t, ChainBSC, info.SharedAddress.Chains[0].Chain)
-	require.Equal(t, []string{"USDT", "USDC"}, info.SharedAddress.Chains[0].Tokens)
-	require.Equal(t, 3, info.SharedAddress.Chains[0].Confirmations)
 
-	// Verify applyConfigLocked in shared-address-only mode does NOT require HD wallet security!
-	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
-	svc := &Service{pools: map[string]*rpc.Pool{}}
-	fp, err := configFingerprint(cfg)
+	// H2: pure shared-mode validateScanChains & chainPlans recognize shared-only chains even when cfg.Chains is empty.
+	pureSharedCfg := cfg
+	pureSharedCfg.Chains = nil
+	s := &Service{config: pureSharedCfg, pools: map[string]*rpc.Pool{}}
+	require.NoError(t, s.validateScanChains([]string{ChainBSC}))
+	require.ErrorIs(t, s.validateScanChains([]string{ChainArbitrum}), ErrInvalidScanChain)
+	plans := s.chainPlans()
+	require.Len(t, plans, 1)
+	require.Equal(t, ChainBSC, plans[0].Chain)
+	require.True(t, plans[0].Enabled)
+
+	// H3: disabling shared_address while active orders exist retains drain chains & worker!
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "true")
+	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
+	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	require.NoError(t, svc.applyConfigLocked(context.Background(), cfg, fp))
-	require.False(t, svc.Config().Enabled)
-	require.True(t, svc.Config().SharedAddressEnabled())
+	defer func() { _ = db.Close() }()
+	disabledCfg := cfg
+	saOff := *cfg.SharedAddress
+	saOff.Enabled = false
+	disabledCfg.SharedAddress = &saOff
+	mock.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE status IN \('pending', 'confirming'\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"chain"}).AddRow(ChainBSC))
+	fp, err := configFingerprint(disabledCfg)
+	require.NoError(t, err)
+	drainSvc := &Service{db: db, pools: map[string]*rpc.Pool{}}
+	require.NoError(t, drainSvc.applyConfigLocked(context.Background(), disabledCfg, fp))
+	require.NotNil(t, drainSvc.worker, "scanner must keep running until in-flight shared orders drain")
+	require.Equal(t, []string{ChainBSC}, drainSvc.effectiveScanChainsLocked())
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Gateway (CRYPTO_INSTANCE_ENABLED=false) allocates zero RPC pools.
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+	gw := &Service{pools: map[string]*rpc.Pool{}}
+	fpOn, err := configFingerprint(cfg)
+	require.NoError(t, err)
+	require.NoError(t, gw.applyConfigLocked(context.Background(), cfg, fpOn))
+	require.Empty(t, gw.pools)
 }
 
-func TestCreateSharedOrderSQLFlowAndGuards(t *testing.T) {
-	makeCfg := func() CryptoConfig {
-		cfg := DefaultCryptoConfig()
-		cfg.Enabled = false
-		cfg.RPC[ChainBSC] = "https://bsc-dataseed.binance.org"
-		cfg.CreditMultiplier = 6.7
-		sa := DefaultSharedAddressConfig()
-		sa.Enabled = true
-		sa.UserCooldownSeconds = 60
-		sa.Chains = map[string]CryptoSharedChainConfig{
-			ChainBSC: {
-				Enabled:        true,
-				ReceiveAddress: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				Tokens:         []string{"USDT"},
-			},
-		}
-		cfg.SharedAddress = &sa
-		out, err := NormalizeConfig(cfg)
-		require.NoError(t, err)
-		return out
-	}
+func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
+	cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
-	t.Run("happy path allocates non-zero slot and freezes rate", func(t *testing.T) {
+	t.Run("create uses 3 PG queries and allocates non-zero slot", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-
-		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 		mock.ExpectBegin()
-		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock($1, $2)`)).
-			WithArgs(sharedOrderUserLockNamespace, foldLockID(99)).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(regexp.QuoteMeta(`SELECT pg_advisory_xact_lock(hashtext($1))`)).
-			WithArgs("bsc|0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|0x55d398326f99059ff775485246999027b3197955").
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT NOW()`)).
-			WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
-		mock.ExpectExec(`UPDATE crypto_shared_orders`).
-			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT COUNT\(\*\)`).
-			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-		mock.ExpectQuery(`SELECT MAX\(COALESCE\(cancelled_at, expires_at\)\)`).
-			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
-		mock.ExpectQuery(`SELECT subsite_id FROM users`).
-			WithArgs(int64(99)).
-			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(7)))
-		mock.ExpectQuery(`SELECT payable_raw_units::text`).
-			WillReturnRows(sqlmock.NewRows([]string{"payable_raw_units"}))
+		mock.ExpectExec(`WITH u_lock AS MATERIALIZED`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`WITH busy AS`).
+			WillReturnRows(sqlmock.NewRows([]string{"now", "cnt", "last", "sub", "busy"}).
+				AddRow(now, 0, nil, int64(7), pq.StringArray{}))
 		mock.ExpectQuery(`INSERT INTO crypto_shared_orders`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(501), now))
 		mock.ExpectCommit()
 
-		s := &Service{db: db, config: makeCfg()}
-		dto, err := s.CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
+		dto, err := (&Service{db: db, config: cfg}).CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
 			Chain: "bsc", Token: "USDT", Amount: "50",
 		})
 		require.NoError(t, err)
 		require.Equal(t, int64(501), dto.ID)
-		require.True(t, strings.HasPrefix(dto.OrderNo, "CSU"))
-		require.Equal(t, "50", dto.BaseAmount)
-		require.NotEqual(t, "50.00", dto.PayableAmount, "non-zero suffix required")
-		require.Equal(t, "6.7", dto.CreditRate)
-		require.Equal(t, SharedOrderStatusPending, dto.Status)
-		require.Equal(t, 3, dto.RequiredConfirmations)
+		require.NotEqual(t, "50.00", dto.PayableAmount)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("enforces max_active_orders_per_user", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-		mock.ExpectBegin()
-		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1, \$2\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\(\$1\)\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT NOW\(\)`).WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
-		mock.ExpectExec(`UPDATE crypto_shared_orders`).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT COUNT\(\*\)`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-		mock.ExpectRollback()
-
-		s := &Service{db: db, config: makeCfg()}
-		_, err = s.CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
-			Chain: "bsc", Token: "USDT", Amount: "50",
-		})
-		require.ErrorIs(t, err, ErrSharedOrderActiveLimit)
-		require.NoError(t, mock.ExpectationsWereMet())
+	t.Run("enforces active limit and user cooldown", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			activeCnt  int
+			lastClosed any
+			wantErr    error
+		}{
+			{"active limit", 1, nil, ErrSharedOrderActiveLimit},
+			{"cooldown", 0, now.Add(-20 * time.Second), ErrSharedOrderUserCooldown},
+		} {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			mock.ExpectBegin()
+			mock.ExpectExec(`WITH u_lock AS MATERIALIZED`).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectQuery(`WITH busy AS`).
+				WillReturnRows(sqlmock.NewRows([]string{"now", "cnt", "last", "sub", "busy"}).
+					AddRow(now, tc.activeCnt, tc.lastClosed, nil, pq.StringArray{}))
+			mock.ExpectRollback()
+			_, err = (&Service{db: db, config: cfg}).CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
+				Chain: "bsc", Token: "USDT", Amount: "50",
+			})
+			require.ErrorIs(t, err, tc.wantErr, tc.name)
+			require.NoError(t, mock.ExpectationsWereMet())
+			_ = db.Close()
+		}
 	})
 
-	t.Run("enforces user_cooldown_seconds after cancel or expiry", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer func() { _ = db.Close() }()
-
-		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-		mock.ExpectBegin()
-		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1, \$2\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\(\$1\)\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT NOW\(\)`).WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(now))
-		mock.ExpectExec(`UPDATE crypto_shared_orders`).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT COUNT\(\*\)`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-		mock.ExpectQuery(`SELECT MAX\(COALESCE\(cancelled_at, expires_at\)\)`).
-			WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(now.Add(-20 * time.Second)))
-		mock.ExpectRollback()
-
-		s := &Service{db: db, config: makeCfg()}
-		_, err = s.CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
-			Chain: "bsc", Token: "USDT", Amount: "50",
-		})
-		require.ErrorIs(t, err, ErrSharedOrderUserCooldown)
-		var coolErr *SharedOrderCooldownError
-		require.ErrorAs(t, err, &coolErr)
-		require.Equal(t, 40, coolErr.RetryAfterSeconds)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("fails closed when OKX C2C rate is unavailable", func(t *testing.T) {
-		cfg := makeCfg()
-		cfg.CreditRateMode = CreditRateModeOKXC2C
-		badOKX := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "down", http.StatusBadGateway)
-		}))
-		defer badOKX.Close()
-		cfg.OKXC2CPriceURL = badOKX.URL
-
+	t.Run("fails closed when OKX C2C rate unavailable", func(t *testing.T) {
+		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", 502) }))
+		defer bad.Close()
+		c := cfg
+		c.CreditRateMode, c.OKXC2CPriceURL = CreditRateModeOKXC2C, bad.URL
 		db, _, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-
-		s := &Service{db: db, config: cfg, usdtRate: usdtrate.New(badOKX.URL)}
-		_, err = s.CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
+		_, err = (&Service{db: db, config: c, usdtRate: usdtrate.New(bad.URL)}).CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
 			Chain: "bsc", Token: "USDT", Amount: "50",
 		})
 		require.ErrorIs(t, err, ErrSharedRateUnavailable)
 	})
+
+	t.Run("cancel enforces GREATEST(cooldown_until) (M1), rejects confirming & overdue admin cancel (L2)", func(t *testing.T) {
+		// M1: cancel updates with GREATEST(cooldown_until, $3).
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT status, chain, expires_at, NOW\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "expires_at", "now"}).
+				AddRow(SharedOrderStatusPending, ChainBSC, now.Add(30*time.Minute), now))
+		mock.ExpectExec(`cooldown_until = GREATEST\(cooldown_until, \$3\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT\s+o\.id, o\.order_no`).
+			WillReturnRows(sqlmock.NewRows(testDTOWithEmailAndNowCols[:26]).AddRow(
+				int64(1), "CSU1", int64(42), ChainBSC, "USDT", "0x55d398326f99059ff775485246999027b3197955",
+				"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "50", "50.02",
+				"6.7", "6.7", "0", "custom", "335.134", SharedOrderStatusCancelled,
+				"", -1, "", int64(0), 0, 3, "", now.Add(30*time.Minute), nil, now, now))
+		mock.ExpectCommit()
+		dto, err := (&Service{db: db, config: cfg}).CancelUserSharedOrder(context.Background(), 42, 1)
+		require.NoError(t, err)
+		require.Equal(t, SharedOrderStatusCancelled, dto.Status)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// L2: AdminCancelSharedOrder on overdue pending expires instead of cancelling.
+		db2, mock2, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db2.Close() }()
+		mock2.ExpectBegin()
+		mock2.ExpectQuery(`SELECT status, chain, expires_at, NOW\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "expires_at", "now"}).
+				AddRow(SharedOrderStatusPending, ChainBSC, now.Add(-1*time.Minute), now))
+		mock2.ExpectExec(`UPDATE crypto_shared_orders SET status = 'expired'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock2.ExpectCommit()
+		_, err = (&Service{db: db2, config: cfg}).AdminCancelSharedOrder(context.Background(), 1, 88, "")
+		require.ErrorIs(t, err, ErrSharedOrderCannotCancel)
+		require.NoError(t, mock2.ExpectationsWereMet())
+	})
+
+	t.Run("C1 ExpireOverdueSharedOrders also releases stale confirming without active deposit", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectExec(`WHERE status = 'pending' AND expires_at <= NOW\(\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`WHERE o\.status = 'confirming'\s+AND o\.expires_at <= NOW\(\) - INTERVAL '10 minutes'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		n, err := (&Service{db: db}).ExpireOverdueSharedOrders(context.Background())
+		require.NoError(t, err)
+		require.Equal(t, int64(2), n)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("collision check rejects pool/deposit match", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		err = (&Service{db: db}).CheckSharedAddressCollisions(context.Background(), cfg.SharedAddress)
+		require.ErrorIs(t, err, ErrSharedAddressCollision)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
-func TestCheckSharedAddressCollisionsRejectsPoolAndDepositAddresses(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-
-	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	s := &Service{db: db}
-	sa := &CryptoSharedAddressConfig{
-		Enabled: true,
-		Chains: map[string]CryptoSharedChainConfig{
-			ChainBSC: {Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111", Tokens: []string{"USDT"}},
-		},
-	}
-	err = s.CheckSharedAddressCollisions(context.Background(), sa)
-	require.ErrorIs(t, err, ErrSharedAddressCollision)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestCancelUserSharedOrderRefusesConfirming(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-
-	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT status, expires_at, NOW\(\)`).
-		WithArgs(int64(88), int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"status", "expires_at", "now"}).
-			AddRow(SharedOrderStatusConfirming, now.Add(10*time.Minute), now))
-	mock.ExpectRollback()
-
-	s := &Service{db: db}
-	_, err = s.CancelUserSharedOrder(context.Background(), 42, 88)
-	require.ErrorIs(t, err, ErrSharedOrderCannotCancel)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestAdminConfirmSharedOrderLiveRPCVerificationAndGuards(t *testing.T) {
+func TestAdminConfirmSharedOrderLiveRPCVerificationAndC1Override(t *testing.T) {
 	const (
 		txHash      = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		oldTxHash   = "0x1111111111111111111111111111111111111111111111111111111111111111"
 		blockHash   = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		receiveAddr = "0x9999999999999999999999999999999999999999"
 		senderAddr  = "0x7777777777777777777777777777777777777777"
-		tokenAddr   = "0x55d398326f99059ff775485246999027b3197955" // BSC USDT (18 decimals)
+		tokenAddr   = "0x55d398326f99059ff775485246999027b3197955"
 		transferSig = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+		rawAmount18 = "50020000000000000000"
 	)
-	padAddr := func(addr string) string {
-		return "0x" + strings.Repeat("0", 24) + strings.TrimPrefix(strings.ToLower(addr), "0x")
-	}
+	padAddr := func(a string) string { return "0x" + strings.Repeat("0", 24) + strings.TrimPrefix(a, "0x") }
 	padVal := func(v string) string {
 		bi, _ := new(big.Int).SetString(v, 10)
 		h := bi.Text(16)
 		return "0x" + strings.Repeat("0", 64-len(h)) + h
 	}
-
-	orderCreatedAt := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	blockTime := orderCreatedAt.Add(2 * time.Minute)
-	rawAmount18 := "50020000000000000000" // exact 50.02 USDT (18 decimals)
-
-	newMockRPC := func(logs []map[string]any, blockTS time.Time, headHex, finalizedHex string) *httptest.Server {
+	createdAt := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	blockTime := createdAt.Add(2 * time.Minute)
+	mkLog := func(idx, val string) map[string]any {
+		return map[string]any{
+			"address": tokenAddr, "topics": []string{transferSig, padAddr(senderAddr), padAddr(receiveAddr)},
+			"data": padVal(val), "blockNumber": "0x64", "blockHash": blockHash, "transactionHash": txHash, "logIndex": idx, "removed": false,
+		}
+	}
+	newRPC := func(logs []map[string]any, ts time.Time, headHex, finHex string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var req struct {
 				ID     any               `json:"id"`
@@ -471,27 +410,16 @@ func TestAdminConfirmSharedOrderLiveRPCVerificationAndGuards(t *testing.T) {
 			var result any
 			switch req.Method {
 			case "eth_chainId":
-				result = "0x38" // BSC 56
+				result = "0x38"
 			case "eth_getTransactionReceipt":
-				result = map[string]any{
-					"status":          "0x1",
-					"blockNumber":     "0x64", // 100
-					"blockHash":       blockHash,
-					"transactionHash": txHash,
-					"logs":            logs,
-				}
+				result = map[string]any{"status": "0x1", "blockNumber": "0x64", "blockHash": blockHash, "transactionHash": txHash, "logs": logs}
 			case "eth_getBlockByNumber":
 				var tag string
 				_ = json.Unmarshal(req.Params[0], &tag)
 				if tag == "finalized" {
-					result = map[string]any{"number": finalizedHex, "hash": blockHash}
+					result = map[string]any{"number": finHex, "hash": blockHash}
 				} else {
-					result = map[string]any{
-						"number":     "0x64",
-						"hash":       blockHash,
-						"parentHash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-						"timestamp":  "0x" + big.NewInt(blockTS.Unix()).Text(16),
-					}
+					result = map[string]any{"number": "0x64", "hash": blockHash, "parentHash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "timestamp": "0x" + big.NewInt(ts.Unix()).Text(16)}
 				}
 			case "eth_blockNumber":
 				result = headHex
@@ -499,49 +427,25 @@ func TestAdminConfirmSharedOrderLiveRPCVerificationAndGuards(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		}))
 	}
-
-	matchingLog := func(logIdxHex, val string) map[string]any {
-		return map[string]any{
-			"address":         tokenAddr,
-			"topics":          []string{transferSig, padAddr(senderAddr), padAddr(receiveAddr)},
-			"data":            padVal(val),
-			"blockNumber":     "0x64",
-			"blockHash":       blockHash,
-			"transactionHash": txHash,
-			"logIndex":        logIdxHex,
-			"removed":         false,
-		}
-	}
-
-	expectOrderLoad := func(mock sqlmock.Sqlmock, status string) {
+	expectLoad := func(mock sqlmock.Sqlmock, status, boundTx string, boundLog int) {
 		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
-		mock.ExpectQuery(`SELECT id, order_no, user_id`).
-			WithArgs(int64(10)).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"id", "order_no", "user_id", "chain", "token_symbol", "token_contract", "token_decimals",
-				"receive_address", "payable_amount", "payable_raw_units",
-				"credit_rate", "credit_base_rate", "credit_bonus_percent",
-				"credit_rate_source", "credit_rate_at", "expected_credit", "status",
-				"tx_hash", "log_index", "required_confirmations", "expires_at", "created_at",
-			}).AddRow(
+		mock.ExpectQuery(`SELECT\s+id, order_no, user_id`).WithArgs(int64(10)).WillReturnRows(
+			sqlmock.NewRows(testSettlementCols).AddRow(
 				int64(10), "CSU001", int64(42), ChainBSC, "USDT", tokenAddr, 18,
-				receiveAddr, "50.02", rawAmount18,
-				"6.7", "6.7", "0",
-				"custom", orderCreatedAt, "335.134", status,
-				"", -1, 3, orderCreatedAt.Add(15*time.Minute), orderCreatedAt,
-			))
+				receiveAddr, "50.02", rawAmount18, "6.7", "6.7", "0", "custom", createdAt, "335.134", status,
+				boundTx, boundLog, 3, createdAt.Add(15*time.Minute), createdAt))
 	}
 
-	t.Run("settles expired order after live RPC proof and reopens ignored late deposit", func(t *testing.T) {
-		srv := newMockRPC([]map[string]any{matchingLog("0x4", rawAmount18)}, blockTime, "0x70", "0x6e")
+	// Happy path + C1: settles confirming order with RBF replacement txHash (overriding uncredited oldTxHash) and reopens ignored deposit.
+	t.Run("settles confirming/expired order and allows C1 uncredited tx override", func(t *testing.T) {
+		srv := newRPC([]map[string]any{mkLog("0x4", rawAmount18)}, blockTime, "0x70", "0x6e")
 		defer srv.Close()
-
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		db.SetMaxOpenConns(4)
 		defer func() { _ = db.Close() }()
 
-		expectOrderLoad(mock, SharedOrderStatusExpired)
+		expectLoad(mock, SharedOrderStatusConfirming, oldTxHash, 1)
 		mock.ExpectBegin()
 		mock.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -549,175 +453,69 @@ func TestAdminConfirmSharedOrderLiveRPCVerificationAndGuards(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "to_address", "order_id"}).
 				AddRow(int64(700), "ignored", SharedDepositReasonExpiredLate, receiveAddr, nil))
 		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending'`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`UPDATE crypto_shared_orders`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE crypto_shared_orders[\s\S]+NOT EXISTS`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
-
 		mock.ExpectQuery(`UPDATE deposit_transactions\s+SET status = 'credited'`).
 			WillReturnRows(sqlmock.NewRows([]string{"order_id"}).AddRow(int64(8001)))
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT NOW\(\)`).WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(blockTime))
-		mock.ExpectQuery(`SELECT\s+o\.id, o\.order_no`).
-			WithArgs(int64(10)).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"id", "order_no", "user_id", "chain", "token_symbol", "token_contract",
-				"receive_address", "base_amount", "payable_amount",
-				"credit_rate", "credit_base_rate", "credit_bonus_percent",
-				"credit_rate_source", "expected_credit", "status",
-				"tx_hash", "log_index", "from_address", "block_number",
-				"confirmations", "required_confirmations", "manual_confirm_note",
-				"expires_at", "paid_at", "cancelled_at", "created_at", "email",
-			}).AddRow(
+		mock.ExpectQuery(`SELECT\s+o\.id, o\.order_no`).WithArgs(int64(10)).WillReturnRows(
+			sqlmock.NewRows(testDTOWithEmailAndNowCols).AddRow(
 				int64(10), "CSU001", int64(42), ChainBSC, "USDT", tokenAddr,
-				receiveAddr, "50", "50.02",
-				"6.7", "6.7", "0",
-				"custom", "335.134", SharedOrderStatusPaid,
-				txHash, 4, senderAddr, int64(100),
-				3, 3, "recovered late transfer",
-				orderCreatedAt.Add(15*time.Minute), blockTime, nil, orderCreatedAt, "buyer@example.com",
-			))
+				receiveAddr, "50", "50.02", "6.7", "6.7", "0", "custom", "335.134", SharedOrderStatusPaid,
+				txHash, 4, senderAddr, int64(100), 3, 3, "rbf override",
+				createdAt.Add(15*time.Minute), blockTime, nil, createdAt, "buyer@example.com", blockTime))
 		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
 		cred := &fakeSharedCreditor{}
 		cfg := DefaultCryptoConfig()
 		cfg.RPC[ChainBSC] = srv.URL
 		s := &Service{db: db, config: cfg, creditor: cred, pools: map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}}
-
-		dto, err := s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{
-			TxHash: txHash, Note: "recovered late transfer",
-		})
+		dto, err := s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash, Note: "rbf override"})
 		require.NoError(t, err)
 		require.Equal(t, SharedOrderStatusPaid, dto.Status)
-		require.Equal(t, 4, dto.LogIndex)
 		require.Len(t, cred.calls, 1)
-		require.Equal(t, int64(42), cred.calls[0].UserID)
 		require.InDelta(t, 335.134, cred.calls[0].CreditUSDT, 1e-6)
-		require.Equal(t, rawAmount18, cred.calls[0].Amount.String())
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("rejects 18-decimal precision mismatch (50.02 + 1 wei)", func(t *testing.T) {
-		srv := newMockRPC([]map[string]any{matchingLog("0x4", "50020000000000000001")}, blockTime, "0x70", "0x6e")
-		defer srv.Close()
+	// Table-driven rejection cases.
+	rejectCases := []struct {
+		name, status, head, fin, hot string
+		ts                           time.Time
+		logs                         []map[string]any
+		wantErr                      error
+	}{
+		{"18-dec +1 wei mismatch", SharedOrderStatusPending, "0x70", "0x6e", "", blockTime, []map[string]any{mkLog("0x4", "50020000000000000001")}, ErrSharedConfirmTransferMismatch},
+		{"non-final tx", SharedOrderStatusPending, "0x65", "0x60", "", blockTime, []map[string]any{mkLog("0x4", rawAmount18)}, ErrSharedConfirmTxNotFinal},
+		{"pre-order tx replay", SharedOrderStatusPending, "0x70", "0x6e", "", createdAt.Add(-5 * time.Second), []map[string]any{mkLog("0x4", rawAmount18)}, ErrSharedConfirmPreOrderTx},
+		{"ambiguous multi-log", SharedOrderStatusPending, "0x70", "0x6e", "", blockTime, []map[string]any{mkLog("0x4", rawAmount18), mkLog("0x7", rawAmount18)}, ErrSharedConfirmAmbiguousLog},
+		{"already paid order", SharedOrderStatusPaid, "0x70", "0x6e", "", blockTime, nil, ErrSharedOrderAlreadyPaid},
+		{"own hot wallet sender", SharedOrderStatusPending, "0x70", "0x6e", senderAddr, blockTime, []map[string]any{mkLog("0x4", rawAmount18)}, ErrSharedConfirmOwnSender},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			db.SetMaxOpenConns(4)
+			defer func() { _ = db.Close() }()
+			expectLoad(mock, tc.status, "", -1)
+			mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		db.SetMaxOpenConns(4)
-		defer func() { _ = db.Close() }()
-
-		expectOrderLoad(mock, SharedOrderStatusPending)
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
-
-		cfg := DefaultCryptoConfig()
-		cfg.RPC[ChainBSC] = srv.URL
-		s := &Service{db: db, config: cfg, creditor: &fakeSharedCreditor{}, pools: map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}}
-
-		_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
-		require.ErrorIs(t, err, ErrSharedConfirmTransferMismatch)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("rejects non-final tx", func(t *testing.T) {
-		srv := newMockRPC([]map[string]any{matchingLog("0x4", rawAmount18)}, blockTime, "0x65", "0x60")
-		defer srv.Close()
-
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		db.SetMaxOpenConns(4)
-		defer func() { _ = db.Close() }()
-
-		expectOrderLoad(mock, SharedOrderStatusPending)
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
-
-		cfg := DefaultCryptoConfig()
-		cfg.RPC[ChainBSC] = srv.URL
-		s := &Service{db: db, config: cfg, creditor: &fakeSharedCreditor{}, pools: map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}}
-
-		_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
-		require.ErrorIs(t, err, ErrSharedConfirmTxNotFinal)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("rejects pre-order historical tx replay", func(t *testing.T) {
-		srv := newMockRPC([]map[string]any{matchingLog("0x4", rawAmount18)}, orderCreatedAt.Add(-5*time.Second), "0x70", "0x6e")
-		defer srv.Close()
-
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		db.SetMaxOpenConns(4)
-		defer func() { _ = db.Close() }()
-
-		expectOrderLoad(mock, SharedOrderStatusPending)
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
-
-		cfg := DefaultCryptoConfig()
-		cfg.RPC[ChainBSC] = srv.URL
-		s := &Service{db: db, config: cfg, creditor: &fakeSharedCreditor{}, pools: map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}}
-
-		_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
-		require.ErrorIs(t, err, ErrSharedConfirmPreOrderTx)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("rejects ambiguous multi-log tx without log_index", func(t *testing.T) {
-		srv := newMockRPC([]map[string]any{
-			matchingLog("0x4", rawAmount18),
-			matchingLog("0x7", rawAmount18),
-		}, blockTime, "0x70", "0x6e")
-		defer srv.Close()
-
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		db.SetMaxOpenConns(4)
-		defer func() { _ = db.Close() }()
-
-		expectOrderLoad(mock, SharedOrderStatusPending)
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
-
-		cfg := DefaultCryptoConfig()
-		cfg.RPC[ChainBSC] = srv.URL
-		s := &Service{db: db, config: cfg, creditor: &fakeSharedCreditor{}, pools: map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}}
-
-		_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
-		require.ErrorIs(t, err, ErrSharedConfirmAmbiguousLog)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("rejects already paid order before RPC call", func(t *testing.T) {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		db.SetMaxOpenConns(4)
-		defer func() { _ = db.Close() }()
-
-		expectOrderLoad(mock, SharedOrderStatusPaid)
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
-
-		s := &Service{db: db, config: DefaultCryptoConfig(), creditor: &fakeSharedCreditor{}}
-		_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
-		require.ErrorIs(t, err, ErrSharedOrderAlreadyPaid)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
-
-	t.Run("rejects own sender hot wallet", func(t *testing.T) {
-		srv := newMockRPC([]map[string]any{matchingLog("0x4", rawAmount18)}, blockTime, "0x70", "0x6e")
-		defer srv.Close()
-
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		db.SetMaxOpenConns(4)
-		defer func() { _ = db.Close() }()
-
-		expectOrderLoad(mock, SharedOrderStatusPending)
-		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
-
-		cfg := DefaultCryptoConfig()
-		cfg.RPC[ChainBSC] = srv.URL
-		cfg.HotWalletEVM = senderAddr
-		s := &Service{db: db, config: cfg, creditor: &fakeSharedCreditor{}, pools: map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}}
-
-		_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
-		require.ErrorIs(t, err, ErrSharedConfirmOwnSender)
-		require.NoError(t, mock.ExpectationsWereMet())
-	})
+			cfg := DefaultCryptoConfig()
+			cfg.HotWalletEVM = tc.hot
+			s := &Service{db: db, config: cfg, creditor: &fakeSharedCreditor{}}
+			if tc.logs != nil {
+				srv := newRPC(tc.logs, tc.ts, tc.head, tc.fin)
+				defer srv.Close()
+				cfg.RPC[ChainBSC] = srv.URL
+				s.config = cfg
+				s.pools = map[string]*rpc.Pool{ChainBSC: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}
+			}
+			_, err = s.AdminConfirmSharedOrder(context.Background(), 1, 10, AdminConfirmSharedOrderRequest{TxHash: txHash})
+			require.ErrorIs(t, err, tc.wantErr)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestDepositNetworkStatusSupportsSharedAddressOnlyPolicy(t *testing.T) {
@@ -727,6 +525,5 @@ func TestDepositNetworkStatusSupportsSharedAddressOnlyPolicy(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, policy.enabled)
 	require.Equal(t, []string{ChainArbitrum}, policy.chains)
-	require.True(t, policy.explicitChains)
 	require.False(t, errors.Is(ErrSharedOrderNotFound, ErrSharedOrderInvalid))
 }

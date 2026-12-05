@@ -526,7 +526,7 @@ func (s *Service) scanWorker() (*scanner.Worker, error) {
 		return nil, ErrScanUnavailable
 	}
 	s.mu.RLock()
-	enabled, worker := s.config.Enabled, s.worker
+	enabled, worker := s.canScanLocked(), s.worker
 	s.mu.RUnlock()
 	if !enabled || worker == nil {
 		return nil, ErrScanUnavailable

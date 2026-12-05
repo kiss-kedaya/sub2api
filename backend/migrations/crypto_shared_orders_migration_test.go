@@ -27,8 +27,12 @@ func TestCryptoSharedOrdersMigration412(t *testing.T) {
 		"uq_crypto_shared_orders_active_slot",
 		"uq_crypto_shared_orders_tx_log",
 		"idx_crypto_shared_orders_user_created",
+		"idx_crypto_shared_orders_user_active",
 		"idx_crypto_shared_orders_status_expires",
 		"idx_crypto_shared_orders_slot_cooldown",
+		"INCLUDE (payable_raw_units)",
+		"idx_crypto_shared_orders_chain_expires",
+		"INCLUDE (receive_address, token_contract, cooldown_until)",
 		"CHECK (status IN ('pending', 'confirming', 'paid', 'expired', 'cancelled'))",
 	} {
 		require.Contains(t, sqlText, want)

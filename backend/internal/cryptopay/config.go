@@ -1170,6 +1170,7 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
 	}
 	slices.Sort(keys)
 	normalizedChains := make(map[string]CryptoSharedChainConfig, len(sa.Chains))
+	enabledChains := 0
 	for _, rawChain := range keys {
 		entry := sa.Chains[rawChain]
 		chain := strings.ToLower(strings.TrimSpace(rawChain))
@@ -1196,6 +1197,7 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
 			}
 		}
 		if entry.Enabled {
+			enabledChains++
 			if addr == "" {
 				return fmt.Errorf("crypto config: shared_address enabled chain %q requires a valid receive_address", chain)
 			}
@@ -1217,6 +1219,9 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
 			ReceiveAddress: addr,
 			Tokens:         tokens,
 		}
+	}
+	if sa.Enabled && enabledChains == 0 {
+		return fmt.Errorf("crypto config: shared_address requires at least one enabled chain when enabled")
 	}
 	sa.Chains = normalizedChains
 	cfg.SharedAddress = sa

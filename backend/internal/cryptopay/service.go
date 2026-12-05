@@ -365,6 +365,9 @@ type Service struct {
 	depositNetworkStatus *depositNetworkMonitor
 	gasSequencer         *sweeper.GasSequencer
 	autoGas              *autoGasDispatcher
+	sharedDrainChains    []string
+	sharedAddrCache      sharedChainAddrCache
+	configCheckedAt      time.Time
 }
 
 // NewService builds the facade and starts the scan worker when enabled.
@@ -398,7 +401,7 @@ func NewService(
 		addressSvc.SetSecurityGuards(s.checkWalletActivity, s.validateWalletAssignment)
 	}
 	s.reload(context.Background())
-	s.startConfigPoller(context.Background(), time.Minute)
+	s.startConfigPoller(context.Background(), 15*time.Second)
 	if masterKey != "" && cryptoWorkersAllowed() && service.CryptoInstanceEnabled() {
 		securityCtx, cancel := context.WithCancel(context.Background())
 		s.securityCancel = cancel
@@ -489,8 +492,14 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	}
 	cfg.Enabled = hdEnabled
 	sharedEnabled := cfg.SharedAddressEnabled()
+	var drainChains []string
+	if service.CryptoInstanceEnabled() && !sharedEnabled && cfg.SharedAddress != nil && s.db != nil {
+		drainCtx, cancelDrain := context.WithTimeout(ctx, 5*time.Second)
+		drainChains = s.activeSharedOrderChains(drainCtx, cfg)
+		cancelDrain()
+	}
 	hdScanEnabled := hdEnabled && service.CryptoInstanceEnabled()
-	scanEnabled := (hdEnabled || sharedEnabled) && service.CryptoInstanceEnabled()
+	scanEnabled := (hdEnabled || sharedEnabled || len(drainChains) > 0) && service.CryptoInstanceEnabled()
 
 	// A queued run must not retain an executor built from obsolete config.
 	// The feed is cheap to build; its quote cache lives inside the provider.
@@ -543,6 +552,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	}
 	s.config = cfg
 	s.configFingerprint = fingerprint
+	s.configCheckedAt = time.Now()
+	s.sharedDrainChains = drainChains
+	s.invalidateSharedAddrCache("")
 	// Only a proven security lock suppresses retries; an unavailable or
 	// uninitialized guard must be checked again even if it paused the channel.
 	s.reloadFailed = guardErr != nil && !errors.Is(guardErr, wallet.ErrSecurityLocked)
@@ -578,8 +590,12 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		time.Duration(cfg.NodeStatusTickSeconds)*time.Second,
 		time.Duration(cfg.NodeStatusCacheTTLSeconds)*time.Second,
 	)
-	s.pools = poolsForConfig(cfg, s.pools)
-	s.startRPCDiscoveryLocked()
+	if service.CryptoInstanceEnabled() {
+		s.pools = poolsForConfig(cfg, s.pools)
+		s.startRPCDiscoveryLocked()
+	} else {
+		s.pools = map[string]*rpc.Pool{}
+	}
 
 	if !scanEnabled {
 		s.executor = nil
@@ -592,7 +608,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	pools := s.pools
 
 	// EVM networks use the same ledger and shared scan lock.
-	scanChains := cfg.EffectiveScanChains()
+	scanChains := s.effectiveScanChainsLocked()
 	var chainConfigs []scanner.ChainConfig
 	for _, chain := range scanChains {
 		if !IsEVMChain(chain) {
@@ -611,10 +627,11 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 			continue
 		}
 		// Shared-address mode accepts ERC-20 stablecoins only; skip full-block
-		// native scanning on chains that are not active in HD mode.
+		// native scanning and idle tip observation on chains not active in HD mode.
 		if !hdEnabled || !slices.Contains(cfg.Chains, chain) {
 			chainConfig.Native = false
 			chainConfig.NativeDecimals = 0
+			chainConfig.SharedOnly = true
 		}
 		// The native source decides which loop owns discovery, so the block
 		// pass only reads blocks for the mainnet coin in fallback mode.
@@ -665,58 +682,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		matcher := newSharedOrderMatcher(s, cfg, unmatchedNotifier)
 		depositHandler = newCompositeDepositHandler(s, cfg, led, matcher, hdEnabled)
 	}
-
-	addressLister := func(ctx context.Context, chain string) ([]string, error) {
-		if cfg.SharedAddress == nil && hdEnabled {
-			family, err := addresses.FamilyForChain(chain)
-			if err != nil {
-				return nil, err
-			}
-			return s.addresses.ActiveAddresses(ctx, family)
-		}
-		seen := make(map[string]struct{})
-		var out []string
-		addAddr := func(addr string) {
-			lower := strings.ToLower(strings.TrimSpace(addr))
-			if lower == "" {
-				return
-			}
-			if _, exists := seen[lower]; exists {
-				return
-			}
-			seen[lower] = struct{}{}
-			out = append(out, lower)
-		}
-		if hdEnabled && s.addresses != nil && slices.Contains(cfg.Chains, chain) {
-			family, err := addresses.FamilyForChain(chain)
-			if err != nil {
-				return nil, err
-			}
-			hdAddrs, err := s.addresses.ActiveAddresses(ctx, family)
-			if err != nil {
-				return nil, err
-			}
-			for _, addr := range hdAddrs {
-				addAddr(addr)
-			}
-		}
-		if sharedEnabled {
-			if entry, ok := cfg.SharedAddress.Chains[chain]; ok && entry.Enabled && validEVMAddress(entry.ReceiveAddress) {
-				addAddr(entry.ReceiveAddress)
-			}
-		}
-		if cfg.SharedAddress != nil && s.db != nil {
-			inFlightAddrs, err := s.listActiveSharedOrderReceiveAddresses(ctx, chain)
-			if err != nil {
-				slog.Warn("[cryptopay] failed to list active shared order addresses", "chain", chain, "error", err)
-			} else {
-				for _, addr := range inFlightAddrs {
-					addAddr(addr)
-				}
-			}
-		}
-		return out, nil
-	}
+	addressLister := s.buildAddressLister(cfg, hdEnabled, sharedEnabled)
 
 	// Poll interval defaults to 5s and honours global/per-chain overrides.
 	// Finality is decided by the chain's safe/finalized tag, so a wider
@@ -813,89 +779,164 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		s.worker.Start()
 	}
 
-	if hdEnabled {
-		// Native-coin source. The default block scan reads every block with full
-		// transactions; the txlist poll is an explicit operator choice that costs
-		// one request per watched address per interval, independent of the chain's
-		// block rate. Either way the poller guards the hot wallet's native spend
-		// (deposits are already covered by the block scan). A missing key is
-		// reported instead of silently degrading to a block-rate scan that would
-		// exhaust the provider.
-		if client, err := newExplorerClient(cfg); err != nil {
-			// The poller is the only native-outflow guard, so say what is lost
-			// rather than leaving an unexplained startup error.
-			slog.Error("[cryptopay] native txlist client unavailable: native outflow alerting is off",
-				"cause", err, "native_scan", cfg.NativeScan)
-		} else {
-			poll := s.newNativePoll(cfg, chainConfigs, s.worker, client, addressLister)
-			if cryptoWorkersAllowed() {
-				s.startNativePoller(context.Background(), time.Duration(cfg.NativePollSeconds)*time.Second, poll)
-			}
-		}
-
-		// Token decimals per chain: the planner and executor rebuild raw amounts
-		// from NUMERIC columns, and a wrong exponent moves money by 1e12. The
-		// key is chain|contract because one chain watches several assets.
-		sweepDecimals := sweepDecimalsByAsset()
-		sweepMin := make(map[string]float64, len(cfg.Chains))
-		sweepConfirmations := make(map[string]uint64, len(pools))
-		for _, chain := range cfg.Chains {
-			sweepMin[chain] = cfg.SweepMinPerAddress[chain]
-		}
-		for chain := range pools {
-			depth, exists := cfg.Confirmations[chain]
-			if !exists {
-				depth = DefaultCryptoConfig().Confirmations[chain]
-			}
-			sweepConfirmations[chain] = uint64(depth)
-		}
-		sweepConc := cfg.EffectiveSweepConcurrency()
-		s.planner = sweeper.NewPlanner(s.db, newBalanceReader(s.db, sweepDecimals), sweeper.Config{
-			GlobalThreshold:  cfg.SweepGlobalThreshold,
-			MinPerAddress:    sweepMin,
-			GasTopUp:         cfg.GasTopUp,
-			HotWalletEVM:     cfg.HotWalletEVM,
-			HotWalletSolana:  cfg.HotWalletSolana,
-			SweepConcurrency: sweepConc,
-			MaxInFlightGas:   4,
-		}, pools)
-		// The executor keys specs by chain|contract: one address may hold both
-		// USDT and USDC, and each needs its own transfer spec. The Native flag is
-		// what tells the executor to sign a value transfer instead of an ERC-20
-		// transfer, so it must be carried through here.
-		sweepTokens := sweepTokenSpecs()
-		s.executor = sweeper.NewExecutor(s.db, pools, s.wallet, sweeper.Config{
-			Confirmations:    sweepConfirmations,
-			GlobalThreshold:  cfg.SweepGlobalThreshold,
-			MinPerAddress:    sweepMin,
-			GasTopUp:         cfg.GasTopUp,
-			HotWalletEVM:     cfg.HotWalletEVM,
-			SweepConcurrency: sweepConc,
-			MaxInFlightGas:   4,
-		}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
-		if s.gasSequencer == nil {
-			s.gasSequencer = sweeper.NewGasSequencer(4)
-		}
-		s.executor.SetGasSequencer(s.gasSequencer)
-
-		if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
-			disp := newAutoGasDispatcher(s, autoGasWorkerCount)
-			disp.Start(context.Background())
-			s.autoGas = disp
-		}
-	} else {
-		s.planner = nil
-		s.executor = nil
-		s.autoGas = nil
-	}
-
 	if cryptoWorkersAllowed() {
 		maintCtx, maintCancel := context.WithCancel(context.Background())
 		s.maintCancel = maintCancel
 		go s.maintenance(maintCtx)
 	}
+	if !hdEnabled {
+		s.planner = nil
+		s.executor = nil
+		s.autoGas = nil
+		slog.Info("[cryptopay] started", "chains", scanChains, "hd_enabled", false, "shared_address_enabled", sharedEnabled)
+		return nil
+	}
+	if client, err := newExplorerClient(cfg); err != nil {
+		slog.Error("[cryptopay] native txlist client unavailable: native outflow alerting is off",
+			"cause", err, "native_scan", cfg.NativeScan)
+	} else {
+		poll := s.newNativePoll(cfg, chainConfigs, s.worker, client, addressLister)
+		if cryptoWorkersAllowed() {
+			s.startNativePoller(context.Background(), time.Duration(cfg.NativePollSeconds)*time.Second, poll)
+		}
+	}
+	sweepDecimals := sweepDecimalsByAsset()
+	sweepMin := make(map[string]float64, len(cfg.Chains))
+	sweepConfirmations := make(map[string]uint64, len(pools))
+	for _, chain := range cfg.Chains {
+		sweepMin[chain] = cfg.SweepMinPerAddress[chain]
+	}
+	for chain := range pools {
+		depth, exists := cfg.Confirmations[chain]
+		if !exists {
+			depth = DefaultCryptoConfig().Confirmations[chain]
+		}
+		sweepConfirmations[chain] = uint64(depth)
+	}
+	sweepConc := cfg.EffectiveSweepConcurrency()
+	s.planner = sweeper.NewPlanner(s.db, newBalanceReader(s.db, sweepDecimals), sweeper.Config{
+		GlobalThreshold:  cfg.SweepGlobalThreshold,
+		MinPerAddress:    sweepMin,
+		GasTopUp:         cfg.GasTopUp,
+		HotWalletEVM:     cfg.HotWalletEVM,
+		HotWalletSolana:  cfg.HotWalletSolana,
+		SweepConcurrency: sweepConc,
+		MaxInFlightGas:   4,
+	}, pools)
+	sweepTokens := sweepTokenSpecs()
+	s.executor = sweeper.NewExecutor(s.db, pools, s.wallet, sweeper.Config{
+		Confirmations:    sweepConfirmations,
+		GlobalThreshold:  cfg.SweepGlobalThreshold,
+		MinPerAddress:    sweepMin,
+		GasTopUp:         cfg.GasTopUp,
+		HotWalletEVM:     cfg.HotWalletEVM,
+		SweepConcurrency: sweepConc,
+		MaxInFlightGas:   4,
+	}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
+	if s.gasSequencer == nil {
+		s.gasSequencer = sweeper.NewGasSequencer(4)
+	}
+	s.executor.SetGasSequencer(s.gasSequencer)
+	if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
+		disp := newAutoGasDispatcher(s, autoGasWorkerCount)
+		disp.Start(context.Background())
+		s.autoGas = disp
+	}
 	slog.Info("[cryptopay] started", "chains", scanChains, "hd_enabled", hdEnabled, "shared_address_enabled", sharedEnabled)
 	return nil
+}
+
+func (s *Service) canScanLocked() bool {
+	return s.config.Enabled || s.config.SharedAddressEnabled() || len(s.sharedDrainChains) > 0
+}
+
+func (s *Service) effectiveScanChainsLocked() []string {
+	chains := s.config.EffectiveScanChains()
+	if len(s.sharedDrainChains) == 0 {
+		return chains
+	}
+	for _, chain := range s.sharedDrainChains {
+		if IsEVMChain(chain) && !slices.Contains(chains, chain) {
+			chains = append(chains, chain)
+		}
+	}
+	return chains
+}
+
+func (s *Service) hasDrainingSharedOrders() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.sharedDrainChains) > 0
+}
+
+func (s *Service) buildAddressLister(cfg CryptoConfig, hdEnabled, sharedEnabled bool) func(context.Context, string) ([]string, error) {
+	if cfg.SharedAddress == nil && hdEnabled {
+		return func(ctx context.Context, chain string) ([]string, error) {
+			family, err := addresses.FamilyForChain(chain)
+			if err != nil {
+				return nil, err
+			}
+			return s.addresses.ActiveAddresses(ctx, family)
+		}
+	}
+	return func(ctx context.Context, chain string) ([]string, error) {
+		seen := make(map[string]struct{})
+		var out []string
+		add := func(addr string) {
+			if lower := strings.ToLower(strings.TrimSpace(addr)); lower != "" {
+				if _, exists := seen[lower]; !exists {
+					seen[lower] = struct{}{}
+					out = append(out, lower)
+				}
+			}
+		}
+		if hdEnabled && s.addresses != nil && slices.Contains(cfg.Chains, chain) {
+			family, err := addresses.FamilyForChain(chain)
+			if err != nil {
+				return nil, err
+			}
+			hdAddrs, err := s.addresses.ActiveAddresses(ctx, family)
+			if err != nil {
+				return nil, err
+			}
+			for _, addr := range hdAddrs {
+				add(addr)
+			}
+		}
+		if sharedEnabled {
+			if entry, ok := cfg.SharedAddress.Chains[chain]; ok && entry.Enabled && validEVMAddress(entry.ReceiveAddress) {
+				add(entry.ReceiveAddress)
+			}
+		}
+		if cfg.SharedAddress != nil && s.db != nil {
+			state, err := s.sharedChainState(ctx, cfg, chain)
+			if err != nil {
+				slog.Warn("[cryptopay] failed to list active shared order addresses", "chain", chain, "error", err)
+			} else {
+				for addr := range state.addrs {
+					add(addr)
+				}
+			}
+		}
+		return out, nil
+	}
+}
+
+// freshConfig ensures delegated gateways (CRYPTO_INSTANCE_ENABLED=false) reflect
+// emergency shared-address rotations or disables within 5s even when background
+// jobs are disabled, while keeping zero overhead on active scanner hosts.
+func (s *Service) freshConfig(ctx context.Context) CryptoConfig {
+	if s != nil && s.settings != nil && !service.CryptoInstanceEnabled() {
+		s.mu.RLock()
+		stale := time.Since(s.configCheckedAt) >= 5*time.Second
+		s.mu.RUnlock()
+		if stale {
+			checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_, _ = s.reloadIfConfigChanged(checkCtx)
+			cancel()
+		}
+	}
+	return s.Config()
 }
 
 // maintenance keeps the address pool topped up, expires overdue shared-address
@@ -919,7 +960,7 @@ func (s *Service) maintenance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-sharedExpireTicker.C:
-			if s.Config().SharedAddress != nil {
+			if s.Config().SharedAddressEnabled() || s.hasDrainingSharedOrders() {
 				expireCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				if _, err := s.ExpireOverdueSharedOrders(expireCtx); err != nil {
 					slog.Warn("[cryptopay] expire overdue shared orders failed", "error", err)
@@ -2115,7 +2156,7 @@ const nativeReferencePriceTimeout = 2 * time.Second
 // the user's deposit options, including HD exclusive addresses and/or embedded
 // Shared-Address checkout metadata.
 func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, error) {
-	cfg := s.Config()
+	cfg := s.freshConfig(ctx)
 	hdEnabled := cfg.Enabled
 	sharedEnabled := cfg.SharedAddressEnabled()
 	if !hdEnabled && !sharedEnabled {
@@ -2631,6 +2672,9 @@ func (s *Service) reloadIfConfigChanged(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	if fingerprint == last && !retry {
+		s.mu.Lock()
+		s.configCheckedAt = time.Now()
+		s.mu.Unlock()
 		return false, nil
 	}
 	if err := s.applyConfigLocked(ctx, stored, fingerprint); err != nil {

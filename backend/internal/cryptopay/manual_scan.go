@@ -31,7 +31,7 @@ func (s *Service) RunScan(ctx context.Context, fromBlock uint64, chains ...strin
 	}
 	defer s.sweepMu.Unlock()
 	s.mu.RLock()
-	enabled, worker := s.config.Enabled, s.worker
+	enabled, worker := s.canScanLocked(), s.worker
 	s.mu.RUnlock()
 	if !enabled || worker == nil {
 		return errors.New("enable payment channel before scanning")
@@ -47,9 +47,10 @@ func (s *Service) validateScanChains(chains []string) error {
 		return ErrScanUnavailable
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	scanChains := s.effectiveScanChainsLocked()
+	s.mu.RUnlock()
 	for _, chain := range chains {
-		if !IsEVMChain(chain) || !slices.Contains(s.config.Chains, chain) {
+		if !IsEVMChain(chain) || !slices.Contains(scanChains, chain) {
 			return ErrInvalidScanChain
 		}
 	}

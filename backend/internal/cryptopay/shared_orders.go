@@ -11,14 +11,16 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
@@ -33,12 +35,11 @@ const (
 	sharedOrderMaxSlotAttempts   = 100
 	sharedOrderMaxBaseDecimals   = 2
 	sharedOrderConfirmNoteMaxLen = 200
+	sharedAddrCacheTTL           = 15 * time.Second
 
-	// Distinct PostgreSQL two-key advisory lock namespaces.
 	sharedOrderUserLockNamespace    int32 = 0x43535555 // "CSUU"
 	sharedOrderConfirmLockNamespace int32 = 0x43534f43 // "CSOC"
 
-	// Shared-order unmatched/ignored machine reason codes in deposit_transactions.
 	SharedDepositReasonUnmatched   = "shared_order_unmatched"
 	SharedDepositReasonExpiredLate = "shared_order_expired_late"
 	SharedDepositReasonCancelled   = "shared_order_cancelled"
@@ -66,18 +67,15 @@ var (
 	ErrSharedConfirmBusy             = errors.New("another confirmation is already processing this order")
 )
 
-// SharedOrderCooldownError wraps ErrSharedOrderUserCooldown with the remaining wait seconds.
-type SharedOrderCooldownError struct {
-	RetryAfterSeconds int
-}
+// SharedOrderCooldownError wraps ErrSharedOrderUserCooldown with remaining wait seconds.
+type SharedOrderCooldownError struct{ RetryAfterSeconds int }
 
 func (e *SharedOrderCooldownError) Error() string {
 	return fmt.Sprintf("%s (%ds remaining)", ErrSharedOrderUserCooldown.Error(), e.RetryAfterSeconds)
 }
-
 func (e *SharedOrderCooldownError) Unwrap() error { return ErrSharedOrderUserCooldown }
 
-// SharedOrderDTO is the locked API representation for both user and admin shared-order views.
+// SharedOrderDTO is the locked API contract for both user and admin shared-order views.
 type SharedOrderDTO struct {
 	ID                    int64   `json:"id"`
 	OrderNo               string  `json:"order_no"`
@@ -106,30 +104,26 @@ type SharedOrderDTO struct {
 	PaidAt                *string `json:"paid_at"`
 	CancelledAt           *string `json:"cancelled_at"`
 	CreatedAt             string  `json:"created_at"`
-	ServerTime            string  `json:"server_time"`
+	ServerTime            string  `json:"server_time,omitempty"`
 }
 
-// CreateSharedOrderRequest carries the user's requested chain, token symbol and decimal amount string.
 type CreateSharedOrderRequest struct {
 	Chain  string
 	Token  string
 	Amount string
 }
 
-// UserSharedOrderListResult backs GET /api/v1/crypto/shared-orders.
 type UserSharedOrderListResult struct {
 	Items      []SharedOrderDTO `json:"items"`
 	Total      int64            `json:"total"`
 	ServerTime string           `json:"server_time"`
 }
 
-// UserActiveSharedOrdersResult backs GET /api/v1/crypto/shared-orders/active.
 type UserActiveSharedOrdersResult struct {
 	Orders     []SharedOrderDTO `json:"orders"`
 	ServerTime string           `json:"server_time"`
 }
 
-// AdminSharedOrderFilter scopes GET /api/v1/admin/crypto/shared-orders.
 type AdminSharedOrderFilter struct {
 	Status   string
 	Chain    string
@@ -138,7 +132,6 @@ type AdminSharedOrderFilter struct {
 	PageSize int
 }
 
-// AdminSharedOrderSummary holds the admin KPI counters for shared-address orders.
 type AdminSharedOrderSummary struct {
 	PendingCount    int64  `json:"pending_count"`
 	ConfirmingCount int64  `json:"confirming_count"`
@@ -147,7 +140,6 @@ type AdminSharedOrderSummary struct {
 	TotalPaidUSDT   string `json:"total_paid_usdt"`
 }
 
-// AdminSharedOrderListResult backs GET /api/v1/admin/crypto/shared-orders.
 type AdminSharedOrderListResult struct {
 	Items    []SharedOrderDTO        `json:"items"`
 	Total    int64                   `json:"total"`
@@ -156,38 +148,159 @@ type AdminSharedOrderListResult struct {
 	Summary  AdminSharedOrderSummary `json:"summary"`
 }
 
-// AdminConfirmSharedOrderRequest carries strict inputs for manual on-chain settlement.
 type AdminConfirmSharedOrderRequest struct {
 	TxHash   string
 	LogIndex *int
 	Note     string
 }
 
-// parseSharedBaseAmount strictly parses a positive decimal amount with at most 2 decimal places.
+// sharedChainAddrCache holds per-chain active/recent shared receive addresses and
+// token contracts with a short TTL so scanner hot paths do O(1) zero-PG lookups.
+type sharedChainAddrCache struct {
+	mu      sync.RWMutex
+	entries map[string]sharedChainAddrState
+}
+
+type sharedChainAddrState struct {
+	expiresAt   time.Time
+	activeCount int
+	addrs       map[string]struct{}
+	addrTokens  map[string]struct{} // "lower(addr)|lower(contract)"
+}
+
+func (s *Service) invalidateSharedAddrCache(chain string) {
+	if s == nil {
+		return
+	}
+	s.sharedAddrCache.mu.Lock()
+	defer s.sharedAddrCache.mu.Unlock()
+	if chain == "" {
+		s.sharedAddrCache.entries = nil
+		return
+	}
+	delete(s.sharedAddrCache.entries, strings.ToLower(strings.TrimSpace(chain)))
+}
+
+func (s *Service) sharedChainState(ctx context.Context, cfg CryptoConfig, chain string) (sharedChainAddrState, error) {
+	chain = strings.ToLower(strings.TrimSpace(chain))
+	now := time.Now()
+	if s != nil {
+		s.sharedAddrCache.mu.RLock()
+		if cached, ok := s.sharedAddrCache.entries[chain]; ok && now.Before(cached.expiresAt) {
+			s.sharedAddrCache.mu.RUnlock()
+			return cached, nil
+		}
+		s.sharedAddrCache.mu.RUnlock()
+	}
+
+	state := sharedChainAddrState{
+		expiresAt:  now.Add(sharedAddrCacheTTL),
+		addrs:      make(map[string]struct{}),
+		addrTokens: make(map[string]struct{}),
+	}
+	if cfg.SharedAddress != nil {
+		if entry, ok := cfg.SharedAddress.Chains[chain]; ok && validEVMAddress(entry.ReceiveAddress) {
+			addr := strings.ToLower(strings.TrimSpace(entry.ReceiveAddress))
+			state.addrs[addr] = struct{}{}
+			if entry.Enabled {
+				for _, sym := range entry.Tokens {
+					if tok, tokOK := resolveSharedChainToken(chain, sym); tokOK {
+						state.addrTokens[addr+"|"+strings.ToLower(tok.Contract)] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	if s != nil && s.db != nil && cfg.SharedAddress != nil {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT lower(receive_address), lower(token_contract), 1
+			  FROM crypto_shared_orders
+			 WHERE chain = $1 AND status IN ('pending', 'confirming')
+			UNION ALL
+			SELECT lower(receive_address), lower(token_contract), 0
+			  FROM crypto_shared_orders
+			 WHERE chain = $1
+			   AND status NOT IN ('pending', 'confirming')
+			   AND expires_at >= NOW() - INTERVAL '125 minutes'
+			   AND GREATEST(cooldown_until, expires_at + INTERVAL '15 minutes') >= NOW()`, chain)
+		if err != nil {
+			return state, err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var addr, contract string
+			var active int
+			if scanErr := rows.Scan(&addr, &contract, &active); scanErr != nil {
+				return state, scanErr
+			}
+			if validEVMAddress(addr) {
+				state.addrs[addr] = struct{}{}
+				if contract != "" {
+					state.addrTokens[addr+"|"+contract] = struct{}{}
+				}
+				state.activeCount += active
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return state, err
+		}
+	}
+	if s != nil {
+		s.sharedAddrCache.mu.Lock()
+		if s.sharedAddrCache.entries == nil {
+			s.sharedAddrCache.entries = make(map[string]sharedChainAddrState)
+		}
+		s.sharedAddrCache.entries[chain] = state
+		s.sharedAddrCache.mu.Unlock()
+	}
+	return state, nil
+}
+
+// activeSharedOrderChains returns EVM chains that still have in-flight pending/confirming
+// orders and configured RPC so disabling shared_address never strands active orders.
+func (s *Service) activeSharedOrderChains(ctx context.Context, cfg CryptoConfig) []string {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT chain FROM crypto_shared_orders WHERE status IN ('pending', 'confirming')`)
+	if err != nil {
+		slog.Warn("[cryptopay] failed to query active shared order chains", "error", err)
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var chain string
+		if rows.Scan(&chain) == nil {
+			chain = strings.ToLower(strings.TrimSpace(chain))
+			if IsEVMChain(chain) && strings.TrimSpace(cfg.RPC[chain]) != "" {
+				out = append(out, chain)
+			}
+		}
+	}
+	return out
+}
+
 func parseSharedBaseAmount(raw string) (decimal.Decimal, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.ContainsAny(trimmed, "eE+ \t\r\n") {
 		return decimal.Zero, ErrSharedOrderInvalid
 	}
 	d, err := decimal.NewFromString(trimmed)
-	if err != nil || d.Sign() <= 0 {
-		return decimal.Zero, ErrSharedOrderInvalid
-	}
-	if !d.Equal(d.Round(sharedOrderMaxBaseDecimals)) {
+	if err != nil || d.Sign() <= 0 || !d.Equal(d.Round(sharedOrderMaxBaseDecimals)) {
 		return decimal.Zero, ErrSharedOrderInvalid
 	}
 	return d, nil
 }
 
-// decimalAmountToRawUnits converts an exact decimal token amount into exact integer base units
-// (amount * 10^decimals) using big.Int with zero float64 conversion.
 func decimalAmountToRawUnits(amount decimal.Decimal, decimals int) (*big.Int, error) {
 	if decimals < 0 || decimals > 18 {
 		return nil, fmt.Errorf("invalid token decimals %d", decimals)
 	}
 	shifted := amount.Shift(int32(decimals))
 	if !shifted.IsInteger() || shifted.Sign() <= 0 {
-		return nil, fmt.Errorf("amount %s cannot be represented exactly with %d decimals", amount.String(), decimals)
+		return nil, fmt.Errorf("amount %s cannot be represented with %d decimals", amount.String(), decimals)
 	}
 	raw := shifted.BigInt()
 	if raw == nil || raw.Sign() <= 0 {
@@ -196,8 +309,6 @@ func decimalAmountToRawUnits(amount decimal.Decimal, decimals int) (*big.Int, er
 	return raw, nil
 }
 
-// formatSharedPayableAmount renders NUMERIC(38,18) payable amounts cleanly with at least
-// 2 fractional digits (e.g. "50.100000000000000000" -> "50.10", "50.0030000..." -> "50.003").
 func formatSharedPayableAmount(raw string) string {
 	trimmed := trimDecimalZeros(strings.TrimSpace(raw))
 	if trimmed == "" {
@@ -207,14 +318,12 @@ func formatSharedPayableAmount(raw string) string {
 	if len(parts) == 1 {
 		return parts[0] + ".00"
 	}
-	frac := parts[1]
-	for len(frac) < 2 {
-		frac += "0"
+	for len(parts[1]) < 2 {
+		parts[1] += "0"
 	}
-	return parts[0] + "." + frac
+	return parts[0] + "." + parts[1]
 }
 
-// generateSharedOrderNo mints a 128-bit CSPRNG order identifier ("CSU" + 32 uppercase hex chars).
 func generateSharedOrderNo() (string, error) {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
@@ -223,17 +332,11 @@ func generateSharedOrderNo() (string, error) {
 	return "CSU" + strings.ToUpper(hex.EncodeToString(buf[:])), nil
 }
 
-// allocateSharedOrderSlot picks a unique non-zero suffix offset in [1..maxAttempts]
-// starting from a CSPRNG seed so attackers cannot request arbitrary observed mempool amounts.
 func allocateSharedOrderSlot(
-	baseAmount decimal.Decimal,
-	stepStr string,
-	tokenDecimals int,
-	occupied map[string]struct{},
-	startSeed int,
-) (payableAmount decimal.Decimal, payableRaw *big.Int, err error) {
-	stepDec, parseErr := decimal.NewFromString(strings.TrimSpace(stepStr))
-	if parseErr != nil || stepDec.Sign() <= 0 {
+	baseAmount decimal.Decimal, stepStr string, tokenDecimals int, occupied map[string]struct{}, startSeed int,
+) (decimal.Decimal, *big.Int, error) {
+	stepDec, err := decimal.NewFromString(strings.TrimSpace(stepStr))
+	if err != nil || stepDec.Sign() <= 0 {
 		return decimal.Zero, nil, fmt.Errorf("%w: invalid amount_step", ErrSharedOrderInvalid)
 	}
 	if startSeed < 0 {
@@ -269,21 +372,20 @@ func sharedOrderSlotLockKey(chain, receiveAddress, tokenContract string) string 
 }
 
 func foldLockID(id int64) int32 {
-	folded := uint64(id)
-	return int32((folded ^ (folded >> 32)) & 0x7fffffff)
+	u := uint64(id)
+	return int32((u ^ (u >> 32)) & 0x7fffffff)
 }
 
 func validSharedOrderStatus(status string) bool {
 	switch status {
 	case SharedOrderStatusPending, SharedOrderStatusConfirming, SharedOrderStatusPaid, SharedOrderStatusExpired, SharedOrderStatusCancelled:
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
-// CheckSharedAddressCollisions rejects any configured shared receive_address that collides
-// with crypto_address_pool, deposit_addresses, or the HD gas wallet (HotIndex=0).
+// CheckSharedAddressCollisions rejects any shared receive_address colliding with
+// crypto_address_pool, deposit_addresses, or the HD gas wallet (HotIndex=0).
 func (s *Service) CheckSharedAddressCollisions(ctx context.Context, sa *CryptoSharedAddressConfig) error {
 	if s == nil || sa == nil || len(sa.Chains) == 0 {
 		return nil
@@ -291,24 +393,25 @@ func (s *Service) CheckSharedAddressCollisions(ctx context.Context, sa *CryptoSh
 	addrSet := make(map[string]struct{}, len(sa.Chains))
 	addrs := make([]string, 0, len(sa.Chains))
 	for _, entry := range sa.Chains {
-		addr := strings.ToLower(strings.TrimSpace(entry.ReceiveAddress))
-		if addr == "" {
-			continue
-		}
-		if _, seen := addrSet[addr]; !seen {
-			addrSet[addr] = struct{}{}
-			addrs = append(addrs, addr)
+		if addr := strings.ToLower(strings.TrimSpace(entry.ReceiveAddress)); addr != "" {
+			if _, seen := addrSet[addr]; !seen {
+				addrSet[addr] = struct{}{}
+				addrs = append(addrs, addr)
+			}
 		}
 	}
 	if len(addrs) == 0 {
 		return nil
 	}
 	if s.wallet != nil {
-		if hot, err := s.HotAddresses(ctx); err == nil && hot != nil {
-			if gas := strings.ToLower(strings.TrimSpace(hot.EVM)); gas != "" {
-				if _, hit := addrSet[gas]; hit {
-					return ErrSharedAddressCollision
-				}
+		hot, err := s.HotAddresses(ctx)
+		if err != nil {
+			if !errors.Is(err, wallet.ErrWalletNotConfigured) && !errors.Is(err, wallet.ErrShardsNotConfigured) && !errors.Is(err, mode.ErrReadOnly) {
+				return fmt.Errorf("check gas wallet collision: %w", err)
+			}
+		} else if hot != nil {
+			if _, hit := addrSet[strings.ToLower(strings.TrimSpace(hot.EVM))]; hit {
+				return ErrSharedAddressCollision
 			}
 		}
 	}
@@ -330,8 +433,6 @@ func (s *Service) CheckSharedAddressCollisions(ctx context.Context, sa *CryptoSh
 	return nil
 }
 
-// isOwnSharedSender reports whether fromAddress belongs to our HD pool/assignments,
-// hot/gas wallets, or matches the shared receive address itself.
 func (s *Service) isOwnSharedSender(ctx context.Context, chain, fromAddress, receiveAddress string) (bool, error) {
 	from := strings.ToLower(strings.TrimSpace(fromAddress))
 	if from == "" {
@@ -349,20 +450,12 @@ func (s *Service) isOwnSharedSender(ctx context.Context, chain, fromAddress, rec
 		}
 	}
 	if s.addresses != nil {
-		resolver := newAddressResolver(s.addresses)
-		isOwn, err := resolver.IsOwnAddress(ctx, chain, from)
-		if err != nil {
-			return false, err
-		}
-		if isOwn {
-			return true, nil
-		}
+		return newAddressResolver(s.addresses).IsOwnAddress(ctx, chain, from)
 	}
 	return false, nil
 }
 
-// CreateSharedOrder allocates a unique payable amount on the configured shared address
-// and persists a pending order using exact decimal/big.Int arithmetic and PG advisory locks.
+// CreateSharedOrder allocates a unique payable amount and persists a pending order in 3 PG round-trips.
 func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req CreateSharedOrderRequest) (*SharedOrderDTO, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
@@ -373,56 +466,42 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 	if userID <= 0 {
 		return nil, ErrSharedOrderInvalid
 	}
-	cfg := s.Config()
+	cfg := s.freshConfig(ctx)
 	if !cfg.SharedAddressEnabled() {
 		return nil, ErrSharedAddressDisabled
 	}
 	sa := cfg.SharedAddress
 	chain := strings.ToLower(strings.TrimSpace(req.Chain))
-	if !IsEVMChain(chain) {
-		return nil, fmt.Errorf("%w: unsupported chain", ErrSharedOrderInvalid)
-	}
 	chainCfg, ok := sa.Chains[chain]
-	if !ok || !chainCfg.Enabled || !validEVMAddress(chainCfg.ReceiveAddress) {
+	if !IsEVMChain(chain) || !ok || !chainCfg.Enabled || !validEVMAddress(chainCfg.ReceiveAddress) {
 		return nil, fmt.Errorf("%w: chain is not enabled for shared-address deposits", ErrSharedOrderInvalid)
 	}
 	tok, tokOK := resolveSharedChainToken(chain, req.Token)
-	if !tokOK {
-		return nil, fmt.Errorf("%w: unsupported token", ErrSharedOrderInvalid)
-	}
 	tokenEnabled := false
-	for _, allowed := range chainCfg.Tokens {
-		if strings.EqualFold(allowed, tok.Symbol) {
-			tokenEnabled = true
-			break
+	if tokOK {
+		for _, allowed := range chainCfg.Tokens {
+			if strings.EqualFold(allowed, tok.Symbol) {
+				tokenEnabled = true
+				break
+			}
 		}
 	}
 	if !tokenEnabled {
 		return nil, fmt.Errorf("%w: token is not enabled on this chain", ErrSharedOrderInvalid)
 	}
-
 	baseAmount, err := parseSharedBaseAmount(req.Amount)
 	if err != nil {
 		return nil, err
 	}
-	minDec := decimal.NewFromFloat(sa.MinAmount)
-	maxDec := decimal.NewFromFloat(sa.MaxAmount)
-	if baseAmount.LessThan(minDec) || baseAmount.GreaterThan(maxDec) {
+	if baseAmount.LessThan(decimal.NewFromFloat(sa.MinAmount)) || baseAmount.GreaterThan(decimal.NewFromFloat(sa.MaxAmount)) {
 		return nil, fmt.Errorf("%w: amount must be between %g and %g", ErrSharedOrderInvalid, sa.MinAmount, sa.MaxAmount)
 	}
 
-	// Resolve fresh credit rate quote BEFORE acquiring DB transaction/locks (fail-closed on OKX outage).
 	rateCtx, cancelRate := context.WithTimeout(ctx, usdtRatePreviewTimeout)
 	rateQuote, rateErr := s.liveCreditRateProvider(cfg).Quote(rateCtx)
 	cancelRate()
-	if rateErr != nil {
-		if errors.Is(rateErr, usdtrate.ErrUnavailable) {
-			return nil, fmt.Errorf("%w: %v", ErrSharedRateUnavailable, rateErr)
-		}
+	if rateErr != nil || rateQuote.Rate.Sign() <= 0 {
 		return nil, fmt.Errorf("%w: %v", ErrSharedRateUnavailable, rateErr)
-	}
-	if rateQuote.Rate.Sign() <= 0 {
-		return nil, ErrSharedRateUnavailable
 	}
 	creditBaseRate := rateQuote.BaseRate
 	if creditBaseRate.Sign() <= 0 {
@@ -449,7 +528,6 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 	if err != nil {
 		return nil, err
 	}
-
 	requiredConf := cfg.Confirmations[chain]
 	if requiredConf <= 0 {
 		requiredConf = DefaultCryptoConfig().Confirmations[chain]
@@ -461,118 +539,78 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Lock ordering invariant: ALWAYS acquire per-user lock before per-slot lock (deadlock-free).
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, $2)`,
-		sharedOrderUserLockNamespace, foldLockID(userID)); err != nil {
-		return nil, fmt.Errorf("acquire user shared order lock: %w", err)
-	}
-	lockKey := sharedOrderSlotLockKey(chain, chainCfg.ReceiveAddress, tok.Contract)
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
-		return nil, fmt.Errorf("acquire slot shared order lock: %w", err)
-	}
-
-	var dbNow time.Time
-	if err := tx.QueryRowContext(ctx, `SELECT NOW()`).Scan(&dbNow); err != nil {
-		return nil, fmt.Errorf("read db clock: %w", err)
-	}
-	dbNow = dbNow.UTC()
-
-	// Expire overdue pending rows for this user and for this slot.
+	// Q1: Sequential per-user -> per-slot advisory xact locks (deadlock-free) + expire overdue pending rows.
+	receiveAddr := strings.ToLower(strings.TrimSpace(chainCfg.ReceiveAddress))
+	tokenContract := strings.ToLower(strings.TrimSpace(tok.Contract))
+	lockKey := sharedOrderSlotLockKey(chain, receiveAddr, tokenContract)
 	if _, err := tx.ExecContext(ctx, `
+		WITH u_lock AS MATERIALIZED (SELECT pg_advisory_xact_lock($1, $2) AS l),
+		     s_lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtext($3)) AS l FROM u_lock)
 		UPDATE crypto_shared_orders
 		   SET status = 'expired', updated_at = NOW()
+		  FROM s_lock
 		 WHERE status = 'pending'
 		   AND expires_at <= NOW()
-		   AND (
-		       user_id = $1
-		       OR (chain = $2 AND lower(receive_address) = lower($3) AND lower(token_contract) = lower($4))
-		   )`, userID, chain, chainCfg.ReceiveAddress, tok.Contract); err != nil {
-		return nil, fmt.Errorf("expire overdue shared orders: %w", err)
+		   AND (user_id = $4 OR (chain = $5 AND lower(receive_address) = lower($6) AND lower(token_contract) = lower($7)))`,
+		sharedOrderUserLockNamespace, foldLockID(userID), lockKey, userID, chain, receiveAddr, tokenContract); err != nil {
+		return nil, fmt.Errorf("lock and expire shared orders: %w", err)
 	}
 
+	// Q2: Single indexed CTE snapshot of clock, active count, user cooldown, subsite, and occupied raw units.
+	var dbNow time.Time
 	var activeCount int
+	var lastClosed sql.NullTime
+	var subsiteID sql.NullInt64
+	var occupiedRaw pq.StringArray
 	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		  FROM crypto_shared_orders
-		 WHERE user_id = $1 AND status IN ('pending', 'confirming')`, userID).Scan(&activeCount); err != nil {
-		return nil, fmt.Errorf("count active shared orders: %w", err)
+		WITH busy AS (
+			SELECT payable_raw_units::text AS raw_u
+			  FROM crypto_shared_orders
+			 WHERE chain = $2 AND lower(receive_address) = lower($3) AND lower(token_contract) = lower($4)
+			   AND status IN ('pending', 'confirming')
+			UNION
+			SELECT payable_raw_units::text AS raw_u
+			  FROM crypto_shared_orders
+			 WHERE chain = $2 AND lower(receive_address) = lower($3) AND lower(token_contract) = lower($4)
+			   AND cooldown_until > NOW()
+		)
+		SELECT NOW(),
+		       (SELECT COUNT(*) FROM crypto_shared_orders WHERE user_id = $1 AND status IN ('pending', 'confirming')),
+		       (SELECT MAX(COALESCE(cancelled_at, expires_at)) FROM crypto_shared_orders WHERE user_id = $1 AND status IN ('expired', 'cancelled')),
+		       (SELECT subsite_id FROM users WHERE id = $1),
+		       COALESCE((SELECT array_agg(raw_u) FROM busy), ARRAY[]::text[])`,
+		userID, chain, receiveAddr, tokenContract).Scan(&dbNow, &activeCount, &lastClosed, &subsiteID, &occupiedRaw); err != nil {
+		return nil, fmt.Errorf("load shared order creation snapshot: %w", err)
 	}
+	dbNow = dbNow.UTC()
 	if activeCount >= sa.MaxActiveOrdersPerUser {
 		return nil, ErrSharedOrderActiveLimit
 	}
-
-	if sa.UserCooldownSeconds > 0 {
-		var lastClosed sql.NullTime
-		if err := tx.QueryRowContext(ctx, `
-			SELECT MAX(COALESCE(cancelled_at, expires_at))
-			  FROM crypto_shared_orders
-			 WHERE user_id = $1 AND status IN ('expired', 'cancelled')`, userID).Scan(&lastClosed); err != nil {
-			return nil, fmt.Errorf("check user shared order cooldown: %w", err)
-		}
-		if lastClosed.Valid {
-			readyAt := lastClosed.Time.UTC().Add(time.Duration(sa.UserCooldownSeconds) * time.Second)
-			if dbNow.Before(readyAt) {
-				remaining := int(math.Ceil(readyAt.Sub(dbNow).Seconds()))
-				if remaining < 1 {
-					remaining = 1
-				}
-				return nil, &SharedOrderCooldownError{RetryAfterSeconds: remaining}
-			}
+	if sa.UserCooldownSeconds > 0 && lastClosed.Valid {
+		readyAt := lastClosed.Time.UTC().Add(time.Duration(sa.UserCooldownSeconds) * time.Second)
+		if dbNow.Before(readyAt) {
+			return nil, &SharedOrderCooldownError{RetryAfterSeconds: max(1, int(math.Ceil(readyAt.Sub(dbNow).Seconds())))}
 		}
 	}
-
-	var subsiteID sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT subsite_id FROM users WHERE id = $1`, userID).Scan(&subsiteID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("load user subsite: %w", err)
-	}
-
-	// Fetch all occupied raw unit slots (active OR still inside slot-reuse cooldown).
-	rows, err := tx.QueryContext(ctx, `
-		SELECT payable_raw_units::text
-		  FROM crypto_shared_orders
-		 WHERE chain = $1
-		   AND lower(receive_address) = lower($2)
-		   AND lower(token_contract) = lower($3)
-		   AND (status IN ('pending', 'confirming') OR cooldown_until > NOW())`,
-		chain, chainCfg.ReceiveAddress, tok.Contract)
-	if err != nil {
-		return nil, fmt.Errorf("load occupied shared slots: %w", err)
-	}
-	occupied := make(map[string]struct{})
-	for rows.Next() {
-		var rawStr string
-		if scanErr := rows.Scan(&rawStr); scanErr != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan occupied shared slot: %w", scanErr)
-		}
+	occupied := make(map[string]struct{}, len(occupiedRaw))
+	for _, rawStr := range occupiedRaw {
 		occupied[strings.TrimSpace(rawStr)] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-
 	payableAmount, payableRaw, err := allocateSharedOrderSlot(baseAmount, sa.AmountStep, tok.Decimals, occupied, startSeed)
 	if err != nil {
 		return nil, err
 	}
-
 	expectedCredit := payableAmount.Mul(rateQuote.Rate).Round(3)
 	if expectedCredit.Sign() <= 0 {
 		return nil, fmt.Errorf("%w: expected credit below precision", ErrSharedOrderInvalid)
 	}
-
 	expiresAt := dbNow.Add(time.Duration(sa.OrderTTLMinutes) * time.Minute)
 	cooldownUntil := expiresAt.Add(time.Duration(sa.SlotReuseCooldownMinutes) * time.Minute)
-	receiveAddr := strings.ToLower(strings.TrimSpace(chainCfg.ReceiveAddress))
-	tokenContract := strings.ToLower(strings.TrimSpace(tok.Contract))
 
+	// Q3: Insert pending order.
 	var id int64
 	var createdAt time.Time
-	err = tx.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO crypto_shared_orders (
 			order_no, user_id, subsite_id, chain, token_symbol, token_contract, token_decimals,
 			receive_address, base_amount, payable_amount, payable_raw_units,
@@ -583,48 +621,29 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 			$8, $9, $10, $11::numeric,
 			$12, $13, $14, $15, $16,
 			$17, 'pending', $18, $19, $20
-		)
-		RETURNING id, created_at`,
+		) RETURNING id, created_at`,
 		orderNo, userID, subsiteID, chain, tok.Symbol, tokenContract, tok.Decimals,
 		receiveAddr, baseAmount.String(), payableAmount.String(), payableRaw.String(),
 		rateQuote.Rate.String(), creditBaseRate.String(), bonusDec.String(), creditRateSource, creditRateAt,
 		expectedCredit.String(), requiredConf, expiresAt, cooldownUntil,
-	).Scan(&id, &createdAt)
-	if err != nil {
+	).Scan(&id, &createdAt); err != nil {
 		return nil, fmt.Errorf("insert shared order: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit shared order: %w", err)
 	}
+	s.invalidateSharedAddrCache(chain)
 
 	return &SharedOrderDTO{
-		ID:                    id,
-		OrderNo:               orderNo,
-		UserID:                userID,
-		Chain:                 chain,
-		TokenSymbol:           tok.Symbol,
-		TokenContract:         tokenContract,
-		ReceiveAddress:        receiveAddr,
-		BaseAmount:            trimDecimalZeros(baseAmount.String()),
-		PayableAmount:         formatSharedPayableAmount(payableAmount.String()),
-		CreditRate:            trimDecimalZeros(rateQuote.Rate.String()),
-		CreditBaseRate:        trimDecimalZeros(creditBaseRate.String()),
-		CreditBonusPercent:    trimDecimalZeros(bonusDec.String()),
-		CreditRateSource:      creditRateSource,
-		ExpectedCredit:        trimDecimalZeros(expectedCredit.String()),
-		Status:                SharedOrderStatusPending,
-		TxHash:                "",
-		LogIndex:              -1,
-		FromAddress:           "",
-		BlockNumber:           0,
-		Confirmations:         0,
-		RequiredConfirmations: requiredConf,
-		ManualConfirmNote:     "",
-		ExpiresAt:             expiresAt.UTC().Format(time.RFC3339),
-		PaidAt:                nil,
-		CancelledAt:           nil,
-		CreatedAt:             createdAt.UTC().Format(time.RFC3339),
-		ServerTime:            dbNow.UTC().Format(time.RFC3339),
+		ID: id, OrderNo: orderNo, UserID: userID, Chain: chain,
+		TokenSymbol: tok.Symbol, TokenContract: tokenContract, ReceiveAddress: receiveAddr,
+		BaseAmount: trimDecimalZeros(baseAmount.String()), PayableAmount: formatSharedPayableAmount(payableAmount.String()),
+		CreditRate: trimDecimalZeros(rateQuote.Rate.String()), CreditBaseRate: trimDecimalZeros(creditBaseRate.String()),
+		CreditBonusPercent: trimDecimalZeros(bonusDec.String()), CreditRateSource: creditRateSource,
+		ExpectedCredit: trimDecimalZeros(expectedCredit.String()), Status: SharedOrderStatusPending,
+		LogIndex: -1, RequiredConfirmations: requiredConf,
+		ExpiresAt: expiresAt.Format(time.RFC3339), CreatedAt: createdAt.UTC().Format(time.RFC3339),
+		ServerTime: dbNow.Format(time.RFC3339),
 	}, nil
 }
 
@@ -637,35 +656,27 @@ const sharedOrderSelectColumns = `
 	o.confirmations, o.required_confirmations, o.manual_confirm_note,
 	o.expires_at, o.paid_at, o.cancelled_at, o.created_at`
 
-func scanSharedOrderDTO(scannerRow interface{ Scan(...any) error }, includeEmail bool, serverTime string) (SharedOrderDTO, error) {
+func scanSharedOrderDTO(row interface{ Scan(...any) error }, includeEmail bool, extraDest ...any) (SharedOrderDTO, time.Time, error) {
 	var dto SharedOrderDTO
 	var expiresAt, createdAt time.Time
 	var paidAt, cancelledAt sql.NullTime
 	var userEmail string
-	var err error
+	dest := make([]any, 0, 29)
+	dest = append(dest,
+		&dto.ID, &dto.OrderNo, &dto.UserID, &dto.Chain, &dto.TokenSymbol, &dto.TokenContract,
+		&dto.ReceiveAddress, &dto.BaseAmount, &dto.PayableAmount,
+		&dto.CreditRate, &dto.CreditBaseRate, &dto.CreditBonusPercent,
+		&dto.CreditRateSource, &dto.ExpectedCredit, &dto.Status,
+		&dto.TxHash, &dto.LogIndex, &dto.FromAddress, &dto.BlockNumber,
+		&dto.Confirmations, &dto.RequiredConfirmations, &dto.ManualConfirmNote,
+		&expiresAt, &paidAt, &cancelledAt, &createdAt,
+	)
 	if includeEmail {
-		err = scannerRow.Scan(
-			&dto.ID, &dto.OrderNo, &dto.UserID, &dto.Chain, &dto.TokenSymbol, &dto.TokenContract,
-			&dto.ReceiveAddress, &dto.BaseAmount, &dto.PayableAmount,
-			&dto.CreditRate, &dto.CreditBaseRate, &dto.CreditBonusPercent,
-			&dto.CreditRateSource, &dto.ExpectedCredit, &dto.Status,
-			&dto.TxHash, &dto.LogIndex, &dto.FromAddress, &dto.BlockNumber,
-			&dto.Confirmations, &dto.RequiredConfirmations, &dto.ManualConfirmNote,
-			&expiresAt, &paidAt, &cancelledAt, &createdAt, &userEmail,
-		)
-	} else {
-		err = scannerRow.Scan(
-			&dto.ID, &dto.OrderNo, &dto.UserID, &dto.Chain, &dto.TokenSymbol, &dto.TokenContract,
-			&dto.ReceiveAddress, &dto.BaseAmount, &dto.PayableAmount,
-			&dto.CreditRate, &dto.CreditBaseRate, &dto.CreditBonusPercent,
-			&dto.CreditRateSource, &dto.ExpectedCredit, &dto.Status,
-			&dto.TxHash, &dto.LogIndex, &dto.FromAddress, &dto.BlockNumber,
-			&dto.Confirmations, &dto.RequiredConfirmations, &dto.ManualConfirmNote,
-			&expiresAt, &paidAt, &cancelledAt, &createdAt,
-		)
+		dest = append(dest, &userEmail)
 	}
-	if err != nil {
-		return dto, err
+	dest = append(dest, extraDest...)
+	if err := row.Scan(dest...); err != nil {
+		return dto, time.Time{}, err
 	}
 	if includeEmail {
 		dto.UserEmail = userEmail
@@ -678,7 +689,6 @@ func scanSharedOrderDTO(scannerRow interface{ Scan(...any) error }, includeEmail
 	dto.ExpectedCredit = trimDecimalZeros(dto.ExpectedCredit)
 	dto.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
 	dto.CreatedAt = createdAt.UTC().Format(time.RFC3339)
-	dto.ServerTime = serverTime
 	if paidAt.Valid {
 		s := paidAt.Time.UTC().Format(time.RFC3339)
 		dto.PaidAt = &s
@@ -687,55 +697,58 @@ func scanSharedOrderDTO(scannerRow interface{ Scan(...any) error }, includeEmail
 		s := cancelledAt.Time.UTC().Format(time.RFC3339)
 		dto.CancelledAt = &s
 	}
-	return dto, nil
+	return dto, expiresAt.UTC(), nil
 }
 
-func (s *Service) dbServerTime(ctx context.Context) string {
-	if s != nil && s.db != nil {
-		var now time.Time
-		if err := s.db.QueryRowContext(ctx, `SELECT NOW()`).Scan(&now); err == nil {
-			return now.UTC().Format(time.RFC3339)
-		}
-	}
-	return time.Now().UTC().Format(time.RFC3339)
-}
-
-func (s *Service) expireUserOverdueSharedOrders(ctx context.Context, userID int64) {
-	if s == nil || s.db == nil || mode.ReadOnly() {
-		return
-	}
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE crypto_shared_orders
-		   SET status = 'expired', updated_at = NOW()
-		 WHERE user_id = $1 AND status = 'pending' AND expires_at <= NOW()`, userID)
-}
-
-// ExpireOverdueSharedOrders sweeps expired pending shared orders globally.
+// ExpireOverdueSharedOrders expires overdue pending orders and releases stale confirming
+// orders (>10m past expires_at) whose linked deposit_transactions row is no longer pending/credited.
 func (s *Service) ExpireOverdueSharedOrders(ctx context.Context) (int64, error) {
 	if s == nil || s.db == nil || mode.ReadOnly() {
 		return 0, nil
 	}
-	res, err := s.db.ExecContext(ctx, `
+	res1, err := s.db.ExecContext(ctx, `
 		UPDATE crypto_shared_orders
 		   SET status = 'expired', updated_at = NOW()
 		 WHERE status = 'pending' AND expires_at <= NOW()`)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n1, _ := res1.RowsAffected()
+
+	res2, err := s.db.ExecContext(ctx, `
+		UPDATE crypto_shared_orders o
+		   SET status = 'expired',
+		       tx_hash = '', log_index = -1, from_address = '',
+		       block_number = 0, block_hash = '', block_timestamp = NULL,
+		       confirmations = 0, updated_at = NOW()
+		 WHERE o.status = 'confirming'
+		   AND o.expires_at <= NOW() - INTERVAL '10 minutes'
+		   AND NOT EXISTS (
+		       SELECT 1 FROM deposit_transactions d
+		        WHERE d.chain = o.chain AND d.tx_hash = lower(o.tx_hash) AND d.log_index = o.log_index
+		          AND d.status IN ('pending', 'credited')
+		   )`)
+	if err != nil {
+		return n1, err
+	}
+	n2, _ := res2.RowsAffected()
+	if n1+n2 > 0 {
+		s.invalidateSharedAddrCache("")
+	}
+	return n1 + n2, nil
 }
 
-// GetActiveSharedOrders returns the caller's current pending/confirming shared orders.
+// GetActiveSharedOrders returns the caller's active orders in 1 read-only SELECT.
 func (s *Service) GetActiveSharedOrders(ctx context.Context, userID int64) (*UserActiveSharedOrdersResult, error) {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	if s == nil || s.db == nil {
-		return &UserActiveSharedOrdersResult{Orders: []SharedOrderDTO{}, ServerTime: time.Now().UTC().Format(time.RFC3339)}, nil
+		return &UserActiveSharedOrdersResult{Orders: []SharedOrderDTO{}, ServerTime: nowStr}, nil
 	}
-	s.expireUserOverdueSharedOrders(ctx, userID)
-	serverTime := s.dbServerTime(ctx)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+sharedOrderSelectColumns+`
+		SELECT `+sharedOrderSelectColumns+`, NOW()
 		  FROM crypto_shared_orders o
-		 WHERE o.user_id = $1 AND o.status IN ('pending', 'confirming')
+		 WHERE o.user_id = $1
+		   AND ((o.status = 'pending' AND o.expires_at > NOW()) OR o.status = 'confirming')
 		 ORDER BY o.created_at DESC, o.id DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list active shared orders: %w", err)
@@ -743,19 +756,18 @@ func (s *Service) GetActiveSharedOrders(ctx context.Context, userID int64) (*Use
 	defer func() { _ = rows.Close() }()
 	orders := make([]SharedOrderDTO, 0)
 	for rows.Next() {
-		dto, scanErr := scanSharedOrderDTO(rows, false, serverTime)
+		var dbNow time.Time
+		dto, _, scanErr := scanSharedOrderDTO(rows, false, &dbNow)
 		if scanErr != nil {
 			return nil, scanErr
 		}
+		nowStr = dbNow.UTC().Format(time.RFC3339)
 		orders = append(orders, dto)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return &UserActiveSharedOrdersResult{Orders: orders, ServerTime: serverTime}, nil
+	return &UserActiveSharedOrdersResult{Orders: orders, ServerTime: nowStr}, rows.Err()
 }
 
-// ListUserSharedOrders lists the caller's recent shared orders with pagination and optional status filter.
+// ListUserSharedOrders lists the caller's orders in 1 read-only SELECT using COUNT(*) OVER().
 func (s *Service) ListUserSharedOrders(ctx context.Context, userID int64, status string, limit, offset int) (*UserSharedOrderListResult, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
@@ -767,67 +779,82 @@ func (s *Service) ListUserSharedOrders(ctx context.Context, userID int64, status
 	if status != "" && !validSharedOrderStatus(status) {
 		return nil, fmt.Errorf("%w: invalid status filter", ErrSharedOrderInvalid)
 	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
 	if s == nil || s.db == nil {
-		return &UserSharedOrderListResult{Items: []SharedOrderDTO{}, Total: 0, ServerTime: time.Now().UTC().Format(time.RFC3339)}, nil
+		return &UserSharedOrderListResult{Items: []SharedOrderDTO{}, Total: 0, ServerTime: nowStr}, nil
 	}
-	s.expireUserOverdueSharedOrders(ctx, userID)
-	serverTime := s.dbServerTime(ctx)
 
 	where := " WHERE o.user_id = $1"
 	args := []any{userID}
-	if status != "" {
+	switch status {
+	case "":
+	case SharedOrderStatusPending:
+		where += " AND o.status = 'pending' AND o.expires_at > NOW()"
+	case SharedOrderStatusExpired:
+		where += " AND (o.status = 'expired' OR (o.status = 'pending' AND o.expires_at <= NOW()))"
+	default:
 		args = append(args, status)
 		where += fmt.Sprintf(" AND o.status = $%d", len(args))
 	}
 
-	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crypto_shared_orders o`+where, args...).Scan(&total); err != nil {
-		return nil, fmt.Errorf("count user shared orders: %w", err)
-	}
-
-	query := `SELECT ` + sharedOrderSelectColumns + ` FROM crypto_shared_orders o` + where +
+	query := `SELECT ` + sharedOrderSelectColumns + `, COUNT(*) OVER(), NOW() FROM crypto_shared_orders o` + where +
 		fmt.Sprintf(" ORDER BY o.created_at DESC, o.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	rows, err := s.db.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		return nil, fmt.Errorf("list user shared orders: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+
 	items := make([]SharedOrderDTO, 0)
+	var total int64
 	for rows.Next() {
-		dto, scanErr := scanSharedOrderDTO(rows, false, serverTime)
+		var dbNow time.Time
+		dto, expiresAt, scanErr := scanSharedOrderDTO(rows, false, &total, &dbNow)
 		if scanErr != nil {
 			return nil, scanErr
 		}
+		if dto.Status == SharedOrderStatusPending && !dbNow.UTC().Before(expiresAt) {
+			dto.Status = SharedOrderStatusExpired
+		}
+		nowStr = dbNow.UTC().Format(time.RFC3339)
 		items = append(items, dto)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return &UserSharedOrderListResult{Items: items, Total: total, ServerTime: serverTime}, nil
+	if len(items) == 0 && offset > 0 {
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM crypto_shared_orders o`+where, args...).Scan(&total)
+	}
+	return &UserSharedOrderListResult{Items: items, Total: total, ServerTime: nowStr}, nil
 }
 
-// GetUserSharedOrder loads one order strictly scoped to userID (returns ErrSharedOrderNotFound otherwise).
+// GetUserSharedOrder loads one order scoped to userID in 1 read-only SELECT (lazy-expiring only if overdue).
 func (s *Service) GetUserSharedOrder(ctx context.Context, userID, orderID int64) (*SharedOrderDTO, error) {
 	if s == nil || s.db == nil || userID <= 0 || orderID <= 0 {
 		return nil, ErrSharedOrderNotFound
 	}
-	if !mode.ReadOnly() {
-		_, _ = s.db.ExecContext(ctx, `
-			UPDATE crypto_shared_orders
-			   SET status = 'expired', updated_at = NOW()
-			 WHERE id = $1 AND user_id = $2 AND status = 'pending' AND expires_at <= NOW()`, orderID, userID)
-	}
-	serverTime := s.dbServerTime(ctx)
+	var dbNow time.Time
 	row := s.db.QueryRowContext(ctx, `
-		SELECT `+sharedOrderSelectColumns+`
+		SELECT `+sharedOrderSelectColumns+`, NOW()
 		  FROM crypto_shared_orders o
 		 WHERE o.id = $1 AND o.user_id = $2`, orderID, userID)
-	dto, err := scanSharedOrderDTO(row, false, serverTime)
+	dto, expiresAt, err := scanSharedOrderDTO(row, false, &dbNow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSharedOrderNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get user shared order: %w", err)
+	}
+	dbNow = dbNow.UTC()
+	dto.ServerTime = dbNow.Format(time.RFC3339)
+	if dto.Status == SharedOrderStatusPending && !dbNow.Before(expiresAt) {
+		dto.Status = SharedOrderStatusExpired
+		if !mode.ReadOnly() {
+			_, _ = s.db.ExecContext(ctx, `
+				UPDATE crypto_shared_orders SET status = 'expired', updated_at = NOW()
+				 WHERE id = $1 AND status = 'pending' AND expires_at <= NOW()`, orderID)
+			s.invalidateSharedAddrCache(dto.Chain)
+		}
 	}
 	return &dto, nil
 }
@@ -840,12 +867,31 @@ func (s *Service) effectiveSlotReuseCooldownMinutes() int {
 	return DefaultSharedSlotReuseCooldownMinutes
 }
 
-// CancelUserSharedOrder cancels a user's own pending order (refusing confirming/paid/expired/cancelled with 409).
+// CancelUserSharedOrder cancels the user's own pending order (409 if confirming/paid/expired).
 func (s *Service) CancelUserSharedOrder(ctx context.Context, userID, orderID int64) (*SharedOrderDTO, error) {
+	if userID <= 0 || orderID <= 0 {
+		return nil, ErrSharedOrderNotFound
+	}
+	return s.cancelSharedOrder(ctx, orderID, userID, 0, "")
+}
+
+// AdminCancelSharedOrder cancels a pending shared order on behalf of an administrator.
+func (s *Service) AdminCancelSharedOrder(ctx context.Context, adminID, orderID int64, note string) (*SharedOrderDTO, error) {
+	if adminID <= 0 || orderID <= 0 {
+		return nil, ErrSharedOrderInvalid
+	}
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > sharedOrderConfirmNoteMaxLen {
+		return nil, fmt.Errorf("%w: note exceeds %d characters", ErrSharedOrderInvalid, sharedOrderConfirmNoteMaxLen)
+	}
+	return s.cancelSharedOrder(ctx, orderID, 0, adminID, note)
+}
+
+func (s *Service) cancelSharedOrder(ctx context.Context, orderID, userID, adminID int64, note string) (*SharedOrderDTO, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
 	}
-	if s == nil || s.db == nil || userID <= 0 || orderID <= 0 {
+	if s == nil || s.db == nil {
 		return nil, ErrSharedOrderNotFound
 	}
 	cooldownMin := s.effectiveSlotReuseCooldownMinutes()
@@ -856,57 +902,69 @@ func (s *Service) CancelUserSharedOrder(ctx context.Context, userID, orderID int
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var status string
+	var status, chain string
 	var expiresAt, dbNow time.Time
-	err = tx.QueryRowContext(ctx, `
-		SELECT status, expires_at, NOW()
-		  FROM crypto_shared_orders
-		 WHERE id = $1 AND user_id = $2
-		 FOR UPDATE`, orderID, userID).Scan(&status, &expiresAt, &dbNow)
+	lockSQL := `SELECT status, chain, expires_at, NOW() FROM crypto_shared_orders WHERE id = $1`
+	lockArgs := []any{orderID}
+	if userID > 0 {
+		lockSQL += ` AND user_id = $2`
+		lockArgs = append(lockArgs, userID)
+	}
+	err = tx.QueryRowContext(ctx, lockSQL+` FOR UPDATE`, lockArgs...).Scan(&status, &chain, &expiresAt, &dbNow)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSharedOrderNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("lock user shared order: %w", err)
+		return nil, fmt.Errorf("lock shared order: %w", err)
 	}
-	if status == SharedOrderStatusPending && !dbNow.Before(expiresAt) {
+	dbNow = dbNow.UTC()
+	if status == SharedOrderStatusPending && !dbNow.Before(expiresAt.UTC()) {
 		_, _ = tx.ExecContext(ctx, `UPDATE crypto_shared_orders SET status = 'expired', updated_at = NOW() WHERE id = $1 AND status = 'pending'`, orderID)
 		_ = tx.Commit()
+		s.invalidateSharedAddrCache(chain)
 		return nil, ErrSharedOrderCannotCancel
 	}
 	if status != SharedOrderStatusPending {
 		return nil, ErrSharedOrderCannotCancel
 	}
 
-	cooldownUntil := dbNow.UTC().Add(time.Duration(cooldownMin) * time.Minute)
-	row := tx.QueryRowContext(ctx, `
-		UPDATE crypto_shared_orders o
+	// GREATEST guarantees cancelling early NEVER shortens the original expires_at + cooldown window.
+	cooldownUntil := dbNow.Add(time.Duration(cooldownMin) * time.Minute)
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE crypto_shared_orders
 		   SET status = 'cancelled',
-		       cancelled_at = $3,
-		       cooldown_until = $4,
+		       cancelled_at = $2,
+		       cooldown_until = GREATEST(cooldown_until, $3),
+		       manual_confirm_note = CASE WHEN $4 <> '' THEN $4 ELSE manual_confirm_note END,
 		       updated_at = NOW()
-		 WHERE o.id = $1 AND o.user_id = $2 AND o.status = 'pending'
-		 RETURNING `+sharedOrderSelectColumns,
-		orderID, userID, dbNow.UTC(), cooldownUntil)
-	dto, err := scanSharedOrderDTO(row, false, dbNow.UTC().Format(time.RFC3339))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrSharedOrderCannotCancel
+		 WHERE id = $1 AND status = 'pending'`, orderID, dbNow, cooldownUntil, note); err != nil {
+		return nil, fmt.Errorf("cancel shared order: %w", err)
 	}
+	includeEmail := adminID > 0
+	selectSQL := `SELECT ` + sharedOrderSelectColumns
+	if includeEmail {
+		selectSQL += `, COALESCE(u.email, '') FROM crypto_shared_orders o LEFT JOIN users u ON u.id = o.user_id WHERE o.id = $1`
+	} else {
+		selectSQL += ` FROM crypto_shared_orders o WHERE o.id = $1`
+	}
+	dto, _, err := scanSharedOrderDTO(tx.QueryRowContext(ctx, selectSQL, orderID), includeEmail)
 	if err != nil {
-		return nil, fmt.Errorf("cancel user shared order: %w", err)
+		return nil, err
 	}
+	dto.ServerTime = dbNow.Format(time.RFC3339)
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit cancel shared order: %w", err)
+	}
+	s.invalidateSharedAddrCache(chain)
+	if adminID > 0 {
+		slog.Info("[cryptopay] admin cancelled shared order", "admin_id", adminID, "order_id", orderID, "order_no", dto.OrderNo)
 	}
 	return &dto, nil
 }
 
-// AdminListSharedOrders returns paginated shared orders with user email and KPI summary.
+// AdminListSharedOrders returns paginated orders + summary in 2 read-only queries.
 func (s *Service) AdminListSharedOrders(ctx context.Context, filter AdminSharedOrderFilter) (*AdminSharedOrderListResult, error) {
-	page := filter.Page
-	if page < 1 {
-		page = 1
-	}
+	page := max(filter.Page, 1)
 	pageSize := filter.PageSize
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
@@ -923,180 +981,162 @@ func (s *Service) AdminListSharedOrders(ctx context.Context, filter AdminSharedO
 
 	if s == nil || s.db == nil {
 		return &AdminSharedOrderListResult{
-			Items:    []SharedOrderDTO{},
-			Page:     page,
-			PageSize: pageSize,
-			Summary:  AdminSharedOrderSummary{TotalPaidUSDT: "0.00"},
+			Items: []SharedOrderDTO{}, Page: page, PageSize: pageSize,
+			Summary: AdminSharedOrderSummary{TotalPaidUSDT: "0.00"},
 		}, nil
 	}
-	if _, err := s.ExpireOverdueSharedOrders(ctx); err != nil {
-		slog.Warn("[cryptopay] expire overdue shared orders before admin list failed", "error", err)
-	}
-	serverTime := s.dbServerTime(ctx)
 
 	baseWhere := " WHERE 1=1"
 	baseArgs := []any{}
+	needsUserJoin := false
 	if chain != "" {
 		baseArgs = append(baseArgs, chain)
 		baseWhere += fmt.Sprintf(" AND o.chain = $%d", len(baseArgs))
 	}
 	if search != "" {
-		baseArgs = append(baseArgs, "%"+search+"%")
-		idx := len(baseArgs)
-		baseWhere += fmt.Sprintf(` AND (
-			o.order_no ILIKE $%d
-			OR o.tx_hash ILIKE $%d
-			OR o.receive_address ILIKE $%d
-			OR CAST(o.user_id AS TEXT) = $%d
-			OR CAST(o.payable_amount AS TEXT) ILIKE $%d
-			OR COALESCE(u.email, '') ILIKE $%d
-		)`, idx, idx, idx, idx+1, idx, idx)
-		baseArgs = append(baseArgs, search)
+		upper := strings.ToUpper(search)
+		lower := strings.ToLower(search)
+		switch {
+		case strings.HasPrefix(upper, "CSU"):
+			baseArgs = append(baseArgs, upper+"%")
+			baseWhere += fmt.Sprintf(" AND o.order_no LIKE $%d", len(baseArgs))
+		case strings.HasPrefix(lower, "0x"):
+			baseArgs = append(baseArgs, lower+"%")
+			idx := len(baseArgs)
+			baseWhere += fmt.Sprintf(" AND (lower(o.tx_hash) LIKE $%d OR lower(o.receive_address) LIKE $%d)", idx, idx)
+		case isAllDigits(search):
+			if uid, err := strconv.ParseInt(search, 10, 64); err == nil {
+				baseArgs = append(baseArgs, uid)
+				baseWhere += fmt.Sprintf(" AND o.user_id = $%d", len(baseArgs))
+			}
+		default:
+			needsUserJoin = true
+			baseArgs = append(baseArgs, "%"+search+"%", search+"%")
+			idx := len(baseArgs) - 1
+			baseWhere += fmt.Sprintf(" AND (COALESCE(u.email, '') ILIKE $%d OR CAST(o.payable_amount AS TEXT) LIKE $%d)", idx, idx+1)
+		}
 	}
 
+	// Q1: Summary counts + total_paid_usdt + NOW() (skipping LEFT JOIN users when unnecessary).
+	summaryFrom := " FROM crypto_shared_orders o"
+	if needsUserJoin {
+		summaryFrom += " LEFT JOIN users u ON u.id = o.user_id"
+	}
 	var summary AdminSharedOrderSummary
+	var expiredCount, cancelledCount int64
 	var rawTotalPaid string
-	err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*) FILTER (WHERE o.status = 'pending'),
+	var dbNow time.Time
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FILTER (WHERE o.status = 'pending' AND o.expires_at > NOW()),
 		       COUNT(*) FILTER (WHERE o.status = 'confirming'),
 		       COUNT(*) FILTER (WHERE o.status = 'paid'),
-		       COUNT(*) FILTER (WHERE o.status IN ('expired', 'cancelled')),
-		       COALESCE(SUM(o.payable_amount) FILTER (WHERE o.status = 'paid'), 0)::text
-		  FROM crypto_shared_orders o
-		  LEFT JOIN users u ON u.id = o.user_id`+baseWhere, baseArgs...).Scan(
-		&summary.PendingCount, &summary.ConfirmingCount, &summary.PaidCount, &summary.ClosedCount, &rawTotalPaid)
-	if err != nil {
+		       COUNT(*) FILTER (WHERE o.status = 'expired' OR (o.status = 'pending' AND o.expires_at <= NOW())),
+		       COUNT(*) FILTER (WHERE o.status = 'cancelled'),
+		       COALESCE(SUM(o.payable_amount) FILTER (WHERE o.status = 'paid'), 0)::text,
+		       NOW()`+summaryFrom+baseWhere, baseArgs...).Scan(
+		&summary.PendingCount, &summary.ConfirmingCount, &summary.PaidCount,
+		&expiredCount, &cancelledCount, &rawTotalPaid, &dbNow); err != nil {
 		return nil, fmt.Errorf("shared orders summary: %w", err)
 	}
+	summary.ClosedCount = expiredCount + cancelledCount
 	summary.TotalPaidUSDT = formatSharedPayableAmount(rawTotalPaid)
 
+	var total int64
 	listWhere := baseWhere
 	listArgs := append([]any(nil), baseArgs...)
-	if status != "" {
-		listArgs = append(listArgs, status)
-		listWhere += fmt.Sprintf(" AND o.status = $%d", len(listArgs))
+	switch status {
+	case "":
+		total = summary.PendingCount + summary.ConfirmingCount + summary.PaidCount + summary.ClosedCount
+	case SharedOrderStatusPending:
+		total = summary.PendingCount
+		listWhere += " AND o.status = 'pending' AND o.expires_at > NOW()"
+	case SharedOrderStatusConfirming:
+		total = summary.ConfirmingCount
+		listWhere += " AND o.status = 'confirming'"
+	case SharedOrderStatusPaid:
+		total = summary.PaidCount
+		listWhere += " AND o.status = 'paid'"
+	case SharedOrderStatusExpired:
+		total = expiredCount
+		listWhere += " AND (o.status = 'expired' OR (o.status = 'pending' AND o.expires_at <= NOW()))"
+	case SharedOrderStatusCancelled:
+		total = cancelledCount
+		listWhere += " AND o.status = 'cancelled'"
 	}
 
-	var total int64
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		  FROM crypto_shared_orders o
-		  LEFT JOIN users u ON u.id = o.user_id`+listWhere, listArgs...).Scan(&total); err != nil {
-		return nil, fmt.Errorf("count admin shared orders: %w", err)
-	}
-
-	offset := (page - 1) * pageSize
-	query := `SELECT ` + sharedOrderSelectColumns + `, COALESCE(u.email, '')
-		  FROM crypto_shared_orders o
-		  LEFT JOIN users u ON u.id = o.user_id` + listWhere +
-		fmt.Sprintf(" ORDER BY o.id DESC LIMIT $%d OFFSET $%d", len(listArgs)+1, len(listArgs)+2)
-	rows, err := s.db.QueryContext(ctx, query, append(listArgs, pageSize, offset)...)
-	if err != nil {
-		return nil, fmt.Errorf("list admin shared orders: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
+	// Q2: Page rows.
 	items := make([]SharedOrderDTO, 0)
-	for rows.Next() {
-		dto, scanErr := scanSharedOrderDTO(rows, true, serverTime)
-		if scanErr != nil {
-			return nil, scanErr
+	if total > 0 {
+		offset := (page - 1) * pageSize
+		query := `SELECT ` + sharedOrderSelectColumns + `, COALESCE(u.email, '')
+			  FROM crypto_shared_orders o
+			  LEFT JOIN users u ON u.id = o.user_id` + listWhere +
+			fmt.Sprintf(" ORDER BY o.id DESC LIMIT $%d OFFSET $%d", len(listArgs)+1, len(listArgs)+2)
+		rows, err := s.db.QueryContext(ctx, query, append(listArgs, pageSize, offset)...)
+		if err != nil {
+			return nil, fmt.Errorf("list admin shared orders: %w", err)
 		}
-		items = append(items, dto)
+		defer func() { _ = rows.Close() }()
+		dbNowUTC := dbNow.UTC()
+		for rows.Next() {
+			dto, expiresAt, scanErr := scanSharedOrderDTO(rows, true)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			if dto.Status == SharedOrderStatusPending && !dbNowUTC.Before(expiresAt) {
+				dto.Status = SharedOrderStatusExpired
+			}
+			items = append(items, dto)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return &AdminSharedOrderListResult{
-		Items:    items,
-		Total:    total,
-		Page:     page,
-		PageSize: pageSize,
-		Summary:  summary,
-	}, nil
+	return &AdminSharedOrderListResult{Items: items, Total: total, Page: page, PageSize: pageSize, Summary: summary}, nil
 }
 
-// AdminCancelSharedOrder cancels a pending shared order on behalf of an administrator.
-func (s *Service) AdminCancelSharedOrder(ctx context.Context, adminID, orderID int64, note string) (*SharedOrderDTO, error) {
-	if err := mode.CheckWritable(); err != nil {
-		return nil, err
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
 	}
-	if s == nil || s.db == nil || adminID <= 0 || orderID <= 0 {
-		return nil, ErrSharedOrderInvalid
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
 	}
-	note = strings.TrimSpace(note)
-	if utf8.RuneCountInString(note) > sharedOrderConfirmNoteMaxLen {
-		return nil, fmt.Errorf("%w: note exceeds %d characters", ErrSharedOrderInvalid, sharedOrderConfirmNoteMaxLen)
-	}
-	cooldownMin := s.effectiveSlotReuseCooldownMinutes()
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin admin cancel shared order tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var status string
-	var dbNow time.Time
-	err = tx.QueryRowContext(ctx, `SELECT status, NOW() FROM crypto_shared_orders WHERE id = $1 FOR UPDATE`, orderID).Scan(&status, &dbNow)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrSharedOrderNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("lock admin shared order: %w", err)
-	}
-	if status != SharedOrderStatusPending {
-		return nil, ErrSharedOrderCannotCancel
-	}
-	cooldownUntil := dbNow.UTC().Add(time.Duration(cooldownMin) * time.Minute)
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE crypto_shared_orders
-		   SET status = 'cancelled',
-		       cancelled_at = $2,
-		       cooldown_until = $3,
-		       manual_confirm_note = CASE WHEN $4 <> '' THEN $4 ELSE manual_confirm_note END,
-		       updated_at = NOW()
-		 WHERE id = $1 AND status = 'pending'`, orderID, dbNow.UTC(), cooldownUntil, note); err != nil {
-		return nil, fmt.Errorf("admin cancel shared order: %w", err)
-	}
-	row := tx.QueryRowContext(ctx, `
-		SELECT `+sharedOrderSelectColumns+`, COALESCE(u.email, '')
-		  FROM crypto_shared_orders o
-		  LEFT JOIN users u ON u.id = o.user_id
-		 WHERE o.id = $1`, orderID)
-	dto, err := scanSharedOrderDTO(row, true, dbNow.UTC().Format(time.RFC3339))
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	slog.Info("[cryptopay] admin cancelled shared order", "admin_id", adminID, "order_id", orderID, "order_no", dto.OrderNo)
-	return &dto, nil
+	return true
 }
+
+const sharedOrderSettlementColumns = `
+	id, order_no, user_id, chain, token_symbol, token_contract, token_decimals,
+	receive_address, payable_amount::text, payable_raw_units::text,
+	credit_rate::text, credit_base_rate::text, credit_bonus_percent::text,
+	credit_rate_source, credit_rate_at, expected_credit::text, status,
+	tx_hash, log_index, required_confirmations, expires_at, created_at`
 
 type sharedOrderSettlementRow struct {
-	id                    int64
-	orderNo               string
-	userID                int64
-	chain                 string
-	tokenSymbol           string
-	tokenContract         string
-	tokenDecimals         int
-	receiveAddress        string
-	payableAmount         string
-	payableRawUnits       string
-	creditRate            string
-	creditBaseRate        string
-	creditBonusPercent    string
-	creditRateSource      string
-	creditRateAt          time.Time
-	expectedCredit        string
-	status                string
-	txHash                string
-	logIndex              int
-	requiredConfirmations int
-	expiresAt             time.Time
-	createdAt             time.Time
+	id, userID                           int64
+	orderNo, chain, tokenSymbol          string
+	tokenContract, receiveAddress        string
+	tokenDecimals, logIndex              int
+	requiredConfirmations                int
+	payableAmount, payableRawUnits       string
+	creditRate, creditBaseRate           string
+	creditBonusPercent, creditRateSource string
+	expectedCredit, status, txHash       string
+	creditRateAt, expiresAt, createdAt   time.Time
+}
+
+func scanSettlementRow(row interface{ Scan(...any) error }) (sharedOrderSettlementRow, error) {
+	var r sharedOrderSettlementRow
+	err := row.Scan(
+		&r.id, &r.orderNo, &r.userID, &r.chain, &r.tokenSymbol, &r.tokenContract, &r.tokenDecimals,
+		&r.receiveAddress, &r.payableAmount, &r.payableRawUnits,
+		&r.creditRate, &r.creditBaseRate, &r.creditBonusPercent,
+		&r.creditRateSource, &r.creditRateAt, &r.expectedCredit, &r.status,
+		&r.txHash, &r.logIndex, &r.requiredConfirmations, &r.expiresAt, &r.createdAt,
+	)
+	return r, err
 }
 
 func (s *Service) trySharedOrderConfirmLock(ctx context.Context, orderID int64) (func() error, error) {
@@ -1138,9 +1178,7 @@ func (s *Service) trySharedOrderConfirmLock(ctx context.Context, orderID int64) 
 }
 
 // AdminConfirmSharedOrder verifies a live on-chain finalized ERC-20 transfer via RPC
-// (receipt, canonical block, block timestamp, finality, official contract, exact recipient
-// and raw uint256 value, non-own sender, and global (chain, tx_hash, log_index) dedup)
-// and settles the shared order through DepositCreditor.CreditDeposit using its frozen rate.
+// and settles the shared order via DepositCreditor.CreditDeposit using its frozen rate.
 func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID int64, req AdminConfirmSharedOrderRequest) (*SharedOrderDTO, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
@@ -1148,19 +1186,10 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 	if s == nil || s.db == nil || s.creditor == nil {
 		return nil, ErrSharedConfirmRPCUnavailable
 	}
-	if adminID <= 0 || orderID <= 0 {
-		return nil, ErrSharedConfirmInvalid
-	}
 	txHash := strings.ToLower(strings.TrimSpace(req.TxHash))
-	if !canonicalTxHash(txHash) {
-		return nil, fmt.Errorf("%w: tx_hash must be a valid 0x-prefixed 32-byte hex hash", ErrSharedConfirmInvalid)
-	}
-	if req.LogIndex != nil && *req.LogIndex < 0 {
-		return nil, fmt.Errorf("%w: log_index must be non-negative", ErrSharedConfirmInvalid)
-	}
 	note := strings.TrimSpace(req.Note)
-	if utf8.RuneCountInString(note) > sharedOrderConfirmNoteMaxLen {
-		return nil, fmt.Errorf("%w: note exceeds %d characters", ErrSharedConfirmInvalid, sharedOrderConfirmNoteMaxLen)
+	if adminID <= 0 || orderID <= 0 || !canonicalTxHash(txHash) || (req.LogIndex != nil && *req.LogIndex < 0) || utf8.RuneCountInString(note) > sharedOrderConfirmNoteMaxLen {
+		return nil, ErrSharedConfirmInvalid
 	}
 
 	release, err := s.trySharedOrderConfirmLock(ctx, orderID)
@@ -1176,7 +1205,7 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 		}
 	}()
 
-	order, err := s.loadSharedOrderForSettlement(ctx, orderID)
+	order, err := scanSettlementRow(s.db.QueryRowContext(ctx, `SELECT `+sharedOrderSettlementColumns+` FROM crypto_shared_orders WHERE id = $1`, orderID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrSharedOrderNotFound
 	}
@@ -1186,19 +1215,12 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 	if order.status == SharedOrderStatusPaid {
 		return nil, ErrSharedOrderAlreadyPaid
 	}
-	if !IsEVMChain(order.chain) {
+	watchedDecimals, watched := watchedTokenDecimals(order.chain, order.tokenContract)
+	wantRaw, ok := new(big.Int).SetString(strings.TrimSpace(order.payableRawUnits), 10)
+	if !IsEVMChain(order.chain) || !watched || strings.EqualFold(order.tokenContract, scanner.NativeToken) || watchedDecimals != order.tokenDecimals || !ok || wantRaw.Sign() <= 0 {
 		return nil, ErrSharedConfirmInvalid
 	}
-	watchedDecimals, watched := watchedTokenDecimals(order.chain, order.tokenContract)
-	if !watched || strings.EqualFold(order.tokenContract, scanner.NativeToken) || watchedDecimals != order.tokenDecimals {
-		return nil, fmt.Errorf("%w: order token contract is not on the official allowlist", ErrSharedConfirmInvalid)
-	}
-	wantRaw, ok := new(big.Int).SetString(strings.TrimSpace(order.payableRawUnits), 10)
-	if !ok || wantRaw.Sign() <= 0 {
-		return nil, fmt.Errorf("%w: invalid stored payable_raw_units", ErrSharedConfirmInvalid)
-	}
 
-	// Mandatory live RPC verification (never skipped).
 	basePool, err := s.depositPool(order.chain)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSharedConfirmRPCUnavailable, err)
@@ -1211,24 +1233,17 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 	}
 	receipt, err := scanner.VerifyTransaction(verifyCtx, pool, txHash)
 	if err != nil {
-		switch {
-		case errors.Is(err, scanner.ErrTransactionReverted):
-			return nil, fmt.Errorf("%w: transaction reverted on chain", ErrSharedConfirmTransferMismatch)
-		case errors.Is(err, scanner.ErrReceiptNotFound):
-			return nil, fmt.Errorf("%w: transaction receipt not found on chain", ErrSharedConfirmTransferMismatch)
-		default:
-			return nil, fmt.Errorf("%w: %v", ErrSharedConfirmRPCUnavailable, err)
+		if errors.Is(err, scanner.ErrTransactionReverted) || errors.Is(err, scanner.ErrReceiptNotFound) {
+			return nil, ErrSharedConfirmTransferMismatch
 		}
+		return nil, fmt.Errorf("%w: %v", ErrSharedConfirmRPCUnavailable, err)
 	}
 	blockTime, err := scanner.VerifyCanonicalBlockTimestamp(verifyCtx, pool, receipt)
 	if err != nil {
 		if errors.Is(err, scanner.ErrNonCanonicalBlock) {
-			return nil, fmt.Errorf("%w: receipt block is not canonical", ErrSharedConfirmTransferMismatch)
+			return nil, ErrSharedConfirmTransferMismatch
 		}
 		return nil, fmt.Errorf("%w: %v", ErrSharedConfirmRPCUnavailable, err)
-	}
-	if blockTime.IsZero() {
-		return nil, fmt.Errorf("%w: block timestamp missing from RPC header", ErrSharedConfirmRPCUnavailable)
 	}
 	if blockTime.Before(order.createdAt.UTC().Truncate(time.Second)) {
 		return nil, ErrSharedConfirmPreOrderTx
@@ -1236,8 +1251,7 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 
 	requiredConf := order.requiredConfirmations
 	if requiredConf <= 0 {
-		cfg := s.Config()
-		requiredConf = cfg.Confirmations[order.chain]
+		requiredConf = s.Config().Confirmations[order.chain]
 		if requiredConf <= 0 {
 			requiredConf = DefaultCryptoConfig().Confirmations[order.chain]
 		}
@@ -1256,8 +1270,7 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 	}
 	var matched []scanner.Transfer
 	for _, tr := range transfers {
-		if !strings.EqualFold(tr.Token, order.tokenContract) ||
-			!strings.EqualFold(tr.To, order.receiveAddress) ||
+		if !strings.EqualFold(tr.Token, order.tokenContract) || !strings.EqualFold(tr.To, order.receiveAddress) ||
 			tr.Amount == nil || tr.Amount.Cmp(wantRaw) != 0 {
 			continue
 		}
@@ -1275,38 +1288,32 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 		return nil, ErrSharedConfirmAmbiguousLog
 	}
 	transfer := matched[0]
-
-	ownSender, err := s.isOwnSharedSender(ctx, order.chain, transfer.From, order.receiveAddress)
-	if err != nil {
+	if own, err := s.isOwnSharedSender(ctx, order.chain, transfer.From, order.receiveAddress); err != nil {
 		return nil, fmt.Errorf("check own sender: %w", err)
-	}
-	if ownSender {
+	} else if own {
 		return nil, ErrSharedConfirmOwnSender
 	}
 
-	// Atomically claim the global (chain, tx_hash, log_index) across deposit_transactions & crypto_shared_orders.
 	depositTxID, err := s.claimSharedManualConfirm(ctx, order, transfer, requiredConf, adminID, note)
 	if err != nil {
 		return nil, err
 	}
-
-	// Credit balance using the order's frozen rate & expected_credit via the existing fulfillment pipeline.
 	processCtx, cancelProcess := context.WithTimeout(context.WithoutCancel(ctx), depositConfirmProcessTimeout)
 	defer cancelProcess()
 	if err := s.creditBoundSharedOrder(processCtx, order, transfer, depositTxID, requiredConf); err != nil {
 		return nil, err
 	}
 
-	serverTime := s.dbServerTime(processCtx)
-	row := s.db.QueryRowContext(processCtx, `
-		SELECT `+sharedOrderSelectColumns+`, COALESCE(u.email, '')
+	var dbNow time.Time
+	dto, _, err := scanSharedOrderDTO(s.db.QueryRowContext(processCtx, `
+		SELECT `+sharedOrderSelectColumns+`, COALESCE(u.email, ''), NOW()
 		  FROM crypto_shared_orders o
 		  LEFT JOIN users u ON u.id = o.user_id
-		 WHERE o.id = $1`, order.id)
-	dto, err := scanSharedOrderDTO(row, true, serverTime)
+		 WHERE o.id = $1`, order.id), true, &dbNow)
 	if err != nil {
 		return nil, err
 	}
+	dto.ServerTime = dbNow.UTC().Format(time.RFC3339)
 	slog.Info("[cryptopay] admin manually confirmed shared order",
 		"admin_id", adminID, "order_id", order.id, "order_no", order.orderNo,
 		"chain", order.chain, "tx_hash", transfer.TxHash, "log_index", transfer.LogIndex,
@@ -1314,32 +1321,9 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 	return &dto, nil
 }
 
-func (s *Service) loadSharedOrderForSettlement(ctx context.Context, orderID int64) (sharedOrderSettlementRow, error) {
-	var r sharedOrderSettlementRow
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, order_no, user_id, chain, token_symbol, token_contract, token_decimals,
-		       receive_address, payable_amount::text, payable_raw_units::text,
-		       credit_rate::text, credit_base_rate::text, credit_bonus_percent::text,
-		       credit_rate_source, credit_rate_at, expected_credit::text, status,
-		       tx_hash, log_index, required_confirmations, expires_at, created_at
-		  FROM crypto_shared_orders
-		 WHERE id = $1`, orderID).Scan(
-		&r.id, &r.orderNo, &r.userID, &r.chain, &r.tokenSymbol, &r.tokenContract, &r.tokenDecimals,
-		&r.receiveAddress, &r.payableAmount, &r.payableRawUnits,
-		&r.creditRate, &r.creditBaseRate, &r.creditBonusPercent,
-		&r.creditRateSource, &r.creditRateAt, &r.expectedCredit, &r.status,
-		&r.txHash, &r.logIndex, &r.requiredConfirmations, &r.expiresAt, &r.createdAt,
-	)
-	return r, err
-}
-
 func (s *Service) claimSharedManualConfirm(
-	ctx context.Context,
-	order sharedOrderSettlementRow,
-	transfer scanner.Transfer,
-	requiredConf int,
-	adminID int64,
-	note string,
+	ctx context.Context, order sharedOrderSettlementRow, transfer scanner.Transfer,
+	requiredConf int, adminID int64, note string,
 ) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1347,7 +1331,6 @@ func (s *Service) claimSharedManualConfirm(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Ensure no other shared order already claims this (chain, tx_hash, log_index).
 	var otherOrderID int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT id FROM crypto_shared_orders
@@ -1360,30 +1343,26 @@ func (s *Service) claimSharedManualConfirm(
 		return 0, fmt.Errorf("check shared order tx uniqueness: %w", err)
 	}
 
-	// Ensure or reopen deposit_transactions row for (chain, tx_hash, log_index).
 	amountStr := decimal.NewFromBigInt(transfer.Amount, -int32(order.tokenDecimals)).String()
-	_, err = tx.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO deposit_transactions
 		    (chain, tx_hash, log_index, from_address, to_address, token, amount, block_number, block_hash, status, reason)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', 'manual_shared_confirm')
 		ON CONFLICT (chain, tx_hash, log_index) DO NOTHING`,
 		order.chain, transfer.TxHash, transfer.LogIndex,
 		transfer.From, transfer.To, transfer.Token, amountStr,
-		transfer.BlockNumber, transfer.BlockHash)
-	if err != nil {
+		transfer.BlockNumber, transfer.BlockHash); err != nil {
 		return 0, fmt.Errorf("insert deposit_transactions for manual shared confirm: %w", err)
 	}
 
 	var depID int64
 	var depStatus, depReason, depTo string
 	var depOrderID sql.NullInt64
-	err = tx.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		SELECT id, status, COALESCE(reason, ''), to_address, order_id
 		  FROM deposit_transactions
 		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3
-		 FOR UPDATE`,
-		order.chain, transfer.TxHash, transfer.LogIndex).Scan(&depID, &depStatus, &depReason, &depTo, &depOrderID)
-	if err != nil {
+		 FOR UPDATE`, order.chain, transfer.TxHash, transfer.LogIndex).Scan(&depID, &depStatus, &depReason, &depTo, &depOrderID); err != nil {
 		return 0, fmt.Errorf("lock deposit_transactions for manual shared confirm: %w", err)
 	}
 	if !strings.EqualFold(depTo, order.receiveAddress) {
@@ -1405,30 +1384,32 @@ func (s *Service) claimSharedManualConfirm(
 			return 0, fmt.Errorf("reopen ignored shared deposit: %w", err)
 		}
 	default:
-		// credited / reverted / dead_letter can never be manually re-credited.
 		return 0, ErrSharedConfirmTxAlreadyUsed
 	}
 
-	// Bind tx onto crypto_shared_orders WITHOUT altering status (avoids colliding with
-	// uq_crypto_shared_orders_active_slot when confirming an expired/cancelled order,
-	// while uq_crypto_shared_orders_tx_log enforces global uniqueness on the tx log).
+	// Allow overriding an uncredited tx_hash (e.g. RBF-dropped 0-conf tx) on non-paid orders,
+	// while uq_crypto_shared_orders_tx_log + deposit_transactions enforce global tx uniqueness.
 	res, err := tx.ExecContext(ctx, `
 		UPDATE crypto_shared_orders
-		   SET tx_hash = $2,
-		       log_index = $3,
-		       from_address = $4,
-		       block_number = $5,
-		       block_hash = $6,
-		       block_timestamp = $7,
+		   SET tx_hash = $2, log_index = $3, from_address = $4,
+		       block_number = $5, block_hash = $6, block_timestamp = $7,
 		       confirmations = $8,
 		       required_confirmations = CASE WHEN $8 > required_confirmations THEN $8 ELSE required_confirmations END,
-		       deposit_tx_id = $9,
-		       manual_confirmed_by = $10,
-		       manual_confirm_note = $11,
+		       deposit_tx_id = $9, manual_confirmed_by = $10, manual_confirm_note = $11,
 		       updated_at = NOW()
 		 WHERE id = $1
 		   AND status IN ('pending', 'confirming', 'expired', 'cancelled')
-		   AND (tx_hash = '' OR (lower(tx_hash) = lower($2) AND log_index = $3))`,
+		   AND (
+		       tx_hash = ''
+		       OR (lower(tx_hash) = lower($2) AND log_index = $3)
+		       OR NOT EXISTS (
+		           SELECT 1 FROM deposit_transactions d
+		            WHERE d.chain = crypto_shared_orders.chain
+		              AND d.tx_hash = lower(crypto_shared_orders.tx_hash)
+		              AND d.log_index = crypto_shared_orders.log_index
+		              AND d.status = 'credited'
+		       )
+		   )`,
 		order.id, transfer.TxHash, transfer.LogIndex, transfer.From,
 		transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp.UTC(),
 		requiredConf, depID, adminID, note)
@@ -1439,11 +1420,9 @@ func (s *Service) claimSharedManualConfirm(
 		}
 		return 0, fmt.Errorf("bind shared order tx: %w", err)
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
+	if affected, err := res.RowsAffected(); err != nil {
 		return 0, err
-	}
-	if affected != 1 {
+	} else if affected != 1 {
 		return 0, ErrSharedOrderAlreadyPaid
 	}
 	if err := tx.Commit(); err != nil {
@@ -1452,15 +1431,8 @@ func (s *Service) claimSharedManualConfirm(
 	return depID, nil
 }
 
-// creditBoundSharedOrder credits the user via DepositCreditor.CreditDeposit using the order's
-// frozen rate and expected_credit, then transitions deposit_transactions -> credited and
-// crypto_shared_orders -> paid (without triggering autoGas).
 func (s *Service) creditBoundSharedOrder(
-	ctx context.Context,
-	order sharedOrderSettlementRow,
-	transfer scanner.Transfer,
-	depositTxID int64,
-	requiredConf int,
+	ctx context.Context, order sharedOrderSettlementRow, transfer scanner.Transfer, depositTxID int64, requiredConf int,
 ) error {
 	expectedDec, err := decimal.NewFromString(strings.TrimSpace(order.expectedCredit))
 	if err != nil || expectedDec.Sign() <= 0 {
@@ -1475,44 +1447,28 @@ func (s *Service) creditBoundSharedOrder(
 		bonusFloat, _ = bonusDec.Float64()
 	}
 
-	req := ledger.CreditRequest{
-		UserID:             order.userID,
-		Chain:              order.chain,
-		TxHash:             strings.ToLower(transfer.TxHash),
-		LogIndex:           transfer.LogIndex,
-		BlockHash:          transfer.BlockHash,
-		Token:              strings.ToLower(order.tokenContract),
-		Amount:             new(big.Int).Set(transfer.Amount),
-		Decimals:           order.tokenDecimals,
-		CreditUSDT:         creditUSDT,
-		FromAddr:           strings.ToLower(transfer.From),
-		ToAddr:             strings.ToLower(order.receiveAddress),
-		BlockNum:           transfer.BlockNumber,
-		CreditRate:         trimDecimalZeros(order.creditRate),
-		CreditBaseRate:     trimDecimalZeros(order.creditBaseRate),
-		CreditBonusPercent: bonusFloat,
-		CreditRateSource:   order.creditRateSource,
-		CreditRateAt:       order.creditRateAt.UTC(),
-	}
-	if err := s.creditor.CreditDeposit(ctx, req); err != nil {
+	if err := s.creditor.CreditDeposit(ctx, ledger.CreditRequest{
+		UserID: order.userID, Chain: order.chain,
+		TxHash: strings.ToLower(transfer.TxHash), LogIndex: transfer.LogIndex, BlockHash: transfer.BlockHash,
+		Token: strings.ToLower(order.tokenContract), Amount: new(big.Int).Set(transfer.Amount), Decimals: order.tokenDecimals,
+		CreditUSDT: creditUSDT, FromAddr: strings.ToLower(transfer.From), ToAddr: strings.ToLower(order.receiveAddress),
+		BlockNum: transfer.BlockNumber, CreditRate: trimDecimalZeros(order.creditRate),
+		CreditBaseRate: trimDecimalZeros(order.creditBaseRate), CreditBonusPercent: bonusFloat,
+		CreditRateSource: order.creditRateSource, CreditRateAt: order.creditRateAt.UTC(),
+	}); err != nil {
 		return fmt.Errorf("credit shared order %d: %w", order.id, err)
 	}
 
-	// Mark deposit_transactions credited (provisional=false) and read back linked payment_order_id.
 	var paymentOrderID sql.NullInt64
-	err = s.db.QueryRowContext(ctx, `
+	if err := s.db.QueryRowContext(ctx, `
 		UPDATE deposit_transactions
-		   SET status = 'credited',
-		       provisional = FALSE,
-		       confirmations = $4,
+		   SET status = 'credited', provisional = FALSE, confirmations = $4,
 		       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP)
 		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3 AND status IN ('pending', 'credited')
 		 RETURNING order_id`,
-		order.chain, strings.ToLower(transfer.TxHash), transfer.LogIndex, requiredConf).Scan(&paymentOrderID)
-	if err != nil {
+		order.chain, strings.ToLower(transfer.TxHash), transfer.LogIndex, requiredConf).Scan(&paymentOrderID); err != nil {
 		return fmt.Errorf("finalize shared deposit_transactions: %w", err)
 	}
-
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE crypto_shared_orders
 		   SET status = 'paid',
@@ -1525,67 +1481,6 @@ func (s *Service) creditBoundSharedOrder(
 		order.id, paymentOrderID, depositTxID, requiredConf); err != nil {
 		return fmt.Errorf("finalize shared order paid: %w", err)
 	}
+	s.invalidateSharedAddrCache(order.chain)
 	return nil
-}
-
-// listActiveSharedOrderReceiveAddresses returns distinct receive addresses of in-flight or
-// recently expired (within 15m) shared orders on chain so rotating the admin shared address
-// never orphans in-flight payments.
-func (s *Service) listActiveSharedOrderReceiveAddresses(ctx context.Context, chain string) ([]string, error) {
-	if s == nil || s.db == nil {
-		return nil, nil
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT lower(receive_address)
-		  FROM crypto_shared_orders
-		 WHERE chain = $1
-		   AND (
-		       status IN ('pending', 'confirming')
-		       OR expires_at >= NOW() - INTERVAL '15 minutes'
-		   )`, chain)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []string
-	for rows.Next() {
-		var addr string
-		if scanErr := rows.Scan(&addr); scanErr != nil {
-			return nil, scanErr
-		}
-		if validEVMAddress(addr) {
-			out = append(out, addr)
-		}
-	}
-	return out, rows.Err()
-}
-
-// isSharedOrderReceiveAddress checks whether (chain, toAddress) is a currently configured
-// shared receiving address or belongs to an in-flight / recently expired shared order.
-func (s *Service) isSharedOrderReceiveAddress(ctx context.Context, cfg CryptoConfig, chain, toAddress string) (bool, error) {
-	to := strings.ToLower(strings.TrimSpace(toAddress))
-	if to == "" {
-		return false, nil
-	}
-	if cfg.SharedAddress != nil {
-		if entry, ok := cfg.SharedAddress.Chains[chain]; ok && strings.EqualFold(strings.TrimSpace(entry.ReceiveAddress), to) {
-			return true, nil
-		}
-	}
-	if s == nil || s.db == nil || cfg.SharedAddress == nil {
-		return false, nil
-	}
-	var exists bool
-	err := s.db.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			  FROM crypto_shared_orders
-			 WHERE chain = $1
-			   AND lower(receive_address) = lower($2)
-			   AND (status IN ('pending', 'confirming') OR expires_at >= NOW() - INTERVAL '15 minutes')
-		)`, chain, to).Scan(&exists)
-	if err != nil {
-		return false, err
-	}
-	return exists, nil
 }
