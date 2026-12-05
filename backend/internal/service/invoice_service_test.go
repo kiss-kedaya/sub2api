@@ -1689,7 +1689,7 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 		PayAmount:   decimal.NewFromInt(50),
 		Currency:    "CNY",
 	}
-	// Eligible positive balance (#101) & admin_balance (#102)
+	// Eligible positive balance redeem codes (#101 & #109)
 	repo.redeemCodes[101] = InvoiceEligibleRedeemCode{
 		ID:          101,
 		UserID:      7,
@@ -1699,6 +1699,16 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 		Value:       decimal.NewFromInt(25),
 		Status:      StatusUsed,
 	}
+	repo.redeemCodes[109] = InvoiceEligibleRedeemCode{
+		ID:          109,
+		UserID:      7,
+		HasUsedBy:   true,
+		CodeDisplay: "BAL2****",
+		Type:        RedeemTypeBalance,
+		Value:       decimal.NewFromInt(75),
+		Status:      StatusUsed,
+	}
+	// Ineligible records (including positive admin_balance #102):
 	repo.redeemCodes[102] = InvoiceEligibleRedeemCode{
 		ID:          102,
 		UserID:      7,
@@ -1708,7 +1718,6 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 		Value:       decimal.NewFromInt(75),
 		Status:      StatusUsed,
 	}
-	// Ineligible records:
 	repo.redeemCodes[103] = InvoiceEligibleRedeemCode{ID: 103, UserID: 7, HasUsedBy: true, CodeDisplay: "PAYB****", Type: RedeemTypePaymentBalance, Value: decimal.NewFromInt(50), Status: StatusUsed}
 	repo.redeemCodes[104] = InvoiceEligibleRedeemCode{ID: 104, UserID: 7, HasUsedBy: true, CodeDisplay: "NEGA****", Type: AdjustmentTypeAdminBalance, Value: decimal.NewFromInt(-10), Status: StatusUsed}
 	repo.redeemCodes[105] = InvoiceEligibleRedeemCode{ID: 105, UserID: 7, HasUsedBy: true, CodeDisplay: "CONC****", Type: RedeemTypeConcurrency, Value: decimal.NewFromInt(5), Status: StatusUsed}
@@ -1734,6 +1743,19 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 	// Balance redeem records MUST stay 1:1 (never fall through to 7.2x).
 	require.NoError(t, settingRepo.Set(ctx, SettingSubscriptionUSDToCNYRate, "7.2"))
 
+	// Rejects positive admin_balance (refunds/compensations/manual adjustments are never self-service invoiceable).
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{102}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
+	require.ErrorIs(t, err, ErrRedeemTypeUnsupported)
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		RedeemCodeIDs:  []int64{102},
+		IdempotencyKey: "redeem-admin-blocked",
+		BuyerName:      "测试企业",
+		Category:       "normal",
+		Seller:         "default",
+		TaxRate:        "EXEMPT",
+	})
+	require.ErrorIs(t, err, ErrRedeemTypeUnsupported)
+
 	// Rejects ineligible types/values/subsite/tiny amounts.
 	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{RedeemCodeIDs: []int64{103}, Category: "normal", Seller: "default", TaxRate: "EXEMPT"})
 	require.Error(t, err)
@@ -1756,7 +1778,7 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 
 	// Preview redeem-only (25 + 75 = 100 CNY, 4% fee = 4.00 CNY / 4.00 balance).
 	prev, err := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
-		RedeemCodeIDs: []int64{101, 102},
+		RedeemCodeIDs: []int64{101, 109},
 		Category:      "normal",
 		Seller:        "default",
 		TaxRate:       "EXEMPT",
@@ -1769,7 +1791,7 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 
 	// Submit redeem-only (empty PaymentOrderIDs) -> exact parity with Preview.
 	created, replay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
-		RedeemCodeIDs:  []int64{101, 102},
+		RedeemCodeIDs:  []int64{101, 109},
 		IdempotencyKey: "redeem-idem-1",
 		BuyerName:      "测试企业",
 		Category:       "normal",
@@ -1829,10 +1851,11 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 	require.Len(t, mixedCreated.Orders, 1)
 	require.Len(t, mixedCreated.RedeemItems, 1)
 
-	// History enrichment gates on subsite and strictly limits eligibility to positive balance/admin_balance.
+	// History enrichment gates on subsite and strictly limits eligibility to positive balance redeem codes (excluding admin_balance).
 	subsiteID := int64(99)
 	sampleCodes := []RedeemCode{
 		{ID: 101, Type: RedeemTypeBalance, Value: 25, Status: StatusUsed},
+		{ID: 109, Type: RedeemTypeBalance, Value: 75, Status: StatusUsed},
 		{ID: 102, Type: AdjustmentTypeAdminBalance, Value: 75, Status: StatusUsed},
 		{ID: 103, Type: RedeemTypePaymentBalance, Value: 50, Status: StatusUsed},
 		{ID: 104, Type: AdjustmentTypeAdminBalance, Value: -10, Status: StatusUsed},
@@ -1842,9 +1865,11 @@ func TestRedeemCodeInvoiceEligibilityPreviewSubmitAndRelease(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, enriched[101].Invoice)
 	require.False(t, enriched[101].InvoiceEligible)
-	require.True(t, enriched[102].InvoiceEligible)
-	require.NotNil(t, enriched[102].InvoiceAmountCNY)
-	require.Equal(t, 75.0, *enriched[102].InvoiceAmountCNY)
+	require.True(t, enriched[109].InvoiceEligible)
+	require.NotNil(t, enriched[109].InvoiceAmountCNY)
+	require.Equal(t, 75.0, *enriched[109].InvoiceAmountCNY)
+	_, has102 := enriched[102]
+	require.False(t, has102)
 	_, has103 := enriched[103]
 	require.False(t, has103)
 	_, has104 := enriched[104]

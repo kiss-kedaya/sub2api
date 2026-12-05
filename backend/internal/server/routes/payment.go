@@ -41,28 +41,28 @@ func RegisterPaymentRoutes(
 		authenticated.GET("/limits", paymentHandler.GetLimits)
 
 		orders := authenticated.Group("/orders")
-		// 密钥轮换门禁：充值 / 订阅购买订单（创建、查询、取消、退款申请）全部拦截。
-		applyKeyRotationGate(orders, keyRotationGate)
+		// 密钥轮换门禁：仅拦截下单、核验、取消、退款申请等写操作；
+		// 只读历史订单查询保持可用，避免用户账单页显示空白。
 		{
-			orders.POST("", paymentHandler.CreateOrder)
-			orders.POST("/verify", paymentHandler.VerifyOrder)
+			orders.POST("", withKeyRotationGate(keyRotationGate, paymentHandler.CreateOrder)...)
+			orders.POST("/verify", withKeyRotationGate(keyRotationGate, paymentHandler.VerifyOrder)...)
 			orders.GET("/my", paymentHandler.GetMyOrders)
 			orders.GET("/:id", paymentHandler.GetOrder)
-			orders.POST("/:id/cancel", paymentHandler.CancelOrder)
-			orders.POST("/:id/refund-request", paymentHandler.RequestRefund)
+			orders.POST("/:id/cancel", withKeyRotationGate(keyRotationGate, paymentHandler.CancelOrder)...)
+			orders.POST("/:id/refund-request", withKeyRotationGate(keyRotationGate, paymentHandler.RequestRefund)...)
 			orders.GET("/refund-eligible-providers", paymentHandler.GetRefundEligibleProviders)
 		}
 
 		invoices := authenticated.Group("/invoices")
-		// 密钥轮换门禁：发票申请涉及扣费与财务数据，同样受门禁约束。
-		applyKeyRotationGate(invoices, keyRotationGate)
+		// 密钥轮换门禁：拦截会触发扣费或上游写操作的开票预估/提交/同步；
+		// 只读发票列表、详情、配置与已开发票下载保持可用。
 		{
 			invoices.GET("/options", paymentHandler.GetInvoiceOptions)
-			invoices.POST("/preview", paymentHandler.PreviewInvoice)
-			invoices.POST("", paymentHandler.SubmitInvoice)
+			invoices.POST("/preview", withKeyRotationGate(keyRotationGate, paymentHandler.PreviewInvoice)...)
+			invoices.POST("", withKeyRotationGate(keyRotationGate, paymentHandler.SubmitInvoice)...)
 			invoices.GET("", paymentHandler.ListMyInvoices)
 			invoices.GET("/:id", paymentHandler.GetMyInvoice)
-			invoices.POST("/:id/sync", panelRateLimiter.Heavy(), paymentHandler.SyncMyInvoice)
+			invoices.POST("/:id/sync", withKeyRotationGate(keyRotationGate, panelRateLimiter.Heavy(), paymentHandler.SyncMyInvoice)...)
 			invoices.GET("/:id/download", panelRateLimiter.Heavy(), paymentHandler.DownloadMyInvoice)
 		}
 	}

@@ -106,6 +106,31 @@ vi.mock('@/api/client', () => ({
   },
 }))
 
+const keyRotationGateMock = vi.hoisted(() => ({ requiredRef: null as any, statusRef: null as any }))
+vi.mock('@/composables/useKeyRotationGate', async () => {
+  const { ref } = await import('vue')
+  keyRotationGateMock.requiredRef = ref(false)
+  keyRotationGateMock.statusRef = ref(null)
+  return {
+    useKeyRotationGate: () => ({
+      required: keyRotationGateMock.requiredRef,
+      status: keyRotationGateMock.statusRef,
+      refresh: vi.fn(),
+    }),
+    resetKeyRotationGate: vi.fn(),
+    markKeyRotationRequired: vi.fn(),
+    ensureKeyRotationGate: vi.fn(),
+  }
+})
+vi.mock('@/api/keyRotationGate', async () => {
+  const codes = await vi.importActual<typeof import('@/api/keyRotationGateCodes')>('@/api/keyRotationGateCodes')
+  return {
+    ...codes,
+    isKeyRotationRequiredError: codes.isKeyRotationRequiredPayload,
+    keyRotationGateAPI: { getStatus: vi.fn() },
+  }
+})
+
 enableAutoUnmount(afterEach)
 
 async function mountBilling(initialPath = '/billing') {
@@ -127,6 +152,8 @@ async function mountBilling(initialPath = '/billing') {
       plugins: [pinia, router],
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
+        KeyRotationGateNotice: { template: '<div data-testid="key-rotation-gate-notice" />' },
+        KeyRotationRiskAckBanner: { template: '<div data-testid="key-rotation-risk-ack-banner" />' },
         teleport: true,
       },
     },
@@ -148,6 +175,10 @@ beforeEach(() => {
   authState.user = { id: 7, email: 'user@example.test', balance: 0, frozen_balance: 0 }
   authState.isSimpleMode = false
   authState.isSubsiteUser = false
+  appState.showError.mockReset()
+  appState.showSuccess.mockReset()
+  if (keyRotationGateMock.requiredRef) keyRotationGateMock.requiredRef.value = false
+  if (keyRotationGateMock.statusRef) keyRotationGateMock.statusRef.value = null
   getMyOrdersMock.mockReset().mockResolvedValue({ data: { items: [], total: 0 } })
   getRefundEligibleProvidersMock.mockReset().mockResolvedValue({ data: { provider_instance_ids: [] } })
   cancelOrderMock.mockReset().mockResolvedValue({ data: {} })
@@ -643,7 +674,7 @@ describe('BillingView', () => {
     expect(ledgerSection.text()).not.toContain('RDM-BAL-40')
   })
 
-  it('R2 & R4: allows multi-selecting eligible orders and positive balance/admin_balance redeems while blocking negative/non-monetary/crypto rows', async () => {
+  it('R2 & R4: allows multi-selecting eligible orders and positive balance redeems while blocking admin_balance, negative, non-monetary, and crypto rows', async () => {
     appState.cachedPublicSettings = {
       payment_enabled: true,
       crypto_enabled: true,
@@ -698,8 +729,10 @@ describe('BillingView', () => {
           type: 'admin_balance',
           value: 60,
           status: 'used',
+          notes: 'Error refund +$60',
           used_at: '2026-12-04T02:00:00Z',
           created_at: '2026-12-04T02:00:00Z',
+          // Even if stale/mock data sets invoice_eligible=true, frontend strictly blocks admin_balance.
           invoice_eligible: true,
           invoice_amount_cny: 60,
         },
@@ -739,31 +772,117 @@ describe('BillingView', () => {
 
     const { wrapper } = await mountBilling()
 
-    // Eligible rows render selection checkboxes; negative adjustment and crypto rows never do
+    // Eligible rows render selection checkboxes; positive admin_balance, negative adjustment, and crypto rows never do
     expect(wrapper.find('[data-testid="invoice-select-item-order-51005"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="invoice-select-item-redeem-9105"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="invoice-select-item-redeem-9106"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="invoice-select-item-redeem-9106"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="invoice-select-item-redeem-9101"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="invoice-select-item-crypto-0"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="billing-ledger-section"]').text()).toContain('Error refund +$60')
 
-    // Multi-select order + positive balance + positive admin_balance
+    // Multi-select order + positive balance redeem code
     await wrapper.get('[data-testid="invoice-select-item-order-51005"]').trigger('click')
     await wrapper.get('[data-testid="invoice-select-item-redeem-9105"]').trigger('click')
-    await wrapper.get('[data-testid="invoice-select-item-redeem-9106"]').trigger('click')
     await flushPromises()
 
     const mergeBar = wrapper.get('[data-testid="invoice-merge-bar"]')
-    expect(mergeBar.text()).toContain('3')
-    expect(mergeBar.text()).toContain('¥200.60')
+    expect(mergeBar.text()).toContain('2')
+    expect(mergeBar.text()).toContain('¥140.60')
 
     await wrapper.get('[data-testid="invoice-merge-submit-btn"]').trigger('click')
     await flushPromises()
 
-    // InvoiceApplyModal opens with selected order + redeem items and never renders split formula
+    // InvoiceApplyModal opens with selected order + balance redeem item and never renders split formula
     expect(wrapper.text()).toContain('invoice.applyModal.title')
     expect(wrapper.text()).toContain('RDM-BAL-40')
-    expect(wrapper.text()).toContain('RDM-ADM-60')
     expect(wrapper.text()).not.toContain('（上游 + 平台附加）')
+  })
+
+  it('mounts KeyRotationGateNotice when key rotation is required while keeping read-only billing history visible and guarding invoice submission', async () => {
+    keyRotationGateMock.requiredRef.value = true
+    keyRotationGateMock.statusRef.value = { required: true, pending_key_count: 1, active_key_count: 1 }
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: false,
+      invoice_enabled: true,
+    }
+    getMyOrdersMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 51005,
+            out_trade_no: 'ORD-VISIBLE-51005',
+            amount: 100,
+            pay_amount: 100,
+            currency: 'CNY',
+            payment_type: 'alipay',
+            status: 'COMPLETED',
+            refund_amount: 0,
+            created_at: '2026-12-04T05:00:00Z',
+          },
+        ],
+        total: 1,
+      },
+    })
+
+    const { wrapper } = await mountBilling()
+    expect(wrapper.find('[data-testid="key-rotation-gate-notice"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="billing-recharges-section"]').text()).toContain('ORD-VISIBLE-51005')
+
+    // Attempting to apply for an invoice while gated shows remediation error instead of opening modal
+    await wrapper.get('[data-testid="billing-apply-invoice-btn"]').trigger('click')
+    await flushPromises()
+    expect(appState.showError).toHaveBeenCalledWith('keyRotationGate.description')
+    expect(wrapper.text()).not.toContain('invoice.applyModal.title')
+  })
+
+  it('surfaces explicit error states with retry buttons instead of pretending history is empty when API requests fail', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: false,
+      invoice_enabled: true,
+    }
+    getMyOrdersMock.mockRejectedValue({ status: 500, message: 'Request failed with status code 500' })
+    getRedeemHistoryMock.mockRejectedValue({ status: 500, message: 'Network Error' })
+    apiGetMock.mockRejectedValue({ status: 500, message: 'Request failed with status code 500' })
+
+    const { wrapper } = await mountBilling()
+    expect(wrapper.find('[data-testid="billing-recharges-error"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="billing-recharges-error"]').text()).toContain('billing.loadFailed')
+    expect(wrapper.find('[data-testid="billing-recharges-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="billing-invoices-error"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="billing-invoices-error"]').text()).toContain('billing.loadFailed')
+    expect(wrapper.find('[data-testid="billing-invoices-empty"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="billing-ledger-error"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="billing-ledger-error"]').text()).toContain('billing.loadFailed')
+    expect(wrapper.find('[data-testid="billing-ledger-empty"]').exists()).toBe(false)
+
+    // Clicking Apply Invoice while load failed shows loadFailed instead of misleading noEligibleHint
+    await wrapper.get('[data-testid="billing-apply-invoice-btn"]').trigger('click')
+    await flushPromises()
+    expect(appState.showError).toHaveBeenCalledWith('billing.loadFailed')
+
+    // Retry button clears error and renders loaded records
+    apiGetMock.mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 201,
+            invoice_no: 'INV-RETRY-201',
+            buyer_name: 'Retry Corp',
+            status: 'COMPLETED',
+            invoice_amount_cny: 50,
+            downloadable: false,
+            created_at: '2026-12-04T04:00:00Z',
+          },
+        ],
+        total: 1,
+      },
+    })
+    await wrapper.get('[data-testid="billing-invoices-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="billing-invoices-error"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="billing-invoices-section"]').text()).toContain('Retry Corp')
   })
 
   it('R2: renders redeem_items alongside orders in invoice detail modal without split formula', async () => {

@@ -30,13 +30,13 @@ func RegisterCryptoRoutes(
 	authenticated.Use(cryptoHandler.CryptoUserAccess)
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
 	authenticated.Use(panelRateLimiter.Global())
-	// 密钥轮换门禁：USDT / 链上充值入口（地址、充值说明、充值记录）全部拦截。
-	applyKeyRotationGate(authenticated, keyRotationGate)
+	// 密钥轮换门禁：仅拦截链上充值地址分配、充值说明与网络状态等发起入口；
+	// 历史充值记录（deposit-history）保持只读可查，避免用户账单页空白。
 	{
-		authenticated.GET("/deposit-addresses", cryptoHandler.GetDepositAddresses)
+		authenticated.GET("/deposit-addresses", withKeyRotationGate(keyRotationGate, cryptoHandler.GetDepositAddresses)...)
 		if depositHandler != nil {
-			authenticated.GET("/deposit-info", depositHandler.GetDepositInfo)
-			authenticated.GET("/deposit-network-status", depositHandler.GetDepositNetworkStatus)
+			authenticated.GET("/deposit-info", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositInfo)...)
+			authenticated.GET("/deposit-network-status", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositNetworkStatus)...)
 			authenticated.GET("/deposit-history", depositHandler.GetDepositHistory)
 		}
 	}

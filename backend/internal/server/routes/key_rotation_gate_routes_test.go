@@ -100,16 +100,16 @@ func TestKeyRotationGateBlocksEveryRechargeSurface(t *testing.T) {
 		path   string
 	}{
 		{http.MethodPost, "/api/v1/redeem"},
-		{http.MethodGet, "/api/v1/redeem/history"},
 		{http.MethodPost, "/api/v1/payment/orders"},
 		{http.MethodPost, "/api/v1/payment/orders/verify"},
-		{http.MethodGet, "/api/v1/payment/orders/my"},
-		{http.MethodGet, "/api/v1/payment/orders/1"},
 		{http.MethodPost, "/api/v1/payment/orders/1/cancel"},
 		{http.MethodPost, "/api/v1/payment/orders/1/refund-request"},
+		{http.MethodPost, "/api/v1/payment/invoices/preview"},
+		{http.MethodPost, "/api/v1/payment/invoices"},
+		{http.MethodPost, "/api/v1/payment/invoices/1/sync"},
 		{http.MethodGet, "/api/v1/crypto/deposit-addresses"},
 		{http.MethodGet, "/api/v1/crypto/deposit-info"},
-		{http.MethodGet, "/api/v1/crypto/deposit-history"},
+		{http.MethodGet, "/api/v1/crypto/deposit-network-status"},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -173,5 +173,38 @@ func TestKeyRotationGateLeavesNonRechargeEndpointsAlone(t *testing.T) {
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
 		require.NotEqual(t, http.StatusForbidden, recorder.Code, path)
 		require.NotContains(t, recorder.Body.String(), service.KeyRotationRequiredCode, path)
+	}
+
+	// Read-only billing / order / invoice / redeem / crypto history routes must stay accessible
+	// so users with pending key rotation do not see a blank /billing page.
+	for _, path := range []string{
+		"/api/v1/redeem/history",
+		"/api/v1/payment/orders/my",
+		"/api/v1/payment/orders/1",
+		"/api/v1/payment/orders/refund-eligible-providers",
+		"/api/v1/crypto/deposit-history",
+	} {
+		t.Run("GET "+path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			require.NotEqual(t, http.StatusForbidden, recorder.Code, path)
+			require.NotContains(t, recorder.Body.String(), service.KeyRotationRequiredCode, path)
+		})
+	}
+	// Read-only invoice routes reach PaymentHandler directly; the zero-value handler has
+	// a nil invoiceService and responds with INVOICE_DISABLED rather than KEY_ROTATION_REQUIRED.
+	for _, path := range []string{
+		"/api/v1/payment/invoices",
+		"/api/v1/payment/invoices/1",
+		"/api/v1/payment/invoices/options",
+		"/api/v1/payment/invoices/1/download",
+	} {
+		t.Run("GET "+path, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+			require.NotContains(t, recorder.Body.String(), service.KeyRotationRequiredCode, path)
+			body := keyRotationGateBody(t, recorder)
+			require.Equal(t, "INVOICE_DISABLED", body.Reason, path)
+		})
 	}
 }

@@ -719,10 +719,11 @@ func ResolveRedeemItemPayAmountCNY(credited decimal.Decimal, sourceRef string, r
 	return credited.Round(2)
 }
 
-// IsInvoiceEligibleRedeemType returns true strictly for user-invoiceable positive balance/admin_balance records.
-// payment_balance is intentionally excluded because it is backed by payment_orders.
+// IsInvoiceEligibleRedeemType returns true strictly for user-invoiceable positive balance redeem codes.
+// admin_balance is excluded because admin adjustments cover refunds, error compensations, credit lines,
+// promotional grants, and manual balance edits; payment_balance is excluded because it is backed by payment_orders.
 func IsInvoiceEligibleRedeemType(codeType string) bool {
-	return codeType == RedeemTypeBalance || codeType == AdjustmentTypeAdminBalance
+	return codeType == RedeemTypeBalance
 }
 
 // IsPaymentOrCryptoShadowRedeemCode identifies legacy payment-order ("PAY-*") and

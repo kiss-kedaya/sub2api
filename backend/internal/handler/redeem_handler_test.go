@@ -248,6 +248,7 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 		{ID: 5, Code: "CONC-SECRET-PLAIN-5", CodePrefix: "CONC5555", Type: service.RedeemTypeConcurrency, Value: 2, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
 		{ID: 6, Code: "PAY-7-1700000000", CodePrefix: "PAY-7-17", Type: service.RedeemTypeBalance, Value: 100, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
 		{ID: 7, Code: "crypto-deadbeef01", CodePrefix: "crypto-d", Type: service.RedeemTypeBalance, Value: 50, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
+		{ID: 8, Code: "REDEEM-SECRET-PLAIN-8", CodePrefix: "REDE8888", Type: service.RedeemTypeBalance, Value: 40, Status: service.StatusUsed, UsedBy: &usedBy, UsedAt: &now, CreatedAt: now},
 	}
 
 	repo := &historyRepo{items: sampleItems}
@@ -259,7 +260,7 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 	}
 	invRepo := &redeemHistoryInvoiceRepoStub{
 		activeMap: map[int64]service.OrderInvoiceSummary{
-			2: {InvoiceRequestID: 90, InvoiceNo: "INV-2", Status: service.InvoiceStatusCompleted, RedFlushStatus: service.InvoiceRedFlushNone, Downloadable: true},
+			8: {InvoiceRequestID: 90, InvoiceNo: "INV-2", Status: service.InvoiceStatusCompleted, RedFlushStatus: service.InvoiceRedFlushNone, Downloadable: true},
 		},
 	}
 	invSvc := service.NewInvoiceService(invRepo, settingRepo, nil, nil, nil, payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef")))
@@ -298,22 +299,22 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wPag.Body.Bytes(), &pagResp))
-	require.Len(t, pagResp.Data.Items, 7)
+	require.Len(t, pagResp.Data.Items, 8)
 	// Item 1: eligible balance, 1:1 CNY = 25.00
 	require.True(t, pagResp.Data.Items[0].InvoiceEligible)
 	require.NotNil(t, pagResp.Data.Items[0].InvoiceAmountCNY)
 	require.Equal(t, 25.0, *pagResp.Data.Items[0].InvoiceAmountCNY)
 	require.Equal(t, "REDE****", pagResp.Data.Items[0].Code)
-	// Item 2: already invoiced admin_balance
-	require.False(t, pagResp.Data.Items[1].InvoiceEligible)
-	require.NotNil(t, pagResp.Data.Items[1].Invoice)
-	require.Equal(t, "INV-2", pagResp.Data.Items[1].Invoice.InvoiceNo)
-	// Items 3..7: negative, payment_balance, concurrency, legacy PAY-*, legacy crypto-* -> not eligible
-	for _, idx := range []int{2, 3, 4, 5, 6} {
+	// Items 2..7: positive admin_balance, negative admin_balance, payment_balance, concurrency, legacy PAY-*, legacy crypto-* -> not eligible
+	for _, idx := range []int{1, 2, 3, 4, 5, 6} {
 		require.False(t, pagResp.Data.Items[idx].InvoiceEligible)
 		require.Nil(t, pagResp.Data.Items[idx].Invoice)
 		require.Nil(t, pagResp.Data.Items[idx].InvoiceAmountCNY)
 	}
+	// Item 8: already invoiced balance redeem code
+	require.False(t, pagResp.Data.Items[7].InvoiceEligible)
+	require.NotNil(t, pagResp.Data.Items[7].Invoice)
+	require.Equal(t, "INV-2", pagResp.Data.Items[7].Invoice.InvoiceNo)
 
 	// 4. Legacy non-paginated branch returns exact same enrichment & masking.
 	wLegacy := httptest.NewRecorder()
@@ -327,15 +328,20 @@ func TestRedeemHistoryTypeWhitelistAndInvoiceEnrichment(t *testing.T) {
 		Data []dto.RedeemCode `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(wLegacy.Body.Bytes(), &legacyResp))
-	require.Len(t, legacyResp.Data, 7)
+	require.Len(t, legacyResp.Data, 8)
 	require.True(t, legacyResp.Data[0].InvoiceEligible)
 	require.NotNil(t, legacyResp.Data[0].InvoiceAmountCNY)
 	require.Equal(t, 25.0, *legacyResp.Data[0].InvoiceAmountCNY)
-	require.NotNil(t, legacyResp.Data[1].Invoice)
+	require.False(t, legacyResp.Data[1].InvoiceEligible)
+	require.Nil(t, legacyResp.Data[1].Invoice)
+	require.Nil(t, legacyResp.Data[1].InvoiceAmountCNY)
 	for _, idx := range []int{5, 6} {
 		require.False(t, legacyResp.Data[idx].InvoiceEligible)
 		require.Nil(t, legacyResp.Data[idx].InvoiceAmountCNY)
 	}
+	require.False(t, legacyResp.Data[7].InvoiceEligible)
+	require.NotNil(t, legacyResp.Data[7].Invoice)
+	require.Equal(t, "INV-2", legacyResp.Data[7].Invoice.InvoiceNo)
 
 	// 5. Subsite tenant context omits all invoice fields.
 	wSubCtx := httptest.NewRecorder()

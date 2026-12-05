@@ -1,6 +1,7 @@
 <template>
   <AppLayout>
     <div
+      ref="billingTopRef"
       class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7 pb-16 pt-1 sm:gap-8"
       data-testid="billing-view"
     >
@@ -10,6 +11,10 @@
           {{ t('billing.title') }}
         </h1>
       </header>
+
+      <!-- Key rotation gate notice: read-only billing history remains visible while new recharge/invoice writes require remediation -->
+      <KeyRotationGateNotice v-if="keyRotationRequired" :status="keyRotationStatus" />
+      <KeyRotationRiskAckBanner v-else-if="riskAckActive" :status="keyRotationStatus" />
 
       <!-- Section 1: Spending & Balance -->
       <section class="space-y-3.5" data-testid="billing-balance-section">
@@ -207,6 +212,27 @@
         </div>
 
         <div
+          v-else-if="visibleRechargeItems.length === 0 && rechargesError"
+          data-testid="billing-recharges-error"
+          class="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-error/30 bg-error/5 px-4 py-6 text-center"
+          role="alert"
+        >
+          <UIcon name="i-lucide-circle-alert" class="size-5 text-error" aria-hidden="true" />
+          <p class="text-[13.5px] text-highlighted">{{ rechargesError }}</p>
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="xs"
+            icon="i-lucide-refresh-cw"
+            class="rounded-lg"
+            data-testid="billing-recharges-retry"
+            @click="retryRecharges"
+          >
+            {{ t('billing.retry') }}
+          </UButton>
+        </div>
+
+        <div
           v-else-if="visibleRechargeItems.length === 0"
           data-testid="billing-recharges-empty"
           class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
@@ -215,7 +241,23 @@
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.rechargeRecords.empty') }}</p>
         </div>
 
-        <ul v-else class="divide-y divide-default border-y border-default">
+        <template v-else>
+          <div
+            v-if="rechargesError"
+            data-testid="billing-recharges-partial-error"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2 text-xs text-default"
+            role="alert"
+          >
+            <span class="inline-flex items-center gap-2">
+              <UIcon name="i-lucide-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+              {{ t('billing.partialLoadFailed') }}
+            </span>
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" @click="retryRecharges">
+              {{ t('billing.retry') }}
+            </UButton>
+          </div>
+
+          <ul class="divide-y divide-default border-y border-default">
           <li
             v-for="item in visibleRechargeItems"
             :key="item.key"
@@ -336,7 +378,8 @@
               </template>
             </div>
           </li>
-        </ul>
+          </ul>
+        </template>
 
         <Pagination
           v-if="paymentEnabled && orderPagination.total > 0"
@@ -390,6 +433,27 @@
 
         <div v-if="loadingInvoices" class="space-y-2.5">
           <div class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
+        </div>
+
+        <div
+          v-else-if="invoiceRecords.length === 0 && invoicesError"
+          data-testid="billing-invoices-error"
+          class="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-error/30 bg-error/5 px-4 py-6 text-center"
+          role="alert"
+        >
+          <UIcon name="i-lucide-circle-alert" class="size-5 text-error" aria-hidden="true" />
+          <p class="text-[13.5px] text-highlighted">{{ invoicesError }}</p>
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="xs"
+            icon="i-lucide-refresh-cw"
+            class="rounded-lg"
+            data-testid="billing-invoices-retry"
+            @click="fetchMyInvoices"
+          >
+            {{ t('billing.retry') }}
+          </UButton>
         </div>
 
         <div
@@ -511,6 +575,27 @@
         </div>
 
         <div
+          v-else-if="filteredLedgerItems.length === 0 && ledgerSectionError"
+          data-testid="billing-ledger-error"
+          class="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-error/30 bg-error/5 px-4 py-6 text-center"
+          role="alert"
+        >
+          <UIcon name="i-lucide-circle-alert" class="size-5 text-error" aria-hidden="true" />
+          <p class="text-[13.5px] text-highlighted">{{ ledgerSectionError }}</p>
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="xs"
+            icon="i-lucide-refresh-cw"
+            class="rounded-lg"
+            data-testid="billing-ledger-retry"
+            @click="retryLedger"
+          >
+            {{ t('billing.retry') }}
+          </UButton>
+        </div>
+
+        <div
           v-else-if="filteredLedgerItems.length === 0"
           data-testid="billing-ledger-empty"
           class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/80 py-6 text-center"
@@ -519,7 +604,23 @@
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.ledger.empty') }}</p>
         </div>
 
-        <ul v-else class="divide-y divide-default border-y border-default">
+        <template v-else>
+          <div
+            v-if="ledgerSectionError"
+            data-testid="billing-ledger-partial-error"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2 text-xs text-default"
+            role="alert"
+          >
+            <span class="inline-flex items-center gap-2">
+              <UIcon name="i-lucide-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+              {{ t('billing.partialLoadFailed') }}
+            </span>
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" @click="retryLedger">
+              {{ t('billing.retry') }}
+            </UButton>
+          </div>
+
+          <ul class="divide-y divide-default border-y border-default">
           <li
             v-for="entry in filteredLedgerItems"
             :key="entry.key"
@@ -586,7 +687,8 @@
               </UButton>
             </div>
           </li>
-        </ul>
+          </ul>
+        </template>
 
         <Pagination
           v-if="paymentEnabled && ledgerOrderPagination.total > ledgerOrderPagination.page_size && ledgerFilter === 'payment'"
@@ -834,14 +936,18 @@ import Select from '@/components/common/Select.vue'
 import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
 import InvoiceApplyModal from '@/components/invoice/InvoiceApplyModal.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
+import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
+import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
 import { currencySymbol } from '@/components/payment/currency'
 import { PAYMENT_RECOVERY_STORAGE_KEY, readPaymentRecoverySnapshot } from '@/components/payment/paymentFlow'
 import { useAppStore, useAuthStore } from '@/stores'
 import { apiClient } from '@/api/client'
 import { paymentAPI } from '@/api/payment'
 import { invoiceAPI } from '@/api/invoice'
+import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { redeemAPI, type RedeemHistoryItem } from '@/api/redeem'
 import { getDepositHistory, type DepositRecord } from '@/api/crypto'
+import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { extractI18nErrorMessage } from '@/utils/apiError'
@@ -885,6 +991,10 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const { todayCost, todayCostUserId, refreshTodaySpend } = useTodaySpendSummary()
+const { required: keyRotationRequired, status: keyRotationStatus } = useKeyRotationGate()
+const riskAckActive = computed(
+  () => !keyRotationRequired.value && Boolean(keyRotationStatus.value?.risk_ack_expires_at),
+)
 
 const isSubsite = computed(() => Boolean(appStore.isSubsite || (appStore.subsiteId ?? 0) > 0))
 const paymentEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.payment))
@@ -916,6 +1026,12 @@ const actionLoading = ref(false)
 const rechargesExpanded = ref(false)
 const highlightEligibleRows = ref(false)
 
+const ordersError = ref('')
+const cryptoDepositsError = ref('')
+const ledgerOrdersError = ref('')
+const redeemError = ref('')
+const invoicesError = ref('')
+
 const orders = ref<PaymentOrder[]>([])
 const ledgerOrders = ref<PaymentOrder[]>([])
 const ledgerOrderPagination = reactive({ page: 1, page_size: 20, total: 0 })
@@ -940,6 +1056,7 @@ const syncingInvoiceId = ref<number | null>(null)
 const downloadingKey = ref<string | null>(null)
 
 const ledgerFilter = ref<LedgerFilterType>('all')
+const billingTopRef = ref<HTMLElement | null>(null)
 const ledgerSectionRef = ref<HTMLElement | null>(null)
 
 // Cross-page persistent selection maps keyed by order ID / redeem ID
@@ -1084,6 +1201,32 @@ const allRechargeItems = computed<RechargeRow[]>(() => {
 
 const hasMoreRecharges = computed(() => allRechargeItems.value.length > 5 || orderPagination.total > 5)
 
+const rechargesError = computed(() => {
+  if (paymentEnabled.value && ordersError.value) return ordersError.value
+  if (cryptoEnabled.value && !orderStatusFilter.value && orderPagination.page === 1 && cryptoDepositsError.value) {
+    return cryptoDepositsError.value
+  }
+  return ''
+})
+
+const ledgerSectionError = computed(() => {
+  switch (ledgerFilter.value) {
+    case 'payment':
+      return paymentEnabled.value ? ledgerOrdersError.value : ''
+    case 'crypto':
+      return cryptoEnabled.value ? cryptoDepositsError.value : ''
+    case 'redeem':
+    case 'admin':
+      return !authStore.isSimpleMode ? redeemError.value : ''
+    default:
+      return (
+        (paymentEnabled.value ? ledgerOrdersError.value : '') ||
+        (!authStore.isSimpleMode ? redeemError.value : '') ||
+        (cryptoEnabled.value ? cryptoDepositsError.value : '')
+      )
+  }
+})
+
 const visibleRechargeItems = computed<RechargeRow[]>(() => {
   if (rechargesExpanded.value || orderStatusFilter.value !== '' || orderPagination.page > 1) {
     return allRechargeItems.value
@@ -1160,7 +1303,7 @@ function canSelectRedeemForInvoice(item: RedeemHistoryItem): boolean {
   if (!invoiceEnabled.value) return false
   if (isShadowPaymentRedeemItem(item)) return false
   if (item.status !== 'used') return false
-  if (item.type !== 'balance' && item.type !== 'admin_balance') return false
+  if (item.type !== 'balance') return false
   if (!(Number(item.value || 0) > 0)) return false
   if (item.invoice_eligible !== true) return false
   if (Number(item.invoice_amount_cny || 0) < 0.01) return false
@@ -1298,8 +1441,23 @@ function clearSelection() {
   }
 }
 
+function scrollToBillingTop() {
+  const el = billingTopRef.value
+  if (!el || typeof el.scrollIntoView !== 'function') return
+  const reduceMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
+}
+
 function openApplyModal(targetOrders: PaymentOrder[], targetRedeemItems: RedeemHistoryItem[]) {
   if (targetOrders.length + targetRedeemItems.length === 0) return
+  if (keyRotationRequired.value) {
+    appStore.showError(t('keyRotationGate.description'))
+    scrollToBillingTop()
+    return
+  }
   applyTargetOrders.value = [...targetOrders]
   applyTargetRedeemItems.value = [...targetRedeemItems]
   applyModalOpen.value = true
@@ -1320,6 +1478,11 @@ const revokeObjectUrlTimers = new Set<ReturnType<typeof setTimeout>>()
 function handleApplyInvoice() {
   // invoiceEnabled already folds in subsite / subsite-user / simple-mode exclusions.
   if (!invoiceEnabled.value) return
+  if (keyRotationRequired.value) {
+    appStore.showError(t('keyRotationGate.description'))
+    scrollToBillingTop()
+    return
+  }
   if (totalSelectedCount.value > 0) {
     openApplyModal(selectedOrdersList.value, selectedRedeemList.value)
     return
@@ -1331,6 +1494,8 @@ function handleApplyInvoice() {
     highlightTimer = setTimeout(() => {
       highlightEligibleRows.value = false
     }, 2200)
+  } else if (ordersError.value || ledgerOrdersError.value || redeemError.value) {
+    appStore.showError(t('billing.loadFailed'))
   } else {
     appStore.showError(t('billing.invoices.noEligibleHint'))
   }
@@ -1634,13 +1799,62 @@ let ordersRequestSeq = 0
 let ledgerOrdersRequestSeq = 0
 let redeemRequestSeq = 0
 let invoiceRequestSeq = 0
+let cryptoDepositsRequestSeq = 0
+
+// Per-operation loading tokens ensure concurrent retries/fetches never clear a
+// section's loading flag prematurely or get stuck true when an unrelated source
+// request advances its own sequence counter.
+const activeRechargesLoads = new Set<symbol>()
+const activeLedgerLoads = new Set<symbol>()
+
+function beginRechargesLoad(): symbol {
+  const token = Symbol('recharges-load')
+  activeRechargesLoads.add(token)
+  loadingRecharges.value = true
+  return token
+}
+
+function endRechargesLoad(token: symbol) {
+  activeRechargesLoads.delete(token)
+  if (!disposed) {
+    loadingRecharges.value = activeRechargesLoads.size > 0
+  }
+}
+
+function beginLedgerLoad(): symbol {
+  const token = Symbol('ledger-load')
+  activeLedgerLoads.add(token)
+  loadingLedger.value = true
+  return token
+}
+
+function endLedgerLoad(token: symbol) {
+  activeLedgerLoads.delete(token)
+  if (!disposed) {
+    loadingLedger.value = activeLedgerLoads.size > 0
+  }
+}
+
+const RAW_TRANSPORT_ERROR_RE = /^(request failed with status code \d+|network error|timeout of \d+ms exceeded|econnaborted|err_network)/i
+
+function formatLoadError(err: unknown, namespace: string): string {
+  if (isKeyRotationRequiredError(err)) {
+    return t('keyRotationGate.description')
+  }
+  const msg = extractI18nErrorMessage(err, t, namespace, '').trim()
+  if (!msg || RAW_TRANSPORT_ERROR_RE.test(msg)) {
+    return t('billing.loadFailed')
+  }
+  return msg
+}
 
 async function fetchOrdersPage(manageLoading = true) {
   const reqSeq = ++ordersRequestSeq
   if (!paymentEnabled.value) {
     orders.value = []
     orderPagination.total = 0
-    if (manageLoading) loadingRecharges.value = false
+    ordersError.value = ''
+    if (manageLoading && activeRechargesLoads.size === 0) loadingRecharges.value = false
     return
   }
   const gen = billingLoadGeneration
@@ -1650,7 +1864,8 @@ async function fetchOrdersPage(manageLoading = true) {
     gen !== billingLoadGeneration ||
     reqSeq !== ordersRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
-  if (manageLoading) loadingRecharges.value = true
+  const loadToken = manageLoading ? beginRechargesLoad() : null
+  ordersError.value = ''
   try {
     const params: { page: number; page_size: number; status?: string } = {
       page: orderPagination.page,
@@ -1673,11 +1888,41 @@ async function fetchOrdersPage(manageLoading = true) {
   } catch (err: unknown) {
     if (!isStale()) {
       orders.value = []
-      appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+      ordersError.value = formatLoadError(err, 'payment.errors')
+      if (!isKeyRotationRequiredError(err)) {
+        appStore.showError(ordersError.value)
+      }
     }
   } finally {
-    if (manageLoading && !isStale()) {
-      loadingRecharges.value = false
+    if (loadToken !== null) {
+      endRechargesLoad(loadToken)
+    }
+  }
+}
+
+async function fetchCryptoDeposits() {
+  const reqSeq = ++cryptoDepositsRequestSeq
+  if (!cryptoEnabled.value) {
+    cryptoDeposits.value = []
+    cryptoDepositsError.value = ''
+    return
+  }
+  const gen = billingLoadGeneration
+  const accountId = authStore.user?.id ?? null
+  const isStale = () =>
+    disposed ||
+    gen !== billingLoadGeneration ||
+    reqSeq !== cryptoDepositsRequestSeq ||
+    (authStore.user?.id ?? null) !== accountId
+  cryptoDepositsError.value = ''
+  try {
+    const list = await getDepositHistory()
+    if (isStale()) return
+    cryptoDeposits.value = Array.isArray(list) ? list : []
+  } catch (err: unknown) {
+    if (!isStale()) {
+      cryptoDeposits.value = []
+      cryptoDepositsError.value = formatLoadError(err, 'crypto.errors')
     }
   }
 }
@@ -1687,7 +1932,8 @@ async function fetchRedeemPage(manageLoading = true) {
   if (authStore.isSimpleMode) {
     redeemItems.value = []
     redeemPagination.total = 0
-    if (manageLoading) loadingLedger.value = false
+    redeemError.value = ''
+    if (manageLoading && activeLedgerLoads.size === 0) loadingLedger.value = false
     return
   }
   const gen = billingLoadGeneration
@@ -1697,7 +1943,8 @@ async function fetchRedeemPage(manageLoading = true) {
     gen !== billingLoadGeneration ||
     reqSeq !== redeemRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
-  if (manageLoading) loadingLedger.value = true
+  const loadToken = manageLoading ? beginLedgerLoad() : null
+  redeemError.value = ''
   try {
     const res = await redeemAPI.getHistory(redeemPagination.page, redeemPagination.page_size)
     if (isStale()) return
@@ -1708,13 +1955,14 @@ async function fetchRedeemPage(manageLoading = true) {
         delete selectedRedeemMap[r.id]
       }
     }
-  } catch {
+  } catch (err: unknown) {
     if (!isStale()) {
       redeemItems.value = []
+      redeemError.value = formatLoadError(err, 'redeem.errors')
     }
   } finally {
-    if (manageLoading && !isStale()) {
-      loadingLedger.value = false
+    if (loadToken !== null) {
+      endLedgerLoad(loadToken)
     }
   }
 }
@@ -1724,6 +1972,7 @@ async function fetchMyInvoices() {
   if (!invoiceEnabled.value) {
     invoiceRecords.value = []
     invoicePagination.total = 0
+    invoicesError.value = ''
     loadingInvoices.value = false
     return
   }
@@ -1735,6 +1984,7 @@ async function fetchMyInvoices() {
     reqSeq !== invoiceRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
   loadingInvoices.value = true
+  invoicesError.value = ''
   try {
     const params: { page: number; page_size: number; status?: string } = {
       page: invoicePagination.page,
@@ -1750,9 +2000,10 @@ async function fetchMyInvoices() {
     if ((res.data?.page_size ?? 0) > 0) {
       invoicePagination.page_size = res.data.page_size
     }
-  } catch {
+  } catch (err: unknown) {
     if (!isStale()) {
       invoiceRecords.value = []
+      invoicesError.value = formatLoadError(err, 'invoice.errors')
     }
   } finally {
     if (!isStale()) {
@@ -1812,11 +2063,38 @@ function handleLedgerOrderPageSizeChange(size: number) {
   void fetchLedgerOrders()
 }
 
+async function retryRecharges() {
+  const loadToken = beginRechargesLoad()
+  try {
+    await Promise.allSettled([
+      fetchOrdersPage(false),
+      ...(paymentEnabled.value ? [fetchLedgerOrders()] : []),
+      ...(cryptoEnabled.value ? [fetchCryptoDeposits()] : []),
+    ])
+  } finally {
+    endRechargesLoad(loadToken)
+  }
+}
+
+async function retryLedger() {
+  const loadToken = beginLedgerLoad()
+  try {
+    await Promise.allSettled([
+      ...(paymentEnabled.value ? [fetchLedgerOrders()] : []),
+      fetchRedeemPage(false),
+      ...(cryptoEnabled.value ? [fetchCryptoDeposits()] : []),
+    ])
+  } finally {
+    endLedgerLoad(loadToken)
+  }
+}
+
 async function fetchLedgerOrders() {
   const reqSeq = ++ledgerOrdersRequestSeq
   if (!paymentEnabled.value) {
     ledgerOrders.value = []
     ledgerOrderPagination.total = 0
+    ledgerOrdersError.value = ''
     return
   }
   const gen = billingLoadGeneration
@@ -1826,6 +2104,7 @@ async function fetchLedgerOrders() {
     gen !== billingLoadGeneration ||
     reqSeq !== ledgerOrdersRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
+  ledgerOrdersError.value = ''
   try {
     const res = await paymentAPI.getMyOrders({
       page: ledgerOrderPagination.page,
@@ -1846,8 +2125,10 @@ async function fetchLedgerOrders() {
         delete selectedOrdersMap[o.id]
       }
     }
-  } catch {
-    // Keep existing ledger snapshot on transient refresh failure.
+  } catch (err: unknown) {
+    if (!isStale()) {
+      ledgerOrdersError.value = formatLoadError(err, 'payment.errors')
+    }
   }
 }
 
@@ -1865,13 +2146,10 @@ async function handleInvoiceSubmitted(created: InvoiceRequest) {
 }
 
 async function loadBillingData() {
-  const gen = ++billingLoadGeneration
+  billingLoadGeneration += 1
   const accountId = authStore.user?.id ?? null
-  const isStale = () =>
-    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
-
-  loadingRecharges.value = true
-  loadingLedger.value = true
+  const rechargesToken = beginRechargesLoad()
+  const ledgerToken = beginLedgerLoad()
 
   const tasks: Promise<void>[] = []
 
@@ -1885,31 +2163,23 @@ async function loadBillingData() {
   }
   tasks.push(loadRefundEligibility())
 
-  if (cryptoEnabled.value) {
-    tasks.push(
-      getDepositHistory()
-        .then((list) => {
-          if (isStale()) return
-          cryptoDeposits.value = Array.isArray(list) ? list : []
-        })
-        .catch(() => {
-          if (isStale()) return
-          cryptoDeposits.value = []
-        }),
-    )
-  } else {
-    cryptoDeposits.value = []
-  }
-
+  tasks.push(fetchCryptoDeposits())
   tasks.push(fetchRedeemPage(false))
   tasks.push(fetchMyInvoices())
 
-  await Promise.allSettled(tasks)
-  if (!isStale()) {
-    loadingRecharges.value = false
-    loadingLedger.value = false
+  try {
+    await Promise.allSettled(tasks)
+  } finally {
+    endRechargesLoad(rechargesToken)
+    endLedgerLoad(ledgerToken)
   }
 }
+
+watch(keyRotationRequired, (next, prev) => {
+  if (prev === true && next === false && authStore.user?.id != null) {
+    void loadBillingData()
+  }
+})
 
 watch(
   () => authStore.user?.id ?? null,
@@ -1922,6 +2192,11 @@ watch(
     cryptoDeposits.value = []
     redeemItems.value = []
     invoiceRecords.value = []
+    ordersError.value = ''
+    cryptoDepositsError.value = ''
+    ledgerOrdersError.value = ''
+    redeemError.value = ''
+    invoicesError.value = ''
     orderPagination.page = 1
     orderPagination.total = 0
     ledgerOrderPagination.page = 1
@@ -1934,6 +2209,8 @@ watch(
     closeInvoiceDetail()
     cancelTargetId.value = null
     refundTarget.value = null
+    activeRechargesLoads.clear()
+    activeLedgerLoads.clear()
     loadingRecharges.value = false
     loadingInvoices.value = false
     loadingLedger.value = false

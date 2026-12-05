@@ -394,7 +394,7 @@ func TestInvoiceRepoCreateAtomicRedeemCodesOnlyAndLockOrder(t *testing.T) {
 			"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
 		}).
 			AddRow(int64(301), int64(7), "", "ABCD1234", service.RedeemTypeBalance, "25.00000000", service.StatusUsed, "", nil).
-			AddRow(int64(302), int64(7), "", "ADMN5678", service.AdjustmentTypeAdminBalance, "75.00000000", service.StatusUsed, "", nil))
+			AddRow(int64(302), int64(7), "", "BAL25678", service.RedeemTypeBalance, "75.00000000", service.StatusUsed, "", nil))
 
 	mock.ExpectQuery(`FROM billing_balance_settlements`).
 		WithArgs(int64(7)).
@@ -408,7 +408,7 @@ func TestInvoiceRepoCreateAtomicRedeemCodesOnlyAndLockOrder(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(601), now))
 
 	mock.ExpectQuery(`INSERT INTO invoice_request_redeem_codes`).
-		WithArgs(int64(120), int64(302), int64(7), "ADMN****", service.AdjustmentTypeAdminBalance, "75.00", "75.00000000").
+		WithArgs(int64(120), int64(302), int64(7), "BAL2****", service.RedeemTypeBalance, "75.00", "75.00000000").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(602), now))
 
 	mock.ExpectExec(`UPDATE users\s+SET balance = balance - \$1`).
@@ -444,7 +444,7 @@ func TestInvoiceRepoCreateAtomicRedeemCodesOnlyAndLockOrder(t *testing.T) {
 	require.Empty(t, req.Orders)
 	require.Len(t, req.RedeemItems, 2)
 	require.Equal(t, "ABCD****", req.RedeemItems[0].CodeDisplay)
-	require.Equal(t, "ADMN****", req.RedeemItems[1].CodeDisplay)
+	require.Equal(t, "BAL2****", req.RedeemItems[1].CodeDisplay)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -591,7 +591,7 @@ func TestInvoiceRepoRejectAndRedFlushReleaseRedeemCodes(t *testing.T) {
 			WillReturnRows(newInvoiceOrderItemMockRows())
 		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
 			WithArgs(pq.Array([]int64{131})).
-			WillReturnRows(newInvoiceRedeemItemMockRows(131, 302, 7, "ADMN****", service.AdjustmentTypeAdminBalance, "100.00", "100.00000000", false, now))
+			WillReturnRows(newInvoiceRedeemItemMockRows(131, 302, 7, "BAL2****", service.RedeemTypeBalance, "100.00", "100.00000000", false, now))
 		mock.ExpectCommit()
 
 		req, refundDelta, skipped, err := repo.ApplyUpstreamStateAtomic(context.Background(), service.ApplyUpstreamStateInput{

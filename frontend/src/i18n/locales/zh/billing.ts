@@ -12,6 +12,9 @@ export default {
   bonusAmount: '赠金',
   balanceExhausted: '你的余额已用完。',
   balanceHealthy: '余额状态正常，可正常调用所有已授权模型。',
+  retry: '重试',
+  loadFailed: '记录加载失败，请稍后重试。',
+  partialLoadFailed: '部分记录加载失败，当前展示内容可能不完整。',
   rechargeRecords: {
     title: '充值记录',
     subtitle: '在线支付与链上充值订单，最新的在前。',
@@ -35,7 +38,7 @@ export default {
   },
   invoices: {
     title: '发票',
-    subtitle: '为已付款的充值或正向余额充值记录申请发票。',
+    subtitle: '为已付款的在线订单或符合条件的余额兑换码充值记录申请发票。',
     applyBtn: '申请开票',
     empty: '还没有开票申请',
     downloadPdf: '下载 PDF',

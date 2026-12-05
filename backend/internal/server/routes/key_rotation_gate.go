@@ -6,13 +6,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// applyKeyRotationGate 在路由组上挂载密钥轮换门禁。
+// withKeyRotationGate 在单条写入或充值发起路由前挂载密钥轮换门禁。
 //
-// 路由单测通常用最小参数注册 handler（门禁为 nil）；nil 时必须保持原行为而不是
-// 在每次请求时 panic，生产装配由 wire 保证非 nil。
-func applyKeyRotationGate(group *gin.RouterGroup, gate middleware.KeyRotationGateMiddleware) {
-	if group == nil || gate == nil {
-		return
+// 只读历史查询路由（如订单列表、流水、历史发票）刻意不挂载门禁，避免未轮换
+// Key 的用户在账单页看到全空白。路由单测在门禁为 nil 时保持原行为不 panic。
+func withKeyRotationGate(gate middleware.KeyRotationGateMiddleware, handlers ...gin.HandlerFunc) []gin.HandlerFunc {
+	if gate == nil {
+		return handlers
 	}
-	group.Use(gin.HandlerFunc(gate))
+	chain := make([]gin.HandlerFunc, 0, len(handlers)+1)
+	chain = append(chain, gin.HandlerFunc(gate))
+	chain = append(chain, handlers...)
+	return chain
 }

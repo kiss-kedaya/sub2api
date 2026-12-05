@@ -17,12 +17,13 @@ type KeyRotationGateMiddleware gin.HandlerFunc
 
 // NewKeyRotationGateMiddleware 创建密钥轮换门禁中间件。
 //
-// 挂在兑换码 / 充值订单 / USDT 充值三组路由上（必须挂在 jwt 认证之后）：
+// 挂在兑换提交 / 充值订单与发票写操作 / USDT 充值发起入口上（必须挂在 jwt 认证之后）：
 // 用户所有启用中的 API Key 都创建于门槛时间之前、且都没有 IP 白名单时，
 // 返回 403 KEY_ROTATION_REQUIRED，并写入一条
 // action=user.recharge.blocked_key_rotation 的审计（user_id / ip / path）。
 //
-// 这里不拦截模型调用、登录、查余额与密钥管理，用户必须先能完成整改动作。
+// 这里不拦截模型调用、登录、查余额、只读账单/订单/流水/发票历史查询与密钥管理，
+// 确保用户可正常核对历史账单并完成整改动作。
 func NewKeyRotationGateMiddleware(
 	gate *service.KeyRotationGateService,
 	auditService *service.AuditLogService,
