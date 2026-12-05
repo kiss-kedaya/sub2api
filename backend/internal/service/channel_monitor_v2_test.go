@@ -231,6 +231,7 @@ func TestEnsureChannelMonitorV2KnownPlatformsAddsCNProviders(t *testing.T) {
 	require.Contains(t, got, "kimi")
 	require.Contains(t, got, "zhipu")
 	require.Contains(t, got, "deepseek")
+	require.Contains(t, got, "minimax")
 	require.Len(t, cfg.Platforms, len(ChannelMonitorV2KnownPlatforms))
 
 	// Existing operator choices stay put.
@@ -239,12 +240,18 @@ func TestEnsureChannelMonitorV2KnownPlatformsAddsCNProviders(t *testing.T) {
 			cfg.Platforms[i].Enabled = false
 			cfg.Platforms[i].Models = []string{"kimi-k2"}
 		}
+		if cfg.Platforms[i].Platform == "minimax" {
+			cfg.Platforms[i].Enabled = false
+		}
 	}
 	ensureChannelMonitorV2KnownPlatforms(&cfg)
 	for _, p := range cfg.Platforms {
 		if p.Platform == "kimi" {
 			require.False(t, p.Enabled)
 			require.Equal(t, []string{"kimi-k2"}, p.Models)
+		}
+		if p.Platform == "minimax" {
+			require.False(t, p.Enabled)
 		}
 	}
 }
@@ -265,7 +272,42 @@ func TestChannelMonitorV2GetConfigSurfacesKnownPlatforms(t *testing.T) {
 	require.Contains(t, names, "kimi")
 	require.Contains(t, names, "zhipu")
 	require.Contains(t, names, "deepseek")
+	require.Contains(t, names, "minimax")
 	require.Contains(t, names, "openai")
+}
+
+// TestChannelMonitorV2KnownPlatformsCoversAllConcreteAndMonitorPlatforms prevents
+// newly added providers from silently disappearing from V2 channel status and
+// settings when a platform is added to domain/scheduler/V1 constants.
+func TestChannelMonitorV2KnownPlatformsCoversAllConcreteAndMonitorPlatforms(t *testing.T) {
+	seen := make(map[string]struct{}, len(ChannelMonitorV2KnownPlatforms))
+	for _, p := range ChannelMonitorV2KnownPlatforms {
+		require.NotEmpty(t, p)
+		require.NotEqual(t, PlatformComposite, p, "composite groups resolve to concrete account platforms")
+		_, dup := seen[p]
+		require.False(t, dup, "duplicate platform %q in ChannelMonitorV2KnownPlatforms", p)
+		seen[p] = struct{}{}
+	}
+	for _, p := range AllowedQuotaPlatforms {
+		require.Contains(t, seen, p, "AllowedQuotaPlatforms member %q missing from ChannelMonitorV2KnownPlatforms", p)
+	}
+	for _, p := range schedulerSnapshotPlatforms() {
+		require.Contains(t, seen, p, "schedulerSnapshotPlatforms member %q missing from ChannelMonitorV2KnownPlatforms", p)
+	}
+	for _, p := range []string{
+		MonitorProviderOpenAI,
+		MonitorProviderAnthropic,
+		MonitorProviderGemini,
+		MonitorProviderGrok,
+		MonitorProviderAntigravity,
+		MonitorProviderKimi,
+		MonitorProviderZhipu,
+		MonitorProviderDeepseek,
+		MonitorProviderMiniMax,
+		PlatformKiro,
+	} {
+		require.Contains(t, seen, p, "monitor platform %q missing from ChannelMonitorV2KnownPlatforms", p)
+	}
 }
 
 func TestChannelMonitorV2ErrorTaxonomyPriority(t *testing.T) {

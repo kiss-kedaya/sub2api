@@ -1115,18 +1115,30 @@ func normalizeChannelMonitorV2Config(cfg *ChannelMonitorV2Config) error {
 }
 
 // ChannelMonitorV2KnownPlatforms is the complete V2 settings catalog.
-// kiro is a display partition kept from the original factory seed; CN OpenAI-
-// compatible providers were added after the original six-platform default.
-var ChannelMonitorV2KnownPlatforms = []string{
-	"anthropic",
-	"openai",
-	"grok",
-	"kiro",
-	"gemini",
-	"antigravity",
-	"kimi",
-	"zhipu",
-	"deepseek",
+// It is derived from AllowedQuotaPlatforms (all concrete account/group platforms)
+// plus the legacy kiro display partition so newly added providers (such as minimax)
+// automatically appear in V2 settings and channel status without maintaining a
+// second hand-edited platform list.
+var ChannelMonitorV2KnownPlatforms = buildChannelMonitorV2KnownPlatforms()
+
+func buildChannelMonitorV2KnownPlatforms() []string {
+	out := make([]string, 0, len(AllowedQuotaPlatforms)+1)
+	seen := make(map[string]struct{}, len(AllowedQuotaPlatforms)+1)
+	for _, platform := range AllowedQuotaPlatforms {
+		name := strings.ToLower(strings.TrimSpace(platform))
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	if _, ok := seen[PlatformKiro]; !ok {
+		out = append(out, PlatformKiro)
+	}
+	return out
 }
 
 func ensureChannelMonitorV2KnownPlatforms(cfg *ChannelMonitorV2Config) {

@@ -117,13 +117,15 @@
             <div
               v-for="item in block.items"
               :key="item.row.group_id ?? `${item.platform}:${item.row.group_name ?? ''}`"
+              class="flex min-w-0 flex-col"
               :data-testid="`channel-status-platform-${item.platform}`"
             >
               <h2 class="signal-platform-heading">
-                <span>{{ providerLabel(item.platform) }}</span>
+                <span class="min-w-0 truncate">{{ providerLabel(item.platform) }}</span>
                 <VendorPlatformBadge :platform="item.platform" />
               </h2>
               <ChannelMonitorV3Card
+                class="flex-1"
                 :row="item.row"
                 :user-rate-multiplier="getUserRateMultiplier(item.row.group_id)"
                 :signals="groupSignals[item.row.group_id ?? 0] ?? null"
