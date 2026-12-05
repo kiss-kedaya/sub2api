@@ -234,7 +234,7 @@ func (r *opsAutomationRepository) restoreLocal(ctx context.Context, tx *sql.Tx, 
 	}
 	// Releasing one token cannot release another plan or Chanshui's quarantine.
 	var stamp time.Time
-	err = tx.QueryRowContext(ctx, `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'::jsonb),'{local_reasoning_quality_pauses}',(`+localPauseObject+`)-$2::text),schedulable=CASE WHEN ((`+localPauseObject+`)-$2::text)='{}'::jsonb AND (extra->'chanshui_quality_pauses'='{}'::jsonb OR extra->'chanshui_quality_pauses' IS NULL) AND NOT (COALESCE(temp_unschedulable_reason,'') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL) AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at>NOW()) THEN TRUE ELSE schedulable END,updated_at=clock_timestamp() WHERE id=$1 RETURNING updated_at`, accountID, key).Scan(&stamp)
+	err = tx.QueryRowContext(ctx, `UPDATE accounts SET extra=jsonb_set(COALESCE(extra,'{}'::jsonb),'{local_reasoning_quality_pauses}',(`+localPauseObject+`)-$2::text),schedulable=CASE WHEN ((`+localPauseObject+`)-$2::text)='{}'::jsonb AND (extra->'chanshui_quality_pauses'='{}'::jsonb OR extra->'chanshui_quality_pauses' IS NULL) AND NOT (COALESCE(temp_unschedulable_reason,'') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL) AND (auto_pause_on_expired IS NOT TRUE OR expires_at IS NULL OR expires_at>NOW()) AND NOT `+accountManualOffSQL+` THEN TRUE ELSE schedulable END,updated_at=clock_timestamp() WHERE id=$1 RETURNING updated_at`, accountID, key).Scan(&stamp)
 	if err != nil {
 		return false, err
 	}

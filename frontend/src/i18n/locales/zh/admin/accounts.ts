@@ -131,6 +131,8 @@ export default {
       schedulableHint: '开启后账号参与API请求调度',
       schedulableEnabled: '调度已开启',
       schedulableDisabled: '调度已关闭',
+      schedulableManualOff: '手动',
+      schedulableManualOffHint: '管理员手动关闭调度：错误恢复、质检恢复等自动流程不会重新打开，需再次手动开启。',
       failedToToggleSchedulable: '切换调度状态失败',
       groupCountTotal: '共 {count} 个分组',
       columns: {

@@ -217,6 +217,19 @@
                 :aria-label="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')"
                 @update:model-value="handleToggleSchedulable(row)"
               />
+              <UBadge
+                v-if="isManualSchedulingOff(row)"
+                color="warning"
+                variant="subtle"
+                size="sm"
+                icon="i-lucide-hand"
+                class="cursor-help"
+                data-testid="schedulable-manual-off"
+                :title="t('admin.accounts.schedulableManualOffHint')"
+                :aria-label="t('admin.accounts.schedulableManualOffHint')"
+              >
+                {{ t('admin.accounts.schedulableManualOff') }}
+              </UBadge>
               <SchedulableTimerControl
                 v-if="authStore.isAdmin && !authStore.isAdminObserver"
                 :account-id="row.id"
@@ -1215,6 +1228,13 @@ const resetAutoRefreshCache = () => {
   upstreamBillingRateETag.value = null
 }
 
+// Monotonic list epoch. Every explicit load and local row mutation bumps it so
+// background auto-refresh responses started earlier are dropped, not merged.
+let listMutationEpoch = 0
+const bumpListMutationEpoch = () => {
+  listMutationEpoch += 1
+}
+
 type AccountLoadOptions = {
   refreshTodayStats?: boolean
 }
@@ -1280,6 +1300,7 @@ const refreshTimerSummariesBatch = async () => {
 
 const load = async (options: AccountLoadOptions = {}) => {
   const requestParams = params as any
+  bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
@@ -1293,6 +1314,7 @@ const load = async (options: AccountLoadOptions = {}) => {
 }
 
 const reload = async () => {
+  bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
@@ -1417,6 +1439,7 @@ const refreshUpstreamBillingSortedList = async (force = false) => {
 useIntervalFn(() => { void refreshUpstreamBillingRates() }, 5 * 60_000, { immediate: false })
 
 const debouncedReload = () => {
+  bumpListMutationEpoch()
   clearSelection()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
@@ -1426,6 +1449,7 @@ const debouncedReload = () => {
 }
 
 const handlePageChange = (page: number) => {
+  bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
@@ -1434,6 +1458,7 @@ const handlePageChange = (page: number) => {
 }
 
 const handlePageSizeChange = (size: number) => {
+  bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
@@ -1577,6 +1602,10 @@ const refreshAccountsIncrementally = async () => {
   if (autoRefreshFetching.value) return
   syncAccountListDerivedParams()
   autoRefreshFetching.value = true
+  // A delete / schedulable toggle / explicit reload that lands while this
+  // request is in flight makes its snapshot stale: merging it would bring a
+  // deleted row back (#878) or flip a switch back to its old value (#873).
+  const requestEpoch = listMutationEpoch
   try {
     const result = await adminAPI.accounts.listWithEtag(
       pagination.page,
@@ -1595,6 +1624,7 @@ const refreshAccountsIncrementally = async () => {
       { etag: autoRefreshETag.value }
     )
 
+    if (requestEpoch !== listMutationEpoch || loading.value) return
     if (result.etag) {
       autoRefreshETag.value = result.etag
     }
@@ -2146,6 +2176,7 @@ const toggleSelectAllVisible = (value: boolean | 'indeterminate') => {
 const handleBulkDelete = async () => {
   const accountIds = [...selIds.value]
   if (!(await confirm(t('admin.accounts.bulkActions.confirmDelete', { count: accountIds.length })))) return
+  bumpListMutationEpoch()
   try {
     const result = await adminAPI.accounts.batchDelete(accountIds)
     if (result.failed > 0) {
@@ -2235,8 +2266,17 @@ const handleBulkProbeUpstreamBilling = async () => {
 }
 const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {
   if (accountIds.length === 0) return
+  bumpListMutationEpoch()
   const idSet = new Set(accountIds)
-  accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? { ...account, schedulable } : account))
+  // Both callers are explicit operator switches; mirror the server-side
+  // operator-owned pause marker so the "manual" badge updates immediately.
+  const withManualOffMarker = (account: Account): Account => {
+    const extra: Record<string, unknown> = { ...((account.extra as Record<string, unknown> | undefined) ?? {}) }
+    if (schedulable) delete extra.schedulable_manual_off
+    else extra.schedulable_manual_off = { source: 'manual', at: new Date().toISOString() }
+    return { ...account, schedulable, extra } as Account
+  }
+  accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? withManualOffMarker(account) : account))
 }
 const normalizeBulkSchedulableResult = (
   result: {
@@ -2521,6 +2561,7 @@ const syncPaginationAfterLocalRemoval = () => {
 const patchAccountInList = (updatedAccount: Account) => {
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
+  bumpListMutationEpoch()
   const mergedAccount = mergeRuntimeFields(accounts.value[index], updatedAccount)
   if (!accountMatchesCurrentFilters(mergedAccount)) {
     accounts.value = accounts.value.filter(account => account.id !== mergedAccount.id)
@@ -2775,17 +2816,45 @@ const confirmCreateSparkShadow = async () => {
   }
 }
 const handleDelete = (a: Account) => { deletingAcc.value = a; showDeleteDialog.value = true }
-const confirmDelete = async () => { if(!deletingAcc.value) return; try { await adminAPI.accounts.delete(deletingAcc.value.id); showDeleteDialog.value = false; deletingAcc.value = null; reload() } catch (error) { console.error('Failed to delete account:', error) } }
+// Operator-owned pause (accounts.extra.schedulable_manual_off): automatic
+// recovery never reopens it, so the list marks it apart from automatic pauses.
+const isManualSchedulingOff = (account: Account) => {
+  if (account.schedulable) return false
+  const marker = (account.extra as Record<string, unknown> | undefined)?.schedulable_manual_off
+  return typeof marker === 'object' && marker !== null && !Array.isArray(marker)
+}
+const confirmDelete = async () => {
+  if (!deletingAcc.value) return
+  const deletingID = deletingAcc.value.id
+  // Invalidate any auto-refresh snapshot taken before the delete commits.
+  bumpListMutationEpoch()
+  try {
+    await adminAPI.accounts.delete(deletingID)
+    bumpListMutationEpoch()
+    accounts.value = accounts.value.filter(account => account.id !== deletingID)
+    removeSelectedAccounts([deletingID])
+    showDeleteDialog.value = false
+    deletingAcc.value = null
+    reload()
+  } catch (error) {
+    console.error('Failed to delete account:', error)
+  }
+}
 const handleToggleSchedulable = async (a: Account) => {
   if (shouldConfirmImmediateSchedulableToggle(timerScheduleState.get(a.id))
     && !(await confirm(t('admin.accounts.timer.manualOverrideConfirm')))) return
   const nextSchedulable = !a.schedulable
   togglingSchedulable.value = a.id
+  bumpListMutationEpoch()
   try {
     const updated = await adminAPI.accounts.setSchedulable(a.id, nextSchedulable)
     timerRefreshKey.value++
     void refreshTimerSummariesBatch()
     updateSchedulableInList([a.id], updated?.schedulable ?? nextSchedulable)
+    if (updated?.extra) {
+      // Prefer the server's view of the operator-owned pause marker.
+      accounts.value = accounts.value.map(account => (account.id === a.id ? { ...account, extra: updated.extra } : account))
+    }
     enterAutoRefreshSilentWindow()
   } catch (error) {
     console.error('Failed to toggle schedulable:', error)

@@ -141,6 +141,8 @@ export default {
       schedulableHint: 'Enable to include this account in API request scheduling',
       schedulableEnabled: 'Scheduling enabled',
       schedulableDisabled: 'Scheduling disabled',
+      schedulableManualOff: 'Manual',
+      schedulableManualOffHint: 'Scheduling was turned off by an administrator. Automatic recovery (error recovery, quality checks, etc.) will not turn it back on; switch it on manually to resume.',
       failedToToggleSchedulable: 'Failed to toggle scheduling status',
       groupCountTotal: '{count} groups total',
       platforms: {

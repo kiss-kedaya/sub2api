@@ -352,7 +352,9 @@ func (s *Store) execute(ctx context.Context, candidate Task) error {
 	} else {
 		// Do not touch status, expiry, credentials, quotas, cooldown or quality fields.
 		var changed sql.Result
-		changed, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=$1, updated_at=$2 WHERE id=$3 AND deleted_at IS NULL
+		// An administrator-created timer is explicit intent: "close" becomes an
+		// operator-owned pause automatic recovery must respect, "open" ends it.
+		changed, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=$1, updated_at=$2, extra=`+timerManualOffExtraSQL+` WHERE id=$3 AND deleted_at IS NULL
  AND NOT ($1 AND (COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb, FALSE)
  OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)))`, t.Action == "open", now, t.AccountID)
 		if err == nil {
@@ -420,6 +422,16 @@ func (s *Store) retry(ctx context.Context, t Task) error {
 	return tx.Commit()
 }
 
+// timerManualOffExtraSQL toggles the operator-owned pause marker for a timer
+// execution ($1 = open, $2 = execution time).
+var timerManualOffExtraSQL = "CASE WHEN $1 THEN " + ManualOffClearExpr("extra") +
+	" ELSE " + ManualOffStampExpr("extra", "$2", "NULL", "timer") + " END"
+
+// manualSwitchExtraSQL toggles the marker for an immediate administrator
+// switch ($1 = open, $2 = now, $4 = actor).
+var manualSwitchExtraSQL = "CASE WHEN $1 THEN " + ManualOffClearExpr("extra") +
+	" ELSE " + ManualOffStampExpr("extra", "$2", "$4", "manual") + " END"
+
 type manualKey struct{}
 
 func WithManualIntent(ctx context.Context, actor int64) context.Context {
@@ -470,7 +482,7 @@ func (s *Store) Manual(ctx context.Context, id, actor int64, open bool) error {
 	if err = CancelPending(WithManualIntent(ctx, actor), tx, id, now); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE accounts SET schedulable=$1, updated_at=$2 WHERE id=$3 AND deleted_at IS NULL", open, now, id)
+	_, err = tx.ExecContext(ctx, "UPDATE accounts SET schedulable=$1, updated_at=$2, extra="+manualSwitchExtraSQL+" WHERE id=$3 AND deleted_at IS NULL", open, now, id, actor)
 	if err == nil && s.Enqueue != nil {
 		err = s.Enqueue(ctx, tx, id)
 	}

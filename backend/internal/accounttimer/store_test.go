@@ -159,7 +159,7 @@ func TestManualOverrideCancelsBothActionsAndPublishesOnlyAfterCommit(t *testing.
 	expectAccount(m, "active", false)
 	m.ExpectExec("WITH cancelled AS").WithArgs(int64(7), int64(9), now, "manual_override").WillReturnResult(sqlmock.NewResult(0, 2))
 	m.ExpectExec("WITH cancelled AS").WithArgs(int64(7), now, "manual_override", int64(9)).WillReturnResult(sqlmock.NewResult(0, 0))
-	m.ExpectExec("UPDATE accounts SET schedulable").WithArgs(false, now, int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+	m.ExpectExec("(?s)UPDATE accounts SET schedulable.*schedulable_manual_off").WithArgs(false, now, int64(7), int64(9)).WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectExec("INSERT INTO fixture_outbox").WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
 	m.ExpectCommit()
 	if err := s.Manual(context.Background(), 7, 9, false); err != nil {
