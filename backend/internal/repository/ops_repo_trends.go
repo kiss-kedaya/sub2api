@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,6 +40,181 @@ func (r *opsRepository) getThroughputTrendWithMode(ctx context.Context, filter *
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
 
+	var (
+		rollupWin opsTraffic1mWindow
+		useRollup bool
+		covErr    error
+	)
+	if filter.QueryMode != service.OpsQueryModeRaw {
+		rollupWin, useRollup, covErr = r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+		if covErr != nil {
+			return nil, covErr
+		}
+	}
+
+	platform := strings.TrimSpace(strings.ToLower(filter.Platform))
+	groupID := filter.GroupID
+
+	var (
+		points     []*service.OpsThroughputTrendPoint
+		byPlatform []*service.OpsThroughputPlatformBreakdownItem
+		topGroups  []*service.OpsThroughputGroupBreakdownItem
+	)
+
+	tasks := []func(context.Context) error{
+		func(taskCtx context.Context) error {
+			var loaded []*service.OpsThroughputTrendPoint
+			var err error
+			if useRollup {
+				loaded, err = r.queryThroughputTrendPointsFromMinuteRollup(taskCtx, filter, rollupWin, bucketSeconds)
+			} else {
+				loaded, err = r.queryThroughputTrendPointsRaw(taskCtx, filter, start, end, bucketSeconds)
+			}
+			if err != nil {
+				return err
+			}
+			// Fill missing buckets with zeros so charts render continuous timelines.
+			points = fillOpsThroughputBuckets(start, end, bucketSeconds, loaded)
+			return nil
+		},
+	}
+
+	// Drilldown helpers:
+	// - No platform/group: totals by platform
+	// - Platform selected but no group: top groups in that platform
+	var winPtr *opsTraffic1mWindow
+	if useRollup {
+		winPtr = &rollupWin
+	}
+	if platform == "" && (groupID == nil || *groupID <= 0) {
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			items, err := r.getThroughputBreakdownByPlatform(taskCtx, start, end, winPtr)
+			if err != nil {
+				return err
+			}
+			byPlatform = items
+			return nil
+		})
+	} else if platform != "" && (groupID == nil || *groupID <= 0) {
+		tasks = append(tasks, func(taskCtx context.Context) error {
+			items, err := r.getThroughputTopGroupsByPlatform(taskCtx, start, end, platform, 10, winPtr)
+			if err != nil {
+				return err
+			}
+			topGroups = items
+			return nil
+		})
+	}
+
+	if err := runWave7Tasks(ctx, parallel, tasks...); err != nil {
+		return nil, err
+	}
+
+	return &service.OpsThroughputTrendResponse{
+		Bucket: opsBucketLabel(bucketSeconds),
+		Points: points,
+
+		ByPlatform: byPlatform,
+		TopGroups:  topGroups,
+	}, nil
+}
+
+func (r *opsRepository) queryThroughputTrendPointsFromMinuteRollup(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	win opsTraffic1mWindow,
+	bucketSeconds int,
+) ([]*service.OpsThroughputTrendPoint, error) {
+	scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
+	bucketExpr := opsTraffic1mBucketExpr(bucketSeconds)
+
+	q := `
+SELECT
+  ` + bucketExpr + ` AS bucket,
+  COALESCE(SUM(success_count + error_count_total), 0)::bigint AS request_count,
+  COALESCE(SUM(token_consumed), 0)::bigint AS token_consumed,
+  COALESCE(SUM(account_switch_count), 0)::bigint AS switch_count
+FROM ops_traffic_metrics_1m
+WHERE ` + scopeWhere + `
+GROUP BY 1
+ORDER BY 1 ASC`
+
+	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	byBucket := make(map[int64]*service.OpsThroughputTrendPoint, 128)
+	addPoint := func(bucket time.Time, requests, tokens, switches int64) {
+		ts := bucket.UTC().Unix()
+		p, ok := byBucket[ts]
+		if !ok {
+			p = &service.OpsThroughputTrendPoint{BucketStart: bucket.UTC()}
+			byBucket[ts] = p
+		}
+		p.RequestCount += requests
+		p.TokenConsumed += tokens
+		p.SwitchCount += switches
+	}
+
+	for rows.Next() {
+		var bucket time.Time
+		var requests, tokens, switches int64
+		if err := rows.Scan(&bucket, &requests, &tokens, &switches); err != nil {
+			return nil, err
+		}
+		addPoint(bucket, requests, tokens, switches)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if win.hasRawHead() {
+		headPts, err := r.queryThroughputTrendPointsRaw(ctx, filter, win.start, win.rollupStart, bucketSeconds)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range headPts {
+			if p != nil {
+				addPoint(p.BucketStart, p.RequestCount, p.TokenConsumed, p.SwitchCount)
+			}
+		}
+	}
+	if win.hasRawTail() {
+		tailPts, err := r.queryThroughputTrendPointsRaw(ctx, filter, win.rollupEnd, win.end, bucketSeconds)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range tailPts {
+			if p != nil {
+				addPoint(p.BucketStart, p.RequestCount, p.TokenConsumed, p.SwitchCount)
+			}
+		}
+	}
+
+	denom := float64(bucketSeconds)
+	if denom <= 0 {
+		denom = 60
+	}
+	out := make([]*service.OpsThroughputTrendPoint, 0, len(byBucket))
+	for _, p := range byBucket {
+		p.QPS = roundTo1DP(float64(p.RequestCount) / denom)
+		p.TPS = roundTo1DP(float64(p.TokenConsumed) / denom)
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].BucketStart.Before(out[j].BucketStart)
+	})
+	return out, nil
+}
+
+func (r *opsRepository) queryThroughputTrendPointsRaw(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	start, end time.Time,
+	bucketSeconds int,
+) ([]*service.OpsThroughputTrendPoint, error) {
 	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
 	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
 
@@ -105,104 +281,142 @@ FROM combined
 ORDER BY bucket ASC`
 
 	args := append(usageArgs, errorArgs...)
-
-	platform := strings.TrimSpace(strings.ToLower(filter.Platform))
-	groupID := filter.GroupID
-
-	var (
-		points     []*service.OpsThroughputTrendPoint
-		byPlatform []*service.OpsThroughputPlatformBreakdownItem
-		topGroups  []*service.OpsThroughputGroupBreakdownItem
-	)
-
-	tasks := []func(context.Context) error{
-		func(taskCtx context.Context) error {
-			rows, err := r.db.QueryContext(taskCtx, q, args...)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-
-			loaded := make([]*service.OpsThroughputTrendPoint, 0, 256)
-			for rows.Next() {
-				var bucket time.Time
-				var requests int64
-				var tokens sql.NullInt64
-				var switches sql.NullInt64
-				if err := rows.Scan(&bucket, &requests, &tokens, &switches); err != nil {
-					return err
-				}
-				tokenConsumed := int64(0)
-				if tokens.Valid {
-					tokenConsumed = tokens.Int64
-				}
-				switchCount := int64(0)
-				if switches.Valid {
-					switchCount = switches.Int64
-				}
-
-				denom := float64(bucketSeconds)
-				if denom <= 0 {
-					denom = 60
-				}
-				qps := roundTo1DP(float64(requests) / denom)
-				tps := roundTo1DP(float64(tokenConsumed) / denom)
-
-				loaded = append(loaded, &service.OpsThroughputTrendPoint{
-					BucketStart:   bucket.UTC(),
-					RequestCount:  requests,
-					TokenConsumed: tokenConsumed,
-					SwitchCount:   switchCount,
-					QPS:           qps,
-					TPS:           tps,
-				})
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			// Fill missing buckets with zeros so charts render continuous timelines.
-			points = fillOpsThroughputBuckets(start, end, bucketSeconds, loaded)
-			return nil
-		},
+	rows, err := r.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 
-	// Drilldown helpers:
-	// - No platform/group: totals by platform
-	// - Platform selected but no group: top groups in that platform
-	if platform == "" && (groupID == nil || *groupID <= 0) {
-		tasks = append(tasks, func(taskCtx context.Context) error {
-			items, err := r.getThroughputBreakdownByPlatform(taskCtx, start, end)
-			if err != nil {
-				return err
-			}
-			byPlatform = items
-			return nil
-		})
-	} else if platform != "" && (groupID == nil || *groupID <= 0) {
-		tasks = append(tasks, func(taskCtx context.Context) error {
-			items, err := r.getThroughputTopGroupsByPlatform(taskCtx, start, end, platform, 10)
-			if err != nil {
-				return err
-			}
-			topGroups = items
-			return nil
+	denom := float64(bucketSeconds)
+	if denom <= 0 {
+		denom = 60
+	}
+	loaded := make([]*service.OpsThroughputTrendPoint, 0, 256)
+	for rows.Next() {
+		var bucket time.Time
+		var requests int64
+		var tokens sql.NullInt64
+		var switches sql.NullInt64
+		if err := rows.Scan(&bucket, &requests, &tokens, &switches); err != nil {
+			return nil, err
+		}
+		tokenConsumed := int64(0)
+		if tokens.Valid {
+			tokenConsumed = tokens.Int64
+		}
+		switchCount := int64(0)
+		if switches.Valid {
+			switchCount = switches.Int64
+		}
+		loaded = append(loaded, &service.OpsThroughputTrendPoint{
+			BucketStart:   bucket.UTC(),
+			RequestCount:  requests,
+			TokenConsumed: tokenConsumed,
+			SwitchCount:   switchCount,
+			QPS:           roundTo1DP(float64(requests) / denom),
+			TPS:           roundTo1DP(float64(tokenConsumed) / denom),
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return loaded, nil
+}
 
-	if err := runWave7Tasks(ctx, parallel, tasks...); err != nil {
+func (r *opsRepository) getThroughputBreakdownByPlatform(ctx context.Context, start, end time.Time, rollupWin *opsTraffic1mWindow) ([]*service.OpsThroughputPlatformBreakdownItem, error) {
+	if rollupWin != nil {
+		return r.getThroughputBreakdownByPlatformFromMinuteRollup(ctx, *rollupWin)
+	}
+	return r.getThroughputBreakdownByPlatformRaw(ctx, start, end)
+}
+
+func (r *opsRepository) getThroughputBreakdownByPlatformFromMinuteRollup(
+	ctx context.Context,
+	win opsTraffic1mWindow,
+) ([]*service.OpsThroughputPlatformBreakdownItem, error) {
+	const q = `
+SELECT
+  platform,
+  COALESCE(SUM(success_count + error_count_total), 0)::bigint AS request_count,
+  COALESCE(SUM(token_consumed), 0)::bigint AS token_consumed
+FROM ops_traffic_metrics_1m
+WHERE scope = 1
+  AND bucket_start >= $1
+  AND bucket_start < $2
+  AND platform <> ''
+GROUP BY platform
+ORDER BY request_count DESC`
+
+	rows, err := r.db.QueryContext(ctx, q, win.rollupStart, win.rollupEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	byPlatform := make(map[string]*service.OpsThroughputPlatformBreakdownItem, 8)
+	addItem := func(platform string, requests, tokens int64) {
+		p := strings.TrimSpace(platform)
+		if p == "" {
+			return
+		}
+		item, ok := byPlatform[p]
+		if !ok {
+			item = &service.OpsThroughputPlatformBreakdownItem{Platform: p}
+			byPlatform[p] = item
+		}
+		item.RequestCount += requests
+		item.TokenConsumed += tokens
+	}
+
+	for rows.Next() {
+		var platform string
+		var requests, tokens int64
+		if err := rows.Scan(&platform, &requests, &tokens); err != nil {
+			return nil, err
+		}
+		addItem(platform, requests, tokens)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	return &service.OpsThroughputTrendResponse{
-		Bucket: opsBucketLabel(bucketSeconds),
-		Points: points,
+	if win.hasRawHead() {
+		headItems, err := r.getThroughputBreakdownByPlatformRaw(ctx, win.start, win.rollupStart)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range headItems {
+			if item != nil {
+				addItem(item.Platform, item.RequestCount, item.TokenConsumed)
+			}
+		}
+	}
+	if win.hasRawTail() {
+		tailItems, err := r.getThroughputBreakdownByPlatformRaw(ctx, win.rollupEnd, win.end)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range tailItems {
+			if item != nil {
+				addItem(item.Platform, item.RequestCount, item.TokenConsumed)
+			}
+		}
+	}
 
-		ByPlatform: byPlatform,
-		TopGroups:  topGroups,
-	}, nil
+	items := make([]*service.OpsThroughputPlatformBreakdownItem, 0, len(byPlatform))
+	for _, item := range byPlatform {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].RequestCount != items[j].RequestCount {
+			return items[i].RequestCount > items[j].RequestCount
+		}
+		return items[i].Platform < items[j].Platform
+	})
+	return items, nil
 }
 
-func (r *opsRepository) getThroughputBreakdownByPlatform(ctx context.Context, start, end time.Time) ([]*service.OpsThroughputPlatformBreakdownItem, error) {
+func (r *opsRepository) getThroughputBreakdownByPlatformRaw(ctx context.Context, start, end time.Time) ([]*service.OpsThroughputPlatformBreakdownItem, error) {
 	q := `
 WITH usage_totals AS (
   SELECT COALESCE(NULLIF(g.platform,''), a.platform) AS platform,
@@ -266,7 +480,137 @@ ORDER BY request_count DESC`
 	return items, nil
 }
 
-func (r *opsRepository) getThroughputTopGroupsByPlatform(ctx context.Context, start, end time.Time, platform string, limit int) ([]*service.OpsThroughputGroupBreakdownItem, error) {
+func (r *opsRepository) getThroughputTopGroupsByPlatform(ctx context.Context, start, end time.Time, platform string, limit int, rollupWin *opsTraffic1mWindow) ([]*service.OpsThroughputGroupBreakdownItem, error) {
+	if strings.TrimSpace(platform) == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 10
+	}
+	if rollupWin != nil {
+		return r.getThroughputTopGroupsByPlatformFromMinuteRollup(ctx, *rollupWin, platform, limit)
+	}
+	return r.getThroughputTopGroupsByPlatformRaw(ctx, start, end, platform, limit)
+}
+
+func (r *opsRepository) getThroughputTopGroupsByPlatformFromMinuteRollup(
+	ctx context.Context,
+	win opsTraffic1mWindow,
+	platform string,
+	limit int,
+) ([]*service.OpsThroughputGroupBreakdownItem, error) {
+	p := strings.TrimSpace(strings.ToLower(platform))
+	if p == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 10
+	}
+
+	hasRaw := win.hasRawHead() || win.hasRawTail()
+	q := `
+SELECT
+  m.group_id,
+  COALESCE(g.name, '') AS group_name,
+  COALESCE(SUM(m.success_count + m.error_count_total), 0)::bigint AS request_count,
+  COALESCE(SUM(m.token_consumed), 0)::bigint AS token_consumed
+FROM ops_traffic_metrics_1m m
+LEFT JOIN groups g ON g.id = m.group_id
+WHERE m.scope = 2
+  AND m.platform = $1
+  AND m.group_id > 0
+  AND m.bucket_start >= $2
+  AND m.bucket_start < $3
+GROUP BY m.group_id, g.name
+ORDER BY request_count DESC`
+	args := []any{p, win.rollupStart, win.rollupEnd}
+	if !hasRaw {
+		q += "\nLIMIT $4"
+		args = append(args, limit)
+	}
+
+	rows, err := r.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	byGroup := make(map[int64]*service.OpsThroughputGroupBreakdownItem, limit)
+	addItem := func(gid int64, name string, requests, tokens int64) {
+		if gid <= 0 {
+			return
+		}
+		item, ok := byGroup[gid]
+		if !ok {
+			item = &service.OpsThroughputGroupBreakdownItem{
+				GroupID:   gid,
+				GroupName: name,
+			}
+			byGroup[gid] = item
+		} else if item.GroupName == "" && name != "" {
+			item.GroupName = name
+		}
+		item.RequestCount += requests
+		item.TokenConsumed += tokens
+	}
+
+	for rows.Next() {
+		var groupID int64
+		var groupName sql.NullString
+		var requests, tokens int64
+		if err := rows.Scan(&groupID, &groupName, &requests, &tokens); err != nil {
+			return nil, err
+		}
+		name := ""
+		if groupName.Valid {
+			name = groupName.String
+		}
+		addItem(groupID, name, requests, tokens)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if win.hasRawHead() {
+		headItems, err := r.getThroughputTopGroupsByPlatformRaw(ctx, win.start, win.rollupStart, p, 100)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range headItems {
+			if item != nil {
+				addItem(item.GroupID, item.GroupName, item.RequestCount, item.TokenConsumed)
+			}
+		}
+	}
+	if win.hasRawTail() {
+		tailItems, err := r.getThroughputTopGroupsByPlatformRaw(ctx, win.rollupEnd, win.end, p, 100)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range tailItems {
+			if item != nil {
+				addItem(item.GroupID, item.GroupName, item.RequestCount, item.TokenConsumed)
+			}
+		}
+	}
+
+	items := make([]*service.OpsThroughputGroupBreakdownItem, 0, len(byGroup))
+	for _, item := range byGroup {
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].RequestCount != items[j].RequestCount {
+			return items[i].RequestCount > items[j].RequestCount
+		}
+		return items[i].GroupID < items[j].GroupID
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items, nil
+}
+
+func (r *opsRepository) getThroughputTopGroupsByPlatformRaw(ctx context.Context, start, end time.Time, platform string, limit int) ([]*service.OpsThroughputGroupBreakdownItem, error) {
 	if strings.TrimSpace(platform) == "" {
 		return nil, nil
 	}
@@ -463,6 +807,132 @@ func (r *opsRepository) GetErrorTrend(ctx context.Context, filter *service.OpsDa
 
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
+
+	var points []*service.OpsErrorTrendPoint
+	if filter.QueryMode != service.OpsQueryModeRaw {
+		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			points, err = r.queryErrorTrendPointsFromMinuteRollup(ctx, filter, win, bucketSeconds)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if points == nil {
+		var err error
+		points, err = r.queryErrorTrendPointsRaw(ctx, filter, start, end, bucketSeconds)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	points = fillOpsErrorTrendBuckets(start, end, bucketSeconds, points)
+
+	return &service.OpsErrorTrendResponse{
+		Bucket: opsBucketLabel(bucketSeconds),
+		Points: points,
+	}, nil
+}
+
+func (r *opsRepository) queryErrorTrendPointsFromMinuteRollup(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	win opsTraffic1mWindow,
+	bucketSeconds int,
+) ([]*service.OpsErrorTrendPoint, error) {
+	scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
+	bucketExpr := opsTraffic1mBucketExpr(bucketSeconds)
+
+	q := `
+SELECT
+  ` + bucketExpr + ` AS bucket,
+  COALESCE(SUM(error_count_total), 0)::bigint AS error_total,
+  COALESCE(SUM(business_limited_count), 0)::bigint AS business_limited,
+  COALESCE(SUM(error_count_sla), 0)::bigint AS error_sla,
+  COALESCE(SUM(upstream_error_count_excl_429_529), 0)::bigint AS upstream_excl,
+  COALESCE(SUM(upstream_429_count), 0)::bigint AS upstream_429,
+  COALESCE(SUM(upstream_529_count), 0)::bigint AS upstream_529
+FROM ops_traffic_metrics_1m
+WHERE ` + scopeWhere + `
+GROUP BY 1
+ORDER BY 1 ASC`
+
+	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	byBucket := make(map[int64]*service.OpsErrorTrendPoint, 128)
+	addPoint := func(bucket time.Time, total, biz, sla, upExcl, up429, up529 int64) {
+		ts := bucket.UTC().Unix()
+		p, ok := byBucket[ts]
+		if !ok {
+			p = &service.OpsErrorTrendPoint{BucketStart: bucket.UTC()}
+			byBucket[ts] = p
+		}
+		p.ErrorCountTotal += total
+		p.BusinessLimitedCount += biz
+		p.ErrorCountSLA += sla
+		p.UpstreamErrorCountExcl429529 += upExcl
+		p.Upstream429Count += up429
+		p.Upstream529Count += up529
+	}
+
+	for rows.Next() {
+		var bucket time.Time
+		var total, businessLimited, sla, upstreamExcl, upstream429, upstream529 int64
+		if err := rows.Scan(&bucket, &total, &businessLimited, &sla, &upstreamExcl, &upstream429, &upstream529); err != nil {
+			return nil, err
+		}
+		addPoint(bucket, total, businessLimited, sla, upstreamExcl, upstream429, upstream529)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if win.hasRawHead() {
+		headPts, err := r.queryErrorTrendPointsRaw(ctx, filter, win.start, win.rollupStart, bucketSeconds)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range headPts {
+			if p != nil {
+				addPoint(p.BucketStart, p.ErrorCountTotal, p.BusinessLimitedCount, p.ErrorCountSLA, p.UpstreamErrorCountExcl429529, p.Upstream429Count, p.Upstream529Count)
+			}
+		}
+	}
+	if win.hasRawTail() {
+		tailPts, err := r.queryErrorTrendPointsRaw(ctx, filter, win.rollupEnd, win.end, bucketSeconds)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range tailPts {
+			if p != nil {
+				addPoint(p.BucketStart, p.ErrorCountTotal, p.BusinessLimitedCount, p.ErrorCountSLA, p.UpstreamErrorCountExcl429529, p.Upstream429Count, p.Upstream529Count)
+			}
+		}
+	}
+
+	out := make([]*service.OpsErrorTrendPoint, 0, len(byBucket))
+	for _, p := range byBucket {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].BucketStart.Before(out[j].BucketStart)
+	})
+	return out, nil
+}
+
+func (r *opsRepository) queryErrorTrendPointsRaw(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	start, end time.Time,
+	bucketSeconds int,
+) ([]*service.OpsErrorTrendPoint, error) {
 	where, args, _ := buildErrorWhere(filter, start, end, 1)
 	bucketExpr := opsBucketExprForError(bucketSeconds)
 
@@ -508,13 +978,7 @@ ORDER BY 1 ASC`
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
-	points = fillOpsErrorTrendBuckets(start, end, bucketSeconds, points)
-
-	return &service.OpsErrorTrendResponse{
-		Bucket: opsBucketLabel(bucketSeconds),
-		Points: points,
-	}, nil
+	return points, nil
 }
 
 func fillOpsErrorTrendBuckets(start, end time.Time, bucketSeconds int, points []*service.OpsErrorTrendPoint) []*service.OpsErrorTrendPoint {

@@ -181,6 +181,14 @@ func TestOpsCleanupRunOnce_TableFailureDoesNotSkipRemainingTablesOrChannelMonito
 		WithArgs(sqlmock.AnyArg(), opsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
+	// 5b: ops_traffic_metrics_1m
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM ops_traffic_metrics_1m")).
+		WithArgs(sqlmock.AnyArg(), opsCleanupBatchSize).
+		WillReturnResult(sqlmock.NewResult(0, 8))
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM ops_traffic_metrics_1m")).
+		WithArgs(sqlmock.AnyArg(), opsCleanupBatchSize).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
 	// 6: ops_metrics_hourly
 	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM ops_metrics_hourly")).
 		WithArgs(sqlmock.AnyArg(), opsCleanupBatchSize).
@@ -324,13 +332,14 @@ func TestDeleteOldRowsByCTID_RespectsBatchTimeoutAndMissingRelation(t *testing.T
 			WillDelayFor(120 * time.Millisecond).
 			WillReturnResult(sqlmock.NewResult(0, 1000))
 
-		// Remaining 7 tables must still execute under the intact parent ctx.
+		// Remaining 8 tables must still execute under the intact parent ctx.
 		for _, table := range []string{
 			"ops_ingress_reject_aggregates",
 			"ops_alert_events",
 			"ops_system_logs",
 			"ops_system_log_cleanup_audits",
 			"ops_system_metrics",
+			"ops_traffic_metrics_1m",
 			"ops_metrics_hourly",
 			"ops_metrics_daily",
 		} {
@@ -376,4 +385,22 @@ func TestDeleteOldRowsByCTID_RespectsBatchTimeoutAndMissingRelation(t *testing.T
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
+}
+
+func TestOpsCleanupMinPositive(t *testing.T) {
+	cases := []struct {
+		a, b, want int
+	}{
+		{30, 14, 14},
+		{7, 14, 7},
+		{14, 14, 14},
+		{0, 14, 14},
+		{-1, 14, 14},
+		{10, 0, 10},
+	}
+	for _, tc := range cases {
+		if got := minPositive(tc.a, tc.b); got != tc.want {
+			t.Fatalf("minPositive(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
 }

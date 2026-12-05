@@ -22,9 +22,19 @@ func TestChannelMonitorV2DateBinOriginIsUTC(t *testing.T) {
 		channelMonitorV2UserMetricsRollupSQL,
 		channelMonitorV2HistogramRollupSQL,
 		channelMonitorV2ErrorRollupSQL,
+		channelMonitorV2MetricsRollupCascadeSQL,
+		channelMonitorV2UserMetricsRollupCascadeSQL,
+		channelMonitorV2HistogramRollupCascadeSQL,
+		channelMonitorV2ErrorRollupCascadeSQL,
 	}
 	// The statements that actually run embed those fragments.
 	for _, rollup := range channelMonitorV2RollupSyncs {
+		statements = append(statements, rollup.sql)
+	}
+	for _, rollup := range channelMonitorV2RollupFrom1mSyncs {
+		statements = append(statements, rollup.sql)
+	}
+	for _, rollup := range channelMonitorV2RollupCascadeSyncs {
 		statements = append(statements, rollup.sql)
 	}
 	for _, query := range statements {
@@ -634,7 +644,7 @@ func TestChannelMonitorV2BuildHistogramQueryPushdowns(t *testing.T) {
 			userIDs:    []int64{1, 2, 99},
 		})
 		require.Contains(t, q, "SELECT h.user_id,h.metric,h.upper_bound_ms,SUM(h.sample_count)::bigint")
-		require.Contains(t, q, "AND h.user_id = ANY($5)")
+		require.Contains(t, q, "AND h.user_id > 0 AND h.user_id = ANY($5)")
 		require.NotContains(t, q, "h.user_id = 0")
 		require.NotContains(t, q, "h.bucket_start,")
 		require.NotContains(t, q, "h.group_id")
@@ -678,9 +688,10 @@ func TestChannelMonitorV2GetUsersQueriesHistogramsOnlyForTop10AndViewerWhileKeep
 	mock.ExpectQuery(`FROM channel_monitor_v2_user_metrics_rollup m LEFT JOIN users u`).
 		WillReturnRows(userRows)
 
-	// 3. Histogram query MUST only request Top 10 (1..10) + viewerID (12), excluding 11 & 13!
+	// 3. Histogram query MUST only request Top 10 (1..10) + viewerID (12), excluding 11 & 13,
+	//    and emit literal h.user_id > 0 so PostgreSQL chooses migration 424's partial index.
 	expectedUserIDs := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}
-	mock.ExpectQuery(`SELECT h\.user_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id = ANY\(\$5\) GROUP BY h\.user_id,h\.metric,h\.upper_bound_ms`).
+	mock.ExpectQuery(`SELECT h\.user_id,h\.metric,h\.upper_bound_ms,SUM\(h\.sample_count\)::bigint FROM channel_monitor_v2_latency_histograms_rollup h .* AND h\.user_id > 0 AND h\.user_id = ANY\(\$5\) GROUP BY h\.user_id,h\.metric,h\.upper_bound_ms`).
 		WithArgs(start, end, pq.Array([]string{"anthropic"}), 300, pq.Array(expectedUserIDs)).
 		WillReturnRows(sqlmock.NewRows([]string{"user_id", "metric", "upper_bound_ms", "sample_count"}).
 			AddRow(int64(1), "ttft", int64(300), int64(10)).

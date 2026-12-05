@@ -34,6 +34,180 @@ func (r *opsRepository) GetRealtimeTrafficSummary(ctx context.Context, filter *s
 		return nil, fmt.Errorf("window too large")
 	}
 
+	var (
+		successCount       int64
+		errorTotal         int64
+		tokenConsumed      int64
+		peakRequestsPerMin int64
+		peakTokensPerMin   int64
+		qpsCurrent         float64
+		tpsCurrent         float64
+		hasCurrentFrom1m   bool
+	)
+
+	win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		var lastMinReq, lastMinTok int64
+		successCount, errorTotal, tokenConsumed, peakRequestsPerMin, peakTokensPerMin, lastMinReq, lastMinTok, err =
+			r.queryRealtimeTrafficTotalsFromMinuteRollup(ctx, filter, win)
+		if err != nil {
+			return nil, err
+		}
+		if !win.hasRawTail() && isMinuteAligned(end) {
+			qpsCurrent = roundTo1DP(float64(lastMinReq) / 60.0)
+			tpsCurrent = roundTo1DP(float64(lastMinTok) / 60.0)
+			hasCurrentFrom1m = true
+		}
+	} else {
+		successCount, errorTotal, tokenConsumed, peakRequestsPerMin, peakTokensPerMin, err =
+			r.queryRealtimeTrafficTotalsRaw(ctx, filter, start, end)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	windowSeconds := window.Seconds()
+	if windowSeconds <= 0 {
+		windowSeconds = 1
+	}
+
+	requestCountTotal := successCount + errorTotal
+	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
+	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
+
+	// Keep "current" consistent with the dashboard overview semantics: last 1 minute.
+	// This remains "within the selected window" since end=start+window.
+	if !hasCurrentFrom1m {
+		qpsCurrent, tpsCurrent, err = r.queryCurrentRates(ctx, filter, end)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	qpsPeak := roundTo1DP(float64(peakRequestsPerMin) / 60.0)
+	tpsPeak := roundTo1DP(float64(peakTokensPerMin) / 60.0)
+
+	return &service.OpsRealtimeTrafficSummary{
+		StartTime: start,
+		EndTime:   end,
+		Platform:  strings.TrimSpace(filter.Platform),
+		GroupID:   filter.GroupID,
+		QPS: service.OpsRateSummary{
+			Current: qpsCurrent,
+			Peak:    qpsPeak,
+			Avg:     qpsAvg,
+		},
+		TPS: service.OpsRateSummary{
+			Current: tpsCurrent,
+			Peak:    tpsPeak,
+			Avg:     tpsAvg,
+		},
+	}, nil
+}
+
+func (r *opsRepository) queryRealtimeTrafficTotalsFromMinuteRollup(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	win opsTraffic1mWindow,
+) (
+	successCount int64,
+	errorTotal int64,
+	tokenConsumed int64,
+	peakRequestsPerMin int64,
+	peakTokensPerMin int64,
+	lastMinRequests int64,
+	lastMinTokens int64,
+	err error,
+) {
+	scopeWhere, scopeArgs, nextIdx := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
+	lastMin := win.rollupEnd.Add(-time.Minute)
+	args := append(scopeArgs, lastMin)
+
+	// Always GROUP BY bucket_start first so group_id>0 without platform sums
+	// across all platforms for each minute before taking MAX.
+	q := fmt.Sprintf(`
+WITH per_minute AS (
+  SELECT
+    bucket_start,
+    COALESCE(SUM(success_count), 0)::bigint AS success_count,
+    COALESCE(SUM(error_count_total), 0)::bigint AS error_count,
+    COALESCE(SUM(token_consumed), 0)::bigint AS token_sum
+  FROM ops_traffic_metrics_1m
+  WHERE %s
+  GROUP BY bucket_start
+)
+SELECT
+  COALESCE(SUM(success_count), 0)::bigint AS success_total,
+  COALESCE(SUM(error_count), 0)::bigint AS error_total,
+  COALESCE(SUM(token_sum), 0)::bigint AS token_total,
+  COALESCE(MAX(success_count + error_count), 0)::bigint AS peak_requests_per_min,
+  COALESCE(MAX(token_sum), 0)::bigint AS peak_tokens_per_min,
+  COALESCE(SUM(success_count + error_count) FILTER (WHERE bucket_start = $%d), 0)::bigint AS last_min_requests,
+  COALESCE(SUM(token_sum) FILTER (WHERE bucket_start = $%d), 0)::bigint AS last_min_tokens
+FROM per_minute`, scopeWhere, nextIdx, nextIdx)
+
+	if err = r.db.QueryRowContext(ctx, q, args...).Scan(
+		&successCount,
+		&errorTotal,
+		&tokenConsumed,
+		&peakRequestsPerMin,
+		&peakTokensPerMin,
+		&lastMinRequests,
+		&lastMinTokens,
+	); err != nil {
+		return 0, 0, 0, 0, 0, 0, 0, err
+	}
+
+	if win.hasRawHead() {
+		hs, he, ht, hpReq, hpTok, herr := r.queryRealtimeTrafficTotalsRaw(ctx, filter, win.start, win.rollupStart)
+		if herr != nil {
+			return 0, 0, 0, 0, 0, 0, 0, herr
+		}
+		successCount += hs
+		errorTotal += he
+		tokenConsumed += ht
+		if hpReq > peakRequestsPerMin {
+			peakRequestsPerMin = hpReq
+		}
+		if hpTok > peakTokensPerMin {
+			peakTokensPerMin = hpTok
+		}
+	}
+
+	if win.hasRawTail() {
+		ts, te, tt, tpReq, tpTok, terr := r.queryRealtimeTrafficTotalsRaw(ctx, filter, win.rollupEnd, win.end)
+		if terr != nil {
+			return 0, 0, 0, 0, 0, 0, 0, terr
+		}
+		successCount += ts
+		errorTotal += te
+		tokenConsumed += tt
+		if tpReq > peakRequestsPerMin {
+			peakRequestsPerMin = tpReq
+		}
+		if tpTok > peakTokensPerMin {
+			peakTokensPerMin = tpTok
+		}
+	}
+
+	return successCount, errorTotal, tokenConsumed, peakRequestsPerMin, peakTokensPerMin, lastMinRequests, lastMinTokens, nil
+}
+
+func (r *opsRepository) queryRealtimeTrafficTotalsRaw(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	start, end time.Time,
+) (
+	successCount int64,
+	errorTotal int64,
+	tokenConsumed int64,
+	peakRequestsPerMin int64,
+	peakTokensPerMin int64,
+	err error,
+) {
 	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
 	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
 
@@ -76,54 +250,14 @@ SELECT
 FROM combined`
 
 	args := append(usageArgs, errorArgs...)
-	var successCount int64
-	var errorTotal int64
-	var tokenConsumed int64
-	var peakRequestsPerMin int64
-	var peakTokensPerMin int64
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(
+	if err = r.db.QueryRowContext(ctx, q, args...).Scan(
 		&successCount,
 		&errorTotal,
 		&tokenConsumed,
 		&peakRequestsPerMin,
 		&peakTokensPerMin,
 	); err != nil {
-		return nil, err
+		return 0, 0, 0, 0, 0, err
 	}
-
-	windowSeconds := window.Seconds()
-	if windowSeconds <= 0 {
-		windowSeconds = 1
-	}
-
-	requestCountTotal := successCount + errorTotal
-	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-
-	// Keep "current" consistent with the dashboard overview semantics: last 1 minute.
-	// This remains "within the selected window" since end=start+window.
-	qpsCurrent, tpsCurrent, err := r.queryCurrentRates(ctx, filter, end)
-	if err != nil {
-		return nil, err
-	}
-
-	qpsPeak := roundTo1DP(float64(peakRequestsPerMin) / 60.0)
-	tpsPeak := roundTo1DP(float64(peakTokensPerMin) / 60.0)
-
-	return &service.OpsRealtimeTrafficSummary{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  strings.TrimSpace(filter.Platform),
-		GroupID:   filter.GroupID,
-		QPS: service.OpsRateSummary{
-			Current: qpsCurrent,
-			Peak:    qpsPeak,
-			Avg:     qpsAvg,
-		},
-		TPS: service.OpsRateSummary{
-			Current: tpsCurrent,
-			Peak:    tpsPeak,
-			Avg:     tpsAvg,
-		},
-	}, nil
+	return successCount, errorTotal, tokenConsumed, peakRequestsPerMin, peakTokensPerMin, nil
 }

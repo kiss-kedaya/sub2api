@@ -50,6 +50,11 @@ func TestUpsertDimensionAggregatesPreGroupsBaseMaterializedCTE(t *testing.T) {
 	start := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
 
+	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT EXISTS \(`).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(`(?s)WITH base AS MATERIALIZED .*GROUP BY 1, 2, 3, 4, 5, 6, 7.*INSERT INTO usage_dashboard_hourly_dimensions`).
 		WithArgs(sqlmock.AnyArg(), start, end).
 		WillReturnResult(sqlmock.NewResult(0, 15))
@@ -63,16 +68,20 @@ func TestUpsertDimensionAggregatesPreGroupsBaseMaterializedCTE(t *testing.T) {
 
 func TestUpsertDimensionAggregatesHierarchicalRollupAndNoOpUpdateSkip(t *testing.T) {
 	// Hierarchical CTEs shrink scans of `base` from 15 down to 3 (by_user_group, by_user_model, by_user_endpoint),
-	// eliminating 5 redundant GROUP BYs and shrinking 6 more onto tiny intermediate tables.
+	// while keeping small-cardinality CTEs (by_model, by_endpoint) non-materialized to avoid temp-file spills.
 	for _, cte := range []string{
 		"by_user_group AS MATERIALIZED (",
 		"by_user_model AS MATERIALIZED (",
-		"by_model AS MATERIALIZED (",
+		"by_model AS (",
 		"by_user_endpoint AS MATERIALIZED (",
-		"by_endpoint AS MATERIALIZED (",
+		"by_endpoint AS (",
 	} {
 		require.Contains(t, dashboardDimensionUpsertSQL, cte)
+		require.Contains(t, dashboardDimensionFreshUpsertSQL, cte)
 	}
+	require.NotContains(t, dashboardDimensionUpsertSQL, "by_model AS MATERIALIZED (")
+	require.NotContains(t, dashboardDimensionUpsertSQL, "by_endpoint AS MATERIALIZED (")
+	require.NotContains(t, dashboardDimensionFreshUpsertSQL, "LEFT JOIN usage_dashboard_hourly_dimensions cur")
 	require.Equal(t, 3, strings.Count(dashboardDimensionUpsertSQL, "FROM base GROUP BY"),
 		"base materialized CTE should only be scanned 3 times (user_group, user_model, user_endpoint)")
 
@@ -119,9 +128,14 @@ func TestUpsertDimensionAggregatesChunksMultiHourRanges(t *testing.T) {
 	start := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
 	end := start.Add(3 * time.Hour)
 
+	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
 		chunkStart := start.Add(time.Duration(i) * time.Hour)
 		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectQuery(`SELECT EXISTS \(`).
+			WithArgs(chunkStart, chunkEnd).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(i == 1))
 		mock.ExpectExec(`(?s)WITH base AS MATERIALIZED .*INSERT INTO usage_dashboard_hourly_dimensions AS target`).
 			WithArgs("UTC", chunkStart, chunkEnd).
 			WillReturnResult(sqlmock.NewResult(0, 10))
@@ -229,6 +243,7 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 	loc := timezone.Location()
 	db, mock := newSQLMock(t)
 	repo := newDashboardAggregationRepositoryWithSQL(db)
+	repo.clock = func() time.Time { return time.Date(2026, 12, 5, 5, 0, 0, 0, time.UTC) }
 	repo.SetDashboardDimensionRollupsEnabled(true)
 
 	// 00:00..02:00 UTC in Asia/Kolkata spans local hours 05:00..08:00 IST,
@@ -246,17 +261,55 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly\b`).
-		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 
+	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
 		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
 		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectQuery(`SELECT EXISTS \(`).
+			WithArgs(chunkStart, chunkEnd).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(`(?s)WITH base AS MATERIALIZED .*INSERT INTO usage_dashboard_hourly_dimensions AS target`).
 			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
 			WillReturnResult(sqlmock.NewResult(0, 10))
 	}
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	for i := 0; i < 3; i++ {
+		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_api_key_daily AS target`).
+		WithArgs("Asia/Kolkata", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_computed_at\)`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	for i := 0; i < 3; i++ {
+		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly AS target`).
+			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	for i := 0; i < 3; i++ {
+		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly AS target`).
+			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).
 		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_daily\b`).
