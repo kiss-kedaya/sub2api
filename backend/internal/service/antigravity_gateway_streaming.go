@@ -248,9 +248,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	}
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity gemini")
-	pendingErrorHeader := ""
-	upstreamEventType := ""
-	inEventBlock := false
+	framer := geminiNativeSSEFramer{appendNewline: true, translateCommentToPing: keepaliveInterval == 0}
 	nonBillableUpstreamError := false
 	// The client leaving ends the stream at once and hangs up on the upstream (no drain
 	// window): the body close unblocks the reader goroutine, and the caller bills what
@@ -291,14 +289,14 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				return &antigravityStreamResult{
 					usage:                    usage,
 					firstTokenMs:             firstTokenMs,
-					clientDisconnect:         cw.Disconnected(),
+					clientDisconnect:         cw.Disconnected() || geminiClientGone(c),
 					outputTokens:             meter.tokens(),
 					hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
 					nonBillableUpstreamError: nonBillableUpstreamError,
 				}, nil
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity gemini"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected() || geminiClientGone(c), "antigravity gemini"); handled {
 					return &antigravityStreamResult{
 						usage:                    usage,
 						firstTokenMs:             firstTokenMs,
@@ -319,86 +317,55 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 
 			line := ev.line
 			s.observeAntigravityGeminiSSELine(c, line)
-			trimmed := strings.TrimRight(line, "\r\n")
-			if eventType, ok := extractOpenAISSEEventLine(trimmed); ok {
-				upstreamEventType = eventType
-				if eventType == "error" {
-					pendingErrorHeader = line + "\n"
-				} else {
-					cw.Fprintf("%s%s\n", pendingErrorHeader, line)
-					pendingErrorHeader = ""
-					inEventBlock = true
-					lastDataAt = time.Now()
-				}
+			kind, payload, framed := framer.Classify(line)
+			switch kind {
+			case geminiSSELineSkip:
+				continue
+			case geminiSSELineEmit, geminiSSELineOther:
+				cw.Write(framed)
+				lastDataAt = time.Now()
 				continue
 			}
-			if strings.HasPrefix(trimmed, ":") {
-				// Strip upstream SSE comment lines on Gemini native streams (official
-				// Go/Python/legacy-JS Google SDKs reject comments) without resetting
-				// lastDataAt so downstream keepalive still fires during comment-only waits.
-				continue
+
+			// 解包 v1internal 响应
+			origBytes := []byte(payload)
+			inner, parseErr := s.unwrapV1InternalResponse(origBytes)
+			rawBytes := origBytes
+			if parseErr == nil && inner != nil {
+				rawBytes = inner
 			}
-			if trimmed == "" {
-				upstreamEventType = ""
-				if pendingErrorHeader != "" {
-					cw.Fprintf("%s\n", pendingErrorHeader)
-					pendingErrorHeader = ""
-					inEventBlock = false
-					lastDataAt = time.Now()
-				} else if inEventBlock {
-					cw.Fprintf("\n")
-					inEventBlock = false
-					lastDataAt = time.Now()
-				}
-				continue
+
+			isKeepaliveObj := !framer.IsErrorEvent() && isGeminiEmptyKeepalivePayload(rawBytes)
+			sig, _ := detectGeminiResponseSignal(rawBytes, framer.EventType())
+			nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
+
+			hasFinish := geminiChunkHasFinishReason(rawBytes)
+			if hasFinish {
+				sawFinishReason = true
 			}
-			if strings.HasPrefix(trimmed, "data:") {
-				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-				if payload == "" || payload == "[DONE]" {
-					cw.Fprintf("%s%s\n", pendingErrorHeader, line)
-					pendingErrorHeader = ""
-					inEventBlock = true
-					lastDataAt = time.Now()
-					continue
+			framer.ObserveTerminal(rawBytes, hasFinish)
+			// 解析 usage
+			if u := extractGeminiUsage(rawBytes); u != nil {
+				usage = u
+			}
+			observedBytes := meter.observe(rawBytes)
+			if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
+				if !cw.Disconnected() {
+					WriteUpstreamFinancialError(c, sig.Status, finBytes)
 				}
-
-				// 解包 v1internal 响应
-				origBytes := []byte(payload)
-				inner, parseErr := s.unwrapV1InternalResponse(origBytes)
-				rawBytes := origBytes
-				if parseErr == nil && inner != nil {
-					payload = string(inner)
-					rawBytes = inner
-				}
-
-				isKeepaliveObj := upstreamEventType != "error" && isGeminiEmptyKeepalivePayload(rawBytes)
-				sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
-				nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
-
-				if geminiChunkHasFinishReason(rawBytes) {
-					sawFinishReason = true
-				}
-				// 解析 usage
-				if u := extractGeminiUsage(rawBytes); u != nil {
-					usage = u
-				}
-				observedBytes := meter.observe(rawBytes)
-				if finBytes, ok := antigravityFinancialErrorPayload(sig, rawBytes, origBytes); ok {
-					if !cw.Disconnected() {
-						WriteUpstreamFinancialError(c, sig.Status, finBytes)
-					}
-					return &antigravityStreamResult{
-						usage:                    usage,
-						firstTokenMs:             firstTokenMs,
-						clientDisconnect:         cw.Disconnected(),
-						nonBillableUpstreamError: true,
-					}, nil
-				}
-				if observedBytes > 0 && sig.Kind != geminiSignalError {
-					nonBillableUpstreamError = false
-				}
+				return &antigravityStreamResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					clientDisconnect:         cw.Disconnected() || geminiClientGone(c),
+					nonBillableUpstreamError: true,
+				}, nil
+			}
+			if observedBytes > 0 && sig.Kind != geminiSignalError {
+				nonBillableUpstreamError = false
+			}
+			if bytes.Contains(rawBytes, geminiMalformedFnCallNeedle) {
 				var parsed map[string]any
-				if json.Unmarshal(inner, &parsed) == nil {
+				if json.Unmarshal(rawBytes, &parsed) == nil {
 					// Check for MALFORMED_FUNCTION_CALL
 					if candidates, ok := parsed["candidates"].([]any); ok && len(candidates) > 0 {
 						if cand, ok := candidates[0].(map[string]any); ok {
@@ -413,54 +380,46 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 						}
 					}
 				}
-
-				if firstTokenMs == nil && !isKeepaliveObj {
-					ms := int(time.Since(startTime).Milliseconds())
-					firstTokenMs = &ms
-				}
-
-				clientPayload := payload
-				isErrorFrame := sig.Kind == geminiSignalError || pendingErrorHeader != "" || upstreamEventType == "error"
-				if ContextShouldRedactUpstreamErrors(c) {
-					if isErrorFrame {
-						clientPayload = string(clientprivacy.JSONWithStatus(rawBytes, sig.Status))
-					} else if bytes.Contains(rawBytes, []byte(`"error"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
-						clientPayload = string(sanitizeClientUpstreamErrorBody(http.StatusOK, rawBytes))
-					}
-				}
-				cw.Fprintf("%sdata: %s\n\n", pendingErrorHeader, clientPayload)
-				pendingErrorHeader = ""
-				inEventBlock = false
-				lastDataAt = time.Now()
-				if observedBytes > 0 {
-					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
-						_ = resp.Body.Close()
-						logger.LegacyPrintf("service.antigravity_gateway", "Stream output hold top-up failed, aborting upstream (antigravity gemini): error=%v", topUpErr)
-						return &antigravityStreamResult{
-							usage:                    usage,
-							firstTokenMs:             firstTokenMs,
-							clientDisconnect:         cw.Disconnected(),
-							outputTokens:             meter.tokens(),
-							hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
-							balanceAborted:           true,
-							nonBillableUpstreamError: false,
-						}, wrapStreamOutputHoldTopUpFailure(topUpErr)
-					}
-				}
-				continue
 			}
 
-			cw.Fprintf("%s%s\n", pendingErrorHeader, line)
-			pendingErrorHeader = ""
-			inEventBlock = true
+			if firstTokenMs == nil && !isKeepaliveObj {
+				ms := int(time.Since(startTime).Milliseconds())
+				firstTokenMs = &ms
+			}
+
+			clientBytes := rawBytes
+			isErrorFrame := sig.Kind == geminiSignalError || framer.IsErrorEvent()
+			if ContextShouldRedactUpstreamErrors(c) {
+				if isErrorFrame {
+					clientBytes = clientprivacy.JSONWithStatus(rawBytes, sig.Status)
+				} else if bytes.Contains(rawBytes, []byte(`"error"`)) || bytes.Contains(rawBytes, []byte(`"response.failed"`)) {
+					clientBytes = sanitizeClientUpstreamErrorBody(http.StatusOK, rawBytes)
+				}
+			}
+			cw.Write(framer.FrameDataTerminated(clientBytes))
 			lastDataAt = time.Now()
+			if observedBytes > 0 {
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
+					_ = resp.Body.Close()
+					logger.LegacyPrintf("service.antigravity_gateway", "Stream output hold top-up failed, aborting upstream (antigravity gemini): error=%v", topUpErr)
+					return &antigravityStreamResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         cw.Disconnected() || geminiClientGone(c),
+						outputTokens:             meter.tokens(),
+						hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
+						balanceAborted:           true,
+						nonBillableUpstreamError: false,
+					}, wrapStreamOutputHoldTopUpFailure(topUpErr)
+				}
+			}
 
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
-			if cw.Disconnected() {
+			if cw.Disconnected() || geminiClientGone(c) {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity gemini), returning collected usage")
 				return goneResult()
 			}
@@ -473,10 +432,13 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}, fmt.Errorf("stream data interval timeout")
 
 		case <-keepaliveCh:
-			if cw.Disconnected() {
+			if cw.Disconnected() || geminiClientGone(c) {
+				return goneResult()
+			}
+			if framer.SuppressKeepalive() {
 				continue
 			}
-			if inEventBlock || pendingErrorHeader != "" {
+			if framer.MidEvent() {
 				keepaliveTimer.Reset(keepaliveInterval)
 				continue
 			}
@@ -486,7 +448,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 			// Gemini 原生 SSE keepalive：使用空 JSON 帧 `data: {}\n\n` 而非注释 `:\n\n`，
 			// 避免 Google 官方 Go/Python/legacy-JS SDK 解析注释行崩溃，同时保持代理连接活跃。
-			if !cw.Fprintf(geminiNativeSSEKeepaliveFrame) {
+			if !cw.Write(geminiNativeSSEKeepaliveBytes) {
 				logger.LegacyPrintf("service.antigravity_gateway", "Client disconnected during keepalive ping (antigravity gemini), closing upstream")
 				continue
 			}
@@ -1651,9 +1613,12 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				}
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
+				clientDisconnected := cw.Disconnected() || geminiClientGone(c)
 				if len(finalEvents) > 0 {
-					cw.Write(finalEvents)
-				} else if !processor.MessageStartSent() && !cw.Disconnected() {
+					if !clientDisconnected {
+						cw.Write(finalEvents)
+					}
+				} else if !processor.MessageStartSent() && !clientDisconnected {
 					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），
 					// 触发 failover 在同账号重试，避免向客户端发出缺少 message_start 的残缺流
 					logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Claude-Stream] empty stream response (no valid events parsed), triggering failover")
@@ -1667,13 +1632,13 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				return &antigravityStreamResult{
 					usage:            u,
 					firstTokenMs:     firstTokenMs,
-					clientDisconnect: cw.Disconnected(),
+					clientDisconnect: cw.Disconnected() || geminiClientGone(c),
 					outputTokens:     meter.tokens(),
 					hasFinalOutput:   sawFinishReason && u.OutputTokens > 0,
 				}, nil
 			}
 			if ev.err != nil {
-				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity claude"); handled {
+				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected() || geminiClientGone(c), "antigravity claude"); handled {
 					u := finishUsage()
 					return &antigravityStreamResult{
 						usage:                    u,
@@ -1800,7 +1765,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
-			if cw.Disconnected() {
+			if cw.Disconnected() || geminiClientGone(c) {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
 				u := finishUsage()
 				return &antigravityStreamResult{

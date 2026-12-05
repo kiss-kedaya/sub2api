@@ -401,7 +401,12 @@ func TestGeminiForwardNative_StreamWithoutDataEventsIsEmpty(t *testing.T) {
 		{
 			name:     "keepalive comments only",
 			body:     ": keepalive\n\n: keepalive\n\n",
-			wantBody: "",
+			wantBody: "data: {}\n\ndata: {}\n\n",
+		},
+		{
+			name:     "sse metadata with comments only",
+			body:     "retry: 3000\n\nid: 1\n: keepalive\n\n",
+			wantBody: "data: {}\n\n",
 		},
 		{
 			name:     "empty keepalive objects only",

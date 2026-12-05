@@ -1445,6 +1445,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			result.FirstTokenMs = &ms
 		}
 	}
+	var framer geminiNativeSSEFramer
 	write := func(data []byte) error {
 		if result.ClientDisconnect {
 			return io.ErrClosedPipe
@@ -1454,7 +1455,8 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			return err
 		}
 		MarkResponseCommitted(c)
-		if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+		framer.ObserveTerminal(data, false)
+		if _, err := c.Writer.Write(framer.FrameDataTerminated(data)); err != nil {
 			result.ClientDisconnect = true
 			return err
 		}
@@ -1470,8 +1472,11 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			result.ClientDisconnect = true
 			return err
 		}
+		if framer.SuppressKeepalive() {
+			return nil
+		}
 		MarkResponseCommitted(c)
-		if _, err := fmt.Fprint(c.Writer, geminiNativeSSEKeepaliveFrame); err != nil {
+		if _, err := c.Writer.Write(geminiNativeSSEKeepaliveBytes); err != nil {
 			result.ClientDisconnect = true
 			return err
 		}

@@ -53,7 +53,7 @@ func summarizeGeminiSDKChunks(chunks []map[string]any) parsedGeminiSDKStream {
 									continue
 								}
 								if txt, ok := part["text"].(string); ok {
-									sb.WriteString(txt)
+									_, _ = sb.WriteString(txt)
 								}
 							}
 						}
@@ -151,7 +151,7 @@ func pythonGenAISplitSSELines(raw string) []string {
 			lines = append(lines, cur.String())
 			cur.Reset()
 		default:
-			cur.WriteByte(raw[i])
+			_ = cur.WriteByte(raw[i])
 		}
 	}
 	if cur.Len() > 0 {
@@ -473,6 +473,140 @@ func TestGeminiNativeStreaming_StripsCommentsAndPreservesFramingAcrossAllSDKs(t 
 		require.NotContains(t, wire, "\n\n\n")
 	})
 
+	t.Run("event_error_redaction_survives_interleaved_metadata_and_custom_field", func(t *testing.T) {
+		const reqID = "20261205120000999888"
+		// Case A: SSE metadata id: 1 is stripped cleanly while preserving event: error redaction.
+		upstreamWithMetadata := "event: error\n" +
+			"id: 1\n" +
+			"data: {\"code\":500,\"status\":\"INTERNAL\",\"message\":\"upstream https://relay.internal.example/v1 failed (request id: " + reqID + ")\"}\n\n"
+		// Case B: Non-metadata custom line flushes pendingErrorHeader early; eventType=="error" must still redact.
+		upstreamWithCustom := "event: error\n" +
+			"x-trace: 1\n" +
+			"data: {\"code\":500,\"status\":\"INTERNAL\",\"message\":\"upstream https://relay.internal.example/v1 failed (request id: " + reqID + ")\"}\n\n"
+
+		for _, tc := range []struct {
+			name       string
+			upstream   string
+			wantPrefix string
+		}{
+			{"metadata_id_stripped", upstreamWithMetadata, "event: error\ndata: "},
+			{"custom_field_preserved_and_redacted", upstreamWithCustom, "event: error\nx-trace: 1\ndata: "},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				// Native Gemini streaming path
+				{
+					svc := &GeminiMessagesCompatService{}
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+					group := &Group{ID: 902, Platform: PlatformGemini, RedactUpstreamErrors: true}
+					c.Set("api_key", &APIKey{ID: 902, Group: group})
+					c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, group))
+
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(tc.upstream)),
+					}
+					res, err := svc.handleNativeStreamingResponse(c, resp, time.Now(), false, nil, "", nil)
+					require.NoError(t, err)
+					require.NotNil(t, res)
+					require.True(t, res.nonBillableUpstreamError)
+
+					wire := rec.Body.String()
+					require.True(t, strings.HasPrefix(wire, tc.wantPrefix), "wire=%q", wire)
+					require.NotContains(t, wire, "id: 1")
+					require.NotContains(t, wire, "relay.internal.example")
+					require.NotContains(t, wire, reqID)
+					require.NotContains(t, wire, "\n\n\n")
+				}
+
+				// Antigravity Gemini streaming path
+				{
+					svc := newAntigravityTestService(&config.Config{
+						Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+					})
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+					group := &Group{ID: 903, Platform: PlatformAntigravity, RedactUpstreamErrors: true}
+					c.Set("api_key", &APIKey{ID: 903, Group: group})
+					c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, group))
+
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(tc.upstream)),
+					}
+					res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+					require.NoError(t, err)
+					require.NotNil(t, res)
+					require.True(t, res.nonBillableUpstreamError)
+
+					wire := rec.Body.String()
+					require.True(t, strings.HasPrefix(wire, tc.wantPrefix), "wire=%q", wire)
+					require.NotContains(t, wire, "id: 1")
+					require.NotContains(t, wire, "relay.internal.example")
+					require.NotContains(t, wire, reqID)
+					require.NotContains(t, wire, "\n\n\n")
+				}
+			})
+		}
+	})
+
+	t.Run("standalone_comment_translates_to_heartbeat_and_suppresses_after_prompt_block_or_finish", func(t *testing.T) {
+		// Pre-TTFT comment translates to data: {}\n\n (proxy heartbeat), while
+		// comments after promptFeedback.blockReason or finishReason are suppressed
+		// so legacy @google/generative-ai's lastResponse stays the terminal chunk.
+		blockedUpstream := ": pre-ttft ping\n\n" +
+			"retry: 3000\n" +
+			"id: 7\n" +
+			"data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"},\"usageMetadata\":{\"promptTokenCount\":10}}\n\n" +
+			": trailing ping after block\n\n"
+
+		svc := &GeminiMessagesCompatService{}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(blockedUpstream)),
+		}
+		res, err := svc.handleNativeStreamingResponse(c, resp, time.Now(), false, nil, "", nil)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+
+		wire := rec.Body.String()
+		require.True(t, strings.HasPrefix(wire, geminiNativeSSEKeepaliveFrame), "pre-TTFT comment must translate to data: {} heartbeat: %q", wire)
+		require.NotContains(t, wire, "retry: 3000")
+		require.NotContains(t, wire, "id: 7")
+		require.False(t, strings.HasSuffix(wire, geminiNativeSSEKeepaliveFrame), "must not emit synthetic data: {} after promptFeedback.blockReason: %q", wire)
+		// Verify legacy SDK sees promptFeedback on the final chunk!
+		legacyParsed, err := parseWithLegacyGenerativeAISDK(wire)
+		require.NoError(t, err)
+		require.Len(t, legacyParsed.chunks, 2)
+		require.NotNil(t, legacyParsed.chunks[len(legacyParsed.chunks)-1]["promptFeedback"])
+
+		// Same guarantee for Antigravity when keepaliveInterval==0.
+		agSvc := newAntigravityTestService(&config.Config{
+			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+		})
+		agRec := httptest.NewRecorder()
+		agC, _ := gin.CreateTestContext(agRec)
+		agC.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+		agResp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(blockedUpstream)),
+		}
+		_, err = agSvc.handleGeminiStreamingResponse(agC, agResp, time.Now())
+		require.NoError(t, err)
+		agWire := agRec.Body.String()
+		require.True(t, strings.HasPrefix(agWire, geminiNativeSSEKeepaliveFrame), "antigravity keepaliveInterval=0 must translate standalone comment: %q", agWire)
+		require.False(t, strings.HasSuffix(agWire, geminiNativeSSEKeepaliveFrame), "antigravity must not emit data: {} after promptFeedback.blockReason: %q", agWire)
+	})
+
 	t.Run("empty_json_keepalive_does_not_latch_first_token_ms", func(t *testing.T) {
 		pr, pw := io.Pipe()
 		firstRealSentAt := make(chan time.Time, 1)
@@ -624,33 +758,289 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 		assertAllFourGoogleSDKsParseCleanly(t, wire, "ready", "STOP", 30, 9)
 	})
 
-	t.Run("disconnect_on_eof_and_interval_timeout_preserves_observed_output_tokens", func(t *testing.T) {
+	t.Run("gemini_interval_timeout_after_ctx_cancel_preserves_output_tokens", func(t *testing.T) {
 		svc := newAntigravityTestService(&config.Config{
 			Gateway: config.GatewayConfig{
 				MaxLineSize:               defaultMaxLineSize,
 				StreamDataIntervalTimeout: 1,
 			},
 		})
-		rec := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
-		// First write succeeds, second fails to simulate mid-stream client disconnect.
-		c.Writer = &antigravityFailingWriter{ResponseWriter: c.Writer, failAfter: 1}
+		c, rec := newFlushObservingGinContext()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
 
 		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
 		go func() {
-			defer func() { _ = pw.Close() }()
-			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello observed output tokens\"}]}}]}}\n\n")
-			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"second chunk triggers disconnect\"}]}}]}}\n\n")
+			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello observed output tokens before silent timeout\"}]}}]}}\n\n")
+			// Keep pipe open so handleGeminiStreamingResponse parks in select until intervalCh fires.
 		}()
 
-		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
-		res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+		type outMsg struct {
+			res *antigravityStreamResult
+			err error
+		}
+		done := make(chan outMsg, 1)
+		go func() {
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
+			res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+			done <- outMsg{res: res, err: err}
+		}()
+
+		select {
+		case chunk := <-rec.chunks:
+			require.Contains(t, chunk, "hello observed output tokens")
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first chunk flush")
+		}
+		// Give the stream loop a brief beat to re-enter select before canceling ctx.
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+
+		select {
+		case out := <-done:
+			require.NoError(t, out.err, "ctx-canceled interval timeout must not emit stream_timeout error")
+			require.NotNil(t, out.res)
+			require.True(t, out.res.clientDisconnect)
+			require.Greater(t, out.res.outputTokens, 0)
+			require.NotContains(t, rec.bodyString(), "stream_timeout")
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for interval timeout disconnect return")
+		}
+	})
+
+	t.Run("gemini_eof_after_ctx_cancel_preserves_output_tokens", func(t *testing.T) {
+		svc := newAntigravityTestService(&config.Config{
+			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+		})
+		c, rec := newFlushObservingGinContext()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.Request = c.Request.WithContext(ctx)
+
+		pr, pw := io.Pipe()
+		type outMsg struct {
+			res *antigravityStreamResult
+			err error
+		}
+		done := make(chan outMsg, 1)
+		go func() {
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
+			res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+			done <- outMsg{res: res, err: err}
+		}()
+
+		_, err := io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"observed output before eof after cancel\"}]}}]}}\n\n")
+		require.NoError(t, err)
+		select {
+		case chunk := <-rec.chunks:
+			require.Contains(t, chunk, "observed output before eof")
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first chunk flush")
+		}
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+		_ = pw.Close()
+
+		select {
+		case out := <-done:
+			require.NoError(t, out.err)
+			require.NotNil(t, out.res)
+			require.True(t, out.res.clientDisconnect)
+			require.Greater(t, out.res.outputTokens, 0)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for EOF disconnect return")
+		}
+	})
+
+	t.Run("claude_eof_after_final_events_write_failure_preserves_output_tokens", func(t *testing.T) {
+		svc := newAntigravityTestService(&config.Config{
+			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+		})
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		// Chunk 1 succeeds in a single cw.Write; finalEvents at EOF fails cw.Write.
+		c.Writer = &antigravityFailingWriter{ResponseWriter: c.Writer, failAfter: 1}
+
+		upstream := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"claude observed output before final write fails\"}]}}]}}\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(upstream))}
+		res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
 		require.NoError(t, err)
 		require.NotNil(t, res)
 		require.True(t, res.clientDisconnect)
-		require.Greater(t, res.outputTokens, 0, "observed output tokens must be preserved on disconnect")
+		require.Greater(t, res.outputTokens, 0)
 	})
+
+	t.Run("claude_eof_empty_stream_after_ctx_cancel_skips_failover", func(t *testing.T) {
+		svc := newAntigravityTestService(&config.Config{
+			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+		})
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+
+		pr, pw := io.Pipe()
+		type outMsg struct {
+			res *antigravityStreamResult
+			err error
+		}
+		done := make(chan outMsg, 1)
+		go func() {
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
+			res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+			done <- outMsg{res: res, err: err}
+		}()
+
+		_, err := io.WriteString(pw, ": ping\n\n")
+		require.NoError(t, err)
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+		_ = pw.Close()
+
+		select {
+		case out := <-done:
+			require.NoError(t, out.err, "canceled client must not trigger UpstreamFailoverError on empty EOF")
+			require.NotNil(t, out.res)
+			require.True(t, out.res.clientDisconnect)
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for claude empty EOF return")
+		}
+	})
+
+	t.Run("claude_interval_timeout_after_ctx_cancel_preserves_output_tokens", func(t *testing.T) {
+		svc := newAntigravityTestService(&config.Config{
+			Gateway: config.GatewayConfig{
+				MaxLineSize:               defaultMaxLineSize,
+				StreamDataIntervalTimeout: 1,
+			},
+		})
+		c, rec := newFlushObservingGinContext()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		go func() {
+			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"claude observed output before interval timeout\"}]}}]}}\n\n")
+		}()
+
+		type outMsg struct {
+			res *antigravityStreamResult
+			err error
+		}
+		done := make(chan outMsg, 1)
+		go func() {
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: pr}
+			res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+			done <- outMsg{res: res, err: err}
+		}()
+
+		select {
+		case chunk := <-rec.chunks:
+			require.Contains(t, chunk, "claude observed output")
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for first claude chunk flush")
+		}
+		time.Sleep(30 * time.Millisecond)
+		cancel()
+
+		select {
+		case out := <-done:
+			require.NoError(t, out.err, "ctx-canceled claude interval timeout must not emit stream_timeout error")
+			require.NotNil(t, out.res)
+			require.True(t, out.res.clientDisconnect)
+			require.Greater(t, out.res.outputTokens, 0)
+			require.NotContains(t, rec.bodyString(), "stream_timeout")
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for claude interval timeout disconnect return")
+		}
+	})
+}
+
+func TestGeminiNativeSSEFramer_ZeroAllocHotPath(t *testing.T) {
+	const (
+		dataLine    = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}],\"role\":\"model\"}}]}\n"
+		commentLine = ": keepalive\n"
+		metaLine    = "id: 42\n"
+		blankLine   = "\n"
+	)
+	payloadBytes := []byte(`{"candidates":[{"content":{"parts":[{"text":"hello"}],"role":"model"}}]}`)
+	emptyKeepaliveBytes := []byte("{}")
+
+	framer := geminiNativeSSEFramer{translateCommentToPing: true}
+	// Warm up reusable scratch buffer once (end with inEventBlock == false).
+	_ = framer.FrameDataPassthrough(dataLine)
+	_ = framer.FrameDataTerminated(payloadBytes)
+
+	allocs := testing.AllocsPerRun(100, func() {
+		kind, _, out := framer.Classify(commentLine)
+		if kind != geminiSSELineEmit || !bytes.Equal(out, geminiNativeSSEKeepaliveBytes) {
+			t.Fatal("expected comment translated to keepalive")
+		}
+		kind, _, _ = framer.Classify(blankLine)
+		if kind != geminiSSELineSkip {
+			t.Fatal("expected unpaired blank skip")
+		}
+		kind, _, _ = framer.Classify(metaLine)
+		if kind != geminiSSELineSkip {
+			t.Fatal("expected metadata skip")
+		}
+		kind, _, _ = framer.Classify(dataLine)
+		if kind != geminiSSELineData {
+			t.Fatal("expected data line")
+		}
+		_ = isGeminiEmptyKeepalivePayload(payloadBytes)
+		_ = isGeminiEmptyKeepalivePayload(emptyKeepaliveBytes)
+		_ = bytes.Contains(payloadBytes, geminiMalformedFnCallNeedle)
+		framer.ObserveTerminal(payloadBytes, false)
+		_ = framer.FrameDataTerminated(payloadBytes)
+		kind, _, _ = framer.Classify(blankLine)
+		if kind != geminiSSELineSkip {
+			t.Fatal("expected blank skip after terminated frame")
+		}
+		kind, _, _ = framer.Classify(dataLine)
+		if kind != geminiSSELineData {
+			t.Fatal("expected data line")
+		}
+		_ = framer.FrameDataPassthrough(dataLine)
+		kind, _, out = framer.Classify(blankLine)
+		if kind != geminiSSELineEmit || len(out) != 1 {
+			t.Fatal("expected active event terminator")
+		}
+	})
+	require.Equal(t, float64(0), allocs, "Gemini native SSE framer hot path must perform 0 allocations per frame")
+}
+
+func BenchmarkGeminiNativeSSEFramerHotPath(b *testing.B) {
+	const (
+		dataLine    = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}],\"role\":\"model\"}}]}\n"
+		commentLine = ": keepalive\n"
+		metaLine    = "id: 42\n"
+		blankLine   = "\n"
+	)
+	payloadBytes := []byte(`{"candidates":[{"content":{"parts":[{"text":"hello"}],"role":"model"}}]}`)
+
+	framer := geminiNativeSSEFramer{translateCommentToPing: true}
+	_ = framer.FrameDataTerminated(payloadBytes)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _, _ = framer.Classify(commentLine)
+		_, _, _ = framer.Classify(blankLine)
+		_, _, _ = framer.Classify(metaLine)
+		_, _, _ = framer.Classify(dataLine)
+		_ = isGeminiEmptyKeepalivePayload(payloadBytes)
+		_ = bytes.Contains(payloadBytes, geminiMalformedFnCallNeedle)
+		framer.ObserveTerminal(payloadBytes, false)
+		_ = framer.FrameDataTerminated(payloadBytes)
+		_, _, _ = framer.Classify(blankLine)
+	}
 }
 
 func TestGeminiBridgeStreamKeepalive_OutputPassesAllFourGoogleSDKs(t *testing.T) {
