@@ -31,14 +31,14 @@ func estimateIncompleteStreamOutputTokens(acc *apicompat.BufferedResponseAccumul
 	total := 0
 	for _, item := range acc.BuildOutput() {
 		for _, summary := range item.Summary {
-			total += estimateTokensForText(summary.Text)
+			total += apicompat.EstimateTokensForTextFast(summary.Text)
 		}
 		for _, part := range item.Content {
-			total += estimateTokensForText(part.Text)
-			total += estimateTokensForText(part.Refusal)
+			total += apicompat.EstimateTokensForTextFast(part.Text)
+			total += apicompat.EstimateTokensForTextFast(part.Refusal)
 		}
-		total += estimateTokensForText(item.Name)
-		total += estimateTokensForText(item.Arguments)
+		total += apicompat.EstimateTokensForTextFast(item.Name)
+		total += apicompat.EstimateTokensForTextFast(item.Arguments)
 	}
 	return total
 }

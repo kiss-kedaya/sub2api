@@ -13,7 +13,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -433,11 +432,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	clientDisconnected := false
 	// What the upstream produced, kept in case the client leaves before the terminal
 	// event and the turn has to be billed from an estimate.
-	turnOutput := apicompat.NewBufferedResponseAccumulator()
+	var turnOutput apicompat.ResponsesOutputMeter
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 	readTimeout := s.openAIWSReadTimeout()
 	clientRequestCanceled := func() bool {
-		return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+		return (ctx != nil && ctx.Err() != nil) || (c != nil && c.Request != nil && c.Request.Context().Err() != nil)
 	}
 	markClientDisconnected := func(cause string) {
 		if clientDisconnected {
@@ -669,7 +668,7 @@ readLoop:
 			continue
 		}
 		responseModelObserver.ObserveOpenAI(message, eventType)
-		openaiwsv2.ObserveOutputEvent(turnOutput, eventType, message)
+		turnOutput.ObserveEvent(eventType, message)
 		eventCount++
 		if firstEventType == "" {
 			firstEventType = eventType
@@ -850,35 +849,37 @@ readLoop:
 			}
 		}
 
-		if n := responsesSSEDataOutputBytes(eventType, message); n > 0 {
-			if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
-				lease.MarkBroken()
-				s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS v2", topUpErr)
-				if reqStream {
-					flushStreamWriter(true)
-				} else if c != nil && c.Writer != nil && !c.Writer.Written() {
-					status, errType, errMsg := balanceHoldAbortClientError(topUpErr)
-					writeResponsesError(c, status, errType, errMsg)
+		if streamBalanceGuard != nil {
+			if n := responsesSSEDataOutputBytes(eventType, message); n > 0 {
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
+					lease.MarkBroken()
+					s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS v2", topUpErr)
+					if reqStream {
+						flushStreamWriter(true)
+					} else if c != nil && c.Writer != nil && !c.Writer.Written() {
+						status, errType, errMsg := balanceHoldAbortClientError(topUpErr)
+						writeResponsesError(c, status, errType, errMsg)
+					}
+					nonBillableUpstreamError = false
+					result := resultWithUsage()
+					if reqStream {
+						result.ImageCount = imageCounter.Count()
+						result.ImageOutputSizes = imageCounter.Sizes()
+					}
+					reqMaxOut := requestedMaxOutputTokens
+					if reqMaxOut <= 0 && len(payload) > 0 {
+						reqMaxOut = extractRequestedMaxOutputTokens(payload)
+					}
+					wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
+					applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput.Tokens(), payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
+						mode:          "forward_v2",
+						model:         mappedModel,
+						originalModel: originalModel,
+						responseID:    responseID,
+						outputCap:     wsOutputCap,
+					})
+					return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
 				}
-				nonBillableUpstreamError = false
-				result := resultWithUsage()
-				if reqStream {
-					result.ImageCount = imageCounter.Count()
-					result.ImageOutputSizes = imageCounter.Sizes()
-				}
-				reqMaxOut := requestedMaxOutputTokens
-				if reqMaxOut <= 0 && len(payload) > 0 {
-					reqMaxOut = extractRequestedMaxOutputTokens(payload)
-				}
-				wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
-				applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
-					mode:          "forward_v2",
-					model:         mappedModel,
-					originalModel: originalModel,
-					responseID:    responseID,
-					outputCap:     wsOutputCap,
-				})
-				return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
 			}
 		}
 
@@ -905,7 +906,7 @@ readLoop:
 			reqMaxOut = extractRequestedMaxOutputTokens(payload)
 		}
 		wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
-		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
+		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput.Tokens(), payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
 			mode:          "forward_v2",
 			model:         mappedModel,
 			originalModel: originalModel,

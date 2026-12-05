@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 )
 
@@ -68,23 +66,6 @@ func passthroughStreamEventContributesOutput(eventType string) bool {
 	default:
 		return false
 	}
-}
-
-// observePassthroughStreamOutput feeds one stream frame to the output accumulator
-// that an incomplete stream is estimated from. Frames that carry no output are
-// skipped without being parsed, so the passthrough hot path stays cheap.
-func observePassthroughStreamOutput(acc *apicompat.BufferedResponseAccumulator, eventType string, data []byte) {
-	if acc == nil || !passthroughStreamEventContributesOutput(eventType) {
-		return
-	}
-	var event apicompat.ResponsesStreamEvent
-	if err := json.Unmarshal(data, &event); err != nil {
-		return
-	}
-	if event.Type == "" {
-		event.Type = eventType
-	}
-	acc.ProcessEvent(&event)
 }
 
 // applyIncompletePassthroughStreamUsageWithCap fills an incomplete passthrough

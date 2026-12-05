@@ -817,6 +817,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	var deepSeekPass deepSeekPassthrough
 	rewriteDeepSeek := account != nil && account.Platform == PlatformDeepseek && s.deepSeekResponseCompatEnabled()
 	streamOutputAccumulator := apicompat.NewBufferedResponseAccumulator()
+	var streamOutputMeter apicompat.ResponsesOutputMeter
 	streamDoneItems := newResponsesStreamOutputItems()
 	streamImageOutputs := make([]json.RawMessage, 0, 1)
 	streamSeenImages := make(map[string]struct{})
@@ -835,7 +836,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if incompleteStream {
 			// No terminal frame means no real usage can arrive. Keep a lower-bound
 			// estimate of what the upstream already produced so it is not free.
-			incompleteOutputTokens = estimateIncompleteStreamOutputTokens(streamOutputAccumulator)
+			incompleteOutputTokens = max(streamOutputMeter.Tokens(), estimateIncompleteStreamOutputTokens(streamOutputAccumulator))
 		}
 		return &openaiStreamingResult{
 			usage:                    usage,
@@ -1256,6 +1257,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				streamDoneItems.ObserveFrame(frame)
 			}
+			streamOutputMeter.ObserveEvent(eventType, dataBytes)
 			if responsesStreamEventMayContributeToOutput(eventType) {
 				observeResponsesStreamOutputFrame(streamOutputAccumulator, frame)
 			}
@@ -2695,6 +2697,13 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 			writeOpenAIStreamSilenceError(c, false)
 			usage := s.openAIStreamSilenceUsage(body)
 			return &openaiNonStreamingResult{OpenAIUsage: &usage, usage: &usage, nonBillableUpstreamError: true}, openAIStreamSilenceError(err)
+		}
+		if partialUsage != nil || incompleteOutputTokens > 0 {
+			return &openaiNonStreamingResult{
+				OpenAIUsage:            partialUsage,
+				usage:                  partialUsage,
+				incompleteOutputTokens: incompleteOutputTokens,
+			}, err
 		}
 		return nil, err
 	}

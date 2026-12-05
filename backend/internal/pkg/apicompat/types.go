@@ -69,6 +69,9 @@ type AnthropicContentBlock struct {
 	// so multi-turn Claude clients can round-trip it back on subsequent turns.
 	Signature string `json:"signature,omitempty"`
 
+	// type=redacted_thinking
+	Data string `json:"data,omitempty"`
+
 	// type=image
 	Source *AnthropicImageSource `json:"source,omitempty"`
 
@@ -383,6 +386,9 @@ type AnthropicDelta struct {
 
 	// signature_delta
 	Signature string `json:"signature,omitempty"`
+
+	// compaction_delta
+	Content string `json:"content,omitempty"`
 
 	// message_delta fields
 	StopReason   string  `json:"stop_reason,omitempty"`
@@ -939,6 +945,7 @@ type ResponsesStreamEvent struct {
 	ContentIndex int    `json:"content_index,omitempty"`
 	Delta        string `json:"delta,omitempty"`
 	Text         string `json:"text,omitempty"`
+	Refusal      string `json:"refusal,omitempty"`
 	ItemID       string `json:"item_id,omitempty"`
 
 	// response.function_call_arguments.delta / done

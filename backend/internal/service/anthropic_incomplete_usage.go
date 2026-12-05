@@ -9,11 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -35,51 +35,49 @@ import (
 // estimates tokens by the rule of estimateTokensForText: about four characters
 // per token for mostly ASCII text, one token per character otherwise.
 type anthropicOutputMeter struct {
-	runes int
-	ascii int
+	meter apicompat.TextTokenMeter
 }
 
 func (m *anthropicOutputMeter) add(text string) {
-	for _, r := range text {
-		m.runes++
-		if r <= 0x7f {
-			m.ascii++
-		}
+	if m == nil {
+		return
 	}
+	m.meter.AddString(text)
+}
+
+func (m *anthropicOutputMeter) addJSONRaw(raw []byte) int {
+	if m == nil {
+		return 0
+	}
+	return m.meter.AddJSONStringRaw(raw)
 }
 
 func (m *anthropicOutputMeter) tokens() int {
-	if m.runes == 0 {
+	if m == nil {
 		return 0
 	}
-	if float64(m.ascii)/float64(m.runes) >= 0.8 {
-		return (m.runes + 3) / 4
-	}
-	return m.runes
+	return m.meter.Tokens()
 }
 
 // bpeApproxTokens returns a smooth, cliff-free BPE token approximation (~4 ASCII
 // chars per token, ~1 token per non-ASCII rune) used exclusively for runaway-stream
 // abort detection so mixed ASCII/CJK output near 80% ASCII never hits a 4x jump.
 func (m *anthropicOutputMeter) bpeApproxTokens() int {
-	if m == nil || m.runes <= 0 {
+	if m == nil {
 		return 0
 	}
-	nonASCII := m.runes - m.ascii
-	if nonASCII < 0 {
-		nonASCII = 0
-	}
-	return (m.ascii+3)/4 + nonASCII
+	return m.meter.BPEApproxTokens()
 }
 
 // anthropicStreamProgress is what a stream handler learned about the upstream
 // answer: how much it produced, and whether a message_delta ever reported the
 // cumulative output (message_start only carries a provisional count).
 type anthropicStreamProgress struct {
-	text           anthropicOutputMeter
-	thinking       anthropicOutputMeter
-	tool           anthropicOutputMeter
-	outputReported bool
+	text                   anthropicOutputMeter
+	thinking               anthropicOutputMeter
+	tool                   anthropicOutputMeter
+	redactedThinkingTokens int
+	outputReported         bool
 }
 
 // producedTokens is a lower bound of the output the upstream produced.
@@ -87,59 +85,37 @@ func (p *anthropicStreamProgress) producedTokens() int {
 	if p == nil {
 		return 0
 	}
-	return p.text.tokens() + p.thinking.tokens() + p.tool.tokens()
+	return p.text.tokens() + p.thinking.tokens() + p.tool.tokens() + p.redactedThinkingTokens
 }
 
 func (p *anthropicStreamProgress) bpeApproxTokens() int {
 	if p == nil {
 		return 0
 	}
-	return p.text.bpeApproxTokens() + p.thinking.bpeApproxTokens() + p.tool.bpeApproxTokens()
+	return p.text.bpeApproxTokens() + p.thinking.bpeApproxTokens() + p.tool.bpeApproxTokens() + p.redactedThinkingTokens
 }
 
-// observeData reads one SSE data payload (native, passthrough and Bedrock) and
-// returns the billable output byte count added to the stream meters.
+// observeData reads one SSE data payload (native, passthrough and Bedrock) in a
+// single zero-allocation pass and returns the billable output byte count added.
 func (p *anthropicStreamProgress) observeData(data string) int {
 	if p == nil || data == "" || data == "[DONE]" {
 		return 0
 	}
-	parsed := gjson.Parse(data)
-	switch parsed.Get("type").String() {
-	case "content_block_start":
-		block := parsed.Get("content_block")
-		switch block.Get("type").String() {
-		case "text":
-			text := block.Get("text").String()
-			p.text.add(text)
-			return len(text)
-		case "thinking":
-			thinking := block.Get("thinking").String()
-			p.thinking.add(thinking)
-			return len(thinking)
-		case "tool_use", "server_tool_use":
-			name := block.Get("name").String()
-			p.tool.add(name)
-			return len(name)
-		}
-	case "content_block_delta":
-		delta := parsed.Get("delta")
-		switch delta.Get("type").String() {
-		case "text_delta":
-			text := delta.Get("text").String()
-			p.text.add(text)
-			return len(text)
-		case "thinking_delta":
-			thinking := delta.Get("thinking").String()
-			p.thinking.add(thinking)
-			return len(thinking)
-		case "input_json_delta":
-			partial := delta.Get("partial_json").String()
-			p.tool.add(partial)
-			return len(partial)
-		}
-	case "message_delta":
-		if v := parsed.Get("usage.output_tokens"); v.Type == gjson.Number {
-			p.outputReported = true
+	obs := apicompat.ObserveAnthropicSSEPayload(unsafe.Slice(unsafe.StringData(data), len(data)))
+	if obs.SawFinalOutput {
+		p.outputReported = true
+	}
+	switch obs.Kind {
+	case apicompat.AnthropicOutputText:
+		return p.text.meter.AddAnthropicObservation(obs)
+	case apicompat.AnthropicOutputThinking:
+		return p.thinking.meter.AddAnthropicObservation(obs)
+	case apicompat.AnthropicOutputTool:
+		return p.tool.meter.AddAnthropicObservation(obs)
+	case apicompat.AnthropicOutputEncrypted:
+		if toks := obs.EncryptedTokens(); toks > 0 {
+			p.redactedThinkingTokens += toks
+			return toks * 4
 		}
 	}
 	return 0
@@ -158,8 +134,16 @@ func (p *anthropicStreamProgress) observeEvent(event *apicompat.AnthropicStreamE
 				p.text.add(block.Text)
 			case "thinking":
 				p.thinking.add(block.Thinking)
-			case "tool_use", "server_tool_use":
+			case "tool_use", "server_tool_use", "mcp_tool_use":
 				p.tool.add(block.Name)
+			case "compaction":
+				if len(block.Content) >= 2 && block.Content[0] == '"' {
+					p.text.addJSONRaw(block.Content)
+				}
+			case "redacted_thinking":
+				if block.Data != "" {
+					p.redactedThinkingTokens += apicompat.EstimateEncryptedBlobTokens(len(block.Data))
+				}
 			}
 		}
 	case "content_block_delta":
@@ -171,10 +155,12 @@ func (p *anthropicStreamProgress) observeEvent(event *apicompat.AnthropicStreamE
 				p.thinking.add(delta.Thinking)
 			case "input_json_delta":
 				p.tool.add(delta.PartialJSON)
+			case "compaction_delta":
+				p.text.add(delta.Content)
 			}
 		}
 	case "message_delta":
-		if event.Usage != nil && event.Usage.HasOutputTokens() {
+		if event.Usage != nil && event.Usage.HasOutputTokens() && event.Usage.OutputTokens > 0 {
 			p.outputReported = true
 		}
 	}

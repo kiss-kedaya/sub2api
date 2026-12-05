@@ -13,7 +13,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
-	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -1045,7 +1044,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		replayCollector := &openAIWSToolCallReplayCollector{}
 		// What the upstream produced for this turn, kept in case the client leaves before
 		// the terminal event and the turn has to be billed from an estimate.
-		turnOutput := apicompat.NewBufferedResponseAccumulator()
+		var turnOutput apicompat.ResponsesOutputMeter
 		guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 		firstEventType := ""
 		lastEventType := ""
@@ -1102,7 +1101,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// the rest of the upstream stream and the caller has already taken the connection out of
 		// the pool; what is left is to bill what the upstream had produced from an estimate.
 		abandonTurn := func(atEvent string) (*OpenAIForwardResult, error) {
-			if atEvent == "error" && !turnOutput.HasContent() {
+			if atEvent == "error" && !turnOutput.HasOutput() {
 				// The upstream rejected the request and produced nothing. That is not billable
 				// whether or not the client was still there to see it, and the client leaving
 				// is not a fault of the account.
@@ -1114,10 +1113,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			result := buildTurnResult("")
 			result.ClientDisconnect = true
-			if atEvent != "error" || turnOutput.HasContent() {
+			if atEvent != "error" || turnOutput.HasOutput() {
 				result.NonBillableUpstreamError = false
 			}
-			applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, payload, incompleteOpenAIWSTurn{
+			applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput.Tokens(), payload, incompleteOpenAIWSTurn{
 				mode:       "ctx_pool",
 				model:      mappedModel,
 				responseID: responseID,
@@ -1128,6 +1127,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
 			if readErr != nil {
 				lease.MarkBroken()
+				if (ctx != nil && ctx.Err() != nil) || (c != nil && c.Request != nil && c.Request.Context().Err() != nil) {
+					return abandonTurn(lastEventType)
+				}
 				return nil, wrapOpenAIWSIngressTurnError(
 					"read_upstream",
 					fmt.Errorf("read upstream websocket event: %w", readErr),
@@ -1140,7 +1142,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
-			openaiwsv2.ObserveOutputEvent(turnOutput, eventType, upstreamMessage)
+			turnOutput.ObserveEvent(eventType, upstreamMessage)
 			if responseID == "" && eventResponseID != "" {
 				responseID = eventResponseID
 			}
@@ -1354,18 +1356,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 				}
 			}
-			if n := responsesSSEDataOutputBytes(eventType, upstreamMessage); n > 0 {
-				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
-					lease.MarkBroken()
-					s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS ingress", topUpErr)
-					nonBillableUpstreamError = false
-					result := buildTurnResult("")
-					applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, payload, incompleteOpenAIWSTurn{
-						mode:       "ctx_pool",
-						model:      mappedModel,
-						responseID: responseID,
-					})
-					return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
+			if streamBalanceGuard != nil {
+				if n := responsesSSEDataOutputBytes(eventType, upstreamMessage); n > 0 {
+					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
+						lease.MarkBroken()
+						s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS ingress", topUpErr)
+						nonBillableUpstreamError = false
+						result := buildTurnResult("")
+						applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput.Tokens(), payload, incompleteOpenAIWSTurn{
+							mode:       "ctx_pool",
+							model:      mappedModel,
+							responseID: responseID,
+						})
+						return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
+					}
 				}
 			}
 			if isTerminalEvent {

@@ -1605,7 +1605,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 				if clientErr := clientCtx.Err(); clientErr != nil {
 					// Headers arrived and the body read was cut by the client leaving.
-					return clientGone(nil, clientErr)
+					var partialUsage *OpenAIUsage
+					partialOutputTokens := 0
+					if nonStreamResult != nil {
+						partialUsage = nonStreamResult.usage
+						partialOutputTokens = nonStreamResult.incompleteOutputTokens
+					}
+					return newClientGoneOpenAIForwardResultWithPartial(
+						c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, reqStream, startTime, partialUsage, partialOutputTokens,
+					), clientErr
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {
 					if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(

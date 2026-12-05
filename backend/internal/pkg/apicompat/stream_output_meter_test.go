@@ -1,0 +1,369 @@
+//go:build unit
+
+package apicompat
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func refEstimateTokensForText(s string) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	runes := []rune(s)
+	ascii := 0
+	for _, r := range runes {
+		if r <= 0x7f {
+			ascii++
+		}
+	}
+	if float64(ascii)/float64(len(runes)) >= 0.8 {
+		return (len(runes) + 3) / 4
+	}
+	return len(runes)
+}
+
+func TestTextAndTrimmedMeters_ExactParityAcrossBoundariesAndEscapes(t *testing.T) {
+	t.Parallel()
+
+	samples := []string{
+		"",
+		"   \t\r\n  ",
+		"\u00a0\u3000\u2003",
+		"a",
+		"1234567",
+		"12345678",
+		"123456789",
+		"1234567890123456",
+		"  hello world! this is a longer ASCII sentence crossing multiple 8-byte SWAR chunks.  \n",
+		"从前有一只可爱的可达鸭，在写高性能零分配流式计费代码。",
+		"  \u3000混合 Mixed ASCII and 中文字符 80% boundary test 1234567890!\u3000 ",
+		"éπЖ😀🚀\u00e0\u0800\u1000\uD7FF\uE000\uFFFD",
+		string([]byte{0xff, 'a', 'b', 0x80, 'c', 0xe4, 0xb8}), // invalid UTF-8 sequences
+		strings.Repeat("The quick brown fox jumps over the lazy dog. ", 64),
+	}
+
+	for _, s := range samples {
+		require.Equal(t, refEstimateTokensForText(s), EstimateTokensForTextFast(s), "EstimateTokensForTextFast(%q)", s)
+
+		// Chunked TrimmedTextTokenMeter across odd splits (1, 3, 7 bytes) must match whole string.
+		var trimmed TrimmedTextTokenMeter
+		for i := 0; i < len(s); {
+			step := (i % 7) + 1
+			if i+step > len(s) {
+				step = len(s) - i
+			}
+			// Keep valid UTF-8 chunk boundaries when splitting strings.
+			if s[i] < 0x80 {
+				trimmed.AddString(s[i : i+1])
+				i++
+				continue
+			}
+			trimmed.AddString(s[i:])
+			break
+		}
+		require.Equal(t, refEstimateTokensForText(s), trimmed.Tokens(), "TrimmedTextTokenMeter chunked(%q)", s)
+
+		// JSON string encoding roundtrip through AddJSONStringRaw (TextTokenMeter & TrimmedTextTokenMeter).
+		if strings.ToValidUTF8(s, "") == s {
+			encoded, err := json.Marshal(s)
+			require.NoError(t, err)
+
+			var tm TrimmedTextTokenMeter
+			decLen := tm.AddJSONStringRaw(encoded)
+			require.Equal(t, len(s), decLen, "TrimmedTextTokenMeter.AddJSONStringRaw len(%q)", s)
+			require.Equal(t, refEstimateTokensForText(s), tm.Tokens(), "TrimmedTextTokenMeter.AddJSONStringRaw tokens(%q)", s)
+			require.Equal(t, len(s), JSONStringDecodedLen(encoded), "JSONStringDecodedLen(%q)", s)
+
+			var um TextTokenMeter
+			umLen := um.AddJSONStringRaw(encoded)
+			require.Equal(t, len(s), umLen)
+			var refUM TextTokenMeter
+			refUM.AddString(s)
+			require.Equal(t, refUM.Tokens(), um.Tokens())
+		}
+	}
+}
+
+func TestJSONStringMeters_UnicodeEscapesAndSurrogates(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		raw      string
+		wantText string
+	}{
+		{"plain escapes", `"line1\n\"quoted\"\\slash\/tab\t\b\f\r"`, "line1\n\"quoted\"\\slash/tab\t\b\f\r"},
+		{"ascii unicode escape", `"\u0048\u0065\u006c\u006c\u006f"`, "Hello"},
+		{"cjk unicode escape", `"\u4e2d\u6587\u6d4b\u8bd5"`, "中文测试"},
+		{"surrogate pair emoji", `"hi \uD83D\uDE00!"`, "hi 😀!"},
+		{"unpaired high surrogate", `"a\uD800b"`, "a\uFFFDb"},
+		{"unpaired low surrogate", `"a\uDC00b"`, "a\uFFFDb"},
+		{"unicode space edges", `"\u0020\u3000hello\u3000\n"`, " \u3000hello\u3000\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(tc.raw)
+			require.Equal(t, len(tc.wantText), JSONStringDecodedLen(raw))
+
+			var um TextTokenMeter
+			require.Equal(t, len(tc.wantText), um.AddJSONStringRaw(raw))
+			var refUM TextTokenMeter
+			refUM.AddString(tc.wantText)
+			require.Equal(t, refUM.Tokens(), um.Tokens())
+
+			var tm TrimmedTextTokenMeter
+			require.Equal(t, len(tc.wantText), tm.AddJSONStringRaw(raw))
+			require.Equal(t, refEstimateTokensForText(tc.wantText), tm.Tokens())
+		})
+	}
+}
+
+func TestResponsesOutputMeter_AllEventTypesAndNoDoubleCounting(t *testing.T) {
+	t.Parallel()
+
+	t.Run("chat completions passthrough deltas are metered", func(t *testing.T) {
+		var m ResponsesOutputMeter
+		m.ObserveEvent("", []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"reasoning_content":"step by step plan","reasoning":"duplicate ignored"}}]}`))
+		m.ObserveEvent("", []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"Hello from passthrough!"}}]}`))
+		m.ObserveEvent("", []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"refusal":"minor caveat"}}]}`))
+		m.ObserveEvent("", []byte(`{"id":"chatcmpl-1","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"id\":1}"}}]}}]}`))
+		want := EstimateTokensForTextFast("step by step plan") +
+			EstimateTokensForTextFast("Hello from passthrough!") +
+			EstimateTokensForTextFast("minor caveat") +
+			EstimateTokensForTextFast(`lookup{"id":1}`)
+		require.Equal(t, want, m.Tokens())
+	})
+
+	t.Run("reasoning encrypted_content metered without double counting summary", func(t *testing.T) {
+		enc := strings.Repeat("A", 1600) // 1600 / 16 = 100 tokens
+		var m ResponsesOutputMeter
+		m.ObserveEvent("response.output_item.added", []byte(`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`))
+		m.ObserveEvent("response.reasoning_summary_text.delta", []byte(`{"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"short summary"}`))
+		m.ObserveEvent("response.reasoning_summary_text.done", []byte(`{"type":"response.reasoning_summary_text.done","output_index":0,"text":"short summary"}`))
+		m.ObserveEvent("response.reasoning_summary_part.done", []byte(`{"type":"response.reasoning_summary_part.done","output_index":0,"part":{"type":"summary_text","text":"short summary"}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"short summary"}],"encrypted_content":"`+enc+`"}}`))
+		// max(visible summary=4, encrypted=100) == 100, NOT 104 or 116!
+		require.Equal(t, EstimateEncryptedBlobTokens(len(enc)), m.Tokens())
+	})
+
+	t.Run("text delta + leaf done + part done + item done never double counts", func(t *testing.T) {
+		text := "This complete assistant message must only be counted once even after every done event."
+		var m ResponsesOutputMeter
+		m.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","output_index":0,"delta":"This complete assistant message "}`))
+		m.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","output_index":0,"delta":"must only be counted once even after every done event."}`))
+		m.ObserveEvent("response.output_text.done", []byte(`{"type":"response.output_text.done","output_index":0,"text":"`+text+`"}`))
+		m.ObserveEvent("response.content_part.done", []byte(`{"type":"response.content_part.done","output_index":0,"part":{"type":"output_text","text":"`+text+`"}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"`+text+`"}]}}`))
+		require.Equal(t, EstimateTokensForTextFast(text), m.Tokens())
+	})
+
+	t.Run("done-only message, compaction, code interpreter, shell, apply_patch, web_search, mcp_call", func(t *testing.T) {
+		var m ResponsesOutputMeter
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"done only text"}]}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":1,"item":{"type":"compaction","encrypted_content":"`+strings.Repeat("B", 320)+`"}}`))
+		m.ObserveEvent("response.code_interpreter_call_code.delta", []byte(`{"type":"response.code_interpreter_call_code.delta","output_index":2,"delta":"print(1+1)"}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":3,"item":{"type":"mcp_call","name":"fetch_doc","arguments":"{\"url\":\"https://example.com\"}"}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":4,"item":{"type":"local_shell_call","action":{"command":["bash","-lc","ls -la"]}}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":5,"item":{"type":"apply_patch_call","operation":{"path":"main.go","diff":"+return nil"}}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":6,"item":{"type":"web_search_call","action":{"query":"golang swar ascii"}}}`))
+		// image_generation_call must be ignored
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":7,"item":{"type":"image_generation_call","result":"`+strings.Repeat("Z", 10000)+`"}}`))
+
+		require.Greater(t, m.Tokens(), 30)
+		// Image result (10000 bytes) must not inflate text tokens.
+		require.Less(t, m.Tokens(), 200)
+	})
+
+	t.Run("unindexed tool deltas without output_item.added and >8 overflow tools", func(t *testing.T) {
+		var m ResponsesOutputMeter
+		for idx := 0; idx < 11; idx++ {
+			b, err := json.Marshal(map[string]any{
+				"type":         "response.function_call_arguments.delta",
+				"output_index": idx,
+				"delta":        `{"k":"value1234"}`,
+			})
+			require.NoError(t, err)
+			m.ObserveEvent("response.function_call_arguments.delta", b)
+		}
+		require.Equal(t, 11*EstimateTokensForTextFast(`{"k":"value1234"}`), m.Tokens())
+
+		m.Reset()
+		require.Zero(t, m.Tokens())
+	})
+
+	t.Run("escaped JSON keys fall back cleanly to gjson", func(t *testing.T) {
+		var m ResponsesOutputMeter
+		m.ObserveEvent("", []byte(`{"\u0074ype":"response.output_text.delta","\u0064elta":"escaped key text"}`))
+		require.Equal(t, EstimateTokensForTextFast("escaped key text"), m.Tokens())
+	})
+}
+
+func TestObserveAnthropicSSEPayload_EdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// signature_delta must stay 0
+	sig := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abcdef1234567890"}}`))
+	require.Equal(t, AnthropicOutputNone, sig.Kind)
+
+	// redacted_thinking
+	red := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"` + strings.Repeat("X", 640) + `"}}`))
+	require.Equal(t, AnthropicOutputEncrypted, red.Kind)
+	require.Equal(t, 40, red.EncryptedTokens())
+
+	// compaction + compaction_delta + mcp_tool_use
+	comp := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":"summary text"}}`))
+	require.Equal(t, AnthropicOutputText, comp.Kind)
+	compDelta := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"more summary"}}`))
+	require.Equal(t, AnthropicOutputText, compDelta.Kind)
+	mcp := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_start","index":1,"content_block":{"type":"mcp_tool_use","name":"search_docs"}}`))
+	require.Equal(t, AnthropicOutputTool, mcp.Kind)
+
+	// message_delta output_tokens=0 must NOT count as final output
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":0}}`)))
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":null}}`)))
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"12"}}`)))
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":12}}`)))
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":12.0}}`)))
+	// Escaped key fallback
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"\u0074ype":"message_delta","usage":{"output_tokens":7}}`)))
+}
+
+func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Responses fast path rejects decoys and preserves exact semantics", func(t *testing.T) {
+		// 1. Nested decoy object before real delta
+		var m1 ResponsesOutputMeter
+		m1.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","meta":{"x":1,"delta":"FAKE_SHOULD_NOT_COUNT"},"delta":"REAL_TEXT"}`))
+		require.Equal(t, EstimateTokensForTextFast("REAL_TEXT"), m1.Tokens())
+
+		// 2. Mismatched JSON type overrides SSE eventType (must NOT count delta for response.completed)
+		var m2 ResponsesOutputMeter
+		m2.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.completed","delta":"IGNORE_ME"}`))
+		require.Zero(t, m2.Tokens())
+
+		// 3. Duplicate "type" key after delta overrides earlier type in cursor scan
+		var m3 ResponsesOutputMeter
+		m3.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"IGNORE_ME","type":"response.completed"}`))
+		require.Zero(t, m3.Tokens())
+
+		// 4. Value ending with comma before real delta
+		var m4 ResponsesOutputMeter
+		m4.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","item_id":"foo,","delta":"AFTER_COMMA"}`))
+		require.Equal(t, EstimateTokensForTextFast("AFTER_COMMA"), m4.Tokens())
+
+		// 5. Escaped quotes & unicode inside value still stay exact
+		var m5 ResponsesOutputMeter
+		m5.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"say \"hi\" \u4e2d\u6587\n"}`))
+		require.Equal(t, EstimateTokensForTextFast("say \"hi\" 中文\n"), m5.Tokens())
+	})
+
+	t.Run("Chat Completions fast path rejects nested decoys and handles multi-choice", func(t *testing.T) {
+		// 1. Decoy nested delta with no real choice delta -> 0
+		var m1 ChatCompletionsOutputMeter
+		n1 := m1.ObservePayloadBytes([]byte(`{"id":"c1","choices":[{"index":0,"meta":{"a":1,"delta":{"content":"FAKE_CONTENT"}}}]}`))
+		require.Zero(t, n1)
+		require.Zero(t, m1.Tokens())
+
+		// 2. Decoy nested delta + real delta -> only real delta counted
+		var m2 ChatCompletionsOutputMeter
+		n2 := m2.ObservePayloadBytes([]byte(`{"id":"c1","choices":[{"index":0,"meta":{"a":1,"delta":{"content":"FAKE"}},"delta":{"content":"REAL_CONTENT"}}]}`))
+		require.Equal(t, len("REAL_CONTENT"), n2)
+		require.Equal(t, EstimateTokensForTextFast("REAL_CONTENT"), m2.Tokens())
+
+		// 3. Multi-choice -> both choices counted
+		var m3 ChatCompletionsOutputMeter
+		n3 := m3.ObservePayloadBytes([]byte(`{"id":"c1","choices":[{"index":0,"delta":{"content":"AAAA"}},{"index":1,"delta":{"content":"BBBB"}}]}`))
+		require.Equal(t, 8, n3)
+		require.Equal(t, EstimateTokensForTextFast("AAAABBBB"), m3.Tokens())
+
+		// 4. Extra fields inside delta (role + content + reasoning_content)
+		var m4 ChatCompletionsOutputMeter
+		m4.ObservePayloadBytes([]byte(`{"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","content":"hello world","reasoning_content":"deep thought"}}]}`))
+		require.Equal(t, EstimateTokensForTextFast("hello world")+EstimateTokensForTextFast("deep thought"), m4.Tokens())
+
+		// 5. String containing escaped "choices":[{ before real choices
+		var m5 ChatCompletionsOutputMeter
+		m5.ObservePayloadBytes([]byte(`{"id":"x\"choices\":[{\"index\":0","choices":[{"index":0,"delta":{"content":"REAL_AFTER_ESC"}}]}`))
+		require.Equal(t, EstimateTokensForTextFast("REAL_AFTER_ESC"), m5.Tokens())
+	})
+
+	t.Run("Gemini fast path respects unwrapResponse, rejects decoys, and handles multi-part", func(t *testing.T) {
+		// 1. unwrapResponse=false MUST ignore {"response":{"candidates":[...]}}
+		var um1 TextTokenMeter
+		enc1 := 0
+		b1 := ObserveGeminiChunk(&um1, &enc1, []byte(`{"response":{"candidates":[{"content":{"parts":[{"text":"SHOULD_IGNORE"}]}}]}}`), false, "dummy")
+		require.Zero(t, b1)
+		require.Zero(t, um1.Tokens())
+
+		// 2. unwrapResponse=true unwraps {"response":{"candidates":[...]}}
+		var um2 TextTokenMeter
+		enc2 := 0
+		b2 := ObserveGeminiChunk(&um2, &enc2, []byte(`{"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"UNWRAPPED_OK"}]}}]}}`), true, "dummy")
+		require.Equal(t, len("UNWRAPPED_OK"), b2)
+		require.Equal(t, EstimateTokensForTextFast("UNWRAPPED_OK"), um2.Tokens())
+
+		// 3. Non-candidate nested decoy object MUST be ignored
+		var um3 TextTokenMeter
+		enc3 := 0
+		b3 := ObserveGeminiChunk(&um3, &enc3, []byte(`{"groundingMetadata":{"candidates":[{"content":{"parts":[{"text":"DECOY"}]}}]}}`), true, "dummy")
+		require.Zero(t, b3)
+		require.Zero(t, um3.Tokens())
+
+		// 4. Multi-part (text + functionCall + thought boolean flag)
+		var um4 TextTokenMeter
+		enc4 := 0
+		b4 := ObserveGeminiChunk(&um4, &enc4, []byte(`{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"functionCall":{"name":"get_weather","args":{"city":"Tokyo"}}}]}}]}`), false, "dummy")
+		require.Greater(t, b4, 20)
+		require.Greater(t, um4.Tokens(), 5)
+
+		// 5. ThoughtSignature-only part (non-dummy vs dummy)
+		var um5 TextTokenMeter
+		enc5 := 0
+		sig := strings.Repeat("S", 320)
+		b5 := ObserveGeminiChunk(&um5, &enc5, []byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"`+sig+`"}]}}]}`), false, "dummy_sig")
+		require.Greater(t, b5, 0)
+		require.Equal(t, 20, enc5)
+
+		var um6 TextTokenMeter
+		enc6 := 0
+		b6 := ObserveGeminiChunk(&um6, &enc6, []byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"dummy_sig"}]}}]}`), false, "dummy_sig")
+		require.Zero(t, b6)
+		require.Zero(t, enc6)
+
+		// 6. GeminiChunkHasFinishReason with escaped key & empty/whitespace finishReason
+		require.False(t, GeminiChunkHasFinishReason([]byte(`{"candidates":[{"finishReason":"   "}]}`), false))
+		require.True(t, GeminiChunkHasFinishReason([]byte(`{"candidates":[{"\u0066inishReason":"STOP"}]}`), false))
+		require.False(t, GeminiChunkHasFinishReason([]byte(`{"response":{"candidates":[{"finishReason":"STOP"}]}}`), false))
+		require.True(t, GeminiChunkHasFinishReason([]byte(`{"response":{"candidates":[{"finishReason":"STOP"}]}}`), true))
+	})
+
+	t.Run("Anthropic fast path handles trailing fields, decoys, and reordered keys", func(t *testing.T) {
+		// 1. Canonical fast path
+		obs1 := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fast path"}}`))
+		require.Equal(t, AnthropicOutputText, obs1.Kind)
+		require.Equal(t, `"fast path"`, string(obs1.RawJSONString))
+
+		// 2. Trailing extra field falls back cleanly to cursor
+		obs2 := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"with extra"},"extra":1}`))
+		require.Equal(t, AnthropicOutputText, obs2.Kind)
+		require.Equal(t, `"with extra"`, string(obs2.RawJSONString))
+
+		// 3. Nested decoy delta in prefix falls back cleanly to cursor
+		obs3 := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_delta","meta":{"x":1,"delta":{"type":"text_delta","text":"FAKE"}},"delta":{"type":"text_delta","text":"REAL"}}`))
+		require.Equal(t, AnthropicOutputText, obs3.Kind)
+		require.Equal(t, `"REAL"`, string(obs3.RawJSONString))
+
+		// 4. Reordered keys (delta before type)
+		obs4 := ObserveAnthropicSSEPayload([]byte(`{"delta":{"text":"reordered","type":"text_delta"},"index":0,"type":"content_block_delta"}`))
+		require.Equal(t, AnthropicOutputText, obs4.Kind)
+		require.Equal(t, `"reordered"`, string(obs4.RawJSONString))
+	})
+}

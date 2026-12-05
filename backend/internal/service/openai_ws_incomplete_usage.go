@@ -3,7 +3,6 @@ package service
 import (
 	"strings"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"go.uber.org/zap"
 )
@@ -35,17 +34,17 @@ type incompleteOpenAIWSTurn struct {
 func applyIncompleteOpenAIWSTurnUsage(
 	account *Account,
 	usage *OpenAIUsage,
-	output *apicompat.BufferedResponseAccumulator,
+	outputTokensEstimate int,
 	requestBody []byte,
 	turn incompleteOpenAIWSTurn,
 ) {
-	applyIncompleteOpenAIWSTurnUsageWithEstimate(account, usage, output, requestBody, 0, false, turn)
+	applyIncompleteOpenAIWSTurnUsageWithEstimate(account, usage, outputTokensEstimate, requestBody, 0, false, turn)
 }
 
 func applyIncompleteOpenAIWSTurnUsageWithEstimate(
 	account *Account,
 	usage *OpenAIUsage,
-	output *apicompat.BufferedResponseAccumulator,
+	outputTokensEstimate int,
 	requestBody []byte,
 	precomputedInputTokens int,
 	hasPrecomputed bool,
@@ -62,7 +61,7 @@ func applyIncompleteOpenAIWSTurnUsageWithEstimate(
 		)
 	}
 	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCap(
-		usage, estimateIncompleteStreamOutputTokens(output), requestBody, precomputedInputTokens, hasPrecomputed, outputCap, false,
+		usage, outputTokensEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, false,
 	)
 	if outputTokens == 0 && inputTokens == 0 {
 		return

@@ -5,10 +5,12 @@ package openai_ws_v2
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 )
@@ -143,9 +145,7 @@ func TestRelay_ClientLeavesMidTurnClosesUpstreamAndReportsAbandonedTurn(t *testi
 	require.Equal(t, "gpt-5.4", turn.RequestModel)
 	require.Empty(t, turn.TerminalEventType)
 	require.Equal(t, Usage{}, turn.Usage, "nothing the upstream reported is invented")
-	require.NotNil(t, turn.Output)
-	require.True(t, turn.Output.HasContent())
-	require.Equal(t, "partial answer", turn.Output.BuildOutput()[0].Content[0].Text)
+	require.Equal(t, apicompat.EstimateTokensForTextFast("partial answer"), turn.OutputTokens)
 	require.NotNil(t, turn.FirstTokenMs)
 	require.Equal(t, int64(2), run.result.UpstreamToClientFrames)
 }
@@ -212,8 +212,7 @@ func TestRelay_ClientLeavesDuringLaterTurnKeepsEarlierTurnSettled(t *testing.T) 
 	require.True(t, turns[1].Abandoned)
 	require.Equal(t, "resp_second", turns[1].RequestID)
 	require.Equal(t, Usage{}, turns[1].Usage)
-	require.NotNil(t, turns[1].Output)
-	require.Equal(t, "second turn text", turns[1].Output.BuildOutput()[0].Content[0].Text,
+	require.Equal(t, apicompat.EstimateTokensForTextFast("second turn text"), turns[1].OutputTokens,
 		"the abandoned turn carries its own content, not the finished turn's")
 }
 
@@ -262,4 +261,29 @@ func TestRelay_ClientWriteTimeoutIsNotTheClientLeaving(t *testing.T) {
 	require.NotNil(t, run.exit)
 	require.Equal(t, "write_client", run.exit.Stage)
 	require.Empty(t, recorder.snapshot())
+}
+
+// A client leaving after hidden reasoning (encrypted_content) arrived must still
+// report non-zero estimated OutputTokens on the abandoned turn.
+func TestRelay_ClientLeavesAfterEncryptedReasoningReportsOutputTokens(t *testing.T) {
+	t.Parallel()
+
+	client := newPassthroughTestFrameConn(nil, false)
+	upstream := newCloseNotifyFrameConn()
+	recorder := &turnRecorder{}
+	done := startGoneRelay(t, client, upstream, recorder)
+
+	enc := strings.Repeat("E", 1600) // 100 conservative tokens
+	upstream.push(goneCreated)
+	upstream.push(`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`)
+	upstream.push(`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"` + enc + `"}}`)
+	awaitWrites(t, client, 3)
+	require.NoError(t, client.Close())
+
+	run := awaitRelay(t, done, 2*time.Second)
+	require.Nil(t, run.exit)
+	turns := recorder.snapshot()
+	require.Len(t, turns, 1)
+	require.True(t, turns[0].Abandoned)
+	require.Equal(t, 100, turns[0].OutputTokens)
 }
