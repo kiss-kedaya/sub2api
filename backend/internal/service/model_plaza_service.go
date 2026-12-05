@@ -288,11 +288,19 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	for _, gid := range order {
 		pg := byGroup[gid]
 		s.appendAccountListedModels(ctx, pg, groupEnt[gid])
+		g := groupEnt[gid]
+		if len(pg.Models) == 0 {
+			if g == nil || g.Platform != PlatformDeepseek {
+				continue
+			}
+			if _, isClosed := lookupClosedAccountModels(gid, PlatformDeepseek); !isClosed {
+				continue
+			}
+		}
+		appendDeepSeekToolPlazaModels(pg, g)
 		if len(pg.Models) == 0 {
 			continue
 		}
-		g := groupEnt[gid]
-		appendDeepSeekToolPlazaModels(pg, g)
 		sort.SliceStable(pg.Models, func(i, j int) bool {
 			if pg.Models[i].Name != pg.Models[j].Name {
 				return pg.Models[i].Name < pg.Models[j].Name

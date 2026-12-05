@@ -277,9 +277,14 @@ func modelsFromSchedulableAccountsWithState(accounts []Account, platform string)
 			return nil, false
 		}
 		mapping := acc.GetModelMapping()
-		if len(mapping) == 0 || (acc.Platform == PlatformGrok && !grokAccountHasExplicitModelMapping(acc)) {
+		if len(mapping) == 0 {
 			hasUnmappedAccount = true
 			continue
+		}
+		if acc.Platform == PlatformGrok && !grokAccountHasExplicitModelMapping(acc) {
+			// Keep the group catalog open for Grok passthrough while still
+			// exposing xAI's default model keys in GetAvailableModels.
+			hasUnmappedAccount = true
 		}
 		for model := range mapping {
 			// DeepSeek standalone tools are POST /v1/tools/* endpoints with no

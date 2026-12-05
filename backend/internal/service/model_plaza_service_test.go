@@ -1268,12 +1268,14 @@ func TestModelsFromSchedulableAccountsWithState_ClosedVsOpen(t *testing.T) {
 	require.Equal(t, []string{"MiniMax-M3"}, models)
 
 	// Grok account without explicit model_mapping uses xAI default map for GetModelMapping()
-	// but passes through any grok-* model at runtime, so it must stay open (closed=false).
+	// and passes through any grok-* model at runtime, so it must stay open (closed=false)
+	// while still retaining the xAI default model keys.
 	grokUnmapped := []Account{
 		{ID: 4, Platform: PlatformGrok, Type: AccountTypeAPIKey, Credentials: map[string]any{}},
 	}
-	_, closed = modelsFromSchedulableAccountsWithState(grokUnmapped, PlatformGrok)
+	models, closed = modelsFromSchedulableAccountsWithState(grokUnmapped, PlatformGrok)
 	require.False(t, closed, "unmapped Grok account must not close Model Plaza catalog")
+	require.NotEmpty(t, models, "unmapped Grok account must retain default xAI model keys")
 
 	// DeepSeek account with explicit mapping containing only filtered tool aliases remains closed (empty closed set).
 	dsToolsOnly := []Account{
