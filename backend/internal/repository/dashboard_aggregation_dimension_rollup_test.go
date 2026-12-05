@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,5 +58,211 @@ func TestUpsertDimensionAggregatesPreGroupsBaseMaterializedCTE(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	require.NoError(t, repo.upsertDimensionAggregates(context.Background(), start, end))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUpsertDimensionAggregatesHierarchicalRollupAndNoOpUpdateSkip(t *testing.T) {
+	// Hierarchical CTEs shrink scans of `base` from 15 down to 3 (by_user_group, by_user_model, by_user_endpoint),
+	// eliminating 5 redundant GROUP BYs and shrinking 6 more onto tiny intermediate tables.
+	for _, cte := range []string{
+		"by_user_group AS MATERIALIZED (",
+		"by_user_model AS MATERIALIZED (",
+		"by_model AS MATERIALIZED (",
+		"by_user_endpoint AS MATERIALIZED (",
+		"by_endpoint AS MATERIALIZED (",
+	} {
+		require.Contains(t, dashboardDimensionUpsertSQL, cte)
+	}
+	require.Equal(t, 3, strings.Count(dashboardDimensionUpsertSQL, "FROM base GROUP BY"),
+		"base materialized CTE should only be scanned 3 times (user_group, user_model, user_endpoint)")
+
+	// Pre-insert LEFT JOIN skips unchanged rows before INSERT so PostgreSQL avoids row locks,
+	// WAL churn, and dead tuples on minute ticks and hourly self-heal passes.
+	require.Contains(t, dashboardDimensionUpsertSQL, "LEFT JOIN usage_dashboard_hourly_dimensions cur")
+	require.Contains(t, dashboardDimensionUpsertSQL, "WHERE cur.bucket_start IS NULL")
+	require.Contains(t, dashboardDimensionUpsertSQL, "d.total_cost::numeric(20, 10), d.actual_cost::numeric(20, 10), d.account_cost::numeric(20, 10)")
+
+	// ON CONFLICT DO UPDATE also carries an IS DISTINCT FROM guard on all 10 metric columns
+	// (and deliberately excludes computed_at so unchanged rows never trigger a rewrite).
+	onConflictIdx := strings.Index(dashboardDimensionUpsertSQL, "ON CONFLICT (bucket_start, dimension_type, dimension_key, user_id, group_id, endpoint_type)")
+	require.Greater(t, onConflictIdx, 0)
+	conflictClause := dashboardDimensionUpsertSQL[onConflictIdx:]
+	whereIdx := strings.Index(conflictClause, "WHERE (")
+	require.Greater(t, whereIdx, 0, "ON CONFLICT DO UPDATE must include a WHERE ... IS DISTINCT FROM guard")
+	guardClause := conflictClause[whereIdx:]
+	require.Contains(t, guardClause, "IS DISTINCT FROM")
+	require.NotContains(t, guardClause, "computed_at", "computed_at changes every run and must not force no-op updates")
+	for _, col := range []string{
+		"total_requests",
+		"input_tokens",
+		"output_tokens",
+		"cache_creation_tokens",
+		"cache_read_tokens",
+		"total_cost",
+		"actual_cost",
+		"account_cost",
+		"duration_count",
+		"total_duration_ms",
+	} {
+		require.Contains(t, guardClause, "target."+col)
+		require.Contains(t, guardClause, "EXCLUDED."+col)
+	}
+}
+
+func TestUpsertDimensionAggregatesChunksMultiHourRanges(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("UTC"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	db, mock := newSQLMock(t)
+	repo := newDashboardAggregationRepositoryWithSQL(db)
+	start := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
+	end := start.Add(3 * time.Hour)
+
+	for i := 0; i < 3; i++ {
+		chunkStart := start.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)WITH base AS MATERIALIZED .*INSERT INTO usage_dashboard_hourly_dimensions AS target`).
+			WithArgs("UTC", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 10))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage .*ON CONFLICT \(bucket_start\) DO NOTHING`).
+		WithArgs(start, end).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+
+	require.NoError(t, repo.upsertDimensionAggregates(context.Background(), start, end))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSplitDimensionRollupChunks_DSTFallBackKeepsRepeatedHourTogether(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("America/New_York"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// 2026-11-01 in America/New_York falls back at 02:00 EDT -> 01:00 EST:
+	// 04:00 UTC = 00:00 EDT
+	// 05:00 UTC = 01:00 EDT (first occurrence)
+	// 06:00 UTC = 01:00 EST (repeated local hour — must stay in the same chunk as 05:00 UTC)
+	// 07:00 UTC = 02:00 EST
+	// 08:00 UTC = 03:00 EST
+	start := time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC), end: time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC)},
+		{start: time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC), end: time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC)},
+		{start: time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC), end: time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)},
+	}, chunks)
+}
+
+func TestSplitDimensionRollupChunks_FractionalOffsetAlignsToLocalHours(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Asia/Kolkata"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// Asia/Kolkata is UTC+05:30, so local-hour buckets start at :30 UTC.
+	// An unaligned UTC window 00:00..02:00 UTC must cut at 00:30 and 01:30 UTC so
+	// 00:45, 01:10 and 01:15 UTC stay in the single 00:30..01:30 UTC (06:00 IST) chunk.
+	start := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC), end: time.Date(2026, 12, 5, 0, 30, 0, 0, time.UTC)},
+		{start: time.Date(2026, 12, 5, 0, 30, 0, 0, time.UTC), end: time.Date(2026, 12, 5, 1, 30, 0, 0, time.UTC)},
+		{start: time.Date(2026, 12, 5, 1, 30, 0, 0, time.UTC), end: time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)},
+	}, chunks)
+}
+
+func TestSplitDimensionRollupChunks_MultiHourDSTFallBackKeepsRepeatedBucketsTogether(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Antarctica/Troll"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// Antarctica/Troll falls back 2 hours at 2026-10-25 01:00 UTC (03:00 +02 -> 01:00 +00):
+	// 22:00 UTC = 00:00 +02
+	// 23:00 UTC = 01:00 +02, 00:00 UTC = 02:00 +02
+	// 01:00 UTC = 01:00 +00 (repeat), 02:00 UTC = 02:00 +00 (repeat), 03:00 UTC = 03:00 +00.
+	start := time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC)
+
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC)))
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC)))
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)))
+	require.True(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 1, 0, 0, 0, time.UTC)))
+	require.True(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 2, 0, 0, 0, time.UTC)))
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC)))
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC), end: time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC)},
+		{start: time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC), end: time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC)},
+		{start: time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC), end: time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC)},
+	}, chunks)
+}
+
+func TestSplitDimensionRollupChunks_FractionalOffsetDSTRollbackIncludesInteriorBuckets(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Pacific/Chatham"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// Pacific/Chatham falls back 1 hour at 2026-04-04 13:45 UTC (03:45 +13:45 -> 02:45 +12:45):
+	// 12:15..13:15 UTC = 02:00..03:00 +13:45 (local hour 02)
+	// 13:15..15:15 UTC starts at 03:00 +13:45, rolls back at 13:45 UTC into 02:45 +12:45 (local hour 02!),
+	// then continues through 03:00..04:00 +12:45. Both intervals touch local hour 02 and must stay merged.
+	start := time.Date(2026, 4, 4, 12, 15, 0, 0, time.UTC)
+	end := time.Date(2026, 4, 4, 16, 15, 0, 0, time.UTC)
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 4, 4, 12, 15, 0, 0, time.UTC), end: time.Date(2026, 4, 4, 15, 15, 0, 0, time.UTC)},
+		{start: time.Date(2026, 4, 4, 15, 15, 0, 0, time.UTC), end: time.Date(2026, 4, 4, 16, 15, 0, 0, time.UTC)},
+	}, chunks)
+}
+
+func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Asia/Kolkata"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	loc := timezone.Location()
+	db, mock := newSQLMock(t)
+	repo := newDashboardAggregationRepositoryWithSQL(db)
+	repo.SetDashboardDimensionRollupsEnabled(true)
+
+	// 00:00..02:00 UTC in Asia/Kolkata spans local hours 05:00..08:00 IST,
+	// which corresponds to 23:30 UTC (prev day) .. 02:30 UTC.
+	start := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	wantHourStart := time.Date(2026, 12, 4, 23, 30, 0, 0, time.UTC).In(loc)
+	wantHourEnd := time.Date(2026, 12, 5, 2, 30, 0, 0, time.UTC).In(loc)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_users`).
+		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_daily_users`).
+		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly\b`).
+		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WillReturnResult(sqlmock.NewResult(0, 3))
+
+	for i := 0; i < 3; i++ {
+		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)WITH base AS MATERIALIZED .*INSERT INTO usage_dashboard_hourly_dimensions AS target`).
+			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 10))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_daily\b`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	require.NoError(t, repo.AggregateRange(context.Background(), start, end))
 	require.NoError(t, mock.ExpectationsWereMet())
 }

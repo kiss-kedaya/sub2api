@@ -1,11 +1,14 @@
 package repository
 
 import (
+	"context"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 // httpClientSink 用于防止编译器优化掉基准测试中的赋值操作
@@ -68,6 +71,90 @@ func BenchmarkHTTPUpstreamProxyClient(b *testing.B) {
 		for i := 0; i < b.N; i++ {
 			// 直接使用缓存的客户端，无内存分配
 			httpClientSink = client
+		}
+	})
+}
+
+// BenchmarkHTTPUpstreamCacheMissEviction 验证缓存满容时淘汰为 O(1)，
+// N=50 与 N=5000 的单次淘汰耗时保持同一量级，不再线性退化。
+func BenchmarkHTTPUpstreamCacheMissEviction(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{name: "N50", size: 50},
+		{name: "N5000", size: 5000},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			cfg := &config.Config{
+				Gateway: config.GatewayConfig{
+					ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+					MaxUpstreamClients:      tc.size,
+					ClientIdleTTLSeconds:    900,
+				},
+			}
+			svc, ok := NewHTTPUpstream(cfg).(*httpUpstreamService)
+			if !ok {
+				b.Fatalf("expected *httpUpstreamService")
+			}
+			for i := 0; i < tc.size; i++ {
+				entry, err := svc.acquireClient("", int64(i+1), 1)
+				if err != nil {
+					b.Fatalf("prefill acquireClient: %v", err)
+				}
+				releaseUpstreamClientEntry(entry)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			nextID := int64(tc.size + 1)
+			for i := 0; i < b.N; i++ {
+				entry, err := svc.acquireClient("", nextID, 1)
+				if err != nil {
+					b.Fatalf("acquireClient: %v", err)
+				}
+				httpClientSink = entry.client
+				releaseUpstreamClientEntry(entry)
+				nextID++
+			}
+		})
+	}
+}
+
+// BenchmarkHTTPUpstreamValidateRequestHostCached 验证公网校验热路径命中短 TTL DNS 缓存时
+// 零网络解析且极低开销。
+func BenchmarkHTTPUpstreamValidateRequestHostCached(b *testing.B) {
+	restore := urlvalidator.SetResolveOutboundHostForTest(func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	defer restore()
+
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				AllowPrivateHosts: false,
+			},
+		},
+	}).(*httpUpstreamService)
+	if !ok {
+		b.Fatalf("expected *httpUpstreamService")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", nil)
+	if err != nil {
+		b.Fatalf("NewRequest: %v", err)
+	}
+	if err := svc.validateRequestHost(req); err != nil {
+		b.Fatalf("warmup validateRequestHost: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if err := svc.validateRequestHost(req); err != nil {
+				b.Fatalf("validateRequestHost: %v", err)
+			}
 		}
 	})
 }
