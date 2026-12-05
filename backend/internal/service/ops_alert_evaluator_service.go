@@ -240,6 +240,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 	rules, err := s.opsRepo.ListAlertRules(ctx)
 	if err != nil {
+		s.releaseLeaderLease()
 		s.recordHeartbeatError(runAt, time.Since(startedAt), err)
 		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] list rules failed: %v", err)
 		return

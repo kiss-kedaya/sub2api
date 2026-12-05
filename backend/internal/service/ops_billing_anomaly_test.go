@@ -291,6 +291,7 @@ type billingEvalStubOpsRepo struct {
 	negBalanceCalls atomic.Int32
 	stuckHoldsCalls atomic.Int32
 	listRulesCalls  atomic.Int32
+	listRulesErr    error
 	createdEvents   atomic.Int32
 	negBalanceVal   int64
 	stuckHoldsVal   int64
@@ -303,6 +304,9 @@ func (r *billingEvalStubOpsRepo) CreateAlertEvent(_ context.Context, event *OpsA
 
 func (r *billingEvalStubOpsRepo) ListAlertRules(context.Context) ([]*OpsAlertRule, error) {
 	r.listRulesCalls.Add(1)
+	if r.listRulesErr != nil {
+		return nil, r.listRulesErr
+	}
 	return r.rules, nil
 }
 
@@ -457,4 +461,16 @@ func TestOpsAlertEvaluator_StickyLeaderLeasePreservesSustainedBreachesAndFailsOv
 	mr.FastForward(181 * time.Second)
 	replica1.evaluateOnce(60 * time.Second)
 	require.Equal(t, int32(5), repo.listRulesCalls.Load(), "peer must fail over once lease TTL expires")
+
+	// DB error on leader must release the sticky lease immediately so a healthy peer can take over.
+	failingRepo := &billingEvalStubOpsRepo{
+		opsRepoMock:  &opsRepoMock{},
+		listRulesErr: errors.New("db unavailable"),
+	}
+	sickLeader := NewOpsAlertEvaluatorService(nil, failingRepo, nil, rdb, nil, nil)
+	replica1.Stop()
+	sickLeader.evaluateOnce(60 * time.Second)
+	require.False(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "ListAlertRules failure must release sticky lease")
+	replica2.evaluateOnce(60 * time.Second)
+	require.Equal(t, int32(6), repo.listRulesCalls.Load(), "healthy peer must evaluate immediately after sick leader releases lease")
 }
