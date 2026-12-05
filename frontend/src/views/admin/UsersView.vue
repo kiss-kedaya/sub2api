@@ -199,14 +199,14 @@
           @update:selected-keys="handleSelectedKeysUpdate"
         >
           <template #cell-email="{ value }">
-            <div class="flex items-center gap-3">
-              <UAvatar :alt="value" :text="(value || '').charAt(0).toUpperCase()" size="sm" />
-              <span class="font-medium text-highlighted">{{ value }}</span>
+            <div class="flex max-w-[232px] items-center gap-2.5">
+              <UAvatar :alt="value" :text="(value || '').charAt(0).toUpperCase()" size="sm" class="shrink-0" />
+              <span class="min-w-0 truncate font-medium text-highlighted" :title="value">{{ value }}</span>
             </div>
           </template>
 
           <template #cell-username="{ value }">
-            <span class="text-default">{{ value || '-' }}</span>
+            <span class="block max-w-[160px] truncate text-default" :title="value || undefined">{{ value || '-' }}</span>
           </template>
 
           <template #cell-notes="{ value }">
@@ -235,6 +235,7 @@
             <UBadge
               :color="value === 'admin' ? 'primary' : 'neutral'"
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :label="t('admin.users.roles.' + value)"
             />
           </template>
@@ -280,7 +281,7 @@
           </template>
 
           <template #cell-subscriptions="{ row }">
-            <div v-if="row.subscriptions && row.subscriptions.length > 0" class="flex flex-wrap gap-1.5">
+            <div v-if="row.subscriptions && row.subscriptions.length > 0" class="flex max-w-[260px] flex-wrap gap-1.5">
               <GroupBadge
                 v-for="sub in row.subscriptions"
                 :key="sub.id"
@@ -296,7 +297,7 @@
           </template>
 
           <template #cell-balance="{ value, row }">
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1 whitespace-nowrap">
               <UTooltip :text="t('admin.users.balanceHistoryTip')">
                 <UButton
                   color="neutral"
@@ -385,6 +386,7 @@
             <UBadge
               :color="value === 'active' ? 'success' : 'error'"
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :label="value === 'active' ? t('common.active') : t('admin.users.disabled')"
             />
           </template>
@@ -400,7 +402,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center justify-end gap-0.5">
+            <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
               <AdminRowAction :label="t('common.edit')" icon="edit" tone="primary" @click="handleEdit(row)" />
               <AdminRowAction
                 v-if="row.role !== 'admin'"

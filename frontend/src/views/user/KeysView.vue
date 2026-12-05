@@ -254,9 +254,9 @@
           </template>
 
           <template #cell-name="{ value, row }">
-            <div class="flex flex-col gap-1">
-              <div class="flex items-center gap-1.5">
-                <span class="font-medium text-highlighted">{{ value }}</span>
+            <div class="flex min-w-0 max-w-[220px] flex-col gap-1">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span class="truncate font-medium text-highlighted" :title="value">{{ value }}</span>
                 <Icon
                   v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
                   name="shield"
@@ -574,17 +574,17 @@
 
           <template #cell-expires_at="{ value }">
             <span v-if="value" :class="[
-              'text-sm tabular-nums',
+              'whitespace-nowrap text-sm tabular-nums',
               new Date(value) < new Date() ? 'text-error' : 'text-muted'
             ]">
               {{ formatDateTime(value) }}
             </span>
-            <span v-else class="text-sm text-dimmed">{{ t('keys.noExpiration') }}</span>
+            <span v-else class="whitespace-nowrap text-sm text-dimmed">{{ t('keys.noExpiration') }}</span>
           </template>
 
           <template #cell-status="{ value }">
             <span :class="[
-              'badge',
+              'badge whitespace-nowrap',
               value === 'active' ? 'badge-success' :
               value === 'quota_exhausted' ? 'badge-warning' :
               value === 'expired' || value === 'disabled' ? 'badge-danger' :
@@ -595,21 +595,21 @@
           </template>
 
           <template #cell-last_used_at="{ value }">
-            <span v-if="value" class="text-sm tabular-nums text-muted">
+            <span v-if="value" class="whitespace-nowrap text-sm tabular-nums text-muted">
               {{ formatDateTime(value) }}
             </span>
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
 
           <template #cell-last_used_ip="{ value }">
-            <span v-if="value" class="font-mono text-sm tabular-nums text-muted">
+            <span v-if="value" class="whitespace-nowrap font-mono text-sm tabular-nums text-muted">
               {{ value }}
             </span>
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
 
           <template #cell-created_at="{ value }">
-            <span class="text-sm tabular-nums text-muted">{{ formatDateTime(value) }}</span>
+            <span class="whitespace-nowrap text-sm tabular-nums text-muted">{{ formatDateTime(value) }}</span>
           </template>
 
           <template #cell-actions="{ row }">

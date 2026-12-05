@@ -57,13 +57,13 @@ const resolvedTone = computed<Tone>(() => props.tone ?? autoTone.value)
 const toneClass = computed(() => {
   switch (resolvedTone.value) {
     case 'full':
-      return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
+      return 'bg-rose-500/12 text-rose-700 ring-1 ring-inset ring-rose-500/25 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-400/30'
     case 'active':
-      return 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
+      return 'bg-amber-500/12 text-amber-800 ring-1 ring-inset ring-amber-500/25 dark:bg-amber-400/12 dark:text-amber-300 dark:ring-amber-400/25'
     case 'unknown':
-      return 'bg-elevated text-dimmed'
+      return 'bg-elevated/60 text-dimmed ring-1 ring-inset ring-default/70'
     default:
-      return 'bg-elevated text-muted'
+      return 'bg-elevated/80 text-muted ring-1 ring-inset ring-default'
   }
 })
 
@@ -72,7 +72,7 @@ const description = computed(() => `${props.label} · ${props.hint}`)
 
 <template>
   <span
-    class="inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current motion-reduce:transition-none"
+    class="inline-flex h-[22px] max-w-full items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current motion-reduce:transition-none"
     :class="toneClass"
     :title="suppressNativeTooltip ? undefined : description"
     :aria-label="description"

@@ -583,4 +583,26 @@ describe('DataTable', () => {
     expect(root.classes()).not.toContain('overscroll-y-contain')
     wrapper.unmount()
   })
+
+  it('keeps header cells and sort controls single-line so narrow columns never wrap mid-label', async () => {
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [
+          { key: 'rate_multiplier', label: '账号倍率', sortable: true },
+          { key: 'actions', label: '操作' }
+        ],
+        data: [{ id: 1, rate_multiplier: 1.5 }],
+        rowKey: 'id'
+      }
+    })
+    await wrapper.vm.$nextTick()
+
+    const headers = wrapper.findAll('th')
+    expect(headers).toHaveLength(2)
+    for (const th of headers) {
+      expect(th.classes()).toContain('whitespace-nowrap')
+    }
+    expect(headers[0].get('button.data-table-sort').classes()).toContain('whitespace-nowrap')
+    wrapper.unmount()
+  })
 })

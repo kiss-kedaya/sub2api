@@ -164,19 +164,19 @@
           @update:selected-keys="handleSelectionChange"
         >
           <template #cell-name="{ value }">
-            <span class="font-medium text-highlighted">{{
+            <span class="block max-w-[220px] truncate font-medium text-highlighted" :title="value">{{
               value
             }}</span>
           </template>
 
           <template #cell-id="{ value }">
-            <span class="font-mono text-xs tabular-nums text-muted"
+            <span class="whitespace-nowrap font-mono text-xs tabular-nums text-muted"
               >#{{ value }}</span
             >
           </template>
 
           <template #cell-platform="{ value }">
-            <UBadge color="neutral" variant="subtle" class="gap-1.5">
+            <UBadge color="neutral" variant="subtle" class="h-[22px] gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
               <PlatformIcon :platform="value" size="xs" />
               {{ t("admin.groups.platforms." + value) }}
             </UBadge>
@@ -187,6 +187,7 @@
               <UBadge
                 :color="row.subscription_type === 'subscription' ? 'primary' : 'neutral'"
                 variant="subtle"
+                class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               >
                 {{
                   row.subscription_type === "subscription"
@@ -244,9 +245,9 @@
                 <span v-else class="text-dimmed">{{
                   t("admin.groups.subscription.noLimit")
                 }}</span>
-                <div class="text-dimmed">
+                <div class="whitespace-nowrap text-dimmed">
                   {{ t("admin.groups.usageTotal") }}
-                  <span class="ml-1 font-medium tabular-nums text-default">{{
+                  <span class="ml-1 font-mono font-medium tabular-nums text-default">{{
                     formatGroupUsageCost(row.id, "total_cost")
                   }}</span>
                   <UBadge
@@ -262,13 +263,13 @@
           </template>
 
           <template #cell-rate_multiplier="{ value }">
-            <span class="text-sm text-default"
+            <span class="whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted"
               >{{ value }}x</span
             >
           </template>
 
           <template #cell-is_exclusive="{ value }">
-            <UBadge :color="value ? 'primary' : 'neutral'" variant="subtle">
+            <UBadge :color="value ? 'primary' : 'neutral'" variant="subtle" class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4">
               {{
                 value ? t("admin.groups.exclusive") : t("admin.groups.public")
               }}
@@ -276,20 +277,20 @@
           </template>
 
           <template #cell-account_count="{ row }">
-            <div class="space-y-0.5 text-xs text-muted">
-              <div>
+            <div class="space-y-0.5 text-xs tabular-nums text-muted">
+              <div class="whitespace-nowrap">
                 {{ t("admin.groups.accountsAvailable") }}
-                <span class="font-medium text-success">{{ row.active_account_count || 0 }}</span>
+                <span class="font-mono font-medium text-success">{{ row.active_account_count || 0 }}</span>
                 <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
               </div>
-              <div v-if="row.rate_limited_account_count">
+              <div v-if="row.rate_limited_account_count" class="whitespace-nowrap">
                 {{ t("admin.groups.accountsRateLimited") }}
-                <span class="font-medium text-warning">{{ row.rate_limited_account_count }}</span>
+                <span class="font-mono font-medium text-warning">{{ row.rate_limited_account_count }}</span>
                 <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
               </div>
-              <div>
+              <div class="whitespace-nowrap">
                 {{ t("admin.groups.accountsTotal") }}
-                <span class="font-medium text-highlighted">{{ row.account_count || 0 }}</span>
+                <span class="font-mono font-medium text-highlighted">{{ row.account_count || 0 }}</span>
                 <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
               </div>
             </div>
@@ -315,20 +316,25 @@
           </template>
 
           <template #cell-usage="{ row }">
-            <div v-if="usageMap?.has(row.id)" class="space-y-0.5 text-xs">
-              <div class="text-muted">
-                <span class="text-dimmed">{{ t("admin.groups.usageToday") }}</span>
-                <span class="ml-1 font-medium text-default">{{ formatGroupUsageCost(row.id, "today_cost") }}</span>
-              </div>
-              <div class="text-muted">
-                <span class="text-dimmed">{{ t("admin.groups.usageYesterday") }}</span>
-                <span class="ml-1 font-medium text-default">{{ formatGroupUsageCost(row.id, "yesterday_cost") }}</span>
-              </div>
-              <div class="text-muted">
-                <span class="text-dimmed">{{ t("admin.groups.usageTotal") }}</span>
-                <span class="ml-1 font-medium text-default">{{ formatGroupUsageCost(row.id, "total_cost") }}</span>
-              </div>
-              <UBadge v-if="usageSummaryFailed" color="warning" variant="subtle" size="sm">
+            <div v-if="usageMap?.has(row.id)" class="space-y-1">
+              <dl class="grid min-w-[116px] grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2.5 gap-y-0.5 text-xs tabular-nums">
+                <dt class="whitespace-nowrap text-[11px] leading-4 text-dimmed">{{ t("admin.groups.usageToday") }}</dt>
+                <dd
+                  class="whitespace-nowrap text-right font-mono text-[11px] leading-4"
+                  :class="(usageMap?.get(row.id)?.today_cost ?? 0) > 0 ? 'font-semibold text-highlighted' : 'text-dimmed'"
+                >{{ formatGroupUsageCost(row.id, "today_cost") }}</dd>
+                <dt class="whitespace-nowrap text-[11px] leading-4 text-dimmed">{{ t("admin.groups.usageYesterday") }}</dt>
+                <dd
+                  class="whitespace-nowrap text-right font-mono text-[11px] leading-4"
+                  :class="(usageMap?.get(row.id)?.yesterday_cost ?? 0) > 0 ? 'font-medium text-default' : 'text-dimmed'"
+                >{{ formatGroupUsageCost(row.id, "yesterday_cost") }}</dd>
+                <dt class="whitespace-nowrap text-[11px] leading-4 text-dimmed">{{ t("admin.groups.usageTotal") }}</dt>
+                <dd
+                  class="whitespace-nowrap text-right font-mono text-[11px] leading-4"
+                  :class="(usageMap?.get(row.id)?.total_cost ?? 0) > 0 ? 'font-medium text-default' : 'text-dimmed'"
+                >{{ formatGroupUsageCost(row.id, "total_cost") }}</dd>
+              </dl>
+              <UBadge v-if="usageSummaryFailed" color="warning" variant="subtle" size="sm" class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4">
                 {{ t("admin.groups.usageStale") }}
               </UBadge>
             </div>
@@ -336,13 +342,22 @@
           </template>
 
           <template #cell-status="{ value }">
-            <UBadge :color="value === 'active' ? 'success' : 'error'" variant="subtle">
+            <UBadge
+              :color="value === 'active' ? 'success' : 'error'"
+              variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
+            >
+              <span
+                class="size-1.5 shrink-0 rounded-full"
+                :class="value === 'active' ? 'bg-emerald-500' : 'bg-rose-500'"
+                aria-hidden="true"
+              />
               {{ t("admin.accounts.status." + value) }}
             </UBadge>
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-0.5">
+            <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
               <AdminRowAction
                 :label="t('common.edit')"
                 icon="edit"

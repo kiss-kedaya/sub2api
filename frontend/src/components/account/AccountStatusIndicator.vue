@@ -2,13 +2,19 @@
   <div class="flex flex-wrap items-start gap-1.5">
     <!-- Rate limited (429): badge + resume time below -->
     <div v-if="isRateLimited" class="flex flex-col items-start gap-0.5">
-      <UBadge color="warning" variant="subtle" size="sm" data-status="warning">{{ t('admin.accounts.status.rateLimited') }}</UBadge>
+      <UBadge color="warning" variant="subtle" size="sm" data-status="warning" class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
+        <span class="size-1.5 shrink-0 rounded-full bg-amber-500" aria-hidden="true" />
+        {{ t('admin.accounts.status.rateLimited') }}
+      </UBadge>
       <span class="text-xs text-muted">{{ rateLimitResumeText }}</span>
     </div>
 
     <!-- Overloaded (529): badge + countdown below -->
     <div v-else-if="isOverloaded" class="flex flex-col items-start gap-0.5">
-      <UBadge color="error" variant="subtle" size="sm" data-status="error">{{ t('admin.accounts.status.overloaded') }}</UBadge>
+      <UBadge color="error" variant="subtle" size="sm" data-status="error" class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
+        <span class="size-1.5 shrink-0 rounded-full bg-rose-500" aria-hidden="true" />
+        {{ t('admin.accounts.status.overloaded') }}
+      </UBadge>
       <span class="text-xs text-muted">{{ overloadCountdown }}</span>
     </div>
 
@@ -20,7 +26,7 @@
           variant="subtle"
           size="xs"
           trailing-icon="i-lucide-chevron-right"
-          class="rounded-md px-1.5 py-0.5"
+          class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
           :data-status="statusColor"
           :title="t('admin.accounts.status.viewTempUnschedDetails')"
           @click="handleTempUnschedClick"
@@ -31,7 +37,12 @@
           {{ tempUnschedRecoveryText }}
         </span>
       </div>
-      <UBadge v-else :color="statusColor" variant="subtle" size="sm" :data-status="statusColor">
+      <UBadge v-else :color="statusColor" variant="subtle" size="sm" :data-status="statusColor" class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
+        <span
+          class="size-1.5 shrink-0 rounded-full"
+          :class="statusColor === 'success' ? 'bg-emerald-500' : statusColor === 'error' ? 'bg-rose-500' : statusColor === 'warning' ? 'bg-amber-500' : 'bg-zinc-400 dark:bg-zinc-500'"
+          aria-hidden="true"
+        />
         {{ statusText }}
       </UBadge>
     </template>
@@ -60,7 +71,7 @@
       variant="outline"
       size="sm"
       icon="i-lucide-triangle-alert"
-      class="tabular-nums"
+      class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums"
       :title="t('admin.accounts.status.rateLimitedUntil', { time: formatDateTime(account.rate_limit_reset_at) })"
     >
       429
@@ -103,7 +114,7 @@
       variant="outline"
       size="sm"
       icon="i-lucide-triangle-alert"
-      class="tabular-nums"
+      class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums"
       :title="t('admin.accounts.status.overloadedUntil', { time: formatTime(account.overload_until) })"
     >
       529

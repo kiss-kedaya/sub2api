@@ -136,31 +136,31 @@
             />
           </template>
           <template #cell-id="{ value }">
-            <span class="font-mono text-xs text-muted">#{{ value }}</span>
+            <span class="whitespace-nowrap font-mono text-xs tabular-nums text-muted"><span class="text-dimmed">#</span>{{ value }}</span>
           </template>
           <template #cell-name="{ row, value }">
-            <div class="flex min-w-0 flex-col">
+            <div class="flex min-w-0 max-w-[168px] flex-col">
               <HelpTooltip
                 v-if="accountHomepageUrl(row)"
                 :content="accountHomepageUrl(row)"
                 width-class="w-max max-w-sm wrap-anywhere"
-                class="-ml-1 self-start"
+                class="-ml-1 max-w-full self-start"
               >
                 <template #trigger>
                   <a
                     :href="accountHomepageUrl(row)"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="border-b border-dotted border-accented font-medium text-highlighted"
+                    class="inline-flex max-w-full items-center gap-1 border-b border-dotted border-accented/60 font-medium text-highlighted transition-colors hover:border-primary/70 hover:text-primary"
                   >
-                    {{ value }}
+                    <span class="truncate">{{ value }}</span>
                   </a>
                 </template>
               </HelpTooltip>
-              <span v-else class="font-medium text-highlighted">{{ value }}</span>
+              <span v-else class="truncate font-medium text-highlighted" :title="value">{{ value }}</span>
               <span
                 v-if="accountDisplayEmail(row) || hiddenColumns.has('id')"
-                class="max-w-[220px] truncate text-xs text-muted"
+                class="max-w-[168px] truncate text-xs text-muted"
                 :title="accountDisplayEmail(row) + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')"
               >
                 <span v-if="hiddenColumns.has('id')" class="font-mono">#{{ row.id }}</span>
@@ -170,34 +170,38 @@
             </div>
           </template>
           <template #cell-notes="{ value }">
-            <span v-if="value" :title="value" class="block max-w-xs truncate text-sm text-default">{{ value }}</span>
+            <span v-if="value" :title="value" class="block max-w-[180px] truncate text-sm text-default">{{ value }}</span>
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
           <template #cell-platform_type="{ row }">
-            <div class="flex min-w-0 flex-col gap-1">
-              <div class="flex flex-wrap items-center gap-1">
-                <PlatformTypeBadge :platform="row.platform" :type="row.type"
-                  :auth-mode="getOpenAIAuthMode(row)"
-                  :plan-type="getAccountPlanType(row)"
-                  :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
-                  :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
+            <div class="flex min-w-0 flex-col items-start gap-1">
+              <PlatformTypeBadge :platform="row.platform" :type="row.type"
+                :auth-mode="getOpenAIAuthMode(row)"
+                :plan-type="getAccountPlanType(row)"
+                :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
+                :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
+              <div
+                v-if="upstreamKindOf(row) || getAntigravityTierLabel(row)"
+                class="flex flex-wrap items-center gap-1"
+              >
                 <UpstreamKindBadge v-if="upstreamKindOf(row)" :kind="upstreamKindOf(row)!" />
                 <UBadge
                   v-if="getAntigravityTierLabel(row)"
                   :color="getAntigravityTierColor(row)"
                   variant="subtle"
                   size="sm"
+                  class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4"
                 >
                   {{ getAntigravityTierLabel(row) }}
                 </UBadge>
               </div>
               <div
                 v-if="getOpenAICompactMeta(row)"
-                :class="['inline-flex items-center gap-1.5 pl-0.5 text-xs leading-4', getOpenAICompactMeta(row)?.className]"
+                :class="['inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4', getOpenAICompactMeta(row)?.className]"
                 :title="getOpenAICompactTitle(row)"
               >
-                <span :class="['size-1.5 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
-                <span>{{ getOpenAICompactMeta(row)?.label }}</span>
+                <span :class="['size-1.5 shrink-0 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
+                <span class="whitespace-nowrap">{{ getOpenAICompactMeta(row)?.label }}</span>
               </div>
             </div>
           </template>
@@ -208,7 +212,7 @@
             <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
           </template>
           <template #cell-schedulable="{ row }">
-            <div class="flex min-w-24 flex-wrap items-center gap-x-1 gap-y-1">
+            <div class="inline-flex items-center gap-1 whitespace-nowrap">
               <USwitch
                 :model-value="row.schedulable"
                 :disabled="togglingSchedulable === row.id"
@@ -240,7 +244,7 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="4" />
+            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="3" />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
@@ -249,9 +253,9 @@
             </div>
           </template>
           <template #cell-usage="{ row }">
-            <!-- A fixed width lets the window stats and action row wrap instead of
-                 stretching the column under the sticky actions column. -->
-            <div class="w-60 max-w-60 whitespace-normal">
+            <!-- A bounded width lets the window stats and action row wrap cleanly
+                 without inflating the table past 1680px viewports. -->
+            <div class="w-[184px] max-w-[184px] whitespace-normal">
             <AccountUsageCell
               :account="row"
               :today-stats="todayStatsInUsage ? (todayStatsByAccountId[String(row.id)] ?? null) : null"
@@ -289,11 +293,11 @@
             </div>
           </template>
           <template #cell-rate_multiplier="{ row }">
-            <span class="inline-flex items-center gap-1 font-mono text-sm tabular-nums text-default">
+            <span class="inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted">
               <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
               <span
                 v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
-                class="inline-flex cursor-help text-success"
+                class="inline-flex cursor-help items-center justify-center rounded bg-emerald-500/12 p-0.5 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
                 :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
                 :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
                 data-testid="account-rate-sync-indicator"
@@ -334,7 +338,7 @@
             />
           </template>
           <template #cell-priority="{ value }">
-            <span class="text-sm tabular-nums text-default">{{ value }}</span>
+            <span class="whitespace-nowrap font-mono text-xs font-medium tabular-nums text-default">{{ value }}</span>
           </template>
           <template #header-scheduler_score="{ column }">
             <div class="flex items-center">
@@ -360,26 +364,26 @@
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
           <template #cell-last_used_at="{ value }">
-            <span class="text-sm text-muted">{{ formatRelativeTime(value) }}</span>
+            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatRelativeTime(value) }}</span>
           </template>
           <template #cell-created_at="{ value }">
-            <span class="text-sm tabular-nums text-muted">{{ formatDateTime(value) }}</span>
+            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatDateTime(value) }}</span>
           </template>
           <template #cell-expires_at="{ row, value }">
             <div class="flex flex-col items-start gap-1">
-              <span class="text-sm tabular-nums text-muted">{{ formatExpiresAt(value) }}</span>
+              <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatExpiresAt(value) }}</span>
               <div v-if="isExpired(value) || (row.auto_pause_on_expired && value)" class="flex items-center gap-1">
-                <UBadge v-if="isExpired(value)" color="warning" variant="subtle" size="sm">
+                <UBadge v-if="isExpired(value)" color="warning" variant="subtle" size="sm" class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4">
                   {{ t('admin.accounts.expired') }}
                 </UBadge>
-                <UBadge v-if="row.auto_pause_on_expired && value" color="neutral" variant="subtle" size="sm">
+                <UBadge v-if="row.auto_pause_on_expired && value" color="neutral" variant="subtle" size="sm" class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4">
                   {{ t('admin.accounts.autoPauseOnExpired') }}
                 </UBadge>
               </div>
             </div>
           </template>
           <template #cell-actions="{ row }">
-            <div class="flex items-center justify-end gap-0.5">
+            <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
               <AdminRowAction :label="t('admin.accounts.accountDetail.open')" icon="eye" data-test="open-account-detail" @click="openDetail(row)" />
               <AdminRowAction
                 :label="t('common.edit')"
@@ -2966,6 +2970,34 @@ onUnmounted(() => {
   overflow-x: auto;
 }
 
+.accounts-table-stage :deep([data-data-table] > table > thead > tr > th) {
+  padding-block: 9px !important;
+  padding-inline: 8px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.01em;
+  color: var(--ui-text-muted) !important;
+  white-space: nowrap;
+}
+
+.accounts-table-stage :deep([data-data-table] > table > tbody > tr > td) {
+  padding-block: 10px !important;
+  padding-inline: 8px !important;
+  vertical-align: middle;
+}
+
+.accounts-table-stage :deep([data-data-table] > table > thead > tr > th:first-child),
+.accounts-table-stage :deep([data-data-table] > table > tbody > tr > td:first-child) {
+  padding-inline-start: 10px !important;
+  padding-inline-end: 4px !important;
+}
+
+.accounts-table-stage :deep([data-data-table] > table > thead > tr > th.data-table-pin-end),
+.accounts-table-stage :deep([data-data-table] > table > tbody > tr > td.data-table-pin-end) {
+  padding-inline-start: 8px !important;
+  padding-inline-end: 10px !important;
+}
+
 .accounts-table-stage {
   display: flex;
   width: 100%;
@@ -2975,6 +3007,7 @@ onUnmounted(() => {
   flex: 1 1 auto;
   flex-direction: column;
   overflow: hidden;
+  border-radius: 12px;
 }
 
 /* Footer: selected count + selection helpers above the pager, like the template's

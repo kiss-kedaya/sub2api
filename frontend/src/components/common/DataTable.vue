@@ -152,9 +152,13 @@
           v-if="column.sortable"
           color="neutral"
           variant="ghost"
+          size="xs"
           :icon="getSortIcon(column.key)"
-          :class="['data-table-sort font-semibold text-highlighted', getSortButtonClass(column)]"
-          :ui="{ leadingIcon: sortKey === column.key ? 'text-highlighted' : 'text-dimmed' }"
+          :class="['data-table-sort whitespace-nowrap text-[length:inherit] leading-[inherit] font-semibold text-highlighted', getSortButtonClass(column)]"
+          :ui="{
+            base: 'gap-1 px-1.5 py-1',
+            leadingIcon: sortKey === column.key ? 'size-3.5 text-highlighted' : 'size-3.5 text-dimmed'
+          }"
           :data-sort="getColumnAriaSort(column.key)"
           @click="handleSort(column.key)"
         >
@@ -269,8 +273,9 @@ const updateScrollEdges = () => {
 
 const checkScrollable = () => {
   if (tableWrapperRef.value) {
-    isScrollable.value = tableWrapperRef.value.scrollWidth > tableWrapperRef.value.clientWidth
+    isScrollable.value = tableWrapperRef.value.scrollWidth - tableWrapperRef.value.clientWidth > 1
     updateScrollEdges()
+    syncPinOffset()
   }
 }
 // 检查操作列是否需要展开
@@ -578,9 +583,9 @@ const getHeaderContentAlignmentClass = (column: Column) => {
 // The button's own padding is pulled back so its label lines up with the cells below.
 const getSortButtonClass = (column: Column) => {
   const alignment = getColumnAlignment(column)
-  if (alignment === 'center') return '-mx-2.5'
-  if (alignment === 'end') return '-me-2.5'
-  return '-ms-2.5'
+  if (alignment === 'center') return '-mx-1.5'
+  if (alignment === 'end') return '-me-1.5'
+  return '-ms-1.5'
 }
 
 const isNullishOrEmpty = (value: any) => value === null || value === undefined || value === ''
@@ -990,7 +995,7 @@ const tableUi = {
   base: 'w-full min-w-max border-separate border-spacing-0',
   thead: 'sticky top-0 z-2 [&>tr]:after:content-none',
   tbody: '[&>tr]:last:[&>td]:border-b-0!',
-  th: 'py-2! text-sm! font-semibold! text-highlighted! border-y border-default! first:border-s last:border-e first:rounded-s-lg last:rounded-e-lg',
+  th: 'py-2! text-sm! font-semibold! whitespace-nowrap text-highlighted! border-y border-default! first:border-s last:border-e first:rounded-s-lg last:rounded-e-lg',
   td: 'py-4! text-sm! text-muted! border-b border-default!',
   separator: 'h-0',
   empty: 'py-12! text-sm text-muted',
@@ -1006,6 +1011,20 @@ const rowElementData = new WeakMap<Element, any>()
 // height changes (usage loading, expanded actions) are still picked up automatically.
 const measuredRowElements = new WeakSet<Element>()
 let cachedTableElement: HTMLTableElement | null = null
+
+const syncPinOffset = (table?: HTMLTableElement | null) => {
+  if (!pinFirstPair.value) {
+    if (pinOffset.value !== 0) pinOffset.value = 0
+    return
+  }
+  const root = tableWrapperRef.value
+  const target = table ?? (cachedTableElement && root?.contains(cachedTableElement)
+    ? cachedTableElement
+    : root?.querySelector<HTMLTableElement>('table'))
+  const firstHeader = target?.tHead?.rows[0]?.cells[0]
+  const width = firstHeader?.offsetWidth ?? 0
+  if (width && width !== pinOffset.value) pinOffset.value = width
+}
 
 const syncRenderedRows = (measureAll = false) => {
   const root = tableWrapperRef.value
@@ -1046,9 +1065,7 @@ const syncRenderedRows = (measureAll = false) => {
   }
   // The pinned offset only changes with the column set or the container width.
   if (pinFirstPair.value && (measureAll || pinOffset.value === 0)) {
-    const firstHeader = table.tHead?.rows[0]?.cells[0]
-    const width = firstHeader?.offsetWidth ?? 0
-    if (width && width !== pinOffset.value) pinOffset.value = width
+    syncPinOffset(table)
   }
 }
 
@@ -1152,36 +1169,64 @@ defineExpose({
 }
 
 /* Pinned columns sit above the scrolled cells. Their background follows the row state. */
+[data-data-table] > table > tbody > tr > td {
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 [data-data-table] > table > thead > tr > th.data-table-pin {
   z-index: 1;
 }
 
 [data-data-table] > table > tbody > tr > td.data-table-pin {
   z-index: 1;
-  background-color: var(--ui-bg);
+  background-color: var(--signal-page-surface, var(--ui-bg));
 }
 
 [data-data-table] > table > tbody > tr[data-selected='true'] > td.data-table-pin {
-  background-color: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--ui-bg));
+  background-color: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--signal-page-surface, var(--ui-bg)));
 }
 
 @media (hover: hover) and (pointer: fine) {
-  [data-data-table][data-clickable] > table > tbody > tr:hover > td.data-table-pin {
-    background-color: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--ui-bg));
+  [data-data-table] > table > tbody > tr[data-row-id]:hover > td,
+  [data-data-table] > table > tbody > tr[data-row-id]:hover > td.data-table-pin {
+    background-color: color-mix(in srgb, var(--ui-bg-elevated) 50%, var(--signal-page-surface, var(--ui-bg)));
+  }
+
+  [data-data-table] > table > tbody > tr[data-row-id][data-selected='true']:hover > td,
+  [data-data-table] > table > tbody > tr[data-row-id][data-selected='true']:hover > td.data-table-pin {
+    background-color: color-mix(in srgb, var(--ui-bg-elevated) 72%, var(--signal-page-surface, var(--ui-bg)));
   }
 }
 
-/* A hairline on a pinned column's inner edge, only while columns scroll underneath it. */
+/* A crisp hairline + restrained directional shadow on a pinned column's inner edge,
+   only while columns scroll underneath it (never muddying adjacent headers or cells). */
+[data-data-table] > table > * > tr > .data-table-pin-start,
+[data-data-table] > table > * > tr > .data-table-pin-end {
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 [data-data-table][data-hidden-start] > table > * > tr > .data-table-pin-start {
-  box-shadow: inset -1px 0 0 var(--ui-border);
+  box-shadow: 6px 0 10px -8px rgb(0 0 0 / 0.14), inset -1px 0 0 var(--ui-border);
+}
+
+html.dark [data-data-table][data-hidden-start] > table > * > tr > .data-table-pin-start {
+  box-shadow: 8px 0 12px -8px rgb(0 0 0 / 0.42), inset -1px 0 0 var(--ui-border-accented);
 }
 
 [data-data-table][data-hidden-end] > table > * > tr > .data-table-pin-end {
-  box-shadow: -10px 0 18px -12px rgb(0 0 0 / 0.24), inset 1px 0 0 var(--ui-border);
+  box-shadow: -6px 0 10px -8px rgb(0 0 0 / 0.14), inset 1px 0 0 var(--ui-border);
 }
 
 html.dark [data-data-table][data-hidden-end] > table > * > tr > .data-table-pin-end {
-  box-shadow: -12px 0 20px -10px rgb(0 0 0 / 0.62), inset 1px 0 0 var(--ui-border-accented);
+  box-shadow: -8px 0 12px -8px rgb(0 0 0 / 0.42), inset 1px 0 0 var(--ui-border-accented);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-data-table] > table > tbody > tr > td,
+  [data-data-table] > table > * > tr > .data-table-pin-start,
+  [data-data-table] > table > * > tr > .data-table-pin-end {
+    transition: none;
+  }
 }
 
 /* Inside a card (the table page layout and other card wrappers) the card already draws the

@@ -1,7 +1,11 @@
 <template>
-  <div v-if="groups && groups.length > 0" class="max-w-56">
-    <!-- 分组容器：固定最大宽度，最多显示2行 -->
-    <div class="flex max-h-14 flex-wrap gap-1 overflow-hidden">
+  <div
+    v-if="groups && groups.length > 0"
+    :class="isExpandedList ? 'max-w-full' : 'min-w-[124px] max-w-[180px]'"
+    data-testid="account-groups-cell"
+  >
+    <!-- Never clip chips vertically with max-h + overflow-hidden; bound count explicitly instead. -->
+    <div class="flex flex-wrap items-center gap-1">
       <GroupBadge
         v-for="group in displayGroups"
         :key="group.id"
@@ -10,22 +14,25 @@
         :subscription-type="group.subscription_type"
         :rate-multiplier="group.rate_multiplier"
         :show-rate="false"
-        class="max-w-36"
+        :title="group.name"
+        :class="isExpandedList ? 'max-w-full' : 'max-w-[138px]'"
+        class="h-[22px] text-[11px] leading-4 ring-1 ring-inset ring-default/70"
       />
       <!-- 更多数量：点开查看完整列表 -->
       <UPopover v-if="hiddenCount > 0" :content="{ side: 'bottom', align: 'start' }">
-        <UButton
-          color="neutral"
-          variant="subtle"
-          size="xs"
-          class="px-1.5 py-0.5 tabular-nums"
-          :label="`+${hiddenCount}`"
+        <button
+          type="button"
+          class="inline-flex h-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md bg-elevated/90 px-1.5 font-mono text-[11px] font-semibold tabular-nums text-muted ring-1 ring-inset ring-default transition-[transform,background-color,color,border-color] duration-150 ease-out hover:bg-accented/70 hover:text-highlighted active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary motion-reduce:transition-none"
           :aria-label="t('admin.accounts.groupCountTotal', { count: groups.length })"
-        />
+          :title="t('admin.accounts.groupCountTotal', { count: groups.length })"
+          data-testid="account-groups-more"
+        >
+          +{{ hiddenCount }}
+        </button>
         <template #content="{ close }">
-          <div class="w-max min-w-48 max-w-96 p-3">
-            <div class="mb-2 flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-muted">
+          <div class="w-max min-w-52 max-w-96 p-3">
+            <div class="mb-2.5 flex items-center justify-between gap-2 border-b border-default pb-2">
+              <span class="text-xs font-semibold text-highlighted">
                 {{ t('admin.accounts.groupCountTotal', { count: groups.length }) }}
               </span>
               <UButton
@@ -47,6 +54,8 @@
                 :subscription-type="group.subscription_type"
                 :rate-multiplier="group.rate_multiplier"
                 :show-rate="false"
+                :title="group.name"
+                class="h-[22px] text-[11px] leading-4 ring-1 ring-inset ring-default/70"
               />
             </div>
           </div>
@@ -74,25 +83,26 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
-  maxDisplay: 4
+  maxDisplay: 3
 })
 
 const { t } = useI18n()
 
-// 显示的分组（最多显示 maxDisplay 个）
+const isExpandedList = computed(() => props.maxDisplay > 4)
+
+// 显示的分组（最多显示 maxDisplay 个；超出时留 1 个位置给 +N 按钮）
 const displayGroups = computed(() => {
   if (!props.groups) return []
-  if (props.groups.length <= props.maxDisplay) {
+  const limit = Math.max(1, props.maxDisplay)
+  if (props.groups.length <= limit) {
     return props.groups
   }
-  // 留一个位置给 +N 按钮
-  return props.groups.slice(0, props.maxDisplay - 1)
+  return props.groups.slice(0, Math.max(1, limit - 1))
 })
 
 // 隐藏的数量
 const hiddenCount = computed(() => {
   if (!props.groups) return 0
-  if (props.groups.length <= props.maxDisplay) return 0
-  return props.groups.length - (props.maxDisplay - 1)
+  return Math.max(0, props.groups.length - displayGroups.value.length)
 })
 </script>

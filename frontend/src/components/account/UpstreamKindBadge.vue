@@ -7,7 +7,7 @@
     :color="UPSTREAM_KIND_COLOR[kind]"
     :variant="kind === 'unknown' ? 'outline' : 'subtle'"
     size="sm"
-    class="shrink-0 whitespace-nowrap"
+    class="h-[22px] shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
     :class="kind === 'unknown' ? 'text-dimmed' : ''"
     :title="t(`admin.accounts.upstreamKind.hint.${kind}`)"
     :data-upstream-kind="kind"
