@@ -1012,6 +1012,13 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		if bErr == nil {
 			beforeBonus = subsiteTrunc8(subsiteParseDecimal(bonusStr))
 			bonusHeld := subsiteTrunc8(input.BonusHeldAmount)
+			if input.BonusHeldLookup != nil {
+				lookedUp, lErr := input.BonusHeldLookup(ctx)
+				if lErr != nil {
+					return nil, lErr
+				}
+				bonusHeld = subsiteTrunc8(lookedUp)
+			}
 			if bonusHeld.IsNegative() {
 				bonusHeld = decimal.Zero
 			}

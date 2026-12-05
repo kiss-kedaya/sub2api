@@ -136,6 +136,10 @@ type SubsiteDisableAndReclaimAtomicInput struct {
 	Reason          string
 	IdempotencyKey  string
 	BonusHeldAmount decimal.Decimal
+	// BonusHeldLookup, when non-nil, is invoked inside the DB transaction AFTER
+	// locking the target's subsite_bonus_wallets row FOR UPDATE so the active
+	// inflight bonus hold is read against the same locked wallet state.
+	BonusHeldLookup func(ctx context.Context) (decimal.Decimal, error)
 }
 
 // SubsiteDisableAndReclaimResult is returned by POST /api/v1/subsite-admin/users/:id/disable-and-reclaim.
@@ -390,14 +394,18 @@ func (s *SubsiteConsoleService) UpdateOwnerUserBalanceDisabled(
 	if err := bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, targetUserID, disabled); err != nil {
 		return nil, err
 	}
-	// Evict the Redis balance-freeze bit (DEL instead of unconditional SET) so
-	// delayed out-of-order writes can never overwrite a later unfreeze with "1".
+	// Evict the Redis balance-freeze bit atomically (INCR epoch + DEL) so delayed
+	// out-of-order writes and concurrent cache-miss fills can never publish stale state.
+	var invErr error
 	if s.billingCache != nil {
-		s.billingCache.InvalidateUserBalanceDisabled(ctx, targetUserID)
+		invErr = s.billingCache.InvalidateUserBalanceDisabled(ctx, targetUserID)
 	}
 	// Do NOT revoke login sessions: user keeps read-only billing/ticket access while
 	// gateway/API auth caches are immediately invalidated so spending stops at once.
 	s.invalidateAuthCache(ctx, targetUserID)
+	if invErr != nil {
+		return nil, ErrServiceUnavailable.WithCause(invErr)
+	}
 
 	cleanReason := SanitizeSubsitePlainText(reason, 500)
 	auditDetail := map[string]any{
@@ -457,14 +465,18 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 		return nil, err
 	}
 
-	var bonusHeldDec decimal.Decimal
+	var bonusHeldLookup func(context.Context) (decimal.Decimal, error)
 	if mode == SubsiteDisableReclaimModeAllAvailable && s.billingCache != nil {
-		held, hErr := s.billingCache.SubsiteBonusHeldTotal(ctx, subsite.ID, targetUserID)
-		if hErr != nil {
-			return nil, ErrServiceUnavailable.WithCause(hErr)
-		}
-		if held > 0 {
-			bonusHeldDec = decimal.NewFromFloat(held).Truncate(8)
+		subsiteID := subsite.ID
+		bonusHeldLookup = func(lookupCtx context.Context) (decimal.Decimal, error) {
+			held, hErr := s.billingCache.SubsiteBonusHeldTotal(lookupCtx, subsiteID, targetUserID)
+			if hErr != nil {
+				return decimal.Zero, ErrServiceUnavailable.WithCause(hErr)
+			}
+			if held <= 0 {
+				return decimal.Zero, nil
+			}
+			return decimal.NewFromFloat(held).Truncate(8), nil
 		}
 	}
 
@@ -476,7 +488,7 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 		ReclaimMode:     mode,
 		Reason:          reason,
 		IdempotencyKey:  idempKey,
-		BonusHeldAmount: bonusHeldDec,
+		BonusHeldLookup: bonusHeldLookup,
 	})
 	if err != nil {
 		return nil, err

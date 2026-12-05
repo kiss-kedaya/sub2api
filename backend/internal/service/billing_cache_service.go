@@ -57,6 +57,18 @@ type UserBalanceDisabledCache interface {
 	DeleteUserBalanceDisabled(ctx context.Context, userID int64) error
 }
 
+// UserBalanceDisabledEpochCache extends UserBalanceDisabledCache with an atomic
+// invalidation epoch so concurrent cache-miss reloads that started reading DB
+// before a balance freeze commit can never publish a stale "false" after DEL.
+type UserBalanceDisabledEpochCache interface {
+	UserBalanceDisabledCache
+	GetUserBalanceDisabledEpoch(ctx context.Context, userID int64) (int64, error)
+	SetUserBalanceDisabledIfEpoch(ctx context.Context, userID int64, disabled bool, expectedEpoch int64, ttl time.Duration) (bool, error)
+	InvalidateUserBalanceDisabledAtomic(ctx context.Context, userID int64) error
+}
+
+const balanceDisabledCacheTTL = 30 * time.Second
+
 // subscriptionCacheData 订阅缓存数据结构（内部使用）
 type subscriptionCacheData struct {
 	Status       string
@@ -1486,31 +1498,53 @@ func (s *BillingCacheService) checkBalanceEligibilityWithPrefetch(
 	return nil
 }
 
-// InvalidateUserBalanceDisabled evicts the cached user balance-freeze bit from
-// Redis. Using DEL rather than unconditional SET ensures a delayed freeze
-// invalidation can never overwrite a subsequent unfreeze with a stale "1".
-func (s *BillingCacheService) InvalidateUserBalanceDisabled(ctx context.Context, userID int64) {
+// InvalidateUserBalanceDisabled advances the per-user freeze invalidation epoch
+// and evicts the cached freeze bit from Redis (retrying transient Redis errors).
+// Using atomic INCR+DEL prevents both out-of-order delayed freeze overwrites and
+// stale cache-miss fills from re-publishing "false" after a freeze commit.
+func (s *BillingCacheService) InvalidateUserBalanceDisabled(ctx context.Context, userID int64) error {
 	if s == nil || s.cache == nil || userID <= 0 {
-		return
+		return nil
 	}
 	bdCache, ok := s.cache.(UserBalanceDisabledCache)
 	if !ok {
-		return
+		return nil
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(nonNilContext(ctx)), cacheWriteTimeout)
-	defer cancel()
-	_ = bdCache.DeleteUserBalanceDisabled(writeCtx, userID)
+	epochCache, hasEpoch := bdCache.(UserBalanceDisabledEpochCache)
+	baseCtx := context.WithoutCancel(nonNilContext(ctx))
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
+		}
+		writeCtx, cancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+		if hasEpoch {
+			lastErr = epochCache.InvalidateUserBalanceDisabledAtomic(writeCtx, userID)
+		} else {
+			lastErr = bdCache.DeleteUserBalanceDisabled(writeCtx, userID)
+		}
+		cancel()
+		if lastErr == nil {
+			return nil
+		}
+	}
+	logger.LegacyPrintf("service.billing_cache", "Warning: InvalidateUserBalanceDisabled failed after retries for user %d: %v", userID, lastErr)
+	return lastErr
 }
 
 // SubsiteBonusHeldTotal returns the sum of active inflight bonus wallet holds
-// for a user on a subsite (0 when no bonus inflight cache is configured).
+// for a user on a subsite, falling back to the local in-process hold store when
+// no Redis bonus inflight cache is configured.
 func (s *BillingCacheService) SubsiteBonusHeldTotal(ctx context.Context, subsiteID, userID int64) (float64, error) {
-	if s == nil || s.cache == nil || subsiteID <= 0 || userID <= 0 {
+	if s == nil || subsiteID <= 0 || userID <= 0 {
 		return 0, nil
 	}
 	hc, ok := s.cache.(SubsiteBonusInflightCache)
 	if !ok {
-		return 0, nil
+		if s.bonusHolds == nil {
+			return 0, nil
+		}
+		return s.bonusHolds.HeldTotal(subsiteID, userID), nil
 	}
 	return hc.SubsiteBonusHeldTotal(nonNilContext(ctx), subsiteID, userID)
 }
@@ -1537,10 +1571,21 @@ func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, u
 		return nil
 	}
 	if s.userRepo != nil {
+		epochCache, hasEpoch := bdCache.(UserBalanceDisabledEpochCache)
 		key := fmt.Sprintf("balance_disabled:%d", user.ID)
 		val, sfErr, _ := s.balanceLoadSF.Do(key, func() (any, error) {
 			dbCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
 			defer cancel()
+			var epochBefore int64
+			canCache := true
+			if hasEpoch {
+				ep, epErr := epochCache.GetUserBalanceDisabledEpoch(dbCtx, user.ID)
+				if epErr != nil {
+					canCache = false
+				} else {
+					epochBefore = ep
+				}
+			}
 			fresh, err := s.userRepo.GetByID(dbCtx, user.ID)
 			if err != nil {
 				return false, err
@@ -1548,13 +1593,22 @@ func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, u
 			if fresh == nil {
 				return false, nil
 			}
-			_ = bdCache.SetUserBalanceDisabled(dbCtx, user.ID, fresh.BalanceDisabled, 0)
+			if canCache {
+				if hasEpoch {
+					_, _ = epochCache.SetUserBalanceDisabledIfEpoch(dbCtx, user.ID, fresh.BalanceDisabled, epochBefore, balanceDisabledCacheTTL)
+				} else {
+					_ = bdCache.SetUserBalanceDisabled(dbCtx, user.ID, fresh.BalanceDisabled, balanceDisabledCacheTTL)
+				}
+			}
 			return fresh.BalanceDisabled, nil
 		})
-		if sfErr == nil {
-			if disabled, ok := val.(bool); ok && disabled {
-				return ErrBalanceDisabled
-			}
+		if sfErr != nil {
+			// Fail closed: do not allow a request to bypass a newly committed freeze
+			// if the required post-invalidation DB reload fails.
+			return ErrBillingServiceUnavailable
+		}
+		if disabled, ok := val.(bool); ok && disabled {
+			return ErrBalanceDisabled
 		}
 	}
 	return nil

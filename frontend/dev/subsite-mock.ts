@@ -3541,6 +3541,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
               const itemKey = batchIdempKey ? `${s.id}:bdr:${batchIdempKey}:u:${id}` : ''
               const prev = itemKey ? clawbackIdemp.get(itemKey) : undefined
               if (prev) {
+                if (String(prev.channel) !== `dr:${reclaimMode}` || prev.userId !== id || prev.reason !== batchReason) {
+                  failedIds.push(id)
+                  continue
+                }
                 const stored = prev.result as unknown as {
                   balance_deducted: number
                   bonus_deducted: number

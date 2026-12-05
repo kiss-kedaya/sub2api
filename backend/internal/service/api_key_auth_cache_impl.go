@@ -658,9 +658,11 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 						canCache = false
 					}
 				} else if localFloor := s.getLocalUserAuthEpoch(uid); ep < localFloor {
-					// If Redis restarted/flushed and lost the counter, stamp the fresh
-					// DB snapshot with the local floor so L1/L2 don't loop on misses.
-					userAuthEpoch = localFloor
+					// Redis lost its epoch counter (restart/flush) while this node holds
+					// a higher local floor. Suppress shared L2 caching during recovery so
+					// a pre-invalidation snapshot can never be stamped with localFloor and
+					// survive a concurrent invalidation in shared cache (CWE-863).
+					canCache = false
 				}
 			}
 		}

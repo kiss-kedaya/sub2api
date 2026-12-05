@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -149,6 +150,41 @@ func TestBillingCacheService_CheckBillingEligibility_BalanceDisabled(t *testing.
 		bonusKey := &APIKey{ID: 4, UserID: staleUser.ID, GroupID: &gid, User: staleUser, Group: bonusGroup}
 		require.ErrorIs(t, liveBCS.CheckBillingEligibility(context.Background(), staleUser, bonusKey, bonusGroup, nil, PlatformOpenAI), ErrBalanceDisabled)
 	})
+
+	t.Run("failed DB reload after freeze invalidation fails closed with ErrBillingServiceUnavailable", func(t *testing.T) {
+		failRepo := &stubFailingBalanceDisabledUserRepo{err: errors.New("db transient error")}
+		liveBCS := &BillingCacheService{
+			cfg:      &config.Config{RunMode: config.RunModeStandard},
+			cache:    &stubLiveBalanceDisabledCache{frozen: map[int64]bool{}},
+			userRepo: failRepo,
+		}
+		staleUser := &User{ID: 101, Status: StatusActive, Balance: 100, BalanceDisabled: false, SubsiteID: &sid}
+		group := &Group{ID: gid, SubscriptionType: SubscriptionTypeStandard}
+		key := &APIKey{ID: 5, UserID: staleUser.ID, GroupID: &gid, User: staleUser, Group: group}
+		require.ErrorIs(t, liveBCS.CheckBillingEligibility(context.Background(), staleUser, key, group, nil, PlatformOpenAI), ErrBillingServiceUnavailable)
+	})
+
+	t.Run("SubsiteBonusHeldTotal falls back to local bonusHolds when cache lacks SubsiteBonusInflightCache", func(t *testing.T) {
+		localHolds := newSubsiteBonusHoldStore()
+		ok, _ := localHolds.Reserve(7, 101, "req-1", 10.0, 4.5, time.Minute)
+		require.True(t, ok)
+		localBCS := &BillingCacheService{
+			cfg:        &config.Config{RunMode: config.RunModeStandard},
+			bonusHolds: localHolds,
+		}
+		held, err := localBCS.SubsiteBonusHeldTotal(context.Background(), 7, 101)
+		require.NoError(t, err)
+		require.InDelta(t, 4.5, held, 1e-9)
+	})
+}
+
+type stubFailingBalanceDisabledUserRepo struct {
+	UserRepository
+	err error
+}
+
+func (r *stubFailingBalanceDisabledUserRepo) GetByID(_ context.Context, _ int64) (*User, error) {
+	return nil, r.err
 }
 
 func TestSubsiteConsoleService_BalanceDisabledAndDisableReclaim(t *testing.T) {

@@ -484,18 +484,22 @@ func (s *SubsiteConsoleService) BatchOwnerUsersWithOptions(
 		case "disable_balance":
 			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, true)
 			if opErr == nil {
-				if s.billingCache != nil {
-					s.billingCache.InvalidateUserBalanceDisabled(ctx, uid)
-				}
 				s.invalidateAuthCache(ctx, uid)
+				if s.billingCache != nil {
+					if invErr := s.billingCache.InvalidateUserBalanceDisabled(ctx, uid); invErr != nil {
+						opErr = ErrServiceUnavailable.WithCause(invErr)
+					}
+				}
 			}
 		case "enable_balance":
 			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, false)
 			if opErr == nil {
-				if s.billingCache != nil {
-					s.billingCache.InvalidateUserBalanceDisabled(ctx, uid)
-				}
 				s.invalidateAuthCache(ctx, uid)
+				if s.billingCache != nil {
+					if invErr := s.billingCache.InvalidateUserBalanceDisabled(ctx, uid); invErr != nil {
+						opErr = ErrServiceUnavailable.WithCause(invErr)
+					}
+				}
 			}
 		case "set_allowed_groups":
 			opErr = repo.SetSubsiteUserAllowedGroups(ctx, subsite.ID, uid, validatedGroupIDs, restrictPublic)
