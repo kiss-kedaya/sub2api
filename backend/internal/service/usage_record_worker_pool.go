@@ -32,7 +32,6 @@ const (
 	defaultUsageRecordAutoScaleCooldown    = 10 * time.Second
 	usageRecordDropLogInterval             = 5 * time.Second
 	usageRecordAutoScaleMaxDBPoolPercent   = 40
-	usageRecordAutoScaleMinDBCap           = 32
 )
 
 // UsageRecordTask 是提交到使用量记录池的任务。
@@ -74,7 +73,8 @@ type UsageRecordWorkerPoolOptions struct {
 	AutoScaleInterval     time.Duration
 	AutoScaleCooldown     time.Duration
 	// DBMaxOpenConns 是数据库连接池最大连接数（可选，<=0 表示未知）。
-	// 已知时自动扩容上限会被收敛到不超过 max(32, min(configured, dbMaxOpenConns*40/100))，
+	// 已知时无论自动扩缩容还是静态模式，worker 上限都会被收敛到不超过
+	// min(configured, max(1, dbMaxOpenConns*40/100))，
 	// 避免异步记账 worker 占满整座 PG 连接池饿死在线鉴权与结算。
 	DBMaxOpenConns int
 }
@@ -542,6 +542,9 @@ func normalizeUsageRecordPoolOptions(opts UsageRecordWorkerPoolOptions) UsageRec
 			opts.AutoScaleCooldown = defaultUsageRecordAutoScaleCooldown
 		}
 	} else {
+		if opts.DBMaxOpenConns > 0 {
+			opts.WorkerCount = capUsageRecordAutoScaleMaxWorkers(opts.WorkerCount, opts.DBMaxOpenConns)
+		}
 		opts.AutoScaleMinWorkers = opts.WorkerCount
 		opts.AutoScaleMaxWorkers = opts.WorkerCount
 	}
@@ -552,7 +555,7 @@ func capUsageRecordAutoScaleMaxWorkers(configured, dbMaxOpenConns int) int {
 	if dbMaxOpenConns <= 0 {
 		return configured
 	}
-	dbCap := max(usageRecordAutoScaleMinDBCap, dbMaxOpenConns*usageRecordAutoScaleMaxDBPoolPercent/100)
+	dbCap := max(1, dbMaxOpenConns*usageRecordAutoScaleMaxDBPoolPercent/100)
 	if configured > dbCap {
 		return dbCap
 	}

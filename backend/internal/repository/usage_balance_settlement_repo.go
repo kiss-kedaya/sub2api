@@ -3,9 +3,12 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -23,8 +26,14 @@ const (
 	balanceSettlementOldestProbeRows = 256
 	// balanceSettlementStalledAttemptsThreshold 是触发长退避与运维告警的连续失败次数阈值。
 	// 达到该阈值后保持 status = 3（绝不转入 status = 6，避免漏算团队未结负债或误杀同批无辜用户），
-	// 仅将退避上限从 30s 提升至 300s 并输出结构化 Error 日志供排查。
+	// 仅将退避上限从 30s 提升至 300s 并输出结构化 Error 日志供排查；同时从正常 2000 行批次与
+	// 降级判定 OldestAge 中隔离，改由小批单实体重试避免 1 条毒行连坐整批与锁死集群降级。
 	balanceSettlementStalledAttemptsThreshold = 20
+	// balanceSettlementSplitMaxSubTxs 限制单次失败批拆批隔离的最多子事务数，
+	// 防止全库故障期间拆批放大事务量。
+	balanceSettlementSplitMaxSubTxs = 32
+	// balanceSettlementDefaultStalledLimit 是卡死行隔离重试的默认小批上限。
+	balanceSettlementDefaultStalledLimit = 8
 )
 
 // 部分索引 SQL 硬编码了 status 字面量（3=Pending, 4=Applied, 5=Refunded），
@@ -61,11 +70,16 @@ const balanceSettlementBacklogSQL = `
 			FROM (
 				SELECT created_at
 				FROM billing_balance_settlements
-				WHERE status = 3
+				WHERE status = 3 AND attempts < $3
 				ORDER BY available_at, id
 				LIMIT $2
 			) AS head
-		), 0)
+		), 0),
+		(
+			SELECT COUNT(*) FROM (
+				SELECT 1 FROM billing_balance_settlements WHERE status = 3 AND attempts >= $3 LIMIT $1
+			) AS stalled
+		)
 `
 
 type usageBalanceSettlementRepository struct {
@@ -87,14 +101,21 @@ func (r *usageBalanceSettlementRepository) BalanceSettlementBacklog(
 	if depthCap <= 0 {
 		depthCap = 20000
 	}
-	var pending, oldestMs int64
-	if err := r.db.QueryRowContext(ctx, balanceSettlementBacklogSQL, depthCap, balanceSettlementOldestProbeRows).Scan(&pending, &oldestMs); err != nil {
+	var pending, oldestMs, stalledCount int64
+	if err := r.db.QueryRowContext(
+		ctx,
+		balanceSettlementBacklogSQL,
+		depthCap,
+		balanceSettlementOldestProbeRows,
+		balanceSettlementStalledAttemptsThreshold,
+	).Scan(&pending, &oldestMs, &stalledCount); err != nil {
 		return service.UsageBalanceSettlementBacklog{}, err
 	}
 	return service.UsageBalanceSettlementBacklog{
 		Pending:       pending,
 		PendingCapped: pending >= depthCap,
 		OldestAge:     time.Duration(oldestMs) * time.Millisecond,
+		StalledCount:  stalledCount,
 	}, nil
 }
 
@@ -106,10 +127,80 @@ type pendingBalanceSettlement struct {
 	walletPreapplied bool
 }
 
+type settlementEntityGroup struct {
+	isTeam   bool
+	entityID int64
+	ids      []int64
+}
+
+func groupPendingBalanceSettlementsByEntity(pending []pendingBalanceSettlement) []settlementEntityGroup {
+	byTeam := make(map[int64][]int64)
+	byUser := make(map[int64][]int64)
+	for _, item := range pending {
+		if item.teamID > 0 {
+			byTeam[item.teamID] = append(byTeam[item.teamID], item.id)
+		} else {
+			byUser[item.userID] = append(byUser[item.userID], item.id)
+		}
+	}
+	groups := make([]settlementEntityGroup, 0, len(byTeam)+len(byUser))
+	teamIDs := make([]int64, 0, len(byTeam))
+	for tid := range byTeam {
+		teamIDs = append(teamIDs, tid)
+	}
+	sort.Slice(teamIDs, func(i, j int) bool { return teamIDs[i] < teamIDs[j] })
+	for _, tid := range teamIDs {
+		groups = append(groups, settlementEntityGroup{isTeam: true, entityID: tid, ids: byTeam[tid]})
+	}
+	userIDs := make([]int64, 0, len(byUser))
+	for uid := range byUser {
+		userIDs = append(userIDs, uid)
+	}
+	sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
+	for _, uid := range userIDs {
+		groups = append(groups, settlementEntityGroup{isTeam: false, entityID: uid, ids: byUser[uid]})
+	}
+	return groups
+}
+
+func collectSettlementGroupIDs(groups []settlementEntityGroup) []int64 {
+	total := 0
+	for _, g := range groups {
+		total += len(g.ids)
+	}
+	ids := make([]int64, 0, total)
+	for _, g := range groups {
+		ids = append(ids, g.ids...)
+	}
+	return ids
+}
+
+func isSettlementInfraError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		code := string(pqErr.Code)
+		if strings.HasPrefix(code, "08") || code == "53300" || code == "57P01" || code == "57P02" || code == "57P03" {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	ctx context.Context,
 	limit int,
-) (_ []service.UsageBalanceSettlementResult, err error) {
+) ([]service.UsageBalanceSettlementResult, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("balance settlement database is unavailable")
 	}
@@ -117,25 +208,214 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 		limit = 1000
 	}
 
+	results, selected, err := r.flushPendingBalanceSettlementBatch(ctx, limit)
+	if err == nil {
+		return results, nil
+	}
+	if len(selected) == 0 {
+		return nil, err
+	}
+
+	groups := groupPendingBalanceSettlementsByEntity(selected)
+	// Single-entity failure or infra/context failure: directly record backoff
+	// without spawning split transactions.
+	if len(groups) <= 1 || ctx.Err() != nil || isSettlementInfraError(err) {
+		r.recordBalanceSettlementFailureBestEffort(collectSettlementGroupIDs(groups), err)
+		return nil, err
+	}
+
+	// Multi-entity batch failure: isolate failing entities via bounded binary split
+	// so one poison row/user never backs off 1999 innocent rows or halts burst drain.
+	return r.flushIsolatedSettlementGroups(ctx, groups, err)
+}
+
+func (r *usageBalanceSettlementRepository) flushPendingBalanceSettlementBatch(
+	ctx context.Context,
+	limit int,
+) ([]service.UsageBalanceSettlementResult, []pendingBalanceSettlement, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var leader bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, usageBalanceSettlementAdvisoryLock).Scan(&leader); err != nil {
+		return nil, nil, err
+	}
+	if !leader {
+		if err := tx.Commit(); err != nil {
+			return nil, nil, err
+		}
+		return []service.UsageBalanceSettlementResult{}, nil, nil
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = '12s'`); err != nil {
+		return nil, nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
+		FROM billing_balance_settlements
+		WHERE status = 3 AND attempts < $2 AND available_at <= NOW()
+		ORDER BY available_at, id
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED
+	`, limit, balanceSettlementStalledAttemptsThreshold)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	pending, err := scanPendingBalanceSettlementRows(rows, limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(pending) == 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, nil, err
+		}
+		return []service.UsageBalanceSettlementResult{}, nil, nil
+	}
+
+	results, err := applyPendingBalanceSettlementBatchInTx(ctx, tx, pending)
+	if err != nil {
+		return nil, pending, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, pending, err
+	}
+	return results, nil, nil
+}
+
+func (r *usageBalanceSettlementRepository) flushIsolatedSettlementGroups(
+	ctx context.Context,
+	groups []settlementEntityGroup,
+	cause error,
+) ([]service.UsageBalanceSettlementResult, error) {
+	var (
+		settledResults []service.UsageBalanceSettlementResult
+		failedEntities int
+		lastErr        = cause
+		subTxCount     int
+	)
+	var process func(slice []settlementEntityGroup)
+	process = func(slice []settlementEntityGroup) {
+		if len(slice) == 0 {
+			return
+		}
+		if ctx.Err() != nil || subTxCount >= balanceSettlementSplitMaxSubTxs {
+			r.recordBalanceSettlementFailureBestEffort(collectSettlementGroupIDs(slice), lastErr)
+			failedEntities += len(slice)
+			return
+		}
+		ids := collectSettlementGroupIDs(slice)
+		subTxCount++
+		res, err := r.flushSpecificBalanceSettlementIDs(ctx, ids, false)
+		if err == nil {
+			settledResults = append(settledResults, res...)
+			return
+		}
+		lastErr = err
+		if len(slice) == 1 || ctx.Err() != nil || isSettlementInfraError(err) {
+			r.recordBalanceSettlementFailureBestEffort(ids, err)
+			failedEntities += len(slice)
+			return
+		}
+		mid := len(slice) / 2
+		process(slice[:mid])
+		process(slice[mid:])
+	}
+
+	mid := len(groups) / 2
+	process(groups[:mid])
+	process(groups[mid:])
+
+	if failedEntities > 0 && len(settledResults) > 0 {
+		logger.L().Warn("billing.balance_settlement_isolated_failed_entities",
+			zap.Int("settled_entities", len(settledResults)),
+			zap.Int("failed_entities", failedEntities),
+			zap.Int("sub_txs", subTxCount),
+			zap.Error(lastErr),
+		)
+	}
+	if len(settledResults) > 0 {
+		return settledResults, nil
+	}
+	return nil, lastErr
+}
+
+// FlushStalledBalanceSettlements 实现 service.UsageBalanceSettlementStalledFlusher：
+// 单独捞取达到卡死阈值（attempts >= 20）且退避到期的结算行，按单个用户/团队隔离在独立小事务中重试，
+// 既保证长故障恢复后仍可自愈，又绝不污染正常 2000 行批次或互相连坐。
+func (r *usageBalanceSettlementRepository) FlushStalledBalanceSettlements(
+	ctx context.Context,
+	limit int,
+) ([]service.UsageBalanceSettlementResult, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("balance settlement database is unavailable")
+	}
+	if limit <= 0 {
+		limit = balanceSettlementDefaultStalledLimit
+	}
+
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
+		FROM billing_balance_settlements
+		WHERE status = 3 AND attempts >= $2 AND available_at <= NOW()
+		ORDER BY available_at, id
+		LIMIT $1
+	`, limit, balanceSettlementStalledAttemptsThreshold)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := scanPendingBalanceSettlementRows(rows, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) == 0 {
+		return []service.UsageBalanceSettlementResult{}, nil
+	}
+
+	groups := groupPendingBalanceSettlementsByEntity(pending)
+	results := make([]service.UsageBalanceSettlementResult, 0, len(groups))
+	var lastErr error
+	for _, g := range groups {
+		if ctx.Err() != nil {
+			break
+		}
+		res, gErr := r.flushSpecificBalanceSettlementIDs(ctx, g.ids, true)
+		if gErr != nil {
+			lastErr = gErr
+			r.recordBalanceSettlementFailureBestEffort(g.ids, gErr)
+			if isSettlementInfraError(gErr) {
+				break
+			}
+			continue
+		}
+		results = append(results, res...)
+	}
+	if len(results) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return results, nil
+}
+
+func (r *usageBalanceSettlementRepository) flushSpecificBalanceSettlementIDs(
+	ctx context.Context,
+	ids []int64,
+	stalledOnly bool,
+) ([]service.UsageBalanceSettlementResult, error) {
+	if len(ids) == 0 {
+		return []service.UsageBalanceSettlementResult{}, nil
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	var retryIDs []int64
-	defer func() {
-		_ = tx.Rollback()
-		if err == nil || len(retryIDs) == 0 {
-			return
-		}
-		retryCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if retryErr := r.recordBalanceSettlementFailure(retryCtx, retryIDs, err); retryErr != nil {
-			logger.L().Warn("billing.balance_settlement_record_failure_failed",
-				zap.Int("batch_size", len(retryIDs)),
-				zap.Error(retryErr),
-			)
-		}
-	}()
+	defer func() { _ = tx.Rollback() }()
+
 	var leader bool
 	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, usageBalanceSettlementAdvisoryLock).Scan(&leader); err != nil {
 		return nil, err
@@ -149,23 +429,69 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = '12s'`); err != nil {
+	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = '5s'`); err != nil {
 		return nil, err
 	}
 
-	rows, err := tx.QueryContext(ctx, `
+	query := `
 		SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
 		FROM billing_balance_settlements
-		WHERE status = 3 AND available_at <= NOW()
+		WHERE id = ANY($1::bigint[]) AND status = 3 AND attempts < $2
 		ORDER BY available_at, id
-		LIMIT $1
 		FOR UPDATE SKIP LOCKED
-	`, limit)
+	`
+	if stalledOnly {
+		query = `
+			SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
+			FROM billing_balance_settlements
+			WHERE id = ANY($1::bigint[]) AND status = 3 AND attempts >= $2 AND available_at <= NOW()
+			ORDER BY available_at, id
+			FOR UPDATE SKIP LOCKED
+		`
+	}
+	rows, err := tx.QueryContext(ctx, query, pq.Array(ids), balanceSettlementStalledAttemptsThreshold)
 	if err != nil {
 		return nil, err
 	}
+	pending, err := scanPendingBalanceSettlementRows(rows, len(ids))
+	if err != nil {
+		return nil, err
+	}
+	if len(pending) == 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return []service.UsageBalanceSettlementResult{}, nil
+	}
+	results, err := applyPendingBalanceSettlementBatchInTx(ctx, tx, pending)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
 
-	pending := make([]pendingBalanceSettlement, 0, limit)
+func (r *usageBalanceSettlementRepository) recordBalanceSettlementFailureBestEffort(ids []int64, cause error) {
+	if len(ids) == 0 || cause == nil {
+		return
+	}
+	retryCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if retryErr := r.recordBalanceSettlementFailure(retryCtx, ids, cause); retryErr != nil {
+		logger.L().Warn("billing.balance_settlement_record_failure_failed",
+			zap.Int("batch_size", len(ids)),
+			zap.Error(retryErr),
+		)
+	}
+}
+
+func scanPendingBalanceSettlementRows(rows *sql.Rows, capacity int) ([]pendingBalanceSettlement, error) {
+	if capacity < 0 {
+		capacity = 0
+	}
+	pending := make([]pendingBalanceSettlement, 0, capacity)
 	for rows.Next() {
 		var item pendingBalanceSettlement
 		var teamID sql.NullInt64
@@ -177,6 +503,7 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 		if teamID.Valid && teamID.Int64 > 0 {
 			item.teamID = teamID.Int64
 		}
+		var err error
 		item.amount, err = decimal.NewFromString(amountText)
 		if err != nil {
 			_ = rows.Close()
@@ -190,17 +517,14 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(pending) == 0 {
-		if err := tx.Commit(); err != nil {
-			return nil, err
-		}
-		return []service.UsageBalanceSettlementResult{}, nil
-	}
-	retryIDs = make([]int64, 0, len(pending))
-	for _, item := range pending {
-		retryIDs = append(retryIDs, item.id)
-	}
+	return pending, nil
+}
 
+func applyPendingBalanceSettlementBatchInTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	pending []pendingBalanceSettlement,
+) ([]service.UsageBalanceSettlementResult, error) {
 	totals := make(map[int64]decimal.Decimal)
 	preappliedTotals := make(map[int64]decimal.Decimal)
 	unappliedTotals := make(map[int64]decimal.Decimal)
@@ -336,11 +660,6 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	retryIDs = nil
-
 	userIDs := sortedBalanceSettlementUserIDs(totals)
 	results := make([]service.UsageBalanceSettlementResult, 0, len(newBalances)+len(newTeamBalances))
 	for _, userID := range userIDs {
@@ -418,7 +737,9 @@ func applyUsageBalanceSettlementTotals(
 			updated_at = NOW()
 		FROM deltas AS d
 		WHERE u.id = d.user_id AND u.deleted_at IS NULL
-		RETURNING u.id, u.balance, u.balance_notify_enabled, u.balance_notify_threshold,
+		RETURNING u.id, u.balance,
+			(u.balance_notify_enabled AND u.status = 'active' AND NOT u.balance_disabled),
+			u.balance_notify_threshold,
 			u.balance_notify_threshold_type, u.total_recharged,
 			(u.bark_notify_enabled AND u.bark_device_key_encrypted <> '')
 	`, pq.Array(userIDs), pq.Array(amounts))

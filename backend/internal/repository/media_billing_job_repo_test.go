@@ -167,9 +167,9 @@ func TestCreateMediaBillingJob_InsufficientBalanceRollsBackEntry(t *testing.T) {
 	mock.ExpectQuery(reserveBatchImageHoldSQL).
 		WithArgs(5.0, int64(42)).
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(userExistsForBillingSQL).
+	mock.ExpectQuery(userBillingHoldStateSQL).
 		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
+		WillReturnRows(sqlmock.NewRows([]string{"balance_disabled"}).AddRow(false))
 	mock.ExpectRollback()
 
 	_, err := repo.CreateMediaBillingJob(context.Background(), &job)

@@ -11,11 +11,14 @@ import (
 )
 
 const (
-	usageBalanceSettlementPollInterval  = 250 * time.Millisecond
-	usageBalanceSettlementBatchSize     = 2000
-	usageBalanceSettlementFlushMaxBurst = 8
-	usageBalanceSettlementFlushTimeout  = 15 * time.Second
-	usageBalanceSettlementRetention     = 15 * time.Minute
+	usageBalanceSettlementPollInterval        = 250 * time.Millisecond
+	usageBalanceSettlementBatchSize           = 2000
+	usageBalanceSettlementFlushMaxBurst       = 8
+	usageBalanceSettlementFlushTimeout        = 15 * time.Second
+	usageBalanceSettlementStalledPollInterval = 5 * time.Second
+	usageBalanceSettlementStalledBatchSize    = 8
+	usageBalanceSettlementStalledFlushTimeout = 10 * time.Second
+	usageBalanceSettlementRetention           = 15 * time.Minute
 	// 余额合并结算开启后，队列稳态行数 ≈ 扣费速率 × retention（默认 15 分钟）。
 	// 清理在独立 goroutine 中以小批 ctid 删除执行（每批 5000 行、每 30s 最多 10 批 =
 	// 5 万行，约 1666 行/秒清理吞吐），既能覆盖千级 RPS 的扣费速率，又不会阻塞 flush()
@@ -67,6 +70,9 @@ type UsageBalanceSettlementWorker struct {
 	// backlogReader is non-nil only when merge settlement is enabled and the
 	// repository can read the queue; it gates the monitor goroutine.
 	backlogReader UsageBalanceSettlementBacklogReader
+	// stalledFlusher is optional: retries stalled (attempts >= threshold) rows in
+	// isolated single-entity transactions outside normal 2000-row batches.
+	stalledFlusher UsageBalanceSettlementStalledFlusher
 	// observeCh is non-nil only when merge settlement is enabled and an observer
 	// is configured; it gates the observer goroutine and the request-path
 	// low-balance suppression.
@@ -85,14 +91,16 @@ type UsageBalanceSettlementWorker struct {
 	loggedEvents   atomic.Uint64
 	loggedFailures atomic.Uint64
 
-	lastBacklog         atomic.Pointer[usageBalanceSettlementBacklogSnapshot]
-	fallbackSince       atomic.Int64
-	fallbackTransitions atomic.Uint64
-	sampleFailures      atomic.Uint64
-	observerDropped     atomic.Uint64
-	lastBacklogLog      atomic.Int64
-	lastSampleErrLog    atomic.Int64
-	lastObserveDropLog  atomic.Int64
+	lastBacklog           atomic.Pointer[usageBalanceSettlementBacklogSnapshot]
+	fallbackSince         atomic.Int64
+	fallbackTransitions   atomic.Uint64
+	sampleFailures        atomic.Uint64
+	observerDropped       atomic.Uint64
+	lastBacklogLog        atomic.Int64
+	lastSampleErrLog      atomic.Int64
+	lastObserveDropLog    atomic.Int64
+	lastStalledBacklogLog atomic.Int64
+	lastStalledFlushAt    atomic.Int64
 
 	zapLog *zap.Logger // test hook; nil means the process logger
 }
@@ -118,6 +126,9 @@ func NewUsageBalanceSettlementWorkerWithOptions(
 	opts UsageBalanceSettlementWorkerOptions,
 ) *UsageBalanceSettlementWorker {
 	worker := &UsageBalanceSettlementWorker{repo: repo, opts: opts}
+	if sf, ok := repo.(UsageBalanceSettlementStalledFlusher); ok {
+		worker.stalledFlusher = sf
+	}
 	if opts.MergeEnabled {
 		if reader, ok := repo.(UsageBalanceSettlementBacklogReader); ok {
 			worker.backlogReader = reader
@@ -195,8 +206,45 @@ func (w *UsageBalanceSettlementWorker) run(ctx context.Context) {
 			return
 		case <-pollTicker.C:
 			w.flush(ctx)
+			w.maybeFlushStalled(ctx)
 		}
 	}
+}
+
+func (w *UsageBalanceSettlementWorker) maybeFlushStalled(parent context.Context) {
+	if w.stalledFlusher == nil || parent.Err() != nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	prev := w.lastStalledFlushAt.Load()
+	if now-prev < int64(usageBalanceSettlementStalledPollInterval) {
+		return
+	}
+	if !w.lastStalledFlushAt.CompareAndSwap(prev, now) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, usageBalanceSettlementStalledFlushTimeout)
+	defer cancel()
+	results, err := w.stalledFlusher.FlushStalledBalanceSettlements(ctx, usageBalanceSettlementStalledBatchSize)
+	if err != nil {
+		if parent.Err() != nil {
+			return
+		}
+		w.failures.Add(1)
+		w.logr().Warn("billing.balance_settlement_stalled_flush_failed", zap.Error(err))
+		return
+	}
+	if len(results) == 0 {
+		return
+	}
+	var events uint64
+	for i := range results {
+		events += uint64(results[i].EventCount)
+	}
+	w.flushes.Add(1)
+	w.events.Add(events)
+	w.users.Add(uint64(len(results)))
+	w.observe(results)
 }
 
 func (w *UsageBalanceSettlementWorker) runCleanup(ctx context.Context) {
@@ -299,7 +347,7 @@ func (w *UsageBalanceSettlementWorker) logStats() {
 	prevFailures := w.loggedFailures.Swap(failures)
 	snapshot := w.lastBacklog.Load()
 	fallback := UsageBalanceSettlementBacklogFallbackActive()
-	backlogQuiet := snapshot == nil || (snapshot.backlog.Pending == 0 && !fallback)
+	backlogQuiet := snapshot == nil || (snapshot.backlog.Pending == 0 && snapshot.backlog.StalledCount == 0 && !fallback)
 	if flushes == prevFlushes && failures == prevFailures && backlogQuiet {
 		return
 	}
@@ -321,6 +369,7 @@ func (w *UsageBalanceSettlementWorker) logStats() {
 			zap.Int64("backlog_depth", snapshot.backlog.Pending),
 			zap.Bool("backlog_depth_capped", snapshot.backlog.PendingCapped),
 			zap.Int64("oldest_age_ms", snapshot.backlog.OldestAge.Milliseconds()),
+			zap.Int64("stalled_count", snapshot.backlog.StalledCount),
 			zap.Bool("sync_fallback", fallback),
 		)
 	}
@@ -396,11 +445,19 @@ func (w *UsageBalanceSettlementWorker) applyBacklog(backlog UsageBalanceSettleme
 			)
 		}
 	}
+	if backlog.StalledCount > 0 && settlementLogDue(&w.lastStalledBacklogLog) {
+		w.logr().Error("billing.balance_settlement_stalled_backlog",
+			zap.Int64("stalled_count", backlog.StalledCount),
+			zap.Int64("backlog_depth", backlog.Pending),
+			zap.Int64("oldest_age_ms", backlog.OldestAge.Milliseconds()),
+		)
+	}
 	if backlogOverLimit(backlog, maxBacklog, maxAge) && settlementLogDue(&w.lastBacklogLog) {
 		w.logr().Warn("billing.balance_settlement_backlog_high",
 			zap.Int64("backlog_depth", backlog.Pending),
 			zap.Bool("backlog_depth_capped", backlog.PendingCapped),
 			zap.Int64("oldest_age_ms", backlog.OldestAge.Milliseconds()),
+			zap.Int64("stalled_count", backlog.StalledCount),
 			zap.Int64("max_backlog", maxBacklog),
 			zap.Int64("max_age_seconds", int64(maxAge/time.Second)),
 			zap.Bool("sync_fallback", usageBalanceSettlementBacklogFallback.Load()),
@@ -500,5 +557,6 @@ func (w *UsageBalanceSettlementWorker) Health(ctx context.Context) UsageBalanceS
 	health.Pending = backlog.Pending
 	health.PendingCapped = backlog.PendingCapped
 	health.OldestAgeMs = backlog.OldestAge.Milliseconds()
+	health.StalledCount = backlog.StalledCount
 	return health
 }

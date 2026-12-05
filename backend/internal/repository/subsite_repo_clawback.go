@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
 )
+
+const subsiteBonusHeldLookupTimeout = 2 * time.Second
 
 func (r *subsiteRepository) queryDecimalMapByUserID(ctx context.Context, query string, args ...any) map[int64]decimal.Decimal {
 	out := make(map[int64]decimal.Decimal)
@@ -223,6 +226,9 @@ func (r *subsiteRepository) ClawbackUserBonusAtomic(ctx context.Context, input s
 	if input.SubsiteID <= 0 || input.OwnerUserID <= 0 || input.TargetUserID <= 0 || input.TargetUserID == input.OwnerUserID {
 		return nil, service.ErrSubsiteUserNotMember
 	}
+	if service.IsReservedSubsiteClawbackIdempotencyKey(input.IdempotencyKey) {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key uses a reserved prefix")
+	}
 
 	normalizedReqAmt := decimal.Zero
 	if !input.ZeroOut {
@@ -401,6 +407,9 @@ func (r *subsiteRepository) ClawbackUserBalanceAtomic(ctx context.Context, input
 	}
 	if input.SubsiteID <= 0 || input.OwnerUserID <= 0 || input.TargetUserID <= 0 || input.TargetUserID == input.OwnerUserID {
 		return nil, service.ErrSubsiteUserNotMember
+	}
+	if service.IsReservedSubsiteClawbackIdempotencyKey(input.IdempotencyKey) {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key uses a reserved prefix")
 	}
 	normalizedReqAmt := decimal.Zero
 	if !input.ZeroOut {
@@ -1013,7 +1022,9 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 			beforeBonus = subsiteTrunc8(subsiteParseDecimal(bonusStr))
 			bonusHeld := subsiteTrunc8(input.BonusHeldAmount)
 			if input.BonusHeldLookup != nil {
-				lookedUp, lErr := input.BonusHeldLookup(ctx)
+				lookupCtx, cancel := context.WithTimeout(ctx, subsiteBonusHeldLookupTimeout)
+				lookedUp, lErr := input.BonusHeldLookup(lookupCtx)
+				cancel()
 				if lErr != nil {
 					return nil, lErr
 				}

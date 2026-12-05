@@ -40,9 +40,18 @@ type UsageBalanceSettlementBacklog struct {
 	// Pending 是 status=settlement_pending 的行数；PendingCapped 为 true 时只表示「至少这么多」。
 	Pending       int64
 	PendingCapped bool
-	// OldestAge 是队首（按 available_at,id 排序的前若干行）里最老一笔扣费已等待的时间，
-	// 队列为空时为 0。
+	// OldestAge 是非卡死（attempts < stalledThreshold）队首（按 available_at,id 排序的前若干行）里
+	// 最老一笔扣费已等待的时间，队列为空或仅剩卡死行时为 0。
 	OldestAge time.Duration
+	// StalledCount 是 status=settlement_pending 且 attempts >= stalledThreshold 的卡死行数（有界计数），
+	// 单独暴露给告警与健康检查，不触发集群级同步扣费降级。
+	StalledCount int64
+}
+
+// UsageBalanceSettlementStalledFlusher 是可选扩展接口：隔离小批重试已达到卡死阈值的结算行，
+// 避免毒行混入 2000 行正常批次连坐无辜用户。
+type UsageBalanceSettlementStalledFlusher interface {
+	FlushStalledBalanceSettlements(ctx context.Context, limit int) ([]UsageBalanceSettlementResult, error)
 }
 
 // UsageBalanceSettlementBacklogReader 由仓储实现：只读、走 idx_billing_balance_settlements_pending
@@ -79,15 +88,26 @@ func UsageBalanceSettlementNotifierActive() bool {
 	return usageBalanceSettlementNotifierActive.Load()
 }
 
+func activeBacklogPending(b UsageBalanceSettlementBacklog) int64 {
+	if b.StalledCount <= 0 {
+		return b.Pending
+	}
+	if b.Pending <= b.StalledCount {
+		return 0
+	}
+	return b.Pending - b.StalledCount
+}
+
 // backlogOverLimit 判断队列是否已超过任一阈值（0 表示该维度不限制）。
+// 仅按非卡死活跃行数与非卡死最老等待时间判定，避免极少数卡死行永久锁死集群降级。
 func backlogOverLimit(b UsageBalanceSettlementBacklog, maxBacklog int64, maxAge time.Duration) bool {
-	return (maxBacklog > 0 && b.Pending > maxBacklog) || (maxAge > 0 && b.OldestAge > maxAge)
+	return (maxBacklog > 0 && activeBacklogPending(b) > maxBacklog) || (maxAge > 0 && b.OldestAge > maxAge)
 }
 
 // backlogCalm 判断队列是否已回落到阈值的一半以下（迟滞：退出条件比进入条件严格得多，
 // 否则读数在阈值附近抖动时会来回切换）。
 func backlogCalm(b UsageBalanceSettlementBacklog, maxBacklog int64, maxAge time.Duration) bool {
-	return belowHalfInt64(b.Pending, maxBacklog) && belowHalfInt64(int64(b.OldestAge), int64(maxAge))
+	return belowHalfInt64(activeBacklogPending(b), maxBacklog) && belowHalfInt64(int64(b.OldestAge), int64(maxAge))
 }
 
 // belowHalfInt64 checks 2*value < limit without int64 multiplication overflow.
@@ -155,6 +175,7 @@ type UsageBalanceSettlementHealth struct {
 	Pending       int64 `json:"pending"`
 	PendingCapped bool  `json:"pending_capped,omitempty"`
 	OldestAgeMs   int64 `json:"oldest_age_ms"`
+	StalledCount  int64 `json:"stalled_count,omitempty"`
 	MaxBacklog    int64 `json:"max_backlog"`
 	MaxAgeSeconds int64 `json:"max_age_seconds"`
 

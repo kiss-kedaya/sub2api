@@ -342,7 +342,7 @@ func TestMediaBillingNotificationsUseCurrentPreferencesAndFrozenRate(t *testing.
 	svc, _, _, _ := newMediaBillingServiceTest(t)
 	notifications, _ := newBalanceNotifyServiceForTest()
 	svc.balanceNotifyService = notifications
-	user := &User{ID: 42, Email: "billing@example.test", BalanceNotifyEnabled: true}
+	user := &User{ID: 42, Email: "billing@example.test", Status: StatusActive, BalanceNotifyEnabled: true}
 	account := &Account{ID: 17001, Type: AccountTypeAPIKey, Extra: map[string]any{
 		"quota_notify_daily_enabled": true, "quota_notify_daily_threshold": 10.0,
 	}}

@@ -28,6 +28,13 @@ const (
 	settlementLowBalanceLoadAttempts = 3
 	// settlementLowBalanceLoadBackoff 是重试间隔的基数（第 n 次重试前等 n 倍）。
 	settlementLowBalanceLoadBackoff = 150 * time.Millisecond
+	// settlementLowBalanceObserveConcurrency 限制单次结算批内并发读库检查用户告警的协程上限，
+	// 防止一批里多个慢 DB 查询串行阻塞整条 observeCh 导致后续批次被丢弃。
+	settlementLowBalanceObserveConcurrency = 6
+	// balanceNotifyNoEmailCacheTTL 缓存「无有效/可达邮箱」用户的负结果，避免每分钟重复查库。
+	balanceNotifyNoEmailCacheTTL = 5 * time.Minute
+	// balanceNotifyNoEmailCacheMaxEntries 限制负缓存进程内最大条目数，防止无界增长。
+	balanceNotifyNoEmailCacheMaxEntries = 8192
 )
 
 // balanceNotifyUserReader 是提醒服务取完整用户（收件人、用户名）所需的最小接口。
@@ -45,6 +52,74 @@ func (s *BalanceNotifyService) SetUserReader(reader balanceNotifyUserReader) {
 type settlementAlertTracker struct {
 	mu sync.Mutex
 	at map[int64]time.Time
+}
+
+// isInCooldown 只读检查用户当前是否处于冷却期内（不占用冷却槽）。
+func (t *settlementAlertTracker) isInCooldown(userID int64, now time.Time, cooldown time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	last, ok := t.at[userID]
+	return ok && now.Sub(last) < cooldown
+}
+
+// balanceNotifyNoEmailCache 是「无有效/可达邮箱」的有界进程内负缓存。
+type balanceNotifyNoEmailCache struct {
+	mu      sync.RWMutex
+	entries map[int64]time.Time
+}
+
+func (c *balanceNotifyNoEmailCache) has(userID int64, now time.Time) bool {
+	c.mu.RLock()
+	exp, ok := c.entries[userID]
+	c.mu.RUnlock()
+	return ok && now.Before(exp)
+}
+
+func (c *balanceNotifyNoEmailCache) mark(userID int64, now time.Time, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[int64]time.Time)
+	}
+	if _, exists := c.entries[userID]; !exists && len(c.entries) >= balanceNotifyNoEmailCacheMaxEntries {
+		for id, exp := range c.entries {
+			if !now.Before(exp) {
+				delete(c.entries, id)
+			}
+		}
+		for len(c.entries) >= balanceNotifyNoEmailCacheMaxEntries {
+			var oldestID int64
+			var oldestExp time.Time
+			first := true
+			for id, exp := range c.entries {
+				if first || exp.Before(oldestExp) {
+					oldestID = id
+					oldestExp = exp
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.entries, oldestID)
+		}
+	}
+	c.entries[userID] = now.Add(ttl)
+}
+
+func (c *balanceNotifyNoEmailCache) delete(userID int64) {
+	c.mu.Lock()
+	delete(c.entries, userID)
+	c.mu.Unlock()
+}
+
+func (c *balanceNotifyNoEmailCache) clear() {
+	c.mu.Lock()
+	clear(c.entries)
+	c.mu.Unlock()
 }
 
 // claim 在冷却期外登记一次提醒并返回 true；冷却期内返回 false。
@@ -100,6 +175,49 @@ func (s *BalanceNotifyService) settlementNow() time.Time {
 	return time.Now()
 }
 
+type settlementBatchSiteName struct {
+	mu     sync.Mutex
+	loaded bool
+	value  string
+}
+
+func (b *settlementBatchSiteName) get(ctx context.Context, s *BalanceNotifyService) (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.loaded {
+		return b.value, true
+	}
+	if ctx.Err() != nil {
+		return "", false
+	}
+	name := s.getSiteName(WithoutSubsiteTenant(ctx))
+	if ctx.Err() != nil {
+		return "", false
+	}
+	b.value = name
+	b.loaded = true
+	return b.value, true
+}
+
+type settlementObserveTask struct {
+	userID            int64
+	newBalance        float64
+	threshold         float64
+	barkNotifyEnabled bool
+	needEmail         bool
+	needPush          bool
+	claimedAt         time.Time
+}
+
+func (s *BalanceNotifyService) releaseClaimedSettlementTask(task settlementObserveTask) {
+	if task.needEmail {
+		s.emailAlerts.release(task.userID, task.claimedAt)
+	}
+	if task.needPush {
+		s.pushAlerts.release(task.userID, task.claimedAt)
+	}
+}
+
 // ObserveBalanceSettlements 实现 UsageBalanceSettlementObserver：对一次已提交的结算 flush
 // 里的每个用户判断余额提醒：只要本次有实际扣费（Amount > 0）且结算后余额达到或低于提醒阈值
 // （NewBalance <= threshold），邮件与 Bark 均按跨节点 1 分钟冷却持续提醒实时余额；用户充值
@@ -130,26 +248,66 @@ func (s *BalanceNotifyService) ObserveBalanceSettlements(ctx context.Context, re
 	if !globalEnabled || ctx.Err() != nil {
 		return
 	}
-	var siteName string
-	var siteNameLoaded bool
+
+	var dbTasks []settlementObserveTask
 	for i := range results {
 		if ctx.Err() != nil {
+			for _, pending := range dbTasks {
+				s.releaseClaimedSettlementTask(pending)
+			}
 			return
 		}
-		s.observeSettledBalance(ctx, &results[i], globalThreshold, rechargeURL, &siteName, &siteNameLoaded)
+		if task, ok := s.prepareSettledBalanceTask(&results[i], globalThreshold); ok {
+			dbTasks = append(dbTasks, task)
+		}
 	}
+	if len(dbTasks) == 0 {
+		return
+	}
+
+	var siteNameState settlementBatchSiteName
+	if len(dbTasks) == 1 {
+		s.observeSettledBalanceTask(ctx, dbTasks[0], rechargeURL, &siteNameState)
+		return
+	}
+
+	concurrency := settlementLowBalanceObserveConcurrency
+	if len(dbTasks) < concurrency {
+		concurrency = len(dbTasks)
+	}
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for i := range dbTasks {
+		task := dbTasks[i]
+		select {
+		case <-ctx.Done():
+			s.releaseClaimedSettlementTask(task)
+			continue
+		case sem <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			<-sem
+			s.releaseClaimedSettlementTask(task)
+			continue
+		}
+		wg.Add(1)
+		go func(t settlementObserveTask) {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			s.observeSettledBalanceTask(ctx, t, rechargeURL, &siteNameState)
+		}(task)
+	}
+	wg.Wait()
 }
 
-func (s *BalanceNotifyService) observeSettledBalance(
-	ctx context.Context,
+func (s *BalanceNotifyService) prepareSettledBalanceTask(
 	r *UsageBalanceSettlementResult,
 	globalThreshold float64,
-	rechargeURL string,
-	siteName *string,
-	siteNameLoaded *bool,
-) {
+) (settlementObserveTask, bool) {
 	if !r.NotifyEnabled || r.Amount <= 0 || (r.TeamID != nil && *r.TeamID > 0) {
-		return
+		return settlementObserveTask{}, false
 	}
 	// 提醒偏好来自结算那条 UPDATE 的 RETURNING，全局设置已在批次入口读过一次，
 	// 这里不需要任何额外的读库查询就能解析出有效阈值。
@@ -162,84 +320,105 @@ func (s *BalanceNotifyService) observeSettledBalance(
 	}
 	threshold, ok := resolveUserEffectiveThresholdFromGlobal(probe, globalThreshold)
 	if !ok {
-		return
+		return settlementObserveTask{}, false
 	}
 	newBalance := r.NewBalance
 	if newBalance > threshold {
-		return
-	}
-	if ctx.Err() != nil {
-		return
+		return settlementObserveTask{}, false
 	}
 	oldBalance := newBalance + r.Amount
 	enteredOrCrossed := (oldBalance > threshold && newBalance <= threshold) || crossedDownward(oldBalance, newBalance, threshold)
 	claimedAt := s.settlementNow()
 
-	needEmail := s.claimLocalEmailCooldown(r.UserID, claimedAt)
+	needEmail := false
+	if !s.noEmailCache.has(r.UserID, claimedAt) {
+		needEmail = s.claimLocalEmailCooldown(r.UserID, claimedAt)
+	}
 	needPush := false
 	if r.BarkNotifyEnabled || enteredOrCrossed {
 		needPush = s.claimLocalPushCooldown(r.UserID, claimedAt)
 	}
 	if !needEmail && !needPush {
-		return
+		return settlementObserveTask{}, false
 	}
 
 	// 仅需 Bark 推送且 RETURNING 已确认开启 Bark：无需再查一次用户表。
 	if !needEmail && r.BarkNotifyEnabled {
 		s.dispatchLowBalancePushAsync(r.UserID, newBalance, threshold, claimedAt)
-		return
+		return settlementObserveTask{}, false
 	}
 
+	return settlementObserveTask{
+		userID:            r.UserID,
+		newBalance:        newBalance,
+		threshold:         threshold,
+		barkNotifyEnabled: r.BarkNotifyEnabled,
+		needEmail:         needEmail,
+		needPush:          needPush,
+		claimedAt:         claimedAt,
+	}, true
+}
+
+func (s *BalanceNotifyService) observeSettledBalanceTask(
+	ctx context.Context,
+	task settlementObserveTask,
+	rechargeURL string,
+	siteNameState *settlementBatchSiteName,
+) {
+	if ctx.Err() != nil {
+		s.releaseClaimedSettlementTask(task)
+		return
+	}
 	userCtx, cancel := context.WithTimeout(ctx, settlementLowBalanceLoadTimeout)
 	defer cancel()
 
-	user, err := s.loadAlertUser(userCtx, r.UserID)
+	user, err := s.loadAlertUser(userCtx, task.userID)
 	if err != nil {
-		if needEmail {
-			s.emailAlerts.release(r.UserID, claimedAt)
+		if task.needEmail {
+			s.emailAlerts.release(task.userID, task.claimedAt)
 		}
-		if needPush {
-			if r.BarkNotifyEnabled {
+		if task.needPush {
+			if task.barkNotifyEnabled {
 				// Bark 不依赖完整用户记录，邮件查库瞬时失败时不阻塞手机推送。
-				s.dispatchLowBalancePushAsync(r.UserID, newBalance, threshold, claimedAt)
+				s.dispatchLowBalancePushAsync(task.userID, task.newBalance, task.threshold, task.claimedAt)
 			} else {
-				s.pushAlerts.release(r.UserID, claimedAt)
+				s.pushAlerts.release(task.userID, task.claimedAt)
 			}
 		}
-		slog.Warn("settlement low balance alert skipped: user unavailable", "user_id", r.UserID, "error", err)
+		slog.Warn("settlement low balance alert skipped: user unavailable", "user_id", task.userID, "error", err)
 		return
 	}
-	if !user.BalanceNotifyEnabled || user.Balance > threshold {
-		// 用户在这次 flush 之后刚把提醒关掉或已充值到阈值以上；未发出提醒时释放冷却槽。
-		if needEmail {
-			s.emailAlerts.release(r.UserID, claimedAt)
+	if !isUserBalanceAlertEligible(user) || user.Balance > task.threshold {
+		// 用户在这次 flush 之后已停用/冻结余额/关闭提醒或已充值到阈值以上；未发出提醒时释放冷却槽。
+		s.releaseClaimedSettlementTask(task)
+		return
+	}
+	if task.needEmail {
+		if len(s.collectRoutableBalanceNotifyRecipients(user)) == 0 {
+			s.noEmailCache.mark(user.ID, s.settlementNow(), balanceNotifyNoEmailCacheTTL)
+			s.emailAlerts.release(task.userID, task.claimedAt)
+			task.needEmail = false
+		} else {
+			s.noEmailCache.delete(user.ID)
 		}
-		if needPush {
-			s.pushAlerts.release(r.UserID, claimedAt)
-		}
+	}
+	if !task.needEmail && !task.needPush {
 		return
 	}
 	if ctx.Err() != nil {
-		if needEmail {
-			s.emailAlerts.release(r.UserID, claimedAt)
-		}
-		if needPush {
-			s.pushAlerts.release(r.UserID, claimedAt)
-		}
+		s.releaseClaimedSettlementTask(task)
 		return
 	}
-	if needEmail && !*siteNameLoaded {
-		*siteName = s.getSiteName(WithoutSubsiteTenant(userCtx))
-		if ctx.Err() != nil {
-			s.emailAlerts.release(r.UserID, claimedAt)
-			if needPush {
-				s.pushAlerts.release(r.UserID, claimedAt)
-			}
+	var siteName string
+	if task.needEmail {
+		var loaded bool
+		siteName, loaded = siteNameState.get(userCtx, s)
+		if !loaded || ctx.Err() != nil {
+			s.releaseClaimedSettlementTask(task)
 			return
 		}
-		*siteNameLoaded = true
 	}
-	s.dispatchBalanceLowWithContext(userCtx, user, newBalance, threshold, *siteName, rechargeURL, needPush, needEmail, claimedAt, claimedAt)
+	s.dispatchBalanceLowWithContext(userCtx, user, task.newBalance, task.threshold, siteName, rechargeURL, task.needPush, task.needEmail, task.claimedAt, task.claimedAt)
 }
 
 // loadAlertUser 读取收件人所需的完整用户，瞬时失败时有限次重试。用户已不存在或上下文取消时不重试。

@@ -641,7 +641,7 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 		SET balance = balance - $1,
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		WHERE id = $2 AND deleted_at IS NULL AND balance_disabled = FALSE AND balance >= $1
 		RETURNING balance, frozen_balance
 	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
 	if err == nil {
@@ -650,10 +650,15 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
-		return nil, existsErr
-	} else if !exists {
+	exists, balanceDisabled, stateErr := userBillingHoldState(ctx, tx, cmd.UserID)
+	if stateErr != nil {
+		return nil, stateErr
+	}
+	if !exists {
 		return nil, service.ErrUserNotFound
+	}
+	if balanceDisabled {
+		return nil, service.ErrBalanceDisabled
 	}
 	return nil, service.ErrBatchImageInsufficientBalance
 }
@@ -760,6 +765,21 @@ func batchImageHoldClaimExists(ctx context.Context, tx *sql.Tx, holdRequestID st
 		return false, nil
 	}
 	return false, err
+}
+
+func userBillingHoldState(ctx context.Context, tx *sql.Tx, userID int64) (exists bool, balanceDisabled bool, err error) {
+	err = tx.QueryRowContext(ctx, `
+		SELECT balance_disabled
+		FROM users
+		WHERE id = $1 AND deleted_at IS NULL
+	`, userID).Scan(&balanceDisabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, balanceDisabled, nil
 }
 
 func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, error) {

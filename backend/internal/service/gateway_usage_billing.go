@@ -705,15 +705,20 @@ func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParam
 	if p == nil || result == nil {
 		return
 	}
-	// On a duplicate retry (Applied=false) of a team-scoped charge whose original
-	// worker may have crashed after DB commit before evicting cache, re-evict the
-	// key/team/member cache entries conservatively so an exhausted state cannot linger.
+	// On a duplicate retry (Applied=false) whose original worker may have crashed
+	// or disconnected after DB commit before evicting caches, conservatively evict
+	// auth cache entries for both team-scoped and personal keys so an exhausted
+	// or stale state cannot linger.
 	if !result.Applied {
-		if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
-			if teamInv, ok := p.APIKeyService.(interface {
-				InvalidateAuthCacheByTeamID(context.Context, int64)
-			}); ok {
-				teamInv.InvalidateAuthCacheByTeamID(ctx, *p.APIKey.TeamID)
+		if p.APIKey != nil {
+			if p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+				if teamInv, ok := p.APIKeyService.(interface {
+					InvalidateAuthCacheByTeamID(context.Context, int64)
+				}); ok {
+					teamInv.InvalidateAuthCacheByTeamID(ctx, *p.APIKey.TeamID)
+				} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
+					invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
+				}
 			} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
 				invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
 			}
@@ -1687,49 +1692,167 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		SubsiteSpreadEligible:    subsiteEligible,
 		SubsiteSnapshot:          subsiteSnap,
 	}
-	_, attempts, billingErr := applyUsageBillingWithTransientRetry(
+	return applyAndLogUsageBilling(
 		ctx,
 		requestID,
 		usageLog,
 		billingParams,
 		s.billingDeps(),
 		s.usageBillingRepo,
+		s.usageLogRepo,
+		"service.gateway",
+	)
+}
+
+var errUsageBillingAmbiguousCommitDuplicate = errors.New("usage billing retry matched duplicate after prior transient error (post-commit effects skipped)")
+
+func mayRequireSubsiteSpreadReconcile(p *postUsageBillingParams, usageLog *UsageLog, deps *billingDeps) bool {
+	if deps == nil || deps.subsiteService == nil || p == nil || p.NonBillableUpstreamError {
+		return false
+	}
+	if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+		return false
+	}
+	if p.SubsiteSpreadEligible {
+		return true
+	}
+	if p.SubsiteSnapshot != nil && p.SubsiteSnapshot.IsSelfOperated && p.SubsiteSnapshot.FundingMode == SubsiteFundingModeBalanceOnly {
+		return true
+	}
+	if p.User != nil && p.User.SubsiteID != nil && *p.User.SubsiteID > 0 {
+		return true
+	}
+	if usageLog != nil && usageLog.SubsiteID != nil && *usageLog.SubsiteID > 0 {
+		return true
+	}
+	if p.APIKey != nil && teamSubsiteIDFromAPIKey(p.APIKey) != nil {
+		return true
+	}
+	return false
+}
+
+// reconcileAmbiguousCommitDuplicate conservatively invalidates balance, quota,
+// rate-limit, subscription, and auth caches when a transient retry hits
+// usage_billing_dedup (attempt > 0 && !Applied). Attempt 1 already committed on
+// PostgreSQL before its connection broke, so its post-commit cache updates were
+// lost; deleting the caches forces subsequent requests to read authoritative DB
+// state. Subsite spread is intentionally NOT blindly re-settled here because
+// Attempt 1's NewBalance/Overdraft/CollectedAmount metadata is unavailable (and
+// zero-spread hourly/daily rollups are non-idempotent); callers emit a distinct
+// reconciliation flag instead.
+func reconcileAmbiguousCommitDuplicate(ctx context.Context, p *postUsageBillingParams, deps *billingDeps) {
+	if p == nil {
+		return
+	}
+	reconcileCtx, cancel := detachedBillingContext(ctx)
+	defer cancel()
+
+	if deps != nil && deps.billingCacheService != nil {
+		isBonusOnly := IsSelfOperatedBonusOnly(p.SubsiteSnapshot)
+		isTeamKey := p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0
+		if !isBonusOnly {
+			if isTeamKey {
+				_ = deps.billingCacheService.InvalidateTeamBalance(reconcileCtx, *p.APIKey.TeamID)
+			}
+			if p.User != nil && p.User.ID > 0 {
+				_ = deps.billingCacheService.InvalidateUserBalance(reconcileCtx, p.User.ID)
+			}
+		}
+		if p.APIKey != nil && p.APIKey.ID > 0 {
+			_ = deps.billingCacheService.InvalidateAPIKeyQuotaUsage(reconcileCtx, p.APIKey.ID)
+			if p.APIKey.HasRateLimits() {
+				_ = deps.billingCacheService.InvalidateAPIKeyRateLimit(reconcileCtx, p.APIKey.ID)
+			}
+		}
+		if p.IsSubscriptionBill && p.User != nil && p.User.ID > 0 && p.APIKey != nil && p.APIKey.GroupID != nil && *p.APIKey.GroupID > 0 {
+			_ = deps.billingCacheService.InvalidateSubscription(reconcileCtx, p.User.ID, *p.APIKey.GroupID)
+		}
+	}
+	if p.User != nil && p.User.ID > 0 {
+		if userInv, ok := p.APIKeyService.(interface {
+			InvalidateAuthCacheByUserID(context.Context, int64)
+		}); ok {
+			userInv.InvalidateAuthCacheByUserID(reconcileCtx, p.User.ID)
+		}
+	}
+}
+
+func applyAndLogUsageBilling(
+	ctx context.Context,
+	requestID string,
+	usageLog *UsageLog,
+	p *postUsageBillingParams,
+	deps *billingDeps,
+	billingRepo UsageBillingRepository,
+	usageLogRepo UsageLogRepository,
+	logKey string,
+) error {
+	_, attempts, billingErr := applyUsageBillingWithTransientRetry(
+		ctx,
+		requestID,
+		usageLog,
+		p,
+		deps,
+		billingRepo,
 	)
 
+	nonBillable := p != nil && p.NonBillableUpstreamError
 	if billingErr != nil {
-		if !nonBillableUpstreamError {
+		if !nonBillable {
 			// Keep the provider-observed cost for reconciliation. Clearing it here
 			// makes a transient billing failure indistinguishable from a genuinely
 			// free request and prevents the durable preauthorization recovery path
 			// from reconstructing the amount that must be settled.
-			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+			writeUsageLogBestEffort(ctx, usageLogRepo, usageLog, logKey)
 		}
-		deductionKey := billingParams.DeductionKey
-		if deductionKey == "" {
-			deductionKey = balanceNotifyDeductionKey(usageLog.APIKeyID, requestID)
+		var deductionKey string
+		if p != nil {
+			deductionKey = p.DeductionKey
 		}
+		var userID, apiKeyID int64
 		var actualCost float64
-		if cost != nil {
-			actualCost = cost.ActualCost
-		} else {
+		if usageLog != nil {
+			userID = usageLog.UserID
+			apiKeyID = usageLog.APIKeyID
 			actualCost = usageLog.ActualCost
 		}
-		slog.Error("usage_billing_apply_failed",
-			"request_id", requestID,
-			"user_id", usageLog.UserID,
-			"api_key_id", usageLog.APIKeyID,
-			"actual_cost", actualCost,
-			"deduction_key", deductionKey,
-			"attempts", attempts,
-			"transient", isTransientUsageBillingError(billingErr),
-			"error", billingErr,
-		)
+		if deductionKey == "" {
+			deductionKey = balanceNotifyDeductionKey(apiKeyID, requestID)
+		}
+		if p != nil && p.Cost != nil {
+			actualCost = p.Cost.ActualCost
+		}
+		if errors.Is(billingErr, errUsageBillingAmbiguousCommitDuplicate) {
+			slog.Error("usage_billing_ambiguous_commit_duplicate",
+				"component", logKey,
+				"ambiguous_commit_duplicate", true,
+				"subsite_spread_reconcile_required", mayRequireSubsiteSpreadReconcile(p, usageLog, deps),
+				"request_id", requestID,
+				"user_id", userID,
+				"api_key_id", apiKeyID,
+				"actual_cost", actualCost,
+				"deduction_key", deductionKey,
+				"attempts", attempts,
+				"error", billingErr,
+			)
+		} else {
+			slog.Error("usage_billing_apply_failed",
+				"component", logKey,
+				"request_id", requestID,
+				"user_id", userID,
+				"api_key_id", apiKeyID,
+				"actual_cost", actualCost,
+				"deduction_key", deductionKey,
+				"attempts", attempts,
+				"transient", isTransientUsageBillingError(billingErr),
+				"error", billingErr,
+			)
+		}
 		return billingErr
 	}
-	if !nonBillableUpstreamError {
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	if !nonBillable {
+		writeUsageLogBestEffort(ctx, usageLogRepo, usageLog, logKey)
 	}
-
 	return nil
 }
 
@@ -1748,6 +1871,10 @@ func applyUsageBillingWithTransientRetry(
 	deps *billingDeps,
 	repo UsageBillingRepository,
 ) (applied bool, attempts int, billingErr error) {
+	if _, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx); balancePreauthorized {
+		ok, err := applyUsageBilling(ctx, requestID, usageLog, p, deps, repo)
+		return ok, 1, err
+	}
 	defer func() {
 		var account *Account
 		if p != nil {
@@ -1755,33 +1882,40 @@ func applyUsageBillingWithTransientRetry(
 		}
 		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
 	}()
-	if _, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx); balancePreauthorized {
-		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
-		return ok, 1, err
-	}
 
 	hasRawCost := p != nil && p.Cost != nil
 	var rawActualCost float64
 	if hasRawCost {
 		rawActualCost = p.Cost.ActualCost
 	}
-	respectCancel := ctx != nil && ctx.Err() == nil
+	// Bound retry backoff with an independent detached billing budget (15s) so
+	// UsageRecordWorkerPool's 5s taskTimeout or client disconnect never aborts
+	// transient billing retries after a slow first attempt.
+	retryBudgetCtx, retryBudgetCancel := detachedBillingContext(ctx)
+	defer retryBudgetCancel()
 
 	var lastErr error
 	for attempt := 0; attempt < usageBillingTransientRetryMaxAttempts; attempt++ {
-		if attempt > 0 && hasRawCost {
-			// Restore pre-quantized ActualCost so buildUsageBillingCommand reproduces
-			// the exact same idempotency fingerprint in usage_billing_dedup across retries.
-			p.Cost.ActualCost = rawActualCost
+		if attempt > 0 {
+			if retryBudgetCtx.Err() != nil {
+				return false, attempt, lastErr
+			}
+			if hasRawCost {
+				// Restore pre-quantized ActualCost so buildUsageBillingCommand reproduces
+				// the exact same idempotency fingerprint in usage_billing_dedup across retries.
+				p.Cost.ActualCost = rawActualCost
+			}
 		}
 		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
 		if err == nil {
 			if attempt > 0 && !ok {
 				// A retry hit dedup (Applied=false) after an earlier transient error:
-				// the earlier attempt may have committed on PostgreSQL right before returning a
+				// the earlier attempt committed on PostgreSQL right before returning a
 				// connection/commit error, so finalizePostUsageBilling (balance cache, quota,
-				// subsite spread) did not run. Surface the error instead of masking it as success.
-				return false, attempt + 1, fmt.Errorf("usage billing retry matched duplicate after prior transient error (post-commit effects skipped): %w", lastErr)
+				// subscription cache, subsite spread) did not run. Conservatively evict
+				// caches and surface a distinct sentinel error instead of masking it.
+				reconcileAmbiguousCommitDuplicate(retryBudgetCtx, p, deps)
+				return false, attempt + 1, fmt.Errorf("%w: %w", errUsageBillingAmbiguousCommitDuplicate, lastErr)
 			}
 			return ok, attempt + 1, nil
 		}
@@ -1794,15 +1928,11 @@ func applyUsageBillingWithTransientRetry(
 			continue
 		}
 		timer := time.NewTimer(delay)
-		if respectCancel {
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return false, attempt + 1, lastErr
-			}
-		} else {
-			<-timer.C
+		select {
+		case <-timer.C:
+		case <-retryBudgetCtx.Done():
+			timer.Stop()
+			return false, attempt + 1, lastErr
 		}
 	}
 	return false, usageBillingTransientRetryMaxAttempts, lastErr
