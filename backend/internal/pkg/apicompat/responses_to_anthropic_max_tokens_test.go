@@ -29,7 +29,10 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "MiniMax-M2.7-highspeed", want: 65536},
 		{model: "MiniMaxAI/MiniMax-M2.5", want: 65536},
 
-		// MiniMax video models stay on fallback
+		// MiniMax legacy M1, audio, and video models stay on fallback
+		{model: "MiniMax-M1", want: 8192},
+		{model: "MiniMax-M1-40k", want: 8192},
+		{model: "minimax-music-01", want: 8192},
 		{model: "MiniMax-H3", want: 8192},
 		{model: "minimax-hailuo-02", want: 8192},
 
@@ -124,6 +127,14 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 		out2, err := ResponsesToAnthropicRequestWithOptions(opaqueReq, &ResponsesToAnthropicOptions{TargetModel: "ep-20261205-abc"})
 		require.NoError(t, err)
 		require.Equal(t, 131072, out2.MaxTokens)
+
+		// MiniMax-M4 mapped to a recognized non-matching upstream model must NOT inherit 131072
+		for _, target := range []string{"claude-sonnet-4-5", "moonshot-v1-8k", "MiniMax-M1"} {
+			mappedReq := &ResponsesRequest{Model: "MiniMax-M4", Input: json.RawMessage(`"hello"`)}
+			outMapped, err := ResponsesToAnthropicRequestWithOptions(mappedReq, &ResponsesToAnthropicOptions{TargetModel: target})
+			require.NoError(t, err)
+			require.Equal(t, 8192, outMapped.MaxTokens, "target=%s", target)
+		}
 	})
 
 	t.Run("ChatCompletionsToAnthropicRequest inherits model-aware defaults and TargetModel", func(t *testing.T) {

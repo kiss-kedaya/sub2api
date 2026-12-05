@@ -14,9 +14,12 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func init() {
+	gin.SetMode(gin.TestMode)
+}
+
 func TestForwardResponsesViaNativeAnthropic_DefaultMaxTokensForMiniMaxAndKimi(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
 		name         string
@@ -128,7 +131,6 @@ func TestForwardResponsesViaNativeAnthropic_DefaultMaxTokensForMiniMaxAndKimi(t 
 
 func TestForwardChatCompletionsViaNativeAnthropic_DefaultMaxTokensForMiniMaxAndKimi(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	sseBody := strings.Join([]string{
 		`event: message_start`,

@@ -165,13 +165,81 @@ func defaultAnthropicMaxTokens(model string) int {
 }
 
 func resolveDefaultAnthropicMaxTokens(targetModel, reqModel string) (int, bool) {
-	if v, ok := modelSpecificAnthropicMaxTokens(targetModel); ok {
-		return v, true
+	normalizedTarget := normalizeAnthropicDefaultMaxTokensModel(targetModel)
+	if normalizedTarget != "" {
+		if v, ok := modelSpecificAnthropicMaxTokensNormalized(normalizedTarget); ok {
+			return v, true
+		}
+		if !isOpaqueAnthropicTargetModel(normalizedTarget) {
+			return defaultAnthropicMaxTokensFallback, false
+		}
 	}
-	if v, ok := modelSpecificAnthropicMaxTokens(reqModel); ok {
+	if v, ok := modelSpecificAnthropicMaxTokensNormalized(normalizeAnthropicDefaultMaxTokensModel(reqModel)); ok {
 		return v, true
 	}
 	return defaultAnthropicMaxTokensFallback, false
+}
+
+// isOpaqueAnthropicTargetModel reports whether a normalized upstream target
+// identifier is an opaque endpoint/deployment ID rather than a named model
+// (for example Volcano Ark "ep-..." / "bot-..." endpoints, pure numeric IDs,
+// or standard hyphenated UUIDs).
+func isOpaqueAnthropicTargetModel(normalized string) bool {
+	if normalized == "" {
+		return true
+	}
+	if strings.HasPrefix(normalized, "ep-") || strings.HasPrefix(normalized, "bot-") {
+		return true
+	}
+	allDigits := true
+	for i := 0; i < len(normalized); i++ {
+		if normalized[i] < '0' || normalized[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return true
+	}
+	return isLowerHexUUID(normalized)
+}
+
+func isLowerHexUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' {
+				return false
+			}
+			continue
+		}
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func parseMiniMaxMajorVersion(suffix string) (int, bool) {
+	if suffix == "" || suffix[0] < '0' || suffix[0] > '9' {
+		return 0, false
+	}
+	i := 0
+	major := 0
+	for i < len(suffix) && suffix[i] >= '0' && suffix[i] <= '9' {
+		if major > 1000 {
+			return 0, false
+		}
+		major = major*10 + int(suffix[i]-'0')
+		i++
+	}
+	if i < len(suffix) && suffix[i] != '.' && suffix[i] != '-' && suffix[i] != '_' {
+		return 0, false
+	}
+	return major, major > 0
 }
 
 func normalizeAnthropicDefaultMaxTokensModel(model string) string {
@@ -191,8 +259,7 @@ func normalizeAnthropicDefaultMaxTokensModel(model string) string {
 	return m
 }
 
-func modelSpecificAnthropicMaxTokens(model string) (int, bool) {
-	m := normalizeAnthropicDefaultMaxTokensModel(model)
+func modelSpecificAnthropicMaxTokensNormalized(m string) (int, bool) {
 	if m == "" {
 		return 0, false
 	}
@@ -200,12 +267,22 @@ func modelSpecificAnthropicMaxTokens(model string) (int, bool) {
 	// MiniMax video models are not Anthropic text chat models.
 	case strings.HasPrefix(m, "minimax-h3"), strings.HasPrefix(m, "minimax-hailuo"):
 		return 0, false
-	// MiniMax M2 series (197K–204.8K context; M2.5 max_output=131000): 64K stays safely within context and cap.
-	case strings.HasPrefix(m, "minimax-m2"):
-		return defaultAnthropicMaxTokens64K, true
-	// MiniMax M3 / M3.1-Flash / M4+ (1M context, >=128K–262K output): unlock 128K default.
+	// MiniMax M-series text models:
+	// - M2 series (197K–204.8K context; M2.5 cap 131000): 64K stays safely within context and cap.
+	// - M3 / M3.1-Flash / M4+ (1M context, >=128K–262K output): unlock 128K default.
+	// - Legacy M1 (40K/80K) and non-versioned prefixes (e.g. minimax-music-*): retain 8192 fallback.
 	case strings.HasPrefix(m, "minimax-m"):
-		return defaultAnthropicMaxTokens128K, true
+		major, ok := parseMiniMaxMajorVersion(m[len("minimax-m"):])
+		if !ok {
+			return 0, false
+		}
+		if major == 2 {
+			return defaultAnthropicMaxTokens64K, true
+		}
+		if major >= 3 {
+			return defaultAnthropicMaxTokens128K, true
+		}
+		return 0, false
 	// Kimi 1M-context flagships (K2.8 / K3 / K3.1 Pro / K4+): unlock 128K default.
 	case strings.HasPrefix(m, "kimi-k2.8"),
 		strings.HasPrefix(m, "kimi-k3"),
