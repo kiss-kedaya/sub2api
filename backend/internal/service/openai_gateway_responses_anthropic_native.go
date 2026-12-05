@@ -63,22 +63,23 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 	}
 	clientStream := responsesReq.Stream
 
-	// 3. Convert Responses → Anthropic。国产 Anthropic 协议端点（DeepSeek / Kimi / 智谱 /
+	// 3. Model mapping（OpenAI 网关统一入口的映射语义，提前解析以便默认 max_tokens 按目标模型生效）
+	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
+	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+
+	// 4. Convert Responses → Anthropic。国产 Anthropic 协议端点（DeepSeek / Kimi / 智谱 /
 	// MiniMax）保持 2.3.153 的转换口径：reasoning.effort 映射成 thinking/output_config，
 	// 只放行 Anthropic 白名单顶层键，其余未映射字段丢弃。整包透传是透明账号
 	// （accounts.extra.anthropic_passthrough，仅 Anthropic API Key）的账号级选择，见
 	// ForwardAsResponses。
 	anthropicReq, passthroughFields, err := apicompat.ResponsesToAnthropicRequestWithPassthrough(&responsesReq, adaptedBody, &apicompat.ResponsesToAnthropicOptions{
 		PreserveReasoningText: account.Platform == PlatformDeepseek,
+		TargetModel:           upstreamModel,
 	})
 	if err != nil {
 		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", "Failed to convert request")
 		return nil, fmt.Errorf("convert responses to anthropic: %w", err)
 	}
-
-	// 4. Model mapping（OpenAI 网关统一入口的映射语义）
-	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
-	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	anthropicReq.Model = upstreamModel
 
 	reasoningEffort := ExtractResponsesReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)

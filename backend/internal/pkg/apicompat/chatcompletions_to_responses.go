@@ -18,6 +18,7 @@ type chatMessageContent struct {
 // target platform (for example DeepSeek), not from a client model alias.
 type ChatCompletionsToResponsesOptions struct {
 	PreserveReasoningContent bool
+	TargetModel              string
 }
 
 // ChatCompletionsToResponses converts a Chat Completions request into a
@@ -46,8 +47,13 @@ func ChatCompletionsToAnthropicRequestWithOptions(req *ChatCompletionsRequest, o
 	if err != nil {
 		return nil, err
 	}
+	var targetModel string
+	if opts != nil {
+		targetModel = opts.TargetModel
+	}
 	return ResponsesToAnthropicRequestWithOptions(responses, &ResponsesToAnthropicOptions{
 		PreserveReasoningText: opts != nil && opts.PreserveReasoningContent,
+		TargetModel:           targetModel,
 	})
 }
 

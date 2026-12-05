@@ -23,10 +23,14 @@ import (
 // allow-list. Only set it for transparent accounts (accounts.extra.anthropic_passthrough,
 // "only swap the auth"): a strict upstream answers 400 and the gateway never
 // retries or fails over a 400, so it must not be the global default.
+// TargetModel optionally supplies the mapped/upstream model ID when callers
+// resolve account model_mapping before conversion, so model-aware defaults
+// (such as defaultAnthropicMaxTokens) recognize aliased Kimi/MiniMax models.
 type ResponsesToAnthropicOptions struct {
 	PreserveReasoningText     bool
 	PassthroughReasoning      bool
 	PassthroughUnmappedFields bool
+	TargetModel               string
 }
 
 // ResponsesToAnthropicRequest converts a Responses API request into an
@@ -82,12 +86,20 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 	}
 
 	// max_output_tokens → max_tokens
+	defaultMaxTokensApplied := false
+	modelSpecificDefault := false
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
 		out.MaxTokens = *req.MaxOutputTokens
 	}
 	if out.MaxTokens == 0 {
-		// Anthropic requires max_tokens; default to a sensible value.
-		out.MaxTokens = 8192
+		// Anthropic requires max_tokens; default per model family so high-output
+		// Kimi/MiniMax models are not truncated at 8192 when callers omit max_output_tokens.
+		targetModel := ""
+		if opts != nil {
+			targetModel = opts.TargetModel
+		}
+		out.MaxTokens, modelSpecificDefault = resolveDefaultAnthropicMaxTokens(targetModel, req.Model)
+		defaultMaxTokensApplied = true
 	}
 
 	// Convert tools
@@ -116,14 +128,103 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
 		default:
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
+			budget := defaultThinkingBudget(effort)
+			// When a model-specific default max_tokens (e.g. 32768 for Kimi K2) was
+			// synthesized and effort="max"/"xhigh" yields budget >= max_tokens, reserve
+			// visible output headroom so Anthropic Messages validation (max_tokens > budget_tokens) passes.
+			if defaultMaxTokensApplied && modelSpecificDefault && budget >= out.MaxTokens && out.MaxTokens > defaultThinkingOutputHeadroom {
+				budget = out.MaxTokens - defaultThinkingOutputHeadroom
+			}
 			out.Thinking = &AnthropicThinking{
 				Type:         "enabled",
-				BudgetTokens: defaultThinkingBudget(effort),
+				BudgetTokens: budget,
 			}
 		}
 	}
 
 	return out, nil
+}
+
+const (
+	defaultAnthropicMaxTokensFallback = 8192
+	defaultAnthropicMaxTokens32K      = 32768
+	defaultAnthropicMaxTokens64K      = 65536
+	defaultAnthropicMaxTokens128K     = 131072
+	defaultThinkingOutputHeadroom     = 4096
+)
+
+// DefaultAnthropicMaxTokens returns the fallback Anthropic Messages max_tokens
+// when a Responses/Chat Completions request omits an explicit output token limit.
+func DefaultAnthropicMaxTokens(model string) int {
+	return defaultAnthropicMaxTokens(model)
+}
+
+func defaultAnthropicMaxTokens(model string) int {
+	v, _ := resolveDefaultAnthropicMaxTokens(model, "")
+	return v
+}
+
+func resolveDefaultAnthropicMaxTokens(targetModel, reqModel string) (int, bool) {
+	if v, ok := modelSpecificAnthropicMaxTokens(targetModel); ok {
+		return v, true
+	}
+	if v, ok := modelSpecificAnthropicMaxTokens(reqModel); ok {
+		return v, true
+	}
+	return defaultAnthropicMaxTokensFallback, false
+}
+
+func normalizeAnthropicDefaultMaxTokensModel(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	// Strip leading bracketed routing/display prefixes such as "[量]kimi-k3.1-pro".
+	for strings.HasPrefix(m, "[") {
+		end := strings.IndexByte(m, ']')
+		if end <= 0 {
+			break
+		}
+		m = strings.TrimSpace(m[end+1:])
+	}
+	// Strip optional vendor namespace prefix such as "MiniMaxAI/" or "moonshotai/".
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 {
+		m = strings.TrimSpace(m[idx+1:])
+	}
+	return m
+}
+
+func modelSpecificAnthropicMaxTokens(model string) (int, bool) {
+	m := normalizeAnthropicDefaultMaxTokensModel(model)
+	if m == "" {
+		return 0, false
+	}
+	switch {
+	// MiniMax video models are not Anthropic text chat models.
+	case strings.HasPrefix(m, "minimax-h3"), strings.HasPrefix(m, "minimax-hailuo"):
+		return 0, false
+	// MiniMax M2 series (197K–204.8K context; M2.5 max_output=131000): 64K stays safely within context and cap.
+	case strings.HasPrefix(m, "minimax-m2"):
+		return defaultAnthropicMaxTokens64K, true
+	// MiniMax M3 / M3.1-Flash / M4+ (1M context, >=128K–262K output): unlock 128K default.
+	case strings.HasPrefix(m, "minimax-m"):
+		return defaultAnthropicMaxTokens128K, true
+	// Kimi 1M-context flagships (K2.8 / K3 / K3.1 Pro / K4+): unlock 128K default.
+	case strings.HasPrefix(m, "kimi-k2.8"),
+		strings.HasPrefix(m, "kimi-k3"),
+		strings.HasPrefix(m, "kimi-k4"),
+		strings.HasPrefix(m, "k3.1-"):
+		return defaultAnthropicMaxTokens128K, true
+	// Kimi K2 series & coding aliases (256K context; official K2 default 32K, avoids exceeding 32K provider caps or 256K window).
+	case strings.HasPrefix(m, "kimi-k2"),
+		strings.HasPrefix(m, "kimi-for-coding"),
+		strings.HasPrefix(m, "kimi-thinking"),
+		m == "kimi-latest":
+		return defaultAnthropicMaxTokens32K, true
+	// Other/future Kimi flagship models (e.g. kimi-k5): unlock 128K default.
+	// Legacy moonshot-v1-* (including moonshot-v1-8k) intentionally remains on 8192.
+	case strings.HasPrefix(m, "kimi-"):
+		return defaultAnthropicMaxTokens128K, true
+	default:
+		return 0, false
+	}
 }
 
 // defaultThinkingBudget returns a sensible thinking budget based on effort level.
