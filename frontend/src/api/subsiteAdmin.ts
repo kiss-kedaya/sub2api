@@ -1069,6 +1069,7 @@ export interface SubsiteSecurityConfigDTO {
   smtp_from_name: string
   smtp_use_tls: boolean
   smtp_password_configured: boolean
+  email_verify_enabled?: boolean
   admin_disabled_captcha: boolean
   admin_disabled_oauth: boolean
   admin_disabled_smtp: boolean
@@ -1139,6 +1140,7 @@ export interface UpdateSubsiteSMTPSecurityRequest {
   smtp_from_name?: string
   smtp_use_tls?: boolean
   smtp_password?: string
+  email_verify_enabled?: boolean
 }
 
 export interface TestSubsiteSMTPSecurityRequest {

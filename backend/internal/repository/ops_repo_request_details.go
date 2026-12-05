@@ -25,15 +25,15 @@ func (r *opsRepository) listRequestDetailsWithMode(ctx context.Context, filter *
 	page, pageSize, startTime, endTime := filter.Normalize()
 	offset := (page - 1) * pageSize
 
-	sort := "ORDER BY created_at DESC"
+	sort := "ORDER BY created_at DESC, request_id DESC, error_id DESC NULLS LAST"
 	if filter != nil {
 		switch strings.TrimSpace(strings.ToLower(filter.Sort)) {
 		case "", "created_at_desc":
 			// default
 		case "duration_desc":
-			sort = "ORDER BY duration_ms DESC NULLS LAST, created_at DESC"
+			sort = "ORDER BY duration_ms DESC NULLS LAST, created_at DESC, request_id DESC, error_id DESC NULLS LAST"
 		case "ttft_desc":
-			sort = "ORDER BY first_token_ms DESC NULLS LAST, created_at DESC"
+			sort = "ORDER BY first_token_ms DESC NULLS LAST, created_at DESC, request_id DESC, error_id DESC NULLS LAST"
 		default:
 			return nil, 0, fmt.Errorf("invalid sort")
 		}

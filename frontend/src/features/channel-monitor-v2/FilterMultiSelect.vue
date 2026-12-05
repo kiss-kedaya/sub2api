@@ -120,22 +120,41 @@ const selectionLabel = computed(() => {
   return t('channelMonitorV2.filters.selectedCount', { count: props.modelValue.length })
 })
 
+function computeDropdownLayout(rect: DOMRect, dropdownHeight = 0) {
+  const padding = 8
+  const gap = 4
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  const viewportRight = Math.max(padding, viewportWidth - padding)
+  const preferredMinWidth = Math.min(Math.max(200, rect.width), Math.max(0, viewportWidth - padding * 2))
+  const left = Math.max(padding, Math.min(rect.left, viewportRight - preferredMinWidth))
+  const availableWidth = Math.max(0, viewportRight - left)
+  const minWidth = Math.min(preferredMinWidth, availableWidth)
+
+  const spaceBelow = Math.max(0, viewportHeight - rect.bottom - gap - padding)
+  const spaceAbove = Math.max(0, rect.top - gap - padding)
+  const maxDesiredHeight = Math.min(viewportHeight * 0.5, 360)
+  const openUpward = spaceBelow < Math.min(220, dropdownHeight || 220) && spaceAbove > spaceBelow
+  const availableHeight = openUpward ? spaceAbove : spaceBelow
+  const maxHeight = Math.max(120, Math.min(maxDesiredHeight, availableHeight))
+  const top = openUpward
+    ? Math.max(padding, rect.top - gap - Math.min(dropdownHeight || maxHeight, maxHeight))
+    : rect.bottom + gap
+
+  return { left, top, minWidth, maxWidth: availableWidth, maxHeight }
+}
+
 const dropdownStyle = computed<CSSProperties>(() => {
   const trigger = triggerRef.value
   if (!trigger) return {}
-  const rect = trigger.getBoundingClientRect()
-  const padding = 8
-  const viewportRight = Math.max(padding, window.innerWidth - padding)
-  const left = Math.min(Math.max(padding, rect.left), viewportRight)
-  const availableWidth = Math.max(0, viewportRight - left)
-  const preferredMinWidth = Math.max(200, rect.width)
-  const minWidth = Math.min(preferredMinWidth, availableWidth)
+  const layout = computeDropdownLayout(trigger.getBoundingClientRect())
   return {
     position: 'fixed' as const,
-    left: `${left}px`,
-    top: `${rect.bottom + 4}px`,
-    minWidth: `${minWidth}px`,
-    maxWidth: `${availableWidth}px`,
+    left: `${layout.left}px`,
+    top: `${layout.top}px`,
+    minWidth: `${layout.minWidth}px`,
+    maxWidth: `${layout.maxWidth}px`,
+    maxHeight: `${layout.maxHeight}px`,
     zIndex: '100000020',
   }
 })
@@ -170,17 +189,15 @@ function positionDropdown() {
   const trigger = triggerRef.value
   const dropdown = dropdownRef.value
   if (!trigger || !dropdown) return
-  const rect = trigger.getBoundingClientRect()
-  const padding = 8
-  const viewportRight = Math.max(padding, window.innerWidth - padding)
-  const left = Math.min(Math.max(padding, rect.left), viewportRight)
-  const availableWidth = Math.max(0, viewportRight - left)
-  const preferredMinWidth = Math.max(200, rect.width)
-  const minWidth = Math.min(preferredMinWidth, availableWidth)
-  dropdown.style.left = `${left}px`
-  dropdown.style.top = `${rect.bottom + 4}px`
-  dropdown.style.minWidth = `${minWidth}px`
-  dropdown.style.maxWidth = `${availableWidth}px`
+  const layout = computeDropdownLayout(
+    trigger.getBoundingClientRect(),
+    dropdown.scrollHeight || dropdown.offsetHeight,
+  )
+  dropdown.style.left = `${layout.left}px`
+  dropdown.style.top = `${layout.top}px`
+  dropdown.style.minWidth = `${layout.minWidth}px`
+  dropdown.style.maxWidth = `${layout.maxWidth}px`
+  dropdown.style.maxHeight = `${layout.maxHeight}px`
 }
 
 function formatCount(value: number) {

@@ -87,16 +87,23 @@ const { statusLabel, statusBadgeClass, formatLatency, formatPercent, formatMonit
 
 const detail = ref<UserMonitorDetail | null>(null)
 const loading = ref(false)
+let loadSeq = 0
 
 async function load(id: number) {
+  const seq = ++loadSeq
   detail.value = null
   loading.value = true
   try {
-    detail.value = await fetchChannelMonitorDetail(id)
+    const res = await fetchChannelMonitorDetail(id)
+    if (seq !== loadSeq || !props.show || props.monitorId !== id) return
+    detail.value = res
   } catch (err: unknown) {
+    if (seq !== loadSeq || !props.show || props.monitorId !== id) return
     appStore.showError(extractApiErrorMessage(err, t('channelStatus.detailLoadError')))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -104,7 +111,9 @@ watch(
   [() => props.show, () => props.monitorId] as const,
   ([show, id]) => {
     if (!show) {
+      loadSeq++
       detail.value = null
+      loading.value = false
       return
     }
     if (id != null) void load(id)

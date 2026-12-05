@@ -5,7 +5,7 @@
       <span class="tabular-nums">{{ t('monitorCommon.nextUpdateIn', { n: countdownSeconds }) }}</span>
     </div>
 
-    <div class="v3-timeline-bars" @mouseleave="clearHoveredBar">
+    <div ref="barsRef" class="v3-timeline-bars" @mouseleave="handleBarsMouseLeave">
       <div
         v-for="(bar, index) in displayBars"
         :key="bar.key"
@@ -21,8 +21,10 @@
             'is-pressed': hoveredBarIndex !== null && barDistance(index) > 0,
           }"
           :aria-label="bar.title || '-'"
+          :aria-expanded="hoveredBarIndex === index && Boolean(bar.title)"
           @focus="setHoveredBar(index, $event)"
-          @blur="clearHoveredBar"
+          @blur="handleBarBlur"
+          @click="toggleHoveredBar(index, $event)"
         >
           <span class="v3-bar-visual" :style="barMotionStyle(index)" aria-hidden="true">
             <span
@@ -39,6 +41,11 @@
             <div
               v-if="hoveredBarIndex === index && bar.title"
               class="v3-timeline-tooltip rounded-lg"
+              :class="{
+                'is-clamped': tooltipPosition.x !== '-50%',
+                'is-bottom': tooltipPosition.placement === 'bottom',
+              }"
+              :data-placement="tooltipPosition.placement"
               role="tooltip"
               :style="tooltipStyle"
             >
@@ -57,7 +64,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MonitorMatrixBucket } from '@/api/channelMonitorV2'
 import { formatMonitorMs, formatMonitorPercent, monitorBarClass } from '@/features/channel-monitor-v2/monitorFormat'
@@ -74,8 +81,15 @@ const props = withDefaults(defineProps<{
 })
 
 const { t, locale } = useI18n()
+const barsRef = ref<HTMLElement | null>(null)
 const hoveredBarIndex = ref<number | null>(null)
-const tooltipPosition = ref({ left: 0, top: 0, x: '-50%' })
+const pinnedBarIndex = ref<number | null>(null)
+const tooltipPosition = ref<{ left: number; top: number; x: string; placement: 'top' | 'bottom' }>({
+  left: 0,
+  top: 0,
+  x: '-50%',
+  placement: 'top',
+})
 
 function setHoveredBar(index: number, event?: Event) {
   hoveredBarIndex.value = index
@@ -86,18 +100,71 @@ function setHoveredBar(index: number, event?: Event) {
   const viewportGutter = 16
   const maxTooltipWidth = Math.min(280, window.innerWidth - viewportGutter * 2)
   const center = rect.left + rect.width / 2
+  const placement: 'top' | 'bottom' = rect.top < 96 ? 'bottom' : 'top'
+  const top = placement === 'bottom' ? rect.bottom + 8 : rect.top - 8
   if (center + maxTooltipWidth / 2 > window.innerWidth - viewportGutter) {
-    tooltipPosition.value = { left: window.innerWidth - viewportGutter, top: rect.top - 8, x: '-100%' }
+    tooltipPosition.value = { left: window.innerWidth - viewportGutter, top, x: '-100%', placement }
   } else if (center - maxTooltipWidth / 2 < viewportGutter) {
-    tooltipPosition.value = { left: viewportGutter, top: rect.top - 8, x: '0%' }
+    tooltipPosition.value = { left: viewportGutter, top, x: '0%', placement }
   } else {
-    tooltipPosition.value = { left: center, top: rect.top - 8, x: '-50%' }
+    tooltipPosition.value = { left: center, top, x: '-50%', placement }
   }
 }
 
+function toggleHoveredBar(index: number, event?: Event) {
+  if (!displayBars.value[index]?.title) {
+    clearHoveredBar()
+    return
+  }
+  if (pinnedBarIndex.value === index) {
+    clearHoveredBar()
+    return
+  }
+  pinnedBarIndex.value = index
+  setHoveredBar(index, event)
+}
+
+function handleBarsMouseLeave() {
+  if (pinnedBarIndex.value === null) clearHoveredBar()
+}
+
+function handleBarBlur() {
+  if (pinnedBarIndex.value === null) clearHoveredBar()
+}
+
 function clearHoveredBar() {
+  pinnedBarIndex.value = null
   hoveredBarIndex.value = null
 }
+
+function handleDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && hoveredBarIndex.value !== null) {
+    clearHoveredBar()
+  }
+}
+
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (hoveredBarIndex.value === null) return
+  const target = event.target as Node | null
+  if (target && barsRef.value?.contains(target)) return
+  clearHoveredBar()
+}
+
+function handleWindowScroll() {
+  if (hoveredBarIndex.value !== null) clearHoveredBar()
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', handleDocumentKeydown)
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+  window.addEventListener('scroll', handleWindowScroll, true)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', handleDocumentKeydown)
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  window.removeEventListener('scroll', handleWindowScroll, true)
+})
 
 function barDistance(index: number) {
   return hoveredBarIndex.value === null ? 0 : Math.abs(index - hoveredBarIndex.value)
@@ -204,6 +271,7 @@ const tooltipStyle = computed(() => ({
   '--tooltip-left': `${tooltipPosition.value.left}px`,
   '--tooltip-top': `${tooltipPosition.value.top}px`,
   '--tooltip-x': tooltipPosition.value.x,
+  '--tooltip-y': tooltipPosition.value.placement === 'bottom' ? '0%' : '-100%',
 }))
 </script>
 
@@ -292,7 +360,7 @@ const tooltipStyle = computed(() => ({
 	z-index: 50;
 	width: max-content;
 	max-width: min(280px, calc(100vw - 32px));
-	transform: translateX(var(--tooltip-x, -50%)) translateY(-100%);
+	transform: translateX(var(--tooltip-x, -50%)) translateY(var(--tooltip-y, -100%));
 	border: 1px solid rgb(255 255 255 / 0.84);
 	background: rgb(15 23 42 / 0.92);
 	padding: 6px 9px;
@@ -319,6 +387,19 @@ const tooltipStyle = computed(() => ({
 	content: '';
 }
 
+.v3-timeline-tooltip.is-bottom::after {
+	top: -4px;
+	bottom: auto;
+	border-right: 0;
+	border-bottom: 0;
+	border-top: 1px solid rgb(255 255 255 / 0.84);
+	border-left: 1px solid rgb(255 255 255 / 0.84);
+}
+
+.v3-timeline-tooltip.is-clamped::after {
+	display: none;
+}
+
 .v3-timeline-tooltip-enter-active {
 	transition: opacity 120ms var(--motion-out, cubic-bezier(0.23, 1, 0.32, 1)), transform 140ms var(--motion-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
@@ -329,7 +410,7 @@ const tooltipStyle = computed(() => ({
 
 .v3-timeline-tooltip-enter-from {
 	opacity: 0;
-	transform: translateX(var(--tooltip-x, -50%)) translateY(calc(-100% + 3px)) scale(0.96);
+	transform: translateX(var(--tooltip-x, -50%)) translateY(calc(var(--tooltip-y, -100%) + 3px)) scale(0.96);
 }
 
 .v3-timeline-tooltip-leave-to {
@@ -348,7 +429,7 @@ const tooltipStyle = computed(() => ({
   }
 
   .v3-timeline-tooltip-enter-from {
-    transform: translateX(var(--tooltip-x, -50%)) translateY(-100%);
+    transform: translateX(var(--tooltip-x, -50%)) translateY(var(--tooltip-y, -100%));
   }
 }
 </style>

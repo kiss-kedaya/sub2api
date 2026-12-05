@@ -92,7 +92,6 @@
                 ]"
                 tabindex="0"
                 role="img"
-                :title="slot.bucket ? bucketTooltip(slot.bucket) : t('channelMonitorV2.matrix.noTrafficAt', { time: formatBucketRange(slot.start) })"
                 :aria-label="slot.bucket ? bucketTooltip(slot.bucket) : t('channelMonitorV2.matrix.noTrafficAt', { time: formatBucketRange(slot.start) })"
                 @mouseenter="showTooltip($event, slot)"
                 @mousemove="moveTooltip($event)"
@@ -148,6 +147,7 @@
       <div
         v-if="floatingTooltip.visible"
         class="matrix-floating-tooltip"
+        :class="floatingTooltip.placement === 'bottom' ? 'matrix-floating-tooltip--bottom' : ''"
         :style="{ left: `${floatingTooltip.x}px`, top: `${floatingTooltip.y}px` }"
         role="tooltip"
       >
@@ -217,6 +217,7 @@ const floatingTooltip = reactive({
   visible: false,
   x: 0,
   y: 0,
+  placement: 'top' as 'top' | 'bottom',
   lines: [] as string[],
 })
 
@@ -274,7 +275,7 @@ const pulseStyle = computed(() => {
   }
 })
 const axisStart = computed(() =>
-  bucketStarts.value.length ? formatAxisTime(bucketStarts.value[0]) : '时间脉冲'
+  bucketStarts.value.length ? formatAxisTime(bucketStarts.value[0]) : t('channelMonitorV2.matrix.pulseAxis')
 )
 const axisEnd = computed(() =>
   bucketStarts.value.length ? formatAxisTime(bucketStarts.value[bucketStarts.value.length - 1]) : ''
@@ -301,7 +302,9 @@ const alignedRows = computed(() => {
   return props.rows.map((row) => {
     const slots: AlignedSlot[] = starts.map((start) => ({ start }))
     for (const bucket of row.buckets || []) {
-      const key = new Date(bucket.bucket_start).toISOString()
+      const parsed = Date.parse(bucket.bucket_start)
+      if (!Number.isFinite(parsed)) continue
+      const key = new Date(parsed).toISOString()
       const index = indexByStart.get(key)
       if (index != null) slots[index] = { start: starts[index], bucket }
     }
@@ -313,17 +316,19 @@ function onMatrixWheel(event: WheelEvent) {
   const track = scrollRef.value
   const target = event.target as HTMLElement | null
   const pulse = target?.closest('.pulse-track') as HTMLElement | null
-  const overMatrix = Boolean(target?.closest('.matrix-scroll'))
-  // Plain vertical wheel over the matrix zooms X (narrower range → wider cells).
-  // Shift+wheel or horizontal delta pans; leave non-matrix page scroll alone.
+  // Only zoom/pan when pointer is over the pulse track; let summary columns scroll normally.
+  if (!pulse) return
   const isPan = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
-  if (!overMatrix && !pulse) return
-  // When not zoomed and user scrolls vertically outside pulse, still zoom if over matrix body.
-  if (!overMatrix && !isPan) return
+  if (!isPan && !event.ctrlKey && !event.metaKey && !zoomed.value && event.deltaY > 0) return
+  if (isPan && !zoomed.value) return
+  const ratio = clientXRatio(event.clientX, pulse || track)
+  const next = applyWheelZoom(zoom.value, event, ratio)
+  const changed =
+    Math.abs(next.span - zoom.value.span) > 1e-6 ||
+    Math.abs(next.offset - zoom.value.offset) > 1e-6
+  if (!changed) return
   event.preventDefault()
-  const ratioEl = pulse || track
-  const ratio = clientXRatio(event.clientX, ratioEl)
-  zoom.value = applyWheelZoom(zoom.value, event, ratio)
+  zoom.value = next
 }
 
 function resetMatrixZoom() {
@@ -331,15 +336,26 @@ function resetMatrixZoom() {
 }
 
 watch(
-  () => [
-    props.coverage.requested_start,
-    props.coverage.requested_end,
-    props.coverage.coverage_start,
-    props.coverage.data_through,
-    props.coverage.bucket_seconds,
+  [
+    () => props.coverage.requested_start,
+    () => props.coverage.requested_end,
+    () => props.coverage.bucket_seconds,
   ],
-  () => {
-    zoom.value = resetZoom()
+  ([nextStart, nextEnd, nextBucket], [prevStart, prevEnd, prevBucket]) => {
+    if (nextBucket !== prevBucket) {
+      zoom.value = resetZoom()
+      return
+    }
+    const nextSpan = Date.parse(nextEnd ?? '') - Date.parse(nextStart ?? '')
+    const prevSpan = Date.parse(prevEnd ?? '') - Date.parse(prevStart ?? '')
+    const stepMs = Math.max(60, nextBucket) * 1000
+    const spanChanged =
+      Number.isFinite(nextSpan) && Number.isFinite(prevSpan)
+        ? Math.abs(nextSpan - prevSpan) > stepMs
+        : nextStart !== prevStart || nextEnd !== prevEnd
+    if (spanChanged) {
+      zoom.value = resetZoom()
+    }
   },
 )
 
@@ -418,16 +434,44 @@ function hideTooltip() {
 }
 
 function positionTooltip(event: MouseEvent | FocusEvent) {
+  const padding = 12
+  const estimatedWidth = Math.min(288, Math.max(184, window.innerWidth - padding * 2))
+  const halfWidth = estimatedWidth / 2
+  const estimatedHeight = Math.max(48, floatingTooltip.lines.length * 16 + 24)
+
+  let rawX: number
+  let anchorTop: number
+  let anchorBottom: number
   if ('clientX' in event) {
-    floatingTooltip.x = Math.min(window.innerWidth - 12, Math.max(12, event.clientX))
-    floatingTooltip.y = Math.min(window.innerHeight - 12, Math.max(12, event.clientY)) - 12
-    return
+    rawX = event.clientX
+    anchorTop = event.clientY
+    anchorBottom = event.clientY
+  } else {
+    const target = event.target as HTMLElement | null
+    const rect = target?.getBoundingClientRect()
+    if (!rect) return
+    rawX = rect.left + rect.width / 2
+    anchorTop = rect.top
+    anchorBottom = rect.bottom
   }
-  const target = event.target as HTMLElement | null
-  const rect = target?.getBoundingClientRect()
-  if (!rect) return
-  floatingTooltip.x = rect.left + rect.width / 2
-  floatingTooltip.y = rect.top - 10
+
+  const minX = padding + halfWidth
+  const maxX = Math.max(minX, window.innerWidth - padding - halfWidth)
+  floatingTooltip.x = Math.min(maxX, Math.max(minX, rawX))
+
+  if (anchorTop - 12 - estimatedHeight < padding) {
+    floatingTooltip.placement = 'bottom'
+    floatingTooltip.y = Math.min(
+      Math.max(padding, window.innerHeight - padding - estimatedHeight),
+      anchorBottom + 12,
+    )
+  } else {
+    floatingTooltip.placement = 'top'
+    floatingTooltip.y = Math.min(
+      window.innerHeight - padding,
+      Math.max(padding + estimatedHeight, anchorTop - 12),
+    )
+  }
 }
 
 function latencyPrivacy(metric: LatencyMetric) {
@@ -456,17 +500,21 @@ function formatMs(value: number | null) {
 }
 
 function formatAxisTime(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
   return new Intl.DateTimeFormat(locale.value || undefined, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(new Date(value))
+  }).format(date)
 }
 
 function formatBucketRange(value: string) {
   const start = new Date(value)
+  if (Number.isNaN(start.getTime())) return '-'
   const end = new Date(start.getTime() + props.coverage.bucket_seconds * 1000)
+  if (Number.isNaN(end.getTime())) return formatAxisTime(start.toISOString())
   return `${formatAxisTime(start.toISOString())} - ${new Intl.DateTimeFormat(locale.value || undefined, { hour: '2-digit', minute: '2-digit' }).format(end)}`
 }
 </script>
@@ -626,6 +674,9 @@ html.dark .pulse-tooltip-title {
   box-shadow: 0 18px 40px -12px rgb(0 0 0 / 0.28);
   white-space: nowrap;
 }
+.matrix-floating-tooltip--bottom {
+  transform: translate(-50%, 0);
+}
 html.dark .matrix-floating-tooltip {
   border-color: rgb(55 65 81);
   background: rgb(17 24 39);
@@ -651,14 +702,22 @@ html.dark .matrix-floating-tooltip-title {
 
 @media (max-width: 640px) {
   .matrix-row {
-    grid-template-columns: minmax(88px, 1fr) minmax(48px, 0.45fr) minmax(54px, 0.5fr) minmax(96px, 2.6fr);
+    grid-template-columns:
+      minmax(88px, 1fr)
+      minmax(48px, 0.45fr)
+      minmax(54px, 0.5fr)
+      minmax(48px, 0.45fr)
+      minmax(96px, 2.4fr);
     gap: 0.35rem;
   }
-  .matrix-row > :nth-child(2) {
-    left: 0;
-  }
-  .matrix-row > :nth-child(3) {
-    left: 0;
+  .matrix-row--with-tps {
+    grid-template-columns:
+      minmax(84px, 1fr)
+      minmax(46px, 0.42fr)
+      minmax(50px, 0.45fr)
+      minmax(52px, 0.45fr)
+      minmax(46px, 0.42fr)
+      minmax(96px, 2.2fr);
   }
 }
 </style>

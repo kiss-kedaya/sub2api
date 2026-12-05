@@ -575,3 +575,62 @@ func TestUpdateAndTestCloudflareEmailRelay(t *testing.T) {
 	require.Empty(t, savedRelays[0].Password)
 	require.False(t, savedRelays[0].PasswordConfigured)
 }
+
+func TestUpdateSettings_CloudflareRelayRequiresFromUnlessPrimaryConfigured(t *testing.T) {
+	// 1. No primary SMTP configured: enabled Cloudflare relay with empty `from` must be rejected.
+	h, _ := newSMTPTestHandler(t, map[string]string{
+		service.SettingKeySiteName: "DemoRelay",
+	})
+	rec := doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":         "cf-no-from",
+				"name":       "Cloudflare Missing From",
+				"provider":   "cloudflare",
+				"account_id": "0123456789abcdef0123456789abcdef",
+				"enabled":    true,
+				"password":   "cf-tok-001",
+				"from":       "",
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Contains(t, rec.Body.String(), ".from is required")
+
+	// 2. Disabled Cloudflare relay draft with empty `from` is still allowed.
+	rec = doUpdateSettings(t, h, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":         "cf-draft",
+				"name":       "Cloudflare Draft",
+				"provider":   "cloudflare",
+				"account_id": "0123456789abcdef0123456789abcdef",
+				"enabled":    false,
+				"password":   "cf-tok-001",
+				"from":       "",
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 3. When primary SMTP host + from is configured, enabled Cloudflare relay may inherit primary `from`.
+	hWithPrimary, _ := newSMTPTestHandler(t, map[string]string{
+		service.SettingKeySMTPHost: "primary.example.test",
+		service.SettingKeySMTPPort: "587",
+		service.SettingKeySMTPFrom: "noreply@primary.example.test",
+	})
+	rec = doUpdateSettings(t, hWithPrimary, map[string]any{
+		"smtp_relays": []map[string]any{
+			{
+				"id":         "cf-inherit-from",
+				"name":       "Cloudflare Inherited From",
+				"provider":   "cloudflare",
+				"account_id": "0123456789abcdef0123456789abcdef",
+				"enabled":    true,
+				"password":   "cf-tok-002",
+				"from":       "",
+			},
+		},
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+}

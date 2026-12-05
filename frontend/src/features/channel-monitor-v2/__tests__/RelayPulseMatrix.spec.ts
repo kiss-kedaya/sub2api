@@ -6,6 +6,7 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
     'channelMonitorV2.matrix.wheelZoomX': '滚轮缩放横向',
     'channelMonitorV2.matrix.resetZoom': '重置缩放',
     'channelMonitorV2.matrix.dimension': '维度',
+    'channelMonitorV2.matrix.pulseAxis': '时间脉冲',
     'channelMonitorV2.metrics.successRate': '成功率',
     'channelMonitorV2.metrics.ttft': '首 Token',
     'channelMonitorV2.metrics.tps': '每秒 Token',

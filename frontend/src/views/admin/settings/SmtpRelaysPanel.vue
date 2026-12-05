@@ -90,7 +90,7 @@
         </div>
 
         <!-- Cloudflare Email Service Step-by-Step Guide -->
-        <CloudflareEmailGuide :default-open="guideExpanded" />
+        <CloudflareEmailGuide :default-open="guideExpanded" :open-trigger="guideOpenTrigger" />
 
         <!-- Empty State -->
         <div
@@ -306,13 +306,14 @@
                     {{ t("admin.settings.smtp.port") }}
                   </label>
                   <UInput
-                    :model-value="relay.port"
+                    :model-value="numericInputValue(relay, 'port')"
                     type="number"
                     min="1"
                     max="65535"
                     :placeholder="t('admin.settings.smtp.portPlaceholder')"
                     class="w-full"
-                    @update:model-value="(val: string | number) => updateRelayField(idx, 'port', Number(val) || 587)"
+                    @update:model-value="(val: string | number) => onNumericInput(idx, relay, 'port', val, 1, 65535)"
+                    @blur="onNumericBlur(idx, relay, 'port', 1, 65535, 587)"
                   />
                 </div>
 
@@ -417,12 +418,13 @@
                   {{ t("admin.settings.smtp.relays.weight") }}
                 </label>
                 <UInput
-                  :model-value="relay.weight"
+                  :model-value="numericInputValue(relay, 'weight')"
                   type="number"
                   min="1"
                   max="100"
                   class="w-full"
-                  @update:model-value="(val: string | number) => updateRelayField(idx, 'weight', Math.min(100, Math.max(1, Number(val) || 1)))"
+                  @update:model-value="(val: string | number) => onNumericInput(idx, relay, 'weight', val, 1, 100)"
+                  @blur="onNumericBlur(idx, relay, 'weight', 1, 100, 1)"
                 />
                 <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
                   {{ t("admin.settings.smtp.relays.weightHint") }}
@@ -544,10 +546,80 @@ const emit = defineEmits<{
   (e: "update:relays", value: SmtpRelayFormItem[]): void;
 }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const appStore = useAppStore();
 const testingRelayId = ref("");
 const guideExpanded = ref(false);
+const guideOpenTrigger = ref(0);
+const numericDrafts = ref<Record<string, string>>({});
+
+function draftKey(relayId: string, field: "port" | "weight"): string {
+  return `${relayId}:${field}`;
+}
+
+function numericInputValue(
+  relay: SmtpRelayFormItem,
+  field: "port" | "weight",
+): string | number {
+  const key = draftKey(relay.id, field);
+  return key in numericDrafts.value ? numericDrafts.value[key] : relay[field];
+}
+
+function clearRelayDrafts(relayId: string) {
+  const next = { ...numericDrafts.value };
+  delete next[draftKey(relayId, "port")];
+  delete next[draftKey(relayId, "weight")];
+  numericDrafts.value = next;
+}
+
+function onNumericInput(
+  idx: number,
+  relay: SmtpRelayFormItem,
+  field: "port" | "weight",
+  val: string | number,
+  min: number,
+  max: number,
+) {
+  const raw = String(val ?? "");
+  const key = draftKey(relay.id, field);
+  if (raw.trim() === "") {
+    numericDrafts.value = { ...numericDrafts.value, [key]: "" };
+    return;
+  }
+  const parsed = Number(raw);
+  if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+    if (key in numericDrafts.value) {
+      const next = { ...numericDrafts.value };
+      delete next[key];
+      numericDrafts.value = next;
+    }
+    updateRelayField(idx, field, Math.trunc(parsed));
+    return;
+  }
+  numericDrafts.value = { ...numericDrafts.value, [key]: raw };
+}
+
+function onNumericBlur(
+  idx: number,
+  relay: SmtpRelayFormItem,
+  field: "port" | "weight",
+  min: number,
+  max: number,
+  fallback: number,
+) {
+  const key = draftKey(relay.id, field);
+  if (!(key in numericDrafts.value)) return;
+  const raw = numericDrafts.value[key];
+  const nextDrafts = { ...numericDrafts.value };
+  delete nextDrafts[key];
+  numericDrafts.value = nextDrafts;
+  const parsed = Number(raw);
+  const normalized =
+    raw.trim() !== "" && Number.isFinite(parsed) && parsed > 0
+      ? Math.min(max, Math.max(min, Math.trunc(parsed)))
+      : fallback;
+  updateRelayField(idx, field, normalized);
+}
 
 const strategyOptions = computed(() => [
   {
@@ -602,6 +674,7 @@ function addRelay(provider: EmailRelayProvider = "smtp") {
   const nextIndex = props.relays.length + 1;
   if (provider === "cloudflare") {
     guideExpanded.value = true;
+    guideOpenTrigger.value += 1;
   }
   const next: SmtpRelayFormItem = {
     id: generateRelayId(provider),
@@ -643,6 +716,7 @@ function onRelayProviderChange(
     value === "cloudflare" ? "cloudflare" : "smtp";
   if (nextProvider === "cloudflare") {
     guideExpanded.value = true;
+    guideOpenTrigger.value += 1;
   }
   const next = props.relays.map((item, i) => {
     if (i !== idx) return item;
@@ -658,6 +732,8 @@ function onRelayProviderChange(
 }
 
 function removeRelay(idx: number) {
+  const removed = props.relays[idx];
+  if (removed) clearRelayDrafts(removed.id);
   const next = props.relays.filter((_, i) => i !== idx);
   emit("update:relays", next);
 }
@@ -719,21 +795,25 @@ function statusBadgeLabel(status: SmtpRelayStatus): string {
 function relayBadgeColor(relay: SmtpRelayFormItem): "success" | "warning" | "neutral" {
   if (!relay.enabled) return "neutral";
   const st = statusById(relay.id);
-  if (!st) return "success";
+  if (!st) return "neutral";
   return statusBadgeColor(st);
 }
 
 function relayBadgeLabel(relay: SmtpRelayFormItem): string {
   if (!relay.enabled) return t("admin.settings.smtp.relays.statusDisabled");
   const st = statusById(relay.id);
-  if (!st) return t("admin.settings.smtp.relays.statusHealthy");
+  if (!st) return t("admin.settings.smtp.relays.statusPending");
   return statusBadgeLabel(st);
 }
 
 function formatCooldownTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return d.toLocaleTimeString(locale?.value || undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 }
 
 async function testRelay(relay: SmtpRelayFormItem) {

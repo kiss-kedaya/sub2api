@@ -15,18 +15,25 @@
     <div v-else-if="loadFailed" class="pb-1 text-[10px] text-red-700 dark:text-red-400/90">{{ t('monitorCommon.qualityHistoryFailed') }}</div>
     <div v-else-if="!events.length" class="pb-1 text-[10px] text-dimmed">{{ t('monitorCommon.qualityHistoryEmpty') }}</div>
 
-    <div v-else class="quality-history-strip flex flex-wrap justify-start gap-1.5" @mouseleave="clearHover">
+    <div
+      v-else
+      ref="stripRef"
+      class="quality-history-strip flex flex-wrap justify-start gap-1.5"
+      @mouseleave="handleStripMouseLeave"
+    >
       <button
-        v-for="(event, index) in events"
+        v-for="event in events"
         :key="event.id"
         type="button"
         class="quality-history-chip"
-        :class="[event.status === 'degraded' ? 'is-degraded' : 'is-pass', { 'is-active': hoveredIndex === index }]"
+        :class="[event.status === 'degraded' ? 'is-degraded' : 'is-pass', { 'is-active': hoveredEventId === event.id }]"
         :data-testid="`quality-history-chip-${event.id}`"
         :aria-label="chipLabel(event)"
-        @mouseenter="hoverEvent(index, $event)"
-        @focus="hoverEvent(index, $event)"
-        @blur="clearHover"
+        :aria-expanded="hovered && hoveredEventId === event.id"
+        @mouseenter="hoverEvent(event.id, $event)"
+        @focus="hoverEvent(event.id, $event)"
+        @blur="handleChipBlur"
+        @click="toggleEvent(event.id, $event)"
       >
         <span class="quality-history-chip__dot" aria-hidden="true" />
         <span class="quality-history-chip__time tabular-nums">{{ formatChipTime(event.created_at) }}</span>
@@ -38,6 +45,7 @@
         <div
           v-if="hovered && hoveredEvent"
           class="quality-history-popover rounded-xl"
+          :data-placement="popoverPosition.placement"
           :style="popoverStyle"
           role="tooltip"
           data-testid="quality-history-popover"
@@ -52,7 +60,7 @@
             <span class="font-mono tabular-nums text-amber-300/90" data-testid="quality-history-event-id">#{{ hoveredEvent.id }}</span>
             <span>{{ t(hoveredEvent.quality_provider === 'chanshui' ? 'monitorCommon.qualityChanshui' : 'monitorCommon.qualityPelican') }}</span>
             <span class="tabular-nums text-white/80">{{ formatFullTime(hoveredEvent.created_at) }}</span>
-            <span v-if="hoveredEvent.model_id && hoveredEvent.quality_provider !== 'chanshui'" class="truncate font-mono text-white/60">{{ hoveredEvent.model_id }}</span>
+            <span v-if="hoveredEvent.model_id && hoveredEvent.quality_provider !== 'chanshui'" class="min-w-0 truncate font-mono text-white/60">{{ hoveredEvent.model_id }}</span>
           </div>
           <div
             v-if="hoveredEvent.status === 'degraded' && hoveredEvent.error_message"
@@ -62,8 +70,8 @@
           </div>
           <div v-if="hoveredEvent.quality_provider === 'chanshui'" class="space-y-2 p-3 text-xs text-white/90" data-testid="quality-audit-summary">
             <div class="tabular-nums">{{ t('monitorCommon.qualityAuditTotal') }}: {{ hoveredEvent.audit_summary?.score ?? '—' }} / 100</div>
-            <div class="wrap-anywhere" data-testid="quality-tested-model">{{ t('monitorCommon.qualityAuditTestedModel') }}：{{ hoveredEvent.model_id || '—' }}</div>
-            <div class="wrap-anywhere" data-testid="quality-actual-model">{{ t('monitorCommon.qualityAuditActualModel') }}：{{ hoveredEvent.audit_summary?.candidate_model || '—' }}</div>
+            <div class="wrap-anywhere" data-testid="quality-tested-model">{{ t('monitorCommon.qualityAuditTestedModel') }}: {{ hoveredEvent.model_id || '—' }}</div>
+            <div class="wrap-anywhere" data-testid="quality-actual-model">{{ t('monitorCommon.qualityAuditActualModel') }}: {{ hoveredEvent.audit_summary?.candidate_model || '—' }}</div>
             <div v-for="section in (hoveredEvent.audit_summary?.sections || []).filter(section => section.name !== 'fingerprint')" :key="section.name" class="flex justify-between gap-3">
               <span>{{ t(`monitorCommon.qualitySections.${section.name}`) }}</span>
               <span class="min-w-0 wrap-anywhere tabular-nums text-right">
@@ -108,21 +116,49 @@ const props = withDefaults(defineProps<{
 })
 
 const { t, locale } = useI18n()
+const stripRef = ref<HTMLElement | null>(null)
 const events = ref<MonitorQualityEvent[]>([])
 const loading = ref(false)
 const loadFailed = ref(false)
 const hovered = ref(false)
-const hoveredIndex = ref<number | null>(null)
-const popoverPosition = ref({ left: 0, top: 0, x: '-50%' })
+const pinned = ref(false)
+const hoveredEventId = ref<number | null>(null)
+const popoverPosition = ref<{ left: number; top: number; x: string; placement: 'top' | 'bottom' }>({
+  left: 0,
+  top: 0,
+  x: '-50%',
+  placement: 'top',
+})
 const artworkHtml = ref('')
 const artworkState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
 
 const artworkCache = new Map<number, string>()
 let artworkAbort: AbortController | null = null
 
-const hoveredEvent = computed(() => (hoveredIndex.value === null ? null : events.value[hoveredIndex.value] ?? null))
+const hoveredEvent = computed(() =>
+  hoveredEventId.value === null ? null : events.value.find((event) => event.id === hoveredEventId.value) ?? null,
+)
 const degradedCount = computed(() => events.value.filter((event) => event.status === 'degraded').length)
+const hasMultipleDays = computed(() => {
+  let firstDayKey: string | null = null
+  for (const event of events.value) {
+    const date = new Date(event.created_at)
+    if (Number.isNaN(date.getTime())) continue
+    const dayKey = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+    if (firstDayKey === null) {
+      firstDayKey = dayKey
+    } else if (dayKey !== firstDayKey) {
+      return true
+    }
+  }
+  return false
+})
 let loadGeneration = 0
+
+function parseTime(value?: string): number {
+  const ts = Date.parse(value ?? '')
+  return Number.isFinite(ts) ? ts : -Infinity
+}
 
 async function load({ silent = false }: { silent?: boolean } = {}) {
   const generation = ++loadGeneration
@@ -139,12 +175,13 @@ async function load({ silent = false }: { silent?: boolean } = {}) {
     const list = await getQualityEvents(groupId!, 30)
     if (generation !== loadGeneration) return
     loadFailed.value = false
-    // Match the timeline's PAST → NOW direction, regardless of API ordering.
+    // Order newest first so the most recent quality checks appear at the front.
     events.value = Array.isArray(list)
-      ? [...list].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+      ? [...list].sort((a, b) => parseTime(b.created_at) - parseTime(a.created_at) || b.id - a.id)
       : []
   } catch {
     if (generation !== loadGeneration) return
+    if (silent && events.value.length > 0) return
     loadFailed.value = true
     events.value = []
   } finally {
@@ -152,13 +189,27 @@ async function load({ silent = false }: { silent?: boolean } = {}) {
   }
 }
 
-watch([() => props.groupId, () => props.enabled], () => { void load() }, { immediate: true })
+watch(
+  [() => props.groupId, () => props.enabled],
+  ([nextGroupId, nextEnabled], prev) => {
+    const prevGroupId = prev?.[0]
+    if (nextGroupId !== prevGroupId || !nextEnabled) {
+      clearHover()
+    }
+    void load()
+  },
+  { immediate: true },
+)
 
 const chipTimeFormatter = computed(() => new Intl.DateTimeFormat(locale.value || undefined, { hour: '2-digit', minute: '2-digit' }))
 const fullTimeFormatter = computed(() => new Intl.DateTimeFormat(locale.value || undefined, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }))
 function formatChipTime(value: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '--:--'
+  if (hasMultipleDays.value) {
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  }
   return chipTimeFormatter.value.format(date)
 }
 
@@ -180,30 +231,67 @@ function positionPopover(event?: Event) {
   const viewportGutter = 16
   const maxWidth = Math.min(360, window.innerWidth - viewportGutter * 2)
   const center = rect.left + rect.width / 2
+  const placement: 'top' | 'bottom' = rect.top < 260 ? 'bottom' : 'top'
+  const top = placement === 'bottom' ? rect.bottom + 8 : rect.top - 8
   if (center + maxWidth / 2 > window.innerWidth - viewportGutter) {
-    popoverPosition.value = { left: window.innerWidth - viewportGutter, top: rect.top - 8, x: '-100%' }
+    popoverPosition.value = { left: window.innerWidth - viewportGutter, top, x: '-100%', placement }
   } else if (center - maxWidth / 2 < viewportGutter) {
-    popoverPosition.value = { left: viewportGutter, top: rect.top - 8, x: '0%' }
+    popoverPosition.value = { left: viewportGutter, top, x: '0%', placement }
   } else {
-    popoverPosition.value = { left: center, top: rect.top - 8, x: '-50%' }
+    popoverPosition.value = { left: center, top, x: '-50%', placement }
   }
 }
 
-function hoverEvent(index: number, event?: Event) {
+function hoverEvent(eventId: number, event?: Event) {
   positionPopover(event)
   hovered.value = true
-  hoveredIndex.value = index
-  const current = events.value[index]
+  hoveredEventId.value = eventId
+  const current = events.value.find((item) => item.id === eventId)
   if (current) void loadArtwork(current)
 }
 
+function toggleEvent(eventId: number, event?: Event) {
+  if (pinned.value && hoveredEventId.value === eventId) {
+    clearHover()
+    return
+  }
+  pinned.value = true
+  hoverEvent(eventId, event)
+}
+
+function handleStripMouseLeave() {
+  if (!pinned.value) clearHover()
+}
+
+function handleChipBlur() {
+  if (!pinned.value) clearHover()
+}
+
 function clearHover() {
+  pinned.value = false
   hovered.value = false
-  hoveredIndex.value = null
+  hoveredEventId.value = null
   artworkAbort?.abort()
   artworkAbort = null
   artworkState.value = 'idle'
   artworkHtml.value = ''
+}
+
+function handleDocumentKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && hovered.value) {
+    clearHover()
+  }
+}
+
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (!hovered.value) return
+  const target = event.target as Node | null
+  if (target && stripRef.value?.contains(target)) return
+  clearHover()
+}
+
+function handleWindowScroll() {
+  if (hovered.value) clearHover()
 }
 
 async function loadArtwork(event: MonitorQualityEvent) {
@@ -242,23 +330,36 @@ async function loadArtwork(event: MonitorQualityEvent) {
 }
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined
-onMounted(() => { refreshTimer = setInterval(() => { if (props.enabled && !loading.value && !hovered.value && document.visibilityState !== 'hidden') void load({ silent: true }) }, 60000) })
+onMounted(() => {
+  refreshTimer = setInterval(() => {
+    if (props.enabled && !loading.value && !hovered.value && document.visibilityState !== 'hidden') {
+      void load({ silent: true })
+    }
+  }, 60000)
+  document.addEventListener('keydown', handleDocumentKeydown)
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
+  window.addEventListener('scroll', handleWindowScroll, true)
+})
 onBeforeUnmount(() => {
   loadGeneration++
   if (refreshTimer) clearInterval(refreshTimer)
   artworkAbort?.abort()
+  document.removeEventListener('keydown', handleDocumentKeydown)
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  window.removeEventListener('scroll', handleWindowScroll, true)
 })
 
 const popoverStyle = computed(() => ({
   '--tooltip-left': `${popoverPosition.value.left}px`,
   '--tooltip-top': `${popoverPosition.value.top}px`,
   '--tooltip-x': popoverPosition.value.x,
+  '--tooltip-y': popoverPosition.value.placement === 'bottom' ? '0%' : '-100%',
 }))
 </script>
 
 <style scoped>
 .quality-history-strip {
-  max-height: 3.6rem;
+  max-height: 3.25rem;
   overflow: auto;
 }
 
@@ -277,8 +378,18 @@ const popoverStyle = computed(() => ({
   transition: transform 150ms var(--motion-out, cubic-bezier(0.23, 1, 0.32, 1)), border-color 150ms var(--motion-out, cubic-bezier(0.23, 1, 0.32, 1)), opacity 150ms var(--motion-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
+.dark .quality-history-chip {
+  border-color: rgb(71 85 105 / 0.6);
+  background: rgb(15 23 42 / 0.55);
+  color: rgb(203 213 225);
+}
+
 .quality-history-chip.is-active {
   border-color: var(--ui-border-accented, #94a3b8);
+}
+
+.dark .quality-history-chip.is-active {
+  border-color: rgb(148 163 184 / 0.9);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -306,10 +417,10 @@ const popoverStyle = computed(() => ({
   color: rgb(185 28 28);
 }
 
-.dark .quality-history-chip {
-  border-color: rgb(71 85 105 / 0.6);
-  background: rgb(15 23 42 / 0.55);
-  color: rgb(203 213 225);
+.dark .quality-history-chip.is-degraded {
+  border-color: rgb(248 113 113 / 0.55);
+  background: rgb(127 29 29 / 0.25);
+  color: rgb(252 165 165);
 }
 
 .quality-history-popover {
@@ -319,7 +430,7 @@ const popoverStyle = computed(() => ({
   z-index: 50;
   width: max-content;
   max-width: min(360px, calc(100vw - 32px));
-  transform: translateX(var(--tooltip-x, -50%)) translateY(-100%);
+  transform: translateX(var(--tooltip-x, -50%)) translateY(var(--tooltip-y, -100%));
   border: 1px solid rgb(255 255 255 / 0.14);
   background: rgb(15 23 42 / 0.96);
   padding: 8px 10px;
@@ -330,11 +441,11 @@ const popoverStyle = computed(() => ({
 
 .quality-history-popover__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 4px 8px;
   font-size: 10px;
   line-height: 1.4;
-  white-space: nowrap;
 }
 
 .quality-history-popover__reason {
@@ -347,19 +458,22 @@ const popoverStyle = computed(() => ({
 
 .quality-history-popover__viewport {
   position: relative;
-  width: 320px;
-  height: 213px;
+  width: min(320px, calc(100vw - 56px));
+  aspect-ratio: 320 / 213;
+  height: auto;
   margin-top: 6px;
   overflow: hidden;
   background: #fff;
 }
 
 .quality-history-popover__frame {
-  width: 960px;
-  height: 640px;
+  position: absolute;
+  inset: 0;
+  width: 300%;
+  height: 300%;
   border: 0;
   background: #fff;
-  transform: scale(0.33333);
+  transform: scale(0.333333);
   transform-origin: top left;
 }
 

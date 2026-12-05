@@ -159,6 +159,7 @@ type SubsiteSecurityConfig struct {
 	SMTPFromName            string
 	SMTPUseTLS              bool
 	SMTPPassword            string
+	EmailVerifyEnabled      bool
 	AdminDisabledCaptcha    bool
 	AdminDisabledOAuth      bool
 	AdminDisabledSMTP       bool
@@ -180,6 +181,8 @@ type SubsitePublicSecurity struct {
 	AliyunRegion         string
 	AdminDisabledOAuth   bool
 	OAuthProviders       map[string]SubsitePublicOAuthProvider
+	EmailVerifyEnabled   bool
+	SMTPDisabled         bool
 }
 
 type SubsitePublicOAuthProvider struct {
@@ -226,6 +229,7 @@ type SubsiteSecurityConfigDTO struct {
 	SMTPFromName                    string                             `json:"smtp_from_name"`
 	SMTPUseTLS                      bool                               `json:"smtp_use_tls"`
 	SMTPPasswordConfigured          bool                               `json:"smtp_password_configured"`
+	EmailVerifyEnabled              bool                               `json:"email_verify_enabled"`
 	AdminDisabledCaptcha            bool                               `json:"admin_disabled_captcha"`
 	AdminDisabledOAuth              bool                               `json:"admin_disabled_oauth"`
 	AdminDisabledSMTP               bool                               `json:"admin_disabled_smtp"`
@@ -325,6 +329,7 @@ type SubsiteSMTPUpdateInput struct {
 	SMTPFromName            string `json:"smtp_from_name"`
 	SMTPUseTLS              bool   `json:"smtp_use_tls"`
 	SMTPPassword            string `json:"smtp_password"`
+	EmailVerifyEnabled      *bool  `json:"email_verify_enabled,omitempty"`
 }
 
 type SubsiteSMTPTestInput struct {
@@ -819,6 +824,7 @@ func (s *SubsiteSecurityService) toDTO(ctx context.Context, cfg *SubsiteSecurity
 		SMTPFromName:                    cfg.SMTPFromName,
 		SMTPUseTLS:                      cfg.SMTPUseTLS,
 		SMTPPasswordConfigured:          strings.TrimSpace(cfg.SMTPPassword) != "",
+		EmailVerifyEnabled:              cfg.EmailVerifyEnabled,
 		AdminDisabledCaptcha:            cfg.AdminDisabledCaptcha,
 		AdminDisabledOAuth:              cfg.AdminDisabledOAuth,
 		AdminDisabledSMTP:               cfg.AdminDisabledSMTP,
@@ -900,6 +906,7 @@ func (s *SubsiteSecurityService) GetPublicSecurity(ctx context.Context, subsiteI
 	if err != nil {
 		return nil, err
 	}
+	smtpDisabled := !cfg.AdminDisabledSMTP && normalizeSubsiteSMTPMode(cfg.SMTPMode) == SubsiteSMTPModeDisabled
 	out := &SubsitePublicSecurity{
 		CaptchaProvider:      cfg.CaptchaProvider,
 		AdminDisabledCaptcha: cfg.AdminDisabledCaptcha,
@@ -911,6 +918,8 @@ func (s *SubsiteSecurityService) GetPublicSecurity(ctx context.Context, subsiteI
 		AliyunRegion:         normalizeAliyunCaptchaRegion(cfg.CaptchaPublic.AliyunRegion),
 		AdminDisabledOAuth:   cfg.AdminDisabledOAuth,
 		OAuthProviders:       make(map[string]SubsitePublicOAuthProvider, len(subsiteOAuthProviderOrder)),
+		EmailVerifyEnabled:   cfg.EmailVerifyEnabled && !smtpDisabled && !cfg.AdminDisabledSMTP,
+		SMTPDisabled:         smtpDisabled,
 	}
 	for _, p := range subsiteOAuthProviderOrder {
 		pc := cfg.OAuthConfigs[p]
@@ -1690,6 +1699,11 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 			cfg.SMTPFromName = ""
 			cfg.SMTPUseTLS = true
 			cfg.SMTPPassword = ""
+			if mode == SubsiteSMTPModeDisabled {
+				cfg.EmailVerifyEnabled = false
+			} else if input.EmailVerifyEnabled != nil {
+				cfg.EmailVerifyEnabled = *input.EmailVerifyEnabled
+			}
 			return nil
 		}
 
@@ -1731,6 +1745,9 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 			cfg.SMTPFromName = fromName
 			cfg.SMTPUseTLS = true
 			cfg.SMTPPassword = token
+			if input.EmailVerifyEnabled != nil {
+				cfg.EmailVerifyEnabled = *input.EmailVerifyEnabled
+			}
 			return nil
 		}
 
@@ -1772,6 +1789,9 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 		cfg.SMTPFromName = fromName
 		cfg.SMTPUseTLS = input.SMTPUseTLS
 		cfg.SMTPPassword = password
+		if input.EmailVerifyEnabled != nil {
+			cfg.EmailVerifyEnabled = *input.EmailVerifyEnabled
+		}
 		return nil
 	})
 	if err != nil {
@@ -1787,6 +1807,7 @@ func (s *SubsiteSecurityService) UpdateSMTPConfig(
 		"smtp_port":                  dto.SMTPPort,
 		"smtp_use_tls":               dto.SMTPUseTLS,
 		"smtp_password_configured":   dto.SMTPPasswordConfigured,
+		"email_verify_enabled":       dto.EmailVerifyEnabled,
 	}, ipAddr)
 	return dto, nil
 }

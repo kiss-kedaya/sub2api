@@ -165,7 +165,19 @@
       <article v-for="order in orders" :key="`mobile-${order.id}`" class="rounded-xl border border-default bg-default p-3.5 shadow-xs space-y-2.5">
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0">
-            <p class="font-mono text-xs font-semibold text-highlighted break-all">{{ order.order_no }}</p>
+            <div class="flex items-start gap-1">
+              <p class="font-mono text-xs font-semibold text-highlighted break-all">{{ order.order_no }}</p>
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                square
+                class="shrink-0 justify-center"
+                :icon="copiedKey === `order-${order.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                :aria-label="t('admin.crypto.sharedOrders.copyOrderNo')"
+                @click="copy(`order-${order.id}`, order.order_no)"
+              />
+            </div>
             <p v-if="isColVisible('user')" class="mt-0.5 text-xs text-muted break-all">#{{ order.user_id }}<template v-if="order.user_email"> · {{ order.user_email }}</template></p>
           </div>
           <UBadge :color="sharedOrderStatusMeta(order.status).color" variant="subtle" size="xs" class="shrink-0">
@@ -182,7 +194,7 @@
             <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colAmount') }}</dt>
             <dd class="mt-0.5 font-semibold tabular-nums text-highlighted break-words">
               {{ order.payable_amount }} {{ order.token_symbol }}
-              <span class="block font-normal text-[11px] text-muted">{{ order.base_amount }} → {{ order.payable_amount }}</span>
+              <span class="block font-normal text-[11px] text-muted">{{ t('admin.crypto.sharedOrders.baseToPayable', { base: order.base_amount, credit: order.expected_credit }) }}</span>
             </dd>
           </div>
           <div v-if="isColVisible('receive_address')" class="col-span-2">
@@ -202,8 +214,9 @@
           <div v-if="isColVisible('time')" class="col-span-2">
             <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colTime') }}</dt>
             <dd class="mt-0.5 tabular-nums text-muted">
-              <span v-if="order.paid_at">{{ t('admin.crypto.sharedOrders.paidAtPrefix') }} {{ fmtCryptoTime(order.paid_at) }}</span>
-              <span v-else>{{ t('admin.crypto.sharedOrders.expiresAtPrefix') }} {{ fmtCryptoTime(order.expires_at) }}</span>
+              <p v-if="order.paid_at">{{ t('admin.crypto.sharedOrders.paidAtPrefix') }} {{ fmtCryptoTime(order.paid_at) }}</p>
+              <p v-else>{{ t('admin.crypto.sharedOrders.expiresAtPrefix') }} {{ fmtCryptoTime(order.expires_at) }}</p>
+              <p class="text-[11px] text-dimmed">{{ fmtCryptoTime(order.created_at) }}</p>
             </dd>
           </div>
         </dl>
@@ -370,7 +383,10 @@ function formatUsdt(raw: string): string {
   return Number.isFinite(n) ? n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : '0.00'
 }
 
+let requestSeq = 0
+
 async function loadOrders() {
+  const seq = ++requestSeq
   loading.value = true
   loadError.value = ''
   try {
@@ -381,13 +397,17 @@ async function loadOrders() {
       page: page.value,
       pageSize
     })
+    if (seq !== requestSeq) return
     orders.value = res.items
     total.value = res.total
     summary.value = res.summary
   } catch (err) {
+    if (seq !== requestSeq) return
     loadError.value = extractApiErrorMessage(err, t('admin.crypto.sharedOrders.loadFailed'))
   } finally {
-    loading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+    }
   }
 }
 

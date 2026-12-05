@@ -244,9 +244,30 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 	for id, value := range groupCounts {
 		result.Groups = append(result.Groups, service.ChannelMonitorV2GroupDimension{ID: id, Name: value.name, Platform: value.platform, RequestCount: value.count})
 	}
-	sort.Slice(result.Platforms, func(i, j int) bool { return result.Platforms[i].RequestCount > result.Platforms[j].RequestCount })
-	sort.Slice(result.Models, func(i, j int) bool { return result.Models[i].RequestCount > result.Models[j].RequestCount })
-	sort.Slice(result.Groups, func(i, j int) bool { return result.Groups[i].RequestCount > result.Groups[j].RequestCount })
+	sort.Slice(result.Platforms, func(i, j int) bool {
+		if result.Platforms[i].RequestCount != result.Platforms[j].RequestCount {
+			return result.Platforms[i].RequestCount > result.Platforms[j].RequestCount
+		}
+		return result.Platforms[i].Value < result.Platforms[j].Value
+	})
+	sort.Slice(result.Models, func(i, j int) bool {
+		if result.Models[i].RequestCount != result.Models[j].RequestCount {
+			return result.Models[i].RequestCount > result.Models[j].RequestCount
+		}
+		if result.Models[i].Platform != result.Models[j].Platform {
+			return result.Models[i].Platform < result.Models[j].Platform
+		}
+		return result.Models[i].Value < result.Models[j].Value
+	})
+	sort.Slice(result.Groups, func(i, j int) bool {
+		if result.Groups[i].RequestCount != result.Groups[j].RequestCount {
+			return result.Groups[i].RequestCount > result.Groups[j].RequestCount
+		}
+		if result.Groups[i].Name != result.Groups[j].Name {
+			return result.Groups[i].Name < result.Groups[j].Name
+		}
+		return result.Groups[i].ID < result.Groups[j].ID
+	})
 	return result, rows.Err()
 }
 
@@ -456,7 +477,15 @@ func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filt
 		applyIgnoredErrors(&metrics, ignoredByPM[key])
 		items = append(items, service.ChannelMonitorV2ModelRow{Platform: parts[0], Model: parts[1], Metrics: metrics, Health: service.ChannelMonitorV2HealthForWithThresholds(metrics, cfg.HealthThresholds)})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Metrics.RequestCount > items[j].Metrics.RequestCount })
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Metrics.RequestCount != items[j].Metrics.RequestCount {
+			return items[i].Metrics.RequestCount > items[j].Metrics.RequestCount
+		}
+		if items[i].Platform != items[j].Platform {
+			return items[i].Platform < items[j].Platform
+		}
+		return items[i].Model < items[j].Model
+	})
 	return &service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow]{Coverage: *coverage, Items: items}, nil
 }
 
@@ -1044,7 +1073,10 @@ func (r *channelMonitorV2Repository) getErrorsWithMode(ctx context.Context, filt
 		if items[i].Ignored != items[j].Ignored {
 			return !items[i].Ignored && items[j].Ignored
 		}
-		return items[i].Count > items[j].Count
+		if items[i].Count != items[j].Count {
+			return items[i].Count > items[j].Count
+		}
+		return items[i].Category < items[j].Category
 	})
 	return &service.ChannelMonitorV2List[service.ChannelMonitorV2ErrorRow]{Coverage: *coverage, Items: items}, nil
 }
@@ -1099,7 +1131,7 @@ func (r *channelMonitorV2Repository) loadErrorDetails(ctx context.Context, filte
 		FROM ops_error_logs current_error
 		WHERE ` + strings.Join(conditions, " AND ") + `
 		GROUP BY 1,2,3,4,5,6,7,8,9
-		ORDER BY count DESC
+		ORDER BY count DESC, platform ASC, model ASC, status_code ASC, message ASC
 		LIMIT 400`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {

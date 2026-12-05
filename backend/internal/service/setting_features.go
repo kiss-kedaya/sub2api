@@ -36,8 +36,25 @@ func (s *SettingService) IsRegistrationEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
-// IsEmailVerifyEnabled 检查是否开启邮件验证
+// IsEmailVerifyEnabled 检查是否开启邮件验证。
+// 分站域默认关闭注册邮箱验证（不继承主站开关），仅当分站在自身安全配置中显式开启且未禁用发信时生效。
 func (s *SettingService) IsEmailVerifyEnabled(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if s.subsiteSecurityReader == nil {
+			return false
+		}
+		sec, err := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID)
+		if err != nil || sec == nil {
+			return false
+		}
+		return sec.EmailVerifyEnabled && !sec.SMTPDisabled
+	}
+	if s.settingRepo == nil {
+		return false
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyEmailVerifyEnabled)
 	if err != nil {
 		return false
@@ -209,10 +226,30 @@ func (s *SettingService) GetAffiliateRebatePerInviteeCap(ctx context.Context) fl
 	return cap
 }
 
-// IsPasswordResetEnabled 检查是否启用密码重置功能
-// 要求：必须同时开启邮件验证
+// IsPasswordResetEnabled 检查是否启用密码重置功能。
+// 主站要求同时开启邮件验证与密码重置；分站默认关闭注册邮箱验证，只要分站未禁用发信，
+// 且平台已开启密码重置（主站或分站任一开启邮件验证能力），分站用户仍可找回密码。
 func (s *SettingService) IsPasswordResetEnabled(ctx context.Context) bool {
-	// Password reset requires email verification to be enabled
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if s.subsiteSecurityReader != nil {
+			sec, err := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID)
+			if err == nil && sec != nil && sec.SMTPDisabled {
+				return false
+			}
+		}
+		if !s.IsEmailVerifyEnabled(ctx) && !s.IsEmailVerifyEnabled(WithoutSubsiteTenant(ctx)) {
+			return false
+		}
+		value, err := s.settingRepo.GetValue(ctx, SettingKeyPasswordResetEnabled)
+		if err != nil {
+			return false
+		}
+		return value == "true"
+	}
+	// Password reset requires email verification to be enabled on the main site
 	if !s.IsEmailVerifyEnabled(ctx) {
 		return false
 	}

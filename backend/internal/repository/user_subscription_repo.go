@@ -189,7 +189,7 @@ func (r *userSubscriptionRepository) ListByUserID(ctx context.Context, userID in
 	subs, err := client.UserSubscription.Query().
 		Where(usersubscription.UserIDEQ(userID)).
 		WithGroup().
-		Order(dbent.Desc(usersubscription.FieldCreatedAt)).
+		Order(dbent.Desc(usersubscription.FieldCreatedAt), dbent.Desc(usersubscription.FieldID)).
 		All(ctx)
 	if err != nil {
 		return nil, err
@@ -206,7 +206,7 @@ func (r *userSubscriptionRepository) ListActiveByUserID(ctx context.Context, use
 			usersubscription.ExpiresAtGT(time.Now()),
 		).
 		WithGroup().
-		Order(dbent.Desc(usersubscription.FieldCreatedAt)).
+		Order(dbent.Desc(usersubscription.FieldCreatedAt), dbent.Desc(usersubscription.FieldID)).
 		All(ctx)
 	if err != nil {
 		return nil, err
@@ -253,7 +253,7 @@ func (r *userSubscriptionRepository) ListByGroupID(ctx context.Context, groupID 
 	listQ := q.Clone().
 		WithUser().
 		WithGroup().
-		Order(dbent.Desc(usersubscription.FieldCreatedAt)).
+		Order(dbent.Desc(usersubscription.FieldCreatedAt), dbent.Desc(usersubscription.FieldID)).
 		Offset(params.Offset()).
 		Limit(params.Limit())
 
@@ -365,9 +365,9 @@ func (r *userSubscriptionRepository) List(ctx context.Context, params pagination
 
 	// Determine sort order (default: desc)
 	if sortOrder == "asc" && sortBy != "" {
-		listQ = listQ.Order(dbent.Asc(field))
+		listQ = listQ.Order(dbent.Asc(field), dbent.Asc(usersubscription.FieldID))
 	} else {
-		listQ = listQ.Order(dbent.Desc(field))
+		listQ = listQ.Order(dbent.Desc(field), dbent.Desc(usersubscription.FieldID))
 	}
 
 	listQ = listQ.Offset(params.Offset()).Limit(params.Limit())

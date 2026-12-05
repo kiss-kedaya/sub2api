@@ -509,6 +509,15 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		pub.ContactInfo = strings.TrimSpace(tenant.ContactURL)
 		pub.APIBaseURL = buildSubsiteAPIBaseURL(tenant.Domain, settings[SettingKeyAPIBaseURL])
 
+		// Subsite registration email verification isolation: always default to false
+		// (never inherit main-site email_verify_enabled). Subsites may opt in via
+		// subsite_security_configs; password reset remains available when platform
+		// password_reset_enabled is enabled and the subsite has not disabled email delivery.
+		platformEmailVerifyEnabled := emailVerifyEnabled
+		platformPasswordResetSetting := settings[SettingKeyPasswordResetEnabled] == "true"
+		pub.EmailVerifyEnabled = false
+		pub.PasswordResetEnabled = platformEmailVerifyEnabled && platformPasswordResetSetting
+
 		// Subsite captcha isolation: always zero platform captcha keys first so
 		// subsites default to captcha-off and never inherit main-site Turnstile keys.
 		pub.TurnstileEnabled = false
@@ -547,6 +556,12 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 				// (covers both secErr != nil and the sec == nil edge case).
 				clearSubsiteOAuth()
 			} else {
+				pub.EmailVerifyEnabled = sec.EmailVerifyEnabled && !sec.SMTPDisabled
+				if sec.SMTPDisabled {
+					pub.PasswordResetEnabled = false
+				} else {
+					pub.PasswordResetEnabled = platformPasswordResetSetting && (pub.EmailVerifyEnabled || platformEmailVerifyEnabled)
+				}
 				if !sec.AdminDisabledCaptcha {
 					switch sec.CaptchaProvider {
 					case SubsiteCaptchaProviderTurnstile:

@@ -1136,6 +1136,9 @@ export default {
       description: 'Inherit platform email delivery or configure your own SMTP server / Cloudflare Email Service (strictly public-network validated).',
       adminDisabledBanner: 'Custom outbound email has been disabled by the platform administrator (falling back to platform email).',
       modeLabel: 'Email Delivery Mode',
+      emailVerifyLabel: 'Registration Email Verification (Off by Default)',
+      emailVerifyHint: 'Disabled by default and isolated from the main site. When enabled, new users registering on this subsite must verify their email code (recommended after testing custom Cloudflare Email or SMTP delivery).',
+      emailVerifyDisabledBySmtpHint: 'Email delivery is disabled, so registration email verification is turned off automatically.',
       modes: {
         inherit_platform: 'Inherit Platform Email',
         custom: 'Custom Email Delivery',

@@ -684,7 +684,8 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		fallbackSiteName = defaultSiteName
 	}
 
-	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+	sendCtx := WithCloudflareEligibleEmail(ctx)
+	if _, err := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthVerifyCode,
 		Locale:         firstEmailLocale(locale),
 		RecipientEmail: email,
@@ -886,7 +887,8 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 		fallbackSiteName = defaultSiteName
 	}
 
-	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+	sendCtx := WithCloudflareEligibleEmail(ctx)
+	if _, err := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthPasswordReset,
 		Locale:         firstEmailLocale(locale),
 		RecipientEmail: email,
@@ -937,7 +939,8 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
 
-	if _, sendErr := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+	sendCtx := WithCloudflareEligibleEmail(ctx)
+	if _, sendErr := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthPasswordReset,
 		Locale:         firstEmailLocale(locale),
 		UserID:         userID,
@@ -983,8 +986,9 @@ func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteNa
 
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
 
+	sendCtx := WithCloudflareEligibleEmail(ctx)
 	if s.notificationEmailService != nil {
-		sendErr := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+		sendErr := s.notificationEmailService.Send(sendCtx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthPasswordReset,
 			Locale:         firstEmailLocale(locale),
 			RecipientEmail: email,
@@ -1005,7 +1009,7 @@ func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteNa
 
 	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
 	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
-	if sendErr := s.SendEmail(WithTransactionalEmail(ctx), email, subject, body); sendErr != nil {
+	if sendErr := s.SendEmail(WithTransactionalEmail(sendCtx), email, subject, body); sendErr != nil {
 		slog.Warn("subsite password reset email send failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
 		return fullResetURL, false, nil
 	}

@@ -533,6 +533,9 @@ func (s *NotificationEmailService) SendDetailed(ctx context.Context, input Notif
 	if IsTransactionalEmailEvent(normalizedEvent) {
 		sendCtx = WithTransactionalEmail(sendCtx)
 	}
+	if IsCloudflareEligibleEmailEvent(normalizedEvent) {
+		sendCtx = WithCloudflareEligibleEmail(sendCtx)
+	}
 	if err := s.emailService.SendEmail(sendCtx, recipient, rendered.Subject, rendered.HTML); err != nil {
 		return false, notificationEmailDeliveryErr(err)
 	}

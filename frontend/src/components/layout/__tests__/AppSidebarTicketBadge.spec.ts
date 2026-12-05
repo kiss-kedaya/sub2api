@@ -93,7 +93,7 @@ afterEach(() => {
 })
 
 describe('sidebar ticket badge', () => {
-  it('shows the pending message count next to the admin ticket link, aggregated on My Account, and inside personal L2', async () => {
+  it('shows the pending message count next to the admin ticket link, aggregated on collapsed My Account, and on /tickets when expanded', async () => {
     stats.user.mockResolvedValue({ unread: 2, total: 6 })
     stats.admin.mockResolvedValue({ unread: 4, total: 9 })
     const store = await renderAdminSidebar()
@@ -101,12 +101,17 @@ describe('sidebar ticket badge', () => {
     await flushPromises()
 
     expect(linkFor('/admin/tickets')?.text()).toContain('4')
-    const personalTrigger = wrapper!.get('[data-subpanel="admin-personal"]')
-    expect(personalTrigger.text()).toContain('2')
+    const findPersonalTrigger = () =>
+      wrapper!.findAll('.sidebar-nav button[data-slot="link"]').find((btn) => btn.text().includes('nav.myAccount'))
+    const personalTrigger = findPersonalTrigger()
+    expect(personalTrigger).toBeTruthy()
+    expect(personalTrigger!.text()).toContain('2')
 
-    await personalTrigger.trigger('click')
+    await personalTrigger!.trigger('click')
     await flushPromises()
+    expect(linkFor('/admin/tickets')?.text()).toContain('4')
     expect(linkFor('/tickets')?.text()).toContain('2')
+    expect(findPersonalTrigger()!.text()).not.toContain('2')
   })
 
   it('keeps the entry clean when nothing is pending', async () => {
@@ -129,10 +134,11 @@ describe('sidebar ticket badge', () => {
     await flushPromises()
 
     expect(linkFor('/admin/tickets')?.text()).toContain('!')
-    const personalTrigger = wrapper!.get('[data-subpanel="admin-personal"]')
-    expect(personalTrigger.text()).toContain('!')
+    const personalTrigger = wrapper!.findAll('.sidebar-nav button[data-slot="link"]').find((btn) => btn.text().includes('nav.myAccount'))
+    expect(personalTrigger).toBeTruthy()
+    expect(personalTrigger!.text()).toContain('!')
 
-    await personalTrigger.trigger('click')
+    await personalTrigger!.trigger('click')
     await flushPromises()
     expect(linkFor('/tickets')?.text()).toContain('!')
   })

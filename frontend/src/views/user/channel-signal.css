@@ -530,15 +530,11 @@ html:not(.dark) .console-signal .channel-signal-card {
     padding: 14px !important;
   }
 
-  .console-signal .signal-channel-command {
+  .console-signal .signal-channel-toolbar {
     position: static !important;
   }
 
-  .console-signal .signal-channel-command > header {
-    padding: 14px !important;
-  }
-
-  .console-signal .signal-channel-command .monitor-toolbar {
+  .console-signal .signal-channel-toolbar .monitor-toolbar {
     padding-inline: 10px !important;
   }
 

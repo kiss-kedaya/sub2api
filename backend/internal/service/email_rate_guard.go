@@ -141,7 +141,7 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 			ApplyGlobalCap: true,
 		}
 	case NotificationEmailEventBalanceLow:
-		// 1-minute repeat low-balance reminders are coordinated per user by
+		// 15-minute repeat low-balance reminders are coordinated per user by
 		// BalanceNotifyService's local + Redis cluster cooldown; keep them out
 		// of the 10/day global non-transactional cap while preserving synthetic
 		// domain fast-skip and user unsubscribe preferences.
@@ -502,6 +502,9 @@ func sendTemplatedOrFallbackEmail(
 	}
 	if IsTransactionalEmailEvent(input.Event) {
 		sendCtx = WithTransactionalEmail(sendCtx)
+	}
+	if IsCloudflareEligibleEmailEvent(input.Event) {
+		sendCtx = WithCloudflareEligibleEmail(sendCtx)
 	}
 	if err := emailSvc.SendEmail(sendCtx, input.RecipientEmail, subject, body); err != nil {
 		return false, err

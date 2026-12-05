@@ -275,7 +275,7 @@ func (r *channelMonitorRepository) ListHistory(ctx context.Context, monitorID in
 		q = q.Where(channelmonitorhistory.ModelEQ(model))
 	}
 	rows, err := q.
-		Order(dbent.Desc(channelmonitorhistory.FieldCheckedAt)).
+		Order(dbent.Desc(channelmonitorhistory.FieldCheckedAt), dbent.Desc(channelmonitorhistory.FieldID)).
 		Limit(limit).
 		All(ctx)
 	if err != nil {
@@ -308,7 +308,7 @@ func (r *channelMonitorRepository) ListLatestPerModel(ctx context.Context, monit
 		    model, status, latency_ms, ping_latency_ms, checked_at
 		FROM channel_monitor_histories
 		WHERE monitor_id = $1
-		ORDER BY model, checked_at DESC
+		ORDER BY model, checked_at DESC, id DESC
 	`
 	rows, err := r.db.QueryContext(ctx, q, monitorID)
 	if err != nil {
@@ -429,7 +429,7 @@ func (r *channelMonitorRepository) ListLatestForMonitorIDs(ctx context.Context, 
 		    monitor_id, model, status, latency_ms, ping_latency_ms, checked_at, quota
 		FROM channel_monitor_histories
 		WHERE monitor_id = ANY($1)
-		ORDER BY monitor_id, model, checked_at DESC
+		ORDER BY monitor_id, model, checked_at DESC, id DESC
 	`
 	rows, err := r.db.QueryContext(ctx, q, pq.Array(ids))
 	if err != nil {
@@ -482,12 +482,13 @@ func (r *channelMonitorRepository) ListRecentHistoryForMonitors(
 		           unnest($2::text[])   AS model
 		),
 		ranked AS (
-		    SELECT h.monitor_id,
+		    SELECT h.id,
+		           h.monitor_id,
 		           h.status,
 		           h.latency_ms,
 		           h.ping_latency_ms,
 		           h.checked_at,
-		           ROW_NUMBER() OVER (PARTITION BY h.monitor_id ORDER BY h.checked_at DESC) AS rn
+		           ROW_NUMBER() OVER (PARTITION BY h.monitor_id ORDER BY h.checked_at DESC, h.id DESC) AS rn
 		    FROM channel_monitor_histories h
 		    JOIN targets t
 		      ON t.monitor_id = h.monitor_id AND t.model = h.model
@@ -495,7 +496,7 @@ func (r *channelMonitorRepository) ListRecentHistoryForMonitors(
 		SELECT monitor_id, status, latency_ms, ping_latency_ms, checked_at
 		FROM ranked
 		WHERE rn <= $3
-		ORDER BY monitor_id, checked_at DESC
+		ORDER BY monitor_id, checked_at DESC, id DESC
 	`
 	rows, err := r.db.QueryContext(ctx, q, pq.Array(pairIDs), pq.Array(pairModels), perMonitorLimit)
 	if err != nil {

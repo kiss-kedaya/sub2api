@@ -1136,6 +1136,9 @@ export default {
       description: '可继承平台默认发信，或配置分站独立 SMTP / Cloudflare Email Service（均强制公网安全校验，阻断内网 SSRF 与邮件头注入）。',
       adminDisabledBanner: '平台管理员已禁用本分站自定义发信，当前已回退平台默认发信。',
       modeLabel: '发信模式',
+      emailVerifyLabel: '注册邮箱验证（默认关闭）',
+      emailVerifyHint: '默认关闭，独立于主站设置。开启后，本分站新用户注册须输入邮箱验证码（建议先配置自定义 Cloudflare 邮件或 SMTP 并测试通过后再开启）。',
+      emailVerifyDisabledBySmtpHint: '当前已关闭邮件发送，注册邮箱验证已自动关闭。',
       modes: {
         inherit_platform: '继承平台默认发信',
         custom: '分站自定义发信',

@@ -158,13 +158,13 @@
         >
           <!-- Plan Header -->
           <div
-            class="flex cursor-pointer items-center justify-between px-4 py-3"
+            class="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3"
             @click="toggleExpand(plan.id)"
           >
-            <div class="flex flex-1 items-center gap-4">
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2">
               <!-- Model -->
-              <div class="min-w-0">
-                <div class="text-sm font-medium text-highlighted">
+              <div class="min-w-0 max-w-full">
+                <div class="truncate text-sm font-medium text-highlighted">
                   {{ plan.model_id }}
                 </div>
                 <div class="mt-0.5 font-mono text-xs text-muted">
@@ -200,7 +200,7 @@
               </span>
             </div>
 
-            <div class="flex items-center gap-3">
+            <div class="flex shrink-0 flex-wrap items-center gap-3">
               <span v-if="plan.active_audit" class="text-xs text-blue-600 dark:text-blue-400" :title="plan.active_audit.id">{{ t('admin.scheduledTests.auditPending') }} · {{ plan.active_audit.status }}</span>
               <!-- Last Run -->
               <div v-if="plan.last_run_at" class="hidden text-right text-xs text-muted sm:block">
@@ -453,7 +453,7 @@
                     : 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-900/20 dark:text-red-300'"
                 >
                   <div class="mb-1 font-semibold">{{ t(selectedResult.status === 'audit_pass' ? 'admin.scheduledTests.auditPassed' : selectedResult.status === 'audit_fail' ? 'admin.scheduledTests.auditStopped' : selectedResult.status === 'completed' ? 'admin.scheduledTests.auditCompleted' : selectedResult.status === 'unknown' ? 'admin.scheduledTests.unknown' : 'admin.scheduledTests.errorMessage') }}</div>
-                  <pre class="whitespace-pre-wrap">{{ selectedResult.error_message }}</pre>
+                  <pre class="whitespace-pre-wrap break-words">{{ selectedResult.error_message }}</pre>
                 </div>
 
                 <ChanshuiAuditReport v-if="selectedAudit" :report="selectedAudit" />

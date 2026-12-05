@@ -16,9 +16,9 @@ func TestOpsRepositoryListRequestDetails_LatencySort(t *testing.T) {
 		sort  string
 		order string
 	}{
-		{name: "TTFT", sort: "ttft_desc", order: "first_token_ms DESC NULLS LAST, created_at DESC"},
-		{name: "duration", sort: "duration_desc", order: "duration_ms DESC NULLS LAST, created_at DESC"},
-		{name: "default", order: "created_at DESC"},
+		{name: "TTFT", sort: "ttft_desc", order: "first_token_ms DESC NULLS LAST, created_at DESC, request_id DESC, error_id DESC NULLS LAST"},
+		{name: "duration", sort: "duration_desc", order: "duration_ms DESC NULLS LAST, created_at DESC, request_id DESC, error_id DESC NULLS LAST"},
+		{name: "default", order: "created_at DESC, request_id DESC, error_id DESC NULLS LAST"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := newSQLMock(t)

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { reactive, ref } from 'vue'
+import { defineComponent, reactive, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createPinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -313,6 +313,7 @@ function mountSidebar(initialPath = '/') {
       { path: '/billing', component: { template: '<div />' } },
       { path: '/purchase', component: { template: '<div />' } },
       { path: '/deposit', component: { template: '<div />' } },
+      { path: '/redeem', component: { template: '<div />' } },
       { path: '/usage', component: { template: '<div />' } },
       { path: '/subsite-apply', component: { template: '<div />' } },
       { path: '/subsite-admin', component: { template: '<div />' } },
@@ -329,10 +330,31 @@ function mountSidebar(initialPath = '/') {
     props: ['collapsed'],
     template: '<aside class="console-sidebar" :data-collapsed="String(Boolean(collapsed))"><slot name="header" :collapsed="Boolean(collapsed)" /><slot :collapsed="Boolean(collapsed)" /><slot name="footer" :collapsed="Boolean(collapsed)" /></aside>',
   }
-  const NavigationMenuStub = {
-    props: ['items'],
-    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.value || item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-brand-icon-prop="item.brandIcon || ''" :data-badge="item.badge?.label ?? ''" :data-target="item.target || ''" :data-rel="item.rel || ''" :data-type="item.type || ''" :data-active="String(Boolean(item.active))" :data-subpanel="item['data-subpanel'] || undefined" :data-children-count="item.children?.length || 0" @click="item.onSelect?.()"><slot name="item-leading" :item="item" :active="Boolean(item.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ item.label }}</li></ul>`,
-  }
+  const NavigationMenuStub = defineComponent({
+    props: {
+      items: { type: Array as () => Array<Record<string, any>>, default: () => [] },
+      modelValue: { type: Array as () => string[], default: () => [] },
+      collapsed: { type: Boolean, default: false },
+    },
+    emits: ['update:modelValue'],
+    setup(props, { emit }) {
+      const isOpen = (item: Record<string, any>) =>
+        Boolean(item.children?.length && item.value && props.modelValue.includes(String(item.value)))
+      const onItemClick = (item: Record<string, any>) => {
+        if (item.children?.length && item.value) {
+          const val = String(item.value)
+          const next = props.modelValue.includes(val)
+            ? props.modelValue.filter((v) => v !== val)
+            : [...props.modelValue, val]
+          emit('update:modelValue', next)
+          return
+        }
+        item.onSelect?.()
+      }
+      return { isOpen, onItemClick }
+    },
+    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.value || item.label" class="nav-entry" :data-value="item.value || ''" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-brand-icon-prop="item.brandIcon || ''" :data-badge="item.badge?.label ?? ''" :data-target="item.target || ''" :data-rel="item.rel || ''" :data-type="item.type || ''" :data-active="String(Boolean(item.active))" :data-expanded="item.children?.length ? String(isOpen(item)) : undefined" :data-children-count="item.children?.length || 0" @click="onItemClick(item)"><slot name="item-leading" :item="item" :active="Boolean(item.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ item.label }}<ul v-if="item.children?.length && (isOpen(item) || collapsed)" data-testid="nav-children" :data-parent="item.value || ''"><li v-for="child in item.children" :key="child.value || child.label" class="nav-child-entry" :data-value="child.value || ''" :data-label="child.label" :data-to="typeof child.to === 'string' ? child.to : child.to?.path" :data-icon="child.icon" :data-brand-icon-prop="child.brandIcon || ''" :data-badge="child.badge?.label ?? ''" :data-type="child.type || ''" :data-active="String(Boolean(child.active))" @click.stop="child.onSelect?.()"><slot name="item-leading" :item="child" :active="Boolean(child.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ child.label }}</li></ul></li></ul>`,
+  })
   return {
     router,
     wrapper: mount(AppSidebar, {
@@ -520,140 +542,147 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(wrapper.get('.sidebar-top-slot').classes()).toContain('h-9')
     expect(balanceCard.classes()).toContain('shrink-0')
 
-    // L1 main sidebar exposes CC Switch & magpie directly and keeps secondary tools collapsed into L2 sub-panels
+    // Flat 1-click user sidebar exposes daily workspace, recharge/billing, AI tools, and account items directly,
+    // while keeping the 6 Connect Guide tutorials collapsed into a single in-place accordion until needed.
     const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/keys"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/monitor"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/purchase"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/infinite-canvas"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/tickets"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/profile"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/security"]').exists()).toBe(true)
+    expect(mainMenu.get('[data-value="#group-connect"]').attributes('data-expanded')).toBe('false')
+    expect(mainMenu.get('[data-value="#group-connect"]').attributes('data-children-count')).toBe('6')
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/usage"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('switches into focused Level-2 billing sub-sidebar on quick-recharge click without popover and returns to Level-1 via back button', async () => {
-    // R3: No UDropdownMenu popover wraps sidebar-quick-recharge; smooth CSS keyframe animation wraps L1<->L2 swap
+  it('routes sidebar quick-recharge directly to /purchase (with /deposit and /redeem fallbacks) without L2 sub-panels or popover', async () => {
+    // No UDropdownMenu popover wraps sidebar-quick-recharge, and no L2 back-button maze exists
     expect(componentSource).not.toMatch(/<UDropdownMenu[\s\S]{0,400}sidebar-quick-recharge/)
-    expect(componentSource).toContain('sidebar-subpanel-enter')
-    expect(componentSource).toContain('@keyframes sidebar-subpanel-in')
-    expect(componentSource).toContain('@media (prefers-reduced-motion: reduce)')
+    expect(componentSource).not.toContain('sidebar-subpanel-back')
 
     const { wrapper, router } = mountSidebar('/dashboard')
     await router.isReady()
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
 
-    // L1: quick-recharge is a button with trailing chevron, no popover/aria-haspopup
-    const l1Recharge = wrapper.get('[data-testid="sidebar-quick-recharge"]')
-    expect(l1Recharge.element.tagName.toLowerCase()).toBe('button')
-    expect(l1Recharge.attributes('aria-haspopup')).toBeUndefined()
-    expect(l1Recharge.find('.size-3\\.5').exists()).toBe(true)
+    // Quick-recharge is a direct <router-link> (<a>) straight to /purchase with no popover
+    const quickRecharge = wrapper.get('[data-testid="sidebar-quick-recharge"]')
+    expect(quickRecharge.element.tagName.toLowerCase()).toBe('a')
+    expect(quickRecharge.attributes('href')).toBe('/purchase')
+    expect(quickRecharge.attributes('aria-haspopup')).toBeUndefined()
+    expect(quickRecharge.attributes('data-active')).toBe('false')
 
-    // Clicking quick-recharge switches directly into the unified L2 Billing & Account panel + /billing
-    await l1Recharge.trigger('click')
+    // Clicking quick-recharge goes directly to /purchase in 1 click and never disappears
+    await quickRecharge.trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/purchase'))
     await flushPromises()
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('data-active')).toBe('true')
 
-    expect(router.currentRoute.value.path).toBe('/billing')
-    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('connectHub.sidebar.entryBillingAccount')
+    // Flat billing section exposes /purchase, /redeem, /billing (/deposit gated by crypto_enabled) with NO /orders duplicate
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.find('[data-to="/purchase"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/deposit"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
 
-    // Unified L2 'account': top quick-recharge collapses into the expanded recharge methods section
-    // so /purchase is not duplicated and active states never double-highlight.
-    expect(wrapper.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(false)
-
-    // Unified L2 'account': surfaces recharge methods (/purchase, /redeem; /deposit gated by crypto_enabled)
-    // alongside account/support items (/billing, /profile, /security, /tickets) with NO /orders duplicate.
-    const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/deposit"]').exists()).toBe(false)
-    expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/profile"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/security"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/tickets"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/orders"]').exists()).toBe(false)
-    expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
-
-    // Enabling crypto_enabled exposes /deposit right inside unified L2 recharge methods
-    const prevSettings = sidebarAppState.cachedPublicSettings
-    sidebarAppState.cachedPublicSettings = { ...prevSettings, crypto_enabled: true }
-    const cryptoMount = mountSidebar('/dashboard')
-    await cryptoMount.router.isReady()
-    await cryptoMount.router.push('/billing')
-    await flushPromises()
-    expect(cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/deposit"]').exists()).toBe(true)
-    cryptoMount.wrapper.unmount()
-    sidebarAppState.cachedPublicSettings = prevSettings
-
-    // /orders still activates unified L2 and highlights /billing without any duplicate /orders entry
+    // /orders highlights /billing without duplicating /orders and never hides quick-recharge
     await router.push('/orders')
     await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
     expect(wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-to="/billing"]').attributes('data-active')).toBe('true')
-
-    // Clicking Back restores Level-1 with reverse glide direction and no double highlight on /orders
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
-    expect(wrapper.get('.sidebar-nav .sidebar-subpanel-enter').classes()).toContain('sidebar-subpanel-enter--back')
-    const restoredMain = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(restoredMain.find('[data-to="/connect/magpie"]').exists()).toBe(true)
-    expect(restoredMain.get('[data-subpanel="account"]').attributes('data-active')).toBe('true')
-
-    // Clicking the Balance Card while already on /billing smoothly re-enters the unified L2 panel
-    await router.push('/billing')
-    await flushPromises()
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
-    await wrapper.get('[data-testid="sidebar-balance-link"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
     wrapper.unmount()
+
+    // Payment off + crypto on -> quick-recharge falls back directly to /deposit and exposes /deposit in billing section
+    const prevSettings = sidebarAppState.cachedPublicSettings
+    sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: false, crypto_enabled: true }
+    const cryptoMount = mountSidebar('/dashboard')
+    await cryptoMount.router.isReady()
+    await flushPromises()
+    expect(cryptoMount.wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('href')).toBe('/deposit')
+    expect(cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/deposit"]').exists()).toBe(true)
+    expect(cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/purchase"]').exists()).toBe(false)
+    cryptoMount.wrapper.unmount()
+
+    // Both payment & crypto off -> quick-recharge falls back directly to /redeem
+    sidebarAppState.cachedPublicSettings = { ...prevSettings, payment_enabled: false, crypto_enabled: false }
+    const redeemMount = mountSidebar('/dashboard')
+    await redeemMount.router.isReady()
+    await flushPromises()
+    expect(redeemMount.wrapper.get('[data-testid="sidebar-quick-recharge"]').attributes('href')).toBe('/redeem')
+    redeemMount.wrapper.unmount()
+    sidebarAppState.cachedPublicSettings = prevSettings
   })
 
-  it('keeps the unified account/billing L2 sidebar stable with zero remount, renaming, or missing items across /profile, /billing, /security, /tickets, and recharge routes', async () => {
+  it('keeps the flat user sidebar stable across all routes and auto-expands #group-connect only on /connect/* (with manual collapse)', async () => {
     sidebarAppState.cachedPublicSettings = {
       ...sidebarAppState.cachedPublicSettings,
       crypto_enabled: true,
       invoice_enabled: true,
       affiliate_enabled: true,
+      available_channels_enabled: true,
     }
     const { wrapper, router } = mountSidebar('/dashboard')
     await router.isReady()
-    await router.push('/profile')
     await flushPromises()
 
-    const snapshotItems = () =>
+    const snapshotTopEntries = () =>
       wrapper
         .findAll('[data-testid="nav-menu"]')[0]
-        .findAll('li')
-        .map((li) => `${li.attributes('data-to') ?? ''}:${li.attributes('data-label') ?? ''}`)
+        .findAll('.nav-entry')
+        .map((li) => `${li.attributes('data-to') ?? li.attributes('data-value') ?? ''}:${li.attributes('data-label') ?? ''}`)
 
-    const initialPanelEl = wrapper.get('.sidebar-nav .sidebar-subpanel-enter').element
-    const initialItems = snapshotItems()
+    const initialNavEl = wrapper.findAll('[data-testid="nav-menu"]')[0].element
+    const initialItems = snapshotTopEntries()
+    expect(initialItems).toContain('/dashboard:nav.dashboard')
+    expect(initialItems).toContain('/keys:nav.apiKeys')
+    expect(initialItems).toContain('/monitor:nav.channelStatus')
+    expect(initialItems).toContain('/available-channels:nav.availableChannels')
     expect(initialItems).toContain('/purchase:billing.rechargeChannels.onlineTitle')
     expect(initialItems).toContain('/deposit:billing.rechargeChannels.usdtTitle')
     expect(initialItems).toContain('/redeem:billing.rechargeChannels.redeemTitle')
     expect(initialItems).toContain('/billing:connectHub.sidebar.viewBillingInvoices')
-    expect(initialItems).toContain('/profile:nav.profile')
-    expect(initialItems).toContain('/security:nav.securityRecords')
+    expect(initialItems).toContain('/infinite-canvas:nav.infiniteCanvas')
+    expect(initialItems).toContain('#group-connect:nav.connectGuide')
     expect(initialItems).toContain('/tickets:tickets.title')
     expect(initialItems).toContain('/affiliate:nav.affiliate')
+    expect(initialItems).toContain('/profile:nav.profile')
+    expect(initialItems).toContain('/security:nav.securityRecords')
 
-    for (const nextPath of ['/billing', '/security', '/tickets', '/affiliate', '/purchase', '/deposit', '/redeem', '/profile']) {
+    for (const nextPath of ['/billing', '/security', '/tickets', '/affiliate', '/purchase', '/deposit', '/redeem', '/profile', '/monitor']) {
       await router.push(nextPath)
       await flushPromises()
-      expect(wrapper.get('.sidebar-nav .sidebar-subpanel-enter').element).toBe(initialPanelEl)
-      expect(snapshotItems()).toEqual(initialItems)
-      expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('connectHub.sidebar.entryBillingAccount')
+      expect(wrapper.findAll('[data-testid="nav-menu"]')[0].element).toBe(initialNavEl)
+      expect(snapshotTopEntries()).toEqual(initialItems)
+      expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+      expect(wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-value="#group-connect"]').attributes('data-expanded')).toBe('false')
     }
+
+    // Navigating to /connect/* auto-expands #group-connect without wiping any daily links, and user can manually collapse it
+    await router.push('/connect/claude-code')
+    await flushPromises()
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.get('[data-value="#group-connect"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.find('[data-to="/connect/claude-code"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/dashboard"]').exists()).toBe(true)
+    await mainMenu.get('[data-value="#group-connect"]').trigger('click')
+    await flushPromises()
+    expect(mainMenu.get('[data-value="#group-connect"]').attributes('data-expanded')).toBe('false')
     wrapper.unmount()
   })
 
-  it('#870: labels the account sub-panel billing entry by invoice_enabled', async () => {
-    const accountBillingLabel = async () => {
+  it('#870: labels the user sidebar billing entry by invoice_enabled', async () => {
+    const userBillingLabel = async () => {
       const { wrapper } = mountSidebar('/dashboard')
-      await flushPromises()
-      await wrapper.get('[data-subpanel="account"]').trigger('click')
       await flushPromises()
       const label = wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-to="/billing"]').attributes('data-label')
       wrapper.unmount()
@@ -661,13 +690,13 @@ describe('AppSidebar secondary subsite application entry', () => {
     }
 
     sidebarAppState.cachedPublicSettings = { ...sidebarAppState.cachedPublicSettings, invoice_enabled: false }
-    expect(await accountBillingLabel()).toBe('nav.billing')
+    expect(await userBillingLabel()).toBe('nav.billing')
 
     sidebarAppState.cachedPublicSettings = { ...sidebarAppState.cachedPublicSettings, invoice_enabled: true }
-    expect(await accountBillingLabel()).toBe('connectHub.sidebar.viewBillingInvoices')
+    expect(await userBillingLabel()).toBe('connectHub.sidebar.viewBillingInvoices')
   })
 
-  it('surfaces user custom menu items directly on the Level-1 user sidebar while hiding the legacy recharge slot', async () => {
+  it('surfaces user custom menu items directly on the user sidebar while hiding the legacy recharge slot', async () => {
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
       subsite_self_apply_enabled: true,
@@ -691,7 +720,7 @@ describe('AppSidebar secondary subsite application entry', () => {
   })
 })
 
-describe('AppSidebar two-level focused admin navigation', () => {
+describe('AppSidebar in-place collapsible admin navigation', () => {
   beforeEach(() => {
     sidebarAppState.sidebarCollapsed = false
     sidebarAppState.subsiteId = 0
@@ -721,7 +750,7 @@ describe('AppSidebar two-level focused admin navigation', () => {
     sidebarTicketState.errorUser = false
   })
 
-  it('renders a focused 3-section Level-1 rail without user balance card and keeps custom admin items in System', async () => {
+  it('renders always-visible Core links + 4 in-place collapsible module groups without user balance card', async () => {
     sidebarTicketState.unreadAdmin = 3
     sidebarTicketState.unreadUser = 2
     sidebarTeamsState.pendingInvitesCount = 1
@@ -738,103 +767,90 @@ describe('AppSidebar two-level focused admin navigation', () => {
 
     const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
     const labels = mainMenu.findAll('.nav-entry[data-type="label"]').map((el) => el.attributes('data-label'))
-    expect(labels).toEqual(['nav.adminSectionCore', 'nav.adminSectionModules', 'nav.adminSectionSystem'])
+    expect(labels).toEqual(['nav.adminSectionCore', 'nav.adminSectionModules'])
 
-    // Core links + 3 modules + settings + personal + custom admin menu
+    // Core links (always visible) + 4 collapsible module triggers + custom admin menu
     expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/users"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/groups"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/accounts"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/usage"]').exists()).toBe(true)
     expect(mainMenu.get('[data-to="/admin/tickets"]').attributes('data-badge')).toBe('3')
-    expect(mainMenu.find('[data-subpanel="admin-ops"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-subpanel="admin-commerce"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-subpanel="admin-security"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/settings"]').exists()).toBe(true)
-    expect(mainMenu.get('[data-subpanel="admin-personal"]').attributes('data-badge')).toBe('3')
+    expect(mainMenu.get('[data-value="/admin/ops-center"]').attributes('data-type')).toBe('trigger')
+    expect(mainMenu.get('[data-value="/admin/commerce"]').attributes('data-type')).toBe('trigger')
+    expect(mainMenu.get('[data-value="/admin/security-audit"]').attributes('data-type')).toBe('trigger')
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-type')).toBe('trigger')
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-badge')).toBe('3')
     expect(mainMenu.find('[data-to="/custom/ops-runbook"]').exists()).toBe(true)
 
-    // Personal and secondary module items are NOT dumped onto L1
+    // Secondary module children start collapsed on /admin/dashboard
     expect(mainMenu.find('[data-to="/keys"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/admin/orders"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/admin/prompt-audit"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('switches into each focused Admin Level-2 module and returns cleanly to Level-1 via Back', async () => {
+  it('expands each Admin module group in place while keeping Core links visible (zero L2 wipeout)', async () => {
     const { wrapper } = mountSidebar('/admin/dashboard')
     await flushPromises()
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
 
-    // 1. Operations Center L2
-    await wrapper.get('[data-subpanel="admin-ops"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('opsCenter.title')
-    let subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/admin/ops-center"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/account-ops"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/channels/pricing"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/proxies"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/plugins"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(false)
-
-    // Return to L1
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
+    // 1. Operations Center accordion
+    await mainMenu.get('[data-value="/admin/ops-center"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/settings"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/ops-center"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/account-ops"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/channels/pricing"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/proxies"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/plugins"]').exists()).toBe(true)
 
-    // 2. Commerce L2 (orders + crypto/redeem/promo/subscriptions + affiliates)
-    await wrapper.get('[data-subpanel="admin-commerce"]').trigger('click')
+    // 2. Commerce accordion
+    await mainMenu.get('[data-value="/admin/commerce"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('nav.adminModuleCommerce')
-    subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/admin/orders/dashboard"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/orders"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/orders/plans"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/orders/invoices"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/crypto"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/redeem"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/promo-codes"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/subscriptions"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/affiliates/invites"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/affiliates/rebates"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/affiliates/transfers"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders/plans"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders/invoices"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/crypto"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/redeem"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/promo-codes"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/subscriptions"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/affiliates/invites"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/affiliates/rebates"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/affiliates/transfers"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
+    // 3. Security & Governance accordion
+    await mainMenu.get('[data-value="/admin/security-audit"]').trigger('click')
     await flushPromises()
+    expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/risk-control"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/ip-risk"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/ip-audit"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/prompt-audit"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/security-penalties"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/subsites"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/teams"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/announcements"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/audit-logs"]').exists()).toBe(true)
 
-    // 3. Security & Governance L2
-    await wrapper.get('[data-subpanel="admin-security"]').trigger('click')
+    // 4. My Account accordion
+    await mainMenu.get('[data-value="#admin-personal"]').trigger('click')
     await flushPromises()
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('nav.adminModuleSecurity')
-    subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/admin/risk-control"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/ip-risk"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/ip-audit"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/prompt-audit"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/security-penalties"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/subsites"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/teams"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/announcements"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/audit-logs"]').exists()).toBe(true)
-
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
-    await flushPromises()
-
-    // 4. Personal L2
-    await wrapper.get('[data-subpanel="admin-personal"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('nav.myAccount')
-    subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/keys"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/orders"]').exists()).toBe(false)
-    expect(subMenu.find('[data-to="/tickets"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/profile"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/security"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/keys"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/usage"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/billing"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/orders"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/tickets"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/profile"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/security"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -843,43 +859,45 @@ describe('AppSidebar two-level focused admin navigation', () => {
     const { wrapper } = mountSidebar('/admin/dashboard')
     await flushPromises()
 
-    await wrapper.get('[data-subpanel="admin-commerce"]').trigger('click')
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    await mainMenu.get('[data-value="/admin/commerce"]').trigger('click')
     await flushPromises()
-    const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(subMenu.find('[data-to="/admin/orders/invoices"]').exists()).toBe(false)
-    expect(subMenu.find('[data-to="/admin/orders/dashboard"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/orders"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/admin/orders/plans"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders/invoices"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/orders/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders/plans"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('auto-syncs deep links to the matching Level-2 sub-panel and keeps /admin/orders exact-active', async () => {
+  it('auto-expands the matching Admin group on deep links while preserving Core links and exact /admin/orders active state', async () => {
     const { wrapper, router } = mountSidebar()
     await router.push('/admin/orders/invoices')
     await router.isReady()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('nav.adminModuleCommerce')
-    const commerceMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
-    expect(commerceMenu.get('[data-to="/admin/orders/invoices"]').attributes('data-active')).toBe('true')
-    expect(commerceMenu.get('[data-to="/admin/orders"]').attributes('data-active')).toBe('false')
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
+    expect(mainMenu.get('[data-value="/admin/commerce"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-to="/admin/orders/invoices"]').attributes('data-active')).toBe('true')
+    expect(mainMenu.get('[data-to="/admin/orders"]').attributes('data-active')).toBe('false')
 
     await router.push('/admin/account-ops/channels')
     await flushPromises()
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('opsCenter.title')
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].get('[data-to="/admin/account-ops"]').attributes('data-active')).toBe('true')
+    expect(mainMenu.get('[data-value="/admin/ops-center"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-to="/admin/account-ops"]').attributes('data-active')).toBe('true')
 
     await router.push('/admin/prompt-audit')
     await flushPromises()
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('nav.adminModuleSecurity')
+    expect(mainMenu.get('[data-value="/admin/security-audit"]').attributes('data-expanded')).toBe('true')
 
     await router.push('/keys')
     await flushPromises()
-    expect(wrapper.get('[data-testid="sidebar-subpanel-title"]').text()).toBe('nav.myAccount')
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-expanded')).toBe('true')
     wrapper.unmount()
   })
 
-  it('restricts admin observers strictly to /admin/usage with zero L2 sub-panels', async () => {
+  it('restricts admin observers strictly to /admin/usage with zero collapsible modules', async () => {
     sidebarAuthState.isAdminObserver = true
     const { wrapper } = mountSidebar('/admin/usage')
     await flushPromises()
@@ -888,11 +906,11 @@ describe('AppSidebar two-level focused admin navigation', () => {
     expect(wrapper.find('[data-testid="sidebar-balance-card"]').exists()).toBe(false)
     const entries = wrapper.findAll('[data-testid="nav-menu"]')[0].findAll('.nav-entry')
     expect(entries.map((el) => el.attributes('data-to'))).toEqual(['/admin/usage'])
-    expect(wrapper.find('[data-subpanel]').exists()).toBe(false)
+    expect(wrapper.find('[data-type="trigger"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('respects feature flags inside Admin Level-2 modules (plugins, payment, affiliate, riskControl)', async () => {
+  it('respects feature flags inside Admin collapsible modules (plugins, payment, affiliate, riskControl)', async () => {
     sidebarAppState.cachedPublicSettings = {
       model_plaza_enabled: true,
       subsite_self_apply_enabled: false,
@@ -904,27 +922,24 @@ describe('AppSidebar two-level focused admin navigation', () => {
     sidebarAdminSettingsState.paymentEnabled = false
     const { wrapper } = mountSidebar('/admin/dashboard')
     await flushPromises()
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
 
-    await wrapper.get('[data-subpanel="admin-ops"]').trigger('click')
+    await mainMenu.get('[data-value="/admin/ops-center"]').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/plugins"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/proxies"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/plugins"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/proxies"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
+    await mainMenu.get('[data-value="/admin/commerce"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-subpanel="admin-commerce"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/orders"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/affiliates/invites"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/crypto"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/orders"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/affiliates/invites"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/crypto"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="sidebar-subpanel-back"]').trigger('click')
+    await mainMenu.get('[data-value="/admin/security-audit"]').trigger('click')
     await flushPromises()
-    await wrapper.get('[data-subpanel="admin-security"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/risk-control"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/prompt-audit"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/subsites"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/admin/risk-control"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/prompt-audit"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/admin/subsites"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -937,7 +952,7 @@ describe('AppSidebar two-level focused admin navigation', () => {
     expect(simpleMenu.find('[data-to="/keys"]').exists()).toBe(true)
     expect(simpleMenu.find('[data-to="/admin/settings"]').exists()).toBe(true)
     expect(simpleMenu.find('[data-to="/admin/users"]').exists()).toBe(false)
-    expect(simpleMenu.find('[data-subpanel="admin-commerce"]').exists()).toBe(false)
+    expect(simpleMenu.find('[data-value="/admin/commerce"]').exists()).toBe(false)
     simpleWrapper.unmount()
 
     sidebarAuthState.isSimpleMode = false
@@ -953,12 +968,11 @@ describe('AppSidebar two-level focused admin navigation', () => {
     collapsedWrapper.unmount()
   })
 
-  it('renders real monochrome brand SVGs for all 6 connect and quick-start sidebar entries in expanded and collapsed user modes', async () => {
+  it('renders real monochrome brand SVGs for all 6 connect guide entries inside #group-connect in expanded and collapsed user modes', async () => {
     sidebarAuthState.isAdmin = false
     sidebarAuthState.isAdminObserver = false
     sidebarAuthState.isSimpleMode = false
     sidebarAuthState.user = { id: 900001, role: 'user', email: 'u@example.test', username: 'u' }
-    sidebarAppState.sidebarCollapsed = false
     const expected: Array<[string, string]> = [
       ['/connect/cc-switch', 'ccswitch'],
       ['/connect/magpie', 'magpie'],
@@ -973,6 +987,11 @@ describe('AppSidebar two-level focused admin navigation', () => {
       const { wrapper } = mountSidebar('/dashboard')
       await flushPromises()
       const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+      if (!collapsed) {
+        expect(mainMenu.get('[data-value="#group-connect"]').attributes('data-expanded')).toBe('false')
+        await mainMenu.get('[data-value="#group-connect"]').trigger('click')
+        await flushPromises()
+      }
       for (const [path, canonical] of expected) {
         const entry = mainMenu.get(`[data-to="${path}"]`)
         expect(entry.attributes('data-icon')).toBeUndefined()
@@ -1010,15 +1029,16 @@ describe('AppSidebar two-level focused admin navigation', () => {
     expect(refreshSubsiteApplicationAccessMock).not.toHaveBeenCalled()
     userWrapper.unmount()
 
-    // 2. Admin L2 Security & Ecosystem module also hides /admin/subsites when subsite_enabled is false.
+    // 2. Admin Security & Governance module also hides /admin/subsites when subsite_enabled is false.
     sidebarAuthState.isAdmin = true
     sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'admin' }
     const { wrapper: adminWrapper } = mountSidebar('/admin/dashboard')
     await flushPromises()
-    await adminWrapper.get('[data-subpanel="admin-security"]').trigger('click')
+    const adminMenu = adminWrapper.findAll('[data-testid="nav-menu"]')[0]
+    await adminMenu.get('[data-value="/admin/security-audit"]').trigger('click')
     await flushPromises()
-    expect(adminWrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/subsites"]').exists()).toBe(false)
-    expect(adminWrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/teams"]').exists()).toBe(true)
+    expect(adminMenu.find('[data-to="/admin/subsites"]').exists()).toBe(false)
+    expect(adminMenu.find('[data-to="/admin/teams"]').exists()).toBe(true)
     adminWrapper.unmount()
   })
 })

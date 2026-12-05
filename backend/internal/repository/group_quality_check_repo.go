@@ -58,18 +58,23 @@ func (r *groupQualityCheckRepository) ListRecentResults(ctx context.Context, gro
 		limit = 50
 	}
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT ON (p.account_id)
-		       r.id, p.account_id, r.status, r.error_message, r.latency_ms, r.created_at
-		FROM scheduled_test_results r
-		JOIN scheduled_test_plans p ON p.id = r.plan_id
-		JOIN account_groups ag ON ag.account_id = p.account_id AND ag.group_id = $1
-		JOIN accounts a ON a.id = p.account_id
-		WHERE r.created_at >= $2
-		  AND a.deleted_at IS NULL
-		  AND a.status = 'active'
-		  AND (a.schedulable IS TRUE OR (jsonb_typeof(a.extra->'chanshui_quality_pauses')='object' AND a.extra->'chanshui_quality_pauses'<>'{}'::jsonb))
-		  AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= NOW())
-		ORDER BY p.account_id, r.created_at DESC
+		WITH latest AS (
+			SELECT DISTINCT ON (p.account_id)
+			       r.id, p.account_id, r.status, r.error_message, r.latency_ms, r.created_at
+			FROM scheduled_test_results r
+			JOIN scheduled_test_plans p ON p.id = r.plan_id
+			JOIN account_groups ag ON ag.account_id = p.account_id AND ag.group_id = $1
+			JOIN accounts a ON a.id = p.account_id
+			WHERE r.created_at >= $2
+			  AND a.deleted_at IS NULL
+			  AND a.status = 'active'
+			  AND (a.schedulable IS TRUE OR (jsonb_typeof(a.extra->'chanshui_quality_pauses')='object' AND a.extra->'chanshui_quality_pauses'<>'{}'::jsonb))
+			  AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= NOW())
+			ORDER BY p.account_id, r.created_at DESC, r.id DESC
+		)
+		SELECT id, account_id, status, error_message, latency_ms, created_at
+		FROM latest
+		ORDER BY created_at DESC, id DESC
 		LIMIT $3
 	`, groupID, since, limit)
 	if err != nil {
@@ -114,18 +119,18 @@ func (r *groupQualityCheckRepository) ListGroupBuckets(ctx context.Context, grou
 			JOIN account_groups ag ON ag.account_id = p.account_id
 			JOIN accounts a ON a.id = p.account_id
 			WHERE ag.group_id = ANY($1) AND r.created_at >= $2
+			  AND r.status IN ('success', 'degraded', 'audit_pass', 'audit_fail')
 			  AND a.deleted_at IS NULL
 			  AND a.status = 'active'
 			  AND (a.schedulable IS TRUE OR (jsonb_typeof(a.extra->'chanshui_quality_pauses')='object' AND a.extra->'chanshui_quality_pauses'<>'{}'::jsonb))
 			  AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= NOW())
-			ORDER BY ag.group_id, p.account_id, r.created_at DESC
+			ORDER BY ag.group_id, p.account_id, r.created_at DESC, r.id DESC
 		)
 		SELECT group_id,
 		       to_timestamp(floor(extract(epoch FROM created_at) / $3) * $3) AS bucket_start,
 		       COUNT(*) AS checked,
 		       COUNT(*) FILTER (WHERE status IN ('degraded', 'audit_fail')) AS degraded
 		FROM latest
-		WHERE status IN ('success', 'degraded', 'audit_pass', 'audit_fail')
 		GROUP BY group_id, bucket_start
 		ORDER BY group_id, bucket_start
 	`, pq.Array(groupIDs), since, bucketSeconds)

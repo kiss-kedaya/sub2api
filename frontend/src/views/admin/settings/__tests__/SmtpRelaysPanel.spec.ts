@@ -113,6 +113,14 @@ describe('SmtpRelaysPanel (Cloudflare Email Service)', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="cloudflare-email-guide-body"]').exists()).toBe(true)
+    // Manually collapse and verify clicking Add Cloudflare Email re-expands the guide.
+    await wrapper.get('[data-testid="cloudflare-email-guide-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="cloudflare-email-guide-body"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="add-cloudflare-email-relay"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="cloudflare-email-guide-body"]').exists()).toBe(true)
+
     const emitted = wrapper.emitted('update:relays')
     expect(emitted).toBeTruthy()
     const added = emitted![0][0] as SmtpRelayFormItem[]
@@ -147,6 +155,8 @@ describe('SmtpRelaysPanel (Cloudflare Email Service)', () => {
 
     expect(wrapper.text()).toContain('admin.settings.smtp.relays.cloudflareAccountId')
     expect(wrapper.text()).toContain('admin.settings.smtp.relays.cloudflareApiToken')
+    expect(wrapper.text()).toContain('admin.settings.smtp.relays.statusPending')
+    expect(wrapper.text()).not.toContain('admin.settings.smtp.relays.statusHealthy')
     expect(wrapper.text()).not.toContain('admin.settings.smtp.useTls')
 
     const testBtn = wrapper.findAll('button').find((b) => b.text().includes('admin.settings.smtp.relays.testRelay'))

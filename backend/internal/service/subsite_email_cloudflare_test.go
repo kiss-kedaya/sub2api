@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -203,4 +204,94 @@ func TestSubsiteSecurityService_CloudflareEmailLifecycleAndOriginBinding(t *test
 		SMTPFromEmail:           "noreply@sub55.example.test",
 	})
 	require.ErrorIs(t, err, ErrSubsiteCloudflareTokenRequired)
+}
+
+func TestSubsiteEmailVerify_DefaultsOffAndAllowsCustomCloudflareOptIn(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(56)
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID:           subID,
+		Status:       SubsiteStatusActive,
+		SiteName:     "Partner Cloud",
+		Domain:       "partner56.example.test",
+		DomainStatus: SubsiteDomainStatusActive,
+	})
+
+	settingRepo := &settingPublicRepoStub{
+		values: map[string]string{
+			SettingKeyRegistrationEnabled:  "true",
+			SettingKeyEmailVerifyEnabled:   "true",
+			SettingKeyPasswordResetEnabled: "true",
+		},
+	}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	secRepo := newStubSubsiteSecurityRepo()
+	secSvc := NewSubsiteSecurityService(secRepo, nil, nil, nil, nil)
+	settingSvc.SetSubsiteSecurityReader(secSvc)
+
+	// 1. Main site keeps email_verify_enabled=true and password_reset_enabled=true.
+	require.True(t, settingSvc.IsEmailVerifyEnabled(ctx))
+	require.True(t, settingSvc.IsPasswordResetEnabled(ctx))
+	mainPub, err := settingSvc.GetPublicSettings(ctx)
+	require.NoError(t, err)
+	require.True(t, mainPub.EmailVerifyEnabled)
+	require.True(t, mainPub.PasswordResetEnabled)
+
+	// 2. Default subsite does NOT inherit main-site email_verify_enabled (must default to false),
+	//    while password_reset_enabled remains available when platform enables it and subsite SMTP is not disabled.
+	require.False(t, settingSvc.IsEmailVerifyEnabled(subCtx))
+	require.True(t, settingSvc.IsPasswordResetEnabled(subCtx))
+	subPub, err := settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.False(t, subPub.EmailVerifyEnabled)
+	require.True(t, subPub.PasswordResetEnabled)
+
+	// 3. Configuring custom Cloudflare sender email without toggling email_verify_enabled keeps registration verify OFF.
+	dto, err := secSvc.UpdateSMTPConfig(ctx, subID, 560, SubsiteSMTPUpdateInput{
+		SMTPMode:                SubsiteSMTPModeCustom,
+		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
+		SMTPFromEmail:           "noreply@partner56.example.test",
+		SMTPFromName:            "Partner Cloud",
+		SMTPPassword:            "cf-partner-token-56",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	require.False(t, dto.EmailVerifyEnabled)
+	require.False(t, settingSvc.IsEmailVerifyEnabled(subCtx))
+
+	// 4. Subsite owner can explicitly opt in to registration email verification with their custom Cloudflare sender.
+	enableVerify := true
+	dto, err = secSvc.UpdateSMTPConfig(ctx, subID, 560, SubsiteSMTPUpdateInput{
+		SMTPMode:                SubsiteSMTPModeCustom,
+		SMTPProvider:            EmailRelayProviderCloudflare,
+		SMTPCloudflareAccountID: "0123456789abcdef0123456789abcdef",
+		SMTPFromEmail:           "noreply@partner56.example.test",
+		SMTPFromName:            "Partner Cloud",
+		EmailVerifyEnabled:      &enableVerify,
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	require.True(t, dto.EmailVerifyEnabled)
+	require.True(t, settingSvc.IsEmailVerifyEnabled(subCtx))
+	subPub, err = settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.True(t, subPub.EmailVerifyEnabled)
+	require.True(t, subPub.PasswordResetEnabled)
+
+	// 5. Disabling email delivery on subsite forces email_verify_enabled=false and disables password reset on subsite.
+	dto, err = secSvc.UpdateSMTPConfig(ctx, subID, 560, SubsiteSMTPUpdateInput{
+		SMTPMode:           SubsiteSMTPModeDisabled,
+		EmailVerifyEnabled: &enableVerify,
+	}, "198.51.100.1")
+	require.NoError(t, err)
+	require.False(t, dto.EmailVerifyEnabled)
+	require.False(t, settingSvc.IsEmailVerifyEnabled(subCtx))
+	require.False(t, settingSvc.IsPasswordResetEnabled(subCtx))
+	subPub, err = settingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.False(t, subPub.EmailVerifyEnabled)
+	require.False(t, subPub.PasswordResetEnabled)
+
+	// Main site remains unaffected throughout.
+	require.True(t, settingSvc.IsEmailVerifyEnabled(ctx))
+	require.True(t, settingSvc.IsPasswordResetEnabled(ctx))
 }
