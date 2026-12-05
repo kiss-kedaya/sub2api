@@ -171,6 +171,9 @@ func poolsForConfig(cfg CryptoConfig, previous map[string]*rpc.Pool) map[string]
 	for _, chain := range cfg.Chains {
 		chains[chain] = struct{}{}
 	}
+	for _, chain := range cfg.EnabledSharedChains() {
+		chains[chain] = struct{}{}
+	}
 	// Removed chains with configured nodes can still have signed jobs that
 	// require receipt reconciliation; they never receive new deposit work.
 	for chain, endpoints := range cfg.RPC {

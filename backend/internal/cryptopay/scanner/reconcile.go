@@ -421,7 +421,8 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 			case receiptErr != nil && !errors.Is(receiptErr, ErrTransactionReverted):
 				verifyErr = receiptErr
 			default:
-				verifyErr = verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+				var blockTime time.Time
+				blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache)
 				if errors.Is(verifyErr, ErrNonCanonicalBlock) {
 					status, reason, verifyErr = "reverted", "reorg_noncanonical_block", nil
 				} else if verifyErr == nil && errors.Is(receiptErr, ErrTransactionReverted) {
@@ -430,6 +431,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 					transfer, err := p.transfer(decimals)
 					verifyErr = err
 					if verifyErr == nil {
+						transfer.BlockTimestamp = blockTime
 						if transfer.Native {
 							// The transaction itself is the evidence; a native
 							// transfer has no log to relocate, so a mismatch
@@ -445,6 +447,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							if errors.Is(verifyErr, ErrTransferMismatch) {
 								status, reason, verifyErr = "reverted", "reorg_transfer_changed", nil
 							} else if verifyErr == nil {
+								transfer.BlockTimestamp = blockTime
 								reincluded = true
 							}
 						} else {
@@ -481,11 +484,13 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							// A mid-batch tip regression flushed cached canonical
 							// headers after our earlier check; re-verify live before
 							// crediting or promoting provisional credit.
-							recheckErr := verifyCanonicalBlockCached(rpcCtx, pool, chain.Chain, receipt, batchCache)
+							recheckTime, recheckErr := verifyCanonicalBlockCachedWithTime(rpcCtx, pool, chain.Chain, receipt, batchCache)
 							if errors.Is(recheckErr, ErrNonCanonicalBlock) {
 								status, reason, final = "reverted", "reorg_noncanonical_block", false
 							} else if recheckErr != nil {
 								verifyErr, final = recheckErr, false
+							} else {
+								transfer.BlockTimestamp = recheckTime
 							}
 						}
 						if verifyErr == nil && status == "pending" && final && !w.securityCovered(chain.Chain, transfer.BlockNumber) {
@@ -522,6 +527,18 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 								w.markCreditedConfirmations(ctx, chain, transfer)
 							}
 							continue
+						}
+						if verifyErr == nil && status == "pending" && !final && !reincluded {
+							if obs, ok := w.handler.(headConfirmingObserver); ok {
+								var conf uint64
+								if head, hasHead := w.passHead(p.chain); hasHead {
+									conf = confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
+								}
+								if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
+									slog.Warn("[cryptopay] confirming observation failed during reconcile",
+										"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "cause", rpc.SafeError(obsErr))
+								}
+							}
 						}
 						if verifyErr == nil && status == "pending" && !final && !reincluded && w.securityCovered(chain.Chain, transfer.BlockNumber) {
 							// Instant credit: verified on the canonical chain but
@@ -579,8 +596,20 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 		}
 		if changed && status == "pending" && w.liveProgress {
 			if head, ok := w.passHead(p.chain); ok {
-				if err := w.updatePendingConfirmations(ctx, p.chain, p.txHash, p.logIndex,
-					confirmationsAt(head, p.blockNumber, chain.Confirmations)); err != nil {
+				conf := confirmationsAt(head, p.blockNumber, chain.Confirmations)
+				if err := w.updatePendingConfirmations(ctx, p.chain, p.txHash, p.logIndex, conf); err != nil {
+					errs = append(errs, err)
+				}
+				if obs, ok := w.handler.(headConfirmingObserver); ok {
+					if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, conf, chain.Confirmations); err != nil {
+						errs = append(errs, err)
+					}
+				}
+			}
+		}
+		if changed && p.status == "pending" && status == "reverted" {
+			if obs, ok := w.handler.(headConfirmingObserver); ok {
+				if err := obs.OnPendingReverted(ctx, p.chain, p.txHash, p.logIndex, reason); err != nil {
 					errs = append(errs, err)
 				}
 			}

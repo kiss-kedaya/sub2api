@@ -272,6 +272,8 @@ var auditSensitiveReads = map[string]string{
 var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/crypto/scan/run":                         "admin.crypto.scan.run",
 	"POST /api/v1/admin/crypto/deposits/confirm":                 "admin.crypto.deposit.manual_confirm",
+	"POST /api/v1/admin/crypto/shared-orders/:id/confirm":        "admin.crypto.shared_order.manual_confirm",
+	"POST /api/v1/admin/crypto/shared-orders/:id/cancel":         "admin.crypto.shared_order.cancel",
 	"PUT /api/v1/admin/crypto/config":                            "admin.crypto.config.update",
 	"POST /api/v1/admin/crypto/addresses/:id/status":             "admin.crypto.address.status.update",
 	"POST /api/v1/admin/crypto/addresses/:id/rotate":             "admin.crypto.address.rotate",

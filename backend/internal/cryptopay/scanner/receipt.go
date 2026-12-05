@@ -81,20 +81,22 @@ type reconcileBatchCache struct {
 }
 
 type chainReconcileCache struct {
-	hasHead          bool
-	head             uint64
-	hasSafe          bool
-	safe             uint64
-	hasFinalized     bool
-	finalized        uint64
-	reorgEpoch       uint64
-	canonical        map[uint64]string
-	canonicalParents map[uint64]string
+	hasHead             bool
+	head                uint64
+	hasSafe             bool
+	safe                uint64
+	hasFinalized        bool
+	finalized           uint64
+	reorgEpoch          uint64
+	canonical           map[uint64]string
+	canonicalParents    map[uint64]string
+	canonicalTimestamps map[uint64]time.Time
 }
 
 func (e *chainReconcileCache) resetForReorg() {
 	e.canonical = make(map[uint64]string)
 	e.canonicalParents = make(map[uint64]string)
+	e.canonicalTimestamps = make(map[uint64]time.Time)
 	e.hasHead = false
 	e.hasSafe = false
 	e.hasFinalized = false
@@ -277,6 +279,12 @@ func transactionIsFinalCached(ctx context.Context, pool *rpc.Pool, chain string,
 // BSC's safe tag is only its justified head. Its economic finality is exposed
 // by finalized, and an unavailable or malformed tag must never become an
 // implicit depth-only approval. Other networks retain their existing policy.
+// TransactionIsFinalForChain verifies chain-specific finality (safe/finalized
+// tag plus configured confirmation depth).
+func TransactionIsFinalForChain(ctx context.Context, pool *rpc.Pool, chain string, blockNumber, confirmations uint64) (bool, error) {
+	return transactionIsFinalForChain(ctx, pool, chain, blockNumber, confirmations)
+}
+
 func transactionIsFinalForChain(ctx context.Context, pool *rpc.Pool, chain string, blockNumber, confirmations uint64) (bool, error) {
 	return transactionIsFinalForChainCached(ctx, pool, chain, blockNumber, confirmations, nil)
 }
@@ -510,6 +518,7 @@ type canonicalBlockHeader struct {
 	number     uint64
 	hash       string
 	parentHash string
+	timestamp  time.Time
 }
 
 func fetchCanonicalBlockHeader(ctx context.Context, pool *rpc.Pool, blockNumber uint64) (canonicalBlockHeader, error) {
@@ -521,6 +530,7 @@ func fetchCanonicalBlockHeader(ctx context.Context, pool *rpc.Pool, blockNumber 
 		Number     string `json:"number"`
 		Hash       string `json:"hash"`
 		ParentHash string `json:"parentHash"`
+		Timestamp  string `json:"timestamp"`
 	}
 	if err := json.Unmarshal(raw, &block); err != nil {
 		return canonicalBlockHeader{}, fmt.Errorf("decode canonical block: %w", err)
@@ -529,24 +539,49 @@ func fetchCanonicalBlockHeader(ctx context.Context, pool *rpc.Pool, blockNumber 
 	if err != nil || number != blockNumber || !validHash(block.Hash) {
 		return canonicalBlockHeader{}, fmt.Errorf("canonical block unavailable or malformed")
 	}
+	var blockTime time.Time
+	if strings.TrimSpace(block.Timestamp) != "" {
+		ts, tsErr := hexQuantity(block.Timestamp)
+		if tsErr != nil || ts == 0 || ts > math.MaxInt64 {
+			return canonicalBlockHeader{}, fmt.Errorf("canonical block timestamp malformed")
+		}
+		blockTime = time.Unix(int64(ts), 0).UTC()
+	}
 	return canonicalBlockHeader{
 		number:     number,
 		hash:       block.Hash,
 		parentHash: block.ParentHash,
+		timestamp:  blockTime,
 	}, nil
 }
 
+// VerifyCanonicalBlockTimestamp proves receipt's block is on the canonical chain
+// and returns the block's UTC timestamp parsed from the same header response.
+func VerifyCanonicalBlockTimestamp(ctx context.Context, pool *rpc.Pool, receipt *ReceiptCheck) (time.Time, error) {
+	return verifyCanonicalBlockCachedWithTime(ctx, pool, "", receipt, nil)
+}
+
 func verifyCanonicalBlock(ctx context.Context, pool *rpc.Pool, receipt *ReceiptCheck) error {
-	return verifyCanonicalBlockCached(ctx, pool, "", receipt, nil)
+	_, err := verifyCanonicalBlockCachedWithTime(ctx, pool, "", receipt, nil)
+	return err
 }
 
 func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache) error {
+	_, err := verifyCanonicalBlockCachedWithTime(ctx, pool, chain, receipt, cache)
+	return err
+}
+
+func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, chain string, receipt *ReceiptCheck, cache *reconcileBatchCache) (time.Time, error) {
 	entry := cache.chain(chain)
 	contested := false
 	if entry != nil && entry.canonical != nil {
 		if hash, ok := entry.canonical[receipt.BlockNumber]; ok {
 			if strings.EqualFold(hash, receipt.BlockHash) {
-				return nil
+				var ts time.Time
+				if entry.canonicalTimestamps != nil {
+					ts = entry.canonicalTimestamps[receipt.BlockNumber]
+				}
+				return ts, nil
 			}
 			contested = true
 		}
@@ -558,8 +593,9 @@ func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain strin
 			// re-verified; evict the contested entry so later rows must verify live.
 			delete(entry.canonical, receipt.BlockNumber)
 			delete(entry.canonicalParents, receipt.BlockNumber)
+			delete(entry.canonicalTimestamps, receipt.BlockNumber)
 		}
-		return err
+		return time.Time{}, err
 	}
 	if entry != nil {
 		sameHeightConflict := false
@@ -588,6 +624,12 @@ func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain strin
 			entry.canonical = make(map[uint64]string)
 		}
 		entry.canonical[receipt.BlockNumber] = header.hash
+		if !header.timestamp.IsZero() {
+			if entry.canonicalTimestamps == nil {
+				entry.canonicalTimestamps = make(map[uint64]time.Time)
+			}
+			entry.canonicalTimestamps[receipt.BlockNumber] = header.timestamp
+		}
 		if validHash(header.parentHash) {
 			if entry.canonicalParents == nil {
 				entry.canonicalParents = make(map[uint64]string)
@@ -596,9 +638,9 @@ func verifyCanonicalBlockCached(ctx context.Context, pool *rpc.Pool, chain strin
 		}
 	}
 	if !strings.EqualFold(header.hash, receipt.BlockHash) {
-		return ErrNonCanonicalBlock
+		return time.Time{}, ErrNonCanonicalBlock
 	}
-	return nil
+	return header.timestamp, nil
 }
 
 func verifyReceiptTransfer(t Transfer, receipt *ReceiptCheck) error {
@@ -634,6 +676,45 @@ func verifyReceiptTransfer(t Transfer, receipt *ReceiptCheck) error {
 		return ErrTransferMismatch
 	}
 	return nil
+}
+
+// ExtractReceiptTransfers parses all valid, non-removed ERC-20 Transfer logs
+// from an already-verified successful receipt.
+func ExtractReceiptTransfers(chain string, receipt *ReceiptCheck) ([]Transfer, error) {
+	if receipt == nil || receipt.Status != 1 {
+		return nil, ErrTransferMismatch
+	}
+	var out []Transfer
+	for _, log := range receipt.Logs {
+		if log.Removed || len(log.Topics) != 3 || !strings.EqualFold(log.Topics[0], transferTopic) {
+			continue
+		}
+		if !validHex(log.Address, 20) || !validHex(log.Topics[1], 32) || !validHex(log.Topics[2], 32) || !validHex(log.Data, 32) {
+			continue
+		}
+		index, indexErr := hexQuantity(log.LogIndex)
+		block, blockErr := hexQuantity(log.BlockNumber)
+		if indexErr != nil || blockErr != nil || block != receipt.BlockNumber ||
+			!strings.EqualFold(log.BlockHash, receipt.BlockHash) || !strings.EqualFold(log.TxHash, receipt.TxHash) {
+			continue
+		}
+		amount, ok := new(big.Int).SetString(log.Data[2:], 16)
+		if !ok || amount.Sign() <= 0 {
+			continue
+		}
+		out = append(out, Transfer{
+			Chain:       chain,
+			TxHash:      strings.ToLower(receipt.TxHash),
+			LogIndex:    int(index),
+			From:        strings.ToLower(topicToAddress(log.Topics[1])),
+			To:          strings.ToLower(topicToAddress(log.Topics[2])),
+			Token:       strings.ToLower(log.Address),
+			Amount:      amount,
+			BlockNumber: receipt.BlockNumber,
+			BlockHash:   receipt.BlockHash,
+		})
+	}
+	return out, nil
 }
 
 // VerifyObservedTransfer authenticates the exact mined transfer against a

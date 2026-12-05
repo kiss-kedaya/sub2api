@@ -28,11 +28,12 @@ type Transfer struct {
 	// Native marks a mainnet-coin transfer (ETH/BNB). It carries no ERC-20
 	// log, so it is verified against the transaction's to/value instead of a
 	// Transfer event; see verifyNativeTransfer.
-	Native      bool
-	Amount      *big.Int
-	Decimals    int
-	BlockNumber uint64
-	BlockHash   string
+	Native         bool
+	Amount         *big.Int
+	Decimals       int
+	BlockNumber    uint64
+	BlockHash      string
+	BlockTimestamp time.Time
 }
 
 // ERC20 Transfer(address,address,uint256) topic0.

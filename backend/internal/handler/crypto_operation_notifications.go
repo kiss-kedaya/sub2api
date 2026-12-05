@@ -23,7 +23,7 @@ func (h *CryptoHandler) AdminWalletOperationIntent(c *gin.Context) {
 		return
 	}
 	switch req.Action {
-	case "sweep", "destination_change", "export_mnemonics", "export_private_key":
+	case "sweep", "destination_change", "shared_address_change", "export_mnemonics", "export_private_key":
 	default:
 		response.BadRequest(c, "Invalid wallet operation")
 		return

@@ -194,12 +194,15 @@ func cryptoConfigEnabled(raw string) bool {
 		return false
 	}
 	var cfg struct {
-		Enabled bool `json:"enabled"`
+		Enabled       bool `json:"enabled"`
+		SharedAddress *struct {
+			Enabled bool `json:"enabled"`
+		} `json:"shared_address"`
 	}
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return false
 	}
-	return cfg.Enabled
+	return cfg.Enabled || (cfg.SharedAddress != nil && cfg.SharedAddress.Enabled)
 }
 
 // GetFrontendURL 获取前端基础URL（数据库优先，fallback 到配置文件）

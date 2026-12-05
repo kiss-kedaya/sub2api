@@ -125,6 +125,26 @@ const (
 	DefaultNodeStatusCacheTTLSeconds     = 5
 	minNodeStatusCacheTTLSeconds         = 1
 	maxNodeStatusCacheTTLSeconds         = 300
+
+	// Embedded Shared-Address (EPUSDT-style) defaults and bounds.
+	DefaultSharedMinAmount                = 10.0
+	minSharedMinAmount                    = 0.1
+	maxSharedMinAmount                    = 100000.0
+	DefaultSharedMaxAmount                = 5000.0
+	maxSharedMaxAmount                    = 1000000.0
+	DefaultSharedOrderTTLMinutes          = 15
+	minSharedOrderTTLMinutes              = 5
+	maxSharedOrderTTLMinutes              = 120
+	DefaultSharedAmountStep               = "0.01"
+	DefaultSharedMaxActiveOrdersPerUser   = 1
+	minSharedMaxActiveOrdersPerUser       = 1
+	maxSharedMaxActiveOrdersPerUser       = 5
+	DefaultSharedUserCooldownSeconds      = 60
+	minSharedUserCooldownSeconds          = 0
+	maxSharedUserCooldownSeconds          = 3600
+	DefaultSharedSlotReuseCooldownMinutes = 15
+	minSharedSlotReuseCooldownMinutes     = 5
+	maxSharedSlotReuseCooldownMinutes     = 120
 )
 
 // CryptoConfig is the persisted configuration (JSON in settings).
@@ -288,6 +308,109 @@ type CryptoConfig struct {
 	// Optional and disabled by default: channels are operator-managed and never
 	// hard-coded in the repository.
 	Notify *CryptoNotifyConfig `json:"notify,omitempty"`
+
+	// SharedAddress configures the optional embedded Shared-Address (EPUSDT-style)
+	// USDT/USDC payment mode. Nil or Enabled=false leaves existing HD mode unchanged.
+	SharedAddress *CryptoSharedAddressConfig `json:"shared_address,omitempty"`
+}
+
+// CryptoSharedChainConfig configures one EVM chain's shared receiving wallet
+// and accepted non-native stablecoin symbols.
+type CryptoSharedChainConfig struct {
+	Enabled        bool     `json:"enabled"`
+	ReceiveAddress string   `json:"receive_address"`
+	Tokens         []string `json:"tokens"`
+}
+
+// CryptoSharedAddressConfig configures embedded Shared-Address (EPUSDT-style)
+// payment orders with unique payable-amount suffix matching.
+type CryptoSharedAddressConfig struct {
+	Enabled                  bool                               `json:"enabled"`
+	Chains                   map[string]CryptoSharedChainConfig `json:"chains,omitempty"`
+	MinAmount                float64                            `json:"min_amount"`
+	MaxAmount                float64                            `json:"max_amount"`
+	OrderTTLMinutes          int                                `json:"order_ttl_minutes"`
+	AmountStep               string                             `json:"amount_step"`
+	MaxActiveOrdersPerUser   int                                `json:"max_active_orders_per_user"`
+	UserCooldownSeconds      int                                `json:"user_cooldown_seconds"`
+	SlotReuseCooldownMinutes int                                `json:"slot_reuse_cooldown_minutes"`
+}
+
+// DefaultSharedAddressConfig returns the disabled default shared-address policy.
+func DefaultSharedAddressConfig() CryptoSharedAddressConfig {
+	return CryptoSharedAddressConfig{
+		Enabled:                  false,
+		Chains:                   map[string]CryptoSharedChainConfig{},
+		MinAmount:                DefaultSharedMinAmount,
+		MaxAmount:                DefaultSharedMaxAmount,
+		OrderTTLMinutes:          DefaultSharedOrderTTLMinutes,
+		AmountStep:               DefaultSharedAmountStep,
+		MaxActiveOrdersPerUser:   DefaultSharedMaxActiveOrdersPerUser,
+		UserCooldownSeconds:      DefaultSharedUserCooldownSeconds,
+		SlotReuseCooldownMinutes: DefaultSharedSlotReuseCooldownMinutes,
+	}
+}
+
+func cloneSharedAddressConfig(src *CryptoSharedAddressConfig) *CryptoSharedAddressConfig {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Chains != nil {
+		cp.Chains = make(map[string]CryptoSharedChainConfig, len(src.Chains))
+		for chain, entry := range src.Chains {
+			cp.Chains[chain] = CryptoSharedChainConfig{
+				Enabled:        entry.Enabled,
+				ReceiveAddress: entry.ReceiveAddress,
+				Tokens:         slices.Clone(entry.Tokens),
+			}
+		}
+	}
+	return &cp
+}
+
+// SharedAddressEnabled reports whether embedded shared-address mode is enabled.
+func (cfg CryptoConfig) SharedAddressEnabled() bool {
+	return cfg.SharedAddress != nil && cfg.SharedAddress.Enabled
+}
+
+// EnabledSharedChains returns enabled EVM chains in deterministic evmChains order.
+func (cfg CryptoConfig) EnabledSharedChains() []string {
+	if !cfg.SharedAddressEnabled() {
+		return nil
+	}
+	out := make([]string, 0, len(cfg.SharedAddress.Chains))
+	for _, chain := range evmChains {
+		entry, ok := cfg.SharedAddress.Chains[chain]
+		if ok && entry.Enabled && validEVMAddress(entry.ReceiveAddress) && len(entry.Tokens) > 0 {
+			out = append(out, chain)
+		}
+	}
+	return out
+}
+
+// EffectiveScanChains returns the union of chains that need on-chain scanning
+// (HD chains when cfg.Enabled, plus enabled shared-address chains when SharedAddress.Enabled).
+func (cfg CryptoConfig) EffectiveScanChains() []string {
+	seen := make(map[string]bool, len(evmChains))
+	var out []string
+	if cfg.Enabled {
+		for _, chain := range cfg.Chains {
+			if IsEVMChain(chain) && !seen[chain] {
+				seen[chain] = true
+				out = append(out, chain)
+			}
+		}
+	}
+	if cfg.SharedAddressEnabled() {
+		for _, chain := range cfg.EnabledSharedChains() {
+			if !seen[chain] {
+				seen[chain] = true
+				out = append(out, chain)
+			}
+		}
+	}
+	return out
 }
 
 // CryptoNotifyConfig is the operator-managed notification channel set.
@@ -491,7 +614,11 @@ func (cfg CryptoConfig) EffectiveScanIntervalSeconds(chain string) int {
 // scan_interval_seconds when no EVM chain is enabled).
 func (cfg CryptoConfig) MinWorkerScanInterval() time.Duration {
 	best := 0
-	for _, chain := range cfg.Chains {
+	chains := cfg.EffectiveScanChains()
+	if len(chains) == 0 {
+		chains = cfg.Chains
+	}
+	for _, chain := range chains {
 		if !IsEVMChain(chain) {
 			continue
 		}
@@ -969,7 +1096,131 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if err := normalizeNotifyConfig(&cfg); err != nil {
 		return cfg, err
 	}
+	if err := normalizeSharedAddressConfig(&cfg, def); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
+}
+
+func resolveSharedChainToken(chain, symbol string) (TokenConfig, bool) {
+	want := strings.TrimSpace(symbol)
+	if want == "" {
+		return TokenConfig{}, false
+	}
+	for _, token := range watchedTokens[chain] {
+		if token.Native || token.Contract == "" || token.Symbol == "" {
+			continue
+		}
+		if strings.EqualFold(token.Symbol, want) {
+			return token, true
+		}
+	}
+	return TokenConfig{}, false
+}
+
+func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
+	if cfg.SharedAddress == nil {
+		return nil
+	}
+	sa := cloneSharedAddressConfig(cfg.SharedAddress)
+	if math.IsNaN(sa.MinAmount) || math.IsInf(sa.MinAmount, 0) {
+		return fmt.Errorf("crypto config: shared_address min_amount must be a valid number")
+	}
+	if sa.MinAmount == 0 {
+		sa.MinAmount = DefaultSharedMinAmount
+	}
+	if sa.MinAmount < minSharedMinAmount || sa.MinAmount > maxSharedMinAmount {
+		return fmt.Errorf("crypto config: shared_address min_amount must be between %g and %g", minSharedMinAmount, maxSharedMinAmount)
+	}
+	if math.IsNaN(sa.MaxAmount) || math.IsInf(sa.MaxAmount, 0) {
+		return fmt.Errorf("crypto config: shared_address max_amount must be a valid number")
+	}
+	if sa.MaxAmount == 0 {
+		sa.MaxAmount = DefaultSharedMaxAmount
+	}
+	if sa.MaxAmount < sa.MinAmount || sa.MaxAmount > maxSharedMaxAmount {
+		return fmt.Errorf("crypto config: shared_address max_amount must be between min_amount (%g) and %g", sa.MinAmount, maxSharedMaxAmount)
+	}
+	if err := validateBoundedInt("shared_address.order_ttl_minutes", &sa.OrderTTLMinutes, DefaultSharedOrderTTLMinutes, minSharedOrderTTLMinutes, maxSharedOrderTTLMinutes); err != nil {
+		return err
+	}
+	step := strings.TrimSpace(sa.AmountStep)
+	if step == "" {
+		step = DefaultSharedAmountStep
+	}
+	switch step {
+	case "0.01", "0.001", "0.0001":
+		sa.AmountStep = step
+	default:
+		return fmt.Errorf("crypto config: shared_address amount_step must be \"0.01\", \"0.001\", or \"0.0001\"")
+	}
+	if err := validateBoundedInt("shared_address.max_active_orders_per_user", &sa.MaxActiveOrdersPerUser, DefaultSharedMaxActiveOrdersPerUser, minSharedMaxActiveOrdersPerUser, maxSharedMaxActiveOrdersPerUser); err != nil {
+		return err
+	}
+	if sa.UserCooldownSeconds < minSharedUserCooldownSeconds || sa.UserCooldownSeconds > maxSharedUserCooldownSeconds {
+		return fmt.Errorf("crypto config: shared_address.user_cooldown_seconds must be between %d and %d", minSharedUserCooldownSeconds, maxSharedUserCooldownSeconds)
+	}
+	if err := validateBoundedInt("shared_address.slot_reuse_cooldown_minutes", &sa.SlotReuseCooldownMinutes, DefaultSharedSlotReuseCooldownMinutes, minSharedSlotReuseCooldownMinutes, maxSharedSlotReuseCooldownMinutes); err != nil {
+		return err
+	}
+
+	keys := make([]string, 0, len(sa.Chains))
+	for chain := range sa.Chains {
+		keys = append(keys, chain)
+	}
+	slices.Sort(keys)
+	normalizedChains := make(map[string]CryptoSharedChainConfig, len(sa.Chains))
+	for _, rawChain := range keys {
+		entry := sa.Chains[rawChain]
+		chain := strings.ToLower(strings.TrimSpace(rawChain))
+		if !IsEVMChain(chain) {
+			return fmt.Errorf("crypto config: shared_address chain %q is not supported", rawChain)
+		}
+		if _, dup := normalizedChains[chain]; dup {
+			return fmt.Errorf("crypto config: shared_address duplicate chain %q", chain)
+		}
+		addr := strings.ToLower(strings.TrimSpace(entry.ReceiveAddress))
+		if addr != "" && !validEVMAddress(addr) {
+			return fmt.Errorf("crypto config: shared_address receive_address for chain %q must be a valid non-zero EVM address", chain)
+		}
+		seenTokens := make(map[string]bool, len(entry.Tokens))
+		tokens := make([]string, 0, len(entry.Tokens))
+		for _, sym := range entry.Tokens {
+			tok, ok := resolveSharedChainToken(chain, sym)
+			if !ok {
+				return fmt.Errorf("crypto config: shared_address token %q is not supported on chain %q", sym, chain)
+			}
+			if !seenTokens[tok.Symbol] {
+				seenTokens[tok.Symbol] = true
+				tokens = append(tokens, tok.Symbol)
+			}
+		}
+		if entry.Enabled {
+			if addr == "" {
+				return fmt.Errorf("crypto config: shared_address enabled chain %q requires a valid receive_address", chain)
+			}
+			if len(tokens) == 0 {
+				return fmt.Errorf("crypto config: shared_address enabled chain %q requires at least one token", chain)
+			}
+			if sa.Enabled && strings.TrimSpace(cfg.RPC[chain]) == "" {
+				return fmt.Errorf("crypto config: shared_address enabled chain %q requires configured RPC endpoints", chain)
+			}
+			if _, ok := cfg.Confirmations[chain]; !ok {
+				cfg.Confirmations[chain] = def.Confirmations[chain]
+			}
+			if _, ok := cfg.ScanRange[chain]; !ok {
+				cfg.ScanRange[chain] = def.ScanRange[chain]
+			}
+		}
+		normalizedChains[chain] = CryptoSharedChainConfig{
+			Enabled:        entry.Enabled,
+			ReceiveAddress: addr,
+			Tokens:         tokens,
+		}
+	}
+	sa.Chains = normalizedChains
+	cfg.SharedAddress = sa
+	return nil
 }
 
 // ValidateSweepReady reports why a real sweep cannot run yet. Empty is the
@@ -1169,6 +1420,8 @@ type CryptoConfigPatch struct {
 	// public config view returns it blank; the console must send only changed
 	// fields, otherwise an empty string disables the webhook.
 	Notify *CryptoNotifyConfig `json:"notify"`
+	// SharedAddress replaces the embedded shared-address payment config when present.
+	SharedAddress *CryptoSharedAddressConfig `json:"shared_address"`
 	// SweepDestinationLock is deliberately absent: callers must not be able to
 	// write the lock through the generic config endpoint.
 }
@@ -1317,6 +1570,9 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.Notify != nil {
 		out.Notify = p.Notify
+	}
+	if p.SharedAddress != nil {
+		out.SharedAddress = cloneSharedAddressConfig(p.SharedAddress)
 	}
 	return out
 }

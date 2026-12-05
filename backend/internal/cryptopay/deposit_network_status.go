@@ -335,10 +335,14 @@ func decodeNetworkStatusPolicy(raw string, updatedAt time.Time) (networkStatusPo
 	// Preserve explicit administrative intent. LoadConfig's first-run or invalid
 	// defaults must never become a user-facing pause.
 	var saved struct {
-		Enabled *bool     `json:"enabled"`
-		Chains  *[]string `json:"chains"`
+		Enabled       *bool     `json:"enabled"`
+		Chains        *[]string `json:"chains"`
+		SharedAddress *struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"shared_address"`
 	}
-	if updatedAt.IsZero() || json.Unmarshal([]byte(raw), &saved) != nil || saved.Enabled == nil {
+	if updatedAt.IsZero() || json.Unmarshal([]byte(raw), &saved) != nil ||
+		(saved.Enabled == nil && (saved.SharedAddress == nil || saved.SharedAddress.Enabled == nil)) {
 		return networkStatusPolicy{}, false
 	}
 	cfg := DefaultCryptoConfig()
@@ -353,10 +357,17 @@ func decodeNetworkStatusPolicy(raw string, updatedAt time.Time) (networkStatusPo
 	if err != nil {
 		return networkStatusPolicy{}, false
 	}
+	hdEnabled := saved.Enabled != nil && *saved.Enabled
+	sharedEnabled := cfg.SharedAddressEnabled()
+	effectiveEnabled := hdEnabled || sharedEnabled
+	effectiveChains := cfg.Chains
+	if effectiveEnabled {
+		effectiveChains = cfg.EffectiveScanChains()
+	}
 	return networkStatusPolicy{
-		enabled:        *saved.Enabled,
-		chains:         cfg.Chains,
-		explicitChains: saved.Chains != nil,
+		enabled:        effectiveEnabled,
+		chains:         effectiveChains,
+		explicitChains: saved.Chains != nil || sharedEnabled,
 		updatedAt:      updatedAt,
 		fingerprint:    fingerprint,
 		confirmations:  cfg.Confirmations,
