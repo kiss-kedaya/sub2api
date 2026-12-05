@@ -1096,12 +1096,12 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			intervalCh = intervalTicker.C
 		}
 
-		var keepaliveTicker *time.Ticker
+		var keepaliveTimer *time.Timer
 		var keepaliveCh <-chan time.Time
 		if keepaliveInterval > 0 {
-			keepaliveTicker = time.NewTicker(keepaliveInterval)
-			defer keepaliveTicker.Stop()
-			keepaliveCh = keepaliveTicker.C
+			keepaliveTimer = time.NewTimer(keepaliveInterval)
+			defer keepaliveTimer.Stop()
+			keepaliveCh = keepaliveTimer.C
 		}
 
 		clientCancelCh := watch.Done()
@@ -1215,16 +1215,20 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 			case <-keepaliveCh:
 				if clientDisconnected {
+					keepaliveCh = nil
 					continue
 				}
 				if !clientOutputStarted || eventInProgress || len(eventBuf) > 0 {
+					keepaliveTimer.Reset(keepaliveInterval)
 					continue
 				}
-				if time.Since(lastDownstreamWriteAt) < keepaliveInterval {
+				if elapsed := time.Since(lastDownstreamWriteAt); elapsed < keepaliveInterval {
+					keepaliveTimer.Reset(keepaliveInterval - elapsed)
 					continue
 				}
 				if _, werr := c.Writer.Write(rawCCSSEKeepaliveBytes); werr != nil {
 					markGone()
+					keepaliveCh = nil
 					logger.L().Debug("openai chat_completions raw: client disconnected during keepalive",
 						zap.Error(werr),
 						zap.String("request_id", requestID),
@@ -1234,6 +1238,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				c.Writer.Flush()
 				unflushedOutput = false
 				lastDownstreamWriteAt = time.Now()
+				keepaliveTimer.Reset(keepaliveInterval)
 			}
 		}
 	}

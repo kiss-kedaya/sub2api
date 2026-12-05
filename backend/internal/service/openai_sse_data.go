@@ -20,6 +20,12 @@ const (
 	sseFrameFlagHasEscapedKey
 )
 
+const (
+	sseDeltaUnknown uint8 = iota
+	sseDeltaAbsent
+	sseDeltaPlainString
+)
+
 // openAISSEDataFrame validates one SSE data payload and caches the effective
 // event type plus a reusable gjson root. Hot-path consumers must use this
 // metadata instead of independently validating and rescanning the same frame.
@@ -30,7 +36,7 @@ type openAISSEDataFrame struct {
 	validJSON           bool
 	flagsExact          bool
 	flags               sseFrameFlags
-	hasPlainDelta       bool
+	deltaState          uint8
 	deltaStr            string
 	hasPlainOutputIndex bool
 	outputIndex         int
@@ -51,8 +57,11 @@ func (f openAISSEDataFrame) mayContainToolCall() bool {
 }
 
 func (f openAISSEDataFrame) deltaString() (string, bool) {
-	if f.hasPlainDelta {
+	switch f.deltaState {
+	case sseDeltaPlainString:
 		return f.deltaStr, true
+	case sseDeltaAbsent:
+		return "", false
 	}
 	d := f.root.Get("delta")
 	if d.Type == gjson.String {
@@ -62,8 +71,11 @@ func (f openAISSEDataFrame) deltaString() (string, bool) {
 }
 
 func (f openAISSEDataFrame) deltaNonEmpty() bool {
-	if f.hasPlainDelta {
+	switch f.deltaState {
+	case sseDeltaPlainString:
 		return f.deltaStr != ""
+	case sseDeltaAbsent:
+		return false
 	}
 	d := f.root.Get("delta")
 	return d.Exists() && d.String() != ""
@@ -119,7 +131,7 @@ func newOpenAISSEDataFrame(data []byte, fallbackEventType string, trustedJSON bo
 			if meta.valid && meta.flags&sseFrameFlagHasEscapedKey == 0 {
 				frame.flagsExact = true
 				frame.flags = meta.flags
-				frame.hasPlainDelta = meta.hasPlainDelta
+				frame.deltaState = meta.deltaState
 				frame.deltaStr = meta.deltaStr
 				frame.hasPlainOutputIndex = meta.hasPlainOutputIndex
 				frame.outputIndex = meta.outputIndex
@@ -175,7 +187,7 @@ type sseEventScanMeta struct {
 	needFallback        bool
 	eventType           string
 	flags               sseFrameFlags
-	hasPlainDelta       bool
+	deltaState          uint8
 	deltaStr            string
 	hasPlainOutputIndex bool
 	outputIndex         int
@@ -265,7 +277,7 @@ func validateAndExtractSSEEventType(b []byte) sseEventScanMeta {
 				meta.valid = true
 				if meta.flags&sseFrameFlagHasEscapedKey == 0 {
 					if !foundDelta {
-						meta.hasPlainDelta = true
+						meta.deltaState = sseDeltaAbsent
 					}
 					if !foundOutputIndex {
 						meta.hasPlainOutputIndex = true
@@ -302,7 +314,7 @@ func validateAndExtractSSEEventType(b []byte) sseEventScanMeta {
 						plainEnd := skipSafeJSONStringRun(b, valStart)
 						if plainEnd < n && b[plainEnd] == '"' {
 							meta.deltaStr = jsonView(b[valStart:plainEnd])
-							meta.hasPlainDelta = true
+							meta.deltaState = sseDeltaPlainString
 							i = plainEnd + 1
 							state = sAfter
 							continue

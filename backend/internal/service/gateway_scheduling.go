@@ -2009,6 +2009,13 @@ func (s *GatewayService) isAccountBlockedBySchedulingThreshold(ctx context.Conte
 	return s.rateLimitService.ApplyAccountSchedulingThreshold(ctx, account)
 }
 
+func (s *GatewayService) isolateSelectedAccount(account *Account) *Account {
+	if account == nil || s == nil || s.schedulerSnapshot == nil {
+		return account
+	}
+	return isolateSelectedSnapshotAccount(account)
+}
+
 func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
 	if account == nil || s.schedulerSnapshot == nil {
 		return account, nil
@@ -2425,7 +2432,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 							if s.debugModelRoutingEnabled() {
 								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 							}
-							return account, nil
+							return s.isolateSelectedAccount(account), nil
 						}
 					}
 				}
@@ -2552,7 +2559,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 						s.deleteStickySession(ctx, groupID, sessionHash)
 					}
 					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && account.Platform == platform {
-						return account, nil
+						return s.isolateSelectedAccount(account), nil
 					}
 				}
 			}
@@ -2698,7 +2705,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 							if s.debugModelRoutingEnabled() {
 								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 							}
-							return account, nil
+							return s.isolateSelectedAccount(account), nil
 						}
 					}
 				}
@@ -2820,7 +2827,7 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 						s.deleteStickySession(ctx, groupID, sessionHash)
 					}
 					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && gatewayStickyMixedPlatformOK(account, nativePlatform) {
-						return account, nil
+						return s.isolateSelectedAccount(account), nil
 					}
 				}
 			}

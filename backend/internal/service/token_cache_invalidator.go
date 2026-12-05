@@ -100,7 +100,7 @@ func CheckTokenVersion(ctx context.Context, account *Account, repo AccountReposi
 					cloned := cloneSnapshotAccount(latestAccount)
 					return &cloned, true
 				}
-				return latestAccount, false
+				return nil, false
 			}
 		}
 		return nil, false

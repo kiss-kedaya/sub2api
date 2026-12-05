@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,10 +45,20 @@ func TestHotpathV3_StreamCompatSeedJSONParity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			want := appendCompatSeedJSON(nil, tc.raw, sc)
 			var got bytes.Buffer
-			streamCompatSeedJSON(tc.raw, sc, func(p []byte) {
-				_, _ = got.Write(p)
-			})
+			streamCompatSeedJSONToWriter(tc.raw, sc, &got)
 			require.Equal(t, string(want), got.String())
+
+			hWant := getSessionSeedHasher("test:")
+			defer putSessionSeedHasher(hWant)
+			hWant.writePayloadBytes(want)
+			wantCur, wantLeg := hWant.finish()
+
+			hGot := getSessionSeedHasher("test:")
+			defer putSessionSeedHasher(hGot)
+			streamCompatSeedJSONToSessionHasher(tc.raw, sc, hGot)
+			gotCur, gotLeg := hGot.finish()
+			require.Equal(t, wantCur, gotCur)
+			require.Equal(t, wantLeg, gotLeg)
 		})
 	}
 }
@@ -82,6 +93,14 @@ func TestHotpathV3_OpenAISSEDataFrameFlagsParity(t *testing.T) {
 			wantDelta:     "",
 			wantDeltaOK:   true,
 			wantOutputIdx: 0,
+		},
+		{
+			name:          "absent_delta",
+			payload:       `{"type":"response.output_text.done","output_index":1}`,
+			wantValid:     true,
+			wantDelta:     "",
+			wantDeltaOK:   false,
+			wantOutputIdx: 1,
 		},
 		{
 			name:           "escaped_delta_fallback",
@@ -148,9 +167,7 @@ func TestHotpathV3_OpenAISSEDataFrameFlagsParity(t *testing.T) {
 			}
 			gotDelta, gotOK := frame.deltaString()
 			require.Equal(t, tc.wantDelta, gotDelta)
-			if tc.wantDeltaOK {
-				require.True(t, gotOK)
-			}
+			require.Equal(t, tc.wantDeltaOK, gotOK)
 			require.Equal(t, tc.wantDeltaNonEm, frame.deltaNonEmpty())
 			require.Equal(t, tc.wantOutputIdx, frame.outputIndexInt())
 		})
@@ -377,6 +394,206 @@ func TestHotpathV3_AnthropicPassthroughFastPathAndRingRace(t *testing.T) {
 	require.Contains(t, body, "chunk_0_sessions_run")
 	require.Contains(t, body, "chunk_63_sessions_run")
 	require.NotContains(t, body, "cc_sess_")
+}
+
+type trackingFlushResponseWriter struct {
+	header       http.Header
+	status       int
+	buf          bytes.Buffer
+	flushedBytes int
+}
+
+func (w *trackingFlushResponseWriter) Header() http.Header { return w.header }
+func (w *trackingFlushResponseWriter) Write(p []byte) (int, error) {
+	return w.buf.Write(p)
+}
+func (w *trackingFlushResponseWriter) WriteHeader(code int) { w.status = code }
+func (w *trackingFlushResponseWriter) Flush()               { w.flushedBytes = w.buf.Len() }
+
+func TestHotpathV3_AnthropicPassthroughFlushesBeforeReadError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &GatewayService{
+		cfg: &config.Config{
+			Gateway: config.GatewayConfig{
+				StreamDataIntervalTimeout: 30,
+				StreamKeepaliveInterval:   15,
+			},
+		},
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte(
+			"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_err\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":5}}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"b\"}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"c\"}}\n\n",
+		))
+		_ = pw.CloseWithError(errors.New("upstream reset"))
+	}()
+
+	rec := &trackingFlushResponseWriter{header: make(http.Header)}
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       pr,
+	}
+	acct := &Account{ID: 11, Name: "anthropic-flush-err", Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	_, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, acct, time.Now(), "claude-sonnet-4-6")
+	require.Error(t, err)
+	require.Greater(t, rec.buf.Len(), 0)
+	require.Equal(t, rec.buf.Len(), rec.flushedBytes, "all written SSE bytes must be flushed before returning read error")
+}
+
+type hotpathV3StickyCacheStub struct {
+	GatewayCache
+	accountID int64
+}
+
+func (c *hotpathV3StickyCacheStub) GetSessionAccountID(context.Context, int64, string) (int64, error) {
+	return c.accountID, nil
+}
+func (c *hotpathV3StickyCacheStub) SetSessionAccountID(context.Context, int64, string, int64, time.Duration) error {
+	return nil
+}
+func (c *hotpathV3StickyCacheStub) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {
+	return nil
+}
+func (c *hotpathV3StickyCacheStub) DeleteSessionAccountID(context.Context, int64, string) error {
+	return nil
+}
+
+func TestHotpathV3_SnapshotReadOnlySelectionIsolationRace(t *testing.T) {
+	openaiAcct := Account{
+		ID:          9101,
+		Name:        "openai-snap",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		Credentials: map[string]any{"api_key": "k-openai", "_token_version": int64(10)},
+		Extra:       map[string]any{"origin": "immutable"},
+	}
+	geminiAcct := Account{
+		ID:          9102,
+		Name:        "gemini-snap",
+		Platform:    PlatformGemini,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		Credentials: map[string]any{"api_key": "k-gemini", "_token_version": int64(10)},
+		Extra:       map[string]any{"origin": "immutable"},
+	}
+
+	snapCache := &openAISnapshotCacheStub{
+		snapshotAccounts: []*Account{&openaiAcct},
+		accountsByID: map[int64]*Account{
+			openaiAcct.ID: &openaiAcct,
+			geminiAcct.ID: &geminiAcct,
+		},
+	}
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.RequestFreshnessEnabled = false
+	snapshot := NewSchedulerSnapshotService(snapCache, nil, nil, nil, cfg)
+	snapshot.accountSnapshotCacheTTL.Store(int64(time.Minute))
+
+	openaiSvc := &OpenAIGatewayService{
+		cache:             &hotpathV3StickyCacheStub{accountID: openaiAcct.ID},
+		schedulerSnapshot: snapshot,
+		cfg:               cfg,
+	}
+	openaiSched := newDefaultOpenAIAccountScheduler(openaiSvc, newOpenAIAccountRuntimeStats())
+	geminiSvc := &GeminiMessagesCompatService{
+		cache:             &hotpathV3StickyCacheStub{accountID: geminiAcct.ID},
+		schedulerSnapshot: snapshot,
+		cfg:               cfg,
+	}
+
+	ctx := withSchedulerSnapshotService(withSchedulerSnapshotOnly(context.Background()), snapshot)
+	// Warm accountSnapshotCache so read-only snapshot hits return shallow copies.
+	warm1, err := snapshot.getAccountSnapshotReadOnly(ctx, openaiAcct.ID)
+	require.NoError(t, err)
+	require.NotNil(t, warm1)
+	warm2, err := snapshot.getAccountSnapshotReadOnly(ctx, geminiAcct.ID)
+	require.NoError(t, err)
+	require.NotNil(t, warm2)
+
+	// Verify CheckTokenVersion never leaks read-only snapshot when !isStale,
+	// and returns an isolated clone when isStale.
+	nonStaleLatest, isStale := CheckTokenVersion(ctx, &Account{
+		ID:          openaiAcct.ID,
+		Credentials: map[string]any{"_token_version": int64(10)},
+	}, nil)
+	require.False(t, isStale)
+	require.Nil(t, nonStaleLatest)
+
+	staleLatest, isStale := CheckTokenVersion(ctx, &Account{
+		ID:          openaiAcct.ID,
+		Credentials: map[string]any{"_token_version": int64(5)},
+	}, nil)
+	require.True(t, isStale)
+	require.NotNil(t, staleLatest)
+	staleLatest.Credentials["mutated_by_token_check"] = true
+
+	var wg sync.WaitGroup
+	for g := 0; g < 12; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				acc1, err := openaiSvc.SelectAccountForModelWithExclusions(ctx, nil, "sess-openai", "gpt-5", nil)
+				require.NoError(t, err)
+				require.NotNil(t, acc1)
+				acc1.Extra["mut_sticky"] = worker*100 + i
+				acc1.Credentials["mut_sticky"] = worker*100 + i
+
+				selSticky, _, err := openaiSched.Select(ctx, OpenAIAccountScheduleRequest{
+					Platform:        PlatformOpenAI,
+					SessionHash:     "sess-sched",
+					StickyAccountID: openaiAcct.ID,
+					RequestedModel:  "gpt-5",
+				})
+				require.NoError(t, err)
+				require.NotNil(t, selSticky)
+				require.NotNil(t, selSticky.Account)
+				selSticky.Account.Extra["mut_sched_sticky"] = worker*100 + i
+				selSticky.Account.Credentials["mut_sched_sticky"] = worker*100 + i
+
+				selLB, _, err := openaiSched.Select(ctx, OpenAIAccountScheduleRequest{
+					Platform:       PlatformOpenAI,
+					RequestedModel: "gpt-5",
+				})
+				require.NoError(t, err)
+				require.NotNil(t, selLB)
+				require.NotNil(t, selLB.Account)
+				selLB.Account.Extra["mut_sched_lb"] = worker*100 + i
+				selLB.Account.Credentials["mut_sched_lb"] = worker*100 + i
+
+				accGemini, err := geminiSvc.SelectAccountForModelWithExclusions(ctx, nil, "sess-gemini", "gemini-2.5-pro", nil)
+				require.NoError(t, err)
+				require.NotNil(t, accGemini)
+				accGemini.Extra["mut_gemini"] = worker*100 + i
+				accGemini.Credentials["mut_gemini"] = worker*100 + i
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	cachedOpenAI, err := snapshot.getAccountSnapshotReadOnly(ctx, openaiAcct.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"origin": "immutable"}, cachedOpenAI.Extra)
+	require.NotContains(t, cachedOpenAI.Credentials, "mut_sticky")
+	require.NotContains(t, cachedOpenAI.Credentials, "mut_sched_sticky")
+	require.NotContains(t, cachedOpenAI.Credentials, "mut_sched_lb")
+	require.NotContains(t, cachedOpenAI.Credentials, "mutated_by_token_check")
+
+	cachedGemini, err := snapshot.getAccountSnapshotReadOnly(ctx, geminiAcct.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"origin": "immutable"}, cachedGemini.Extra)
+	require.NotContains(t, cachedGemini.Credentials, "mut_gemini")
 }
 
 func BenchmarkHotpathV3_RestoreToolNamesInBytes(b *testing.B) {

@@ -546,7 +546,15 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	var pendingErrorData strings.Builder
 	pendingErrorDataLines := 0
 	pendingErrorBytes := 0
+	unflushedOutput := false
+	flushUnflushed := func() {
+		if unflushedOutput && !clientDisconnected {
+			flusher.Flush()
+			unflushedOutput = false
+		}
+	}
 	errorEventTooLarge := func() (*streamingResult, error) {
+		flushUnflushed()
 		const message = "upstream error event exceeds size limit"
 		setOpsUpstreamError(c, http.StatusBadGateway, message, "")
 		MarkOpsStreamFailure(c, "upstream_error", "", message, http.StatusBadGateway)
@@ -580,6 +588,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				clientDisconnected = true
 			} else {
 				flusher.Flush()
+				unflushedOutput = false
 				streamErr.ResponseWritten = true
 			}
 		}
@@ -670,14 +679,12 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	if s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
 		keepaliveInterval = time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
 	}
-	var keepaliveTicker *time.Ticker
-	if keepaliveInterval > 0 {
-		keepaliveTicker = time.NewTicker(keepaliveInterval)
-		defer keepaliveTicker.Stop()
-	}
+	var keepaliveTimer *time.Timer
 	var keepaliveCh <-chan time.Time
-	if keepaliveTicker != nil {
-		keepaliveCh = keepaliveTicker.C
+	if keepaliveInterval > 0 {
+		keepaliveTimer = time.NewTimer(keepaliveInterval)
+		defer keepaliveTimer.Stop()
+		keepaliveCh = keepaliveTimer.C
 	}
 	lastDataAt := time.Now()
 	toolRewrite := toolNameRewriteFromContext(c)
@@ -699,6 +706,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		if inPartialEvent && !clientDisconnected {
 			if _, err := io.WriteString(w, "\n"); err != nil {
 				markClientGone("client write failed")
+			} else {
+				unflushedOutput = true
 			}
 			inPartialEvent = false
 		}
@@ -723,6 +732,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					discardOrClosePartialEvent()
 					if !clientDisconnected {
 						flusher.Flush()
+						unflushedOutput = false
 					}
 					if clientDisconnected || clientWatch.isGone() {
 						markClientGone("request context ended")
@@ -734,6 +744,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				if !clientDisconnected {
 					// 兜底补刷，确保最后一个未以空行结尾的终态事件也能及时送达客户端。
 					flusher.Flush()
+					unflushedOutput = false
 				}
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
@@ -752,10 +763,12 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					discardOrClosePartialEvent()
 					if !clientDisconnected {
 						flusher.Flush()
+						unflushedOutput = false
 					}
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 				}
 				discardOrClosePartialEvent()
+				flushUnflushed()
 				// 客户端已走（写失败或请求 context 结束）：上游是被我们自己关掉的，
 				// 读错误只是关闭的结果，不是上游故障。
 				if clientDisconnected || clientWatch.isGone() {
@@ -971,6 +984,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						if len(events) == 0 || !firstEventFlushed || sawTerminalEvent {
 							flusher.Flush()
 							firstEventFlushed = true
+							unflushedOutput = false
+						} else {
+							unflushedOutput = true
 						}
 						lastDataAt = time.Now()
 						inPartialEvent = false
@@ -992,6 +1008,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						}
 						if writeErr == nil {
 							inPartialEvent = true
+							unflushedOutput = true
 						}
 					} else {
 						if len(eventBuf) > 0 {
@@ -1003,6 +1020,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						}
 						if writeErr == nil {
 							inPartialEvent = true
+							unflushedOutput = true
 						}
 					}
 					if cap(out) <= anthropicSSEEventBufferCap {
@@ -1024,6 +1042,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 							}
 							inPartialEvent = false
 							flusher.Flush()
+							unflushedOutput = false
 							_ = resp.Body.Close()
 							logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Stream output hold top-up failed, aborting upstream: account=%d error=%v", account.ID, topUpErr)
 							return &streamingResult{
@@ -1045,6 +1064,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				continue
 			}
 			discardOrClosePartialEvent()
+			flushUnflushed()
 			if clientDisconnected {
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete after timeout")
 			}
@@ -1056,20 +1076,26 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 
 		case <-keepaliveCh:
 			if clientDisconnected {
+				keepaliveCh = nil
 				continue
 			}
 			if inPartialEvent || len(eventBuf) > 0 {
+				keepaliveTimer.Reset(keepaliveInterval)
 				continue
 			}
-			if time.Since(lastDataAt) < keepaliveInterval {
+			if elapsed := time.Since(lastDataAt); elapsed < keepaliveInterval {
+				keepaliveTimer.Reset(keepaliveInterval - elapsed)
 				continue
 			}
 			if _, err := io.WriteString(w, "event: ping\ndata: {\"type\": \"ping\"}\n\n"); err != nil {
 				markClientGone("keepalive write failed")
+				keepaliveCh = nil
 				continue
 			}
 			flusher.Flush()
+			unflushedOutput = false
 			lastDataAt = time.Now()
+			keepaliveTimer.Reset(keepaliveInterval)
 		}
 	}
 }

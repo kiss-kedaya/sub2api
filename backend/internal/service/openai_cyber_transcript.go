@@ -193,7 +193,7 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 		} else {
 			_, _ = h.Write(cyberTranscriptInstructionsPrefix)
 			if len(instructionsRaw) > 4096 {
-				streamCompatSeedJSON(instructionsRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				streamCompatSeedJSONToWriter(instructionsRaw, scratch, h)
 			} else {
 				var instrSlice []byte
 				instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
@@ -339,7 +339,7 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 					}
 				}
 				_, _ = h.Write(cyberTranscriptItemPrefix)
-				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				streamCompatSeedJSONToWriter(itemRaw, scratch, h)
 				h.Sum(lastDigest[:0])
 				hasLastDigest = true
 				if requireUserAnchor && !wasAnchorChecked && anchorChecked && anchored {
@@ -374,7 +374,7 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 					}
 				}
 				_, _ = h.Write(cyberTranscriptItemPrefix)
-				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				streamCompatSeedJSONToWriter(itemRaw, scratch, h)
 				h.Sum(lastDigest[:0])
 				hasLastDigest = true
 				if !onlyLatestPair {
@@ -479,7 +479,7 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 				} else {
 					_, _ = h.Write(cyberTranscriptInstructionsPrefix)
 					if len(instructionsRaw) > 4096 {
-						streamCompatSeedJSON(instructionsRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+						streamCompatSeedJSONToWriter(instructionsRaw, scratch, h)
 					} else {
 						var instrSlice []byte
 						instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
@@ -728,7 +728,7 @@ func deriveOpenAICyberTranscriptFirstTurn(
 			} else {
 				_, _ = h.Write(cyberTranscriptInstructionsPrefix)
 				if len(instructionsRaw) > 4096 {
-					streamCompatSeedJSON(instructionsRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+					streamCompatSeedJSONToWriter(instructionsRaw, scratch, h)
 				} else {
 					var instrSlice []byte
 					instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
@@ -859,7 +859,7 @@ func deriveOpenAICyberTranscriptFirstTurn(
 
 			if len(itemRaw) > 4096 {
 				_, _ = h.Write(cyberTranscriptItemPrefix)
-				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				streamCompatSeedJSONToWriter(itemRaw, scratch, h)
 				if anchorChecked && anchored {
 					h.Sum(firstTurnDigest[:0])
 					hasFirstTurnDigest = true
@@ -871,7 +871,7 @@ func deriveOpenAICyberTranscriptFirstTurn(
 		} else if len(itemRaw) > 0 && itemRaw[0] == '[' {
 			if len(itemRaw) > 4096 {
 				_, _ = h.Write(cyberTranscriptItemPrefix)
-				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				streamCompatSeedJSONToWriter(itemRaw, scratch, h)
 				return true
 			}
 			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)

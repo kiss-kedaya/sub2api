@@ -544,7 +544,7 @@ func (h *sessionSeedStreamHasher) writeCompatField(label, raw string, scratch *c
 		scratch.outBuf = scratch.outBuf[:0]
 		return
 	}
-	streamCompatSeedJSON(raw, scratch, h.writePayloadBytes)
+	streamCompatSeedJSONToSessionHasher(raw, scratch, h)
 }
 
 func (h *sessionSeedStreamHasher) finish() (currentHash string, legacyHash string) {

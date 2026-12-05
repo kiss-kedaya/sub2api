@@ -265,7 +265,7 @@ func (s *GeminiMessagesCompatService) tryStickySessionHit(
 	// 刷新会话 TTL 并返回账号
 	// Refresh session TTL and return account
 	_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), cacheKey, geminiStickySessionTTL)
-	return account
+	return s.isolateSelectedAccount(account)
 }
 
 // isAccountUsableForRequest 检查账号是否可用于当前请求。
@@ -472,6 +472,13 @@ func (s *GeminiMessagesCompatService) getSchedulableAccount(ctx context.Context,
 		return account, nil
 	}
 	return s.accountRepo.GetByID(ctx, accountID)
+}
+
+func (s *GeminiMessagesCompatService) isolateSelectedAccount(account *Account) *Account {
+	if account == nil || s == nil || s.schedulerSnapshot == nil {
+		return account
+	}
+	return isolateSelectedSnapshotAccount(account)
 }
 
 func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {

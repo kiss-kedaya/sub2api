@@ -2882,6 +2882,17 @@ func cloneSnapshotAccount(account *Account) Account {
 	return clone
 }
 
+// isolateSelectedSnapshotAccount returns a deep-cloned Account so downstream
+// request/rate-limit/token-refresh mutations to Credentials or Extra never
+// alias immutable entries cached in accountSnapshotCache.
+func isolateSelectedSnapshotAccount(account *Account) *Account {
+	if account == nil {
+		return nil
+	}
+	cloned := cloneSnapshotAccount(account)
+	return &cloned
+}
+
 func cloneSnapshotJSONMap(input map[string]any) map[string]any {
 	if input == nil {
 		return nil
