@@ -392,9 +392,9 @@ func TestApplyMediaBillingJob_TopUpFailureRollsBackClaimAndKeepsHold(t *testing.
 	mock.ExpectQuery(reserveBatchImageHoldSQL).
 		WithArgs(0.5, int64(42)).
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(userExistsForBillingSQL).
+	mock.ExpectQuery(userBillingHoldStateSQL).
 		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
+		WillReturnRows(sqlmock.NewRows([]string{"balance_disabled"}).AddRow(false))
 	mock.ExpectRollback()
 
 	result, err := repo.ApplyMediaBillingJob(context.Background(), job.ID)
