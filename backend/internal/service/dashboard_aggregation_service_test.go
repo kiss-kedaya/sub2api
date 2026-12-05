@@ -19,6 +19,7 @@ type dashboardAggregationRepoTestStub struct {
 	lastStart            time.Time
 	lastEnd              time.Time
 	watermark            time.Time
+	watermarkErr         error
 	aggregateErr         error
 	cleanupAggregatesErr error
 	cleanupUsageErr      error
@@ -63,6 +64,9 @@ func (s *dashboardAggregationRepoTestStub) RecomputeRange(ctx context.Context, s
 }
 
 func (s *dashboardAggregationRepoTestStub) GetAggregationWatermark(ctx context.Context) (time.Time, error) {
+	if s.watermarkErr != nil {
+		return time.Time{}, s.watermarkErr
+	}
 	return s.watermark, nil
 }
 
@@ -459,4 +463,78 @@ func TestDashboardAggregationService_CleanupUsageLogsBacklogDecoupledFromOtherIt
 	require.Equal(t, 1, repo.aggCalls)
 	require.Equal(t, 2, repo.usageBoundedCalls)
 	require.Equal(t, 1, repo.dedupBoundedCalls)
+}
+
+func TestDashboardAggregationService_MultiInstanceCadenceGuardSkipsRecentWatermark(t *testing.T) {
+	cache := &fakeLeaderLockCache{}
+	baseRepo := &dashboardAggregationRepoTestStub{
+		watermark: time.Now().UTC().Add(-10 * time.Second),
+	}
+	repo := &dashboardAggregationRollupRepoTestStub{dashboardAggregationRepoTestStub: baseRepo}
+	svc := &DashboardAggregationService{
+		repo:       repo,
+		lockCache:  cache,
+		instanceID: "peer-2",
+		cfg: config.DashboardAggregationConfig{
+			Enabled:         true,
+			IntervalSeconds: 60,
+			LookbackSeconds: 120,
+			Retention: config.DashboardAggregationRetentionConfig{
+				UsageLogsDays: 1,
+				HourlyDays:    1,
+				DailyDays:     1,
+			},
+		},
+	}
+
+	// Watermark was updated 10s ago (< 55s cadence): peer must skip both
+	// dashboard aggregation and group usage rollup sync, and release its lock.
+	svc.runScheduledAggregation()
+	require.Zero(t, repo.aggregateCalls, "peer must skip redundant aggregation within cadence window")
+	require.Zero(t, repo.groupRollupCalls, "skipped cycle must not trigger group usage rollup sync")
+
+	ok, err := cache.TryAcquireLeaderLock(context.Background(), dashboardAggregationLeaderLockKey, "peer-3", time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok, "leader lock must be released on skipped cycle")
+	require.NoError(t, cache.ReleaseLeaderLock(context.Background(), dashboardAggregationLeaderLockKey, "peer-3"))
+
+	// Once watermark ages past interval - 5s (55s), the next peer runs normally.
+	baseRepo.watermark = time.Now().UTC().Add(-57 * time.Second)
+	svc.runScheduledAggregation()
+	require.Equal(t, 1, repo.aggregateCalls)
+	require.Equal(t, 1, repo.groupRollupCalls)
+
+	// If watermark read errors, never skip silently — fall through to aggregate.
+	baseRepo.watermarkErr = errors.New("watermark unavailable")
+	svc.runScheduledAggregation()
+	require.Equal(t, 2, repo.aggregateCalls)
+	require.Equal(t, 2, repo.groupRollupCalls)
+}
+
+func TestDashboardAggregationService_MultiInstanceCadenceGuardHandlesClockSkewAndFarFuture(t *testing.T) {
+	cache := &fakeLeaderLockCache{}
+	baseRepo := &dashboardAggregationRepoTestStub{
+		watermark: time.Now().UTC().Add(2 * time.Second), // minor peer clock skew
+	}
+	repo := &dashboardAggregationRollupRepoTestStub{dashboardAggregationRepoTestStub: baseRepo}
+	svc := &DashboardAggregationService{
+		repo:       repo,
+		lockCache:  cache,
+		instanceID: "peer-skew",
+		cfg: config.DashboardAggregationConfig{
+			Enabled:         true,
+			IntervalSeconds: 60,
+			LookbackSeconds: 120,
+		},
+	}
+
+	svc.runScheduledAggregation()
+	require.Zero(t, repo.aggregateCalls, "small positive clock skew should still skip")
+	require.Zero(t, repo.groupRollupCalls)
+
+	// A far-future watermark must not wedge scheduled aggregation.
+	baseRepo.watermark = time.Now().UTC().Add(time.Hour)
+	svc.runScheduledAggregation()
+	require.Equal(t, 1, repo.aggregateCalls)
+	require.Equal(t, 1, repo.groupRollupCalls)
 }

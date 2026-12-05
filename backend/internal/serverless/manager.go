@@ -201,7 +201,7 @@ func (m *Manager) heartbeat(parent context.Context) {
 	b, _ := json.Marshal(pod)
 	envelope, _ := json.Marshal(podEnvelope{Pod: pod, Signature: m.mac("pod", string(b))})
 	// A fresh heartbeat owned by another boot must not be overwritten.
-	_, _ = m.redis.Eval(ctx, registrationScript, []string{prefix + "pod:" + pod.ID, prefix + "pods"}, m.boot, pod.At, string(envelope), pod.ID).Result()
+	_, _ = registrationScript.Run(ctx, m.redis, []string{prefix + "pod:" + pod.ID, prefix + "pods"}, m.boot, pod.At, string(envelope), pod.ID).Result()
 }
 func (m *Manager) Pods(ctx context.Context) ([]Pod, error) {
 	if m.redis == nil {
@@ -301,7 +301,7 @@ func (m *Manager) Stats(ctx context.Context) (map[string]string, error) {
 	return m.redis.HGetAll(ctx, prefix+"stats:"+time.Now().UTC().Format("2006-01-02")).Result()
 }
 
-const registrationScript = `
+var registrationScript = redis.NewScript(`
 local raw=redis.call('GET',KEYS[1])
 if raw then
  local ok,old=pcall(cjson.decode,raw)
@@ -311,4 +311,4 @@ redis.call('SET',KEYS[1],ARGV[3],'EX',86400)
 redis.call('ZADD',KEYS[2],ARGV[2],ARGV[4])
 redis.call('ZREMRANGEBYSCORE',KEYS[2],'-inf',tonumber(ARGV[2])-86400)
 return 1
-`
+`)

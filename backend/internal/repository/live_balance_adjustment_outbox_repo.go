@@ -553,6 +553,37 @@ func (r *liveBalanceAdjustmentOutboxRepository) DeleteDelivered(
 	return result.RowsAffected()
 }
 
+// liveBalanceOutboxStatsSQL splits pending and delivered predicates so PG uses
+// idx_live_balance_adjustment_outbox_pending (WHERE delivered_at IS NULL) and
+// idx_live_balance_adjustment_outbox_delivered (WHERE delivered_at IS NOT NULL,
+// index-only scan) instead of a full-table scan with FILTER clauses.
+const liveBalanceOutboxStatsSQL = `
+		SELECT
+			pending.pending_count,
+			(
+				SELECT COUNT(*)
+				FROM live_balance_adjustment_outbox
+				WHERE delivered_at IS NOT NULL
+			),
+			pending.oldest_created_at,
+			pending.max_attempts,
+			(
+				SELECT last_error
+				FROM live_balance_adjustment_outbox
+				WHERE delivered_at IS NULL AND last_error IS NOT NULL
+				ORDER BY available_at DESC, id DESC
+				LIMIT 1
+			)
+		FROM (
+			SELECT
+				COUNT(*) AS pending_count,
+				MIN(created_at) AS oldest_created_at,
+				COALESCE(MAX(attempts), 0) AS max_attempts
+			FROM live_balance_adjustment_outbox
+			WHERE delivered_at IS NULL
+		) AS pending
+`
+
 func (r *liveBalanceAdjustmentOutboxRepository) Stats(ctx context.Context) (service.LiveBalanceAdjustmentOutboxStats, error) {
 	var (
 		stats     service.LiveBalanceAdjustmentOutboxStats
@@ -562,21 +593,7 @@ func (r *liveBalanceAdjustmentOutboxRepository) Stats(ctx context.Context) (serv
 	if r == nil || r.db == nil {
 		return stats, errors.New("live balance adjustment outbox database is unavailable")
 	}
-	err := r.db.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*) FILTER (WHERE delivered_at IS NULL),
-			COUNT(*) FILTER (WHERE delivered_at IS NOT NULL),
-			MIN(created_at) FILTER (WHERE delivered_at IS NULL),
-			COALESCE(MAX(attempts) FILTER (WHERE delivered_at IS NULL), 0),
-			(
-				SELECT last_error
-				FROM live_balance_adjustment_outbox
-				WHERE delivered_at IS NULL AND last_error IS NOT NULL
-				ORDER BY available_at DESC, id DESC
-				LIMIT 1
-			)
-		FROM live_balance_adjustment_outbox
-	`).Scan(&stats.Pending, &stats.Delivered, &oldest, &stats.MaxAttempts, &lastError)
+	err := r.db.QueryRowContext(ctx, liveBalanceOutboxStatsSQL).Scan(&stats.Pending, &stats.Delivered, &oldest, &stats.MaxAttempts, &lastError)
 	if err != nil {
 		return stats, err
 	}

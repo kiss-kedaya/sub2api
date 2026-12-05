@@ -137,10 +137,7 @@ func (s *DashboardAggregationService) Start() {
 	}
 	go s.runStartupGroupUsageSync()
 
-	interval := time.Duration(s.cfg.IntervalSeconds) * time.Second
-	if interval <= 0 {
-		interval = time.Minute
-	}
+	interval := s.aggregationInterval()
 
 	if s.cfg.RecomputeDays > 0 {
 		go s.recomputeRecentDays()
@@ -257,6 +254,14 @@ func (s *DashboardAggregationService) recomputeRange(ctx context.Context, start,
 	return nil
 }
 
+func (s *DashboardAggregationService) aggregationInterval() time.Duration {
+	interval := time.Duration(s.cfg.IntervalSeconds) * time.Second
+	if interval <= 0 {
+		return time.Minute
+	}
+	return interval
+}
+
 func (s *DashboardAggregationService) runScheduledAggregation() {
 	if !atomic.CompareAndSwapInt32(&s.running, 0, 1) {
 		return
@@ -274,7 +279,6 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 		return
 	}
 	defer release()
-	defer s.runScheduledGroupUsageSync()
 
 	now := time.Now().UTC()
 	last, err := s.repo.GetAggregationWatermark(ctx)
@@ -283,8 +287,26 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 		last = time.Unix(0, 0).UTC()
 	}
 
-	lookback := time.Duration(s.cfg.LookbackSeconds) * time.Second
 	epoch := time.Unix(0, 0).UTC()
+	interval := s.aggregationInterval()
+	// Because the leader lock is released as soon as a pass finishes, staggered
+	// peer tickers would otherwise run every few seconds across N replicas.
+	// Skip redundant cycles when another replica updated the watermark recently.
+	if (s.lockCache != nil || s.db != nil) && interval >= 10*time.Second && err == nil && last.After(epoch) {
+		jitter := min(5*time.Second, interval/5)
+		cadenceMin := interval - jitter
+		if elapsed := now.Sub(last); elapsed >= -jitter && elapsed < cadenceMin {
+			slog.Debug("[DashboardAggregation] 水位刚更新，跳过本轮重复聚合",
+				"last_aggregated_at", last.Format(time.RFC3339),
+				"elapsed", elapsed.String(),
+				"cadence_min", cadenceMin.String(),
+			)
+			return
+		}
+	}
+	defer s.runScheduledGroupUsageSync()
+
+	lookback := time.Duration(s.cfg.LookbackSeconds) * time.Second
 	start := last.Add(-lookback)
 	if !last.After(epoch) {
 		retentionDays := s.cfg.Retention.UsageLogsDays

@@ -8,6 +8,49 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
+var _ service.OpsBillingStockReader = (*opsRepository)(nil)
+
+const (
+	// users 只有万级行，且该查询只用于告警评估，不在请求热路径上。
+	opsBillingNegativeBalanceUsersSQL = `
+SELECT COUNT(*)
+FROM users
+WHERE balance < 0 AND deleted_at IS NULL`
+
+	// 走 idx_billing_balance_settlements_authorization_recovery (expires_at, id)
+	// WHERE status IN (0,1)：过期但从未结算的预扣，说明预扣泄漏。
+	opsBillingStuckHoldsSQL = `
+SELECT COUNT(*)
+FROM billing_balance_settlements
+WHERE status IN (0, 1)
+  AND expires_at IS NOT NULL
+  AND expires_at < NOW()`
+)
+
+// GetBillingNegativeBalanceUsers 只查询负余额未删除用户数，避免存量指标误扫 usage_logs。
+func (r *opsRepository) GetBillingNegativeBalanceUsers(ctx context.Context) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, fmt.Errorf("nil ops repository")
+	}
+	var count int64
+	if err := r.db.QueryRowContext(ctx, opsBillingNegativeBalanceUsersSQL).Scan(&count); err != nil {
+		return 0, fmt.Errorf("billing anomaly negative balance users: %w", err)
+	}
+	return count, nil
+}
+
+// GetBillingStuckHolds 只查询过期未结算预扣笔数，命中部分索引且不碰 usage_logs。
+func (r *opsRepository) GetBillingStuckHolds(ctx context.Context) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, fmt.Errorf("nil ops repository")
+	}
+	var count int64
+	if err := r.db.QueryRowContext(ctx, opsBillingStuckHoldsSQL).Scan(&count); err != nil {
+		return 0, fmt.Errorf("billing anomaly stuck holds: %w", err)
+	}
+	return count, nil
+}
+
 // GetBillingAnomalySnapshot 采样一次计费异常指标。
 //
 // 只读：全部是 SELECT 聚合，不写任何表。
@@ -67,28 +110,17 @@ WHERE created_at >= $3 AND created_at < $2`
 		return nil, fmt.Errorf("billing anomaly usage window: %w", err)
 	}
 
-	// users 只有万级行，且该查询只用于告警评估，不在请求热路径上。
-	const negativeBalanceQuery = `
-SELECT COUNT(*)
-FROM users
-WHERE balance < 0 AND deleted_at IS NULL`
-
-	if err := r.db.QueryRowContext(ctx, negativeBalanceQuery).Scan(&snapshot.NegativeBalanceUsers); err != nil {
-		return nil, fmt.Errorf("billing anomaly negative balance users: %w", err)
+	negUsers, err := r.GetBillingNegativeBalanceUsers(ctx)
+	if err != nil {
+		return nil, err
 	}
+	snapshot.NegativeBalanceUsers = negUsers
 
-	// 走 idx_billing_balance_settlements_authorization_recovery (expires_at, id)
-	// WHERE status IN (0,1)：过期但从未结算的预扣，说明预扣泄漏。
-	const stuckHoldsQuery = `
-SELECT COUNT(*)
-FROM billing_balance_settlements
-WHERE status IN (0, 1)
-  AND expires_at IS NOT NULL
-  AND expires_at < NOW()`
-
-	if err := r.db.QueryRowContext(ctx, stuckHoldsQuery).Scan(&snapshot.StuckHolds); err != nil {
-		return nil, fmt.Errorf("billing anomaly stuck holds: %w", err)
+	stuckHolds, err := r.GetBillingStuckHolds(ctx)
+	if err != nil {
+		return nil, err
 	}
+	snapshot.StuckHolds = stuckHolds
 
 	return snapshot, nil
 }

@@ -742,3 +742,36 @@ func TestApplyMediaBillingJob_PreauthorizedRetryChecksFinalizationPendingStatus(
 		})
 	}
 }
+
+func TestGetMediaBillingJob_EmptyTaskIDReturnsNotFoundWithoutQuery(t *testing.T) {
+	repo, mock := newMediaBillingSQLMock(t)
+
+	for _, taskID := range []string{"", "   ", "\t\n"} {
+		job, err := repo.GetMediaBillingJob(context.Background(), 42, 7, taskID)
+		require.Nil(t, job)
+		require.ErrorIs(t, err, service.ErrMediaBillingJobNotFound)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGetMediaBillingJob_UsesUpstreamOwnerPartialUniqueIndexPredicate(t *testing.T) {
+	require.Equal(t, "grok_video", service.MediaBillingKindGrokVideo)
+	require.Equal(t, "image_usage", service.MediaBillingKindImage)
+
+	repo, mock := newMediaBillingSQLMock(t)
+	want := service.MediaBillingJob{
+		ID: "video-job-1", Kind: service.MediaBillingKindGrokVideo,
+		UserID: 42, APIKeyID: 7, AccountID: 9, GroupID: 11,
+		UpstreamTaskID: "task-123", Status: service.MediaBillingSubmitted, ReservedAmount: 1.5,
+	}
+
+	mock.ExpectQuery(`(?s)SELECT .*FROM media_billing_jobs\s+WHERE kind IN \('grok_video', 'image_usage'\)\s+AND user_id = \$1\s+AND api_key_id = \$2\s+AND upstream_task_id = \$3\s+AND BTRIM\(upstream_task_id\) <> ''`).
+		WithArgs(int64(42), int64(7), "task-123").
+		WillReturnRows(mediaBillingTestRow(want))
+
+	got, err := repo.GetMediaBillingJob(context.Background(), 42, 7, "  task-123  ")
+	require.NoError(t, err)
+	require.Equal(t, want.ID, got.ID)
+	require.Equal(t, want.UpstreamTaskID, got.UpstreamTaskID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

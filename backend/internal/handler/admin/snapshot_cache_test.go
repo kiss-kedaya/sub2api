@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -10,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9" //nolint:depguard // Exercise snapshotCache distributed Redis lock/unlock script against miniredis.
 	"github.com/stretchr/testify/require"
 )
 
@@ -223,4 +226,29 @@ func TestParseBoolQueryWithDefault(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestSnapshotCache_SharedLockUnlockUsesHoistedScript(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() {
+		ConfigureReportCacheRedis(nil)
+		_ = client.Close()
+	})
+	ConfigureReportCacheRedis(client)
+
+	c := newNamedSnapshotCache("test-lock", time.Minute)
+	lockKey, token, acquired := c.sharedLock(context.Background(), "report-key")
+	require.True(t, acquired)
+	require.NotEmpty(t, lockKey)
+	require.NotEmpty(t, token)
+	require.True(t, mr.Exists(lockKey))
+
+	// Wrong token must not release another owner's lock.
+	c.sharedUnlock(lockKey, "wrong-token")
+	require.True(t, mr.Exists(lockKey))
+
+	// Matching token releases the lock via snapshotCacheReleaseLockScript.
+	c.sharedUnlock(lockKey, token)
+	require.False(t, mr.Exists(lockKey))
 }

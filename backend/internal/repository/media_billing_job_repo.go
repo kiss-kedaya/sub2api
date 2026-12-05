@@ -382,15 +382,28 @@ func (r *usageBillingRepository) SubmitMediaBillingJob(ctx context.Context, id, 
 	return nil
 }
 
+// mediaBillingAllKindsSQL enumerates all CHECK-constrained kinds in
+// media_billing_jobs as SQL literals so GetMediaBillingJob leads with `kind`
+// and hits the existing partial unique index media_billing_jobs_upstream_owner_unique
+// on (kind, user_id, api_key_id, upstream_task_id) WHERE BTRIM(upstream_task_id) <> ”.
+const mediaBillingAllKindsSQL = `'` + service.MediaBillingKindGrokVideo + `', '` + service.MediaBillingKindImage + `'`
+
 func (r *usageBillingRepository) GetMediaBillingJob(ctx context.Context, userID, apiKeyID int64, upstreamTaskID string) (*service.MediaBillingJob, error) {
 	if err := r.validateMediaBillingRepository(); err != nil {
 		return nil, err
 	}
 	upstreamTaskID = strings.TrimSpace(upstreamTaskID)
+	if upstreamTaskID == "" {
+		return nil, service.ErrMediaBillingJobNotFound
+	}
 	job, err := scanMediaBillingJob(r.db.QueryRowContext(ctx, `
 		SELECT `+mediaBillingJobColumns+`
 		FROM media_billing_jobs
-		WHERE user_id = $1 AND api_key_id = $2 AND upstream_task_id = $3
+		WHERE kind IN (`+mediaBillingAllKindsSQL+`)
+			AND user_id = $1
+			AND api_key_id = $2
+			AND upstream_task_id = $3
+			AND BTRIM(upstream_task_id) <> ''
 	`, userID, apiKeyID, upstreamTaskID))
 	return translateMediaBillingJobRead(job, err)
 }

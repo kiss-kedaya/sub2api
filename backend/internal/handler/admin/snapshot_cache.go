@@ -35,6 +35,7 @@ const (
 // independent caches can each start expensive scans at the same time.
 var reportCacheLoadSlots = make(chan struct{}, reportCacheMaxLoads)
 var reportCacheRedis atomic.Pointer[redis.Client]
+var snapshotCacheReleaseLockScript = redis.NewScript(`if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`)
 
 // ConfigureReportCacheRedis installs the shared cache used by all API
 // replicas. A nil client disables the distributed layer and keeps the local
@@ -172,8 +173,7 @@ func (c *snapshotCache) sharedUnlock(lockKey, token string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 	defer cancel()
-	const releaseScript = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`
-	_, _ = client.Eval(ctx, releaseScript, []string{lockKey}, token).Result()
+	_, _ = snapshotCacheReleaseLockScript.Run(ctx, client, []string{lockKey}, token).Result()
 }
 
 func (c *snapshotCache) waitForShared(ctx context.Context, key, lockKey string) (snapshotCacheEntry, bool) {

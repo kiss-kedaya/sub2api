@@ -695,152 +695,105 @@ func (r *dashboardAggregationRepository) upsertHourlyAggregates(ctx context.Cont
 	return err
 }
 
-// upsertDimensionAggregates materializes the dimensions used by dashboard and
-// user usage reports in one bounded scan. The expressions intentionally mirror
-// the raw report queries so rollup reads remain semantically interchangeable.
-func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.Context, start, end time.Time) error {
-	tzName := timezone.Name()
-	requestedExpr := "COALESCE(NULLIF(TRIM(requested_model), ''), model)"
-	upstreamExpr := "COALESCE(NULLIF(TRIM(upstream_model), ''), model)"
-	base := fmt.Sprintf(`
-		WITH base AS (
+const (
+	dashboardDimensionRequestedModelExpr = `COALESCE(NULLIF(TRIM(requested_model), ''), model)`
+	dashboardDimensionUpstreamModelExpr  = `COALESCE(NULLIF(TRIM(upstream_model), ''), model)`
+	dashboardDimensionRollupMeasuresSQL  = `SUM(total_requests)::bigint AS total_requests, ` +
+		`SUM(input_tokens)::bigint AS input_tokens, ` +
+		`SUM(output_tokens)::bigint AS output_tokens, ` +
+		`SUM(cache_creation_tokens)::bigint AS cache_creation_tokens, ` +
+		`SUM(cache_read_tokens)::bigint AS cache_read_tokens, ` +
+		`SUM(total_cost) AS total_cost, ` +
+		`SUM(actual_cost) AS actual_cost, ` +
+		`SUM(account_cost) AS account_cost, ` +
+		`SUM(duration_count)::bigint AS duration_count, ` +
+		`SUM(total_duration_ms)::bigint AS total_duration_ms`
+)
+
+const dashboardDimensionUpsertSQL = `
+		WITH base AS MATERIALIZED (
 			SELECT
 				date_trunc('hour', created_at AT TIME ZONE $1) AT TIME ZONE $1 AS bucket_start,
 				user_id,
 				COALESCE(group_id, 0) AS group_id,
-				%s AS requested_model,
-				%s AS upstream_model,
+				` + dashboardDimensionRequestedModelExpr + ` AS requested_model,
+				` + dashboardDimensionUpstreamModelExpr + ` AS upstream_model,
 				COALESCE(NULLIF(TRIM(inbound_endpoint), ''), 'unknown') AS inbound_endpoint,
 				COALESCE(NULLIF(TRIM(upstream_endpoint), ''), 'unknown') AS upstream_endpoint,
-				input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-				total_cost, actual_cost,
-				COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) AS account_cost,
-				duration_ms
+				COUNT(*) AS total_requests,
+				COALESCE(SUM(input_tokens), 0) AS input_tokens,
+				COALESCE(SUM(output_tokens), 0) AS output_tokens,
+				COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
+				COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+				COALESCE(SUM(total_cost), 0) AS total_cost,
+				COALESCE(SUM(actual_cost), 0) AS actual_cost,
+				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS account_cost,
+				COUNT(duration_ms) AS duration_count,
+				COALESCE(SUM(duration_ms), 0) AS total_duration_ms
 			FROM usage_logs
 			WHERE created_at >= $2 AND created_at < $3
+			GROUP BY 1, 2, 3, 4, 5, 6, 7
 		), dims AS (
 			SELECT bucket_start, 'user'::text AS dimension_type, user_id::text AS dimension_key,
 				user_id, 0::bigint AS group_id, ''::text AS endpoint_type,
-				total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-				total_cost, actual_cost, account_cost, duration_count, total_duration_ms FROM (
-				SELECT bucket_start, user_id, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
-					SUM(cache_creation_tokens) AS cache_creation_tokens, SUM(cache_read_tokens) AS cache_read_tokens,
-					COUNT(*) AS total_requests, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-					SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id
-			) u
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id
 			UNION ALL
-			SELECT bucket_start, 'model', requested_model, 0, 0, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, requested_model, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, requested_model) m
+			SELECT bucket_start, 'model', requested_model, 0, 0, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, requested_model
 			UNION ALL
-			SELECT bucket_start, 'model_upstream', upstream_model, 0, 0, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, upstream_model, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, upstream_model) m
+			SELECT bucket_start, 'model_upstream', upstream_model, 0, 0, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, upstream_model
 			UNION ALL
-			SELECT bucket_start, 'model_mapping', requested_model || ' -> ' || upstream_model, 0, 0, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, requested_model, upstream_model, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, requested_model, upstream_model) m
+			SELECT bucket_start, 'model_mapping', requested_model || ' -> ' || upstream_model, 0, 0, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, requested_model, upstream_model
 			UNION ALL
-			SELECT bucket_start, 'user_model', requested_model, user_id, 0, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, requested_model, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, requested_model) m
+			SELECT bucket_start, 'user_model', requested_model, user_id, 0, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, requested_model
 			UNION ALL
-			SELECT bucket_start, 'user_model_upstream', upstream_model, user_id, 0, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, upstream_model, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, upstream_model) m
+			SELECT bucket_start, 'user_model_upstream', upstream_model, user_id, 0, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, upstream_model
 			UNION ALL
-			SELECT bucket_start, 'user_model_mapping', requested_model || ' -> ' || upstream_model, user_id, 0, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, requested_model, upstream_model, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, requested_model, upstream_model) m
+			SELECT bucket_start, 'user_model_mapping', requested_model || ' -> ' || upstream_model, user_id, 0, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, requested_model, upstream_model
 			UNION ALL
-			SELECT bucket_start, 'group', group_id::text, 0, group_id, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, group_id, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, group_id) g
+			SELECT bucket_start, 'group', group_id::text, 0, group_id, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, group_id
 			UNION ALL
-			SELECT bucket_start, 'user_group', group_id::text, user_id, group_id, '', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, group_id, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, group_id) g
+			SELECT bucket_start, 'user_group', group_id::text, user_id, group_id, '',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, group_id
 			UNION ALL
-			SELECT bucket_start, 'endpoint', inbound_endpoint, 0, 0, 'inbound', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, inbound_endpoint, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, inbound_endpoint) e
+			SELECT bucket_start, 'endpoint', inbound_endpoint, 0, 0, 'inbound',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, inbound_endpoint
 			UNION ALL
-			SELECT bucket_start, 'endpoint', upstream_endpoint, 0, 0, 'upstream', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, upstream_endpoint, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, upstream_endpoint) e
+			SELECT bucket_start, 'endpoint', upstream_endpoint, 0, 0, 'upstream',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, upstream_endpoint
 			UNION ALL
-			SELECT bucket_start, 'endpoint', inbound_endpoint || ' -> ' || upstream_endpoint, 0, 0, 'path', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, inbound_endpoint, upstream_endpoint, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, inbound_endpoint, upstream_endpoint) e
+			SELECT bucket_start, 'endpoint', inbound_endpoint || ' -> ' || upstream_endpoint, 0, 0, 'path',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, inbound_endpoint, upstream_endpoint
 			UNION ALL
-			SELECT bucket_start, 'user_endpoint', inbound_endpoint, user_id, 0, 'inbound', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, inbound_endpoint, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, inbound_endpoint) e
+			SELECT bucket_start, 'user_endpoint', inbound_endpoint, user_id, 0, 'inbound',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, inbound_endpoint
 			UNION ALL
-			SELECT bucket_start, 'user_endpoint', upstream_endpoint, user_id, 0, 'upstream', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, upstream_endpoint, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, upstream_endpoint) e
+			SELECT bucket_start, 'user_endpoint', upstream_endpoint, user_id, 0, 'upstream',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, upstream_endpoint
 			UNION ALL
-			SELECT bucket_start, 'user_endpoint', inbound_endpoint || ' -> ' || upstream_endpoint, user_id, 0, 'path', total_requests, input_tokens, output_tokens,
-				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, account_cost, duration_count, total_duration_ms
-			FROM (SELECT bucket_start, user_id, inbound_endpoint, upstream_endpoint, COUNT(*) AS total_requests, SUM(input_tokens) AS input_tokens,
-				SUM(output_tokens) AS output_tokens, SUM(cache_creation_tokens) AS cache_creation_tokens,
-				SUM(cache_read_tokens) AS cache_read_tokens, SUM(total_cost) AS total_cost, SUM(actual_cost) AS actual_cost,
-				SUM(account_cost) AS account_cost, COUNT(duration_ms) AS duration_count, COALESCE(SUM(duration_ms), 0) AS total_duration_ms
-				FROM base GROUP BY bucket_start, user_id, inbound_endpoint, upstream_endpoint) e
+			SELECT bucket_start, 'user_endpoint', inbound_endpoint || ' -> ' || upstream_endpoint, user_id, 0, 'path',
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, inbound_endpoint, upstream_endpoint
 		)
 		INSERT INTO usage_dashboard_hourly_dimensions (
 			bucket_start, dimension_type, dimension_key, user_id, group_id, endpoint_type,
@@ -864,8 +817,16 @@ func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.C
 			duration_count = EXCLUDED.duration_count,
 			total_duration_ms = EXCLUDED.total_duration_ms,
 			computed_at = EXCLUDED.computed_at
-	`, requestedExpr, upstreamExpr)
-	if _, err := r.sql.ExecContext(ctx, base, tzName, start, end); err != nil {
+`
+
+// upsertDimensionAggregates materializes the dimensions used by dashboard and
+// user usage reports in one bounded scan. Pre-grouping usage_logs by the 7
+// finest dimension keys inside a MATERIALIZED CTE shrinks the intermediate row
+// set by ~200x before the 15 rollup branches scan it, avoiding multi-GB temp
+// disk spills while preserving exact rollup semantics.
+func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.Context, start, end time.Time) error {
+	tzName := timezone.Name()
+	if _, err := r.sql.ExecContext(ctx, dashboardDimensionUpsertSQL, tzName, start, end); err != nil {
 		return err
 	}
 	_, err := r.sql.ExecContext(ctx, `
