@@ -10,6 +10,45 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// GetModelWhitelistAutoSyncSettings returns the global auto-sync switch and default interval.
+// GET /api/v1/admin/accounts/model-whitelist-auto-sync/settings
+func (h *AccountHandler) GetModelWhitelistAutoSyncSettings(c *gin.Context) {
+	if h.modelWhitelistAutoSync == nil {
+		response.ErrorFrom(c, service.ErrModelWhitelistAutoSyncUnavailable)
+		return
+	}
+	settings, err := h.modelWhitelistAutoSync.GetSettings(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, settings)
+}
+
+// UpdateModelWhitelistAutoSyncSettings persists the global auto-sync switch and default interval.
+// PUT /api/v1/admin/accounts/model-whitelist-auto-sync/settings
+func (h *AccountHandler) UpdateModelWhitelistAutoSyncSettings(c *gin.Context) {
+	if h.modelWhitelistAutoSync == nil {
+		response.ErrorFrom(c, service.ErrModelWhitelistAutoSyncUnavailable)
+		return
+	}
+	var req service.ModelWhitelistAutoSyncSettings
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if err := h.modelWhitelistAutoSync.UpdateSettings(c.Request.Context(), &req); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	settings, err := h.modelWhitelistAutoSync.GetSettings(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, settings)
+}
+
 // GetModelWhitelistAutoSync returns one account's auto-sync configuration and
 // the runner's last run/next run/error bookkeeping.
 //
@@ -54,6 +93,12 @@ func (h *AccountHandler) GetModelWhitelistAutoSync(c *gin.Context) {
 	if !supported {
 		reason = service.ModelWhitelistAutoSyncSkipNotAPIKey
 	}
+	var globalSettings *service.ModelWhitelistAutoSyncSettings
+	if h.modelWhitelistAutoSync != nil {
+		if settings, settingsErr := h.modelWhitelistAutoSync.GetSettings(c.Request.Context()); settingsErr == nil {
+			globalSettings = settings
+		}
+	}
 	response.Success(c, gin.H{
 		"account_id":       accountID,
 		"supported":        supported,
@@ -62,6 +107,7 @@ func (h *AccountHandler) GetModelWhitelistAutoSync(c *gin.Context) {
 		"has_config":       hasConfig,
 		"state":            state,
 		"runner_available": h.modelWhitelistAutoSync != nil,
+		"global_settings":  globalSettings,
 	})
 }
 

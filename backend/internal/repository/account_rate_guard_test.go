@@ -1,0 +1,88 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/stretchr/testify/require"
+)
+
+func TestApplyUpstreamRateGuardPauseShapesAtomicSQL(t *testing.T) {
+	exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+	repo := newAccountRepositoryWithSQL(nil, exec, nil)
+	changed, err := repo.ApplyUpstreamRateGuardPause(context.Background(), 12, map[string]any{
+		"reason":        "exceeded_selling_price",
+		"upstream_rate": 1.5,
+		"threshold":     1.0,
+	})
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, exec.execQueries, 1)
+	q := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, q, "SET schedulable = FALSE")
+	require.Contains(t, q, "'{upstream_rate_guard_pause}', $2::jsonb, true")
+	require.Contains(t, q, "INSERT INTO scheduler_outbox")
+	require.NotContains(t, q, "schedulable_manual_off", "automatic rate guard must never touch manual-off marker")
+}
+
+func TestClearUpstreamRateGuardPauseRespectsManualOffAndQualityGuards(t *testing.T) {
+	exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+	repo := newAccountRepositoryWithSQL(nil, exec, nil)
+	changed, err := repo.ClearUpstreamRateGuardPause(context.Background(), 12, true)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Len(t, exec.execQueries, 1)
+	q := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, q, "- 'upstream_rate_guard_pause'")
+	require.Contains(t, q, "AND NOT "+accounttimer.ManualOffSQL)
+	require.Contains(t, q, "chanshui_quality_pauses")
+	require.Contains(t, q, "local_reasoning_quality_pauses")
+	require.Contains(t, q, "oauth_admission_pause")
+	require.Contains(t, q, "AND "+accounttimer.RateGuardPauseSQL)
+}
+
+func TestAutomaticReenablePathsRespectRateGuardPause(t *testing.T) {
+	t.Run("ClearError keeps rate-guard pause off", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		require.NoError(t, repo.ClearError(context.Background(), 2))
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.Contains(t, q, "WHEN "+accounttimer.RateGuardPauseSQL+" THEN FALSE")
+	})
+
+	t.Run("BulkUpdate automatic schedulable=true keeps rate-guard pause off", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		require.NoError(t, repo.SetSchedulable(context.Background(), 2, true))
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.Contains(t, q, "OR "+accounttimer.RateGuardPauseSQL+" OR "+accounttimer.ManualOffSQL)
+	})
+
+	t.Run("ApplyChanshuiQualityState resume keeps rate-guard pause off", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		_, err := repo.ApplyChanshuiQualityState(context.Background(), 2, 3, time.Now().UTC(), false)
+		require.NoError(t, err)
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.Contains(t, q, "AND NOT "+accounttimer.RateGuardPauseSQL)
+	})
+
+	t.Run("Generic extra patch cannot forge rate-guard pause marker", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		_, err := repo.BulkUpdate(context.Background(), []int64{2}, service.AccountBulkUpdate{Extra: map[string]any{
+			accounttimer.RateGuardPauseExtraKey: map[string]any{"reason": "forged"},
+			"note":                              "kept",
+		}})
+		require.NoError(t, err)
+		rawPatch, ok := exec.execArgs[0][0].([]byte)
+		require.True(t, ok)
+		var patch map[string]any
+		require.NoError(t, json.Unmarshal(rawPatch, &patch))
+		require.Equal(t, map[string]any{"note": "kept"}, patch)
+	})
+}

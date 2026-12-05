@@ -349,12 +349,6 @@
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
               <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
-              <div class="mt-2">
-                <div class="flex items-center">
-                  <UCheckbox v-model="modelAutoSyncEnabled" :label="t('admin.accounts.modelAutoSync.label')" />
-                  <HelpTooltip trigger="auto" :aria-label="t('admin.accounts.modelAutoSync.label')" width-class="w-72">{{ t('admin.accounts.modelAutoSync.hint') }}</HelpTooltip>
-                </div>
-              </div>
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -552,12 +546,17 @@
               <!-- Whitelist Mode -->
               <div v-if="modelRestrictionMode === 'whitelist'">
                 <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
-              <div class="mt-2">
-                <div class="flex items-center">
-                  <UCheckbox v-model="modelAutoSyncEnabled" :label="t('admin.accounts.modelAutoSync.label')" />
-                  <HelpTooltip trigger="auto" :aria-label="t('admin.accounts.modelAutoSync.label')" width-class="w-72">{{ t('admin.accounts.modelAutoSync.hint') }}</HelpTooltip>
-                </div>
-              </div>
+              <ModelWhitelistAutoSyncPanel
+                v-if="account?.type === 'apikey'"
+                v-model:enabled="modelAutoSyncEnabled"
+                v-model:interval-hours="modelAutoSyncIntervalHours"
+                :account-id="account?.id"
+                :account-type="account?.type"
+                :state="modelAutoSyncState"
+                :has-custom-mapping="modelMappings.length > 0"
+                :persisted-enabled="persistedModelAutoSyncEnabled"
+                @synced="handleModelAutoSyncCompleted"
+              />
                 <p class="text-xs text-muted">
                   {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                   <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -752,12 +751,6 @@
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
               <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
-              <div class="mt-2">
-                <div class="flex items-center">
-                  <UCheckbox v-model="modelAutoSyncEnabled" :label="t('admin.accounts.modelAutoSync.label')" />
-                  <HelpTooltip trigger="auto" :aria-label="t('admin.accounts.modelAutoSync.label')" width-class="w-72">{{ t('admin.accounts.modelAutoSync.hint') }}</HelpTooltip>
-                </div>
-              </div>
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -1952,7 +1945,7 @@
               </div>
           </SettingGroup>
 
-          <SettingGroup v-if="[(account?.type === 'apikey'), (account?.ollama_cloud_usage?.eligible), (account?.platform === 'openai' && !isSparkShadow && !hideAccountLongContextBilling && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')), (account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadow)].some(Boolean)" :title="t('admin.accounts.formSections.billing')">
+          <SettingGroup :title="t('admin.accounts.formSections.billing')">
             <div>
               <div v-if="account?.type === 'apikey'">
                 <SettingRow
@@ -1970,6 +1963,12 @@
                   </template>
                 </SettingRow>
               </div>
+
+              <UpstreamRateGuardCard
+                v-model:config="upstreamRateGuardConfig"
+                :pause="upstreamRateGuardPause"
+                :selling-rate-preview="upstreamRateGuardSellingPreview"
+              />
 
               <OllamaCloudUsageSettings
                 v-if="account?.ollama_cloud_usage?.eligible"
@@ -2448,7 +2447,11 @@ import type {
   OpenAIEndpointCapability,
   OllamaCloudUsageState,
   GrokMediaEligibilityMode,
-  GrokMediaEligibilityState
+  GrokMediaEligibilityState,
+  ModelWhitelistAutoSyncRunResult,
+  ModelWhitelistAutoSyncState,
+  UpstreamRateGuardConfig,
+  UpstreamRateGuardPause
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ApiKeyFieldActions from '@/components/account/ApiKeyFieldActions.vue'
@@ -2473,6 +2476,8 @@ import Toggle from '@/components/common/Toggle.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
+import ModelWhitelistAutoSyncPanel from '@/components/account/ModelWhitelistAutoSyncPanel.vue'
+import UpstreamRateGuardCard from '@/components/account/UpstreamRateGuardCard.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
@@ -2895,6 +2900,45 @@ const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
 const modelAutoSyncEnabled = ref(true)
+const modelAutoSyncIntervalHours = ref(1)
+const persistedModelAutoSyncEnabled = ref(true)
+const modelAutoSyncState = computed<ModelWhitelistAutoSyncState | null>(() => {
+  const raw = (props.account?.extra as Record<string, unknown> | undefined)?.model_whitelist_auto_sync_state
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ModelWhitelistAutoSyncState) : null
+})
+const handleModelAutoSyncCompleted = (result: ModelWhitelistAutoSyncRunResult) => {
+  if (result.applied && Array.isArray(result.models) && result.models.length > 0) {
+    allowedModels.value = [...result.models]
+    modelRestrictionMode.value = 'whitelist'
+  }
+}
+
+const defaultUpstreamRateGuardConfig = (): UpstreamRateGuardConfig => ({
+  enabled: false,
+  mode: 'selling_price',
+  max_rate_multiplier: null,
+  auto_resume: true
+})
+const upstreamRateGuardConfig = ref<UpstreamRateGuardConfig>(defaultUpstreamRateGuardConfig())
+const initialHadUpstreamRateGuard = ref(false)
+const upstreamRateGuardPause = computed<UpstreamRateGuardPause | null>(() => {
+  if (props.account?.schedulable !== false) return null
+  const raw = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_rate_guard_pause
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamRateGuardPause) : null
+})
+const upstreamRateGuardSellingPreview = computed<{ minRate: number; groupName: string } | null>(() => {
+  const selectedIds = new Set(form.group_ids)
+  let best: { minRate: number; groupName: string } | null = null
+  for (const group of selectableGroups.value) {
+    if (!selectedIds.has(group.id) || group.status !== 'active') continue
+    const rate = typeof group.rate_multiplier === 'number' && Number.isFinite(group.rate_multiplier) ? group.rate_multiplier : null
+    if (rate === null || rate < 0) continue
+    if (!best || rate < best.minRate) {
+      best = { minRate: rate, groupName: group.name }
+    }
+  }
+  return best
+})
 const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 const MAX_POOL_MODE_RETRY_COUNT = 10
 const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
@@ -3643,6 +3687,19 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	upstreamBillingAutoProbeEnabled.value = extra?.upstream_billing_probe_enabled === true
   upstreamBillingRateSyncEnabled.value =
     upstreamBillingAutoProbeEnabled.value && extra?.upstream_billing_rate_sync_enabled === true
+  const rawRateGuard = extra?.upstream_rate_guard as Record<string, unknown> | undefined
+  initialHadUpstreamRateGuard.value = Boolean(rawRateGuard && typeof rawRateGuard === 'object')
+  if (rawRateGuard && typeof rawRateGuard === 'object') {
+    const mode = rawRateGuard.mode
+    upstreamRateGuardConfig.value = {
+      enabled: rawRateGuard.enabled === true,
+      mode: mode === 'custom' || mode === 'both' || mode === 'selling_price' ? mode : 'selling_price',
+      max_rate_multiplier: typeof rawRateGuard.max_rate_multiplier === 'number' ? rawRateGuard.max_rate_multiplier : null,
+      auto_resume: rawRateGuard.auto_resume !== false
+    }
+  } else {
+    upstreamRateGuardConfig.value = defaultUpstreamRateGuardConfig()
+  }
 
   // Load OpenAI passthrough toggle (OpenAI OAuth/SetupToken/API Key)
   openaiPassthroughEnabled.value = false
@@ -3925,6 +3982,11 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
     const autoSyncConfig = (newAccount.extra as Record<string, unknown> | undefined)?.['model_whitelist_auto_sync'] as Record<string, unknown> | undefined
     modelAutoSyncEnabled.value = autoSyncConfig ? autoSyncConfig.enabled !== false : true
+    persistedModelAutoSyncEnabled.value = modelAutoSyncEnabled.value
+    const savedInterval = typeof autoSyncConfig?.interval_hours === 'number' && Number.isFinite(autoSyncConfig.interval_hours)
+      ? Math.max(1, Math.min(720, Math.trunc(autoSyncConfig.interval_hours)))
+      : 1
+    modelAutoSyncIntervalHours.value = savedInterval
 
     // Load pool mode
     poolModeEnabled.value = credentials.pool_mode === true
@@ -5325,15 +5387,37 @@ const handleSubmit = async () => {
       updatePayload.extra = newExtra
     }
 
-    {
+    if (props.account.type === 'apikey') {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       updatePayload.extra = {
         ...currentExtra,
         model_whitelist_auto_sync: {
           enabled: modelAutoSyncEnabled.value,
-          interval_hours: 1,
+          interval_hours: Math.max(1, Math.min(720, Math.trunc(modelAutoSyncIntervalHours.value || 1))),
           mode: 'whitelist',
         },
+      }
+    }
+
+    if (upstreamRateGuardConfig.value.enabled || initialHadUpstreamRateGuard.value) {
+      const guard = upstreamRateGuardConfig.value
+      const needsCustom = guard.mode === 'custom' || guard.mode === 'both'
+      if (guard.enabled && needsCustom && (guard.max_rate_multiplier == null || !Number.isFinite(guard.max_rate_multiplier) || guard.max_rate_multiplier < 0)) {
+        appStore.showError(t('admin.accounts.upstreamRateGuard.maxRateRequired'))
+        return
+      }
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const payloadGuard: Record<string, unknown> = {
+        enabled: guard.enabled,
+        mode: guard.mode,
+        auto_resume: guard.auto_resume !== false,
+      }
+      if (guard.max_rate_multiplier != null && Number.isFinite(guard.max_rate_multiplier) && guard.max_rate_multiplier >= 0) {
+        payloadGuard.max_rate_multiplier = guard.max_rate_multiplier
+      }
+      updatePayload.extra = {
+        ...currentExtra,
+        upstream_rate_guard: payloadGuard,
       }
     }
 

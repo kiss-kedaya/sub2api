@@ -604,6 +604,16 @@ export default {
         saved: 'Upstream rate auto detection settings saved',
         saveFailed: 'Failed to save upstream rate auto detection settings'
       },
+      modelWhitelistAutoSync: {
+        title: 'Upstream Model Auto-Sync',
+        description: 'Periodically fetch upstream /models catalogs for API-key accounts and update model whitelists. Custom mappings and upstream outages are safely skipped.',
+        enabled: 'Enable global auto-sync',
+        enabledHint: 'Disabling stops all scheduled background sync cycles; manual per-account Sync now remains available.',
+        defaultIntervalHours: 'Default sync interval (hours)',
+        defaultIntervalHint: 'Range: 1–720 hours. Applies to accounts without an explicit interval; per-account intervals take precedence.',
+        saved: 'Upstream model auto-sync settings saved',
+        saveFailed: 'Failed to save upstream model auto-sync settings'
+      },
       ollamaCloudUsage: {
         title: 'Ollama Cloud Usage Refresh',
         description: 'Refresh official Ollama settings-page usage driven by model requests for individually opted-in accounts. Disabled by default. Idle accounts are not polled.',

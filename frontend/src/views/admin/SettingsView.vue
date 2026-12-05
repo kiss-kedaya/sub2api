@@ -3472,6 +3472,59 @@
             </SettingPanel>
           </SettingsSection>
 
+          <!-- Model Whitelist Auto-Sync Settings (#872) -->
+          <SettingsSection
+            data-testid="model-whitelist-auto-sync-settings"
+            :title="t('admin.settings.modelWhitelistAutoSync.title')"
+            :description="t('admin.settings.modelWhitelistAutoSync.description')"
+            :loading="modelWhitelistAutoSyncLoading"
+          >
+            <template #actions>
+              <UButton
+                :disabled="modelWhitelistAutoSyncSaving"
+                data-testid="model-whitelist-auto-sync-save"
+                @click="saveModelWhitelistAutoSyncSettings"
+              >
+                {{ modelWhitelistAutoSyncSaving ? t("common.saving") : t("common.save") }}
+              </UButton>
+            </template>
+            <SettingPanel hide-summary>
+              <SettingGroup flush>
+                <SettingRow
+                  :label="t('admin.settings.modelWhitelistAutoSync.enabled')"
+                  :hint="t('admin.settings.modelWhitelistAutoSync.enabledHint')"
+                  :on="modelWhitelistAutoSyncForm.enabled">
+                  <template #control>
+                    <Toggle
+                      v-model="modelWhitelistAutoSyncForm.enabled"
+                      :aria-label="t('admin.settings.modelWhitelistAutoSync.enabled')"
+                      data-testid="model-whitelist-auto-sync-enabled"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="modelWhitelistAutoSyncForm.enabled"
+                  :label="t('admin.settings.modelWhitelistAutoSync.defaultIntervalHours')"
+                  :hint="t('admin.settings.modelWhitelistAutoSync.defaultIntervalHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      id="model-whitelist-auto-sync-interval"
+                      v-model.number="modelWhitelistAutoSyncForm.default_interval_hours"
+                      type="number"
+                      min="1"
+                      max="720"
+                      data-testid="model-whitelist-auto-sync-interval"
+                      @keydown.enter.prevent="saveModelWhitelistAutoSyncSettings"
+                      class="w-32"
+                    />
+                  </template>
+                </SettingRow>
+              </SettingGroup>
+            </SettingPanel>
+          </SettingsSection>
+
           <!-- Ollama Cloud Usage Settings -->
           <SettingsSection
             data-testid="ollama-cloud-usage-global-settings"
@@ -7519,6 +7572,14 @@ const upstreamBillingProbeForm = reactive({
   interval_minutes: 30,
 });
 
+// Model whitelist auto-sync global settings (#872)
+const modelWhitelistAutoSyncLoading = ref(true);
+const modelWhitelistAutoSyncSaving = ref(false);
+const modelWhitelistAutoSyncForm = reactive({
+  enabled: true,
+  default_interval_hours: 1,
+});
+
 const ollamaCloudUsageLoading = ref(true);
 const ollamaCloudUsageSaving = ref(false);
 const ollamaCloudUsageForm = reactive({
@@ -10592,6 +10653,42 @@ async function saveUpstreamBillingProbeSettings() {
   }
 }
 
+async function loadModelWhitelistAutoSyncSettings() {
+  modelWhitelistAutoSyncLoading.value = true;
+  try {
+    if (typeof adminAPI.accounts.getModelWhitelistAutoSyncSettings === "function") {
+      Object.assign(
+        modelWhitelistAutoSyncForm,
+        await adminAPI.accounts.getModelWhitelistAutoSyncSettings(),
+      );
+    }
+  } catch (_error: unknown) {
+    // Keep defaults when this optional setting cannot be loaded.
+  } finally {
+    modelWhitelistAutoSyncLoading.value = false;
+  }
+}
+
+async function saveModelWhitelistAutoSyncSettings() {
+  modelWhitelistAutoSyncSaving.value = true;
+  try {
+    const updated = await adminAPI.accounts.updateModelWhitelistAutoSyncSettings({
+      ...modelWhitelistAutoSyncForm,
+    });
+    Object.assign(modelWhitelistAutoSyncForm, updated);
+    appStore.showSuccess(t("admin.settings.modelWhitelistAutoSync.saved"));
+  } catch (error: unknown) {
+    appStore.showError(
+      extractApiErrorMessage(
+        error,
+        t("admin.settings.modelWhitelistAutoSync.saveFailed"),
+      ),
+    );
+  } finally {
+    modelWhitelistAutoSyncSaving.value = false;
+  }
+}
+
 async function loadOllamaCloudUsageSettings() {
   ollamaCloudUsageLoading.value = true;
   try {
@@ -11484,6 +11581,7 @@ onMounted(() => {
   loadSubscriptionGroups();
   loadAdminApiKey();
   loadUpstreamBillingProbeSettings();
+  loadModelWhitelistAutoSyncSettings();
   loadOllamaCloudUsageSettings();
   loadOverloadCooldownSettings();
   loadRateLimit429CooldownSettings();

@@ -30,7 +30,16 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       update: updateAccountMock,
       checkMixedChannelRisk: checkMixedChannelRiskMock,
-      revealAPIKey: revealAPIKeyMock
+      revealAPIKey: revealAPIKeyMock,
+      getModelWhitelistAutoSync: vi.fn().mockResolvedValue({
+        account_id: 1,
+        supported: true,
+        config: { enabled: false, interval_hours: 1, mode: 'whitelist' },
+        has_config: false,
+        runner_available: true,
+        global_settings: { enabled: true, default_interval_hours: 1 }
+      }),
+      runModelWhitelistAutoSync: vi.fn()
     },
     settings: {
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
@@ -2091,6 +2100,72 @@ describe('EditAccountModal section nav', () => {
     expect(wrapper.find('[data-testid="edit-api-key-visibility"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="edit-api-key-copy"]').exists()).toBe(false)
     expect(revealAPIKeyMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('preserves configured model_whitelist_auto_sync interval_hours on apikey save and omits it for oauth accounts', async () => {
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const apiKeyAcc = buildAccount()
+    apiKeyAcc.extra = {
+      model_whitelist_auto_sync: {
+        enabled: true,
+        interval_hours: 12,
+        mode: 'whitelist'
+      }
+    }
+    const apiWrapper = mountModal(apiKeyAcc)
+    await flushPromises()
+    await apiWrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.model_whitelist_auto_sync).toEqual({
+      enabled: true,
+      interval_hours: 12,
+      mode: 'whitelist'
+    })
+    apiWrapper.unmount()
+
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    const oauthAcc = buildAccount()
+    oauthAcc.type = 'oauth'
+    oauthAcc.credentials = { access_token: 'hidden' }
+    oauthAcc.extra = {}
+    const oauthWrapper = mountModal(oauthAcc)
+    await flushPromises()
+    await oauthWrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.model_whitelist_auto_sync).toBeUndefined()
+    oauthWrapper.unmount()
+  })
+
+  it('submits upstream_rate_guard config when enabled with custom threshold', async () => {
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const account = buildAccount()
+    account.extra = {
+      upstream_rate_guard: {
+        enabled: true,
+        mode: 'custom',
+        max_rate_multiplier: 1.35,
+        auto_resume: false
+      }
+    }
+    const wrapper = mountModal(account)
+    await flushPromises()
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.upstream_rate_guard).toEqual({
+      enabled: true,
+      mode: 'custom',
+      max_rate_multiplier: 1.35,
+      auto_resume: false
+    })
     wrapper.unmount()
   })
 

@@ -597,6 +597,16 @@ export default {
         saved: '上游倍率自动探测设置已保存',
         saveFailed: '保存上游倍率自动探测设置失败'
       },
+      modelWhitelistAutoSync: {
+        title: '上游模型自动同步',
+        description: '按周期自动拉取 API Key 账号的上游 /models 目录并更新模型白名单；存在自定义映射或上游失败时自动跳过并保留现有白名单。',
+        enabled: '启用全局自动同步',
+        enabledHint: '关闭后停止所有后台定时同步任务；单账号手动「立即同步」不受影响。',
+        defaultIntervalHours: '默认同步周期（小时）',
+        defaultIntervalHint: '范围 1–720 小时。对未单独指定周期的账号生效；单账号配置的周期优先生效。',
+        saved: '上游模型自动同步设置已保存',
+        saveFailed: '保存上游模型自动同步设置失败'
+      },
       ollamaCloudUsage: {
         title: 'Ollama Cloud 用量刷新',
         description: '在模型请求驱动下刷新账号在 Ollama 官方设置页展示的用量；默认关闭。无新请求时不会自动抓取。',

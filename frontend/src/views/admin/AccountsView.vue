@@ -230,6 +230,19 @@
               >
                 {{ t('admin.accounts.schedulableManualOff') }}
               </UBadge>
+              <UBadge
+                v-if="getRateGuardPause(row)"
+                color="error"
+                variant="subtle"
+                size="sm"
+                icon="i-lucide-shield-alert"
+                class="cursor-help"
+                data-testid="schedulable-rate-guard-pause"
+                :title="formatRateGuardPauseHint(getRateGuardPause(row)!)"
+                :aria-label="formatRateGuardPauseHint(getRateGuardPause(row)!)"
+              >
+                {{ t('admin.accounts.schedulableRateGuardPause') }}
+              </UBadge>
               <SchedulableTimerControl
                 v-if="authStore.isAdmin && !authStore.isAdminObserver"
                 :account-id="row.id"
@@ -2272,8 +2285,12 @@ const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => 
   // operator-owned pause marker so the "manual" badge updates immediately.
   const withManualOffMarker = (account: Account): Account => {
     const extra: Record<string, unknown> = { ...((account.extra as Record<string, unknown> | undefined) ?? {}) }
-    if (schedulable) delete extra.schedulable_manual_off
-    else extra.schedulable_manual_off = { source: 'manual', at: new Date().toISOString() }
+    if (schedulable) {
+      delete extra.schedulable_manual_off
+      delete extra.upstream_rate_guard_pause
+    } else {
+      extra.schedulable_manual_off = { source: 'manual', at: new Date().toISOString() }
+    }
     return { ...account, schedulable, extra } as Account
   }
   accounts.value = accounts.value.map((account) => (idSet.has(account.id) ? withManualOffMarker(account) : account))
@@ -2823,6 +2840,37 @@ const isManualSchedulingOff = (account: Account) => {
   const marker = (account.extra as Record<string, unknown> | undefined)?.schedulable_manual_off
   return typeof marker === 'object' && marker !== null && !Array.isArray(marker)
 }
+const getRateGuardPause = (account: Account) => {
+  if (account.schedulable) return null
+  const pause = (account.extra as Record<string, unknown> | undefined)?.upstream_rate_guard_pause
+  if (typeof pause !== 'object' || pause === null || Array.isArray(pause)) return null
+  return pause as {
+    reason?: string
+    upstream_rate?: number
+    threshold?: number
+    group_id?: number | null
+    group_name?: string
+    at?: string
+  }
+}
+const formatRateGuardPauseHint = (pause: {
+  reason?: string
+  upstream_rate?: number
+  threshold?: number
+  group_id?: number | null
+  group_name?: string
+}) => {
+  const rate = formatMultiplier(pause.upstream_rate ?? 0)
+  const threshold = formatMultiplier(pause.threshold ?? 0)
+  if (pause.reason === 'exceeded_selling_price') {
+    return t('admin.accounts.schedulableRateGuardPauseHintSelling', {
+      rate,
+      threshold,
+      group: pause.group_name || `#${pause.group_id ?? ''}`
+    })
+  }
+  return t('admin.accounts.schedulableRateGuardPauseHintCustom', { rate, threshold })
+}
 const confirmDelete = async () => {
   if (!deletingAcc.value) return
   const deletingID = deletingAcc.value.id
@@ -2856,6 +2904,7 @@ const handleToggleSchedulable = async (a: Account) => {
       // so newer unrelated extra fields (e.g. upstream_billing_probe) that
       // landed while setSchedulable was in flight are never clobbered.
       const serverManualOff = (updated.extra as Record<string, unknown>).schedulable_manual_off
+      const serverRateGuardPause = (updated.extra as Record<string, unknown>).upstream_rate_guard_pause
       accounts.value = accounts.value.map((account) => {
         if (account.id !== a.id) return account
         const mergedExtra: Record<string, unknown> = { ...((account.extra as Record<string, unknown> | undefined) ?? {}) }
@@ -2863,6 +2912,11 @@ const handleToggleSchedulable = async (a: Account) => {
           mergedExtra.schedulable_manual_off = serverManualOff
         } else {
           delete mergedExtra.schedulable_manual_off
+        }
+        if (serverRateGuardPause && typeof serverRateGuardPause === 'object' && !Array.isArray(serverRateGuardPause)) {
+          mergedExtra.upstream_rate_guard_pause = serverRateGuardPause
+        } else {
+          delete mergedExtra.upstream_rate_guard_pause
         }
         return { ...account, extra: mergedExtra }
       })
