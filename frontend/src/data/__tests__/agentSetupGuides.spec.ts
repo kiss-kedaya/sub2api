@@ -370,6 +370,48 @@ describe('agentSetupGuides data', () => {
       expect(gemini.verifyCommands.powershell).toContain(`${origin}/v1beta/models`)
       expect(gemini.verifyCommands.powershell).toContain('.models.name')
       expect(gemini.verifyCommands.cmd).toContain('curl.exe')
+
+      // Project .env precedence caveat documented for both Unix and PowerShell
+      const unixNotes = gemini.manualSteps.flatMap((s) => s.snippets?.unix ?? []).map((s) => s.note ?? '').join('\n')
+      const psNotes = psSnippets.map((s) => s.note ?? '').join('\n')
+      expect(unixNotes).toContain('.gemini/.env')
+      expect(psNotes).toContain('.gemini\\.env')
+    })
+
+    it('excludes -image-preview models, preserves per-model platforms in composite groups, and keeps platform-bound agents isolated', () => {
+      const compositeAndImageGroups = [
+        {
+          platform: 'composite',
+          models: [
+            { name: 'gemini-3-pro-image-preview', platform: 'gemini' },
+            { name: 'gemini-4-neon', platform: 'gemini' },
+            { name: 'claude-sonnet-5-5', platform: 'anthropic' },
+            { name: 'gpt-6.2-sol', platform: 'openai' },
+          ],
+        },
+      ]
+
+      expect(extractPlazaModelsForAgent(compositeAndImageGroups, { id: 'gemini-cli', platform: 'gemini' })).toEqual([
+        'gemini-4-neon',
+      ])
+      expect(extractPlazaModelsForMobileProtocol(compositeAndImageGroups, 'gemini')).toEqual(['gemini-4-neon'])
+      expect(extractPlazaModelsForMobileProtocol(compositeAndImageGroups, 'claude')).toEqual(['claude-sonnet-5-5'])
+      expect(resolveSiteDefaultModelsFromPlaza(compositeAndImageGroups)).toMatchObject({
+        gemini: 'gemini-4-neon',
+        claude: 'claude-sonnet-5-5',
+        codex: 'gpt-6.2-sol',
+      })
+
+      // Platform-bound agent must NOT fall back to Anthropic models when Gemini is absent from Plaza
+      const anthropicOnly = [
+        {
+          platform: 'anthropic',
+          models: [{ name: 'claude-opus-5-5' }, { name: 'claude-sonnet-5-5' }],
+        },
+      ]
+      expect(extractPlazaModelsForAgent(anthropicOnly, { id: 'gemini-cli', platform: 'gemini' })).toEqual([])
+      // Multi-protocol agent without a fixed platform still collects across available platforms
+      expect(extractPlazaModelsForAgent(anthropicOnly, { id: 'opencode', platform: undefined })).toContain('claude-opus-5-5')
     })
   })
 })

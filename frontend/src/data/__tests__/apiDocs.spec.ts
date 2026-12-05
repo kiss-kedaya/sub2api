@@ -466,6 +466,15 @@ describe('public API documentation', () => {
     expect(cliText).toContain('gemini-api-key')
     expect(cliText).toContain('gemini -m')
     expect(geminiCli.sections[0].links?.some((l) => l.page === 'agent-setup' && l.agent === 'gemini-cli')).toBe(true)
+    const verifyCurl = geminiCli.sections.find((s) => s.id === 'gemini-cli-verify')?.examples?.curl ?? ''
+    expect(verifyCurl).toContain('$GEMINI_API_KEY')
+    expect(verifyCurl).not.toContain('$API_KEY')
+
+    const codexPage = resolveDocsPage(pages, 'codex')
+    const codexSettingsSection = codexPage.sections.find((s) => s.id === 'codex-settings')
+    const codexSettingsParagraphs = (codexSettingsSection?.paragraphs ?? []).join(' ')
+    expect(codexSettingsParagraphs).toContain('env_key = "OPENAI_API_KEY"')
+    expect(codexSettingsParagraphs).toContain('0.149')
 
     const authPage = resolveDocsPage(pages, 'authentication')
     expect(authPage.sections.some((s) => s.id === 'gemini-auth')).toBe(true)

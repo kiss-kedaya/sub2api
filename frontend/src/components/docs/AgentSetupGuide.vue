@@ -241,7 +241,7 @@
                 data-lpignore="true"
                 data-1p-ignore="true"
                 data-form-type="other"
-                :placeholder="activeMobileProtocol.defaultModel"
+                :placeholder="effectiveMobileModel"
                 class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
               />
               <div class="flex flex-wrap items-center gap-1.5">
@@ -2437,6 +2437,7 @@ function onMagpieDeeplinkClick(appUrl: string, webUrl: string) {
 const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
+const autoFilledMobileModel = ref('')
 const plazaGroups = ref<ModelPlazaGroup[]>([])
 let plazaAbort: AbortController | null = null
 let isUnmounted = false
@@ -2636,21 +2637,35 @@ const mobileVerifyEndpointUrl = computed(() =>
     : `${catalog.value.v1BaseUrl}/models`,
 )
 
-const effectiveMobileModel = computed(
-  () => customModel.value.trim() || activeMobileProtocol.value?.defaultModel || 'claude-sonnet-4-6',
-)
+function resolveMobileLiveModelsPool(
+  models: readonly string[],
+  proto: { id: MobileProtocolId; defaultModel: string } | null,
+): string[] {
+  if (!models.length || !proto) return []
+  const matcher = proto.id === 'claude' ? /^claude/i : proto.id === 'gemini' ? /^gemini/i : null
+  const pool = matcher ? models.filter((id) => matcher.test(id)) : models
+  const source = pool.length > 0 ? pool : models
+  const preferred = source.includes(proto.defaultModel) ? proto.defaultModel : source[0]
+  if (!preferred) return []
+  const rest = source.filter((id) => id !== preferred)
+  return [preferred, ...rest]
+}
+
+const effectiveMobileModel = computed(() => {
+  const manual = customModel.value.trim()
+  if (manual) return manual
+  if (liveModels.value.length > 0) {
+    const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
+    if (verified) return verified
+  }
+  return activeMobileProtocol.value?.defaultModel || 'claude-sonnet-5-5'
+})
 
 const displayedMobileModelPresets = computed(() => {
   const proto = activeMobileProtocol.value
   if (!proto) return []
   if (liveModels.value.length > 0) {
-    const matcher =
-      proto.id === 'claude' ? /^claude/i : proto.id === 'gemini' ? /^gemini/i : null
-    const pool = matcher ? liveModels.value.filter((id) => matcher.test(id)) : liveModels.value
-    const source = pool.length > 0 ? pool : liveModels.value
-    const preferred = source.includes(proto.defaultModel) ? proto.defaultModel : source[0]
-    const rest = source.filter((id) => id !== preferred)
-    return [preferred, ...rest].slice(0, 4)
+    return resolveMobileLiveModelsPool(liveModels.value, proto).slice(0, 4)
   }
   const plazaModels = extractPlazaModelsForMobileProtocol(plazaGroups.value, proto.id)
   if (plazaModels.length > 0) {
@@ -2674,7 +2689,15 @@ function selectMobileProtocol(proto: MobileProtocolId) {
   if (selectedMobileProtocol.value === proto) return
   selectedMobileProtocol.value = proto
   customModel.value = ''
+  autoFilledMobileModel.value = ''
   verifyResult.value = null
+  if (liveModels.value.length > 0 && activeMobileProtocol.value) {
+    const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
+    if (verified) {
+      customModel.value = verified
+      autoFilledMobileModel.value = verified
+    }
+  }
 }
 
 function parseVerifyModelsList(payload: unknown): string[] {
@@ -2874,9 +2897,17 @@ function flushPendingCcsImport() {
   })
 }
 
-function onCcsImported() {
+function onCcsImported(payload?: { app: CcSwitchApp; model: string; deeplink: string }) {
   importedToCcs.value = true
   pendingCcsImportAfterKey.value = null
+  const importedModel = payload?.model?.trim()
+  if (
+    importedModel &&
+    activeAgent.value &&
+    (!payload?.app || activeAgent.value.ccSwitch.appIds.includes(payload.app))
+  ) {
+    customModel.value = importedModel
+  }
   if (!activeAgent.value) {
     activeWorkflowStep.value = 3
   }
@@ -2898,13 +2929,32 @@ function selectOs(os: AgentShellOs) {
 
 function onModelsLoaded(models: string[]) {
   liveModels.value = models
-  if (!models.length || !activeAgent.value || customModel.value.trim()) return
-  const matched = pickCcSwitchModel(
-    activeAgent.value.defaultModel,
-    models,
-    activeAgent.value.ccSwitch.appIds[0],
-  )
-  if (matched) customModel.value = matched
+  if (!models.length) {
+    if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
+      customModel.value = ''
+    }
+    autoFilledMobileModel.value = ''
+    return
+  }
+  if (activeAgent.value) {
+    if (customModel.value.trim()) return
+    const matched = pickCcSwitchModel(
+      activeAgent.value.defaultModel,
+      models,
+      activeAgent.value.ccSwitch.appIds[0],
+    )
+    if (matched) customModel.value = matched
+    return
+  }
+  if (activeMobileProtocol.value) {
+    const current = customModel.value.trim()
+    if (current && models.includes(current)) return
+    const verified = resolveMobileLiveModelsPool(models, activeMobileProtocol.value)[0]
+    if (verified) {
+      customModel.value = verified
+      autoFilledMobileModel.value = verified
+    }
+  }
 }
 
 function onKeyMeta(meta: { name: string; platform?: GroupPlatform }) {
@@ -3056,7 +3106,15 @@ watch(
   () => {
     selectedMobileProtocol.value = activeMobileAgent.value?.defaultProtocol ?? 'openai'
     customModel.value = ''
+    autoFilledMobileModel.value = ''
     verifyResult.value = null
+    if (liveModels.value.length > 0 && activeMobileProtocol.value) {
+      const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
+      if (verified) {
+        customModel.value = verified
+        autoFilledMobileModel.value = verified
+      }
+    }
   },
   { immediate: true },
 )

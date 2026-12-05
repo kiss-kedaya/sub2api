@@ -245,11 +245,11 @@ export interface AgentSetupCatalogOptions {
 
 export interface PlazaModelGroupLike {
   platform?: string
-  models?: Array<{ name?: string }>
+  models?: Array<{ name?: string; platform?: string }>
 }
 
 const NON_CHAT_PLAZA_MODEL_RE =
-  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review)|-image$/i
+  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review)|-image(-preview)?$/i
 
 const EFFORT_OR_VARIANT_SUFFIX_RE =
   /-(low|medium|high|xhigh|tiered|sonar|fast|preview|highspeed|legal|exp|20\d{6}|\d{4})$/i
@@ -309,15 +309,15 @@ function rankPlazaPlatformModels(models: string[], platform?: string): string[] 
 function collectPlazaModelsByPlatform(groups: readonly PlazaModelGroupLike[]): Map<string, string[]> {
   const raw = new Map<string, string[]>()
   for (const group of groups) {
-    const plat = (group.platform || '').trim().toLowerCase()
-    if (!plat) continue
-    const list = raw.get(plat) ?? []
+    const groupPlat = (group.platform || '').trim().toLowerCase()
     for (const model of group.models ?? []) {
-      if (typeof model?.name === 'string' && model.name.trim()) {
-        list.push(model.name.trim())
-      }
+      if (typeof model?.name !== 'string' || !model.name.trim()) continue
+      const plat = (model.platform || groupPlat).trim().toLowerCase()
+      if (!plat) continue
+      const list = raw.get(plat) ?? []
+      list.push(model.name.trim())
+      raw.set(plat, list)
     }
-    raw.set(plat, list)
   }
   const ranked = new Map<string, string[]>()
   for (const [plat, list] of raw.entries()) {
@@ -344,6 +344,7 @@ export function extractPlazaModelsForAgent(
       const ag = byPlatform.get('antigravity')
       if (ag?.length) return ag
     }
+    return []
   }
   // Multi-protocol agents: pick top flagship from each live platform in priority order.
   const order = ['anthropic', 'openai', 'gemini', 'grok', 'deepseek', 'zhipu', 'kimi', 'minimax']
@@ -964,7 +965,7 @@ export function getAgentSetupCatalog(
                   null,
                   2,
                 ),
-                note: l('保存后新开终端即永久生效，不会弹出 Google OAuth 登录。', 'Takes effect in any new terminal and bypasses Google OAuth prompts.'),
+                note: l('保存后新开终端即永久生效，不会弹出 Google OAuth 登录。注意：若当前项目目录存在其他 .env，Gemini CLI 会优先读取项目 .env 而不再合并 ~/.gemini/.env，此时请将变量写入项目内 .gemini/.env 或直接在终端导出。', 'Takes effect in new terminals and bypasses Google OAuth prompts. Note: if your project folder already has an unrelated .env, Gemini CLI stops at that file and will not merge ~/.gemini/.env—put these variables in project .gemini/.env or export them in your shell.'),
               },
             ],
             powershell: [
@@ -1006,7 +1007,7 @@ export function getAgentSetupCatalog(
                   null,
                   2,
                 ),
-                note: l('推荐保存在 %USERPROFILE%\\.gemini\\ 目录下，新开 PowerShell 窗口自动生效。', 'Save under %USERPROFILE%\\.gemini\\ so every new PowerShell window picks it up automatically.'),
+                note: l('推荐保存在 %USERPROFILE%\\.gemini\\ 目录下，新开 PowerShell 窗口自动生效。注意：若项目目录已有无关 .env，Gemini CLI 会优先加载项目 .env 而跳过用户目录 .gemini\\.env，请写入项目 .gemini\\.env 或直接导出终端变量。', 'Save under %USERPROFILE%\\.gemini\\ so new PowerShell windows pick it up automatically. Note: if your project folder contains an unrelated .env, Gemini CLI loads it instead of ~/.gemini/.env—add these variables to project .gemini\\.env or export them in PowerShell.'),
               },
             ],
             cmd: [
@@ -1049,6 +1050,7 @@ export function getAgentSetupCatalog(
                   null,
                   2,
                 ),
+                note: l('推荐保存在 %USERPROFILE%\\.gemini\\ 目录下。注意：若项目目录已有无关 .env，Gemini CLI 会优先加载项目 .env 而跳过用户目录 .gemini\\.env，请写入项目 .gemini\\.env 或在终端设置变量。', 'Save under %USERPROFILE%\\.gemini\\. Note: if your project folder contains an unrelated .env, Gemini CLI loads it instead of ~/.gemini/.env—add these variables to project .gemini\\.env or set them in Command Prompt.'),
               },
             ],
           },

@@ -376,8 +376,8 @@ export function getConnectHubAgents(
       ],
       launchTitle: l('启动 DeepSeek Harness', 'Launch DeepSeek Harness'),
       launchDescription: l(
-        '启用配置后新开终端窗口，在项目目录中执行启动命令。',
-        'Open a fresh terminal after activating the provider and run in your project folder.',
+        '使用 CC Switch 或持久化配置时请新开终端窗口；若通过上方临时环境变量配置，请在同一个终端窗口中直接执行启动命令。',
+        'Open a fresh terminal after CC Switch or persistent setup; if you exported the temporary session env vars above, run dsh in that same terminal.',
       ),
       launchLabel: l('终端', 'Terminal'),
       launchCommand: 'dsh',
@@ -483,23 +483,12 @@ export function getConnectHubAgents(
       ),
       manualTabs: [
         {
-          id: 'shell',
-          label: l('macOS / Linux', 'macOS / Linux'),
+          id: 'dot-env',
+          label: '~/.gemini/.env',
           code: [
-            'unset GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI',
-            `export GOOGLE_GEMINI_BASE_URL="${origin}"`,
-            `export GEMINI_API_KEY="${key}"`,
-            'export GEMINI_MODEL="gemini-4-neon"',
-          ].join('\n'),
-        },
-        {
-          id: 'powershell',
-          label: 'PowerShell',
-          code: [
-            'Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI -ErrorAction SilentlyContinue',
-            `$env:GOOGLE_GEMINI_BASE_URL="${origin}"`,
-            `$env:GEMINI_API_KEY="${key}"`,
-            '$env:GEMINI_MODEL="gemini-4-neon"',
+            `GOOGLE_GEMINI_BASE_URL=${origin}`,
+            `GEMINI_API_KEY=${key}`,
+            'GEMINI_MODEL=gemini-4-neon',
           ].join('\n'),
         },
         {
@@ -520,6 +509,26 @@ export function getConnectHubAgents(
             2,
           ),
         },
+        {
+          id: 'shell',
+          label: l('macOS / Linux（当前终端临时）', 'macOS / Linux (session)'),
+          code: [
+            'unset GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI',
+            `export GOOGLE_GEMINI_BASE_URL="${origin}"`,
+            `export GEMINI_API_KEY="${key}"`,
+            'export GEMINI_MODEL="gemini-4-neon"',
+          ].join('\n'),
+        },
+        {
+          id: 'powershell',
+          label: l('PowerShell（当前终端临时）', 'PowerShell (session)'),
+          code: [
+            'Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI -ErrorAction SilentlyContinue',
+            `$env:GOOGLE_GEMINI_BASE_URL="${origin}"`,
+            `$env:GEMINI_API_KEY="${key}"`,
+            '$env:GEMINI_MODEL="gemini-4-neon"',
+          ].join('\n'),
+        },
       ],
       manualNotes: [
         l(
@@ -527,17 +536,17 @@ export function getConnectHubAgents(
           `Gemini CLI appends /v1beta automatically, sending requests to ${v1BetaBase}; never append /v1 or /v1beta to GOOGLE_GEMINI_BASE_URL.`,
         ),
         l(
-          '请将 GEMINI_MODEL 替换为本站模型广场或 GET /v1beta/models 返回的真实在线模型 ID，并显式带 -m 启动避免 auto 路由 404。',
-          'Set GEMINI_MODEL to an active model ID from Model Plaza or GET /v1beta/models, and launch with -m to avoid auto-router 404s.',
+          '请将 GEMINI_MODEL 与 settings.json 中的 model.name 替换为本站模型广场或 GET /v1beta/models 返回的真实在线模型 ID，避免 auto 路由命中未上架模型报 404。若项目目录已有无关 .env，请把变量写入项目 .gemini/.env 或在终端直接导出。',
+          'Set GEMINI_MODEL and settings.json model.name to an active model ID from Model Plaza or GET /v1beta/models so auto-routing does not 404. If your project has an unrelated .env, put these variables in project .gemini/.env or export them in your shell.',
         ),
       ],
       launchTitle: l('启动 Gemini CLI', 'Launch Gemini CLI'),
       launchDescription: l(
-        '在项目文件夹显式指定可用模型启动，避免默认 auto 路由命中本站未上架的旧模型。',
-        'Launch in your project folder with an explicit -m model ID from this site.',
+        '在项目目录直接运行 gemini（自动读取你配置的 GEMINI_MODEL 或 settings.json model.name）；如需临时切换其他模型可加 -m <模型ID>。',
+        'Run gemini in your project folder to use your configured GEMINI_MODEL or settings.json model.name, or pass -m <model-id> for a one-off override.',
       ),
       launchLabel: l('终端', 'Terminal'),
-      launchCommand: 'gemini -m gemini-4-neon',
+      launchCommand: 'gemini',
     },
     {
       id: 'opencode',

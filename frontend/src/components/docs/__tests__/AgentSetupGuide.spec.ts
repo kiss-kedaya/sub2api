@@ -1117,4 +1117,50 @@ describe('AgentSetupGuide', () => {
       vi.useRealTimers()
     }
   })
+
+  it('keeps mobile effectiveMobileModel synced to the verified key model list and updates desktop launchCommand on CC Switch import', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ id: 'gemini-2.5-pro' }, { id: 'gemini-2.0-flash' }] }),
+      }),
+    )
+
+    const { wrapper } = await mountGuide({
+      selectedAgentId: 'chatbox',
+      initialUrl: '/docs?page=agent-setup&device=mobile&agent=chatbox',
+    })
+
+    await wrapper.get('[data-testid="mobile-protocol-gemini"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="docs-apikey-paste-input"]').setValue('demo-mobile-verified-key-01')
+    await wrapper.get('[data-testid="docs-apikey-apply-btn"]').trigger('click')
+    await flushPromises()
+
+    const modelInput = wrapper.get('[data-testid="agent-model-input"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('gemini-2.5-pro')
+    expect(wrapper.get('[data-testid="mobile-protocol-param-card"]').text()).toContain('gemini-2.5-pro')
+
+    // Clearing the manual input while the key is still verified keeps the verified default (not unverified static/Plaza default)
+    await modelInput.setValue('')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="mobile-protocol-param-card"]').text()).toContain('gemini-2.5-pro')
+
+    // Switch to desktop Gemini CLI and verify CC Switch import updates launchCommand to the imported model
+    await wrapper.setProps({ selectedAgentId: 'gemini-cli' })
+    await flushPromises()
+    await wrapper.get('[data-testid="setup-mode-ccswitch"]').trigger('click')
+    await flushPromises()
+    wrapper.findComponent({ name: 'DocsApiKeyBar' }).vm.$emit('ccs-imported', {
+      app: 'gemini',
+      model: 'gemini-2.0-flash',
+      deeplink: 'ccswitch://v1/import?app=gemini',
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="agent-ccswitch-panel"]').text()).toContain('gemini -m gemini-2.0-flash')
+
+    wrapper.unmount()
+  })
 })
