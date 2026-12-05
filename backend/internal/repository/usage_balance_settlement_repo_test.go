@@ -37,8 +37,8 @@ func TestFlushPendingBalanceSettlementsCoalescesUsers(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*FOR UPDATE SKIP LOCKED`).
-		WithArgs(100, 3).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE status = 3 AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED`).
+		WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(1, 42, nil, "0.10000000", true).
 			AddRow(2, 42, nil, "0.25000000", true).
@@ -71,8 +71,8 @@ func TestFlushPendingBalanceSettlementsSkipsOutboxOnlyForRedisPreappliedRows(t *
 	t.Cleanup(func() { _ = db.Close() })
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied.*FOR UPDATE SKIP LOCKED`).
-		WithArgs(100, 3).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied.*WHERE status = 3 AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED`).
+		WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(1, 42, nil, "0.10000000", true).
 			AddRow(2, 42, nil, "0.20000000", false).
@@ -110,8 +110,8 @@ func TestFlushPendingBalanceSettlementsQuarantinesDeletedUser(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*FOR UPDATE SKIP LOCKED`).
-		WithArgs(100, 3).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE status = 3 AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED`).
+		WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(10, 42, nil, "0.10000000", true).
 			AddRow(11, 99, nil, "0.20000000", true))
@@ -142,8 +142,8 @@ func TestFlushPendingBalanceSettlementsBacksOffSelectedRows(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*FOR UPDATE SKIP LOCKED`).
-		WithArgs(100, 3).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE status = 3 AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED`).
+		WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).AddRow(1, 42, nil, "0.10000000", true))
 	mock.ExpectExec(`SET LOCAL sub2api.skip_live_balance_outbox`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -151,8 +151,8 @@ func TestFlushPendingBalanceSettlementsBacksOffSelectedRows(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(errors.New("lock timeout"))
 	mock.ExpectRollback()
-	mock.ExpectExec(`(?s)UPDATE billing_balance_settlements.*available_at`).
-		WithArgs(sqlmock.AnyArg(), "lock timeout", 3).
+	mock.ExpectExec(`(?s)UPDATE billing_balance_settlements.*available_at.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3`).
+		WithArgs(sqlmock.AnyArg(), "lock timeout").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	repo := &usageBalanceSettlementRepository{db: db}
@@ -184,8 +184,8 @@ func TestFlushPendingBalanceSettlementsCommitsEmptyBatch(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*ORDER BY available_at, id.*FOR UPDATE SKIP LOCKED`).
-		WithArgs(1000, 3).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE status = 3 AND available_at <= NOW\(\).*ORDER BY available_at, id.*FOR UPDATE SKIP LOCKED`).
+		WithArgs(1000).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}))
 	mock.ExpectCommit()
 
@@ -202,8 +202,8 @@ func TestDeleteAppliedBalanceSettlementsUsesIndexedSkipLockedBatch(t *testing.T)
 	t.Cleanup(func() { _ = db.Close() })
 
 	before := time.Now().UTC().Add(-15 * time.Minute)
-	mock.ExpectExec(`(?s)WITH doomed AS .*ORDER BY applied_at, id.*LIMIT \$2.*FOR UPDATE SKIP LOCKED.*DELETE FROM billing_balance_settlements`).
-		WithArgs(before, 5000, 4, 5).
+	mock.ExpectExec(`(?s)WITH doomed AS .*WHERE status IN \(4, 5\) AND applied_at < \$1.*ORDER BY applied_at, id.*LIMIT \$2.*FOR UPDATE SKIP LOCKED.*DELETE FROM billing_balance_settlements`).
+		WithArgs(before, 5000).
 		WillReturnResult(sqlmock.NewResult(0, 321))
 
 	repo := &usageBalanceSettlementRepository{db: db}
@@ -221,8 +221,8 @@ func TestFlushPendingBalanceSettlementsReturnsAlertPreferences(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*FOR UPDATE SKIP LOCKED`).
-		WithArgs(100, 3).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE status = 3 AND available_at <= NOW\(\).*FOR UPDATE SKIP LOCKED`).
+		WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(1, 42, nil, "0.10000000", false).
 			AddRow(2, 42, nil, "0.20000000", true).
@@ -337,8 +337,8 @@ func TestFlushPendingBalanceSettlementsOrdersTeamsBeforeUsersAndResetsSkipFlag(t
 	mock.MatchExpectationsInOrder(true)
 
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
-		WithArgs(100, 3).
+	mock.ExpectQuery(`(?s)FROM billing_balance_settlements.*WHERE status = 3`).
+		WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(1, 42, nil, "0.25000000", false).
 			AddRow(2, 42, 9, "0.50000000", false).

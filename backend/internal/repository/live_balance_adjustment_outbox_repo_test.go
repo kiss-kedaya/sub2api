@@ -140,12 +140,16 @@ func TestLiveBalanceAdjustmentOutboxRejectsLostClaim(t *testing.T) {
 }
 
 func TestLiveBalanceAdjustmentOutboxStatsExposeBacklog(t *testing.T) {
+	require.NotContains(t, liveBalanceOutboxStatsSQL, "FILTER")
+	require.Contains(t, liveBalanceOutboxStatsSQL, "WHERE delivered_at IS NULL")
+	require.Contains(t, liveBalanceOutboxStatsSQL, "WHERE delivered_at IS NOT NULL")
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
 	oldest := time.Now().UTC().Add(-time.Minute)
-	mock.ExpectQuery(`(?s)COUNT\(\*\) FILTER.*FROM live_balance_adjustment_outbox`).
+	mock.ExpectQuery(`(?s)SELECT\s+pending\.pending_count,.*WHERE delivered_at IS NOT NULL.*WHERE delivered_at IS NULL AND last_error IS NOT NULL.*FROM \(.*WHERE delivered_at IS NULL\s*\) AS pending`).
 		WillReturnRows(sqlmock.NewRows([]string{"pending", "delivered", "oldest", "max_attempts", "last_error"}).
 			AddRow(4, 9, oldest, 3, "redis down"))
 	stats, err := (&liveBalanceAdjustmentOutboxRepository{db: db}).Stats(context.Background())

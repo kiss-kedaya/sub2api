@@ -5,9 +5,12 @@ package service
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9" //nolint:depguard // Exercise opsAlertEvaluator Redis cadence & baseline keys against miniredis.
 	"github.com/stretchr/testify/require"
 )
 
@@ -279,4 +282,195 @@ func TestComputeBillingAnomalyMetric_NonBillingMetricNotIntercepted(t *testing.T
 		nil, now.Add(-5*time.Minute), now, "", nil)
 
 	require.False(t, repo.called, "non-billing metrics must not hit the billing repo")
+}
+
+type billingEvalStubOpsRepo struct {
+	*opsRepoMock
+	rules           []*OpsAlertRule
+	snapshotCalls   atomic.Int32
+	negBalanceCalls atomic.Int32
+	stuckHoldsCalls atomic.Int32
+	listRulesCalls  atomic.Int32
+	listRulesErr    error
+	createdEvents   atomic.Int32
+	negBalanceVal   int64
+	stuckHoldsVal   int64
+}
+
+func (r *billingEvalStubOpsRepo) CreateAlertEvent(_ context.Context, event *OpsAlertEvent) (*OpsAlertEvent, error) {
+	r.createdEvents.Add(1)
+	return event, nil
+}
+
+func (r *billingEvalStubOpsRepo) ListAlertRules(context.Context) ([]*OpsAlertRule, error) {
+	r.listRulesCalls.Add(1)
+	if r.listRulesErr != nil {
+		return nil, r.listRulesErr
+	}
+	return r.rules, nil
+}
+
+func (r *billingEvalStubOpsRepo) GetBillingAnomalySnapshot(
+	_ context.Context, start, end time.Time,
+) (*BillingAnomalySnapshot, error) {
+	r.snapshotCalls.Add(1)
+	return &BillingAnomalySnapshot{
+		WindowStart:                    start,
+		WindowEnd:                      end,
+		MeteredRequests:                1000,
+		ZeroCostRequests:               10,
+		PreviousWindowZeroCostRequests: 9,
+		WindowCostUSD:                  50,
+		PreviousWindowCostUSD:          45,
+		NegativeBalanceUsers:           r.negBalanceVal,
+		StuckHolds:                     r.stuckHoldsVal,
+	}, nil
+}
+
+type billingStockEvalStubOpsRepo struct {
+	*billingEvalStubOpsRepo
+}
+
+func (r *billingStockEvalStubOpsRepo) GetBillingNegativeBalanceUsers(context.Context) (int64, error) {
+	r.negBalanceCalls.Add(1)
+	return r.negBalanceVal, nil
+}
+
+func (r *billingStockEvalStubOpsRepo) GetBillingStuckHolds(context.Context) (int64, error) {
+	r.stuckHoldsCalls.Add(1)
+	return r.stuckHoldsVal, nil
+}
+
+var _ OpsBillingStockReader = (*billingStockEvalStubOpsRepo)(nil)
+
+func TestOpsAlertEvaluator_MemoizesBillingSnapshotsAndUsesStockReaders(t *testing.T) {
+	t.Parallel()
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	require.NoError(t, rdb.Set(context.Background(), negativeBalanceBaselineKey, "2", time.Hour).Err())
+
+	base := &billingEvalStubOpsRepo{
+		opsRepoMock:   &opsRepoMock{},
+		negBalanceVal: 5,
+		stuckHoldsVal: 2,
+		rules: []*OpsAlertRule{
+			// Two 5m usage-window rules sharing one window -> 1 GetBillingAnomalySnapshot call.
+			{ID: 9, Name: "zero_cost_delta", Enabled: true, MetricType: OpsMetricBillingZeroCostRequestsDelta, Operator: ">", Threshold: 300, WindowMinutes: 5},
+			{ID: 10, Name: "zero_cost_ratio", Enabled: true, MetricType: OpsMetricBillingZeroCostRatio, Operator: ">", Threshold: 50, WindowMinutes: 5},
+			// Two stock negative-balance rules -> 1 GetBillingNegativeBalanceUsers call, 0 usage_logs scans.
+			{ID: 11, Name: "neg_bal_delta", Enabled: true, MetricType: OpsMetricBillingNegativeBalanceUsersDelta, Operator: ">", Threshold: 100, WindowMinutes: 5},
+			{ID: 110, Name: "neg_bal_abs", Enabled: true, MetricType: OpsMetricBillingNegativeBalanceUsers, Operator: ">", Threshold: 100, WindowMinutes: 5},
+			// One 60m usage-window rule -> 2nd GetBillingAnomalySnapshot call.
+			{ID: 12, Name: "cost_spike", Enabled: true, MetricType: OpsMetricBillingCostSpikeRatio, Operator: ">", Threshold: 500, WindowMinutes: 60},
+			// Two stock stuck-holds rules -> 1 GetBillingStuckHolds call, 0 usage_logs scans.
+			{ID: 13, Name: "stuck_holds_1", Enabled: true, MetricType: OpsMetricBillingStuckHolds, Operator: ">", Threshold: 50, WindowMinutes: 60},
+			{ID: 130, Name: "stuck_holds_2", Enabled: true, MetricType: OpsMetricBillingStuckHolds, Operator: ">", Threshold: 50, WindowMinutes: 15},
+		},
+	}
+	repo := &billingStockEvalStubOpsRepo{billingEvalStubOpsRepo: base}
+
+	svc := NewOpsAlertEvaluatorService(nil, repo, nil, rdb, nil, nil)
+	svc.evaluateOnce(60 * time.Second)
+
+	require.Equal(t, int32(2), base.snapshotCalls.Load(), "expected 1 call for 5m window + 1 call for 60m window")
+	require.Equal(t, int32(1), base.negBalanceCalls.Load(), "negative balance stock count must be queried once per pass")
+	require.Equal(t, int32(1), base.stuckHoldsCalls.Load(), "stuck holds stock count must be queried once per pass")
+}
+
+func TestOpsAlertEvaluator_StockOnlyRulesNeverScanUsageLogs(t *testing.T) {
+	t.Parallel()
+
+	base := &billingEvalStubOpsRepo{
+		opsRepoMock:   &opsRepoMock{},
+		negBalanceVal: 3,
+		stuckHoldsVal: 1,
+		rules: []*OpsAlertRule{
+			{ID: 11, Name: "neg_bal", Enabled: true, MetricType: OpsMetricBillingNegativeBalanceUsers, Operator: ">", Threshold: 100, WindowMinutes: 5},
+			{ID: 13, Name: "stuck_holds", Enabled: true, MetricType: OpsMetricBillingStuckHolds, Operator: ">", Threshold: 100, WindowMinutes: 60},
+		},
+	}
+	repo := &billingStockEvalStubOpsRepo{billingEvalStubOpsRepo: base}
+
+	svc := NewOpsAlertEvaluatorService(nil, repo, nil, nil, nil, nil)
+	svc.evaluateOnce(60 * time.Second)
+
+	require.Zero(t, base.snapshotCalls.Load(), "stock-only billing rules must not call GetBillingAnomalySnapshot")
+	require.Equal(t, int32(1), base.negBalanceCalls.Load())
+	require.Equal(t, int32(1), base.stuckHoldsCalls.Load())
+}
+
+func TestOpsAlertEvaluator_FallbackWithoutStockReaderStillMemoizesSnapshots(t *testing.T) {
+	t.Parallel()
+
+	// billingEvalStubOpsRepo does NOT implement OpsBillingStockReader.
+	repo := &billingEvalStubOpsRepo{
+		opsRepoMock:   &opsRepoMock{},
+		negBalanceVal: 3,
+		stuckHoldsVal: 1,
+		rules: []*OpsAlertRule{
+			{ID: 9, Name: "zero_cost_delta", Enabled: true, MetricType: OpsMetricBillingZeroCostRequestsDelta, Operator: ">", Threshold: 300, WindowMinutes: 5},
+			{ID: 10, Name: "zero_cost_ratio", Enabled: true, MetricType: OpsMetricBillingZeroCostRatio, Operator: ">", Threshold: 50, WindowMinutes: 5},
+			{ID: 11, Name: "neg_bal", Enabled: true, MetricType: OpsMetricBillingNegativeBalanceUsers, Operator: ">", Threshold: 100, WindowMinutes: 5},
+		},
+	}
+
+	svc := NewOpsAlertEvaluatorService(nil, repo, nil, nil, nil, nil)
+	svc.evaluateOnce(60 * time.Second)
+
+	require.Equal(t, int32(1), repo.snapshotCalls.Load(), "all three 5m rules must reuse one snapshot on fallback")
+}
+
+func TestOpsAlertEvaluator_StickyLeaderLeasePreservesSustainedBreachesAndFailsOver(t *testing.T) {
+	t.Parallel()
+
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	repo := &billingEvalStubOpsRepo{
+		opsRepoMock: &opsRepoMock{},
+		rules: []*OpsAlertRule{
+			// Threshold 0 with delta = 1 (10 - 9) breaches every tick; SustainedMinutes=3 needs 3 consecutive breaches.
+			{ID: 9, Name: "zero_cost_delta", Enabled: true, MetricType: OpsMetricBillingZeroCostRequestsDelta, Operator: ">", Threshold: 0, WindowMinutes: 5, SustainedMinutes: 3},
+		},
+	}
+
+	replica1 := NewOpsAlertEvaluatorService(nil, repo, nil, rdb, nil, nil)
+	replica2 := NewOpsAlertEvaluatorService(nil, repo, nil, rdb, nil, nil)
+
+	// 3 consecutive intervals: replica1 holds & renews the sticky lease so its sustained counter reaches 3/3,
+	// while staggered replica2 skips every tick without stealing or resetting consecutive breaches.
+	for i := 0; i < 3; i++ {
+		replica1.evaluateOnce(60 * time.Second)
+		replica2.evaluateOnce(60 * time.Second)
+		mr.FastForward(60 * time.Second)
+	}
+	require.Equal(t, int32(3), repo.listRulesCalls.Load(), "only sticky leader should evaluate each cycle")
+	require.Equal(t, int32(1), repo.createdEvents.Load(), "sustained breach must fire across consecutive leader ticks")
+	require.True(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "sticky lease must stay active between ticks")
+
+	// Graceful Stop() releases the sticky lease so replica2 takes over immediately.
+	replica1.Stop()
+	require.False(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "Stop must release sticky leader lease")
+	replica2.evaluateOnce(60 * time.Second)
+	require.Equal(t, int32(4), repo.listRulesCalls.Load(), "peer must take over immediately after leader Stop()")
+
+	// Crash failover: without Stop(), once the 3*interval (180s) lease TTL expires, replica1 can re-acquire.
+	mr.FastForward(181 * time.Second)
+	replica1.evaluateOnce(60 * time.Second)
+	require.Equal(t, int32(5), repo.listRulesCalls.Load(), "peer must fail over once lease TTL expires")
+
+	// DB error on leader must release the sticky lease immediately so a healthy peer can take over.
+	failingRepo := &billingEvalStubOpsRepo{
+		opsRepoMock:  &opsRepoMock{},
+		listRulesErr: errors.New("db unavailable"),
+	}
+	sickLeader := NewOpsAlertEvaluatorService(nil, failingRepo, nil, rdb, nil, nil)
+	replica1.Stop()
+	sickLeader.evaluateOnce(60 * time.Second)
+	require.False(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "ListAlertRules failure must release sticky lease")
+	replica2.evaluateOnce(60 * time.Second)
+	require.Equal(t, int32(6), repo.listRulesCalls.Load(), "healthy peer must evaluate immediately after sick leader releases lease")
 }

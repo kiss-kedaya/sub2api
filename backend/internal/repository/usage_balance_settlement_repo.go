@@ -18,10 +18,15 @@ const usageBalanceSettlementAdvisoryLock int64 = 0x5355423242414c
 // balanceSettlementOldestProbeRows 是读「最老一笔」时从队首看的行数。
 const balanceSettlementOldestProbeRows = 256
 
-// balanceSettlementBacklogSQL 硬编码了 status = 3，编译期钉住枚举值避免漂移。
+// 部分索引 SQL 硬编码了 status 字面量（3=Pending, 4=Applied, 5=Refunded），
+// 编译期钉住枚举值避免漂移，同时确保 PostgreSQL generic plan 始终命中对应部分索引。
 const (
 	_ uint = uint(service.BalanceSettlementPending - 3)
 	_ uint = uint(3 - service.BalanceSettlementPending)
+	_ uint = uint(service.BalanceSettlementApplied - 4)
+	_ uint = uint(4 - service.BalanceSettlementApplied)
+	_ uint = uint(service.BalanceSettlementRefunded - 5)
+	_ uint = uint(5 - service.BalanceSettlementRefunded)
 )
 
 // balanceSettlementBacklogSQL 读取队列积压，成本与队列深度无关：
@@ -140,11 +145,11 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
 		FROM billing_balance_settlements
-		WHERE status = $2 AND available_at <= NOW()
+		WHERE status = 3 AND available_at <= NOW()
 		ORDER BY available_at, id
 		LIMIT $1
 		FOR UPDATE SKIP LOCKED
-	`, limit, service.BalanceSettlementPending)
+	`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -506,8 +511,8 @@ func (r *usageBalanceSettlementRepository) recordBalanceSettlementFailure(
 			),
 			last_error = $2,
 			updated_at = NOW()
-		WHERE id = ANY($1::bigint[]) AND status = $3
-	`, pq.Array(ids), message, service.BalanceSettlementPending)
+		WHERE id = ANY($1::bigint[]) AND status = 3
+	`, pq.Array(ids), message)
 	return err
 }
 
@@ -526,7 +531,7 @@ func (r *usageBalanceSettlementRepository) DeleteAppliedBalanceSettlements(
 		WITH doomed AS (
 			SELECT id
 			FROM billing_balance_settlements
-			WHERE status IN ($3, $4) AND applied_at < $1
+			WHERE status IN (4, 5) AND applied_at < $1
 			ORDER BY applied_at, id
 			LIMIT $2
 			FOR UPDATE SKIP LOCKED
@@ -534,7 +539,7 @@ func (r *usageBalanceSettlementRepository) DeleteAppliedBalanceSettlements(
 		DELETE FROM billing_balance_settlements AS s
 		USING doomed
 		WHERE s.id = doomed.id
-	`, before, limit, service.BalanceSettlementApplied, service.BalanceSettlementRefunded)
+	`, before, limit)
 	if err != nil {
 		return 0, err
 	}
