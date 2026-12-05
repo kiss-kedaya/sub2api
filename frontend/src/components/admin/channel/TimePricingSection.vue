@@ -199,7 +199,7 @@ function formatMultiplier(index: number, value: string) {
 }
 
 interface TimePricingPreset {
-  key: 'deepseek' | 'zhipu' | 'qwen'
+  key: 'deepseek' | 'deepseek-official-peak' | 'zhipu' | 'qwen'
   label: string
   hint: string
   timezone: string
@@ -216,6 +216,17 @@ const domesticPresets = computed<TimePricingPreset[]>(() => [
     weekdays_only: false,
     periods: [
       { start_time: '00:30:00', end_time: '08:30:00', multiplier: '0.50' },
+    ],
+  },
+  {
+    key: 'deepseek-official-peak',
+    label: t('admin.channels.form.timePricingPresetDeepSeekOfficialPeak'),
+    hint: t('admin.channels.form.timePricingPresetDeepSeekOfficialPeakHint'),
+    timezone: 'Asia/Shanghai',
+    weekdays_only: true,
+    periods: [
+      { start_time: '09:00:00', end_time: '12:00:00', multiplier: '2.00' },
+      { start_time: '14:00:00', end_time: '18:00:00', multiplier: '2.00' },
     ],
   },
   {

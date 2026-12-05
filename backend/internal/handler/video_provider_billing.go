@@ -31,6 +31,9 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 	merged.UpstreamModel = firstNonEmptyString(pending.UpstreamModel, result.UpstreamModel)
 	merged.RequestID, merged.ResponseID = service.StableGrokVideoBillingRequestID(taskID), taskID
 	merged.Duration = service.GrokVideoE2EDuration(pending.CreatedAt, time.Now())
+	if pending.VideoWithAudio {
+		merged.VideoWithAudio = true
+	}
 	if provider == service.VideoProviderMiniMaxH3 {
 		merged.VideoResolution, merged.VideoDurationSeconds = pending.VideoResolution, pending.VideoDurationSeconds
 		merged.MiniMaxH3BaseCost = pending.MiniMaxH3BaseCost

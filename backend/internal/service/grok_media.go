@@ -81,6 +81,7 @@ type GrokMediaRequestInfo struct {
 	ImageResolution string
 	Resolution      string
 	DurationSeconds int
+	WithAudio       bool
 	InputImageURLs  []string
 	MaskImageURL    string
 	Uploads         []OpenAIImagesUpload
@@ -149,7 +150,7 @@ func ParseGrokMediaRequest(contentType string, body []byte) GrokMediaRequestInfo
 	info.SizeTier = NormalizeImageBillingTierOrDefault(info.Size)
 	info.AspectRatio = strings.TrimSpace(info.AspectRatio)
 	info.ImageResolution = grokImagineImageResolution(info.ImageResolution)
-	info.Resolution = NormalizeVideoBillingResolutionOrDefault(info.Resolution)
+	info.Resolution = NormalizeVideoBillingResolutionForModel(info.Model, info.Resolution)
 	info.DurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(info.DurationSeconds)
 	if info.N <= 0 {
 		info.N = 1
@@ -177,6 +178,11 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 	}
 	if n := gjson.GetBytes(body, "n"); n.Exists() && n.Type == gjson.Number {
 		info.N = int(n.Int())
+	}
+	// Grok Imagine Video strips generate_audio before forwarding (applyGrokImagineVideoGeometry),
+	// so only parse audio flags for non-Grok video models whose forwarded body carries the flag.
+	if CanonicalGrokImagineVideoPriceFamily(info.Model) == "" {
+		info.WithAudio = parseVideoWithAudioFlag(body)
 	}
 	appendJSONImageURLs := func(value gjson.Result) {
 		if !value.Exists() {
@@ -570,6 +576,7 @@ type GrokVideoPendingBilling struct {
 	BindingGroupID       int64  `json:"binding_group_id,omitempty"`
 	VideoResolution      string `json:"video_resolution,omitempty"`
 	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
+	VideoWithAudio       bool   `json:"video_with_audio,omitempty"`
 	OriginalModel        string `json:"original_model,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
@@ -648,7 +655,7 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	pending.UpstreamModel = strings.TrimSpace(pending.UpstreamModel)
 	pending.OriginalModel = strings.TrimSpace(pending.OriginalModel)
 	if pending.VideoResolution != "" {
-		pending.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
+		pending.VideoResolution = NormalizeVideoBillingResolutionForModel(firstNonEmptyString(pending.BillingModel, pending.Model), pending.VideoResolution)
 	}
 	if pending.VideoDurationSeconds > 0 {
 		pending.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
@@ -864,6 +871,7 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 		VideoCount:           1,
 		VideoResolution:      resolution,
 		VideoDurationSeconds: durationSeconds,
+		VideoWithAudio:       pending != nil && pending.VideoWithAudio,
 	}
 }
 

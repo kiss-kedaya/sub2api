@@ -163,8 +163,9 @@ func TestChannelRepository_SubsiteScopeSQL(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "subsite_id", "name", "description", "status", "model_mapping",
 			"billing_model_source", "restrict_models", "features", "features_config",
-			"apply_pricing_to_account_stats", "created_at", "updated_at",
-		}).AddRow(12, subID, "SubCh", "", "active", []byte("{}"), "channel_mapped", false, "", []byte("{}"), false, now, now))
+			"apply_pricing_to_account_stats", "domestic_default_pricing_enabled",
+			"domestic_cny_exchange_rate", "domestic_official_peak_enabled", "created_at", "updated_at",
+		}).AddRow(12, subID, "SubCh", "", "active", []byte("{}"), "channel_mapped", false, "", []byte("{}"), false, false, nil, false, now, now))
 	mock.ExpectQuery(`SELECT group_id FROM channel_groups WHERE channel_id = \$1`).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"group_id"}))

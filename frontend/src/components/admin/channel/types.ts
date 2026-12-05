@@ -1,4 +1,12 @@
-import type { BillingMode, ChannelTimePricing, PricingInterval } from '@/api/admin/channels'
+import type {
+  BillingMode,
+  ChannelTimePricing,
+  ChannelVideoDurationTier,
+  ChannelVideoPricing,
+  ChannelVideoUnit,
+  PricingCurrency,
+  PricingInterval,
+} from '@/api/admin/channels'
 
 type TranslateFn = (key: string, params?: Record<string, unknown>) => string
 
@@ -20,10 +28,27 @@ export interface IntervalFormEntry {
   sort_order: number
 }
 
+export interface VideoDurationTierFormEntry {
+  resolution: string
+  duration_seconds: number | string | null
+  with_audio: 'any' | 'true' | 'false'
+  price: number | string | null
+  unit: '' | ChannelVideoUnit
+}
+
+export interface VideoPricingFormEntry {
+  unit: ChannelVideoUnit
+  audio_price: number | string | null
+  audio_multiplier: number | string | null
+  duration_tiers: VideoDurationTierFormEntry[]
+}
+
 export interface PricingFormEntry {
   _uid?: string
   models: string[]
   billing_mode: BillingMode
+  pricing_currency?: PricingCurrency
+  cny_exchange_rate?: number | string | null
   input_price: number | string | null
   output_price: number | string | null
   cache_write_price: number | string | null
@@ -39,6 +64,7 @@ export interface PricingFormEntry {
   per_request_price: number | string | null
   intervals: IntervalFormEntry[]
   time_pricing: TimePricingFormEntry
+  video_pricing?: VideoPricingFormEntry
 }
 
 export interface TimePricingPeriodFormEntry {
@@ -54,6 +80,258 @@ export interface TimePricingFormEntry {
 }
 
 export const DEFAULT_TIME_PRICING_TIMEZONE = 'Asia/Shanghai'
+export const DEFAULT_DOMESTIC_CNY_EXCHANGE_RATE = 7.14
+
+export const DOMESTIC_CHANNEL_PLATFORMS = new Set(['deepseek', 'zhipu', 'kimi', 'minimax'])
+
+export function isDomesticChannelPlatform(platform?: string | null): boolean {
+  return Boolean(platform && DOMESTIC_CHANNEL_PLATFORMS.has(platform.toLowerCase()))
+}
+
+export function createDefaultVideoPricingForm(): VideoPricingFormEntry {
+  return {
+    unit: 'per_second',
+    audio_price: null,
+    audio_multiplier: null,
+    duration_tiers: [],
+  }
+}
+
+export function apiVideoPricingToForm(value: ChannelVideoPricing | null | undefined): VideoPricingFormEntry {
+  if (!value) return createDefaultVideoPricingForm()
+  return {
+    unit: value.unit === 'per_request' ? 'per_request' : 'per_second',
+    audio_price: value.audio_price ?? null,
+    audio_multiplier: value.audio_multiplier ?? null,
+    duration_tiers: (value.duration_tiers || []).map(tier => ({
+      resolution: tier.resolution || '',
+      duration_seconds: tier.duration_seconds && tier.duration_seconds > 0 ? tier.duration_seconds : null,
+      with_audio: tier.with_audio === true ? 'true' : tier.with_audio === false ? 'false' : 'any',
+      price: tier.price ?? null,
+      unit: tier.unit === 'per_request' || tier.unit === 'per_second' ? tier.unit : '',
+    })),
+  }
+}
+
+export function formVideoPricingToAPI(
+  billingMode: BillingMode,
+  value: VideoPricingFormEntry | null | undefined,
+): ChannelVideoPricing | null {
+  if (billingMode !== 'video' || !value) return null
+  const audioPrice = toNullableNumber(value.audio_price)
+  const audioMultiplier = toNullableNumber(value.audio_multiplier)
+  const durationTiers: ChannelVideoDurationTier[] = (value.duration_tiers || [])
+    .filter(tier => tier.price !== null && tier.price !== '' && Number.isFinite(Number(tier.price)))
+    .map(tier => ({
+      resolution: tier.resolution.trim(),
+      duration_seconds: tier.duration_seconds != null && tier.duration_seconds !== '' ? Math.max(0, Math.round(Number(tier.duration_seconds))) : 0,
+      with_audio: tier.with_audio === 'true' ? true : tier.with_audio === 'false' ? false : null,
+      price: Number(tier.price),
+      unit: (tier.unit || '') as ChannelVideoUnit | '',
+    }))
+  const hasCustomUnit = value.unit === 'per_request'
+  if (!hasCustomUnit && audioPrice === null && audioMultiplier === null && durationTiers.length === 0) {
+    return null
+  }
+  return {
+    unit: value.unit || 'per_second',
+    audio_price: audioPrice,
+    audio_multiplier: audioMultiplier,
+    duration_tiers: durationTiers,
+  }
+}
+
+export function validateVideoPricing(
+  billingMode: BillingMode,
+  value: VideoPricingFormEntry | null | undefined,
+  t: TranslateFn,
+): string | null {
+  if (billingMode !== 'video' || !value) return null
+  if (value.audio_price != null && value.audio_price !== '') {
+    const n = Number(value.audio_price)
+    if (!Number.isFinite(n) || n < 0) {
+      return t('admin.channels.form.videoPricingInvalidAudioPrice')
+    }
+  }
+  if (value.audio_multiplier != null && value.audio_multiplier !== '') {
+    const n = Number(value.audio_multiplier)
+    if (!Number.isFinite(n) || n <= 0) {
+      return t('admin.channels.form.videoPricingInvalidAudioMultiplier')
+    }
+  }
+  for (const tier of value.duration_tiers || []) {
+    if (tier.price === null || tier.price === '' || !Number.isFinite(Number(tier.price)) || Number(tier.price) < 0) {
+      return t('admin.channels.form.videoPricingInvalidTierPrice')
+    }
+    if (tier.duration_seconds != null && tier.duration_seconds !== '') {
+      const d = Number(tier.duration_seconds)
+      if (!Number.isFinite(d) || d < 0 || d > 600) {
+        return t('admin.channels.form.videoPricingInvalidDuration')
+      }
+    }
+  }
+  return null
+}
+
+export interface DomesticMediaPreset {
+  key: string
+  billing_mode: 'video' | 'image'
+  labelKey: string
+  models: string[]
+  pricing_currency: PricingCurrency
+  per_request_price: number
+  intervals: { tier_label: string; per_request_price: number }[]
+  video_pricing?: VideoPricingFormEntry
+}
+
+export const DOMESTIC_MEDIA_PRESETS: DomesticMediaPreset[] = [
+  {
+    key: 'kling',
+    billing_mode: 'video',
+    labelKey: 'admin.channels.form.mediaPresetKling',
+    models: ['kling-v2'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.4,
+    intervals: [
+      { tier_label: '720p', per_request_price: 0.4 },
+      { tier_label: '1080p', per_request_price: 0.7 },
+    ],
+    video_pricing: {
+      unit: 'per_second',
+      audio_price: null,
+      audio_multiplier: 2,
+      duration_tiers: [
+        { resolution: '720p', duration_seconds: 5, with_audio: 'false', price: 2.0, unit: 'per_request' },
+        { resolution: '720p', duration_seconds: 10, with_audio: 'false', price: 4.0, unit: 'per_request' },
+        { resolution: '1080p', duration_seconds: 5, with_audio: 'false', price: 3.5, unit: 'per_request' },
+        { resolution: '1080p', duration_seconds: 10, with_audio: 'false', price: 7.0, unit: 'per_request' },
+      ],
+    },
+  },
+  {
+    key: 'hailuo',
+    billing_mode: 'video',
+    labelKey: 'admin.channels.form.mediaPresetHailuo',
+    models: ['hailuo-02'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.35,
+    intervals: [
+      { tier_label: '768p', per_request_price: 0.35 },
+      { tier_label: '1080p', per_request_price: 0.6 },
+    ],
+    video_pricing: {
+      unit: 'per_second',
+      audio_price: null,
+      audio_multiplier: null,
+      duration_tiers: [
+        { resolution: '768p', duration_seconds: 6, with_audio: 'any', price: 2.0, unit: 'per_request' },
+        { resolution: '768p', duration_seconds: 10, with_audio: 'any', price: 3.5, unit: 'per_request' },
+        { resolution: '1080p', duration_seconds: 6, with_audio: 'any', price: 3.5, unit: 'per_request' },
+      ],
+    },
+  },
+  {
+    key: 'seedance',
+    billing_mode: 'video',
+    labelKey: 'admin.channels.form.mediaPresetSeedance',
+    models: ['doubao-seedance-1-0-pro'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.5,
+    intervals: [
+      { tier_label: '480p', per_request_price: 0.25 },
+      { tier_label: '720p', per_request_price: 0.5 },
+      { tier_label: '1080p', per_request_price: 0.9 },
+    ],
+    video_pricing: {
+      unit: 'per_second',
+      audio_price: null,
+      audio_multiplier: 2,
+      duration_tiers: [
+        { resolution: '720p', duration_seconds: 5, with_audio: 'false', price: 2.5, unit: 'per_request' },
+        { resolution: '720p', duration_seconds: 5, with_audio: 'true', price: 5.0, unit: 'per_request' },
+        { resolution: '1080p', duration_seconds: 5, with_audio: 'false', price: 4.5, unit: 'per_request' },
+        { resolution: '1080p', duration_seconds: 5, with_audio: 'true', price: 9.0, unit: 'per_request' },
+      ],
+    },
+  },
+  {
+    key: 'wan',
+    billing_mode: 'video',
+    labelKey: 'admin.channels.form.mediaPresetWan',
+    models: ['wan2.1-t2v'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.4,
+    intervals: [
+      { tier_label: '480p', per_request_price: 0.24 },
+      { tier_label: '720p', per_request_price: 0.4 },
+      { tier_label: '1080p', per_request_price: 0.7 },
+    ],
+    video_pricing: {
+      unit: 'per_second',
+      audio_price: null,
+      audio_multiplier: 1.5,
+      duration_tiers: [],
+    },
+  },
+  {
+    key: 'cogvideox',
+    billing_mode: 'video',
+    labelKey: 'admin.channels.form.mediaPresetCogVideoX',
+    models: ['cogvideox-3'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.5,
+    intervals: [
+      { tier_label: '720p', per_request_price: 0.5 },
+      { tier_label: '1080p', per_request_price: 1.0 },
+    ],
+    video_pricing: {
+      unit: 'per_request',
+      audio_price: null,
+      audio_multiplier: 1.5,
+      duration_tiers: [
+        { resolution: '720p', duration_seconds: 5, with_audio: 'any', price: 0.5, unit: 'per_request' },
+        { resolution: '1080p', duration_seconds: 5, with_audio: 'any', price: 1.0, unit: 'per_request' },
+      ],
+    },
+  },
+  {
+    key: 'seedream',
+    billing_mode: 'image',
+    labelKey: 'admin.channels.form.mediaPresetSeedream',
+    models: ['doubao-seedream-4-0'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.2,
+    intervals: [
+      { tier_label: '1K', per_request_price: 0.2 },
+      { tier_label: '2K', per_request_price: 0.25 },
+      { tier_label: '4K', per_request_price: 0.4 },
+    ],
+  },
+  {
+    key: 'qwen-image',
+    billing_mode: 'image',
+    labelKey: 'admin.channels.form.mediaPresetQwenImage',
+    models: ['qwen-image'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.15,
+    intervals: [
+      { tier_label: '1K', per_request_price: 0.15 },
+      { tier_label: '2K', per_request_price: 0.25 },
+    ],
+  },
+  {
+    key: 'cogview',
+    billing_mode: 'image',
+    labelKey: 'admin.channels.form.mediaPresetCogView',
+    models: ['cogview-4'],
+    pricing_currency: 'CNY',
+    per_request_price: 0.06,
+    intervals: [
+      { tier_label: '1K', per_request_price: 0.06 },
+      { tier_label: '2K', per_request_price: 0.12 },
+    ],
+  },
+]
 
 const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/
 const LEGACY_CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/

@@ -8,6 +8,24 @@ import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants
 
 export type { BillingMode } from '@/constants/channel'
 
+export type PricingCurrency = 'USD' | 'CNY'
+export type ChannelVideoUnit = 'per_second' | 'per_request'
+
+export interface ChannelVideoDurationTier {
+  resolution?: string
+  duration_seconds?: number
+  with_audio?: boolean | null
+  price: number
+  unit?: ChannelVideoUnit | ''
+}
+
+export interface ChannelVideoPricing {
+  unit?: ChannelVideoUnit | ''
+  audio_price?: number | null
+  audio_multiplier?: number | null
+  duration_tiers?: ChannelVideoDurationTier[]
+}
+
 export interface PricingInterval {
   id?: number
   min_tokens: number
@@ -44,6 +62,8 @@ export interface ChannelModelPricing {
   platform: string
   models: string[]
   billing_mode: BillingMode
+  pricing_currency?: PricingCurrency
+  cny_exchange_rate?: number | null
   input_price: number | null
   output_price: number | null
   cache_write_price: number | null
@@ -59,6 +79,7 @@ export interface ChannelModelPricing {
   per_request_price: number | null
   intervals: PricingInterval[]
   time_pricing: ChannelTimePricing | null
+  video_pricing?: ChannelVideoPricing | null
 }
 
 export interface AccountStatsPricingRule {
@@ -82,6 +103,9 @@ export interface Channel {
   model_mapping: Record<string, Record<string, string>> // platform → {src→dst}
   apply_pricing_to_account_stats: boolean
   account_stats_pricing_rules: AccountStatsPricingRule[]
+  domestic_default_pricing_enabled?: boolean
+  domestic_cny_exchange_rate?: number | null
+  domestic_official_peak_enabled?: boolean
   created_at: string
   updated_at: string
 }
@@ -97,6 +121,9 @@ export interface CreateChannelRequest {
   features_config?: Record<string, unknown>
   apply_pricing_to_account_stats?: boolean
   account_stats_pricing_rules?: AccountStatsPricingRule[]
+  domestic_default_pricing_enabled?: boolean
+  domestic_cny_exchange_rate?: number | null
+  domestic_official_peak_enabled?: boolean
 }
 
 export interface UpdateChannelRequest {
@@ -111,6 +138,9 @@ export interface UpdateChannelRequest {
   features_config?: Record<string, unknown>
   apply_pricing_to_account_stats?: boolean
   account_stats_pricing_rules?: AccountStatsPricingRule[]
+  domestic_default_pricing_enabled?: boolean
+  domestic_cny_exchange_rate?: number | null
+  domestic_official_peak_enabled?: boolean
 }
 
 interface PaginatedResponse<T> {
@@ -182,6 +212,18 @@ export async function remove(id: number): Promise<void> {
   await apiClient.delete(`/admin/channels/${id}`)
 }
 
+export interface ModelDefaultCNYPricing {
+  input_price?: number | null
+  output_price?: number | null
+  cache_write_price?: number | null
+  cache_read_price?: number | null
+  image_input_price?: number | null
+  image_output_price?: number | null
+  per_request_price?: number | null
+  intervals?: PricingInterval[]
+  video_pricing?: ChannelVideoPricing | null
+}
+
 export interface ModelDefaultPricing {
   found: boolean
   input_price?: number    // per-token price
@@ -193,6 +235,13 @@ export interface ModelDefaultPricing {
   image_input_price?: number
   image_output_price?: number
   max_reasoning_effort_multiplier?: number | null
+  is_domestic?: boolean
+  vendor?: string
+  billing_mode?: BillingMode
+  suggested_currency?: PricingCurrency
+  cny_exchange_rate?: number
+  cny_pricing?: ModelDefaultCNYPricing | null
+  official_time_pricing?: ChannelTimePricing | null
 }
 
 export async function getModelDefaultPricing(model: string): Promise<ModelDefaultPricing> {

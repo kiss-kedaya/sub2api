@@ -410,3 +410,30 @@ func TestGrokMediaVideoCompletionStillClaimsBillingOnce(t *testing.T) {
 	}
 	require.Len(t, bindings.billed, 1)
 }
+
+func TestPrepareVideoCompletionBilling_CopiesPendingVideoWithAudio(t *testing.T) {
+	h, _, _, _ := newGrokMediaSlotHandler(t, false, false)
+	c, _ := grokMediaSlotContext(context.Background(), false)
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	subject := middleware2.AuthSubject{UserID: 10, Concurrency: 5}
+
+	grokPending := &service.GrokVideoPendingBilling{
+		GroupID: *key.GroupID, Model: "kling-v2", BillingModel: "kling-v2",
+		VideoResolution: "720p", VideoDurationSeconds: 5, VideoWithAudio: true,
+	}
+	grokResult := &service.OpenAIForwardResult{ResponseID: "task-audio-grok", VideoCount: 1, VideoDurationSeconds: 5}
+	grokMerged := prepareGrokVideoCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, "task-audio-grok", grokResult, grokPending)
+	require.NotNil(t, grokMerged)
+	require.True(t, grokMerged.VideoWithAudio)
+
+	seedancePending := &service.GrokVideoPendingBilling{
+		Provider: service.VideoProviderSeedance,
+		GroupID:  *key.GroupID, Model: "doubao-seedance-1-0-pro", BillingModel: "doubao-seedance-1-0-pro",
+		VideoResolution: "720p", VideoDurationSeconds: 5, VideoWithAudio: true,
+	}
+	seedanceResult := &service.OpenAIForwardResult{ResponseID: "task-audio-seedance", VideoCount: 1, VideoDurationSeconds: 5}
+	seedanceMerged := prepareVideoProviderCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, "task-audio-seedance", seedanceResult, seedancePending, service.VideoProviderSeedance)
+	require.NotNil(t, seedanceMerged)
+	require.True(t, seedanceMerged.VideoWithAudio)
+}

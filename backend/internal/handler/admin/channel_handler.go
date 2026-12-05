@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,54 +30,98 @@ func NewChannelHandler(channelService *service.ChannelService, billingService *s
 
 // --- Request / Response types ---
 
+type OptionalNullableFloat64 struct {
+	Set   bool
+	Value *float64
+}
+
+func (o *OptionalNullableFloat64) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v float64
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
 type createChannelRequest struct {
-	Name                       string                           `json:"name" binding:"required,max=100"`
-	Description                string                           `json:"description"`
-	GroupIDs                   []int64                          `json:"group_ids"`
-	ModelPricing               []channelModelPricingRequest     `json:"model_pricing"`
-	ModelMapping               map[string]map[string]string     `json:"model_mapping"`
-	BillingModelSource         string                           `json:"billing_model_source" binding:"omitempty,oneof=requested upstream channel_mapped response_model"`
-	RestrictModels             bool                             `json:"restrict_models"`
-	Features                   string                           `json:"features"`
-	FeaturesConfig             map[string]any                   `json:"features_config"`
-	ApplyPricingToAccountStats bool                             `json:"apply_pricing_to_account_stats"`
-	AccountStatsPricingRules   []accountStatsPricingRuleRequest `json:"account_stats_pricing_rules"`
+	Name                          string                           `json:"name" binding:"required,max=100"`
+	Description                   string                           `json:"description"`
+	GroupIDs                      []int64                          `json:"group_ids"`
+	ModelPricing                  []channelModelPricingRequest     `json:"model_pricing"`
+	ModelMapping                  map[string]map[string]string     `json:"model_mapping"`
+	BillingModelSource            string                           `json:"billing_model_source" binding:"omitempty,oneof=requested upstream channel_mapped response_model"`
+	RestrictModels                bool                             `json:"restrict_models"`
+	Features                      string                           `json:"features"`
+	FeaturesConfig                map[string]any                   `json:"features_config"`
+	ApplyPricingToAccountStats    bool                             `json:"apply_pricing_to_account_stats"`
+	AccountStatsPricingRules      []accountStatsPricingRuleRequest `json:"account_stats_pricing_rules"`
+	DomesticDefaultPricingEnabled bool                             `json:"domestic_default_pricing_enabled"`
+	DomesticCNYExchangeRate       *float64                         `json:"domestic_cny_exchange_rate"`
+	DomesticOfficialPeakEnabled   bool                             `json:"domestic_official_peak_enabled"`
 }
 
 type updateChannelRequest struct {
-	Name                       string                            `json:"name" binding:"omitempty,max=100"`
-	Description                *string                           `json:"description"`
-	Status                     string                            `json:"status" binding:"omitempty,oneof=active disabled"`
-	GroupIDs                   *[]int64                          `json:"group_ids"`
-	ModelPricing               *[]channelModelPricingRequest     `json:"model_pricing"`
-	ModelMapping               map[string]map[string]string      `json:"model_mapping"`
-	BillingModelSource         string                            `json:"billing_model_source" binding:"omitempty,oneof=requested upstream channel_mapped response_model"`
-	RestrictModels             *bool                             `json:"restrict_models"`
-	Features                   *string                           `json:"features"`
-	FeaturesConfig             map[string]any                    `json:"features_config"`
-	ApplyPricingToAccountStats *bool                             `json:"apply_pricing_to_account_stats"`
-	AccountStatsPricingRules   *[]accountStatsPricingRuleRequest `json:"account_stats_pricing_rules"`
+	Name                          string                            `json:"name" binding:"omitempty,max=100"`
+	Description                   *string                           `json:"description"`
+	Status                        string                            `json:"status" binding:"omitempty,oneof=active disabled"`
+	GroupIDs                      *[]int64                          `json:"group_ids"`
+	ModelPricing                  *[]channelModelPricingRequest     `json:"model_pricing"`
+	ModelMapping                  map[string]map[string]string      `json:"model_mapping"`
+	BillingModelSource            string                            `json:"billing_model_source" binding:"omitempty,oneof=requested upstream channel_mapped response_model"`
+	RestrictModels                *bool                             `json:"restrict_models"`
+	Features                      *string                           `json:"features"`
+	FeaturesConfig                map[string]any                    `json:"features_config"`
+	ApplyPricingToAccountStats    *bool                             `json:"apply_pricing_to_account_stats"`
+	AccountStatsPricingRules      *[]accountStatsPricingRuleRequest `json:"account_stats_pricing_rules"`
+	DomesticDefaultPricingEnabled *bool                             `json:"domestic_default_pricing_enabled"`
+	DomesticCNYExchangeRate       OptionalNullableFloat64           `json:"domestic_cny_exchange_rate"`
+	DomesticOfficialPeakEnabled   *bool                             `json:"domestic_official_peak_enabled"`
+}
+
+type channelVideoDurationTierRequest struct {
+	Resolution      string   `json:"resolution"`
+	DurationSeconds int      `json:"duration_seconds"`
+	WithAudio       *bool    `json:"with_audio"`
+	Price           *float64 `json:"price" binding:"required,gte=0"`
+	Unit            string   `json:"unit"`
+}
+
+type channelVideoPricingRequest struct {
+	Unit            string                            `json:"unit"`
+	AudioPrice      *float64                          `json:"audio_price"`
+	AudioMultiplier *float64                          `json:"audio_multiplier"`
+	DurationTiers   []channelVideoDurationTierRequest `json:"duration_tiers"`
 }
 
 type channelModelPricingRequest struct {
-	Platform                     string                     `json:"platform" binding:"omitempty,max=50"`
-	Models                       []string                   `json:"models" binding:"required,min=1,max=100"`
-	BillingMode                  string                     `json:"billing_mode" binding:"omitempty,oneof=token per_request image"`
-	InputPrice                   *float64                   `json:"input_price" binding:"omitempty,min=0"`
-	OutputPrice                  *float64                   `json:"output_price" binding:"omitempty,min=0"`
-	CacheWritePrice              *float64                   `json:"cache_write_price" binding:"omitempty,min=0"`
-	CacheWrite1hPrice            *float64                   `json:"cache_write_1h_price" binding:"omitempty,min=0"`
-	CacheWrite12hPrice           *float64                   `json:"cache_write_12h_price" binding:"omitempty,min=0"`
-	CacheReadPrice               *float64                   `json:"cache_read_price" binding:"omitempty,min=0"`
-	FastMultiplier               *float64                   `json:"fast_multiplier" binding:"omitempty,gt=0"`
-	FlexMultiplier               *float64                   `json:"flex_multiplier" binding:"omitempty,gt=0"`
-	UltrafastMultiplier          *float64                   `json:"ultrafast_multiplier" binding:"omitempty,gt=0"`
-	MaxReasoningEffortMultiplier *float64                   `json:"max_reasoning_effort_multiplier" binding:"omitempty,gt=0"`
-	ImageInputPrice              *float64                   `json:"image_input_price" binding:"omitempty,min=0"`
-	ImageOutputPrice             *float64                   `json:"image_output_price" binding:"omitempty,min=0"`
-	PerRequestPrice              *float64                   `json:"per_request_price" binding:"omitempty,min=0"`
-	Intervals                    []pricingIntervalRequest   `json:"intervals"`
-	TimePricing                  *channelTimePricingRequest `json:"time_pricing"`
+	Platform                     string                      `json:"platform" binding:"omitempty,max=50"`
+	Models                       []string                    `json:"models" binding:"required,min=1,max=100"`
+	BillingMode                  string                      `json:"billing_mode" binding:"omitempty,oneof=token per_request image video"`
+	PricingCurrency              string                      `json:"pricing_currency" binding:"omitempty,oneof=USD CNY usd cny"`
+	CNYExchangeRate              *float64                    `json:"cny_exchange_rate" binding:"omitempty,gt=0"`
+	InputPrice                   *float64                    `json:"input_price" binding:"omitempty,min=0"`
+	OutputPrice                  *float64                    `json:"output_price" binding:"omitempty,min=0"`
+	CacheWritePrice              *float64                    `json:"cache_write_price" binding:"omitempty,min=0"`
+	CacheWrite1hPrice            *float64                    `json:"cache_write_1h_price" binding:"omitempty,min=0"`
+	CacheWrite12hPrice           *float64                    `json:"cache_write_12h_price" binding:"omitempty,min=0"`
+	CacheReadPrice               *float64                    `json:"cache_read_price" binding:"omitempty,min=0"`
+	FastMultiplier               *float64                    `json:"fast_multiplier" binding:"omitempty,gt=0"`
+	FlexMultiplier               *float64                    `json:"flex_multiplier" binding:"omitempty,gt=0"`
+	UltrafastMultiplier          *float64                    `json:"ultrafast_multiplier" binding:"omitempty,gt=0"`
+	MaxReasoningEffortMultiplier *float64                    `json:"max_reasoning_effort_multiplier" binding:"omitempty,gt=0"`
+	ImageInputPrice              *float64                    `json:"image_input_price" binding:"omitempty,min=0"`
+	ImageOutputPrice             *float64                    `json:"image_output_price" binding:"omitempty,min=0"`
+	PerRequestPrice              *float64                    `json:"per_request_price" binding:"omitempty,min=0"`
+	Intervals                    []pricingIntervalRequest    `json:"intervals"`
+	TimePricing                  *channelTimePricingRequest  `json:"time_pricing"`
+	VideoPricing                 *channelVideoPricingRequest `json:"video_pricing"`
 }
 
 type channelTimePricingRequest struct {
@@ -117,43 +162,64 @@ type accountStatsPricingRuleRequest struct {
 }
 
 type channelResponse struct {
-	ID                         int64                             `json:"id"`
-	Name                       string                            `json:"name"`
-	Description                string                            `json:"description"`
-	Status                     string                            `json:"status"`
-	BillingModelSource         string                            `json:"billing_model_source"`
-	RestrictModels             bool                              `json:"restrict_models"`
-	Features                   string                            `json:"features"`
-	FeaturesConfig             map[string]any                    `json:"features_config"`
-	GroupIDs                   []int64                           `json:"group_ids"`
-	ModelPricing               []channelModelPricingResponse     `json:"model_pricing"`
-	ModelMapping               map[string]map[string]string      `json:"model_mapping"`
-	ApplyPricingToAccountStats bool                              `json:"apply_pricing_to_account_stats"`
-	AccountStatsPricingRules   []accountStatsPricingRuleResponse `json:"account_stats_pricing_rules"`
-	CreatedAt                  string                            `json:"created_at"`
-	UpdatedAt                  string                            `json:"updated_at"`
+	ID                            int64                             `json:"id"`
+	Name                          string                            `json:"name"`
+	Description                   string                            `json:"description"`
+	Status                        string                            `json:"status"`
+	BillingModelSource            string                            `json:"billing_model_source"`
+	RestrictModels                bool                              `json:"restrict_models"`
+	Features                      string                            `json:"features"`
+	FeaturesConfig                map[string]any                    `json:"features_config"`
+	GroupIDs                      []int64                           `json:"group_ids"`
+	ModelPricing                  []channelModelPricingResponse     `json:"model_pricing"`
+	ModelMapping                  map[string]map[string]string      `json:"model_mapping"`
+	ApplyPricingToAccountStats    bool                              `json:"apply_pricing_to_account_stats"`
+	AccountStatsPricingRules      []accountStatsPricingRuleResponse `json:"account_stats_pricing_rules"`
+	DomesticDefaultPricingEnabled bool                              `json:"domestic_default_pricing_enabled"`
+	DomesticCNYExchangeRate       *float64                          `json:"domestic_cny_exchange_rate"`
+	DomesticOfficialPeakEnabled   bool                              `json:"domestic_official_peak_enabled"`
+	CreatedAt                     string                            `json:"created_at"`
+	UpdatedAt                     string                            `json:"updated_at"`
+}
+
+type channelVideoDurationTierResponse struct {
+	Resolution      string  `json:"resolution,omitempty"`
+	DurationSeconds int     `json:"duration_seconds,omitempty"`
+	WithAudio       *bool   `json:"with_audio,omitempty"`
+	Price           float64 `json:"price"`
+	Unit            string  `json:"unit,omitempty"`
+}
+
+type channelVideoPricingResponse struct {
+	Unit            string                             `json:"unit,omitempty"`
+	AudioPrice      *float64                           `json:"audio_price,omitempty"`
+	AudioMultiplier *float64                           `json:"audio_multiplier,omitempty"`
+	DurationTiers   []channelVideoDurationTierResponse `json:"duration_tiers,omitempty"`
 }
 
 type channelModelPricingResponse struct {
-	ID                           int64                       `json:"id"`
-	Platform                     string                      `json:"platform"`
-	Models                       []string                    `json:"models"`
-	BillingMode                  string                      `json:"billing_mode"`
-	InputPrice                   *float64                    `json:"input_price"`
-	OutputPrice                  *float64                    `json:"output_price"`
-	CacheWritePrice              *float64                    `json:"cache_write_price"`
-	CacheWrite1hPrice            *float64                    `json:"cache_write_1h_price"`
-	CacheWrite12hPrice           *float64                    `json:"cache_write_12h_price"`
-	CacheReadPrice               *float64                    `json:"cache_read_price"`
-	FastMultiplier               *float64                    `json:"fast_multiplier"`
-	FlexMultiplier               *float64                    `json:"flex_multiplier"`
-	UltrafastMultiplier          *float64                    `json:"ultrafast_multiplier"`
-	MaxReasoningEffortMultiplier *float64                    `json:"max_reasoning_effort_multiplier"`
-	ImageInputPrice              *float64                    `json:"image_input_price"`
-	ImageOutputPrice             *float64                    `json:"image_output_price"`
-	PerRequestPrice              *float64                    `json:"per_request_price"`
-	Intervals                    []pricingIntervalResponse   `json:"intervals"`
-	TimePricing                  *channelTimePricingResponse `json:"time_pricing"`
+	ID                           int64                        `json:"id"`
+	Platform                     string                       `json:"platform"`
+	Models                       []string                     `json:"models"`
+	BillingMode                  string                       `json:"billing_mode"`
+	PricingCurrency              string                       `json:"pricing_currency"`
+	CNYExchangeRate              *float64                     `json:"cny_exchange_rate"`
+	InputPrice                   *float64                     `json:"input_price"`
+	OutputPrice                  *float64                     `json:"output_price"`
+	CacheWritePrice              *float64                     `json:"cache_write_price"`
+	CacheWrite1hPrice            *float64                     `json:"cache_write_1h_price"`
+	CacheWrite12hPrice           *float64                     `json:"cache_write_12h_price"`
+	CacheReadPrice               *float64                     `json:"cache_read_price"`
+	FastMultiplier               *float64                     `json:"fast_multiplier"`
+	FlexMultiplier               *float64                     `json:"flex_multiplier"`
+	UltrafastMultiplier          *float64                     `json:"ultrafast_multiplier"`
+	MaxReasoningEffortMultiplier *float64                     `json:"max_reasoning_effort_multiplier"`
+	ImageInputPrice              *float64                     `json:"image_input_price"`
+	ImageOutputPrice             *float64                     `json:"image_output_price"`
+	PerRequestPrice              *float64                     `json:"per_request_price"`
+	Intervals                    []pricingIntervalResponse    `json:"intervals"`
+	TimePricing                  *channelTimePricingResponse  `json:"time_pricing"`
+	VideoPricing                 *channelVideoPricingResponse `json:"video_pricing"`
 }
 
 type channelTimePricingResponse struct {
@@ -226,6 +292,9 @@ func channelToResponse(ch *service.Channel) *channelResponse {
 	}
 
 	resp.ApplyPricingToAccountStats = ch.ApplyPricingToAccountStats
+	resp.DomesticDefaultPricingEnabled = ch.DomesticDefaultPricingEnabled
+	resp.DomesticCNYExchangeRate = ch.DomesticCNYExchangeRate
+	resp.DomesticOfficialPeakEnabled = ch.DomesticOfficialPeakEnabled
 	resp.AccountStatsPricingRules = make([]accountStatsPricingRuleResponse, 0, len(ch.AccountStatsPricingRules))
 	for _, rule := range ch.AccountStatsPricingRules {
 		ruleResp := accountStatsPricingRuleResponse{
@@ -267,11 +336,17 @@ func pricingToResponse(p *service.ChannelModelPricing) channelModelPricingRespon
 	for _, iv := range p.Intervals {
 		intervals = append(intervals, intervalToResponse(iv))
 	}
+	currency := strings.ToUpper(strings.TrimSpace(p.PricingCurrency))
+	if currency == "" {
+		currency = service.PricingCurrencyUSD
+	}
 	return channelModelPricingResponse{
 		ID:                           p.ID,
 		Platform:                     platform,
 		Models:                       models,
 		BillingMode:                  billingMode,
+		PricingCurrency:              currency,
+		CNYExchangeRate:              p.CNYExchangeRate,
 		InputPrice:                   p.InputPrice,
 		OutputPrice:                  p.OutputPrice,
 		CacheWritePrice:              p.CacheWritePrice,
@@ -287,6 +362,29 @@ func pricingToResponse(p *service.ChannelModelPricing) channelModelPricingRespon
 		PerRequestPrice:              p.PerRequestPrice,
 		Intervals:                    intervals,
 		TimePricing:                  timePricingToResponse(p.TimePricing),
+		VideoPricing:                 videoPricingToResponse(p.VideoPricing),
+	}
+}
+
+func videoPricingToResponse(value *service.ChannelVideoPricing) *channelVideoPricingResponse {
+	if value == nil || value.IsEmpty() {
+		return nil
+	}
+	tiers := make([]channelVideoDurationTierResponse, 0, len(value.DurationTiers))
+	for _, tier := range value.DurationTiers {
+		tiers = append(tiers, channelVideoDurationTierResponse{
+			Resolution:      tier.Resolution,
+			DurationSeconds: tier.DurationSeconds,
+			WithAudio:       tier.WithAudio,
+			Price:           tier.Price,
+			Unit:            tier.Unit,
+		})
+	}
+	return &channelVideoPricingResponse{
+		Unit:            value.Unit,
+		AudioPrice:      value.AudioPrice,
+		AudioMultiplier: value.AudioMultiplier,
+		DurationTiers:   tiers,
 	}
 }
 
@@ -376,6 +474,8 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			Platform:                     platform,
 			Models:                       r.Models,
 			BillingMode:                  billingMode,
+			PricingCurrency:              r.PricingCurrency,
+			CNYExchangeRate:              r.CNYExchangeRate,
 			InputPrice:                   r.InputPrice,
 			OutputPrice:                  r.OutputPrice,
 			CacheWritePrice:              r.CacheWritePrice,
@@ -391,9 +491,40 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			PerRequestPrice:              r.PerRequestPrice,
 			Intervals:                    intervals,
 			TimePricing:                  timePricingRequestToService(r.TimePricing),
+			VideoPricing:                 videoPricingRequestToService(r.VideoPricing),
 		})
 	}
 	return result
+}
+
+func videoPricingRequestToService(value *channelVideoPricingRequest) *service.ChannelVideoPricing {
+	if value == nil {
+		return nil
+	}
+	tiers := make([]service.ChannelVideoDurationTier, 0, len(value.DurationTiers))
+	for _, tier := range value.DurationTiers {
+		price := -1.0
+		if tier.Price != nil {
+			price = *tier.Price
+		}
+		tiers = append(tiers, service.ChannelVideoDurationTier{
+			Resolution:      strings.TrimSpace(tier.Resolution),
+			DurationSeconds: tier.DurationSeconds,
+			WithAudio:       tier.WithAudio,
+			Price:           price,
+			Unit:            strings.ToLower(strings.TrimSpace(tier.Unit)),
+		})
+	}
+	vp := &service.ChannelVideoPricing{
+		Unit:            strings.ToLower(strings.TrimSpace(value.Unit)),
+		AudioPrice:      value.AudioPrice,
+		AudioMultiplier: value.AudioMultiplier,
+		DurationTiers:   tiers,
+	}
+	if vp.IsEmpty() {
+		return nil
+	}
+	return vp
 }
 
 func timePricingRequestToService(value *channelTimePricingRequest) *service.ChannelTimePricing {
@@ -490,17 +621,20 @@ func (h *ChannelHandler) Create(c *gin.Context) {
 	}
 
 	channel, err := h.channelService.Create(c.Request.Context(), &service.CreateChannelInput{
-		Name:                       req.Name,
-		Description:                req.Description,
-		GroupIDs:                   req.GroupIDs,
-		ModelPricing:               pricing,
-		ModelMapping:               req.ModelMapping,
-		BillingModelSource:         req.BillingModelSource,
-		RestrictModels:             req.RestrictModels,
-		Features:                   req.Features,
-		FeaturesConfig:             req.FeaturesConfig,
-		ApplyPricingToAccountStats: req.ApplyPricingToAccountStats,
-		AccountStatsPricingRules:   statsRules,
+		Name:                          req.Name,
+		Description:                   req.Description,
+		GroupIDs:                      req.GroupIDs,
+		ModelPricing:                  pricing,
+		ModelMapping:                  req.ModelMapping,
+		BillingModelSource:            req.BillingModelSource,
+		RestrictModels:                req.RestrictModels,
+		Features:                      req.Features,
+		FeaturesConfig:                req.FeaturesConfig,
+		ApplyPricingToAccountStats:    req.ApplyPricingToAccountStats,
+		AccountStatsPricingRules:      statsRules,
+		DomesticDefaultPricingEnabled: req.DomesticDefaultPricingEnabled,
+		DomesticCNYExchangeRate:       req.DomesticCNYExchangeRate,
+		DomesticOfficialPeakEnabled:   req.DomesticOfficialPeakEnabled,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -526,16 +660,20 @@ func (h *ChannelHandler) Update(c *gin.Context) {
 	}
 
 	input := &service.UpdateChannelInput{
-		Name:                       req.Name,
-		Description:                req.Description,
-		Status:                     req.Status,
-		GroupIDs:                   req.GroupIDs,
-		ModelMapping:               req.ModelMapping,
-		BillingModelSource:         req.BillingModelSource,
-		RestrictModels:             req.RestrictModels,
-		Features:                   req.Features,
-		FeaturesConfig:             req.FeaturesConfig,
-		ApplyPricingToAccountStats: req.ApplyPricingToAccountStats,
+		Name:                          req.Name,
+		Description:                   req.Description,
+		Status:                        req.Status,
+		GroupIDs:                      req.GroupIDs,
+		ModelMapping:                  req.ModelMapping,
+		BillingModelSource:            req.BillingModelSource,
+		RestrictModels:                req.RestrictModels,
+		Features:                      req.Features,
+		FeaturesConfig:                req.FeaturesConfig,
+		ApplyPricingToAccountStats:    req.ApplyPricingToAccountStats,
+		DomesticDefaultPricingEnabled: req.DomesticDefaultPricingEnabled,
+		DomesticCNYExchangeRate:       req.DomesticCNYExchangeRate.Value,
+		DomesticCNYExchangeRateSet:    req.DomesticCNYExchangeRate.Set,
+		DomesticOfficialPeakEnabled:   req.DomesticOfficialPeakEnabled,
 	}
 	if req.ModelPricing != nil {
 		pricing := NormalizeChannelPricingPlatforms(pricingRequestToService(*req.ModelPricing, true))
@@ -682,36 +820,68 @@ func RespondChannelModelDefaultPricing(c *gin.Context, billingService *service.B
 	}
 
 	pricing, err := billingService.GetModelPricing(model)
-	if err != nil {
+	domesticSpec, isDomestic := service.LookupDomesticOfficialPricing(model)
+	if err != nil && !isDomestic {
 		response.Success(c, gin.H{"found": false})
 		return
 	}
-	cacheWritePrice := pricing.CacheCreationPricePerToken
-	var cacheWrite1hPrice *float64
-	if pricing.SupportsCacheBreakdown {
-		if pricing.CacheCreation5mPrice > 0 {
-			cacheWritePrice = pricing.CacheCreation5mPrice
-		}
-		cacheWrite1hPrice = &pricing.CacheCreation1hPrice
-	}
-	cacheWrite12hPrice := pricing.CacheCreation12hPricePerToken
 
-	var maxEffortMultiplier *float64
-	if v, ok := pricing.ReasoningEffortMultipliers["max"]; ok && v > 0 {
-		maxEffortMultiplier = &v
+	payload := gin.H{
+		"found": true,
 	}
-	response.Success(c, gin.H{
-		"found":                           true,
-		"input_price":                     pricing.InputPricePerToken,
-		"output_price":                    pricing.OutputPricePerToken,
-		"cache_write_price":               cacheWritePrice,
-		"cache_write_1h_price":            cacheWrite1hPrice,
-		"cache_write_12h_price":           cacheWrite12hPrice,
-		"cache_read_price":                pricing.CacheReadPricePerToken,
-		"max_reasoning_effort_multiplier": maxEffortMultiplier,
-		"image_input_price":               pricing.ImageInputPricePerToken,
-		"image_output_price":              pricing.ImageOutputPricePerToken,
-	})
+	if err == nil && pricing != nil {
+		cacheWritePrice := pricing.CacheCreationPricePerToken
+		var cacheWrite1hPrice *float64
+		if pricing.SupportsCacheBreakdown {
+			if pricing.CacheCreation5mPrice > 0 {
+				cacheWritePrice = pricing.CacheCreation5mPrice
+			}
+			cacheWrite1hPrice = &pricing.CacheCreation1hPrice
+		}
+		cacheWrite12hPrice := pricing.CacheCreation12hPricePerToken
+
+		var maxEffortMultiplier *float64
+		if v, ok := pricing.ReasoningEffortMultipliers["max"]; ok && v > 0 {
+			maxEffortMultiplier = &v
+		}
+		payload["input_price"] = pricing.InputPricePerToken
+		payload["output_price"] = pricing.OutputPricePerToken
+		payload["cache_write_price"] = cacheWritePrice
+		payload["cache_write_1h_price"] = cacheWrite1hPrice
+		payload["cache_write_12h_price"] = cacheWrite12hPrice
+		payload["cache_read_price"] = pricing.CacheReadPricePerToken
+		payload["max_reasoning_effort_multiplier"] = maxEffortMultiplier
+		payload["image_input_price"] = pricing.ImageInputPricePerToken
+		payload["image_output_price"] = pricing.ImageOutputPricePerToken
+	}
+
+	if isDomestic && domesticSpec != nil {
+		intervals := make([]pricingIntervalResponse, 0, len(domesticSpec.Intervals))
+		for _, iv := range domesticSpec.Intervals {
+			intervals = append(intervals, intervalToResponse(iv))
+		}
+		payload["is_domestic"] = true
+		payload["vendor"] = domesticSpec.Vendor
+		payload["billing_mode"] = string(domesticSpec.BillingMode)
+		payload["suggested_currency"] = service.PricingCurrencyCNY
+		payload["cny_exchange_rate"] = service.DefaultDomesticCNYExchangeRate
+		payload["cny_pricing"] = gin.H{
+			"input_price":        domesticSpec.InputPrice,
+			"output_price":       domesticSpec.OutputPrice,
+			"cache_write_price":  domesticSpec.CacheWritePrice,
+			"cache_read_price":   domesticSpec.CacheReadPrice,
+			"image_input_price":  domesticSpec.ImageInputPrice,
+			"image_output_price": domesticSpec.ImageOutputPrice,
+			"per_request_price":  domesticSpec.PerRequestPrice,
+			"intervals":          intervals,
+			"video_pricing":      videoPricingToResponse(domesticSpec.VideoPricing),
+		}
+		if domesticSpec.OfficialTimePricing != nil {
+			payload["official_time_pricing"] = timePricingToResponse(domesticSpec.OfficialTimePricing)
+		}
+	}
+
+	response.Success(c, payload)
 }
 
 func RespondChannelSyncPricingModels(c *gin.Context, pricingService *service.PricingService) {

@@ -4100,6 +4100,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             account_stats_pricing_rules: Array.isArray(body.account_stats_pricing_rules)
               ? (clone(body.account_stats_pricing_rules) as Channel['account_stats_pricing_rules'])
               : [],
+            domestic_default_pricing_enabled: Boolean(body.domestic_default_pricing_enabled),
+            domestic_cny_exchange_rate:
+              typeof body.domestic_cny_exchange_rate === 'number' ? body.domestic_cny_exchange_rate : null,
+            domestic_official_peak_enabled: Boolean(body.domestic_official_peak_enabled),
             created_at: nowIso,
             updated_at: nowIso,
           }
@@ -4148,6 +4152,16 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           }
           if (Array.isArray(body.account_stats_pricing_rules)) {
             ch.account_stats_pricing_rules = clone(body.account_stats_pricing_rules) as Channel['account_stats_pricing_rules']
+          }
+          if (typeof body.domestic_default_pricing_enabled === 'boolean') {
+            ch.domestic_default_pricing_enabled = body.domestic_default_pricing_enabled
+          }
+          if (body.domestic_cny_exchange_rate !== undefined) {
+            ch.domestic_cny_exchange_rate =
+              typeof body.domestic_cny_exchange_rate === 'number' ? body.domestic_cny_exchange_rate : null
+          }
+          if (typeof body.domestic_official_peak_enabled === 'boolean') {
+            ch.domestic_official_peak_enabled = body.domestic_official_peak_enabled
           }
           ch.updated_at = new Date().toISOString()
           return clone(ch)
@@ -4468,6 +4482,16 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             daily_limit_usd: typeof body.daily_limit_usd === 'number' ? body.daily_limit_usd : null,
             weekly_limit_usd: typeof body.weekly_limit_usd === 'number' ? body.weekly_limit_usd : null,
             monthly_limit_usd: typeof body.monthly_limit_usd === 'number' ? body.monthly_limit_usd : null,
+            image_price_1k: typeof body.image_price_1k === 'number' ? body.image_price_1k : null,
+            image_price_2k: typeof body.image_price_2k === 'number' ? body.image_price_2k : null,
+            image_price_4k: typeof body.image_price_4k === 'number' ? body.image_price_4k : null,
+            video_price_480p: typeof body.video_price_480p === 'number' ? body.video_price_480p : null,
+            video_price_720p: typeof body.video_price_720p === 'number' ? body.video_price_720p : null,
+            video_price_1080p: typeof body.video_price_1080p === 'number' ? body.video_price_1080p : null,
+            video_model_prices:
+              body.video_model_prices && typeof body.video_model_prices === 'object'
+                ? (clone(body.video_model_prices) as Record<string, Record<string, number>>)
+                : null,
             account_count: 0,
             active_account_count: 0,
             subsite_id: s.id,
@@ -4638,6 +4662,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           if (body.daily_limit_usd !== undefined) grp.daily_limit_usd = body.daily_limit_usd as number | null
           if (body.weekly_limit_usd !== undefined) grp.weekly_limit_usd = body.weekly_limit_usd as number | null
           if (body.monthly_limit_usd !== undefined) grp.monthly_limit_usd = body.monthly_limit_usd as number | null
+          if (body.image_price_1k !== undefined) grp.image_price_1k = body.image_price_1k as number | null
+          if (body.image_price_2k !== undefined) grp.image_price_2k = body.image_price_2k as number | null
+          if (body.image_price_4k !== undefined) grp.image_price_4k = body.image_price_4k as number | null
+          if (body.video_price_480p !== undefined) grp.video_price_480p = body.video_price_480p as number | null
+          if (body.video_price_720p !== undefined) grp.video_price_720p = body.video_price_720p as number | null
+          if (body.video_price_1080p !== undefined) grp.video_price_1080p = body.video_price_1080p as number | null
+          if (body.video_model_prices !== undefined) {
+            grp.video_model_prices =
+              body.video_model_prices && typeof body.video_model_prices === 'object'
+                ? (clone(body.video_model_prices) as Record<string, Record<string, number>>)
+                : null
+          }
           grp.updated_at = new Date().toISOString()
           recordAudit(s.id, 'subsite.self_operated_group.update', 'self_operated_group', String(grp.id))
           return clone(grp)

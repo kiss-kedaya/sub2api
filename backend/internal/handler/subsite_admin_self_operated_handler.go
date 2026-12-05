@@ -346,18 +346,25 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name                    string   `json:"name" binding:"required"`
-		Description             string   `json:"description"`
-		Platform                string   `json:"platform" binding:"required"`
-		RateMultiplier          float64  `json:"rate_multiplier"`
-		IsExclusive             bool     `json:"is_exclusive"`
-		SelfOperatedFundingMode string   `json:"self_operated_funding_mode"`
-		FundingMode             string   `json:"funding_mode"`
-		DailyLimitUSD           *float64 `json:"daily_limit_usd"`
-		WeeklyLimitUSD          *float64 `json:"weekly_limit_usd"`
-		MonthlyLimitUSD         *float64 `json:"monthly_limit_usd"`
-		SupportedModelScopes    []string `json:"supported_model_scopes"`
-		AccountIDs              []int64  `json:"account_ids"`
+		Name                    string                        `json:"name" binding:"required"`
+		Description             string                        `json:"description"`
+		Platform                string                        `json:"platform" binding:"required"`
+		RateMultiplier          float64                       `json:"rate_multiplier"`
+		IsExclusive             bool                          `json:"is_exclusive"`
+		SelfOperatedFundingMode string                        `json:"self_operated_funding_mode"`
+		FundingMode             string                        `json:"funding_mode"`
+		DailyLimitUSD           *float64                      `json:"daily_limit_usd"`
+		WeeklyLimitUSD          *float64                      `json:"weekly_limit_usd"`
+		MonthlyLimitUSD         *float64                      `json:"monthly_limit_usd"`
+		ImagePrice1K            *float64                      `json:"image_price_1k"`
+		ImagePrice2K            *float64                      `json:"image_price_2k"`
+		ImagePrice4K            *float64                      `json:"image_price_4k"`
+		VideoPrice480P          *float64                      `json:"video_price_480p"`
+		VideoPrice720P          *float64                      `json:"video_price_720p"`
+		VideoPrice1080P         *float64                      `json:"video_price_1080p"`
+		VideoModelPrices        map[string]map[string]float64 `json:"video_model_prices"`
+		SupportedModelScopes    []string                      `json:"supported_model_scopes"`
+		AccountIDs              []int64                       `json:"account_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -377,6 +384,13 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		DailyLimitUSD:           req.DailyLimitUSD,
 		WeeklyLimitUSD:          req.WeeklyLimitUSD,
 		MonthlyLimitUSD:         req.MonthlyLimitUSD,
+		ImagePrice1K:            req.ImagePrice1K,
+		ImagePrice2K:            req.ImagePrice2K,
+		ImagePrice4K:            req.ImagePrice4K,
+		VideoPrice480P:          req.VideoPrice480P,
+		VideoPrice720P:          req.VideoPrice720P,
+		VideoPrice1080P:         req.VideoPrice1080P,
+		VideoModelPrices:        req.VideoModelPrices,
 		SupportedModelScopes:    req.SupportedModelScopes,
 		AccountIDs:              req.AccountIDs,
 	})
@@ -403,23 +417,30 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Name                        *string            `json:"name"`
-		Description                 *string            `json:"description"`
-		Platform                    *string            `json:"platform"`
-		RateMultiplier              *float64           `json:"rate_multiplier"`
-		IsExclusive                 *bool              `json:"is_exclusive"`
-		Status                      *string            `json:"status"`
-		SelfOperatedFundingMode     *string            `json:"self_operated_funding_mode"`
-		FundingMode                 *string            `json:"funding_mode"`
-		DailyLimitUSD               *float64           `json:"daily_limit_usd"`
-		WeeklyLimitUSD              *float64           `json:"weekly_limit_usd"`
-		MonthlyLimitUSD             *float64           `json:"monthly_limit_usd"`
-		SupportedModelScopes        *[]string          `json:"supported_model_scopes"`
-		FallbackGroupID             *int64             `json:"fallback_group_id"`
-		FallbackGroupIDOnInvalidReq *int64             `json:"fallback_group_id_on_invalid_request"`
-		ModelRouting                map[string][]int64 `json:"model_routing"`
-		CopyAccountsFromGroupIDs    []int64            `json:"copy_accounts_from_group_ids"`
-		SubscriptionType            *string            `json:"subscription_type"`
+		Name                        *string                       `json:"name"`
+		Description                 *string                       `json:"description"`
+		Platform                    *string                       `json:"platform"`
+		RateMultiplier              *float64                      `json:"rate_multiplier"`
+		IsExclusive                 *bool                         `json:"is_exclusive"`
+		Status                      *string                       `json:"status"`
+		SelfOperatedFundingMode     *string                       `json:"self_operated_funding_mode"`
+		FundingMode                 *string                       `json:"funding_mode"`
+		DailyLimitUSD               *float64                      `json:"daily_limit_usd"`
+		WeeklyLimitUSD              *float64                      `json:"weekly_limit_usd"`
+		MonthlyLimitUSD             *float64                      `json:"monthly_limit_usd"`
+		ImagePrice1K                optionalNullableFloat64       `json:"image_price_1k"`
+		ImagePrice2K                optionalNullableFloat64       `json:"image_price_2k"`
+		ImagePrice4K                optionalNullableFloat64       `json:"image_price_4k"`
+		VideoPrice480P              optionalNullableFloat64       `json:"video_price_480p"`
+		VideoPrice720P              optionalNullableFloat64       `json:"video_price_720p"`
+		VideoPrice1080P             optionalNullableFloat64       `json:"video_price_1080p"`
+		VideoModelPrices            map[string]map[string]float64 `json:"video_model_prices"`
+		SupportedModelScopes        *[]string                     `json:"supported_model_scopes"`
+		FallbackGroupID             *int64                        `json:"fallback_group_id"`
+		FallbackGroupIDOnInvalidReq *int64                        `json:"fallback_group_id_on_invalid_request"`
+		ModelRouting                map[string][]int64            `json:"model_routing"`
+		CopyAccountsFromGroupIDs    []int64                       `json:"copy_accounts_from_group_ids"`
+		SubscriptionType            *string                       `json:"subscription_type"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -440,6 +461,19 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		DailyLimitUSD:               req.DailyLimitUSD,
 		WeeklyLimitUSD:              req.WeeklyLimitUSD,
 		MonthlyLimitUSD:             req.MonthlyLimitUSD,
+		ImagePrice1K:                req.ImagePrice1K.Value,
+		ImagePrice1KSet:             req.ImagePrice1K.Set,
+		ImagePrice2K:                req.ImagePrice2K.Value,
+		ImagePrice2KSet:             req.ImagePrice2K.Set,
+		ImagePrice4K:                req.ImagePrice4K.Value,
+		ImagePrice4KSet:             req.ImagePrice4K.Set,
+		VideoPrice480P:              req.VideoPrice480P.Value,
+		VideoPrice480PSet:           req.VideoPrice480P.Set,
+		VideoPrice720P:              req.VideoPrice720P.Value,
+		VideoPrice720PSet:           req.VideoPrice720P.Set,
+		VideoPrice1080P:             req.VideoPrice1080P.Value,
+		VideoPrice1080PSet:          req.VideoPrice1080P.Set,
+		VideoModelPrices:            req.VideoModelPrices,
 		SupportedModelScopes:        req.SupportedModelScopes,
 		FallbackGroupID:             req.FallbackGroupID,
 		FallbackGroupIDOnInvalidReq: req.FallbackGroupIDOnInvalidReq,

@@ -85,3 +85,19 @@ func NormalizeVideoBillingResolutionOrDefault(resolution string) string {
 	}
 	return VideoBillingResolution480P
 }
+
+// NormalizeVideoBillingResolutionForModel normalizes runtime video resolutions while
+// preserving extended domestic tiers (e.g. 540p, 768p used by Hailuo/MiniMax) so
+// domestic duration_tiers and per-model resolution tables match accurately.
+func NormalizeVideoBillingResolutionForModel(model, resolution string) string {
+	family := strings.ToLower(strings.TrimSpace(model))
+	if isDomesticVideoPriceFamily(family) {
+		switch strings.ToLower(strings.TrimSpace(resolution)) {
+		case "540", "540p":
+			return "540p"
+		case "768", "768p":
+			return "768p"
+		}
+	}
+	return NormalizeVideoBillingResolutionOrDefault(resolution)
+}

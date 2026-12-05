@@ -105,18 +105,21 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedChannel(c *gin.Context) {
 
 	subID := subsite.ID
 	ch, err := h.channelSvc.CreateForSubsite(c.Request.Context(), subsite.ID, &service.CreateChannelInput{
-		SubsiteID:                  &subID,
-		Name:                       name,
-		Description:                service.SanitizeSubsitePlainText(req.Description, 500),
-		GroupIDs:                   req.GroupIDs,
-		ModelPricing:               pricing,
-		ModelMapping:               req.ModelMapping,
-		BillingModelSource:         req.BillingModelSource,
-		RestrictModels:             req.RestrictModels,
-		Features:                   service.SanitizeSubsitePlainText(req.Features, 500),
-		FeaturesConfig:             nil,
-		ApplyPricingToAccountStats: req.ApplyPricingToAccountStats,
-		AccountStatsPricingRules:   statsRules,
+		SubsiteID:                     &subID,
+		Name:                          name,
+		Description:                   service.SanitizeSubsitePlainText(req.Description, 500),
+		GroupIDs:                      req.GroupIDs,
+		ModelPricing:                  pricing,
+		ModelMapping:                  req.ModelMapping,
+		BillingModelSource:            req.BillingModelSource,
+		RestrictModels:                req.RestrictModels,
+		Features:                      service.SanitizeSubsitePlainText(req.Features, 500),
+		FeaturesConfig:                nil,
+		ApplyPricingToAccountStats:    req.ApplyPricingToAccountStats,
+		AccountStatsPricingRules:      statsRules,
+		DomesticDefaultPricingEnabled: req.DomesticDefaultPricingEnabled,
+		DomesticCNYExchangeRate:       req.DomesticCNYExchangeRate,
+		DomesticOfficialPeakEnabled:   req.DomesticOfficialPeakEnabled,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -150,14 +153,18 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedChannel(c *gin.Context) {
 	}
 
 	input := &service.UpdateChannelInput{
-		Name:                       service.SanitizeSubsitePlainText(req.Name, 100),
-		Status:                     req.Status,
-		GroupIDs:                   req.GroupIDs,
-		ModelMapping:               req.ModelMapping,
-		BillingModelSource:         req.BillingModelSource,
-		RestrictModels:             req.RestrictModels,
-		FeaturesConfig:             nil,
-		ApplyPricingToAccountStats: req.ApplyPricingToAccountStats,
+		Name:                          service.SanitizeSubsitePlainText(req.Name, 100),
+		Status:                        req.Status,
+		GroupIDs:                      req.GroupIDs,
+		ModelMapping:                  req.ModelMapping,
+		BillingModelSource:            req.BillingModelSource,
+		RestrictModels:                req.RestrictModels,
+		FeaturesConfig:                nil,
+		ApplyPricingToAccountStats:    req.ApplyPricingToAccountStats,
+		DomesticDefaultPricingEnabled: req.DomesticDefaultPricingEnabled,
+		DomesticCNYExchangeRate:       req.DomesticCNYExchangeRate.Value,
+		DomesticCNYExchangeRateSet:    req.DomesticCNYExchangeRate.Set,
+		DomesticOfficialPeakEnabled:   req.DomesticOfficialPeakEnabled,
 	}
 	if req.Description != nil {
 		desc := service.SanitizeSubsitePlainText(*req.Description, 500)

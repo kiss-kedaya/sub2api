@@ -1,0 +1,946 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
+	"github.com/tidwall/gjson"
+)
+
+const (
+	// PricingCurrencyUSD stores channel prices directly in the site's balance unit (legacy default).
+	PricingCurrencyUSD = "USD"
+	// PricingCurrencyCNY stores channel prices in RMB (CNY) and converts to balance units using the
+	// entry's or channel's CNY exchange rate (or DefaultDomesticCNYExchangeRate when unset).
+	PricingCurrencyCNY = "CNY"
+
+	// DefaultDomesticCNYExchangeRate matches billing_service.go's canonical domestic conversion
+	// ratio (¥1 ≈ $0.14, i.e. 7.14 CNY per 1 USD balance unit).
+	DefaultDomesticCNYExchangeRate = 7.14
+
+	// MaxCNYExchangeRate caps exchange rates to prevent accidental misconfiguration.
+	MaxCNYExchangeRate = 1000.0
+
+	// ChannelVideoUnitPerSecond bills video generation per second of output duration (default).
+	ChannelVideoUnitPerSecond = "per_second"
+	// ChannelVideoUnitPerRequest bills video generation as a flat price per video task.
+	ChannelVideoUnitPerRequest = "per_request"
+
+	maxChannelVideoDurationTiers   = 64
+	maxChannelVideoDurationSeconds = 600
+	maxChannelPriceValue           = 1_000_000.0
+)
+
+// ChannelVideoPricing configures structured video billing on a BillingModeVideo channel entry.
+// When nil, BillingModeVideo preserves the legacy per-second resolution tier / default price path.
+type ChannelVideoPricing struct {
+	Unit            string                     `json:"unit,omitempty"`             // "per_second" (default) or "per_request"
+	AudioPrice      *float64                   `json:"audio_price,omitempty"`      // additive surcharge when audio is enabled (in entry currency)
+	AudioMultiplier *float64                   `json:"audio_multiplier,omitempty"` // multiplicative factor when audio is enabled (> 0)
+	DurationTiers   []ChannelVideoDurationTier `json:"duration_tiers,omitempty"`   // optional exact/wildcard (resolution, duration_seconds, with_audio) overrides
+}
+
+// ChannelVideoDurationTier prices a specific (resolution, duration_seconds, with_audio) combination.
+// Empty Resolution, DurationSeconds == 0, or WithAudio == nil act as wildcards.
+type ChannelVideoDurationTier struct {
+	Resolution      string  `json:"resolution,omitempty"`
+	DurationSeconds int     `json:"duration_seconds,omitempty"`
+	WithAudio       *bool   `json:"with_audio,omitempty"`
+	Price           float64 `json:"price"`
+	Unit            string  `json:"unit,omitempty"` // optional override: "per_second" or "per_request"
+}
+
+// UnmarshalJSON requires an explicit non-null price on every duration tier so
+// payloads like `duration_tiers: [{}]` cannot silently decode as a free wildcard tier.
+// Explicit `"price": 0` remains valid for intentionally free tiers.
+func (t *ChannelVideoDurationTier) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Resolution      string   `json:"resolution"`
+		DurationSeconds int      `json:"duration_seconds"`
+		WithAudio       *bool    `json:"with_audio"`
+		Price           *float64 `json:"price"`
+		Unit            string   `json:"unit"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Price == nil {
+		return fmt.Errorf("video duration tier price is required")
+	}
+	t.Resolution = raw.Resolution
+	t.DurationSeconds = raw.DurationSeconds
+	t.WithAudio = raw.WithAudio
+	t.Price = *raw.Price
+	t.Unit = raw.Unit
+	return nil
+}
+
+// Clone deep-copies ChannelVideoPricing so cached snapshots cannot be mutated.
+func (v *ChannelVideoPricing) Clone() *ChannelVideoPricing {
+	if v == nil {
+		return nil
+	}
+	cp := &ChannelVideoPricing{
+		Unit:            v.Unit,
+		AudioPrice:      clonePricingFloat64(v.AudioPrice),
+		AudioMultiplier: clonePricingFloat64(v.AudioMultiplier),
+	}
+	if v.DurationTiers != nil {
+		cp.DurationTiers = make([]ChannelVideoDurationTier, len(v.DurationTiers))
+		for i, tier := range v.DurationTiers {
+			tierCopy := tier
+			if tier.WithAudio != nil {
+				b := *tier.WithAudio
+				tierCopy.WithAudio = &b
+			}
+			cp.DurationTiers[i] = tierCopy
+		}
+	}
+	return cp
+}
+
+// IsEmpty reports whether the video pricing config carries no meaningful override.
+func (v *ChannelVideoPricing) IsEmpty() bool {
+	if v == nil {
+		return true
+	}
+	return strings.TrimSpace(v.Unit) == "" &&
+		v.AudioPrice == nil &&
+		v.AudioMultiplier == nil &&
+		len(v.DurationTiers) == 0
+}
+
+// NormalizePricingCurrency validates and canonicalizes a pricing currency string ("USD" / "CNY").
+// Blank defaults to "USD" so existing configs remain 100% unchanged.
+func NormalizePricingCurrency(raw string) (string, error) {
+	trimmed := strings.ToUpper(strings.TrimSpace(raw))
+	if trimmed == "" {
+		return PricingCurrencyUSD, nil
+	}
+	switch trimmed {
+	case PricingCurrencyUSD, PricingCurrencyCNY:
+		return trimmed, nil
+	default:
+		return "", infraerrors.BadRequest("INVALID_PRICING_CURRENCY",
+			fmt.Sprintf("pricing_currency must be USD or CNY, got %q", raw))
+	}
+}
+
+// ValidateCNYExchangeRate ensures an optional CNY exchange rate is finite and in (0, MaxCNYExchangeRate].
+func ValidateCNYExchangeRate(field string, rate *float64) error {
+	if rate == nil {
+		return nil
+	}
+	v := *rate
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > MaxCNYExchangeRate {
+		return infraerrors.BadRequest("INVALID_CNY_EXCHANGE_RATE",
+			fmt.Sprintf("%s must be > 0 and <= %.0f", field, MaxCNYExchangeRate))
+	}
+	return nil
+}
+
+// ValidateChannelVideoPricing validates structured video pricing settings on a channel model pricing row.
+func ValidateChannelVideoPricing(vp *ChannelVideoPricing) error {
+	if vp == nil || vp.IsEmpty() {
+		return nil
+	}
+	unit := strings.ToLower(strings.TrimSpace(vp.Unit))
+	if unit != "" && unit != ChannelVideoUnitPerSecond && unit != ChannelVideoUnitPerRequest {
+		return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+			fmt.Sprintf("video_pricing.unit must be %q or %q", ChannelVideoUnitPerSecond, ChannelVideoUnitPerRequest))
+	}
+	if vp.AudioPrice != nil {
+		if math.IsNaN(*vp.AudioPrice) || math.IsInf(*vp.AudioPrice, 0) || *vp.AudioPrice < 0 || *vp.AudioPrice > maxChannelPriceValue {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING", "video_pricing.audio_price must be between 0 and 1000000")
+		}
+	}
+	if vp.AudioMultiplier != nil {
+		if math.IsNaN(*vp.AudioMultiplier) || math.IsInf(*vp.AudioMultiplier, 0) || *vp.AudioMultiplier <= 0 || *vp.AudioMultiplier > 100 {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING", "video_pricing.audio_multiplier must be > 0 and <= 100")
+		}
+	}
+	if len(vp.DurationTiers) > maxChannelVideoDurationTiers {
+		return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+			fmt.Sprintf("video_pricing.duration_tiers cannot exceed %d entries", maxChannelVideoDurationTiers))
+	}
+	for i, tier := range vp.DurationTiers {
+		if tier.DurationSeconds < 0 || tier.DurationSeconds > maxChannelVideoDurationSeconds {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.duration_tiers[%d].duration_seconds must be between 0 and %d", i, maxChannelVideoDurationSeconds))
+		}
+		if math.IsNaN(tier.Price) || math.IsInf(tier.Price, 0) || tier.Price < 0 || tier.Price > maxChannelPriceValue {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.duration_tiers[%d].price must be between 0 and 1000000", i))
+		}
+		tierUnit := strings.ToLower(strings.TrimSpace(tier.Unit))
+		if tierUnit != "" && tierUnit != ChannelVideoUnitPerSecond && tierUnit != ChannelVideoUnitPerRequest {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.duration_tiers[%d].unit must be %q or %q", i, ChannelVideoUnitPerSecond, ChannelVideoUnitPerRequest))
+		}
+	}
+	return nil
+}
+
+// EffectiveCNYExchangeRate resolves the exchange rate (CNY per 1 balance unit) with precedence:
+// entry override -> channel default -> DefaultDomesticCNYExchangeRate (7.14).
+func EffectiveCNYExchangeRate(entryRate, channelRate *float64) float64 {
+	if entryRate != nil && !math.IsNaN(*entryRate) && !math.IsInf(*entryRate, 0) && *entryRate > 0 {
+		return *entryRate
+	}
+	if channelRate != nil && !math.IsNaN(*channelRate) && !math.IsInf(*channelRate, 0) && *channelRate > 0 {
+		return *channelRate
+	}
+	return DefaultDomesticCNYExchangeRate
+}
+
+// ConvertCNYAmountToBalance converts a CNY-denominated amount into site balance units using
+// exact shopspring/decimal division.
+func ConvertCNYAmountToBalance(cnyAmount, exchangeRate float64) float64 {
+	if cnyAmount == 0 || math.IsNaN(cnyAmount) || math.IsInf(cnyAmount, 0) {
+		return 0
+	}
+	if exchangeRate <= 0 || math.IsNaN(exchangeRate) || math.IsInf(exchangeRate, 0) {
+		exchangeRate = DefaultDomesticCNYExchangeRate
+	}
+	if exchangeRate == 1 {
+		return cnyAmount
+	}
+	return decimal.NewFromFloat(cnyAmount).Div(decimal.NewFromFloat(exchangeRate)).InexactFloat64()
+}
+
+func convertOptionalCNYPrice(price *float64, rate float64) *float64 {
+	if price == nil {
+		return nil
+	}
+	converted := ConvertCNYAmountToBalance(*price, rate)
+	return &converted
+}
+
+// ConvertChannelPricingToBalanceUnits converts a CNY-denominated ChannelModelPricing into
+// balance-unit prices while leaving USD entries completely untouched.
+// The converted clone has PricingCurrency set to USD so repeated calls are idempotent.
+func ConvertChannelPricingToBalanceUnits(entry *ChannelModelPricing, channelRate *float64) *ChannelModelPricing {
+	if entry == nil {
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(entry.PricingCurrency), PricingCurrencyCNY) {
+		return entry
+	}
+	rate := EffectiveCNYExchangeRate(entry.CNYExchangeRate, channelRate)
+	cp := entry.Clone()
+	cp.PricingCurrency = PricingCurrencyUSD
+	cp.CNYExchangeRate = nil
+	cp.InputPrice = convertOptionalCNYPrice(cp.InputPrice, rate)
+	cp.OutputPrice = convertOptionalCNYPrice(cp.OutputPrice, rate)
+	cp.CacheWritePrice = convertOptionalCNYPrice(cp.CacheWritePrice, rate)
+	cp.CacheWrite1hPrice = convertOptionalCNYPrice(cp.CacheWrite1hPrice, rate)
+	cp.CacheWrite12hPrice = convertOptionalCNYPrice(cp.CacheWrite12hPrice, rate)
+	cp.CacheReadPrice = convertOptionalCNYPrice(cp.CacheReadPrice, rate)
+	cp.ImageInputPrice = convertOptionalCNYPrice(cp.ImageInputPrice, rate)
+	cp.ImageOutputPrice = convertOptionalCNYPrice(cp.ImageOutputPrice, rate)
+	cp.PerRequestPrice = convertOptionalCNYPrice(cp.PerRequestPrice, rate)
+	for i := range cp.Intervals {
+		iv := &cp.Intervals[i]
+		iv.InputPrice = convertOptionalCNYPrice(iv.InputPrice, rate)
+		iv.OutputPrice = convertOptionalCNYPrice(iv.OutputPrice, rate)
+		iv.CacheWritePrice = convertOptionalCNYPrice(iv.CacheWritePrice, rate)
+		iv.CacheWrite1hPrice = convertOptionalCNYPrice(iv.CacheWrite1hPrice, rate)
+		iv.CacheWrite12hPrice = convertOptionalCNYPrice(iv.CacheWrite12hPrice, rate)
+		iv.CacheReadPrice = convertOptionalCNYPrice(iv.CacheReadPrice, rate)
+		iv.PerRequestPrice = convertOptionalCNYPrice(iv.PerRequestPrice, rate)
+	}
+	if cp.VideoPricing != nil {
+		cp.VideoPricing.AudioPrice = convertOptionalCNYPrice(cp.VideoPricing.AudioPrice, rate)
+		for i := range cp.VideoPricing.DurationTiers {
+			cp.VideoPricing.DurationTiers[i].Price = ConvertCNYAmountToBalance(cp.VideoPricing.DurationTiers[i].Price, rate)
+		}
+	}
+	return &cp
+}
+
+// --- Official Domestic CNY Pricing & Peak/Valley Catalog (#848 & #849) ---
+
+// DomesticOfficialPricingSpec describes canonical CNY official pricing & vendor peak/valley
+// rules for a mainstream domestic AI model (text, image, or video).
+type DomesticOfficialPricingSpec struct {
+	Vendor              string
+	BillingMode         BillingMode
+	Currency            string // always PricingCurrencyCNY
+	InputPrice          *float64
+	OutputPrice         *float64
+	CacheWritePrice     *float64
+	CacheReadPrice      *float64
+	ImageInputPrice     *float64
+	ImageOutputPrice    *float64
+	PerRequestPrice     *float64
+	Intervals           []PricingInterval
+	VideoPricing        *ChannelVideoPricing
+	OfficialTimePricing *ChannelTimePricing
+}
+
+func domesticFloatPtr(v float64) *float64 { return &v }
+func domesticBoolPtr(v bool) *bool        { return &v }
+
+func officialDeepSeekTimePricing() *ChannelTimePricing {
+	// Matches DeepSeek official peak schedule (billing_service.go:419):
+	// 01:00–04:00 & 06:00–10:00 UTC weekdays = 09:00–12:00 & 14:00–18:00 Asia/Shanghai weekdays (2.0x).
+	return &ChannelTimePricing{
+		Timezone:     "Asia/Shanghai",
+		WeekdaysOnly: true,
+		Periods: []ChannelTimePricingPeriod{
+			{StartTime: "09:00:00", EndTime: "12:00:00", Multiplier: 2.0},
+			{StartTime: "14:00:00", EndTime: "18:00:00", Multiplier: 2.0},
+		},
+	}
+}
+
+func officialZhipuTimePricing() *ChannelTimePricing {
+	return &ChannelTimePricing{
+		Timezone:     "Asia/Shanghai",
+		WeekdaysOnly: false,
+		Periods: []ChannelTimePricingPeriod{
+			{StartTime: "00:00:00", EndTime: "08:00:00", Multiplier: 0.5},
+			{StartTime: "14:00:00", EndTime: "18:00:00", Multiplier: 1.2},
+		},
+	}
+}
+
+func officialQwenTimePricing() *ChannelTimePricing {
+	return &ChannelTimePricing{
+		Timezone:     "Asia/Shanghai",
+		WeekdaysOnly: false,
+		Periods: []ChannelTimePricingPeriod{
+			{StartTime: "00:00:00", EndTime: "08:00:00", Multiplier: 0.5},
+		},
+	}
+}
+
+func cloneChannelTimePricing(src *ChannelTimePricing) *ChannelTimePricing {
+	if src == nil {
+		return nil
+	}
+	cp := &ChannelTimePricing{
+		Timezone:     src.Timezone,
+		WeekdaysOnly: src.WeekdaysOnly,
+	}
+	if src.Periods != nil {
+		cp.Periods = append([]ChannelTimePricingPeriod(nil), src.Periods...)
+	}
+	return cp
+}
+
+// IsDomesticPlatform reports whether platform is a purely domestic China provider.
+func IsDomesticPlatform(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case PlatformDeepseek, PlatformZhipu, PlatformKimi, PlatformMiniMax:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeDomesticModelName(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return ""
+	}
+	// Strip common provider prefixes (e.g. "deepseek/", "zhipu/", "moonshot/", "minimax/", "dashscope/", "volcengine/").
+	for _, prefix := range []string{"deepseek/", "zhipu/", "bigmodel/", "moonshot/", "kimi/", "minimax/", "qwen/", "dashscope/", "aliyun/", "doubao/", "volcengine/", "ark/", "kling/", "vidu/"} {
+		if strings.HasPrefix(m, prefix) {
+			m = strings.TrimPrefix(m, prefix)
+			break
+		}
+	}
+	return m
+}
+
+// LookupDomesticOfficialTimePricing returns the vendor's official peak/valley time-pricing
+// schedule for a domestic model/platform, or nil if the vendor uses flat all-day pricing.
+func LookupDomesticOfficialTimePricing(model, platform string) *ChannelTimePricing {
+	m := normalizeDomesticModelName(model)
+	p := strings.ToLower(strings.TrimSpace(platform))
+
+	switch {
+	case strings.HasPrefix(m, "deepseek-") || (m == "" && p == PlatformDeepseek):
+		return officialDeepSeekTimePricing()
+	case strings.HasPrefix(m, "glm-") || strings.HasPrefix(m, "chatglm") || (m == "" && p == PlatformZhipu):
+		return officialZhipuTimePricing()
+	case strings.HasPrefix(m, "qwen") || strings.HasPrefix(m, "qwq"):
+		return officialQwenTimePricing()
+	default:
+		return nil
+	}
+}
+
+// LookupDomesticOfficialPricing returns canonical CNY pricing and official peak/valley rules
+// for mainstream domestic models (text, image, and video).
+// Returns (nil, false) for non-domestic or unrecognized models.
+func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, bool) {
+	m := normalizeDomesticModelName(model)
+	if m == "" {
+		return nil, false
+	}
+
+	switch {
+	// ---- DeepSeek ----
+	case strings.Contains(m, "deepseek-v4-pro"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "deepseek",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(4.5e-6),  // ¥4.5 / MTok (off-peak base)
+			OutputPrice:         domesticFloatPtr(13.5e-6), // ¥13.5 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.15e-6), // ¥0.15 / MTok
+			OfficialTimePricing: officialDeepSeekTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "deepseek-reasoner") || strings.Contains(m, "deepseek-r1"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "deepseek",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(4.0e-6),  // ¥4 / MTok
+			OutputPrice:         domesticFloatPtr(16.0e-6), // ¥16 / MTok
+			CacheReadPrice:      domesticFloatPtr(1.0e-6),  // ¥1 / MTok
+			OfficialTimePricing: officialDeepSeekTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "deepseek-chat") || strings.Contains(m, "deepseek-v3"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "deepseek",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(2.0e-6), // ¥2 / MTok
+			OutputPrice:         domesticFloatPtr(8.0e-6), // ¥8 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.2e-6), // ¥0.2 / MTok
+			OfficialTimePricing: officialDeepSeekTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "deepseek-"):
+		// deepseek-v4-flash and remaining deepseek-* variants
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "deepseek",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(1.5e-6),  // ¥1.5 / MTok (off-peak base)
+			OutputPrice:         domesticFloatPtr(4.5e-6),  // ¥4.5 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.05e-6), // ¥0.05 / MTok
+			OfficialTimePricing: officialDeepSeekTimePricing(),
+		}, true
+
+	// ---- Zhipu (智谱 GLM / CogView / CogVideoX) ----
+	case strings.HasPrefix(m, "cogvideox"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "zhipu",
+			BillingMode:     BillingModeVideo,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.50), // ¥0.50 / 5s default
+			Intervals: []PricingInterval{
+				{TierLabel: "720p", PerRequestPrice: domesticFloatPtr(0.50), SortOrder: 0},
+				{TierLabel: "1080p", PerRequestPrice: domesticFloatPtr(1.00), SortOrder: 1},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:            ChannelVideoUnitPerRequest,
+				AudioMultiplier: domesticFloatPtr(1.5),
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "720p", DurationSeconds: 5, Price: 0.50, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "720p", DurationSeconds: 10, Price: 1.00, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 5, Price: 1.00, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 10, Price: 2.00, Unit: ChannelVideoUnitPerRequest},
+				},
+			},
+		}, true
+	case strings.HasPrefix(m, "cogview"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "zhipu",
+			BillingMode:     BillingModeImage,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.06), // ¥0.06 / image
+			Intervals: []PricingInterval{
+				{TierLabel: "1K", PerRequestPrice: domesticFloatPtr(0.06), SortOrder: 0},
+				{TierLabel: "2K", PerRequestPrice: domesticFloatPtr(0.12), SortOrder: 1},
+			},
+		}, true
+	case strings.HasPrefix(m, "glm-5"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "zhipu",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(4.0e-6),  // ¥4 / MTok
+			OutputPrice:         domesticFloatPtr(16.0e-6), // ¥16 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.8e-6),  // ¥0.8 / MTok
+			OfficialTimePricing: officialZhipuTimePricing(),
+		}, true
+	case strings.Contains(m, "glm-4-flash") || strings.Contains(m, "glm-4.5-air") || strings.Contains(m, "glm-4-air"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "zhipu",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(0.5e-6), // ¥0.5 / MTok
+			OutputPrice:         domesticFloatPtr(2.0e-6), // ¥2 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.1e-6), // ¥0.1 / MTok
+			OfficialTimePricing: officialZhipuTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "glm-"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "zhipu",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(2.0e-6), // ¥2 / MTok
+			OutputPrice:         domesticFloatPtr(8.0e-6), // ¥8 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.4e-6), // ¥0.4 / MTok
+			OfficialTimePricing: officialZhipuTimePricing(),
+		}, true
+
+	// ---- Kimi / Moonshot (月之暗面) ----
+	case strings.HasPrefix(m, "kimi-"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "kimi",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(4.0e-6),  // ¥4 / MTok
+			OutputPrice:    domesticFloatPtr(16.0e-6), // ¥16 / MTok
+			CacheReadPrice: domesticFloatPtr(0.7e-6),  // ¥0.7 / MTok
+		}, true
+	case strings.HasPrefix(m, "moonshot-v1"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "kimi",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(12.0e-6), // ¥12 / MTok
+			OutputPrice:    domesticFloatPtr(12.0e-6), // ¥12 / MTok
+			CacheReadPrice: domesticFloatPtr(2.0e-6),
+		}, true
+
+	// ---- MiniMax (海螺视频 / M2 / M3) ----
+	// Native minimax-h3 uses group-level MiniMaxH3BaseCost exclusively, so never return a channel preset.
+	case strings.HasPrefix(m, "minimax-h3"):
+		return nil, false
+	case strings.HasPrefix(m, "hailuo") || strings.HasPrefix(m, "minimax-hailuo") || strings.HasPrefix(m, "video-01"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "minimax",
+			BillingMode:     BillingModeVideo,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.35), // ¥0.35 / s fallback
+			Intervals: []PricingInterval{
+				{TierLabel: "768p", PerRequestPrice: domesticFloatPtr(0.35), SortOrder: 0},
+				{TierLabel: "1080p", PerRequestPrice: domesticFloatPtr(0.60), SortOrder: 1},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit: ChannelVideoUnitPerSecond,
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "768p", DurationSeconds: 6, Price: 2.00, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "768p", DurationSeconds: 10, Price: 3.50, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 6, Price: 3.50, Unit: ChannelVideoUnitPerRequest},
+				},
+			},
+		}, true
+	case strings.HasPrefix(m, "minimax-m3"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "minimax",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(4.2e-6),  // ¥4.2 / MTok
+			OutputPrice:    domesticFloatPtr(16.8e-6), // ¥16.8 / MTok
+			CacheReadPrice: domesticFloatPtr(0.84e-6), // ¥0.84 / MTok
+		}, true
+	case strings.HasPrefix(m, "minimax-"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "minimax",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(2.1e-6),  // ¥2.1 / MTok
+			OutputPrice:    domesticFloatPtr(8.4e-6),  // ¥8.4 / MTok
+			CacheReadPrice: domesticFloatPtr(0.42e-6), // ¥0.42 / MTok
+		}, true
+
+	// ---- Qwen / Wan (通义千问 / 通义万相) ----
+	case strings.HasPrefix(m, "wan2") || strings.HasPrefix(m, "wanx") || strings.HasPrefix(m, "wan-"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "qwen",
+			BillingMode:     BillingModeVideo,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.40), // ¥0.40 / s
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: domesticFloatPtr(0.24), SortOrder: 0},
+				{TierLabel: "720p", PerRequestPrice: domesticFloatPtr(0.40), SortOrder: 1},
+				{TierLabel: "1080p", PerRequestPrice: domesticFloatPtr(0.70), SortOrder: 2},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:            ChannelVideoUnitPerSecond,
+				AudioMultiplier: domesticFloatPtr(1.5),
+			},
+		}, true
+	case strings.HasPrefix(m, "qwen-image"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "qwen",
+			BillingMode:     BillingModeImage,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.15), // ¥0.15 / image
+			Intervals: []PricingInterval{
+				{TierLabel: "1K", PerRequestPrice: domesticFloatPtr(0.15), SortOrder: 0},
+				{TierLabel: "2K", PerRequestPrice: domesticFloatPtr(0.25), SortOrder: 1},
+			},
+		}, true
+	case strings.Contains(m, "qwen3-max") || strings.Contains(m, "qwen-max"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "qwen",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(2.4e-6),  // ¥2.4 / MTok
+			OutputPrice:         domesticFloatPtr(9.6e-6),  // ¥9.6 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.48e-6), // ¥0.48 / MTok
+			OfficialTimePricing: officialQwenTimePricing(),
+		}, true
+	case strings.Contains(m, "qwen3-turbo") || strings.Contains(m, "qwen-turbo") || strings.Contains(m, "qwen-flash"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "qwen",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(0.3e-6),  // ¥0.3 / MTok
+			OutputPrice:         domesticFloatPtr(0.6e-6),  // ¥0.6 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.06e-6), // ¥0.06 / MTok
+			OfficialTimePricing: officialQwenTimePricing(),
+		}, true
+	case strings.HasPrefix(m, "qwen") || strings.HasPrefix(m, "qwq"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:              "qwen",
+			BillingMode:         BillingModeToken,
+			Currency:            PricingCurrencyCNY,
+			InputPrice:          domesticFloatPtr(0.8e-6),  // ¥0.8 / MTok
+			OutputPrice:         domesticFloatPtr(2.0e-6),  // ¥2.0 / MTok
+			CacheReadPrice:      domesticFloatPtr(0.16e-6), // ¥0.16 / MTok
+			OfficialTimePricing: officialQwenTimePricing(),
+		}, true
+
+	// ---- Doubao / Volcengine Ark (豆包 / Seedance / Seedream) ----
+	case strings.Contains(m, "seedance"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "doubao",
+			BillingMode:     BillingModeVideo,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.50), // ¥0.50 / s
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: domesticFloatPtr(0.25), SortOrder: 0},
+				{TierLabel: "720p", PerRequestPrice: domesticFloatPtr(0.50), SortOrder: 1},
+				{TierLabel: "1080p", PerRequestPrice: domesticFloatPtr(0.90), SortOrder: 2},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:            ChannelVideoUnitPerSecond,
+				AudioMultiplier: domesticFloatPtr(2.0),
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "720p", DurationSeconds: 5, WithAudio: domesticBoolPtr(false), Price: 2.50, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "720p", DurationSeconds: 5, WithAudio: domesticBoolPtr(true), Price: 5.00, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 5, WithAudio: domesticBoolPtr(false), Price: 4.50, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 5, WithAudio: domesticBoolPtr(true), Price: 9.00, Unit: ChannelVideoUnitPerRequest},
+				},
+			},
+		}, true
+	case strings.Contains(m, "seedream"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "doubao",
+			BillingMode:     BillingModeImage,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.20), // ¥0.20 / image
+			Intervals: []PricingInterval{
+				{TierLabel: "1K", PerRequestPrice: domesticFloatPtr(0.20), SortOrder: 0},
+				{TierLabel: "2K", PerRequestPrice: domesticFloatPtr(0.25), SortOrder: 1},
+				{TierLabel: "4K", PerRequestPrice: domesticFloatPtr(0.40), SortOrder: 2},
+			},
+		}, true
+	case strings.HasPrefix(m, "doubao-embedding-vision"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "doubao",
+			BillingMode:     BillingModeToken,
+			Currency:        PricingCurrencyCNY,
+			InputPrice:      domesticFloatPtr(0.7e-6), // ¥0.7 / MTok
+			ImageInputPrice: domesticFloatPtr(1.8e-6), // ¥1.8 / MTok
+			OutputPrice:     domesticFloatPtr(0),
+		}, true
+	case strings.Contains(m, "doubao") && strings.Contains(m, "lite"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "doubao",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(0.3e-6),
+			OutputPrice:    domesticFloatPtr(0.6e-6),
+			CacheReadPrice: domesticFloatPtr(0.06e-6),
+		}, true
+	case strings.HasPrefix(m, "doubao-"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:         "doubao",
+			BillingMode:    BillingModeToken,
+			Currency:       PricingCurrencyCNY,
+			InputPrice:     domesticFloatPtr(0.8e-6),
+			OutputPrice:    domesticFloatPtr(2.0e-6),
+			CacheReadPrice: domesticFloatPtr(0.16e-6),
+		}, true
+
+	// ---- Kling (可灵) ----
+	case strings.HasPrefix(m, "kling-image") || strings.HasPrefix(m, "kolors"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "kling",
+			BillingMode:     BillingModeImage,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.14),
+			Intervals: []PricingInterval{
+				{TierLabel: "1K", PerRequestPrice: domesticFloatPtr(0.14), SortOrder: 0},
+				{TierLabel: "2K", PerRequestPrice: domesticFloatPtr(0.28), SortOrder: 1},
+			},
+		}, true
+	case strings.HasPrefix(m, "kling"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "kling",
+			BillingMode:     BillingModeVideo,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.40), // ¥0.40 / s
+			Intervals: []PricingInterval{
+				{TierLabel: "720p", PerRequestPrice: domesticFloatPtr(0.40), SortOrder: 0},
+				{TierLabel: "1080p", PerRequestPrice: domesticFloatPtr(0.70), SortOrder: 1},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:            ChannelVideoUnitPerSecond,
+				AudioMultiplier: domesticFloatPtr(2.0),
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "720p", DurationSeconds: 5, WithAudio: domesticBoolPtr(false), Price: 2.00, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "720p", DurationSeconds: 10, WithAudio: domesticBoolPtr(false), Price: 4.00, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 5, WithAudio: domesticBoolPtr(false), Price: 3.50, Unit: ChannelVideoUnitPerRequest},
+					{Resolution: "1080p", DurationSeconds: 10, WithAudio: domesticBoolPtr(false), Price: 7.00, Unit: ChannelVideoUnitPerRequest},
+				},
+			},
+		}, true
+
+	// ---- Vidu ----
+	case strings.HasPrefix(m, "vidu"):
+		return &DomesticOfficialPricingSpec{
+			Vendor:          "vidu",
+			BillingMode:     BillingModeVideo,
+			Currency:        PricingCurrencyCNY,
+			PerRequestPrice: domesticFloatPtr(0.35),
+			Intervals: []PricingInterval{
+				{TierLabel: "720p", PerRequestPrice: domesticFloatPtr(0.35), SortOrder: 0},
+				{TierLabel: "1080p", PerRequestPrice: domesticFloatPtr(0.65), SortOrder: 1},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:            ChannelVideoUnitPerSecond,
+				AudioMultiplier: domesticFloatPtr(1.5),
+			},
+		}, true
+	}
+
+	return nil, false
+}
+
+// BuildChannelModelPricingFromDomesticDefault synthesizes a balance-denominated ChannelModelPricing
+// from the canonical domestic CNY catalog when ch.DomesticDefaultPricingEnabled is enabled and no
+// explicit channel pricing entry exists for model.
+func BuildChannelModelPricingFromDomesticDefault(ch *Channel, platform, model string) *ChannelModelPricing {
+	if ch == nil || !ch.DomesticDefaultPricingEnabled {
+		return nil
+	}
+	spec, ok := LookupDomesticOfficialPricing(model)
+	if !ok || spec == nil {
+		return nil
+	}
+	entry := &ChannelModelPricing{
+		ChannelID:        ch.ID,
+		Platform:         platform,
+		Models:           []string{model},
+		BillingMode:      spec.BillingMode,
+		PricingCurrency:  PricingCurrencyCNY,
+		CNYExchangeRate:  clonePricingFloat64(ch.DomesticCNYExchangeRate),
+		InputPrice:       clonePricingFloat64(spec.InputPrice),
+		OutputPrice:      clonePricingFloat64(spec.OutputPrice),
+		CacheWritePrice:  clonePricingFloat64(spec.CacheWritePrice),
+		CacheReadPrice:   clonePricingFloat64(spec.CacheReadPrice),
+		ImageInputPrice:  clonePricingFloat64(spec.ImageInputPrice),
+		ImageOutputPrice: clonePricingFloat64(spec.ImageOutputPrice),
+		PerRequestPrice:  clonePricingFloat64(spec.PerRequestPrice),
+		VideoPricing:     spec.VideoPricing.Clone(),
+	}
+	if len(spec.Intervals) > 0 {
+		entry.Intervals = make([]PricingInterval, len(spec.Intervals))
+		for i := range spec.Intervals {
+			entry.Intervals[i] = clonePricingInterval(spec.Intervals[i])
+		}
+	}
+	if ch.DomesticOfficialPeakEnabled && spec.OfficialTimePricing != nil &&
+		(spec.BillingMode == "" || spec.BillingMode == BillingModeToken) {
+		entry.TimePricing = cloneChannelTimePricing(spec.OfficialTimePricing)
+	}
+	return ConvertChannelPricingToBalanceUnits(entry, ch.DomesticCNYExchangeRate)
+}
+
+// --- Structured Channel Video Cost Engine (#849 Part a) ---
+
+// matchVideoDurationTier picks the most specific matching tier from tiers.
+// Specificity score: exact resolution (+4) + exact duration (+2) + exact audio (+1).
+func matchVideoDurationTier(tiers []ChannelVideoDurationTier, resolution string, durationSeconds int, withAudio bool) *ChannelVideoDurationTier {
+	resLower := strings.ToLower(strings.TrimSpace(resolution))
+	var best *ChannelVideoDurationTier
+	bestScore := -1
+	for i := range tiers {
+		tier := &tiers[i]
+		score := 0
+		tierRes := strings.ToLower(strings.TrimSpace(tier.Resolution))
+		if tierRes != "" {
+			if tierRes != resLower {
+				continue
+			}
+			score += 4
+		}
+		if tier.DurationSeconds > 0 {
+			if tier.DurationSeconds != durationSeconds {
+				continue
+			}
+			score += 2
+		}
+		if tier.WithAudio != nil {
+			if *tier.WithAudio != withAudio {
+				continue
+			}
+			score++
+		}
+		if score > bestScore {
+			bestScore = score
+			best = tier
+		}
+	}
+	return best
+}
+
+// calculateChannelVideoCost computes exact decimal cost for BillingModeVideo entries carrying
+// structured VideoPricing (per_second / per_request, duration+resolution tiers, audio pricing).
+func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, input CostInput) (*CostBreakdown, error) {
+	vp := resolved.channelPricing.VideoPricing
+	videoCount := input.RequestCount
+	if videoCount <= 0 {
+		videoCount = 1
+	}
+	durationSeconds := input.VideoDurationSeconds
+	if durationSeconds <= 0 {
+		if input.UsageUnits > 0 {
+			durationSeconds = int(math.Round(input.UsageUnits / float64(videoCount)))
+		}
+		if durationSeconds <= 0 {
+			durationSeconds = 1
+		}
+	}
+	resolution := strings.TrimSpace(input.SizeTier)
+
+	defaultUnit := strings.ToLower(strings.TrimSpace(vp.Unit))
+	if defaultUnit == "" {
+		defaultUnit = ChannelVideoUnitPerSecond
+	}
+
+	var unitPriceDec decimal.Decimal
+	effectiveUnit := defaultUnit
+	audioAlreadyPriced := false
+
+	if tier := matchVideoDurationTier(vp.DurationTiers, resolution, durationSeconds, input.VideoWithAudio); tier != nil {
+		unitPriceDec = decimal.NewFromFloat(tier.Price)
+		if tierUnit := strings.ToLower(strings.TrimSpace(tier.Unit)); tierUnit != "" {
+			effectiveUnit = tierUnit
+		}
+		if tier.WithAudio != nil {
+			audioAlreadyPriced = true
+		}
+	} else {
+		var unitPrice float64
+		matchedTier := false
+		if resolution != "" && input.Resolver != nil {
+			unitPrice, matchedTier = input.Resolver.LookupRequestTierPrice(resolved, resolution)
+		}
+		if !matchedTier {
+			unitPrice = resolved.DefaultPerRequestPrice
+		}
+		unitPriceDec = decimal.NewFromFloat(unitPrice)
+	}
+
+	if input.VideoWithAudio && !audioAlreadyPriced {
+		if vp.AudioMultiplier != nil && *vp.AudioMultiplier > 0 {
+			unitPriceDec = unitPriceDec.Mul(decimal.NewFromFloat(*vp.AudioMultiplier))
+		}
+		if vp.AudioPrice != nil && *vp.AudioPrice > 0 {
+			unitPriceDec = unitPriceDec.Add(decimal.NewFromFloat(*vp.AudioPrice))
+		}
+	}
+
+	var quantity decimal.Decimal
+	if effectiveUnit == ChannelVideoUnitPerRequest {
+		quantity = decimal.NewFromInt(int64(videoCount))
+	} else {
+		quantity = decimal.NewFromInt(int64(videoCount) * int64(durationSeconds))
+	}
+
+	rateMult := input.RateMultiplier
+	if rateMult < 0 {
+		rateMult = 0
+	}
+	timeMult := resolvedChannelTimeMultiplier(resolved, input.PricingAt)
+	if timeMult <= 0 {
+		timeMult = 1
+	}
+
+	totalCostDec := unitPriceDec.Mul(quantity)
+	if timeMult != 1 {
+		totalCostDec = totalCostDec.Mul(decimal.NewFromFloat(timeMult))
+	}
+	actualCostDec := totalCostDec.Mul(decimal.NewFromFloat(rateMult))
+
+	return &CostBreakdown{
+		TotalCost:   totalCostDec.InexactFloat64(),
+		ActualCost:  actualCostDec.InexactFloat64(),
+		BillingMode: string(BillingModeVideo),
+	}, nil
+}
+
+// parseVideoWithAudioFlag extracts whether a video generation request requested audio output.
+// Recognizes common domestic & international parameter names: generate_audio, with_audio, audio, sound.
+func parseVideoWithAudioFlag(body []byte) bool {
+	val, _ := parseVideoWithAudioFlagExplicit(body)
+	return val
+}
+
+// parseVideoWithAudioFlagExplicit parses explicit audio flags and also reports
+// whether any recognized audio parameter was present in the JSON payload.
+func parseVideoWithAudioFlagExplicit(body []byte) (value bool, present bool) {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return false, false
+	}
+	for _, key := range []string{"generate_audio", "with_audio", "audio", "sound"} {
+		res := gjson.GetBytes(body, key)
+		if !res.Exists() {
+			continue
+		}
+		return parseVideoAudioJSONField(body, key), true
+	}
+	return false, false
+}
+
+func parseVideoAudioJSONField(body []byte, key string) bool {
+	res := gjson.GetBytes(body, key)
+	if !res.Exists() {
+		return false
+	}
+	switch res.Type {
+	case gjson.True:
+		return true
+	case gjson.Number:
+		return res.Float() > 0
+	case gjson.String:
+		return parseVideoAudioString(res.String())
+	default:
+		return false
+	}
+}
+
+func parseVideoAudioString(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "on", "enable", "enabled", "yes", "1":
+		return true
+	default:
+		return false
+	}
+}

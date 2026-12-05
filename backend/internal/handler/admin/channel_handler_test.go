@@ -717,3 +717,91 @@ func TestPricingRequestToService_PreservesUltrafastMultiplierWhenAllowed(t *test
 	require.Nil(t, disallowed[0].UltrafastMultiplier)
 	require.Nil(t, disallowed[0].MaxReasoningEffortMultiplier)
 }
+
+func TestChannelHandler_DomesticCNYAndVideoPricingRoundTrip(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rate := 7.14
+	audioMult := 2.0
+	noAudio := false
+
+	// 1. JSON binding accepts billing_mode="video", pricing_currency="CNY", video_pricing, and domestic defaults.
+	payload := `{
+		"name": "cn-video-ch",
+		"domestic_default_pricing_enabled": true,
+		"domestic_cny_exchange_rate": 7.14,
+		"domestic_official_peak_enabled": true,
+		"model_pricing": [{
+			"platform": "openai",
+			"models": ["kling-v2"],
+			"billing_mode": "video",
+			"pricing_currency": "CNY",
+			"cny_exchange_rate": 7.14,
+			"per_request_price": 0.4,
+			"video_pricing": {
+				"unit": "per_second",
+				"audio_multiplier": 2.0,
+				"duration_tiers": [{"resolution": "720p", "duration_seconds": 5, "with_audio": false, "price": 2.0, "unit": "per_request"}]
+			}
+		}]
+	}`
+	var req createChannelRequest
+	require.NoError(t, json.Unmarshal([]byte(payload), &req))
+	require.True(t, req.DomesticDefaultPricingEnabled)
+	require.True(t, req.DomesticOfficialPeakEnabled)
+	require.Equal(t, &rate, req.DomesticCNYExchangeRate)
+
+	svcPricing := pricingRequestToService(req.ModelPricing, true)
+	require.Len(t, svcPricing, 1)
+	require.Equal(t, service.BillingModeVideo, svcPricing[0].BillingMode)
+	require.Equal(t, "CNY", svcPricing[0].PricingCurrency)
+	require.NotNil(t, svcPricing[0].VideoPricing)
+	require.Equal(t, service.ChannelVideoUnitPerSecond, svcPricing[0].VideoPricing.Unit)
+	require.Equal(t, &audioMult, svcPricing[0].VideoPricing.AudioMultiplier)
+	require.Len(t, svcPricing[0].VideoPricing.DurationTiers, 1)
+	require.Equal(t, &noAudio, svcPricing[0].VideoPricing.DurationTiers[0].WithAudio)
+
+	// 2. updateChannelRequest tracks explicit null clearing on domestic_cny_exchange_rate.
+	var updClear updateChannelRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"domestic_cny_exchange_rate": null}`), &updClear))
+	require.True(t, updClear.DomesticCNYExchangeRate.Set)
+	require.Nil(t, updClear.DomesticCNYExchangeRate.Value)
+
+	var updOmit updateChannelRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"name": "same"}`), &updOmit))
+	require.False(t, updOmit.DomesticCNYExchangeRate.Set)
+
+	// 3. RespondChannelModelDefaultPricing returns domestic CNY catalog & official peak for deepseek-v4-pro and kling-v2.
+	bs := service.NewBillingService(nil, nil)
+	h := NewChannelHandler(nil, bs, nil)
+	router := gin.New()
+	router.GET("/channels/model-pricing", h.GetModelDefaultPricing)
+
+	for _, tc := range []struct {
+		model       string
+		wantVendor  string
+		wantMode    string
+		wantHasPeak bool
+	}{
+		{model: "deepseek-v4-pro", wantVendor: "deepseek", wantMode: "token", wantHasPeak: true},
+		{model: "kling-v2", wantVendor: "kling", wantMode: "video", wantHasPeak: false},
+	} {
+		w := httptest.NewRecorder()
+		httpReq := httptest.NewRequest(http.MethodGet, "/channels/model-pricing?model="+tc.model, nil)
+		router.ServeHTTP(w, httpReq)
+		require.Equal(t, http.StatusOK, w.Code, "model=%s", tc.model)
+
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.Equal(t, true, resp.Data["found"])
+		require.Equal(t, true, resp.Data["is_domestic"])
+		require.Equal(t, tc.wantVendor, resp.Data["vendor"])
+		require.Equal(t, tc.wantMode, resp.Data["billing_mode"])
+		require.Equal(t, "CNY", resp.Data["suggested_currency"])
+		require.NotNil(t, resp.Data["cny_pricing"])
+		if tc.wantHasPeak {
+			require.NotNil(t, resp.Data["official_time_pricing"])
+		}
+	}
+}

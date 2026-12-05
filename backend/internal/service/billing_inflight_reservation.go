@@ -455,10 +455,11 @@ type InflightEstimateRequest struct {
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
-	// 视频：提供方、分辨率与时长（秒）。
+	// 视频：提供方、分辨率、时长（秒）与音频开关。
 	VideoProvider        string
 	VideoResolution      string
 	VideoDurationSeconds int
+	VideoWithAudio       bool
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
@@ -706,7 +707,28 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			return 0
 		}
 		if perRequestMode {
-			cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
+			if resolved.Mode == BillingModeVideo && d.billing != nil && resolved.channelPricing != nil &&
+				resolved.channelPricing.VideoPricing != nil && !resolved.channelPricing.VideoPricing.IsEmpty() {
+				dur := NormalizeVideoBillingDurationSecondsForProvider(req.VideoProvider, req.VideoDurationSeconds)
+				if b, err := d.billing.CalculateCostUnified(CostInput{
+					Ctx:                  ctx,
+					Model:                model,
+					GroupID:              apiKey.GroupID,
+					Group:                apiKey.Group,
+					RequestCount:         units,
+					UsageUnits:           float64(units * dur),
+					SizeTier:             NormalizeVideoBillingResolutionForModel(model, req.VideoResolution),
+					VideoDurationSeconds: dur,
+					VideoWithAudio:       req.VideoWithAudio,
+					RateMultiplier:       videoRate,
+					Resolver:             d.resolver,
+					Resolved:             resolved,
+				}); err == nil && b != nil && b.ActualCost > cost {
+					cost = b.ActualCost
+				}
+			} else {
+				cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
+			}
 		}
 		// Token-billed Seedance requests use conservative completion-token reserve
 		// BEFORE generic CalculateVideoCost so unrelated group video prices cannot
@@ -718,7 +740,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			}
 		}
 		if (!isTokenBilledSeedance || cost <= 0) && d.billing != nil {
-			if b := d.billing.CalculateVideoCost(model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil && b.ActualCost > cost {
+			if b := d.billing.CalculateVideoCostForProvider(req.VideoProvider, model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil && b.ActualCost > cost {
 				cost = b.ActualCost
 			}
 		}
