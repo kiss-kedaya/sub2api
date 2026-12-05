@@ -17,6 +17,7 @@ const settings = {
   risk_control_enabled: true,
   crypto_enabled: true,
   teams_enabled: true,
+  subsite_enabled: true,
   theme_primary: DEFAULT_SITE_THEME.theme_primary,
   theme_neutral: DEFAULT_SITE_THEME.theme_neutral,
   theme_radius: DEFAULT_SITE_THEME.theme_radius,

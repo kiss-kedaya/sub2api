@@ -2681,10 +2681,39 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 
 // --- Self-service Subsite Application (R3 / PR2) ---
 
+func (s *SubsiteConsoleService) ensureSubsiteFeatureEnabled(ctx context.Context) error {
+	if s == nil {
+		return ErrServiceUnavailable
+	}
+	if s.settingService != nil {
+		enabled, err := s.settingService.IsSubsiteEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrSubsiteDisabled
+		}
+		return nil
+	}
+	if s.subsiteService != nil {
+		enabled, err := s.subsiteService.IsSubsiteEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrSubsiteDisabled
+		}
+	}
+	return nil
+}
+
 func (s *SubsiteConsoleService) GetMySubsiteApplicationStatus(ctx context.Context, userID int64) (*SubsiteApplicationStatusView, error) {
 	repo := s.repo()
 	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if err := s.ensureSubsiteFeatureEnabled(ctx); err != nil {
+		return nil, err
 	}
 	if userID <= 0 {
 		return nil, ErrUserNotFound
@@ -2778,6 +2807,9 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 	repo := s.repo()
 	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if err := s.ensureSubsiteFeatureEnabled(ctx); err != nil {
+		return nil, err
 	}
 	if userID <= 0 {
 		return nil, ErrUserNotFound

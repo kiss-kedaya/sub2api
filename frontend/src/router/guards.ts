@@ -218,7 +218,7 @@ router.beforeEach(async (to, _from, next) => {
   // /api/v1/settings/public 校准后才能用于拦截判定——否则另一个实例已开启的
   // crypto_enabled 会被旧注入值永久拦在 /deposit 之外。
   if (
-    (to.meta.requiresPayment || to.meta.requiresInvoice || to.meta.requiresRiskControl || to.meta.requiresCrypto || to.meta.requiresTeams) &&
+    (to.meta.requiresPayment || to.meta.requiresInvoice || to.meta.requiresRiskControl || to.meta.requiresCrypto || to.meta.requiresTeams || to.meta.requiresSubsite) &&
     (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate)
   ) {
     try {
@@ -275,6 +275,15 @@ router.beforeEach(async (to, _from, next) => {
     to.meta.requiresTeams &&
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.teams_enabled === false
+  ) {
+    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  if (
+    to.meta.requiresSubsite &&
+    appStore.publicSettingsLoaded &&
+    appStore.cachedPublicSettings?.subsite_enabled === false
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

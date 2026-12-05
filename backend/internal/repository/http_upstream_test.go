@@ -354,6 +354,53 @@ func TestGrokAccessDeniedFallbackRecognizesChatEndpointPermissionDenied(t *testi
 	require.Equal(t, []string{grokCLIProxyHost, grokOfficialAPIHost}, hosts)
 }
 
+func TestGrokCLIAccessDeniedFallbackAllowsBodylessGETModels(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body io.Reader
+	}{
+		{name: "nil body", body: nil},
+		{name: "http.NoBody", body: http.NoBody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hosts []string
+			transport := &grokAccessDeniedFallbackTransport{
+				base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					hosts = append(hosts, req.URL.Hostname())
+					if len(hosts) == 1 {
+						return &http.Response{
+							StatusCode: http.StatusForbidden,
+							Header:     make(http.Header),
+							Body:       io.NopCloser(strings.NewReader(`{"error":"Access denied"}`)),
+							Request:    req,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"grok-4.6"}]}`)),
+						Request:    req,
+					}, nil
+				}),
+			}
+
+			req, err := http.NewRequest(http.MethodGet, "https://cli-chat-proxy.grok.com/v1/models", tc.body)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer oauth-token")
+			req.Header.Set("X-XAI-Token-Auth", "xai-grok-cli")
+
+			resp, err := transport.RoundTrip(req)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.JSONEq(t, `{"data":[{"id":"grok-4.6"}]}`, string(body))
+			require.Equal(t, []string{grokCLIProxyHost, grokOfficialAPIHost}, hosts)
+		})
+	}
+}
+
 func TestIsGrokCLICompatibilityAccessDenied(t *testing.T) {
 	tests := []struct {
 		name string

@@ -868,12 +868,13 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	h.SetConsoleService(consoleSvc)
 	settingH := NewSettingHandler(settingSvc, "2.4.7")
 
-	// 1. PublicSettings & SSR injection report subsite_self_apply_enabled=true on main site, omitted on subsite.
+	// 1. PublicSettings & SSR injection report subsite_enabled=true and subsite_self_apply_enabled=true on main site, omitted on subsite.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
 	settingH.GetPublicSettings(c)
 	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"subsite_enabled":true`)
 	require.Contains(t, w.Body.String(), `"subsite_self_apply_enabled":true`)
 
 	tenant := &service.SubsiteTenant{
@@ -885,6 +886,7 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
 	settingH.GetPublicSettings(c)
 	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "subsite_enabled")
 	require.NotContains(t, w.Body.String(), "subsite_self_apply_enabled")
 	require.Contains(t, w.Body.String(), `"tenant_isolated":true`)
 
@@ -892,8 +894,16 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	require.NoError(t, err)
 	injPayload, ok := inj.(*service.PublicSettingsInjectionPayload)
 	require.True(t, ok)
+	require.Nil(t, injPayload.SubsiteEnabled)
 	require.Nil(t, injPayload.SubsiteSelfApplyEnabled)
 	require.True(t, injPayload.TenantIsolated)
+
+	mainInj, err := settingSvc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	mainInjPayload, ok := mainInj.(*service.PublicSettingsInjectionPayload)
+	require.True(t, ok)
+	require.NotNil(t, mainInjPayload.SubsiteEnabled)
+	require.True(t, *mainInjPayload.SubsiteEnabled)
 
 	// 2. uak_ personal API key is rejected (403) on both GET and POST.
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
@@ -997,6 +1007,59 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	require.Contains(t, w.Body.String(), `"auto_approve":false`)
 	require.Contains(t, w.Body.String(), `"owns_subsite":false`)
 	require.Contains(t, w.Body.String(), `"block_reason":"pending_application"`)
+
+	// 7. When global subsite_enabled=false, main-site public settings report false, subsite host still omits it,
+	// main-site GET/POST subsite-application return 403 SUBSITE_DISABLED, and subsite host still returns neutral 404.
+	settingRepo.values[service.SettingKeySubsiteEnabled] = "false"
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	settingH.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"subsite_enabled":false`)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+	settingH.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "subsite_enabled")
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		w = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(method, "/api/v1/user/subsite-application",
+			bytes.NewBufferString(`{"site_name":"关闭测试","apply_reason":"测试关闭开关"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("auth_method", service.AuditAuthMethodJWT)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 30})
+		if method == http.MethodGet {
+			h.GetMyApplication(c)
+		} else {
+			h.SubmitMyApplication(c)
+		}
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Contains(t, w.Body.String(), "SUBSITE_DISABLED")
+
+		// Subsite host must still receive neutral 404 rather than leaking SUBSITE_DISABLED.
+		w = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(w)
+		subReq := httptest.NewRequest(method, "/api/v1/user/subsite-application",
+			bytes.NewBufferString(`{"site_name":"关闭测试","apply_reason":"测试关闭开关"}`))
+		subReq.Header.Set("Content-Type", "application/json")
+		c.Request = subReq.WithContext(service.WithSubsiteTenant(subReq.Context(), tenant))
+		c.Set("auth_method", service.AuditAuthMethodJWT)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 20})
+		if method == http.MethodGet {
+			h.GetMyApplication(c)
+		} else {
+			h.SubmitMyApplication(c)
+		}
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.NotContains(t, w.Body.String(), "SUBSITE_DISABLED")
+	}
 }
 
 func TestSubsiteHandler_TLSAskDualKeyRotation(t *testing.T) {

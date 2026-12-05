@@ -983,4 +983,42 @@ describe('AppSidebar two-level focused admin navigation', () => {
       wrapper.unmount()
     }
   })
+
+  it('hides all user and admin subsite entries and skips probes when subsite_enabled is false', async () => {
+    // 1. Regular user (even with ownsSubsite + pending app + subsite_self_apply_enabled=true) sees no subsite entries.
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSimpleMode = false
+    sidebarAuthState.user = { id: 900101, role: 'user', email: 'owner@example.test', username: 'owner' }
+    sidebarOwnerState.ownsSubsite = true
+    sidebarApplyState.subsiteAppPending = true
+    sidebarApplyState.subsiteAppOwns = true
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      subsite_enabled: false,
+      subsite_self_apply_enabled: true,
+      custom_menu_items: [],
+    }
+    sidebarOwnerState.refreshSubsiteOwnerAccess.mockClear()
+    refreshSubsiteApplicationAccessMock.mockClear()
+
+    const { wrapper: userWrapper } = mountSidebar('/billing')
+    await flushPromises()
+    expect(userWrapper.find('[data-to="/subsite-apply"]').exists()).toBe(false)
+    expect(userWrapper.find('[data-to="/subsite-admin"]').exists()).toBe(false)
+    expect(sidebarOwnerState.refreshSubsiteOwnerAccess).not.toHaveBeenCalled()
+    expect(refreshSubsiteApplicationAccessMock).not.toHaveBeenCalled()
+    userWrapper.unmount()
+
+    // 2. Admin L2 Security & Ecosystem module also hides /admin/subsites when subsite_enabled is false.
+    sidebarAuthState.isAdmin = true
+    sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'admin' }
+    const { wrapper: adminWrapper } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    await adminWrapper.get('[data-subpanel="admin-security"]').trigger('click')
+    await flushPromises()
+    expect(adminWrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/subsites"]').exists()).toBe(false)
+    expect(adminWrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/admin/teams"]').exists()).toBe(true)
+    adminWrapper.unmount()
+  })
 })

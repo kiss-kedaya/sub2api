@@ -327,6 +327,9 @@ type SystemSettings struct {
 
 	// 团队协作功能开关（默认开启）
 	TeamsEnabled bool
+
+	// 分站功能开关（默认开启，兼容已有现网分站）
+	SubsiteEnabled bool
 }
 
 type DefaultSubscriptionSetting struct {
@@ -450,6 +453,7 @@ type PublicSettings struct {
 	OAuthCustomProviders    []string `json:"oauth_custom_providers,omitempty"`
 	SubsiteFooterText       string   `json:"subsite_footer_text,omitempty"`
 	SubsiteContactURL       string   `json:"subsite_contact_url,omitempty"`
+	SubsiteEnabled          bool     `json:"subsite_enabled"`
 	SubsiteSelfApplyEnabled bool     `json:"subsite_self_apply_enabled"`
 }
 

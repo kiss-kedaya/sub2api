@@ -33,6 +33,8 @@ const appStore = vi.hoisted(() => ({
     risk_control_enabled?: boolean
     crypto_enabled?: boolean
     invoice_enabled?: boolean
+    teams_enabled?: boolean
+    subsite_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -351,6 +353,49 @@ describe('feature route guard', () => {
       const { navigation, next } = runGuard({ requiresInvoice: true }, '/admin/orders/invoices')
       await navigation
       expect(appStore.fetchPublicSettings).toHaveBeenCalledTimes(1)
+      expect(next).toHaveBeenCalledWith()
+    })
+  })
+
+  describe('#907 subsite feature toggle route guards', () => {
+    const applyRecord = () => routes.find((r) => r.path === '/subsite-apply')
+    const ownerRecord = () => routes.find((r) => r.path === '/subsite-admin')
+    const adminSubsitesRecord = () => routes.find((r) => r.path === '/admin/subsites')
+
+    it('marks /subsite-apply and /subsite-admin with requiresSubsite while keeping /admin/subsites reachable for super-admins', () => {
+      expect(applyRecord()?.meta?.requiresSubsite).toBe(true)
+      expect(ownerRecord()?.meta?.requiresSubsite).toBe(true)
+      expect(adminSubsitesRecord()?.meta?.requiresSubsite).not.toBe(true)
+    })
+
+    it.each(['/subsite-apply', '/subsite-admin'])('redirects user away from %s when subsite_enabled is false', async (path) => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { subsite_enabled: false }
+      const record = routes.find((r) => r.path === path)
+      const { navigation, next } = runGuard({ ...(record?.meta ?? {}) }, path)
+      await navigation
+      expect(next).toHaveBeenCalledWith('/dashboard')
+    })
+
+    it('redirects admin away from /subsite-apply to /admin/dashboard when subsite_enabled is false while keeping /admin/subsites accessible', async () => {
+      authStore.isAdmin = true
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { subsite_enabled: false }
+
+      const applyRes = runGuard({ ...(applyRecord()?.meta ?? {}) }, '/subsite-apply')
+      await applyRes.navigation
+      expect(applyRes.next).toHaveBeenCalledWith('/admin/dashboard')
+
+      const adminRes = runGuard({ ...(adminSubsitesRecord()?.meta ?? {}) }, '/admin/subsites')
+      await adminRes.navigation
+      expect(adminRes.next).toHaveBeenCalledWith()
+    })
+
+    it('allows /subsite-apply by default when subsite_enabled is true or omitted', async () => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = {}
+      const { navigation, next } = runGuard({ ...(applyRecord()?.meta ?? {}) }, '/subsite-apply')
+      await navigation
       expect(next).toHaveBeenCalledWith()
     })
   })

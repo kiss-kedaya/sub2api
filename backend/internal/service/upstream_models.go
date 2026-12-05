@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -408,12 +409,38 @@ func upstreamModelListEndpointUnsupported(err error) bool {
 	return statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed
 }
 
+func explicitAccountModelMapping(account *Account) map[string]string {
+	if account == nil || account.Credentials == nil {
+		return nil
+	}
+	switch raw := account.Credentials["model_mapping"].(type) {
+	case map[string]string:
+		if len(raw) == 0 {
+			return nil
+		}
+		return raw
+	case map[string]any:
+		if len(raw) == 0 {
+			return nil
+		}
+		out := make(map[string]string, len(raw))
+		for k, v := range raw {
+			if s, ok := v.(string); ok {
+				out[k] = s
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 func configuredUpstreamModelsForCapabilitySync(account *Account) []string {
 	if account == nil {
 		return nil
 	}
 	models := make([]string, 0)
-	for _, mappedModel := range account.GetModelMapping() {
+	for _, mappedModel := range explicitAccountModelMapping(account) {
 		mappedModel = strings.TrimSpace(mappedModel)
 		if mappedModel == "" || strings.Contains(mappedModel, "*") {
 			continue
@@ -1570,8 +1597,8 @@ func isOfficialProviderBaseURL(account *Account, platform string) bool {
 		"kimi":     {"api.moonshot.cn"},
 		"moonshot": {"api.moonshot.cn"},
 		"minimax":  {"api.minimax.chat"},
-		"grok":     {"api.x.ai"},
-		"xai":      {"api.x.ai"},
+		"grok":     {"api.x.ai", xai.CLIProxyHost},
+		"xai":      {"api.x.ai", xai.CLIProxyHost},
 	}
 	allowed, ok := hosts[platform]
 	if !ok {
@@ -1579,7 +1606,12 @@ func isOfficialProviderBaseURL(account *Account, platform string) bool {
 	}
 	base := strings.ToLower(strings.TrimSpace(account.GetCredential("base_url")))
 	if base == "" {
-		return false
+		if account.IsGrok() {
+			base = strings.ToLower(strings.TrimSpace(account.GetGrokBaseURL()))
+		}
+		if base == "" {
+			return false
+		}
 	}
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Hostname() == "" {
@@ -1609,7 +1641,10 @@ func upstreamModelMatchesPlatform(platform, modelID string) bool {
 	case "minimax":
 		return strings.Contains(id, "minimax") || strings.Contains(id, "abab")
 	case "grok", "xai":
-		return strings.Contains(id, "grok")
+		stripped := strings.ToLower(xai.StripGrokProviderPrefix(id))
+		return strings.Contains(stripped, "grok") ||
+			strings.HasPrefix(stripped, "imagine") ||
+			strings.HasPrefix(stripped, "composer")
 	default:
 		return true
 	}
@@ -1683,9 +1718,11 @@ func matchModelsDevProviderByKnownHost(registry map[string]modelsDevProvider, ac
 		return modelsDevProvider{}, false
 	}
 	providerID := ""
-	switch host {
-	case "api.openai.com", "chatgpt.com":
+	switch {
+	case host == "api.openai.com" || host == "chatgpt.com":
 		providerID = "openai"
+	case host == "api.x.ai" || strings.HasSuffix(host, ".api.x.ai") || host == xai.CLIProxyHost:
+		providerID = "xai"
 	default:
 		return modelsDevProvider{}, false
 	}
@@ -2260,17 +2297,8 @@ type upstreamModelEntry struct {
 	Meta         json.RawMessage `json:"_meta"`
 }
 
-type upstreamModelEntryMetadata struct {
-	ID           string `json:"id"`
-	Slug         string `json:"slug"`
-	Model        string `json:"model"`
-	ModelID      string `json:"modelId"`
-	ModelIDSnake string `json:"model_id"`
-	Name         string `json:"name"`
-}
-
 type upstreamModelCapabilityEntry struct {
-	upstreamModelEntry
+	Name                     string                     `json:"name"`
 	DisplayName              string                     `json:"display_name"`
 	Description              string                     `json:"description"`
 	Reasoning                *bool                      `json:"reasoning"`
@@ -2280,9 +2308,17 @@ type upstreamModelCapabilityEntry struct {
 	InputModalities          []string                   `json:"input_modalities"`
 	Modalities               modelsDevModalities        `json:"modalities"`
 	ContextWindow            int64                      `json:"context_window"`
+	ContextLength            int64                      `json:"context_length"`
 	MaxContextWindow         int64                      `json:"max_context_window"`
 	MaxOutputTokens          int64                      `json:"max_output_tokens"`
+	SupportsReasoningEffort  *bool                      `json:"supports_reasoning_effort"`
+	Capabilities             *grokModelCapabilities     `json:"capabilities"`
 	Limit                    modelsDevLimit             `json:"limit"`
+}
+
+type grokModelCapabilities struct {
+	ReasoningEffort        []string `json:"reasoning_effort"`
+	DefaultReasoningEffort string   `json:"default_reasoning_effort"`
 }
 
 func extractUpstreamModelIDs(body []byte) ([]string, error) {
@@ -2290,31 +2326,170 @@ func extractUpstreamModelIDs(body []byte) ([]string, error) {
 }
 
 func extractGrokUpstreamModelIDs(body []byte) ([]string, error) {
-	return extractUpstreamModelIDsWithSelector(body, grokUpstreamModelEntryID)
+	ids, err := parseGrokUpstreamModelIDsOrdered(body)
+	if err != nil {
+		return nil, err
+	}
+	return dedupeAndSortModelIDs(ids), nil
+}
+
+func parseGrokUpstreamModelIDsOrdered(body []byte) ([]string, error) {
+	entries, err := extractGrokUpstreamModelRawEntries(body)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(entries))
+	models := make([]string, 0, len(entries))
+	for _, raw := range entries {
+		modelID, entryErr := extractGrokModelIDFromRawEntry(raw)
+		if entryErr != nil {
+			return nil, entryErr
+		}
+		if modelID == "" {
+			continue
+		}
+		if _, exists := seen[modelID]; exists {
+			continue
+		}
+		seen[modelID] = struct{}{}
+		models = append(models, modelID)
+	}
+	return models, nil
+}
+
+func extractGrokUpstreamModelRawEntries(body []byte) ([]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, fmt.Errorf("parse grok upstream model list: invalid JSON")
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, fmt.Errorf("parse grok upstream model list: empty payload")
+	}
+	switch trimmed[0] {
+	case '[':
+		var entries []json.RawMessage
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return nil, fmt.Errorf("parse grok upstream model list: %w", err)
+		}
+		return entries, nil
+	case '{':
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil, fmt.Errorf("parse grok upstream model list: %w", err)
+		}
+		if errRaw, ok := obj["error"]; ok && !bytes.Equal(bytes.TrimSpace(errRaw), []byte("null")) {
+			return nil, fmt.Errorf("parse grok upstream model list: upstream error payload")
+		}
+		var entries []json.RawMessage
+		sawCatalog := false
+		for _, field := range []string{"data", "models"} {
+			rawField, ok := obj[field]
+			if !ok {
+				continue
+			}
+			sawCatalog = true
+			rawField = bytes.TrimSpace(rawField)
+			if len(rawField) == 0 || rawField[0] != '[' {
+				return nil, fmt.Errorf("parse grok upstream model list: %s is not an array", field)
+			}
+			var items []json.RawMessage
+			if err := json.Unmarshal(rawField, &items); err != nil {
+				return nil, fmt.Errorf("parse grok upstream model list: %w", err)
+			}
+			entries = append(entries, items...)
+		}
+		if !sawCatalog {
+			return nil, fmt.Errorf("parse grok upstream model list: missing data/models array")
+		}
+		return entries, nil
+	default:
+		return nil, fmt.Errorf("parse grok upstream model list: unexpected JSON token")
+	}
+}
+
+func extractGrokModelIDFromRawEntry(raw json.RawMessage) (string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", fmt.Errorf("parse grok upstream model entry: empty item")
+	}
+	switch trimmed[0] {
+	case '"':
+		var id string
+		if err := json.Unmarshal(trimmed, &id); err != nil {
+			return "", fmt.Errorf("parse grok upstream model entry: %w", err)
+		}
+		return strings.TrimPrefix(strings.TrimSpace(id), "models/"), nil
+	case '{':
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &fields); err != nil {
+			return "", fmt.Errorf("parse grok upstream model entry: %w", err)
+		}
+		entry := upstreamModelEntry{
+			ID:           unmarshalJSONStringField(fields["id"]),
+			Slug:         unmarshalJSONStringField(fields["slug"]),
+			Model:        unmarshalJSONStringField(fields["model"]),
+			ModelID:      unmarshalJSONStringField(fields["modelId"]),
+			ModelIDSnake: unmarshalJSONStringField(fields["model_id"]),
+			Name:         unmarshalJSONStringField(fields["name"]),
+			Meta:         fields["_meta"],
+		}
+		return grokUpstreamModelEntryID(entry), nil
+	default:
+		return "", fmt.Errorf("parse grok upstream model entry: unexpected item type")
+	}
+}
+
+func unmarshalJSONStringField(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return ""
+	}
+	var value string
+	if err := json.Unmarshal(trimmed, &value); err != nil {
+		return ""
+	}
+	return value
 }
 
 func extractUpstreamModelCatalog(body []byte, grok bool) ([]string, map[string]UpstreamModelMetadata, error) {
-	entries, err := extractUpstreamModelRawEntries(body)
+	var (
+		entries []json.RawMessage
+		err     error
+	)
+	if grok {
+		entries, err = extractGrokUpstreamModelRawEntries(body)
+	} else {
+		entries, err = extractUpstreamModelRawEntries(body)
+	}
 	if err != nil {
 		return nil, nil, err
-	}
-	selectID := upstreamModelEntryID
-	if grok {
-		selectID = grokUpstreamModelEntryID
 	}
 
 	models := make([]string, 0, len(entries))
 	metadata := make(map[string]UpstreamModelMetadata)
 	for _, raw := range entries {
-		var capability upstreamModelCapabilityEntry
-		if err := json.Unmarshal(raw, &capability); err != nil {
-			continue
+		var modelID string
+		if grok {
+			id, idErr := extractGrokModelIDFromRawEntry(raw)
+			if idErr != nil {
+				continue
+			}
+			modelID = strings.TrimSpace(id)
+		} else {
+			var idEntry upstreamModelEntry
+			if err := json.Unmarshal(raw, &idEntry); err != nil {
+				continue
+			}
+			modelID = strings.TrimSpace(upstreamModelEntryID(idEntry))
 		}
-		modelID := strings.TrimSpace(selectID(capability.upstreamModelEntry))
 		if modelID == "" {
 			continue
 		}
 		models = append(models, modelID)
+		var capability upstreamModelCapabilityEntry
+		if err := json.Unmarshal(raw, &capability); err != nil {
+			continue
+		}
 		entry := upstreamMetadataFromCapabilityEntry(modelID, capability)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err == nil {
@@ -2351,7 +2526,13 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 	if len(levels) == 0 {
 		levels = reasoningLevelsFromModelsDevOptions(entry.ReasoningOptions)
 	}
+	if len(levels) == 0 && entry.Capabilities != nil && len(entry.Capabilities.ReasoningEffort) > 0 {
+		levels = normalizeReasoningLevels(entry.Capabilities.ReasoningEffort)
+	}
 	reasoning := entry.Reasoning
+	if reasoning == nil && entry.SupportsReasoningEffort != nil {
+		reasoning = copyBoolPointer(entry.SupportsReasoningEffort)
+	}
 	if reasoning == nil && len(levels) > 0 {
 		inferred := len(levels) != 1 || levels[0] != "none"
 		reasoning = &inferred
@@ -2365,6 +2546,9 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 		contextWindow = entry.MaxContextWindow
 	}
 	if contextWindow <= 0 {
+		contextWindow = entry.ContextLength
+	}
+	if contextWindow <= 0 {
 		contextWindow = entry.Limit.Context
 	}
 	maxOutputTokens := entry.MaxOutputTokens
@@ -2372,6 +2556,9 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 		maxOutputTokens = entry.Limit.Output
 	}
 	defaultReasoningLevel := normalizeReasoningLevel(entry.DefaultReasoningLevel)
+	if defaultReasoningLevel == "" && entry.Capabilities != nil {
+		defaultReasoningLevel = normalizeReasoningLevel(entry.Capabilities.DefaultReasoningEffort)
+	}
 	if defaultReasoningLevel == "" && len(levels) > 0 {
 		defaultReasoningLevel = levels[0]
 	}
@@ -2509,23 +2696,27 @@ func upstreamModelEntryID(entry upstreamModelEntry) string {
 }
 
 func grokUpstreamModelEntryID(entry upstreamModelEntry) string {
+	modelField := strings.TrimSpace(entry.Model)
+	if strings.EqualFold(modelField, "model") && strings.TrimSpace(entry.ID) != "" {
+		modelField = ""
+	}
 	candidates := []string{
-		entry.Model,
+		modelField,
 		entry.ModelID,
 		entry.ModelIDSnake,
 		entry.ID,
 		entry.Slug,
 	}
 	if len(entry.Meta) > 0 {
-		var meta upstreamModelEntryMetadata
-		if err := json.Unmarshal(entry.Meta, &meta); err == nil {
+		var metaFields map[string]json.RawMessage
+		if err := json.Unmarshal(entry.Meta, &metaFields); err == nil {
 			candidates = append(candidates,
-				meta.Model,
-				meta.ModelID,
-				meta.ModelIDSnake,
-				meta.ID,
-				meta.Slug,
-				meta.Name,
+				unmarshalJSONStringField(metaFields["model"]),
+				unmarshalJSONStringField(metaFields["modelId"]),
+				unmarshalJSONStringField(metaFields["model_id"]),
+				unmarshalJSONStringField(metaFields["id"]),
+				unmarshalJSONStringField(metaFields["slug"]),
+				unmarshalJSONStringField(metaFields["name"]),
 			)
 		}
 	}

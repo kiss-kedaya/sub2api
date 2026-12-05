@@ -47,6 +47,9 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
     probedOwnsSubsite.value = false
     return false
   }
+  if (appStore.cachedPublicSettings?.subsite_enabled === false) {
+    return false
+  }
 
   // Prefer authoritative profile flag when backend provides it.
   if (typeof user?.owns_subsite === 'boolean' && !force) {
@@ -109,6 +112,7 @@ export function useSubsiteOwnerAccess() {
   const ownsSubsite = computed(() => {
     if (!authStore.isAuthenticated) return false
     if (appStore.isSubsite || authStore.isSubsiteUser) return false
+    if (appStore.cachedPublicSettings?.subsite_enabled === false) return false
     if (authStore.ownsSubsite) return true
     if (isCurrentUser.value && loaded.value) return probedOwnsSubsite.value
     if (authStore.user?.owns_subsite === false) return false

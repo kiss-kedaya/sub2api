@@ -358,6 +358,7 @@ const flagCrypto = makeSidebarFlag(FeatureFlags.crypto)
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
 const flagAffiliate = makeSidebarFlag(FeatureFlags.affiliate)
 const flagTeams = makeSidebarFlag(FeatureFlags.teams)
+const flagSubsite = makeSidebarFlag(FeatureFlags.subsite)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const flagPluginManagement = makeSidebarFlag(FeatureFlags.pluginManagement)
 const operationsNavigation = useOperationsNavigation()
@@ -367,7 +368,7 @@ const flagAdminInvoice = () => flagAdminPayment() && flagInvoice()
 const flagBatchImageAccess = () => canUseBatchImage.value
 const flagCcsImportVisible = () => appStore.cachedPublicSettings?.hide_ccs_import_button !== true
 const flagSubsiteOwner = () =>
-  !isSubsite.value && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
+  flagSubsite() && !isSubsite.value && !authStore.isSubsiteUser && ownsSubsite.value && !showSubsiteSecondaryEntry.value
 
 const sidebarBalance = computed(() => Number(authStore.user?.balance ?? 0))
 const sidebarFrozenBalance = computed(() => Number(authStore.user?.frozen_balance ?? 0))
@@ -946,7 +947,7 @@ const adminSecuritySubPanelItems = computed<NavItem[]>(() =>
       id: '#security-ecosystem',
       label: t('nav.adminSubPanelSecurityEcosystem'),
       items: [
-        { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true },
+        { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true, featureFlag: flagSubsite },
         { path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', hideInSimpleMode: true },
         { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-lucide-megaphone' },
         { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: 'i-lucide-scroll-text', hideInSimpleMode: true },
@@ -1316,6 +1317,7 @@ const showSubsiteSecondaryEntry = computed(() => {
   if (appStore.backendModeEnabled && !isAdmin.value) return false
   if (isSubsite.value || authStore.isSubsiteUser) return false
   if (authStore.isSimpleMode) return false
+  if (!isFeatureFlagEnabled(FeatureFlags.subsite)) return false
   const enabled = isFeatureFlagEnabled(FeatureFlags.subsiteSelfApply)
   return enabled || ownsSubsiteResolved.value || subsiteAppPending.value
 })
@@ -1382,17 +1384,22 @@ watch(
   { immediate: true }
 )
 
-// Re-probe subsite owner & application visibility whenever the authenticated account switches.
+// Re-probe subsite owner & application visibility whenever the authenticated account switches
+// or the subsite feature flag is re-enabled.
 watch(
-  () => authStore.user?.id ?? null,
-  (userId, prevUserId) => {
-    if (userId !== prevUserId) {
-      void refreshSubsiteOwnerAccess()
+  [() => authStore.user?.id ?? null, () => isFeatureFlagEnabled(FeatureFlags.subsite)],
+  ([userId, subsiteOn], [prevUserId, prevSubsiteOn]) => {
+    const accountChanged = userId !== prevUserId
+    const subsiteTurnedOn = subsiteOn && !prevSubsiteOn
+    if (accountChanged) {
       if (showSidebarBalanceCard.value && userId) {
         void refreshTodaySpend(userId, true)
       } else {
         resetTodaySpendCache()
       }
+    }
+    if ((accountChanged || subsiteTurnedOn) && subsiteOn) {
+      void refreshSubsiteOwnerAccess()
       if (authStore.user && !authStore.isAdminObserver && !isSubsite.value && !authStore.isSubsiteUser && !ownsSubsite.value) {
         void refreshSubsiteApplicationAccess()
       }
@@ -1402,9 +1409,11 @@ watch(
 
 onMounted(() => {
   void refreshBatchImageAccess()
-  void refreshSubsiteOwnerAccess()
-  if (authStore.user && !authStore.isAdminObserver && !isSubsite.value && !authStore.isSubsiteUser && !ownsSubsite.value) {
-    void refreshSubsiteApplicationAccess()
+  if (isFeatureFlagEnabled(FeatureFlags.subsite)) {
+    void refreshSubsiteOwnerAccess()
+    if (authStore.user && !authStore.isAdminObserver && !isSubsite.value && !authStore.isSubsiteUser && !ownsSubsite.value) {
+      void refreshSubsiteApplicationAccess()
+    }
   }
   if (authStore.user && !authStore.isSimpleMode && !appStore.backendModeEnabled && isFeatureFlagEnabled(FeatureFlags.teams)) {
     void teamsStore.fetchMyInvitations().catch(() => {})

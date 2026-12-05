@@ -118,6 +118,24 @@ func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
 	return !isFalseSettingValue(value), nil
 }
 
+// IsSubsiteEnabled reports whether the Subsite feature is enabled (defaults to true).
+func (s *SettingService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
+	if s == nil || s.settingRepo == nil {
+		return SubsiteEnabledDefault, nil
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeySubsiteEnabled)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return SubsiteEnabledDefault, nil
+		}
+		return false, ErrServiceUnavailable.WithCause(err)
+	}
+	if strings.TrimSpace(value) == "" {
+		return SubsiteEnabledDefault, nil
+	}
+	return !isFalseSettingValue(value), nil
+}
+
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
 // deposits should participate in the affiliate rebate program.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {

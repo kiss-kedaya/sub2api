@@ -129,6 +129,13 @@ func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) Subsi
 			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Subsite service is unavailable")
 			return
 		}
+		if enabled, enabledErr := subsiteService.IsSubsiteEnabled(c.Request.Context()); enabledErr != nil {
+			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Failed to verify subsite feature availability")
+			return
+		} else if !enabled {
+			AbortWithError(c, http.StatusForbidden, "SUBSITE_DISABLED", "Subsite feature is currently disabled")
+			return
+		}
 
 		subsite, err := subsiteService.Repository().GetSubsiteByOwnerUserID(c.Request.Context(), subject.UserID)
 		if err != nil {

@@ -437,6 +437,7 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 			"subsite_domain",
 			"subsite_footer_text",
 			"subsite_contact_url",
+			"subsite_enabled",
 			"subsite_self_apply_enabled",
 			"oauth_custom_providers",
 			"version",

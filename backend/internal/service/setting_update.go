@@ -593,6 +593,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 
 	updates[SettingKeyAllowUserViewErrorRequests] = strconv.FormatBool(settings.AllowUserViewErrorRequests)
 	updates[SettingKeyTeamsEnabled] = strconv.FormatBool(settings.TeamsEnabled)
+	updates[SettingKeySubsiteEnabled] = strconv.FormatBool(settings.SubsiteEnabled)
 
 	return updates, nil
 }

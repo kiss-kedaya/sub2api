@@ -1126,6 +1126,7 @@ func TestAPIContracts(t *testing.T) {
 					"wechat_connect_frontend_redirect_url": "/auth/wechat/callback",
 					"wechat_connect_scopes": "snsapi_login",
 					"teams_enabled": true,
+					"subsite_enabled": true,
 					"allow_user_view_error_requests": false
 				}
 			}`,
@@ -1500,6 +1501,7 @@ func TestAPIContracts(t *testing.T) {
 					"auth_source_default_dingtalk_grant_on_first_bind": false,
 					"force_email_on_third_party_signup": false,
 					"teams_enabled": true,
+					"subsite_enabled": true,
 					"allow_user_view_error_requests": false
 				}
 			}`,

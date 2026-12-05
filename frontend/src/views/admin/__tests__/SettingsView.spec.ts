@@ -586,6 +586,8 @@ const baseSettingsResponse = {
   subscription_expiry_notify_enabled: true,
   account_quota_notify_enabled: false,
   account_quota_notify_emails: [],
+  teams_enabled: true,
+  subsite_enabled: true,
   // 平台限额嵌套字段（新后端契约）
   default_platform_quotas: {
     anthropic:   { daily: null, weekly: null, monthly: null },
@@ -3185,6 +3187,35 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(updateSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         smtp_dispatch_strategy: "weighted_round_robin",
+      }),
+    );
+    wrapper.unmount();
+  });
+
+  it("renders the Subsite System feature toggle and submits subsite_enabled changes", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+
+    const featuresTabButton = wrapper
+      .findAll("button")
+      .find((node) => node.text().includes("admin.settings.tabs.features"));
+    expect(featuresTabButton).toBeDefined();
+    await featuresTabButton!.trigger("mousedown");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="subsite-enabled-toggle"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain("admin.settings.features.subsite.title");
+    expect(wrapper.find('a[href="/admin/subsites"]').exists()).toBe(true);
+    expect(formOf(wrapper).subsite_enabled).toBe(true);
+
+    formOf(wrapper).subsite_enabled = false;
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subsite_enabled: false,
       }),
     );
     wrapper.unmount();
