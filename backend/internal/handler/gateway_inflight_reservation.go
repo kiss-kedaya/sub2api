@@ -341,6 +341,7 @@ func grokMediaInflightEstimate(endpoint service.GrokMediaEndpoint, model string,
 			VideoProvider:        endpoint.VideoProvider(),
 			VideoResolution:      info.Resolution,
 			VideoDurationSeconds: info.DurationSeconds,
+			VideoWithAudio:       info.WithAudio,
 		}
 	}
 }

@@ -14,27 +14,27 @@
           <UInput :model-value="String(interval.max_tokens ?? '')" @input="emitField('max_tokens', toIntOrNull(($event.target as HTMLInputElement).value))"
             type="number" min="0" size="sm" class="w-full" :placeholder="'∞'" />
         </UFormField>
-        <UFormField :label="t('admin.channels.form.inputPrice')" hint="$/M" :required="isEmpty" size="xs" :ui="fieldUi">
+        <UFormField :label="t('admin.channels.form.inputPrice')" :hint="`${currencySymbol}/M`" :required="isEmpty" size="xs" :ui="fieldUi">
           <UInput :model-value="String(interval.input_price ?? '')" @input="emitField('input_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" size="sm" class="w-full" />
         </UFormField>
-        <UFormField :label="t('admin.channels.form.outputPrice')" hint="$/M" :required="isEmpty" size="xs" :ui="fieldUi">
+        <UFormField :label="t('admin.channels.form.outputPrice')" :hint="`${currencySymbol}/M`" :required="isEmpty" size="xs" :ui="fieldUi">
           <UInput :model-value="String(interval.output_price ?? '')" @input="emitField('output_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" size="sm" class="w-full" />
         </UFormField>
-        <UFormField :label="t('admin.channels.form.cacheWrite5mPriceShort')" hint="$/M" size="xs" :ui="fieldUi">
+        <UFormField :label="t('admin.channels.form.cacheWrite5mPriceShort')" :hint="`${currencySymbol}/M`" size="xs" :ui="fieldUi">
           <UInput :model-value="String(interval.cache_write_price ?? '')" @input="emitField('cache_write_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" size="sm" class="w-full" />
         </UFormField>
-        <UFormField :label="t('admin.channels.form.cacheWrite1hPriceShort')" hint="$/M" size="xs" :ui="fieldUi">
+        <UFormField :label="t('admin.channels.form.cacheWrite1hPriceShort')" :hint="`${currencySymbol}/M`" size="xs" :ui="fieldUi">
           <UInput :model-value="String(interval.cache_write_1h_price ?? '')" @input="emitField('cache_write_1h_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" size="sm" class="w-full" />
         </UFormField>
-        <UFormField :label="t('admin.channels.form.cacheWrite12hPriceShort')" hint="$/M" size="xs" :ui="fieldUi">
+        <UFormField :label="t('admin.channels.form.cacheWrite12hPriceShort')" :hint="`${currencySymbol}/M`" size="xs" :ui="fieldUi">
           <UInput :model-value="String(interval.cache_write_12h_price ?? '')" @input="emitField('cache_write_12h_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" size="sm" class="w-full" />
         </UFormField>
-        <UFormField :label="t('admin.channels.form.cacheReadPriceShort')" hint="$/M" size="xs" :ui="fieldUi">
+        <UFormField :label="t('admin.channels.form.cacheReadPriceShort')" :hint="`${currencySymbol}/M`" size="xs" :ui="fieldUi">
           <UInput :model-value="String(interval.cache_read_price ?? '')" @input="emitField('cache_read_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" size="sm" class="w-full" />
         </UFormField>
@@ -59,26 +59,41 @@
       </div>
     </template>
 
-    <!-- Per-request / Image mode: tier label + context range + price -->
+    <!-- Per-request / Image / Video mode: tier label (+ context range for per_request) + price -->
     <template v-else>
       <UFormField
-        :label="mode === 'image' ? t('admin.channels.form.resolution') : t('admin.channels.form.tierLabel')"
+        :label="mode === 'image' || mode === 'video' ? t('admin.channels.form.resolution') : t('admin.channels.form.tierLabel')"
         size="xs"
         :ui="fieldUi"
-        class="w-24"
+        class="w-28"
       >
-        <UInput :model-value="String(interval.tier_label ?? '')" @input="emitField('tier_label', ($event.target as HTMLInputElement).value)"
-          type="text" size="sm" class="w-full" :placeholder="mode === 'image' ? '1K / 2K / 4K' : ''" />
+        <UInput
+          :model-value="String(interval.tier_label ?? '')"
+          type="text"
+          size="sm"
+          class="w-full"
+          :placeholder="mode === 'video' ? '480p / 720p / 1080p' : mode === 'image' ? '1K / 2K / 4K' : ''"
+          @input="emitField('tier_label', ($event.target as HTMLInputElement).value)"
+        />
       </UFormField>
-      <UFormField :label="t('admin.channels.form.minTokens')" size="xs" :ui="fieldUi" class="w-20">
-        <UInput :model-value="String(interval.min_tokens ?? '')" @input="emitField('min_tokens', toInt(($event.target as HTMLInputElement).value))"
-          type="number" min="0" size="sm" class="w-full" />
-      </UFormField>
-      <UFormField :label="t('admin.channels.form.maxTokens')" :hint="t('admin.channels.form.inclusive')" size="xs" :ui="fieldUi" class="w-20">
-        <UInput :model-value="String(interval.max_tokens ?? '')" @input="emitField('max_tokens', toIntOrNull(($event.target as HTMLInputElement).value))"
-          type="number" min="0" size="sm" class="w-full" :placeholder="'∞'" />
-      </UFormField>
-      <UFormField :label="t('admin.channels.form.perRequestPrice')" hint="$" :required="isEmpty" size="xs" :ui="fieldUi" class="flex-1">
+      <template v-if="mode === 'per_request'">
+        <UFormField :label="t('admin.channels.form.minTokens')" size="xs" :ui="fieldUi" class="w-20">
+          <UInput :model-value="String(interval.min_tokens ?? '')" @input="emitField('min_tokens', toInt(($event.target as HTMLInputElement).value))"
+            type="number" min="0" size="sm" class="w-full" />
+        </UFormField>
+        <UFormField :label="t('admin.channels.form.maxTokens')" :hint="t('admin.channels.form.inclusive')" size="xs" :ui="fieldUi" class="w-20">
+          <UInput :model-value="String(interval.max_tokens ?? '')" @input="emitField('max_tokens', toIntOrNull(($event.target as HTMLInputElement).value))"
+            type="number" min="0" size="sm" class="w-full" :placeholder="'∞'" />
+        </UFormField>
+      </template>
+      <UFormField
+        :label="mode === 'video' && videoUnit !== 'per_request' ? t('admin.channels.form.videoPricePerSecond') : t('admin.channels.form.perRequestPrice')"
+        :hint="mode === 'video' && videoUnit !== 'per_request' ? `${currencySymbol}/s` : currencySymbol"
+        :required="isEmpty"
+        size="xs"
+        :ui="fieldUi"
+        class="flex-1"
+      >
         <UInput :model-value="String(interval.per_request_price ?? '')" @input="emitField('per_request_price', ($event.target as HTMLInputElement).value)"
           type="number" step="any" min="0" size="sm" class="w-full" />
       </UFormField>
@@ -101,18 +116,25 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { IntervalFormEntry } from './types'
-import type { BillingMode } from '@/api/admin/channels'
+import type { BillingMode, ChannelVideoUnit, PricingCurrency } from '@/api/admin/channels'
 
 const { t } = useI18n()
 
 // Compact field labels for the dense tier grid: muted, no bold, unit as a dimmed hint.
 const fieldUi = { label: 'font-normal text-muted', hint: 'text-dimmed', container: 'mt-0.5' }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   interval: IntervalFormEntry
   mode: BillingMode
+  currency?: PricingCurrency
+  videoUnit?: ChannelVideoUnit
   enableMultipliers?: boolean
-}>()
+}>(), {
+  currency: 'USD',
+  videoUnit: 'per_second',
+})
+
+const currencySymbol = computed(() => (props.currency === 'CNY' ? '¥' : '$'))
 
 const emit = defineEmits<{
   update: [interval: IntervalFormEntry]

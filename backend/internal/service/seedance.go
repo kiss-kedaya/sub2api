@@ -48,6 +48,7 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 		info.DurationSeconds = int(duration.Int())
 	}
 	info.Resolution = gjson.GetBytes(body, "resolution").String()
+	info.WithAudio = parseVideoWithAudioFlag(body)
 	var texts []string
 	for _, item := range content.Array() {
 		switch item.Get("type").String() {

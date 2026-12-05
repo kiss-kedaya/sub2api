@@ -640,6 +640,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				Model: routingModel, OriginalModel: clientRequestedModel(c, requestModel), CreatedAt: videoCreateStartedAt,
 				BillingModel: routingModel, UpstreamModel: account.GetMappedModel(routingModel),
 				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: requestInfo.DurationSeconds,
+				VideoWithAudio: requestInfo.WithAudio,
 			}
 			createJob, err = h.gatewayService.CreateGrokVideoBillingJob(requestCtx, &service.OpenAIRecordUsageInput{
 				Result: &service.OpenAIForwardResult{Model: routingModel, BillingModel: routingModel, UpstreamModel: pending.UpstreamModel},

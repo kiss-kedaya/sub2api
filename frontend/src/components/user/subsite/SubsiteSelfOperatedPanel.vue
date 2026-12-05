@@ -806,7 +806,7 @@
     <!-- ==================== DIALOG: CREATE / EDIT SELF-OPERATED GROUP ==================== -->
     <BaseDialog
       :show="groupDialogOpen"
-      width="normal"
+      width="wide"
       :title="editingGroup ? t('subsiteAdmin.selfOperated.groups.editTitle') : t('subsiteAdmin.selfOperated.groups.createTitle')"
       @close="groupDialogOpen = false"
     >
@@ -880,6 +880,11 @@
             <UInput v-model="groupForm.monthly_limit_usd" type="number" min="0" step="any" class="w-full" placeholder="—" />
           </UFormField>
         </div>
+
+        <SubsiteGroupMediaPricingSection
+          v-model="groupForm.media_pricing"
+          :platform="groupForm.platform"
+        />
 
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
           <div class="min-w-0 flex-1 space-y-0.5">
@@ -1518,6 +1523,9 @@ import Icon from '@/components/icons/Icon.vue'
 import MonitorDashboardPanel from '@/features/channel-monitor-v2/MonitorDashboardPanel.vue'
 import SubsiteAccountModelsModal from './SubsiteAccountModelsModal.vue'
 import SubsiteBatchBar from './SubsiteBatchBar.vue'
+import SubsiteGroupMediaPricingSection, {
+  type SubsiteGroupMediaPricingForm,
+} from './SubsiteGroupMediaPricingSection.vue'
 import type { Column } from '@/components/common/types'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useClipboard } from '@/composables/useClipboard'
@@ -1664,6 +1672,67 @@ const accountsQuery = reactive({
 let groupsSearchTimer: ReturnType<typeof setTimeout> | null = null
 let accountsSearchTimer: ReturnType<typeof setTimeout> | null = null
 
+function createEmptyGroupMediaPricing(): SubsiteGroupMediaPricingForm {
+  return {
+    image_price_1k: '',
+    image_price_2k: '',
+    image_price_4k: '',
+    video_price_480p: '',
+    video_price_720p: '',
+    video_price_1080p: '',
+    video_model_prices: {},
+  }
+}
+
+function groupToMediaPricingForm(group: SubsiteSelfOperatedGroup): SubsiteGroupMediaPricingForm {
+  const videoModels: Record<string, Record<string, string>> = {}
+  for (const [family, tiers] of Object.entries(group.video_model_prices || {})) {
+    if (!family || !tiers || typeof tiers !== 'object') continue
+    const strTiers: Record<string, string> = {}
+    for (const [tier, price] of Object.entries(tiers)) {
+      if (price != null && Number.isFinite(Number(price))) {
+        strTiers[tier] = String(price)
+      }
+    }
+    if (Object.keys(strTiers).length > 0) {
+      videoModels[family] = strTiers
+    }
+  }
+  return {
+    image_price_1k: group.image_price_1k != null ? String(group.image_price_1k) : '',
+    image_price_2k: group.image_price_2k != null ? String(group.image_price_2k) : '',
+    image_price_4k: group.image_price_4k != null ? String(group.image_price_4k) : '',
+    video_price_480p: group.video_price_480p != null ? String(group.video_price_480p) : '',
+    video_price_720p: group.video_price_720p != null ? String(group.video_price_720p) : '',
+    video_price_1080p: group.video_price_1080p != null ? String(group.video_price_1080p) : '',
+    video_model_prices: videoModels,
+  }
+}
+
+function serializeGroupVideoModelPrices(
+  raw: Record<string, Record<string, string>>,
+): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {}
+  for (const [rawFamily, tiers] of Object.entries(raw || {})) {
+    const family = rawFamily.trim().toLowerCase()
+    if (!family || !tiers) continue
+    const parsedTiers: Record<string, number> = {}
+    for (const [rawTier, rawVal] of Object.entries(tiers)) {
+      const tier = rawTier.trim().toLowerCase()
+      const trimmed = String(rawVal ?? '').trim()
+      if (!tier || trimmed === '') continue
+      const num = Number(trimmed)
+      if (Number.isFinite(num) && num >= 0) {
+        parsedTiers[tier] = num
+      }
+    }
+    if (Object.keys(parsedTiers).length > 0) {
+      out[family] = parsedTiers
+    }
+  }
+  return out
+}
+
 const groupDialogOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const groupForm = reactive({
@@ -1676,6 +1745,7 @@ const groupForm = reactive({
   daily_limit_usd: '',
   weekly_limit_usd: '',
   monthly_limit_usd: '',
+  media_pricing: createEmptyGroupMediaPricing(),
 })
 
 const pendingModeSwitch = ref<{
@@ -2533,6 +2603,7 @@ function openCreateGroupDialog() {
   groupForm.daily_limit_usd = ''
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
+  groupForm.media_pricing = createEmptyGroupMediaPricing()
   groupDialogOpen.value = true
 }
 
@@ -2547,6 +2618,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
   groupForm.weekly_limit_usd = group.weekly_limit_usd != null ? String(group.weekly_limit_usd) : ''
   groupForm.monthly_limit_usd = group.monthly_limit_usd != null ? String(group.monthly_limit_usd) : ''
+  groupForm.media_pricing = groupToMediaPricingForm(group)
   groupDialogOpen.value = true
 }
 
@@ -2555,6 +2627,16 @@ async function handleSaveGroup() {
   if (!groupForm.name.trim() || !groupForm.platform || !Number.isFinite(groupForm.rate_multiplier) || groupForm.rate_multiplier <= 0) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
     return
+  }
+
+  const mediaPayload = {
+    image_price_1k: parseOptionalLimit(groupForm.media_pricing.image_price_1k),
+    image_price_2k: parseOptionalLimit(groupForm.media_pricing.image_price_2k),
+    image_price_4k: parseOptionalLimit(groupForm.media_pricing.image_price_4k),
+    video_price_480p: parseOptionalLimit(groupForm.media_pricing.video_price_480p),
+    video_price_720p: parseOptionalLimit(groupForm.media_pricing.video_price_720p),
+    video_price_1080p: parseOptionalLimit(groupForm.media_pricing.video_price_1080p),
+    video_model_prices: serializeGroupVideoModelPrices(groupForm.media_pricing.video_model_prices),
   }
 
   savingGroup.value = true
@@ -2569,6 +2651,7 @@ async function handleSaveGroup() {
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
+        ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.saveSuccess'))
     } else {
@@ -2582,6 +2665,7 @@ async function handleSaveGroup() {
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
+        ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.createSuccess'))
     }

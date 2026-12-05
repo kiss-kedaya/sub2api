@@ -1,0 +1,230 @@
+import { describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { defineComponent, h } from 'vue'
+import PricingEntryCard from '../PricingEntryCard.vue'
+import { createDefaultTimePricingForm, createDefaultVideoPricingForm, type PricingFormEntry } from '../types'
+
+vi.mock('vue-i18n', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-i18n')>()
+  return {
+    ...actual,
+    useI18n: () => ({
+      t: (key: string) => key,
+    }),
+  }
+})
+
+const UCollapsibleStub = defineComponent({
+  props: { open: Boolean },
+  emits: ['update:open'],
+  setup(_props, { slots }) {
+    return () => h('div', [slots.default?.(), slots.content?.()])
+  },
+})
+
+const UFormFieldStub = defineComponent({
+  props: { label: String, hint: String },
+  setup(props, { slots }) {
+    return () => h('label', [h('span', props.label), props.hint ? h('span', { class: 'hint' }, props.hint) : null, slots.default?.()])
+  },
+})
+
+const UInputStub = defineComponent({
+  props: { modelValue: [String, Number], placeholder: String, type: String },
+  emits: ['update:modelValue', 'input'],
+  setup(props, { emit, attrs }) {
+    return () =>
+      h('input', {
+        ...attrs,
+        type: props.type || 'text',
+        value: props.modelValue ?? '',
+        placeholder: props.placeholder,
+        onInput: (e: Event) => {
+          emit('input', e)
+          emit('update:modelValue', (e.target as HTMLInputElement).value)
+        },
+      })
+  },
+})
+
+const UButtonStub = defineComponent({
+  props: { label: String, disabled: Boolean },
+  emits: ['click'],
+  setup(props, { emit, attrs }) {
+    return () =>
+      h('button', { ...attrs, type: 'button', disabled: props.disabled, onClick: (e: MouseEvent) => emit('click', e) }, props.label)
+  },
+})
+
+const SelectStub = defineComponent({
+  props: { modelValue: [String, Number, Boolean], options: Array },
+  emits: ['update:modelValue'],
+  setup(props, { emit, attrs }) {
+    return () =>
+      h(
+        'select',
+        {
+          ...attrs,
+          value: String(props.modelValue ?? ''),
+          onChange: (e: Event) => emit('update:modelValue', (e.target as HTMLSelectElement).value),
+        },
+        ((props.options as { value: string; label: string }[]) || []).map(opt =>
+          h('option', { value: String(opt.value) }, opt.label),
+        ),
+      )
+  },
+})
+
+const ModelTagInputStub = defineComponent({
+  props: { models: Array },
+  emits: ['update:models'],
+  setup(_props, { emit }) {
+    return () =>
+      h('button', {
+        type: 'button',
+        'data-testid': 'add-deepseek-model',
+        onClick: () => emit('update:models', ['deepseek-v4-pro']),
+      }, 'add-model')
+  },
+})
+
+const baseEntry = (overrides: Partial<PricingFormEntry> = {}): PricingFormEntry => ({
+  _uid: 'p1',
+  models: [],
+  billing_mode: 'token',
+  pricing_currency: 'USD',
+  cny_exchange_rate: null,
+  input_price: null,
+  output_price: null,
+  cache_write_price: null,
+  cache_write_1h_price: null,
+  cache_write_12h_price: null,
+  cache_read_price: null,
+  image_input_price: null,
+  image_output_price: null,
+  per_request_price: null,
+  intervals: [],
+  time_pricing: createDefaultTimePricingForm(),
+  video_pricing: createDefaultVideoPricingForm(),
+  ...overrides,
+})
+
+const globalStubs = {
+  UCollapsible: UCollapsibleStub,
+  UFormField: UFormFieldStub,
+  UInput: UInputStub,
+  UButton: UButtonStub,
+  UBadge: true,
+  UIcon: true,
+  Select: SelectStub,
+  ModelTagInput: ModelTagInputStub,
+  TimePricingSection: true,
+}
+
+describe('PricingEntryCard domestic CNY & video pricing', () => {
+  it('switches to CNY currency, renders ¥/MTok labels, and displays CNY exchange rate input', async () => {
+    const wrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({ pricing_currency: 'CNY' }),
+        platform: 'deepseek',
+        channelCnyExchangeRate: 7.14,
+      },
+      global: { stubs: globalStubs },
+    })
+
+    expect(wrapper.text()).toContain('¥/MTok')
+    const rateInput = wrapper.find('[data-testid="pricing-entry-cny-rate"]')
+    expect(rateInput.exists()).toBe(true)
+    expect(rateInput.attributes('placeholder')).toBe('7.14')
+  })
+
+  it('auto-fills CNY official pricing and official peak schedule for domestic models', async () => {
+    const fetchDefault = vi.fn().mockResolvedValue({
+      found: true,
+      is_domestic: true,
+      vendor: 'deepseek',
+      billing_mode: 'token',
+      suggested_currency: 'CNY',
+      cny_exchange_rate: 7.14,
+      cny_pricing: {
+        input_price: 4.5e-6,
+        output_price: 13.5e-6,
+        cache_read_price: 0.15e-6,
+      },
+      official_time_pricing: {
+        timezone: 'Asia/Shanghai',
+        weekdays_only: true,
+        periods: [
+          { start_time: '09:00:00', end_time: '12:00:00', multiplier: 2.0 },
+          { start_time: '14:00:00', end_time: '18:00:00', multiplier: 2.0 },
+        ],
+      },
+    })
+
+    const wrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry(),
+        platform: 'deepseek',
+        enableTimePricing: true,
+        fetchModelDefaultPricing: fetchDefault,
+      },
+      global: { stubs: globalStubs },
+    })
+
+    await wrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const emitted = wrapper.emitted('update')
+    expect(emitted).toBeTruthy()
+    const latest = emitted![emitted!.length - 1][0] as PricingFormEntry
+    expect(latest.pricing_currency).toBe('CNY')
+    expect(latest.input_price).toBe(4.5)
+    expect(latest.output_price).toBe(13.5)
+    expect(latest.cache_read_price).toBe(0.15)
+    expect(latest.time_pricing.weekdays_only).toBe(true)
+    expect(latest.time_pricing.periods).toHaveLength(2)
+  })
+
+  it('applies Kling domestic video preset with CNY currency, audio multiplier, and duration tiers', async () => {
+    const wrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({ billing_mode: 'video' }),
+        platform: 'openai',
+      },
+      global: { stubs: globalStubs },
+    })
+
+    const klingBtn = wrapper.find('[data-testid="media-preset-kling"]')
+    expect(klingBtn.exists()).toBe(true)
+    await klingBtn.trigger('click')
+
+    const emitted = wrapper.emitted('update')
+    expect(emitted).toBeTruthy()
+    const updated = emitted![emitted!.length - 1][0] as PricingFormEntry
+    expect(updated.models).toEqual(['kling-v2'])
+    expect(updated.billing_mode).toBe('video')
+    expect(updated.pricing_currency).toBe('CNY')
+    expect(updated.video_pricing?.audio_multiplier).toBe(2)
+    expect(updated.video_pricing?.duration_tiers).toHaveLength(4)
+    expect(updated.intervals.map(iv => iv.tier_label)).toEqual(['720p', '1080p'])
+  })
+
+  it('adds a video duration tier in video billing mode', async () => {
+    const wrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({ billing_mode: 'video', pricing_currency: 'CNY' }),
+        platform: 'openai',
+      },
+      global: { stubs: globalStubs },
+    })
+
+    await wrapper.find('[data-testid="add-video-duration-tier"]').trigger('click')
+    const emitted = wrapper.emitted('update')
+    expect(emitted).toBeTruthy()
+    const updated = emitted![emitted!.length - 1][0] as PricingFormEntry
+    expect(updated.video_pricing?.duration_tiers).toHaveLength(1)
+    expect(updated.video_pricing?.duration_tiers[0].resolution).toBe('720p')
+    expect(updated.video_pricing?.duration_tiers[0].duration_seconds).toBe(5)
+  })
+})

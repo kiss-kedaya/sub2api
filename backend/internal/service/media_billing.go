@@ -595,6 +595,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	result.ResponseID = result.RequestID
 	result.VideoCount, result.VideoDurationSeconds = 1, 1
 	result.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
+	result.VideoWithAudio = pending.VideoWithAudio
 	// Ark reports completion tokens on completion, but the tariff decides the
 	// billed unit. Forcing token billing would reject per_request / video cards
 	// at submission time and made Seedance impossible to price per task/second.
@@ -621,6 +622,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	if !tokenBilled && pending.Provider == VideoProviderSeedance && unit.Usage.TotalCost <= 0 {
 		return nil, errors.New("asynchronous video price must be greater than zero")
 	}
+	seconds := NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
 	perSecond := false
 	if !tokenBilled && pending.Provider != VideoProviderMiniMaxH3 {
 		result.VideoDurationSeconds = 2
@@ -629,8 +631,19 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 			return nil, err
 		}
 		perSecond = two.Usage.TotalCost != unit.Usage.TotalCost || two.Usage.ActualCost != unit.Usage.ActualCost
+		// Support exact duration_tiers (e.g. 5s/10s flat per-request tiers) whose
+		// cost differs from the 1s/2s probe.
+		if !perSecond && seconds > 0 && seconds != 1 {
+			result.VideoDurationSeconds = seconds
+			exact, exactErr := s.prepareMediaUsage(ctx, &copyInput)
+			if exactErr != nil {
+				return nil, exactErr
+			}
+			if exact.Usage.TotalCost != unit.Usage.TotalCost || exact.Usage.ActualCost != unit.Usage.ActualCost {
+				unit = exact
+			}
+		}
 	}
-	seconds := NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
 	factor := 1.0
 	if perSecond {
 		factor = float64(seconds)

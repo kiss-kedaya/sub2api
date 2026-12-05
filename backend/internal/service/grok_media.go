@@ -81,6 +81,7 @@ type GrokMediaRequestInfo struct {
 	ImageResolution string
 	Resolution      string
 	DurationSeconds int
+	WithAudio       bool
 	InputImageURLs  []string
 	MaskImageURL    string
 	Uploads         []OpenAIImagesUpload
@@ -178,6 +179,7 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 	if n := gjson.GetBytes(body, "n"); n.Exists() && n.Type == gjson.Number {
 		info.N = int(n.Int())
 	}
+	info.WithAudio = parseVideoWithAudioFlag(body)
 	appendJSONImageURLs := func(value gjson.Result) {
 		if !value.Exists() {
 			return
@@ -570,6 +572,7 @@ type GrokVideoPendingBilling struct {
 	BindingGroupID       int64  `json:"binding_group_id,omitempty"`
 	VideoResolution      string `json:"video_resolution,omitempty"`
 	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
+	VideoWithAudio       bool   `json:"video_with_audio,omitempty"`
 	OriginalModel        string `json:"original_model,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
@@ -864,6 +867,7 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 		VideoCount:           1,
 		VideoResolution:      resolution,
 		VideoDurationSeconds: durationSeconds,
+		VideoWithAudio:       pending != nil && pending.VideoWithAudio,
 	}
 }
 

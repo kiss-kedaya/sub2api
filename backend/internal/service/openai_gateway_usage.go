@@ -1178,7 +1178,8 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-			UsageUnits: float64(videoCount * durationSeconds), SizeTier: resolution,
+			RequestCount: videoCount, UsageUnits: float64(videoCount * durationSeconds),
+			SizeTier: resolution, VideoDurationSeconds: durationSeconds, VideoWithAudio: result.VideoWithAudio,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 		})
 		if err == nil {
@@ -1222,16 +1223,18 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 			units = float64(videoCount * durationSeconds)
 		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
-			Ctx:            ctx,
-			Model:          billingModel,
-			GroupID:        &gid,
-			Group:          apiKey.Group,
-			RequestCount:   videoCount,
-			UsageUnits:     units,
-			SizeTier:       resolution,
-			RateMultiplier: multiplier,
-			Resolver:       s.resolver,
-			Resolved:       resolved,
+			Ctx:                  ctx,
+			Model:                billingModel,
+			GroupID:              &gid,
+			Group:                apiKey.Group,
+			RequestCount:         videoCount,
+			UsageUnits:           units,
+			SizeTier:             resolution,
+			VideoDurationSeconds: durationSeconds,
+			VideoWithAudio:       result.VideoWithAudio,
+			RateMultiplier:       multiplier,
+			Resolver:             s.resolver,
+			Resolved:             resolved,
 		})
 		if err == nil {
 			cost.BillingMode = string(BillingModeVideo)

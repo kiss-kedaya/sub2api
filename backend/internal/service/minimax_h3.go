@@ -100,6 +100,7 @@ func ParseMiniMaxH3RequestWithContentType(contentType string, body []byte) (Grok
 	}
 	info.Model, info.Prompt, info.DurationSeconds = strings.TrimSpace(model.String()), prompt.String(), duration
 	info.Size = gjson.GetBytes(body, "size").String()
+	info.WithAudio = parseVideoWithAudioFlag(body)
 	for _, item := range gjson.GetBytes(body, "metadata.content").Array() {
 		if item.Get("type").String() == "image_url" {
 			info.InputImageURLs = append(info.InputImageURLs, item.Get("image_url.url").String())

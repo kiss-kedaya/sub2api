@@ -78,6 +78,13 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	DailyLimitUSD           *float64
 	WeeklyLimitUSD          *float64
 	MonthlyLimitUSD         *float64
+	ImagePrice1K            *float64
+	ImagePrice2K            *float64
+	ImagePrice4K            *float64
+	VideoPrice480P          *float64
+	VideoPrice720P          *float64
+	VideoPrice1080P         *float64
+	VideoModelPrices        map[string]map[string]float64
 	SupportedModelScopes    []string
 	AccountIDs              []int64
 }
@@ -93,6 +100,19 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	DailyLimitUSD           *float64
 	WeeklyLimitUSD          *float64
 	MonthlyLimitUSD         *float64
+	ImagePrice1K            *float64
+	ImagePrice1KSet         bool
+	ImagePrice2K            *float64
+	ImagePrice2KSet         bool
+	ImagePrice4K            *float64
+	ImagePrice4KSet         bool
+	VideoPrice480P          *float64
+	VideoPrice480PSet       bool
+	VideoPrice720P          *float64
+	VideoPrice720PSet       bool
+	VideoPrice1080P         *float64
+	VideoPrice1080PSet      bool
+	VideoModelPrices        map[string]map[string]float64
 	SupportedModelScopes    *[]string
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
@@ -1609,6 +1629,34 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 	if err := validateGroupLimitValues(input.DailyLimitUSD, input.WeeklyLimitUSD, input.MonthlyLimitUSD); err != nil {
 		return nil, err
 	}
+	imagePrice1K, err := validateAndNormalizeSubsiteMediaPrice("image_price_1k", input.ImagePrice1K)
+	if err != nil {
+		return nil, err
+	}
+	imagePrice2K, err := validateAndNormalizeSubsiteMediaPrice("image_price_2k", input.ImagePrice2K)
+	if err != nil {
+		return nil, err
+	}
+	imagePrice4K, err := validateAndNormalizeSubsiteMediaPrice("image_price_4k", input.ImagePrice4K)
+	if err != nil {
+		return nil, err
+	}
+	videoPrice480P, err := validateAndNormalizeSubsiteMediaPrice("video_price_480p", input.VideoPrice480P)
+	if err != nil {
+		return nil, err
+	}
+	videoPrice720P, err := validateAndNormalizeSubsiteMediaPrice("video_price_720p", input.VideoPrice720P)
+	if err != nil {
+		return nil, err
+	}
+	videoPrice1080P, err := validateAndNormalizeSubsiteMediaPrice("video_price_1080p", input.VideoPrice1080P)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateSubsiteVideoModelPrices(input.VideoModelPrices); err != nil {
+		return nil, err
+	}
+	videoModelPrices := NormalizeVideoModelPrices(input.VideoModelPrices)
 
 	uniqueAccounts := make([]int64, 0, len(input.AccountIDs))
 	if len(input.AccountIDs) > 0 {
@@ -1645,6 +1693,13 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		DailyLimitUSD:           input.DailyLimitUSD,
 		WeeklyLimitUSD:          input.WeeklyLimitUSD,
 		MonthlyLimitUSD:         input.MonthlyLimitUSD,
+		ImagePrice1K:            imagePrice1K,
+		ImagePrice2K:            imagePrice2K,
+		ImagePrice4K:            imagePrice4K,
+		VideoPrice480P:          videoPrice480P,
+		VideoPrice720P:          videoPrice720P,
+		VideoPrice1080P:         videoPrice1080P,
+		VideoModelPrices:        videoModelPrices,
 		SupportedModelScopes:    input.SupportedModelScopes,
 		SubsiteDistributable:    false,
 		SubsiteID:               &subID,
@@ -1743,6 +1798,54 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	if input.MonthlyLimitUSD != nil {
 		group.MonthlyLimitUSD = input.MonthlyLimitUSD
 	}
+	if input.ImagePrice1KSet || input.ImagePrice1K != nil {
+		val, vErr := validateAndNormalizeSubsiteMediaPrice("image_price_1k", input.ImagePrice1K)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.ImagePrice1K = val
+	}
+	if input.ImagePrice2KSet || input.ImagePrice2K != nil {
+		val, vErr := validateAndNormalizeSubsiteMediaPrice("image_price_2k", input.ImagePrice2K)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.ImagePrice2K = val
+	}
+	if input.ImagePrice4KSet || input.ImagePrice4K != nil {
+		val, vErr := validateAndNormalizeSubsiteMediaPrice("image_price_4k", input.ImagePrice4K)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.ImagePrice4K = val
+	}
+	if input.VideoPrice480PSet || input.VideoPrice480P != nil {
+		val, vErr := validateAndNormalizeSubsiteMediaPrice("video_price_480p", input.VideoPrice480P)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.VideoPrice480P = val
+	}
+	if input.VideoPrice720PSet || input.VideoPrice720P != nil {
+		val, vErr := validateAndNormalizeSubsiteMediaPrice("video_price_720p", input.VideoPrice720P)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.VideoPrice720P = val
+	}
+	if input.VideoPrice1080PSet || input.VideoPrice1080P != nil {
+		val, vErr := validateAndNormalizeSubsiteMediaPrice("video_price_1080p", input.VideoPrice1080P)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.VideoPrice1080P = val
+	}
+	if input.VideoModelPrices != nil {
+		if vErr := validateSubsiteVideoModelPrices(input.VideoModelPrices); vErr != nil {
+			return nil, vErr
+		}
+		group.VideoModelPrices = NormalizeVideoModelPrices(input.VideoModelPrices)
+	}
 	if input.SupportedModelScopes != nil {
 		group.SupportedModelScopes = *input.SupportedModelScopes
 	}
@@ -1763,6 +1866,46 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	s.notifySelfOperatedGroupChanged(ctx, group.ID)
 	return s.getOwnedSelfOperatedGroup(ctx, subsite.ID, group.ID)
+}
+
+func validateAndNormalizeSubsiteMediaPrice(field string, price *float64) (*float64, error) {
+	if price == nil {
+		return nil, nil
+	}
+	v := *price
+	if math.IsNaN(v) || math.IsInf(v, 0) || v > 999999 {
+		return nil, infraerrors.BadRequest("INVALID_MEDIA_PRICE", fmt.Sprintf("%s must be a finite number <= 999999", field))
+	}
+	// Negative values clear back to platform default (matching main-site admin_group.go normalizePrice);
+	// explicit 0 is preserved as free.
+	if v < 0 {
+		return nil, nil
+	}
+	cp := v
+	return &cp, nil
+}
+
+func validateSubsiteVideoModelPrices(prices map[string]map[string]float64) error {
+	if len(prices) > 64 {
+		return infraerrors.BadRequest("INVALID_MEDIA_PRICE", "video_model_prices cannot exceed 64 models")
+	}
+	for modelKey, tiers := range prices {
+		if utf8.RuneCountInString(strings.TrimSpace(modelKey)) > 120 {
+			return infraerrors.BadRequest("INVALID_MEDIA_PRICE", "video_model_prices model key is too long")
+		}
+		if len(tiers) > 32 {
+			return infraerrors.BadRequest("INVALID_MEDIA_PRICE", "video_model_prices cannot exceed 32 tiers per model")
+		}
+		for tierKey, price := range tiers {
+			if utf8.RuneCountInString(strings.TrimSpace(tierKey)) > 64 {
+				return infraerrors.BadRequest("INVALID_MEDIA_PRICE", "video_model_prices tier key is too long")
+			}
+			if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > 999999 {
+				return infraerrors.BadRequest("INVALID_MEDIA_PRICE", fmt.Sprintf("invalid video price for %s.%s: must be between 0 and 999999", modelKey, tierKey))
+			}
+		}
+	}
+	return nil
 }
 
 func (s *SubsiteConsoleService) ToggleOwnerSelfOperatedGroupStatus(

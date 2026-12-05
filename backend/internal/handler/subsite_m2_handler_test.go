@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -961,4 +962,87 @@ func TestSubsiteHandlerM2_SelfOperatedUpstreamBalanceProbeAndIsolation(t *testin
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"last_error":"invalid_base_url"`)
 	require.Equal(t, callsBefore, testUpstream.calls.Load(), "SSRF loopback balance probe must not dial upstream")
+}
+
+func TestSubsiteHandlerM2_SelfOperatedGroupImageAndVideoPricing(t *testing.T) {
+	h, subsite, _, grpRepo, _, _, _ := newM2TestHandlerEnv(t)
+
+	// 1. Create self-operated group with image & domestic video pricing fields.
+	c, w := makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/groups", map[string]any{
+		"name":            "DomesticMediaGroup",
+		"platform":        service.PlatformOpenAI,
+		"rate_multiplier": 1.2,
+		"image_price_1k":  0.03,
+		"image_price_2k":  0.05,
+		"image_price_4k":  0.09,
+		"video_price_480p": 0.04,
+		"video_price_720p": 0.07,
+		"video_price_1080p": 0.12,
+		"video_model_prices": map[string]map[string]float64{
+			"kling-v2":                {"720p": 0.06, "1080p": 0.10},
+			"doubao-seedance-1-0-pro": {"720p": 0.07, "1080p": 0.13},
+		},
+	}, subsite, 101)
+	h.CreateSelfOperatedGroup(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var created struct {
+		Data struct {
+			ID               int64                         `json:"id"`
+			ImagePrice1K     *float64                      `json:"image_price_1k"`
+			ImagePrice2K     *float64                      `json:"image_price_2k"`
+			ImagePrice4K     *float64                      `json:"image_price_4k"`
+			VideoPrice480P   *float64                      `json:"video_price_480p"`
+			VideoPrice720P   *float64                      `json:"video_price_720p"`
+			VideoPrice1080P  *float64                      `json:"video_price_1080p"`
+			VideoModelPrices map[string]map[string]float64 `json:"video_model_prices"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	require.NotZero(t, created.Data.ID)
+	require.NotNil(t, created.Data.ImagePrice1K)
+	require.Equal(t, 0.03, *created.Data.ImagePrice1K)
+	require.Equal(t, 0.05, *created.Data.ImagePrice2K)
+	require.Equal(t, 0.09, *created.Data.ImagePrice4K)
+	require.Equal(t, 0.04, *created.Data.VideoPrice480P)
+	require.Equal(t, 0.07, *created.Data.VideoPrice720P)
+	require.Equal(t, 0.12, *created.Data.VideoPrice1080P)
+	require.Equal(t, 0.06, created.Data.VideoModelPrices["kling-v2"]["720p"])
+	require.Equal(t, 0.13, created.Data.VideoModelPrices["doubao-seedance-1-0-pro"]["1080p"])
+
+	// 2. Partial update omitting media prices leaves existing values intact; explicit null clears image_price_4k; 0 is preserved as free.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/groups/"+strconv.FormatInt(created.Data.ID, 10), map[string]any{
+		"image_price_1k": 0.0,
+		"image_price_4k": nil,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(created.Data.ID, 10)}}
+	h.UpdateSelfOperatedGroup(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	saved := grpRepo.groups[created.Data.ID]
+	require.NotNil(t, saved)
+	require.NotNil(t, saved.ImagePrice1K)
+	require.Equal(t, 0.0, *saved.ImagePrice1K, "explicit 0 must be preserved as free")
+	require.NotNil(t, saved.ImagePrice2K)
+	require.Equal(t, 0.05, *saved.ImagePrice2K, "omitted field must remain unchanged")
+	require.Nil(t, saved.ImagePrice4K, "explicit null must clear back to default")
+	require.Equal(t, 0.07, *saved.VideoPrice720P, "omitted video price must remain unchanged")
+
+	// 3. Reject negative video_model_prices value.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/groups/"+strconv.FormatInt(created.Data.ID, 10), map[string]any{
+		"video_model_prices": map[string]map[string]float64{
+			"kling-v2": {"720p": -0.5},
+		},
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: strconv.FormatInt(created.Data.ID, 10)}}
+	h.UpdateSelfOperatedGroup(c)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+
+	// 4. Cross-tenant update on main-site group (ID 301) is rejected.
+	c, w = makeSubsiteGinCtx(http.MethodPut, "/subsite-admin/self-operated/groups/301", map[string]any{
+		"image_price_1k": 0.01,
+	}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "301"}}
+	h.UpdateSelfOperatedGroup(c)
+	require.NotEqual(t, http.StatusOK, w.Code)
 }

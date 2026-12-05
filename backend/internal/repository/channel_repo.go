@@ -46,9 +46,9 @@ func (r *channelRepository) Create(ctx context.Context, channel *service.Channel
 			return err
 		}
 		err = tx.QueryRowContext(ctx,
-			`INSERT INTO channels (name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, subsite_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			`INSERT INTO channels (name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, subsite_id, domestic_default_pricing_enabled, domestic_cny_exchange_rate, domestic_official_peak_enabled) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			 RETURNING id, created_at, updated_at`,
-			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.SubsiteID,
+			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.SubsiteID, channel.DomesticDefaultPricingEnabled, channel.DomesticCNYExchangeRate, channel.DomesticOfficialPeakEnabled,
 		).Scan(&channel.ID, &channel.CreatedAt, &channel.UpdatedAt)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -94,7 +94,7 @@ func (r *channelRepository) getByIDWithScope(ctx context.Context, id int64, scop
 	ch := &service.Channel{}
 	var modelMappingJSON, featuresConfigJSON []byte
 	var subsiteID sql.NullInt64
-	query := `SELECT id, subsite_id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at
+	query := `SELECT id, subsite_id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, domestic_default_pricing_enabled, domestic_cny_exchange_rate, domestic_official_peak_enabled, created_at, updated_at
 		 FROM channels WHERE id = $1`
 	args := []any{id}
 	if filterByScope {
@@ -109,6 +109,7 @@ func (r *channelRepository) getByIDWithScope(ctx context.Context, id int64, scop
 		&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status,
 		&modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels,
 		&ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats,
+		&ch.DomesticDefaultPricingEnabled, &ch.DomesticCNYExchangeRate, &ch.DomesticOfficialPeakEnabled,
 		&ch.CreatedAt, &ch.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
@@ -166,9 +167,9 @@ func (r *channelRepository) Update(ctx context.Context, channel *service.Channel
 			return err
 		}
 		result, err := tx.ExecContext(ctx,
-			`UPDATE channels SET name = $1, description = $2, status = $3, model_mapping = $4, billing_model_source = $5, restrict_models = $6, features = $7, features_config = $8, apply_pricing_to_account_stats = $9, updated_at = NOW()
-			 WHERE id = $10`,
-			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.ID,
+			`UPDATE channels SET name = $1, description = $2, status = $3, model_mapping = $4, billing_model_source = $5, restrict_models = $6, features = $7, features_config = $8, apply_pricing_to_account_stats = $9, domestic_default_pricing_enabled = $10, domestic_cny_exchange_rate = $11, domestic_official_peak_enabled = $12, updated_at = NOW()
+			 WHERE id = $13`,
+			channel.Name, channel.Description, channel.Status, modelMappingJSON, channel.BillingModelSource, channel.RestrictModels, channel.Features, featuresConfigJSON, channel.ApplyPricingToAccountStats, channel.DomesticDefaultPricingEnabled, channel.DomesticCNYExchangeRate, channel.DomesticOfficialPeakEnabled, channel.ID,
 		)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -310,7 +311,7 @@ func (r *channelRepository) listWithScope(ctx context.Context, filterByScope boo
 	countArgs := append([]any(nil), args...)
 
 	dataQuery := fmt.Sprintf(
-		`SELECT c.id, c.subsite_id, c.name, c.description, c.status, c.model_mapping, c.billing_model_source, c.restrict_models, c.features, c.features_config, c.apply_pricing_to_account_stats, c.created_at, c.updated_at
+		`SELECT c.id, c.subsite_id, c.name, c.description, c.status, c.model_mapping, c.billing_model_source, c.restrict_models, c.features, c.features_config, c.apply_pricing_to_account_stats, c.domestic_default_pricing_enabled, c.domestic_cny_exchange_rate, c.domestic_official_peak_enabled, c.created_at, c.updated_at
 		 FROM channels c WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
 		whereClause, channelListOrderBy(params), argIdx, argIdx+1,
 	)
@@ -341,7 +342,7 @@ func (r *channelRepository) listWithScope(ctx context.Context, filterByScope boo
 				var ch service.Channel
 				var modelMappingJSON, featuresConfigJSON []byte
 				var subsiteID sql.NullInt64
-				if err := rows.Scan(&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+				if err := rows.Scan(&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.DomesticDefaultPricingEnabled, &ch.DomesticCNYExchangeRate, &ch.DomesticOfficialPeakEnabled, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
 					return fmt.Errorf("scan channel: %w", err)
 				}
 				if subsiteID.Valid {
@@ -450,7 +451,7 @@ func (r *channelRepository) ListAll(ctx context.Context) ([]service.Channel, err
 
 func (r *channelRepository) listAllWithMode(ctx context.Context, parallel bool) ([]service.Channel, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, subsite_id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, created_at, updated_at FROM channels ORDER BY id`,
+		`SELECT id, subsite_id, name, description, status, model_mapping, billing_model_source, restrict_models, features, features_config, apply_pricing_to_account_stats, domestic_default_pricing_enabled, domestic_cny_exchange_rate, domestic_official_peak_enabled, created_at, updated_at FROM channels ORDER BY id`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query all channels: %w", err)
@@ -463,7 +464,7 @@ func (r *channelRepository) listAllWithMode(ctx context.Context, parallel bool) 
 		var ch service.Channel
 		var modelMappingJSON, featuresConfigJSON []byte
 		var subsiteID sql.NullInt64
-		if err := rows.Scan(&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
+		if err := rows.Scan(&ch.ID, &subsiteID, &ch.Name, &ch.Description, &ch.Status, &modelMappingJSON, &ch.BillingModelSource, &ch.RestrictModels, &ch.Features, &featuresConfigJSON, &ch.ApplyPricingToAccountStats, &ch.DomesticDefaultPricingEnabled, &ch.DomesticCNYExchangeRate, &ch.DomesticOfficialPeakEnabled, &ch.CreatedAt, &ch.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan channel: %w", err)
 		}
 		if subsiteID.Valid {

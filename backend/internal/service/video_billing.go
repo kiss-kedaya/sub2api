@@ -61,6 +61,38 @@ func CanonicalGrokImagineVideoPriceFamily(model string) string {
 // make the winning price for a conflicting tier vary between processes.
 // Unrecognized tiers are dropped with a warning instead of silently collapsing
 // into the 480p bucket.
+// isDomesticVideoPriceFamily reports whether a video_model_prices family key refers to a
+// mainstream domestic video model (Kling, Hailuo, Seedance, Wan, CogVideoX, Vidu, Jimeng).
+// Domestic families accept standard resolutions (480p/540p/720p/768p/1080p) as well as
+// per_second, per_request, and request_Ns keys, while Grok Imagine Video families keep
+// strict 480p/720p/1080p resolution validation.
+func isDomesticVideoPriceFamily(family string) bool {
+	f := strings.ToLower(strings.TrimSpace(family))
+	for _, prefix := range []string{
+		"kling", "hailuo", "minimax-hailuo", "video-01",
+		"doubao-seedance", "seedance", "wan2", "wanx", "wan-",
+		"cogvideox", "vidu", "jimeng",
+	} {
+		if strings.HasPrefix(f, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeDomesticVideoTierKey(tierKey string) (string, bool) {
+	k := strings.ToLower(strings.TrimSpace(tierKey))
+	switch k {
+	case VideoBillingResolution480P, "540p", VideoBillingResolution720P, "768p", VideoBillingResolution1080P,
+		MiniMaxH3PerSecond, MiniMaxH3PerRequest:
+		return k, true
+	}
+	if _, valid := miniMaxH3RequestSeconds(k); valid {
+		return k, true
+	}
+	return LookupVideoBillingResolution(k)
+}
+
 func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[string]float64 {
 	if len(in) == 0 {
 		return nil
@@ -111,6 +143,17 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 				}
 				continue
 			}
+			if isDomesticVideoPriceFamily(family) {
+				if tier, ok := normalizeDomesticVideoTierKey(tierKey); ok {
+					normalizedTiers[tier] = price
+					continue
+				}
+				slog.Warn("video_model_prices_unknown_resolution_dropped",
+					"model_key", modelKey,
+					"family", family,
+					"resolution", tierKey)
+				continue
+			}
 			tier, ok := LookupVideoBillingResolution(tierKey)
 			if !ok {
 				slog.Warn("video_model_prices_unknown_resolution_dropped",
@@ -155,10 +198,23 @@ func LookupVideoModelPrice(prices map[string]map[string]float64, model, resoluti
 	if !ok || len(tierPrices) == 0 {
 		return nil
 	}
+	rawRes := strings.ToLower(strings.TrimSpace(resolution))
+	if rawRes != "" {
+		if price, ok := tierPrices[rawRes]; ok {
+			p := price
+			return &p
+		}
+	}
 	tier := NormalizeVideoBillingResolutionOrDefault(resolution)
 	if price, ok := tierPrices[tier]; ok {
 		p := price
 		return &p
+	}
+	if isDomesticVideoPriceFamily(family) {
+		if price, ok := tierPrices[MiniMaxH3PerSecond]; ok {
+			p := price
+			return &p
+		}
 	}
 	return nil
 }

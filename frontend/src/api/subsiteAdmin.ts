@@ -1326,6 +1326,13 @@ export interface SubsiteSelfOperatedGroup {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  image_price_1k?: number | null
+  image_price_2k?: number | null
+  image_price_4k?: number | null
+  video_price_480p?: number | null
+  video_price_720p?: number | null
+  video_price_1080p?: number | null
+  video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
   subsite_id?: number | null
   is_self_operated?: boolean
@@ -1353,6 +1360,13 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  image_price_1k?: number | null
+  image_price_2k?: number | null
+  image_price_4k?: number | null
+  video_price_480p?: number | null
+  video_price_720p?: number | null
+  video_price_1080p?: number | null
+  video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
   account_ids?: number[]
 }
@@ -1368,6 +1382,13 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  image_price_1k?: number | null
+  image_price_2k?: number | null
+  image_price_4k?: number | null
+  video_price_480p?: number | null
+  video_price_720p?: number | null
+  video_price_1080p?: number | null
+  video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
 }
 

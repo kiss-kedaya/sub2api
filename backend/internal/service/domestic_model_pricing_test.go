@@ -1,0 +1,415 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+)
+
+type domesticPricingChannelRepoStub struct {
+	channels       []Channel
+	groupPlatforms map[int64]string
+}
+
+func (r *domesticPricingChannelRepoStub) Create(context.Context, *Channel) error             { return nil }
+func (r *domesticPricingChannelRepoStub) GetByID(context.Context, int64) (*Channel, error)   { return nil, ErrChannelNotFound }
+func (r *domesticPricingChannelRepoStub) Update(context.Context, *Channel) error             { return nil }
+func (r *domesticPricingChannelRepoStub) Delete(context.Context, int64) error                { return nil }
+func (r *domesticPricingChannelRepoStub) List(context.Context, pagination.PaginationParams, string, string) ([]Channel, *pagination.PaginationResult, error) {
+	return r.channels, &pagination.PaginationResult{Total: int64(len(r.channels))}, nil
+}
+func (r *domesticPricingChannelRepoStub) ListAll(context.Context) ([]Channel, error) {
+	out := make([]Channel, len(r.channels))
+	for i := range r.channels {
+		out[i] = *r.channels[i].Clone()
+	}
+	return out, nil
+}
+func (r *domesticPricingChannelRepoStub) ExistsByName(context.Context, string) (bool, error) { return false, nil }
+func (r *domesticPricingChannelRepoStub) ExistsByNameExcluding(context.Context, string, int64) (bool, error) {
+	return false, nil
+}
+func (r *domesticPricingChannelRepoStub) GetGroupIDs(context.Context, int64) ([]int64, error) { return nil, nil }
+func (r *domesticPricingChannelRepoStub) SetGroupIDs(context.Context, int64, []int64) error   { return nil }
+func (r *domesticPricingChannelRepoStub) GetChannelIDByGroupID(context.Context, int64) (int64, error) {
+	return 0, nil
+}
+func (r *domesticPricingChannelRepoStub) GetGroupsInOtherChannels(context.Context, int64, []int64) ([]int64, error) {
+	return nil, nil
+}
+func (r *domesticPricingChannelRepoStub) GetGroupPlatforms(context.Context, []int64) (map[int64]string, error) {
+	return r.groupPlatforms, nil
+}
+func (r *domesticPricingChannelRepoStub) ListModelPricing(context.Context, int64) ([]ChannelModelPricing, error) {
+	return nil, nil
+}
+func (r *domesticPricingChannelRepoStub) CreateModelPricing(context.Context, *ChannelModelPricing) error {
+	return nil
+}
+func (r *domesticPricingChannelRepoStub) UpdateModelPricing(context.Context, *ChannelModelPricing) error {
+	return nil
+}
+func (r *domesticPricingChannelRepoStub) DeleteModelPricing(context.Context, int64) error { return nil }
+func (r *domesticPricingChannelRepoStub) ReplaceModelPricing(context.Context, int64, []ChannelModelPricing) error {
+	return nil
+}
+
+func newDomesticPricingTestHarness(t *testing.T, ch Channel, groupPlatform string) (*BillingService, *ChannelService, *ModelPricingResolver, int64) {
+	t.Helper()
+	gid := int64(701)
+	if len(ch.GroupIDs) == 0 {
+		ch.GroupIDs = []int64{gid}
+	} else {
+		gid = ch.GroupIDs[0]
+	}
+	if ch.Status == "" {
+		ch.Status = StatusActive
+	}
+	repo := &domesticPricingChannelRepoStub{
+		channels:       []Channel{ch},
+		groupPlatforms: map[int64]string{gid: groupPlatform},
+	}
+	cs := NewChannelService(repo, nil, nil, nil, nil)
+	bs := NewBillingService(nil, nil)
+	resolver := NewModelPricingResolver(cs, bs)
+	return bs, cs, resolver, gid
+}
+
+func TestConvertCNYAmountToBalance_ExactDecimal(t *testing.T) {
+	// 1:1 RMB site: exact zero drift.
+	require.Equal(t, 12.345678, ConvertCNYAmountToBalance(12.345678, 1.0))
+
+	// Standard 7.14 rate: ¥7.14 == $1.00 exact.
+	require.Equal(t, 1.0, ConvertCNYAmountToBalance(7.14, 7.14))
+
+	// Exact decimal division vs shopspring/decimal reference.
+	expected := decimal.NewFromFloat(4.5e-6).Div(decimal.NewFromFloat(7.14)).InexactFloat64()
+	require.Equal(t, expected, ConvertCNYAmountToBalance(4.5e-6, 7.14))
+
+	// USD entry is left untouched; CNY conversion is idempotent.
+	inPrice := 7.14e-6
+	usdEntry := &ChannelModelPricing{PricingCurrency: PricingCurrencyUSD, InputPrice: &inPrice}
+	require.Same(t, usdEntry, ConvertChannelPricingToBalanceUnits(usdEntry, nil))
+
+	cnyEntry := &ChannelModelPricing{PricingCurrency: PricingCurrencyCNY, InputPrice: &inPrice}
+	converted := ConvertChannelPricingToBalanceUnits(cnyEntry, nil)
+	require.NotNil(t, converted)
+	require.Equal(t, PricingCurrencyUSD, converted.PricingCurrency)
+	require.InDelta(t, 1.0e-6, *converted.InputPrice, 1e-12)
+	// Calling again is a no-op (never double-divides).
+	second := ConvertChannelPricingToBalanceUnits(converted, nil)
+	require.InDelta(t, 1.0e-6, *second.InputPrice, 1e-12)
+}
+
+func TestDomesticDefaultPricing_OptInIsolationAndOverrides(t *testing.T) {
+	ctx := context.Background()
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	weekdayPeak := time.Date(2026, 12, 7, 10, 30, 0, 0, shanghai)    // Monday 10:30 CST (DeepSeek peak 2.0x)
+	weekdayOffPeak := time.Date(2026, 12, 7, 21, 0, 0, 0, shanghai)  // Monday 21:00 CST (off-peak 1.0x)
+	weekendMorning := time.Date(2026, 12, 6, 10, 30, 0, 0, shanghai) // Sunday 10:30 CST (off-peak 1.0x)
+
+	t.Run("legacy channel (defaults disabled) returns nil for unconfigured model", func(t *testing.T) {
+		_, cs, _, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            1,
+			Name:                          "legacy-deepseek",
+			DomesticDefaultPricingEnabled: false,
+			DomesticOfficialPeakEnabled:   false,
+		}, PlatformDeepseek)
+
+		require.Nil(t, cs.GetChannelModelPricing(ctx, gid, "deepseek-v4-pro"))
+	})
+
+	t.Run("opt-in domestic CNY default + official peak applies exact CNY/rate and weekday peak", func(t *testing.T) {
+		rate := 1.0 // 1:1 RMB deduction
+		bs, _, resolver, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            2,
+			Name:                          "cn-rmb-deepseek",
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rate,
+			DomesticOfficialPeakEnabled:   true,
+		}, PlatformDeepseek)
+
+		tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000}
+
+		// Off-peak: ¥4.5 + ¥13.5 = ¥18.00 exact.
+		offPeakCost, err := bs.CalculateCostUnified(CostInput{
+			Ctx:            ctx,
+			Model:          "deepseek-v4-pro",
+			GroupID:        &gid,
+			Tokens:         tokens,
+			RateMultiplier: 1.0,
+			PricingAt:      weekdayOffPeak,
+			Resolver:       resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 18.0, offPeakCost.TotalCost, 1e-9)
+		require.InDelta(t, 18.0, offPeakCost.ActualCost, 1e-9)
+
+		// Weekday peak (10:30 CST): 2.0x -> ¥36.00 exact.
+		peakCost, err := bs.CalculateCostUnified(CostInput{
+			Ctx:            ctx,
+			Model:          "deepseek-v4-pro",
+			GroupID:        &gid,
+			Tokens:         tokens,
+			RateMultiplier: 1.0,
+			PricingAt:      weekdayPeak,
+			Resolver:       resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 36.0, peakCost.TotalCost, 1e-9)
+
+		// Weekend same hour: 1.0x -> ¥18.00 exact.
+		weekendCost, err := bs.CalculateCostUnified(CostInput{
+			Ctx:            ctx,
+			Model:          "deepseek-v4-pro",
+			GroupID:        &gid,
+			Tokens:         tokens,
+			RateMultiplier: 1.0,
+			PricingAt:      weekendMorning,
+			Resolver:       resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 18.0, weekendCost.TotalCost, 1e-9)
+	})
+
+	t.Run("explicit special-case rule overrides domestic default while inheriting official peak when time_pricing omitted", func(t *testing.T) {
+		rate := 7.14
+		customIn := 7.14e-6  // ¥7.14 / MTok -> $1.00 / MTok
+		customOut := 14.28e-6 // ¥14.28 / MTok -> $2.00 / MTok
+		bs, _, resolver, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            3,
+			Name:                          "cn-special-override",
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rate,
+			DomesticOfficialPeakEnabled:   true,
+			ModelPricing: []ChannelModelPricing{{
+				Platform:        PlatformDeepseek,
+				Models:          []string{"deepseek-v4-pro"},
+				BillingMode:     BillingModeToken,
+				PricingCurrency: PricingCurrencyCNY,
+				InputPrice:      &customIn,
+				OutputPrice:     &customOut,
+			}},
+		}, PlatformDeepseek)
+
+		tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000}
+
+		// Off-peak uses explicit override ($1 + $2 = $3).
+		offPeak, err := bs.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: "deepseek-v4-pro", GroupID: &gid,
+			Tokens: tokens, RateMultiplier: 1.0, PricingAt: weekdayOffPeak, Resolver: resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 3.0, offPeak.TotalCost, 1e-9)
+
+		// Peak automatically applies official 2.0x ($6) because entry omitted time_pricing.
+		peak, err := bs.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: "deepseek-v4-pro", GroupID: &gid,
+			Tokens: tokens, RateMultiplier: 1.0, PricingAt: weekdayPeak, Resolver: resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 6.0, peak.TotalCost, 1e-9)
+	})
+
+	t.Run("Zhipu GLM official peak/valley applies 0.5x overnight and 1.2x afternoon peak", func(t *testing.T) {
+		rate := 1.0
+		bs, _, resolver, gid := newDomesticPricingTestHarness(t, Channel{
+			ID:                            4,
+			Name:                          "cn-zhipu",
+			DomesticDefaultPricingEnabled: true,
+			DomesticCNYExchangeRate:       &rate,
+			DomesticOfficialPeakEnabled:   true,
+		}, PlatformZhipu)
+
+		tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000} // base ¥4 + ¥16 = ¥20
+		night := time.Date(2026, 12, 7, 3, 0, 0, 0, shanghai)
+		afternoon := time.Date(2026, 12, 7, 15, 0, 0, 0, shanghai)
+
+		nightCost, err := bs.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: "glm-5", GroupID: &gid, Tokens: tokens,
+			RateMultiplier: 1.0, PricingAt: night, Resolver: resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 10.0, nightCost.TotalCost, 1e-9)
+
+		afternoonCost, err := bs.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: "glm-5", GroupID: &gid, Tokens: tokens,
+			RateMultiplier: 1.0, PricingAt: afternoon, Resolver: resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 24.0, afternoonCost.TotalCost, 1e-9)
+	})
+}
+
+func TestChannelVideoPricing_ExactDecimalModesAndAudio(t *testing.T) {
+	ctx := context.Background()
+	rate := 7.14
+	p720 := 0.714  // ¥0.714/s -> $0.10/s
+	p1080 := 1.428 // ¥1.428/s -> $0.20/s
+	audioAdd := 0.357 // ¥0.357/s -> $0.05/s
+	audioMult := 2.0
+	noAudio := false
+	yesAudio := true
+
+	bs, _, resolver, gid := newDomesticPricingTestHarness(t, Channel{
+		ID:                      10,
+		Name:                    "domestic-video",
+		DomesticCNYExchangeRate: &rate,
+		ModelPricing: []ChannelModelPricing{
+			{
+				Platform:        PlatformOpenAI,
+				Models:          []string{"kling-v2"},
+				BillingMode:     BillingModeVideo,
+				PricingCurrency: PricingCurrencyCNY,
+				PerRequestPrice: &p720,
+				Intervals: []PricingInterval{
+					{TierLabel: "720p", PerRequestPrice: &p720, SortOrder: 0},
+					{TierLabel: "1080p", PerRequestPrice: &p1080, SortOrder: 1},
+				},
+				VideoPricing: &ChannelVideoPricing{
+					Unit:            ChannelVideoUnitPerSecond,
+					AudioMultiplier: &audioMult,
+					DurationTiers: []ChannelVideoDurationTier{
+						{Resolution: "720p", DurationSeconds: 5, WithAudio: &noAudio, Price: 2.142, Unit: ChannelVideoUnitPerRequest},  // $0.30 flat
+						{Resolution: "720p", DurationSeconds: 5, WithAudio: &yesAudio, Price: 4.284, Unit: ChannelVideoUnitPerRequest}, // $0.60 flat
+						{Resolution: "1080p", DurationSeconds: 10, Price: 7.14, Unit: ChannelVideoUnitPerRequest},                      // $1.00 flat (wildcard audio -> 2x if audio)
+					},
+				},
+			},
+			{
+				Platform:        PlatformOpenAI,
+				Models:          []string{"wan2.1-t2v"},
+				BillingMode:     BillingModeVideo,
+				PricingCurrency: PricingCurrencyCNY,
+				PerRequestPrice: &p720,
+				VideoPricing: &ChannelVideoPricing{
+					Unit:       ChannelVideoUnitPerSecond,
+					AudioPrice: &audioAdd,
+				},
+			},
+		},
+	}, PlatformOpenAI)
+
+	// 1. Exact duration_tier match (720p, 5s, no audio) -> $0.30 exact.
+	c1, err := bs.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: "kling-v2", GroupID: &gid,
+		RequestCount: 1, SizeTier: "720p", VideoDurationSeconds: 5, VideoWithAudio: false,
+		RateMultiplier: 1.5, Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.Equal(t, string(BillingModeVideo), c1.BillingMode)
+	require.InDelta(t, 0.30, c1.TotalCost, 1e-9)
+	require.InDelta(t, 0.45, c1.ActualCost, 1e-9)
+
+	// 2. Exact duration_tier match with explicit WithAudio=true -> $0.60 (NOT multiplied by 2.0x again!).
+	c2, err := bs.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: "kling-v2", GroupID: &gid,
+		RequestCount: 1, SizeTier: "720p", VideoDurationSeconds: 5, VideoWithAudio: true,
+		RateMultiplier: 1.0, Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 0.60, c2.TotalCost, 1e-9)
+
+	// 3. Wildcard-audio duration_tier (1080p, 10s) WITH audio -> $1.00 * 2.0x = $2.00.
+	c3, err := bs.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: "kling-v2", GroupID: &gid,
+		RequestCount: 1, SizeTier: "1080p", VideoDurationSeconds: 10, VideoWithAudio: true,
+		RateMultiplier: 1.0, Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 2.00, c3.TotalCost, 1e-9)
+
+	// 4. Resolution-interval fallback per_second (1080p, 8s, with audio) -> $0.20 * 2.0 * 8 = $3.20.
+	c4, err := bs.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: "kling-v2", GroupID: &gid,
+		RequestCount: 1, SizeTier: "1080p", VideoDurationSeconds: 8, VideoWithAudio: true,
+		RateMultiplier: 1.0, Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 3.20, c4.TotalCost, 1e-9)
+
+	// 5. Additive AudioPrice per_second (wan2.1-t2v, 6s, with audio) -> ($0.10 + $0.05) * 6 = $0.90.
+	c5, err := bs.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: "wan2.1-t2v", GroupID: &gid,
+		RequestCount: 1, SizeTier: "720p", VideoDurationSeconds: 6, VideoWithAudio: true,
+		RateMultiplier: 1.0, Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 0.90, c5.TotalCost, 1e-9)
+}
+
+func TestNormalizeVideoModelPrices_DomesticFamiliesPreserveGrokRules(t *testing.T) {
+	normalized := NormalizeVideoModelPrices(map[string]map[string]float64{
+		"grok-imagine-video":     {"720p": 0.07, "4k": 9.99},
+		"kling-v2":               {"720p": 0.06, "1080p": 0.10, "request_5s": 0.28},
+		"hailuo-02":              {"768p": 0.05, "1080p": 0.09, "per_second": 0.05},
+		"doubao-seedance-1-0-pro": {"480p": 0.03, "720p": 0.07, "1080p": 0.13},
+		"wan2.1-t2v":             {"720p": 0.055},
+		"cogvideox-3":            {"720p": 0.07, "per_request": 0.14},
+	})
+
+	// Grok still drops unknown "4k" tier.
+	require.Equal(t, map[string]float64{"720p": 0.07}, normalized["grok-imagine-video"])
+	// Domestic families preserve resolution + per_second/per_request/request_Ns tiers.
+	require.Equal(t, map[string]float64{"720p": 0.06, "1080p": 0.10, "request_5s": 0.28}, normalized["kling-v2"])
+	require.Equal(t, map[string]float64{"768p": 0.05, "1080p": 0.09, "per_second": 0.05}, normalized["hailuo-02"])
+	require.Equal(t, map[string]float64{"480p": 0.03, "720p": 0.07, "1080p": 0.13}, normalized["doubao-seedance-1-0-pro"])
+	require.Equal(t, map[string]float64{"720p": 0.055}, normalized["wan2.1-t2v"])
+	require.Equal(t, map[string]float64{"720p": 0.07, "per_request": 0.14}, normalized["cogvideox-3"])
+
+	// Lookup hits 768p directly for hailuo-02 and falls back to per_second for unlisted resolution.
+	p768 := LookupVideoModelPrice(normalized, "hailuo-02", "768p")
+	require.NotNil(t, p768)
+	require.Equal(t, 0.05, *p768)
+	pFallback := LookupVideoModelPrice(normalized, "hailuo-02", "480p")
+	require.NotNil(t, pFallback)
+	require.Equal(t, 0.05, *pFallback)
+}
+
+func TestParseVideoWithAudioFlag(t *testing.T) {
+	info, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","resolution":"720p","duration":5,"generate_audio":true,"content":[{"type":"text","text":"cat"}]}`))
+	require.NoError(t, err)
+	require.True(t, info.WithAudio)
+
+	infoNoAudio, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","resolution":"720p","duration":5,"generate_audio":false,"content":[{"type":"text","text":"cat"}]}`))
+	require.NoError(t, err)
+	require.False(t, infoNoAudio.WithAudio)
+
+	grokInfo := ParseGrokMediaRequest("application/json", []byte(`{"model":"kling-v2","prompt":"sunset","resolution":"1080p","duration":5,"sound":"on"}`))
+	require.True(t, grokInfo.WithAudio)
+}
+
+func TestValidatePricingCurrencyAndVideo(t *testing.T) {
+	p := 0.5
+	badRate := -1.0
+	require.Error(t, validatePricingEntries([]ChannelModelPricing{{
+		Platform: PlatformDeepseek, Models: []string{"deepseek-v4-pro"},
+		BillingMode: BillingModeToken, PricingCurrency: "EUR", InputPrice: &p,
+	}}))
+	require.Error(t, validatePricingEntries([]ChannelModelPricing{{
+		Platform: PlatformDeepseek, Models: []string{"deepseek-v4-pro"},
+		BillingMode: BillingModeToken, PricingCurrency: "CNY", CNYExchangeRate: &badRate, InputPrice: &p,
+	}}))
+	require.Error(t, validatePricingEntries([]ChannelModelPricing{{
+		Platform: PlatformOpenAI, Models: []string{"gpt-5"},
+		BillingMode: BillingModeToken, InputPrice: &p,
+		VideoPricing: &ChannelVideoPricing{Unit: ChannelVideoUnitPerRequest},
+	}}))
+	// BillingModeVideo with duration_tiers alone satisfies price requirement.
+	require.NoError(t, validatePricingEntries([]ChannelModelPricing{{
+		Platform: PlatformOpenAI, Models: []string{"kling-v2"},
+		BillingMode: BillingModeVideo, PricingCurrency: "CNY",
+		VideoPricing: &ChannelVideoPricing{
+			Unit: ChannelVideoUnitPerRequest,
+			DurationTiers: []ChannelVideoDurationTier{
+				{Resolution: "720p", DurationSeconds: 5, Price: 2.0},
+			},
+		},
+	}}))
+}
