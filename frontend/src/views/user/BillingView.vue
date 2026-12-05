@@ -1214,12 +1214,13 @@ function orderStatusBadge(status: string): { label: string; color: RechargeRow['
   }
 }
 
-function formatCryptoChainLabel(chain: string): string {
+function formatCryptoChainLabel(chain: string, token?: string): string {
+  const normalizedToken = (token || '').trim().toUpperCase()
   switch ((chain || '').trim().toLowerCase()) {
     case 'bsc':
-      return 'BSC (BEP20)'
+      return normalizedToken === 'BNB' ? 'BSC' : 'BSC (BEP20)'
     case 'ethereum':
-      return 'Ethereum (ERC20)'
+      return normalizedToken === 'ETH' ? 'Ethereum' : 'Ethereum (ERC20)'
     case 'polygon':
       return 'Polygon (PoS)'
     case 'plasma':
@@ -1262,7 +1263,7 @@ const allRechargeItems = computed<RechargeRow[]>(() => {
   if (!orderStatusFilter.value && orderPagination.page === 1) {
     for (const [idx, dep] of cryptoDeposits.value.entries()) {
       const depStatus = formatCryptoDepositStatus(dep.status)
-      const chainLabel = formatCryptoChainLabel(dep.chain)
+      const chainLabel = formatCryptoChainLabel(dep.chain, dep.token)
       rows.push({
         key: `crypto-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
         title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${chainLabel})`,
@@ -1461,7 +1462,7 @@ const allLedgerItems = computed<LedgerRow[]>(() => {
       itemId: idx,
       category: 'crypto',
       typeLabel: t('billing.ledger.typeCrypto'),
-      title: `${dep.token} · ${formatCryptoChainLabel(dep.chain)}`,
+      title: `${dep.token} · ${formatCryptoChainLabel(dep.chain, dep.token)}`,
       createdAt: dep.credited_at || dep.created_at,
       amountText: `+${formatMoney(val)}`,
       positive: true,

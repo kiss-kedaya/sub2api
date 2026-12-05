@@ -511,8 +511,9 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 
 		// Subsite registration email verification isolation: always default to false
 		// (never inherit main-site email_verify_enabled). Subsites may opt in via
-		// subsite_security_configs; password reset remains available when platform
-		// password_reset_enabled is enabled and the subsite has not disabled email delivery.
+		// subsite_security_configs; password reset remains available on subsites when
+		// platform password_reset_enabled is on, either the platform or the subsite
+		// has email verification enabled, and subsite email delivery is not disabled.
 		platformEmailVerifyEnabled := emailVerifyEnabled
 		platformPasswordResetSetting := settings[SettingKeyPasswordResetEnabled] == "true"
 		pub.EmailVerifyEnabled = false
@@ -551,6 +552,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 			if secErr != nil || sec == nil {
 				if secErr != nil {
 					slog.Warn("failed to load subsite public security settings", "subsite_id", tenant.ID, "error", secErr)
+					pub.PasswordResetEnabled = false
 				}
 				// Fail-closed on OAuth when subsite security config is missing or cannot be loaded
 				// (covers both secErr != nil and the sec == nil edge case).

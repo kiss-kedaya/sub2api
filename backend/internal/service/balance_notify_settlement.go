@@ -138,21 +138,10 @@ func (t *settlementAlertTracker) claim(userID int64, now time.Time, cooldown tim
 				delete(t.at, id)
 			}
 		}
-		for len(t.at) >= settlementLowBalanceCooldownMaxEntries {
-			var oldestID int64
-			var oldestAt time.Time
-			first := true
-			for id, last := range t.at {
-				if first || last.Before(oldestAt) {
-					oldestID = id
-					oldestAt = last
-					first = false
-				}
-			}
-			if first {
-				break
-			}
-			delete(t.at, oldestID)
+		// Retain all active cooldown records when still at capacity instead of
+		// evicting a user's active cooldown window and allowing premature duplicate sends.
+		if len(t.at) >= settlementLowBalanceCooldownMaxEntries {
+			return false
 		}
 	}
 	t.at[userID] = now
@@ -359,11 +348,10 @@ func (s *BalanceNotifyService) prepareSettledBalanceTask(
 		return settlementObserveTask{}, false
 	}
 
-	// 仅需 Bark 推送且并非因无邮箱负缓存跳过邮箱读库（例如邮箱仍在冷却期内）：
-	// 无需再查一次用户表；若因无邮箱负缓存跳过了邮箱路径，则继续走
-	// observeSettledBalanceTask 做 live user 核验（防止已充值、停用、冻结或关闭提醒
-	// 的用户仍收到陈旧 Bark 提醒）。
-	if !needEmail && r.BarkNotifyEnabled && !noEmailCached {
+	// 仅在纯 Bark 模式（未配置邮件服务）时保留免查库直推快捷路径；
+	// 只要启用了邮件服务，即使邮件处于 15 分钟冷却期内，Bark 1 分钟重复推送也必须先校验
+	// 实时余额与资格，防止用户刚充值后因延迟结算仍收到陈旧余额推送。
+	if s.emailService == nil && !needEmail && needPush && r.BarkNotifyEnabled {
 		displayBalance := newBalance
 		if displayBalance < 0 {
 			displayBalance = 0

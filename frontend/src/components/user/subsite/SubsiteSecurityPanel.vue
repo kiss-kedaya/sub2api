@@ -636,6 +636,7 @@
           </div>
           <USwitch
             v-model="smtpForm.email_verify_enabled"
+            :aria-label="t('subsiteAdmin.security.smtp.emailVerifyLabel')"
             :disabled="Boolean(securityConfig.admin_disabled_smtp) || smtpForm.smtp_mode === 'disabled'"
             data-testid="security-smtp-email-verify"
           />

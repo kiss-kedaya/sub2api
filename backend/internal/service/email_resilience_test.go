@@ -433,7 +433,7 @@ func TestSMTPRelayPool_SmoothWeightedRoundRobinInterleavesTraffic(t *testing.T) 
 		}
 		got := make([]string, 0, 6)
 		for i := 0; i < 6; i++ {
-			ordered := pool.orderTier(10, tier, SMTPDispatchStrategyWeightedRoundRobin)
+			ordered := pool.orderTier(10, false, tier, SMTPDispatchStrategyWeightedRoundRobin)
 			got = append(got, ordered[0].ID)
 		}
 		require.Equal(t, []string{"a", "b", "a", "b", "a", "b"}, got)
@@ -448,7 +448,7 @@ func TestSMTPRelayPool_SmoothWeightedRoundRobinInterleavesTraffic(t *testing.T) 
 		}
 		got := make([]string, 0, 7)
 		for i := 0; i < 7; i++ {
-			ordered := pool.orderTier(10, tier, SMTPDispatchStrategyWeightedRoundRobin)
+			ordered := pool.orderTier(10, false, tier, SMTPDispatchStrategyWeightedRoundRobin)
 			got = append(got, ordered[0].ID)
 		}
 		require.Equal(t, []string{"a", "a", "b", "a", "c", "a", "a"}, got)

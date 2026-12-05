@@ -314,6 +314,7 @@
                     class="w-full"
                     @update:model-value="(val: string | number) => onNumericInput(idx, relay, 'port', val, 1, 65535)"
                     @blur="onNumericBlur(idx, relay, 'port', 1, 65535, 587)"
+                    @keydown.enter="onNumericBlur(idx, relay, 'port', 1, 65535, 587)"
                   />
                 </div>
 
@@ -425,6 +426,7 @@
                   class="w-full"
                   @update:model-value="(val: string | number) => onNumericInput(idx, relay, 'weight', val, 1, 100)"
                   @blur="onNumericBlur(idx, relay, 'weight', 1, 100, 1)"
+                  @keydown.enter="onNumericBlur(idx, relay, 'weight', 1, 100, 1)"
                 />
                 <p class="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
                   {{ t("admin.settings.smtp.relays.weightHint") }}
@@ -560,9 +562,11 @@ function draftKey(relayId: string, field: "port" | "weight"): string {
 function numericInputValue(
   relay: SmtpRelayFormItem,
   field: "port" | "weight",
-): string | number {
+): string {
   const key = draftKey(relay.id, field);
-  return key in numericDrafts.value ? numericDrafts.value[key] : relay[field];
+  if (key in numericDrafts.value) return numericDrafts.value[key];
+  const val = relay[field];
+  return val == null ? "" : String(val);
 }
 
 function clearRelayDrafts(relayId: string) {

@@ -311,7 +311,7 @@ func TestSettlementLowBalance_CooldownTableStaysBounded(t *testing.T) {
 	require.False(t, tracker.claim(1_000_000, start.Add(2*time.Minute+time.Second), time.Minute))
 }
 
-func TestSettlementLowBalance_CooldownTableEvictsOldestWhenAllEntriesActive(t *testing.T) {
+func TestSettlementLowBalance_CooldownTableRetainsActiveEntriesAtCapacity(t *testing.T) {
 	var tracker settlementAlertTracker
 	start := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	for id := int64(1); id <= settlementLowBalanceCooldownMaxEntries; id++ {
@@ -319,17 +319,16 @@ func TestSettlementLowBalance_CooldownTableEvictsOldestWhenAllEntriesActive(t *t
 	}
 	require.Len(t, tracker.at, settlementLowBalanceCooldownMaxEntries)
 
-	// When every entry is still active, inserting new users evicts the oldest
-	// entries so the map remains strictly capped at settlementLowBalanceCooldownMaxEntries.
+	// When every entry is still active, new claims are rejected at capacity so
+	// existing users never lose their active cooldown protection.
 	for i := int64(1); i <= 25; i++ {
 		now := start.Add(time.Duration(settlementLowBalanceCooldownMaxEntries+i) * time.Millisecond)
-		require.True(t, tracker.claim(1_000_000+i, now, 15*time.Minute))
-		require.LessOrEqual(t, len(tracker.at), settlementLowBalanceCooldownMaxEntries)
+		require.False(t, tracker.claim(1_000_000+i, now, 15*time.Minute))
+		require.Len(t, tracker.at, settlementLowBalanceCooldownMaxEntries)
 	}
 	_, oldestStillPresent := tracker.at[1]
-	require.False(t, oldestStillPresent, "oldest active entry should be evicted when tracker is saturated")
-	_, newestPresent := tracker.at[1_000_025]
-	require.True(t, newestPresent)
+	require.True(t, oldestStillPresent, "active cooldown entry must be retained when tracker is at capacity")
+	require.False(t, tracker.claim(1, start.Add(time.Minute), 15*time.Minute))
 }
 
 func TestSettlementLowBalance_UserReadFailureDoesNotConsumeTheCooldown(t *testing.T) {

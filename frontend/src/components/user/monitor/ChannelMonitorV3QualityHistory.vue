@@ -122,6 +122,7 @@ const loading = ref(false)
 const loadFailed = ref(false)
 const hovered = ref(false)
 const pinned = ref(false)
+const pinnedEventId = ref<number | null>(null)
 const hoveredEventId = ref<number | null>(null)
 const popoverPosition = ref<{ left: number; top: number; x: string; placement: 'top' | 'bottom' }>({
   left: 0,
@@ -251,11 +252,12 @@ function hoverEvent(eventId: number, event?: Event) {
 }
 
 function toggleEvent(eventId: number, event?: Event) {
-  if (pinned.value && hoveredEventId.value === eventId) {
+  if (pinned.value && pinnedEventId.value === eventId) {
     clearHover()
     return
   }
   pinned.value = true
+  pinnedEventId.value = eventId
   hoverEvent(eventId, event)
 }
 
@@ -269,6 +271,7 @@ function handleChipBlur() {
 
 function clearHover() {
   pinned.value = false
+  pinnedEventId.value = null
   hovered.value = false
   hoveredEventId.value = null
   artworkAbort?.abort()

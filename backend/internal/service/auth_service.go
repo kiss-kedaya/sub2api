@@ -380,20 +380,27 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		invitationRedeemCode = redeemCode
 	}
 
-	// 检查是否需要邮件验证
-	if s.settingService != nil && s.settingService.IsEmailVerifyEnabled(ctx) {
-		// 如果邮件验证已开启但邮件服务未配置，拒绝注册
-		// 这是一个配置错误，不应该允许绕过验证
-		if s.emailService == nil {
-			logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verification enabled but email service not configured, rejecting registration")
+	// 检查是否需要邮件验证（读取分站策略失败时 fail-closed 拒绝注册，避免绕过验证）
+	if s.settingService != nil {
+		emailVerifyRequired, verifyCheckErr := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+		if verifyCheckErr != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy, rejecting registration: %v", verifyCheckErr)
 			return "", nil, ErrServiceUnavailable
 		}
-		if verifyCode == "" {
-			return "", nil, ErrEmailVerifyRequired
-		}
-		// 验证邮箱验证码
-		if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
-			return "", nil, fmt.Errorf("verify code: %w", err)
+		if emailVerifyRequired {
+			// 如果邮件验证已开启但邮件服务未配置，拒绝注册
+			// 这是一个配置错误，不应该允许绕过验证
+			if s.emailService == nil {
+				logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verification enabled but email service not configured, rejecting registration")
+				return "", nil, ErrServiceUnavailable
+			}
+			if verifyCode == "" {
+				return "", nil, ErrEmailVerifyRequired
+			}
+			// 验证邮箱验证码
+			if err := s.emailService.VerifyCode(ctx, email, verifyCode); err != nil {
+				return "", nil, fmt.Errorf("verify code: %w", err)
+			}
 		}
 	}
 

@@ -574,17 +574,22 @@ type smtpRelayRuntimeState struct {
 	failedTimestamps    []time.Time
 }
 
+type wrrTierKey struct {
+	priority   int
+	cloudflare bool
+}
+
 type smtpRelayPool struct {
 	mu         sync.Mutex
 	states     map[string]*smtpRelayRuntimeState
-	wrrWeights map[int]map[string]int
+	wrrWeights map[wrrTierKey]map[string]int
 	now        func() time.Time
 }
 
 func newSMTPRelayPool() *smtpRelayPool {
 	return &smtpRelayPool{
 		states:     make(map[string]*smtpRelayRuntimeState),
-		wrrWeights: make(map[int]map[string]int),
+		wrrWeights: make(map[wrrTierKey]map[string]int),
 		now:        time.Now,
 	}
 }
@@ -637,7 +642,7 @@ func countTimestampsSince(ts []time.Time, cutoff time.Time) int {
 	return count
 }
 
-func (p *smtpRelayPool) orderTier(priority int, tier []SMTPRelayConfig, strategy string) []SMTPRelayConfig {
+func (p *smtpRelayPool) orderTier(priority int, tierIsCF bool, tier []SMTPRelayConfig, strategy string) []SMTPRelayConfig {
 	out := make([]SMTPRelayConfig, len(tier))
 	copy(out, tier)
 	if len(out) <= 1 || strategy != SMTPDispatchStrategyWeightedRoundRobin {
@@ -663,14 +668,15 @@ func (p *smtpRelayPool) orderTier(priority int, tier []SMTPRelayConfig, strategy
 	// by its configured weight, pick the highest current weight as primary, subtract
 	// totalWeight from the winner, and order remaining failover candidates by
 	// descending current weight so traffic interleaves smoothly instead of bursting.
+	tierKey := wrrTierKey{priority: priority, cloudflare: tierIsCF}
 	p.mu.Lock()
 	if p.wrrWeights == nil {
-		p.wrrWeights = make(map[int]map[string]int)
+		p.wrrWeights = make(map[wrrTierKey]map[string]int)
 	}
-	cwMap := p.wrrWeights[priority]
+	cwMap := p.wrrWeights[tierKey]
 	if cwMap == nil {
 		cwMap = make(map[string]int, len(out))
-		p.wrrWeights[priority] = cwMap
+		p.wrrWeights[tierKey] = cwMap
 	}
 	bestIdx := 0
 	bestCW := 0
@@ -1273,7 +1279,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			(!cloudflareEligible || (NormalizeEmailRelayProvider(effective[j].Provider) == EmailRelayProviderCloudflare) == tierIsCF) {
 			j++
 		}
-		orderedTier := pool.orderTier(priority, effective[i:j], snap.strategy)
+		orderedTier := pool.orderTier(priority, tierIsCF, effective[i:j], snap.strategy)
 		for _, relay := range orderedTier {
 			if ctx != nil && ctx.Err() != nil {
 				if lastErr != nil {

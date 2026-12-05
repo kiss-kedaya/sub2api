@@ -210,6 +210,10 @@ watch(
       zoom.value = resetZoom()
       return
     }
+    if (nextLen === 0 || prevLen === 0) {
+      zoom.value = resetZoom()
+      return
+    }
     if (nextStart && nextEnd && prevStart && prevEnd) {
       const nextSpan = Date.parse(nextEnd) - Date.parse(nextStart)
       const prevSpan = Date.parse(prevEnd) - Date.parse(prevStart)
@@ -220,9 +224,6 @@ watch(
         }
         return
       }
-    }
-    if (nextLen === 0 || prevLen === 0) {
-      zoom.value = resetZoom()
     }
   },
 )

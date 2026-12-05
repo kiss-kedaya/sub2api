@@ -101,6 +101,38 @@ func TestSettlementLowBalance_BarkOnlyServiceZeroUserReadsOnRepeat(t *testing.T)
 	require.Zero(t, f.users.loadCalls(), "Bark-only repeat push needs zero user DB reads")
 }
 
+func TestSettlementLowBalance_BarkRepeatDuringEmailCooldownValidatesLiveUser(t *testing.T) {
+	f := newSettlementNotifyFixture(t, 10815)
+	custom := 100.0
+	f.users.users[10815] = &User{
+		ID:                     10815,
+		Email:                  "live-check@example.com",
+		Status:                 StatusActive,
+		Balance:                85,
+		BalanceNotifyEnabled:   true,
+		BalanceNotifyThreshold: &custom,
+	}
+	mkResult := func(before, after float64) UsageBalanceSettlementResult {
+		r := settled(10815, before, after)
+		r.NotifyThreshold = &custom
+		r.BarkNotifyEnabled = true
+		return r
+	}
+
+	// 1. Initial drop below threshold triggers both email (15m cooldown) and Bark push (1m cooldown).
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(110, 85)})
+	f.pushed(t, 10815, 1)
+	require.Equal(t, 1, f.users.loadCalls())
+
+	// 2. At +70s, push cooldown expired while email is still inside its 15m cooldown.
+	//    User has already topped up above threshold in DB, so a delayed settlement must NOT push stale balance.
+	f.advance(70 * time.Second)
+	f.users.users[10815].Balance = 250
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(85, 80)})
+	f.neverPushedMore(t, 10815, 1)
+	require.Equal(t, 2, f.users.loadCalls(), "Bark repeat during 15m email cooldown must verify live user balance")
+}
+
 func TestNotifyInsufficientBalance_UsesCustomThresholdAndRepeatsEveryMinute(t *testing.T) {
 	f := newSettlementNotifyFixture(t, 10814)
 	custom := 100.0

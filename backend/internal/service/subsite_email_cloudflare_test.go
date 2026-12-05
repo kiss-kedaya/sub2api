@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -294,4 +295,34 @@ func TestSubsiteEmailVerify_DefaultsOffAndAllowsCustomCloudflareOptIn(t *testing
 	// Main site remains unaffected throughout.
 	require.True(t, settingSvc.IsEmailVerifyEnabled(ctx))
 	require.True(t, settingSvc.IsPasswordResetEnabled(ctx))
+
+	// 6. Fail-closed on subsite security read error: never treat a DB read failure as verification disabled.
+	errReader := &failingEmailVerifySecurityReader{err: errors.New("db timeout")}
+	errSettingSvc := NewSettingService(settingRepo, &config.Config{})
+	errSettingSvc.SetSubsiteSecurityReader(errReader)
+	enabled, checkErr := errSettingSvc.IsEmailVerifyEnabledChecked(subCtx)
+	require.Error(t, checkErr)
+	require.False(t, enabled)
+	require.True(t, errSettingSvc.IsEmailVerifyEnabled(subCtx), "transient subsite security read error must fail closed")
+	require.False(t, errSettingSvc.IsPasswordResetEnabled(subCtx), "transient subsite security read error must fail closed for password reset")
+	errPub, err := errSettingSvc.GetPublicSettings(subCtx)
+	require.NoError(t, err)
+	require.False(t, errPub.PasswordResetEnabled)
+}
+
+type failingEmailVerifySecurityReader struct {
+	err error
+}
+
+func (f *failingEmailVerifySecurityReader) GetPublicSecurity(context.Context, int64) (*SubsitePublicSecurity, error) {
+	return nil, f.err
+}
+func (f *failingEmailVerifySecurityReader) GetCaptchaConfig(context.Context, int64) (CaptchaProviderConfig, error) {
+	return CaptchaProviderConfig{}, f.err
+}
+func (f *failingEmailVerifySecurityReader) GetOAuthProviderConfig(context.Context, int64, string) (*SubsiteResolvedOAuthConfig, error) {
+	return nil, f.err
+}
+func (f *failingEmailVerifySecurityReader) GetSMTPConfig(context.Context, int64) (string, *SMTPConfig, bool, error) {
+	return "", nil, false, f.err
 }

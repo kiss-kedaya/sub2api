@@ -906,7 +906,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	} else {
 		fallbackFrom := ""
 		if strings.TrimSpace(req.SMTPHost) != "" {
-			fallbackFrom = strings.TrimSpace(req.SMTPFrom)
+			_, fromEmailSent := sentFields["smtp_from_email"]
+			_, fromKeySent := sentFields[service.SettingKeySMTPFrom]
+			if fromEmailSent || fromKeySent {
+				fallbackFrom = strings.TrimSpace(req.SMTPFrom)
+			} else {
+				fallbackFrom = strings.TrimSpace(previousSettings.SMTPFrom)
+			}
 		}
 		mergedRelays, errMsg := mergeAndValidateSMTPRelays(*req.SMTPRelays, previousSettings.SMTPRelays, fallbackFrom)
 		if errMsg != "" {
