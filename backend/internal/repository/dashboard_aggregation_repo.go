@@ -1122,18 +1122,38 @@ func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollups(ctx cont
 }
 
 func (r *dashboardAggregationRepository) stampRollupCoverageColumn(ctx context.Context, start, end time.Time, column string) error {
-	col, ok := validRollupCoverageColumn(column)
-	if !ok || col == rollupCoverageColDimension {
+	var query string
+	switch column {
+	case rollupCoverageColAPIKey:
+		query = `
+			INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, api_key_computed_at)
+			SELECT bucket_start, NOW()
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			ON CONFLICT (bucket_start)
+			DO UPDATE SET api_key_computed_at = EXCLUDED.api_key_computed_at
+			WHERE usage_dashboard_hourly_dimension_coverage.api_key_computed_at IS NULL
+		`
+	case rollupCoverageColAccount:
+		query = `
+			INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, account_computed_at)
+			SELECT bucket_start, NOW()
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			ON CONFLICT (bucket_start)
+			DO UPDATE SET account_computed_at = EXCLUDED.account_computed_at
+			WHERE usage_dashboard_hourly_dimension_coverage.account_computed_at IS NULL
+		`
+	case rollupCoverageColSubsite:
+		query = `
+			INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, subsite_computed_at)
+			SELECT bucket_start, NOW()
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			ON CONFLICT (bucket_start)
+			DO UPDATE SET subsite_computed_at = EXCLUDED.subsite_computed_at
+			WHERE usage_dashboard_hourly_dimension_coverage.subsite_computed_at IS NULL
+		`
+	default:
 		return fmt.Errorf("unsupported rollup coverage column: %s", column)
 	}
-	query := fmt.Sprintf(`
-		INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, %s)
-		SELECT bucket_start, NOW()
-		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
-		ON CONFLICT (bucket_start)
-		DO UPDATE SET %s = EXCLUDED.%s
-		WHERE usage_dashboard_hourly_dimension_coverage.%s IS NULL
-	`, col, col, col, col)
 	_, err := r.sql.ExecContext(ctx, query, start, end)
 	return err
 }
