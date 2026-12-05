@@ -23,26 +23,40 @@ func TestApplyUpstreamRateGuardPauseShapesAtomicSQL(t *testing.T) {
 	require.True(t, changed)
 	require.Len(t, exec.execQueries, 1)
 	q := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, q, "WITH prior_stamp AS MATERIALIZED")
 	require.Contains(t, q, "SET schedulable = FALSE")
 	require.Contains(t, q, "'{upstream_rate_guard_pause}', $2::jsonb, true")
+	require.Contains(t, q, "AND NOT "+accounttimer.ManualOffSQL)
+	require.Contains(t, q, "UPDATE local_reasoning_owners o SET account_updated_at = c.updated_at")
+	require.Contains(t, q, "UPDATE local_quality_group_owners o SET account_updated_at = c.updated_at")
+	require.Contains(t, q, "UPDATE oauth_admission_leases o SET account_updated_at = c.updated_at")
+	require.Contains(t, q, "AND (o.lease <> '' OR stamp.previous_schedulable IS DISTINCT FROM c.schedulable)")
 	require.Contains(t, q, "INSERT INTO scheduler_outbox")
-	require.NotContains(t, q, "schedulable_manual_off", "automatic rate guard must never touch manual-off marker")
+	require.NotContains(t, q, "jsonb_set(COALESCE(extra, '{}'::jsonb), '{schedulable_manual_off}", "automatic rate guard must never write manual-off marker")
 }
 
 func TestClearUpstreamRateGuardPauseRespectsManualOffAndQualityGuards(t *testing.T) {
 	exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
 	repo := newAccountRepositoryWithSQL(nil, exec, nil)
-	changed, err := repo.ClearUpstreamRateGuardPause(context.Background(), 12, true)
+	expectedStamp := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	changed, err := repo.ClearUpstreamRateGuardPause(context.Background(), 12, true, expectedStamp)
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.Len(t, exec.execQueries, 1)
 	q := normalizeSQLWhitespace(exec.execQueries[0])
+	require.Contains(t, q, "WITH prior_stamp AS MATERIALIZED")
 	require.Contains(t, q, "- 'upstream_rate_guard_pause'")
+	require.Contains(t, q, "AND (NOT $4::boolean OR accounts.updated_at = $5)")
 	require.Contains(t, q, "AND NOT "+accounttimer.ManualOffSQL)
 	require.Contains(t, q, "chanshui_quality_pauses")
 	require.Contains(t, q, "local_reasoning_quality_pauses")
 	require.Contains(t, q, "oauth_admission_pause")
+	require.Contains(t, q, "UPDATE local_reasoning_owners o SET account_updated_at = c.updated_at")
+	require.Contains(t, q, "UPDATE local_quality_group_owners o SET account_updated_at = c.updated_at")
+	require.Contains(t, q, "UPDATE oauth_admission_leases o SET account_updated_at = c.updated_at")
 	require.Contains(t, q, "AND "+accounttimer.RateGuardPauseSQL)
+	require.Equal(t, true, exec.execArgs[0][3])
+	require.Equal(t, expectedStamp, exec.execArgs[0][4])
 }
 
 func TestAutomaticReenablePathsRespectRateGuardPause(t *testing.T) {

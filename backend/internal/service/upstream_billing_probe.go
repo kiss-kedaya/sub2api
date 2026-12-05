@@ -320,6 +320,9 @@ type UpstreamBillingProbeService struct {
 	lockCache    LeaderLockCache
 	db           *sql.DB
 	instanceID   string
+
+	rateGuardMu       sync.Mutex
+	rateGuardCursorID int64
 }
 
 type upstreamBillingProbeSnapshotWriter interface {
@@ -461,17 +464,50 @@ func (s *UpstreamBillingProbeService) EvaluateDueRateGuards(ctx context.Context)
 	}
 	defer release()
 
-	accounts, err := lister.ListUpstreamRateGuardAccounts(ctx, upstreamRateGuardCycleLimit)
-	if err != nil {
-		return fmt.Errorf("list upstream rate guard accounts: %w", err)
-	}
+	s.rateGuardMu.Lock()
+	afterID := s.rateGuardCursorID
+	s.rateGuardMu.Unlock()
+
 	now := s.currentTime()
-	for i := range accounts {
+	evaluated := 0
+	for evaluated < upstreamRateGuardMaxPerCycle {
 		if ctx.Err() != nil {
+			s.rateGuardMu.Lock()
+			s.rateGuardCursorID = afterID
+			s.rateGuardMu.Unlock()
 			return ctx.Err()
 		}
-		evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, guardRepo, s.groupRepo, &accounts[i], now)
+		batchLimit := upstreamRateGuardCycleLimit
+		if remaining := upstreamRateGuardMaxPerCycle - evaluated; remaining < batchLimit {
+			batchLimit = remaining
+		}
+		accounts, err := lister.ListUpstreamRateGuardAccounts(ctx, afterID, batchLimit)
+		if err != nil {
+			return fmt.Errorf("list upstream rate guard accounts: %w", err)
+		}
+		if len(accounts) == 0 {
+			afterID = 0
+			break
+		}
+		for i := range accounts {
+			if ctx.Err() != nil {
+				s.rateGuardMu.Lock()
+				s.rateGuardCursorID = afterID
+				s.rateGuardMu.Unlock()
+				return ctx.Err()
+			}
+			evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, s.accountRepo, guardRepo, s.groupRepo, &accounts[i], now, true)
+			afterID = accounts[i].ID
+			evaluated++
+		}
+		if len(accounts) < batchLimit {
+			afterID = 0
+			break
+		}
 	}
+	s.rateGuardMu.Lock()
+	s.rateGuardCursorID = afterID
+	s.rateGuardMu.Unlock()
 	return nil
 }
 

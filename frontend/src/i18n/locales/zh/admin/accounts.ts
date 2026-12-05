@@ -1021,6 +1021,7 @@ export default {
         label: '自动同步上游最新模型',
         hint: '默认开启；失败自动重试，仍失败则保留原有模型列表不变。',
         intervalLabel: '同步周期',
+        intervalDefault: '跟随全局默认（{hours} 小时）',
         runNow: '立即同步',
         running: '同步中...',
         globalDisabledHint: '全局上游模型自动同步已关闭，当前仅支持手动同步。',
@@ -1033,6 +1034,7 @@ export default {
         runFailed: '自动同步失败：{message}',
         statusTitle: '上游模型自动同步',
         statusEnabled: '已开启（每 {hours} 小时）',
+        statusEnabledDefault: '已开启（跟随全局默认）',
         statusDisabled: '已关闭',
         skipReasons: {
           customMapping: '存在自定义模型映射，已保护未覆盖',

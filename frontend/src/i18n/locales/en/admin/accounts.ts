@@ -943,6 +943,7 @@ export default {
         label: 'Auto-sync the latest upstream models',
         hint: 'On by default. A failed sync is retried; if it still fails, the existing model list is kept unchanged.',
         intervalLabel: 'Sync interval',
+        intervalDefault: 'Follow global default ({hours}h)',
         runNow: 'Sync now',
         running: 'Syncing...',
         globalDisabledHint: 'Global automatic model sync is disabled; only manual sync is available.',
@@ -955,6 +956,7 @@ export default {
         runFailed: 'Auto-sync failed: {message}',
         statusTitle: 'Upstream Model Auto-Sync',
         statusEnabled: 'Enabled (every {hours}h)',
+        statusEnabledDefault: 'Enabled (global default)',
         statusDisabled: 'Disabled',
         skipReasons: {
           customMapping: 'Custom mapping present; preserved',

@@ -171,4 +171,58 @@ describe('ModelWhitelistAutoSyncPanel', () => {
     expect(showWarning).toHaveBeenCalledOnce()
     expect(wrapper.find('[data-testid="model-auto-sync-skipped-badge"]').exists()).toBe(true)
   })
+
+  it('displays hydrated global default_interval_hours when account inherits default', async () => {
+    getModelWhitelistAutoSync.mockResolvedValueOnce({
+      account_id: 42,
+      supported: true,
+      config: { enabled: true, interval_hours: 12, mode: 'whitelist' },
+      has_config: false,
+      runner_available: true,
+      global_settings: { enabled: true, default_interval_hours: 12 },
+      state: null
+    })
+
+    const wrapper = mountPanel({ intervalHours: null })
+    await flushPromises()
+
+    const select = wrapper.get('[data-testid="model-auto-sync-interval"]')
+    expect((select.element as HTMLSelectElement).value).toBe('default')
+    expect(select.text()).toContain('intervalDefault:{"hours":12}')
+
+    await select.setValue('24')
+    expect(wrapper.emitted('update:intervalHours')?.[0]).toEqual([24])
+    await select.setValue('default')
+    expect(wrapper.emitted('update:intervalHours')?.[1]).toEqual([null])
+    wrapper.unmount()
+  })
+
+  it('ignores stale Sync now completion after switching to another account', async () => {
+    let resolveRun!: (value: unknown) => void
+    runModelWhitelistAutoSync.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRun = resolve
+      })
+    )
+
+    const wrapper = mountPanel({ accountId: 42 })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="model-auto-sync-run-now"]').trigger('click')
+    await wrapper.setProps({ accountId: 99 })
+    await flushPromises()
+
+    resolveRun({
+      account_id: 42,
+      applied: true,
+      models: ['old-account-model'],
+      model_count: 1,
+      state: { last_success_at: '2026-12-05T08:00:00Z', last_applied_models: 1 }
+    })
+    await flushPromises()
+
+    expect(wrapper.emitted('synced')).toBeUndefined()
+    expect(showSuccess).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })

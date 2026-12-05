@@ -86,6 +86,13 @@ func (h *AccountHandler) GetModelWhitelistAutoSync(c *gin.Context) {
 		return
 	}
 
+	var globalSettings *service.ModelWhitelistAutoSyncSettings
+	if h.modelWhitelistAutoSync != nil {
+		if settings, settingsErr := h.modelWhitelistAutoSync.GetSettings(c.Request.Context()); settingsErr == nil {
+			globalSettings = settings
+		}
+	}
+
 	config, hasConfig := service.ModelWhitelistAutoSyncConfigFromExtra(account.Extra)
 	state := service.ModelWhitelistAutoSyncStateFromExtra(account.Extra)
 	supported := account.Type == service.AccountTypeAPIKey
@@ -93,10 +100,10 @@ func (h *AccountHandler) GetModelWhitelistAutoSync(c *gin.Context) {
 	if !supported {
 		reason = service.ModelWhitelistAutoSyncSkipNotAPIKey
 	}
-	var globalSettings *service.ModelWhitelistAutoSyncSettings
-	if h.modelWhitelistAutoSync != nil {
-		if settings, settingsErr := h.modelWhitelistAutoSync.GetSettings(c.Request.Context()); settingsErr == nil {
-			globalSettings = settings
+	if !hasConfig {
+		config.Enabled = supported
+		if globalSettings != nil && globalSettings.DefaultIntervalHours > 0 {
+			config.IntervalHours = globalSettings.DefaultIntervalHours
 		}
 	}
 	response.Success(c, gin.H{

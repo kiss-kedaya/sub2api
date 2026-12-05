@@ -18,10 +18,31 @@ func TestValidateUpstreamRateGuardExtra(t *testing.T) {
 		require.Equal(t, map[string]any{"note": "ok"}, extra)
 	})
 
-	t.Run("nil value clears config", func(t *testing.T) {
+	t.Run("nil value normalizes to explicit disabled config so UpdateAccount/UpdateAccountExtra persist disablement", func(t *testing.T) {
 		extra := map[string]any{UpstreamRateGuardExtraKey: nil}
 		require.NoError(t, ValidateUpstreamRateGuardExtra(extra))
-		require.NotContains(t, extra, UpstreamRateGuardExtraKey)
+		cfg, ok := UpstreamRateGuardConfigFromExtra(extra)
+		require.True(t, ok)
+		require.False(t, cfg.Enabled)
+		require.Equal(t, UpstreamRateGuardModeSellingPrice, cfg.Mode)
+		require.True(t, cfg.AutoResume)
+
+		// preserveManagedAccountExtra must honor the explicit nil-disabled update
+		// instead of restoring the previously enabled guard config.
+		existing := &Account{
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": 1.2,
+					"auto_resume":         false,
+				},
+			},
+		}
+		preserveManagedAccountExtra(existing, extra)
+		afterPreserve, ok := UpstreamRateGuardConfigFromExtra(extra)
+		require.True(t, ok)
+		require.False(t, afterPreserve.Enabled)
 	})
 
 	t.Run("normalizes valid selling_price config", func(t *testing.T) {
@@ -209,6 +230,8 @@ func TestEvaluateUpstreamRateGuardModesAndSources(t *testing.T) {
 type stubRateGuardRepo struct {
 	pausedCalls []map[string]any
 	clearCalls  []bool
+	clearStamps []time.Time
+	clearResult func(expectedUpdatedAt time.Time) bool
 }
 
 func (s *stubRateGuardRepo) ApplyUpstreamRateGuardPause(_ context.Context, _ int64, pause map[string]any) (bool, error) {
@@ -216,8 +239,12 @@ func (s *stubRateGuardRepo) ApplyUpstreamRateGuardPause(_ context.Context, _ int
 	return true, nil
 }
 
-func (s *stubRateGuardRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, autoResume bool) (bool, error) {
+func (s *stubRateGuardRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, autoResume bool, expectedUpdatedAt time.Time) (bool, error) {
 	s.clearCalls = append(s.clearCalls, autoResume)
+	s.clearStamps = append(s.clearStamps, expectedUpdatedAt)
+	if s.clearResult != nil {
+		return s.clearResult(expectedUpdatedAt), nil
+	}
 	return true, nil
 }
 
@@ -240,7 +267,7 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 				},
 			},
 		}
-		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, nil, acc, now)
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, acc, now, true)
 		require.Len(t, repo.pausedCalls, 1)
 		require.Equal(t, UpstreamRateGuardReasonCustom, repo.pausedCalls[0]["reason"])
 		require.Empty(t, repo.clearCalls)
@@ -248,8 +275,84 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 		// Repeating with identical pause already recorded is a no-op.
 		acc.Schedulable = false
 		acc.Extra[UpstreamRateGuardPauseExtraKey] = repo.pausedCalls[0]
-		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, nil, acc, now.Add(time.Minute))
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, acc, now.Add(time.Minute), true)
 		require.Len(t, repo.pausedCalls, 1)
+	})
+
+	t.Run("duplicated unschedulable account without automated pause is never stamped or resumed by rate guard", func(t *testing.T) {
+		repo := &stubRateGuardRepo{}
+		duplicated := &Account{
+			ID:             77,
+			Status:         StatusActive,
+			Schedulable:    false,
+			RateMultiplier: float64Ptr(2.5),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": 1.0,
+					"auto_resume":         true,
+				},
+			},
+		}
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, duplicated, now, true)
+		require.Empty(t, repo.pausedCalls, "unreviewed duplicate must not receive a rate-guard pause marker")
+		require.Empty(t, repo.clearCalls)
+	})
+
+	t.Run("stale snapshot CAS rejection retries with fresh state and keeps violating account paused", func(t *testing.T) {
+		staleStamp := now.Add(-2 * time.Minute)
+		freshStamp := now.Add(-10 * time.Second)
+		staleAcc := &Account{
+			ID:             88,
+			Status:         StatusActive,
+			Schedulable:    false,
+			UpdatedAt:      staleStamp,
+			RateMultiplier: float64Ptr(0.8),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": 1.0,
+					"auto_resume":         true,
+				},
+				UpstreamRateGuardPauseExtraKey: map[string]any{
+					"reason":        UpstreamRateGuardReasonCustom,
+					"upstream_rate": 1.5,
+					"threshold":     1.0,
+				},
+			},
+		}
+		freshAcc := &Account{
+			ID:             88,
+			Status:         StatusActive,
+			Schedulable:    false,
+			UpdatedAt:      freshStamp,
+			RateMultiplier: float64Ptr(2.0),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": 1.0,
+					"auto_resume":         true,
+				},
+				UpstreamRateGuardPauseExtraKey: map[string]any{
+					"reason":        UpstreamRateGuardReasonCustom,
+					"upstream_rate": 2.0,
+					"rate_source":   UpstreamRateGuardSourceAccountRate,
+					"threshold":     1.0,
+				},
+			},
+		}
+		repo := &stubPaginatedRateGuardAccountRepo{accounts: []Account{*freshAcc}}
+		guard := &stubRateGuardRepo{
+			clearResult: func(expected time.Time) bool {
+				return expected.Equal(freshStamp)
+			},
+		}
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, guard, nil, staleAcc, now, true)
+		require.Equal(t, []time.Time{staleStamp}, guard.clearStamps, "stale clear must be fenced on stale updated_at and not retry-cleared after fresh state shows violation")
+		require.Empty(t, guard.pausedCalls)
 	})
 
 	t.Run("auto_resume=false keeps pause marker when rate recovers so automatic recovery cannot reopen", func(t *testing.T) {
@@ -273,7 +376,7 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 				},
 			},
 		}
-		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, nil, acc, now)
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, acc, now, true)
 		require.Empty(t, repo.pausedCalls)
 		require.Empty(t, repo.clearCalls, "auto_resume=false must retain pause marker until explicit admin action")
 	})
@@ -299,7 +402,7 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 				},
 			},
 		}
-		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, nil, acc, now)
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, acc, now, true)
 		require.Empty(t, repo.pausedCalls)
 		require.Equal(t, []bool{true}, repo.clearCalls)
 	})
@@ -323,7 +426,128 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 				},
 			},
 		}
-		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, nil, acc, now)
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), nil, repo, nil, acc, now, true)
 		require.Equal(t, []bool{true}, repo.clearCalls)
+	})
+}
+
+type stubPaginatedRateGuardAccountRepo struct {
+	AccountRepository
+	accounts     []Account
+	groupIDs     map[int64][]int64
+	pausedIDs    []int64
+	listAfterIDs []int64
+	groupAfter   []int64
+}
+
+func (r *stubPaginatedRateGuardAccountRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	for i := range r.accounts {
+		if r.accounts[i].ID == id {
+			cp := r.accounts[i]
+			return &cp, nil
+		}
+	}
+	return nil, ErrAccountNotFound
+}
+
+func (r *stubPaginatedRateGuardAccountRepo) ListUpstreamRateGuardAccounts(_ context.Context, afterID int64, limit int) ([]Account, error) {
+	r.listAfterIDs = append(r.listAfterIDs, afterID)
+	out := make([]Account, 0, limit)
+	for _, acc := range r.accounts {
+		if acc.ID > afterID {
+			out = append(out, acc)
+			if len(out) == limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *stubPaginatedRateGuardAccountRepo) ListUpstreamRateGuardAccountIDsByGroupID(_ context.Context, groupID int64, afterID int64, limit int) ([]int64, error) {
+	r.groupAfter = append(r.groupAfter, afterID)
+	out := make([]int64, 0, limit)
+	for _, id := range r.groupIDs[groupID] {
+		if id > afterID {
+			out = append(out, id)
+			if len(out) == limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *stubPaginatedRateGuardAccountRepo) ApplyUpstreamRateGuardPause(_ context.Context, accountID int64, _ map[string]any) (bool, error) {
+	r.pausedIDs = append(r.pausedIDs, accountID)
+	return true, nil
+}
+
+func (r *stubPaginatedRateGuardAccountRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, _ bool, _ time.Time) (bool, error) {
+	return false, nil
+}
+
+func TestUpstreamRateGuardKeysetPaginationDrainsBeyondSinglePage(t *testing.T) {
+	t.Run("periodic sweep paginates beyond 100 accounts", func(t *testing.T) {
+		accounts := make([]Account, 0, upstreamRateGuardCycleLimit+5)
+		for i := 1; i <= upstreamRateGuardCycleLimit+5; i++ {
+			accounts = append(accounts, Account{
+				ID:             int64(i),
+				Status:         StatusActive,
+				Schedulable:    true,
+				RateMultiplier: float64Ptr(2.0),
+				Extra: map[string]any{
+					UpstreamRateGuardExtraKey: map[string]any{
+						"enabled":             true,
+						"mode":                UpstreamRateGuardModeCustom,
+						"max_rate_multiplier": 1.0,
+						"auto_resume":         true,
+					},
+				},
+			})
+		}
+		repo := &stubPaginatedRateGuardAccountRepo{accounts: accounts}
+		probeSvc := &UpstreamBillingProbeService{
+			accountRepo: repo,
+			now:         func() time.Time { return time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC) },
+		}
+
+		require.NoError(t, probeSvc.EvaluateDueRateGuards(context.Background()))
+		require.Equal(t, []int64{0, int64(upstreamRateGuardCycleLimit)}, repo.listAfterIDs)
+		require.Len(t, repo.pausedIDs, upstreamRateGuardCycleLimit+5)
+		require.Equal(t, int64(upstreamRateGuardCycleLimit+5), repo.pausedIDs[len(repo.pausedIDs)-1])
+	})
+
+	t.Run("group fanout paginates beyond 200 accounts", func(t *testing.T) {
+		total := upstreamRateGuardGroupFanout + 3
+		accounts := make([]Account, 0, total)
+		ids := make([]int64, 0, total)
+		for i := 1; i <= total; i++ {
+			id := int64(i)
+			ids = append(ids, id)
+			accounts = append(accounts, Account{
+				ID:             id,
+				Status:         StatusActive,
+				Schedulable:    true,
+				RateMultiplier: float64Ptr(2.0),
+				Extra: map[string]any{
+					UpstreamRateGuardExtraKey: map[string]any{
+						"enabled":             true,
+						"mode":                UpstreamRateGuardModeCustom,
+						"max_rate_multiplier": 1.0,
+						"auto_resume":         true,
+					},
+				},
+			})
+		}
+		repo := &stubPaginatedRateGuardAccountRepo{
+			accounts: accounts,
+			groupIDs: map[int64][]int64{9: ids},
+		}
+
+		evaluateGroupUpstreamRateGuards(context.Background(), repo, nil, 9)
+		require.Equal(t, []int64{0, int64(upstreamRateGuardGroupFanout)}, repo.groupAfter)
+		require.Len(t, repo.pausedIDs, total)
+		require.Equal(t, int64(total), repo.pausedIDs[len(repo.pausedIDs)-1])
 	})
 }

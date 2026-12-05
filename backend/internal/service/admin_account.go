@@ -651,7 +651,11 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		return nil, errors.New("typesafe accounts only support apikey credentials")
 	}
 	var normalizedExtra map[string]any
+	explicitClearModelWhitelistAutoSync := false
 	if input.Extra != nil {
+		if raw, exists := input.Extra[ModelWhitelistAutoSyncExtraKey]; exists && raw == nil {
+			explicitClearModelWhitelistAutoSync = true
+		}
 		normalizedExtra, err = normalizeOpenAILongContextBillingUpdateExtra(account, input)
 		if err != nil {
 			return nil, err
@@ -764,6 +768,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, UpstreamRateGuardPauseExtraKey)
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		preserveManagedAccountExtra(account, normalizedExtra)
+		if explicitClearModelWhitelistAutoSync {
+			delete(normalizedExtra, ModelWhitelistAutoSyncExtraKey)
+		}
 		normalizedExtra = MergeOpenAICodexTicketExtra(normalizedExtra, account.Extra)
 		normalizedExtra = prepareCodexFingerprintExtraForUpdate(account, normalizedExtra)
 		account.Extra = normalizedExtra

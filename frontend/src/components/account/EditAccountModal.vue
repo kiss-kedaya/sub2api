@@ -2900,13 +2900,16 @@ const openAICompactModelMappings = ref<ModelMapping[]>([])
 const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
 const allowedModels = ref<string[]>([])
 const modelAutoSyncEnabled = ref(true)
-const modelAutoSyncIntervalHours = ref(1)
+const modelAutoSyncIntervalHours = ref<number | null>(null)
+const initialModelAutoSyncEnabled = ref(true)
+const initialModelAutoSyncIntervalHours = ref<number | null>(null)
 const persistedModelAutoSyncEnabled = ref(true)
 const modelAutoSyncState = computed<ModelWhitelistAutoSyncState | null>(() => {
   const raw = (props.account?.extra as Record<string, unknown> | undefined)?.model_whitelist_auto_sync_state
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ModelWhitelistAutoSyncState) : null
 })
 const handleModelAutoSyncCompleted = (result: ModelWhitelistAutoSyncRunResult) => {
+  if (props.account?.id !== result.account_id) return
   if (result.applied && Array.isArray(result.models) && result.models.length > 0) {
     allowedModels.value = [...result.models]
     modelRestrictionMode.value = 'whitelist'
@@ -3983,10 +3986,12 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     const autoSyncConfig = (newAccount.extra as Record<string, unknown> | undefined)?.['model_whitelist_auto_sync'] as Record<string, unknown> | undefined
     modelAutoSyncEnabled.value = autoSyncConfig ? autoSyncConfig.enabled !== false : true
     persistedModelAutoSyncEnabled.value = modelAutoSyncEnabled.value
-    const savedInterval = typeof autoSyncConfig?.interval_hours === 'number' && Number.isFinite(autoSyncConfig.interval_hours)
+    const savedInterval = typeof autoSyncConfig?.interval_hours === 'number' && Number.isFinite(autoSyncConfig.interval_hours) && autoSyncConfig.interval_hours >= 1
       ? Math.max(1, Math.min(720, Math.trunc(autoSyncConfig.interval_hours)))
-      : 1
+      : null
     modelAutoSyncIntervalHours.value = savedInterval
+    initialModelAutoSyncEnabled.value = modelAutoSyncEnabled.value
+    initialModelAutoSyncIntervalHours.value = savedInterval
 
     // Load pool mode
     poolModeEnabled.value = credentials.pool_mode === true
@@ -5388,14 +5393,29 @@ const handleSubmit = async () => {
     }
 
     if (props.account.type === 'apikey') {
-      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
-      updatePayload.extra = {
-        ...currentExtra,
-        model_whitelist_auto_sync: {
-          enabled: modelAutoSyncEnabled.value,
-          interval_hours: Math.max(1, Math.min(720, Math.trunc(modelAutoSyncIntervalHours.value || 1))),
-          mode: 'whitelist',
-        },
+      const autoSyncDirty =
+        modelAutoSyncEnabled.value !== initialModelAutoSyncEnabled.value ||
+        modelAutoSyncIntervalHours.value !== initialModelAutoSyncIntervalHours.value
+      if (autoSyncDirty) {
+        const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+        if (modelAutoSyncEnabled.value && modelAutoSyncIntervalHours.value === null) {
+          // Follow global default: clear any explicit per-account override so global default_interval_hours applies.
+          updatePayload.extra = {
+            ...currentExtra,
+            model_whitelist_auto_sync: null,
+          }
+        } else {
+          updatePayload.extra = {
+            ...currentExtra,
+            model_whitelist_auto_sync: {
+              enabled: modelAutoSyncEnabled.value,
+              ...(modelAutoSyncIntervalHours.value !== null
+                ? { interval_hours: Math.max(1, Math.min(720, Math.trunc(modelAutoSyncIntervalHours.value))) }
+                : {}),
+              mode: 'whitelist',
+            },
+          }
+        }
       }
     }
 

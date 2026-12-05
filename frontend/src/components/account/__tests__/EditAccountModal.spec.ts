@@ -2103,30 +2103,58 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
-  it('preserves configured model_whitelist_auto_sync interval_hours on apikey save and omits it for oauth accounts', async () => {
+  it('does not clobber unconfigured model_whitelist_auto_sync on unrelated apikey edits and saves explicit changes', async () => {
     updateAccountMock.mockReset().mockResolvedValue(buildAccount())
     checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
 
-    const apiKeyAcc = buildAccount()
-    apiKeyAcc.extra = {
+    // Unconfigured apikey account inherits global default_interval_hours and must NOT stamp interval_hours: 1 on save.
+    const unconfiguredAcc = buildAccount()
+    unconfiguredAcc.extra = {}
+    const unconfiguredWrapper = mountModal(unconfiguredAcc)
+    await flushPromises()
+    await unconfiguredWrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.model_whitelist_auto_sync).toBeUndefined()
+    unconfiguredWrapper.unmount()
+
+    // Explicit per-account interval change is persisted verbatim.
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    const configuredAcc = buildAccount()
+    configuredAcc.extra = {
       model_whitelist_auto_sync: {
         enabled: true,
         interval_hours: 12,
         mode: 'whitelist'
       }
     }
-    const apiWrapper = mountModal(apiKeyAcc)
+    const apiWrapper = mountModal(configuredAcc)
+    await flushPromises()
+    await apiWrapper.get('[data-testid="model-auto-sync-interval"]').setValue('24')
     await flushPromises()
     await apiWrapper.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(updateAccountMock).toHaveBeenCalledTimes(1)
     expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.model_whitelist_auto_sync).toEqual({
       enabled: true,
-      interval_hours: 12,
+      interval_hours: 24,
       mode: 'whitelist'
     })
     apiWrapper.unmount()
 
+    // Switching back to Follow global default clears the explicit override with null.
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    const resetWrapper = mountModal(configuredAcc)
+    await flushPromises()
+    await resetWrapper.get('[data-testid="model-auto-sync-interval"]').setValue('default')
+    await flushPromises()
+    await resetWrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.model_whitelist_auto_sync).toBeNull()
+    resetWrapper.unmount()
+
+    // Non-apikey accounts never write model_whitelist_auto_sync.
     updateAccountMock.mockReset().mockResolvedValue(buildAccount())
     const oauthAcc = buildAccount()
     oauthAcc.type = 'oauth'

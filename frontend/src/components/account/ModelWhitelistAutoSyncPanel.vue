@@ -23,9 +23,9 @@
       <div v-if="enabled" class="flex flex-wrap items-center gap-2">
         <label class="text-xs text-muted">{{ t('admin.accounts.modelAutoSync.intervalLabel') }}</label>
         <Select
-          :model-value="String(intervalHours)"
+          :model-value="selectedIntervalValue"
           :options="intervalOptions"
-          class="w-28"
+          class="w-40"
           data-testid="model-auto-sync-interval"
           @update:model-value="handleIntervalChange"
         />
@@ -114,7 +114,7 @@ import type {
 const props = withDefaults(
   defineProps<{
     enabled: boolean
-    intervalHours: number
+    intervalHours: number | null
     accountId?: number | null
     accountType?: string
     state?: ModelWhitelistAutoSyncState | null
@@ -122,6 +122,7 @@ const props = withDefaults(
     persistedEnabled?: boolean
   }>(),
   {
+    intervalHours: null,
     accountId: null,
     accountType: 'apikey',
     state: null,
@@ -132,7 +133,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'update:enabled', value: boolean): void
-  (e: 'update:intervalHours', value: number): void
+  (e: 'update:intervalHours', value: number | null): void
   (e: 'synced', result: ModelWhitelistAutoSyncRunResult): void
 }>()
 
@@ -146,28 +147,40 @@ const globalSettings = ref<ModelWhitelistAutoSyncSettings | null>(null)
 const effectiveState = computed(() => liveState.value ?? props.state ?? null)
 const globalDisabled = computed(() => globalSettings.value !== null && !globalSettings.value.enabled)
 const showSyncNow = computed(() => Boolean(props.accountId) && props.accountType === 'apikey')
+const effectiveDefaultHours = computed(() => globalSettings.value?.default_interval_hours ?? 1)
+const selectedIntervalValue = computed(() =>
+  props.intervalHours === null ? 'default' : String(props.intervalHours)
+)
 
 const intervalOptions = computed(() => {
   const base = [1, 6, 12, 24, 72]
-  if (props.intervalHours > 0 && !base.includes(props.intervalHours)) {
+  if (props.intervalHours !== null && props.intervalHours > 0 && !base.includes(props.intervalHours)) {
     base.push(props.intervalHours)
     base.sort((a, b) => a - b)
   }
-  return base.map((hours) => ({
-    value: String(hours),
-    label: t('admin.accounts.bulkEdit.autoSyncIntervalHours', { hours })
-  }))
+  return [
+    {
+      value: 'default',
+      label: t('admin.accounts.modelAutoSync.intervalDefault', { hours: effectiveDefaultHours.value })
+    },
+    ...base.map((hours) => ({
+      value: String(hours),
+      label: t('admin.accounts.bulkEdit.autoSyncIntervalHours', { hours })
+    }))
+  ]
 })
 
 watch(
   () => props.accountId,
   async (id) => {
+    running.value = false
     liveState.value = null
     globalSettings.value = null
     if (!id || props.accountType !== 'apikey') return
     if (typeof adminAPI.accounts.getModelWhitelistAutoSync !== 'function') return
     try {
       const status = await adminAPI.accounts.getModelWhitelistAutoSync(id)
+      if (props.accountId !== id) return
       if (status?.state) {
         liveState.value = status.state
       }
@@ -182,6 +195,10 @@ watch(
 )
 
 const handleIntervalChange = (value: string | number | boolean | null) => {
+  if (value === 'default' || value === '' || value === null) {
+    emit('update:intervalHours', null)
+    return
+  }
   const parsed = Number(value)
   if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 720) {
     emit('update:intervalHours', Math.trunc(parsed))
@@ -211,9 +228,11 @@ const handleRunNow = async () => {
     appStore.showWarning(t('admin.accounts.modelAutoSync.saveBeforeRunHint'))
     return
   }
+  const requestedAccountId = props.accountId
   running.value = true
   try {
-    const result = await adminAPI.accounts.runModelWhitelistAutoSync(props.accountId)
+    const result = await adminAPI.accounts.runModelWhitelistAutoSync(requestedAccountId)
+    if (props.accountId !== requestedAccountId) return
     if (result?.state) {
       liveState.value = result.state
     }
@@ -234,6 +253,7 @@ const handleRunNow = async () => {
       )
     }
   } catch (error: unknown) {
+    if (props.accountId !== requestedAccountId) return
     const message = error instanceof Error ? error.message : String(error ?? '')
     appStore.showError(
       message
@@ -241,7 +261,9 @@ const handleRunNow = async () => {
         : t('admin.accounts.syncUpstreamModelsFailed')
     )
   } finally {
-    running.value = false
+    if (props.accountId === requestedAccountId) {
+      running.value = false
+    }
   }
 }
 </script>

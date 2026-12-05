@@ -164,6 +164,7 @@ export function createMockApi(now = new Date()) {
   const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
+  let demoModelWhitelistAutoSyncSettings = { enabled: true, default_interval_hours: 6 }
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
   const customUsageAccount = (id: number) => {
     const account = data.adminAccounts.find(item => item.id === id)
@@ -1410,6 +1411,69 @@ export function createMockApi(now = new Date()) {
           // A cache miss is metadata only; this path never performs a query.
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
+      }
+      if (path === '/api/v1/admin/accounts/model-whitelist-auto-sync/settings') {
+        if (method === 'GET') return copy(demoModelWhitelistAutoSyncSettings)
+        if (method === 'PUT') {
+          const enabled = typeof body.enabled === 'boolean' ? body.enabled : demoModelWhitelistAutoSyncSettings.enabled
+          const rawHours = Number(body.default_interval_hours)
+          if (!Number.isInteger(rawHours) || rawHours < 1 || rawHours > 720) {
+            throw new PreviewError(400, 'default_interval_hours must be between 1 and 720')
+          }
+          demoModelWhitelistAutoSyncSettings = { enabled, default_interval_hours: rawHours }
+          return copy(demoModelWhitelistAutoSyncSettings)
+        }
+      }
+      const autoSyncStatusMatch = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/model-whitelist-auto-sync$/)
+      if (autoSyncStatusMatch && method === 'GET') {
+        const id = Number(autoSyncStatusMatch[1])
+        const account = data.adminAccounts.find(item => item.id === id)
+        if (!account) throw new PreviewError(404, '本地演示账号不存在')
+        const supported = account.type === 'apikey'
+        const rawCfg = (account.extra as Record<string, unknown> | undefined)?.model_whitelist_auto_sync as Record<string, unknown> | undefined
+        const hasConfig = Boolean(rawCfg && typeof rawCfg === 'object')
+        const config = hasConfig
+          ? {
+              enabled: rawCfg?.enabled !== false,
+              interval_hours: typeof rawCfg?.interval_hours === 'number' ? rawCfg.interval_hours : demoModelWhitelistAutoSyncSettings.default_interval_hours,
+              mode: 'whitelist' as const,
+            }
+          : {
+              enabled: supported,
+              interval_hours: demoModelWhitelistAutoSyncSettings.default_interval_hours,
+              mode: 'whitelist' as const,
+            }
+        const state = ((account.extra as Record<string, unknown> | undefined)?.model_whitelist_auto_sync_state as Record<string, unknown> | undefined) ?? null
+        return {
+          account_id: id,
+          supported,
+          reason: supported ? '' : 'not_apikey_account',
+          config,
+          has_config: hasConfig,
+          state: state ? copy(state) : null,
+          runner_available: true,
+          global_settings: copy(demoModelWhitelistAutoSyncSettings),
+        }
+      }
+      const autoSyncRunMatch = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/model-whitelist-auto-sync\/run$/)
+      if (autoSyncRunMatch && method === 'POST') {
+        const id = Number(autoSyncRunMatch[1])
+        const account = data.adminAccounts.find(item => item.id === id)
+        if (!account) throw new PreviewError(404, '本地演示账号不存在')
+        const models = ['gpt-5', 'gpt-5-mini', 'claude-sonnet-4-5']
+        const nextRunAt = new Date(now.getTime() + demoModelWhitelistAutoSyncSettings.default_interval_hours * 3_600_000).toISOString()
+        const state = {
+          last_run_at: data.now,
+          last_success_at: data.now,
+          next_run_at: nextRunAt,
+          last_applied_models: models.length,
+        }
+        account.extra = { ...(account.extra ?? {}), model_whitelist_auto_sync_state: state }
+        return { account_id: id, applied: true, models, model_count: models.length, state }
+      }
+      if (method === 'POST' && path === '/api/v1/admin/accounts/model-whitelist-auto-sync/run') {
+        const ids = Array.isArray(body.account_ids) ? body.account_ids.map(Number).filter(id => Number.isInteger(id) && id > 0) : []
+        return { results: ids.map(id => ({ account_id: id, applied: true, models: ['gpt-5', 'claude-sonnet-4-5'], model_count: 2 })) }
       }
       if (method === 'GET' && path === '/api/v1/user/bonus-wallet') {
         const bonusSummary = subsiteMock.handle('GET', '/api/v1/user/subsite-bonus', query, body, headers)

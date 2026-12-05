@@ -391,7 +391,7 @@ func (s *ModelWhitelistAutoSyncService) RunDue(ctx context.Context) error {
 		func() {
 			accountCtx, cancel := context.WithTimeout(cycleCtx, modelWhitelistAutoSyncRequestTimeout)
 			defer cancel()
-			_, runErr := s.syncAccount(accountCtx, account, interval)
+			_, runErr := s.syncAccountWithDefault(accountCtx, account, interval, settings.DefaultIntervalHours)
 			if runErr != nil {
 				logger.LegacyPrintf("service.model_whitelist_auto_sync",
 					"account_id=%d sync_failed: %s", account.ID, safeModelWhitelistError(runErr))
@@ -446,7 +446,7 @@ func (s *ModelWhitelistAutoSyncService) runNowUnderGlobalLease(ctx context.Conte
 	}
 	runCtx, runCancel := context.WithTimeout(ctx, modelWhitelistAutoSyncRequestTimeout)
 	defer runCancel()
-	return s.syncAccount(runCtx, account, interval)
+	return s.syncAccountWithDefault(runCtx, account, interval, defaultHours)
 }
 
 // RunManyNow processes an explicitly selected account set serially. It is used
@@ -511,6 +511,10 @@ func releaseOnce(release func()) func() {
 // compare-and-set on credentials.model_mapping so a concurrent credential edit
 // is never overwritten.
 func (s *ModelWhitelistAutoSyncService) syncAccount(ctx context.Context, account *Account, interval time.Duration) (ModelWhitelistAutoSyncResult, error) {
+	return s.syncAccountWithDefault(ctx, account, interval, modelWhitelistAutoSyncDefaultIntervalHours)
+}
+
+func (s *ModelWhitelistAutoSyncService) syncAccountWithDefault(ctx context.Context, account *Account, interval time.Duration, defaultHours int) (ModelWhitelistAutoSyncResult, error) {
 	result := ModelWhitelistAutoSyncResult{AccountID: account.ID}
 	now := s.currentTime()
 
@@ -575,7 +579,7 @@ func (s *ModelWhitelistAutoSyncService) syncAccount(ctx context.Context, account
 	if err != nil {
 		return s.finishWithError(ctx, account, interval, now, result, err)
 	}
-	currentEnabled, currentInterval, configOK := modelWhitelistAutoSyncConfig(current.Extra)
+	currentEnabled, currentInterval, configOK := modelWhitelistAutoSyncConfigWithDefault(current.Extra, defaultHours)
 	if current.Type != AccountTypeAPIKey || !current.IsActive() || !configOK || !currentEnabled || currentInterval != interval ||
 		!reflect.DeepEqual(baselineConfig, autoSyncConfigSnapshot(current.Extra)) ||
 		!reflect.DeepEqual(baselineCredentials, cloneMap(current.Credentials)) {

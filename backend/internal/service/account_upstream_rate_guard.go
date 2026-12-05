@@ -33,6 +33,7 @@ const (
 
 	upstreamRateGuardMaxThreshold  = 1000.0
 	upstreamRateGuardCycleLimit    = 100
+	upstreamRateGuardMaxPerCycle   = 1000
 	upstreamRateGuardGroupFanout   = 200
 	upstreamRateGuardRatePrecision = 10000.0
 )
@@ -99,7 +100,10 @@ func roundRateGuardValue(v float64) float64 {
 }
 
 // ValidateUpstreamRateGuardExtra validates and normalizes accounts.extra.upstream_rate_guard
-// in place. A nil value clears the config; an absent key is a no-op.
+// in place. A nil value normalizes to an explicit disabled guard so UpdateAccount,
+// UpdateAccountExtra, and BulkUpdateAccounts all persist disablement and release
+// any active rate-guard pause instead of being silently ignored or restored by
+// preserveManagedAccountExtra; an absent key is a no-op.
 func ValidateUpstreamRateGuardExtra(extra map[string]any) error {
 	if extra == nil {
 		return nil
@@ -109,7 +113,11 @@ func ValidateUpstreamRateGuardExtra(extra map[string]any) error {
 		return nil
 	}
 	if raw == nil {
-		delete(extra, UpstreamRateGuardExtraKey)
+		extra[UpstreamRateGuardExtraKey] = map[string]any{
+			"enabled":     false,
+			"mode":        UpstreamRateGuardModeSellingPrice,
+			"auto_resume": true,
+		}
 		return nil
 	}
 	config, ok := raw.(map[string]any)
@@ -383,15 +391,15 @@ func EvaluateUpstreamRateGuard(account *Account, groups []*Group, now time.Time)
 
 type upstreamRateGuardRepository interface {
 	ApplyUpstreamRateGuardPause(ctx context.Context, accountID int64, pause map[string]any) (bool, error)
-	ClearUpstreamRateGuardPause(ctx context.Context, accountID int64, autoResume bool) (bool, error)
+	ClearUpstreamRateGuardPause(ctx context.Context, accountID int64, autoResume bool, expectedUpdatedAt time.Time) (bool, error)
 }
 
 type upstreamRateGuardLister interface {
-	ListUpstreamRateGuardAccounts(ctx context.Context, limit int) ([]Account, error)
+	ListUpstreamRateGuardAccounts(ctx context.Context, afterID int64, limit int) ([]Account, error)
 }
 
 type upstreamRateGuardGroupLister interface {
-	ListUpstreamRateGuardAccountIDsByGroupID(ctx context.Context, groupID int64, limit int) ([]int64, error)
+	ListUpstreamRateGuardAccountIDsByGroupID(ctx context.Context, groupID int64, afterID int64, limit int) ([]int64, error)
 }
 
 // evaluateAndApplyAccountUpstreamRateGuard loads fresh state for accountID,
@@ -415,15 +423,38 @@ func evaluateAndApplyAccountUpstreamRateGuard(
 	if err != nil || account == nil || !account.IsActive() {
 		return
 	}
-	evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, guardRepo, groupRepo, account, now)
+	evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, accountRepo, guardRepo, groupRepo, account, now, true)
+}
+
+func hasAutomatedPauseOwnershipForRateGuard(extra map[string]any) bool {
+	if extra == nil {
+		return false
+	}
+	if accounttimer.HasRateGuardPause(extra) {
+		return true
+	}
+	if m, ok := extra["chanshui_quality_pauses"].(map[string]any); ok && len(m) > 0 {
+		return true
+	}
+	if m, ok := extra["local_reasoning_quality_pauses"].(map[string]any); ok && len(m) > 0 {
+		return true
+	}
+	if m, ok := extra["oauth_admission_pause"].(map[string]any); ok {
+		if token, ok := m["token"].(string); ok && strings.TrimSpace(token) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func evaluateAndApplyLoadedAccountUpstreamRateGuard(
 	ctx context.Context,
+	accountRepo AccountRepository,
 	guardRepo upstreamRateGuardRepository,
 	groupRepo GroupRepository,
 	account *Account,
 	now time.Time,
+	retryOnStale bool,
 ) {
 	if guardRepo == nil || account == nil || !account.IsActive() {
 		return
@@ -435,9 +466,16 @@ func evaluateAndApplyLoadedAccountUpstreamRateGuard(
 	}
 	if !hasConfig || !cfg.Enabled {
 		// Guard was disabled by administrator: release the rate-guard pause
-		// (still respecting manual-off and other pauses in SQL).
-		if _, err := guardRepo.ClearUpstreamRateGuardPause(ctx, account.ID, true); err != nil {
+		// (still respecting manual-off, updated_at CAS, and other pauses in SQL).
+		changed, err := guardRepo.ClearUpstreamRateGuardPause(ctx, account.ID, true, account.UpdatedAt)
+		if err != nil {
 			slog.Warn("upstream_rate_guard_clear_failed", "account_id", account.ID, "error", err)
+			return
+		}
+		if !changed && retryOnStale && accountRepo != nil && !account.UpdatedAt.IsZero() {
+			if fresh, getErr := accountRepo.GetByID(ctx, account.ID); getErr == nil && fresh != nil && fresh.IsActive() && !fresh.UpdatedAt.Equal(account.UpdatedAt) {
+				evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, accountRepo, guardRepo, groupRepo, fresh, now, false)
+			}
 		}
 		return
 	}
@@ -448,6 +486,15 @@ func evaluateAndApplyLoadedAccountUpstreamRateGuard(
 	}
 	eval := EvaluateUpstreamRateGuard(account, groups, now)
 	if eval.Violated {
+		if accounttimer.HasManualOff(account.Extra) {
+			return
+		}
+		// Never attach a rate-guard pause onto an already-unschedulable account
+		// that has no automated pause ownership (e.g., DuplicateAccount review hold),
+		// otherwise later rate recovery could accidentally activate it.
+		if !account.Schedulable && !hasAutomatedPauseOwnershipForRateGuard(account.Extra) {
+			return
+		}
 		if !account.Schedulable && existingPause != nil && sameRateGuardPause(existingPause, eval) {
 			return
 		}
@@ -476,11 +523,18 @@ func evaluateAndApplyLoadedAccountUpstreamRateGuard(
 	// Not violating. Only clear the pause when auto_resume is enabled; when
 	// auto_resume is false, keep the marker so unrelated automatic recovery
 	// paths cannot reopen the account until an admin explicitly resumes it or
-	// disables the guard.
+	// disables the guard. Fence clear on account.UpdatedAt so a stale periodic
+	// snapshot can never clear a newer violation pause.
 	if existingPause != nil && cfg.AutoResume {
-		changed, err := guardRepo.ClearUpstreamRateGuardPause(ctx, account.ID, true)
+		changed, err := guardRepo.ClearUpstreamRateGuardPause(ctx, account.ID, true, account.UpdatedAt)
 		if err != nil {
 			slog.Warn("upstream_rate_guard_resume_failed", "account_id", account.ID, "error", err)
+			return
+		}
+		if !changed && retryOnStale && accountRepo != nil && !account.UpdatedAt.IsZero() {
+			if fresh, getErr := accountRepo.GetByID(ctx, account.ID); getErr == nil && fresh != nil && fresh.IsActive() && !fresh.UpdatedAt.Equal(account.UpdatedAt) {
+				evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, accountRepo, guardRepo, groupRepo, fresh, now, false)
+			}
 			return
 		}
 		if changed {
@@ -559,16 +613,27 @@ func evaluateGroupUpstreamRateGuards(
 	if !ok {
 		return
 	}
-	ids, err := lister.ListUpstreamRateGuardAccountIDsByGroupID(ctx, groupID, upstreamRateGuardGroupFanout)
-	if err != nil || len(ids) == 0 {
-		return
-	}
 	now := timezone.Now()
-	for _, accountID := range ids {
+	var afterID int64
+	for {
 		if ctx.Err() != nil {
 			return
 		}
-		evaluateAndApplyAccountUpstreamRateGuard(ctx, accountRepo, groupRepo, accountID, now)
+		ids, err := lister.ListUpstreamRateGuardAccountIDsByGroupID(ctx, groupID, afterID, upstreamRateGuardGroupFanout)
+		if err != nil || len(ids) == 0 {
+			return
+		}
+		for _, accountID := range ids {
+			if ctx.Err() != nil {
+				return
+			}
+			evaluateAndApplyAccountUpstreamRateGuard(ctx, accountRepo, groupRepo, accountID, now)
+		}
+		nextAfterID := ids[len(ids)-1]
+		if len(ids) < upstreamRateGuardGroupFanout || nextAfterID <= afterID {
+			return
+		}
+		afterID = nextAfterID
 	}
 }
 

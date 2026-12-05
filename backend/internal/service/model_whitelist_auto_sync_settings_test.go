@@ -101,3 +101,71 @@ func TestModelWhitelistAutoSyncConfigUsesGlobalDefaultInterval(t *testing.T) {
 	require.True(t, enabled)
 	require.Equal(t, 6*time.Hour, interval)
 }
+
+type stubAutoSyncEndToEndRepo struct {
+	AccountRepository
+	account       *Account
+	appliedNext   map[string]string
+	updatedExtras []map[string]any
+}
+
+func (r *stubAutoSyncEndToEndRepo) GetByID(_ context.Context, id int64) (*Account, error) {
+	if r.account == nil || r.account.ID != id {
+		return nil, ErrAccountNotFound
+	}
+	cp := *r.account
+	cp.Credentials = cloneMap(r.account.Credentials)
+	cp.Extra = cloneMap(r.account.Extra)
+	return &cp, nil
+}
+
+func (r *stubAutoSyncEndToEndRepo) UpdateAccountModelMappingCAS(_ context.Context, _ *Account, _, next map[string]string, _ map[string]any) (bool, error) {
+	r.appliedNext = next
+	return true, nil
+}
+
+func (r *stubAutoSyncEndToEndRepo) UpdateExtra(_ context.Context, _ int64, updates map[string]any) error {
+	r.updatedExtras = append(r.updatedExtras, updates)
+	return nil
+}
+
+type stubAutoSyncFetcher struct {
+	models []string
+}
+
+func (f *stubAutoSyncFetcher) FetchUpstreamSupportedModels(context.Context, *Account) ([]string, error) {
+	return f.models, nil
+}
+
+func TestModelWhitelistAutoSyncRunNowAppliesWithNonOneHourGlobalDefault(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	settingRepo := &stubModelWhitelistAutoSyncSettingRepo{
+		values: map[string]string{
+			SettingKeyModelWhitelistAutoSyncSettings: `{"enabled":true,"default_interval_hours":24}`,
+		},
+	}
+	settingSvc := &SettingService{settingRepo: settingRepo}
+	accRepo := &stubAutoSyncEndToEndRepo{
+		account: &Account{
+			ID:     55,
+			Type:   AccountTypeAPIKey,
+			Status: StatusActive,
+			Credentials: map[string]any{
+				"base_url": "https://upstream.example.test",
+			},
+			Extra: map[string]any{},
+		},
+	}
+	svc := NewModelWhitelistAutoSyncService(accRepo, &stubAutoSyncFetcher{models: []string{"gpt-5", "claude-sonnet-4-5"}})
+	svc.SetSettingService(settingSvc)
+	svc.now = func() time.Time { return now }
+
+	res, err := svc.RunNow(context.Background(), 55)
+	require.NoError(t, err)
+	require.True(t, res.Applied, "unconfigured account with 24h global default must apply without false concurrent_edit")
+	require.Empty(t, res.SkippedReason)
+	require.Equal(t, map[string]string{"claude-sonnet-4-5": "claude-sonnet-4-5", "gpt-5": "gpt-5"}, accRepo.appliedNext)
+	require.NotNil(t, res.State)
+	require.NotNil(t, res.State.NextRunAt)
+	require.Equal(t, now.Add(24*time.Hour), *res.State.NextRunAt)
+}

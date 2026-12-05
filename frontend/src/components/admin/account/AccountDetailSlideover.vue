@@ -97,7 +97,9 @@
                   <UBadge :color="modelAutoSyncInfo.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">
                     {{
                       modelAutoSyncInfo.enabled
-                        ? t('admin.accounts.modelAutoSync.statusEnabled', { hours: modelAutoSyncInfo.intervalHours })
+                        ? modelAutoSyncInfo.intervalHours !== null
+                          ? t('admin.accounts.modelAutoSync.statusEnabled', { hours: modelAutoSyncInfo.intervalHours })
+                          : t('admin.accounts.modelAutoSync.statusEnabledDefault')
                         : t('admin.accounts.modelAutoSync.statusDisabled')
                     }}
                   </UBadge>
@@ -232,7 +234,7 @@ const modelAutoSyncInfo = computed(() => {
   const state = props.account?.extra?.model_whitelist_auto_sync_state ?? null
   return {
     enabled: cfg ? cfg.enabled !== false : true,
-    intervalHours: typeof cfg?.interval_hours === 'number' && cfg.interval_hours > 0 ? cfg.interval_hours : 1,
+    intervalHours: typeof cfg?.interval_hours === 'number' && cfg.interval_hours > 0 ? cfg.interval_hours : null,
     state
   }
 })

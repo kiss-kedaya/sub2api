@@ -35,7 +35,7 @@
                 {{ t('admin.accounts.upstreamRateGuard.maxRateLabel') }}
               </label>
               <UInput
-                :model-value="config.max_rate_multiplier ?? ''"
+                v-model="maxRateInput"
                 type="number"
                 min="0"
                 max="1000"
@@ -43,7 +43,6 @@
                 placeholder="1.0"
                 data-testid="upstream-rate-guard-max-rate"
                 class="w-full"
-                @update:model-value="handleMaxRateChange"
               />
             </div>
           </div>
@@ -199,4 +198,10 @@ const handleMaxRateChange = (value: string | number) => {
   const parsed = Number(value)
   updateField('max_rate_multiplier', Number.isFinite(parsed) ? parsed : null)
 }
+
+const maxRateInput = computed<string>({
+  get: () =>
+    props.config.max_rate_multiplier == null ? '' : String(props.config.max_rate_multiplier),
+  set: (value: string) => handleMaxRateChange(value)
+})
 </script>
