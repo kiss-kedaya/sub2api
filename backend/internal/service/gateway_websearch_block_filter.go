@@ -19,8 +19,9 @@ const (
 // string values, so a raw substring check is a safe pre-filter regardless of
 // key/value spacing.
 var (
-	patternServerToolUse       = []byte(`"server_tool_use"`)
-	patternWebSearchToolResult = []byte(`"web_search_tool_result"`)
+	patternServerToolUse            = []byte(`"server_tool_use"`)
+	patternWebSearchToolResult      = []byte(`"web_search_tool_result"`)
+	patternWebSearchToolUseIDPrefix = []byte(webSearchToolUseIDPrefix)
 )
 
 // FilterWebSearchHistoryBlocks removes web-search content blocks from
@@ -44,11 +45,13 @@ var (
 // empty gets a placeholder text block (mirroring FilterThinkingBlocksForRetry).
 // Returns the original body unchanged when nothing needs stripping.
 func FilterWebSearchHistoryBlocks(body []byte, mappedModel string) []byte {
+	stripAll := ResolveThinkingProtocol(mappedModel) == ThinkingProtocolPassbackRequired
+	if !stripAll && !bytes.Contains(body, patternWebSearchToolUseIDPrefix) && !bytes.Contains(body, []byte(`\u`)) {
+		return body
+	}
 	if !bytes.Contains(body, patternServerToolUse) && !bytes.Contains(body, patternWebSearchToolResult) {
 		return body
 	}
-
-	stripAll := ResolveThinkingProtocol(mappedModel) == ThinkingProtocolPassbackRequired
 
 	jsonStr := *(*string)(unsafe.Pointer(&body))
 	msgsRes := gjson.Get(jsonStr, "messages")

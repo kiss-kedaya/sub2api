@@ -17,6 +17,13 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func applyOllamaCloudRawChatCompletionsSSELine(account *Account, line string) string {
+	if !isOllamaCloudRawChatCompletionsAccount(account) || line == "" {
+		return line
+	}
+	return normalizeOllamaCloudChatCompletionsSSELine(line)
+}
+
 func ollamaCloudRawChatCompletionsTestAccount() *Account {
 	return &Account{
 		ID:       143,

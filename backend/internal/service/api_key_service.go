@@ -1408,8 +1408,8 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	}
 	cacheKey := s.authCacheKey(key)
 
-	if entry, ok := s.getAuthCacheEntryForPlaintext(ctx, key, cacheKey); ok {
-		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
+	if entry, resolvedKey, ok := s.getAuthCacheEntryL1ForPlaintext(key, cacheKey); ok {
+		if apiKey, used, err := s.applyAuthCacheEntry(key, entry, resolvedKey); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)
 			}
@@ -1422,9 +1422,15 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 			return nil, err
 		}
 		resultCh := s.authGroup.DoChan(cacheKey, func() (any, error) {
+			if entry, _, ok := s.getAuthCacheEntryL1ForPlaintext(key, cacheKey); ok {
+				return entry, nil
+			}
 			// No caller owns the shared lookup; bound its lifetime independently.
 			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), apiKeyAuthSharedLookupTimeout)
 			defer cancel()
+			if entry, _, ok := s.getAuthCacheEntryL2ForPlaintext(lookupCtx, key, cacheKey); ok {
+				return entry, nil
+			}
 			return s.loadAuthCacheEntry(lookupCtx, key, cacheKey)
 		})
 		var entry *APIKeyAuthCacheEntry
@@ -1437,18 +1443,34 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 			}
 			entry, _ = result.Val.(*APIKeyAuthCacheEntry)
 		}
-		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
+		var resolvedKey string
+		if entry != nil && entry.Snapshot != nil && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
+			resolvedKey = cacheKey
+		}
+		if apiKey, used, err := s.applyAuthCacheEntry(key, entry, resolvedKey); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)
 			}
 			return apiKey, nil
 		}
 	} else {
+		if entry, resolvedKey, ok := s.getAuthCacheEntryL2ForPlaintext(ctx, key, cacheKey); ok {
+			if apiKey, used, err := s.applyAuthCacheEntry(key, entry, resolvedKey); used {
+				if err != nil {
+					return nil, fmt.Errorf("get api key: %w", err)
+				}
+				return apiKey, nil
+			}
+		}
 		entry, err := s.loadAuthCacheEntry(ctx, key, cacheKey)
 		if err != nil {
 			return nil, err
 		}
-		if apiKey, used, err := s.applyAuthCacheEntry(key, entry); used {
+		var resolvedKey string
+		if entry != nil && entry.Snapshot != nil && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
+			resolvedKey = cacheKey
+		}
+		if apiKey, used, err := s.applyAuthCacheEntry(key, entry, resolvedKey); used {
 			if err != nil {
 				return nil, fmt.Errorf("get api key: %w", err)
 			}
@@ -1463,7 +1485,11 @@ func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, erro
 	// 认证路径本来就有明文：回填给下游（日志/前缀/缓存失效），并保证哈希可用。
 	// 回退命中的历史行库里 key_hash 为空，这里按明文补算。
 	apiKey.Key = key
-	apiKey.EnsureKeyHash()
+	if apiKey.TeamID == nil || *apiKey.TeamID <= 0 {
+		apiKey.KeyHash = cacheKey
+	} else {
+		apiKey.EnsureKeyHash()
+	}
 	s.compileAPIKeyIPRules(apiKey)
 	return apiKey, nil
 }
@@ -1850,33 +1876,32 @@ func (s *APIKeyService) ValidateKey(ctx context.Context, key string) (*APIKey, *
 // TouchLastUsed 通过防抖更新 api_keys.last_used_at，减少高频写放大。
 // 该操作为尽力而为，不应阻塞主请求链路。
 func (s *APIKeyService) TouchLastUsed(ctx context.Context, keyID int64) error {
-	if keyID <= 0 {
+	if s == nil || keyID <= 0 {
 		return nil
 	}
-	if s != nil && s.lastUsedScheduler != nil {
-		// last_used_at is metadata only. Keep the existing per-key debounce, but
-		// enqueue the timestamp instead of making a successful authenticated
-		// request wait for PostgreSQL. DeferredService coalesces keys and flushes
-		// them with one bounded batch UPDATE.
-		_, err, _ := s.lastUsedTouchSF.Do(strconv.FormatInt(keyID, 10), func() (any, error) {
-			now := time.Now()
-			if v, ok := s.lastUsedTouchL1.Load(keyID); ok {
-				if nextAllowedAt, ok := v.(time.Time); ok && now.Before(nextAllowedAt) {
-					return nil, nil
-				}
-			}
-			s.lastUsedTouchL1.Store(keyID, now.Add(apiKeyLastUsedMinTouch))
-			s.lastUsedScheduler(keyID)
-			return nil, nil
-		})
-		return err
-	}
-
 	now := time.Now()
 	if v, ok := s.lastUsedTouchL1.Load(keyID); ok {
 		if nextAllowedAt, ok := v.(time.Time); ok && now.Before(nextAllowedAt) {
 			return nil
 		}
+	}
+	if s.lastUsedScheduler != nil {
+		// last_used_at is metadata only. Keep the existing per-key debounce, but
+		// enqueue the timestamp instead of making a successful authenticated
+		// request wait for PostgreSQL. DeferredService coalesces keys and flushes
+		// them with one bounded batch UPDATE.
+		_, err, _ := s.lastUsedTouchSF.Do(strconv.FormatInt(keyID, 10), func() (any, error) {
+			latest := time.Now()
+			if v, ok := s.lastUsedTouchL1.Load(keyID); ok {
+				if nextAllowedAt, ok := v.(time.Time); ok && latest.Before(nextAllowedAt) {
+					return nil, nil
+				}
+			}
+			s.lastUsedTouchL1.Store(keyID, latest.Add(apiKeyLastUsedMinTouch))
+			s.lastUsedScheduler(keyID)
+			return nil, nil
+		})
+		return err
 	}
 
 	_, err, _ := s.lastUsedTouchSF.Do(strconv.FormatInt(keyID, 10), func() (any, error) {

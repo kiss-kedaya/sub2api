@@ -543,7 +543,7 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 			store.BindResponseAccount(ctx, derefGroupID(groupID), responseID, accountID, s.openAIWSResponseStickyTTL()),
 		)
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account:     account,
+			Account:     s.isolateSelectedAccount(account),
 			Acquired:    true,
 			ReleaseFunc: result.ReleaseFunc,
 		}), nil
@@ -552,7 +552,7 @@ func (s *OpenAIGatewayService) selectAccountByPreviousResponseIDForCapability(
 	cfg := s.schedulingConfig()
 	if s.concurrencyService != nil {
 		return attachSelectionProfitGate(ctx, &AccountSelectionResult{
-			Account: account,
+			Account: s.isolateSelectedAccount(account),
 			WaitPlan: &AccountWaitPlan{
 				AccountID:      accountID,
 				MaxConcurrency: account.Concurrency,

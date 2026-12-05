@@ -282,8 +282,8 @@ func TestOpenAIFirstOutputDynamicScannerLimitsOnlyWhileGuardIsActive(t *testing.
 }
 
 func TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool(t *testing.T) {
-	stage := newOpenAIFirstOutputStage(70 * 1024)
-	payload := bytes.Repeat([]byte("x"), 68*1024)
+	stage := newOpenAIFirstOutputStage(openAIFirstOutputStageMemoryLimit + 6*1024)
+	payload := bytes.Repeat([]byte("x"), openAIFirstOutputStageMemoryLimit+4*1024)
 	n, err := stage.Write(payload)
 	require.NoError(t, err)
 	require.Equal(t, len(payload), n)
@@ -316,8 +316,8 @@ func TestOpenAIFirstOutputStageOverflowIsAtomicAndCleanupRemovesSpool(t *testing
 }
 
 func TestOpenAIFirstOutputStageCommitCopiesSpoolAndRemovesTemp(t *testing.T) {
-	stage := newOpenAIFirstOutputStage(80 * 1024)
-	payload := bytes.Repeat([]byte("z"), 68*1024)
+	stage := newOpenAIFirstOutputStage(openAIFirstOutputStageMemoryLimit + 16*1024)
+	payload := bytes.Repeat([]byte("z"), openAIFirstOutputStageMemoryLimit+4*1024)
 	_, err := stage.Write(payload)
 	require.NoError(t, err)
 	path := stage.tempPath
@@ -387,7 +387,7 @@ func TestOpenAIFirstOutputStageSpoolDirectoryFailureCooldown(t *testing.T) {
 			createCalls++
 			return nil, os.ErrPermission
 		}
-		_, err := stage.Write(bytes.Repeat([]byte("x"), 68*1024))
+		_, err := stage.Write(bytes.Repeat([]byte("x"), openAIFirstOutputStageMemoryLimit+4*1024))
 		require.NoError(t, err)
 		require.NoError(t, stage.CommitTo(io.Discard))
 	}
@@ -413,7 +413,7 @@ func TestOpenAIFirstOutputStageSpoolExpiredWindowHasOneProbe(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := probeStage.Write(bytes.Repeat([]byte("x"), 68*1024))
+		_, err := probeStage.Write(bytes.Repeat([]byte("x"), openAIFirstOutputStageMemoryLimit+4*1024))
 		if err == nil {
 			err = probeStage.CommitTo(io.Discard)
 		}
@@ -432,7 +432,7 @@ func TestOpenAIFirstOutputStageSpoolExpiredWindowHasOneProbe(t *testing.T) {
 			createCalls.Add(1)
 			return nil, os.ErrPermission
 		}
-		_, err := stage.Write(bytes.Repeat([]byte("x"), 68*1024))
+		_, err := stage.Write(bytes.Repeat([]byte("x"), openAIFirstOutputStageMemoryLimit+4*1024))
 		require.NoError(t, err)
 		require.NoError(t, stage.CommitTo(io.Discard))
 	}
@@ -466,7 +466,7 @@ func TestOpenAIFirstOutputStageSpoolReprobesAndLogsEachUnavailableWindow(t *test
 			}
 			return os.CreateTemp(t.TempDir(), "recovered-spool-*")
 		}
-		_, err := stage.Write(bytes.Repeat([]byte("x"), 68*1024))
+		_, err := stage.Write(bytes.Repeat([]byte("x"), openAIFirstOutputStageMemoryLimit+4*1024))
 		require.NoError(t, err)
 		require.NoError(t, stage.CommitTo(io.Discard))
 	}
@@ -520,7 +520,7 @@ func TestOpenAIFirstOutputStageSpoolDirectoryFallback(t *testing.T) {
 				return os.Remove(path)
 			}
 
-			payload := bytes.Repeat([]byte("f"), 68*1024)
+			payload := bytes.Repeat([]byte("f"), openAIFirstOutputStageMemoryLimit+4*1024)
 			n, err := stage.Write(payload)
 			require.Equal(t, 1, createCalls)
 			if failFallback {
@@ -567,7 +567,7 @@ func TestOpenAIFirstOutputStageUnlinkFailurePermanentlyFallsBackToMemoryAndRetri
 		return os.Remove(path)
 	}
 
-	payload := bytes.Repeat([]byte("m"), 68*1024)
+	payload := bytes.Repeat([]byte("m"), openAIFirstOutputStageMemoryLimit+4*1024)
 	_, err := stage.Write(payload)
 	require.NoError(t, err)
 	require.True(t, stage.memoryOnly)

@@ -405,6 +405,10 @@ func (s *SchedulerSnapshotService) ListSchedulableAccountsSnapshot(ctx context.C
 	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, false)
 }
 
+func (s *SchedulerSnapshotService) listSchedulableAccountsSnapshotReadOnly(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, true)
+}
+
 // listSchedulableAccountsForRequest selects the strict snapshot path for a
 // normal request while preserving the legacy fallback for explicit callers
 // that did not opt into snapshot-only mode.
@@ -573,8 +577,9 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		// bumps the generation immediately; other instances are covered by the
 		// short TTL when the cache has no version introspection method.
 		if entry, ok := s.decodeCache.Load(bucket); ok {
-			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && time.Now().Before(e.exp) {
-				if version, fresh := s.cachedSnapshotVersion(bucket, time.Now()); fresh {
+			now := time.Now()
+			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && now.Before(e.exp) {
+				if version, fresh := s.cachedSnapshotVersion(bucket, now); fresh {
 					if e.version == version {
 						if err := ctx.Err(); err != nil {
 							return nil, useMixed, err
@@ -582,7 +587,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 						return materialize(e.accounts), useMixed, nil
 					}
 				} else if version, ok := s.readSnapshotVersion(ctx, bucket); ok {
-					s.storeSnapshotVersion(bucket, version, time.Now())
+					s.storeSnapshotVersion(bucket, version, now)
 					if e.version == version {
 						if err := ctx.Err(); err != nil {
 							return nil, useMixed, err
@@ -1036,6 +1041,17 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 // GetByID queries.  Callers that explicitly need durable recovery should use
 // GetAccount, whose historical fallback behavior is retained.
 func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accountID int64) (*Account, error) {
+	return s.getAccountSnapshot(ctx, accountID, false)
+}
+
+// getAccountSnapshotReadOnly returns a shallow value copy of the immutable
+// cached account snapshot with its pre-warmed modelMappingCache intact and
+// zero JSON map cloning. Callers MUST NOT mutate Credentials or Extra maps.
+func (s *SchedulerSnapshotService) getAccountSnapshotReadOnly(ctx context.Context, accountID int64) (*Account, error) {
+	return s.getAccountSnapshot(ctx, accountID, true)
+}
+
+func (s *SchedulerSnapshotService) getAccountSnapshot(ctx context.Context, accountID int64, readOnly bool) (*Account, error) {
 	if accountID <= 0 {
 		return nil, nil
 	}
@@ -1048,13 +1064,23 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 	if s == nil || s.cache == nil {
 		return nil, ErrSchedulerCacheNotReady
 	}
+	materialize := func(account *Account) *Account {
+		if account == nil {
+			return nil
+		}
+		if readOnly {
+			cp := *account
+			return &cp
+		}
+		cloned := cloneSnapshotAccount(account)
+		return &cloned
+	}
 	ttl := time.Duration(s.accountSnapshotCacheTTL.Load())
 	if ttl > 0 {
 		now := time.Now()
 		if raw, ok := s.accountSnapshotCache.Load(accountID); ok {
 			if entry, ok := raw.(*schedulerAccountSnapshotCacheEntry); ok && now.Before(entry.exp) {
-				cloned := cloneSnapshotAccount(&entry.account)
-				return &cloned, nil
+				return materialize(&entry.account), nil
 			}
 		}
 		key := strconv.FormatInt(accountID, 10)
@@ -1077,6 +1103,7 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 				return nil, ErrSchedulerCacheNotReady
 			}
 			stored := cloneSnapshotAccount(account)
+			_ = stored.GetModelMapping()
 			s.accountSnapshotCacheMu.Lock()
 			if s.accountSnapshotCacheGen.Load() == genBefore && time.Duration(s.accountSnapshotCacheTTL.Load()) > 0 {
 				s.accountSnapshotCache.Store(accountID, &schedulerAccountSnapshotCacheEntry{
@@ -1096,8 +1123,7 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 			if account == nil {
 				return nil, ErrSchedulerCacheNotReady
 			}
-			cloned := cloneSnapshotAccount(account)
-			return &cloned, nil
+			return materialize(account), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -1108,6 +1134,13 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 	}
 	if account == nil {
 		return nil, ErrSchedulerCacheNotReady
+	}
+	if readOnly {
+		// Uncached snapshot adapters may still reuse backing pointers across
+		// calls, so only cached immutable entries skip deep cloning; uncached
+		// single-account reads fall back to cloneSnapshotAccount.
+		cloned := cloneSnapshotAccount(account)
+		return &cloned, nil
 	}
 	// Scheduler cache adapters are allowed to reuse decoded objects internally.
 	// Never expose that pointer to request code: rate-limit/credential refresh
@@ -1122,6 +1155,15 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 func (s *SchedulerSnapshotService) getAccountForRequest(ctx context.Context, accountID int64) (*Account, error) {
 	if schedulerSnapshotOnlyFromContext(ctx) {
 		return s.GetAccountSnapshot(ctx, accountID)
+	}
+	return s.GetAccount(ctx, accountID)
+}
+
+// getAccountForRequestReadOnly mirrors getAccountForRequest for read-only
+// candidate/sticky/shadow-parent checks without deep-cloning JSON maps.
+func (s *SchedulerSnapshotService) getAccountForRequestReadOnly(ctx context.Context, accountID int64) (*Account, error) {
+	if schedulerSnapshotOnlyFromContext(ctx) {
+		return s.getAccountSnapshotReadOnly(ctx, accountID)
 	}
 	return s.GetAccount(ctx, accountID)
 }
@@ -2838,6 +2880,17 @@ func cloneSnapshotAccount(account *Account) Account {
 	clone.headerOverrideCacheRawLen = 0
 	clone.headerOverrideCacheRawSig = 0
 	return clone
+}
+
+// isolateSelectedSnapshotAccount returns a deep-cloned Account so downstream
+// request/rate-limit/token-refresh mutations to Credentials or Extra never
+// alias immutable entries cached in accountSnapshotCache.
+func isolateSelectedSnapshotAccount(account *Account) *Account {
+	if account == nil {
+		return nil
+	}
+	cloned := cloneSnapshotAccount(account)
+	return &cloned
 }
 
 func cloneSnapshotJSONMap(input map[string]any) map[string]any {

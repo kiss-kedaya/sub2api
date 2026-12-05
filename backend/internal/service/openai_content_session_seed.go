@@ -9,6 +9,7 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/cespare/xxhash/v2"
 	"github.com/tidwall/gjson"
@@ -526,10 +527,24 @@ func (h *sessionSeedStreamHasher) writeCompatField(label, raw string, scratch *c
 	if raw == "" {
 		return
 	}
-	out := appendCompatSeedJSON(scratch.outBuf[:0], raw, scratch)
-	scratch.outBuf = out
-	h.writePayloadBytes(out)
-	scratch.outBuf = scratch.outBuf[:0]
+	if len(raw) >= compatSeedMemoMinItem && len(raw) <= compatSeedMemoMaxItem {
+		rawBytes := unsafe.Slice(unsafe.StringData(raw), len(raw))
+		if out, ok := compatSeedMemo.get(rawBytes); ok {
+			h.writePayloadString(out)
+			return
+		}
+		if isPlainCanonicalJSONString(raw) {
+			compatSeedMemo.putBytes(rawBytes, rawBytes)
+			h.writePayloadString(raw)
+			return
+		}
+		out := appendCompatSeedJSON(scratch.outBuf[:0], raw, scratch)
+		scratch.outBuf = out
+		h.writePayloadBytes(out)
+		scratch.outBuf = scratch.outBuf[:0]
+		return
+	}
+	streamCompatSeedJSONToSessionHasher(raw, scratch, h)
 }
 
 func (h *sessionSeedStreamHasher) finish() (currentHash string, legacyHash string) {

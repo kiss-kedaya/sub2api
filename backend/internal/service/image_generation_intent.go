@@ -110,7 +110,23 @@ func IsExplicitImageGenerationIntent(c *gin.Context, endpoint string, requestedM
 	if IsImageGenerationEndpoint(endpoint) || isOpenAIImageGenerationModel(requestedModel) {
 		return true
 	}
-	if len(body) == 0 || !RequestBodyTop(c, body).Valid() {
+	if len(body) == 0 {
+		return false
+	}
+	top := RequestBodyTop(c, body)
+	if !top.Valid() {
+		return false
+	}
+	if top.idx != nil {
+		if isOpenAIImageGenerationModel(strings.TrimSpace(top.Get("model").String())) {
+			return true
+		}
+		if tools := top.Get("tools"); tools.Exists() && openAIJSONToolsContainNativeImageGeneration(tools) {
+			return true
+		}
+		if tc := top.Get("tool_choice"); tc.Exists() && openAIJSONToolChoiceSelectsExplicitImageGeneration(tc) {
+			return true
+		}
 		return false
 	}
 	var modelSeen, toolsSeen, toolChoiceSeen bool
@@ -231,7 +247,7 @@ func normalizeImageGenerationEndpoint(endpoint string) string {
 }
 
 func openAIJSONToolsContainImageGeneration(tools gjson.Result) bool {
-	if !tools.IsArray() {
+	if !tools.IsArray() || !jsonMayContainText(tools.Raw, "image_gen") {
 		return false
 	}
 	found := false
@@ -250,7 +266,7 @@ func openAIJSONToolsContainImageGeneration(tools gjson.Result) bool {
 }
 
 func openAIJSONToolsContainNativeImageGeneration(tools gjson.Result) bool {
-	if !tools.IsArray() {
+	if !tools.IsArray() || !jsonMayContainText(tools.Raw, "image_generation") {
 		return false
 	}
 	found := false
@@ -281,7 +297,7 @@ func isImageGenNamespaceTool(tool gjson.Result) bool {
 // the "Responses Lite" format where tools are embedded inside input items
 // rather than top-level tools.
 func openAIJSONInputContainsImageGenTool(input gjson.Result) bool {
-	if !input.IsArray() {
+	if !input.IsArray() || !jsonMayContainText(input.Raw, "additional_tools") {
 		return false
 	}
 	found := false
@@ -320,7 +336,7 @@ func openAIRequestBodyImageGenerationToolNeedsNormalization(c *gin.Context, body
 		return false
 	}
 	tools := top.Get("tools")
-	if !tools.IsArray() {
+	if !tools.IsArray() || !jsonMayContainText(tools.Raw, "image_generation") {
 		return false
 	}
 	needsNormalization := false

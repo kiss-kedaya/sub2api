@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -307,6 +308,392 @@ func compatSeedJSONSlice(dst []byte, raw string, scratch *canonScratch) (slice [
 	return next, next
 }
 
+// canonStreamWriter streams canonical JSON into a concrete sink through the
+// pooled 4 KiB scratch.streamBuf without heap-escaping a local buffer or
+// allocating a callback closure.
+type canonStreamWriter struct {
+	buf        []byte
+	n          int
+	writer     io.Writer
+	seedHasher *sessionSeedStreamHasher
+}
+
+func (w *canonStreamWriter) emit(p []byte) {
+	if w.seedHasher != nil {
+		w.seedHasher.writePayloadBytes(p)
+		return
+	}
+	if w.writer != nil {
+		_, _ = w.writer.Write(p)
+	}
+}
+
+func (w *canonStreamWriter) flush() {
+	if w.n == 0 {
+		return
+	}
+	w.emit(w.buf[:w.n])
+	w.n = 0
+}
+
+func (w *canonStreamWriter) writeByte(b byte) {
+	if w.n >= len(w.buf) {
+		w.flush()
+	}
+	w.buf[w.n] = b
+	w.n++
+}
+
+// writeSmallBytes copies small stack-allocated slices (e.g. escape sequences,
+// formatted numbers) into w.buf so they never flow into an io.Writer interface
+// call and escape to the heap.
+func (w *canonStreamWriter) writeSmallBytes(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if w.n+len(p) > len(w.buf) {
+		w.flush()
+	}
+	w.n += copy(w.buf[w.n:], p)
+}
+
+func (w *canonStreamWriter) writeBytes(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if w.n == 0 && len(p) >= len(w.buf) {
+		w.emit(p)
+		return
+	}
+	if w.n+len(p) > len(w.buf) {
+		w.flush()
+		if len(p) >= len(w.buf) {
+			w.emit(p)
+			return
+		}
+	}
+	w.n += copy(w.buf[w.n:], p)
+}
+
+func (w *canonStreamWriter) writeString(s string) {
+	if len(s) == 0 {
+		return
+	}
+	w.writeBytes(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
+func (w *canonStreamWriter) writeJSONEscapedString(src string) {
+	w.writeByte('"')
+	start := 0
+	for i := 0; i < len(src); {
+		if b := src[i]; b < utf8.RuneSelf {
+			if canonSafeSet[b] {
+				i++
+				continue
+			}
+			w.writeString(src[start:i])
+			switch b {
+			case '\\', '"':
+				w.writeByte('\\')
+				w.writeByte(b)
+			case '\b':
+				w.writeString(`\b`)
+			case '\f':
+				w.writeString(`\f`)
+			case '\n':
+				w.writeString(`\n`)
+			case '\r':
+				w.writeString(`\r`)
+			case '\t':
+				w.writeString(`\t`)
+			default:
+				var esc [6]byte
+				esc[0] = '\\'
+				esc[1] = 'u'
+				esc[2] = '0'
+				esc[3] = '0'
+				esc[4] = canonHexDigits[b>>4]
+				esc[5] = canonHexDigits[b&0xF]
+				w.writeSmallBytes(esc[:])
+			}
+			i++
+			start = i
+			continue
+		}
+		c, size := utf8.DecodeRuneInString(src[i:])
+		if c == utf8.RuneError && size == 1 {
+			w.writeString(src[start:i])
+			w.writeString(`\ufffd`)
+			i += size
+			start = i
+			continue
+		}
+		if c == '\u2028' || c == '\u2029' {
+			w.writeString(src[start:i])
+			var esc [6]byte
+			esc[0] = '\\'
+			esc[1] = 'u'
+			esc[2] = '2'
+			esc[3] = '0'
+			esc[4] = '2'
+			esc[5] = canonHexDigits[c&0xF]
+			w.writeSmallBytes(esc[:])
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	w.writeString(src[start:])
+	w.writeByte('"')
+}
+
+// streamCompatSeedJSONToSessionHasher emits the exact same canonical JSON bytes
+// as appendCompatSeedJSON(nil, raw, scratch) directly into h using scratch's
+// pooled stream buffer with zero closure or buffer allocations.
+func streamCompatSeedJSONToSessionHasher(raw string, scratch *canonScratch, h *sessionSeedStreamHasher) {
+	if raw == "" || h == nil {
+		return
+	}
+	rawBytes := unsafe.Slice(unsafe.StringData(raw), len(raw))
+	if len(raw) >= compatSeedMemoMinItem && len(raw) <= compatSeedMemoMaxItem {
+		if out, ok := compatSeedMemo.get(rawBytes); ok {
+			h.writePayloadString(out)
+			return
+		}
+	}
+	if isPlainCanonicalJSONString(raw) {
+		h.writePayloadString(raw)
+		return
+	}
+	valid, streamSafe := validJSONStreamSafe(rawBytes)
+	if !valid {
+		h.writePayloadString(raw)
+		return
+	}
+	if !streamSafe {
+		out, _ := appendNormalizedCompatSeedJSON(scratch.outBuf[:0], raw, scratch)
+		scratch.outBuf = out
+		h.writePayloadBytes(out)
+		scratch.outBuf = scratch.outBuf[:0]
+		return
+	}
+	cw := canonStreamWriter{
+		buf:        scratch.streamBuf[:],
+		seedHasher: h,
+	}
+	streamCanonicalJSONValue(&cw, raw, 0, scratch)
+	cw.flush()
+}
+
+// streamCompatSeedJSONToWriter emits the exact same canonical JSON bytes as
+// appendCompatSeedJSON(nil, raw, scratch) directly into dst using scratch's
+// pooled stream buffer without mutating compatSeedMemo on misses.
+func streamCompatSeedJSONToWriter(raw string, scratch *canonScratch, dst io.Writer) {
+	if raw == "" || dst == nil {
+		return
+	}
+	rawBytes := unsafe.Slice(unsafe.StringData(raw), len(raw))
+	if len(raw) >= compatSeedMemoMinItem && len(raw) <= compatSeedMemoMaxItem {
+		if out, ok := compatSeedMemo.get(rawBytes); ok {
+			_, _ = dst.Write(unsafe.Slice(unsafe.StringData(out), len(out)))
+			return
+		}
+	}
+	if isPlainCanonicalJSONString(raw) {
+		_, _ = dst.Write(rawBytes)
+		return
+	}
+	valid, streamSafe := validJSONStreamSafe(rawBytes)
+	if !valid {
+		_, _ = dst.Write(rawBytes)
+		return
+	}
+	if !streamSafe {
+		out, _ := appendNormalizedCompatSeedJSON(scratch.outBuf[:0], raw, scratch)
+		scratch.outBuf = out
+		_, _ = dst.Write(out)
+		scratch.outBuf = scratch.outBuf[:0]
+		return
+	}
+	cw := canonStreamWriter{
+		buf:    scratch.streamBuf[:],
+		writer: dst,
+	}
+	streamCanonicalJSONValue(&cw, raw, 0, scratch)
+	cw.flush()
+}
+
+func streamCanonicalJSONValue(w *canonStreamWriter, src string, i int, s *canonScratch) int {
+	i = jsonSkipSpace(src, i)
+	if i >= len(src) {
+		return i
+	}
+	switch src[i] {
+	case 'n':
+		w.writeString("null")
+		return i + 4
+	case 't':
+		w.writeString("true")
+		return i + 4
+	case 'f':
+		w.writeString("false")
+		return i + 5
+	case '"':
+		end, _, _ := jsonSkipString(src, i)
+		inner := src[i+1 : end-1]
+		if isCanonicalJSONStringInner(inner) {
+			w.writeString(src[i:end])
+			return end
+		}
+		s.strBuf = appendUnquotedJSONString(s.strBuf[:0], inner)
+		w.writeJSONEscapedString(jsonView(s.strBuf))
+		return end
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		end := i
+		hasDot := false
+		for end < len(src) {
+			c := src[end]
+			if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+				break
+			}
+			if c == '.' {
+				hasDot = true
+			}
+			end++
+		}
+		num := src[i:end]
+		if !hasDot && len(num) <= 15 && num != "-0" {
+			w.writeString(num)
+			return end
+		}
+		f, _ := strconv.ParseFloat(num, 64)
+		abs := math.Abs(f)
+		fmtByte := byte('f')
+		if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+			fmtByte = 'e'
+		}
+		var numBuf [64]byte
+		formatted := strconv.AppendFloat(numBuf[:0], f, fmtByte, -1, 64)
+		if fmtByte == 'e' {
+			n := len(formatted)
+			if n >= 4 && formatted[n-4] == 'e' && formatted[n-3] == '-' && formatted[n-2] == '0' {
+				formatted[n-2] = formatted[n-1]
+				formatted = formatted[:n-1]
+			}
+		}
+		w.writeSmallBytes(formatted)
+		return end
+	case '[':
+		w.writeByte('[')
+		i++
+		first := true
+		for {
+			i = jsonSkipSpace(src, i)
+			if src[i] == ']' {
+				w.writeByte(']')
+				return i + 1
+			}
+			if src[i] == ',' {
+				i++
+				continue
+			}
+			if !first {
+				w.writeByte(',')
+			}
+			first = false
+			i = streamCanonicalJSONValue(w, src, i, s)
+		}
+	case '{':
+		mBase := len(s.members)
+		kBase := len(s.keyBuf)
+		i++
+		var order int32
+		for {
+			i = jsonSkipSpace(src, i)
+			if src[i] == '}' {
+				i++
+				break
+			}
+			if src[i] == ',' {
+				i++
+				continue
+			}
+			kEnd, kEsc, _ := jsonSkipString(src, i)
+			kInner := src[i+1 : kEnd-1]
+			var m canonMember
+			if !kEsc && canonIsASCIIBytes(kInner) {
+				m.key = kInner
+			} else {
+				m.keyStart = len(s.keyBuf)
+				s.keyBuf = appendUnquotedJSONString(s.keyBuf, kInner)
+				m.keyEnd = len(s.keyBuf)
+				m.keyInBuf = true
+			}
+			i = jsonSkipSpace(src, kEnd)
+			i = jsonSkipSpace(src, i+1) // skip ':'
+			m.valStart = i
+			m.order = order
+			order++
+			s.members = append(s.members, m)
+			i, _ = jsonSkipValue(src, i)
+		}
+
+		members := s.members[mBase:]
+		switch len(members) {
+		case 0:
+			w.writeString("{}")
+		case 1:
+			w.writeByte('{')
+			w.writeJSONEscapedString(canonMemberKey(members[0], s.keyBuf))
+			w.writeByte(':')
+			_ = streamCanonicalJSONValue(w, src, members[0].valStart, s)
+			w.writeByte('}')
+		default:
+			sorted := true
+			prevKey := canonMemberKey(members[0], s.keyBuf)
+			for j := 1; j < len(members); j++ {
+				curKey := canonMemberKey(members[j], s.keyBuf)
+				if prevKey >= curKey {
+					sorted = false
+					break
+				}
+				prevKey = curKey
+			}
+			if !sorted {
+				keyBuf := s.keyBuf
+				slices.SortFunc(members, func(a, b canonMember) int {
+					if c := cmp.Compare(canonMemberKey(a, keyBuf), canonMemberKey(b, keyBuf)); c != 0 {
+						return c
+					}
+					return cmp.Compare(a.order, b.order)
+				})
+			}
+			w.writeByte('{')
+			emitted := false
+			for j := 0; j < len(members); j++ {
+				curKey := canonMemberKey(members[j], s.keyBuf)
+				if j+1 < len(members) && curKey == canonMemberKey(members[j+1], s.keyBuf) {
+					continue
+				}
+				if emitted {
+					w.writeByte(',')
+				}
+				emitted = true
+				w.writeJSONEscapedString(curKey)
+				w.writeByte(':')
+				_ = streamCanonicalJSONValue(w, src, members[j].valStart, s)
+			}
+			w.writeByte('}')
+		}
+		s.members = s.members[:mBase]
+		s.keyBuf = s.keyBuf[:kBase]
+		return i
+	default:
+		return i
+	}
+}
+
 type canonMember struct {
 	key      string
 	keyStart int
@@ -317,10 +704,11 @@ type canonMember struct {
 }
 
 type canonScratch struct {
-	members []canonMember
-	keyBuf  []byte
-	strBuf  []byte
-	outBuf  []byte
+	members   []canonMember
+	keyBuf    []byte
+	strBuf    []byte
+	outBuf    []byte
+	streamBuf [4096]byte
 }
 
 const (

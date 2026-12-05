@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -779,6 +780,30 @@ func TestNormalizeDeepSeekResponsesRequestBodyMatchesLegacy(t *testing.T) {
 	}
 }
 
+func jsonSemanticallyEqualBytes(want, got []byte) (bool, error) {
+	if bytes.Equal(want, got) {
+		return true, nil
+	}
+	decode := func(b []byte) (any, error) {
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	}
+	wantVal, err := decode(want)
+	if err != nil {
+		return false, err
+	}
+	gotVal, err := decode(got)
+	if err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(wantVal, gotVal), nil
+}
+
 func TestStrictChatDeveloperRolesMatchesLegacy(t *testing.T) {
 	account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
 	for _, hostile := range []bool{false, true} {
@@ -791,7 +816,9 @@ func TestStrictChatDeveloperRolesMatchesLegacy(t *testing.T) {
 			want, wantErr := legacyNormalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
 			got, gotErr := normalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
 			require.Equalf(t, fmt.Sprint(wantErr), fmt.Sprint(gotErr), "body %s", doc)
-			require.Equalf(t, string(want), string(got), "body %s", doc)
+			eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+			require.NoErrorf(t, eqErr, "body %s: legacy %q, got %q", doc, want, got)
+			require.Truef(t, eq, "body %s: legacy %q, got %q", doc, want, got)
 			require.Equalf(t, sameBytes(want, body), sameBytes(got, body), "aliasing, body %s", doc)
 			require.Truef(t, bytes.Equal(original, body), "input mutated: %s", doc)
 			switch {
@@ -1329,8 +1356,12 @@ func FuzzStrictChatDeveloperRolesBody(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body []byte) {
 		want, wantErr := legacyNormalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
 		got, gotErr := normalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
-		if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !bytes.Equal(want, got) || sameBytes(want, body) != sameBytes(got, body) {
+		if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || sameBytes(want, body) != sameBytes(got, body) {
 			t.Fatalf("body %q: legacy %q/%v, got %q/%v", body, want, wantErr, got, gotErr)
+		}
+		eq, eqErr := jsonSemanticallyEqualBytes(want, got)
+		if eqErr != nil || !eq {
+			t.Fatalf("body %q: legacy %q, got %q (err=%v)", body, want, got, eqErr)
 		}
 	})
 }

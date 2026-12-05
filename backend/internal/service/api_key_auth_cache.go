@@ -113,12 +113,16 @@ type APIKeyAuthGroupSnapshot struct {
 	VideoPrice720P            *float64                      `json:"video_price_720p,omitempty"`
 	VideoPrice1080P           *float64                      `json:"video_price_1080p,omitempty"`
 	VideoModelPrices          map[string]map[string]float64 `json:"video_model_prices,omitempty"`
-	WebSearchPricePerCall     *float64                      `json:"web_search_price_per_call,omitempty"`
-	ToolRateIndependent       bool                          `json:"tool_rate_independent"`
-	ToolRateMultiplier        float64                       `json:"tool_rate_multiplier"`
-	SearchPricePer1k          *float64                      `json:"search_price_per_1k,omitempty"`
-	FetchPricePer1k           *float64                      `json:"fetch_price_per_1k,omitempty"`
-	OCRPricePer1kPages        *float64                      `json:"ocr_price_per_1k_pages,omitempty"`
+	// videoModelPricesNormalized marks snapshots whose VideoModelPrices have
+	// already been canonicalized in this process (either on snapshot build or
+	// once on L2 load) so L1 hits reuse the map without re-sorting/re-allocating.
+	videoModelPricesNormalized bool
+	WebSearchPricePerCall      *float64 `json:"web_search_price_per_call,omitempty"`
+	ToolRateIndependent        bool     `json:"tool_rate_independent"`
+	ToolRateMultiplier         float64  `json:"tool_rate_multiplier"`
+	SearchPricePer1k           *float64 `json:"search_price_per_1k,omitempty"`
+	FetchPricePer1k            *float64 `json:"fetch_price_per_1k,omitempty"`
+	OCRPricePer1kPages         *float64 `json:"ocr_price_per_1k_pages,omitempty"`
 	// ToolPricingConfigLoaded distinguishes snapshots written by binaries that
 	// include ToolRateIndependent / ToolRateMultiplier / FetchPricePer1k from
 	// older shared-Redis snapshots written during blue-green rollout.

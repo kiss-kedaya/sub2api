@@ -39,7 +39,7 @@ type deepSeekNativeReasoningSource struct {
 // placeholder, so a cache miss degrades to a neutral turn instead of a 400.
 func (s *OpenAIGatewayService) prepareDeepSeekNativeReasoningReplay(c *gin.Context, account *Account, body []byte) []byte {
 	body = s.restoreDeepSeekNativeReasoning(c, account, body)
-	return ensureDeepSeekNativeReasoningPlaceholders(account, body)
+	return ensureDeepSeekNativeReasoningPlaceholdersCtx(c, account, body)
 }
 
 func (s *OpenAIGatewayService) restoreDeepSeekNativeReasoning(c *gin.Context, account *Account, body []byte) []byte {
@@ -63,8 +63,9 @@ func (s *OpenAIGatewayService) restoreDeepSeekNativeReasoning(c *gin.Context, ac
 	}
 	// A WebSocket may reuse its gin context for many turns. Always derive the
 	// current identity again; a prior turn's cached scope is not authorization.
+	top := RequestBodyTop(c, body)
 	conversation, _ := resolveOpenAIWSExecutionScope(c, body, keyID)
-	source := deepSeekNativeReasoningSource{keyID: keyID, model: gjson.GetBytes(body, "model").String(), conversation: conversation, explicit: conversation != ""}
+	source := deepSeekNativeReasoningSource{keyID: keyID, model: top.Get("model").String(), conversation: conversation, explicit: conversation != ""}
 	if conversation == "" {
 		source.conversation = deriveOpenAIAnchoredContentSessionSeed(body)
 		// Internal hosted-tool recursion changes tool declarations. Keep its
@@ -86,45 +87,58 @@ func (s *OpenAIGatewayService) restoreDeepSeekNativeReasoning(c *gin.Context, ac
 	scopeString := deepSeekNativeReasoningDigest(fmt.Sprintf("%d\x00%s\x00%s", source.keyID, source.conversation, source.model))
 	c.Set(deepSeekNativeReasoningScopeKey, scopeString)
 	c.Set(deepSeekNativeReasoningSourceKey, source)
-	input := gjson.GetBytes(body, "input")
-	if !input.IsArray() {
+	input := top.Get("input")
+	if !input.IsArray() || !jsonMayContainText(input.Raw, "reasoning") {
 		return body
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	items := input.Array()
-	replacements := make(map[int][]byte)
-	addedBytes := 0
-	lookups := 0
-	for i, item := range items {
-		if item.Get("type").String() != "reasoning" || hasDeepSeekNativeReasoningText(item.Get("content")) {
-			continue
+	var (
+		ctx          context.Context
+		cancel       context.CancelFunc
+		replacements map[int][]byte
+		addedBytes   int
+		lookups      int
+		idx          int
+	)
+	input.ForEach(func(_, item gjson.Result) bool {
+		curIdx := idx
+		idx++
+		if !jsonMayContainText(item.Raw, "reasoning") || item.Get("type").String() != "reasoning" {
+			return true
+		}
+		content := item.Get("content")
+		if hasDeepSeekNativeReasoningText(content) {
+			return true
 		}
 		// A non-array vendor shape belongs to the client and is kept as-is.
-		content := item.Get("content")
 		if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
-			continue
+			return true
 		}
 		// Non-empty client content is authoritative, even if the provider
 		// rejects it. Never erase history to turn an upstream error into 200.
-		if content.IsArray() && len(content.Array()) > 0 {
-			continue
+		if gjsonArrayNonEmpty(content) {
+			return true
 		}
 		id := item.Get("id").String()
 		if id == "" {
-			continue
+			return true
 		}
 		lookups++
-		if lookups > deepSeekNativeReasoningMaxItems || ctx.Err() != nil {
-			break
+		if lookups > deepSeekNativeReasoningMaxItems {
+			return false
 		}
-		cached, err := s.cache.GetReasoningContent(ctx, deepSeekNativeReasoningCacheKey(source.keyID, item.Get("id").String()))
+		if ctx == nil {
+			ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		cached, err := s.cache.GetReasoningContent(ctx, deepSeekNativeReasoningCacheKey(source.keyID, id))
 		if err != nil || len(cached) > deepSeekNativeReasoningMaxBytes {
-			continue
+			return true
 		}
 		var entry deepSeekNativeReasoningEntry
 		if json.Unmarshal([]byte(cached), &entry) != nil || !hasDeepSeekNativeReasoningText(gjson.ParseBytes(entry.Content)) {
-			continue
+			return true
 		}
 		encryptedDigest := ""
 		if encrypted := item.Get("encrypted_content").String(); encrypted != "" {
@@ -133,19 +147,26 @@ func (s *OpenAIGatewayService) restoreDeepSeekNativeReasoning(c *gin.Context, ac
 		// Absence is part of the binding too: dropping the opaque value must
 		// not turn an encrypted item into an unbound item-id lookup.
 		if encryptedDigest != entry.EncryptedDigest {
-			continue
+			return true
 		}
 		if len(entry.Content) > deepSeekNativeReasoningMaxBytes-addedBytes {
-			break
+			return false
 		}
 		if updated, err := sjson.SetRawBytes([]byte(item.Raw), "content", entry.Content); err == nil {
 			added := max(len(entry.Content), len(updated)-len(item.Raw))
 			if added > deepSeekNativeReasoningMaxBytes-addedBytes {
-				break
+				return false
 			}
-			replacements[i] = updated
+			if replacements == nil {
+				replacements = make(map[int][]byte)
+			}
+			replacements[curIdx] = updated
 			addedBytes += added
 		}
+		return true
+	})
+	if cancel != nil {
+		cancel()
 	}
 	if len(replacements) == 0 {
 		return body
@@ -154,16 +175,19 @@ func (s *OpenAIGatewayService) restoreDeepSeekNativeReasoning(c *gin.Context, ac
 	var restored bytes.Buffer
 	restored.Grow(len(input.Raw) + addedBytes)
 	_ = restored.WriteByte('[')
-	for i, item := range items {
-		if i > 0 {
+	idx = 0
+	input.ForEach(func(_, item gjson.Result) bool {
+		if idx > 0 {
 			_ = restored.WriteByte(',')
 		}
-		raw := []byte(item.Raw)
-		if replacement, ok := replacements[i]; ok {
-			raw = replacement
+		if replacement, ok := replacements[idx]; ok {
+			_, _ = restored.Write(replacement)
+		} else {
+			_, _ = restored.WriteString(item.Raw)
 		}
-		_, _ = restored.Write(raw)
-	}
+		idx++
+		return true
+	})
 	_ = restored.WriteByte(']')
 	if next, err := sjson.SetRawBytes(body, "input", restored.Bytes()); err == nil {
 		return next

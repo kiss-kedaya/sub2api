@@ -199,7 +199,14 @@ func grokResponsesClientToolMapping(c *gin.Context) (apicompat.ResponsesClientTo
 
 func restoreGrokResponsesClientToolPayload(c *gin.Context, payload []byte) ([]byte, error) {
 	mapping, ok := grokResponsesClientToolMapping(c)
-	if !ok || !bytes.Contains(payload, []byte(`"function_call"`)) || !json.Valid(payload) {
+	if !ok {
+		return payload, nil
+	}
+	return restoreGrokResponsesClientToolPayloadWithMapping(mapping, payload)
+}
+
+func restoreGrokResponsesClientToolPayloadWithMapping(mapping apicompat.ResponsesClientToolMapping, payload []byte) ([]byte, error) {
+	if !bytes.Contains(payload, []byte(`"function_call"`)) || !json.Valid(payload) {
 		return payload, nil
 	}
 	restored, _, err := apicompat.RestoreResponsesClientToolPayload(payload, mapping)

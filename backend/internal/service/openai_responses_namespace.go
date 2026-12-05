@@ -430,7 +430,10 @@ func openAIResponsesNamespaceNames(c *gin.Context) map[string]apicompat.Response
 }
 
 func restoreOpenAIResponsesNamespacePayload(c *gin.Context, payload []byte) ([]byte, error) {
-	names := openAIResponsesNamespaceNames(c)
+	return restoreOpenAIResponsesNamespacePayloadWithNames(openAIResponsesNamespaceNames(c), payload)
+}
+
+func restoreOpenAIResponsesNamespacePayloadWithNames(names map[string]apicompat.ResponsesNamespaceName, payload []byte) ([]byte, error) {
 	if len(names) == 0 || !json.Valid(payload) {
 		return payload, nil
 	}

@@ -3,9 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"os"
 	"sort"
@@ -15,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/cespare/xxhash/v2"
 	"go.uber.org/zap"
 	"golang.org/x/sync/singleflight"
 )
@@ -819,15 +818,10 @@ func (s *ConcurrencyService) getCachedAccountLoadBatch(key string, now time.Time
 	s.accountLoadCacheMu.RLock()
 	cached, ok := s.accountLoadCache[key]
 	s.accountLoadCacheMu.RUnlock()
-	if !ok {
-		return nil, false
-	}
-	if !now.Before(cached.expiresAt) {
-		s.accountLoadCacheMu.Lock()
-		if current, exists := s.accountLoadCache[key]; exists && !now.Before(current.expiresAt) {
-			delete(s.accountLoadCache, key)
-		}
-		s.accountLoadCacheMu.Unlock()
+	if !ok || !now.Before(cached.expiresAt) {
+		// Do not upgrade to a write lock on expiry: under high concurrency all
+		// readers expiring at the same 200ms boundary would pile up on mu.Lock()
+		// just to delete the same key that singleflight is about to overwrite.
 		return nil, false
 	}
 	return cached.loadMap, true
@@ -861,27 +855,51 @@ func (s *ConcurrencyService) storeCachedAccountLoadBatch(key string, loadMap map
 
 func accountLoadBatchCacheKey(accounts []AccountWithConcurrency) string {
 	// Load results are keyed by account ID and max concurrency, not by the
-	// scheduler's candidate order.  Canonicalizing a copy lets sticky/fallback
-	// paths share the 200ms cache entry when they present the same set in a
-	// different order, without mutating the caller's scheduling slice.
-	canonical := make([]AccountWithConcurrency, len(accounts))
-	copy(canonical, accounts)
-	sort.Slice(canonical, func(i, j int) bool {
-		if canonical[i].ID != canonical[j].ID {
-			return canonical[i].ID < canonical[j].ID
+	// scheduler's candidate order. Fast-path already-sorted slices (the common
+	// case from deterministic snapshot ordering) to avoid copying and sorting
+	// on every scheduling call, and hash with xxhash64 + FNV-64a into a stack
+	// buffer instead of allocating a sha256.Hash + hex string.
+	ordered := accounts
+	sorted := true
+	for i := 1; i < len(accounts); i++ {
+		prev, cur := accounts[i-1], accounts[i]
+		if cur.ID < prev.ID || (cur.ID == prev.ID && cur.MaxConcurrency < prev.MaxConcurrency) {
+			sorted = false
+			break
 		}
-		return canonical[i].MaxConcurrency < canonical[j].MaxConcurrency
-	})
-
-	hash := sha256.New()
-	var buf [16]byte
-	for _, account := range canonical {
-		binary.LittleEndian.PutUint64(buf[:8], uint64(account.ID))
-		binary.LittleEndian.PutUint64(buf[8:], uint64(int64(account.MaxConcurrency)))
-		_, _ = hash.Write(buf[:])
 	}
-	sum := hash.Sum(nil)
-	return strconv.Itoa(len(accounts)) + ":" + hex.EncodeToString(sum)
+	if !sorted {
+		ordered = make([]AccountWithConcurrency, len(accounts))
+		copy(ordered, accounts)
+		sort.Slice(ordered, func(i, j int) bool {
+			if ordered[i].ID != ordered[j].ID {
+				return ordered[i].ID < ordered[j].ID
+			}
+			return ordered[i].MaxConcurrency < ordered[j].MaxConcurrency
+		})
+	}
+
+	var h1 xxhash.Digest
+	h2 := fnvOffsetBasis64
+	var buf [16]byte
+	for _, account := range ordered {
+		id := uint64(account.ID)
+		mc := uint64(int64(account.MaxConcurrency))
+		binary.LittleEndian.PutUint64(buf[:8], id)
+		binary.LittleEndian.PutUint64(buf[8:], mc)
+		_, _ = h1.Write(buf[:])
+		h2 ^= id
+		h2 *= 1099511628211
+		h2 ^= mc
+		h2 *= 1099511628211
+	}
+	var out [48]byte
+	dst := strconv.AppendInt(out[:0], int64(len(accounts)), 10)
+	dst = append(dst, ':')
+	dst = strconv.AppendUint(dst, h1.Sum64(), 16)
+	dst = append(dst, ':')
+	dst = strconv.AppendUint(dst, h2, 16)
+	return string(dst)
 }
 
 func cloneAccountLoadMap(loadMap map[int64]*AccountLoadInfo) map[int64]*AccountLoadInfo {

@@ -93,9 +93,14 @@ func CheckTokenVersion(ctx context.Context, account *Account, repo AccountReposi
 	// publishes the account.
 	if schedulerSnapshotOnlyFromContext(ctx) {
 		if snapshot := schedulerSnapshotServiceFromContext(ctx); snapshot != nil {
-			latest, err := snapshot.GetAccountSnapshot(ctx, account.ID)
+			latest, err := snapshot.getAccountSnapshotReadOnly(ctx, account.ID)
 			if err == nil && latest != nil {
-				return compareTokenVersions(account, latest)
+				latestAccount, isStale = compareTokenVersions(account, latest)
+				if isStale && latestAccount != nil {
+					cloned := cloneSnapshotAccount(latestAccount)
+					return &cloned, true
+				}
+				return nil, false
 			}
 		}
 		return nil, false
