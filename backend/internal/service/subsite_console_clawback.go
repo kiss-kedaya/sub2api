@@ -5,24 +5,51 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
 )
 
+const (
+	SubsiteDisableReclaimModeNone         = "none"
+	SubsiteDisableReclaimModeOwnerFunded  = "owner_funded"
+	SubsiteDisableReclaimModeAllAvailable = "all_available"
+)
+
+// NormalizeSubsiteDisableReclaimMode normalizes and validates the disable reclaim mode.
+func NormalizeSubsiteDisableReclaimMode(raw string) (string, error) {
+	mode := strings.TrimSpace(strings.ToLower(raw))
+	switch mode {
+	case "", SubsiteDisableReclaimModeNone:
+		return SubsiteDisableReclaimModeNone, nil
+	case SubsiteDisableReclaimModeOwnerFunded:
+		return SubsiteDisableReclaimModeOwnerFunded, nil
+	case SubsiteDisableReclaimModeAllAvailable:
+		return SubsiteDisableReclaimModeAllAvailable, nil
+	default:
+		return "", infraerrors.BadRequest("INVALID_RECLAIM_MODE", "reclaim_mode must be none, owner_funded, or all_available")
+	}
+}
+
 // SubsiteUserClawbackPreview summarizes a customer's offline clawback eligibility
-// across Channel A (subsite bonus wallet) and Channel B (owner net-funded main balance).
+// across Channel A (subsite bonus wallet) and Channel B (two-tier main balance:
+// refundable owner net-funded tier + non-refundable forfeited accounting tier).
 type SubsiteUserClawbackPreview struct {
-	UserID             int64   `json:"user_id"`
-	UserEmail          string  `json:"user_email"`
-	Username           string  `json:"username"`
-	BonusBalance       float64 `json:"bonus_balance"`
-	UserBalance        float64 `json:"user_balance"`
-	UnsettledBalance   float64 `json:"unsettled_balance"`
-	AvailableBalance   float64 `json:"available_balance"`
-	OwnerNetFunded     float64 `json:"owner_net_funded"`
-	MaxBalanceClawback float64 `json:"max_balance_clawback"`
-	OwnerDebtBalance   float64 `json:"owner_debt_balance"`
+	UserID                int64   `json:"user_id"`
+	UserEmail             string  `json:"user_email"`
+	Username              string  `json:"username"`
+	Status                string  `json:"status"`
+	BalanceDisabled       bool    `json:"balance_disabled"`
+	BonusBalance          float64 `json:"bonus_balance"`
+	UserBalance           float64 `json:"user_balance"`
+	UnsettledBalance      float64 `json:"unsettled_balance"`
+	AvailableBalance      float64 `json:"available_balance"`
+	OwnerNetFunded        float64 `json:"owner_net_funded"`
+	MaxRefundableClawback float64 `json:"max_refundable_clawback"`
+	ForfeitableBalance    float64 `json:"forfeitable_balance"`
+	MaxBalanceClawback    float64 `json:"max_balance_clawback"`
+	OwnerDebtBalance      float64 `json:"owner_debt_balance"`
 }
 
 // SubsiteBonusClawbackInput defines Channel A bonus clawback request parameters.
@@ -55,9 +82,10 @@ type SubsiteBonusClawbackResult struct {
 	IdempotentReplay bool    `json:"idempotent_replay"`
 }
 
-// SubsiteBalanceClawbackInput defines Channel B owner-funded main balance clawback parameters.
+// SubsiteBalanceClawbackInput defines Channel B two-tier main balance clawback parameters.
 type SubsiteBalanceClawbackInput struct {
 	Amount         float64 `json:"amount"`
+	ZeroOut        bool    `json:"zero_out"`
 	Reason         string  `json:"reason"`
 	IdempotencyKey string  `json:"idempotency_key"`
 }
@@ -69,6 +97,7 @@ type SubsiteBalanceClawbackAtomicInput struct {
 	ActorUserID    int64
 	TargetUserID   int64
 	Amount         decimal.Decimal
+	ZeroOut        bool
 	Reason         string
 	IdempotencyKey string
 }
@@ -80,11 +109,51 @@ type SubsiteBalanceClawbackResult struct {
 	BeforeBalance           float64 `json:"before_balance"`
 	AfterBalance            float64 `json:"after_balance"`
 	TargetSpendableBalance  float64 `json:"-"`
+	ZeroOut                 bool    `json:"zero_out"`
 	DebtOffset              float64 `json:"debt_offset"`
 	OwnerRefunded           float64 `json:"owner_refunded"`
+	ForfeitedAmount         float64 `json:"forfeited_amount"`
 	OwnerNetFundedRemaining float64 `json:"owner_net_funded_remaining"`
+	MaxRefundableRemaining  float64 `json:"max_refundable_remaining"`
 	MaxDeductibleRemaining  float64 `json:"max_deductible_remaining"`
 	IdempotentReplay        bool    `json:"idempotent_replay"`
+}
+
+// SubsiteDisableAndReclaimInput defines POST /api/v1/subsite-admin/users/:id/disable-and-reclaim input.
+type SubsiteDisableAndReclaimInput struct {
+	ReclaimMode    string `json:"reclaim_mode"`
+	Reason         string `json:"reason"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// SubsiteDisableAndReclaimAtomicInput is the normalized repository input for atomic disable + reclaim.
+type SubsiteDisableAndReclaimAtomicInput struct {
+	SubsiteID      int64
+	OwnerUserID    int64
+	ActorUserID    int64
+	TargetUserID   int64
+	ReclaimMode    string
+	Reason         string
+	IdempotencyKey string
+}
+
+// SubsiteDisableAndReclaimResult is returned by POST /api/v1/subsite-admin/users/:id/disable-and-reclaim.
+type SubsiteDisableAndReclaimResult struct {
+	UserID                 int64               `json:"user_id"`
+	Status                 string              `json:"status"`
+	ReclaimMode            string              `json:"reclaim_mode"`
+	BalanceDeducted        float64             `json:"balance_deducted"`
+	BeforeBalance          float64             `json:"before_balance"`
+	AfterBalance           float64             `json:"after_balance"`
+	TargetSpendableBalance float64             `json:"-"`
+	BonusDeducted          float64             `json:"bonus_deducted"`
+	BeforeBonusBalance     float64             `json:"before_bonus_balance"`
+	AfterBonusBalance      float64             `json:"after_bonus_balance"`
+	DebtOffset             float64             `json:"debt_offset"`
+	OwnerRefunded          float64             `json:"owner_refunded"`
+	ForfeitedAmount        float64             `json:"forfeited_amount"`
+	IdempotentReplay       bool                `json:"idempotent_replay"`
+	User                   *SubsiteUserSummary `json:"-"`
 }
 
 // SubsiteOfflineClawbackRepository is an optional SubsiteRepository extension for
@@ -95,8 +164,23 @@ type SubsiteOfflineClawbackRepository interface {
 	ClawbackUserBalanceAtomic(ctx context.Context, input SubsiteBalanceClawbackAtomicInput) (*SubsiteBalanceClawbackResult, error)
 }
 
+// SubsiteUserBalanceControlRepository is an optional SubsiteRepository extension for
+// independent user balance freeze/unfreeze and atomic disable + reclaim operations.
+type SubsiteUserBalanceControlRepository interface {
+	UpdateSubsiteUserBalanceDisabled(ctx context.Context, subsiteID, userID int64, disabled bool) error
+	DisableSubsiteUserAndReclaimAtomic(ctx context.Context, input SubsiteDisableAndReclaimAtomicInput) (*SubsiteDisableAndReclaimResult, error)
+}
+
 func (s *SubsiteConsoleService) clawbackRepo() (SubsiteOfflineClawbackRepository, error) {
 	repo, ok := s.repo().(SubsiteOfflineClawbackRepository)
+	if !ok || repo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	return repo, nil
+}
+
+func (s *SubsiteConsoleService) balanceControlRepo() (SubsiteUserBalanceControlRepository, error) {
+	repo, ok := s.repo().(SubsiteUserBalanceControlRepository)
 	if !ok || repo == nil {
 		return nil, ErrServiceUnavailable
 	}
@@ -197,8 +281,10 @@ func (s *SubsiteConsoleService) ClawbackUserBonus(
 	return res, nil
 }
 
-// ClawbackUserBalance executes Channel B owner-net-funded balance clawback,
-// offsetting subsite debt_balance first before crediting owner users.balance.
+// ClawbackUserBalance executes Channel B two-tier main balance clawback:
+//   - Tier 1 (up to owner_net_funded): offsets subsite debt_balance first, then credits owner users.balance.
+//   - Tier 2 (above owner_net_funded, e.g. online self-recharged funds): deducted from target user for
+//     accounting/zero-out only — NEVER credited to owner or used to offset debt.
 func (s *SubsiteConsoleService) ClawbackUserBalance(
 	ctx context.Context,
 	subsite *Subsite,
@@ -223,12 +309,15 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 	if idempKey == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required")
 	}
-	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
-		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "clawback amount must be positive and within allowed bounds")
-	}
-	amtDec := decimal.NewFromFloat(input.Amount).Truncate(8)
-	if amtDec.LessThanOrEqual(decimal.Zero) {
-		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "clawback amount must be positive")
+	amtDec := decimal.Zero
+	if !input.ZeroOut {
+		if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
+			return nil, infraerrors.BadRequest("INVALID_AMOUNT", "clawback amount must be positive and within allowed bounds")
+		}
+		amtDec = decimal.NewFromFloat(input.Amount).Truncate(8)
+		if amtDec.LessThanOrEqual(decimal.Zero) {
+			return nil, infraerrors.BadRequest("INVALID_AMOUNT", "clawback amount must be positive")
+		}
 	}
 
 	if err := s.ensureNonAdminSubsiteTarget(ctx, subsite, targetUserID); err != nil {
@@ -245,6 +334,7 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		ActorUserID:    actorUserID,
 		TargetUserID:   targetUserID,
 		Amount:         amtDec,
+		ZeroOut:        input.ZeroOut,
 		Reason:         reason,
 		IdempotencyKey: idempKey,
 	})
@@ -252,18 +342,163 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		return nil, err
 	}
 
-	// Sync target legacy balance cache:
-	// - In merge-settlement mode, do NOT invalidate billing:balance:{uid} (which
-	//   could resurrect unsettled queued charges) and do NOT apply relative
-	//   deductions (which could double-deduct across cache fills or replays).
-	//   Instead publish the target user's current authoritative spendable balance
-	//   monotonically via SetBalanceCacheAtMost on both initial commit and replay.
-	// - Outside merge-settlement mode, idempotent invalidation is always safe on
-	//   both initial commit and replay.
-	if s.billingCache != nil {
-		targetEventID := fmt.Sprintf("subsite_clawback:%d:target:%s", subsite.ID, idempKey)
+	s.syncClawbackBalanceCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded)
+	if !res.IdempotentReplay {
+		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "user_balance_clawback", "user", strconv.FormatInt(targetUserID, 10), map[string]any{
+			"user_id":          targetUserID,
+			"deducted_amount":  res.DeductedAmount,
+			"before_balance":   res.BeforeBalance,
+			"after_balance":    res.AfterBalance,
+			"zero_out":         res.ZeroOut,
+			"debt_offset":      res.DebtOffset,
+			"owner_refunded":   res.OwnerRefunded,
+			"forfeited_amount": res.ForfeitedAmount,
+			"reason":           reason,
+			"idempotency_key":  idempKey,
+		}, clientIP)
+	}
+	return res, nil
+}
+
+// UpdateOwnerUserBalanceDisabled freezes or unfreezes a downstream user's balance
+// without disabling their account login, billing views, or ticket access.
+func (s *SubsiteConsoleService) UpdateOwnerUserBalanceDisabled(
+	ctx context.Context,
+	subsite *Subsite,
+	actorUserID, targetUserID int64,
+	disabled bool,
+	reason string,
+	clientIP string,
+) (*SubsiteUserSummary, error) {
+	if s == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if actorUserID <= 0 || actorUserID != subsite.OwnerUserID {
+		return nil, infraerrors.Forbidden("SUBSITE_NOT_OWNER", "actor must be the subsite owner")
+	}
+	if subsite.Status != SubsiteStatusActive {
+		return nil, ErrSubsiteInactive
+	}
+	if err := s.ensureNonAdminSubsiteTarget(ctx, subsite, targetUserID); err != nil {
+		return nil, err
+	}
+	bcRepo, err := s.balanceControlRepo()
+	if err != nil {
+		return nil, err
+	}
+	if err := bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, targetUserID, disabled); err != nil {
+		return nil, err
+	}
+	// Do NOT revoke login sessions: user keeps read-only billing/ticket access while
+	// gateway/API auth caches are immediately invalidated so spending stops at once.
+	s.invalidateAuthCache(ctx, targetUserID)
+
+	cleanReason := SanitizeSubsitePlainText(reason, 500)
+	auditDetail := map[string]any{
+		"user_id":          targetUserID,
+		"balance_disabled": disabled,
+	}
+	if cleanReason != "" {
+		auditDetail["reason"] = cleanReason
+	}
+	s.RecordAuditLog(ctx, subsite.ID, actorUserID, "subsite.user.balance_disabled.update", "user", strconv.FormatInt(targetUserID, 10), auditDetail, clientIP)
+	return s.GetOwnerUser(ctx, subsite, targetUserID)
+}
+
+// DisableOwnerUserAndReclaim atomically disables a downstream user account and
+// optionally reclaims their balance (owner_funded or all_available) in a single transaction.
+func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
+	ctx context.Context,
+	subsite *Subsite,
+	actorUserID, targetUserID int64,
+	input SubsiteDisableAndReclaimInput,
+	clientIP string,
+) (*SubsiteDisableAndReclaimResult, error) {
+	if s == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if actorUserID <= 0 || actorUserID != subsite.OwnerUserID {
+		return nil, infraerrors.Forbidden("SUBSITE_NOT_OWNER", "actor must be the subsite owner")
+	}
+	if subsite.Status != SubsiteStatusActive {
+		return nil, ErrSubsiteInactive
+	}
+	mode, err := NormalizeSubsiteDisableReclaimMode(input.ReclaimMode)
+	if err != nil {
+		return nil, err
+	}
+	reason := SanitizeSubsitePlainText(input.Reason, 500)
+	if mode != SubsiteDisableReclaimModeNone && reason == "" {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "reason is required when reclaiming balance")
+	}
+	// Reserve 6 chars for ":bonus" suffix inside VARCHAR(128) idempotency_key column.
+	idempKey := SanitizeSubsitePlainText(input.IdempotencyKey, 118)
+	if mode != SubsiteDisableReclaimModeNone && idempKey == "" {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required when reclaiming balance")
+	}
+	if err := s.ensureNonAdminSubsiteTarget(ctx, subsite, targetUserID); err != nil {
+		return nil, err
+	}
+	bcRepo, err := s.balanceControlRepo()
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := bcRepo.DisableSubsiteUserAndReclaimAtomic(ctx, SubsiteDisableAndReclaimAtomicInput{
+		SubsiteID:      subsite.ID,
+		OwnerUserID:    subsite.OwnerUserID,
+		ActorUserID:    actorUserID,
+		TargetUserID:   targetUserID,
+		ReclaimMode:    mode,
+		Reason:         reason,
+		IdempotencyKey: idempKey,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 {
+		s.syncClawbackBalanceCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded)
+	}
+	revokeReason := reason
+	if revokeReason == "" {
+		revokeReason = "subsite_owner_disable_and_reclaim"
+	}
+	s.revokeUserAccessEverywhere(ctx, targetUserID, revokeReason)
+	if res.OwnerRefunded > 0 {
+		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
+	}
+	if !res.IdempotentReplay {
+		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "subsite.user.disable_and_reclaim", "user", strconv.FormatInt(targetUserID, 10), map[string]any{
+			"user_id":          targetUserID,
+			"reclaim_mode":     res.ReclaimMode,
+			"balance_deducted": res.BalanceDeducted,
+			"before_balance":   res.BeforeBalance,
+			"after_balance":    res.AfterBalance,
+			"bonus_deducted":   res.BonusDeducted,
+			"debt_offset":      res.DebtOffset,
+			"owner_refunded":   res.OwnerRefunded,
+			"forfeited_amount": res.ForfeitedAmount,
+			"reason":           reason,
+			"idempotency_key":  idempKey,
+		}, clientIP)
+	}
+	if fresh, gErr := s.GetOwnerUser(ctx, subsite, targetUserID); gErr == nil {
+		res.User = fresh
+	}
+	return res, nil
+}
+
+func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
+	ctx context.Context,
+	subsiteID, ownerUserID, targetUserID int64,
+	idempKey string,
+	deductedAmount, targetSpendableBalance, ownerRefunded float64,
+) {
+	if s.billingCache != nil && deductedAmount > 0 {
+		targetEventID := fmt.Sprintf("subsite_clawback:%d:target:%s", subsiteID, idempKey)
 		if s.billingCache.mergeSettlementEnabled() {
-			targetSpendable := res.TargetSpendableBalance
+			targetSpendable := targetSpendableBalance
 			if targetSpendable < 0 {
 				targetSpendable = 0
 			}
@@ -273,40 +508,27 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 				},
 				targetUserID,
 				targetEventID,
-				-res.DeductedAmount,
+				-deductedAmount,
 			)
 		} else {
 			syncCommittedLiveBalanceAdjustment(
 				s.billingCache,
 				targetUserID,
 				targetEventID,
-				-res.DeductedAmount,
+				-deductedAmount,
 			)
 		}
 	}
-	if res.OwnerRefunded > 0 {
+	if ownerRefunded > 0 {
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCache,
-			subsite.OwnerUserID,
-			fmt.Sprintf("subsite_clawback:%d:owner:%s", subsite.ID, idempKey),
-			res.OwnerRefunded,
+			ownerUserID,
+			fmt.Sprintf("subsite_clawback:%d:owner:%s", subsiteID, idempKey),
+			ownerRefunded,
 		)
 	}
 	s.invalidateAuthCache(ctx, targetUserID)
-	if res.OwnerRefunded > 0 {
-		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
+	if ownerRefunded > 0 {
+		s.invalidateAuthCache(ctx, ownerUserID)
 	}
-	if !res.IdempotentReplay {
-		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "user_balance_clawback", "user", strconv.FormatInt(targetUserID, 10), map[string]any{
-			"user_id":         targetUserID,
-			"deducted_amount": res.DeductedAmount,
-			"before_balance":  res.BeforeBalance,
-			"after_balance":   res.AfterBalance,
-			"debt_offset":     res.DebtOffset,
-			"owner_refunded":  res.OwnerRefunded,
-			"reason":          reason,
-			"idempotency_key": idempKey,
-		}, clientIP)
-	}
-	return res, nil
 }

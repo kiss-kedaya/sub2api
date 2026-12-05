@@ -331,6 +331,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					return
 				}
 			} else if service.IsSelfOperatedBonusOnly(selfOperatedSnap) {
+				if apiKey.User.BalanceDisabled {
+					abortWithBalanceDisabled(c)
+					return
+				}
 				// 自营 bonus_only 仅校验子站点赠送余额，忽略 users.balance。
 				var bonusBalance float64
 				if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
@@ -349,6 +353,10 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				}
 			} else {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查
+				if apiKey.User.BalanceDisabled {
+					abortWithBalanceDisabled(c)
+					return
+				}
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					notifyBalanceExhausted(c.Request.Context(), apiKey.User)
 					abortWithInsufficientBalance(c)
@@ -434,6 +442,16 @@ func abortWithInsufficientSubsiteBonus(c *gin.Context) {
 		return
 	}
 	AbortWithError(c, http.StatusTooManyRequests, "INSUFFICIENT_BONUS_BALANCE", message)
+}
+
+func abortWithBalanceDisabled(c *gin.Context) {
+	const message = "Account balance is disabled"
+	if isAnthropicMessagesAPIKeyRequest(c) {
+		AnthropicErrorWriter(c, http.StatusForbidden, message)
+		c.Abort()
+		return
+	}
+	AbortWithError(c, http.StatusForbidden, "BALANCE_DISABLED", message)
 }
 
 func abortWithAPIKeyAuthError(c *gin.Context, statusCode int, code, message string) {

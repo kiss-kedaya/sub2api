@@ -256,13 +256,18 @@ type SubsiteBatchItemResult struct {
 
 // SubsiteBatchUpdateResult captures the aggregate outcome of a subsite batch operation.
 type SubsiteBatchUpdateResult struct {
-	Total          int                      `json:"total"`
-	SuccessCount   int                      `json:"success_count"`
-	FailedCount    int                      `json:"failed_count"`
-	SuccessIDs     []int64                  `json:"success_ids"`
-	FailedIDs      []int64                  `json:"failed_ids"`
-	Results        []SubsiteBatchItemResult `json:"results,omitempty"`
-	RefundedAmount *float64                 `json:"refunded_amount,omitempty"`
+	Total            int                      `json:"total"`
+	SuccessCount     int                      `json:"success_count"`
+	FailedCount      int                      `json:"failed_count"`
+	SuccessIDs       []int64                  `json:"success_ids"`
+	FailedIDs        []int64                  `json:"failed_ids"`
+	Results          []SubsiteBatchItemResult `json:"results,omitempty"`
+	RefundedAmount   *float64                 `json:"refunded_amount,omitempty"`
+	ReclaimedBalance *float64                 `json:"reclaimed_balance,omitempty"`
+	ReclaimedBonus   *float64                 `json:"reclaimed_bonus,omitempty"`
+	DebtOffset       *float64                 `json:"debt_offset,omitempty"`
+	OwnerRefunded    *float64                 `json:"owner_refunded,omitempty"`
+	ForfeitedAmount  *float64                 `json:"forfeited_amount,omitempty"`
 }
 
 // SubsiteScopedGroupRepository exposes subsite-scoped group queries without modifying GroupRepository.

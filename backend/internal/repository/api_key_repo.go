@@ -249,6 +249,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					user.FieldLastActiveAt,
 					user.FieldRpmLimit,
 					user.FieldSubsiteID,
+					user.FieldBalanceDisabled,
 				)
 				q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
 					gq.Select(group.FieldID)
@@ -1498,6 +1499,7 @@ func userEntityToService(u *dbent.User) *service.User {
 		TotalRecharged:                    u.TotalRecharged,
 		RPMLimit:                          u.RpmLimit,
 		SubsiteID:                         u.SubsiteID,
+		BalanceDisabled:                   u.BalanceDisabled,
 		CreatedAt:                         u.CreatedAt,
 		UpdatedAt:                         u.UpdatedAt,
 		DeletedAt:                         u.DeletedAt,

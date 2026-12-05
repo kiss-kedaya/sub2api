@@ -1,0 +1,195 @@
+//go:build unit
+
+package service
+
+import (
+	"context"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/stretchr/testify/require"
+)
+
+type stubSubsiteBalanceControlRepo struct {
+	SubsiteRepository
+	balanceDisabledCalls []struct {
+		subsiteID int64
+		userID    int64
+		disabled  bool
+	}
+	disableReclaimInputs []SubsiteDisableAndReclaimAtomicInput
+	disableReclaimResult *SubsiteDisableAndReclaimResult
+	summary              *SubsiteUserSummary
+	audits               []string
+}
+
+func (r *stubSubsiteBalanceControlRepo) UpdateSubsiteUserBalanceDisabled(_ context.Context, subsiteID, userID int64, disabled bool) error {
+	r.balanceDisabledCalls = append(r.balanceDisabledCalls, struct {
+		subsiteID int64
+		userID    int64
+		disabled  bool
+	}{subsiteID: subsiteID, userID: userID, disabled: disabled})
+	if r.summary != nil && r.summary.ID == userID {
+		r.summary.BalanceDisabled = disabled
+	}
+	return nil
+}
+
+func (r *stubSubsiteBalanceControlRepo) DisableSubsiteUserAndReclaimAtomic(_ context.Context, input SubsiteDisableAndReclaimAtomicInput) (*SubsiteDisableAndReclaimResult, error) {
+	r.disableReclaimInputs = append(r.disableReclaimInputs, input)
+	if r.disableReclaimResult != nil {
+		cp := *r.disableReclaimResult
+		cp.UserID = input.TargetUserID
+		cp.ReclaimMode = input.ReclaimMode
+		return &cp, nil
+	}
+	return &SubsiteDisableAndReclaimResult{
+		UserID:      input.TargetUserID,
+		Status:      StatusDisabled,
+		ReclaimMode: input.ReclaimMode,
+	}, nil
+}
+
+func (r *stubSubsiteBalanceControlRepo) GetSubsiteUserByID(_ context.Context, _, userID int64) (*SubsiteUserSummary, error) {
+	if r.summary != nil && r.summary.ID == userID {
+		cp := *r.summary
+		return &cp, nil
+	}
+	return &SubsiteUserSummary{ID: userID, Status: StatusActive}, nil
+}
+
+func (r *stubSubsiteBalanceControlRepo) CreateAuditLog(_ context.Context, log *SubsiteAuditLog) error {
+	if log != nil {
+		r.audits = append(r.audits, log.Action)
+	}
+	return nil
+}
+
+func (r *stubSubsiteBalanceControlRepo) GetSubsiteByOwnerUserID(_ context.Context, _ int64) (*Subsite, error) {
+	return nil, ErrSubsiteNotFound
+}
+
+func (r *stubSubsiteBalanceControlRepo) ListDistributableGroups(_ context.Context) ([]SubsiteDistributableGroup, error) {
+	return nil, nil
+}
+
+func (r *stubSubsiteBalanceControlRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]SubsiteGroupConfig, error) {
+	return nil, nil
+}
+
+func TestBillingCacheService_CheckBillingEligibility_BalanceDisabled(t *testing.T) {
+	bcs := &BillingCacheService{cfg: &config.Config{RunMode: config.RunModeStandard}}
+	gid := int64(10)
+	sid := int64(7)
+	mode := "bonus_only"
+
+	user := &User{
+		ID:              101,
+		Status:          StatusActive,
+		Balance:         100,
+		BalanceDisabled: true,
+		SubsiteID:       &sid,
+	}
+
+	t.Run("personal balance group blocked with ErrBalanceDisabled", func(t *testing.T) {
+		group := &Group{ID: gid, SubscriptionType: SubscriptionTypeStandard}
+		key := &APIKey{ID: 1, UserID: user.ID, GroupID: &gid, User: user, Group: group}
+		err := bcs.CheckBillingEligibility(context.Background(), user, key, group, nil, PlatformOpenAI)
+		require.ErrorIs(t, err, ErrBalanceDisabled)
+	})
+
+	t.Run("self-operated bonus_only group blocked with ErrBalanceDisabled", func(t *testing.T) {
+		group := &Group{
+			ID:                      gid,
+			SubscriptionType:        SubscriptionTypeStandard,
+			SubsiteID:               &sid,
+			SelfOperatedFundingMode: &mode,
+		}
+		key := &APIKey{ID: 2, UserID: user.ID, GroupID: &gid, User: user, Group: group}
+		err := bcs.CheckBillingEligibility(context.Background(), user, key, group, nil, PlatformOpenAI)
+		require.ErrorIs(t, err, ErrBalanceDisabled)
+	})
+}
+
+func TestSubsiteConsoleService_BalanceDisabledAndDisableReclaim(t *testing.T) {
+	subID := int64(7)
+	subsite := &Subsite{ID: subID, OwnerUserID: 10, Status: SubsiteStatusActive}
+
+	repo := &stubSubsiteBalanceControlRepo{
+		summary: &SubsiteUserSummary{ID: 101, SubsiteID: subID, Status: StatusActive},
+		disableReclaimResult: &SubsiteDisableAndReclaimResult{
+			Status:          StatusDisabled,
+			BalanceDeducted: 25,
+			BonusDeducted:   5,
+			DebtOffset:      5,
+			OwnerRefunded:   10,
+			ForfeitedAmount: 10,
+		},
+	}
+	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	t.Run("UpdateOwnerUserBalanceDisabled toggles flag and writes audit", func(t *testing.T) {
+		updated, err := consoleSvc.UpdateOwnerUserBalanceDisabled(context.Background(), subsite, 10, 101, true, "risk freeze", "1.2.3.4")
+		require.NoError(t, err)
+		require.True(t, updated.BalanceDisabled)
+		require.Len(t, repo.balanceDisabledCalls, 1)
+		require.True(t, repo.balanceDisabledCalls[0].disabled)
+		require.Contains(t, repo.audits, "subsite.user.balance_disabled.update")
+	})
+
+	t.Run("DisableOwnerUserAndReclaim requires reason and idempotency key for reclaim modes", func(t *testing.T) {
+		_, err := consoleSvc.DisableOwnerUserAndReclaim(context.Background(), subsite, 10, 101, SubsiteDisableAndReclaimInput{
+			ReclaimMode: SubsiteDisableReclaimModeOwnerFunded,
+			Reason:      "",
+		}, "1.2.3.4")
+		require.Equal(t, "INVALID_REQUEST", infraerrors.Reason(err))
+
+		_, err = consoleSvc.DisableOwnerUserAndReclaim(context.Background(), subsite, 10, 101, SubsiteDisableAndReclaimInput{
+			ReclaimMode:    SubsiteDisableReclaimModeOwnerFunded,
+			Reason:         "refund",
+			IdempotencyKey: "",
+		}, "1.2.3.4")
+		require.Equal(t, "INVALID_REQUEST", infraerrors.Reason(err))
+	})
+
+	t.Run("DisableOwnerUserAndReclaim executes atomically and records audit", func(t *testing.T) {
+		res, err := consoleSvc.DisableOwnerUserAndReclaim(context.Background(), subsite, 10, 101, SubsiteDisableAndReclaimInput{
+			ReclaimMode:    SubsiteDisableReclaimModeAllAvailable,
+			Reason:         "chargeback",
+			IdempotencyKey: "k-reclaim-1",
+		}, "1.2.3.4")
+		require.NoError(t, err)
+		require.Equal(t, StatusDisabled, res.Status)
+		require.InDelta(t, 25.0, res.BalanceDeducted, 1e-9)
+		require.InDelta(t, 5.0, res.BonusDeducted, 1e-9)
+		require.InDelta(t, 10.0, res.OwnerRefunded, 1e-9)
+		require.InDelta(t, 10.0, res.ForfeitedAmount, 1e-9)
+		require.Contains(t, repo.audits, "subsite.user.disable_and_reclaim")
+	})
+
+	t.Run("BatchOwnerUsersWithOptions supports disable_balance, enable_balance, and disable+reclaim", func(t *testing.T) {
+		res1, err := consoleSvc.BatchOwnerUsersWithOptions(context.Background(), subsite, []int64{101, 102}, "disable_balance", SubsiteBatchUsersOptions{
+			Reason:      "batch freeze",
+			ActorUserID: 10,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, res1.SuccessCount)
+
+		res2, err := consoleSvc.BatchOwnerUsersWithOptions(context.Background(), subsite, []int64{101, 102}, "disable", SubsiteBatchUsersOptions{
+			Reason:         "batch ban reclaim",
+			ReclaimMode:    SubsiteDisableReclaimModeAllAvailable,
+			IdempotencyKey: "batch-key-1",
+			ActorUserID:    10,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, res2.SuccessCount)
+		require.NotNil(t, res2.ReclaimedBalance)
+		require.InDelta(t, 50.0, *res2.ReclaimedBalance, 1e-9)
+		require.NotNil(t, res2.OwnerRefunded)
+		require.InDelta(t, 20.0, *res2.OwnerRefunded, 1e-9)
+		require.NotNil(t, res2.ForfeitedAmount)
+		require.InDelta(t, 20.0, *res2.ForfeitedAmount, 1e-9)
+	})
+}

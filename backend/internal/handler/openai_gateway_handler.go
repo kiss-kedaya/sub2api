@@ -82,7 +82,8 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 		!service.IsOpenAIWSSessionPreemptedError(err) &&
 		!service.IsBalanceHoldTopUpError(err) &&
 		!errors.Is(err, service.ErrBalanceWithholdingFailed) &&
-		!errors.Is(err, service.ErrInsufficientBalance)
+		!errors.Is(err, service.ErrInsufficientBalance) &&
+		!errors.Is(err, service.ErrBalanceDisabled)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -2473,6 +2474,9 @@ func validateOpenAIWSTurnAPIKey(key *service.APIKey, requireExplicitActive bool)
 		}
 	} else if key.User.Status != "" && !key.User.IsActive() {
 		return errOpenAIWSUserDisabled
+	}
+	if key.User != nil && key.User.BalanceDisabled && (key.TeamID == nil || *key.TeamID <= 0) && (key.Group == nil || !key.Group.IsSubscriptionType()) {
+		return service.ErrBalanceDisabled
 	}
 
 	if key.TeamID != nil && *key.TeamID > 0 {

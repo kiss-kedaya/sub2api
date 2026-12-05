@@ -80,6 +80,9 @@ type APIKeyAuthUserSnapshot struct {
 	// requests so multi-tenant rate resolution and spread billing never fall
 	// back to PostgreSQL or miss subsite billing on main-site requests.
 	SubsiteID *int64 `json:"subsite_id,omitempty"`
+
+	// BalanceDisabled blocks balance/bonus API consumption while preserving user login.
+	BalanceDisabled bool `json:"balance_disabled,omitempty"`
 }
 
 // APIKeyAuthGroupSnapshot 分组快照

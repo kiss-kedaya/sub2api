@@ -616,6 +616,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			TotalRecharged:                    apiKey.User.TotalRecharged,
 			RPMLimit:                          apiKey.User.RPMLimit,
 			SubsiteID:                         cloneInt64Pointer(apiKey.User.SubsiteID),
+			BalanceDisabled:                   apiKey.User.BalanceDisabled,
 		},
 	}
 
@@ -795,6 +796,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			UserGroupRPMOverride:              snapshot.User.UserGroupRPMOverride,
 			UserGroupRPMOverrideLoaded:        snapshot.User.UserGroupRPMOverrideLoaded,
 			SubsiteID:                         cloneInt64Pointer(snapshot.User.SubsiteID),
+			BalanceDisabled:                   snapshot.User.BalanceDisabled,
 		},
 	}
 	if snapshot.Group != nil {

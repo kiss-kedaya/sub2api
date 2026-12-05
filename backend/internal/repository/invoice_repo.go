@@ -287,17 +287,18 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 
 	// Lock 1: user row FOR UPDATE (serializes balance mutations and idempotency checks for this user).
 	var (
-		userEmail string
-		userBalS  string
-		userStat  string
-		uSubsite  sql.NullInt64
+		userEmail           string
+		userBalS            string
+		userStat            string
+		uSubsite            sql.NullInt64
+		userBalanceDisabled bool
 	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT email, balance::text, status, subsite_id
+		SELECT email, balance::text, status, subsite_id, balance_disabled
 		FROM users
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR UPDATE
-	`, input.UserID).Scan(&userEmail, &userBalS, &userStat, &uSubsite)
+	`, input.UserID).Scan(&userEmail, &userBalS, &userStat, &uSubsite, &userBalanceDisabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, false, service.ErrUserNotFound
 	}
@@ -560,6 +561,9 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 	}
 
 	feeDeducted := calc.FeeBalanceAmount.GreaterThan(decimal.Zero)
+	if feeDeducted && userBalanceDisabled {
+		return nil, 0, false, service.ErrBalanceDisabled
+	}
 	var (
 		reqID     int64
 		createdAt time.Time

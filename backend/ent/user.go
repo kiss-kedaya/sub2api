@@ -71,6 +71,8 @@ type User struct {
 	RpmLimit int `json:"rpm_limit,omitempty"`
 	// SubsiteID holds the value of the "subsite_id" field.
 	SubsiteID *int64 `json:"subsite_id,omitempty"`
+	// BalanceDisabled holds the value of the "balance_disabled" field.
+	BalanceDisabled bool `json:"balance_disabled,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the UserQuery when eager-loading is set.
 	Edges        UserEdges `json:"edges"`
@@ -243,7 +245,7 @@ func (*User) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case user.FieldTotpEnabled, user.FieldRestrictPublicGroups, user.FieldBalanceNotifyEnabled, user.FieldBalanceNotifyPrimaryEmailDisabled:
+		case user.FieldTotpEnabled, user.FieldRestrictPublicGroups, user.FieldBalanceNotifyEnabled, user.FieldBalanceNotifyPrimaryEmailDisabled, user.FieldBalanceDisabled:
 			values[i] = new(sql.NullBool)
 		case user.FieldBalance, user.FieldFrozenBalance, user.FieldBalanceNotifyThreshold, user.FieldTotalRecharged:
 			values[i] = new(sql.NullFloat64)
@@ -442,6 +444,12 @@ func (_m *User) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.SubsiteID = new(int64)
 				*_m.SubsiteID = value.Int64
+			}
+		case user.FieldBalanceDisabled:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field balance_disabled", values[i])
+			} else if value.Valid {
+				_m.BalanceDisabled = value.Bool
 			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
@@ -643,6 +651,9 @@ func (_m *User) String() string {
 		builder.WriteString("subsite_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
+	builder.WriteString(", ")
+	builder.WriteString("balance_disabled=")
+	builder.WriteString(fmt.Sprintf("%v", _m.BalanceDisabled))
 	builder.WriteByte(')')
 	return builder.String()
 }

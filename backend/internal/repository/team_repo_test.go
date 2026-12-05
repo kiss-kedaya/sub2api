@@ -135,9 +135,9 @@ func TestTeamRepo_DepositToTeamAtomic_TransfersAndIdempotentReplay(t *testing.T)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action, amount::text, team_balance_after::text, user_balance_after::text, ref_id, note, created_at`)).
 		WithArgs(int64(5), "ref-dep-1").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(22)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "status", "balance_disabled"}).AddRow("50.00000000", service.StatusActive, false))
 	mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL.*s\.status IN \(0, 1, 2, 3\)`).
 		WithArgs(int64(22)).
 		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("5.00000000"))

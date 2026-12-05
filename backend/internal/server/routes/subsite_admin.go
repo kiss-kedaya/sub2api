@@ -109,6 +109,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.POST("/users/:id/bonus-clawback", stepUp, h.SubsiteAdmin.ClawbackUserBonus)
 	group.POST("/users/:id/balance-clawback", stepUp, h.SubsiteAdmin.ClawbackUserBalance)
 	group.PUT("/users/:id/status", h.SubsiteAdmin.UpdateUserStatus)
+	group.PUT("/users/:id/balance-disabled", stepUp, h.SubsiteAdmin.UpdateUserBalanceDisabled)
+	group.POST("/users/:id/disable-and-reclaim", stepUp, h.SubsiteAdmin.DisableUserAndReclaim)
 	group.PUT("/users/:id/allowed-groups", h.SubsiteAdmin.UpdateUserAllowedGroups)
 	group.PUT("/users/:id/group-rates/:group_id", h.SubsiteAdmin.SetUserGroupRate)
 	group.DELETE("/users/:id/group-rates/:group_id", h.SubsiteAdmin.DeleteUserGroupRate)

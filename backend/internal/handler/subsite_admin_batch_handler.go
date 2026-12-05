@@ -17,13 +17,18 @@ type subsiteBatchResultItem struct {
 }
 
 type subsiteBatchActionResponse struct {
-	Total          int                      `json:"total"`
-	SuccessCount   int                      `json:"success_count"`
-	FailedCount    int                      `json:"failed_count"`
-	SuccessIDs     []int64                  `json:"success_ids"`
-	FailedIDs      []int64                  `json:"failed_ids"`
-	Results        []subsiteBatchResultItem `json:"results,omitempty"`
-	RefundedAmount *float64                 `json:"refunded_amount,omitempty"`
+	Total            int                      `json:"total"`
+	SuccessCount     int                      `json:"success_count"`
+	FailedCount      int                      `json:"failed_count"`
+	SuccessIDs       []int64                  `json:"success_ids"`
+	FailedIDs        []int64                  `json:"failed_ids"`
+	Results          []subsiteBatchResultItem `json:"results,omitempty"`
+	RefundedAmount   *float64                 `json:"refunded_amount,omitempty"`
+	ReclaimedBalance *float64                 `json:"reclaimed_balance,omitempty"`
+	ReclaimedBonus   *float64                 `json:"reclaimed_bonus,omitempty"`
+	DebtOffset       *float64                 `json:"debt_offset,omitempty"`
+	OwnerRefunded    *float64                 `json:"owner_refunded,omitempty"`
+	ForfeitedAmount  *float64                 `json:"forfeited_amount,omitempty"`
 }
 
 func toSubsiteBatchActionResponse(res *service.SubsiteBatchUpdateResult) subsiteBatchActionResponse {
@@ -50,13 +55,18 @@ func toSubsiteBatchActionResponse(res *service.SubsiteBatchUpdateResult) subsite
 		})
 	}
 	return subsiteBatchActionResponse{
-		Total:          res.Total,
-		SuccessCount:   res.SuccessCount,
-		FailedCount:    res.FailedCount,
-		SuccessIDs:     successIDs,
-		FailedIDs:      failedIDs,
-		Results:        results,
-		RefundedAmount: res.RefundedAmount,
+		Total:            res.Total,
+		SuccessCount:     res.SuccessCount,
+		FailedCount:      res.FailedCount,
+		SuccessIDs:       successIDs,
+		FailedIDs:        failedIDs,
+		Results:          results,
+		RefundedAmount:   res.RefundedAmount,
+		ReclaimedBalance: res.ReclaimedBalance,
+		ReclaimedBonus:   res.ReclaimedBonus,
+		DebtOffset:       res.DebtOffset,
+		OwnerRefunded:    res.OwnerRefunded,
+		ForfeitedAmount:  res.ForfeitedAmount,
 	}
 }
 
@@ -67,17 +77,27 @@ func (h *SubsiteAdminHandler) BatchUsers(c *gin.Context) {
 		return
 	}
 	var req struct {
-		IDs           []int64  `json:"ids" binding:"required"`
-		Action        string   `json:"action" binding:"required"`
-		AllowedGroups *[]int64 `json:"allowed_groups"`
-		Reason        string   `json:"reason"`
+		IDs            []int64  `json:"ids" binding:"required"`
+		Action         string   `json:"action" binding:"required"`
+		AllowedGroups  *[]int64 `json:"allowed_groups"`
+		Reason         string   `json:"reason"`
+		ReclaimMode    string   `json:"reclaim_mode"`
+		IdempotencyKey string   `json:"idempotency_key"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	reason := service.SanitizeSubsitePlainText(req.Reason, 500)
-	res, err := h.consoleSvc.BatchOwnerUsers(c.Request.Context(), subsite, req.IDs, req.Action, req.AllowedGroups, reason)
+	clientIP := ip.GetClientIP(c)
+	res, err := h.consoleSvc.BatchOwnerUsersWithOptions(c.Request.Context(), subsite, req.IDs, req.Action, service.SubsiteBatchUsersOptions{
+		AllowedGroups:  req.AllowedGroups,
+		Reason:         reason,
+		ReclaimMode:    req.ReclaimMode,
+		IdempotencyKey: req.IdempotencyKey,
+		ActorUserID:    actorID,
+		ClientIP:       clientIP,
+	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -89,10 +109,25 @@ func (h *SubsiteAdminHandler) BatchUsers(c *gin.Context) {
 		"failed_count":  res.FailedCount,
 		"success_ids":   res.SuccessIDs,
 	}
+	if strings.TrimSpace(req.ReclaimMode) != "" {
+		auditDetail["reclaim_mode"] = strings.TrimSpace(strings.ToLower(req.ReclaimMode))
+	}
+	if res.ReclaimedBalance != nil {
+		auditDetail["reclaimed_balance"] = *res.ReclaimedBalance
+	}
+	if res.ReclaimedBonus != nil {
+		auditDetail["reclaimed_bonus"] = *res.ReclaimedBonus
+	}
+	if res.OwnerRefunded != nil {
+		auditDetail["owner_refunded"] = *res.OwnerRefunded
+	}
+	if res.ForfeitedAmount != nil {
+		auditDetail["forfeited_amount"] = *res.ForfeitedAmount
+	}
 	if reason != "" {
 		auditDetail["reason"] = reason
 	}
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.batch", "user", "batch", auditDetail, ip.GetClientIP(c))
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.batch", "user", "batch", auditDetail, clientIP)
 	response.Success(c, toSubsiteBatchActionResponse(res))
 }
 

@@ -12,9 +12,17 @@
           <div class="truncate text-sm font-semibold text-highlighted">
             {{ user.email || user.username || `#${user.id}` }}
           </div>
-          <div class="mt-0.5 flex items-center gap-2 text-xs text-muted">
+          <div class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
             <span v-if="user.username">{{ user.username }}</span>
             <span class="font-mono tabular-nums">#{{ user.id }}</span>
+            <UBadge
+              v-if="preview?.balance_disabled ?? user.balance_disabled"
+              color="warning"
+              variant="subtle"
+              size="xs"
+            >
+              {{ t('subsiteAdmin.users.balanceDisabledBadge') }}
+            </UBadge>
           </div>
         </div>
         <UBadge color="neutral" variant="subtle" size="xs" :label="t('subsiteAdmin.users.clawbackUserLabel')" />
@@ -59,34 +67,13 @@
       </UAlert>
 
       <template v-else-if="preview">
-        <!-- Channel Switcher -->
+        <!-- Channel Switcher (Main Balance first since most subsite cards/transfers live here) -->
         <div class="space-y-2">
           <p class="text-xs font-medium text-muted">{{ t('subsiteAdmin.users.clawbackChannelLabel') }}</p>
           <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <button
               type="button"
-              class="flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors"
-              :class="
-                channel === 'bonus'
-                  ? 'border-primary bg-primary/8 text-highlighted ring-1 ring-primary/30'
-                  : 'border-default bg-default text-default hover:bg-elevated/50'
-              "
-              :aria-pressed="channel === 'bonus'"
-              data-testid="clawback-channel-bonus"
-              @click="selectChannel('bonus')"
-            >
-              <span class="flex items-center gap-1.5 text-xs font-semibold">
-                <UIcon name="i-lucide-sparkles" class="size-4 text-primary" />
-                <span>{{ t('subsiteAdmin.users.clawbackChannelBonus') }}</span>
-              </span>
-              <span class="text-[11px] leading-4 text-muted">
-                {{ t('subsiteAdmin.users.clawbackChannelBonusDesc') }}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              class="flex flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors"
+              class="flex min-h-16 flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors"
               :class="
                 channel === 'balance'
                   ? 'border-primary bg-primary/8 text-highlighted ring-1 ring-primary/30'
@@ -96,12 +83,43 @@
               data-testid="clawback-channel-balance"
               @click="selectChannel('balance')"
             >
-              <span class="flex items-center gap-1.5 text-xs font-semibold">
-                <UIcon name="i-lucide-wallet" class="size-4 text-warning" />
-                <span>{{ t('subsiteAdmin.users.clawbackChannelBalance') }}</span>
+              <span class="flex w-full items-center justify-between gap-2 text-xs font-semibold">
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-primary" />
+                  <span class="truncate">{{ t('subsiteAdmin.users.clawbackChannelBalance') }}</span>
+                </span>
+                <span class="shrink-0 font-mono text-xs font-bold tabular-nums text-primary">
+                  {{ formatSubsiteUsd(effectiveMaxBalanceClawback, 2) }}
+                </span>
               </span>
               <span class="text-[11px] leading-4 text-muted">
                 {{ t('subsiteAdmin.users.clawbackChannelBalanceDesc') }}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              class="flex min-h-16 flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors"
+              :class="
+                channel === 'bonus'
+                  ? 'border-primary bg-primary/8 text-highlighted ring-1 ring-primary/30'
+                  : 'border-default bg-default text-default hover:bg-elevated/50'
+              "
+              :aria-pressed="channel === 'bonus'"
+              data-testid="clawback-channel-bonus"
+              @click="selectChannel('bonus')"
+            >
+              <span class="flex w-full items-center justify-between gap-2 text-xs font-semibold">
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <UIcon name="i-lucide-sparkles" class="size-4 shrink-0 text-warning" />
+                  <span class="truncate">{{ t('subsiteAdmin.users.clawbackChannelBonus') }}</span>
+                </span>
+                <span class="shrink-0 font-mono text-xs font-bold tabular-nums text-highlighted">
+                  {{ formatSubsiteUsd(preview.bonus_balance, 2) }}
+                </span>
+              </span>
+              <span class="text-[11px] leading-4 text-muted">
+                {{ t('subsiteAdmin.users.clawbackChannelBonusDesc') }}
               </span>
             </button>
           </div>
@@ -132,10 +150,11 @@
             />
 
             <UFormField :label="t('subsiteAdmin.users.clawbackAmountLabel')" required>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                 <UInput
                   v-model.number="bonusAmount"
                   type="number"
+                  inputmode="decimal"
                   min="0.0001"
                   :max="preview.bonus_balance"
                   step="any"
@@ -151,6 +170,7 @@
                   color="warning"
                   variant="soft"
                   size="md"
+                  class="min-h-10 shrink-0"
                   :disabled="preview.bonus_balance <= 0 || readOnly"
                   :label="t('subsiteAdmin.users.clawbackZeroOut')"
                   data-testid="clawback-zero-out-btn"
@@ -163,37 +183,37 @@
             </UFormField>
           </template>
 
-          <!-- Channel B: Owner Net-Funded Main Balance -->
+          <!-- Channel B: Two-Tier Main Balance (Owner-Funded Refundable + Non-Owner-Funded Forfeit) -->
           <template v-else>
             <dl class="grid grid-cols-2 gap-3 rounded-xl border border-default bg-elevated/40 p-3.5 text-xs">
-              <div>
-                <dt class="text-muted">{{ t('subsiteAdmin.users.clawbackUserBalance') }}</dt>
+              <div class="min-w-0">
+                <dt class="truncate text-muted">{{ t('subsiteAdmin.users.clawbackUserBalance') }}</dt>
                 <dd class="mt-0.5 text-sm font-semibold tabular-nums text-highlighted">
                   {{ formatSubsiteUsd(preview.user_balance, 4) }}
                 </dd>
               </div>
-              <div>
-                <dt class="text-muted">{{ t('subsiteAdmin.users.clawbackUnsettledBalance') }}</dt>
+              <div class="min-w-0">
+                <dt class="truncate text-muted">{{ t('subsiteAdmin.users.clawbackUnsettledBalance') }}</dt>
                 <dd class="mt-0.5 text-sm font-semibold tabular-nums text-warning">
                   {{ formatSubsiteUsd(preview.unsettled_balance, 4) }}
                 </dd>
               </div>
-              <div>
-                <dt class="text-muted">{{ t('subsiteAdmin.users.clawbackAvailableBalance') }}</dt>
-                <dd class="mt-0.5 text-sm font-semibold tabular-nums text-highlighted">
-                  {{ formatSubsiteUsd(preview.available_balance, 4) }}
+              <div class="min-w-0">
+                <dt class="leading-4 text-muted">{{ t('subsiteAdmin.users.clawbackOwnerNetFunded') }}</dt>
+                <dd class="mt-0.5 text-sm font-semibold tabular-nums text-success" data-testid="clawback-refundable-val">
+                  {{ formatSubsiteUsd(effectiveMaxRefundable, 4) }}
                 </dd>
               </div>
-              <div>
-                <dt class="text-muted">{{ t('subsiteAdmin.users.clawbackOwnerNetFunded') }}</dt>
-                <dd class="mt-0.5 text-sm font-semibold tabular-nums text-highlighted">
-                  {{ formatSubsiteUsd(preview.owner_net_funded, 4) }}
+              <div class="min-w-0">
+                <dt class="leading-4 text-muted">{{ t('subsiteAdmin.users.clawbackForfeitableBalance') }}</dt>
+                <dd class="mt-0.5 text-sm font-semibold tabular-nums text-warning" data-testid="clawback-forfeitable-val">
+                  {{ formatSubsiteUsd(effectiveForfeitable, 4) }}
                 </dd>
               </div>
               <div class="col-span-2 flex items-center justify-between gap-2 border-t border-default pt-2.5">
                 <dt class="font-medium text-default">{{ t('subsiteAdmin.users.clawbackMaxBalance') }}</dt>
                 <dd class="text-sm font-bold tabular-nums text-primary" data-testid="clawback-max-balance-val">
-                  {{ formatSubsiteUsd(preview.max_balance_clawback, 4) }}
+                  {{ formatSubsiteUsd(effectiveMaxBalanceClawback, 4) }}
                 </dd>
               </div>
               <div v-if="preview.owner_debt_balance > 0" class="col-span-2 flex items-center justify-between gap-2 text-xs">
@@ -209,61 +229,68 @@
             </p>
 
             <UAlert
-              v-if="preview.max_balance_clawback <= 0"
+              v-if="effectiveMaxBalanceClawback <= 0"
               color="warning"
               variant="subtle"
               icon="i-lucide-info"
-              :description="
-                preview.available_balance <= 0
-                  ? t('subsiteAdmin.users.clawbackEmptyBalanceNoFunds')
-                  : t('subsiteAdmin.users.clawbackEmptyBalanceNoFunded')
-              "
+              :description="t('subsiteAdmin.users.clawbackEmptyBalanceNoFunds')"
               data-testid="clawback-empty-balance"
             />
 
             <UFormField :label="t('subsiteAdmin.users.clawbackAmountLabel')" required>
-              <div class="flex items-center gap-2">
+              <div class="space-y-2">
                 <UInput
                   v-model.number="balanceAmount"
                   type="number"
+                  inputmode="decimal"
                   min="0.0001"
-                  :max="preview.max_balance_clawback"
+                  :max="effectiveMaxBalanceClawback"
                   step="any"
-                  :disabled="preview.max_balance_clawback <= 0 || readOnly"
-                  class="min-w-0 flex-1"
+                  :disabled="effectiveMaxBalanceClawback <= 0 || readOnly"
+                  class="w-full"
                   data-testid="clawback-balance-amount-input"
+                  @update:model-value="handleBalanceAmountInput"
                 >
                   <template #leading><span class="text-muted">$</span></template>
                 </UInput>
-                <UButton
-                  type="button"
-                  color="neutral"
-                  variant="outline"
-                  size="md"
-                  :disabled="preview.max_balance_clawback <= 0 || readOnly"
-                  :label="t('subsiteAdmin.users.clawbackFillMax')"
-                  data-testid="clawback-max-balance-btn"
-                  @click="applyMaxBalance"
-                />
+                <div class="flex flex-wrap items-center gap-2">
+                  <UButton
+                    v-if="effectiveMaxRefundable > 0 && effectiveForfeitable > 0"
+                    type="button"
+                    color="primary"
+                    variant="soft"
+                    size="sm"
+                    class="min-h-9"
+                    :disabled="readOnly"
+                    :label="t('subsiteAdmin.users.clawbackFillRefundable')"
+                    data-testid="clawback-fill-refundable-btn"
+                    @click="applyMaxRefundable"
+                  />
+                  <UButton
+                    type="button"
+                    color="warning"
+                    variant="soft"
+                    size="sm"
+                    class="min-h-9"
+                    :disabled="effectiveMaxBalanceClawback <= 0 || readOnly"
+                    :label="t('subsiteAdmin.users.clawbackFillMax')"
+                    data-testid="clawback-max-balance-btn"
+                    @click="applyMaxBalance"
+                  />
+                </div>
               </div>
+              <p v-if="balanceZeroOut" class="mt-1.5 text-xs font-medium text-warning" data-testid="clawback-balance-zero-out-active">
+                {{ t('subsiteAdmin.users.clawbackZeroOutActive') }}
+              </p>
             </UFormField>
 
             <UAlert
-              v-if="validBalanceAmount > 0"
-              color="info"
+              v-if="effectiveBalanceTargetAmount > 0"
+              :color="projectedForfeited > 0 ? 'warning' : 'info'"
               variant="subtle"
               icon="i-lucide-calculator"
               :title="t('subsiteAdmin.users.clawbackDebtPreviewTitle')"
-              :description="
-                preview.owner_debt_balance > 0
-                  ? t('subsiteAdmin.users.clawbackDebtPreviewWithOffset', {
-                      debtOffset: formatSubsiteUsd(projectedDebtOffset, 2),
-                      ownerRefunded: formatSubsiteUsd(projectedOwnerRefund, 2),
-                    })
-                  : t('subsiteAdmin.users.clawbackDebtPreviewFullReturn', {
-                      ownerRefunded: formatSubsiteUsd(projectedOwnerRefund, 2),
-                    })
-              "
+              :description="projectedBalanceSettlementText"
               data-testid="clawback-debt-preview"
             />
           </template>
@@ -290,12 +317,19 @@
     </div>
 
     <template #footer>
-      <div class="flex justify-end gap-2">
-        <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="handleClose" />
+      <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end">
+        <UButton
+          color="neutral"
+          variant="subtle"
+          class="min-h-10 justify-center"
+          :label="t('common.cancel')"
+          @click="handleClose"
+        />
         <UButton
           type="submit"
           form="subsite-clawback-form"
           color="error"
+          class="min-h-10 justify-center"
           :loading="submitting"
           :disabled="submitDisabled"
           :label="submitting ? t('common.processing') : t('subsiteAdmin.users.clawbackSubmit')"
@@ -338,7 +372,7 @@ const props = withDefaults(
   {
     user: null,
     readOnly: false,
-    defaultChannel: 'bonus',
+    defaultChannel: undefined,
   },
 )
 
@@ -359,10 +393,11 @@ const previewLoading = ref(false)
 const previewError = ref('')
 let previewSeq = 0
 
-const channel = ref<'bonus' | 'balance'>(props.defaultChannel)
+const channel = ref<'bonus' | 'balance'>(props.defaultChannel ?? 'balance')
 const bonusAmount = ref<number>(0)
 const zeroOut = ref(false)
 const balanceAmount = ref<number>(0)
+const balanceZeroOut = ref(false)
 const reason = ref('')
 const draftIdempotencyKeys = new Map<string, string>()
 const submitting = ref(false)
@@ -385,22 +420,82 @@ const userOptions = computed(() =>
 
 const effectiveUserId = computed(() => props.user?.id ?? selectedUserId.value ?? null)
 
+const effectiveMaxBalanceClawback = computed(() => {
+  if (!preview.value) return 0
+  return Math.max(0, Number(preview.value.max_balance_clawback ?? preview.value.available_balance ?? 0))
+})
+
+const effectiveMaxRefundable = computed(() => {
+  if (!preview.value) return 0
+  if (typeof preview.value.max_refundable_clawback === 'number') {
+    return Math.max(0, preview.value.max_refundable_clawback)
+  }
+  return Math.max(0, Math.min(effectiveMaxBalanceClawback.value, Number(preview.value.owner_net_funded ?? 0)))
+})
+
+const effectiveForfeitable = computed(() => {
+  if (!preview.value) return 0
+  if (typeof preview.value.forfeitable_balance === 'number') {
+    return Math.max(0, preview.value.forfeitable_balance)
+  }
+  return Math.max(0, Number((effectiveMaxBalanceClawback.value - effectiveMaxRefundable.value).toFixed(8)))
+})
+
 const validBalanceAmount = computed(() => {
   if (!preview.value || channel.value !== 'balance') return 0
   const amt = Number(balanceAmount.value)
   if (!Number.isFinite(amt) || amt <= 0) return 0
-  if (amt > preview.value.max_balance_clawback + 1e-8) return 0
+  if (amt > effectiveMaxBalanceClawback.value + 1e-8) return 0
   return amt
 })
 
+const effectiveBalanceTargetAmount = computed(() => {
+  if (channel.value !== 'balance' || !preview.value) return 0
+  if (balanceZeroOut.value) return effectiveMaxBalanceClawback.value
+  return validBalanceAmount.value
+})
+
+const projectedRefundable = computed(() =>
+  Math.min(effectiveBalanceTargetAmount.value, effectiveMaxRefundable.value),
+)
+
+const projectedForfeited = computed(() =>
+  Math.max(0, Number((effectiveBalanceTargetAmount.value - projectedRefundable.value).toFixed(8))),
+)
+
 const projectedDebtOffset = computed(() => {
-  if (!preview.value || validBalanceAmount.value <= 0) return 0
-  return Math.min(validBalanceAmount.value, Math.max(0, preview.value.owner_debt_balance))
+  if (!preview.value || projectedRefundable.value <= 0) return 0
+  return Math.min(projectedRefundable.value, Math.max(0, preview.value.owner_debt_balance))
 })
 
 const projectedOwnerRefund = computed(() => {
-  if (validBalanceAmount.value <= 0) return 0
-  return Math.max(0, validBalanceAmount.value - projectedDebtOffset.value)
+  if (projectedRefundable.value <= 0) return 0
+  return Math.max(0, Number((projectedRefundable.value - projectedDebtOffset.value).toFixed(8)))
+})
+
+const projectedBalanceSettlementText = computed(() => {
+  if (!preview.value || effectiveBalanceTargetAmount.value <= 0) return ''
+  if (projectedForfeited.value > 0 && projectedRefundable.value <= 0) {
+    return t('subsiteAdmin.users.clawbackDebtPreviewForfeitOnly', {
+      forfeited: formatSubsiteUsd(projectedForfeited.value, 2),
+    })
+  }
+  if (projectedForfeited.value > 0) {
+    return t('subsiteAdmin.users.clawbackDebtPreviewSplit', {
+      debtOffset: formatSubsiteUsd(projectedDebtOffset.value, 2),
+      ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
+      forfeited: formatSubsiteUsd(projectedForfeited.value, 2),
+    })
+  }
+  if (preview.value.owner_debt_balance > 0) {
+    return t('subsiteAdmin.users.clawbackDebtPreviewWithOffset', {
+      debtOffset: formatSubsiteUsd(projectedDebtOffset.value, 2),
+      ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
+    })
+  }
+  return t('subsiteAdmin.users.clawbackDebtPreviewFullReturn', {
+    ownerRefunded: formatSubsiteUsd(projectedOwnerRefund.value, 2),
+  })
 })
 
 const submitDisabled = computed(() => {
@@ -412,7 +507,8 @@ const submitDisabled = computed(() => {
     const amt = Number(bonusAmount.value)
     return !Number.isFinite(amt) || amt <= 0 || amt > preview.value.bonus_balance + 1e-8
   }
-  if (preview.value.max_balance_clawback <= 0) return true
+  if (effectiveMaxBalanceClawback.value <= 0) return true
+  if (balanceZeroOut.value) return false
   return validBalanceAmount.value <= 0
 })
 
@@ -433,7 +529,8 @@ function buildClawbackPayloadSignature(uid: number, trimmedReason: string): stri
   return JSON.stringify({
     uid,
     channel: 'balance',
-    amount: Number(balanceAmount.value),
+    zero_out: Boolean(balanceZeroOut.value),
+    amount: balanceZeroOut.value ? null : Number(balanceAmount.value),
     reason: trimmedReason,
   })
 }
@@ -490,6 +587,15 @@ function handleUserSearch(term: string) {
   void fetchUsers(term)
 }
 
+function pickInitialChannel(data: SubsiteUserClawbackPreview): 'bonus' | 'balance' {
+  if (props.defaultChannel) return props.defaultChannel
+  const maxBal = Math.max(0, Number(data.max_balance_clawback ?? data.available_balance ?? 0))
+  const bonus = Math.max(0, Number(data.bonus_balance ?? 0))
+  if (maxBal > 0) return 'balance'
+  if (bonus > 0) return 'bonus'
+  return 'balance'
+}
+
 async function loadPreview(userId: number) {
   const seq = ++previewSeq
   previewLoading.value = true
@@ -498,9 +604,17 @@ async function loadPreview(userId: number) {
     const data = await subsiteAdminAPI.getUserClawbackPreview(userId)
     if (seq !== previewSeq) return
     preview.value = data
+    channel.value = pickInitialChannel(data)
     zeroOut.value = false
+    balanceZeroOut.value = false
     bonusAmount.value = data.bonus_balance > 0 ? data.bonus_balance : 0
-    balanceAmount.value = data.max_balance_clawback > 0 ? data.max_balance_clawback : 0
+    const maxRefund =
+      typeof data.max_refundable_clawback === 'number'
+        ? data.max_refundable_clawback
+        : Math.min(data.max_balance_clawback, data.owner_net_funded)
+    const maxBal = Math.max(0, Number(data.max_balance_clawback ?? data.available_balance ?? 0))
+    // Default amount to refundable owner-funded share if positive (safe default), else full available balance.
+    balanceAmount.value = maxRefund > 0 ? maxRefund : maxBal
   } catch (error) {
     if (seq !== previewSeq) return
     preview.value = null
@@ -540,19 +654,38 @@ function handleBonusAmountInput(val: string | number) {
   }
 }
 
+function applyMaxRefundable() {
+  if (effectiveMaxRefundable.value <= 0) return
+  balanceAmount.value = effectiveMaxRefundable.value
+  balanceZeroOut.value = false
+}
+
 function applyMaxBalance() {
-  if (!preview.value || preview.value.max_balance_clawback <= 0) return
-  balanceAmount.value = preview.value.max_balance_clawback
+  if (effectiveMaxBalanceClawback.value <= 0) return
+  balanceAmount.value = effectiveMaxBalanceClawback.value
+  balanceZeroOut.value = true
+}
+
+function handleBalanceAmountInput(val: string | number) {
+  if (!preview.value) {
+    balanceZeroOut.value = false
+    return
+  }
+  const num = Number(val)
+  if (balanceZeroOut.value && (!Number.isFinite(num) || Math.abs(num - effectiveMaxBalanceClawback.value) > 1e-8)) {
+    balanceZeroOut.value = false
+  }
 }
 
 function resetState() {
   preview.value = null
   previewError.value = ''
   previewLoading.value = false
-  channel.value = props.defaultChannel
+  channel.value = props.defaultChannel ?? 'balance'
   bonusAmount.value = 0
   zeroOut.value = false
   balanceAmount.value = 0
+  balanceZeroOut.value = false
   reason.value = ''
   draftIdempotencyKeys.clear()
 }
@@ -614,17 +747,27 @@ async function handleSubmit() {
     }
 
     const res = await subsiteAdminAPI.clawbackUserBalance(uid, {
-      amount: Number(balanceAmount.value),
+      ...(balanceZeroOut.value
+        ? { zero_out: true }
+        : { amount: Number(balanceAmount.value), zero_out: false }),
       reason: trimmedReason,
       idempotency_key: requestIdempotencyKey,
     })
     draftIdempotencyKeys.clear()
+    const forfeited = Number(res.forfeited_amount ?? 0)
     appStore.showSuccess(
-      t('subsiteAdmin.users.clawbackSuccessBalance', {
-        amount: formatSubsiteUsd(res.deducted_amount, 2),
-        debtOffset: formatSubsiteUsd(res.debt_offset, 2),
-        ownerRefunded: formatSubsiteUsd(res.owner_refunded, 2),
-      }),
+      forfeited > 0
+        ? t('subsiteAdmin.users.clawbackSuccessBalanceWithForfeit', {
+            amount: formatSubsiteUsd(res.deducted_amount, 2),
+            debtOffset: formatSubsiteUsd(res.debt_offset, 2),
+            ownerRefunded: formatSubsiteUsd(res.owner_refunded, 2),
+            forfeited: formatSubsiteUsd(forfeited, 2),
+          })
+        : t('subsiteAdmin.users.clawbackSuccessBalance', {
+            amount: formatSubsiteUsd(res.deducted_amount, 2),
+            debtOffset: formatSubsiteUsd(res.debt_offset, 2),
+            ownerRefunded: formatSubsiteUsd(res.owner_refunded, 2),
+          }),
     )
     emit('completed', {
       channel: 'balance',

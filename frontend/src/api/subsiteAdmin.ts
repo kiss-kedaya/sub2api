@@ -243,9 +243,11 @@ export interface SubsiteDownstreamUser {
   email: string
   username: string
   status: 'active' | 'disabled'
+  balance_disabled?: boolean
   balance: number
   bonus_balance?: number
   owner_net_funded?: number
+  max_refundable_clawback?: number
   max_balance_clawback?: number
   total_spent: number
   total_recharged: number
@@ -363,11 +365,15 @@ export interface SubsiteUserClawbackPreview {
   user_id: number
   user_email?: string
   username?: string
+  status?: 'active' | 'disabled'
+  balance_disabled?: boolean
   bonus_balance: number
   user_balance: number
   unsettled_balance: number
   available_balance: number
   owner_net_funded: number
+  max_refundable_clawback?: number
+  forfeitable_balance?: number
   max_balance_clawback: number
   owner_debt_balance: number
 }
@@ -389,7 +395,8 @@ export interface SubsiteUserBonusClawbackResult {
 }
 
 export interface SubsiteUserBalanceClawbackRequest {
-  amount: number
+  amount?: number
+  zero_out?: boolean
   reason: string
   idempotency_key: string
 }
@@ -399,11 +406,39 @@ export interface SubsiteUserBalanceClawbackResult {
   deducted_amount: number
   before_balance: number
   after_balance: number
+  zero_out?: boolean
   debt_offset: number
   owner_refunded: number
+  forfeited_amount?: number
   owner_net_funded_remaining: number
+  max_refundable_remaining?: number
   max_deductible_remaining: number
   idempotent_replay?: boolean
+}
+
+export type SubsiteDisableReclaimMode = 'none' | 'owner_funded' | 'all_available'
+
+export interface SubsiteDisableAndReclaimRequest {
+  reclaim_mode: SubsiteDisableReclaimMode
+  reason: string
+  idempotency_key: string
+}
+
+export interface SubsiteDisableAndReclaimResult {
+  user_id: number
+  status: 'disabled' | 'active'
+  reclaim_mode: SubsiteDisableReclaimMode
+  balance_deducted: number
+  before_balance: number
+  after_balance: number
+  bonus_deducted: number
+  before_bonus_balance: number
+  after_bonus_balance: number
+  debt_offset: number
+  owner_refunded: number
+  forfeited_amount: number
+  idempotent_replay?: boolean
+  user?: SubsiteDownstreamUser
 }
 
 export interface SubsiteCommissionLedgerItem {
@@ -527,6 +562,7 @@ export interface SubsiteListQuery {
   page_size?: number
   search?: string
   status?: string
+  balance_disabled?: string
   action?: string
 }
 
@@ -684,6 +720,30 @@ export async function updateUserStatus(
     status,
     ...(reason?.trim() ? { reason: reason.trim() } : {}),
   })
+  return data
+}
+
+export async function updateUserBalanceDisabled(
+  id: number,
+  balanceDisabled: boolean,
+  reason?: string,
+): Promise<SubsiteDownstreamUser> {
+  const { data } = await apiClient.put<SubsiteDownstreamUser>(`/subsite-admin/users/${id}/balance-disabled`, {
+    balance_disabled: balanceDisabled,
+    ...(reason?.trim() ? { reason: reason.trim() } : {}),
+  })
+  return data
+}
+
+export async function disableUserAndReclaim(
+  id: number,
+  payload: SubsiteDisableAndReclaimRequest,
+): Promise<SubsiteDisableAndReclaimResult> {
+  const { data } = await apiClient.post<SubsiteDisableAndReclaimResult>(
+    `/subsite-admin/users/${id}/disable-and-reclaim`,
+    payload,
+    { headers: { 'Idempotency-Key': payload.idempotency_key } },
+  )
   return data
 }
 
@@ -1915,6 +1975,11 @@ export interface SubsiteBatchResult {
   failed_ids: number[]
   results?: SubsiteBatchItemResult[]
   refunded_amount?: number
+  reclaimed_balance?: number
+  reclaimed_bonus?: number
+  debt_offset?: number
+  owner_refunded?: number
+  forfeited_amount?: number
 }
 
 export type SubsiteSelfOperatedAccountBatchAction =
@@ -1954,9 +2019,11 @@ export interface BatchSelfOperatedGroupsRequest {
 
 export interface BatchSubsiteUsersRequest {
   ids: number[]
-  action: 'enable' | 'disable' | 'set_allowed_groups'
+  action: 'enable' | 'disable' | 'disable_balance' | 'enable_balance' | 'set_allowed_groups'
   allowed_groups?: number[]
   reason?: string
+  reclaim_mode?: SubsiteDisableReclaimMode
+  idempotency_key?: string
 }
 
 export type SubsiteTicketStatus = 'open' | 'resolved' | 'closed' | string
@@ -2145,6 +2212,8 @@ export const subsiteAdminAPI = {
   listUsers,
   getUser,
   updateUserStatus,
+  updateUserBalanceDisabled,
+  disableUserAndReclaim,
   updateUserAllowedGroups,
   batchUpdateUsers,
   setUserGroupRate,

@@ -25,6 +25,7 @@
             <UInput
               v-model.number="balanceTransferForm.user_id"
               type="number"
+              inputmode="numeric"
               min="1"
               class="w-full"
               :placeholder="t('subsiteAdmin.finance.transferTargetUserPlaceholder')"
@@ -35,6 +36,7 @@
             <UInput
               v-model.number="balanceTransferForm.amount"
               type="number"
+              inputmode="decimal"
               min="0.01"
               step="any"
               class="w-full"
@@ -55,6 +57,7 @@
             type="submit"
             color="primary"
             block
+            class="min-h-10"
             :loading="transferringBalance"
             :label="t('subsiteAdmin.finance.transferSubmit')"
             data-testid="balance-transfer-submit"
@@ -210,10 +213,10 @@
       <form id="create-redeem-form" class="space-y-4" @submit.prevent="handleCreateRedeemCodes">
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('subsiteAdmin.finance.redeemValueLabel')" required>
-            <UInput v-model.number="redeemForm.value" type="number" min="0.01" step="any" class="w-full" data-testid="redeem-value-input" />
+            <UInput v-model.number="redeemForm.value" type="number" inputmode="decimal" min="0.01" step="any" class="w-full" data-testid="redeem-value-input" />
           </UFormField>
           <UFormField :label="t('subsiteAdmin.finance.redeemCountLabel')" required>
-            <UInput v-model.number="redeemForm.count" type="number" min="1" max="100" step="1" class="w-full" data-testid="redeem-count-input" />
+            <UInput v-model.number="redeemForm.count" type="number" inputmode="numeric" min="1" max="100" step="1" class="w-full" data-testid="redeem-count-input" />
           </UFormField>
         </div>
         <UFormField :label="t('subsiteAdmin.finance.fundingSourceLabel')">
@@ -221,7 +224,7 @@
         </UFormField>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('subsiteAdmin.finance.redeemExpiresLabel')">
-            <UInput v-model.number="redeemForm.expires_in_days" type="number" min="1" max="365" class="w-full" />
+            <UInput v-model.number="redeemForm.expires_in_days" type="number" inputmode="numeric" min="1" max="365" class="w-full" />
           </UFormField>
           <UFormField :label="t('subsiteAdmin.finance.redeemNotesLabel')">
             <UInput v-model.trim="redeemForm.notes" class="w-full" maxlength="160" />
@@ -239,12 +242,13 @@
         />
       </form>
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="createRedeemOpen = false" />
+        <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end">
+          <UButton color="neutral" variant="subtle" class="min-h-10 justify-center" :label="t('common.cancel')" @click="createRedeemOpen = false" />
           <UButton
             type="submit"
             form="create-redeem-form"
             color="primary"
+            class="min-h-10 justify-center"
             :loading="creatingRedeem"
             :disabled="!(redeemForm.value > 0 && redeemForm.count >= 1)"
             :label="t('common.confirm')"

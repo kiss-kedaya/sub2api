@@ -43,6 +43,9 @@ var (
 	ErrTeamBudgetExhausted          = infraerrors.TooManyRequests("TEAM_BUDGET_EXHAUSTED", "Team budget limit exceeded")
 	ErrTeamSubscriptionDenied       = infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys")
 	ErrTeamSelfOperatedNotSupported = infraerrors.Forbidden("TEAM_SELF_OPERATED_NOT_SUPPORTED", "Team API keys are not supported on subsite self-operated groups")
+	// ErrBalanceDisabled is a neutral white-label error returned when a user's
+	// balance spending has been frozen (login, billing views, and tickets stay open).
+	ErrBalanceDisabled = infraerrors.Forbidden("BALANCE_DISABLED", "Account balance is disabled")
 )
 
 // subscriptionCacheData 订阅缓存数据结构（内部使用）
@@ -1161,6 +1164,9 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 			return ErrTeamSelfOperatedNotSupported
 		}
 		if IsSelfOperatedBonusOnly(selfOperatedSnap) {
+			if user != nil && user.BalanceDisabled {
+				return ErrBalanceDisabled
+			}
 			if err := s.CheckSubsiteBonusEligibility(ctx, selfOperatedSnap.SubsiteID, user.ID); err != nil {
 				return err
 			}
@@ -1220,6 +1226,9 @@ func (s *BillingCacheService) checkBalanceModeEligibility(
 	group *Group,
 	platform string,
 ) error {
+	if user != nil && user.BalanceDisabled {
+		return ErrBalanceDisabled
+	}
 	var prefetched *BillingEligibilityPrefetchResult
 	if s.cache != nil {
 		useLiveBalance := s.cfg == nil ||

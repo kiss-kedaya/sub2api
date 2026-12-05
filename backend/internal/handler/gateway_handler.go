@@ -3282,6 +3282,13 @@ func billingErrorDetails(err error) (status int, code, message string, retryAfte
 		}
 		return http.StatusTooManyRequests, "API_KEY_QUOTA_EXHAUSTED", msg, 0
 	}
+	if errors.Is(err, service.ErrBalanceDisabled) {
+		msg := pkgerrors.Message(err)
+		if msg == "" {
+			msg = "Account balance is disabled"
+		}
+		return http.StatusForbidden, "BALANCE_DISABLED", msg, 0
+	}
 	if errors.Is(err, service.ErrInsufficientBalance) || errors.Is(err, service.ErrBalanceWithholdingFailed) {
 		msg := pkgerrors.Message(err)
 		if msg == "" {

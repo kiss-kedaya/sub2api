@@ -26,6 +26,8 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"402_subsite_offline_clawbacks.sql",
 		"404_channels_subsite_id_validate_fk.sql",
 		"405_channels_subsite_id_reconcile.sql",
+		"412_users_balance_disabled.sql",
+		"413_subsite_offline_clawbacks_forfeited_amount.sql",
 	}
 
 	for _, name := range txFiles {
@@ -339,6 +341,24 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Equal(t, "403_channels_subsite_id_indexes_notx.sql", seen["403"])
 		require.Equal(t, "404_channels_subsite_id_validate_fk.sql", seen["404"])
 		require.Equal(t, "405_channels_subsite_id_reconcile.sql", seen["405"])
+		require.Equal(t, "412_users_balance_disabled.sql", seen["412"])
+		require.Equal(t, "413_subsite_offline_clawbacks_forfeited_amount.sql", seen["413"])
+	})
+
+	t.Run("412_users_balance_disabled_single_table", func(t *testing.T) {
+		raw, err := FS.ReadFile("412_users_balance_disabled.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_disabled BOOLEAN NOT NULL DEFAULT FALSE;")
+		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
+	})
+
+	t.Run("413_subsite_offline_clawbacks_forfeited_amount_single_table", func(t *testing.T) {
+		raw, err := FS.ReadFile("413_subsite_offline_clawbacks_forfeited_amount.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "ALTER TABLE subsite_offline_clawbacks ADD COLUMN IF NOT EXISTS forfeited_amount NUMERIC(20, 8) NOT NULL DEFAULT 0 CHECK (forfeited_amount >= 0);")
+		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
 	})
 }
 

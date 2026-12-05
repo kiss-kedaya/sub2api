@@ -16,6 +16,16 @@
       <KeyRotationGateNotice v-if="keyRotationRequired" :status="keyRotationStatus" />
       <KeyRotationRiskAckBanner v-else-if="riskAckActive" :status="keyRotationStatus" />
 
+      <UAlert
+        v-if="authStore.user?.balance_disabled"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-snowflake"
+        :title="t('billing.balanceDisabledTitle')"
+        :description="t('billing.balanceDisabledNotice')"
+        data-testid="billing-balance-disabled-alert"
+      />
+
       <!-- Section 1: Spending & Balance -->
       <section class="space-y-3.5" data-testid="billing-balance-section">
         <div class="flex items-center justify-between gap-3">
@@ -123,11 +133,17 @@
           >
             <span
               class="h-2 w-2 shrink-0 rounded-full"
-              :class="availableBalance <= 0 ? 'bg-error' : 'bg-success'"
+              :class="authStore.user?.balance_disabled ? 'bg-warning' : availableBalance <= 0 ? 'bg-error' : 'bg-success'"
               aria-hidden="true"
             />
-            <span :class="availableBalance <= 0 ? 'text-muted' : 'text-toned'">
-              {{ availableBalance <= 0 ? t('billing.balanceExhausted') : t('billing.balanceHealthy') }}
+            <span :class="authStore.user?.balance_disabled ? 'font-medium text-warning' : availableBalance <= 0 ? 'text-muted' : 'text-toned'">
+              {{
+                authStore.user?.balance_disabled
+                  ? t('billing.balanceDisabledStatus')
+                  : availableBalance <= 0
+                    ? t('billing.balanceExhausted')
+                    : t('billing.balanceHealthy')
+              }}
             </span>
           </div>
         </div>
