@@ -9,11 +9,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 // balancePreauthorizationGuardForRequest resolves the active preauthorization
@@ -161,111 +161,92 @@ func chatChunkOutputBytes(chunk *apicompat.ChatCompletionsChunk) int {
 }
 
 // responsesSSEDataOutputBytes returns the billable output byte delta carried by
-// a raw OpenAI Responses or Chat Completions SSE data payload.
-// Non-delta Responses events (.done, content_part.done, output_item.done,
-// response.completed, response.done, etc.) and [DONE] always return 0.
+// a raw OpenAI Responses or Chat Completions SSE data payload in a single
+// zero-allocation pass. Non-delta Responses events (.done, content_part.done,
+// output_item.done, response.completed, response.done, etc.) and [DONE] return 0.
 func responsesSSEDataOutputBytes(eventType string, data []byte) int {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
-		return 0
+	return apicompat.ResponsesSSEDataOutputBytesFast(eventType, data)
+}
+
+var (
+	openAISSEUsageNeedle      = []byte("usage")
+	openAISSEBackslashUNeedle = []byte(`\u`)
+)
+
+// scanPartialOpenAISSEBytes scans partially buffered SSE bytes (for example
+// from a non-streaming OAuth/Codex Responses turn canceled mid-flight by a 499
+// client disconnect) with zero heap allocations on the metering path, returning
+// any upstream-reported partial usage and the estimated output token count.
+func scanPartialOpenAISSEBytes(body []byte) (*OpenAIUsage, int) {
+	if len(body) == 0 {
+		return nil, 0
 	}
-	et := strings.TrimSpace(eventType)
-	if et == "" {
-		et = strings.TrimSpace(gjson.GetBytes(trimmed, "type").String())
-	}
-	switch et {
-	case "response.output_text.delta",
-		"response.refusal.delta",
-		"response.function_call_arguments.delta",
-		"response.custom_tool_call_input.delta",
-		"response.reasoning_summary_text.delta",
-		"response.reasoning_text.delta",
-		"response.code_interpreter_call_code.delta",
-		"response.mcp_call_arguments.delta":
-		return len(gjson.GetBytes(trimmed, "delta").String())
-	case "response.content_part.added":
-		total := 0
-		if v := gjson.GetBytes(trimmed, "part.text"); v.Type == gjson.String {
-			total += len(v.String())
+	var meter apicompat.ResponsesOutputMeter
+	var usage OpenAIUsage
+	pendingEventType := ""
+	rem := body
+	for len(rem) > 0 {
+		var lineBytes []byte
+		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+			lineBytes = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			lineBytes = rem
+			rem = nil
 		}
-		if v := gjson.GetBytes(trimmed, "part.refusal"); v.Type == gjson.String {
-			total += len(v.String())
+		if len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\r' {
+			lineBytes = lineBytes[:len(lineBytes)-1]
 		}
-		return total
-	case "response.output_item.added":
-		total := 0
-		item := gjson.GetBytes(trimmed, "item")
-		if v := item.Get("name"); v.Type == gjson.String {
-			total += len(v.String())
-		}
-		if v := item.Get("arguments"); v.Type == gjson.String {
-			total += len(v.String())
-		}
-		item.Get("content").ForEach(func(_, part gjson.Result) bool {
-			if v := part.Get("text"); v.Type == gjson.String {
-				total += len(v.String())
+		lineView := unsafe.String(unsafe.SliceData(lineBytes), len(lineBytes))
+		if eventType, ok := extractOpenAISSEEventLine(lineView); ok {
+			pendingEventType = eventType
+		} else if len(lineBytes) == 0 {
+			pendingEventType = ""
+		} else if payload, ok := extractOpenAISSEDataLine(lineView); ok {
+			trimmedPayload := strings.TrimSpace(payload)
+			if trimmedPayload == "" || trimmedPayload == "[DONE]" {
+				continue
 			}
-			if v := part.Get("refusal"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			return true
-		})
-		item.Get("summary").ForEach(func(_, part gjson.Result) bool {
-			if v := part.Get("text"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			return true
-		})
-		return total
-	}
-	// Never count non-delta Responses frames (.done, content_part.done,
-	// output_item.done, response.completed, response.done) or let them fall
-	// through to the Chat Completions choices[].delta extractor.
-	if strings.HasPrefix(et, "response.") {
-		return 0
-	}
-	if bytes.Contains(trimmed, []byte(`"delta"`)) {
-		total := 0
-		gjson.GetBytes(trimmed, "choices").ForEach(func(_, choice gjson.Result) bool {
-			delta := choice.Get("delta")
-			if v := delta.Get("content"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			if v := delta.Get("refusal"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			if v := delta.Get("reasoning_content"); v.Type == gjson.String {
-				total += len(v.String())
-			} else if v := delta.Get("reasoning"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			delta.Get("tool_calls").ForEach(func(_, call gjson.Result) bool {
-				if v := call.Get("function.name"); v.Type == gjson.String {
-					total += len(v.String())
+			dataBytes := unsafe.Slice(unsafe.StringData(trimmedPayload), len(trimmedPayload))
+			meter.ObserveEvent(pendingEventType, dataBytes)
+			if bytes.Contains(dataBytes, openAISSEUsageNeedle) || bytes.Contains(dataBytes, openAISSEBackslashUNeedle) {
+				if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(dataBytes); parsed {
+					mergeOpenAIUsageNonZero(&usage, parsedUsage)
 				}
-				if v := call.Get("function.arguments"); v.Type == gjson.String {
-					total += len(v.String())
-				}
-				return true
-			})
-			if v := delta.Get("function_call.name"); v.Type == gjson.String {
-				total += len(v.String())
 			}
-			if v := delta.Get("function_call.arguments"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			return true
-		})
-		return total
+		}
 	}
-	return 0
+	var partialUsage *OpenAIUsage
+	if openAIUsageHasTokens(&usage) {
+		u := usage
+		partialUsage = &u
+	}
+	return partialUsage, meter.Tokens()
+}
+
+func readUpstreamResponseBodyRetainingPartial(reader io.Reader, cfg *config.Config, c *gin.Context, onTooLarge TooLargeWriter) ([]byte, error) {
+	maxBytes := resolveUpstreamResponseReadLimit(cfg)
+	body, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if err != nil {
+		return body, err
+	}
+	if int64(len(body)) > maxBytes {
+		setOpsUpstreamError(c, http.StatusBadGateway, "upstream response too large", "")
+		if onTooLarge != nil {
+			onTooLarge(c)
+		}
+		return nil, fmt.Errorf("%w: limit=%d", ErrUpstreamResponseBodyTooLarge, maxBytes)
+	}
+	return body, nil
 }
 
 // readUpstreamResponseBodyWithBalanceGuard reads a non-streaming upstream body
 // while incrementally observing SSE output deltas against the active balance
 // preauthorization guard when inspectSSE is true (e.g. buffered upstream SSE-to-JSON).
-// When no guard is active or inspectSSE is false, it delegates directly to
-// ReadUpstreamResponseBody with zero extra overhead.
+// When inspectSSE is true and no guard is active, the happy path reads raw bytes
+// with zero per-line parsing overhead; only on a read error (such as a 499 client
+// disconnect) are the partially received SSE bytes scanned so delivered output is
+// estimated instead of recorded as 0.
 func readUpstreamResponseBodyWithBalanceGuard(
 	ctx context.Context,
 	resp *http.Response,
@@ -278,9 +259,20 @@ func readUpstreamResponseBodyWithBalanceGuard(
 		return nil, nil, 0, errors.New("response body is nil")
 	}
 	guardCtx, guard := balancePreauthorizationGuardForRequest(ctx, c)
-	if !inspectSSE || guard == nil {
+	if !inspectSSE {
 		body, err := ReadUpstreamResponseBody(resp.Body, cfg, c, onTooLarge)
 		return body, nil, 0, err
+	}
+	if guard == nil {
+		body, err := readUpstreamResponseBodyRetainingPartial(resp.Body, cfg, c, onTooLarge)
+		if err != nil {
+			if errors.Is(err, ErrUpstreamResponseBodyTooLarge) || errors.Is(err, errOpenAIUpstreamWaitLimit) {
+				return body, nil, 0, err
+			}
+			partialUsage, est := scanPartialOpenAISSEBytes(body)
+			return body, partialUsage, est, err
+		}
+		return body, nil, 0, nil
 	}
 
 	maxBytes := resolveUpstreamResponseReadLimit(cfg)
@@ -289,8 +281,7 @@ func readUpstreamResponseBodyWithBalanceGuard(
 
 	var buf bytes.Buffer
 	var usage OpenAIUsage
-	acc := apicompat.NewBufferedResponseAccumulator()
-	var chatTally compatChatTally
+	var meter apicompat.ResponsesOutputMeter
 	pendingEventType := ""
 
 	for {
@@ -313,22 +304,17 @@ func readUpstreamResponseBodyWithBalanceGuard(
 			} else if payload, ok := extractOpenAISSEDataLine(trimmedLine); ok {
 				trimmedPayload := strings.TrimSpace(payload)
 				if trimmedPayload != "" && trimmedPayload != "[DONE]" {
-					dataBytes := []byte(trimmedPayload)
-					eventType := effectiveOpenAISSEEventType(dataBytes, pendingEventType)
-					observePassthroughStreamOutput(acc, eventType, dataBytes)
-					if bytes.Contains(dataBytes, []byte(`"delta"`)) {
-						chatTally.AddPayload(trimmedPayload)
-					}
-					if bytes.Contains(dataBytes, []byte(`"usage"`)) {
+					dataBytes := unsafe.Slice(unsafe.StringData(trimmedPayload), len(trimmedPayload))
+					meter.ObserveEvent(pendingEventType, dataBytes)
+					if bytes.Contains(dataBytes, openAISSEUsageNeedle) || bytes.Contains(dataBytes, openAISSEBackslashUNeedle) {
 						if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(dataBytes); parsed {
 							mergeOpenAIUsageNonZero(&usage, parsedUsage)
 						}
 					}
-					if n := responsesSSEDataOutputBytes(eventType, dataBytes); n > 0 {
+					if n := responsesSSEDataOutputBytes(pendingEventType, dataBytes); n > 0 {
 						if topUpErr := guard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
 							_ = resp.Body.Close()
-							est := estimateIncompleteStreamOutputTokens(acc) + chatTally.EstimateTokens()
-							return buf.Bytes(), &usage, est, wrapStreamOutputHoldTopUpFailure(topUpErr)
+							return buf.Bytes(), &usage, meter.Tokens(), wrapStreamOutputHoldTopUpFailure(topUpErr)
 						}
 					}
 				}
@@ -341,7 +327,12 @@ func readUpstreamResponseBodyWithBalanceGuard(
 			if errors.Is(readErr, errOpenAIUpstreamWaitLimit) {
 				return buf.Bytes(), nil, 0, readErr
 			}
-			return nil, nil, 0, readErr
+			var partialUsage *OpenAIUsage
+			if openAIUsageHasTokens(&usage) {
+				u := usage
+				partialUsage = &u
+			}
+			return buf.Bytes(), partialUsage, meter.Tokens(), readErr
 		}
 	}
 

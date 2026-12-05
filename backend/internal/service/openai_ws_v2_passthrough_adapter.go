@@ -1372,7 +1372,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					if body := turnRequestBody.Load(); body != nil {
 						requestBody = *body
 					}
-					applyIncompleteOpenAIWSTurnUsage(account, &turnResult.Usage, turn.Output, requestBody, incompleteOpenAIWSTurn{
+					applyIncompleteOpenAIWSTurnUsage(account, &turnResult.Usage, turn.OutputTokens, requestBody, incompleteOpenAIWSTurn{
 						mode:       "passthrough",
 						model:      turnUpstreamModel,
 						responseID: turn.RequestID,

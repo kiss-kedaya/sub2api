@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -771,11 +770,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				}
 				if clientErr := clientCtx.Err(); clientErr != nil {
 					// Headers arrived and the body read was cut by the client leaving: the
-					// buffered body was closed with it. The request had been accepted, so
-					// its input is billed from the estimate; nothing fails over.
+					// buffered body was closed with it. Bill any partial SSE output and
+					// usage already received plus the estimated input; nothing fails over.
 					_ = resp.Body.Close()
-					return newClientGoneOpenAIForwardResult(
-						c, account, body, reqModel, imageBillingModel, upstreamPassthroughModel, reasoningEffort, reqStream, startTime,
+					var partialUsage *OpenAIUsage
+					partialOutputTokens := 0
+					if result != nil {
+						partialUsage = result.usage
+						partialOutputTokens = result.incompleteOutputTokens
+					}
+					return newClientGoneOpenAIForwardResultWithPartial(
+						c, account, body, reqModel, imageBillingModel, upstreamPassthroughModel, reasoningEffort, reqStream, startTime, partialUsage, partialOutputTokens,
 					), clientErr
 				}
 				if account.IsCopilotSDKEnabled() && !isBalanceHoldTopUpError(handleErr) {
@@ -3169,6 +3174,13 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 			usage := s.openAIStreamSilenceUsage(body)
 			return &openaiNonStreamingResultPassthrough{OpenAIUsage: &usage, usage: &usage, nonBillableUpstreamError: true}, openAIStreamSilenceError(err)
 		}
+		if partialUsage != nil || incompleteOutputTokens > 0 {
+			return &openaiNonStreamingResultPassthrough{
+				OpenAIUsage:            partialUsage,
+				usage:                  partialUsage,
+				incompleteOutputTokens: incompleteOutputTokens,
+			}, err
+		}
 		return nil, err
 	}
 	s.cacheDeepSeekNativeReasoningBody(c, account, body)
@@ -3427,184 +3439,27 @@ func writeOpenAIPassthroughResponseHeaders(dst http.Header, src http.Header, fil
 	}
 }
 
-// trimmedTextTokenMeter counts runes and ASCII runes of a streamed string after
-// trimming leading and trailing Unicode whitespace, matching estimateTokensForText
-// without retaining the underlying text.
-type trimmedTextTokenMeter struct {
-	started           bool
-	runes             int
-	ascii             int
-	pendingSpaceRunes int
-	pendingSpaceASCII int
-}
-
-func (m *trimmedTextTokenMeter) reset() {
-	*m = trimmedTextTokenMeter{}
-}
-
-func (m *trimmedTextTokenMeter) add(s string) {
-	if s == "" {
-		return
-	}
-	for i := 0; i < len(s); i++ {
-		b := s[i]
-		if b >= 0x80 {
-			for _, r := range s[i:] {
-				m.addRune(r)
-			}
-			return
-		}
-		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
-			if m.started {
-				m.pendingSpaceRunes++
-				m.pendingSpaceASCII++
-			}
-			continue
-		}
-		m.started = true
-		if m.pendingSpaceRunes > 0 {
-			m.runes += m.pendingSpaceRunes
-			m.ascii += m.pendingSpaceASCII
-			m.pendingSpaceRunes = 0
-			m.pendingSpaceASCII = 0
-		}
-		m.runes++
-		m.ascii++
-	}
-}
-
-func (m *trimmedTextTokenMeter) addRune(r rune) {
-	if unicode.IsSpace(r) {
-		if m.started {
-			m.pendingSpaceRunes++
-			if r <= 0x7f {
-				m.pendingSpaceASCII++
-			}
-		}
-		return
-	}
-	m.started = true
-	if m.pendingSpaceRunes > 0 {
-		m.runes += m.pendingSpaceRunes
-		m.ascii += m.pendingSpaceASCII
-		m.pendingSpaceRunes = 0
-		m.pendingSpaceASCII = 0
-	}
-	m.runes++
-	if r <= 0x7f {
-		m.ascii++
-	}
-}
-
-func (m *trimmedTextTokenMeter) tokens() int {
-	if m.runes == 0 {
-		return 0
-	}
-	if float64(m.ascii)/float64(m.runes) >= 0.8 {
-		return (m.runes + 3) / 4
-	}
-	return m.runes
-}
-
-type passthroughFuncCallMeter struct {
-	nameTokens int
-	args       trimmedTextTokenMeter
-}
-
-// openAIPassthroughOutputEstimator tracks billable stream output tokens for
-// incomplete passthrough streams without retaining full response text or running
-// per-frame json.Unmarshal into apicompat.ResponsesStreamEvent.
+// openAIPassthroughOutputEstimator wraps the shared zero-allocation
+// apicompat.ResponsesOutputMeter so passthrough streams meter both OpenAI
+// Responses events (including reasoning encrypted_content, .done, tool/item
+// payloads) and Chat Completions choices[].delta chunks in O(1) memory.
 type openAIPassthroughOutputEstimator struct {
-	text                 trimmedTextTokenMeter
-	refusal              trimmedTextTokenMeter
-	reasoning            trimmedTextTokenMeter
-	funcCalls            []passthroughFuncCallMeter
-	outputIndexToFuncIdx map[int]int
+	meter apicompat.ResponsesOutputMeter
 }
 
 func (e *openAIPassthroughOutputEstimator) observeFrame(frame openAISSEDataFrame, eventType string) {
-	if e == nil || !frame.validJSON {
+	if e == nil || len(frame.trimmed) == 0 {
 		return
 	}
 	if eventType == "" {
 		eventType = frame.eventType
 	}
-	switch eventType {
-	case "response.output_text.delta":
-		if delta := frame.root.Get("delta"); delta.Type == gjson.String && delta.Str != "" {
-			e.text.add(delta.Str)
-		}
-	case "response.refusal.delta":
-		if delta := frame.root.Get("delta"); delta.Type == gjson.String && delta.Str != "" {
-			e.refusal.add(delta.Str)
-		}
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-		if delta := frame.root.Get("delta"); delta.Type == gjson.String && delta.Str != "" {
-			e.reasoning.add(delta.Str)
-		}
-	case "response.output_item.added", "response.output_item.done":
-		item := frame.root.Get("item")
-		if !item.IsObject() {
-			return
-		}
-		itemType := item.Get("type").String()
-		if itemType != "function_call" && itemType != "custom_tool_call" {
-			return
-		}
-		outputIndex := int(frame.root.Get("output_index").Int())
-		if e.outputIndexToFuncIdx == nil {
-			e.outputIndexToFuncIdx = make(map[int]int)
-		}
-		idx, exists := e.outputIndexToFuncIdx[outputIndex]
-		if !exists {
-			idx = len(e.funcCalls)
-			e.outputIndexToFuncIdx[outputIndex] = idx
-			e.funcCalls = append(e.funcCalls, passthroughFuncCallMeter{})
-		}
-		call := &e.funcCalls[idx]
-		if name := item.Get("name"); name.Type == gjson.String && name.Str != "" {
-			// Compute token count immediately instead of storing name.Str, because
-			// gjson slices unescaped strings directly from the backing SSE frame.
-			call.nameTokens = estimateTokensForText(name.Str)
-		}
-		if eventType == "response.output_item.done" {
-			argField := "arguments"
-			if itemType == "custom_tool_call" {
-				argField = "input"
-			}
-			if arguments := item.Get(argField); arguments.Type == gjson.String && arguments.Str != "" {
-				call.args.reset()
-				call.args.add(arguments.Str)
-			}
-		}
-	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
-		if delta := frame.root.Get("delta"); delta.Type == gjson.String && delta.Str != "" {
-			if idx, ok := e.outputIndexToFuncIdx[int(frame.root.Get("output_index").Int())]; ok {
-				e.funcCalls[idx].args.add(delta.Str)
-			}
-		}
-	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
-		argField := "arguments"
-		if eventType == "response.custom_tool_call_input.done" {
-			argField = "input"
-		}
-		if completed := frame.root.Get(argField); completed.Type == gjson.String && completed.Str != "" {
-			if idx, ok := e.outputIndexToFuncIdx[int(frame.root.Get("output_index").Int())]; ok {
-				e.funcCalls[idx].args.reset()
-				e.funcCalls[idx].args.add(completed.Str)
-			}
-		}
-	}
+	e.meter.ObserveEvent(eventType, frame.trimmed)
 }
 
 func (e *openAIPassthroughOutputEstimator) tokens() int {
 	if e == nil {
 		return 0
 	}
-	total := e.reasoning.tokens() + e.text.tokens() + e.refusal.tokens()
-	for i := range e.funcCalls {
-		total += e.funcCalls[i].nameTokens
-		total += e.funcCalls[i].args.tokens()
-	}
-	return total
+	return e.meter.Tokens()
 }

@@ -67,11 +67,11 @@ type RelayTurnResult struct {
 	FirstTokenMs          *int
 	// Abandoned marks a turn that never reached a terminal event because the client
 	// left while it was in flight; the upstream connection was closed on the spot.
-	// Usage then holds only what the upstream reported before that, and Output what
-	// it had produced, so the caller can estimate the rest. A turn that did reach its
-	// terminal event is never reported as abandoned.
-	Abandoned bool
-	Output    *apicompat.BufferedResponseAccumulator
+	// Usage then holds only what the upstream reported before that, and OutputTokens
+	// holds the zero-allocation lower-bound token estimate of what was produced.
+	// A turn that did reach its terminal event is never reported as abandoned.
+	Abandoned    bool
+	OutputTokens int
 }
 
 type RelayExit struct {
@@ -126,10 +126,10 @@ type relayState struct {
 	turnTimingByID          map[string]*relayTurnTiming
 	activeTurn              *relayTurnTiming
 	pendingBareError        *observedUpstreamEvent
-	// output collects what the upstream produced for the turn in flight. It is
-	// touched only by the upstream reader goroutine and, after that goroutine has
-	// been joined, by Relay itself.
-	output *apicompat.BufferedResponseAccumulator
+	// outputMeter tracks billable output tokens for the turn in flight in O(1)
+	// memory without retaining streamed text. It is touched only by the upstream
+	// reader goroutine and, after that goroutine has been joined, by Relay itself.
+	outputMeter apicompat.ResponsesOutputMeter
 }
 
 type relayExitSignal struct {
@@ -779,11 +779,8 @@ func observeUpstreamMessage(
 	}
 	observeRelayTurnResponseModel(turnTiming, firstRelayResponseModel(message), isTerminalEvent(eventType))
 	if !isTerminalEvent(eventType) {
-		// Keep what the upstream produced, in case the turn is abandoned.
-		if state.output == nil {
-			state.output = apicompat.NewBufferedResponseAccumulator()
-		}
-		ObserveOutputEvent(state.output, eventType, message)
+		// Track what the upstream produced in O(1) memory, in case the turn is abandoned.
+		state.outputMeter.ObserveEvent(eventType, message)
 		return observed
 	}
 	observeRelayTurnResponseServiceTier(turnTiming, firstRelayResponseServiceTier(message))
@@ -877,8 +874,8 @@ func emitAbandonedTurn(onTurnComplete func(turn RelayTurnResult), state *relaySt
 	partial := state.turnUsage
 	normalizeRelayCacheCreationUsage(&partial)
 	state.turnUsage = Usage{}
-	output := state.output
-	state.output = nil
+	outputTokens := state.outputMeter.Tokens()
+	state.outputMeter.Reset()
 	openAIWSRelayDiscardActiveTurnTiming(state)
 	if onTurnComplete == nil {
 		return
@@ -893,7 +890,7 @@ func emitAbandonedTurn(onTurnComplete func(turn RelayTurnResult), state *relaySt
 		Duration:              duration,
 		FirstTokenMs:          firstToken,
 		Abandoned:             true,
-		Output:                output,
+		OutputTokens:          outputTokens,
 	})
 }
 
@@ -901,7 +898,7 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 	if state == nil || strings.TrimSpace(observed.eventType) == "" {
 		return observedUpstreamEvent{}
 	}
-	state.output = nil
+	state.outputMeter.Reset()
 	observed.usage = finalizeRelayTurnUsage(state)
 	observed.terminal = true
 	responseID := strings.TrimSpace(observed.responseID)

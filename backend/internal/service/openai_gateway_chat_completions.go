@@ -534,7 +534,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, err := s.readOpenAICompatBufferedTerminal(resp, c, "openai chat_completions buffered", requestID)
+	finalResponse, usage, acc, bufferedOutputTokens, err := s.readOpenAICompatBufferedTerminal(resp, c, "openai chat_completions buffered", requestID)
 	if err != nil {
 		if isBalanceHoldTopUpError(err) {
 			s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI chat_completions buffered", err)
@@ -556,7 +556,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			}
 			applyCompatIncompleteUsage(c, &base.Usage, compatIncompleteUsage{
 				Path: "chat_completions_buffered", Account: account, Model: originalModel, RequestID: requestID,
-				Cause: err, OutputEstimate: estimateIncompleteStreamOutputTokens(acc),
+				Cause: err, OutputEstimate: bufferedOutputTokens,
 				ReplaceOutputUpTo: base.Usage.OutputTokens,
 			})
 			return base, err
@@ -580,7 +580,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 				Stream:                        false,
 				Duration:                      time.Since(startTime),
 			}
-			if result := compatBufferedGoneResult(c, account, "chat_completions_buffered", base, usage, acc, gone.cause); result != nil {
+			if result := compatBufferedGoneResultWithOutput(c, account, "chat_completions_buffered", base, usage, bufferedOutputTokens, gone.cause); result != nil {
 				return result, nil
 			}
 			err = gone.asReadError()
@@ -795,7 +795,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	// (streamAcc) and the input sent are billed from an estimate.
 	watch := newCompatClientWatch(c, resp.Body)
 	defer watch.Stop()
-	streamAcc := apicompat.NewBufferedResponseAccumulator()
+	var streamOutputMeter apicompat.ResponsesOutputMeter
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 	var streamBalanceAbortErr error
 	clientCancelCh := watch.Done()
@@ -854,21 +854,22 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 
 	processDataLine := func(payload string) bool {
 		rawPayload := []byte(payload)
-		payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
+		restoredPayload := restoreCodexToolNamesFromContext(c, rawPayload)
+		payload = string(restoredPayload)
 		if firstChunk && (!measureResponsesTTFT || (gjson.Valid(payload) && openAIStreamDataStartsTTFT(payload, "", false, ttftMode))) {
 			firstChunk = false
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 		}
 		if countSearch {
-			searchCount += countNativeSearchCallsInSSEDataDedup([]byte(payload), streamSearchSeen, searchSkipFunctionTools)
+			searchCount += countNativeSearchCallsInSSEDataDedup(restoredPayload, streamSearchSeen, searchSkipFunctionTools)
 		}
 
 		var event struct {
 			apicompat.ResponsesStreamEvent
 			Error any `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		if err := json.Unmarshal(restoredPayload, &event); err != nil {
 			logger.L().Warn("openai chat_completions stream: failed to parse event",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -878,10 +879,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if event.Type == "" && openAIParsedErrorPresent(event.Error) {
 			event.Type = "error"
 		}
-		observer.ObserveOpenAI([]byte(payload), event.Type)
-		refusalDetector.ObservePayload([]byte(payload))
-		s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
-		streamAcc.ProcessEvent(&event.ResponsesStreamEvent)
+		observer.ObserveOpenAI(restoredPayload, event.Type)
+		refusalDetector.ObservePayload(restoredPayload)
+		s.parseSSEUsageBytesWithType(restoredPayload, event.Type, &usage)
+		streamOutputMeter.ObserveEvent(event.Type, restoredPayload)
 
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
@@ -1082,7 +1083,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			applyCompatIncompleteUsage(c, &usage, compatIncompleteUsage{
 				Path: "chat_completions_stream", Account: account, Model: originalModel, RequestID: requestID,
 				ClientGone: clientDisconnected || watch.Gone(), Cause: streamBalanceAbortErr,
-				OutputEstimate:    estimateIncompleteStreamOutputTokens(streamAcc),
+				OutputEstimate:    streamOutputMeter.Tokens(),
 				ReplaceOutputUpTo: replaceUpTo,
 			})
 			return resultWithUsage(), streamBalanceAbortErr
@@ -1204,7 +1205,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 		applyCompatIncompleteUsage(c, &usage, compatIncompleteUsage{
 			Path: "chat_completions_stream", Account: account, Model: originalModel, RequestID: requestID,
-			ClientGone: gone, Cause: cause, OutputEstimate: estimateIncompleteStreamOutputTokens(streamAcc),
+			ClientGone: gone, Cause: cause, OutputEstimate: streamOutputMeter.Tokens(),
 			ReplaceOutputUpTo: replaceUpTo,
 		})
 		result := resultWithUsage()

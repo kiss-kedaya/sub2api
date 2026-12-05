@@ -19,6 +19,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func testObservePassthroughStreamOutput(acc *apicompat.BufferedResponseAccumulator, eventType string, data []byte) {
+	if acc == nil || !passthroughStreamEventContributesOutput(eventType) {
+		return
+	}
+	var event apicompat.ResponsesStreamEvent
+	if err := json.Unmarshal(data, &event); err != nil {
+		return
+	}
+	if event.Type == "" {
+		event.Type = eventType
+	}
+	acc.ProcessEvent(&event)
+}
+
 func TestOpenAIPassthroughOutputEstimator_MatchesBufferedResponseAccumulator(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -77,7 +91,7 @@ func TestOpenAIPassthroughOutputEstimator_MatchesBufferedResponseAccumulator(t *
 			var est openAIPassthroughOutputEstimator
 			for _, ev := range tc.events {
 				raw := []byte(ev.data)
-				observePassthroughStreamOutput(acc, ev.eventType, raw)
+				testObservePassthroughStreamOutput(acc, ev.eventType, raw)
 				frame := parseOpenAISSEDataFrame(raw, ev.eventType)
 				est.observeFrame(frame, ev.eventType)
 			}

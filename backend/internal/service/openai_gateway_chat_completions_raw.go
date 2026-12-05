@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -1529,129 +1530,43 @@ func extractCCStreamUsageFromRootWithBuckets(root gjson.Result, fiveMinute, oneH
 	return &u
 }
 
-// compatChatTally accumulates what a Chat Completions stream has produced (visible
-// text, refusal, reasoning, tool call names and arguments). A stream that ends without
-// a usage chunk is billed for its output from an estimate over this content. Reasoning
-// the upstream does not stream is not counted, so the estimate is a lower bound.
+// compatChatTally wraps the shared zero-allocation apicompat.ChatCompletionsOutputMeter
+// to tally visible text, refusal, reasoning, and tool calls in O(1) memory without
+// retaining streamed content or running per-chunk gjson rescans.
 type compatChatTally struct {
-	text      strings.Builder
-	refusal   strings.Builder
-	reasoning strings.Builder
-	tools     strings.Builder
-}
-
-func writeIfJSONString(b *strings.Builder, v gjson.Result) int {
-	if v.Type == gjson.String {
-		s := v.String()
-		_, _ = b.WriteString(s)
-		return len(s)
-	}
-	return 0
+	meter apicompat.ChatCompletionsOutputMeter
 }
 
 // AddPayload reads one raw stream chunk (the JSON after "data:") and returns
 // the number of billable output bytes accumulated from that payload.
 func (t *compatChatTally) AddPayload(payload string) int {
-	if !strings.Contains(payload, `"delta"`) {
+	if t == nil || payload == "" {
 		return 0
 	}
-	return t.AddRoot(gjson.Parse(payload), payload)
+	return t.meter.ObservePayloadBytes(unsafe.Slice(unsafe.StringData(payload), len(payload)))
 }
 
-// AddRoot reuses an already-parsed SSE data root to tally visible/reasoning/tool
-// output in a single pass per delta without re-parsing the payload.
-func (t *compatChatTally) AddRoot(root gjson.Result, payload string) int {
-	if !strings.Contains(payload, `"delta"`) {
-		return 0
-	}
-	added := 0
-	choices := root.Get("choices")
-	if !root.IsObject() {
-		choices = gjson.Get(payload, "choices")
-	}
-	choices.ForEach(func(_, choice gjson.Result) bool {
-		delta := choice.Get("delta")
-		if !delta.IsObject() {
-			return true
-		}
-		var (
-			hasReasoningContent bool
-			reasoningFallback   gjson.Result
-		)
-		delta.ForEach(func(k, v gjson.Result) bool {
-			switch k.Str {
-			case "content":
-				added += writeIfJSONString(&t.text, v)
-			case "refusal":
-				added += writeIfJSONString(&t.refusal, v)
-			case "reasoning_content":
-				if v.Type == gjson.String {
-					s := v.String()
-					_, _ = t.reasoning.WriteString(s)
-					added += len(s)
-					hasReasoningContent = true
-				}
-			case "reasoning":
-				if !hasReasoningContent {
-					reasoningFallback = v
-				}
-			case "tool_calls":
-				v.ForEach(func(_, call gjson.Result) bool {
-					if fn := call.Get("function"); fn.IsObject() {
-						added += writeIfJSONString(&t.tools, fn.Get("name"))
-						added += writeIfJSONString(&t.tools, fn.Get("arguments"))
-					}
-					return true
-				})
-			case "function_call":
-				if v.IsObject() {
-					added += writeIfJSONString(&t.tools, v.Get("name"))
-					added += writeIfJSONString(&t.tools, v.Get("arguments"))
-				}
-			}
-			return true
-		})
-		if !hasReasoningContent {
-			added += writeIfJSONString(&t.reasoning, reasoningFallback)
-		}
-		return true
-	})
-	return added
+// AddRoot tallies visible/reasoning/tool output from the raw payload in a single
+// zero-allocation pass (root is kept for caller signature compatibility).
+func (t *compatChatTally) AddRoot(_ gjson.Result, payload string) int {
+	return t.AddPayload(payload)
 }
 
 // AddChunk reads one parsed stream chunk.
 func (t *compatChatTally) AddChunk(chunk *apicompat.ChatCompletionsChunk) {
-	if chunk == nil {
+	if t == nil {
 		return
 	}
-	for _, choice := range chunk.Choices {
-		delta := choice.Delta
-		if delta.Content != nil {
-			_, _ = t.text.WriteString(*delta.Content)
-		}
-		if delta.Refusal != nil {
-			_, _ = t.refusal.WriteString(*delta.Refusal)
-		}
-		switch {
-		case delta.ReasoningContent != nil:
-			_, _ = t.reasoning.WriteString(*delta.ReasoningContent)
-		case delta.Reasoning != nil:
-			_, _ = t.reasoning.WriteString(*delta.Reasoning)
-		}
-		for _, call := range delta.ToolCalls {
-			_, _ = t.tools.WriteString(call.Function.Name)
-			_, _ = t.tools.WriteString(call.Function.Arguments)
-		}
-	}
+	t.meter.ObserveChunk(chunk)
 }
 
 // EstimateTokens estimates the output tokens of everything tallied; 0 when nothing was
 // produced.
 func (t *compatChatTally) EstimateTokens() int {
-	return estimateTokensForText(t.text.String()) +
-		estimateTokensForText(t.refusal.String()) +
-		estimateTokensForText(t.reasoning.String()) +
-		estimateTokensForText(t.tools.String())
+	if t == nil {
+		return 0
+	}
+	return t.meter.Tokens()
 }
 
 // bufferRawChatCompletions 透传上游 CC 非流式 JSON 响应。

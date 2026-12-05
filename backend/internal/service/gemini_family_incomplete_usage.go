@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -41,196 +43,126 @@ func geminiClientGoneCtx(ctx context.Context, c *gin.Context) bool {
 	return (ctx != nil && ctx.Err() != nil) || geminiClientGone(c)
 }
 
+func extractSSEDataPayloadView(line string) ([]byte, bool) {
+	if len(line) > 7 && line[0] == 'd' && line[5] == ' ' && line[6] == '{' && line[len(line)-1] == '}' && line[:6] == "data: " {
+		payload := line[6:]
+		return unsafe.Slice(unsafe.StringData(payload), len(payload)), true
+	}
+	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !ok {
+		return nil, false
+	}
+	payload = strings.TrimSpace(payload)
+	if payload == "" || payload == "[DONE]" {
+		return nil, false
+	}
+	return unsafe.Slice(unsafe.StringData(payload), len(payload)), true
+}
+
 // geminiOutputMeter accumulates the content a Gemini upstream really produced
 // (visible text, thought summaries, function call name and arguments, code and code
-// results) so the output can be estimated when no usage figure arrives. It counts
-// characters and rounds once at the end, the same way estimateTokensForText does for
-// a whole string, instead of rounding every chunk up. Hidden thinking tokens are not
-// streamed, so the result is a lower bound.
+// results, or opaque thought signatures when no visible content accompanied them)
+// in O(1) memory via the shared single-pass SWAR extractor in apicompat.
 type geminiOutputMeter struct {
-	runes int
-	ascii int
+	meter           apicompat.TextTokenMeter
+	encryptedTokens int
 }
 
 func (m *geminiOutputMeter) addText(s string) {
 	if m == nil {
 		return
 	}
-	for _, r := range s {
-		m.runes++
-		if r <= 0x7f {
-			m.ascii++
-		}
-	}
+	m.meter.AddString(s)
 }
 
 // observe adds the content of one raw Gemini response chunk (already unwrapped from
 // the Code Assist envelope) and returns the number of billable output bytes added.
-// Use it only for upstreams that stream deltas; a path that has to cope with
-// cumulative text feeds addText with its computed delta instead.
 func (m *geminiOutputMeter) observe(chunk []byte) int {
 	if m == nil || len(chunk) == 0 {
 		return 0
 	}
-	added := 0
-	gjson.GetBytes(chunk, "candidates").ForEach(func(_, candidate gjson.Result) bool {
-		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if s := part.Get("text").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-			if thought := part.Get("thought"); thought.Type == gjson.String && thought.String() != "" {
-				s := thought.String()
-				m.addText(s)
-				added += len(s)
-			}
-			if call := part.Get("functionCall"); call.Exists() {
-				if s := call.Get("name").String(); s != "" {
-					m.addText(s)
-					added += len(s)
-				}
-				if args := call.Get("args"); args.Exists() && args.Raw != "" {
-					m.addText(args.Raw)
-					added += len(args.Raw)
-				}
-			}
-			if s := part.Get("executableCode.code").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-			if s := part.Get("codeExecutionResult.output").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-			return true
-		})
-		return true
-	})
-	return added
+	return apicompat.ObserveGeminiChunk(&m.meter, &m.encryptedTokens, chunk, false, antigravity.DummyThoughtSignature)
 }
 
 // observeSSELine adds the content of one raw upstream SSE line ("data: {...}"), reading
 // through the Code Assist {"response": ...} envelope when there is one, and returns the
 // number of billable output bytes added.
 func (m *geminiOutputMeter) observeSSELine(line string) int {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if m == nil {
+		return 0
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return 0
 	}
-	payload = strings.TrimSpace(payload)
-	if inner := gjson.Get(payload, "response"); inner.Type == gjson.JSON {
-		payload = inner.Raw
-	}
-	return m.observe([]byte(payload))
+	return apicompat.ObserveGeminiChunk(&m.meter, &m.encryptedTokens, payload, true, antigravity.DummyThoughtSignature)
 }
 
 // observeAnthropicSSELine adds the content of one raw Anthropic SSE line (the Antigravity
 // upstream passthrough relays an Anthropic compatible /v1/messages stream): text and
-// thinking deltas, tool input deltas and the tool name, returning billable output bytes added.
+// thinking deltas, tool input deltas, tool name, compaction, and redacted_thinking,
+// returning billable output bytes added.
 func (m *geminiOutputMeter) observeAnthropicSSELine(line string) int {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if m == nil {
+		return 0
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return 0
 	}
-	event := gjson.Parse(strings.TrimSpace(payload))
-	added := 0
-	switch event.Get("type").String() {
-	case "content_block_start":
-		block := event.Get("content_block")
-		switch block.Get("type").String() {
-		case "text":
-			if s := block.Get("text").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-		case "thinking":
-			if s := block.Get("thinking").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-		case "tool_use", "server_tool_use":
-			if s := block.Get("name").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-		}
-	case "content_block_delta":
-		if s := event.Get("delta.text").String(); s != "" {
-			m.addText(s)
-			added += len(s)
-		}
-		if s := event.Get("delta.thinking").String(); s != "" {
-			m.addText(s)
-			added += len(s)
-		}
-		if s := event.Get("delta.partial_json").String(); s != "" {
-			m.addText(s)
-			added += len(s)
+	obs := apicompat.ObserveAnthropicSSEPayload(payload)
+	switch obs.Kind {
+	case apicompat.AnthropicOutputText, apicompat.AnthropicOutputThinking, apicompat.AnthropicOutputTool:
+		return m.meter.AddAnthropicObservation(obs)
+	case apicompat.AnthropicOutputEncrypted:
+		if toks := obs.EncryptedTokens(); toks > 0 {
+			m.encryptedTokens += toks
+			return toks * 4
 		}
 	}
-	return added
+	return 0
 }
 
 func (m *geminiOutputMeter) tokens() int {
-	if m == nil || m.runes == 0 {
+	if m == nil {
 		return 0
 	}
-	if float64(m.ascii)/float64(m.runes) >= 0.8 {
-		return (m.runes + 3) / 4
-	}
-	return m.runes
+	return m.meter.Tokens() + m.encryptedTokens
 }
 
 // geminiChunkHasFinishReason reports whether a raw (unwrapped) Gemini chunk
 // carries a non-empty finishReason, indicating that accompanying or subsequent
 // usageMetadata is authoritative final usage rather than a provisional count.
 func geminiChunkHasFinishReason(chunk []byte) bool {
-	if len(chunk) == 0 {
-		return false
-	}
-	found := false
-	gjson.GetBytes(chunk, "candidates").ForEach(func(_, candidate gjson.Result) bool {
-		if fr := strings.TrimSpace(candidate.Get("finishReason").String()); fr != "" {
-			found = true
-			return false
-		}
-		return true
-	})
-	return found
+	return apicompat.GeminiChunkHasFinishReason(chunk, false)
 }
 
 // geminiSSELineHasFinishReason reports whether one raw Gemini SSE data line
 // (with or without a Code Assist {"response":...} envelope) carries a non-empty
 // finishReason.
 func geminiSSELineHasFinishReason(line string) bool {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !strings.Contains(line, "finishReason") && !strings.Contains(line, `\u`) {
+		return false
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return false
 	}
-	payload = strings.TrimSpace(payload)
-	if payload == "" || payload == "[DONE]" {
-		return false
-	}
-	if inner := gjson.Get(payload, "response"); inner.Type == gjson.JSON {
-		payload = inner.Raw
-	}
-	return geminiChunkHasFinishReason([]byte(payload))
+	return apicompat.GeminiChunkHasFinishReason(payload, true)
 }
 
 // anthropicSSELineHasFinalOutput reports whether an Anthropic SSE data line is
-// a message_delta event carrying a numeric usage.output_tokens count (as opposed
-// to message_start's provisional placeholder).
+// a message_delta event carrying a numeric positive usage.output_tokens count
+// (as opposed to message_start's provisional placeholder).
 func anthropicSSELineHasFinalOutput(line string) bool {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !strings.Contains(line, "message_delta") && !strings.Contains(line, `\u`) {
+		return false
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return false
 	}
-	event := gjson.Parse(strings.TrimSpace(payload))
-	if event.Get("type").String() != "message_delta" {
-		return false
-	}
-	out := event.Get("usage.output_tokens")
-	return out.Exists() && out.Type == gjson.Number && out.Int() > 0
+	return apicompat.AnthropicSSEPayloadHasFinalOutput(payload)
 }
 
 // geminiUsageReported reports whether the upstream gave any usage figure at all.

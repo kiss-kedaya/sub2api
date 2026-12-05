@@ -19,6 +19,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
@@ -1253,7 +1254,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if eventType == "message_start" || lifecycle.Model != "" || (lifecycle.Message != nil && lifecycle.Message.Model != "") {
 						observer.ObserveAnthropic(dataBytes)
 					}
-					if eventType == "message_delta" && lifecycle.Usage != nil && lifecycle.Usage.OutputTokens.isNumber {
+					if eventType == "message_delta" && lifecycle.Usage != nil && lifecycle.Usage.OutputTokens.isNumber && lifecycle.Usage.OutputTokens.val > 0 {
 						progress.outputReported = true
 					}
 					if eventName == "" {
@@ -2208,6 +2209,7 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 				textRaw          string
 				thinkingRaw      string
 				partialRaw       string
+				contentRaw       string
 			)
 			deltaOK := jsonForEachMember(deltaRaw, func(key, val string) bool {
 				switch key {
@@ -2241,6 +2243,12 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 						return false
 					}
 					partialRaw = val
+				case "content":
+					if contentRaw != "" {
+						deltaScanInvalid = true
+						return false
+					}
+					contentRaw = val
 				}
 				return true
 			})
@@ -2254,6 +2262,8 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 				out.deltaPayloadRaw = thinkingRaw
 			case "input_json_delta":
 				out.deltaPayloadRaw = partialRaw
+			case "compaction_delta":
+				out.deltaPayloadRaw = contentRaw
 			}
 		} else if seenDelta && deltaRaw != "null" {
 			return out, false
@@ -2275,6 +2285,8 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 				textRaw          string
 				thinkingRaw      string
 				nameRaw          string
+				contentRaw       string
+				dataRaw          string
 			)
 			blockOK := jsonForEachMember(blockRaw, func(key, val string) bool {
 				switch key {
@@ -2308,6 +2320,18 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 						return false
 					}
 					nameRaw = val
+				case "content":
+					if contentRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					contentRaw = val
+				case "data":
+					if dataRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					dataRaw = val
 				}
 				return true
 			})
@@ -2319,8 +2343,12 @@ func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFast
 				out.blockPayloadRaw = textRaw
 			case "thinking":
 				out.blockPayloadRaw = thinkingRaw
-			case "tool_use", "server_tool_use":
+			case "tool_use", "server_tool_use", "mcp_tool_use":
 				out.blockPayloadRaw = nameRaw
+			case "compaction":
+				out.blockPayloadRaw = contentRaw
+			case "redacted_thinking":
+				out.blockPayloadRaw = dataRaw
 			}
 		} else if seenBlock && blockRaw != "null" {
 			return out, false
@@ -2349,11 +2377,7 @@ func observeAnthropicFastMeterPayload(meter *anthropicOutputMeter, raw string, s
 		return 0, scratch
 	}
 	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		inner := raw[1 : len(raw)-1]
-		if strings.IndexByte(inner, '\\') < 0 {
-			meter.add(inner)
-			return len(inner), scratch
-		}
+		return meter.addJSONRaw(unsafe.Slice(unsafe.StringData(raw), len(raw))), scratch
 	}
 	decoded := appendGJSONRawAsString(scratch[:0], raw)
 	if len(decoded) > 0 {
@@ -2367,7 +2391,7 @@ func observeAnthropicFastDeltaProgress(progress *anthropicStreamProgress, deltaT
 		return 0, scratch
 	}
 	switch deltaType {
-	case "text_delta":
+	case "text_delta", "compaction_delta":
 		return observeAnthropicFastMeterPayload(&progress.text, payloadRaw, scratch)
 	case "thinking_delta":
 		return observeAnthropicFastMeterPayload(&progress.thinking, payloadRaw, scratch)
@@ -2383,12 +2407,21 @@ func observeAnthropicFastStartProgress(progress *anthropicStreamProgress, blockT
 		return 0, scratch
 	}
 	switch blockType {
-	case "text":
+	case "text", "compaction":
 		return observeAnthropicFastMeterPayload(&progress.text, payloadRaw, scratch)
 	case "thinking":
 		return observeAnthropicFastMeterPayload(&progress.thinking, payloadRaw, scratch)
-	case "tool_use", "server_tool_use":
+	case "tool_use", "server_tool_use", "mcp_tool_use":
 		return observeAnthropicFastMeterPayload(&progress.tool, payloadRaw, scratch)
+	case "redacted_thinking":
+		if len(payloadRaw) >= 2 && payloadRaw[0] == '"' && payloadRaw[len(payloadRaw)-1] == '"' {
+			decLen := apicompat.JSONStringDecodedLen(unsafe.Slice(unsafe.StringData(payloadRaw), len(payloadRaw)))
+			if toks := apicompat.EstimateEncryptedBlobTokens(decLen); toks > 0 {
+				progress.redactedThinkingTokens += toks
+				return toks * 4, scratch
+			}
+		}
+		return 0, scratch
 	default:
 		return 0, scratch
 	}
