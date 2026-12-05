@@ -13,7 +13,7 @@ import {
 export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
 export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
 export const CLAUDE_CC_SWITCH_MODEL = 'claude-sonnet-4-6'
-export const GEMINI_CC_SWITCH_MODEL = 'gemini-2.5-pro'
+export const GEMINI_CC_SWITCH_MODEL = 'gemini-4-neon'
 
 export type CcSwitchClientType = 'claude' | 'gemini'
 
@@ -75,20 +75,20 @@ export const CC_SWITCH_APP_LABEL_KEYS: Record<CcSwitchApp, string> = {
 export const CC_SWITCH_PROVIDER_DEEPLINK_APPS: readonly CcSwitchApp[] = CC_SWITCH_APPS
 
 export const CC_SWITCH_MODEL_SUGGESTIONS: Record<CcSwitchApp, string[]> = {
-  claude: ['claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-haiku-4-5-20251001'],
-  'claude-desktop': ['claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-haiku-4-5-20251001'],
-  gemini: ['gemini-2.5-pro', 'gemini-3-pro-preview'],
-  codex: ['gpt-5.6-sol', 'gpt-5.6', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'],
-  grokbuild: ['grok-4.6', 'grok-4.5', 'grok-build-0.1'],
-  opencode: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  openclaw: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  hermes: ['gpt-5.6-sol', 'claude-sonnet-4-6'],
-  pi: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  mcode: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  kimi: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  dsh: ['gpt-5.6-sol', 'deepseek-v4.1', 'claude-sonnet-4-6'],
-  agy: ['gemini-2.5-pro', 'gemini-3-pro-preview'],
-  omp: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6']
+  claude: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
+  'claude-desktop': ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
+  gemini: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+  codex: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.6-sol'],
+  grokbuild: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
+  opencode: ['claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-neon', 'grok-4.7'],
+  openclaw: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'grok-4.7'],
+  hermes: ['gpt-6.2-sol', 'claude-sonnet-5-5'],
+  pi: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'grok-4.7'],
+  mcode: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'gpt-6.2-sol'],
+  kimi: ['kimi-k3.1-pro', 'kimi-k3', 'gpt-6.2-sol'],
+  dsh: ['deepseek-v4.1-flash', 'deepseek-v4-pro', 'gpt-6.2-sol'],
+  agy: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash'],
+  omp: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'grok-4.7']
 }
 
 export interface CcSwitchImportConfig {

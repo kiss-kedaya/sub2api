@@ -360,7 +360,7 @@
 
             <div v-if="section.links?.length" class="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
               <template v-for="(link, index) in section.links" :key="link.page || link.href || index">
-                <router-link v-if="link.page" :to="docLocation(link.page)" class="inline-flex items-center gap-1.5 text-[15px] text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-primary">{{ link.label }}<Icon name="arrowRight" size="xs" /></router-link>
+                <router-link v-if="link.page" :to="docLocation(link.page, link.agent)" class="inline-flex items-center gap-1.5 text-[15px] text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-primary">{{ link.label }}<Icon name="arrowRight" size="xs" /></router-link>
                 <a v-else-if="link.href" :href="link.href" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 text-[15px] text-primary underline decoration-primary/35 underline-offset-4 hover:decoration-primary">{{ link.label }}<Icon name="externalLink" size="xs" /></a>
               </template>
             </div>
@@ -667,7 +667,10 @@ const navigationGroups = computed(() => {
 const pageIndex = computed(() => pages.value.findIndex(entry => entry.id === page.value.id))
 const previousPage = computed(() => pages.value[pageIndex.value - 1])
 const nextPage = computed(() => pages.value[pageIndex.value + 1])
-const docLocation = (id: string) => ({ path: '/docs', query: { page: id } })
+const docLocation = (id: string, agent?: string) => ({
+  path: '/docs',
+  query: agent ? { page: id, agent } : { page: id },
+})
 const firstInCategory = (category: DocsCategory) => pages.value.find(entry => entry.category === category)?.id || 'quick-start'
 const languages = (section: DocsSection) => Object.keys(section.examples || {}) as DocsLanguage[]
 const selectedLanguage = (section: DocsSection) => resolveLanguage(section.id, languages(section))

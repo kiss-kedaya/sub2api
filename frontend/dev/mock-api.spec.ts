@@ -606,8 +606,13 @@ describe('local custom usage fixtures', () => {
       models: Array<{ name: string }>
       data: Array<{ id: string }>
     }
-    expect(models.data.map(m => m.id)).toEqual(['gemini-2.5-pro', 'gemini-2.5-flash'])
-    expect(models.models.map(m => m.name)).toEqual(['models/gemini-2.5-pro', 'models/gemini-2.5-flash'])
+    expect(models.data.map(m => m.id)).toEqual(['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'])
+    expect(models.models.map(m => m.name)).toEqual([
+      'models/gemini-4-neon',
+      'models/gemini-4-hydrogen',
+      'models/gemini-4-carbon',
+      'models/gemini-3.8-flash',
+    ])
   })
 
   it('serves payment dashboard, plugins, traffic, security, prompt-audit, ip-risk, ip-audit and pending oauth exchange fixtures', () => {

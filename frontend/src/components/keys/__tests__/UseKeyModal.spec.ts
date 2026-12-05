@@ -1528,4 +1528,74 @@ describe('UseKeyModal no-group warning', () => {
       delete windowAny.__APP_CONFIG__
     }
   })
+
+  it('selects a key-supported Gemini model from /v1beta/models and allows switching before copying, falling back to gemini-4-neon when unavailable', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        models: [
+          { name: 'models/gemini-3-pro-image-preview' },
+          { name: 'models/gemini-2.5-pro' },
+          { name: 'models/gemini-2.0-flash' },
+        ],
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true,
+        apiKey: 'test-key-gemini-oauth',
+        baseUrl: 'https://example.com/v1',
+        platform: 'gemini',
+      },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: { template: '<span />' },
+          Select: SelectStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://example.com/v1beta/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'x-goog-api-key': 'test-key-gemini-oauth' }),
+      }),
+    )
+    expect(wrapper.find('[data-testid="gemini-model-picker"]').exists()).toBe(true)
+    expect(wrapper.find('pre code').text()).toContain('export GEMINI_MODEL="gemini-2.5-pro"')
+    expect(wrapper.find('pre code').text()).not.toContain('gemini-4-neon')
+
+    const select = wrapper.get('[data-testid="gemini-model-select"]')
+    await select.setValue('gemini-2.0-flash')
+    await nextTick()
+    expect(wrapper.find('pre code').text()).toContain('export GEMINI_MODEL="gemini-2.0-flash"')
+    wrapper.unmount()
+
+    // Fallback to gemini-4-neon when no live model list is available
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+    const fallbackWrapper = mount(UseKeyModal, {
+      props: {
+        show: true,
+        apiKey: 'test-key-gemini-fallback',
+        baseUrl: 'https://example.com/v1',
+        platform: 'gemini',
+      },
+      global: {
+        stubs: {
+          BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+          Icon: { template: '<span />' },
+          Select: SelectStub,
+        },
+      },
+    })
+    await flushPromises()
+    expect(fallbackWrapper.find('[data-testid="gemini-model-picker"]').exists()).toBe(false)
+    expect(fallbackWrapper.find('pre code').text()).toContain('export GEMINI_MODEL="gemini-4-neon"')
+    fallbackWrapper.unmount()
+  })
 })

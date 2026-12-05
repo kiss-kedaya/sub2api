@@ -439,8 +439,50 @@ describe('public API documentation', () => {
         const authPage = pageOf(locale, 'authentication')
         expect(authPage.quickActions?.some(action => action.kind === 'createKey'), `${locale}:authentication`).toBe(true)
         const authLinks = authPage.sections.flatMap(section => section.links || []).map(link => link.page)
-        expect(authLinks, `${locale}:authentication links`).toEqual(expect.arrayContaining(['key-self-service', 'manage-keys']))
+        expect(authLinks, `${locale}:authentication links`).toEqual(expect.arrayContaining(['key-self-service', 'manage-keys', 'gemini']))
       }
     })
+  })
+
+  it.each(['zh', 'en'])('documents native Gemini API reference, Gemini CLI integration, and aligned tool multiplier billing in %s', (locale) => {
+    const origin = 'https://gateway.example.test'
+    const pages = getApiDocs(locale, origin)
+
+    const geminiRef = resolveDocsPage(pages, 'gemini')
+    expect(geminiRef.id).toBe('gemini')
+    expect(geminiRef.category).toBe('reference')
+    const geminiText = JSON.stringify(geminiRef)
+    expect(geminiText).toContain('/v1beta/models')
+    expect(geminiText).toContain(':generateContent')
+    expect(geminiText).toContain(':streamGenerateContent?alt=sse')
+    expect(geminiText).toContain('/v1beta/cachedContents')
+    expect(geminiText).toContain('x-goog-api-key')
+
+    const geminiCli = resolveDocsPage(pages, 'gemini-cli')
+    expect(geminiCli.id).toBe('gemini-cli')
+    expect(geminiCli.category).toBe('integrations')
+    const cliText = JSON.stringify(geminiCli)
+    expect(cliText).toContain('GOOGLE_GEMINI_BASE_URL')
+    expect(cliText).toContain('gemini-api-key')
+    expect(cliText).toContain('gemini -m')
+    expect(geminiCli.sections[0].links?.some((l) => l.page === 'agent-setup' && l.agent === 'gemini-cli')).toBe(true)
+    const verifyCurl = geminiCli.sections.find((s) => s.id === 'gemini-cli-verify')?.examples?.curl ?? ''
+    expect(verifyCurl).toContain('$GEMINI_API_KEY')
+    expect(verifyCurl).not.toContain('$API_KEY')
+
+    const codexPage = resolveDocsPage(pages, 'codex')
+    const codexSettingsSection = codexPage.sections.find((s) => s.id === 'codex-settings')
+    const codexSettingsParagraphs = (codexSettingsSection?.paragraphs ?? []).join(' ')
+    expect(codexSettingsParagraphs).toContain('env_key = "OPENAI_API_KEY"')
+    expect(codexSettingsParagraphs).toContain('0.149')
+
+    const authPage = resolveDocsPage(pages, 'authentication')
+    expect(authPage.sections.some((s) => s.id === 'gemini-auth')).toBe(true)
+
+    const modelsPage = resolveDocsPage(pages, 'models')
+    const modelsText = JSON.stringify(modelsPage)
+    expect(modelsText).toContain('/v1beta/models')
+    expect(modelsText).not.toContain('这三项固定工具价不乘分组倍率')
+    expect(modelsText).not.toContain('these fixed tool prices do not use the group multiplier')
   })
 })

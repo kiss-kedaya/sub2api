@@ -241,7 +241,7 @@
                 data-lpignore="true"
                 data-1p-ignore="true"
                 data-form-type="other"
-                :placeholder="activeMobileProtocol.defaultModel"
+                :placeholder="effectiveMobileModel"
                 class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
               />
               <div class="flex flex-wrap items-center gap-1.5">
@@ -847,11 +847,11 @@
               </div>
             </div>
 
-            <div class="min-w-[240px] flex-1">
+            <div class="min-w-[260px] flex-1">
               <label for="agent-model-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">
                 {{ t('docs.agentSetup.modelSelector') }}
               </label>
-              <div class="mt-2 flex flex-wrap items-center gap-2">
+              <div class="mt-2 space-y-2">
                 <input
                   id="agent-model-input"
                   v-model="customModel"
@@ -866,20 +866,22 @@
                   data-1p-ignore="true"
                   data-form-type="other"
                   :placeholder="activeAgent.defaultModel"
-                  class="h-10 min-w-[160px] flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+                  class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
                 />
-                <button
-                  v-for="preset in displayedModelPresets"
-                  :key="preset"
-                  type="button"
-                  class="rounded-lg border px-2.5 py-1.5 font-mono text-xs transition"
-                  :class="effectiveModel === preset
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
-                  @click="customModel = preset"
-                >
-                  {{ preset }}
-                </button>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    v-for="preset in displayedModelPresets"
+                    :key="preset"
+                    type="button"
+                    class="rounded-lg border px-2.5 py-1.5 font-mono text-xs transition"
+                    :class="effectiveModel === preset
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
+                    @click="customModel = preset"
+                  >
+                    {{ preset }}
+                  </button>
+                </div>
               </div>
               <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 {{ t('docs.agentSetup.beginnerModelHint') }}
@@ -2314,11 +2316,14 @@ import {
   DESKTOP_ONLY_ANCHORS,
   MOBILE_ONLY_ANCHORS,
   detectDefaultDeviceMode,
+  extractPlazaModelsForAgent,
+  extractPlazaModelsForMobileProtocol,
   getAgentSetupCatalog,
   normalizeDeviceMode,
   resolveAgentDeviceForId,
   resolveAgentGuide,
   resolveMobileAgentGuide,
+  resolveSiteDefaultModelsFromPlaza,
   type AgentCodeSnippet,
   type AgentDeviceMode,
   type AgentFilterKey,
@@ -2327,6 +2332,7 @@ import {
   type AgentWorkflow,
   type MobileProtocolId,
 } from '@/data/agentSetupGuides'
+import { getModelPlaza, type ModelPlazaGroup } from '@/api/modelPlaza'
 import type { GroupPlatform } from '@/types'
 
 export interface AgentTocItem {
@@ -2431,6 +2437,10 @@ function onMagpieDeeplinkClick(appUrl: string, webUrl: string) {
 const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
+const autoFilledMobileModel = ref('')
+const plazaGroups = ref<ModelPlazaGroup[]>([])
+let plazaAbort: AbortController | null = null
+let isUnmounted = false
 const liveKeyPlatform = ref<GroupPlatform | undefined>(undefined)
 const importedToCcs = ref(false)
 const pendingCcsImportAfterKey = ref<{ defaultApp?: CcSwitchApp; allowedApps?: CcSwitchApp[] } | null>(null)
@@ -2482,10 +2492,13 @@ const displayApiKey = computed(() => {
 
 const rawApiKeyForCatalog = computed(() => liveApiKey.value.trim() || 'YOUR_API_KEY')
 
+const siteDefaultModels = computed(() => resolveSiteDefaultModelsFromPlaza(plazaGroups.value))
+
 const catalog = computed(() =>
   getAgentSetupCatalog(locale.value, props.origin, customModel.value, displayApiKey.value, {
     siteName: props.siteName,
     isSubsite: isSubsite.value,
+    siteDefaultModels: siteDefaultModels.value,
   }),
 )
 const rawCatalog = computed(() =>
@@ -2493,6 +2506,7 @@ const rawCatalog = computed(() =>
     ? getAgentSetupCatalog(locale.value, props.origin, customModel.value, rawApiKeyForCatalog.value, {
         siteName: props.siteName,
         isSubsite: isSubsite.value,
+        siteDefaultModels: siteDefaultModels.value,
       })
     : catalog.value,
 )
@@ -2623,21 +2637,39 @@ const mobileVerifyEndpointUrl = computed(() =>
     : `${catalog.value.v1BaseUrl}/models`,
 )
 
-const effectiveMobileModel = computed(
-  () => customModel.value.trim() || activeMobileProtocol.value?.defaultModel || 'claude-sonnet-4-6',
-)
+function resolveMobileLiveModelsPool(
+  models: readonly string[],
+  proto: { id: MobileProtocolId; defaultModel: string } | null,
+): string[] {
+  if (!models.length || !proto) return []
+  const matcher = proto.id === 'claude' ? /^claude/i : proto.id === 'gemini' ? /^gemini/i : null
+  const pool = matcher ? models.filter((id) => matcher.test(id)) : models
+  const source = pool.length > 0 ? pool : models
+  const preferred = source.includes(proto.defaultModel) ? proto.defaultModel : source[0]
+  if (!preferred) return []
+  const rest = source.filter((id) => id !== preferred)
+  return [preferred, ...rest]
+}
+
+const effectiveMobileModel = computed(() => {
+  const manual = customModel.value.trim()
+  if (manual) return manual
+  if (liveModels.value.length > 0) {
+    const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
+    if (verified) return verified
+  }
+  return activeMobileProtocol.value?.defaultModel || 'claude-sonnet-5-5'
+})
 
 const displayedMobileModelPresets = computed(() => {
   const proto = activeMobileProtocol.value
   if (!proto) return []
   if (liveModels.value.length > 0) {
-    const matcher =
-      proto.id === 'claude' ? /^claude/i : proto.id === 'gemini' ? /^gemini/i : null
-    const pool = matcher ? liveModels.value.filter((id) => matcher.test(id)) : liveModels.value
-    const source = pool.length > 0 ? pool : liveModels.value
-    const preferred = source.includes(proto.defaultModel) ? proto.defaultModel : source[0]
-    const rest = source.filter((id) => id !== preferred)
-    return [preferred, ...rest].slice(0, 4)
+    return resolveMobileLiveModelsPool(liveModels.value, proto).slice(0, 4)
+  }
+  const plazaModels = extractPlazaModelsForMobileProtocol(plazaGroups.value, proto.id)
+  if (plazaModels.length > 0) {
+    return plazaModels.slice(0, 4)
   }
   return proto.modelPresets.slice(0, 4)
 })
@@ -2657,7 +2689,15 @@ function selectMobileProtocol(proto: MobileProtocolId) {
   if (selectedMobileProtocol.value === proto) return
   selectedMobileProtocol.value = proto
   customModel.value = ''
+  autoFilledMobileModel.value = ''
   verifyResult.value = null
+  if (liveModels.value.length > 0 && activeMobileProtocol.value) {
+    const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
+    if (verified) {
+      customModel.value = verified
+      autoFilledMobileModel.value = verified
+    }
+  }
 }
 
 function parseVerifyModelsList(payload: unknown): string[] {
@@ -2702,6 +2742,10 @@ const displayedModelPresets = computed(() => {
     )
     const rest = liveModels.value.filter((id) => id !== preferred)
     return [preferred, ...rest].slice(0, 4)
+  }
+  const plazaModels = extractPlazaModelsForAgent(plazaGroups.value, activeAgent.value)
+  if (plazaModels.length > 0) {
+    return plazaModels.slice(0, 4)
   }
   return activeAgent.value.modelPresets.slice(0, 4)
 })
@@ -2853,9 +2897,17 @@ function flushPendingCcsImport() {
   })
 }
 
-function onCcsImported() {
+function onCcsImported(payload?: { app: CcSwitchApp; model: string; deeplink: string }) {
   importedToCcs.value = true
   pendingCcsImportAfterKey.value = null
+  const importedModel = payload?.model?.trim()
+  if (
+    importedModel &&
+    activeAgent.value &&
+    (!payload?.app || activeAgent.value.ccSwitch.appIds.includes(payload.app))
+  ) {
+    customModel.value = importedModel
+  }
   if (!activeAgent.value) {
     activeWorkflowStep.value = 3
   }
@@ -2877,13 +2929,32 @@ function selectOs(os: AgentShellOs) {
 
 function onModelsLoaded(models: string[]) {
   liveModels.value = models
-  if (!models.length || !activeAgent.value || customModel.value.trim()) return
-  const matched = pickCcSwitchModel(
-    activeAgent.value.defaultModel,
-    models,
-    activeAgent.value.ccSwitch.appIds[0],
-  )
-  if (matched) customModel.value = matched
+  if (!models.length) {
+    if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
+      customModel.value = ''
+    }
+    autoFilledMobileModel.value = ''
+    return
+  }
+  if (activeAgent.value) {
+    if (customModel.value.trim()) return
+    const matched = pickCcSwitchModel(
+      activeAgent.value.defaultModel,
+      models,
+      activeAgent.value.ccSwitch.appIds[0],
+    )
+    if (matched) customModel.value = matched
+    return
+  }
+  if (activeMobileProtocol.value) {
+    const current = customModel.value.trim()
+    if (current && models.includes(current)) return
+    const verified = resolveMobileLiveModelsPool(models, activeMobileProtocol.value)[0]
+    if (verified) {
+      customModel.value = verified
+      autoFilledMobileModel.value = verified
+    }
+  }
 }
 
 function onKeyMeta(meta: { name: string; platform?: GroupPlatform }) {
@@ -3035,7 +3106,15 @@ watch(
   () => {
     selectedMobileProtocol.value = activeMobileAgent.value?.defaultProtocol ?? 'openai'
     customModel.value = ''
+    autoFilledMobileModel.value = ''
     verifyResult.value = null
+    if (liveModels.value.length > 0 && activeMobileProtocol.value) {
+      const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
+      if (verified) {
+        customModel.value = verified
+        autoFilledMobileModel.value = verified
+      }
+    }
   },
   { immediate: true },
 )
@@ -3077,6 +3156,32 @@ watch(
   { immediate: true },
 )
 
+const modelPlazaEnabled = computed(() => appStore?.cachedPublicSettings?.model_plaza_enabled === true)
+
+async function loadSitePlazaModels() {
+  if (!modelPlazaEnabled.value || isUnmounted) return
+  plazaAbort?.abort()
+  plazaAbort = new AbortController()
+  try {
+    const res = await getModelPlaza({ signal: plazaAbort.signal })
+    if (!isUnmounted && Array.isArray(res?.groups)) {
+      plazaGroups.value = res.groups
+    }
+  } catch {
+    // Public docs degrade silently to static fallback presets when Model Plaza is disabled or unreachable.
+  }
+}
+
+watch(
+  modelPlazaEnabled,
+  (enabled) => {
+    if (enabled && plazaGroups.value.length === 0) {
+      void loadSitePlazaModels()
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
   if (typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '')) {
     selectedOs.value = 'powershell'
@@ -3085,8 +3190,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (copiedTimer) clearTimeout(copiedTimer)
   if (ccsFeedbackTimer) clearTimeout(ccsFeedbackTimer)
+  plazaAbort?.abort()
   clearMagpieFallbackWatch()
 })
 </script>

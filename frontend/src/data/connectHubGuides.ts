@@ -277,8 +277,8 @@ export function getConnectHubAgents(
           label: '~/.codex/config.toml',
           code: [
             'model_provider = "OpenAI"',
-            'model = "gpt-5.6-sol"',
-            'review_model = "gpt-5.6-sol"',
+            'model = "gpt-6.2-sol"',
+            'review_model = "gpt-6.2-sol"',
             'disable_response_storage = true',
             'network_access = "enabled"',
             '',
@@ -341,7 +341,7 @@ export function getConnectHubAgents(
         {
           id: 'magpie',
           label: 'magpie CLI',
-          command: `magpie dsh ${providerSlug}/deepseek-v4.1`,
+          command: `magpie dsh ${providerSlug}/deepseek-v4.1-flash`,
         },
       ],
       manualDescription: l(
@@ -351,11 +351,20 @@ export function getConnectHubAgents(
       manualTabs: [
         {
           id: 'env',
-          label: l('接口参数', 'Endpoint settings'),
+          label: l('Shell 环境变量', 'Shell env vars'),
           code: [
-            `OPENAI_BASE_URL="${v1Base}"`,
-            `OPENAI_API_KEY="${key}"`,
-            'MODEL="deepseek-v4.1"',
+            `export OPENAI_BASE_URL="${v1Base}"`,
+            `export OPENAI_API_KEY="${key}"`,
+            'export MODEL="deepseek-v4.1-flash"',
+          ].join('\n'),
+        },
+        {
+          id: 'powershell',
+          label: 'PowerShell',
+          code: [
+            `$env:OPENAI_BASE_URL="${v1Base}"`,
+            `$env:OPENAI_API_KEY="${key}"`,
+            '$env:MODEL="deepseek-v4.1-flash"',
           ].join('\n'),
         },
       ],
@@ -367,8 +376,8 @@ export function getConnectHubAgents(
       ],
       launchTitle: l('启动 DeepSeek Harness', 'Launch DeepSeek Harness'),
       launchDescription: l(
-        '启用配置后新开终端窗口，在项目目录中执行启动命令。',
-        'Open a fresh terminal after activating the provider and run in your project folder.',
+        '使用 CC Switch 或持久化配置时请新开终端窗口；若通过上方临时环境变量配置，请在同一个终端窗口中直接执行启动命令。',
+        'Open a fresh terminal after CC Switch or persistent setup; if you exported the temporary session env vars above, run dsh in that same terminal.',
       ),
       launchLabel: l('终端', 'Terminal'),
       launchCommand: 'dsh',
@@ -393,7 +402,7 @@ export function getConnectHubAgents(
       recommendedPlatform: null,
       installTabs: [
         { id: 'npm', label: 'npm', command: 'npm install -g @mariozechner/pi-coding-agent' },
-        { id: 'magpie', label: 'magpie CLI', command: `magpie pi ${providerSlug}/claude-sonnet-4-6` },
+        { id: 'magpie', label: 'magpie CLI', command: `magpie pi ${providerSlug}/claude-sonnet-5-5` },
       ],
       manualDescription: l(
         '推荐使用上方 CC Switch 或 magpie 自动写入配置；若手动配置自定义模型，填写以下接口与密钥。',
@@ -469,37 +478,72 @@ export function getConnectHubAgents(
         { id: 'homebrew', label: 'Homebrew', command: 'brew install gemini-cli' },
       ],
       manualDescription: l(
-        '把以下环境变量加入 Shell 配置文件（如 ~/.zshrc 或 ~/.bashrc），或使用 CC Switch / magpie 自动写入。',
-        'Add these variables to your shell profile (~/.zshrc or ~/.bashrc), or let CC Switch / magpie configure it.',
+        '推荐使用 ~/.gemini/.env 与 ~/.gemini/settings.json 持久配置并锁定 API Key 认证，也可在当前终端直接导出环境变量或通过 CC Switch / magpie 自动写入。',
+        'Write ~/.gemini/.env and ~/.gemini/settings.json for persistent API Key auth, export session env vars, or let CC Switch / magpie configure it.',
       ),
       manualTabs: [
         {
-          id: 'shell',
-          label: l('Shell 配置文件', 'Shell profile'),
+          id: 'dot-env',
+          label: '~/.gemini/.env',
           code: [
+            `GOOGLE_GEMINI_BASE_URL=${origin}`,
+            `GEMINI_API_KEY=${key}`,
+            'GEMINI_MODEL=gemini-4-neon',
+          ].join('\n'),
+        },
+        {
+          id: 'settings-json',
+          label: '~/.gemini/settings.json',
+          code: JSON.stringify(
+            {
+              security: {
+                auth: {
+                  selectedType: 'gemini-api-key',
+                },
+              },
+              model: {
+                name: 'gemini-4-neon',
+              },
+            },
+            null,
+            2,
+          ),
+        },
+        {
+          id: 'shell',
+          label: l('macOS / Linux（当前终端临时）', 'macOS / Linux (session)'),
+          code: [
+            'unset GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI',
             `export GOOGLE_GEMINI_BASE_URL="${origin}"`,
             `export GEMINI_API_KEY="${key}"`,
+            'export GEMINI_MODEL="gemini-4-neon"',
           ].join('\n'),
         },
         {
           id: 'powershell',
-          label: 'PowerShell',
+          label: l('PowerShell（当前终端临时）', 'PowerShell (session)'),
           code: [
+            'Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI -ErrorAction SilentlyContinue',
             `$env:GOOGLE_GEMINI_BASE_URL="${origin}"`,
             `$env:GEMINI_API_KEY="${key}"`,
+            '$env:GEMINI_MODEL="gemini-4-neon"',
           ].join('\n'),
         },
       ],
       manualNotes: [
         l(
-          `Gemini CLI 会自动拼接 /v1beta 路径，实际请求发往 ${v1BetaBase}。`,
-          `Gemini CLI appends /v1beta automatically, sending requests to ${v1BetaBase}.`,
+          `Gemini CLI 会自动拼接 /v1beta 路径，实际请求发往 ${v1BetaBase}；请勿在 GOOGLE_GEMINI_BASE_URL 末尾加 /v1 或 /v1beta。`,
+          `Gemini CLI appends /v1beta automatically, sending requests to ${v1BetaBase}; never append /v1 or /v1beta to GOOGLE_GEMINI_BASE_URL.`,
+        ),
+        l(
+          '请将 GEMINI_MODEL 与 settings.json 中的 model.name 替换为本站模型广场或 GET /v1beta/models 返回的真实在线模型 ID，避免 auto 路由命中未上架模型报 404。若项目目录已有无关 .env，请把变量写入项目 .gemini/.env 或在终端直接导出。',
+          'Set GEMINI_MODEL and settings.json model.name to an active model ID from Model Plaza or GET /v1beta/models so auto-routing does not 404. If your project has an unrelated .env, put these variables in project .gemini/.env or export them in your shell.',
         ),
       ],
       launchTitle: l('启动 Gemini CLI', 'Launch Gemini CLI'),
       launchDescription: l(
-        '在项目文件夹运行 gemini 即可开始对话。',
-        'Run gemini in your project folder to start chatting.',
+        '在项目目录直接运行 gemini（自动读取你配置的 GEMINI_MODEL 或 settings.json model.name）；如需临时切换其他模型可加 -m <模型ID>。',
+        'Run gemini in your project folder to use your configured GEMINI_MODEL or settings.json model.name, or pass -m <model-id> for a one-off override.',
       ),
       launchLabel: l('终端', 'Terminal'),
       launchCommand: 'gemini',
