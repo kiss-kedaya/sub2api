@@ -63,6 +63,10 @@ describe('useModelWhitelist', () => {
   it('xAI 模型列表包含 Grok 4.5 官方模型和别名', () => {
     const models = getModelsByPlatform('grok')
 
+    expect(models).toContain('grok-4.7')
+    expect(models).toContain('grok-4.7-build-fast')
+    expect(models).toContain('grok-4.7-latest')
+    expect(models).toContain('grok-4.7-build')
     expect(models).toContain('grok-4.6')
     expect(models).toContain('grok-4.6-latest')
     expect(models).toContain('grok-4.5')
@@ -70,6 +74,11 @@ describe('useModelWhitelist', () => {
     expect(models).toContain('grok-build-latest')
     expect(models).toContain('grok-imagine-image-2.0')
     expect(models).toContain('grok-imagine-video-1.5')
+
+    expect(getPresetMappingsByPlatform('grok')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Grok 4.7', from: 'grok-4.7', to: 'grok-4.7' }),
+      expect.objectContaining({ label: 'Grok Latest', from: 'grok-latest', to: 'grok-4.6' }),
+    ]))
   })
 
   it('combined 模式支持 Grok 4.5 官方别名映射', () => {

@@ -61,6 +61,12 @@ func TestExtractGrokModelIDsFromModelsBody(t *testing.T) {
 	body := []byte(`{"object":"list","data":[{"id":"grok-4.5"},{"id":"grok-4.3"},{"id":"grok-4.5"}]}`)
 	ids := extractGrokModelIDsFromModelsBody(body)
 	require.Equal(t, []string{"grok-4.5", "grok-4.3"}, ids)
+
+	altBody := []byte(`{"models":[{"model":"grok-4.7"},{"modelId":"grok-4.6"},{"id":"grok-4.5","model":{"nested":true}},"grok-imagine-image"]}`)
+	require.Equal(t, []string{"grok-4.7", "grok-4.6", "grok-4.5", "grok-imagine-image"}, extractGrokModelIDsFromModelsBody(altBody))
+
+	errBody := []byte(`{"error":{"code":"unauthorized","message":"invalid token"}}`)
+	require.Nil(t, extractGrokModelIDsFromModelsBody(errBody))
 }
 
 func TestAccountGrokNeedsReauth(t *testing.T) {

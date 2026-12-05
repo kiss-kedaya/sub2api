@@ -924,6 +924,22 @@ func TestListModelNamesByProvider_EmptyCatalog(t *testing.T) {
 	require.Empty(t, got)
 }
 
+func TestListModelNamesByProvider_GrokAliasesMatchXAI(t *testing.T) {
+	svc := &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"grok-4":            {LiteLLMProvider: "xai", InputCostPerToken: 3e-6},
+			"grok-4.6":          {LiteLLMProvider: "grok", InputCostPerToken: 3e-6},
+			"grok-4.7":          {LiteLLMProvider: "x-ai", InputCostPerToken: 3e-6},
+			"claude-sonnet-4-5": {LiteLLMProvider: "anthropic", InputCostPerToken: 3e-6},
+		},
+	}
+
+	want := []string{"grok-4", "grok-4.6", "grok-4.7"}
+	require.Equal(t, want, svc.ListModelNamesByProvider("xai"))
+	require.Equal(t, want, svc.ListModelNamesByProvider("grok"))
+	require.Equal(t, want, svc.ListModelNamesByProvider("x-ai"))
+}
+
 // --- above_XXXk 绝对价字段折算为阈值+倍率 ---
 
 func TestParsePricingData_DerivesLongContextFromAboveTierFields(t *testing.T) {

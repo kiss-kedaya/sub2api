@@ -269,6 +269,7 @@ func TestSubsiteHTMLInjection_TitleFaviconAndAppConfigWhiteLabel(t *testing.T) {
 			"purchase_subscription_url":"https://pay.main.test",
 			"balance_low_notify_recharge_url":"https://pay.main.test/topup",
 			"custom_menu_items":[{"id":"1","url":"https://main.test"}],
+			"subsite_enabled":true,
 			"subsite_self_apply_enabled":true
 		}`)
 		normalized := normalizeInjectedSettings(raw)
@@ -290,6 +291,7 @@ func TestSubsiteHTMLInjection_TitleFaviconAndAppConfigWhiteLabel(t *testing.T) {
 			"subsite_domain",
 			"subsite_footer_text",
 			"subsite_contact_url",
+			"subsite_enabled",
 			"subsite_self_apply_enabled",
 			"oauth_custom_providers",
 		} {

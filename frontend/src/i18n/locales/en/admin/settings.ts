@@ -114,6 +114,13 @@ export default {
           enabled: 'Enable Teams',
           enabledHint: 'When off, team workspaces and team sidebar/search entries are hidden.',
         },
+        subsite: {
+          title: 'Subsite System',
+          description: 'Allow main-site users to apply for subsites, manage owned subsites, and show subsite entries in the console. Enabled by default.',
+          configureLink: 'Manage subsites and applications in Subsite Management',
+          enabled: 'Enable Subsite Feature',
+          enabledHint: 'When off, subsite application/console entries and the admin subsite sidebar menu are hidden, and self-service application/console endpoints are disabled (existing active custom-domain subsites keep serving normally).',
+        },
         modelPlaza: {
           title: 'Model Plaza',
           description: 'A public page showcasing available models and pricing by group. Disabled by default.',

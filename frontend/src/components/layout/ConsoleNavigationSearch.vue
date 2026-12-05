@@ -77,8 +77,10 @@ interface Destination {
 const destinations = computed((): Destination[] => {
   const isSubsite = Boolean(app.isSubsite || (app.subsiteId ?? 0) > 0)
   const isMainSiteUser = !isSubsite && !auth.isSubsiteUser
-  const ownsSubsiteResolved = isMainSiteUser && (ownsSubsite.value || subsiteAppOwns.value)
+  const subsiteFeatureEnabled = isFeatureFlagEnabled(FeatureFlags.subsite)
+  const ownsSubsiteResolved = subsiteFeatureEnabled && isMainSiteUser && (ownsSubsite.value || subsiteAppOwns.value)
   const showSubsiteApply =
+    subsiteFeatureEnabled &&
     !auth.isSimpleMode &&
     !auth.isAdminObserver &&
     isMainSiteUser &&
@@ -161,7 +163,7 @@ const destinations = computed((): Destination[] => {
       { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-lucide-user-plus', group: 'admin' as const, keywords: ['affiliate', 'rebates', '返利记录'] },
       { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-user-plus', group: 'admin' as const, keywords: ['affiliate', 'transfers', '提取记录', '划转记录'] },
     ] : []),
-    ...(!auth.isSimpleMode ? [{ path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', group: 'admin' as const, keywords: ['subsite', '分站', '分销', '域名'] }] : []),
+    ...(!auth.isSimpleMode && subsiteFeatureEnabled ? [{ path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', group: 'admin' as const, keywords: ['subsite', '分站', '分销', '域名'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', group: 'admin' as const, keywords: ['team', 'teams', '团队', '团队管理', '钱包'] }] : []),
     ...(!auth.isSimpleMode && adminSettings.paymentEnabled ? [
       { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-clipboard-list', group: 'admin' as const, keywords: ['payment', 'dashboard', '支付概览', '支付看板'] },

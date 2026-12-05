@@ -763,6 +763,9 @@ export interface SystemSettings {
   // Teams collaboration feature switch
   teams_enabled?: boolean;
 
+  // Subsite feature switch
+  subsite_enabled?: boolean;
+
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
@@ -1001,6 +1004,7 @@ export interface UpdateSettingsRequest {
   payment_recharge_center_enabled?: boolean;
   risk_control_enabled?: boolean;
   teams_enabled?: boolean;
+  subsite_enabled?: boolean;
 
   // Cyber session block
   cyber_session_block_enabled?: boolean;

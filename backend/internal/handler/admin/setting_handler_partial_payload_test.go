@@ -309,3 +309,28 @@ func TestUpdateSettingsValidatesAPIBaseURL(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "", repo.values[service.SettingKeyAPIBaseURL])
 }
+
+func TestUpdateSettingsSubsiteEnabledDefaultToggleAndPartialOmit(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+
+	// 1. Disabling subsite_enabled persists "false" and echoes false in response.
+	rec := doUpdateSettings(t, h, map[string]any{"subsite_enabled": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeySubsiteEnabled])
+	require.Contains(t, rec.Body.String(), `"subsite_enabled":false`)
+
+	// 2. Partial update omitting subsite_enabled must preserve "false".
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated Site"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeySubsiteEnabled])
+	require.Contains(t, rec.Body.String(), `"subsite_enabled":false`)
+
+	// 3. Re-enabling persists "true" and audit diff tracks "subsite_enabled".
+	rec = doUpdateSettings(t, h, map[string]any{"subsite_enabled": true}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeySubsiteEnabled])
+	require.Contains(t, rec.Body.String(), `"subsite_enabled":true`)
+
+	changed := diffSettings(&service.SystemSettings{SubsiteEnabled: true}, &service.SystemSettings{SubsiteEnabled: false}, nil, nil, UpdateSettingsRequest{})
+	require.Contains(t, changed, "subsite_enabled")
+}

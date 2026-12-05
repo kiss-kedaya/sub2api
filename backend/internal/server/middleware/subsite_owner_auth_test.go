@@ -177,3 +177,44 @@ func TestSubsiteOwnerAuth_SuspendedAndClosedBlockAllWrites(t *testing.T) {
 		}
 	}
 }
+
+type stubSubsiteOwnerSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *stubSubsiteOwnerSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+
+func TestSubsiteOwnerAuth_BlocksWhenSubsiteFeatureDisabled(t *testing.T) {
+	repo := &stubSubsiteOwnerRepo{
+		byOwner: map[int64]*service.Subsite{
+			40: {ID: 400, OwnerUserID: 40, Status: service.SubsiteStatusActive},
+		},
+	}
+	settingRepo := &stubSubsiteOwnerSettingRepo{
+		values: map[string]string{
+			service.SettingKeySubsiteEnabled: "false",
+		},
+	}
+	settingSvc := service.NewSettingService(settingRepo, nil)
+	svc := service.NewSubsiteService(repo, nil, settingSvc, nil, nil, nil)
+	r := newTestSubsiteOwnerEngine(svc, 40, service.AuditAuthMethodJWT)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Equal(t, "SUBSITE_DISABLED", body["code"])
+
+	// Re-enabling immediately restores owner console access.
+	settingRepo.values[service.SettingKeySubsiteEnabled] = "true"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+}

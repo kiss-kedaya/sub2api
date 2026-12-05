@@ -275,6 +275,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 
 		SettingKeyAllowUserViewErrorRequests: "false",
 		SettingKeyTeamsEnabled:               "true",
+		SettingKeySubsiteEnabled:             "true",
 	}
 
 	return s.settingRepo.SetMultiple(ctx, defaults)
@@ -1037,6 +1038,7 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 
 	result.AllowUserViewErrorRequests = settings[SettingKeyAllowUserViewErrorRequests] == "true" // default false
 	result.TeamsEnabled = !isFalseSettingValue(settings[SettingKeyTeamsEnabled])                 // default true
+	result.SubsiteEnabled = !isFalseSettingValue(settings[SettingKeySubsiteEnabled])             // default true
 
 	// Publish Grok default model_mapping options for accounts with empty mapping.
 	xai.SetRuntimeModelMappingOptions(xai.ModelMappingOptions{

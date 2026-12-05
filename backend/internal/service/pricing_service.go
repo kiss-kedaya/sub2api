@@ -2402,6 +2402,16 @@ func isValidPricingFloatPtr(v *float64) bool {
 	return !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0
 }
 
+func canonicalPricingProviderName(provider string) string {
+	normalized := strings.ToLower(strings.TrimSpace(provider))
+	switch normalized {
+	case "grok", "x-ai", "xai":
+		return "xai"
+	default:
+		return normalized
+	}
+}
+
 // ListModelNamesByProvider returns all model names in the catalog whose
 // LiteLLMProvider matches the given provider string (case-insensitive).
 // The returned slice is sorted alphabetically.
@@ -2409,13 +2419,13 @@ func (s *PricingService) ListModelNamesByProvider(provider string) []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	target := canonicalPricingProviderName(provider)
 	names := make([]string, 0)
 	for name, p := range s.pricingData {
 		if p == nil {
 			continue
 		}
-		if strings.ToLower(p.LiteLLMProvider) == provider {
+		if canonicalPricingProviderName(p.LiteLLMProvider) == target {
 			names = append(names, name)
 		}
 	}

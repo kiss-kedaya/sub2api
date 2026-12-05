@@ -397,6 +397,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       mainSiteOnly: true,
+      requiresSubsite: true,
       title: 'Partner Console',
       titleKey: 'subsiteAdmin.title',
       descriptionKey: 'subsiteAdmin.description'
@@ -410,6 +411,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       mainSiteOnly: true,
+      requiresSubsite: true,
       title: 'Partner Portal',
       titleKey: 'subsiteApply.title',
       descriptionKey: 'subsiteApply.description'

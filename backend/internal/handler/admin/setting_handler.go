@@ -445,6 +445,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AccountSchedulingThresholds: settings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  settings.AllowUserViewErrorRequests,
 		TeamsEnabled:                settings.TeamsEnabled,
+		SubsiteEnabled:              settings.SubsiteEnabled,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)

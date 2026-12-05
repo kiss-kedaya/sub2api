@@ -196,6 +196,37 @@ describe('console navigation search', () => {
     expect(wrapper.text()).not.toContain('nav.teams')
   })
 
+  it('hides /subsite-apply, /subsite-admin, and /admin/subsites when subsite_enabled is false', async () => {
+    const { wrapper } = await render('admin')
+    const app = useAppStore()
+    const auth = useAuthStore()
+    app.cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      subsite_enabled: true,
+      subsite_self_apply_enabled: true,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = { id: 1, role: 'admin', owns_subsite: false } as NonNullable<typeof auth.user>
+
+    await search('/admin/subsites')
+    expect(wrapper.text()).toContain('nav.subsiteManagement')
+    await search('/subsite-apply')
+    expect(wrapper.text()).toContain('nav.openSubsite')
+
+    app.cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      subsite_enabled: false,
+      subsite_self_apply_enabled: true,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = { id: 1, role: 'admin', owns_subsite: true } as NonNullable<typeof auth.user>
+
+    await search('subsite')
+    expect(wrapper.text()).not.toContain('nav.subsiteManagement')
+    expect(wrapper.text()).not.toContain('nav.subsiteAdmin')
+    expect(wrapper.text()).not.toContain('nav.openSubsite')
+  })
+
   it('never exposes /subsite-admin or /subsite-apply on subsite domains or for subsite users', async () => {
     const { wrapper } = await render('user')
     const app = useAppStore()
