@@ -197,6 +197,29 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		platform string
 		name     string
 	}
+	type closedCacheKey struct {
+		groupID  int64
+		platform string
+	}
+	type closedCacheEntry struct {
+		models []string
+		closed bool
+	}
+	closedCatalog, _ := s.listedModels.(plazaClosedModelCatalog)
+	closedMemo := make(map[closedCacheKey]closedCacheEntry)
+	lookupClosedAccountModels := func(groupID int64, platform string) ([]string, bool) {
+		if closedCatalog == nil || groupID <= 0 || platform == "" {
+			return nil, false
+		}
+		ck := closedCacheKey{groupID: groupID, platform: platform}
+		if entry, ok := closedMemo[ck]; ok {
+			return entry.models, entry.closed
+		}
+		gid := groupID
+		models, closed := closedCatalog.GetClosedAvailableModels(ctx, &gid, platform)
+		closedMemo[ck] = closedCacheEntry{models: models, closed: closed}
+		return models, closed
+	}
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
 	for i := range channels {
@@ -216,6 +239,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			if !sameChannelSubsiteScope(ch.SubsiteID, pg.SubsiteID) {
 				continue
 			}
+			g := groupEnt[gid]
 			idx := modelIdx[gid]
 			if idx == nil {
 				idx = make(map[modelKey]int, len(supported))
@@ -231,6 +255,13 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 					continue
 				}
 				if m.Platform == PlatformDeepseek && IsDeepSeekToolAlias(m.Name) {
+					continue
+				}
+				if g != nil && g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(m.Name) {
+					continue
+				}
+				if closedModels, isClosed := lookupClosedAccountModels(gid, m.Platform); isClosed &&
+					!channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, closedModels) {
 					continue
 				}
 				key := modelKey{platform: m.Platform, name: m.Name}

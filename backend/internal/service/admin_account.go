@@ -522,6 +522,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateUpstreamRequestIDHeaderExtra(accountExtra); err != nil {
 		return nil, err
 	}
+	if err := ValidateModelWhitelistAutoSyncExtra(accountExtra); err != nil {
+		return nil, err
+	}
+	accountExtra = applyDefaultModelWhitelistAutoSyncOnCreate(input.Type, input.Credentials, accountExtra)
 
 	// 绑定分组
 	groupIDs := input.GroupIDs

@@ -11,6 +11,14 @@ type plazaListedModelCatalog interface {
 	GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string
 }
 
+// plazaClosedModelCatalog is optionally implemented by a listed-model catalog
+// that can distinguish a closed explicit account whitelist (all schedulable
+// accounts on the platform have explicit non-empty model_mapping and none is
+// passthrough) from an open/unknown catalog.
+type plazaClosedModelCatalog interface {
+	GetClosedAvailableModels(ctx context.Context, groupID *int64, platform string) ([]string, bool)
+}
+
 // SetListedModelCatalog attaches the account model list used by /v1/models.
 // Models present there are shown even when the channel has no custom price.
 func (s *ModelPlazaService) SetListedModelCatalog(catalog plazaListedModelCatalog) {
@@ -94,4 +102,35 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 
 func plazaModelKey(platform, name string) string {
 	return strings.ToLower(platform) + "\x00" + strings.ToLower(name)
+}
+
+func channelModelAllowedByClosedAccounts(ch *Channel, platform, modelName string, closedModels []string) bool {
+	if modelsAdmitRequestedModel(closedModels, modelName) {
+		return true
+	}
+	if target := channelMappedTargetForPlaza(ch, platform, modelName); target != "" && !strings.EqualFold(target, modelName) {
+		if modelsAdmitRequestedModel(closedModels, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func channelMappedTargetForPlaza(ch *Channel, platform, modelName string) string {
+	if ch == nil || len(ch.ModelMapping) == 0 {
+		return ""
+	}
+	mapping := ch.ModelMapping[platform]
+	if len(mapping) == 0 {
+		return ""
+	}
+	if target := strings.TrimSpace(mapping[modelName]); target != "" {
+		return target
+	}
+	for src, target := range mapping {
+		if strings.EqualFold(strings.TrimSpace(src), modelName) {
+			return strings.TrimSpace(target)
+		}
+	}
+	return ""
 }
