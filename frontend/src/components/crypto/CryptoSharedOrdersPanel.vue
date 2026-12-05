@@ -63,18 +63,18 @@
     <UAlert v-if="loadError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="loadError" />
 
     <!-- Desktop table -->
-    <div class="hidden md:block">
+    <div class="hidden min-w-0 max-w-full overflow-x-auto md:block">
       <UTable
         v-model:column-visibility="columnVisibility"
         :data="orders"
         :columns="tableColumns"
         :loading="loading"
         :empty="t('admin.crypto.sharedOrders.empty')"
-        :ui="CRYPTO_TABLE_UI"
+        :ui="tableUi"
       >
         <template #order_no-cell="{ row }">
           <div class="flex items-center gap-1">
-            <span class="font-mono text-xs font-medium text-highlighted" :title="row.original.order_no">{{ shortHex(row.original.order_no, 10, 6) }}</span>
+            <span class="font-mono text-xs font-medium text-highlighted" :title="row.original.order_no">{{ shortHex(row.original.order_no, 8, 5) }}</span>
             <UButton
               color="neutral"
               variant="ghost"
@@ -91,7 +91,7 @@
         <template #user-cell="{ row }">
           <div class="min-w-0">
             <p class="text-xs font-medium text-highlighted tabular-nums">#{{ row.original.user_id }}</p>
-            <p v-if="row.original.user_email" class="max-w-44 truncate text-xs text-muted" :title="row.original.user_email">{{ row.original.user_email }}</p>
+            <p v-if="row.original.user_email" class="max-w-32 truncate text-xs text-muted" :title="row.original.user_email">{{ row.original.user_email }}</p>
           </div>
         </template>
 
@@ -128,9 +128,9 @@
         <template #tx_hash-cell="{ row }">
           <template v-if="row.original.tx_hash">
             <ULink v-if="explorerTxURL(row.original.chain, row.original.tx_hash)" class="font-mono text-xs text-primary hover:underline" :to="explorerTxURL(row.original.chain, row.original.tx_hash)" target="_blank" rel="noopener noreferrer">
-              {{ shortHex(row.original.tx_hash) }}
+              {{ shortHex(row.original.tx_hash, 6, 4) }}
             </ULink>
-            <span v-else class="font-mono text-xs text-muted">{{ shortHex(row.original.tx_hash) }}</span>
+            <span v-else class="font-mono text-xs text-muted">{{ shortHex(row.original.tx_hash, 6, 4) }}</span>
           </template>
           <span v-else class="text-xs text-dimmed">—</span>
         </template>
@@ -325,9 +325,15 @@ const tableColumns = computed<TableColumn<AdminSharedOrder>[]>(() => [
   { id: 'actions', header: '', enableHiding: false }
 ])
 
+const tableUi = {
+  ...CRYPTO_TABLE_UI,
+  th: `${CRYPTO_TABLE_UI.th} px-3 whitespace-nowrap`,
+  td: `${CRYPTO_TABLE_UI.td} px-3`
+}
+
 const STORAGE_KEY = 'admin.crypto.sharedOrderColumns'
 const columnVisibility = ref<Record<string, boolean>>({
-  receive_address: true,
+  receive_address: false,
   ...(() => {
     try {
       const s = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}')
