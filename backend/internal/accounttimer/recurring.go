@@ -426,7 +426,8 @@ const recurringOpenUpdateSQL = `UPDATE accounts SET schedulable=TRUE
  AND NOT (COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb,FALSE)
  OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)
  OR COALESCE(jsonb_typeof(extra->'local_reasoning_model_pauses')='object' AND extra->'local_reasoning_model_pauses'<>'{}'::jsonb,FALSE)
- OR COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token','') IS NOT NULL,FALSE))`
+ OR COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token','') IS NOT NULL,FALSE))
+ AND NOT ` + ManualOffSQL
 
 func recurringOpenState(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (bool, string, error) {
 	var current bool
@@ -434,6 +435,7 @@ func recurringOpenState(ctx context.Context, tx *sql.Tx, id int64, now time.Time
 	err := tx.QueryRowContext(ctx, `SELECT schedulable,CASE
  WHEN status<>'active' THEN 'account_inactive'
  WHEN auto_pause_on_expired IS TRUE AND expires_at IS NOT NULL AND expires_at<=$2 THEN 'account_expired'
+ WHEN `+ManualOffSQL+` THEN 'manual_pause'
  WHEN COALESCE(NULLIF(extra->'oauth_admission_pause'->>'token','') IS NOT NULL,FALSE) THEN 'oauth_admission_paused'
  WHEN COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb,FALSE)
    OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)

@@ -171,6 +171,9 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		response.Error(c, 400, "账户 ID 无效")
 		return
 	}
+	if id > 0 && fields["schedulable"] != nil {
+		ctx = accountManualSchedulingContext(c, true)
+	}
 	a, err := api.ScopedAdminWrite(ctx, id, action, fields, run)
 	if err != nil {
 		scopedAdminAccountError(c, err)
@@ -253,9 +256,10 @@ func (h *AccountHandler) scopedAdminBulkUpdate(c *gin.Context, api service.Scope
 			uniqueIDs = append(uniqueIDs, id)
 		}
 	}
+	writeCtx := accountManualSchedulingContext(c, fields["schedulable"] != nil)
 	result := service.BulkUpdateAccountsResult{SuccessIDs: []int64{}, FailedIDs: []int64{}, Results: []service.BulkUpdateAccountResult{}}
 	for _, id := range uniqueIDs {
-		account, err := api.ScopedAdminWrite(c.Request.Context(), id, "", fields, nil)
+		account, err := api.ScopedAdminWrite(writeCtx, id, "", fields, nil)
 		item := service.BulkUpdateAccountResult{AccountID: id, Success: err == nil}
 		if err != nil {
 			_, item.Error = scopedAdminAccountErrorDetails(err)

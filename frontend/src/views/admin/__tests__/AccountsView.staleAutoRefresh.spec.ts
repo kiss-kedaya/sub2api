@@ -1,0 +1,293 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { defineComponent } from 'vue'
+
+import AccountsView from '../AccountsView.vue'
+
+const {
+  listAccounts,
+  listWithEtag,
+  deleteAccount,
+  setSchedulable,
+  probeUpstreamBilling,
+  getBatchTodayStats,
+  getUpstreamBillingProbeSettings,
+  getAllProxies,
+  getAllGroups,
+  confirmMock
+} = vi.hoisted(() => ({
+  listAccounts: vi.fn(),
+  listWithEtag: vi.fn(),
+  deleteAccount: vi.fn(),
+  setSchedulable: vi.fn(),
+  probeUpstreamBilling: vi.fn(),
+  getBatchTodayStats: vi.fn(),
+  getUpstreamBillingProbeSettings: vi.fn(),
+  getAllProxies: vi.fn(),
+  getAllGroups: vi.fn(),
+  confirmMock: vi.fn()
+}))
+
+vi.mock('@/api/admin', () => ({
+  adminAPI: {
+    accounts: {
+      list: listAccounts,
+      listWithEtag,
+      getBatchTodayStats,
+      getUpstreamBillingProbeSettings,
+      delete: deleteAccount,
+      setSchedulable,
+      probeUpstreamBilling,
+      getById: vi.fn(),
+      batchClearError: vi.fn(),
+      batchRefresh: vi.fn()
+    },
+    proxies: { getAll: getAllProxies },
+    groups: { getAll: getAllGroups }
+  }
+}))
+
+vi.mock('@/composables/useConfirmation', () => ({
+  confirm: confirmMock
+}))
+
+vi.mock('@/stores/app', () => ({
+  useAppStore: () => ({ showError: vi.fn(), showWarning: vi.fn(), showSuccess: vi.fn(), showInfo: vi.fn() })
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({ token: 'test-token', isSimpleMode: false })
+}))
+
+vi.mock('vue-i18n', async () => {
+  const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  return { ...actual, useI18n: () => ({ t: (key: string) => key }) }
+})
+
+const DataTableStub = defineComponent({
+  props: { data: { type: Array, default: () => [] } },
+  template: `
+    <div>
+      <div v-for="row in data" :key="row.id" data-test="account-row">
+        <span data-test="account-name">{{ row.name }}</span>
+        <slot name="cell-schedulable" :row="row" />
+      </div>
+    </div>
+  `
+})
+
+const SwitchStub = defineComponent({
+  props: { modelValue: Boolean },
+  emits: ['update:modelValue'],
+  template: `<button data-test="sched-switch" @click="$emit('update:modelValue', !modelValue)">{{ modelValue ? 'on' : 'off' }}</button>`
+})
+
+const ConfirmDialogStub = defineComponent({
+  name: 'ConfirmDialog',
+  props: { show: Boolean, title: { type: String, default: '' } },
+  emits: ['confirm', 'cancel'],
+  template: '<div />'
+})
+
+function mountView() {
+  return mount(AccountsView, {
+    attachTo: document.body,
+    global: {
+      stubs: {
+        AppLayout: { template: '<div><slot /></div>' },
+        TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
+        DataTable: DataTableStub,
+        USwitch: SwitchStub,
+        Switch: SwitchStub,
+        ConfirmDialog: ConfirmDialogStub,
+        AccountTableActions: true,
+        AccountTableFilters: true,
+        AccountBulkActionsBar: true,
+        Pagination: true,
+        AccountActionMenu: true,
+        ImportDataModal: true,
+        ReAuthAccountModal: true,
+        AccountTestModal: true,
+        AccountBatchTestModal: true,
+        AccountStatsModal: true,
+        AccountDetailSlideover: true,
+        ScheduledTestsPanel: true,
+        SyncFromCrsModal: true,
+        TempUnschedStatusModal: true,
+        ErrorPassthroughRulesModal: true,
+        TLSFingerprintProfilesModal: true,
+        CreateAccountModal: true,
+        EditAccountModal: true,
+        BulkEditAccountModal: true,
+        SchedulableTimerControl: true,
+        HelpTooltip: true,
+        Icon: true,
+        Teleport: true
+      }
+    }
+  })
+}
+
+const row = {
+  id: 42,
+  name: 'upstream relay',
+  platform: 'openai',
+  type: 'apikey',
+  status: 'active',
+  schedulable: true,
+  concurrency: 2,
+  priority: 1,
+  group_ids: [],
+  extra: {},
+  credentials: {},
+  updated_at: '2026-12-05T00:00:00Z'
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {}
+  const promise = new Promise<T>(r => { resolve = r })
+  return { promise, resolve }
+}
+
+async function startPendingAutoRefresh() {
+  const pending = deferred<unknown>()
+  listWithEtag.mockReset().mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({ notModified: true, etag: 'later', data: null })
+  await vi.advanceTimersByTimeAsync(6000)
+  await flushPromises()
+  expect(listWithEtag).toHaveBeenCalledTimes(1)
+  return pending
+}
+
+describe('admin AccountsView stale auto-refresh responses', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    listAccounts.mockReset().mockResolvedValue({ items: [row], total: 1, page: 1, page_size: 20, pages: 1 })
+    listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: 'etag', data: null })
+    deleteAccount.mockReset().mockResolvedValue({ message: 'ok' })
+    setSchedulable.mockReset()
+    getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
+    getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: false })
+    getAllProxies.mockReset().mockResolvedValue([])
+    getAllGroups.mockReset().mockResolvedValue([])
+    confirmMock.mockReset().mockResolvedValue(true)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  // #878: a refresh snapshot taken before the delete must not bring the row back.
+  it('does not resurrect a deleted account from an in-flight auto-refresh', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="account-row"]')).toHaveLength(1)
+
+    const pending = await startPendingAutoRefresh()
+
+    listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+    ;(wrapper.vm as unknown as { handleDelete: (a: unknown) => void }).handleDelete(row)
+    await flushPromises()
+    const deleteDialog = wrapper.findAllComponents(ConfirmDialogStub)
+      .find(dialog => dialog.props('title') === 'admin.accounts.deleteAccount')!
+    expect(deleteDialog.props('show')).toBe(true)
+    deleteDialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(deleteAccount).toHaveBeenCalledWith(42)
+    expect(wrapper.findAll('[data-test="account-row"]')).toHaveLength(0)
+
+    // The stale snapshot (still containing the deleted row) lands afterwards.
+    pending.resolve({ notModified: false, etag: 'stale', data: { items: [row], total: 1, page: 1, page_size: 20, pages: 1 } })
+    await flushPromises()
+    expect(wrapper.findAll('[data-test="account-row"]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  // #873: a refresh snapshot taken before a manual "off" must not flip the switch back on.
+  it('keeps a manual scheduling switch off when a stale auto-refresh lands later', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('[data-test="sched-switch"]').text()).toBe('on')
+
+    const pending = await startPendingAutoRefresh()
+
+    setSchedulable.mockResolvedValue({ ...row, schedulable: false, extra: { schedulable_manual_off: { source: 'manual' } } })
+    await wrapper.get('[data-test="sched-switch"]').trigger('click')
+    await flushPromises()
+    expect(setSchedulable).toHaveBeenCalledWith(42, false)
+    expect(wrapper.get('[data-test="sched-switch"]').text()).toBe('off')
+    expect(wrapper.find('[data-testid="schedulable-manual-off"]').exists()).toBe(true)
+
+    pending.resolve({
+      notModified: false,
+      etag: 'stale',
+      data: { items: [{ ...row, updated_at: '2026-12-04T23:59:00Z' }], total: 1, page: 1, page_size: 20, pages: 1 }
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-test="sched-switch"]').text()).toBe('off')
+    expect(wrapper.find('[data-testid="schedulable-manual-off"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('only marks operator-owned pauses as manual', async () => {
+    listAccounts.mockResolvedValue({
+      items: [
+        { ...row, id: 1, schedulable: false, extra: { schedulable_manual_off: { source: 'manual' } } },
+        { ...row, id: 2, schedulable: false, extra: {} },
+        { ...row, id: 3, schedulable: true, extra: { schedulable_manual_off: { source: 'manual' } } }
+      ],
+      total: 3,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="schedulable-manual-off"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('preserves newer unrelated extra fields when setSchedulable resolves', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    let resolveToggle!: (value: unknown) => void
+    setSchedulable.mockReturnValue(new Promise((resolve) => {
+      resolveToggle = resolve
+    }))
+
+    await wrapper.get('[data-test="sched-switch"]').trigger('click')
+    await flushPromises()
+
+    // A concurrent upstream billing probe completes before setSchedulable returns.
+    probeUpstreamBilling.mockResolvedValue({
+      account_id: 42,
+      snapshot: { status: 'ok', synced_rate_multiplier: 1.75 }
+    })
+    await (wrapper.vm as unknown as { handleProbeUpstreamBilling: (a: unknown) => Promise<void> }).handleProbeUpstreamBilling(row)
+    await flushPromises()
+
+    // Server response carries an older extra snapshot without the newer probe data.
+    resolveToggle({
+      ...row,
+      schedulable: false,
+      extra: { schedulable_manual_off: { source: 'manual', by: 7 } }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="schedulable-manual-off"]').exists()).toBe(true)
+    const rows = wrapper.findComponent(DataTableStub).props('data') as Array<{
+      id: number
+      extra?: Record<string, unknown>
+    }>
+    const updatedRow = rows.find(item => item.id === 42)
+    expect(updatedRow).toBeDefined()
+    expect(updatedRow?.extra?.schedulable_manual_off).toEqual({ source: 'manual', by: 7 })
+    expect(updatedRow?.extra?.upstream_billing_probe).toEqual({ status: 'ok', synced_rate_multiplier: 1.75 })
+    wrapper.unmount()
+  })
+})
