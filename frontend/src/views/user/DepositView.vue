@@ -4,7 +4,7 @@
       <UserPageHeader class="deposit-view__header" flush :title="t('deposit.title')" :description="t('deposit.description')">
         <template #actions>
           <UBadge v-if="info?.enabled && !loading && !depositBlocked" color="success" variant="subtle" icon="i-lucide-shield-check">{{ t('deposit.exclusiveAddress') }}</UBadge>
-          <UButton v-if="hasRouter" to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">
+          <UButton v-if="hasRouter && !authStore.isSimpleMode" to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">
             {{ t('billing.rechargeChannels.viewBilling') }}
           </UButton>
         </template>

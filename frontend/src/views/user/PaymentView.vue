@@ -1770,12 +1770,4 @@ html.dark .signal-payment .signal-exchange-link {
 html:not(.dark) .signal-payment .pay-submit:is(.btn-alipay, .btn-wxpay, .btn-stripe, .btn-airwallex) {
   box-shadow: 0 1px 2px rgba(10, 10, 10, 0.08);
 }
-
-html.dark .signal-payment .pay-submit {
-  color: #ffffff;
-}
-
-html.dark .signal-payment .pay-submit:disabled {
-  color: rgba(255, 255, 255, 0.78);
-}
 </style>

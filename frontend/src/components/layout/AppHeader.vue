@@ -49,11 +49,14 @@
       <div
         v-if="showHeaderBalance"
         class="header-balance group relative hidden items-center gap-1.5 sm:flex"
+        :class="{ 'header-balance--dismissed': balancePopoverDismissed }"
         tabindex="0"
         :data-sync="balanceSync"
         :aria-busy="balanceSync === 'loading'"
         :style="{ '--balance-flash': `${FLASH_CYCLE_MS}ms` }"
         :aria-label="`${balanceAvailableText} ${formatHeaderMoney(availableBalance)}`"
+        @mouseleave="balancePopoverDismissed = false"
+        @focusin="balancePopoverDismissed = false"
       >
         <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-dimmed" />
         <span class="header-balance-value">{{ formatHeaderMoney(availableBalance) }}</span>
@@ -121,7 +124,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useLocale } from '@nuxt/ui/composables/useLocale'
@@ -198,7 +201,10 @@ const headerRechargeLinks = computed(() => {
   return links
 })
 
+const balancePopoverDismissed = ref(false)
+
 function blurHeaderBalance() {
+  balancePopoverDismissed.value = true
   if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
     document.activeElement.blur()
   }
@@ -385,6 +391,10 @@ function formatHeaderMoney(value: number) {
 .console-navbar .header-balance:focus-visible .header-balance-detail,
 .console-navbar .header-balance:focus-within .header-balance-detail {
   display: block;
+}
+
+.console-navbar .header-balance.header-balance--dismissed .header-balance-detail {
+  display: none;
 }
 
 /* Sync light. A ring laid over the chip border; only its opacity is animated (composited, no repaint).
