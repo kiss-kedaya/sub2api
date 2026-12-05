@@ -46,7 +46,11 @@ type CryptoHandler struct {
 	signer    cryptoSignerService
 	sweepGate cryptoSweepGateReader
 	// reloader is an optional test seam; production applies config through service.
-	reloader cryptoConfigReloader
+	reloader                    cryptoConfigReloader
+	sharedOrders                cryptoAdminSharedOrderService
+	sharedAddressChecker        cryptoSharedAddressCollisionChecker
+	sharedActiveOrderRPCChecker cryptoSharedActiveOrderRPCChecker
+	sharedConfigSaver           cryptoSharedConfigAtomicSaver
 }
 
 func NewCryptoHandler(addressService *addresses.Service, settings *service.SettingService, cryptoSvc *cryptopay.Service, totpService *service.TotpService, cfg *config.Config) *CryptoHandler {
@@ -301,12 +305,46 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 	if cryptoConfigRequiresRisk(existing, merged) && !h.requireCryptoRisk(c) {
 		return
 	}
+	if merged.SharedAddress != nil {
+		if err := h.checkSharedAddressCollisions(c.Request.Context(), merged.SharedAddress); err != nil {
+			if errors.Is(err, cryptopay.ErrSharedAddressCollision) {
+				response.ErrorWithDetails(c, http.StatusBadRequest,
+					"共享收款地址不能与 HD 地址池、用户专属地址或 Gas 钱包地址冲突",
+					"CRYPTO_SHARED_ADDRESS_COLLISION", nil)
+				return
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if existing.SharedAddress != nil || merged.SharedAddress != nil || cryptoRPCEndpointsRemoved(existing.RPC, merged.RPC) {
+		if err := h.checkSharedActiveOrderRPCs(c.Request.Context(), merged); err != nil {
+			if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
+				response.ErrorWithDetails(c, http.StatusBadRequest,
+					"存在进行中的共享地址订单，请保留对应链的 RPC 节点直至订单结束",
+					"CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC", nil)
+				return
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 	if (!strings.EqualFold(strings.TrimSpace(existing.HotWalletEVM), strings.TrimSpace(merged.HotWalletEVM)) ||
 		strings.TrimSpace(existing.HotWalletSolana) != strings.TrimSpace(merged.HotWalletSolana)) &&
 		!h.notifyWalletAction(c, "destination_change", "verified") {
 		return
 	}
-	if err := cryptopay.SaveConfigIfUnchanged(c.Request.Context(), h.store, merged, expected); err != nil {
+	if sharedAddressConfigChanged(existing.SharedAddress, merged.SharedAddress) &&
+		!h.notifyWalletAction(c, "shared_address_change", "verified") {
+		return
+	}
+	if err := h.saveCryptoConfigWithSharedAdmission(c.Request.Context(), existing, merged, expected); err != nil {
+		if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
+			response.ErrorWithDetails(c, http.StatusBadRequest,
+				"存在进行中的共享地址订单，请保留对应链的 RPC 节点直至订单结束",
+				"CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC", nil)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

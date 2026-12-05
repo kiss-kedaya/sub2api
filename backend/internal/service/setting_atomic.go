@@ -44,3 +44,16 @@ func (s *SettingService) CompareAndSwapRawSetting(ctx context.Context, key strin
 	}
 	return changed, err
 }
+
+// NotifyRawSettingChanged invalidates process-local caches for keys updated in
+// an out-of-band SQL transaction and notifies local/distributed listeners.
+func (s *SettingService) NotifyRawSettingChanged(ctx context.Context, keys ...string) {
+	if s == nil {
+		return
+	}
+	if inv, ok := s.settingRepo.(SettingCacheInvalidator); ok && inv != nil && len(keys) > 0 {
+		inv.InvalidateKeys(keys...)
+	}
+	s.notifySettingsChanged()
+	s.broadcastSettingsChanged(ctx)
+}

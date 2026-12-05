@@ -824,7 +824,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/admin/crypto',
     name: 'AdminCrypto',
     component: cryptoView,
-    beforeEnter: tabRedirect({ addresses: 'AdminCryptoAddresses', sweep: 'AdminCryptoSweeps', sweeps: 'AdminCryptoSweeps', deposits: 'AdminCryptoDeposits', config: 'AdminCryptoSettings', settings: 'AdminCryptoSettings' }),
+    beforeEnter: tabRedirect({ addresses: 'AdminCryptoAddresses', sweep: 'AdminCryptoSweeps', sweeps: 'AdminCryptoSweeps', deposits: 'AdminCryptoDeposits', 'shared-orders': 'AdminCryptoSharedOrders', sharedOrders: 'AdminCryptoSharedOrders', config: 'AdminCryptoSettings', settings: 'AdminCryptoSettings' }),
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
@@ -884,6 +884,19 @@ export const routes: RouteRecordRaw[] = [
       titleKey: 'admin.crypto.title',
       descriptionKey: 'admin.crypto.description',
       section: 'chains'
+    }
+  },
+  {
+    path: '/admin/crypto/shared-orders',
+    name: 'AdminCryptoSharedOrders',
+    component: cryptoView,
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Crypto Deposits',
+      titleKey: 'admin.crypto.title',
+      descriptionKey: 'admin.crypto.description',
+      section: 'shared-orders'
     }
   },
   {

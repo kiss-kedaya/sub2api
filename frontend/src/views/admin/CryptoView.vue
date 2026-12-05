@@ -5,6 +5,15 @@
         <template v-if="loadedSnapshot" #actions>
           <div class="crypto-view__header-status flex flex-wrap items-center gap-2">
             <UBadge :color="loadedSnapshot.enabled && !walletSecurityLocked ? 'success' : 'neutral'" variant="subtle">{{ t(loadedSnapshot.enabled && !walletSecurityLocked ? 'admin.crypto.channelActive' : 'admin.crypto.channelPaused') }}</UBadge>
+            <UBadge
+              v-if="loadedSnapshot.shared_address?.enabled"
+              color="primary"
+              variant="subtle"
+              icon="i-lucide-layers"
+              data-testid="crypto-header-shared-badge"
+            >
+              {{ t('admin.crypto.sharedAddress.headerBadge') }}
+            </UBadge>
             <CryptoGrantStatus />
           </div>
         </template>
@@ -90,6 +99,14 @@
           </div>
         </template>
 
+        <!-- Shared-address USDT/USDC orders -->
+        <template #shared-orders>
+          <CryptoSharedOrdersPanel
+            :active="sharedOrdersActive"
+            :verify-action="withCryptoVerification"
+          />
+        </template>
+
         <!-- Configuration -->
         <template #config>
           <div id="crypto-panel-config" class="crypto-view__panel flex w-full flex-col gap-4 sm:gap-6 lg:max-w-3xl mx-auto">
@@ -112,16 +129,62 @@
                 orientation="horizontal"
               >
                 <div class="flex items-center gap-3 lg:ms-auto">
+                  <UBadge v-if="hasUnsavedConfigChanges" color="warning" variant="soft" size="xs" data-testid="crypto-config-unsaved-badge">
+                    {{ t('admin.crypto.configSections.unsavedBadge') }}
+                  </UBadge>
                   <span v-if="configSaved" class="text-sm text-success" role="status">{{ t('common.saved') }}</span>
                   <UButton :loading="savingConfig" :disabled="savingConfig" class="w-fit" @click="requestSaveConfig">{{ savingConfig ? t('common.saving') : t('common.save') }}</UButton>
                 </div>
               </UPageCard>
 
-              <CryptoGasWalletPanel class="crypto-view__gas-funding" :available="walletCanDerive" :chains="loadedSnapshot?.chains ?? []" :revision="gasWalletRevision" />
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default/80 bg-elevated/35 px-3.5 py-2" data-testid="crypto-config-toolbar">
+                <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
+                  <span>{{ t('admin.crypto.configSections.toolbarSummary', { open: openConfigSectionCount, total: CONFIG_SECTION_KEYS.length }) }}</span>
+                </div>
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :icon="allConfigSectionsOpen ? 'i-lucide-chevrons-down-up' : 'i-lucide-chevrons-up-down'"
+                  data-testid="crypto-config-toggle-all"
+                  @click="toggleAllConfigSections"
+                >
+                  {{ allConfigSectionsOpen ? t('admin.crypto.configSections.collapseAll') : t('admin.crypto.configSections.expandAll') }}
+                </UButton>
+              </div>
 
-              <section class="crypto-view__group">
-                <UPageCard :title="t('admin.crypto.groupChannel')" :description="t('admin.crypto.groupChannelDesc')" variant="naked" class="mb-4" />
-                <UPageCard variant="subtle">
+              <!-- 1. 收款模式与总开关（默认展开） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.channel"
+                icon="i-lucide-toggle-right"
+                :title="t('admin.crypto.configSections.channelTitle')"
+                :description="t('admin.crypto.groupChannelDesc')"
+                :badges="sectionBadges.channel"
+                test-id="crypto-section-channel"
+                toggle-test-id="crypto-section-channel-toggle"
+              >
+                <div class="space-y-4">
+                  <div class="grid gap-3 sm:grid-cols-2">
+                    <div class="rounded-xl border border-default bg-elevated/30 p-3.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-highlighted">{{ t('admin.crypto.configSections.hdModeSummary') }}</span>
+                        <UBadge :color="config.enabled && !walletSecurityLocked ? 'success' : 'neutral'" variant="subtle" size="xs">
+                          {{ t(config.enabled && !walletSecurityLocked ? 'common.enabled' : 'common.disabled') }}
+                        </UBadge>
+                      </div>
+                      <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.configSections.hdModeHint', { count: config.chains.length }) }}</p>
+                    </div>
+                    <div class="rounded-xl border border-default bg-elevated/30 p-3.5">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-highlighted">{{ t('admin.crypto.configSections.sharedModeSummary') }}</span>
+                        <UBadge :color="config.shared_address?.enabled ? 'primary' : 'neutral'" variant="subtle" size="xs">
+                          {{ t(config.shared_address?.enabled ? 'common.enabled' : 'common.disabled') }}
+                        </UBadge>
+                      </div>
+                      <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.configSections.sharedModeHint', { count: sharedEnabledChainsCount }) }}</p>
+                    </div>
+                  </div>
+                  <USeparator />
                   <UFormField :label="t('admin.crypto.enabled')" :description="t('admin.crypto.enabledHint')" class="flex items-center justify-between gap-4">
                     <Toggle :model-value="config.enabled" @update:model-value="confirmChannelToggle" />
                   </UFormField>
@@ -135,125 +198,40 @@
                       @update:model-value="setChains"
                     />
                   </UFormField>
-                </UPageCard>
-              </section>
+                </div>
+              </CryptoConfigSection>
 
-              <!-- Seeds are managed and encrypted by the main service, with fresh 2FA for changes. -->
-              <section class="crypto-view__group">
-                <UPageCard :title="t('admin.crypto.walletLockTitle')" :description="t('admin.crypto.walletLockDesc')" variant="naked" class="mb-4" />
-                <UPageCard variant="subtle">
-                  <UFormField :label="t('admin.crypto.walletStatusLabel')" :description="t('admin.crypto.walletManagedHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
-                    <div class="crypto-view__lockstate flex items-center gap-2">
-                      <UBadge :color="walletReady ? 'success' : walletCanDerive ? 'warning' : 'error'" variant="subtle">{{ t(walletStateLabel) }}</UBadge>
-                      <UButton color="neutral" variant="outline" size="sm" :disabled="loadingWallet" @click="loadWalletStatus">{{ t('common.refresh') }}</UButton>
-                    </div>
-                  </UFormField>
-                  <UAlert v-if="walletCanDerive && !walletReady" role="status" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.walletNotReady')" />
-                  <template v-if="!walletConfigured">
-                    <USeparator />
-                    <!-- Empty state: numbered setup steps instead of a wall of
-                         disabled export/import controls. -->
-                    <div class="rounded-lg border border-default p-3" data-testid="crypto-wallet-setup-steps">
-                      <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.walletSetupStepsTitle') }}</p>
-                      <ol class="mt-2 grid gap-1.5 text-sm text-muted">
-                        <li v-for="(step, index) in walletSetupSteps" :key="step" class="flex gap-2">
-                          <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-700 dark:text-primary-300">{{ index + 1 }}</span>
-                          <span>{{ t(step) }}</span>
-                        </li>
-                      </ol>
-                    </div>
-                    <UAlert color="error" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.walletInitWarning')" />
-                    <UFormField :label="t('admin.crypto.depositMnemonic')" :description="t('admin.crypto.depositMnemonicImpact')">
-                      <UInput id="crypto-deposit-mnemonic" v-model="depositMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.hotMnemonic')" :description="t('admin.crypto.hotMnemonicScope')">
-                      <UInput id="crypto-initial-hot-mnemonic" v-model="initialHotMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
-                    </UFormField>
-                    <div class="flex justify-end">
-                      <UButton :loading="initializing" :disabled="initializing || !depositMnemonic.trim() || !initialHotMnemonic.trim()" @click="submitInitialize">
-                        {{ initializing ? t('common.saving') : t('admin.crypto.walletInitializeAction') }}
-                      </UButton>
-                    </div>
-                  </template>
-                  <USeparator />
-                  <UFormField :label="t('admin.crypto.walletToolsLabel')" :description="t('admin.crypto.walletToolsHint')" class="crypto-view__wallet-actions flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
-                    <div class="flex flex-wrap gap-2 sm:justify-end">
-                      <UButton color="neutral" variant="outline" size="sm" data-testid="crypto-mnemonics-open" :disabled="!walletCanDerive" @click="mnemonicsDialogOpen = true">{{ t('admin.crypto.mnemonicsExportAction') }}</UButton>
-                      <UButton color="neutral" variant="outline" size="sm" data-testid="crypto-hot-import-open" :disabled="!walletCanDerive" @click="openWalletDialog()">{{ t('admin.crypto.hotImportAction') }}</UButton>
-                    </div>
-                  </UFormField>
-                </UPageCard>
-              </section>
+              <!-- 2. 管理员共享地址收款配置（默认展开） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.sharedAddress"
+                icon="i-lucide-layers"
+                :title="t('admin.crypto.sharedAddress.title')"
+                :description="t('admin.crypto.sharedAddress.description')"
+                :badges="sectionBadges.sharedAddress"
+                test-id="crypto-section-shared-address"
+                toggle-test-id="crypto-section-shared-address-toggle"
+              >
+                <CryptoSharedAddressConfigCard
+                  v-if="config.shared_address"
+                  :model-value="config.shared_address"
+                  :configured-rpc-chains="configuredRPCChains"
+                  :hot-wallet-evm="config.hot_wallet_evm"
+                  @update:model-value="updateSharedAddressConfig"
+                  @open-rpc="openRpcSection"
+                />
+              </CryptoConfigSection>
 
-              <section id="crypto-rpc-settings" class="crypto-view__group">
-                <UPageCard :title="t('admin.crypto.groupRpc')" :description="t('admin.crypto.groupRpcDesc')" variant="naked" class="mb-4" />
-                <UPageCard variant="subtle">
-                  <div v-if="!rpcUnlocked" class="crypto-view__rpc-overview flex max-sm:flex-col justify-between items-start gap-4">
-                    <div class="min-w-0 space-y-2">
-                      <p class="text-sm text-muted">{{ t('admin.crypto.rpcHiddenHint') }}</p>
-                      <div class="flex flex-wrap gap-1.5">
-                        <UBadge
-                          v-for="chain in config.chains"
-                          :key="`rpc-status-${chain}`"
-                          :color="configuredRPCChains.includes(chain) ? 'success' : 'neutral'"
-                          variant="subtle"
-                          :data-testid="`rpc-configured-${chain}`"
-                        >{{ chain }} · {{ t(configuredRPCChains.includes(chain) ? 'admin.crypto.rpcConfigured' : 'admin.crypto.rpcNotConfigured') }}</UBadge>
-                      </div>
-                    </div>
-                    <UButton color="neutral" variant="outline" size="sm" class="shrink-0" :disabled="loadingPrivateRPC || savingConfig" @click="manageRPC">
-                      {{ loadingPrivateRPC ? t('common.loading') : t('admin.crypto.rpcManage') }}
-                    </UButton>
-                  </div>
-                  <UAlert v-if="rpcError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="rpcError" />
-
-                  <!-- Per-chain endpoint list: add / test / remove, and pull candidates from the public chainlist registry. -->
-                  <template v-if="rpcUnlocked">
-                    <template v-for="(chain, chainIndex) in config.chains" :key="`rpc-${chain}`">
-                      <USeparator v-if="chainIndex > 0" />
-                      <div class="crypto-view__rpc-chain space-y-3">
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                          <span class="font-mono text-sm font-medium text-highlighted">{{ chain }}</span>
-                          <div class="flex flex-wrap gap-1.5">
-                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-radio-tower" :disabled="fetchingCandidates === chain" @click="autoFillRPC(chain)">
-                              {{ fetchingCandidates === chain ? t('admin.crypto.rpcFetching') : t('admin.crypto.rpcFetch') }}
-                            </UButton>
-                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" @click="addRPCRow(chain)">{{ t('admin.crypto.rpcAdd') }}</UButton>
-                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-play" :disabled="testingChain === chain" @click="testAllEndpoints(chain)">
-                              {{ testingChain === chain ? t('common.loading') : t('admin.crypto.rpcTestAll') }}
-                            </UButton>
-                          </div>
-                        </div>
-                        <div v-for="(row, idx) in rpcRows[chain] ?? []" :key="`${chain}-${idx}`" class="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-                          <UInput
-                            v-model="row.url"
-                            class="crypto-view__rpc-input min-w-0 flex-1 basis-full sm:basis-auto"
-                            :ui="{ base: 'font-mono text-xs' }"
-                            :placeholder="t('admin.crypto.rpcPlaceholder')"
-                            :aria-label="`${chain} ${t('admin.crypto.rpcEndpoint')} ${idx + 1}`"
-                            @change="persistRPC(chain)"
-                          />
-                          <UBadge v-if="row.status" :color="row.ok ? 'success' : 'error'" variant="subtle" class="shrink-0" :title="row.error || ''">
-                            {{ row.ok ? `${row.latency_ms}ms · #${row.block}` : t('admin.crypto.rpcFail') }}
-                          </UBadge>
-                          <span v-else class="w-6 shrink-0 text-center text-sm text-dimmed">—</span>
-                          <UButton color="neutral" variant="ghost" size="xs" :disabled="row.testing" @click="testEndpoint(chain, idx)">{{ t('admin.crypto.rpcTest') }}</UButton>
-                          <UButton color="error" variant="ghost" size="xs" @click="removeRPCRow(chain, idx)">{{ t('admin.crypto.rpcRemove') }}</UButton>
-                        </div>
-                        <p v-if="!(rpcRows[chain] ?? []).length" class="text-sm text-muted">{{ t('common.noData') }}</p>
-                        <p v-if="rpcFetchNotes[chain]" class="crypto-view__fetch-note text-xs text-muted">{{ rpcFetchNotes[chain] }}</p>
-                      </div>
-                    </template>
-                  </template>
-                </UPageCard>
-              </section>
-
-              <section class="crypto-view__group scroll-mt-24 min-w-0 max-w-full" data-testid="crypto-credit-rate-section">
-                <UPageCard :title="t('admin.crypto.groupCreditRate')" :description="t('admin.crypto.groupCreditRateDesc')" variant="naked" class="mb-4" />
-                <UPageCard
-                  variant="subtle"
-                  :ui="{ root: 'min-w-0 max-w-full', container: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', body: 'min-w-0 max-w-full' }"
-                >
+              <!-- 3. 汇率与入账限额（默认展开） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.creditRate"
+                icon="i-lucide-percent"
+                :title="t('admin.crypto.configSections.creditRateTitle')"
+                :description="t('admin.crypto.groupCreditRateDesc')"
+                :badges="sectionBadges.creditRate"
+                test-id="crypto-credit-rate-section"
+                toggle-test-id="crypto-section-credit-rate-toggle"
+              >
+                <div class="min-w-0 max-w-full space-y-4">
                   <UFormField
                     :label="t('admin.crypto.creditRateMode')"
                     :description="t('admin.crypto.creditRateModeHint')"
@@ -468,15 +446,6 @@
                       </div>
                     </template>
                   </div>
-                </UPageCard>
-              </section>
-
-              <section class="crypto-view__group">
-                <UPageCard :title="t('admin.crypto.groupSweep')" :description="t('admin.crypto.groupSweepDesc')" variant="naked" class="mb-4" />
-                <UPageCard variant="subtle">
-                  <UFormField :label="t('admin.crypto.globalThreshold')" :description="t('admin.crypto.globalThresholdHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
-                    <UInput v-model.number="config.sweep_global_threshold" data-testid="crypto-sweep-threshold" type="number" step="1" class="w-40" />
-                  </UFormField>
                   <USeparator />
                   <UFormField :label="t('admin.crypto.creditMin')" :description="t('admin.crypto.creditMinHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
                     <UInput v-model.number="config.credit_min_amount" data-testid="crypto-credit-min" type="number" step="0.001" min="0" class="w-40" />
@@ -499,6 +468,174 @@
                       placeholder="https://api.binance.com/api/v3/ticker/price"
                       class="w-full min-w-0 max-w-full"
                     />
+                  </UFormField>
+                </div>
+              </CryptoConfigSection>
+
+              <!-- 4. 助记词与钱包解锁（默认折叠，unmount-on-hide=false 保全全部现有 DOM & 测试） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.wallet"
+                icon="i-lucide-key-round"
+                :title="t('admin.crypto.walletLockTitle')"
+                :description="t('admin.crypto.walletLockDesc')"
+                :badges="sectionBadges.wallet"
+                test-id="crypto-section-wallet"
+                toggle-test-id="crypto-section-wallet-toggle"
+              >
+                <div class="space-y-4">
+                  <UFormField :label="t('admin.crypto.walletStatusLabel')" :description="t('admin.crypto.walletManagedHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
+                    <div class="crypto-view__lockstate flex items-center gap-2">
+                      <UBadge :color="walletReady ? 'success' : walletCanDerive ? 'warning' : 'error'" variant="subtle">{{ t(walletStateLabel) }}</UBadge>
+                      <UButton color="neutral" variant="outline" size="sm" :disabled="loadingWallet" @click="loadWalletStatus">{{ t('common.refresh') }}</UButton>
+                    </div>
+                  </UFormField>
+                  <UAlert v-if="walletCanDerive && !walletReady" role="status" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.walletNotReady')" />
+                  <template v-if="!walletConfigured">
+                    <USeparator />
+                    <!-- Empty state: numbered setup steps instead of a wall of
+                         disabled export/import controls. -->
+                    <div class="rounded-lg border border-default p-3" data-testid="crypto-wallet-setup-steps">
+                      <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.walletSetupStepsTitle') }}</p>
+                      <ol class="mt-2 grid gap-1.5 text-sm text-muted">
+                        <li v-for="(step, index) in walletSetupSteps" :key="step" class="flex gap-2">
+                          <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-700 dark:text-primary-300">{{ index + 1 }}</span>
+                          <span>{{ t(step) }}</span>
+                        </li>
+                      </ol>
+                    </div>
+                    <UAlert color="error" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.walletInitWarning')" />
+                    <UFormField :label="t('admin.crypto.depositMnemonic')" :description="t('admin.crypto.depositMnemonicImpact')">
+                      <UInput id="crypto-deposit-mnemonic" v-model="depositMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.hotMnemonic')" :description="t('admin.crypto.hotMnemonicScope')">
+                      <UInput id="crypto-initial-hot-mnemonic" v-model="initialHotMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
+                    </UFormField>
+                    <div class="flex justify-end">
+                      <UButton :loading="initializing" :disabled="initializing || !depositMnemonic.trim() || !initialHotMnemonic.trim()" @click="submitInitialize">
+                        {{ initializing ? t('common.saving') : t('admin.crypto.walletInitializeAction') }}
+                      </UButton>
+                    </div>
+                  </template>
+                  <USeparator />
+                  <UFormField :label="t('admin.crypto.walletToolsLabel')" :description="t('admin.crypto.walletToolsHint')" class="crypto-view__wallet-actions flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
+                    <div class="flex flex-wrap gap-2 sm:justify-end">
+                      <UButton color="neutral" variant="outline" size="sm" data-testid="crypto-mnemonics-open" :disabled="!walletCanDerive" @click="mnemonicsDialogOpen = true">{{ t('admin.crypto.mnemonicsExportAction') }}</UButton>
+                      <UButton color="neutral" variant="outline" size="sm" data-testid="crypto-hot-import-open" :disabled="!walletCanDerive" @click="openWalletDialog()">{{ t('admin.crypto.hotImportAction') }}</UButton>
+                    </div>
+                  </UFormField>
+                </div>
+              </CryptoConfigSection>
+
+              <!-- 5. 链上 RPC 节点配置（默认折叠） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.rpc"
+                section-id="crypto-rpc-settings"
+                icon="i-lucide-radio-tower"
+                :title="t('admin.crypto.groupRpc')"
+                :description="t('admin.crypto.groupRpcDesc')"
+                :badges="sectionBadges.rpc"
+                test-id="crypto-section-rpc"
+                toggle-test-id="crypto-section-rpc-toggle"
+              >
+                <div class="space-y-4">
+                  <div v-if="!rpcUnlocked" class="crypto-view__rpc-overview flex max-sm:flex-col justify-between items-start gap-4">
+                    <div class="min-w-0 space-y-2">
+                      <p class="text-sm text-muted">{{ t('admin.crypto.rpcHiddenHint') }}</p>
+                      <div class="flex flex-wrap gap-1.5">
+                        <UBadge
+                          v-for="chain in allRpcChains"
+                          :key="`rpc-status-${chain}`"
+                          :color="configuredRPCChains.includes(chain) ? 'success' : 'neutral'"
+                          variant="subtle"
+                          :data-testid="`rpc-configured-${chain}`"
+                        >{{ chain }} · {{ t(configuredRPCChains.includes(chain) ? 'admin.crypto.rpcConfigured' : 'admin.crypto.rpcNotConfigured') }}</UBadge>
+                      </div>
+                    </div>
+                    <UButton color="neutral" variant="outline" size="sm" class="shrink-0" :disabled="loadingPrivateRPC || savingConfig" @click="manageRPC">
+                      {{ loadingPrivateRPC ? t('common.loading') : t('admin.crypto.rpcManage') }}
+                    </UButton>
+                  </div>
+                  <UAlert v-if="rpcError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="rpcError" />
+
+                  <!-- Per-chain endpoint list: add / test / remove, and pull candidates from the public chainlist registry. -->
+                  <template v-if="rpcUnlocked">
+                    <template v-for="(chain, chainIndex) in allRpcChains" :key="`rpc-${chain}`">
+                      <USeparator v-if="chainIndex > 0" />
+                      <div class="crypto-view__rpc-chain space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="font-mono text-sm font-medium text-highlighted">{{ chain }}</span>
+                          <div class="flex flex-wrap gap-1.5">
+                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-radio-tower" :disabled="fetchingCandidates === chain" @click="autoFillRPC(chain)">
+                              {{ fetchingCandidates === chain ? t('admin.crypto.rpcFetching') : t('admin.crypto.rpcFetch') }}
+                            </UButton>
+                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" @click="addRPCRow(chain)">{{ t('admin.crypto.rpcAdd') }}</UButton>
+                            <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-play" :disabled="testingChain === chain" @click="testAllEndpoints(chain)">
+                              {{ testingChain === chain ? t('common.loading') : t('admin.crypto.rpcTestAll') }}
+                            </UButton>
+                          </div>
+                        </div>
+                        <div v-for="(row, idx) in rpcRows[chain] ?? []" :key="`${chain}-${idx}`" class="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                          <UInput
+                            v-model="row.url"
+                            class="crypto-view__rpc-input min-w-0 flex-1 basis-full sm:basis-auto"
+                            :ui="{ base: 'font-mono text-xs' }"
+                            :placeholder="t('admin.crypto.rpcPlaceholder')"
+                            :aria-label="`${chain} ${t('admin.crypto.rpcEndpoint')} ${idx + 1}`"
+                            @change="persistRPC(chain)"
+                          />
+                          <UBadge v-if="row.status" :color="row.ok ? 'success' : 'error'" variant="subtle" class="shrink-0" :title="row.error || ''">
+                            {{ row.ok ? `${row.latency_ms}ms · #${row.block}` : t('admin.crypto.rpcFail') }}
+                          </UBadge>
+                          <span v-else class="w-6 shrink-0 text-center text-sm text-dimmed">—</span>
+                          <UButton color="neutral" variant="ghost" size="xs" :disabled="row.testing" @click="testEndpoint(chain, idx)">{{ t('admin.crypto.rpcTest') }}</UButton>
+                          <UButton color="error" variant="ghost" size="xs" @click="removeRPCRow(chain, idx)">{{ t('admin.crypto.rpcRemove') }}</UButton>
+                        </div>
+                        <p v-if="!(rpcRows[chain] ?? []).length" class="text-sm text-muted">{{ t('common.noData') }}</p>
+                        <p v-if="rpcFetchNotes[chain]" class="crypto-view__fetch-note text-xs text-muted">{{ rpcFetchNotes[chain] }}</p>
+                      </div>
+                    </template>
+                  </template>
+                </div>
+              </CryptoConfigSection>
+
+              <!-- 6. Gas 钱包与自动补气（默认折叠） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.gas"
+                icon="i-lucide-fuel"
+                :title="t('admin.crypto.configSections.gasTitle')"
+                :description="t('admin.crypto.configSections.gasDesc')"
+                :badges="sectionBadges.gas"
+                test-id="crypto-section-gas"
+                toggle-test-id="crypto-section-gas-toggle"
+              >
+                <div class="space-y-4">
+                  <CryptoGasWalletPanel class="crypto-view__gas-funding" :available="walletCanDerive" :chains="loadedSnapshot?.chains ?? []" :revision="gasWalletRevision" />
+                  <USeparator />
+                  <UFormField :label="t('admin.crypto.autoGasOnDeposit')" :description="t('admin.crypto.autoGasOnDepositHint')" class="flex items-center justify-between gap-4">
+                    <USwitch
+                      :model-value="config.auto_gas_on_deposit ?? true"
+                      data-testid="crypto-auto-gas-on-deposit"
+                      :aria-label="t('admin.crypto.autoGasOnDeposit')"
+                      :ui="{ base: 'cursor-pointer' }"
+                      @update:model-value="setAutoGasOnDeposit"
+                    />
+                  </UFormField>
+                </div>
+              </CryptoConfigSection>
+
+              <!-- 7. 自动归集策略（默认折叠） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.sweep"
+                icon="i-lucide-arrow-up-from-line"
+                :title="t('admin.crypto.groupSweep')"
+                :description="t('admin.crypto.groupSweepDesc')"
+                :badges="sectionBadges.sweep"
+                test-id="crypto-section-sweep"
+                toggle-test-id="crypto-section-sweep-toggle"
+              >
+                <div class="space-y-4">
+                  <UFormField :label="t('admin.crypto.globalThreshold')" :description="t('admin.crypto.globalThresholdHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                    <UInput v-model.number="config.sweep_global_threshold" data-testid="crypto-sweep-threshold" type="number" step="1" class="w-40" />
                   </UFormField>
                   <template v-for="chain in config.chains" :key="`scan-limits-${chain}`">
                     <USeparator />
@@ -556,16 +693,6 @@
                     <Toggle :model-value="config.sweep_auto" @update:model-value="confirmSweepAutoToggle" />
                   </UFormField>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.autoGasOnDeposit')" :description="t('admin.crypto.autoGasOnDepositHint')" class="flex items-center justify-between gap-4">
-                    <USwitch
-                      :model-value="config.auto_gas_on_deposit ?? true"
-                      data-testid="crypto-auto-gas-on-deposit"
-                      :aria-label="t('admin.crypto.autoGasOnDeposit')"
-                      :ui="{ base: 'cursor-pointer' }"
-                      @update:model-value="setAutoGasOnDeposit"
-                    />
-                  </UFormField>
-                  <USeparator />
                   <UFormField :label="t('admin.crypto.sweepConcurrency')" :description="t('admin.crypto.sweepConcurrencyHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
                     <UInput
                       v-model.number="config.sweep_concurrency"
@@ -579,279 +706,277 @@
                       @blur="clampSweepConcurrencyInput"
                     />
                   </UFormField>
-                </UPageCard>
-              </section>
+                </div>
+              </CryptoConfigSection>
 
-              <section class="crypto-view__group" data-testid="crypto-scan-tuning-section">
-                <UCollapsible :unmount-on-hide="false">
-                  <UButton
-                    color="neutral"
-                    variant="outline"
-                    trailing-icon="i-lucide-chevron-down"
-                    data-testid="crypto-scan-tuning-toggle"
-                    class="group w-full justify-between rounded-xl px-4 py-3 text-left"
-                    :ui="{ trailingIcon: 'transition-transform group-data-[state=open]:rotate-180' }"
-                  >
-                    <span class="flex flex-col items-start gap-0.5">
-                      <span class="font-medium text-highlighted">{{ t('admin.crypto.scanTuning.title') }}</span>
-                      <span class="text-xs font-normal text-muted">{{ t('admin.crypto.scanTuning.subtitle') }}</span>
-                    </span>
-                  </UButton>
-                  <template #content>
-                    <UPageCard variant="subtle" class="mt-3 rounded-xl">
-                      <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.description') }}</p>
-                      <USeparator />
-                      <div class="grid gap-4 sm:grid-cols-2">
-                        <UFormField :label="t('admin.crypto.scanTuning.scanIntervalSeconds')" :description="t('admin.crypto.scanTuning.scanIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.scan_interval_seconds"
-                            data-testid="crypto-scan-interval-seconds"
-                            type="number"
-                            min="1"
-                            max="3600"
-                            step="1"
-                            placeholder="5"
-                            class="w-full"
-                            @blur="clampScanTuningField('scan_interval_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.getLogsAddressBatchSize')" :description="t('admin.crypto.scanTuning.getLogsAddressBatchSizeHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.get_logs_address_batch_size"
-                            data-testid="crypto-get-logs-address-batch-size"
-                            type="number"
-                            min="1"
-                            max="10000"
-                            step="1"
-                            placeholder="200"
-                            class="w-full"
-                            @blur="clampScanTuningField('get_logs_address_batch_size')"
-                          />
-                        </UFormField>
-                      </div>
-                      <template v-if="config.chains.length && config.scan_interval_by_chain">
-                        <USeparator />
-                        <div class="space-y-2">
-                          <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.scanTuning.scanIntervalByChain') }}</p>
-                          <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.scanIntervalByChainHint') }}</p>
-                          <div class="grid gap-3 pt-1 sm:grid-cols-2">
-                            <UFormField v-for="chain in config.chains" :key="`scan-interval-${chain}`" :label="`${chain}`">
-                              <UInput
-                                v-model.number="config.scan_interval_by_chain[chain]"
-                                :data-testid="`crypto-scan-interval-${chain}`"
-                                type="number"
-                                min="0"
-                                max="3600"
-                                step="1"
-                                placeholder="0"
-                                class="mt-1 w-full"
-                                @blur="clampScanIntervalByChainInput(chain)"
-                              />
-                            </UFormField>
-                          </div>
-                        </div>
-                      </template>
-                      <USeparator />
-                      <UFormField :label="t('admin.crypto.scanTuning.observeHeadEnabled')" :description="t('admin.crypto.scanTuning.observeHeadEnabledHint')" class="flex items-center justify-between gap-4">
-                        <USwitch
-                          :model-value="config.observe_head_enabled ?? true"
-                          data-testid="crypto-observe-head-enabled"
-                          :aria-label="t('admin.crypto.scanTuning.observeHeadEnabled')"
-                          :ui="{ base: 'cursor-pointer' }"
-                          @update:model-value="setObserveHeadEnabled"
-                        />
-                      </UFormField>
-                      <UFormField :label="t('admin.crypto.scanTuning.observeHeadIntervalSeconds')" :description="t('admin.crypto.scanTuning.observeHeadIntervalSecondsHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'max-sm:w-full' }">
-                        <UInput
-                          v-model.number="config.observe_head_interval_seconds"
-                          data-testid="crypto-observe-head-interval-seconds"
-                          type="number"
-                          min="1"
-                          max="3600"
-                          step="1"
-                          placeholder="5"
-                          :disabled="config.observe_head_enabled === false"
-                          class="w-full sm:w-40"
-                          @blur="clampScanTuningField('observe_head_interval_seconds')"
-                        />
-                      </UFormField>
-                      <USeparator />
-                      <div class="grid gap-4 sm:grid-cols-3">
-                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayIntervalSeconds')" :description="t('admin.crypto.scanTuning.recentReplayIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.recent_replay_interval_seconds"
-                            data-testid="crypto-recent-replay-interval-seconds"
-                            type="number"
-                            min="1"
-                            max="86400"
-                            step="1"
-                            placeholder="20"
-                            class="w-full"
-                            @blur="clampScanTuningField('recent_replay_interval_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayWindow')" :description="t('admin.crypto.scanTuning.recentReplayWindowHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.recent_replay_window"
-                            data-testid="crypto-recent-replay-window"
-                            type="number"
-                            min="1"
-                            max="100000"
-                            step="1"
-                            placeholder="2000"
-                            class="w-full"
-                            @blur="clampScanTuningField('recent_replay_window')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.recentReplayBatchBlocks')" :description="t('admin.crypto.scanTuning.recentReplayBatchBlocksHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.recent_replay_batch_blocks"
-                            data-testid="crypto-recent-replay-batch-blocks"
-                            type="number"
-                            min="1"
-                            max="100000"
-                            step="1"
-                            placeholder="500"
-                            class="w-full"
-                            @blur="clampScanTuningField('recent_replay_batch_blocks')"
-                          />
-                        </UFormField>
-                      </div>
-                      <USeparator />
-                      <div class="grid gap-4 sm:grid-cols-3">
-                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" :error="creditedRecheckIntervalError" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.credited_recheck_interval_seconds"
-                            data-testid="crypto-credited-recheck-interval-seconds"
-                            type="number"
-                            min="1"
-                            :max="creditedRecheckIntervalMax"
-                            step="1"
-                            placeholder="60"
-                            class="w-full"
-                            @blur="clampScanTuningField('credited_recheck_interval_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.provisionalRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.provisionalRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.provisional_recheck_interval_seconds"
-                            data-testid="crypto-provisional-recheck-interval-seconds"
-                            type="number"
-                            min="1"
-                            max="3600"
-                            step="1"
-                            placeholder="10"
-                            class="w-full"
-                            @blur="clampScanTuningField('provisional_recheck_interval_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckWindowMinutes')" :description="t('admin.crypto.scanTuning.creditedRecheckWindowMinutesHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.credited_recheck_window_minutes"
-                            data-testid="crypto-credited-recheck-window-minutes"
-                            type="number"
-                            min="1"
-                            max="1440"
-                            step="1"
-                            placeholder="60"
-                            class="w-full"
-                            @blur="clampScanTuningField('credited_recheck_window_minutes')"
-                          />
-                        </UFormField>
-                      </div>
-                      <USeparator />
-                      <div class="grid gap-4 sm:grid-cols-2">
-                        <UFormField :label="t('admin.crypto.scanTuning.idleGuardIntervalSeconds')" :description="t('admin.crypto.scanTuning.idleGuardIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.idle_guard_interval_seconds"
-                            data-testid="crypto-idle-guard-interval-seconds"
-                            type="number"
-                            min="1"
-                            max="3600"
-                            step="1"
-                            placeholder="5"
-                            class="w-full"
-                            @blur="clampScanTuningField('idle_guard_interval_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.chainProofTtlSeconds')" :description="t('admin.crypto.scanTuning.chainProofTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.chain_proof_ttl_seconds"
-                            data-testid="crypto-chain-proof-ttl-seconds"
-                            type="number"
-                            min="10"
-                            max="86400"
-                            step="1"
-                            placeholder="300"
-                            class="w-full"
-                            @blur="clampScanTuningField('chain_proof_ttl_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.nodeStatusTickSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusTickSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.node_status_tick_seconds"
-                            data-testid="crypto-node-status-tick-seconds"
-                            type="number"
-                            min="5"
-                            max="3600"
-                            step="1"
-                            placeholder="15"
-                            class="w-full"
-                            @blur="clampScanTuningField('node_status_tick_seconds')"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('admin.crypto.scanTuning.nodeStatusCacheTtlSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusCacheTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
-                          <UInput
-                            v-model.number="config.node_status_cache_ttl_seconds"
-                            data-testid="crypto-node-status-cache-ttl-seconds"
-                            type="number"
-                            min="1"
-                            max="300"
-                            step="1"
-                            placeholder="5"
-                            class="w-full"
-                            @blur="clampScanTuningField('node_status_cache_ttl_seconds')"
-                          />
-                        </UFormField>
-                      </div>
-                    </UPageCard>
-                  </template>
-                </UCollapsible>
-              </section>
-
-              <!-- Health: an empty pool blocks new deposits; a dry hot wallet blocks sweeps. Both are silent failures without this. -->
-              <section class="crypto-view__group" data-testid="crypto-health">
-                <UPageCard :title="t('admin.crypto.healthTitle')" :description="t('admin.crypto.healthDesc')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }" class="mb-4">
-                  <div class="flex items-center gap-3 lg:ms-auto">
-                    <span v-if="healthError" class="text-sm text-error">{{ healthError }}</span>
-                    <UButton color="neutral" variant="outline" size="sm" class="w-fit" :disabled="loadingHealth || !walletCanDerive" @click="loadHealth">{{ t('common.refresh') }}</UButton>
+              <!-- 8. 扫链性能与健康诊断（默认折叠，保留 crypto-scan-tuning-section / toggle 与 crypto-health） -->
+              <CryptoConfigSection
+                v-model:open="configSectionOpen.scanHealth"
+                icon="i-lucide-gauge"
+                :title="t('admin.crypto.scanTuning.title')"
+                :description="t('admin.crypto.scanTuning.subtitle')"
+                :badges="sectionBadges.scanHealth"
+                test-id="crypto-scan-tuning-section"
+                toggle-test-id="crypto-scan-tuning-toggle"
+              >
+                <div class="space-y-4">
+                  <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.description') }}</p>
+                  <USeparator />
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField :label="t('admin.crypto.scanTuning.scanIntervalSeconds')" :description="t('admin.crypto.scanTuning.scanIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.scan_interval_seconds"
+                        data-testid="crypto-scan-interval-seconds"
+                        type="number"
+                        min="1"
+                        max="3600"
+                        step="1"
+                        placeholder="5"
+                        class="w-full"
+                        @blur="clampScanTuningField('scan_interval_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.getLogsAddressBatchSize')" :description="t('admin.crypto.scanTuning.getLogsAddressBatchSizeHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.get_logs_address_batch_size"
+                        data-testid="crypto-get-logs-address-batch-size"
+                        type="number"
+                        min="1"
+                        max="10000"
+                        step="1"
+                        placeholder="200"
+                        class="w-full"
+                        @blur="clampScanTuningField('get_logs_address_batch_size')"
+                      />
+                    </UFormField>
                   </div>
-                </UPageCard>
-                <UPageGrid v-if="Object.keys(poolStatus?.free ?? {}).length || hotWallets.length" class="gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <UPageCard
-                    v-for="(count, family) in poolStatus?.free ?? {}"
-                    :key="`pool-${family}`"
-                    variant="subtle"
-                    :title="`${t('admin.crypto.poolFree')} · ${family}`"
-                    :ui="statCardUi"
-                  >
-                    <div class="flex items-center gap-2">
-                      <span class="text-2xl font-semibold tabular-nums text-highlighted">{{ count }}</span>
-                      <UBadge v-if="count <= (poolStatus?.low_watermark ?? 0)" color="warning" variant="subtle">{{ t('admin.crypto.poolLow') }}</UBadge>
+                  <template v-if="config.chains.length && config.scan_interval_by_chain">
+                    <USeparator />
+                    <div class="space-y-2">
+                      <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.scanTuning.scanIntervalByChain') }}</p>
+                      <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.scanIntervalByChainHint') }}</p>
+                      <div class="grid gap-3 pt-1 sm:grid-cols-2">
+                        <UFormField v-for="chain in config.chains" :key="`scan-interval-${chain}`" :label="`${chain}`">
+                          <UInput
+                            v-model.number="config.scan_interval_by_chain[chain]"
+                            :data-testid="`crypto-scan-interval-${chain}`"
+                            type="number"
+                            min="0"
+                            max="3600"
+                            step="1"
+                            placeholder="0"
+                            class="mt-1 w-full"
+                            @blur="clampScanIntervalByChainInput(chain)"
+                          />
+                        </UFormField>
+                      </div>
                     </div>
-                  </UPageCard>
-                  <UPageCard v-for="hw in hotWallets" :key="`hw-${hw.chain}`" variant="subtle" :title="`${hw.symbol} · ${hw.chain}`" :ui="statCardUi">
-                    <p class="text-xs text-muted">{{ t('admin.crypto.hotGasWallet') }} · <span class="font-mono">{{ short(hw.address) }}</span></p>
-                    <div class="flex items-center gap-2">
-                      <span class="text-2xl font-semibold tabular-nums" :class="hw.error ? 'text-warning text-base' : 'text-highlighted'">
-                        {{ hw.error ? t(hw.error_code === 'RPC_DISCOVERY_PENDING' ? 'admin.crypto.rpcDiscovering' : 'admin.crypto.hotWalletUnreachable') : hw.balance }}
-                      </span>
-                      <UBadge v-if="!hw.error && !hw.enough" color="warning" variant="subtle">{{ t('admin.crypto.gasInsufficient') }}</UBadge>
+                  </template>
+                  <USeparator />
+                  <UFormField :label="t('admin.crypto.scanTuning.observeHeadEnabled')" :description="t('admin.crypto.scanTuning.observeHeadEnabledHint')" class="flex items-center justify-between gap-4">
+                    <USwitch
+                      :model-value="config.observe_head_enabled ?? true"
+                      data-testid="crypto-observe-head-enabled"
+                      :aria-label="t('admin.crypto.scanTuning.observeHeadEnabled')"
+                      :ui="{ base: 'cursor-pointer' }"
+                      @update:model-value="setObserveHeadEnabled"
+                    />
+                  </UFormField>
+                  <UFormField :label="t('admin.crypto.scanTuning.observeHeadIntervalSeconds')" :description="t('admin.crypto.scanTuning.observeHeadIntervalSecondsHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'max-sm:w-full' }">
+                    <UInput
+                      v-model.number="config.observe_head_interval_seconds"
+                      data-testid="crypto-observe-head-interval-seconds"
+                      type="number"
+                      min="1"
+                      max="3600"
+                      step="1"
+                      placeholder="5"
+                      :disabled="config.observe_head_enabled === false"
+                      class="w-full sm:w-40"
+                      @blur="clampScanTuningField('observe_head_interval_seconds')"
+                    />
+                  </UFormField>
+                  <USeparator />
+                  <div class="grid gap-4 sm:grid-cols-3">
+                    <UFormField :label="t('admin.crypto.scanTuning.recentReplayIntervalSeconds')" :description="t('admin.crypto.scanTuning.recentReplayIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.recent_replay_interval_seconds"
+                        data-testid="crypto-recent-replay-interval-seconds"
+                        type="number"
+                        min="1"
+                        max="86400"
+                        step="1"
+                        placeholder="20"
+                        class="w-full"
+                        @blur="clampScanTuningField('recent_replay_interval_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.recentReplayWindow')" :description="t('admin.crypto.scanTuning.recentReplayWindowHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.recent_replay_window"
+                        data-testid="crypto-recent-replay-window"
+                        type="number"
+                        min="1"
+                        max="100000"
+                        step="1"
+                        placeholder="2000"
+                        class="w-full"
+                        @blur="clampScanTuningField('recent_replay_window')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.recentReplayBatchBlocks')" :description="t('admin.crypto.scanTuning.recentReplayBatchBlocksHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.recent_replay_batch_blocks"
+                        data-testid="crypto-recent-replay-batch-blocks"
+                        type="number"
+                        min="1"
+                        max="100000"
+                        step="1"
+                        placeholder="500"
+                        class="w-full"
+                        @blur="clampScanTuningField('recent_replay_batch_blocks')"
+                      />
+                    </UFormField>
+                  </div>
+                  <USeparator />
+                  <div class="grid gap-4 sm:grid-cols-3">
+                    <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" :error="creditedRecheckIntervalError" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.credited_recheck_interval_seconds"
+                        data-testid="crypto-credited-recheck-interval-seconds"
+                        type="number"
+                        min="1"
+                        :max="creditedRecheckIntervalMax"
+                        step="1"
+                        placeholder="60"
+                        class="w-full"
+                        @blur="clampScanTuningField('credited_recheck_interval_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.provisionalRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.provisionalRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.provisional_recheck_interval_seconds"
+                        data-testid="crypto-provisional-recheck-interval-seconds"
+                        type="number"
+                        min="1"
+                        max="3600"
+                        step="1"
+                        placeholder="10"
+                        class="w-full"
+                        @blur="clampScanTuningField('provisional_recheck_interval_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckWindowMinutes')" :description="t('admin.crypto.scanTuning.creditedRecheckWindowMinutesHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.credited_recheck_window_minutes"
+                        data-testid="crypto-credited-recheck-window-minutes"
+                        type="number"
+                        min="1"
+                        max="1440"
+                        step="1"
+                        placeholder="60"
+                        class="w-full"
+                        @blur="clampScanTuningField('credited_recheck_window_minutes')"
+                      />
+                    </UFormField>
+                  </div>
+                  <USeparator />
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <UFormField :label="t('admin.crypto.scanTuning.idleGuardIntervalSeconds')" :description="t('admin.crypto.scanTuning.idleGuardIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.idle_guard_interval_seconds"
+                        data-testid="crypto-idle-guard-interval-seconds"
+                        type="number"
+                        min="1"
+                        max="3600"
+                        step="1"
+                        placeholder="5"
+                        class="w-full"
+                        @blur="clampScanTuningField('idle_guard_interval_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.chainProofTtlSeconds')" :description="t('admin.crypto.scanTuning.chainProofTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.chain_proof_ttl_seconds"
+                        data-testid="crypto-chain-proof-ttl-seconds"
+                        type="number"
+                        min="10"
+                        max="86400"
+                        step="1"
+                        placeholder="300"
+                        class="w-full"
+                        @blur="clampScanTuningField('chain_proof_ttl_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.nodeStatusTickSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusTickSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.node_status_tick_seconds"
+                        data-testid="crypto-node-status-tick-seconds"
+                        type="number"
+                        min="5"
+                        max="3600"
+                        step="1"
+                        placeholder="15"
+                        class="w-full"
+                        @blur="clampScanTuningField('node_status_tick_seconds')"
+                      />
+                    </UFormField>
+                    <UFormField :label="t('admin.crypto.scanTuning.nodeStatusCacheTtlSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusCacheTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                      <UInput
+                        v-model.number="config.node_status_cache_ttl_seconds"
+                        data-testid="crypto-node-status-cache-ttl-seconds"
+                        type="number"
+                        min="1"
+                        max="300"
+                        step="1"
+                        placeholder="5"
+                        class="w-full"
+                        @blur="clampScanTuningField('node_status_cache_ttl_seconds')"
+                      />
+                    </UFormField>
+                  </div>
+
+                  <USeparator />
+
+                  <!-- Health: an empty pool blocks new deposits; a dry hot wallet blocks sweeps. Both are silent failures without this. -->
+                  <div class="space-y-3" data-testid="crypto-health">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p class="text-sm font-semibold text-highlighted">{{ t('admin.crypto.healthTitle') }}</p>
+                        <p class="text-xs text-muted">{{ t('admin.crypto.healthDesc') }}</p>
+                      </div>
+                      <div class="flex items-center gap-3">
+                        <span v-if="healthError" class="text-sm text-error">{{ healthError }}</span>
+                        <UButton color="neutral" variant="outline" size="sm" class="w-fit" :disabled="loadingHealth || !walletCanDerive" @click="loadHealth">{{ t('common.refresh') }}</UButton>
+                      </div>
                     </div>
-                    <p v-if="hw.rpc_source === 'chainlist'" class="text-xs text-muted">{{ t('admin.crypto.rpcAutoSource') }}</p>
-                  </UPageCard>
-                </UPageGrid>
-              </section>
+                    <UPageGrid v-if="Object.keys(poolStatus?.free ?? {}).length || hotWallets.length" class="gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      <UPageCard
+                        v-for="(count, family) in poolStatus?.free ?? {}"
+                        :key="`pool-${family}`"
+                        variant="subtle"
+                        :title="`${t('admin.crypto.poolFree')} · ${family}`"
+                        :ui="statCardUi"
+                      >
+                        <div class="flex items-center gap-2">
+                          <span class="text-2xl font-semibold tabular-nums text-highlighted">{{ count }}</span>
+                          <UBadge v-if="count <= (poolStatus?.low_watermark ?? 0)" color="warning" variant="subtle">{{ t('admin.crypto.poolLow') }}</UBadge>
+                        </div>
+                      </UPageCard>
+                      <UPageCard v-for="hw in hotWallets" :key="`hw-${hw.chain}`" variant="subtle" :title="`${hw.symbol} · ${hw.chain}`" :ui="statCardUi">
+                        <p class="text-xs text-muted">{{ t('admin.crypto.hotGasWallet') }} · <span class="font-mono">{{ short(hw.address) }}</span></p>
+                        <div class="flex items-center gap-2">
+                          <span class="text-2xl font-semibold tabular-nums" :class="hw.error ? 'text-warning text-base' : 'text-highlighted'">
+                            {{ hw.error ? t(hw.error_code === 'RPC_DISCOVERY_PENDING' ? 'admin.crypto.rpcDiscovering' : 'admin.crypto.hotWalletUnreachable') : hw.balance }}
+                          </span>
+                          <UBadge v-if="!hw.error && !hw.enough" color="warning" variant="subtle">{{ t('admin.crypto.gasInsufficient') }}</UBadge>
+                        </div>
+                        <p v-if="hw.rpc_source === 'chainlist'" class="text-xs text-muted">{{ t('admin.crypto.rpcAutoSource') }}</p>
+                      </UPageCard>
+                    </UPageGrid>
+                  </div>
+                </div>
+              </CryptoConfigSection>
             </template>
           </div>
         </template>
@@ -1290,7 +1415,7 @@
   </AppLayout>
 </template>
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import type { Router } from 'vue-router'
 import { revealActiveNavItem } from '@/utils/revealActiveNavItem'
 import { useI18n } from 'vue-i18n'
@@ -1312,6 +1437,9 @@ import SignerShardsPanel from '@/components/crypto/signer/SignerShardsPanel.vue'
 import ShardUnlockDialog from '@/components/crypto/signer/ShardUnlockDialog.vue'
 import CryptoGasWalletPanel from '@/components/crypto/CryptoGasWalletPanel.vue'
 import CryptoChainStatusPanel from '@/components/crypto/CryptoChainStatusPanel.vue'
+import CryptoConfigSection, { type ConfigSectionBadge } from '@/components/crypto/CryptoConfigSection.vue'
+import CryptoSharedAddressConfigCard from '@/components/crypto/CryptoSharedAddressConfigCard.vue'
+const CryptoSharedOrdersPanel = defineAsyncComponent(() => import('@/components/crypto/CryptoSharedOrdersPanel.vue'))
 import CryptoScanProgress from '@/components/crypto/CryptoScanProgress.vue'
 import { cryptoScanKey, useCryptoScan } from '@/composables/useCryptoScan'
 import ProfileBarkCard from '@/components/user/profile/ProfileBarkCard.vue'
@@ -1363,6 +1491,7 @@ import {
   type CryptoConfigPatch,
   type CryptoConfigSaveResult,
   type CryptoCreditRatePreview,
+  type CryptoSharedAddressConfig,
   type DepositConfirmOutcome,
   type DepositRecord,
   type DepositSummary,
@@ -1389,6 +1518,13 @@ import {
   normalizeCreditBonusPercent,
   reverseBonusFromRate
 } from '@/utils/cryptoRate'
+import {
+  CRYPTO_STAT_CARD_UI,
+  CRYPTO_TABLE_UI,
+  enabledSharedChains,
+  normalizeSharedAddressConfig,
+  validateSharedAddressConfig
+} from '@/utils/cryptoSharedConfig'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -1423,22 +1559,24 @@ const tabs = computed(() => [
   { value: 'addresses', slot: 'addresses' as const, label: t('admin.crypto.tabAddresses') },
   { value: 'sweep', slot: 'sweep' as const, label: t('admin.crypto.tabSweep') },
   { value: 'deposits', slot: 'deposits' as const, label: t('admin.crypto.tabDeposits') },
-  { value: 'chains', slot: 'chains' as const, label: t('admin.crypto.tabChains') }
+  { value: 'chains', slot: 'chains' as const, label: t('admin.crypto.tabChains') },
+  { value: 'shared-orders', slot: 'shared-orders' as const, label: t('admin.crypto.tabSharedOrders') }
 ])
 // Open on the address list: it is the operator's main view (the config tab
 // is a one-time setup step).
 const activeTab = ref('addresses')
-type CryptoSection = 'overview' | 'addresses' | 'sweep' | 'deposits' | 'chains' | 'config'
-const { section, routed, to: sectionTo } = useSectionRoute<CryptoSection>('overview', { overview: 'AdminCrypto', addresses: 'AdminCryptoAddresses', sweep: 'AdminCryptoSweeps', deposits: 'AdminCryptoDeposits', chains: 'AdminCryptoChains', config: 'AdminCryptoSettings' })
+type CryptoSection = 'overview' | 'addresses' | 'sweep' | 'deposits' | 'chains' | 'shared-orders' | 'config'
+const { section, routed, to: sectionTo } = useSectionRoute<CryptoSection>('overview', { overview: 'AdminCrypto', addresses: 'AdminCryptoAddresses', sweep: 'AdminCryptoSweeps', deposits: 'AdminCryptoDeposits', chains: 'AdminCryptoChains', 'shared-orders': 'AdminCryptoSharedOrders', config: 'AdminCryptoSettings' })
 const overviewEntries = computed(() => [
   { section: 'addresses' as const, label: t('admin.crypto.tabAddresses'), icon: 'i-lucide-wallet' },
   { section: 'sweep' as const, label: t('admin.crypto.tabSweep'), icon: 'i-lucide-arrow-up-from-line' },
   { section: 'deposits' as const, label: t('admin.crypto.tabDeposits'), icon: 'i-lucide-arrow-down-to-line' },
   { section: 'chains' as const, label: t('admin.crypto.tabChains'), icon: 'i-lucide-activity' },
+  { section: 'shared-orders' as const, label: t('admin.crypto.tabSharedOrders'), icon: 'i-lucide-receipt-text' },
   { section: 'config' as const, label: t('admin.crypto.tabConfig'), icon: 'i-lucide-settings-2' },
 ])
 const navItems = computed(() => [{ label: t('admin.crypto.tabOverview'), icon: 'i-lucide-layout-dashboard', to: sectionTo('overview') }, ...overviewEntries.value.map(entry => ({ label: entry.label, icon: entry.icon, to: sectionTo(entry.section) }))])
-// Six entries do not fit a phone. The strip scrolls sideways (finger swipe, no scrollbar)
+// Seven entries do not fit a phone. The strip scrolls sideways (finger swipe, no scrollbar)
 // instead of squeezing the labels, and keeps the current entry in view.
 const sectionStrip = ref<HTMLElement | null>(null)
 function revealSectionStrip(smooth: boolean) {
@@ -1449,6 +1587,7 @@ watch(section, () => revealSectionStrip(true), { flush: 'post' })
 // The node-status panel polls only while its tab is the visible one. In routed mode the
 // overview keeps the last tab mounted behind v-show, so the route decides, not activeTab.
 const chainsActive = computed(() => routed ? section.value === 'chains' : activeTab.value === 'chains')
+const sharedOrdersActive = computed(() => routed ? section.value === 'shared-orders' : activeTab.value === 'shared-orders')
 function openConfigTab() {
   if (routed) section.value = 'config'
   else switchTab('config')
@@ -1515,7 +1654,7 @@ function setAddressFamily(value: string) {
 }
 const depositChainItems = computed(() => [
   { label: t('admin.crypto.allChains'), value: ALL },
-  ...(config.value?.chains ?? []).map(chain => ({ label: chain, value: chain }))
+  ...allRpcChains.value.map(chain => ({ label: chain, value: chain }))
 ])
 const depositStatusItems = computed(() => [
   { label: t('admin.crypto.allStatuses'), value: ALL },
@@ -1532,22 +1671,8 @@ function setDepositStatus(value: string) {
   applyDepositFilter()
 }
 
-// Template look shared by every table on the page (dashboard template customers.vue).
-const tableUi = {
-  base: 'border-separate border-spacing-0',
-  thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none',
-  tbody: '[&>tr]:last:[&>td]:border-b-0',
-  th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r',
-  td: 'border-b border-default',
-  separator: 'h-0'
-}
-// Stat cards as in the template's HomeStats.
-const statCardUi = {
-  container: 'gap-y-1.5',
-  wrapper: 'items-start',
-  leading: 'icon-orb-primary',
-  title: 'font-normal text-muted text-xs uppercase'
-}
+const tableUi = CRYPTO_TABLE_UI
+const statCardUi = CRYPTO_STAT_CARD_UI
 
 // Rarely used columns stay behind the "Columns" menu; the choice persists per table.
 function persistedVisibility(key: string, defaults: Record<string, boolean>) {
@@ -1865,6 +1990,7 @@ function scrollToDetail(selector: string): void {
 
 function onOverviewSegmentAction(id: OverviewStatusId): void {
   if (id === 'wallet') {
+    configSectionOpen.value.wallet = true
     goSection('config')
     return
   }
@@ -2044,10 +2170,107 @@ function rowsFromConfig(chain: string): RPCRow[] {
     .map((url) => ({ url, testing: false, status: null, ok: false, latency_ms: 0, block: 0, error: '' }))
 }
 
+// --- Collapsible config sections state & live summary badges ----------------
+const CONFIG_SECTION_KEYS = ['channel', 'sharedAddress', 'creditRate', 'wallet', 'rpc', 'gas', 'sweep', 'scanHealth'] as const
+type ConfigSectionKey = (typeof CONFIG_SECTION_KEYS)[number]
+const configSectionOpen = ref<Record<ConfigSectionKey, boolean>>({
+  channel: true,
+  sharedAddress: true,
+  creditRate: true,
+  wallet: false,
+  rpc: false,
+  gas: false,
+  sweep: false,
+  scanHealth: false
+})
+
+const openConfigSectionCount = computed(() =>
+  CONFIG_SECTION_KEYS.filter(key => configSectionOpen.value[key]).length
+)
+const allConfigSectionsOpen = computed(() =>
+  openConfigSectionCount.value === CONFIG_SECTION_KEYS.length
+)
+
+function toggleAllConfigSections() {
+  const next = !allConfigSectionsOpen.value
+  for (const key of CONFIG_SECTION_KEYS) {
+    configSectionOpen.value[key] = next
+  }
+}
+
+const sharedEnabledChainsCount = computed(() =>
+  enabledSharedChains(config.value?.shared_address).length
+)
+
+const allRpcChains = computed<string[]>(() => {
+  const set = new Set<string>(config.value?.chains ?? [])
+  for (const chain of enabledSharedChains(config.value?.shared_address)) {
+    set.add(chain)
+  }
+  return [...set]
+})
+
+function updateSharedAddressConfig(next: CryptoSharedAddressConfig) {
+  if (!config.value) return
+  config.value.shared_address = next
+  syncRPCRows()
+}
+
+function openRpcSection() {
+  configSectionOpen.value.rpc = true
+  void nextTick(() => scrollToDetail('#crypto-rpc-settings'))
+}
+
+const configPatch = computed<CryptoConfigPatch>(() => buildConfigPatch())
+const hasUnsavedConfigChanges = computed(() => Object.keys(configPatch.value).length > 0)
+
+const sectionBadges = computed<Record<ConfigSectionKey, ConfigSectionBadge[]>>(() => {
+  const cfg = config.value
+  const hdActive = Boolean(cfg?.enabled && !walletSecurityLocked.value)
+  const shared = cfg?.shared_address
+  const sharedCount = enabledSharedChains(shared).length
+  const mode = cfg?.credit_rate_mode ?? 'custom'
+  const rate = mode === 'okx_c2c' ? okxEffectiveRate.value : customEffectiveRate.value
+  const rpcTotal = allRpcChains.value.length
+  const rpcDone = allRpcChains.value.filter(c => configuredRPCChains.value.includes(c)).length
+  const autoGas = cfg?.auto_gas_on_deposit ?? true
+  const lowHealth = Object.values(poolStatus.value?.free ?? {}).some(c => c <= (poolStatus.value?.low_watermark ?? 0)) ||
+    hotWallets.value.some(hw => !hw.error && !hw.enough)
+
+  return {
+    channel: cfg ? [
+      { label: hdActive ? t('admin.crypto.configSections.badgeHdOn', { count: cfg.chains.length }) : t('admin.crypto.configSections.badgeHdOff'), color: hdActive ? 'success' : 'neutral' },
+      ...(shared?.enabled ? [{ label: t('admin.crypto.configSections.badgeSharedOn', { count: sharedCount }), color: 'primary' as const }] : [])
+    ] : [],
+    sharedAddress: shared?.enabled
+      ? [
+          { label: t('common.enabled'), color: 'primary' },
+          { label: t('admin.crypto.sharedAddress.chainsEnabledCount', { count: sharedCount }), color: sharedCount > 0 ? 'success' : 'warning' }
+        ]
+      : [{ label: t('common.disabled'), color: 'neutral' }],
+    creditRate: cfg ? [
+      { label: mode === 'okx_c2c' ? t('admin.crypto.creditRateSourceOkxCached') : t('admin.crypto.creditRateSourceCustom'), color: 'primary' },
+      ...(rate !== null ? [{ label: `1 USDT = ${formatCreditRate(rate)}`, color: 'neutral' as const }] : []),
+      ...(effectiveCreditBonusPercent.value > 0 ? [{ label: `+${formatBonusPercent(effectiveCreditBonusPercent.value)}%`, color: 'success' as const }] : [])
+    ] : [],
+    wallet: [{ label: t(walletStateLabel.value), color: walletReady.value ? 'success' : walletCanDerive.value ? 'warning' : 'error' }],
+    rpc: [{ label: t('admin.crypto.configSections.badgeRpcCount', { configured: rpcDone, total: rpcTotal }), color: rpcTotal > 0 && rpcDone === rpcTotal ? 'success' : rpcDone > 0 ? 'warning' : 'neutral' }],
+    gas: [{ label: autoGas ? t('admin.crypto.configSections.badgeAutoGasOn') : t('admin.crypto.configSections.badgeAutoGasOff'), color: autoGas ? 'success' : 'neutral' }],
+    sweep: cfg ? [
+      { label: cfg.sweep_auto ? t('admin.crypto.configSections.badgeSweepAutoOn') : t('admin.crypto.configSections.badgeSweepAutoOff'), color: cfg.sweep_auto ? 'success' : 'neutral' },
+      ...(!cfg.hot_wallet_evm.trim() ? [{ label: t('admin.crypto.hotWalletNone'), color: 'warning' as const }] : [])
+    ] : [],
+    scanHealth: [
+      { label: `${cfg?.scan_interval_seconds ?? 5}s`, color: 'neutral' },
+      ...(lowHealth ? [{ label: t('admin.crypto.configSections.badgeHealthWarning'), color: 'warning' as const }] : [])
+    ]
+  }
+})
+
 // Rebuild rows when the channels list changes (e.g. after loading config).
 function syncRPCRows() {
   const next: Record<string, RPCRow[]> = {}
-  for (const chain of config.value?.chains ?? []) {
+  for (const chain of allRpcChains.value) {
     next[chain] = rowsFromConfig(chain)
   }
   rpcRows.value = next
@@ -2529,7 +2752,8 @@ async function loadConfig() {
       native_price_url: loaded.native_price_url ?? '',
       sweep_auto: loaded.sweep_auto ?? false,
       auto_gas_on_deposit: loaded.auto_gas_on_deposit ?? true,
-      sweep_concurrency: normalizeSweepConcurrency(loaded.sweep_concurrency)
+      sweep_concurrency: normalizeSweepConcurrency(loaded.sweep_concurrency),
+      shared_address: normalizeSharedAddressConfig(loaded.shared_address)
     }
     configuredRPCChains.value = [...(loaded.rpc_configured ?? [])]
     rpcUnlocked.value = false
@@ -2579,6 +2803,7 @@ const LOW_RISK_CONFIG_FIELDS = new Set<keyof CryptoConfigPatch>([
 
 const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
   { key: 'enabled', label: 'admin.crypto.enabled' },
+  { key: 'shared_address', label: 'admin.crypto.sharedAddress.title' },
   { key: 'hot_wallet_evm', label: 'admin.crypto.hotWalletEvm' },
   { key: 'hot_wallet_solana', label: 'admin.crypto.hotWalletSolana' },
   { key: 'sweep_auto', label: 'admin.crypto.sweepAuto' },
@@ -2611,6 +2836,7 @@ const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
 ]
 
 function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unknown {
+  if (key === 'shared_address') return normalizeSharedAddressConfig(cfg.shared_address)
   if (key === 'sweep_concurrency') return normalizeSweepConcurrency(cfg[key])
   if (key === 'gas_topup') return sanitizeNonNegativeMap(cfg[key], true)
   if (key === 'scan_interval_by_chain') return sanitizePositiveIntMap(cfg[key])
@@ -2632,28 +2858,32 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
 }
 
 // riskyChanges lists the dangerous edits between the loaded snapshot and the
-// current form, as human-readable "label: before → after" lines.
+// current form, derived from the memoized configPatch to avoid redundant diffs.
 const riskyChanges = computed<string[]>(() => {
   const before = loadedSnapshot.value
-  const after = config.value
-  if (!before || !after) return []
+  const patch = configPatch.value as Record<string, unknown>
+  if (!before) return []
   const out: string[] = []
   for (const field of RISKY_FIELDS) {
-    if (field.key === 'okx_c2c_price_url' && !String(after[field.key] ?? '').trim()) continue
-    const a = normalizeFieldForDiff(before, field.key)
-    const b = normalizeFieldForDiff(after, field.key)
-    if (JSON.stringify(a) === JSON.stringify(b)) continue
+    if (!(field.key in patch)) continue
     if (field.key === 'rpc') {
       out.push(t('admin.crypto.rpcChanged'))
       continue
     }
-    out.push(`${t(field.label)}: ${formatChange(a, field.key)} → ${formatChange(b, field.key)}`)
+    const a = normalizeFieldForDiff(before, field.key)
+    out.push(`${t(field.label)}: ${formatChange(a, field.key)} → ${formatChange(patch[field.key], field.key)}`)
   }
   return out
 })
 
 function formatChange(value: unknown, key?: keyof CryptoConfig): string {
   if (value === null || value === undefined || value === '') return '—'
+  if (key === 'shared_address' && typeof value === 'object') {
+    const shared = value as CryptoSharedAddressConfig
+    const chains = enabledSharedChains(shared)
+    const state = shared.enabled ? t('common.enabled') : t('common.disabled')
+    return chains.length ? `${state} (${chains.join(', ')})` : state
+  }
   if (key === 'credit_rate_mode') {
     return value === 'okx_c2c' ? t('admin.crypto.creditRateModeOkx') : t('admin.crypto.creditRateModeCustom')
   }
@@ -2668,11 +2898,24 @@ function formatChange(value: unknown, key?: keyof CryptoConfig): string {
 
 async function saveConfig() {
   if (!config.value || savingConfig.value) return
-  const patch = JSON.parse(JSON.stringify(buildConfigPatch())) as CryptoConfigPatch
+  if (
+    config.value.shared_address &&
+    loadedSnapshot.value &&
+    JSON.stringify(config.value.shared_address) !== JSON.stringify(loadedSnapshot.value.shared_address)
+  ) {
+    const sharedIssue = validateSharedAddressConfig(config.value.shared_address)
+    if (sharedIssue) {
+      configSectionOpen.value.sharedAddress = true
+      appStore.showError(sharedIssue.params ? t(sharedIssue.key, sharedIssue.params) : t(sharedIssue.key))
+      return
+    }
+  }
+  const patch = JSON.parse(JSON.stringify(configPatch.value)) as CryptoConfigPatch
   if (!Object.keys(patch).length) return
   if ('credit_multiplier' in patch) {
     const multiplierErr = validateCreditMultiplier(patch.credit_multiplier)
     if (multiplierErr) {
+      configSectionOpen.value.creditRate = true
       appStore.showError(multiplierErr)
       return
     }
@@ -2680,6 +2923,7 @@ async function saveConfig() {
   if ('credit_bonus_percent' in patch) {
     const bonusErr = validateCreditBonusPercent(patch.credit_bonus_percent)
     if (bonusErr) {
+      configSectionOpen.value.creditRate = true
       appStore.showError(bonusErr)
       return
     }
@@ -2688,6 +2932,7 @@ async function saveConfig() {
     creditedRecheckIntervalError.value &&
     ('credited_recheck_interval_seconds' in patch || 'credited_recheck_window_minutes' in patch)
   ) {
+    configSectionOpen.value.scanHealth = true
     appStore.showError(creditedRecheckIntervalError.value)
     return
   }
@@ -2702,6 +2947,10 @@ async function saveConfig() {
   try {
     if (('hot_wallet_evm' in patch || 'hot_wallet_solana' in patch) && !await notifyOperationIntent('destination_change')) return
     if (activeTab.value !== operationTab) return
+    if ('shared_address' in patch) {
+      if (!await notifyOperationIntent('shared_address_change')) return
+      if (activeTab.value !== operationTab) return
+    }
     // Send only the fields that actually changed. The backend patch applies
     // pointers onto the stored config, so posting the whole object used to
     // rewrite maps the UI never renders (locked rpc, confirmations) — a null
@@ -2749,6 +2998,10 @@ async function saveConfig() {
       if ('credit_bonus_percent' in patch && patch.credit_bonus_percent !== undefined) {
         snapshot.credit_bonus_percent = patch.credit_bonus_percent
         if (config.value) config.value.credit_bonus_percent = patch.credit_bonus_percent
+      }
+      if ('shared_address' in patch && patch.shared_address) {
+        snapshot.shared_address = normalizeSharedAddressConfig(patch.shared_address)
+        if (config.value) config.value.shared_address = normalizeSharedAddressConfig(patch.shared_address)
       }
       loadedSnapshot.value = snapshot
       if (rpcUnlocked.value) configuredRPCChains.value = Object.keys(snapshot.rpc).filter(chain => snapshot.rpc[chain]?.trim())

@@ -50,3 +50,10 @@ func (s *ServiceSettingStore) CompareAndSwapCryptoSetting(ctx context.Context, k
 	}
 	return s.settings.CompareAndSwapRawSetting(ctx, key, expected, value)
 }
+
+func (s *ServiceSettingStore) NotifyCryptoSettingChanged(ctx context.Context, key string) {
+	if s == nil || s.settings == nil {
+		return
+	}
+	s.settings.NotifyRawSettingChanged(ctx, key)
+}

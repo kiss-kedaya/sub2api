@@ -316,3 +316,35 @@ func TestSettingService_GetPublicSettings_CryptoEntryFollowsAdminSwitchNotScanGa
 	require.False(t, settings.CryptoEnabled,
 		"a read-only review instance closes the customer routes and must hide the entry")
 }
+
+func TestSettingService_GetPublicSettings_CryptoEnabledForSharedAddressOnly(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "")
+	t.Setenv("CRYPTO_ADMIN_TEST_WRITE_ENABLED", "")
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+
+	ready := &config.Config{Totp: config.TotpConfig{
+		EncryptionKey:           strings.Repeat("b", 64),
+		EncryptionKeyConfigured: true,
+	}}
+	sharedOnlyRepo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeyCryptoConfig: `{"enabled":false,"shared_address":{"enabled":true}}`,
+	}}
+
+	settings, err := NewSettingService(sharedOnlyRepo, ready).GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, settings.CryptoEnabled, "shared-address-only deployment must expose /deposit via crypto_enabled")
+
+	sharedDisabledRepo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeyCryptoConfig: `{"enabled":false,"shared_address":{"enabled":false}}`,
+	}}
+	settings, err = NewSettingService(sharedDisabledRepo, ready).GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.False(t, settings.CryptoEnabled)
+
+	settings, err = NewSettingService(sharedOnlyRepo, &config.Config{
+		Server: config.ServerConfig{DelegatePayments: true},
+		Totp:   config.TotpConfig{EncryptionKeyConfigured: true},
+	}).GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.False(t, settings.CryptoEnabled, "delegated payment nodes must still keep crypto_enabled=false")
+}

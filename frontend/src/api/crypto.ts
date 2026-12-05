@@ -35,8 +35,68 @@ export interface DepositChain {
   instant_credit?: boolean
 }
 
+export interface SharedDepositChainInfo {
+  chain: string
+  tokens: string[]
+  confirmations?: number
+  eta_seconds?: number | null
+}
+
+export interface SharedDepositInfo {
+  enabled: boolean
+  min_amount: number
+  max_amount: number
+  order_ttl_minutes: number
+  amount_step: '0.01' | '0.001' | '0.0001' | string
+  max_active_orders_per_user: number
+  rate_source?: 'custom' | 'okx_c2c'
+  rate?: number | null
+  bonus_percent?: number
+  rate_updated_at?: string
+  chains: SharedDepositChainInfo[]
+}
+
+export type SharedDepositOrderStatus = 'pending' | 'confirming' | 'paid' | 'expired' | 'cancelled'
+
+export interface SharedDepositOrder {
+  id: number
+  order_no: string
+  user_id?: number
+  chain: string
+  token_symbol: string
+  token_contract: string
+  receive_address: string
+  base_amount: string
+  payable_amount: string
+  credit_rate: string
+  credit_base_rate: string
+  credit_bonus_percent: string
+  credit_rate_source: string
+  expected_credit: string
+  status: SharedDepositOrderStatus
+  tx_hash: string
+  log_index: number
+  from_address?: string
+  block_number?: number
+  confirmations: number
+  required_confirmations: number
+  expires_at: string
+  paid_at?: string | null
+  cancelled_at?: string | null
+  created_at: string
+  server_time?: string
+}
+
+export interface CreateSharedDepositOrderRequest {
+  chain: string
+  token: string
+  amount: string | number
+}
+
 export interface DepositInfo {
   enabled: boolean
+  hd_enabled?: boolean
+  shared_address?: SharedDepositInfo
   chains: DepositChain[]
   // Deprecated: older backends send one asset-independent rate. New backends
   // send the rate per asset because native coins settle at market price.
@@ -79,6 +139,9 @@ export interface DepositNetworkStatus {
   // Confirmations a transfer needs on this chain, for transparency. Zero means
   // the chain credits on detection.
   required_confirmations?: number
+  // True when HD 0-conf instant credit is active on this chain; its ETA must not
+  // be reused as a fallback for Shared-Address mode (which requires full finality).
+  instant_credit?: boolean
 }
 
 export interface DepositRecord {
@@ -109,7 +172,18 @@ export interface DepositRecord {
 
 export async function getDepositInfo(): Promise<DepositInfo> {
   const { data } = await apiClient.get('/crypto/deposit-info')
-  return { ...data.data, chains: Array.isArray(data.data.chains) ? data.data.chains : [] }
+  const raw = data.data
+  if (raw?.shared_address && typeof raw.shared_address === 'object') {
+    return {
+      ...raw,
+      chains: Array.isArray(raw.chains) ? raw.chains : [],
+      shared_address: {
+        ...raw.shared_address,
+        chains: Array.isArray(raw.shared_address.chains) ? raw.shared_address.chains : []
+      }
+    }
+  }
+  return { ...raw, chains: Array.isArray(raw.chains) ? raw.chains : [] }
 }
 
 function isDepositNetworkState(value: unknown): value is DepositNetworkState {
@@ -142,6 +216,7 @@ export async function getDepositNetworkStatus(signal?: AbortSignal): Promise<Dep
     if (raw_expires_at !== undefined && raw_expires_at !== null && typeof raw_expires_at !== 'string') continue
     const expires_at = typeof raw_expires_at === 'string' ? raw_expires_at : undefined
     const observed_at = 'observed_at' in network && typeof network.observed_at === 'string' ? network.observed_at : undefined
+    const instant_credit = 'instant_credit' in network && typeof network.instant_credit === 'boolean' ? network.instant_credit : undefined
     statuses.push({
       chain: network.chain,
       status: network.status,
@@ -149,7 +224,8 @@ export async function getDepositNetworkStatus(signal?: AbortSignal): Promise<Dep
       expires_at,
       eta_seconds: 'eta_seconds' in network ? optionalNumber(network.eta_seconds) : undefined,
       backlog_seconds: 'backlog_seconds' in network ? optionalNumber(network.backlog_seconds) : undefined,
-      required_confirmations: 'required_confirmations' in network ? optionalNumber(network.required_confirmations) : undefined
+      required_confirmations: 'required_confirmations' in network ? optionalNumber(network.required_confirmations) : undefined,
+      ...(instant_credit !== undefined ? { instant_credit } : {})
     })
   }
   return statuses
@@ -158,4 +234,52 @@ export async function getDepositNetworkStatus(signal?: AbortSignal): Promise<Dep
 export async function getDepositHistory(): Promise<DepositRecord[]> {
   const { data } = await apiClient.get('/crypto/deposit-history')
   return data.data ?? []
+}
+
+export async function createSharedDepositOrder(
+  payload: CreateSharedDepositOrderRequest
+): Promise<SharedDepositOrder> {
+  const { data } = await apiClient.post('/crypto/shared-orders', payload)
+  return data?.data ?? data
+}
+
+export async function getActiveSharedDepositOrders(
+  signal?: AbortSignal
+): Promise<{ orders: SharedDepositOrder[]; server_time?: string }> {
+  const { data } = await apiClient.get('/crypto/shared-orders/active', { signal })
+  const body = data?.data ?? data
+  return {
+    orders: Array.isArray(body?.orders) ? body.orders : [],
+    server_time: typeof body?.server_time === 'string' ? body.server_time : undefined
+  }
+}
+
+export async function listSharedDepositOrders(
+  params?: { limit?: number; offset?: number; status?: string },
+  signal?: AbortSignal
+): Promise<{ items: SharedDepositOrder[]; total: number; server_time?: string }> {
+  const query: Record<string, string | number> = {}
+  if (params?.limit !== undefined) query.limit = params.limit
+  if (params?.offset !== undefined) query.offset = params.offset
+  if (params?.status) query.status = params.status
+  const { data } = await apiClient.get('/crypto/shared-orders', { params: query, signal })
+  const body = data?.data ?? data
+  return {
+    items: Array.isArray(body?.items) ? body.items : [],
+    total: Number.isFinite(Number(body?.total)) ? Number(body.total) : 0,
+    server_time: typeof body?.server_time === 'string' ? body.server_time : undefined
+  }
+}
+
+export async function getSharedDepositOrder(
+  id: number,
+  signal?: AbortSignal
+): Promise<SharedDepositOrder> {
+  const { data } = await apiClient.get(`/crypto/shared-orders/${id}`, { signal })
+  return data?.data ?? data
+}
+
+export async function cancelSharedDepositOrder(id: number): Promise<SharedDepositOrder> {
+  const { data } = await apiClient.post(`/crypto/shared-orders/${id}/cancel`)
+  return data?.data ?? data
 }

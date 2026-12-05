@@ -27,6 +27,16 @@ func (s *Service) monitor() *chainMonitor { return &s.chainMon }
 func (s *Service) chainPlans() []chainPlan {
 	s.mu.RLock()
 	chains := slices.Clone(s.config.Chains)
+	for _, c := range s.config.EnabledSharedChains() {
+		if !slices.Contains(chains, c) {
+			chains = append(chains, c)
+		}
+	}
+	for _, c := range s.sharedDrainChains {
+		if !slices.Contains(chains, c) {
+			chains = append(chains, c)
+		}
+	}
 	rpcCfg := maps.Clone(s.config.RPC)
 	confirmations := maps.Clone(s.config.Confirmations)
 	scanRange := maps.Clone(s.config.ScanRange)

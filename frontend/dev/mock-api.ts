@@ -21,9 +21,10 @@ import type { IPRiskSnapshot } from '../src/features/ip-risk/api'
 import type { AuditPage } from '../src/features/ip-audit/api'
 import type { KeyRotationGateStatus } from '../src/api/keyRotationGate'
 import type { KeyQueueSnapshot } from '../src/api/keys'
-import type { DepositNetworkStatus } from '../src/api/crypto'
+import type { DepositNetworkStatus, SharedDepositOrder } from '../src/api/crypto'
 import type {
   AdminAddressSummary,
+  AdminSharedOrder,
   ChainStatusReport,
   CreditRateMode,
   CryptoConfig,
@@ -51,6 +52,7 @@ import { operationsPreviewRead } from './operations-fixtures'
 // wallet. One address serves every network because the channel derives one HD
 // address per user, exactly like production.
 const demoDepositAddress = '0x' + '12'.repeat(20)
+const demoSharedReceiveAddress = '0x' + 'ab'.repeat(20)
 
 // Local preview fixture: a real generated artwork so the hover player shows a
 // lifelike animation instead of a placeholder.
@@ -166,6 +168,65 @@ export function createMockApi(now = new Date()) {
   const customUsageCache = new Map<number, CustomUsageResult>()
   let demoModelWhitelistAutoSyncSettings = { enabled: true, default_interval_hours: 6 }
   const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+  const sharedContracts: Record<string, Record<string, string>> = {
+    bsc: { USDT: '0x55d398326f99059ff775485246999027b3197955', USDC: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d' },
+    ethereum: { USDT: '0xdac17f958d2ee523a2206206994597c13d831ec7', USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
+    polygon: { USDT: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', USDC: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359' },
+    base: { USDC: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
+  }
+  const sharedMeta: Record<string, { conf: number; eta: number }> = {
+    bsc: { conf: 3, eta: 35 }, ethereum: { conf: 12, eta: 90 }, polygon: { conf: 30, eta: 120 },
+    plasma: { conf: 5, eta: 45 }, arbitrum: { conf: 5, eta: 40 }, base: { conf: 5, eta: 40 }, xlayer: { conf: 5, eta: 45 },
+  }
+  const demoCryptoConfig: CryptoConfig = {
+    enabled: true, chains: ['ethereum', 'bsc', 'polygon'], rpc: {}, rpc_configured: ['ethereum', 'bsc', 'polygon'],
+    sweep_global_threshold: 50, sweep_min_per_address: { ethereum: 10, bsc: 5, polygon: 5 },
+    gas_topup: { ethereum: 0.008, bsc: 0.002, polygon: 0.5 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: '',
+    hot_index: 0, sweep_auto: false, auto_gas_on_deposit: true, sweep_concurrency: 4,
+    confirmations: { ethereum: 12, bsc: 3, polygon: 30 }, scan_range: { ethereum: 500, bsc: 1000, polygon: 1000 },
+    scan_concurrency: { ethereum: 2, bsc: 2, polygon: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
+    observe_head_enabled: true, observe_head_interval_seconds: 5, recent_replay_interval_seconds: 20,
+    recent_replay_window: 2000, recent_replay_batch_blocks: 500, get_logs_address_batch_size: 200,
+    credited_recheck_interval_seconds: 60, provisional_recheck_interval_seconds: 10, credited_recheck_window_minutes: 60,
+    idle_guard_interval_seconds: 5, chain_proof_ttl_seconds: 300, node_status_tick_seconds: 15, node_status_cache_ttl_seconds: 5,
+    credit_min_amount: 0.001, credit_max_amount: 10000, credit_multiplier: 6.7, credit_bonus_percent: 1,
+    credit_rate_mode: 'okx_c2c', okx_c2c_price_url: '', native_price_url: '',
+    shared_address: {
+      enabled: true,
+      chains: Object.fromEntries(['bsc', 'ethereum', 'polygon'].map(c => [c, { enabled: true, receive_address: demoSharedReceiveAddress, tokens: ['USDT', 'USDC'] }])),
+      min_amount: 10, max_amount: 5000, order_ttl_minutes: 15, amount_step: '0.01',
+      max_active_orders_per_user: 1, user_cooldown_seconds: 60, slot_reuse_cooldown_minutes: 15,
+    },
+  }
+  const makeSharedOrder = (o: Partial<AdminSharedOrder> & Pick<AdminSharedOrder, 'id' | 'order_no' | 'user_id' | 'chain' | 'token_symbol' | 'base_amount' | 'payable_amount' | 'expected_credit' | 'status' | 'expires_at' | 'created_at'>): AdminSharedOrder => ({
+    receive_address: demoSharedReceiveAddress, token_contract: sharedContracts[o.chain]?.[o.token_symbol] ?? '0x' + '55'.repeat(20),
+    credit_rate: '6.68317', credit_base_rate: '6.617', credit_bonus_percent: '1', credit_rate_source: 'okx_c2c',
+    tx_hash: '', log_index: -1, confirmations: 0, required_confirmations: sharedMeta[o.chain]?.conf ?? 5, ...o,
+  })
+  let nextDemoSharedOrderId = 5003
+  const demoSharedOrders: AdminSharedOrder[] = [
+    makeSharedOrder({
+      id: 5002, order_no: 'CSU20261205A1B2C3D4E5F60002', user_id: data.user.id, user_email: data.user.email,
+      chain: 'bsc', token_symbol: 'USDT', base_amount: '50', payable_amount: '50.02', expected_credit: '334.292163',
+      status: 'paid', tx_hash: '0x' + 'd4'.repeat(32), log_index: 4, from_address: '0x' + '99'.repeat(20), block_number: 49_811_920,
+      confirmations: 3, expires_at: new Date(now.getTime() - 25 * 60_000).toISOString(),
+      paid_at: new Date(now.getTime() - 32 * 60_000).toISOString(), created_at: new Date(now.getTime() - 40 * 60_000).toISOString(),
+    }),
+    makeSharedOrder({
+      id: 5001, order_no: 'CSU20261205A1B2C3D4E5F60001', user_id: data.adminUsers[1]?.id ?? 102, user_email: data.adminUsers[1]?.email ?? 'member@example.test',
+      chain: 'ethereum', token_symbol: 'USDC', base_amount: '100', payable_amount: '100.03', expected_credit: '668.517495',
+      status: 'confirming', tx_hash: '0x' + 'e5'.repeat(32), log_index: 1, from_address: '0x' + '88'.repeat(20), block_number: 21_480_115,
+      confirmations: 6, expires_at: new Date(Date.now() + 8 * 60_000).toISOString(), created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    }),
+  ]
+  const expireDemoSharedOrders = () => {
+    const nowMs = Date.now()
+    for (const o of demoSharedOrders) if (o.status === 'pending' && Date.parse(o.expires_at) <= nowMs) o.status = 'expired'
+  }
+  const toUserSharedOrder = (order: AdminSharedOrder): SharedDepositOrder => {
+    const { user_email: _e, manual_confirm_note: _n, ...rest } = copy(order)
+    return { ...rest, server_time: new Date().toISOString() }
+  }
   const customUsageAccount = (id: number) => {
     const account = data.adminAccounts.find(item => item.id === id)
     if (!account) throw new PreviewError(404, '本地演示账号不存在')
@@ -2090,47 +2151,23 @@ export function createMockApi(now = new Date()) {
           return { data: report }
         }
         if (path === '/api/v1/admin/crypto/config') {
-          const cfg: CryptoConfig = {
-            enabled: true,
-            chains: ['ethereum', 'bsc', 'polygon'],
-            rpc: {},
-            rpc_configured: ['ethereum', 'bsc', 'polygon'],
-            sweep_global_threshold: 50,
-            sweep_min_per_address: { ethereum: 10, bsc: 5, polygon: 5 },
-            gas_topup: { ethereum: 0.008, bsc: 0.002, polygon: 0.5 },
-            hot_wallet_evm: demoDepositAddress,
-            hot_wallet_solana: '',
-            hot_index: 0,
-            sweep_auto: false,
-            auto_gas_on_deposit: true,
-            sweep_concurrency: 4,
-            confirmations: { ethereum: 12, bsc: 3, polygon: 30 },
-            scan_range: { ethereum: 500, bsc: 1000, polygon: 1000 },
-            scan_concurrency: { ethereum: 2, bsc: 2, polygon: 2 },
-            scan_interval_seconds: 5,
-            scan_interval_by_chain: { ethereum: 12 },
-            observe_head_enabled: true,
-            observe_head_interval_seconds: 5,
-            recent_replay_interval_seconds: 20,
-            recent_replay_window: 2000,
-            recent_replay_batch_blocks: 500,
-            get_logs_address_batch_size: 200,
-            credited_recheck_interval_seconds: 60,
-            provisional_recheck_interval_seconds: 10,
-            credited_recheck_window_minutes: 60,
-            idle_guard_interval_seconds: 5,
-            chain_proof_ttl_seconds: 300,
-            node_status_tick_seconds: 15,
-            node_status_cache_ttl_seconds: 5,
-            credit_min_amount: 0.001,
-            credit_max_amount: 10000,
-            credit_multiplier: 6.7,
-            credit_bonus_percent: 1,
-            credit_rate_mode: 'okx_c2c',
-            okx_c2c_price_url: '',
-            native_price_url: '',
+          return { data: copy(demoCryptoConfig) }
+        }
+        if (path === '/api/v1/admin/crypto/security/status') {
+          return { enabled: true, feature_enabled: true, can_setup: true, read_only: false }
+        }
+        if (path === '/api/v1/admin/crypto/shared-orders') {
+          expireDemoSharedOrders()
+          const st = (query.get('status') || '').trim(), ch = (query.get('chain') || '').trim(), q = (query.get('search') || '').trim().toLowerCase()
+          const currentPage = integer(query.get('page'), 1, 1_000_000), pageSize = integer(query.get('page_size'), 20, 100)
+          const filtered = demoSharedOrders.filter(o => (!st || o.status === st) && (!ch || o.chain === ch) && (!q || `${o.order_no} ${o.user_id} ${o.user_email ?? ''} ${o.tx_hash} ${o.payable_amount} ${o.base_amount}`.toLowerCase().includes(q)))
+          const count = (fn: (o: AdminSharedOrder) => boolean) => demoSharedOrders.filter(fn).length
+          const summary = {
+            pending_count: count(o => o.status === 'pending'), confirming_count: count(o => o.status === 'confirming'),
+            paid_count: count(o => o.status === 'paid'), closed_count: count(o => o.status === 'expired' || o.status === 'cancelled'),
+            total_paid_usdt: demoSharedOrders.filter(o => o.status === 'paid').reduce((s, o) => s + (Number(o.payable_amount) || 0), 0).toFixed(2),
           }
-          return { data: cfg }
+          return { data: { items: copy(filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize)), total: filtered.length, page: currentPage, page_size: pageSize, summary } }
         }
         if (path === '/api/v1/admin/crypto/rate') {
           const requestedMode = (query.get('mode') === 'custom' || query.get('mode') === 'okx_c2c'
@@ -3068,34 +3105,48 @@ export function createMockApi(now = new Date()) {
         // asset, a native coin is market-priced (rate null, display-only quote)
         // and there is no response-wide rate any more.
         if (path === '/api/v1/crypto/deposit-info') {
-          const stable = { market_priced: false, rate: 6.68317 }
+          const base = demoCryptoConfig.credit_rate_mode === 'okx_c2c' ? 6.617 : demoCryptoConfig.credit_multiplier
+          const effectiveRate = Number((base * (1 + (demoCryptoConfig.credit_bonus_percent ?? 0) / 100)).toFixed(5))
+          const stable = { market_priced: false, rate: effectiveRate }
           const rateUpdatedAt = new Date(Math.max(now.getTime(), Date.now()) - 2 * 60_000).toISOString()
+          const sharedCfg = demoCryptoConfig.shared_address
+          const sharedChains = Object.entries(sharedCfg?.chains ?? {})
+            .filter(([, e]) => e.enabled && e.receive_address && e.tokens.length > 0)
+            .map(([chain, e]) => ({ chain, tokens: [...e.tokens], confirmations: sharedMeta[chain]?.conf ?? 5, eta_seconds: sharedMeta[chain]?.eta ?? 45 }))
+          const sharedActive = Boolean(sharedCfg?.enabled && sharedChains.length > 0), hdActive = Boolean(demoCryptoConfig.enabled)
           return { data: {
-            enabled: true,
-            chains: [
-              { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'],
-                assets: [
-                  { symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' },
-                  { symbol: 'USDT', native: false, ...stable },
-                  { symbol: 'USDC', native: false, ...stable }
-                ] },
-              { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'],
-                assets: [
-                  { symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' },
-                  { symbol: 'USDT', native: false, ...stable },
-                  { symbol: 'USDC', native: false, ...stable }
-                ] },
-              { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'],
-                assets: [
-                  { symbol: 'USDT', native: false, ...stable },
-                  { symbol: 'USDC', native: false, ...stable }
-                ] }
-            ],
-            min_amount: 0.001, max_amount: 10000,
-            rate_source: 'okx_c2c',
-            rate_updated_at: rateUpdatedAt,
-            bonus_percent: 1
+            enabled: hdActive || sharedActive, hd_enabled: hdActive,
+            chains: hdActive ? [
+              { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'], assets: [{ symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'], assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] }
+            ] : [],
+            shared_address: {
+              enabled: sharedActive, min_amount: sharedCfg?.min_amount ?? 10, max_amount: sharedCfg?.max_amount ?? 5000,
+              order_ttl_minutes: sharedCfg?.order_ttl_minutes ?? 15, amount_step: sharedCfg?.amount_step ?? '0.01',
+              max_active_orders_per_user: sharedCfg?.max_active_orders_per_user ?? 1, rate_source: demoCryptoConfig.credit_rate_mode ?? 'okx_c2c',
+              rate: effectiveRate, bonus_percent: demoCryptoConfig.credit_bonus_percent ?? 0, rate_updated_at: rateUpdatedAt, chains: sharedChains,
+            },
+            min_amount: demoCryptoConfig.credit_min_amount, max_amount: demoCryptoConfig.credit_max_amount,
+            rate_source: demoCryptoConfig.credit_rate_mode ?? 'okx_c2c', rate_updated_at: rateUpdatedAt, bonus_percent: demoCryptoConfig.credit_bonus_percent ?? 0
           } }
+        }
+        if (path === '/api/v1/crypto/shared-orders/active') {
+          expireDemoSharedOrders()
+          return { data: { orders: demoSharedOrders.filter(o => o.user_id === data.user.id && (o.status === 'pending' || o.status === 'confirming')).map(toUserSharedOrder), server_time: new Date().toISOString() } }
+        }
+        if (path === '/api/v1/crypto/shared-orders') {
+          expireDemoSharedOrders()
+          const st = (query.get('status') || '').trim(), limit = integer(query.get('limit'), 20, 100), offset = Math.max(0, Number(query.get('offset') || 0) || 0)
+          const mine = demoSharedOrders.filter(o => o.user_id === data.user.id && (!st || o.status === st))
+          return { data: { items: mine.slice(offset, offset + limit).map(toUserSharedOrder), total: mine.length, server_time: new Date().toISOString() } }
+        }
+        const userSharedOrderMatch = path.match(/^\/api\/v1\/crypto\/shared-orders\/(\d+)$/)
+        if (userSharedOrderMatch) {
+          expireDemoSharedOrders()
+          const found = demoSharedOrders.find(o => o.id === Number(userSharedOrderMatch[1]) && o.user_id === data.user.id)
+          if (!found) throw new PreviewError(404, '本地演示共享订单不存在')
+          return { data: toUserSharedOrder(found) }
         }
         if (path === '/api/v1/crypto/deposit-history') {
           const hash = (seed: string) => '0x' + seed.repeat(64).slice(0, 64)
@@ -3475,6 +3526,71 @@ export function createMockApi(now = new Date()) {
           return [String(id), { api_key_id: id, total_actual_cost: summarize(rows).total_actual_cost,
             today_actual_cost: summarize(rows.filter(row => dateLabel(row.created_at, 'UTC') === today)).total_actual_cost }]
         })) }
+      }
+      if (method === 'POST' && path === '/api/v1/admin/crypto/security/operation-intent') return { accepted: true }
+      if (method === 'POST' && path === '/api/v1/admin/crypto/security/verify') {
+        return { data: { credential: 'local-demo-crypto-grant-credential-32bytes', expires_at: new Date(Date.now() + 5 * 60_000).toISOString(), expires_in: 300 } }
+      }
+      if (method === 'PUT' && path === '/api/v1/admin/crypto/config') {
+        Object.assign(demoCryptoConfig, copy(body))
+        return { data: { saved: true, applied: true } }
+      }
+      const adminSharedMatch = path.match(/^\/api\/v1\/admin\/crypto\/shared-orders\/(\d+)\/(confirm|cancel)$/)
+      if (method === 'POST' && adminSharedMatch) {
+        const order = demoSharedOrders.find(o => o.id === Number(adminSharedMatch[1]))
+        if (!order) throw new PreviewError(404, '本地演示共享订单不存在')
+        if (adminSharedMatch[2] === 'cancel') {
+          if (order.status !== 'pending') throw new PreviewError(409, '仅待支付订单可以取消')
+          order.status = 'cancelled'; order.cancelled_at = new Date().toISOString()
+          return { data: copy(order) }
+        }
+        if (order.status === 'paid') throw new PreviewError(409, '订单已完成入账')
+        const txHash = typeof body.tx_hash === 'string' ? body.tx_hash.trim() : ''
+        if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) throw new PreviewError(422, '请输入合法的 0x 交易哈希')
+        Object.assign(order, {
+          status: 'paid', tx_hash: txHash, log_index: typeof body.log_index === 'number' && Number.isInteger(body.log_index) ? body.log_index : 0,
+          manual_confirm_note: typeof body.note === 'string' ? body.note.trim() : '', confirmations: order.required_confirmations || 3, paid_at: new Date().toISOString(),
+        })
+        if (order.user_id === data.user.id) data.user.balance = Number((data.user.balance + (Number(order.expected_credit) || 0)).toFixed(4))
+        return { data: copy(order) }
+      }
+      if (method === 'POST' && path === '/api/v1/crypto/shared-orders') {
+        expireDemoSharedOrders()
+        const sharedCfg = demoCryptoConfig.shared_address
+        if (!sharedCfg?.enabled) throw new PreviewError(403, '共享地址模式未开启')
+        const chain = String(body.chain || '').trim().toLowerCase(), token = String(body.token || '').trim().toUpperCase()
+        const chainCfg = sharedCfg.chains?.[chain]
+        if (!chainCfg?.enabled || !chainCfg.receive_address || !chainCfg.tokens.includes(token)) throw new PreviewError(422, '所选链路或代币未启用')
+        const baseAmount = Number(body.amount)
+        if (!Number.isFinite(baseAmount) || baseAmount < sharedCfg.min_amount || baseAmount > sharedCfg.max_amount) throw new PreviewError(422, `充值金额必须在 ${sharedCfg.min_amount} – ${sharedCfg.max_amount} 之间`)
+        if (demoSharedOrders.filter(o => o.user_id === data.user.id && (o.status === 'pending' || o.status === 'confirming')).length >= sharedCfg.max_active_orders_per_user) {
+          throw new PreviewError(409, '您当前已有进行中的待支付订单，请先完成支付或取消')
+        }
+        const step = Number(sharedCfg.amount_step) || 0.01, decimals = sharedCfg.amount_step === '0.0001' ? 4 : sharedCfg.amount_step === '0.001' ? 3 : 2
+        const used = new Set(demoSharedOrders.filter(o => o.chain === chain && o.token_symbol === token && (o.status === 'pending' || o.status === 'confirming')).map(o => o.payable_amount))
+        let payable = (baseAmount + step).toFixed(decimals)
+        for (let k = 1; k <= 100; k++) { const c = (baseAmount + step * k).toFixed(decimals); if (!used.has(c)) { payable = c; break } }
+        const baseRate = demoCryptoConfig.credit_rate_mode === 'okx_c2c' ? 6.617 : demoCryptoConfig.credit_multiplier
+        const bonusPct = demoCryptoConfig.credit_bonus_percent ?? 0, effRate = Number((baseRate * (1 + bonusPct / 100)).toFixed(6))
+        const id = nextDemoSharedOrderId++
+        const created = makeSharedOrder({
+          id, order_no: `CSU${Date.now().toString(16).toUpperCase()}${String(id).padStart(6, '0')}`,
+          user_id: data.user.id, user_email: data.user.email, chain, token_symbol: token, receive_address: chainCfg.receive_address,
+          base_amount: String(body.amount).trim(), payable_amount: payable, credit_rate: String(effRate), credit_base_rate: String(baseRate),
+          credit_bonus_percent: String(bonusPct), credit_rate_source: demoCryptoConfig.credit_rate_mode ?? 'okx_c2c',
+          expected_credit: Number((Number(payable) * effRate).toFixed(6)).toString(), status: 'pending',
+          expires_at: new Date(Date.now() + sharedCfg.order_ttl_minutes * 60_000).toISOString(), created_at: new Date().toISOString(),
+        })
+        demoSharedOrders.unshift(created)
+        return { data: toUserSharedOrder(created) }
+      }
+      const userSharedCancel = path.match(/^\/api\/v1\/crypto\/shared-orders\/(\d+)\/cancel$/)
+      if (method === 'POST' && userSharedCancel) {
+        const order = demoSharedOrders.find(o => o.id === Number(userSharedCancel[1]) && o.user_id === data.user.id)
+        if (!order) throw new PreviewError(404, '本地演示共享订单不存在')
+        if (order.status !== 'pending') throw new PreviewError(409, '订单已在确认或已结束，无法取消')
+        order.status = 'cancelled'; order.cancelled_at = new Date().toISOString()
+        return { data: toUserSharedOrder(order) }
       }
       if (method === 'POST' && path === '/api/v1/payment/orders') {
         const amount = body.amount

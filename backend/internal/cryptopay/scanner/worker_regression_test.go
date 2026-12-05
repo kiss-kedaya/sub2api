@@ -177,12 +177,12 @@ func (f *rpcFixture) callCount(method string) int {
 
 func observationRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"chain", "tx_hash", "log_index", "from_address", "to_address", "token",
-		"amount", "block_number", "block_hash", "reason", "provisional"})
+		"amount", "block_number", "block_hash", "reason", "provisional", "has_order_id"})
 }
 
 func expectObservation(mock sqlmock.Sqlmock, tr Transfer, amount, reason string) {
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows().AddRow(
-		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, amount, tr.BlockNumber, tr.BlockHash, reason, false))
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, amount, tr.BlockNumber, tr.BlockHash, reason, false, false))
 }
 
 func expectObservationUpdate(mock sqlmock.Sqlmock, tr Transfer, oldStatus, oldReason, status, reason string) *sqlmock.ExpectedExec {
@@ -194,14 +194,14 @@ func expectPendingReincludedMove(mock sqlmock.Sqlmock, old Transfer, reason stri
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM payment_orders WHERE out_trade_no = \$1\)`).
 		WithArgs(depositOrderNo(old.Chain, old.TxHash, old.LogIndex)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET log_index = \$1, block_number = \$2, block_hash = \$3.*status = 'pending'.*order_id IS NULL`).
-		WithArgs(next.LogIndex, next.BlockNumber, next.BlockHash, old.Chain, old.TxHash, old.LogIndex, reason).
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET log_index = \$1, block_number = \$2, block_hash = \$3.*status = 'pending'.*order_id IS NULL AND block_number = \$8 AND block_hash = \$9`).
+		WithArgs(next.LogIndex, next.BlockNumber, next.BlockHash, old.Chain, old.TxHash, old.LogIndex, reason, old.BlockNumber, old.BlockHash).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
 func expectPendingReincludedSameIndex(mock sqlmock.Sqlmock, old Transfer, reason string, next Transfer) {
-	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\).*status = 'pending'.*order_id IS NULL`).
-		WithArgs(next.BlockNumber, next.BlockHash, old.Chain, old.TxHash, old.LogIndex, reason).
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\).*status = 'pending' AND reason = \$6 AND block_number = \$7 AND block_hash = \$8`).
+		WithArgs(next.BlockNumber, next.BlockHash, old.Chain, old.TxHash, old.LogIndex, reason, old.BlockNumber, old.BlockHash).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
@@ -713,7 +713,7 @@ func TestDisabledChainRowsRotateOutOfTheRecheckPage(t *testing.T) {
 	firstPage := observationRows()
 	for index := 0; index < 200; index++ {
 		tx := fmt.Sprintf("disabled-tx-%d", index)
-		firstPage.AddRow("polygon", tx, 0, tr.From, tr.To, tr.Token, "1", 101, tr.BlockHash, "", false)
+		firstPage.AddRow("polygon", tx, 0, tr.From, tr.To, tr.Token, "1", 101, tr.BlockHash, "", false, true)
 	}
 	mock.ExpectQuery(`(?s)ORDER BY COALESCE\(d.last_attempt_at, d.created_at\), d.id.*LIMIT 200`).WillReturnRows(firstPage)
 	for index := 0; index < 200; index++ {

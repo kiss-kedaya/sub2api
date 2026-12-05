@@ -38,6 +38,11 @@ func RegisterCryptoRoutes(
 			authenticated.GET("/deposit-info", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositInfo)...)
 			authenticated.GET("/deposit-network-status", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositNetworkStatus)...)
 			authenticated.GET("/deposit-history", depositHandler.GetDepositHistory)
+			authenticated.POST("/shared-orders", withKeyRotationGate(keyRotationGate, depositHandler.CreateSharedOrder)...)
+			authenticated.GET("/shared-orders/active", depositHandler.GetActiveSharedOrders)
+			authenticated.GET("/shared-orders", depositHandler.ListUserSharedOrders)
+			authenticated.GET("/shared-orders/:id", depositHandler.GetUserSharedOrder)
+			authenticated.POST("/shared-orders/:id/cancel", depositHandler.CancelUserSharedOrder)
 		}
 	}
 }
@@ -75,6 +80,9 @@ func RegisterCryptoAdminRoutes(admin *gin.RouterGroup, cryptoHandler *handler.Cr
 		crypto.POST("/sweep/records/:id/reconcile", cryptoHandler.AdminReconcileSweep)
 		crypto.GET("/deposits", cryptoHandler.AdminListDeposits)
 		crypto.POST("/deposits/confirm", cryptoHandler.AdminConfirmDeposits)
+		crypto.GET("/shared-orders", cryptoHandler.AdminListSharedOrders)
+		crypto.POST("/shared-orders/:id/confirm", cryptoHandler.AdminConfirmSharedOrder)
+		crypto.POST("/shared-orders/:id/cancel", cryptoHandler.AdminCancelSharedOrder)
 		crypto.POST("/scan/run", cryptoHandler.AdminRunScan)
 		crypto.GET("/scan/runs", cryptoHandler.AdminScanRuns)
 		crypto.GET("/scan/runs/:id", cryptoHandler.AdminScanRunStatus)

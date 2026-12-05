@@ -13,7 +13,8 @@ import (
 // CryptoDepositHandler serves the standalone deposit page: per-chain
 // addresses, the credit rate and the user's own deposit history.
 type CryptoDepositHandler struct {
-	service *cryptopay.Service
+	service      *cryptopay.Service
+	sharedOrders cryptoUserSharedOrderService
 }
 
 func NewCryptoDepositHandler(service *cryptopay.Service) *CryptoDepositHandler {
