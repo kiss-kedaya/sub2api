@@ -155,3 +155,68 @@ func TestSplitDimensionRollupChunks_DSTFallBackKeepsRepeatedHourTogether(t *test
 		{start: time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC), end: time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)},
 	}, chunks)
 }
+
+func TestSplitDimensionRollupChunks_FractionalOffsetAlignsToLocalHours(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Asia/Kolkata"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// Asia/Kolkata is UTC+05:30, so local-hour buckets start at :30 UTC.
+	// An unaligned UTC window 00:00..02:00 UTC must cut at 00:30 and 01:30 UTC so
+	// 00:45, 01:10 and 01:15 UTC stay in the single 00:30..01:30 UTC (06:00 IST) chunk.
+	start := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC), end: time.Date(2026, 12, 5, 0, 30, 0, 0, time.UTC)},
+		{start: time.Date(2026, 12, 5, 0, 30, 0, 0, time.UTC), end: time.Date(2026, 12, 5, 1, 30, 0, 0, time.UTC)},
+		{start: time.Date(2026, 12, 5, 1, 30, 0, 0, time.UTC), end: time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)},
+	}, chunks)
+}
+
+func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Asia/Kolkata"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	loc := timezone.Location()
+	db, mock := newSQLMock(t)
+	repo := newDashboardAggregationRepositoryWithSQL(db)
+	repo.SetDashboardDimensionRollupsEnabled(true)
+
+	// 00:00..02:00 UTC in Asia/Kolkata spans local hours 05:00..08:00 IST,
+	// which corresponds to 23:30 UTC (prev day) .. 02:30 UTC.
+	start := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	wantHourStart := time.Date(2026, 12, 4, 23, 30, 0, 0, time.UTC).In(loc)
+	wantHourEnd := time.Date(2026, 12, 5, 2, 30, 0, 0, time.UTC).In(loc)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_users`).
+		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_daily_users`).
+		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly\b`).
+		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
+		WillReturnResult(sqlmock.NewResult(0, 3))
+
+	for i := 0; i < 3; i++ {
+		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
+		chunkEnd := chunkStart.Add(time.Hour)
+		mock.ExpectExec(`(?s)WITH base AS MATERIALIZED .*INSERT INTO usage_dashboard_hourly_dimensions AS target`).
+			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
+			WillReturnResult(sqlmock.NewResult(0, 10))
+	}
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage`).
+		WithArgs(wantHourStart, wantHourEnd).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_daily\b`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	require.NoError(t, repo.AggregateRange(context.Background(), start, end))
+	require.NoError(t, mock.ExpectationsWereMet())
+}

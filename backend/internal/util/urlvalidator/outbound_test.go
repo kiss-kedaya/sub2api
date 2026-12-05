@@ -385,8 +385,8 @@ func TestOutboundHostDNSCache_SingleflightCoalescesAndRespectsCtxCancel(t *testi
 		}
 	}
 
-	// Start a caller with a short timeout that cancels while lookup is in flight.
-	shortCtx, shortCancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	// Start a caller that cancels explicitly after the resolver has started.
+	shortCtx, shortCancel := context.WithCancel(context.Background())
 	defer shortCancel()
 	shortErrCh := make(chan error, 1)
 	go func() {
@@ -407,7 +407,9 @@ func TestOutboundHostDNSCache_SingleflightCoalescesAndRespectsCtxCancel(t *testi
 		}(i)
 	}
 
-	// The canceled caller must exit promptly with DNS lookup failure without aborting siblings.
+	// Cancel the initiating caller now that the lookup is active; it must exit
+	// promptly with DNS lookup failure without aborting siblings.
+	shortCancel()
 	shortErr := <-shortErrCh
 	require.ErrorIs(t, shortErr, ErrOutboundTargetNotAllowed)
 	require.ErrorIs(t, shortErr, ErrOutboundDNSLookupFailed)

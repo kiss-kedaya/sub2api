@@ -444,30 +444,22 @@ func assertUpstreamLRUIntegrity(t *testing.T, svc *httpUpstreamService) {
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 
-	require.Equal(t, len(svc.clients), svc.lruLen, "lruLen must equal len(clients)")
-	if svc.lruLen == 0 {
-		require.Nil(t, svc.lruHead)
-		require.Nil(t, svc.lruTail)
-		return
-	}
-	require.NotNil(t, svc.lruHead)
-	require.NotNil(t, svc.lruTail)
-	require.Nil(t, svc.lruHead.lruPrev)
-	require.Nil(t, svc.lruTail.lruNext)
-
-	seen := make(map[*upstreamClientEntry]struct{}, svc.lruLen)
-	var prev *upstreamClientEntry
-	for cur := svc.lruHead; cur != nil; cur = cur.lruNext {
-		require.True(t, cur.inLRU)
-		require.Equal(t, prev, cur.lruPrev)
+	require.Equal(t, len(svc.clients), len(svc.lruHeap), "lruHeap len must equal len(clients)")
+	seen := make(map[*upstreamClientEntry]struct{}, len(svc.lruHeap))
+	for i, cur := range svc.lruHeap {
+		require.NotNil(t, cur)
+		require.True(t, cur.inHeap)
+		require.Equal(t, i, cur.heapIdx)
 		require.Same(t, cur, svc.clients[cur.cacheKey])
 		_, dup := seen[cur]
-		require.False(t, dup, "LRU list must not contain cycles")
+		require.False(t, dup, "min-heap must not contain duplicate entries")
 		seen[cur] = struct{}{}
-		prev = cur
+		if i > 0 {
+			parent := (i - 1) / 2
+			require.LessOrEqual(t, svc.lruHeap[parent].lruEnqueued, cur.lruEnqueued, "min-heap ordering invariant must hold")
+		}
 	}
-	require.Equal(t, svc.lruTail, prev)
-	require.Len(t, seen, svc.lruLen)
+	require.Len(t, seen, len(svc.clients))
 }
 
 func TestHTTPUpstreamLRU_PromotesRLockHitAndEvictsTrueOldestIdle(t *testing.T) {
@@ -512,6 +504,74 @@ func TestHTTPUpstreamLRU_PromotesRLockHitAndEvictsTrueOldestIdle(t *testing.T) {
 	require.True(t, hasEntry(svc, entry3))
 	require.Equal(t, int32(1), rt2.closeCalls.Load())
 	require.True(t, rt2.unlockedSeen.Load(), "CloseIdleConnections must run outside s.mu.Lock()")
+	assertUpstreamLRUIntegrity(t, svc)
+}
+
+func TestHTTPUpstreamLRU_WithoutReacquireEvictsFirstAcquiredIdle(t *testing.T) {
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+			MaxUpstreamClients:      2,
+			ClientIdleTTLSeconds:    900,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	entry1, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entry1)
+
+	time.Sleep(2 * time.Millisecond)
+	entry2, err := svc.acquireClient("", 2, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entry2)
+
+	// Without reacquiring entry1, entry1 is the true oldest idle client and must be evicted.
+	entry3, err := svc.acquireClient("", 3, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entry3)
+
+	require.False(t, hasEntry(svc, entry1), "oldest idle client A must be evicted when not reacquired")
+	require.True(t, hasEntry(svc, entry2), "newer idle client B must survive")
+	require.True(t, hasEntry(svc, entry3))
+	assertUpstreamLRUIntegrity(t, svc)
+}
+
+func TestHTTPUpstreamLRU_IdleCheckDoesNotInvertOrderWhenMultipleEntriesDirty(t *testing.T) {
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+			MaxUpstreamClients:      2,
+			ClientIdleTTLSeconds:    900,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	// Force both A and B to have lastUsed > lruEnqueued with A newer than B,
+	// reproducing the exact sequence that previously inverted a doubly-linked list.
+	entryA, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	time.Sleep(2 * time.Millisecond)
+	releaseUpstreamClientEntry(entryA)
+
+	entryB, err := svc.acquireClient("", 2, 1)
+	require.NoError(t, err)
+	time.Sleep(2 * time.Millisecond)
+	releaseUpstreamClientEntry(entryB)
+
+	time.Sleep(2 * time.Millisecond)
+	reusedA, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	require.Same(t, entryA, reusedA)
+	releaseUpstreamClientEntry(reusedA)
+
+	entryC, err := svc.acquireClient("", 3, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entryC)
+
+	require.True(t, hasEntry(svc, entryA), "reacquired entry A must survive")
+	require.False(t, hasEntry(svc, entryB), "older entry B must be evicted")
+	require.True(t, hasEntry(svc, entryC))
 	assertUpstreamLRUIntegrity(t, svc)
 }
 

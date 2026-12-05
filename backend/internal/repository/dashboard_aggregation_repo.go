@@ -114,11 +114,8 @@ func (r *dashboardAggregationRepository) AggregateRange(ctx context.Context, sta
 		return nil
 	}
 
-	hourStart := startLocal.Truncate(time.Hour)
-	hourEnd := endLocal.Truncate(time.Hour)
-	if endLocal.After(hourEnd) {
-		hourEnd = hourEnd.Add(time.Hour)
-	}
+	hourStart := floorLocalHour(startLocal).In(loc)
+	hourEnd := ceilLocalHour(endLocal).In(loc)
 
 	dayStart := truncateToDay(startLocal)
 	dayEnd := truncateToDay(endLocal)
@@ -175,11 +172,8 @@ func (r *dashboardAggregationRepository) RecomputeRange(ctx context.Context, sta
 		return nil
 	}
 
-	hourStart := startLocal.Truncate(time.Hour)
-	hourEnd := endLocal.Truncate(time.Hour)
-	if endLocal.After(hourEnd) {
-		hourEnd = hourEnd.Add(time.Hour)
-	}
+	hourStart := floorLocalHour(startLocal).In(loc)
+	hourEnd := ceilLocalHour(endLocal).In(loc)
 
 	dayStart := truncateToDay(startLocal)
 	dayEnd := truncateToDay(endLocal)
@@ -875,18 +869,34 @@ const dashboardDimensionUpsertSQL = `
 		)
 `
 
+// nextLocalHourBoundary 返回严格晚于 t 的下一个本地整点边界（与 SQL 的
+// date_trunc('hour', ts AT TIME ZONE tz) AT TIME ZONE tz 保持一致），
+// 兼容半小时/45 分钟偏移时区（如 Asia/Kolkata、Asia/Kathmandu）以及非整小时 DST 切换。
+func nextLocalHourBoundary(t time.Time) time.Time {
+	next := floorLocalHour(t).Add(time.Hour)
+	if floor := floorLocalHour(next); floor.Before(next) {
+		next = floor.Add(time.Hour)
+	}
+	if !next.After(t) {
+		next = t.Add(time.Hour)
+	}
+	return next
+}
+
 // splitDimensionRollupChunks 将跨多小时的聚合窗口切分为单小时有界块，
 // 降低每次 HashAggregate 的峰值内存与临时文件落盘压力；
+// 切分点严格对齐配置时区的本地整点边界（兼容半小时/45 分钟偏移时区），
 // 若遇到 DST 回拨重复小时，则把同一本地小时的两段合并在单块内，避免后块覆盖前块。
 func splitDimensionRollupChunks(start, end time.Time) []timeRange {
 	if !end.After(start) {
 		return nil
 	}
+	origLoc := start.Location()
 	var chunks []timeRange
 	for cursor := start; cursor.Before(end); {
-		next := cursor.Add(time.Hour)
+		next := nextLocalHourBoundary(cursor).In(origLoc)
 		if next.Before(end) && isRepeatedLocalHour(next) {
-			next = next.Add(time.Hour)
+			next = nextLocalHourBoundary(next).In(origLoc)
 		}
 		if next.After(end) {
 			next = end
