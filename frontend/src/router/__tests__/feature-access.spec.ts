@@ -32,6 +32,7 @@ const appStore = vi.hoisted(() => ({
     payment_enabled?: boolean
     risk_control_enabled?: boolean
     crypto_enabled?: boolean
+    invoice_enabled?: boolean
     custom_menu_items?: []
   },
   fetchPublicSettings: vi.fn(),
@@ -300,5 +301,57 @@ describe('feature route guard', () => {
     const simpleBilling = runGuard({ ...(billingRecord?.meta ?? {}) }, '/billing')
     await simpleBilling.navigation
     expect(simpleBilling.next).toHaveBeenCalledWith('/dashboard')
+  })
+
+  describe('#870 invoice review route', () => {
+    const invoiceRecord = () => routes.find((r) => r.path === '/admin/orders/invoices')
+
+    beforeEach(() => {
+      authStore.isAdmin = true
+    })
+
+    it('marks the admin invoice route as requiring the invoice feature', () => {
+      expect(invoiceRecord()?.meta?.requiresInvoice).toBe(true)
+      expect(invoiceRecord()?.meta?.requiresPayment).toBe(true)
+    })
+
+    it('redirects to the order list (not a 404, not back into itself) when invoice_enabled is false', async () => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { payment_enabled: true, invoice_enabled: false }
+      const { navigation, next } = runGuard({ ...(invoiceRecord()?.meta ?? {}) }, '/admin/orders/invoices')
+      await navigation
+      expect(next).toHaveBeenCalledOnce()
+      expect(next).toHaveBeenCalledWith('/admin/orders')
+
+      const orders = routes.find((r) => r.path === '/admin/orders')
+      expect(orders?.meta?.requiresInvoice).not.toBe(true)
+      const landing = runGuard({ ...(orders?.meta ?? {}) }, '/admin/orders')
+      await landing.navigation
+      expect(landing.next).toHaveBeenCalledWith()
+    })
+
+    it('lets payment-off win first so the redirect never lands on a payment-gated page', async () => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { payment_enabled: false, invoice_enabled: false }
+      const { navigation, next } = runGuard({ ...(invoiceRecord()?.meta ?? {}) }, '/admin/orders/invoices')
+      await navigation
+      expect(next).toHaveBeenCalledWith('/admin/dashboard')
+    })
+
+    it('keeps the page reachable when invoice_enabled is true', async () => {
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { payment_enabled: true, invoice_enabled: true }
+      const { navigation, next } = runGuard({ ...(invoiceRecord()?.meta ?? {}) }, '/admin/orders/invoices')
+      await navigation
+      expect(next).toHaveBeenCalledWith()
+    })
+
+    it('does not treat a failed settings load as invoice disabled', async () => {
+      appStore.fetchPublicSettings.mockResolvedValue(null)
+      const { navigation, next } = runGuard({ requiresInvoice: true }, '/admin/orders/invoices')
+      await navigation
+      expect(appStore.fetchPublicSettings).toHaveBeenCalledTimes(1)
+      expect(next).toHaveBeenCalledWith()
+    })
   })
 })

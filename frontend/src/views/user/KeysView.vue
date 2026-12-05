@@ -1816,6 +1816,8 @@
           <button
             v-for="option in filteredGroupOptions"
             :key="option.value ?? 'null'"
+            data-test="group-selector-option"
+            :data-group-id="option.value ?? undefined"
             @click="changeGroup(selectedKeyForGroup!, option.value)"
             :class="[
               'flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm transition-colors',
@@ -3369,13 +3371,19 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   }
   if (key.group_id === newGroupId) return
 
+  const previousGroupId = key.group_id
+  const previousGroupIds = key.group_ids
   try {
+    // The badge reads group_ids first, so the optimistic patch must move both fields together.
     key.group_id = newGroupId
+    key.group_ids = newGroupId == null ? [] : [newGroupId]
     const updated = await keysAPI.update(key.id, { group_id: newGroupId })
     // Merge the response so the row and its group badge update in place.
     mergeKeyLocally(updated)
     appStore.showSuccess(t('keys.groupChangedSuccess'))
   } catch (error) {
+    key.group_id = previousGroupId
+    key.group_ids = previousGroupIds
     appStore.showError(t('keys.failedToChangeGroup'))
   }
 }
@@ -3523,6 +3531,16 @@ const mergeKeyLocally = (updated: ApiKey | null | undefined): ApiKey | null => {
     if (value === undefined) continue
     if (value === null && (field === 'group' || field === 'user')) continue
     target[field] = value
+  }
+  // The server omits group_ids (omitempty) for single-route keys. Without this reset the
+  // route list resolved after the first switch stays on the row and wins over every later
+  // group_id, so the badge froze after one change (#888).
+  if (
+    Object.prototype.hasOwnProperty.call(patch, 'group_id') &&
+    !(Array.isArray(patch.group_ids) && patch.group_ids.length > 0) &&
+    patch.route_mode !== 'smart'
+  ) {
+    merged.group_ids = merged.group_id == null ? [] : [merged.group_id]
   }
   if (merged.group_id == null) {
     merged.group = undefined

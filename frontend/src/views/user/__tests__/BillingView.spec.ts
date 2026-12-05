@@ -160,16 +160,80 @@ beforeEach(() => {
 })
 
 describe('BillingView', () => {
-  it('renders all 4 billing sections cleanly with exhausted balance indicator and zero invoice API calls when invoice_enabled is false', async () => {
+  it('renders the billing sections cleanly with exhausted balance indicator and zero invoice API calls when invoice_enabled is false', async () => {
     const { wrapper } = await mountBilling()
 
     expect(wrapper.get('[data-testid="billing-balance-amount"]').text()).toBe('$0.00')
     expect(wrapper.get('[data-testid="billing-balance-status"]').text()).toContain('billing.balanceExhausted')
     expect(wrapper.find('[data-testid="billing-recharges-empty"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="billing-invoices-empty"]').exists()).toBe(true)
+    // #870: no invoice section / apply button at all while invoicing is off (payment stays on).
+    expect(wrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="billing-apply-invoice-btn"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="billing-ledger-empty"]').exists()).toBe(true)
     expect(apiGetMock).not.toHaveBeenCalled()
+  })
+
+  describe('#870 invoice gating on eligible rows', () => {
+    const eligibleOrder = {
+      id: 61001,
+      out_trade_no: 'ORD-61001',
+      amount: 100,
+      pay_amount: 100,
+      currency: 'CNY',
+      payment_type: 'wxpay',
+      status: 'COMPLETED',
+      refund_amount: 0,
+      created_at: '2026-12-04T05:00:00Z',
+    }
+    const eligibleRedeem = {
+      id: 9201,
+      code: 'RDM-BAL-30',
+      type: 'balance',
+      value: 30,
+      status: 'used',
+      used_at: '2026-12-04T03:00:00Z',
+      created_at: '2026-12-04T03:00:00Z',
+      invoice_eligible: true,
+      invoice_amount_cny: 30,
+    }
+
+    const mountWithEligibleRows = async (invoiceEnabled: boolean) => {
+      appState.cachedPublicSettings = {
+        payment_enabled: true,
+        crypto_enabled: false,
+        invoice_enabled: invoiceEnabled,
+      }
+      authState.user = { id: 7, email: 'user@example.test', balance: 130, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [eligibleOrder], total: 1 } })
+      getRedeemHistoryMock.mockResolvedValue({ items: [eligibleRedeem], total: 1 })
+      return mountBilling()
+    }
+
+    it('hides every invoice affordance when invoice_enabled is false', async () => {
+      const { wrapper } = await mountWithEligibleRows(false)
+
+      expect(wrapper.text()).toContain('ORD-61001')
+      expect(wrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="billing-apply-invoice-btn"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="recharge-select-order-61001"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="recharge-apply-order-61001"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('invoice.orderEligible')
+      expect(wrapper.text()).not.toContain('invoice.ordersSelectionHint')
+      expect(wrapper.text()).toContain('billing.ledger.subtitle')
+      expect(apiGetMock).not.toHaveBeenCalledWith('/payment/invoices', expect.anything())
+    })
+
+    it('keeps the invoice section and per-row apply actions when invoice_enabled is true', async () => {
+      const { wrapper } = await mountWithEligibleRows(true)
+
+      expect(wrapper.find('[data-testid="billing-invoices-section"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="billing-apply-invoice-btn"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="recharge-select-order-61001"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="recharge-apply-order-61001"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('invoice.orderEligible')
+      expect(wrapper.text()).toContain('invoice.ordersSelectionHint')
+      expect(apiGetMock).toHaveBeenCalledWith('/payment/invoices', { params: { page: 1, page_size: 10 } })
+    })
   })
 
   it('fetches live invoices when invoice_enabled is true and hides invoice section on subsites', async () => {

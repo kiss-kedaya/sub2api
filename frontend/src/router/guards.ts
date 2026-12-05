@@ -218,7 +218,7 @@ router.beforeEach(async (to, _from, next) => {
   // /api/v1/settings/public 校准后才能用于拦截判定——否则另一个实例已开启的
   // crypto_enabled 会被旧注入值永久拦在 /deposit 之外。
   if (
-    (to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresCrypto || to.meta.requiresTeams) &&
+    (to.meta.requiresPayment || to.meta.requiresInvoice || to.meta.requiresRiskControl || to.meta.requiresCrypto || to.meta.requiresTeams) &&
     (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate)
   ) {
     try {
@@ -236,6 +236,18 @@ router.beforeEach(async (to, _from, next) => {
     appStore.cachedPublicSettings?.payment_enabled === false
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  // Invoicing ships disabled: without an explicit `true` the invoice review page is
+  // unreachable by direct URL. Payment is already confirmed on here (checked above), so
+  // the order list is a safe landing page that cannot bounce back into this route.
+  if (
+    to.meta.requiresInvoice &&
+    appStore.publicSettingsLoaded &&
+    appStore.cachedPublicSettings?.invoice_enabled !== true
+  ) {
+    next(authStore.isAdmin ? '/admin/orders' : '/dashboard')
     return
   }
 

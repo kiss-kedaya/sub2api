@@ -348,9 +348,9 @@
         />
       </section>
 
-      <!-- Section 3: Invoices (Main-site only; auto-binds when invoice_enabled is active) -->
+      <!-- Section 3: Invoices (main-site only; rendered only while invoice_enabled is on) -->
       <section
-        v-if="!isSubsite && !authStore.isSubsiteUser && !authStore.isSimpleMode && (invoiceEnabled || paymentEnabled)"
+        v-if="invoiceEnabled"
         class="space-y-4"
         data-testid="billing-invoices-section"
       >
@@ -364,7 +364,7 @@
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <div v-if="invoiceEnabled && (invoiceRecords.length > 0 || invoiceStatusFilter !== '')" class="w-36">
+            <div v-if="invoiceRecords.length > 0 || invoiceStatusFilter !== ''" class="w-36">
               <Select
                 v-model="invoiceStatusFilter"
                 :options="invoiceStatusFilters"
@@ -475,7 +475,7 @@
         </ul>
 
         <Pagination
-          v-if="invoiceEnabled && invoicePagination.total > invoicePagination.page_size"
+          v-if="invoicePagination.total > invoicePagination.page_size"
           :page="invoicePagination.page"
           :total="invoicePagination.total"
           :page-size="invoicePagination.page_size"
@@ -820,30 +820,6 @@
       </template>
     </BaseDialog>
 
-    <!-- Invoice guidance dialog when self-service invoicing backend flag is off -->
-    <BaseDialog
-      :show="showInvoiceInfoDialog"
-      :title="t('billing.invoices.dialogTitle')"
-      width="narrow"
-      @close="showInvoiceInfoDialog = false"
-    >
-      <div class="space-y-3 text-sm leading-6 text-toned">
-        <p>{{ t('billing.invoices.dialogBody') }}</p>
-        <p class="rounded-xl border border-default bg-muted/50 px-3.5 py-2.5 text-xs font-medium text-highlighted">
-          {{ t('billing.invoices.dialogEligibleCount', { count: completedOrderCount }) }}
-        </p>
-      </div>
-      <template #footer>
-        <div class="flex flex-wrap justify-end gap-2">
-          <UButton color="neutral" variant="outline" to="/tickets" @click="showInvoiceInfoDialog = false">
-            {{ t('billing.invoices.dialogGoTickets') }}
-          </UButton>
-          <UButton color="neutral" variant="solid" @click="showInvoiceInfoDialog = false">
-            {{ t('common.close') }}
-          </UButton>
-        </div>
-      </template>
-    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -962,7 +938,6 @@ const invoicePagination = reactive({ page: 1, page_size: 10, total: 0 })
 const detailInvoice = ref<InvoiceRequest | null>(null)
 const syncingInvoiceId = ref<number | null>(null)
 const downloadingKey = ref<string | null>(null)
-const showInvoiceInfoDialog = ref(false)
 
 const ledgerFilter = ref<LedgerFilterType>('all')
 const ledgerSectionRef = ref<HTMLElement | null>(null)
@@ -982,10 +957,6 @@ const selectedTotalCNY = computed(() => {
 const applyModalOpen = ref(false)
 const applyTargetOrders = ref<PaymentOrder[]>([])
 const applyTargetRedeemItems = ref<RedeemHistoryItem[]>([])
-
-const completedOrderCount = computed(
-  () => ledgerOrders.value.filter((o) => !isCryptoPaymentOrder(o) && o.status === 'COMPLETED').length,
-)
 
 const orderStatusFilterOptions = computed(() => [
   { value: '', label: t('billing.rechargeRecords.statusFilterAll'), icon: 'i-lucide-layers' },
@@ -1347,13 +1318,8 @@ let highlightTimer: ReturnType<typeof setTimeout> | null = null
 const revokeObjectUrlTimers = new Set<ReturnType<typeof setTimeout>>()
 
 function handleApplyInvoice() {
-  if (isSubsite.value || authStore.isSubsiteUser || authStore.isSimpleMode || (!invoiceEnabled.value && !paymentEnabled.value)) {
-    return
-  }
-  if (!invoiceEnabled.value) {
-    showInvoiceInfoDialog.value = true
-    return
-  }
+  // invoiceEnabled already folds in subsite / subsite-user / simple-mode exclusions.
+  if (!invoiceEnabled.value) return
   if (totalSelectedCount.value > 0) {
     openApplyModal(selectedOrdersList.value, selectedRedeemList.value)
     return
@@ -1968,7 +1934,6 @@ watch(
     closeInvoiceDetail()
     cancelTargetId.value = null
     refundTarget.value = null
-    showInvoiceInfoDialog.value = false
     loadingRecharges.value = false
     loadingInvoices.value = false
     loadingLedger.value = false
