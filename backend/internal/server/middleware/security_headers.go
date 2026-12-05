@@ -46,9 +46,9 @@ const (
 	AirwallexStaticDomain = "https://static.airwallex.com"
 	// AirwallexCheckoutDomain 是 Airwallex 生产环境收银台元素和 iframe 域名。
 	AirwallexCheckoutDomain = "https://checkout.airwallex.com"
-	// AirwallexDemoStaticDomain 是 Airwallex 沙箱环境 SDK 脚本域名。
+	// AirwallexDemoStaticDomain 是 Airwallex 沙箱环境 SDK 脚本域名（不默认注入生产 CSP，仅按需手动配置）。
 	AirwallexDemoStaticDomain = "https://static-demo.airwallex.com"
-	// AirwallexDemoCheckoutDomain 是 Airwallex 沙箱环境收银台元素和 iframe 域名。
+	// AirwallexDemoCheckoutDomain 是 Airwallex 沙箱环境收银台元素和 iframe 域名（不默认注入生产 CSP，仅按需手动配置）。
 	AirwallexDemoCheckoutDomain = "https://checkout-demo.airwallex.com"
 )
 
@@ -81,26 +81,26 @@ var requiredCSPDirectiveValues = []struct {
 	{"style-src", AirwallexStaticDomain},
 	{"style-src", AirwallexCheckoutDomain},
 	{"frame-src", AirwallexCheckoutDomain},
-	{"script-src", AirwallexDemoStaticDomain},
-	{"script-src", AirwallexDemoCheckoutDomain},
-	{"style-src", AirwallexDemoStaticDomain},
-	{"style-src", AirwallexDemoCheckoutDomain},
-	{"frame-src", AirwallexDemoCheckoutDomain},
 }
 
 var (
 	// 预分配只读 len==cap==1 切片，避免热路径对固定安全头做 Header.Set 的逐请求切片分配。
-	securityHeaderNosniff         = []string{"nosniff"}
-	securityHeaderReferrerPolicy  = []string{"strict-origin-when-cross-origin"}
-	securityHeaderFrameDeny       = []string{"DENY"}
-	securityHeaderFrameSameOrigin = []string{"SAMEORIGIN"}
+	securityHeaderNosniff           = []string{"nosniff"}
+	securityHeaderReferrerPolicy    = []string{"strict-origin-when-cross-origin"}
+	securityHeaderPermissionsPolicy = []string{"geolocation=(), camera=(), usb=()"}
+	securityHeaderFrameDeny         = []string{"DENY"}
+	securityHeaderFrameSameOrigin   = []string{"SAMEORIGIN"}
+	securityHeaderAPICSP            = []string{"default-src 'none'; frame-ancestors 'none'"}
+	generateNonceFunc               = GenerateNonce
 )
 
 type cspPolicyTemplate struct {
-	normalParts     []string
-	normalBaseLen   int
-	sameOriginParts []string
-	sameOriginLen   int
+	normalParts       []string
+	normalBaseLen     int
+	normalNoNonce     []string
+	sameOriginParts   []string
+	sameOriginLen     int
+	sameOriginNoNonce []string
 }
 
 type cachedDynamicCSPPolicy struct {
@@ -113,11 +113,48 @@ func newCSPPolicyTemplate(policy string) cspPolicyTemplate {
 	sameOriginPolicy := rewriteCSPFrameAncestors(policy, "'self'")
 	sameOriginParts, sameOriginLen := splitCSPNonceTemplate(sameOriginPolicy)
 	return cspPolicyTemplate{
-		normalParts:     normalParts,
-		normalBaseLen:   normalLen,
-		sameOriginParts: sameOriginParts,
-		sameOriginLen:   sameOriginLen,
+		normalParts:       normalParts,
+		normalBaseLen:     normalLen,
+		normalNoNonce:     []string{stripCSPNoncePlaceholder(policy)},
+		sameOriginParts:   sameOriginParts,
+		sameOriginLen:     sameOriginLen,
+		sameOriginNoNonce: []string{stripCSPNoncePlaceholder(sameOriginPolicy)},
 	}
+}
+
+func (t *cspPolicyTemplate) noNonceHeader(sameOrigin bool) []string {
+	if sameOrigin {
+		return t.sameOriginNoNonce
+	}
+	return t.normalNoNonce
+}
+
+func stripCSPNoncePlaceholder(policy string) string {
+	rawDirectives := strings.Split(policy, ";")
+	out := make([]string, 0, len(rawDirectives))
+	for _, raw := range rawDirectives {
+		fields := strings.Fields(raw)
+		if len(fields) == 0 {
+			continue
+		}
+		filtered := make([]string, 0, len(fields))
+		for _, field := range fields {
+			if field == NonceTemplate {
+				continue
+			}
+			cleaned := strings.ReplaceAll(field, NonceTemplate, "")
+			if cleaned != "" {
+				filtered = append(filtered, cleaned)
+			}
+		}
+		if len(filtered) == 1 {
+			filtered = append(filtered, "'none'")
+		}
+		if len(filtered) > 0 {
+			out = append(out, strings.Join(filtered, " "))
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 func splitCSPNonceTemplate(policy string) ([]string, int) {
@@ -210,8 +247,12 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string) g
 		hdr := c.Writer.Header()
 		hdr["X-Content-Type-Options"] = securityHeaderNosniff
 		hdr["Referrer-Policy"] = securityHeaderReferrerPolicy
+		hdr["Permissions-Policy"] = securityHeaderPermissionsPolicy
 		if isAPIRoutePath(c) {
 			hdr["X-Frame-Options"] = securityHeaderFrameDeny
+			if cfg.Enabled {
+				hdr["Content-Security-Policy"] = securityHeaderAPICSP
+			}
 			c.Next()
 			return
 		}
@@ -239,17 +280,15 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string) g
 			}
 
 			// Generate nonce for this request
-			nonce, err := GenerateNonce()
-			var csp string
+			nonce, err := generateNonceFunc()
 			if err != nil {
-				// crypto/rand 失败时降级为无 nonce 的 CSP 策略
-				log.Printf("[SecurityHeaders] %v — 降级为无 nonce 的 CSP", err)
-				csp = tmpl.render(sameOrigin, "'unsafe-inline'", "", "")
+				// crypto/rand 失败时 fail-closed 移除 nonce 占位符，绝不降级放开 'unsafe-inline'
+				log.Printf("[SecurityHeaders] %v — fail-closed 移除 CSP nonce 占位符", err)
+				hdr["Content-Security-Policy"] = tmpl.noNonceHeader(sameOrigin)
 			} else {
 				c.Set(CSPNonceKey, nonce)
-				csp = tmpl.render(sameOrigin, "'nonce-", nonce, "'")
+				hdr["Content-Security-Policy"] = []string{tmpl.render(sameOrigin, "'nonce-", nonce, "'")}
 			}
-			hdr["Content-Security-Policy"] = []string{csp}
 		}
 		c.Next()
 	}
@@ -285,7 +324,8 @@ func isAPIRoutePath(c *gin.Context) bool {
 		return false
 	}
 	path := c.Request.URL.Path
-	return strings.HasPrefix(path, "/v1/") ||
+	return strings.HasPrefix(path, "/api/") ||
+		strings.HasPrefix(path, "/v1/") ||
 		strings.HasPrefix(path, "/v1beta/") ||
 		strings.HasPrefix(path, "/antigravity/") ||
 		strings.HasPrefix(path, "/responses") ||

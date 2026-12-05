@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"net/http"
+
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -60,9 +62,17 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	}
 	group.Use(gin.HandlerFunc(subsiteOwnerAuth))
 
-	stepUp := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
+	stepUp := gin.HandlerFunc(func(c *gin.Context) {
+		// 装配缺失时 fail-closed，绝不因漏注入中间件放行敏感写操作或资金变更。
+		middleware.AbortWithError(c, http.StatusServiceUnavailable, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")
+	})
 	if subsiteOwnerStepUp != nil {
 		stepUp = gin.HandlerFunc(subsiteOwnerStepUp)
+	}
+
+	heavy := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
+	if panelRateLimiter != nil {
+		heavy = panelRateLimiter.Heavy()
 	}
 
 	// Overview & Branding
@@ -73,9 +83,9 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	// Custom Domains
 	group.GET("/domains", h.SubsiteAdmin.ListDomains)
 	group.POST("/domains", h.SubsiteAdmin.AddDomain)
-	group.POST("/domains/:id/verify-dns", h.SubsiteAdmin.VerifyDomainDNS)
-	group.POST("/domains/:id/check-cname", h.SubsiteAdmin.CheckDomainCNAME)
-	group.POST("/domains/:id/check-https", h.SubsiteAdmin.CheckDomainHTTPS)
+	group.POST("/domains/:id/verify-dns", heavy, h.SubsiteAdmin.VerifyDomainDNS)
+	group.POST("/domains/:id/check-cname", heavy, h.SubsiteAdmin.CheckDomainCNAME)
+	group.POST("/domains/:id/check-https", heavy, h.SubsiteAdmin.CheckDomainHTTPS)
 	group.DELETE("/domains/:id", h.SubsiteAdmin.DeleteDomain)
 
 	// Distributable Groups & L1 Pricing
@@ -116,6 +126,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 
 	// Customer Usage Logs, Stats, Charts, Filter Helpers & CSV Export (R1 / Wave C)
 	usage := group.Group("/usage")
+	usage.Use(heavy)
 	usage.GET("", h.SubsiteAdmin.ListUsage)
 	usage.GET("/stats", h.SubsiteAdmin.GetUsageStats)
 	usage.GET("/dashboard/trend", h.SubsiteAdmin.GetUsageTrend)
@@ -126,10 +137,10 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	usage.GET("/groups", h.SubsiteAdmin.ListUsageGroups)
 
 	// Orders, Commission Ledger & Wallet
-	group.GET("/orders", h.SubsiteAdmin.ListOrders)
+	group.GET("/orders", heavy, h.SubsiteAdmin.ListOrders)
 	group.GET("/orders/:id", h.SubsiteAdmin.GetOrderDetail)
 	group.POST("/orders/:id/refund-request", stepUp, h.SubsiteAdmin.SubmitOrderRefundRequest)
-	group.GET("/commission-ledger", h.SubsiteAdmin.ListCommissionLedger)
+	group.GET("/commission-ledger", heavy, h.SubsiteAdmin.ListCommissionLedger)
 	group.POST("/commission/transfer-to-balance", stepUp, h.SubsiteAdmin.TransferCommissionToBalance)
 
 	// Subsite-Scoped Redeem Codes & Direct Transfers
@@ -155,7 +166,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.PUT("/tickets/:id/status", h.SubsiteAdmin.UpdateTicketStatus)
 
 	// Immutable Audit Logs
-	group.GET("/audit-logs", h.SubsiteAdmin.ListAuditLogs)
+	group.GET("/audit-logs", heavy, h.SubsiteAdmin.ListAuditLogs)
 
 	// Security Isolation (Captcha, OAuth, SMTP)
 	group.GET("/security", h.SubsiteAdmin.GetSecurity)
@@ -169,10 +180,6 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	}
 
 	// Self-Operated Upstream Accounts & Groups (R2/R3/R4)
-	heavy := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
-	if panelRateLimiter != nil {
-		heavy = panelRateLimiter.Heavy()
-	}
 	selfAccounts := group.Group("/self-operated/accounts")
 	selfAccounts.GET("", h.SubsiteAdmin.ListSelfOperatedAccounts)
 	selfAccounts.GET("/upstream-billing-rates", h.SubsiteAdmin.GetSelfOperatedAccountUpstreamBillingRates)

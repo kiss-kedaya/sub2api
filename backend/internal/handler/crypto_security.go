@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -186,7 +187,18 @@ func cryptoNoStore(c *gin.Context) {
 }
 
 func cryptoSecureTransport(r *http.Request, cfg *config.Config) bool {
-	if r.TLS != nil {
+	if r == nil {
+		return false
+	}
+	var trustedProxies []string
+	var trustedProxiesConfigured bool
+	if cfg != nil {
+		trustedProxies = cfg.Server.TrustedProxies
+		trustedProxiesConfigured = cfg.Server.TrustedProxiesConfigured
+	}
+	// Reuse shared strict HTTPS + trusted-proxy validation (direct TLS or single
+	// X-Forwarded-Proto: https from an explicitly configured non-wildcard proxy).
+	if ip.IsRequestHTTPS(&gin.Context{Request: r}, trustedProxies, trustedProxiesConfigured) {
 		return true
 	}
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -196,22 +208,6 @@ func cryptoSecureTransport(r *http.Request, cfg *config.Config) bool {
 	peerIP := net.ParseIP(peer)
 	if peerIP == nil {
 		return false
-	}
-	// Forwarded schemes are accepted only from explicitly configured proxies.
-	if cfg != nil && cfg.Server.TrustedProxiesConfigured && len(r.Header.Values("X-Forwarded-Proto")) == 1 &&
-		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		for _, entry := range cfg.Server.TrustedProxies {
-			if ip := net.ParseIP(entry); ip != nil && ip.Equal(peerIP) {
-				return true
-			}
-			if _, network, err := net.ParseCIDR(entry); err == nil {
-				bits, _ := network.Mask.Size()
-				// A trust-all configuration cannot authorize a public HTTPS claim.
-				if bits > 0 && network.Contains(peerIP) {
-					return true
-				}
-			}
-		}
 	}
 	// Loopback means both the actual socket peer and Host. Forwarded requests
 	// cannot disguise a public HTTP request as a localhost SSH tunnel.
