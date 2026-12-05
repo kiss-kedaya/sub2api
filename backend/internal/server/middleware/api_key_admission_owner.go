@@ -69,10 +69,6 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 
 // Share all identity, permission and expiry gates between cached HTTP queue
 // revalidation and authoritative WS turn revalidation.
-func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*service.APIKey, error), subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool, credential string, trustedClientIP string, initial *service.APIKey) service.APIKeyQueueAuthRevalidator {
-	return newAPIKeyAuthRevalidatorWithOptions(lookup, subsiteCheck, credential, trustedClientIP, initial, false)
-}
-
 func newAPIKeyAuthRevalidatorWithOptions(lookup func(context.Context, string) (*service.APIKey, error), subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool, credential string, trustedClientIP string, initial *service.APIKey, skipBilling bool) service.APIKeyQueueAuthRevalidator {
 	identity := captureAPIKeyQueueIdentity(initial)
 	return func(ctx context.Context) (int, error) {

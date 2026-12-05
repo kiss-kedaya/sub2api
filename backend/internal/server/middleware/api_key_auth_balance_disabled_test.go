@@ -206,12 +206,13 @@ func TestAPIKeyAuth_BalanceDisabledBlocksBalanceAndBonusNeutrally(t *testing.T) 
 		uCopy.BalanceDisabled = true
 		refreshed.User = &uCopy
 
-		revalidator := newAPIKeyAuthRevalidatorWithSubsite(
+		revalidator := newAPIKeyAuthRevalidatorWithOptions(
 			func(context.Context, string) (*service.APIKey, error) { return &refreshed, nil },
 			nil,
 			initial.Key,
 			"1.2.3.4",
 			initial,
+			false,
 		)
 		_, err := revalidator(context.Background())
 		require.Error(t, err)

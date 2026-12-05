@@ -1511,14 +1511,15 @@ func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, u
 		return nil
 	}
 	bdCache, hasCache := s.cache.(UserBalanceDisabledCache)
-	if hasCache {
-		disabled, found, err := bdCache.GetUserBalanceDisabled(nonNilContext(ctx), user.ID)
-		if err == nil && found {
-			if disabled {
-				return ErrBalanceDisabled
-			}
-			return nil
+	if !hasCache {
+		return nil
+	}
+	disabled, found, err := bdCache.GetUserBalanceDisabled(nonNilContext(ctx), user.ID)
+	if err == nil && found {
+		if disabled {
+			return ErrBalanceDisabled
 		}
+		return nil
 	}
 	if s.userRepo != nil {
 		key := fmt.Sprintf("balance_disabled:%d", user.ID)
@@ -1532,9 +1533,7 @@ func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, u
 			if fresh == nil {
 				return false, nil
 			}
-			if hasCache {
-				_ = bdCache.SetUserBalanceDisabled(dbCtx, user.ID, fresh.BalanceDisabled, 0)
-			}
+			_ = bdCache.SetUserBalanceDisabled(dbCtx, user.ID, fresh.BalanceDisabled, 0)
 			return fresh.BalanceDisabled, nil
 		})
 		if sfErr == nil {
