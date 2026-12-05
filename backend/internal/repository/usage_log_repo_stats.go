@@ -1371,6 +1371,22 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 // getStatsWithFiltersRaw gets usage statistics with optional filters.
 func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
+	conditions, args := usageStatsFilterConditions(filters)
+
+	switch filters.StatsScope {
+	case usagestats.StatsScopeSummary:
+		return r.queryUsageStatsSummary(ctx, buildWhere(conditions), args, filters.OmitAccountCost)
+	case usagestats.StatsScopeEndpoints:
+		useAccountCost := filters.AccountID > 0 && filters.UserID == 0 && filters.APIKeyID == 0
+		return r.queryUsageStatsEndpoints(ctx, buildWhere(conditions), args, useAccountCost)
+	}
+	return r.queryUsageStatsFull(ctx, filters, conditions, args)
+}
+
+// usageStatsFilterConditions builds the unqualified usage_logs WHERE conditions shared by the raw stats
+// queries. Column names are unqualified, so callers must only use them against a FROM clause whose sole
+// relation exposing these names is usage_logs.
+func usageStatsFilterConditions(filters UsageLogFilters) ([]string, []any) {
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)
 
@@ -1419,15 +1435,10 @@ func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters
 		conditions = append(conditions, fmt.Sprintf("created_at < $%d", len(args)+1))
 		args = append(args, *filters.EndTime)
 	}
+	return conditions, args
+}
 
-	switch filters.StatsScope {
-	case usagestats.StatsScopeSummary:
-		return r.queryUsageStatsSummary(ctx, buildWhere(conditions), args, filters.OmitAccountCost)
-	case usagestats.StatsScopeEndpoints:
-		useAccountCost := filters.AccountID > 0 && filters.UserID == 0 && filters.APIKeyID == 0
-		return r.queryUsageStatsEndpoints(ctx, buildWhere(conditions), args, useAccountCost)
-	}
-
+func (r *usageLogRepository) queryUsageStatsFull(ctx context.Context, filters UsageLogFilters, conditions []string, args []any) (*UsageStats, error) {
 	query := fmt.Sprintf(`
 		WITH scoped AS (
 			SELECT

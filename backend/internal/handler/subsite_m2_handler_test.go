@@ -862,3 +862,103 @@ func TestSubsiteHandlerM2_UpdateAccountRateSyncAndBillingProbeAnomalyOverride(t 
 	require.Contains(t, w.Body.String(), `"synced_rate_multiplier":1.5`)
 	require.Equal(t, 1.5, *accRepo.accounts[11].RateMultiplier)
 }
+
+func TestSubsiteHandlerM2_SelfOperatedUpstreamBalanceProbeAndIsolation(t *testing.T) {
+	h, subsite, accRepo, _, _, _, testUpstream := newM2TestHandlerEnv(t)
+	subID := subsite.ID
+
+	// Owned New API style account (/v1/sub2api/billing 404, /api/usage/token/ returns balance).
+	accRepo.accounts[12] = &service.Account{
+		ID:          12,
+		SubsiteID:   &subID,
+		Name:        "OwnedNewAPI",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 2,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://93.184.216.34"},
+		Extra:       map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	// Owned account with private/loopback target to verify SSRF rejection.
+	accRepo.accounts[13] = &service.Account{
+		ID:          13,
+		SubsiteID:   &subID,
+		Name:        "LoopbackTarget",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{"api_key": "test-key-must-not-leak", "base_url": "https://127.0.0.1/v1"},
+		Extra:       map[string]any{service.UpstreamBillingProbeEnabledExtraKey: true},
+	}
+
+	testUpstream.do = func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/usage/token/":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"code":true,"data":{"object":"token_usage","name":"k","total_granted":5000000,"total_used":1000000,"total_available":4000000,"unlimited_quota":false}}`)),
+			}, nil
+		case "/api/status":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"success":true,"data":{"quota_per_unit":500000,"system_name":"New API"}}`)),
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}
+	}
+
+	// 1. Owned single probe fetches upstream balance and persists it into list & rates endpoints.
+	c, w := makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/12/upstream-billing-probe", map[string]any{}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "12"}}
+	h.ProbeSelfOperatedAccountUpstreamBilling(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"upstream_kind":"newapi"`)
+	require.Contains(t, w.Body.String(), `"balance":{"status":"ok"`)
+	require.Contains(t, w.Body.String(), `"remaining":8`)
+
+	c, w = makeSubsiteGinCtx(http.MethodGet, "/subsite-admin/self-operated/accounts/upstream-billing-rates", nil, subsite, 101)
+	h.GetSelfOperatedAccountUpstreamBillingRates(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"account_id":12`)
+	require.Contains(t, w.Body.String(), `"remaining":8`)
+	require.NotContains(t, w.Body.String(), `"account_id":20`)
+	require.NotContains(t, w.Body.String(), `"account_id":30`)
+
+	// 2. Cross-tenant single probe (other subsite 20 & main site 30) rejected with zero outbound HTTP.
+	callsBefore := testUpstream.calls.Load()
+	for _, foreignID := range []string{"20", "30"} {
+		c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/"+foreignID+"/upstream-billing-probe", map[string]any{}, subsite, 101)
+		c.Params = gin.Params{{Key: "id", Value: foreignID}}
+		h.ProbeSelfOperatedAccountUpstreamBilling(c)
+		require.NotEqual(t, http.StatusOK, w.Code)
+	}
+	require.Equal(t, callsBefore, testUpstream.calls.Load(), "cross-tenant balance probes must never dial upstream")
+
+	// 3. Batch probe rejects foreign IDs while probing owned ones.
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/upstream-billing-probe/batch", map[string]any{
+		"account_ids": []int64{12, 20, 30},
+	}, subsite, 101)
+	h.ProbeSelfOperatedAccountsUpstreamBillingBatch(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"account_id":20,"error":"account not found"`)
+	require.Contains(t, w.Body.String(), `"account_id":30,"error":"account not found"`)
+
+	// 4. SSRF-unsafe loopback target records invalid_base_url with zero outbound HTTP calls.
+	callsBefore = testUpstream.calls.Load()
+	c, w = makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/accounts/13/upstream-billing-probe", map[string]any{}, subsite, 101)
+	c.Params = gin.Params{{Key: "id", Value: "13"}}
+	h.ProbeSelfOperatedAccountUpstreamBilling(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"last_error":"invalid_base_url"`)
+	require.Equal(t, callsBefore, testUpstream.calls.Load(), "SSRF loopback balance probe must not dial upstream")
+}

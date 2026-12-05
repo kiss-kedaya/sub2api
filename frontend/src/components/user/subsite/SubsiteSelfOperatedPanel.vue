@@ -647,6 +647,22 @@
             </div>
           </template>
 
+          <template #header-upstream_balance="{ column }">
+            <div class="flex w-36 items-center justify-end gap-1">
+              <span>{{ column.label }}</span>
+            </div>
+          </template>
+
+          <template #cell-upstream_balance="{ row }">
+            <UpstreamBalanceCell
+              :account="toBillingCellAccount(row)"
+              :now="upstreamBillingNow"
+              :probing="probingUpstreamBilling.has(row.id)"
+              :read-only="readOnly"
+              @probe="handleProbeUpstreamBilling(row)"
+            />
+          </template>
+
           <template #cell-groups="{ row }">
             <div class="max-w-[130px]">
               <AccountGroupsCell
@@ -1488,6 +1504,7 @@ import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
+import UpstreamBalanceCell from '@/components/account/UpstreamBalanceCell.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -1849,6 +1866,7 @@ const accountColumns = computed<Column[]>(() => [
   { key: 'concurrency', label: t('subsiteAdmin.selfOperated.accounts.columns.concurrencyPriority') },
   { key: 'rate_multiplier', label: t('subsiteAdmin.selfOperated.accounts.columns.rate') },
   { key: 'upstream_billing', label: t('subsiteAdmin.selfOperated.accounts.columns.upstreamBilling') },
+  { key: 'upstream_balance', label: t('subsiteAdmin.selfOperated.accounts.columns.upstreamBalance') },
   { key: 'groups', label: t('subsiteAdmin.selfOperated.accounts.columns.groups') },
   { key: 'actions', label: t('subsiteAdmin.selfOperated.accounts.columns.actions'), class: 'whitespace-nowrap text-right' },
 ])

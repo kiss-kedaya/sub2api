@@ -683,6 +683,14 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           next_probe_at: at(300_000),
           synced_rate_multiplier: 1,
           upstream_kind: 'sub2api',
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: at(-300_000),
+            fresh_until: at(600_000),
+            last_attempt_at: at(-300_000),
+            data: { is_valid: true, remaining: 128.42, unit: 'USD' },
+          },
           data: {
             object: 'sub2api.key_billing',
             schema_version: 1,
@@ -1255,6 +1263,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       cache_read_cost: 0.00045,
       total_cost: 0.0156,
       actual_cost: 0.0195,
+      owner_cost: 0.0156,
       rate_multiplier: subsiteGroups[0]?.rate_multiplier ?? 1.25,
       long_context_billing_applied: false,
       billing_type: 0,
@@ -1308,6 +1317,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       cache_read_cost: 0,
       total_cost: 0.0092,
       actual_cost: 0.01104,
+      owner_cost: 0.0092,
       rate_multiplier: 1.2,
       long_context_billing_applied: false,
       billing_type: 0,
@@ -1361,6 +1371,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       cache_read_cost: 0.00018,
       total_cost: 0.05718,
       actual_cost: 0.071475,
+      owner_cost: 0.04765,
       rate_multiplier: subsiteGroups[0]?.rate_multiplier ?? 1.25,
       long_context_billing_applied: false,
       billing_type: 1,
@@ -3181,6 +3192,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           total_cost: rows.reduce((sum, r) => sum + r.total_cost, 0),
           total_actual_cost: rows.reduce((sum, r) => sum + r.actual_cost, 0),
           total_account_cost: 0,
+          total_owner_cost: rows.reduce((sum, r) => sum + (typeof r.owner_cost === 'number' ? r.owner_cost : 0), 0),
           average_duration_ms: rows.length
             ? rows.reduce((sum, r) => sum + (r.duration_ms ?? 0), 0) / rows.length
             : 0,

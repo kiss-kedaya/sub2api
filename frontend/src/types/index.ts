@@ -2207,6 +2207,9 @@ export interface AdminUsageLog extends UsageLog {
   // 最小账号信息（仅管理员接口返回）
   account?: UsageLogAccountSummary
   account_summary?: UsageLogAccountSummary
+
+  // 分站后台：分站自身成本（自营=自有上游成本，分销=批发价）；仅分站用量接口返回
+  owner_cost?: number | null
 }
 
 export interface UsageCleanupFilters {
