@@ -235,6 +235,10 @@ export default {
       noOrders: 'No USDT orders yet',
       noOrdersHint: 'Create a deposit order above to track its status and transaction hash here.',
       continuePay: 'Continue Paying',
+      graceRecheckHint: 'Countdown ended — running final on-chain recheck. If you already transferred, please wait or refresh.',
+      manualRefreshCta: 'I already transferred — Refresh status',
+      backToActiveOrder: 'Back to active order',
+      createAnotherActive: 'Create another order',
     }
   }
 }

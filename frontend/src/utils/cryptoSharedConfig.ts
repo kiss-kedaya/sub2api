@@ -1,8 +1,11 @@
+import { onUnmounted, ref } from 'vue'
 import type {
   CryptoSharedAddressConfig,
   CryptoSharedAmountStep,
-  CryptoSharedChainConfig
+  CryptoSharedChainConfig,
+  SharedOrderStatus
 } from '@/api/admin/crypto'
+import { useClipboard } from '@/composables/useClipboard'
 
 export interface SharedChainMeta {
   id: string
@@ -22,13 +25,114 @@ export const SHARED_SUPPORTED_CHAINS: readonly SharedChainMeta[] = [
 ] as const
 
 export const SHARED_AMOUNT_STEPS: readonly CryptoSharedAmountStep[] = ['0.01', '0.001', '0.0001'] as const
+export const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/
 
-const SHARED_CHAIN_MAP = new Map<string, SharedChainMeta>(
-  SHARED_SUPPORTED_CHAINS.map(item => [item.id, item])
-)
-
+const SHARED_CHAIN_MAP = new Map<string, SharedChainMeta>(SHARED_SUPPORTED_CHAINS.map(item => [item.id, item]))
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
 const EVM_ZERO_ADDRESS_RE = /^0x0{40}$/i
+
+export const CRYPTO_TABLE_UI = {
+  base: 'border-separate border-spacing-0',
+  thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none',
+  tbody: '[&>tr]:last:[&>td]:border-b-0',
+  th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r',
+  td: 'border-b border-default',
+  separator: 'h-0'
+} as const
+
+export const CRYPTO_STAT_CARD_UI = {
+  container: 'gap-y-1.5',
+  wrapper: 'items-start',
+  leading: 'icon-orb-primary',
+  title: 'font-normal text-muted text-xs uppercase'
+} as const
+
+export type SharedStatusBadgeColor = 'success' | 'warning' | 'error' | 'info' | 'neutral'
+
+export interface SharedOrderStatusMeta {
+  color: SharedStatusBadgeColor
+  adminLabelKey: string
+  userLabelKey: string
+  userHintKey: string
+}
+
+export const SHARED_ORDER_STATUS_META: Record<SharedOrderStatus, SharedOrderStatusMeta> = {
+  pending: {
+    color: 'warning',
+    adminLabelKey: 'admin.crypto.sharedOrders.statusPending',
+    userLabelKey: 'deposit.shared.statusPending',
+    userHintKey: 'deposit.shared.statusPendingHint'
+  },
+  confirming: {
+    color: 'info',
+    adminLabelKey: 'admin.crypto.sharedOrders.statusConfirming',
+    userLabelKey: 'deposit.shared.statusConfirming',
+    userHintKey: 'deposit.shared.statusConfirmingHint'
+  },
+  paid: {
+    color: 'success',
+    adminLabelKey: 'admin.crypto.sharedOrders.statusPaid',
+    userLabelKey: 'deposit.shared.statusPaid',
+    userHintKey: 'deposit.shared.statusPaidHint'
+  },
+  expired: {
+    color: 'neutral',
+    adminLabelKey: 'admin.crypto.sharedOrders.statusExpired',
+    userLabelKey: 'deposit.shared.statusExpired',
+    userHintKey: 'deposit.shared.statusExpiredHint'
+  },
+  cancelled: {
+    color: 'error',
+    adminLabelKey: 'admin.crypto.sharedOrders.statusCancelled',
+    userLabelKey: 'deposit.shared.statusCancelled',
+    userHintKey: 'deposit.shared.statusCancelledHint'
+  }
+}
+
+export function sharedOrderStatusMeta(status: string): SharedOrderStatusMeta {
+  return (SHARED_ORDER_STATUS_META as Record<string, SharedOrderStatusMeta>)[status] ?? SHARED_ORDER_STATUS_META.expired
+}
+
+export function shortHex(value: string, head = 8, tail = 6): string {
+  if (!value) return '—'
+  return value.length > head + tail + 2 ? `${value.slice(0, head)}…${value.slice(-tail)}` : value
+}
+
+export function fmtCryptoTime(value?: string | null): string {
+  if (!value) return '—'
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+}
+
+export function useCopyFeedback(durationMs = 1600) {
+  const { copyToClipboard } = useClipboard()
+  const copiedKey = ref('')
+  const copyFailed = ref(false)
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  async function copy(key: string, value: string): Promise<boolean> {
+    if (!value) return false
+    copyFailed.value = false
+    const ok = await copyToClipboard(value)
+    if (!ok) {
+      copyFailed.value = true
+      return false
+    }
+    copiedKey.value = key
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = ''
+    }, durationMs)
+    return true
+  }
+
+  onUnmounted(() => {
+    if (timer) clearTimeout(timer)
+    timer = null
+  })
+
+  return { copiedKey, copyFailed, copy }
+}
 
 export function isValidNonZeroEvmAddress(address: string): boolean {
   const trimmed = address.trim()
@@ -57,37 +161,24 @@ export function defaultSharedAddressConfig(): CryptoSharedAddressConfig {
   }
 }
 
-function clampNumber(raw: unknown, fallback: number, min: number, max: number): number {
+const clampNum = (raw: unknown, fb: number, min: number, max: number) => {
   const n = typeof raw === 'number' ? raw : Number(raw)
-  if (!Number.isFinite(n)) return fallback
-  return Math.min(max, Math.max(min, n))
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fb
 }
 
-function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+const clampInt = (raw: unknown, fb: number, min: number, max: number) => {
   const n = typeof raw === 'number' ? raw : Number(raw)
-  if (!Number.isFinite(n)) return fallback
-  return Math.min(max, Math.max(min, Math.trunc(n)))
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fb
 }
 
-function normalizeAmountStep(raw: unknown): CryptoSharedAmountStep {
-  if (raw === '0.001' || raw === '0.0001') return raw
-  return '0.01'
-}
-
-/**
- * Produces a deterministic canonical representation of CryptoSharedAddressConfig
- * so diffing loadedSnapshot vs form state produces zero spurious diffs on legacy
- * backends that omit `shared_address`.
- */
+/** Deterministic canonical representation so untouched legacy configs yield zero diff. */
 export function normalizeSharedAddressConfig(
   raw?: Partial<CryptoSharedAddressConfig> | null
 ): CryptoSharedAddressConfig {
-  const defaults = defaultSharedAddressConfig()
-  if (!raw || typeof raw !== 'object') {
-    return defaults
-  }
+  const d = defaultSharedAddressConfig()
+  if (!raw || typeof raw !== 'object') return d
 
-  const normalizedChains: Record<string, CryptoSharedChainConfig> = {}
+  const chains: Record<string, CryptoSharedChainConfig> = {}
   const rawChains = raw.chains && typeof raw.chains === 'object' ? raw.chains : {}
   for (const chain of SHARED_SUPPORTED_CHAINS) {
     const entry = rawChains[chain.id]
@@ -99,34 +190,37 @@ export function normalizeSharedAddressConfig(
       : []
     const enabled = entry.enabled === true
     if (!enabled && !address && tokens.length === 0) continue
-    normalizedChains[chain.id] = {
-      enabled,
-      receive_address: address,
-      tokens
-    }
+    chains[chain.id] = { enabled, receive_address: address, tokens }
   }
 
-  const minAmount = clampNumber(raw.min_amount, defaults.min_amount, 0.1, 100000)
-  const maxAmount = Math.max(minAmount, clampNumber(raw.max_amount, defaults.max_amount, 0.1, 1000000))
-
+  const minAmount = clampNum(raw.min_amount, d.min_amount, 0.1, 100000)
   return {
     enabled: raw.enabled === true,
-    chains: normalizedChains,
+    chains,
     min_amount: minAmount,
-    max_amount: maxAmount,
-    order_ttl_minutes: clampInt(raw.order_ttl_minutes, defaults.order_ttl_minutes, 5, 120),
-    amount_step: normalizeAmountStep(raw.amount_step),
-    max_active_orders_per_user: clampInt(raw.max_active_orders_per_user, defaults.max_active_orders_per_user, 1, 5),
-    user_cooldown_seconds: clampInt(raw.user_cooldown_seconds, defaults.user_cooldown_seconds, 0, 3600),
-    slot_reuse_cooldown_minutes: clampInt(raw.slot_reuse_cooldown_minutes, defaults.slot_reuse_cooldown_minutes, 5, 120)
+    max_amount: Math.max(minAmount, clampNum(raw.max_amount, d.max_amount, 0.1, 1000000)),
+    order_ttl_minutes: clampInt(raw.order_ttl_minutes, d.order_ttl_minutes, 5, 120),
+    amount_step: raw.amount_step === '0.001' || raw.amount_step === '0.0001' ? raw.amount_step : '0.01',
+    max_active_orders_per_user: clampInt(raw.max_active_orders_per_user, d.max_active_orders_per_user, 1, 5),
+    user_cooldown_seconds: clampInt(raw.user_cooldown_seconds, d.user_cooldown_seconds, 0, 3600),
+    slot_reuse_cooldown_minutes: clampInt(raw.slot_reuse_cooldown_minutes, d.slot_reuse_cooldown_minutes, 5, 120)
   }
 }
 
 export function enabledSharedChains(cfg?: CryptoSharedAddressConfig | null): string[] {
-  if (!cfg?.chains) return []
-  return SHARED_SUPPORTED_CHAINS
-    .map(c => c.id)
-    .filter(id => cfg.chains[id]?.enabled === true)
+  return cfg?.chains ? SHARED_SUPPORTED_CHAINS.map(c => c.id).filter(id => cfg.chains[id]?.enabled === true) : []
+}
+
+/** True when any chain's shared receiving address changed (for Bark requested-phase alert). */
+export function hasSharedReceiveAddressChange(
+  before?: Partial<CryptoSharedAddressConfig> | null,
+  after?: Partial<CryptoSharedAddressConfig> | null
+): boolean {
+  const a = normalizeSharedAddressConfig(before)
+  const b = normalizeSharedAddressConfig(after)
+  return SHARED_SUPPORTED_CHAINS.some(
+    c => (a.chains[c.id]?.receive_address ?? '') !== (b.chains[c.id]?.receive_address ?? '')
+  )
 }
 
 export interface SharedConfigValidationIssue {
@@ -134,44 +228,23 @@ export interface SharedConfigValidationIssue {
   params?: Record<string, unknown>
 }
 
-/**
- * Validates shared-address config before saving. Returns null when valid.
- */
 export function validateSharedAddressConfig(
   cfg?: CryptoSharedAddressConfig | null
 ): SharedConfigValidationIssue | null {
   if (!cfg) return null
-
-  const minAmt = Number(cfg.min_amount)
-  const maxAmt = Number(cfg.max_amount)
-  if (!Number.isFinite(minAmt) || minAmt < 0.1 || minAmt > 100000) {
-    return { key: 'admin.crypto.sharedAddress.validationMinAmount' }
-  }
-  if (!Number.isFinite(maxAmt) || maxAmt < minAmt || maxAmt > 1000000) {
-    return { key: 'admin.crypto.sharedAddress.validationMaxAmount' }
-  }
-
-  const ttl = Number(cfg.order_ttl_minutes)
-  if (!Number.isFinite(ttl) || ttl < 5 || ttl > 120) {
-    return { key: 'admin.crypto.sharedAddress.validationTtl' }
+  const checks: Array<[boolean, string]> = [
+    [!Number.isFinite(Number(cfg.min_amount)) || Number(cfg.min_amount) < 0.1 || Number(cfg.min_amount) > 100000, 'admin.crypto.sharedAddress.validationMinAmount'],
+    [!Number.isFinite(Number(cfg.max_amount)) || Number(cfg.max_amount) < Number(cfg.min_amount) || Number(cfg.max_amount) > 1000000, 'admin.crypto.sharedAddress.validationMaxAmount'],
+    [!Number.isFinite(Number(cfg.order_ttl_minutes)) || Number(cfg.order_ttl_minutes) < 5 || Number(cfg.order_ttl_minutes) > 120, 'admin.crypto.sharedAddress.validationTtl'],
+    [!Number.isFinite(Number(cfg.max_active_orders_per_user)) || Number(cfg.max_active_orders_per_user) < 1 || Number(cfg.max_active_orders_per_user) > 5, 'admin.crypto.sharedAddress.validationMaxActive'],
+    [!Number.isFinite(Number(cfg.user_cooldown_seconds)) || Number(cfg.user_cooldown_seconds) < 0 || Number(cfg.user_cooldown_seconds) > 3600, 'admin.crypto.sharedAddress.validationUserCooldown'],
+    [!Number.isFinite(Number(cfg.slot_reuse_cooldown_minutes)) || Number(cfg.slot_reuse_cooldown_minutes) < 5 || Number(cfg.slot_reuse_cooldown_minutes) > 120, 'admin.crypto.sharedAddress.validationSlotCooldown']
+  ]
+  for (const [invalid, key] of checks) {
+    if (invalid) return { key }
   }
 
-  const maxActive = Number(cfg.max_active_orders_per_user)
-  if (!Number.isFinite(maxActive) || maxActive < 1 || maxActive > 5) {
-    return { key: 'admin.crypto.sharedAddress.validationMaxActive' }
-  }
-
-  const userCooldown = Number(cfg.user_cooldown_seconds)
-  if (!Number.isFinite(userCooldown) || userCooldown < 0 || userCooldown > 3600) {
-    return { key: 'admin.crypto.sharedAddress.validationUserCooldown' }
-  }
-
-  const slotCooldown = Number(cfg.slot_reuse_cooldown_minutes)
-  if (!Number.isFinite(slotCooldown) || slotCooldown < 5 || slotCooldown > 120) {
-    return { key: 'admin.crypto.sharedAddress.validationSlotCooldown' }
-  }
-
-  const activeChains: string[] = []
+  let activeCount = 0
   for (const chain of SHARED_SUPPORTED_CHAINS) {
     const entry = cfg.chains?.[chain.id]
     if (!entry) continue
@@ -180,21 +253,17 @@ export function validateSharedAddressConfig(
       return { key: 'admin.crypto.sharedAddress.validationAddressInvalid', params: { chain: chain.label } }
     }
     if (entry.enabled) {
-      activeChains.push(chain.id)
+      activeCount++
       if (!isValidNonZeroEvmAddress(addr)) {
         return { key: 'admin.crypto.sharedAddress.validationAddressRequired', params: { chain: chain.label } }
       }
       const allowed = new Set(chain.tokens)
-      const validTokens = (entry.tokens ?? []).filter(tk => allowed.has(tk))
-      if (validTokens.length === 0) {
+      if (!(entry.tokens ?? []).some(tk => allowed.has(tk))) {
         return { key: 'admin.crypto.sharedAddress.validationTokensRequired', params: { chain: chain.label } }
       }
     }
   }
-
-  if (cfg.enabled && activeChains.length === 0) {
-    return { key: 'admin.crypto.sharedAddress.validationNoEnabledChain' }
-  }
-
-  return null
+  return cfg.enabled && activeCount === 0
+    ? { key: 'admin.crypto.sharedAddress.validationNoEnabledChain' }
+    : null
 }

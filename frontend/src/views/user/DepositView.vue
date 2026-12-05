@@ -1190,15 +1190,16 @@ async function load() {
   }
   scheduleRateRefresh()
   // Wait for deposit-info to reach the existing gate before reading history.
-  // Closed funding and ordinary read errors still allow the history request.
-  if (!sharedEnabled.value || hdEnabled.value || !anyDepositEnabled.value) {
+  // Skip HD deposit-history fetch when landing directly in Shared-Address mode.
+  if (activeDepositMode.value === 'hd' || !anyDepositEnabled.value || loadError.value) {
     void refreshHistory()
   }
 }
 
 watch(activeDepositMode, (mode) => {
   if (mode === 'hd') {
-    if (canPollHistory.value) schedulePoll()
+    if (!historyLoadedOnce.value) void refreshHistory()
+    else if (canPollHistory.value) schedulePoll()
   } else {
     stopPolling()
   }

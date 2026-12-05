@@ -1,40 +1,15 @@
 <template>
-  <BaseDialog
-    :show="show"
-    :title="t('admin.crypto.sharedOrders.confirmTitle')"
-    @close="emit('close')"
-  >
-    <form
-      v-if="order"
-      id="shared-order-confirm-form"
-      class="space-y-4 text-sm"
-      autocomplete="off"
-      @submit.prevent="submit"
-    >
+  <BaseDialog :show="show" :title="t('admin.crypto.sharedOrders.confirmTitle')" @close="emit('close')">
+    <form v-if="order" id="shared-order-confirm-form" class="space-y-4 text-sm" autocomplete="off" @submit.prevent="submit">
       <div class="rounded-xl border border-default bg-elevated/40 p-3.5">
         <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs sm:text-sm">
-          <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colOrderNo') }}</dt>
-          <dd class="font-mono font-medium text-highlighted break-all" data-testid="shared-confirm-order-no">{{ order.order_no }}</dd>
-
-          <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colUser') }}</dt>
-          <dd class="text-highlighted break-all">
-            #{{ order.user_id }}<template v-if="order.user_email"> · {{ order.user_email }}</template>
-          </dd>
-
-          <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colChainToken') }}</dt>
-          <dd class="text-highlighted">{{ sharedChainLabel(order.chain) }} · {{ order.token_symbol }}</dd>
-
-          <dt class="text-muted">{{ t('admin.crypto.sharedOrders.payableExact') }}</dt>
-          <dd class="font-semibold tabular-nums text-highlighted" data-testid="shared-confirm-payable">
-            {{ order.payable_amount }} {{ order.token_symbol }}
-            <span class="font-normal text-muted">({{ t('admin.crypto.sharedOrders.basePrefix', { amount: order.base_amount }) }})</span>
-          </dd>
-
-          <dt class="text-muted">{{ t('admin.crypto.sharedOrders.expectedCredit') }}</dt>
-          <dd class="tabular-nums text-highlighted">{{ order.expected_credit }}</dd>
-
-          <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colReceiveAddress') }}</dt>
-          <dd class="font-mono text-xs text-toned break-all">{{ order.receive_address }}</dd>
+          <template v-for="row in summaryRows" :key="row.key">
+            <dt class="text-muted">{{ row.label }}</dt>
+            <dd :class="row.cls" :data-testid="row.testId">
+              {{ row.value }}
+              <span v-if="row.sub" class="font-normal text-muted"> ({{ row.sub }})</span>
+            </dd>
+          </template>
         </dl>
       </div>
 
@@ -80,10 +55,7 @@
           />
         </UFormField>
 
-        <UFormField
-          :label="t('admin.crypto.sharedOrders.noteLabel')"
-          :description="t('admin.crypto.sharedOrders.noteHint')"
-        >
+        <UFormField :label="t('admin.crypto.sharedOrders.noteLabel')" :description="t('admin.crypto.sharedOrders.noteHint')">
           <UInput
             v-model="note"
             data-testid="shared-confirm-note"
@@ -97,13 +69,7 @@
 
     <template #footer>
       <div class="flex justify-end gap-2">
-        <UButton
-          color="neutral"
-          variant="subtle"
-          data-testid="shared-confirm-cancel"
-          :disabled="submitting"
-          @click="emit('close')"
-        >
+        <UButton color="neutral" variant="subtle" data-testid="shared-confirm-cancel" :disabled="submitting" @click="emit('close')">
           {{ t('common.cancel') }}
         </UButton>
         <UButton
@@ -126,19 +92,11 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { AdminSharedOrder } from '@/api/admin/crypto'
-import { sharedChainLabel } from '@/utils/cryptoSharedConfig'
-
-const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/
+import { TX_HASH_RE, sharedChainLabel } from '@/utils/cryptoSharedConfig'
 
 const props = withDefaults(
-  defineProps<{
-    show: boolean
-    order: AdminSharedOrder | null
-    submitting?: boolean
-  }>(),
-  {
-    submitting: false
-  }
+  defineProps<{ show: boolean; order: AdminSharedOrder | null; submitting?: boolean }>(),
+  { submitting: false }
 )
 
 const emit = defineEmits<{
@@ -147,54 +105,50 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-
 const txHash = ref('')
 const logIndexText = ref('')
 const note = ref('')
 
-watch(
-  [() => props.show, () => props.order?.id],
-  ([open]) => {
-    if (open) {
-      txHash.value = props.order?.tx_hash || ''
-      logIndexText.value = props.order && props.order.log_index >= 0 ? String(props.order.log_index) : ''
-      note.value = ''
-    }
-  }
-)
+watch([() => props.show, () => props.order?.id], ([open]) => {
+  if (!open) return
+  txHash.value = props.order?.tx_hash || ''
+  logIndexText.value = props.order && props.order.log_index >= 0 ? String(props.order.log_index) : ''
+  note.value = ''
+})
+
+const summaryRows = computed(() => {
+  const o = props.order
+  if (!o) return []
+  return [
+    { key: 'order_no', label: t('admin.crypto.sharedOrders.colOrderNo'), value: o.order_no, cls: 'font-mono font-medium text-highlighted break-all', testId: 'shared-confirm-order-no' },
+    { key: 'user', label: t('admin.crypto.sharedOrders.colUser'), value: `#${o.user_id}${o.user_email ? ` · ${o.user_email}` : ''}`, cls: 'text-highlighted break-all' },
+    { key: 'chain', label: t('admin.crypto.sharedOrders.colChainToken'), value: `${sharedChainLabel(o.chain)} · ${o.token_symbol}`, cls: 'text-highlighted' },
+    { key: 'payable', label: t('admin.crypto.sharedOrders.payableExact'), value: `${o.payable_amount} ${o.token_symbol}`, sub: t('admin.crypto.sharedOrders.basePrefix', { amount: o.base_amount }), cls: 'font-semibold tabular-nums text-highlighted', testId: 'shared-confirm-payable' },
+    { key: 'credit', label: t('admin.crypto.sharedOrders.expectedCredit'), value: o.expected_credit, cls: 'tabular-nums text-highlighted' },
+    { key: 'addr', label: t('admin.crypto.sharedOrders.colReceiveAddress'), value: o.receive_address, cls: 'font-mono text-xs text-toned break-all' }
+  ]
+})
 
 const txHashError = computed(() => {
   const trimmed = txHash.value.trim()
-  if (!trimmed) return ''
-  return TX_HASH_RE.test(trimmed) ? '' : t('admin.crypto.sharedOrders.txHashInvalid')
+  return trimmed && !TX_HASH_RE.test(trimmed) ? t('admin.crypto.sharedOrders.txHashInvalid') : ''
 })
 
 const parsedLogIndex = computed<number | null>(() => {
   const raw = String(logIndexText.value ?? '').trim()
   if (!raw) return null
   const num = Number(raw)
-  if (!Number.isInteger(num) || num < 0) return Number.NaN
-  return num
+  return Number.isInteger(num) && num >= 0 ? num : Number.NaN
 })
 
-const logIndexError = computed(() => {
-  if (parsedLogIndex.value !== null && Number.isNaN(parsedLogIndex.value)) {
-    return t('admin.crypto.sharedOrders.logIndexInvalid')
-  }
-  return ''
-})
+const logIndexError = computed(() =>
+  parsedLogIndex.value !== null && Number.isNaN(parsedLogIndex.value) ? t('admin.crypto.sharedOrders.logIndexInvalid') : ''
+)
 
-const canSubmit = computed(() => {
-  const trimmed = txHash.value.trim()
-  return Boolean(props.order && TX_HASH_RE.test(trimmed) && !logIndexError.value)
-})
+const canSubmit = computed(() => Boolean(props.order && TX_HASH_RE.test(txHash.value.trim()) && !logIndexError.value))
 
 function submit() {
   if (!canSubmit.value) return
-  emit('confirm', {
-    tx_hash: txHash.value.trim(),
-    log_index: parsedLogIndex.value,
-    note: note.value.trim()
-  })
+  emit('confirm', { tx_hash: txHash.value.trim(), log_index: parsedLogIndex.value, note: note.value.trim() })
 }
 </script>

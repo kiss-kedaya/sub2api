@@ -814,6 +814,9 @@ export default {
       validationAddressRequired: '{chain} is enabled; enter a valid 0x shared receiving address',
       validationTokensRequired: '{chain} is enabled; select at least one token',
       validationNoEnabledChain: 'Enable at least one chain with a valid receiving address before turning on shared-address mode',
+      collapsedPrompt: 'Disabled with no chains configured yet. Expand to set up per-chain 0x addresses and order limits.',
+      expandDetails: 'Expand settings',
+      collapseDetails: 'Collapse settings',
     },
     sharedOrders: {
       kpiPending: 'Pending',

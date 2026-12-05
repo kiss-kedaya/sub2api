@@ -914,7 +914,7 @@ async function checkedDownload(response: { data: Blob; status: number }): Promis
   throw { ...detail, status: response.status }
 }
 
-export type WalletOperationAction = 'sweep' | 'destination_change' | 'export_mnemonics' | 'export_private_key'
+export type WalletOperationAction = 'sweep' | 'destination_change' | 'shared_address_change' | 'export_mnemonics' | 'export_private_key'
 
 // Intent notification precedes payment verification. The server sends the
 // separate verified notification itself; the client cannot assert verification.
@@ -1134,7 +1134,7 @@ export async function confirmAdminSharedOrder(
   if (trimmedNote) body.note = trimmedNote
   const { data } = await apiClient.post(`/admin/crypto/shared-orders/${id}/confirm`, body, {
     ...cryptoRequestOptions(verification),
-    timeout: 60_000
+    timeout: 110_000
   })
   return data?.data ?? data
 }

@@ -34,9 +34,7 @@
               </UBadge>
               <slot name="badges" />
             </span>
-            <span v-if="description" class="mt-0.5 block text-xs leading-relaxed text-muted">
-              {{ description }}
-            </span>
+            <span v-if="description" class="mt-0.5 block text-xs leading-relaxed text-muted">{{ description }}</span>
           </span>
         </span>
         <UIcon
@@ -75,19 +73,10 @@ const props = withDefaults(
     testId?: string
     toggleTestId?: string
   }>(),
-  {
-    description: '',
-    icon: '',
-    badges: () => [],
-    sectionId: undefined,
-    testId: undefined,
-    toggleTestId: undefined
-  }
+  { description: '', icon: '', badges: () => [] }
 )
 
-const emit = defineEmits<{
-  'update:open': [value: boolean]
-}>()
+const emit = defineEmits<{ 'update:open': [value: boolean] }>()
 
 const isOpen = computed({
   get: () => props.open,

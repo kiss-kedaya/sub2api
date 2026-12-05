@@ -22,17 +22,11 @@ vi.mock('@/api/crypto', () => ({
   getSharedDepositOrder: mocks.getSharedDepositOrder,
   cancelSharedDepositOrder: mocks.cancelSharedDepositOrder
 }))
-vi.mock('@/composables/useClipboard', () => ({
-  useClipboard: () => ({ copyToClipboard: mocks.copyToClipboard })
-}))
-vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ refreshUser: mocks.refreshUser })
-}))
-vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showSuccess: mocks.showSuccess, showError: mocks.showError })
-}))
+vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copyToClipboard }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ refreshUser: mocks.refreshUser }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: mocks.showSuccess, showError: mocks.showError }) }))
 vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn().mockResolvedValue(undefined) } }))
-vi.mock('vue-i18n', async (original) => ({
+vi.mock('vue-i18n', async original => ({
   ...(await original<typeof import('vue-i18n')>()),
   useI18n: () => ({ t: (key: string, params?: Record<string, unknown>) => key + (params ? JSON.stringify(params) : '') })
 }))
@@ -91,12 +85,10 @@ beforeEach(() => {
   mocks.listSharedDepositOrders.mockResolvedValue({ items: [], total: 0, server_time: new Date().toISOString() })
 })
 
-afterEach(() => {
-  vi.useRealTimers()
-})
+afterEach(() => vi.useRealTimers())
 
 describe('SharedDepositCheckout', () => {
-  it('creates an order, renders split exact amount + 4-point warnings + copy actions, and polls to paid', async () => {
+  it('prefers shared-chain ETA over HD instant-credit ETA (M2), creates order, and polls to paid', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
 
@@ -106,15 +98,18 @@ describe('SharedDepositCheckout', () => {
     const wrapper = mount(SharedDepositCheckout, {
       props: {
         sharedInfo,
+        // M2: HD instant-credit reports required_confirmations: 0, eta_seconds: 5 — must NOT override shared 35s ETA
         networkStatuses: [
-          { chain: 'bsc', status: 'available', eta_seconds: 35, expires_at: new Date(Date.now() + 60_000).toISOString() }
+          { chain: 'bsc', status: 'available', eta_seconds: 5, required_confirmations: 0, expires_at: new Date(Date.now() + 60_000).toISOString() }
         ]
       },
       global: { stubs: { teleport: true } }
     })
     await flushPromises()
 
-    // Base switches token automatically to USDC; switching back to BSC selects USDT/USDC
+    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).toMatch(/deposit\.eta\.seconds[^0-9]*35\b/)
+    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
+
     await wrapper.get('[data-testid="shared-chain-chip-base"]').trigger('click')
     expect(wrapper.find('[data-testid="shared-token-USDT"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="shared-token-USDC"]').exists()).toBe(true)
@@ -123,18 +118,12 @@ describe('SharedDepositCheckout', () => {
     await wrapper.get('[data-testid="shared-token-USDT"]').trigger('click')
     await wrapper.get('[data-testid="shared-preset-50"]').trigger('click')
     await flushPromises()
-
     expect(wrapper.get('[data-testid="shared-credit-preview"]').text()).toContain('335')
+
     await wrapper.get('[data-testid="shared-create-submit"]').trigger('click')
     await flushPromises()
+    expect(mocks.createSharedDepositOrder).toHaveBeenCalledWith({ chain: 'bsc', token: 'USDT', amount: '50' })
 
-    expect(mocks.createSharedDepositOrder).toHaveBeenCalledWith({
-      chain: 'bsc',
-      token: 'USDT',
-      amount: '50'
-    })
-
-    // Payment card shows split decimal tail, 4-point warnings, and copies exact amount & address
     expect(wrapper.get('[data-testid="shared-pay-exact-amount"]').text()).toContain('50')
     expect(wrapper.get('[data-testid="shared-pay-decimal-tail"]').text().trim()).toBe('02')
     expect(wrapper.get('[data-testid="shared-pay-warnings"]').findAll('li')).toHaveLength(4)
@@ -144,43 +133,24 @@ describe('SharedDepositCheckout', () => {
     await wrapper.get('[data-testid="shared-pay-copy-address"]').trigger('click')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith(pendingOrder.receive_address)
 
-    // 4s poll -> confirming (cancel button disabled, progress bar visible)
-    const confirmingOrder = makeOrder({
-      status: 'confirming',
-      tx_hash: '0x' + 'cd'.repeat(32),
-      confirmations: 2,
-      required_confirmations: 3
-    })
-    mocks.getSharedDepositOrder.mockResolvedValueOnce(confirmingOrder)
+    // 4s poll -> confirming -> 4s poll -> paid
+    mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'confirming', tx_hash: '0x' + 'cd'.repeat(32), confirmations: 2, required_confirmations: 3 }))
     await vi.advanceTimersByTimeAsync(4000)
     await flushPromises()
-
     expect(wrapper.get('[data-testid="shared-pay-confirm-progress"]').text()).toContain('67%')
     expect(wrapper.get('[data-testid="shared-pay-cancel-btn"]').attributes('disabled')).toBeDefined()
 
-    // Next 4s poll -> paid (success banner + refreshUser + toast)
-    const paidOrder = makeOrder({
-      status: 'paid',
-      tx_hash: '0x' + 'cd'.repeat(32),
-      confirmations: 3,
-      required_confirmations: 3,
-      paid_at: new Date().toISOString()
-    })
-    mocks.getSharedDepositOrder.mockResolvedValueOnce(paidOrder)
+    mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'paid', tx_hash: '0x' + 'cd'.repeat(32), confirmations: 3, required_confirmations: 3, paid_at: new Date().toISOString() }))
     await vi.advanceTimersByTimeAsync(4000)
     await flushPromises()
-
     expect(wrapper.find('[data-testid="shared-pay-success"]').exists()).toBe(true)
     expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true })
     expect(mocks.showSuccess).toHaveBeenCalled()
   })
 
-  it('auto-resumes an existing active order on mount and lets the user cancel a pending order', async () => {
+  it('auto-resumes via single list call on mount and cancels pending order', async () => {
     const active = makeOrder()
-    mocks.getActiveSharedDepositOrders.mockResolvedValueOnce({
-      orders: [active],
-      server_time: active.server_time
-    })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [active], total: 1, server_time: active.server_time })
     mocks.cancelSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'cancelled' }))
 
     const wrapper = mount(SharedDepositCheckout, {
@@ -189,18 +159,71 @@ describe('SharedDepositCheckout', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="shared-pay-card"]').exists()).toBe(true)
+    expect(mocks.listSharedDepositOrders).toHaveBeenCalledTimes(1)
+    expect(mocks.getActiveSharedDepositOrders).not.toHaveBeenCalled()
     expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(active.order_no)
 
     await wrapper.get('[data-testid="shared-pay-cancel-btn"]').trigger('click')
     await flushPromises()
-
-    const confirmBtn = wrapper.findAll('button').find(b => b.text().includes('deposit.shared.cancelConfirmAction'))
-    expect(confirmBtn).toBeDefined()
-    await confirmBtn!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text().includes('deposit.shared.cancelConfirmAction'))!.trigger('click')
     await flushPromises()
 
     expect(mocks.cancelSharedDepositOrder).toHaveBeenCalledWith(active.id)
     expect(wrapper.find('[data-testid="shared-pay-closed"]').exists()).toBe(true)
+  })
+
+  it('triggers grace recheck instead of local expiry when countdown hits 00:00 (M3)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+
+    const almostExpired = makeOrder({ expires_at: new Date(Date.now() + 2000).toISOString() })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [almostExpired], total: 1, server_time: almostExpired.server_time })
+    mocks.getSharedDepositOrder.mockResolvedValueOnce(almostExpired)
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } }
+    })
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+
+    // Must NOT mark expired locally; must show grace recheck + manual refresh and query backend
+    expect(wrapper.find('[data-testid="shared-pay-closed"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="shared-pay-grace-recheck"]').exists()).toBe(true)
+    expect(mocks.getSharedDepositOrder).toHaveBeenCalledWith(almostExpired.id, expect.any(AbortSignal))
+
+    // Clicking manual refresh picks up server-confirmed transfer
+    mocks.getSharedDepositOrder.mockResolvedValueOnce(makeOrder({ status: 'confirming', confirmations: 1, required_confirmations: 3 }))
+    await wrapper.get('[data-testid="shared-pay-manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="shared-pay-confirm-progress"]').exists()).toBe(true)
+  })
+
+  it('shows multi-active-order switcher and allows creating a 2nd order when max_active_orders_per_user > 1 (L3)', async () => {
+    const order1 = makeOrder({ id: 101, payable_amount: '50.02' })
+    const order2 = makeOrder({ id: 102, order_no: 'CSU20261205TEST0102', payable_amount: '100.03' })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [order1], total: 1, server_time: order1.server_time })
+    mocks.createSharedDepositOrder.mockResolvedValueOnce(order2)
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo: { ...sharedInfo, max_active_orders_per_user: 2 }, networkStatuses: [] },
+      global: { stubs: { teleport: true } }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="shared-active-switcher"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="shared-create-another-active"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="shared-preset-100"]').trigger('click')
+    await wrapper.get('[data-testid="shared-create-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(order2.order_no)
+    await wrapper.get('[data-testid="shared-active-tab-101"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(order1.order_no)
   })
 })

@@ -813,6 +813,9 @@ export default {
       validationAddressRequired: '已启用 {chain}，请填写有效的 0x 共享收款地址',
       validationTokensRequired: '已启用 {chain}，请至少勾选一种代币',
       validationNoEnabledChain: '开启共享地址模式前，请至少启用一条链并填写收款地址',
+      collapsedPrompt: '当前未开启且尚未配置收款链，展开后可配置各链 0x 收款地址与订单策略。',
+      expandDetails: '展开配置项',
+      collapseDetails: '收起配置项',
     },
     sharedOrders: {
       kpiPending: '待支付',

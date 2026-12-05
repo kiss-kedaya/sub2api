@@ -122,6 +122,7 @@ describe('DepositView shared-address mode integration', () => {
     expect(wrapper.get('[data-testid="deposit-shared-mode-badge"]').text()).toContain('deposit.sharedOrderMode')
     expect(wrapper.find('[data-testid="shared-deposit-checkout"]').exists()).toBe(true)
     expect(wrapper.find('.deposit-view__address-block').exists()).toBe(false)
+    expect(mocks.getDepositHistory).not.toHaveBeenCalled()
   })
 
   it('shows segmented mode switcher when both HD and Shared-Address modes are enabled and syncs ?mode= query', async () => {
@@ -141,6 +142,7 @@ describe('DepositView shared-address mode integration', () => {
     expect(wrapper.find('[data-testid="deposit-mode-switcher"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="deposit-mode-shared"]').attributes('aria-selected')).toBe('true')
     expect(wrapper.find('[data-testid="shared-deposit-checkout"]').exists()).toBe(true)
+    expect(mocks.getDepositHistory).not.toHaveBeenCalled()
 
     await wrapper.get('[data-testid="deposit-mode-hd"]').trigger('click')
     await flushPromises()
@@ -148,5 +150,6 @@ describe('DepositView shared-address mode integration', () => {
     expect(router.currentRoute.value.query.mode).toBe('hd')
     expect(wrapper.get('[data-testid="deposit-mode-hd"]').attributes('aria-selected')).toBe('true')
     expect(wrapper.find('.deposit-view__address-block').exists()).toBe(true)
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(1)
   })
 })

@@ -159,7 +159,7 @@
                 icon="i-lucide-toggle-right"
                 :title="t('admin.crypto.configSections.channelTitle')"
                 :description="t('admin.crypto.groupChannelDesc')"
-                :badges="channelSectionBadges"
+                :badges="sectionBadges.channel"
                 test-id="crypto-section-channel"
                 toggle-test-id="crypto-section-channel-toggle"
               >
@@ -207,7 +207,7 @@
                 icon="i-lucide-layers"
                 :title="t('admin.crypto.sharedAddress.title')"
                 :description="t('admin.crypto.sharedAddress.description')"
-                :badges="sharedSectionBadges"
+                :badges="sectionBadges.sharedAddress"
                 test-id="crypto-section-shared-address"
                 toggle-test-id="crypto-section-shared-address-toggle"
               >
@@ -227,7 +227,7 @@
                 icon="i-lucide-percent"
                 :title="t('admin.crypto.configSections.creditRateTitle')"
                 :description="t('admin.crypto.groupCreditRateDesc')"
-                :badges="creditRateSectionBadges"
+                :badges="sectionBadges.creditRate"
                 test-id="crypto-credit-rate-section"
                 toggle-test-id="crypto-section-credit-rate-toggle"
               >
@@ -478,7 +478,7 @@
                 icon="i-lucide-key-round"
                 :title="t('admin.crypto.walletLockTitle')"
                 :description="t('admin.crypto.walletLockDesc')"
-                :badges="walletSectionBadges"
+                :badges="sectionBadges.wallet"
                 test-id="crypto-section-wallet"
                 toggle-test-id="crypto-section-wallet-toggle"
               >
@@ -533,7 +533,7 @@
                 icon="i-lucide-radio-tower"
                 :title="t('admin.crypto.groupRpc')"
                 :description="t('admin.crypto.groupRpcDesc')"
-                :badges="rpcSectionBadges"
+                :badges="sectionBadges.rpc"
                 test-id="crypto-section-rpc"
                 toggle-test-id="crypto-section-rpc-toggle"
               >
@@ -604,7 +604,7 @@
                 icon="i-lucide-fuel"
                 :title="t('admin.crypto.configSections.gasTitle')"
                 :description="t('admin.crypto.configSections.gasDesc')"
-                :badges="gasSectionBadges"
+                :badges="sectionBadges.gas"
                 test-id="crypto-section-gas"
                 toggle-test-id="crypto-section-gas-toggle"
               >
@@ -629,7 +629,7 @@
                 icon="i-lucide-arrow-up-from-line"
                 :title="t('admin.crypto.groupSweep')"
                 :description="t('admin.crypto.groupSweepDesc')"
-                :badges="sweepSectionBadges"
+                :badges="sectionBadges.sweep"
                 test-id="crypto-section-sweep"
                 toggle-test-id="crypto-section-sweep-toggle"
               >
@@ -715,7 +715,7 @@
                 icon="i-lucide-gauge"
                 :title="t('admin.crypto.scanTuning.title')"
                 :description="t('admin.crypto.scanTuning.subtitle')"
-                :badges="scanHealthSectionBadges"
+                :badges="sectionBadges.scanHealth"
                 test-id="crypto-scan-tuning-section"
                 toggle-test-id="crypto-scan-tuning-toggle"
               >
@@ -1415,7 +1415,7 @@
   </AppLayout>
 </template>
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, getCurrentInstance, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import type { Router } from 'vue-router'
 import { revealActiveNavItem } from '@/utils/revealActiveNavItem'
 import { useI18n } from 'vue-i18n'
@@ -1439,7 +1439,7 @@ import CryptoGasWalletPanel from '@/components/crypto/CryptoGasWalletPanel.vue'
 import CryptoChainStatusPanel from '@/components/crypto/CryptoChainStatusPanel.vue'
 import CryptoConfigSection, { type ConfigSectionBadge } from '@/components/crypto/CryptoConfigSection.vue'
 import CryptoSharedAddressConfigCard from '@/components/crypto/CryptoSharedAddressConfigCard.vue'
-import CryptoSharedOrdersPanel from '@/components/crypto/CryptoSharedOrdersPanel.vue'
+const CryptoSharedOrdersPanel = defineAsyncComponent(() => import('@/components/crypto/CryptoSharedOrdersPanel.vue'))
 import CryptoScanProgress from '@/components/crypto/CryptoScanProgress.vue'
 import { cryptoScanKey, useCryptoScan } from '@/composables/useCryptoScan'
 import ProfileBarkCard from '@/components/user/profile/ProfileBarkCard.vue'
@@ -1519,7 +1519,10 @@ import {
   reverseBonusFromRate
 } from '@/utils/cryptoRate'
 import {
+  CRYPTO_STAT_CARD_UI,
+  CRYPTO_TABLE_UI,
   enabledSharedChains,
+  hasSharedReceiveAddressChange,
   normalizeSharedAddressConfig,
   validateSharedAddressConfig
 } from '@/utils/cryptoSharedConfig'
@@ -1652,7 +1655,7 @@ function setAddressFamily(value: string) {
 }
 const depositChainItems = computed(() => [
   { label: t('admin.crypto.allChains'), value: ALL },
-  ...(config.value?.chains ?? []).map(chain => ({ label: chain, value: chain }))
+  ...allRpcChains.value.map(chain => ({ label: chain, value: chain }))
 ])
 const depositStatusItems = computed(() => [
   { label: t('admin.crypto.allStatuses'), value: ALL },
@@ -1669,22 +1672,8 @@ function setDepositStatus(value: string) {
   applyDepositFilter()
 }
 
-// Template look shared by every table on the page (dashboard template customers.vue).
-const tableUi = {
-  base: 'border-separate border-spacing-0',
-  thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none',
-  tbody: '[&>tr]:last:[&>td]:border-b-0',
-  th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r',
-  td: 'border-b border-default',
-  separator: 'h-0'
-}
-// Stat cards as in the template's HomeStats.
-const statCardUi = {
-  container: 'gap-y-1.5',
-  wrapper: 'items-start',
-  leading: 'icon-orb-primary',
-  title: 'font-normal text-muted text-xs uppercase'
-}
+const tableUi = CRYPTO_TABLE_UI
+const statCardUi = CRYPTO_STAT_CARD_UI
 
 // Rarely used columns stay behind the "Columns" menu; the choice persists per table.
 function persistedVisibility(key: string, defaults: Record<string, boolean>) {
@@ -2233,114 +2222,50 @@ function openRpcSection() {
   void nextTick(() => scrollToDetail('#crypto-rpc-settings'))
 }
 
-const hasUnsavedConfigChanges = computed(() => {
-  if (!config.value || !loadedSnapshot.value) return false
-  return Object.keys(buildConfigPatch()).length > 0
-})
+const configPatch = computed<CryptoConfigPatch>(() => buildConfigPatch())
+const hasUnsavedConfigChanges = computed(() => Object.keys(configPatch.value).length > 0)
 
-const channelSectionBadges = computed<ConfigSectionBadge[]>(() => {
-  if (!config.value) return []
-  const badges: ConfigSectionBadge[] = [
-    {
-      label: config.value.enabled && !walletSecurityLocked.value
-        ? t('admin.crypto.configSections.badgeHdOn', { count: config.value.chains.length })
-        : t('admin.crypto.configSections.badgeHdOff'),
-      color: config.value.enabled && !walletSecurityLocked.value ? 'success' : 'neutral'
-    }
-  ]
-  if (config.value.shared_address?.enabled) {
-    badges.push({
-      label: t('admin.crypto.configSections.badgeSharedOn', { count: sharedEnabledChainsCount.value }),
-      color: 'primary'
-    })
-  }
-  return badges
-})
-
-const sharedSectionBadges = computed<ConfigSectionBadge[]>(() => {
-  const shared = config.value?.shared_address
-  if (!shared?.enabled) {
-    return [{ label: t('common.disabled'), color: 'neutral' }]
-  }
-  const count = enabledSharedChains(shared).length
-  return [
-    { label: t('common.enabled'), color: 'primary' },
-    { label: t('admin.crypto.sharedAddress.chainsEnabledCount', { count }), color: count > 0 ? 'success' : 'warning' }
-  ]
-})
-
-const creditRateSectionBadges = computed<ConfigSectionBadge[]>(() => {
-  if (!config.value) return []
-  const mode = config.value.credit_rate_mode ?? 'custom'
+const sectionBadges = computed<Record<ConfigSectionKey, ConfigSectionBadge[]>>(() => {
+  const cfg = config.value
+  const hdActive = Boolean(cfg?.enabled && !walletSecurityLocked.value)
+  const shared = cfg?.shared_address
+  const sharedCount = enabledSharedChains(shared).length
+  const mode = cfg?.credit_rate_mode ?? 'custom'
   const rate = mode === 'okx_c2c' ? okxEffectiveRate.value : customEffectiveRate.value
-  const badges: ConfigSectionBadge[] = [
-    {
-      label: mode === 'okx_c2c' ? t('admin.crypto.creditRateSourceOkxCached') : t('admin.crypto.creditRateSourceCustom'),
-      color: 'primary'
-    }
-  ]
-  if (rate !== null) {
-    badges.push({ label: `1 USDT = ${formatCreditRate(rate)}`, color: 'neutral' })
-  }
-  if (effectiveCreditBonusPercent.value > 0) {
-    badges.push({ label: `+${formatBonusPercent(effectiveCreditBonusPercent.value)}%`, color: 'success' })
-  }
-  return badges
-})
+  const rpcTotal = allRpcChains.value.length
+  const rpcDone = allRpcChains.value.filter(c => configuredRPCChains.value.includes(c)).length
+  const autoGas = cfg?.auto_gas_on_deposit ?? true
+  const lowHealth = Object.values(poolStatus.value?.free ?? {}).some(c => c <= (poolStatus.value?.low_watermark ?? 0)) ||
+    hotWallets.value.some(hw => !hw.error && !hw.enough)
 
-const walletSectionBadges = computed<ConfigSectionBadge[]>(() => [
-  {
-    label: t(walletStateLabel.value),
-    color: walletReady.value ? 'success' : walletCanDerive.value ? 'warning' : 'error'
+  return {
+    channel: cfg ? [
+      { label: hdActive ? t('admin.crypto.configSections.badgeHdOn', { count: cfg.chains.length }) : t('admin.crypto.configSections.badgeHdOff'), color: hdActive ? 'success' : 'neutral' },
+      ...(shared?.enabled ? [{ label: t('admin.crypto.configSections.badgeSharedOn', { count: sharedCount }), color: 'primary' as const }] : [])
+    ] : [],
+    sharedAddress: shared?.enabled
+      ? [
+          { label: t('common.enabled'), color: 'primary' },
+          { label: t('admin.crypto.sharedAddress.chainsEnabledCount', { count: sharedCount }), color: sharedCount > 0 ? 'success' : 'warning' }
+        ]
+      : [{ label: t('common.disabled'), color: 'neutral' }],
+    creditRate: cfg ? [
+      { label: mode === 'okx_c2c' ? t('admin.crypto.creditRateSourceOkxCached') : t('admin.crypto.creditRateSourceCustom'), color: 'primary' },
+      ...(rate !== null ? [{ label: `1 USDT = ${formatCreditRate(rate)}`, color: 'neutral' as const }] : []),
+      ...(effectiveCreditBonusPercent.value > 0 ? [{ label: `+${formatBonusPercent(effectiveCreditBonusPercent.value)}%`, color: 'success' as const }] : [])
+    ] : [],
+    wallet: [{ label: t(walletStateLabel.value), color: walletReady.value ? 'success' : walletCanDerive.value ? 'warning' : 'error' }],
+    rpc: [{ label: t('admin.crypto.configSections.badgeRpcCount', { configured: rpcDone, total: rpcTotal }), color: rpcTotal > 0 && rpcDone === rpcTotal ? 'success' : rpcDone > 0 ? 'warning' : 'neutral' }],
+    gas: [{ label: autoGas ? t('admin.crypto.configSections.badgeAutoGasOn') : t('admin.crypto.configSections.badgeAutoGasOff'), color: autoGas ? 'success' : 'neutral' }],
+    sweep: cfg ? [
+      { label: cfg.sweep_auto ? t('admin.crypto.configSections.badgeSweepAutoOn') : t('admin.crypto.configSections.badgeSweepAutoOff'), color: cfg.sweep_auto ? 'success' : 'neutral' },
+      ...(!cfg.hot_wallet_evm.trim() ? [{ label: t('admin.crypto.hotWalletNone'), color: 'warning' as const }] : [])
+    ] : [],
+    scanHealth: [
+      { label: `${cfg?.scan_interval_seconds ?? 5}s`, color: 'neutral' },
+      ...(lowHealth ? [{ label: t('admin.crypto.configSections.badgeHealthWarning'), color: 'warning' as const }] : [])
+    ]
   }
-])
-
-const rpcSectionBadges = computed<ConfigSectionBadge[]>(() => {
-  const total = allRpcChains.value.length
-  const configured = allRpcChains.value.filter(c => configuredRPCChains.value.includes(c)).length
-  return [
-    {
-      label: t('admin.crypto.configSections.badgeRpcCount', { configured, total }),
-      color: total > 0 && configured === total ? 'success' : configured > 0 ? 'warning' : 'neutral'
-    }
-  ]
-})
-
-const gasSectionBadges = computed<ConfigSectionBadge[]>(() => [
-  {
-    label: (config.value?.auto_gas_on_deposit ?? true)
-      ? t('admin.crypto.configSections.badgeAutoGasOn')
-      : t('admin.crypto.configSections.badgeAutoGasOff'),
-    color: (config.value?.auto_gas_on_deposit ?? true) ? 'success' : 'neutral'
-  }
-])
-
-const sweepSectionBadges = computed<ConfigSectionBadge[]>(() => {
-  if (!config.value) return []
-  const badges: ConfigSectionBadge[] = [
-    {
-      label: config.value.sweep_auto
-        ? t('admin.crypto.configSections.badgeSweepAutoOn')
-        : t('admin.crypto.configSections.badgeSweepAutoOff'),
-      color: config.value.sweep_auto ? 'success' : 'neutral'
-    }
-  ]
-  if (!config.value.hot_wallet_evm.trim()) {
-    badges.push({ label: t('admin.crypto.hotWalletNone'), color: 'warning' })
-  }
-  return badges
-})
-
-const scanHealthSectionBadges = computed<ConfigSectionBadge[]>(() => {
-  const badges: ConfigSectionBadge[] = []
-  const interval = config.value?.scan_interval_seconds ?? 5
-  badges.push({ label: `${interval}s`, color: 'neutral' })
-  const lowPool = Object.values(poolStatus.value?.free ?? {}).some(c => c <= (poolStatus.value?.low_watermark ?? 0))
-  const lowGas = hotWallets.value.some(hw => !hw.error && !hw.enough)
-  if (lowPool || lowGas) {
-    badges.push({ label: t('admin.crypto.configSections.badgeHealthWarning'), color: 'warning' })
-  }
-  return badges
 })
 
 // Rebuild rows when the channels list changes (e.g. after loading config).
@@ -2934,22 +2859,20 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
 }
 
 // riskyChanges lists the dangerous edits between the loaded snapshot and the
-// current form, as human-readable "label: before → after" lines.
+// current form, derived from the memoized configPatch to avoid redundant diffs.
 const riskyChanges = computed<string[]>(() => {
   const before = loadedSnapshot.value
-  const after = config.value
-  if (!before || !after) return []
+  const patch = configPatch.value as Record<string, unknown>
+  if (!before) return []
   const out: string[] = []
   for (const field of RISKY_FIELDS) {
-    if (field.key === 'okx_c2c_price_url' && !String(after[field.key] ?? '').trim()) continue
-    const a = normalizeFieldForDiff(before, field.key)
-    const b = normalizeFieldForDiff(after, field.key)
-    if (JSON.stringify(a) === JSON.stringify(b)) continue
+    if (!(field.key in patch)) continue
     if (field.key === 'rpc') {
       out.push(t('admin.crypto.rpcChanged'))
       continue
     }
-    out.push(`${t(field.label)}: ${formatChange(a, field.key)} → ${formatChange(b, field.key)}`)
+    const a = normalizeFieldForDiff(before, field.key)
+    out.push(`${t(field.label)}: ${formatChange(a, field.key)} → ${formatChange(patch[field.key], field.key)}`)
   }
   return out
 })
@@ -2988,7 +2911,7 @@ async function saveConfig() {
       return
     }
   }
-  const patch = JSON.parse(JSON.stringify(buildConfigPatch())) as CryptoConfigPatch
+  const patch = JSON.parse(JSON.stringify(configPatch.value)) as CryptoConfigPatch
   if (!Object.keys(patch).length) return
   if ('credit_multiplier' in patch) {
     const multiplierErr = validateCreditMultiplier(patch.credit_multiplier)
@@ -3003,14 +2926,6 @@ async function saveConfig() {
     if (bonusErr) {
       configSectionOpen.value.creditRate = true
       appStore.showError(bonusErr)
-      return
-    }
-  }
-  if ('shared_address' in patch) {
-    const sharedIssue = validateSharedAddressConfig(config.value.shared_address)
-    if (sharedIssue) {
-      configSectionOpen.value.sharedAddress = true
-      appStore.showError(sharedIssue.params ? t(sharedIssue.key, sharedIssue.params) : t(sharedIssue.key))
       return
     }
   }
@@ -3033,6 +2948,10 @@ async function saveConfig() {
   try {
     if (('hot_wallet_evm' in patch || 'hot_wallet_solana' in patch) && !await notifyOperationIntent('destination_change')) return
     if (activeTab.value !== operationTab) return
+    if ('shared_address' in patch && hasSharedReceiveAddressChange(loadedSnapshot.value?.shared_address, patch.shared_address)) {
+      if (!await notifyOperationIntent('shared_address_change')) return
+      if (activeTab.value !== operationTab) return
+    }
     // Send only the fields that actually changed. The backend patch applies
     // pointers onto the stored config, so posting the whole object used to
     // rewrite maps the UI never renders (locked rpc, confirmations) — a null

@@ -232,6 +232,10 @@ export default {
       noOrders: '还没有 USDT 订单记录',
       noOrdersHint: '在上方创建充值订单后，订单状态与交易哈希会显示在这里。',
       continuePay: '继续支付',
+      graceRecheckHint: '倒计时已结束，正在进行最后链上到账复核，如您已转账请稍候或点击刷新…',
+      manualRefreshCta: '我已转账，刷新状态',
+      backToActiveOrder: '返回当前待支付订单',
+      createAnotherActive: '再创建一笔订单',
     }
   }
 }
