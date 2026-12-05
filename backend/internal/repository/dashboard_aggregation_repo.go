@@ -900,11 +900,34 @@ func localHourKey(t time.Time, loc *time.Location) localHourBucketKey {
 	}
 }
 
+func localHourKeysInRange(r timeRange, loc *time.Location) []localHourBucketKey {
+	if !r.end.After(r.start) {
+		return nil
+	}
+	keys := make([]localHourBucketKey, 0, 2)
+	add := func(t time.Time) {
+		k := localHourKey(t, loc)
+		for _, existing := range keys {
+			if existing == k {
+				return
+			}
+		}
+		keys = append(keys, k)
+	}
+	// Sample start, 15-minute interior points (covering every sub-hour IANA DST
+	// rollback such as Australia/Lord_Howe and Pacific/Chatham), and end-1ns.
+	for cur := r.start; cur.Before(r.end); cur = cur.Add(15 * time.Minute) {
+		add(cur)
+	}
+	add(r.end.Add(-time.Nanosecond))
+	return keys
+}
+
 // splitDimensionRollupChunks 将跨多小时的聚合窗口切分为单小时有界块，
 // 降低每次 HashAggregate 的峰值内存与临时文件落盘压力；
 // 切分点严格对齐配置时区的本地整点边界（兼容半小时/45 分钟偏移时区），
-// 若窗口内因 1 小时或多小时 DST 回拨（如 America/New_York、Antarctica/Troll）
-// 出现相同本地小时键，则按区间合并将其归入同一块，避免后块覆盖前块。
+// 若窗口内因 1 小时、多小时或非整小时 DST 回拨（如 America/New_York、Antarctica/Troll、
+// Pacific/Chatham）出现相同本地小时键，则按区间内涉及的全部桶键做区间合并，避免后块覆盖前块。
 func splitDimensionRollupChunks(start, end time.Time) []timeRange {
 	if !end.After(start) {
 		return nil
@@ -924,20 +947,24 @@ func splitDimensionRollupChunks(start, end time.Time) []timeRange {
 		return raw
 	}
 
-	keys := make([]localHourBucketKey, len(raw))
+	keys := make([][]localHourBucketKey, len(raw))
 	lastIdx := make(map[localHourBucketKey]int, len(raw))
 	for i, r := range raw {
-		k := localHourKey(r.start, loc)
-		keys[i] = k
-		lastIdx[k] = i
+		ks := localHourKeysInRange(r, loc)
+		keys[i] = ks
+		for _, k := range ks {
+			lastIdx[k] = i
+		}
 	}
 
 	chunks := make([]timeRange, 0, len(raw))
 	for i := 0; i < len(raw); {
-		endIdx := lastIdx[keys[i]]
+		endIdx := i
 		for j := i; j <= endIdx; j++ {
-			if last := lastIdx[keys[j]]; last > endIdx {
-				endIdx = last
+			for _, k := range keys[j] {
+				if last := lastIdx[k]; last > endIdx {
+					endIdx = last
+				}
 			}
 		}
 		chunks = append(chunks, timeRange{start: raw[i].start, end: raw[endIdx].end})

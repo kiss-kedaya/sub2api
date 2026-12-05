@@ -621,6 +621,52 @@ func TestHTTPUpstreamLRU_IdleTTLReconciliationPreservesTrueOrder(t *testing.T) {
 	assertUpstreamLRUIntegrity(t, svc)
 }
 
+func TestHTTPUpstreamLRU_PausedReleaseActiveRootDoesNotInflateHeapStamp(t *testing.T) {
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+			MaxUpstreamClients:      2,
+			ClientIdleTTLSeconds:    60,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	entryA, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	entryB, err := svc.acquireClient("", 2, 1)
+	require.NoError(t, err)
+
+	fixedNow := time.Date(2026, 12, 5, 17, 10, 0, 0, time.UTC)
+	t100 := fixedNow.Add(-2 * time.Second).UnixNano()
+	t101 := fixedNow.Add(-1 * time.Second).UnixNano()
+	oldEnqA := fixedNow.Add(-120 * time.Second).UnixNano()
+
+	// Simulate A pausing between storing lastUsed=t100 and decrementing inFlight,
+	// while B is already idle with newer lastUsed=t101.
+	svc.mu.Lock()
+	svc.heapUpdateLocked(entryA, oldEnqA)
+	atomic.StoreInt64(&entryA.lastUsed, t100)
+	// entryA.inFlight is still 1
+	atomic.StoreInt64(&entryB.lastUsed, t101)
+	atomic.StoreInt64(&entryB.inFlight, 0)
+	svc.heapUpdateLocked(entryB, t101)
+
+	evicted := svc.evictIdleLocked(nil, fixedNow)
+	require.Empty(t, evicted)
+	require.LessOrEqual(t, entryA.lruEnqueued, t100, "active root stamp must never advance beyond lastUsed")
+
+	// A finishes releasing and becomes idle; capacity eviction must drop older A (t100), not newer B (t101).
+	atomic.StoreInt64(&entryA.inFlight, 0)
+	evicted, evictedOK := svc.evictOldestIdleLocked(nil)
+	svc.mu.Unlock()
+	closeIdleClients(evicted)
+
+	require.True(t, evictedOK)
+	require.False(t, hasEntry(svc, entryA), "older entry A (t100) must be evicted")
+	require.True(t, hasEntry(svc, entryB), "newer entry B (t101) must survive")
+	assertUpstreamLRUIntegrity(t, svc)
+}
+
 func TestHTTPUpstreamLRU_ExactFallbackWhenReconcileBudgetExhaustedOrActiveRootsSaturated(t *testing.T) {
 	t.Run("reconcile budget exhausted still evicts global oldest idle", func(t *testing.T) {
 		const size = maxOldestIdlePromotions + 1 // 9 entries

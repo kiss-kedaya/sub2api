@@ -202,6 +202,25 @@ func TestSplitDimensionRollupChunks_MultiHourDSTFallBackKeepsRepeatedBucketsToge
 	}, chunks)
 }
 
+func TestSplitDimensionRollupChunks_FractionalOffsetDSTRollbackIncludesInteriorBuckets(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Pacific/Chatham"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// Pacific/Chatham falls back 1 hour at 2026-04-04 13:45 UTC (03:45 +13:45 -> 02:45 +12:45):
+	// 12:15..13:15 UTC = 02:00..03:00 +13:45 (local hour 02)
+	// 13:15..15:15 UTC starts at 03:00 +13:45, rolls back at 13:45 UTC into 02:45 +12:45 (local hour 02!),
+	// then continues through 03:00..04:00 +12:45. Both intervals touch local hour 02 and must stay merged.
+	start := time.Date(2026, 4, 4, 12, 15, 0, 0, time.UTC)
+	end := time.Date(2026, 4, 4, 16, 15, 0, 0, time.UTC)
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 4, 4, 12, 15, 0, 0, time.UTC), end: time.Date(2026, 4, 4, 15, 15, 0, 0, time.UTC)},
+		{start: time.Date(2026, 4, 4, 15, 15, 0, 0, time.UTC), end: time.Date(2026, 4, 4, 16, 15, 0, 0, time.UTC)},
+	}, chunks)
+}
+
 func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *testing.T) {
 	origTZ := timezone.Name()
 	require.NoError(t, timezone.Init("Asia/Kolkata"))

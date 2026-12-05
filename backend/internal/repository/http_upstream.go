@@ -1150,7 +1150,20 @@ func (s *httpUpstreamService) evictIdleLocked(evicted []*http.Client, now time.T
 	}
 	s.syncUntrackedClientsLocked()
 	cutoff := now.Add(-ttl).UnixNano()
-	nowUnix := now.UnixNano()
+
+	var skipped []*upstreamClientEntry
+	defer func() {
+		for _, entry := range skipped {
+			// Restore using a stamp that never exceeds lastUsed so the min-heap
+			// lower-bound invariant (lruEnqueued <= lastUsed) holds even if a
+			// release pauses between storing lastUsed and decrementing inFlight.
+			stamp := entry.lruEnqueued
+			if lastUsed := atomic.LoadInt64(&entry.lastUsed); lastUsed > stamp {
+				stamp = lastUsed
+			}
+			s.heapPushLocked(entry, stamp)
+		}
+	}()
 
 	checks := 0
 	evictedCount := 0
@@ -1161,12 +1174,8 @@ func (s *httpUpstreamService) evictIdleLocked(evicted []*http.Client, now time.T
 			if entry.lruEnqueued > cutoff {
 				break
 			}
-			lastUsed := atomic.LoadInt64(&entry.lastUsed)
-			nextStamp := max(lastUsed, nowUnix)
-			if nextStamp <= entry.lruEnqueued {
-				nextStamp = entry.lruEnqueued + 1
-			}
-			s.heapUpdateLocked(entry, nextStamp)
+			s.heapRemoveLocked(entry)
+			skipped = append(skipped, entry)
 			checks++
 			continue
 		}
