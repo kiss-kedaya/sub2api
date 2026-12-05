@@ -551,26 +551,28 @@
                   role="tab"
                   data-testid="connect-tool-cc-switch"
                   :aria-selected="activeTool === 'cc-switch'"
-                  class="min-h-8 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
                   :class="activeTool === 'cc-switch'
                     ? 'bg-default text-highlighted shadow-2xs ring-1 ring-inset ring-default'
                     : 'text-muted hover:text-highlighted'"
                   @click="activeTool = 'cc-switch'"
                 >
-                  CC Switch
+                  <AgentBrandIcon icon-key="ccswitch" size="sm" inherit-color />
+                  <span>CC Switch</span>
                 </button>
                 <button
                   type="button"
                   role="tab"
                   data-testid="connect-tool-magpie"
                   :aria-selected="activeTool === 'magpie'"
-                  class="min-h-8 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
+                  class="inline-flex min-h-8 items-center gap-1.5 rounded-lg px-3.5 text-[13px] font-medium transition-colors"
                   :class="activeTool === 'magpie'
                     ? 'bg-default text-highlighted shadow-2xs ring-1 ring-inset ring-default'
                     : 'text-muted hover:text-highlighted'"
                   @click="activeTool = 'magpie'"
                 >
-                  magpie
+                  <AgentBrandIcon icon-key="magpie" size="sm" inherit-color />
+                  <span>magpie</span>
                 </button>
               </div>
 

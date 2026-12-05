@@ -10,6 +10,22 @@
     :title="t('common.search')"
     :placeholder="uiT('dashboardSearchButton.label')"
   >
+    <template #item-leading="{ item, ui }">
+      <AgentBrandIcon
+        v-if="item.brandIcon"
+        :icon-key="String(item.brandIcon)"
+        size="inherit"
+        inherit-color
+        data-slot="itemLeadingIcon"
+        :class="ui.itemLeadingIcon({ active: item.active })"
+      />
+      <UIcon
+        v-else-if="item.icon"
+        :name="item.icon"
+        data-slot="itemLeadingIcon"
+        :class="ui.itemLeadingIcon({ active: item.active })"
+      />
+    </template>
     <template #empty>
       <p class="py-6 text-center text-sm text-muted">{{ uiT('commandPalette.noMatch', { searchTerm: query }) }}</p>
     </template>
@@ -31,6 +47,7 @@ import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplication
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { getOperationsPages, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
 import { THEME_MODE_OPTIONS, useSiteColorMode, type ThemeMode } from '@/composables/useSiteTheme'
+import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 
 const { t } = useI18n()
 const { t: uiT } = useLocale()
@@ -49,7 +66,8 @@ const query = ref('')
 interface Destination {
   path: string
   label: string
-  icon: string
+  icon?: string
+  brandIcon?: string
   group: 'admin' | 'personal' | 'settings'
   /** Extra search terms (brand names, aliases) that are not part of the label. */
   keywords?: string[]
@@ -71,13 +89,13 @@ const destinations = computed((): Destination[] => {
     { path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard', group: 'personal' },
     { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round', group: 'personal' },
     ...(app.cachedPublicSettings?.hide_ccs_import_button !== true
-      ? [{ path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), icon: 'i-lucide-sliders-horizontal', group: 'personal' as const, keywords: ['cc switch', 'ccswitch', 'ccs', '接入', '一键导入'] }]
+      ? [{ path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), brandIcon: 'ccswitch', group: 'personal' as const, keywords: ['cc switch', 'ccswitch', 'ccs', '接入', '一键导入'] }]
       : []),
-    { path: '/connect/magpie', label: t('nav.connectMagpie'), icon: 'i-lucide-feather', group: 'personal', keywords: ['magpie', 'usemagpie', '接入', '一键导入'] },
-    { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), icon: 'i-lucide-terminal', group: 'personal', keywords: ['claude', 'claude code', 'claude desktop', 'anthropic', '接入'] },
-    { path: '/connect/codex', label: t('nav.connectCodex'), icon: 'i-lucide-code-2', group: 'personal', keywords: ['codex', 'openai', 'responses', '接入'] },
-    { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), icon: 'i-lucide-cpu', group: 'personal', keywords: ['deepseek', 'dsh', 'harness', '接入'] },
-    { path: '/connect/pi', label: t('nav.connectPi'), icon: 'i-lucide-square-terminal', group: 'personal', keywords: ['pi', 'coding agent', '接入'] },
+    { path: '/connect/magpie', label: t('nav.connectMagpie'), brandIcon: 'magpie', group: 'personal', keywords: ['magpie', 'usemagpie', '接入', '一键导入'] },
+    { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), brandIcon: 'claude-code', group: 'personal', keywords: ['claude', 'claude code', 'claude desktop', 'anthropic', '接入'] },
+    { path: '/connect/codex', label: t('nav.connectCodex'), brandIcon: 'codex', group: 'personal', keywords: ['codex', 'openai', 'responses', '接入'] },
+    { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), brandIcon: 'deepseek-harness', group: 'personal', keywords: ['deepseek', 'dsh', 'harness', '接入'] },
+    { path: '/connect/pi', label: t('nav.connectPi'), brandIcon: 'pi', group: 'personal', keywords: ['pi', 'coding agent', '接入'] },
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal', keywords: ['canvas', '无限画布', '画布'] },
     ...(!auth.isSimpleMode && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),
     ...(!auth.isSimpleMode ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', group: 'personal' as const }] : []),
@@ -217,7 +235,8 @@ const MODE_ICONS: Record<ThemeMode, string> = {
 const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
   const toItem = (item: Destination): CommandPaletteItem => ({
     label: item.label,
-    icon: item.icon,
+    icon: item.brandIcon ? undefined : item.icon,
+    brandIcon: item.brandIcon,
     class: 'console-search-result',
     onSelect: () => navigate(item.path)
   })

@@ -164,7 +164,7 @@
             tooltip
             :popover="{ mode: 'click' }"
           >
-            <!-- Leading icon: the lucide icon, or an admin-uploaded SVG (sanitized). -->
+            <!-- Leading icon: custom admin SVG, real monochrome brand SVG, or lucide icon. -->
             <template #item-leading="{ item, active, ui }">
               <span
                 v-if="item.iconSvg"
@@ -173,6 +173,14 @@
                 :class="ui.linkLeadingIcon({ active })"
                 v-html="sanitizeSvg(String(item.iconSvg))"
               ></span>
+              <AgentBrandIcon
+                v-else-if="item.brandIcon"
+                :icon-key="String(item.brandIcon)"
+                size="inherit"
+                inherit-color
+                data-slot="linkLeadingIcon"
+                :class="ui.linkLeadingIcon({ active, disabled: !!item.disabled })"
+              />
               <UIcon
                 v-else-if="item.icon"
                 :name="item.icon"
@@ -238,6 +246,7 @@ import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, u
 import { useTicketNotificationStore, type TicketScope } from '@/stores/ticketNotifications'
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
+import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { isExternalDocsUrl, INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
@@ -266,6 +275,8 @@ interface NavItem {
   label: string
   /** Iconify name (lucide set, bundled at build time). */
   icon?: string
+  /** Real monochrome brand icon key rendered via AgentBrandIcon. */
+  brandIcon?: string
   /** Admin-uploaded custom menu icon, sanitized before rendering. */
   iconSvg?: string
   hideInSimpleMode?: boolean
@@ -608,8 +619,8 @@ function buildSelfNavItems(withDashboard: boolean, includeFirstSection = withDas
       id: '#section-connect',
       label: t('nav.sectionConnect'),
       items: [
-        { path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), icon: 'i-lucide-sliders-horizontal', featureFlag: flagCcsImportVisible },
-        { path: '/connect/magpie', label: t('nav.connectMagpie'), icon: 'i-lucide-feather' },
+        { path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), brandIcon: 'ccswitch', featureFlag: flagCcsImportVisible },
+        { path: '/connect/magpie', label: t('nav.connectMagpie'), brandIcon: 'magpie' },
       ],
     },
     ...(withDashboard
@@ -618,10 +629,10 @@ function buildSelfNavItems(withDashboard: boolean, includeFirstSection = withDas
             id: '#section-quickstart',
             label: t('nav.sectionQuickStart'),
             items: [
-              { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), icon: 'i-lucide-terminal' },
-              { path: '/connect/codex', label: t('nav.connectCodex'), icon: 'i-lucide-code-2' },
-              { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), icon: 'i-lucide-cpu' },
-              { path: '/connect/pi', label: t('nav.connectPi'), icon: 'i-lucide-square-terminal' },
+              { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), brandIcon: 'claude-code' },
+              { path: '/connect/codex', label: t('nav.connectCodex'), brandIcon: 'codex' },
+              { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), brandIcon: 'deepseek-harness' },
+              { path: '/connect/pi', label: t('nav.connectPi'), brandIcon: 'pi' },
             ],
           },
         ]
@@ -785,18 +796,18 @@ function buildFocusedUserNavItems(): NavItem[] {
       id: '#main-connect',
       label: t('nav.sectionConnect'),
       items: [
-        { path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), icon: 'i-lucide-sliders-horizontal', featureFlag: flagCcsImportVisible },
-        { path: '/connect/magpie', label: t('nav.connectMagpie'), icon: 'i-lucide-feather' },
+        { path: '/connect/cc-switch', label: t('nav.connectCcSwitch'), brandIcon: 'ccswitch', featureFlag: flagCcsImportVisible },
+        { path: '/connect/magpie', label: t('nav.connectMagpie'), brandIcon: 'magpie' },
       ],
     },
     {
       id: '#main-quickstart',
       label: t('nav.sectionQuickStart'),
       items: [
-        { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), icon: 'i-lucide-terminal' },
-        { path: '/connect/codex', label: t('nav.connectCodex'), icon: 'i-lucide-code-2' },
-        { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), icon: 'i-lucide-cpu' },
-        { path: '/connect/pi', label: t('nav.connectPi'), icon: 'i-lucide-square-terminal' },
+        { path: '/connect/claude-code', label: t('nav.connectClaudeCode'), brandIcon: 'claude-code' },
+        { path: '/connect/codex', label: t('nav.connectCodex'), brandIcon: 'codex' },
+        { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), brandIcon: 'deepseek-harness' },
+        { path: '/connect/pi', label: t('nav.connectPi'), brandIcon: 'pi' },
       ],
     },
   ]
@@ -1256,7 +1267,8 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
     }
     return {
       label: item.label,
-      icon: item.iconSvg ? undefined : item.icon,
+      icon: item.iconSvg || item.brandIcon ? undefined : item.icon,
+      brandIcon: item.brandIcon,
       iconSvg: item.iconSvg,
       to: item.path,
       value: item.path,

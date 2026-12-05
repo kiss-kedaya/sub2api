@@ -331,7 +331,7 @@ function mountSidebar(initialPath = '/') {
   }
   const NavigationMenuStub = {
     props: ['items'],
-    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.value || item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-badge="item.badge?.label ?? ''" :data-target="item.target || ''" :data-rel="item.rel || ''" :data-type="item.type || ''" :data-active="String(Boolean(item.active))" :data-subpanel="item['data-subpanel'] || undefined" :data-children-count="item.children?.length || 0" @click="item.onSelect?.()">{{ item.label }}</li></ul>`,
+    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.value || item.label" class="nav-entry" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-brand-icon-prop="item.brandIcon || ''" :data-badge="item.badge?.label ?? ''" :data-target="item.target || ''" :data-rel="item.rel || ''" :data-type="item.type || ''" :data-active="String(Boolean(item.active))" :data-subpanel="item['data-subpanel'] || undefined" :data-children-count="item.children?.length || 0" @click="item.onSelect?.()"><slot name="item-leading" :item="item" :active="Boolean(item.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ item.label }}</li></ul>`,
   }
   return {
     router,
@@ -951,5 +951,36 @@ describe('AppSidebar two-level focused admin navigation', () => {
     expect(Number(railMenu.get('[data-label="nav.adminModuleSecurity"]').attributes('data-children-count'))).toBeGreaterThan(0)
     expect(Number(railMenu.get('[data-label="nav.myAccount"]').attributes('data-children-count'))).toBeGreaterThan(0)
     collapsedWrapper.unmount()
+  })
+
+  it('renders real monochrome brand SVGs for all 6 connect and quick-start sidebar entries in expanded and collapsed user modes', async () => {
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSimpleMode = false
+    sidebarAuthState.user = { id: 900001, role: 'user', email: 'u@example.test', username: 'u' }
+    sidebarAppState.sidebarCollapsed = false
+    const expected: Array<[string, string]> = [
+      ['/connect/cc-switch', 'ccswitch'],
+      ['/connect/magpie', 'magpie'],
+      ['/connect/claude-code', 'anthropic'],
+      ['/connect/codex', 'openai'],
+      ['/connect/deepseek-harness', 'deepseek-harness'],
+      ['/connect/pi', 'pi'],
+    ]
+
+    for (const collapsed of [false, true]) {
+      sidebarAppState.sidebarCollapsed = collapsed
+      const { wrapper } = mountSidebar('/dashboard')
+      await flushPromises()
+      const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+      for (const [path, canonical] of expected) {
+        const entry = mainMenu.get(`[data-to="${path}"]`)
+        expect(entry.attributes('data-icon')).toBeUndefined()
+        const svg = entry.get(`svg[data-brand-icon="${canonical}"]`)
+        expect(svg.attributes('data-slot')).toBe('linkLeadingIcon')
+        expect(svg.html()).not.toMatch(/#[0-9a-fA-F]{3,8}/)
+      }
+      wrapper.unmount()
+    }
   })
 })
