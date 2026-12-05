@@ -1613,12 +1613,13 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				}
 				// 上游完成，发送结束事件
 				finalEvents, agUsage := processor.Finish()
-				clientDisconnected := cw.Disconnected() || geminiClientGone(c)
+				disconnectedBeforeFinal := cw.Disconnected() || geminiClientGone(c)
+				finalWriteOK := true
 				if len(finalEvents) > 0 {
-					if !clientDisconnected {
-						cw.Write(finalEvents)
+					if !disconnectedBeforeFinal {
+						finalWriteOK = cw.Write(finalEvents)
 					}
-				} else if !processor.MessageStartSent() && !clientDisconnected {
+				} else if !processor.MessageStartSent() && !disconnectedBeforeFinal {
 					// 整个流未收到任何可解析的上游数据（全部 SSE 行均无法被 JSON 解析），
 					// 触发 failover 在同账号重试，避免向客户端发出缺少 message_start 的残缺流
 					logger.LegacyPrintf("service.antigravity_gateway", "[antigravity-Claude-Stream] empty stream response (no valid events parsed), triggering failover")
@@ -1632,7 +1633,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				return &antigravityStreamResult{
 					usage:            u,
 					firstTokenMs:     firstTokenMs,
-					clientDisconnect: cw.Disconnected() || geminiClientGone(c),
+					clientDisconnect: disconnectedBeforeFinal || !finalWriteOK,
 					outputTokens:     meter.tokens(),
 					hasFinalOutput:   sawFinishReason && u.OutputTokens > 0,
 				}, nil

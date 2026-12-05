@@ -3374,13 +3374,21 @@ func (f *geminiNativeSSEFramer) SuppressKeepalive() bool {
 }
 
 // ObserveTerminal marks the stream as having emitted a terminal finishReason or
-// promptFeedback.blockReason chunk so no trailing synthetic data: {} is emitted.
+// top-level promptFeedback.blockReason chunk so no trailing synthetic data: {}
+// is emitted (preserving legacy @google/generative-ai last-chunk semantics).
 func (f *geminiNativeSSEFramer) ObserveTerminal(raw []byte, hasFinishReason bool) {
 	if f.suppressKeepalive {
 		return
 	}
-	if hasFinishReason || (bytes.Contains(raw, geminiPromptFeedbackNeedle) && bytes.Contains(raw, geminiBlockReasonNeedle)) {
+	if hasFinishReason {
 		f.suppressKeepalive = true
+		return
+	}
+	if bytes.Contains(raw, geminiPromptFeedbackNeedle) && bytes.Contains(raw, geminiBlockReasonNeedle) {
+		reason := strings.ToUpper(strings.TrimSpace(gjson.GetBytes(raw, "promptFeedback.blockReason").String()))
+		if reason != "" && reason != "BLOCKED_REASON_UNSPECIFIED" {
+			f.suppressKeepalive = true
+		}
 	}
 }
 
@@ -3400,9 +3408,21 @@ func (f *geminiNativeSSEFramer) frameRawLine(line string) []byte {
 		f.scratch = append(f.scratch, f.pendingErrorHeader...)
 		f.pendingErrorHeader = ""
 	}
-	f.scratch = append(f.scratch, line...)
 	if f.appendNewline {
+		f.scratch = append(f.scratch, strings.TrimRight(line, "\r\n")...)
 		f.scratch = append(f.scratch, '\n')
+		return f.scratch
+	}
+	// Normalize CRLF ("\r\n") framing terminators to LF ("\n") while preserving
+	// payload bytes verbatim so downstream SSE delimiters stay consistent with
+	// geminiNativeSSEKeepaliveBytes ("\n\n") — preventing go-genai's scan()
+	// ("\n\n" checked before "\r\n\r\n") from concatenating a CRLF data event
+	// with a subsequent LF keepalive frame.
+	if strings.HasSuffix(line, "\r\n") {
+		f.scratch = append(f.scratch, line[:len(line)-2]...)
+		f.scratch = append(f.scratch, '\n')
+	} else {
+		f.scratch = append(f.scratch, line...)
 	}
 	return f.scratch
 }
@@ -3415,7 +3435,9 @@ func (f *geminiNativeSSEFramer) Classify(line string) (kind geminiNativeSSELineK
 		f.eventType = eventType
 		if eventType == "error" {
 			if f.appendNewline {
-				f.pendingErrorHeader = line + "\n"
+				f.pendingErrorHeader = trimmed + "\n"
+			} else if strings.HasSuffix(line, "\r\n") {
+				f.pendingErrorHeader = line[:len(line)-2] + "\n"
 			} else {
 				f.pendingErrorHeader = line
 			}

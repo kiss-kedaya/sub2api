@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -398,10 +399,16 @@ func TestGeminiNativeStreaming_StripsCommentsAndPreservesFramingAcrossAllSDKs(t 
 		assertAllFourGoogleSDKsParseCleanly(t, wire, "Hello world", "STOP", 12, 5)
 	})
 
-	t.Run("ai_studio_crlf_comments_stripped_cleanly", func(t *testing.T) {
-		upstream := ": ping\r\n\r\n" +
-			"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"crlf\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":1}}\r\n\r\n" +
-			":\r\n\r\n"
+	t.Run("ai_studio_crlf_interleaved_with_comment_heartbeat_normalizes_for_go_genai_single_buffer", func(t *testing.T) {
+		// Regression for go-genai scan() checking "\n\n" before "\r\n\r\n":
+		// nonterminal CRLF data -> CRLF comment heartbeat -> terminal CRLF data
+		// must emit consistent LF framing so go-genai never merges event 1 with
+		// the translated data: {} keepalive when read in one buffer.
+		upstream := ": pre-ping\r\n\r\n" +
+			"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"cr\"}],\"role\":\"model\"}}]}\r\n\r\n" +
+			": mid-ping\r\n\r\n" +
+			"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"lf\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2}}\r\n\r\n" +
+			": trailing-ping\r\n\r\n"
 
 		svc := &GeminiMessagesCompatService{}
 		rec := httptest.NewRecorder()
@@ -415,7 +422,11 @@ func TestGeminiNativeStreaming_StripsCommentsAndPreservesFramingAcrossAllSDKs(t 
 		res, err := svc.handleNativeStreamingResponse(c, resp, time.Now(), false, nil, "", nil)
 		require.NoError(t, err)
 		require.NotNil(t, res)
-		assertAllFourGoogleSDKsParseCleanly(t, rec.Body.String(), "crlf", "STOP", 4, 1)
+		wire := rec.Body.String()
+		require.NotContains(t, wire, "\r\n", "CRLF framing must be normalized to LF for go-genai single-buffer scan()")
+		require.True(t, strings.HasPrefix(wire, geminiNativeSSEKeepaliveFrame))
+		require.Equal(t, 2, strings.Count(wire, geminiNativeSSEKeepaliveFrame), "expected pre-ping and mid-ping heartbeats, but no trailing heartbeat after STOP")
+		assertAllFourGoogleSDKsParseCleanly(t, wire, "crlf", "STOP", 4, 2)
 	})
 
 	t.Run("oauth_unwrapped_stream_has_no_triple_newline_or_comments", func(t *testing.T) {
@@ -605,6 +616,23 @@ func TestGeminiNativeStreaming_StripsCommentsAndPreservesFramingAcrossAllSDKs(t 
 		agWire := agRec.Body.String()
 		require.True(t, strings.HasPrefix(agWire, geminiNativeSSEKeepaliveFrame), "antigravity keepaliveInterval=0 must translate standalone comment: %q", agWire)
 		require.False(t, strings.HasSuffix(agWire, geminiNativeSSEKeepaliveFrame), "antigravity must not emit data: {} after promptFeedback.blockReason: %q", agWire)
+
+		// Nested functionCall args mentioning promptFeedback/blockReason must NOT suppress keepalives.
+		nestedUpstream := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"inspect\",\"args\":{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}}}],\"role\":\"model\"}}]}\n\n" +
+			": mid-stream ping must survive nested strings\n\n" +
+			"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}],\"role\":\"model\"},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":1}}\n\n"
+		nestedRec := httptest.NewRecorder()
+		nestedC, _ := gin.CreateTestContext(nestedRec)
+		nestedC.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", nil)
+		nestedResp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(nestedUpstream)),
+		}
+		_, err = svc.handleNativeStreamingResponse(nestedC, nestedResp, time.Now(), false, nil, "", nil)
+		require.NoError(t, err)
+		require.Contains(t, nestedRec.Body.String(), geminiNativeSSEKeepaliveFrame, "nested promptFeedback/blockReason in functionCall args must not suppress subsequent heartbeats")
+		assertAllFourGoogleSDKsParseCleanly(t, nestedRec.Body.String(), "done", "STOP", 5, 1)
 	})
 
 	t.Run("empty_json_keepalive_does_not_latch_first_token_ms", func(t *testing.T) {
@@ -766,15 +794,17 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			},
 		})
 		c, rec := newFlushObservingGinContext()
-		ctx, cancel := context.WithCancel(context.Background())
+		baseCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		c.Request = c.Request.WithContext(ctx)
+		// Chunk 1 sends 1 line (no extra blank line): Err() call #1 is before chunk 1,
+		// call #2 is the loop-top guard right before parking in select.
+		syncCtx := newCountingCancelContext(baseCtx, 2)
+		c.Request = c.Request.WithContext(syncCtx)
 
 		pr, pw := io.Pipe()
 		defer func() { _ = pw.Close() }()
 		go func() {
-			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello observed output tokens before silent timeout\"}]}}]}}\n\n")
-			// Keep pipe open so handleGeminiStreamingResponse parks in select until intervalCh fires.
+			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello observed output tokens before silent timeout\"}]}}]}}\n")
 		}()
 
 		type outMsg struct {
@@ -794,8 +824,11 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for first chunk flush")
 		}
-		// Give the stream loop a brief beat to re-enter select before canceling ctx.
-		time.Sleep(30 * time.Millisecond)
+		select {
+		case <-syncCtx.reached:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for loop-top guard before select")
+		}
 		cancel()
 
 		select {
@@ -805,6 +838,7 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			require.True(t, out.res.clientDisconnect)
 			require.Greater(t, out.res.outputTokens, 0)
 			require.NotContains(t, rec.bodyString(), "stream_timeout")
+			require.GreaterOrEqual(t, syncCtx.errCalls.Load(), int32(3), "must exercise intervalCh branch after passing loop-top guard")
 		case <-time.After(3 * time.Second):
 			t.Fatal("timed out waiting for interval timeout disconnect return")
 		}
@@ -815,9 +849,10 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
 		})
 		c, rec := newFlushObservingGinContext()
-		ctx, cancel := context.WithCancel(context.Background())
+		baseCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		c.Request = c.Request.WithContext(ctx)
+		syncCtx := newCountingCancelContext(baseCtx, 2)
+		c.Request = c.Request.WithContext(syncCtx)
 
 		pr, pw := io.Pipe()
 		type outMsg struct {
@@ -831,7 +866,7 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			done <- outMsg{res: res, err: err}
 		}()
 
-		_, err := io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"observed output before eof after cancel\"}]}}]}}\n\n")
+		_, err := io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"observed output before eof after cancel\"}]}}]}}\n")
 		require.NoError(t, err)
 		select {
 		case chunk := <-rec.chunks:
@@ -839,7 +874,11 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for first chunk flush")
 		}
-		time.Sleep(30 * time.Millisecond)
+		select {
+		case <-syncCtx.reached:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for loop-top guard before select")
+		}
 		cancel()
 		_ = pw.Close()
 
@@ -849,6 +888,7 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			require.NotNil(t, out.res)
 			require.True(t, out.res.clientDisconnect)
 			require.Greater(t, out.res.outputTokens, 0)
+			require.GreaterOrEqual(t, syncCtx.errCalls.Load(), int32(3), "must exercise EOF branch after passing loop-top guard")
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for EOF disconnect return")
 		}
@@ -873,7 +913,7 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 		require.Greater(t, res.outputTokens, 0)
 	})
 
-	t.Run("claude_eof_empty_stream_after_ctx_cancel_skips_failover", func(t *testing.T) {
+	t.Run("claude_completed_stream_not_marked_disconnected_if_ctx_cancels_after_final_write", func(t *testing.T) {
 		svc := newAntigravityTestService(&config.Config{
 			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
 		})
@@ -882,6 +922,29 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+		// Cancel ctx right after finalEvents (2nd Write, containing message_stop) succeeds,
+		// simulating a healthy client closing its socket immediately after receiving message_stop.
+		c.Writer = &cancelOnWriteWriter{ResponseWriter: c.Writer, cancelAfterWrites: 2, cancel: cancel}
+
+		upstream := "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"complete response\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":4}}}\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(upstream))}
+		res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect, "stream whose finalEvents wrote cleanly must not be classified as disconnected")
+		require.Equal(t, 4, res.usage.OutputTokens)
+	})
+
+	t.Run("claude_eof_empty_stream_after_ctx_cancel_skips_failover", func(t *testing.T) {
+		svc := newAntigravityTestService(&config.Config{
+			Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+		})
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		baseCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		syncCtx := newCountingCancelContext(baseCtx, 2)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(syncCtx)
 
 		pr, pw := io.Pipe()
 		type outMsg struct {
@@ -895,9 +958,13 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			done <- outMsg{res: res, err: err}
 		}()
 
-		_, err := io.WriteString(pw, ": ping\n\n")
+		_, err := io.WriteString(pw, ": ping\n")
 		require.NoError(t, err)
-		time.Sleep(30 * time.Millisecond)
+		select {
+		case <-syncCtx.reached:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for loop-top guard before select")
+		}
 		cancel()
 		_ = pw.Close()
 
@@ -906,6 +973,7 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			require.NoError(t, out.err, "canceled client must not trigger UpstreamFailoverError on empty EOF")
 			require.NotNil(t, out.res)
 			require.True(t, out.res.clientDisconnect)
+			require.GreaterOrEqual(t, syncCtx.errCalls.Load(), int32(3), "must exercise empty EOF branch after passing loop-top guard")
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for claude empty EOF return")
 		}
@@ -919,14 +987,15 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			},
 		})
 		c, rec := newFlushObservingGinContext()
-		ctx, cancel := context.WithCancel(context.Background())
+		baseCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
+		syncCtx := newCountingCancelContext(baseCtx, 2)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(syncCtx)
 
 		pr, pw := io.Pipe()
 		defer func() { _ = pw.Close() }()
 		go func() {
-			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"claude observed output before interval timeout\"}]}}]}}\n\n")
+			_, _ = io.WriteString(pw, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"claude observed output before interval timeout\"}]}}]}}\n")
 		}()
 
 		type outMsg struct {
@@ -946,7 +1015,11 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 		case <-time.After(2 * time.Second):
 			t.Fatal("timed out waiting for first claude chunk flush")
 		}
-		time.Sleep(30 * time.Millisecond)
+		select {
+		case <-syncCtx.reached:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for loop-top guard before select")
+		}
 		cancel()
 
 		select {
@@ -956,10 +1029,53 @@ func TestAntigravityGeminiStreaming_StripsCommentsAndEmitsSDKSafeKeepalive(t *te
 			require.True(t, out.res.clientDisconnect)
 			require.Greater(t, out.res.outputTokens, 0)
 			require.NotContains(t, rec.bodyString(), "stream_timeout")
+			require.GreaterOrEqual(t, syncCtx.errCalls.Load(), int32(3), "must exercise intervalCh branch after passing loop-top guard")
 		case <-time.After(3 * time.Second):
 			t.Fatal("timed out waiting for claude interval timeout disconnect return")
 		}
 	})
+}
+
+// countingCancelContext lets tests synchronize deterministically past the
+// loop-top geminiClientGone(c) check before canceling ctx, ensuring select
+// handles the subsequent EOF or intervalCh wakeup.
+type countingCancelContext struct {
+	context.Context
+	target   int32
+	errCalls atomic.Int32
+	reached  chan struct{}
+}
+
+func newCountingCancelContext(parent context.Context, target int32) *countingCancelContext {
+	return &countingCancelContext{
+		Context: parent,
+		target:  target,
+		reached: make(chan struct{}),
+	}
+}
+
+func (c *countingCancelContext) Err() error {
+	err := c.Context.Err()
+	if c.errCalls.Add(1) == c.target {
+		close(c.reached)
+	}
+	return err
+}
+
+type cancelOnWriteWriter struct {
+	gin.ResponseWriter
+	cancelAfterWrites int
+	writes            int
+	cancel            context.CancelFunc
+}
+
+func (w *cancelOnWriteWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.writes++
+	if w.writes == w.cancelAfterWrites && w.cancel != nil {
+		w.cancel()
+	}
+	return n, err
 }
 
 func TestGeminiNativeSSEFramer_ZeroAllocHotPath(t *testing.T) {
