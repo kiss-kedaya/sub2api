@@ -177,6 +177,30 @@ func TestCreateMediaBillingJob_InsufficientBalanceRollsBackEntry(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestCreateMediaBillingJob_BalanceDisabledRejected(t *testing.T) {
+	repo, mock := newMediaBillingSQLMock(t)
+	job := service.MediaBillingJob{
+		ID: "video-balance-disabled", Kind: service.MediaBillingKindGrokVideo,
+		UserID: 42, APIKeyID: 7, AccountID: 9, GroupID: 11,
+		Status: service.MediaBillingCreating, ReservedAmount: 5,
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)INSERT INTO media_billing_jobs.*RETURNING`).
+		WillReturnRows(mediaBillingTestRow(job))
+	mock.ExpectQuery(reserveBatchImageHoldSQL).
+		WithArgs(5.0, int64(42)).
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(userBillingHoldStateSQL).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance_disabled"}).AddRow(true))
+	mock.ExpectRollback()
+
+	_, err := repo.CreateMediaBillingJob(context.Background(), &job)
+	require.ErrorIs(t, err, service.ErrBalanceDisabled)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestCreateMediaBillingJob_SubscriptionIncludesOutstandingReservations(t *testing.T) {
 	repo, mock := newMediaBillingSQLMock(t)
 	subscriptionID := int64(13)
@@ -389,17 +413,58 @@ func TestApplyMediaBillingJob_TopUpFailureRollsBackClaimAndKeepsHold(t *testing.
 	mock.ExpectQuery(dedupClaimCTESQL).
 		WithArgs(intent.Command.RequestID, intent.Command.APIKeyID, intent.Command.RequestFingerprint).
 		WillReturnRows(dedupClaimClaimedRows(102))
-	mock.ExpectQuery(reserveBatchImageHoldSQL).
+	mock.ExpectQuery(reserveBatchImageSettlementTopUpSQL).
 		WithArgs(0.5, int64(42)).
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(userBillingHoldStateSQL).
+	mock.ExpectQuery(userExistsForBillingSQL).
 		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"balance_disabled"}).AddRow(false))
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	mock.ExpectRollback()
 
 	result, err := repo.ApplyMediaBillingJob(context.Background(), job.ID)
 	require.Nil(t, result)
 	require.ErrorIs(t, err, service.ErrBalanceWithholdingFailed)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestApplyMediaBillingJob_TopUpAllowsBalanceDisabledForExistingJob(t *testing.T) {
+	repo, mock := newMediaBillingSQLMock(t)
+	intent := testMediaIntent(1.5)
+	intent.Command.Normalize()
+	job := service.MediaBillingJob{
+		ID: "video-topup-balance-disabled", Kind: service.MediaBillingKindGrokVideo,
+		UserID: 42, APIKeyID: 7, AccountID: 9, GroupID: 11,
+		Status: service.MediaBillingReady, ReservedAmount: 1.0, Intent: intent,
+	}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)SELECT.*FROM media_billing_jobs WHERE id = \$1 FOR UPDATE`).
+		WithArgs(job.ID).
+		WillReturnRows(mediaBillingTestRow(job))
+	mock.ExpectQuery(dedupClaimCTESQL).
+		WithArgs(intent.Command.RequestID, intent.Command.APIKeyID, intent.Command.RequestFingerprint).
+		WillReturnRows(dedupClaimClaimedRows(103))
+	// Existing media settlement top-up must NOT filter by balance_disabled = FALSE so
+	// a user frozen after job creation still settles delivered usage and releases the hold.
+	mock.ExpectQuery(reserveBatchImageSettlementTopUpSQL).
+		WithArgs(0.5, int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(8.5, 1.5))
+	mock.ExpectQuery(captureBatchImageHoldSQL).
+		WithArgs(1.5, 1.5, int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(8.5, 0.0))
+	mock.ExpectQuery(`(?s)UPDATE api_keys\s+SET quota_used = quota_used \+ \$1`).
+		WithArgs(1.5, int64(7), service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted).
+		WillReturnRows(sqlmock.NewRows([]string{"exhausted"}).AddRow(false))
+	mock.ExpectExec(`(?s)UPDATE media_billing_jobs.*SET status = \$2.*WHERE id = \$1 AND status = \$3`).
+		WithArgs(job.ID, service.MediaBillingBilled, service.MediaBillingReady).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	result, err := repo.ApplyMediaBillingJob(context.Background(), job.ID)
+	require.NoError(t, err)
+	require.True(t, result.Applied)
+	require.NotNil(t, result.NewBalance)
+	require.InDelta(t, 8.5, *result.NewBalance, 1e-9)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -598,7 +663,7 @@ func TestApplyMediaBillingJob_SettlesQuarantinedReadyJobAfterTopUp(t *testing.T)
 	mock.ExpectQuery(dedupClaimCTESQL).
 		WithArgs(intent.Command.RequestID, intent.Command.APIKeyID, intent.Command.RequestFingerprint).
 		WillReturnRows(dedupClaimClaimedRows(201))
-	mock.ExpectQuery(reserveBatchImageHoldSQL).
+	mock.ExpectQuery(reserveBatchImageSettlementTopUpSQL).
 		WithArgs(0.5, int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance"}).AddRow(8.5, 1.5))
 	mock.ExpectQuery(captureBatchImageHoldSQL).

@@ -643,7 +643,7 @@ func (r *usageBillingRepository) captureMediaBillingVideoBalance(ctx context.Con
 	hold := service.QuantizeUsageBillingAmount(job.ReservedAmount)
 	if actual > hold {
 		topUp := service.QuantizeUsageBillingAmount(actual - hold)
-		_, err := reserveUsageBillingBatchImageBalance(ctx, tx, &service.BatchImageBalanceHoldCommand{
+		_, err := reserveUsageBillingBatchImageBalanceForSettlementTopUp(ctx, tx, &service.BatchImageBalanceHoldCommand{
 			UserID:     job.UserID,
 			TeamID:     resolveMediaBillingJobTeamID(job),
 			APIKeyID:   job.APIKeyID,

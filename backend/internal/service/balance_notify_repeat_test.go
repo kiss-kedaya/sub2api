@@ -35,13 +35,14 @@ func TestSettlementLowBalance_BelowThresholdRepeatsBarkEveryMinute(t *testing.T)
 	f.neverPushedMore(t, 10814, 1)
 
 	// 3. At +60s -> reminds again with live balance 80.00 and custom threshold 100.00.
-	//    User 10814 has no verified email recipient, so the 5-minute negative email cache
-	//    serves the Bark-only fast path with zero additional DB user lookups.
+	//    Even when the 5-minute negative email cache skips email delivery, the Bark
+	//    reminder still validates live user state (balance/status/freeze/opt-out)
+	//    once per minute so topped-up or frozen users never receive stale pushes.
 	f.advance(30 * time.Second)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(88, 80)})
 	f.pushed(t, 10814, 2)
 	require.Contains(t, f.push.snapshot()[1].body, "当前余额 80.00，已低于提醒阈值 100.00")
-	require.Equal(t, 1, f.users.loadCalls(), "no-email negative cache avoids repeat user lookups inside 5m TTL")
+	require.Equal(t, 2, f.users.loadCalls(), "at +60s cached-no-email Bark reminder still validates live user once per minute")
 
 	// 4. At +90s -> suppressed; at +120s -> third reminder with balance 60.00.
 	f.advance(30 * time.Second)

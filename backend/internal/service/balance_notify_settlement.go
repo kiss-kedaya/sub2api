@@ -330,8 +330,9 @@ func (s *BalanceNotifyService) prepareSettledBalanceTask(
 	enteredOrCrossed := (oldBalance > threshold && newBalance <= threshold) || crossedDownward(oldBalance, newBalance, threshold)
 	claimedAt := s.settlementNow()
 
+	noEmailCached := s.noEmailCache.has(r.UserID, claimedAt)
 	needEmail := false
-	if !s.noEmailCache.has(r.UserID, claimedAt) {
+	if !noEmailCached {
 		needEmail = s.claimLocalEmailCooldown(r.UserID, claimedAt)
 	}
 	needPush := false
@@ -342,8 +343,11 @@ func (s *BalanceNotifyService) prepareSettledBalanceTask(
 		return settlementObserveTask{}, false
 	}
 
-	// 仅需 Bark 推送且 RETURNING 已确认开启 Bark：无需再查一次用户表。
-	if !needEmail && r.BarkNotifyEnabled {
+	// 仅需 Bark 推送且并非因无邮箱负缓存跳过邮箱读库（例如邮箱仍在冷却期内）：
+	// 无需再查一次用户表；若因无邮箱负缓存跳过了邮箱路径，则继续走
+	// observeSettledBalanceTask 做 live user 核验（防止已充值、停用、冻结或关闭提醒
+	// 的用户仍收到陈旧 Bark 提醒）。
+	if !needEmail && r.BarkNotifyEnabled && !noEmailCached {
 		s.dispatchLowBalancePushAsync(r.UserID, newBalance, threshold, claimedAt)
 		return settlementObserveTask{}, false
 	}
@@ -378,7 +382,7 @@ func (s *BalanceNotifyService) observeSettledBalanceTask(
 			s.emailAlerts.release(task.userID, task.claimedAt)
 		}
 		if task.needPush {
-			if task.barkNotifyEnabled {
+			if task.barkNotifyEnabled && !errors.Is(err, ErrUserNotFound) {
 				// Bark 不依赖完整用户记录，邮件查库瞬时失败时不阻塞手机推送。
 				s.dispatchLowBalancePushAsync(task.userID, task.newBalance, task.threshold, task.claimedAt)
 			} else {

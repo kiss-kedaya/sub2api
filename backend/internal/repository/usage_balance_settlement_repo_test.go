@@ -321,14 +321,16 @@ func TestBalanceSettlementBacklogQueryIsBoundedAndIndexShaped(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	mock.ExpectQuery(`(?s)SELECT 1 FROM billing_balance_settlements WHERE status = 3 LIMIT \$1.*WHERE status = 3 AND attempts < \$3\s+ORDER BY available_at, id\s+LIMIT \$2.*WHERE status = 3 AND attempts >= \$3 LIMIT \$1`).
-		WithArgs(int64(40000), 256, balanceSettlementStalledAttemptsThreshold).
-		WillReturnRows(sqlmock.NewRows([]string{"depth", "oldest_ms", "stalled_count"}).AddRow(int64(1234), int64(2500), int64(3)))
+	mock.ExpectQuery(`(?s)WITH head_sample AS \(\s+SELECT attempts, created_at\s+FROM billing_balance_settlements\s+WHERE status = 3\s+ORDER BY available_at, id\s+LIMIT \$1\s+\).*COUNT\(\*\)::bigint.*FILTER \(WHERE attempts < \$2\).*FILTER \(WHERE attempts >= \$2\).*MIN\(created_at\) FILTER \(WHERE attempts < \$2\).*FROM head_sample`).
+		WithArgs(int64(40000), balanceSettlementStalledAttemptsThreshold).
+		WillReturnRows(sqlmock.NewRows([]string{"pending", "active_pending", "stalled_count", "oldest_ms"}).AddRow(int64(1234), int64(1231), int64(3), int64(2500)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
 	backlog, err := repo.BalanceSettlementBacklog(context.Background(), 40000)
 	require.NoError(t, err)
 	require.Equal(t, int64(1234), backlog.Pending)
+	require.Equal(t, int64(1231), backlog.ActivePending)
+	require.True(t, backlog.HasActivePending)
 	require.False(t, backlog.PendingCapped)
 	require.Equal(t, 2500*time.Millisecond, backlog.OldestAge)
 	require.Equal(t, int64(3), backlog.StalledCount)
@@ -344,14 +346,16 @@ func TestBalanceSettlementBacklogReportsCappedDepthAndDefaultsTheCap(t *testing.
 	t.Cleanup(func() { _ = db.Close() })
 
 	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
-		WithArgs(int64(20000), 256, balanceSettlementStalledAttemptsThreshold).
-		WillReturnRows(sqlmock.NewRows([]string{"depth", "oldest_ms", "stalled_count"}).AddRow(int64(20000), int64(0), int64(0)))
+		WithArgs(int64(20000), balanceSettlementStalledAttemptsThreshold).
+		WillReturnRows(sqlmock.NewRows([]string{"pending", "active_pending", "stalled_count", "oldest_ms"}).AddRow(int64(20000), int64(20000), int64(0), int64(0)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
 	backlog, err := repo.BalanceSettlementBacklog(context.Background(), 0)
 	require.NoError(t, err)
 	require.True(t, backlog.PendingCapped, "reaching the cap means \"at least this many\"")
 	require.Equal(t, int64(20000), backlog.Pending)
+	require.Equal(t, int64(20000), backlog.ActivePending)
+	require.True(t, backlog.HasActivePending)
 	require.Zero(t, backlog.OldestAge)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -40,6 +40,10 @@ type UsageBalanceSettlementBacklog struct {
 	// Pending 是 status=settlement_pending 的行数；PendingCapped 为 true 时只表示「至少这么多」。
 	Pending       int64
 	PendingCapped bool
+	// ActivePending 是有界头窗内非卡死（attempts < stalledThreshold）的活跃待结算行数，
+	// 单独计数供降级判定，避免 Pending 与 StalledCount 分别触顶后相减归零。
+	ActivePending    int64
+	HasActivePending bool
 	// OldestAge 是非卡死（attempts < stalledThreshold）队首（按 available_at,id 排序的前若干行）里
 	// 最老一笔扣费已等待的时间，队列为空或仅剩卡死行时为 0。
 	OldestAge time.Duration
@@ -89,6 +93,12 @@ func UsageBalanceSettlementNotifierActive() bool {
 }
 
 func activeBacklogPending(b UsageBalanceSettlementBacklog) int64 {
+	if b.HasActivePending || b.ActivePending > 0 {
+		if b.ActivePending < 0 {
+			return 0
+		}
+		return b.ActivePending
+	}
 	if b.StalledCount <= 0 {
 		return b.Pending
 	}
@@ -174,6 +184,7 @@ type UsageBalanceSettlementHealth struct {
 
 	Pending       int64 `json:"pending"`
 	PendingCapped bool  `json:"pending_capped,omitempty"`
+	ActivePending int64 `json:"active_pending,omitempty"`
 	OldestAgeMs   int64 `json:"oldest_age_ms"`
 	StalledCount  int64 `json:"stalled_count,omitempty"`
 	MaxBacklog    int64 `json:"max_backlog"`

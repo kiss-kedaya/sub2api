@@ -100,9 +100,11 @@ type UsageBalanceSettlementWorker struct {
 	lastSampleErrLog      atomic.Int64
 	lastObserveDropLog    atomic.Int64
 	lastStalledBacklogLog atomic.Int64
-	lastStalledFlushAt    atomic.Int64
+	stalledFlushRunning   atomic.Bool
 
-	zapLog *zap.Logger // test hook; nil means the process logger
+	pollInterval        time.Duration // test hook; <=0 uses usageBalanceSettlementPollInterval
+	stalledPollInterval time.Duration // test hook; <=0 uses usageBalanceSettlementStalledPollInterval
+	zapLog              *zap.Logger   // test hook; nil means the process logger
 }
 
 // logr is the logger for the guard / observer / stats lines.
@@ -148,11 +150,20 @@ func (w *UsageBalanceSettlementWorker) Start() {
 	if w == nil || w.repo == nil || w.cancel != nil {
 		return
 	}
+	if w.stalledFlusher == nil {
+		if sf, ok := w.repo.(UsageBalanceSettlementStalledFlusher); ok {
+			w.stalledFlusher = sf
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
 	w.wg.Add(2)
 	go w.run(ctx)
 	go w.runCleanup(ctx)
+	if w.stalledFlusher != nil {
+		w.wg.Add(1)
+		go w.runStalledFlush(ctx)
+	}
 	if w.backlogReader != nil {
 		w.wg.Add(1)
 		go w.runBacklogMonitor(ctx)
@@ -197,7 +208,11 @@ func (w *UsageBalanceSettlementWorker) Stats() UsageBalanceSettlementWorkerStats
 
 func (w *UsageBalanceSettlementWorker) run(ctx context.Context) {
 	defer w.wg.Done()
-	pollTicker := time.NewTicker(usageBalanceSettlementPollInterval)
+	interval := w.pollInterval
+	if interval <= 0 {
+		interval = usageBalanceSettlementPollInterval
+	}
+	pollTicker := time.NewTicker(interval)
 	defer pollTicker.Stop()
 
 	for {
@@ -206,23 +221,41 @@ func (w *UsageBalanceSettlementWorker) run(ctx context.Context) {
 			return
 		case <-pollTicker.C:
 			w.flush(ctx)
-			w.maybeFlushStalled(ctx)
 		}
 	}
 }
 
-func (w *UsageBalanceSettlementWorker) maybeFlushStalled(parent context.Context) {
+// runStalledFlush runs stalled-row retries on a dedicated low-frequency schedule
+// under the worker lifecycle so per-entity lock waits (2s each) never stall
+// active settlement draining in run().
+func (w *UsageBalanceSettlementWorker) runStalledFlush(ctx context.Context) {
+	defer w.wg.Done()
+	interval := w.stalledPollInterval
+	if interval <= 0 {
+		interval = usageBalanceSettlementStalledPollInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.flushStalledOnce(ctx)
+		}
+	}
+}
+
+func (w *UsageBalanceSettlementWorker) flushStalledOnce(parent context.Context) {
 	if w.stalledFlusher == nil || parent.Err() != nil {
 		return
 	}
-	now := time.Now().UnixNano()
-	prev := w.lastStalledFlushAt.Load()
-	if now-prev < int64(usageBalanceSettlementStalledPollInterval) {
+	if !w.stalledFlushRunning.CompareAndSwap(false, true) {
 		return
 	}
-	if !w.lastStalledFlushAt.CompareAndSwap(prev, now) {
-		return
-	}
+	defer w.stalledFlushRunning.Store(false)
+
 	ctx, cancel := context.WithTimeout(parent, usageBalanceSettlementStalledFlushTimeout)
 	defer cancel()
 	results, err := w.stalledFlusher.FlushStalledBalanceSettlements(ctx, usageBalanceSettlementStalledBatchSize)
@@ -556,6 +589,7 @@ func (w *UsageBalanceSettlementWorker) Health(ctx context.Context) UsageBalanceS
 	}
 	health.Pending = backlog.Pending
 	health.PendingCapped = backlog.PendingCapped
+	health.ActivePending = activeBacklogPending(backlog)
 	health.OldestAgeMs = backlog.OldestAge.Milliseconds()
 	health.StalledCount = backlog.StalledCount
 	return health

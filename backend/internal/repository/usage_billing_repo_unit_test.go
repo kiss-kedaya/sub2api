@@ -17,6 +17,7 @@ const (
 	conditionalBalanceDeductSQL         = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1\s+RETURNING balance`
 	overdraftBalanceDeductSQL           = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL\s+RETURNING balance`
 	reserveBatchImageHoldSQL            = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) \+ \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND balance_disabled = FALSE AND balance >= \$1\s+RETURNING balance, frozen_balance`
+	reserveBatchImageSettlementTopUpSQL = `(?s)UPDATE users\s+SET balance = balance - \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) \+ \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND balance >= \$1\s+RETURNING balance, frozen_balance`
 	captureBatchImageHoldSQL            = `(?s)UPDATE users\s+SET balance = balance\s+\+ CASE WHEN \$1 > \$2 THEN \$1 - \$2 ELSE 0 END\s+- CASE WHEN \$2 > \$1 THEN \$2 - \$1 ELSE 0 END,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$3 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
 	releaseBatchImageHoldSQL            = `(?s)UPDATE users\s+SET balance = balance \+ \$1,\s+frozen_balance = COALESCE\(frozen_balance, 0\) - \$1,\s+updated_at = NOW\(\)\s+WHERE id = \$2 AND deleted_at IS NULL AND COALESCE\(frozen_balance, 0\) >= \$1\s+RETURNING balance, frozen_balance`
 	userBillingHoldStateSQL             = `(?s)SELECT balance_disabled\s+FROM users\s+WHERE id = \$1 AND deleted_at IS NULL`
@@ -676,4 +677,39 @@ func TestApplyUsageBillingEffects_MergesAPIKeyQuotaAndRateLimitIntoOneUpdate(t *
 		require.NoError(t, tx.Commit())
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestUsageBillingApply_DuplicateDissolvedTeamPopulatesFallbackChargedUserID(t *testing.T) {
+	ctx := context.Background()
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	teamID := int64(55)
+	cmd := &service.UsageBillingCommand{
+		RequestID:   "dup-dissolved-team-req",
+		APIKeyID:    8,
+		UserID:      43,
+		TeamID:      &teamID,
+		BalanceCost: 2.5,
+	}
+	cmd.Normalize()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)WITH archived AS.*INSERT INTO usage_billing_dedup`).
+		WithArgs(cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint).
+		WillReturnRows(sqlmock.NewRows([]string{"inserted_id", "archived_fingerprint", "existing_fingerprint"}).
+			AddRow(nil, nil, cmd.RequestFingerprint))
+	mock.ExpectQuery(`(?s)SELECT owner_user_id\s+FROM teams\s+WHERE id = \$1 AND deleted_at IS NOT NULL`).
+		WithArgs(teamID).
+		WillReturnRows(sqlmock.NewRows([]string{"owner_user_id"}).AddRow(int64(777)))
+	mock.ExpectRollback()
+
+	repo := &usageBillingRepository{db: db}
+	res, err := repo.Apply(ctx, cmd)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.False(t, res.Applied)
+	require.Equal(t, int64(777), res.FallbackChargedUserID)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -118,6 +118,8 @@ func TestBalanceSettlementBacklogReadsTheRealQueue(t *testing.T) {
 	backlog, err := reader.BalanceSettlementBacklog(ctx, 1000)
 	require.NoError(t, err)
 	require.Equal(t, int64(5), backlog.Pending)
+	require.Equal(t, int64(5), backlog.ActivePending)
+	require.True(t, backlog.HasActivePending)
 	require.False(t, backlog.PendingCapped)
 	require.GreaterOrEqual(t, backlog.OldestAge, 100*time.Millisecond)
 	require.Less(t, backlog.OldestAge, 30*time.Second)
@@ -203,7 +205,7 @@ func TestBalanceSettlementBacklogQueryNeverScansTheWholeTable(t *testing.T) {
 	planOf := func() string {
 		var plan string
 		require.NoError(t, tx.QueryRowContext(ctx, `EXPLAIN (FORMAT JSON) `+balanceSettlementBacklogSQL,
-			int64(20000), balanceSettlementOldestProbeRows, balanceSettlementStalledAttemptsThreshold).Scan(&plan))
+			int64(20000), balanceSettlementStalledAttemptsThreshold).Scan(&plan))
 		return plan
 	}
 
@@ -216,12 +218,12 @@ func TestBalanceSettlementBacklogQueryNeverScansTheWholeTable(t *testing.T) {
 	// still match the partial index instead of falling back to a full table scan.
 	_, err = tx.ExecContext(ctx, `SET LOCAL plan_cache_mode = force_generic_plan`)
 	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `PREPARE backlog_generic_plan(bigint, integer, integer) AS `+balanceSettlementBacklogSQL)
+	_, err = tx.ExecContext(ctx, `PREPARE backlog_generic_plan(bigint, integer) AS `+balanceSettlementBacklogSQL)
 	require.NoError(t, err)
 	defer func() { _, _ = tx.Exec(`DEALLOCATE backlog_generic_plan`) }()
 	var generic string
 	require.NoError(t, tx.QueryRowContext(ctx,
-		`EXPLAIN (FORMAT JSON) EXECUTE backlog_generic_plan(20000, 256, 20)`).Scan(&generic))
+		`EXPLAIN (FORMAT JSON) EXECUTE backlog_generic_plan(20000, 20)`).Scan(&generic))
 	require.NotContains(t, generic, "Seq Scan", "generic plan must not scan the whole table:\n%s", generic)
 	require.Contains(t, generic, "idx_billing_balance_settlements_pending")
 	require.NotContains(t, generic, `"Node Type": "Sort"`)

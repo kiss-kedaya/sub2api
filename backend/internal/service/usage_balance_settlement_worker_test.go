@@ -257,3 +257,99 @@ func TestUsageBalanceSettlementWorkerCleanupDoesNotBlockFlush(t *testing.T) {
 	require.False(t, cleanupDone.Load())
 	close(cleanupBlock)
 }
+
+type stalledBlockSettlementRepoSpy struct {
+	normalFlushes  atomic.Int64
+	stalledCalls   atomic.Int64
+	stalledActive  atomic.Int64
+	stalledMaxConc atomic.Int64
+	stalledEntered chan struct{}
+	stalledBlock   chan struct{}
+}
+
+func (s *stalledBlockSettlementRepoSpy) FlushPendingBalanceSettlements(context.Context, int) ([]UsageBalanceSettlementResult, error) {
+	s.normalFlushes.Add(1)
+	return nil, nil
+}
+
+func (s *stalledBlockSettlementRepoSpy) DeleteAppliedBalanceSettlements(context.Context, time.Time, int) (int64, error) {
+	return 0, nil
+}
+
+func (s *stalledBlockSettlementRepoSpy) FlushStalledBalanceSettlements(ctx context.Context, _ int) ([]UsageBalanceSettlementResult, error) {
+	s.stalledCalls.Add(1)
+	cur := s.stalledActive.Add(1)
+	defer s.stalledActive.Add(-1)
+	for {
+		prev := s.stalledMaxConc.Load()
+		if cur <= prev || s.stalledMaxConc.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if s.stalledEntered != nil {
+		select {
+		case s.stalledEntered <- struct{}{}:
+		default:
+		}
+	}
+	if s.stalledBlock != nil {
+		select {
+		case <-s.stalledBlock:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, nil
+}
+
+func TestUsageBalanceSettlementWorkerStalledFlushDoesNotBlockNormalFlush(t *testing.T) {
+	t.Cleanup(func() {
+		usageBalanceSettlementConsumerRunning.Store(false)
+		usageBalanceSettlementBacklogFallback.Store(false)
+		usageBalanceSettlementNotifierActive.Store(false)
+	})
+	stalledBlock := make(chan struct{})
+	stalledEntered := make(chan struct{}, 1)
+	repo := &stalledBlockSettlementRepoSpy{
+		stalledEntered: stalledEntered,
+		stalledBlock:   stalledBlock,
+	}
+	worker := &UsageBalanceSettlementWorker{
+		repo:                repo,
+		stalledFlusher:      repo,
+		pollInterval:        10 * time.Millisecond,
+		stalledPollInterval: 10 * time.Millisecond,
+	}
+	worker.Start()
+	defer worker.Stop()
+
+	select {
+	case <-stalledEntered:
+	case <-time.After(time.Second):
+		t.Fatal("stalled flush goroutine did not enter repository")
+	}
+
+	// While stalled flush is blocked waiting on lock timeout, normal flush ticks
+	// must continue executing unblocked on their own loop.
+	beforeNormal := repo.normalFlushes.Load()
+	require.Eventually(t, func() bool {
+		return repo.normalFlushes.Load() >= beforeNormal+3
+	}, time.Second, 5*time.Millisecond, "normal flush loop must not be blocked by slow stalled retries")
+
+	// Direct concurrent invocation while one stalled pass is running must be suppressed.
+	worker.flushStalledOnce(context.Background())
+	require.Equal(t, int64(1), repo.stalledMaxConc.Load(), "overlapping stalled passes must be prevented")
+
+	// Stop() must cancel ctx, unblock the stalled pass, and shut down cleanly.
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		worker.Stop()
+	}()
+	select {
+	case <-stopDone:
+	case <-time.After(time.Second):
+		close(stalledBlock)
+		t.Fatal("worker.Stop did not promptly stop blocked stalled flush goroutine")
+	}
+}

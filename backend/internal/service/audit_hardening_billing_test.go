@@ -70,7 +70,24 @@ func (r *auditUserRepoStub) GetByID(ctx context.Context, id int64) (*User, error
 		return nil, ErrUserNotFound
 	}
 	cp := *u
+	if len(u.BalanceNotifyExtraEmails) > 0 {
+		cp.BalanceNotifyExtraEmails = append([]NotifyEmailEntry(nil), u.BalanceNotifyExtraEmails...)
+	}
 	return &cp, nil
+}
+
+func (r *auditUserRepoStub) Update(_ context.Context, user *User, _ UserUpdateFields) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	cp := *user
+	if len(user.BalanceNotifyExtraEmails) > 0 {
+		cp.BalanceNotifyExtraEmails = append([]NotifyEmailEntry(nil), user.BalanceNotifyExtraEmails...)
+	}
+	r.users[user.ID] = &cp
+	return nil
 }
 
 type auditPushSpy struct {
@@ -116,8 +133,10 @@ type auditBalanceControlBillingCache struct {
 	bonusHeldSawDeadline  bool
 	bonusHeldRemaining    time.Duration
 	invalidatedUsers      []int64
+	deductedUsers         map[int64]float64
 	invalidatedTeams      []int64
 	invalidatedKeyQuotas  []int64
+	incrementedKeyQuotas  map[int64]float64
 	invalidatedKeyLimits  []int64
 	invalidatedSubPairs   [][2]int64
 	balanceDisabledCalled int
@@ -181,6 +200,16 @@ func (c *auditBalanceControlBillingCache) InvalidateUserBalance(_ context.Contex
 	return err
 }
 
+func (c *auditBalanceControlBillingCache) DeductUserBalance(_ context.Context, userID int64, amount float64) error {
+	c.mu.Lock()
+	if c.deductedUsers == nil {
+		c.deductedUsers = make(map[int64]float64)
+	}
+	c.deductedUsers[userID] += amount
+	c.mu.Unlock()
+	return nil
+}
+
 func (c *auditBalanceControlBillingCache) InvalidateTeamBalance(_ context.Context, teamID int64) error {
 	c.mu.Lock()
 	c.invalidatedTeams = append(c.invalidatedTeams, teamID)
@@ -195,7 +224,13 @@ func (c *auditBalanceControlBillingCache) InvalidateAPIKeyQuotaUsage(_ context.C
 	return nil
 }
 
-func (c *auditBalanceControlBillingCache) IncrementAPIKeyQuotaUsage(context.Context, int64, float64) error {
+func (c *auditBalanceControlBillingCache) IncrementAPIKeyQuotaUsage(_ context.Context, keyID int64, cost float64) error {
+	c.mu.Lock()
+	if c.incrementedKeyQuotas == nil {
+		c.incrementedKeyQuotas = make(map[int64]float64)
+	}
+	c.incrementedKeyQuotas[keyID] += cost
+	c.mu.Unlock()
 	return nil
 }
 
@@ -234,7 +269,18 @@ type auditSubsiteClawbackRepo struct {
 	mu              sync.Mutex
 	audits          []string
 	balanceDisabled map[int64]bool
+	userSubsites    map[int64]*int64
 	summary         *SubsiteUserSummary
+}
+
+func (r *auditSubsiteClawbackRepo) GetUserSubsiteID(_ context.Context, userID int64) (*int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sid, ok := r.userSubsites[userID]; ok && sid != nil {
+		v := *sid
+		return &v, nil
+	}
+	return nil, nil
 }
 
 func (r *auditSubsiteClawbackRepo) GetSubsiteByOwnerUserID(context.Context, int64) (*Subsite, error) {
@@ -609,6 +655,81 @@ func TestBalanceNotify_AuditHardening_905(t *testing.T) {
 		require.LessOrEqual(t, len(c.entries), balanceNotifyNoEmailCacheMaxEntries)
 	})
 
+	t.Run("Item 9c: UserService addOrVerifyNotifyEmail and ToggleNotifyEmail immediately clear noEmailCache", func(t *testing.T) {
+		svc, _, users, now, mu := newFixture()
+		users.users[31] = &User{ID: 31, Status: StatusActive, Email: "bot@internal.local", Balance: 5, BalanceNotifyEnabled: true}
+
+		userSvc := NewUserService(users, nil, nil, nil)
+		userSvc.SetBalanceNotifyNoEmailCacheInvalidator(svc)
+
+		r := UsageBalanceSettlementResult{UserID: 31, EventCount: 1, Amount: 1, NewBalance: 5, NotifyEnabled: true, NotifyThresholdType: thresholdTypeFixed}
+		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+		require.Equal(t, int64(1), users.calls.Load())
+		require.True(t, svc.noEmailCache.has(31, svc.settlementNow()))
+
+		// Adding a verified extra email clears negative cache immediately.
+		require.NoError(t, userSvc.addOrVerifyNotifyEmail(context.Background(), 31, "ops@real-domain.com"))
+		require.False(t, svc.noEmailCache.has(31, svc.settlementNow()))
+
+		// Disable the extra email -> next check caches no-email again; re-enabling via ToggleNotifyEmail clears it.
+		require.NoError(t, userSvc.ToggleNotifyEmail(context.Background(), 31, "ops@real-domain.com", true))
+		mu.Lock()
+		*now = now.Add(2 * time.Minute)
+		mu.Unlock()
+		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+		require.True(t, svc.noEmailCache.has(31, svc.settlementNow()))
+
+		require.NoError(t, userSvc.ToggleNotifyEmail(context.Background(), 31, "ops@real-domain.com", false))
+		require.False(t, svc.noEmailCache.has(31, svc.settlementNow()))
+	})
+
+	t.Run("Item 9d: noEmailCache hit on Bark-enabled user still validates live user before sending Bark", func(t *testing.T) {
+		svc, push, users, now, mu := newFixture()
+		users.users[32] = &User{ID: 32, Status: StatusActive, Email: "bot@internal.local", Balance: 5, BalanceNotifyEnabled: true}
+
+		r := UsageBalanceSettlementResult{
+			UserID: 32, EventCount: 1, Amount: 1, NewBalance: 5,
+			NotifyEnabled: true, NotifyThresholdType: thresholdTypeFixed,
+			BarkNotifyEnabled: true,
+		}
+		// Initial observation populates noEmailCache and sends the first Bark push.
+		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+		require.Eventually(t, func() bool { return push.countFor(32) == 1 }, time.Second, 5*time.Millisecond)
+		require.True(t, svc.noEmailCache.has(32, svc.settlementNow()))
+
+		// At +70s (past 1m push cooldown, still inside 5m noEmailCache), user topped up to 500:
+		// live-user validation MUST suppress the stale Bark push.
+		users.mu.Lock()
+		users.users[32].Balance = 500
+		users.mu.Unlock()
+		mu.Lock()
+		*now = now.Add(70 * time.Second)
+		mu.Unlock()
+		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+		require.Never(t, func() bool { return push.countFor(32) > 1 }, 120*time.Millisecond, 10*time.Millisecond)
+
+		// Balance-frozen user with cached no-email must also be suppressed.
+		users.mu.Lock()
+		users.users[32].Balance = 4
+		users.users[32].BalanceDisabled = true
+		users.mu.Unlock()
+		mu.Lock()
+		*now = now.Add(70 * time.Second)
+		mu.Unlock()
+		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+		require.Never(t, func() bool { return push.countFor(32) > 1 }, 120*time.Millisecond, 10*time.Millisecond)
+
+		// Once unfrozen and still low, Bark reminder fires normally.
+		users.mu.Lock()
+		users.users[32].BalanceDisabled = false
+		users.mu.Unlock()
+		mu.Lock()
+		*now = now.Add(70 * time.Second)
+		mu.Unlock()
+		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
+		require.Eventually(t, func() bool { return push.countFor(32) == 2 }, time.Second, 5*time.Millisecond)
+	})
+
 	t.Run("Item 9b: ObserveBalanceSettlements fans out slow DB reads concurrently with bounded semaphore", func(t *testing.T) {
 		svc, push, users, _, _ := newFixture()
 		var inflight, maxInflight atomic.Int64
@@ -647,18 +768,24 @@ func TestBalanceNotify_AuditHardening_905(t *testing.T) {
 
 type auditBillingRepoStub struct {
 	UsageBillingRepository
-	mu      sync.Mutex
-	errs    []error
-	results []*UsageBillingApplyResult
-	calls   int
-	onCall  func(attempt int)
+	mu        sync.Mutex
+	errs      []error
+	results   []*UsageBillingApplyResult
+	calls     int
+	deadlines []time.Time
+	onCall    func(attempt int)
+	onCallCtx func(ctx context.Context, attempt int)
 }
 
-func (s *auditBillingRepoStub) Apply(_ context.Context, _ *UsageBillingCommand) (*UsageBillingApplyResult, error) {
+func (s *auditBillingRepoStub) Apply(ctx context.Context, _ *UsageBillingCommand) (*UsageBillingApplyResult, error) {
 	s.mu.Lock()
 	idx := s.calls
 	s.calls++
+	if dl, ok := ctx.Deadline(); ok {
+		s.deadlines = append(s.deadlines, dl)
+	}
 	onCall := s.onCall
+	onCallCtx := s.onCallCtx
 	var err error
 	if idx < len(s.errs) {
 		err = s.errs[idx]
@@ -668,6 +795,9 @@ func (s *auditBillingRepoStub) Apply(_ context.Context, _ *UsageBillingCommand) 
 		res = s.results[idx]
 	}
 	s.mu.Unlock()
+	if onCallCtx != nil {
+		onCallCtx(ctx, idx)
+	}
 	if onCall != nil {
 		onCall(idx)
 	}
@@ -789,12 +919,15 @@ func TestApplyUsageBilling_AmbiguousCommitDuplicate_InvalidatesCachesAndUsesDist
 	gid := int64(88)
 	tid := int64(99)
 
-	// Personal + subscription + rate-limit + subsite user: attempt 1 hits io.EOF, attempt 2 hits dedup (Applied=false).
+	// Personal + subscription + quota + rate-limit + subsite user: attempt 1 hits io.EOF, attempt 2 hits dedup (Applied=false).
 	repo := &auditBillingRepoStub{
 		errs:    []error{io.EOF, nil},
 		results: []*UsageBillingApplyResult{nil, {Applied: false}},
 	}
-	subSvc := NewSubsiteService(&auditSubsiteClawbackRepo{}, nil, nil, nil, nil, nil)
+	subRepo := &auditSubsiteClawbackRepo{
+		userSubsites: map[int64]*int64{55: &subID},
+	}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
 	deps := &billingDeps{
 		billingCacheService: bcs,
 		deferredService:     &DeferredService{},
@@ -803,7 +936,7 @@ func TestApplyUsageBilling_AmbiguousCommitDuplicate_InvalidatesCachesAndUsesDist
 	pPersonal := &postUsageBillingParams{
 		Cost:               &CostBreakdown{TotalCost: 1.5, ActualCost: 1.5},
 		User:               &User{ID: 42, SubsiteID: &subID},
-		APIKey:             &APIKey{ID: 7, UserID: 42, GroupID: &gid, RateLimit5h: 10},
+		APIKey:             &APIKey{ID: 7, UserID: 42, GroupID: &gid, Quota: 100, RateLimit5h: 10},
 		Account:            &Account{ID: 9, Type: AccountTypeAPIKey},
 		IsSubscriptionBill: true,
 		Subscription:       &UserSubscription{ID: 33},
@@ -822,23 +955,26 @@ func TestApplyUsageBilling_AmbiguousCommitDuplicate_InvalidatesCachesAndUsesDist
 	require.Contains(t, logOut, "subsite_spread_reconcile_required=true")
 	require.NotContains(t, logOut, "usage_billing_apply_failed")
 
-	// Conservative cache invalidation verified for personal key, balance, quota, rate limit, subscription, and auth cache.
+	// Non-merge mode invalidates user balance, rate limit, subscription, and auth cache,
+	// while mirroring API key quota via IncrementAPIKeyQuotaUsage (NEVER deleting apikey:quota:{id}).
 	require.Contains(t, cache.invalidatedUsers, int64(42))
-	require.Contains(t, cache.invalidatedKeyQuotas, int64(7))
+	require.Empty(t, cache.invalidatedKeyQuotas, "must not delete apikey:quota:{id} and risk losing concurrent charges on reseed")
+	require.InDelta(t, 1.5, cache.incrementedKeyQuotas[7], 1e-9)
 	require.Contains(t, cache.invalidatedKeyLimits, int64(7))
 	require.Contains(t, cache.invalidatedSubPairs, [2]int64{42, 88})
 	require.Contains(t, authSpy.keyInvalidated, int64(7))
 	require.Contains(t, authSpy.userInvalid, int64(42))
 
-	// Team key ambiguous duplicate also invalidates team balance and team auth cache.
+	// Dissolved team key ambiguous duplicate refreshes the actual fallback payer (owner 777),
+	// NOT only the team and requesting member 43!
 	repoTeam := &auditBillingRepoStub{
 		errs:    []error{io.EOF, nil},
-		results: []*UsageBillingApplyResult{nil, {Applied: false}},
+		results: []*UsageBillingApplyResult{nil, {Applied: false, FallbackChargedUserID: 777}},
 	}
 	pTeam := &postUsageBillingParams{
 		Cost:          &CostBreakdown{TotalCost: 2.0, ActualCost: 2.0},
 		User:          &User{ID: 43},
-		APIKey:        &APIKey{ID: 8, UserID: 43, TeamID: &tid},
+		APIKey:        &APIKey{ID: 8, UserID: 43, TeamID: &tid, Quota: 50},
 		Account:       &Account{ID: 9, Type: AccountTypeAPIKey},
 		APIKeyService: authSpy,
 	}
@@ -846,56 +982,160 @@ func TestApplyUsageBilling_AmbiguousCommitDuplicate_InvalidatesCachesAndUsesDist
 	err = applyAndLogUsageBilling(context.Background(), uTeamLog.RequestID, uTeamLog, pTeam, deps, repoTeam, nil, "service.openai_gateway")
 	require.ErrorIs(t, err, errUsageBillingAmbiguousCommitDuplicate)
 	require.Contains(t, cache.invalidatedTeams, int64(99))
-	require.Contains(t, cache.invalidatedKeyQuotas, int64(8))
+	require.Contains(t, cache.invalidatedUsers, int64(777), "fallback owner balance cache must be invalidated")
+	require.NotContains(t, cache.invalidatedUsers, int64(43), "team member personal balance was not charged")
+	require.Empty(t, cache.invalidatedKeyQuotas)
+	require.InDelta(t, 2.0, cache.incrementedKeyQuotas[8], 1e-9)
 	require.Contains(t, authSpy.teamInvalid, int64(99))
+	require.Contains(t, authSpy.userInvalid, int64(777), "fallback owner auth cache must be invalidated")
+
+	// Under merge settlement, billing:balance:{uid} must NEVER be deleted (which would
+	// resurrect pending queued debits); instead apply a relative decrement for both
+	// personal keys and dissolved-team fallback owners.
+	mergeCfg := &config.Config{RunMode: config.RunModeStandard}
+	mergeCfg.Billing.BalanceMergeSettlementEnabled = true
+	mergeCache := &auditBalanceControlBillingCache{}
+	mergeBCS := &BillingCacheService{cfg: mergeCfg, cache: mergeCache}
+	mergeDeps := &billingDeps{
+		billingCacheService: mergeBCS,
+		deferredService:     &DeferredService{},
+		subsiteService:      subSvc,
+		cfg:                 mergeCfg,
+	}
+	buf.Reset()
+	repoMerge := &auditBillingRepoStub{
+		errs:    []error{io.EOF, nil},
+		results: []*UsageBillingApplyResult{nil, {Applied: false}},
+	}
+	// Partial user (ID=55 only, SubsiteID=nil, Email="", Role="") whose subsite is
+	// resolved in applyUsageBillingCore -> subsite_spread_reconcile_required must be true!
+	pPartialSubsite := &postUsageBillingParams{
+		Cost:          &CostBreakdown{TotalCost: 3.25, ActualCost: 3.25},
+		User:          &User{ID: 55},
+		APIKey:        &APIKey{ID: 12, UserID: 55},
+		Account:       &Account{ID: 9, Type: AccountTypeAPIKey},
+		APIKeyService: authSpy,
+	}
+	uPartialLog := &UsageLog{RequestID: "req-ambig-partial-subsite", UserID: 55, APIKeyID: 12, AccountID: 9, ActualCost: 3.25}
+	err = applyAndLogUsageBilling(context.Background(), uPartialLog.RequestID, uPartialLog, pPartialSubsite, mergeDeps, repoMerge, nil, "service.gateway")
+	require.ErrorIs(t, err, errUsageBillingAmbiguousCommitDuplicate)
+	require.Empty(t, mergeCache.invalidatedUsers, "merge settlement must never delete billing:balance:{uid}")
+	require.InDelta(t, 3.25, mergeCache.deductedUsers[55], 1e-9, "merge settlement must apply relative deduction")
+	require.Contains(t, buf.String(), "subsite_spread_reconcile_required=true", "core-resolved partial-user subsite must preserve reconcile marker")
+
+	// Dissolved team fallback under merge settlement also deducts owner relatively without deleting.
+	repoMergeTeam := &auditBillingRepoStub{
+		errs:    []error{io.EOF, nil},
+		results: []*UsageBillingApplyResult{nil, {Applied: false, FallbackChargedUserID: 778}},
+	}
+	err = applyAndLogUsageBilling(context.Background(), "req-ambig-merge-team", uTeamLog, pTeam, mergeDeps, repoMergeTeam, nil, "service.gateway")
+	require.ErrorIs(t, err, errUsageBillingAmbiguousCommitDuplicate)
+	require.Contains(t, mergeCache.invalidatedTeams, int64(99))
+	require.Empty(t, mergeCache.invalidatedUsers, "merge settlement must never delete fallback owner's billing:balance:{uid}")
+	require.InDelta(t, 2.0, mergeCache.deductedUsers[778], 1e-9)
 }
 
 func TestApplyUsageBillingWithTransientRetry_DetachedBudgetSurvivesCallerTimeout_Item13(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	repo := &auditBillingRepoStub{
-		errs: []error{
-			&pq.Error{Code: "55P03", Message: "lock timeout"},
-			nil,
-		},
-		onCall: func(attempt int) {
-			if attempt == 0 {
-				// Simulate UsageRecordWorkerPool 5s taskTimeout or client disconnect firing
-				// right as Attempt 1 finishes with a transient error.
-				cancel()
-			}
-		},
-	}
-	uLog := &UsageLog{RequestID: "req-detached-retry-budget", UserID: 42, APIKeyID: 7, AccountID: 9}
-	p := &postUsageBillingParams{
-		Cost:    &CostBreakdown{TotalCost: 1.0, ActualCost: 1.0},
-		User:    &User{ID: 42, Balance: 50},
-		APIKey:  &APIKey{ID: 7, UserID: 42},
-		Account: &Account{ID: 9, Type: AccountTypeAPIKey},
-	}
-	applied, attempts, err := applyUsageBillingWithTransientRetry(ctx, uLog.RequestID, uLog, p, &billingDeps{deferredService: &DeferredService{}}, repo)
-	require.NoError(t, err, "retry backoff must use detached billing budget instead of aborting on caller ctx cancel")
-	require.True(t, applied)
-	require.Equal(t, 2, attempts)
-	require.Equal(t, 2, repo.calls)
+	t.Run("retries survive caller cancel and share one single 15s deadline across DB attempts", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		repo := &auditBillingRepoStub{
+			errs: []error{
+				&pq.Error{Code: "55P03", Message: "lock timeout"},
+				nil,
+			},
+			onCall: func(attempt int) {
+				if attempt == 0 {
+					// Simulate UsageRecordWorkerPool 5s taskTimeout or client disconnect firing
+					// right as Attempt 1 finishes with a transient error.
+					cancel()
+				}
+			},
+		}
+		uLog := &UsageLog{RequestID: "req-detached-retry-budget", UserID: 42, APIKeyID: 7, AccountID: 9}
+		p := &postUsageBillingParams{
+			Cost:    &CostBreakdown{TotalCost: 1.0, ActualCost: 1.0},
+			User:    &User{ID: 42, Balance: 50},
+			APIKey:  &APIKey{ID: 7, UserID: 42},
+			Account: &Account{ID: 9, Type: AccountTypeAPIKey},
+		}
+		applied, attempts, err := applyUsageBillingWithTransientRetry(ctx, uLog.RequestID, uLog, p, &billingDeps{deferredService: &DeferredService{}}, repo)
+		require.NoError(t, err, "retry backoff must use detached billing budget instead of aborting on caller ctx cancel")
+		require.True(t, applied)
+		require.Equal(t, 2, attempts)
+		require.Equal(t, 2, repo.calls)
+		require.Len(t, repo.deadlines, 2, "every DB attempt must carry a deadline")
+		require.Equal(t, repo.deadlines[0], repo.deadlines[1], "retry DB attempt must inherit the shared 15s budget deadline instead of resetting a fresh 15s timeout")
+	})
+
+	t.Run("exhausting shared retry budget aborts further DB retries promptly", func(t *testing.T) {
+		origBudget := usageBillingRetryBudgetTimeout
+		usageBillingRetryBudgetTimeout = 60 * time.Millisecond
+		t.Cleanup(func() { usageBillingRetryBudgetTimeout = origBudget })
+
+		repo := &auditBillingRepoStub{
+			errs: []error{
+				&pq.Error{Code: "55P03", Message: "lock timeout"},
+				nil,
+			},
+			onCallCtx: func(ctx context.Context, attempt int) {
+				if attempt == 0 {
+					// Consume the entire retry budget on Attempt 1.
+					<-ctx.Done()
+				}
+			},
+		}
+		uLog := &UsageLog{RequestID: "req-budget-exhausted", UserID: 42, APIKeyID: 7, AccountID: 9}
+		p := &postUsageBillingParams{
+			Cost:    &CostBreakdown{TotalCost: 1.0, ActualCost: 1.0},
+			User:    &User{ID: 42, Balance: 50},
+			APIKey:  &APIKey{ID: 7, UserID: 42},
+			Account: &Account{ID: 9, Type: AccountTypeAPIKey},
+		}
+		start := time.Now()
+		applied, attempts, err := applyUsageBillingWithTransientRetry(context.Background(), uLog.RequestID, uLog, p, &billingDeps{deferredService: &DeferredService{}}, repo)
+		require.Error(t, err)
+		require.False(t, applied)
+		require.Equal(t, 1, attempts)
+		require.Equal(t, 1, repo.calls, "must not start Attempt 2 after shared retry budget expires")
+		require.Less(t, time.Since(start), 500*time.Millisecond)
+	})
 }
 
 func TestUsageBalanceSettlementBacklog_StalledRowsDoNotLockFallback_Item12(t *testing.T) {
-	// Even with 150 stalled rows in status=3 (Pending=150, StalledCount=150, OldestAge=0 because
-	// stalled rows are excluded from OldestAge), active pending is 0 so fallback must NOT trigger
-	// and an active fallback must recover cleanly!
+	// Even with 150 stalled rows in status=3 (Pending=150, ActivePending=0, StalledCount=150,
+	// OldestAge=0), active pending is 0 so fallback must NOT trigger and an active fallback
+	// must recover cleanly!
 	stalledOnly := UsageBalanceSettlementBacklog{
-		Pending:      150,
-		OldestAge:    0,
-		StalledCount: 150,
+		Pending:          150,
+		ActivePending:    0,
+		HasActivePending: true,
+		OldestAge:        0,
+		StalledCount:     150,
 	}
 	require.False(t, nextBacklogFallbackState(false, stalledOnly, 100, 10*time.Second))
 	require.False(t, nextBacklogFallbackState(true, stalledOnly, 100, 10*time.Second))
 
 	// Active non-stalled pending rows still trigger fallback as expected.
 	activeOver := UsageBalanceSettlementBacklog{
-		Pending:      250,
-		OldestAge:    time.Second,
-		StalledCount: 50, // activePending = 200 > 100
+		Pending:          250,
+		ActivePending:    200,
+		HasActivePending: true,
+		OldestAge:        time.Second,
+		StalledCount:     50,
 	}
 	require.True(t, nextBacklogFallbackState(false, activeOver, 100, 10*time.Second))
+
+	// Even if both Pending and StalledCount hit a 40,000 cap, separately counted
+	// ActivePending=30,000 (> maxBacklog 20,000, age gate disabled) must STILL enter
+	// and retain fallback instead of subtracting Pending - StalledCount = 0!
+	bothCapped := UsageBalanceSettlementBacklog{
+		Pending:          40000,
+		PendingCapped:    true,
+		ActivePending:    30000,
+		HasActivePending: true,
+		StalledCount:     40000,
+		OldestAge:        0,
+	}
+	require.True(t, nextBacklogFallbackState(false, bothCapped, 20000, 0), "active backlog above threshold must enter fallback even when Pending == StalledCount at cap")
+	require.True(t, nextBacklogFallbackState(true, bothCapped, 20000, 0), "active backlog above threshold must not exit fallback prematurely")
 }

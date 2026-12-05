@@ -22,8 +22,6 @@ const (
 	usageBalanceSettlementAdvisoryLock        int64 = 0x5355423242414c // "SUB2BAL"
 	usageBalanceSettlementCleanupAdvisoryLock int64 = 0x5355423242434c // "SUB2BCL"
 
-	// balanceSettlementOldestProbeRows 是读「最老一笔」时从队首看的行数。
-	balanceSettlementOldestProbeRows = 256
 	// balanceSettlementStalledAttemptsThreshold 是触发长退避与运维告警的连续失败次数阈值。
 	// 达到该阈值后保持 status = 3（绝不转入 status = 6，避免漏算团队未结负债或误杀同批无辜用户），
 	// 仅将退避上限从 30s 提升至 300s 并输出结构化 Error 日志供排查；同时从正常 2000 行批次与
@@ -47,39 +45,38 @@ const (
 	_ uint = uint(5 - service.BalanceSettlementRefunded)
 )
 
-// balanceSettlementBacklogSQL 读取队列积压，成本与队列深度无关：
+// balanceSettlementBacklogSQL 读取队列积压，检查行数严格上界为 $1，与队列深度无关：
 //
-//   - 深度：在部分索引 idx_billing_balance_settlements_pending (available_at, id)
-//     WHERE status = 3 上最多数 $1 行，到达上限即停（调用方把它当「至少这么多」）。
-//   - 最老一笔：按索引序 (available_at, id) 只取队首前 $2 行，取其中最早的 created_at；
-//     这样即使失败退避把 available_at 推到未来，持续失败的扣费仍会暴露真实等待时长。
+//   - 在部分索引 idx_billing_balance_settlements_pending (available_at, id)
+//     WHERE status = 3 上按索引序只取有界头窗 head_sample（LIMIT $1），绝不因
+//     attempts 过滤在 20 万行全活跃或全卡死分布下扫穿整张索引；
+//   - 单次在 head_sample 上同时聚合 pending、active_pending（attempts < $2）、
+//     stalled_count（attempts >= $2）与非卡死最老等待时长，零全表扫、零 Sort、
+//     零 FOR UPDATE，且 active_pending 单独计数避免 Pending - StalledCount 双触顶归零。
 //
 // 这里使用字面量 status = 3（对应 service.BalanceSettlementPending）而非参数占位符，
 // 确保即使在 plan_cache_mode = force_generic_plan 或未来使用 prepared statement 时，
 // 规划器也始终能匹配部分索引 idx_billing_balance_settlements_pending。
-// 没有任何一处是无界扫描，也没有 FOR UPDATE，不会和结算 worker 争锁。
 const balanceSettlementBacklogSQL = `
+	WITH head_sample AS (
+		SELECT attempts, created_at
+		FROM billing_balance_settlements
+		WHERE status = 3
+		ORDER BY available_at, id
+		LIMIT $1
+	)
 	SELECT
-		(
-			SELECT COUNT(*) FROM (
-				SELECT 1 FROM billing_balance_settlements WHERE status = 3 LIMIT $1
-			) AS counted
-		),
-		COALESCE((
-			SELECT GREATEST(0, EXTRACT(EPOCH FROM (NOW() - MIN(head.created_at))) * 1000)::bigint
-			FROM (
-				SELECT created_at
-				FROM billing_balance_settlements
-				WHERE status = 3 AND attempts < $3
-				ORDER BY available_at, id
-				LIMIT $2
-			) AS head
-		), 0),
-		(
-			SELECT COUNT(*) FROM (
-				SELECT 1 FROM billing_balance_settlements WHERE status = 3 AND attempts >= $3 LIMIT $1
-			) AS stalled
-		)
+		COUNT(*)::bigint,
+		COUNT(*) FILTER (WHERE attempts < $2)::bigint,
+		COUNT(*) FILTER (WHERE attempts >= $2)::bigint,
+		GREATEST(
+			0,
+			COALESCE(
+				EXTRACT(EPOCH FROM (NOW() - MIN(created_at) FILTER (WHERE attempts < $2))) * 1000,
+				0
+			)
+		)::bigint
+	FROM head_sample
 `
 
 type usageBalanceSettlementRepository struct {
@@ -101,21 +98,22 @@ func (r *usageBalanceSettlementRepository) BalanceSettlementBacklog(
 	if depthCap <= 0 {
 		depthCap = 20000
 	}
-	var pending, oldestMs, stalledCount int64
+	var pending, activePending, stalledCount, oldestMs int64
 	if err := r.db.QueryRowContext(
 		ctx,
 		balanceSettlementBacklogSQL,
 		depthCap,
-		balanceSettlementOldestProbeRows,
 		balanceSettlementStalledAttemptsThreshold,
-	).Scan(&pending, &oldestMs, &stalledCount); err != nil {
+	).Scan(&pending, &activePending, &stalledCount, &oldestMs); err != nil {
 		return service.UsageBalanceSettlementBacklog{}, err
 	}
 	return service.UsageBalanceSettlementBacklog{
-		Pending:       pending,
-		PendingCapped: pending >= depthCap,
-		OldestAge:     time.Duration(oldestMs) * time.Millisecond,
-		StalledCount:  stalledCount,
+		Pending:          pending,
+		PendingCapped:    pending >= depthCap,
+		ActivePending:    activePending,
+		HasActivePending: true,
+		OldestAge:        time.Duration(oldestMs) * time.Millisecond,
+		StalledCount:     stalledCount,
 	}, nil
 }
 
@@ -295,19 +293,36 @@ func (r *usageBalanceSettlementRepository) flushIsolatedSettlementGroups(
 	cause error,
 ) ([]service.UsageBalanceSettlementResult, error) {
 	var (
-		settledResults []service.UsageBalanceSettlementResult
-		failedEntities int
-		lastErr        = cause
-		subTxCount     int
+		settledResults  []service.UsageBalanceSettlementResult
+		failedEntities  int
+		skippedEntities int
+		skippedRows     int
+		budgetExhausted bool
+		ctxAborted      bool
+		infraAborted    bool
+		lastErr         = cause
+		subTxCount      int
 	)
+	recordSkipped := func(slice []settlementEntityGroup) {
+		skippedEntities += len(slice)
+		for _, g := range slice {
+			skippedRows += len(g.ids)
+		}
+	}
 	var process func(slice []settlementEntityGroup)
 	process = func(slice []settlementEntityGroup) {
 		if len(slice) == 0 {
 			return
 		}
-		if ctx.Err() != nil || subTxCount >= balanceSettlementSplitMaxSubTxs {
-			r.recordBalanceSettlementFailureBestEffort(collectSettlementGroupIDs(slice), lastErr)
-			failedEntities += len(slice)
+		if ctx.Err() != nil || infraAborted || subTxCount >= balanceSettlementSplitMaxSubTxs {
+			if ctx.Err() != nil {
+				ctxAborted = true
+			} else if subTxCount >= balanceSettlementSplitMaxSubTxs {
+				budgetExhausted = true
+			}
+			// Never advance attempts/backoff on unvisited groups: leave them
+			// untouched in status=3 so the next normal pass can settle them cleanly.
+			recordSkipped(slice)
 			return
 		}
 		ids := collectSettlementGroupIDs(slice)
@@ -318,9 +333,20 @@ func (r *usageBalanceSettlementRepository) flushIsolatedSettlementGroups(
 			return
 		}
 		lastErr = err
-		if len(slice) == 1 || ctx.Err() != nil || isSettlementInfraError(err) {
+		if ctx.Err() != nil {
+			ctxAborted = true
+			recordSkipped(slice)
+			return
+		}
+		if len(slice) == 1 {
+			r.recordBalanceSettlementFailureBestEffort(ids, err)
+			failedEntities++
+			return
+		}
+		if isSettlementInfraError(err) {
 			r.recordBalanceSettlementFailureBestEffort(ids, err)
 			failedEntities += len(slice)
+			infraAborted = true
 			return
 		}
 		mid := len(slice) / 2
@@ -332,6 +358,19 @@ func (r *usageBalanceSettlementRepository) flushIsolatedSettlementGroups(
 	process(groups[:mid])
 	process(groups[mid:])
 
+	if skippedEntities > 0 {
+		logger.L().Warn("billing.balance_settlement_split_aborted",
+			zap.Int("settled_entities", len(settledResults)),
+			zap.Int("failed_entities", failedEntities),
+			zap.Int("skipped_entities", skippedEntities),
+			zap.Int("skipped_rows", skippedRows),
+			zap.Int("sub_txs", subTxCount),
+			zap.Bool("budget_exhausted", budgetExhausted),
+			zap.Bool("ctx_aborted", ctxAborted),
+			zap.Bool("infra_aborted", infraAborted),
+			zap.Error(lastErr),
+		)
+	}
 	if failedEntities > 0 && len(settledResults) > 0 {
 		logger.L().Warn("billing.balance_settlement_isolated_failed_entities",
 			zap.Int("settled_entities", len(settledResults)),
@@ -436,7 +475,7 @@ func (r *usageBalanceSettlementRepository) flushSpecificBalanceSettlementIDs(
 	query := `
 		SELECT id, user_id, team_id, amount_usd::text, wallet_preapplied
 		FROM billing_balance_settlements
-		WHERE id = ANY($1::bigint[]) AND status = 3 AND attempts < $2
+		WHERE id = ANY($1::bigint[]) AND status = 3 AND attempts < $2 AND available_at <= NOW()
 		ORDER BY available_at, id
 		FOR UPDATE SKIP LOCKED
 	`

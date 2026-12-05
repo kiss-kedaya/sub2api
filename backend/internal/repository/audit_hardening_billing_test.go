@@ -219,7 +219,7 @@ func TestFlushPendingBalanceSettlements_IsolatesPoisonUserViaSplitWithoutPenaliz
 
 	// Binary split left half: user 42 (row 1) succeeds in isolated tx!
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3 AND attempts < \$2`).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3 AND attempts < \$2 AND available_at <= NOW\(\)`).
 		WithArgs(sqlmock.AnyArg(), balanceSettlementStalledAttemptsThreshold).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(1, 42, nil, "0.25000000", true))
@@ -235,7 +235,7 @@ func TestFlushPendingBalanceSettlements_IsolatesPoisonUserViaSplitWithoutPenaliz
 
 	// Binary split right half: user 99 (row 2) fails again and ONLY row 2 is backed off!
 	expectBalanceSettlementTransaction(mock)
-	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3 AND attempts < \$2`).
+	mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3 AND attempts < \$2 AND available_at <= NOW\(\)`).
 		WithArgs(sqlmock.AnyArg(), balanceSettlementStalledAttemptsThreshold).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"}).
 			AddRow(2, 99, nil, "0.50000000", true))
@@ -309,5 +309,90 @@ func TestFlushStalledBalanceSettlements_RetriesIsolatedPerEntity(t *testing.T) {
 	require.Len(t, results, 1)
 	require.Equal(t, int64(42), results[0].UserID)
 	require.InDelta(t, 4.70, results[0].NewBalance, 1e-12)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestFlushPendingBalanceSettlements_SplitBudgetExhaustionDoesNotBackOffUnvisitedGroups(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	mock.MatchExpectationsInOrder(true)
+
+	// Build 34 distinct entity groups: left half has 17 groups (binary tree needs
+	// 2*17-1 = 33 sub-txs to exhaust all leaves), so the 32-subtx budget runs out
+	// BEFORE ever touching the right half (groups 18..34). None of the unvisited
+	// groups may receive recordBalanceSettlementFailure!
+	groups := make([]settlementEntityGroup, 34)
+	for i := range groups {
+		id := int64(i + 1)
+		groups[i] = settlementEntityGroup{entityID: 1000 + id, ids: []int64{id}}
+	}
+
+	// Simulate exactly 32 failed split attempts on the left half; only leaves
+	// (len(slice)==1) record backoff, and once subTxCount reaches 32, every
+	// unvisited slice (remaining left leaf + entire right half) must return
+	// WITHOUT executing any failure UPDATE.
+	var simulateExpectations func(slice []settlementEntityGroup, budget *int)
+	simulateExpectations = func(slice []settlementEntityGroup, budget *int) {
+		if len(slice) == 0 || *budget <= 0 {
+			return
+		}
+		*budget--
+		expectBalanceSettlementTransaction(mock)
+		rows := sqlmock.NewRows([]string{"id", "user_id", "team_id", "amount", "wallet_preapplied"})
+		for _, g := range slice {
+			rows.AddRow(g.ids[0], g.entityID, nil, "0.10000000", true)
+		}
+		mock.ExpectQuery(`(?s)SELECT id, user_id, team_id, amount_usd::text.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3 AND attempts < \$2 AND available_at <= NOW\(\)`).
+			WithArgs(sqlmock.AnyArg(), balanceSettlementStalledAttemptsThreshold).
+			WillReturnRows(rows)
+		mock.ExpectExec(`SET LOCAL sub2api.skip_live_balance_outbox`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`(?s)WITH deltas\(user_id, amount_usd\).*UPDATE users`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnError(errors.New("lock timeout"))
+		mock.ExpectRollback()
+		if len(slice) == 1 {
+			// Only the individually attempted single entity records backoff!
+			mock.ExpectQuery(`(?s)WITH updated AS \(.*UPDATE billing_balance_settlements.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3`).
+				WithArgs(sqlmock.AnyArg(), "lock timeout", balanceSettlementStalledAttemptsThreshold).
+				WillReturnRows(sqlmock.NewRows([]string{"stalled"}).AddRow(int64(0)))
+			return
+		}
+		mid := len(slice) / 2
+		simulateExpectations(slice[:mid], budget)
+		simulateExpectations(slice[mid:], budget)
+	}
+	budget := balanceSettlementSplitMaxSubTxs
+	mid := len(groups) / 2
+	simulateExpectations(groups[:mid], &budget)
+	simulateExpectations(groups[mid:], &budget)
+	require.Zero(t, budget, "left half must exhaust the 32-subtx budget before right half")
+
+	repo := &usageBalanceSettlementRepository{db: db}
+	results, err := repo.flushIsolatedSettlementGroups(context.Background(), groups, errors.New("initial batch failure"))
+	require.Error(t, err)
+	require.Empty(t, results)
+	// sqlmock strictly verifies zero extra UPDATE billing_balance_settlements queries were issued for unvisited groups!
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestFlushPendingBalanceSettlements_SplitCtxCancelDoesNotBackOffRemainingGroups(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	groups := []settlementEntityGroup{
+		{entityID: 101, ids: []int64{1}},
+		{entityID: 102, ids: []int64{2}},
+	}
+	repo := &usageBalanceSettlementRepository{db: db}
+	results, err := repo.flushIsolatedSettlementGroups(ctx, groups, errors.New("initial batch failure"))
+	require.Error(t, err)
+	require.Empty(t, results)
+	// Zero SQL queries (and zero backoff updates) when ctx is already canceled.
 	require.NoError(t, mock.ExpectationsWereMet())
 }

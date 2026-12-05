@@ -104,6 +104,23 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 				return nil, pendingErr
 			}
 			result.BalanceFinalizationPending = pending
+		} else if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 &&
+			!(cmd.SubsiteSelfOperated && cmd.SubsiteFundingMode == service.SubsiteFundingModeBonusOnly) {
+			// If the team was dissolved while the original request was in flight,
+			// Attempt 1 fell back to charging the team owner's personal balance.
+			// Surface the owner ID on duplicate retries so ambiguous-commit
+			// recovery refreshes the actual payer instead of only the team/member.
+			var ownerUserID int64
+			ownerErr := tx.QueryRowContext(ctx, `
+				SELECT owner_user_id
+				FROM teams
+				WHERE id = $1 AND deleted_at IS NOT NULL
+			`, *cmd.TeamID).Scan(&ownerUserID)
+			if ownerErr == nil && ownerUserID > 0 {
+				result.FallbackChargedUserID = ownerUserID
+			} else if ownerErr != nil && !errors.Is(ownerErr, sql.ErrNoRows) {
+				return nil, ownerErr
+			}
 		}
 		return result, nil
 	}
@@ -624,6 +641,19 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 }
 
 func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	return reserveUsageBillingBatchImageBalanceWithOptions(ctx, tx, cmd, false)
+}
+
+// reserveUsageBillingBatchImageBalanceForSettlementTopUp reserves additional
+// funds required to settle an already-started media job whose actual cost
+// exceeded its initial hold. Unlike new reservations, it allows settling
+// delivered usage even if the user's balance was frozen after job creation so
+// the worker does not retry indefinitely with the original hold still frozen.
+func reserveUsageBillingBatchImageBalanceForSettlementTopUp(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand) (*service.BatchImageBalanceHoldResult, error) {
+	return reserveUsageBillingBatchImageBalanceWithOptions(ctx, tx, cmd, true)
+}
+
+func reserveUsageBillingBatchImageBalanceWithOptions(ctx context.Context, tx *sql.Tx, cmd *service.BatchImageBalanceHoldCommand, allowBalanceDisabled bool) (*service.BatchImageBalanceHoldResult, error) {
 	if cmd.TeamID != nil && *cmd.TeamID > 0 {
 		return reserveTeamBatchImageBalance(ctx, tx, cmd)
 	}
@@ -635,20 +665,39 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 			return nil, err
 		}
 	}
-	var balance, frozen float64
-	err := tx.QueryRowContext(ctx, `
+	query := `
 		UPDATE users
 		SET balance = balance - $1,
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance_disabled = FALSE AND balance >= $1
 		RETURNING balance, frozen_balance
-	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
+	`
+	if allowBalanceDisabled {
+		query = `
+		UPDATE users
+		SET balance = balance - $1,
+			frozen_balance = COALESCE(frozen_balance, 0) + $1,
+			updated_at = NOW()
+		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		RETURNING balance, frozen_balance
+	`
+	}
+	var balance, frozen float64
+	err := tx.QueryRowContext(ctx, query, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
 	if err == nil {
 		return &service.BatchImageBalanceHoldResult{NewBalance: &balance, FrozenBalance: &frozen}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if allowBalanceDisabled {
+		if exists, existsErr := userExistsForBilling(ctx, tx, cmd.UserID); existsErr != nil {
+			return nil, existsErr
+		} else if !exists {
+			return nil, service.ErrUserNotFound
+		}
+		return nil, service.ErrBatchImageInsufficientBalance
 	}
 	exists, balanceDisabled, stateErr := userBillingHoldState(ctx, tx, cmd.UserID)
 	if stateErr != nil {
