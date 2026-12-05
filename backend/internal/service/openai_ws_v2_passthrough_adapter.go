@@ -641,10 +641,6 @@ func isOpenAIWSPassthroughTerminalEventType(eventType string) bool {
 	}
 }
 
-func openAIWSPassthroughStartsSemanticOutput(payload []byte) bool {
-	return isOpenAIWSPassthroughSemanticStartEventType(extractOpenAIWSPassthroughEventType(payload))
-}
-
 func openAIWSPassthroughIsTerminalOutput(payload []byte) bool {
 	return isOpenAIWSPassthroughTerminalEventType(extractOpenAIWSPassthroughEventType(payload))
 }

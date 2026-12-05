@@ -108,8 +108,8 @@ func replaceCCVersionInBillingText(text, replacement string, fingerprintedFn fun
 				sb.Grow(len(text) + 16)
 				wrote = true
 			}
-			sb.WriteString(text[cursor:pos])
-			sb.WriteString(rep)
+			_, _ = sb.WriteString(text[cursor:pos])
+			_, _ = sb.WriteString(rep)
 			cursor = matchEnd
 		}
 
@@ -122,7 +122,7 @@ func replaceCCVersionInBillingText(text, replacement string, fingerprintedFn fun
 	if !wrote {
 		return text
 	}
-	sb.WriteString(text[cursor:])
+	_, _ = sb.WriteString(text[cursor:])
 	return sb.String()
 }
 

@@ -2478,12 +2478,6 @@ func (s *OpenAIGatewayService) RefreshSchedulerAccountFreshness(ctx context.Cont
 		if !latest.IsSchedulable() {
 			return nil, false
 		}
-		if latest.UpdatedAt.Equal(account.UpdatedAt) &&
-			latest.Status == account.Status &&
-			latest.Schedulable == account.Schedulable &&
-			sameOptionalFloat64(latest.RateMultiplier, account.RateMultiplier) {
-			return account, true
-		}
 		return isolateSelectedSnapshotAccount(latest), true
 	}
 	if state == nil || !state.enabled() {

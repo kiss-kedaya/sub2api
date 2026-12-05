@@ -1326,18 +1326,10 @@ type batchAPIKeyLiveCost struct {
 	TodayCost float64 `json:"t"`
 }
 
-// getBatchAPIKeyUsageStatsSplit separates complete closed days (cached per api_key_id)
+// getBatchAPIKeyUsageStatsSplitWithTTL separates complete closed days (cached per api_key_id)
 // from the live boundary slices (today, plus any oldest partial rolling day,
 // cached per api_key_id for the default short TTL) so pagination/filtering reuses
 // cached keys and queries PostgreSQL only for cache misses.
-func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplit(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time) (map[int64]*BatchAPIKeyUsageStats, error) {
-	return r.getBatchAPIKeyUsageStatsSplitWithMode(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime, canParallelizeWave8CachedParts(r, 2))
-}
-
-func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplitWithMode(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time, parallel bool) (map[int64]*BatchAPIKeyUsageStats, error) {
-	return r.getBatchAPIKeyUsageStatsSplitWithTTL(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime, usageStatsKeyClosedDaysTTL, parallel)
-}
-
 func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplitWithTTL(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time, closedTTL time.Duration, parallel bool) (map[int64]*BatchAPIKeyUsageStats, error) {
 	tz := resolveUsageStatsTimezone()
 	closedStartKey := closedStart.UTC().Format(time.RFC3339)
@@ -1682,13 +1674,9 @@ func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters
 	return r.queryUsageStatsFull(ctx, filters, conditions, args)
 }
 
-// usageStatsFilterConditions builds the unqualified usage_logs WHERE conditions shared by the raw stats
-// queries. Column names are unqualified, so callers must only use them against a FROM clause whose sole
-// relation exposing these names is usage_logs.
-func usageStatsFilterConditions(filters UsageLogFilters) ([]string, []any) {
-	return usageStatsFilterConditionsWithSubsiteUsers(filters, nil)
-}
-
+// usageStatsFilterConditionsWithSubsiteUsers builds the unqualified usage_logs WHERE conditions shared
+// by the raw stats queries. Column names are unqualified, so callers must only use them against a FROM
+// clause whose sole relation exposing these names is usage_logs.
 func usageStatsFilterConditionsWithSubsiteUsers(filters UsageLogFilters, subsiteUserIDs []int64) ([]string, []any) {
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)

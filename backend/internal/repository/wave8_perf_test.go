@@ -163,7 +163,7 @@ func TestWave8GetBatchAPIKeyUsageStatsSplit_ParallelClosedAndLive(t *testing.T) 
 	mock.ExpectQuery(`(?s)SELECT\s+api_key_id,\s+COALESCE\(SUM\(actual_cost\), 0\) AS range_cost`).
 		WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(int64(11), 2.25, 2.25))
 
-	got, err := repo.getBatchAPIKeyUsageStatsSplitWithMode(context.Background(), []int64{11, 12}, time.Time{}, closedStart, today, time.Time{}, true)
+	got, err := repo.getBatchAPIKeyUsageStatsSplitWithTTL(context.Background(), []int64{11, 12}, time.Time{}, closedStart, today, time.Time{}, usageStatsKeyClosedDaysTTL, true)
 	require.NoError(t, err)
 	require.InDelta(t, 14.75, got[11].TotalActualCost, 1e-9)
 	require.InDelta(t, 2.25, got[11].TodayActualCost, 1e-9)

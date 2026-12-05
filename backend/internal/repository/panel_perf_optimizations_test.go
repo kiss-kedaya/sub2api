@@ -73,10 +73,10 @@ func TestUsageTrendUnalignedMultiHourUsesHourlyRollupsPlusRawTail(t *testing.T) 
 	// Legacy mode: rollupReadEnabled=false, but unaligned multi-hour range still reads
 	// closed hourly buckets from usage_dashboard_hourly + <1h raw tail from usage_logs.
 	now := time.Now().UTC()
-	hourFloor := floorLocalHour(now)
+	hourFloor := floorLocalHour(now).Add(-time.Hour)
 	start := hourFloor.Add(-4 * time.Hour)
 	end := hourFloor.Add(23 * time.Minute)
-	watermark := hourFloor.Add(20 * time.Minute)
+	watermark := now
 
 	mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
 		WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(watermark))

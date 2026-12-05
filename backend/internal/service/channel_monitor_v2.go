@@ -884,31 +884,6 @@ func applyQualitySeriesToMatrix(matrix *ChannelMonitorV2Matrix, series map[int64
 	}
 }
 
-// attachQualityBuckets decorates group-scoped matrix rows with each group's
-// degradation history. Kept for direct callers/tests; Matrix runs the quality
-// query in parallel with GetMatrix under a bounded 2s timeout.
-func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matrix *ChannelMonitorV2Matrix, filter ChannelMonitorV2Filter) bool {
-	if s == nil || s.quality == nil || matrix == nil || len(matrix.Items) == 0 || filter.Bucket <= 0 {
-		return true
-	}
-	groupIDs := make([]int64, 0, len(matrix.Items))
-	for i := range matrix.Items {
-		if id := matrix.Items[i].GroupID; id != nil && *id > 0 {
-			groupIDs = append(groupIDs, *id)
-		}
-	}
-	if len(groupIDs) == 0 {
-		return true
-	}
-	series, err := s.quality.ListGroupSeries(ctx, groupIDs, filter.Start, int64(filter.Bucket.Seconds()))
-	if err != nil {
-		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] quality buckets load failed: %v", err)
-		return false
-	}
-	applyQualitySeriesToMatrix(matrix, series)
-	return true
-}
-
 func ParseChannelMonitorV2GroupBy(value string) (ChannelMonitorV2GroupBy, error) {
 	groupBy := ChannelMonitorV2GroupBy(strings.TrimSpace(value))
 	if groupBy == "" {

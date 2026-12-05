@@ -1857,10 +1857,6 @@ func appendUniqueTrimmedCandidate(dst []string, raw string) []string {
 	return append(dst, c)
 }
 
-func (s *PricingService) buildModelLookupCandidates(modelLower string) []string {
-	return s.fillModelLookupCandidates(make([]string, 0, 8), modelLower)
-}
-
 func (s *PricingService) fillModelLookupCandidates(dst []string, modelLower string) []string {
 	var rawBuf [12]string
 	rawCandidates := rawBuf[:0]

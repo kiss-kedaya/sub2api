@@ -347,12 +347,18 @@ func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, start
 
 func (r *usageLogRepository) getUsageTrendWithFiltersSplitMode(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, parallel bool) (results []TrendDataPoint, err error) {
 	trend := func(taskCtx context.Context, start, end time.Time, ttl time.Duration) ([]TrendDataPoint, error) {
-		bucket := usageStatsCacheTimeBucket(start, end)
+		startKey := start.UTC().Format(time.RFC3339)
+		endKey := end.UTC().Format(time.RFC3339)
+		if apiKeyID == 0 {
+			bucket := usageStatsCacheTimeBucket(start, end)
+			startKey = formatUsageStatsCacheTime(start, bucket)
+			endKey = formatUsageStatsCacheTime(end, bucket)
+		}
 		return loadUsageStatsCached(r.statsCache, taskCtx, usageStatsCacheKey{
 			Query: "usage_trend_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			// The day labels are cut in the database session's time zone, so it is part of what was asked.
 			Model: model, Timezone: resolveUsageStatsTimezone(),
-			Start: formatUsageStatsCacheTime(start, bucket), End: formatUsageStatsCacheTime(end, bucket),
+			Start: startKey, End: endKey,
 			Extra:   usageGranularityKey(granularity),
 			Filters: &usageFiltersFingerprint{RequestType: requestType, Stream: stream, BillingType: billingType},
 			TTL:     ttl,
@@ -707,11 +713,17 @@ func (r *usageLogRepository) GetModelStatsWithFilters(ctx context.Context, start
 // cache TTL or quarter hour. The parts are added up by model name (mergeModelStats). Everything else is read whole.
 func (r *usageLogRepository) GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8, source string) (results []ModelStat, err error) {
 	return readKeyWindow(ctx, r, apiKeyID, startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime), func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
-		bucket := usageStatsCacheTimeBucket(p.start, p.end)
+		startKey := p.start.UTC().Format(time.RFC3339)
+		endKey := p.end.UTC().Format(time.RFC3339)
+		if apiKeyID == 0 {
+			bucket := usageStatsCacheTimeBucket(p.start, p.end)
+			startKey = formatUsageStatsCacheTime(p.start, bucket)
+			endKey = formatUsageStatsCacheTime(p.end, bucket)
+		}
 		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			ModelSource: usagestats.NormalizeModelSource(source),
-			Start:       formatUsageStatsCacheTime(p.start, bucket), End: formatUsageStatsCacheTime(p.end, bucket),
+			Start:       startKey, End: endKey,
 			Filters: &usageFiltersFingerprint{RequestType: requestType, Stream: stream, BillingType: billingType},
 			TTL:     p.ttl,
 		}, func(ctx context.Context) ([]ModelStat, error) {
@@ -736,8 +748,15 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySourceResolved(ctx contex
 func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) (results []ModelStat, err error) {
 	filters = r.resolvePersonalOnlyFilter(ctx, filters)
 	return readKeyWindow(ctx, r, filters.APIKeyID, startTime, endTime, 0, func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
-		bucket := usageStatsCacheTimeBucket(p.start, p.end)
-		fingerprint := usageFiltersFingerprintNormalized(filters, p.start, p.end)
+		startKey := p.start.UTC().Format(time.RFC3339)
+		endKey := p.end.UTC().Format(time.RFC3339)
+		fingerprint := usageFiltersFingerprintOf(filters)
+		if filters.APIKeyID == 0 {
+			bucket := usageStatsCacheTimeBucket(p.start, p.end)
+			startKey = formatUsageStatsCacheTime(p.start, bucket)
+			endKey = formatUsageStatsCacheTime(p.end, bucket)
+			fingerprint = usageFiltersFingerprintNormalized(filters, p.start, p.end)
+		}
 		if !p.whole {
 			// The key names the part's window in Start and End. The window declared in the filters is the whole one:
 			// left in the identity it would make the entry of every part depend on it (a rolling preset's end moves
@@ -746,7 +765,7 @@ func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.C
 		}
 		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_usage_filters", ModelSource: usagestats.NormalizeModelSource(source),
-			Start: formatUsageStatsCacheTime(p.start, bucket), End: formatUsageStatsCacheTime(p.end, bucket),
+			Start: startKey, End: endKey,
 			Filters: fingerprint, TTL: p.ttl,
 		}, func(ctx context.Context) ([]ModelStat, error) {
 			return r.getModelStatsWithUsageFiltersBySourceResolved(ctx, p.start, p.end, filters, source)
