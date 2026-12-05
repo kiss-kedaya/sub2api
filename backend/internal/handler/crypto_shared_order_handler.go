@@ -42,6 +42,10 @@ type cryptoSharedActiveOrderRPCChecker interface {
 	CheckActiveSharedOrderRPCs(ctx context.Context, cfg cryptopay.CryptoConfig) error
 }
 
+type cryptoSharedConfigAtomicSaver interface {
+	SaveConfigAtomicSharedAdmission(ctx context.Context, store cryptopay.SettingStore, cfg cryptopay.CryptoConfig, expected *string) error
+}
+
 const (
 	sharedOrderBodyLimit = 8 << 10
 	sharedOrderNoteRunes = 200
@@ -56,6 +60,8 @@ type sharedErrorSpec struct {
 
 var sharedOrderErrorSpecs = []sharedErrorSpec{
 	{cryptopay.ErrSharedAddressDisabled, http.StatusForbidden, "CRYPTO_SHARED_DISABLED", "共享地址充值通道未开启"},
+	{cryptopay.ErrSharedOrderBalanceDisabled, http.StatusForbidden, "CRYPTO_SHARED_BALANCE_DISABLED", "当前账户余额已被冻结，暂无法创建共享地址充值订单"},
+	{cryptopay.ErrSharedOrderUserInactive, http.StatusForbidden, "CRYPTO_SHARED_USER_INACTIVE", "当前账户状态异常，暂无法创建共享地址充值订单"},
 	{mode.ErrReadOnly, http.StatusForbidden, "CRYPTO_TEST_MODE_READ_ONLY", "当前实例处于只读模式"},
 	{cryptopay.ErrSharedOrderNotFound, http.StatusNotFound, "SHARED_ORDER_NOT_FOUND", "共享地址订单不存在"},
 	{cryptopay.ErrSharedOrderActiveLimit, http.StatusConflict, "SHARED_ORDER_ACTIVE_LIMIT", "您已有进行中的充值订单，请先完成支付或取消原订单"},
@@ -151,6 +157,38 @@ func (h *CryptoHandler) checkSharedActiveOrderRPCs(ctx context.Context, cfg cryp
 		return h.service.CheckActiveSharedOrderRPCs(ctx, cfg)
 	}
 	return nil
+}
+
+func cryptoRPCEndpointsRemoved(before, after map[string]string) bool {
+	hasRPC := func(raw string) bool {
+		for _, ep := range strings.Split(raw, ",") {
+			if strings.TrimSpace(ep) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for chain, raw := range before {
+		if cryptopay.IsEVMChain(chain) && hasRPC(raw) && !hasRPC(after[chain]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *CryptoHandler) saveCryptoConfigWithSharedAdmission(
+	ctx context.Context, existing, merged cryptopay.CryptoConfig, expected *string,
+) error {
+	needsAdmission := existing.SharedAddress != nil || merged.SharedAddress != nil || cryptoRPCEndpointsRemoved(existing.RPC, merged.RPC)
+	if needsAdmission {
+		if h.sharedConfigSaver != nil {
+			return h.sharedConfigSaver.SaveConfigAtomicSharedAdmission(ctx, h.store, merged, expected)
+		}
+		if h.service != nil {
+			return h.service.SaveConfigAtomicSharedAdmission(ctx, h.store, merged, expected)
+		}
+	}
+	return cryptopay.SaveConfigIfUnchanged(ctx, h.store, merged, expected)
 }
 
 func parseOrderIDParam(c *gin.Context) (int64, bool) {

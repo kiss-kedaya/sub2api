@@ -683,6 +683,25 @@ type headConfirmingObserver interface {
 	ShouldObserveSharedHead(ctx context.Context, chain string) bool
 }
 
+// sharedFinalityRequirements is an optional hook allowing shared-address handlers
+// to enforce chain-minimum confirmation depth even when HD mode sets confirmations=0
+// while shared orders are draining.
+type sharedFinalityRequirements interface {
+	SharedRequiredConfirmations(chain string) uint64
+}
+
+func (w *Worker) effectiveConfirmationsForTransfer(chain ChainConfig, isShared bool) uint64 {
+	conf := chain.Confirmations
+	if isShared {
+		if reqProvider, ok := w.handler.(sharedFinalityRequirements); ok {
+			if req := reqProvider.SharedRequiredConfirmations(chain.Chain); req > conf {
+				conf = req
+			}
+		}
+	}
+	return conf
+}
+
 // NewWorker builds the scan loop. addresses returns the watched recipient
 // list per chain (cached by the caller).
 func NewWorker(
@@ -2027,11 +2046,12 @@ func (w *Worker) verifyAndCreditProvisionalWithCache(ctx context.Context, pool *
 		return false, supportsProvisional, false, nil
 	}
 	if supportsConfirming {
+		effectiveConf := w.effectiveConfirmationsForTransfer(chain, requireTS)
 		var conf uint64
 		if head, ok := w.passHead(chain.Chain); ok {
-			conf = confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
+			conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
 		}
-		if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
+		if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
 			slog.Warn("[cryptopay] confirming observation failed",
 				"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex, "cause", rpc.SafeError(obsErr))
 		} else {
@@ -2107,8 +2127,9 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 		}
 	}
 	final := false
+	effectiveConf := w.effectiveConfirmationsForTransfer(chain, requireTS)
 	if verifyErr == nil {
-		final, verifyErr = transactionIsFinalForChain(verifyCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations)
+		final, verifyErr = transactionIsFinalForChain(verifyCtx, pool, chain.Chain, receipt.BlockNumber, effectiveConf)
 	}
 	if verifyErr == nil && final {
 		// Force a live canonical header check after finality right before crediting
@@ -2123,9 +2144,9 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 		if obs, ok := w.handler.(headConfirmingObserver); ok {
 			var conf uint64
 			if head, hasHead := w.passHead(chain.Chain); hasHead {
-				conf = confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
+				conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
 			}
-			if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
+			if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
 				slog.Warn("[cryptopay] confirming observation failed",
 					"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex, "cause", rpc.SafeError(obsErr))
 			}
@@ -2309,7 +2330,10 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 			errs = append(errs, err)
 		}
 		if hasObs && !observedThisTick {
-			if err := obs.UpdateConfirmingProgress(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex, conf, chain.Confirmations); err != nil {
+			isShared := obs.TracksSharedTransfer(ctx, transfer.Chain, transfer.To)
+			effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
+			sharedConf := confirmationsAt(head, transfer.BlockNumber, effectiveConf)
+			if err := obs.UpdateConfirmingProgress(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex, sharedConf, effectiveConf); err != nil {
 				errs = append(errs, err)
 			}
 		}

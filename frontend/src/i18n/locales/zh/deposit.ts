@@ -236,6 +236,8 @@ export default {
       manualRefreshCta: '我已转账，刷新状态',
       backToActiveOrder: '返回当前待支付订单',
       createAnotherActive: '再创建一笔订单',
+      balanceDisabledTitle: '账户余额已冻结',
+      balanceDisabledNotice: '当前账户余额已被暂停使用，暂无法创建新的共享地址充值订单；已发起的链上转账仍会正常核对入账，您也可继续查看历史订单或联系客服。',
     }
   }
 }

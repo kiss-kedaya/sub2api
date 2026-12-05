@@ -65,6 +65,15 @@
 
         <!-- Create Order Form -->
         <section v-else class="space-y-5 rounded-2xl border border-default bg-default p-4 shadow-xs sm:p-6">
+          <UAlert
+            v-if="balanceDisabled"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-snowflake"
+            :title="t('deposit.shared.balanceDisabledTitle')"
+            :description="t('deposit.shared.balanceDisabledNotice')"
+            data-testid="shared-balance-disabled-alert"
+          />
           <div v-if="!chainOptions.length" class="py-10 text-center text-sm text-muted">{{ t('deposit.noNetworks') }}</div>
           <template v-else>
             <!-- Step 01: Network selector -->
@@ -315,9 +324,10 @@ let disposed = false
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollController: AbortController | null = null
 
+const balanceDisabled = computed(() => Boolean(authStore.user?.balance_disabled))
 const networkStatusByChain = computed(() => new Map(props.networkStatuses.map(row => [row.chain, row])))
 const activeOrders = computed(() => recentOrders.value.filter(o => o.status === 'pending' || o.status === 'confirming'))
-const canCreateAdditional = computed(() => activeOrders.value.length < (props.sharedInfo.max_active_orders_per_user || 1))
+const canCreateAdditional = computed(() => !balanceDisabled.value && activeOrders.value.length < (props.sharedInfo.max_active_orders_per_user || 1))
 const showActiveSwitcher = computed(() => activeOrders.value.length > 0 && ((props.sharedInfo.max_active_orders_per_user || 1) > 1 || activeOrders.value.length > 1))
 const showingPayCard = computed(() => Boolean(activeOrder.value) && !creatingAdditional.value)
 
@@ -358,7 +368,7 @@ const amountValidationError = computed(() => {
 })
 
 const canSubmitCreate = computed(() =>
-  Boolean(selectedChain.value && selectedToken.value && !selectedChainBlocked.value && parsedAmount.value !== null && !Number.isNaN(parsedAmount.value) && !amountValidationError.value)
+  Boolean(!balanceDisabled.value && selectedChain.value && selectedToken.value && !selectedChainBlocked.value && parsedAmount.value !== null && !Number.isNaN(parsedAmount.value) && !amountValidationError.value)
 )
 
 const estimatedCreditText = computed(() => {

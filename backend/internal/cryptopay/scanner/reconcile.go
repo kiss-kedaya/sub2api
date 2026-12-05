@@ -246,7 +246,10 @@ func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObs
 				return false, err
 			}
 		}
-		result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET block_number = $1, block_hash = $2, last_attempt_at = NOW() WHERE chain = $3 AND tx_hash = $4 AND log_index = $5 AND status = 'pending' AND reason = $6 AND order_id IS NULL`,
+		// Same (chain, tx_hash, log_index) preserves the deterministic payment_order
+		// identity (out_trade_no), so a still-pending row may safely refresh its
+		// canonical block metadata even when order_id is already linked.
+		result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET block_number = $1, block_hash = $2, last_attempt_at = NOW() WHERE chain = $3 AND tx_hash = $4 AND log_index = $5 AND status = 'pending' AND reason = $6`,
 			transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason)
 		if err != nil {
 			return false, fmt.Errorf("refresh pending observation at reincluded log: %w", err)
@@ -502,8 +505,9 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 						}
 					}
 					if verifyErr == nil && p.status == "pending" {
+						effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
 						canonicalEpoch := batchCache.reorgEpoch(chain.Chain)
-						final, err := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations, batchCache)
+						final, err := transactionIsFinalForChainCached(rpcCtx, pool, chain.Chain, receipt.BlockNumber, effectiveConf, batchCache)
 						verifyErr = err
 						if verifyErr == nil && batchCache.reorgEpoch(chain.Chain) != canonicalEpoch {
 							// A mid-batch tip regression flushed cached canonical
@@ -565,9 +569,9 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 						if verifyErr == nil && status == "pending" && !final && !reincluded && hasObs {
 							var conf uint64
 							if head, hasHead := w.passHead(p.chain); hasHead {
-								conf = confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
+								conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
 							}
-							if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, chain.Confirmations); obsErr != nil {
+							if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
 								slog.Warn("[cryptopay] confirming observation failed during reconcile",
 									"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "cause", rpc.SafeError(obsErr))
 							} else {
@@ -635,7 +639,9 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 					errs = append(errs, err)
 				}
 				if hasObs && !observedThisTick {
-					if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, conf, chain.Confirmations); err != nil {
+					effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
+					sharedConf := confirmationsAt(head, p.blockNumber, effectiveConf)
+					if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, sharedConf, effectiveConf); err != nil {
 						errs = append(errs, err)
 					}
 				}
@@ -656,14 +662,40 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 }
 
 func (w *Worker) updateObservation(ctx context.Context, p depositObservation, status, reason string) (bool, error) {
-	query := `UPDATE deposit_transactions
+	if p.status == "pending" && status == "reverted" {
+		// Only unlinked pending rows may transition to reverted. When order_id is
+		// already linked, keep status='pending' intact while still advancing
+		// last_attempt_at so the row rotates out of the 50-row retryPending head.
+		result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions
 		SET status = $1, reason = $2, last_attempt_at = NOW()
 		WHERE chain = $3 AND tx_hash = $4 AND log_index = $5
-		  AND status = $6 AND reason = $7`
-	if p.status == "pending" && status == "reverted" {
-		query += ` AND order_id IS NULL`
+		  AND status = $6 AND reason = $7 AND order_id IS NULL`,
+			status, reason, p.chain, p.txHash, p.logIndex, p.status, p.reason)
+		if err != nil {
+			return false, fmt.Errorf("persist deposit recheck: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil || affected > 0 {
+			return affected > 0, err
+		}
+		rotRes, rotErr := w.db.ExecContext(ctx, `UPDATE deposit_transactions
+		SET last_attempt_at = NOW()
+		WHERE chain = $1 AND tx_hash = $2 AND log_index = $3
+		  AND status = 'pending' AND order_id IS NOT NULL`,
+			p.chain, p.txHash, p.logIndex)
+		if rotErr != nil {
+			return false, fmt.Errorf("rotate linked pending deposit recheck: %w", rotErr)
+		}
+		if rotAffected, _ := rotRes.RowsAffected(); rotAffected > 0 {
+			slog.Warn("[cryptopay] kept linked pending deposit and rotated retry clock",
+				"chain", p.chain, "tx", p.txHash, "log_index", p.logIndex, "attempted_reason", reason)
+		}
+		return false, nil
 	}
-	result, err := w.db.ExecContext(ctx, query,
+	result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions
+		SET status = $1, reason = $2, last_attempt_at = NOW()
+		WHERE chain = $3 AND tx_hash = $4 AND log_index = $5
+		  AND status = $6 AND reason = $7`,
 		status, reason, p.chain, p.txHash, p.logIndex, p.status, p.reason)
 	if err != nil {
 		return false, fmt.Errorf("persist deposit recheck: %w", err)

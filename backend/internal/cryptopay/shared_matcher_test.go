@@ -3,11 +3,16 @@ package cryptopay
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/stretchr/testify/require"
@@ -268,8 +273,8 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectLockDep(mock, 905, "reverted", "reorg_receipt_missing", "50.02", 120, blockHash, nil, nil, "")
 		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending', reason = ''`).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`AND lower\(receive_address\) = lower\(\$4\) AND lower\(token_contract\) = lower\(\$5\)\s+AND payable_raw_units = \$6::numeric`).
-			WithArgs(ChainBSC, txHash, 3, receiveAddr, tokenAddr, raw5002.String()).
+		mock.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3\s+AND tx_hash <> '' AND log_index >= 0 FOR UPDATE`).
+			WithArgs(ChainBSC, txHash, 3).
 			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`AND status = 'confirming'`).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`AND status IN \('pending', 'confirming', 'expired'\)`).WillReturnRows(
@@ -328,5 +333,300 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		require.False(t, credited)
 		require.Len(t, cred.calls, 1)
 		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Major #1 draining ETH order with HD confirmations=0 enforces 64 confs before settling", func(t *testing.T) {
+		const (
+			ethToken = "0xdac17f958d2ee523a2206206994597c13d831ec7"
+			ethBlock = uint64(1000)
+		)
+		ethAmt := big.NewInt(50_020_000) // 50.02 USDT (6 decimals)
+		ethCfg := DefaultCryptoConfig()
+		ethCfg.Enabled = true
+		ethCfg.Chains = []string{ChainEthereum}
+		ethCfg.Confirmations[ChainEthereum] = 0 // HD-only 0-conf enabled while shared drains
+		sa := DefaultSharedAddressConfig()
+		sa.Enabled = false // draining!
+		sa.Chains = map[string]CryptoSharedChainConfig{
+			ChainEthereum: {Enabled: true, ReceiveAddress: receiveAddr, Tokens: []string{"USDT"}},
+		}
+		ethCfg.SharedAddress = &sa
+
+		var headNum, safeNum uint64 = ethBlock + 10, ethBlock + 10
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     any               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			var result any
+			switch req.Method {
+			case "eth_chainId":
+				result = "0x1"
+			case "eth_getBlockByNumber":
+				result = map[string]any{"number": fmt.Sprintf("0x%x", safeNum), "hash": blockHash}
+			case "eth_blockNumber":
+				result = fmt.Sprintf("0x%x", headNum)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+		}))
+		defer srv.Close()
+		ethCfg.RPC[ChainEthereum] = srv.URL
+		ethCfg, err := NormalizeConfig(ethCfg)
+		require.NoError(t, err)
+		require.Equal(t, 0, ethCfg.Confirmations[ChainEthereum])
+
+		ethTransfer := scanner.Transfer{
+			Chain: ChainEthereum, TxHash: txHash, LogIndex: 1, From: senderAddr, To: receiveAddr,
+			Token: ethToken, Amount: new(big.Int).Set(ethAmt), Decimals: 6,
+			BlockNumber: ethBlock, BlockHash: blockHash, BlockTimestamp: now,
+		}
+
+		// 1. Fail closed if no RPC pool is wired while confirmations < requiredSharedConfirmations.
+		dbNoPool, mockNoPool, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = dbNoPool.Close() }()
+		mockNoPool.ExpectQuery(`SELECT lower\(receive_address\), lower\(token_contract\), 1`).
+			WillReturnRows(sqlmock.NewRows([]string{"addr", "contract", "active"}).AddRow(receiveAddr, ethToken, 1))
+		cred := &fakeSharedCreditor{}
+		noPoolMatcher := newSharedOrderMatcher(&Service{db: dbNoPool, config: ethCfg, creditor: cred}, ethCfg, nil)
+		ok, err := noPoolMatcher.Process(context.Background(), ethTransfer, 6)
+		require.Error(t, err)
+		require.False(t, ok)
+		require.Empty(t, cred.calls)
+		require.NoError(t, mockNoPool.ExpectationsWereMet())
+
+		// 2. With RPC pool at head=block+10 (< 64): records pending + updates confirming progress (10/64), does NOT credit.
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		db.SetMaxOpenConns(4)
+		defer func() { _ = db.Close() }()
+		mock.ExpectQuery(`SELECT lower\(receive_address\), lower\(token_contract\), 1`).
+			WillReturnRows(sqlmock.NewRows([]string{"addr", "contract", "active"}).AddRow(receiveAddr, ethToken, 1))
+		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending', reason = ''`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET confirmations`).
+			WithArgs(ChainEthereum, txHash, 1, 10, 64).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		svc := &Service{
+			db: db, config: ethCfg, creditor: cred,
+			pools: map[string]*rpc.Pool{ChainEthereum: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())},
+		}
+		matcher := newSharedOrderMatcher(svc, ethCfg, nil)
+		credited, err := matcher.Process(context.Background(), ethTransfer, 6)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Empty(t, cred.calls)
+
+		// 3. Once head reaches block+64 and safe >= block: settles and credits!
+		headNum = ethBlock + 64
+		safeNum = ethBlock + 32
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
+			WillReturnRows(sqlmock.NewRows(lockDepCols).AddRow(int64(950), "pending", "", receiveAddr, ethToken, "50.02", ethBlock, blockHash, nil, nil, ""))
+		mock.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).
+			WithArgs(ChainEthereum, txHash, 1).
+			WillReturnRows(sqlmock.NewRows(testSettlementCols).AddRow(
+				int64(77), "CSU77", int64(88), ChainEthereum, "USDT", ethToken, 6,
+				receiveAddr, "50.02", ethAmt.String(), "7.0", "7.0", "0", "custom",
+				now.Add(-2*time.Minute), "350.14", SharedOrderStatusConfirming,
+				txHash, 1, 64, now.Add(5*time.Minute), now.Add(-5*time.Minute)))
+		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectBegin()
+		mock.ExpectQuery(`UPDATE deposit_transactions\s+SET status = 'credited'`).
+			WillReturnRows(sqlmock.NewRows([]string{"order_id"}).AddRow(int64(6600)))
+		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+		credited, err = matcher.Process(context.Background(), ethTransfer, 6)
+		require.NoError(t, err)
+		require.True(t, credited)
+		require.Len(t, cred.calls, 1)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Major #3/#4/#5, Arch #1, and Unverified Major: reorg linked pending recovery, replay RowsAffected guard, reorg_noncanonical reopen, and bound tx conflict isolation", func(t *testing.T) {
+		const newBlockHash = "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		trNewBlock := makeTransfer()
+		trNewBlock.BlockNumber = 125
+		trNewBlock.BlockHash = newBlockHash
+
+		// 1. Linked pending deposit reincluded in new canonical block with COMPLETED payment_order:
+		// refreshes canonical block_number/block_hash and finalizes without re-crediting.
+		db1, mock1, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db1.Close() }()
+		expectColdCache(mock1, 1)
+		mock1.ExpectBegin()
+		mock1.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock1, 910, "pending", "", "50.02", 120, blockHash, int64(6001), nil, payment.OrderStatusCompleted)
+		mock1.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited', provisional = FALSE, confirmations = \$2,\s+block_number = \$3, block_hash = \$4`).
+			WithArgs(int64(910), 3, uint64(125), newBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock1.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock1.ExpectCommit()
+
+		cred1 := &fakeSharedCreditor{}
+		m1 := newSharedOrderMatcher(&Service{db: db1, config: cfg, creditor: cred1}, cfg, nil)
+		credited, err := m1.Process(context.Background(), trNewBlock, 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Empty(t, cred1.calls, "must NOT double-credit COMPLETED payment_order")
+		require.NoError(t, mock1.ExpectationsWereMet())
+
+		// 2. Linked pending deposit reincluded in new canonical block with INCOMPLETE payment_order:
+		// refreshes canonical block_number/block_hash under lock and resumes fulfillment via CreditDeposit.
+		db2, mock2, err := sqlmock.New()
+		require.NoError(t, err)
+		db2.SetMaxOpenConns(4)
+		defer func() { _ = db2.Close() }()
+		expectColdCache(mock2, 1)
+		mock2.ExpectBegin()
+		mock2.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock2, 911, "pending", "", "50.02", 120, blockHash, int64(6002), nil, payment.OrderStatusPaid)
+		mock2.ExpectExec(`UPDATE deposit_transactions\s+SET block_number = \$2, block_hash = \$3, last_attempt_at = NOW\(\)\s+WHERE id = \$1 AND status = 'pending' AND order_id IS NOT NULL`).
+			WithArgs(int64(911), uint64(125), newBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock2.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).
+			WithArgs(ChainBSC, txHash, 3).
+			WillReturnRows(sqlmock.NewRows(testSettlementCols).AddRow(
+				int64(61), "CSU61", int64(88), ChainBSC, "USDT", tokenAddr, 18,
+				receiveAddr, "50.02", raw5002.String(), "7.0", "7.0", "0", "custom",
+				now.Add(-2*time.Minute), "350.14", SharedOrderStatusConfirming,
+				txHash, 3, 3, now.Add(5*time.Minute), now.Add(-5*time.Minute)))
+		mock2.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock2.ExpectCommit()
+		mock2.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock2.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock2.ExpectBegin()
+		mock2.ExpectQuery(`UPDATE deposit_transactions\s+SET status = 'credited'`).
+			WillReturnRows(sqlmock.NewRows([]string{"order_id"}).AddRow(int64(6002)))
+		mock2.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock2.ExpectCommit()
+		mock2.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+		cred2 := &fakeSharedCreditor{}
+		m2 := newSharedOrderMatcher(&Service{db: db2, config: cfg, creditor: cred2}, cfg, nil)
+		credited, err = m2.Process(context.Background(), trNewBlock, 18)
+		require.NoError(t, err)
+		require.True(t, credited)
+		require.Len(t, cred2.calls, 1)
+		require.Equal(t, uint64(125), cred2.calls[0].BlockNum)
+		require.Equal(t, newBlockHash, cred2.calls[0].BlockHash)
+		require.NoError(t, mock2.ExpectationsWereMet())
+
+		// 3. Major #4: replay finalization with RowsAffected=0 rolls back when order is NOT paid,
+		// and commits idempotently when order IS already paid.
+		db3, mock3, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db3.Close() }()
+		expectColdCache(mock3, 1)
+		// 3a. Missing/unpaid binding -> rolls back and returns error.
+		mock3.ExpectBegin()
+		mock3.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock3, 912, "pending", "", "50.02", 120, blockHash, int64(6003), nil, payment.OrderStatusCompleted)
+		mock3.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock3.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock3.ExpectQuery(`SELECT EXISTS\s*\(\s*SELECT 1 FROM crypto_shared_orders[\s\S]+AND status = 'paid'`).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock3.ExpectRollback()
+		// 3b. Already paid idempotent replay -> commits cleanly.
+		mock3.ExpectBegin()
+		mock3.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock3, 912, "pending", "", "50.02", 120, blockHash, int64(6003), nil, payment.OrderStatusCompleted)
+		mock3.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock3.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock3.ExpectQuery(`SELECT EXISTS\s*\(\s*SELECT 1 FROM crypto_shared_orders[\s\S]+AND status = 'paid'`).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock3.ExpectCommit()
+
+		m3 := newSharedOrderMatcher(&Service{db: db3, config: cfg, creditor: &fakeSharedCreditor{}}, cfg, nil)
+		_, err = m3.Process(context.Background(), makeTransfer(), 18)
+		require.Error(t, err)
+		credited, err = m3.Process(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.NoError(t, mock3.ExpectationsWereMet())
+
+		// 4. Arch #1: HasRecordedTransfer + Process reopen uncredited unlinked reorg_noncanonical_block.
+		db4, mock4, err := sqlmock.New()
+		require.NoError(t, err)
+		db4.SetMaxOpenConns(4)
+		defer func() { _ = db4.Close() }()
+		recCols := []string{"from_address", "to_address", "token", "amount", "block_number", "block_hash", "status", "reason", "order_id", "credited_at", "unpaid"}
+		mock4.ExpectQuery(`FROM deposit_transactions d`).
+			WillReturnRows(sqlmock.NewRows(recCols).AddRow(senderAddr, receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, "reverted", "reorg_noncanonical_block", nil, nil, false))
+		expectColdCache(mock4, 1)
+		mock4.ExpectBegin()
+		mock4.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock4, 913, "reverted", "reorg_noncanonical_block", "50.02", 120, blockHash, nil, nil, "")
+		mock4.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending', reason = ''[\s\S]+'reorg_noncanonical_block'`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock4.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).WillReturnError(sql.ErrNoRows)
+		mock4.ExpectQuery(`AND status = 'confirming'`).WillReturnError(sql.ErrNoRows)
+		mock4.ExpectQuery(`AND status IN \('pending', 'confirming', 'expired'\)`).WillReturnRows(
+			sqlmock.NewRows(testSettlementCols).AddRow(
+				int64(67), "CSU67", int64(88), ChainBSC, "USDT", tokenAddr, 18,
+				receiveAddr, "50.02", raw5002.String(), "7.0", "7.0", "0", "custom",
+				now.Add(-2*time.Minute), "350.14", SharedOrderStatusPending,
+				"", -1, 3, now.Add(5*time.Minute), now.Add(-5*time.Minute)))
+		mock4.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock4.ExpectCommit()
+		mock4.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock4.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock4.ExpectBegin()
+		mock4.ExpectQuery(`UPDATE deposit_transactions\s+SET status = 'credited'`).
+			WillReturnRows(sqlmock.NewRows([]string{"order_id"}).AddRow(int64(6004)))
+		mock4.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock4.ExpectCommit()
+		mock4.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+		cred4 := &fakeSharedCreditor{}
+		m4 := newSharedOrderMatcher(&Service{db: db4, config: cfg, creditor: cred4}, cfg, nil)
+		known, err := m4.HasRecordedTransfer(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.False(t, known)
+		credited, err = m4.Process(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.True(t, credited)
+		require.Len(t, cred4.calls, 1)
+		require.NoError(t, mock4.ExpectationsWereMet())
+
+		// 5. Unverified Major: already-bound (chain, tx_hash, log_index) with mismatched amount
+		// stops immediately, routes to manual review, and NEVER falls through to unbound orders.
+		db5, mock5, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db5.Close() }()
+		expectColdCache(mock5, 1)
+		mock5.ExpectBegin()
+		mock5.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock5, 914, "pending", "", "50.02", 120, blockHash, nil, nil, "")
+		// Bound order occupies (bsc, txHash, 3) but expects a different raw amount!
+		mock5.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).
+			WithArgs(ChainBSC, txHash, 3).
+			WillReturnRows(sqlmock.NewRows(testSettlementCols).AddRow(
+				int64(68), "CSU68", int64(88), ChainBSC, "USDT", tokenAddr, 18,
+				receiveAddr, "99.99", "99990000000000000000", "7.0", "7.0", "0", "custom",
+				now.Add(-2*time.Minute), "699.93", SharedOrderStatusConfirming,
+				txHash, 3, 3, now.Add(5*time.Minute), now.Add(-5*time.Minute)))
+		mock5.ExpectExec(`UPDATE deposit_transactions SET status = 'ignored', reason = \$2`).
+			WithArgs(int64(914), SharedDepositReasonBoundTxMismatch).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock5.ExpectCommit()
+
+		cred5 := &fakeSharedCreditor{}
+		var conflictReason string
+		m5 := newSharedOrderMatcher(&Service{db: db5, config: cfg, creditor: cred5}, cfg, func(_ context.Context, _ scanner.Transfer, reason string) {
+			conflictReason = reason
+		})
+		credited, err = m5.Process(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Equal(t, SharedDepositReasonBoundTxMismatch, conflictReason)
+		require.Empty(t, cred5.calls)
+		require.NoError(t, mock5.ExpectationsWereMet())
 	})
 }

@@ -239,6 +239,8 @@ export default {
       manualRefreshCta: 'I already transferred — Refresh status',
       backToActiveOrder: 'Back to active order',
       createAnotherActive: 'Create another order',
+      balanceDisabledTitle: 'Account Balance Frozen',
+      balanceDisabledNotice: 'Your account balance is currently frozen, so creating new shared-address deposit orders is disabled. Any on-chain transfer already sent will still be reconciled normally, and you can continue viewing your order history or contact support.',
     }
   }
 }

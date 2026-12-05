@@ -246,7 +246,7 @@ func TestSharedOnlyDepositInfoScanPlansAndMidFlightDrain(t *testing.T) {
 		for _, ch := range tc.active {
 			rows.AddRow(ch)
 		}
-		mock.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE status IN \('pending', 'confirming'\)`).WillReturnRows(rows)
+		mock.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE`).WillReturnRows(rows)
 		fp, err := configFingerprint(c)
 		require.NoError(t, err)
 		drainSvc := &Service{db: db, pools: map[string]*rpc.Pool{}}
@@ -270,17 +270,21 @@ func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
 	cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 
+	cfgRawBytes, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	cfgRaw := string(cfgRawBytes)
+
 	t.Run("create unconditionally locks then expires under fresh snapshot (R2-C1)", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		mock.ExpectBegin()
-		mock.ExpectQuery(`WITH u_lock AS MATERIALIZED \(SELECT pg_advisory_xact_lock\(\$1, \$2\)\)\s+SELECT pg_advisory_xact_lock\(hashtext\(\$3\)\)::text FROM u_lock`).
+		mock.ExpectQuery(`WITH cfg_lock AS MATERIALIZED \(SELECT pg_advisory_xact_lock_shared\(\$1\)\),\s+u_lock AS MATERIALIZED \(SELECT pg_advisory_xact_lock\(\$2, \$3\) FROM cfg_lock\)\s+SELECT pg_advisory_xact_lock\(hashtext\(\$4\)\)::text FROM u_lock`).
 			WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'expired'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`WITH busy AS`).
-			WillReturnRows(sqlmock.NewRows([]string{"now", "cnt", "last", "sub", "busy"}).
-				AddRow(now, 0, nil, int64(7), pq.StringArray{}))
+			WillReturnRows(sqlmock.NewRows([]string{"now", "cnt", "last", "sub", "status", "bd", "nd", "cfg", "busy"}).
+				AddRow(now, 0, nil, int64(7), "active", false, true, cfgRaw, pq.StringArray{}))
 		mock.ExpectQuery(`INSERT INTO crypto_shared_orders`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(501), now))
 		mock.ExpectCommit()
@@ -294,24 +298,38 @@ func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("enforces active limit and user cooldown", func(t *testing.T) {
+	t.Run("enforces active limit, user cooldown, user status/balance_disabled, and post-lock DB config recheck", func(t *testing.T) {
+		disabledCfg := cfg
+		saDisabled := *cfg.SharedAddress
+		saDisabled.Enabled = false
+		disabledCfg.SharedAddress = &saDisabled
+		disabledCfgBytes, _ := json.Marshal(disabledCfg)
+
 		for _, tc := range []struct {
 			name       string
 			activeCnt  int
 			lastClosed any
+			userStatus string
+			balDis     bool
+			notDeleted bool
+			dbCfg      any
 			wantErr    error
 		}{
-			{"active limit", 1, nil, ErrSharedOrderActiveLimit},
-			{"cooldown", 0, now.Add(-20 * time.Second), ErrSharedOrderUserCooldown},
+			{"active limit", 1, nil, "active", false, true, cfgRaw, ErrSharedOrderActiveLimit},
+			{"cooldown", 0, now.Add(-20 * time.Second), "active", false, true, cfgRaw, ErrSharedOrderUserCooldown},
+			{"balance disabled (#902 x #909)", 0, nil, "active", true, true, cfgRaw, ErrSharedOrderBalanceDisabled},
+			{"inactive user (#902 x #909)", 0, nil, "disabled", false, true, cfgRaw, ErrSharedOrderUserInactive},
+			{"soft-deleted user (#902 x #909)", 0, nil, "active", false, false, cfgRaw, ErrSharedOrderUserInactive},
+			{"concurrently disabled config in DB (Arch #4)", 0, nil, "active", false, true, string(disabledCfgBytes), ErrSharedAddressDisabled},
 		} {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			mock.ExpectBegin()
-			mock.ExpectQuery(`WITH u_lock AS MATERIALIZED`).WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
+			mock.ExpectQuery(`WITH cfg_lock AS MATERIALIZED`).WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
 			mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'expired'`).WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectQuery(`WITH busy AS`).
-				WillReturnRows(sqlmock.NewRows([]string{"now", "cnt", "last", "sub", "busy"}).
-					AddRow(now, tc.activeCnt, tc.lastClosed, nil, pq.StringArray{}))
+				WillReturnRows(sqlmock.NewRows([]string{"now", "cnt", "last", "sub", "status", "bd", "nd", "cfg", "busy"}).
+					AddRow(now, tc.activeCnt, tc.lastClosed, nil, tc.userStatus, tc.balDis, tc.notDeleted, tc.dbCfg, pq.StringArray{}))
 			mock.ExpectRollback()
 			_, err = (&Service{db: db, config: cfg}).CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
 				Chain: "bsc", Token: "USDT", Amount: "50",
@@ -352,15 +370,15 @@ func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
 		require.ErrorIs(t, err, ErrSharedRateUnavailable)
 	})
 
-	t.Run("cancel enforces GREATEST(cooldown_until) (M1), rejects confirming & overdue admin cancel (L2)", func(t *testing.T) {
+	t.Run("cancel enforces GREATEST(cooldown_until) (M1), rejects tx-bound/confirming & overdue admin cancel (L2, Arch #2)", func(t *testing.T) {
 		// M1: cancel updates with GREATEST(cooldown_until, $3).
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT status, chain, expires_at, NOW\(\)`).
-			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "expires_at", "now"}).
-				AddRow(SharedOrderStatusPending, ChainBSC, now.Add(30*time.Minute), now))
+		mock.ExpectQuery(`SELECT status, chain, tx_hash, log_index, expires_at, NOW\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "tx_hash", "log_index", "expires_at", "now"}).
+				AddRow(SharedOrderStatusPending, ChainBSC, "", -1, now.Add(30*time.Minute), now))
 		mock.ExpectExec(`cooldown_until = GREATEST\(cooldown_until, \$3\)`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(`SELECT\s+o\.id, o\.order_no`).
 			WillReturnRows(sqlmock.NewRows(testDTOWithEmailAndNowCols[:26]).AddRow(
@@ -379,22 +397,35 @@ func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = db2.Close() }()
 		mock2.ExpectBegin()
-		mock2.ExpectQuery(`SELECT status, chain, expires_at, NOW\(\)`).
-			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "expires_at", "now"}).
-				AddRow(SharedOrderStatusPending, ChainBSC, now.Add(-1*time.Minute), now))
+		mock2.ExpectQuery(`SELECT status, chain, tx_hash, log_index, expires_at, NOW\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "tx_hash", "log_index", "expires_at", "now"}).
+				AddRow(SharedOrderStatusPending, ChainBSC, "", -1, now.Add(-1*time.Minute), now))
 		mock2.ExpectExec(`UPDATE crypto_shared_orders SET status = 'expired'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock2.ExpectCommit()
 		_, err = (&Service{db: db2, config: cfg}).AdminCancelSharedOrder(context.Background(), 1, 88, "")
 		require.ErrorIs(t, err, ErrSharedOrderCannotCancel)
 		require.NoError(t, mock2.ExpectationsWereMet())
+
+		// Arch #2: cancel rejects an order that already has a bound on-chain tx_hash/log_index.
+		db3, mock3, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db3.Close() }()
+		mock3.ExpectBegin()
+		mock3.ExpectQuery(`SELECT status, chain, tx_hash, log_index, expires_at, NOW\(\)`).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "chain", "tx_hash", "log_index", "expires_at", "now"}).
+				AddRow(SharedOrderStatusPending, ChainBSC, "0x"+strings.Repeat("ab", 32), 2, now.Add(10*time.Minute), now))
+		mock3.ExpectRollback()
+		_, err = (&Service{db: db3, config: cfg}).CancelUserSharedOrder(context.Background(), 42, 99)
+		require.ErrorIs(t, err, ErrSharedOrderCannotCancel)
+		require.NoError(t, mock3.ExpectationsWereMet())
 	})
 
-	t.Run("C1 ExpireOverdueSharedOrders also releases stale confirming without active deposit", func(t *testing.T) {
+	t.Run("C1 ExpireOverdueSharedOrders guards tx-bound pending and manually-claimed confirming", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		mock.ExpectExec(`WHERE status = 'pending' AND expires_at <= NOW\(\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`WHERE o\.status = 'confirming'\s+AND o\.expires_at <= NOW\(\) - INTERVAL '10 minutes'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`WHERE status = 'pending' AND tx_hash = '' AND log_index < 0 AND expires_at <= NOW\(\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`WHERE o\.status = 'confirming'\s+AND o\.manual_confirmed_by IS NULL\s+AND o\.expires_at <= NOW\(\) - INTERVAL '10 minutes'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		n, err := (&Service{db: db}).ExpireOverdueSharedOrders(context.Background())
 		require.NoError(t, err)
 		require.Equal(t, int64(2), n)
@@ -814,5 +845,145 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		require.ErrorIs(t, err, ErrSharedConfirmTxAlreadyUsed)
 		require.NoError(t, mock5.ExpectationsWereMet())
 		_ = db5.Close()
+
+		// 6. Arch #1: Reopens uncredited unlinked reorg_noncanonical_block and reorg_noncanonical.
+		for _, reason := range []string{"reorg_noncanonical_block", "reorg_noncanonical"} {
+			db6, mock6, err := sqlmock.New()
+			require.NoError(t, err)
+			mock6.ExpectBegin()
+			mock6.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+			mock6.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock6.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
+				WillReturnRows(sqlmock.NewRows(depLockCols).
+					AddRow(int64(706), "reverted", reason, receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, nil, nil, ""))
+			mock6.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending', reason = 'manual_shared_confirm'`).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock6.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE WHEN status = 'pending' THEN 'confirming'`).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			mock6.ExpectCommit()
+			depID, alreadyCredited, err := (&Service{db: db6}).claimSharedManualConfirm(context.Background(), baseOrder, tr, 3, 1, "reopen-noncanonical")
+			require.NoError(t, err, reason)
+			require.Equal(t, int64(706), depID)
+			require.False(t, alreadyCredited)
+			require.NoError(t, mock6.ExpectationsWereMet())
+			_ = db6.Close()
+		}
+
+		// 7. Major #5: Linked pending deposit reincluded in new canonical block recovers for BOTH
+		// COMPLETED (no double credit) and incomplete payment_order (refreshes block metadata & resumes).
+		const reorgBlockHash = "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		trReorg := tr
+		trReorg.BlockNumber = 126
+		trReorg.BlockHash = reorgBlockHash
+
+		db7, mock7, err := sqlmock.New()
+		require.NoError(t, err)
+		mock7.ExpectBegin()
+		mock7.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+		mock7.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock7.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
+			WillReturnRows(sqlmock.NewRows(depLockCols).
+				AddRow(int64(707), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8891), nil, payment.OrderStatusCompleted))
+		mock7.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited', provisional = FALSE, confirmations = \$2,\s+block_number = \$3, block_hash = \$4`).
+			WithArgs(int64(707), 3, uint64(126), reorgBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock7.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock7.ExpectCommit()
+		depID, alreadyCredited, err = (&Service{db: db7}).claimSharedManualConfirm(context.Background(), boundOrder, trReorg, 3, 1, "recover-reorg-completed")
+		require.NoError(t, err)
+		require.Equal(t, int64(707), depID)
+		require.True(t, alreadyCredited)
+		require.NoError(t, mock7.ExpectationsWereMet())
+		_ = db7.Close()
+
+		db8, mock8, err := sqlmock.New()
+		require.NoError(t, err)
+		mock8.ExpectBegin()
+		mock8.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+		mock8.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock8.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
+			WillReturnRows(sqlmock.NewRows(depLockCols).
+				AddRow(int64(708), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, int64(8892), nil, payment.OrderStatusPaid))
+		mock8.ExpectExec(`UPDATE deposit_transactions\s+SET block_number = \$2, block_hash = \$3, last_attempt_at = NOW\(\)\s+WHERE id = \$1 AND status = 'pending' AND order_id IS NOT NULL`).
+			WithArgs(int64(708), uint64(126), reorgBlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock8.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock8.ExpectCommit()
+		depID, alreadyCredited, err = (&Service{db: db8}).claimSharedManualConfirm(context.Background(), boundOrder, trReorg, 3, 1, "recover-reorg-incomplete")
+		require.NoError(t, err)
+		require.Equal(t, int64(708), depID)
+		require.False(t, alreadyCredited)
+		require.NoError(t, mock8.ExpectationsWereMet())
+		_ = db8.Close()
+
+		// 8. Arch #2: claimSharedManualConfirm rejects with ErrSharedConfirmBusy if pending order was concurrently cancelled.
+		db9, mock9, err := sqlmock.New()
+		require.NoError(t, err)
+		mock9.ExpectBegin()
+		mock9.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+		mock9.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock9.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
+			WillReturnRows(sqlmock.NewRows(depLockCols).
+				AddRow(int64(709), "pending", "", receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, nil, nil, ""))
+		mock9.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock9.ExpectQuery(`SELECT status FROM crypto_shared_orders WHERE id = \$1`).
+			WithArgs(int64(10)).WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(SharedOrderStatusCancelled))
+		mock9.ExpectRollback()
+		_, _, err = (&Service{db: db9}).claimSharedManualConfirm(context.Background(), baseOrder, tr, 3, 1, "raced-cancel")
+		require.ErrorIs(t, err, ErrSharedConfirmBusy)
+		require.NoError(t, mock9.ExpectationsWereMet())
+		_ = db9.Close()
+	})
+
+	t.Run("Arch #3/#4 SaveConfigAtomicSharedAdmission locks exclusively, validates drainable orders, and commits CAS", func(t *testing.T) {
+		cfgDrop := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		cfgDrop.SharedAddress.Enabled = false
+		cfgDrop.RPC[ChainBSC] = ""
+		expected := `{"old":true}`
+
+		// 1. Drainable order present while RPC removed -> rejects with ErrSharedActiveOrdersNeedRPC and rolls back.
+		db1, mock1, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db1.Close() }()
+		mock1.ExpectBegin()
+		mock1.ExpectQuery(`SELECT pg_advisory_xact_lock\(\$1\)::text`).WithArgs(sharedConfigAdmissionLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
+		mock1.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE[\s\S]+status = 'expired'`).
+			WillReturnRows(sqlmock.NewRows([]string{"chain"}).AddRow(ChainBSC))
+		mock1.ExpectRollback()
+		err = (&Service{db: db1}).SaveConfigAtomicSharedAdmission(context.Background(), nil, cfgDrop, &expected)
+		require.ErrorIs(t, err, ErrSharedActiveOrdersNeedRPC)
+		require.NoError(t, mock1.ExpectationsWereMet())
+
+		// 2. No drainable orders -> commits CAS UPDATE on settings under the same exclusive lock.
+		db2, mock2, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db2.Close() }()
+		mock2.ExpectBegin()
+		mock2.ExpectQuery(`SELECT pg_advisory_xact_lock\(\$1\)::text`).WithArgs(sharedConfigAdmissionLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
+		mock2.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE[\s\S]+status = 'expired'`).
+			WillReturnRows(sqlmock.NewRows([]string{"chain"}))
+		mock2.ExpectExec(`UPDATE settings\s+SET value = \$2, updated_at = NOW\(\)\s+WHERE key = \$1 AND value = \$3`).
+			WithArgs(SettingKeyCryptoConfig, sqlmock.AnyArg(), expected).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock2.ExpectCommit()
+		err = (&Service{db: db2}).SaveConfigAtomicSharedAdmission(context.Background(), nil, cfgDrop, &expected)
+		require.NoError(t, err)
+		require.NoError(t, mock2.ExpectationsWereMet())
+
+		// 3. Stale expected snapshot -> returns ErrConfigConflict and rolls back.
+		db3, mock3, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db3.Close() }()
+		mock3.ExpectBegin()
+		mock3.ExpectQuery(`SELECT pg_advisory_xact_lock\(\$1\)::text`).WithArgs(sharedConfigAdmissionLockKey).
+			WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
+		mock3.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE[\s\S]+status = 'expired'`).
+			WillReturnRows(sqlmock.NewRows([]string{"chain"}))
+		mock3.ExpectExec(`UPDATE settings\s+SET value = \$2, updated_at = NOW\(\)\s+WHERE key = \$1 AND value = \$3`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock3.ExpectRollback()
+		err = (&Service{db: db3}).SaveConfigAtomicSharedAdmission(context.Background(), nil, cfgDrop, &expected)
+		require.ErrorIs(t, err, ErrConfigConflict)
+		require.NoError(t, mock3.ExpectationsWereMet())
 	})
 }

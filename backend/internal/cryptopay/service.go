@@ -2369,17 +2369,12 @@ func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo
 			fixed := rate
 			sharedInfo.Rate = &fixed
 		}
-		defConf := DefaultCryptoConfig().Confirmations
 		for _, chain := range cfg.EnabledSharedChains() {
 			entry := sa.Chains[chain]
-			conf := cfg.Confirmations[chain]
-			if conf <= 0 {
-				conf = defConf[chain]
-			}
 			sharedInfo.Chains = append(sharedInfo.Chains, SharedDepositChainInfo{
 				Chain:         chain,
 				Tokens:        slices.Clone(entry.Tokens),
-				Confirmations: conf,
+				Confirmations: requiredSharedConfirmations(chain, cfg),
 			})
 		}
 		info.SharedAddress = sharedInfo

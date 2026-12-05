@@ -73,6 +73,17 @@ func (f fakeSharedActiveRPCChecker) CheckActiveSharedOrderRPCs(ctx context.Conte
 	return nil
 }
 
+type fakeSharedConfigSaver struct {
+	fn func(context.Context, cryptopay.SettingStore, cryptopay.CryptoConfig, *string) error
+}
+
+func (f fakeSharedConfigSaver) SaveConfigAtomicSharedAdmission(ctx context.Context, store cryptopay.SettingStore, cfg cryptopay.CryptoConfig, expected *string) error {
+	if f.fn != nil {
+		return f.fn(ctx, store, cfg, expected)
+	}
+	return cryptopay.SaveConfigIfUnchanged(ctx, store, cfg, expected)
+}
+
 func execSharedReq(method, path, body string, userID int64, idParam string, fn func(*gin.Context)) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -137,6 +148,27 @@ func TestUserSharedOrderHandlersValidationAndErrors(t *testing.T) {
 	require.Equal(t, "42", w.Header().Get("Retry-After"))
 	require.Equal(t, http.StatusNotFound, execSharedReq(http.MethodGet, "/api/v1/crypto/shared-orders/123", "", 9, "123", hCool.GetUserSharedOrder).Code)
 	require.Equal(t, http.StatusConflict, execSharedReq(http.MethodPost, "/api/v1/crypto/shared-orders/55/cancel", "", 9, "55", hCool.CancelUserSharedOrder).Code)
+
+	// #902 x #909: balance_disabled and inactive/deleted users receive 403 with stable error codes.
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode string
+	}{
+		{"balance disabled", cryptopay.ErrSharedOrderBalanceDisabled, "CRYPTO_SHARED_BALANCE_DISABLED"},
+		{"user inactive", cryptopay.ErrSharedOrderUserInactive, "CRYPTO_SHARED_USER_INACTIVE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hDenied := &CryptoDepositHandler{sharedOrders: &fakeUserSharedOrders{
+				createFn: func(context.Context, int64, cryptopay.CreateSharedOrderRequest) (*cryptopay.SharedOrderDTO, error) {
+					return nil, tc.err
+				},
+			}}
+			wDenied := execSharedReq(http.MethodPost, "/api/v1/crypto/shared-orders", `{"chain":"bsc","token":"USDT","amount":"50"}`, 7, "", hDenied.CreateSharedOrder)
+			require.Equal(t, http.StatusForbidden, wDenied.Code, wDenied.Body.String())
+			require.Contains(t, wDenied.Body.String(), tc.wantCode)
+		})
+	}
 }
 
 func TestAdminSharedOrderHandlersStrictDecodingAndErrors(t *testing.T) {
@@ -345,6 +377,32 @@ func TestCryptoConfigSharedAddressRequires2FACollisionCheckAndNotify(t *testing.
 		hReject.AdminUpdateConfig(c2)
 		require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
 		require.True(t, notified)
+
+		// Arch #4: if a concurrent order races between pre-check and atomic save, atomic admission lock rejects with 400.
+		atomicCalled := false
+		hRaced := &CryptoHandler{
+			store: store, security: &cryptoConfigTestSecurity{},
+			sharedAddressChecker:        fakeSharedCollisionChecker{},
+			sharedActiveOrderRPCChecker: fakeSharedActiveRPCChecker{},
+			sharedConfigSaver: fakeSharedConfigSaver{
+				fn: func(context.Context, cryptopay.SettingStore, cryptopay.CryptoConfig, *string) error {
+					atomicCalled = true
+					return cryptopay.ErrSharedActiveOrdersNeedRPC
+				},
+			},
+			operationNotifier: operationNotificationFunc(func(context.Context, string, string) error { return nil }),
+		}
+		w3 := httptest.NewRecorder()
+		c3, _ := gin.CreateTestContext(w3)
+		c3.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/crypto/config",
+			strings.NewReader(`{"rpc":{"bsc":""},"shared_address":{"enabled":false,"chains":{"bsc":{"enabled":false,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["USDT"]}}}}`))
+		c3.Request.Header.Set("Content-Type", "application/json")
+		c3.Request.Header.Set("X-Crypto-TOTP", "123456")
+		c3.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		hRaced.AdminUpdateConfig(c3)
+		require.True(t, atomicCalled)
+		require.Equal(t, http.StatusBadRequest, w3.Code, w3.Body.String())
+		require.Contains(t, w3.Body.String(), "CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC")
 	})
 
 	t.Run("AdminConfirmSharedOrder bounds pre-settlement context to 55s and honors cancellation", func(t *testing.T) {

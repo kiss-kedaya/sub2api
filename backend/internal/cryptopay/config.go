@@ -374,6 +374,21 @@ func (cfg CryptoConfig) SharedAddressEnabled() bool {
 	return cfg.SharedAddress != nil && cfg.SharedAddress.Enabled
 }
 
+// requiredSharedConfirmations returns the mandatory final-confirmation depth
+// for shared-address orders on chain, never below the chain's built-in minimum
+// (e.g., 64 on Ethereum, 3 on BSC, 5 on Polygon/Base/Arbitrum/Plasma/XLayer)
+// even when HD-only mode configures confirmations=0 while shared orders drain.
+func requiredSharedConfirmations(chain string, cfg CryptoConfig) int {
+	minDef := DefaultCryptoConfig().Confirmations[chain]
+	if minDef < 1 {
+		minDef = 1
+	}
+	if conf := cfg.Confirmations[chain]; conf > minDef {
+		return conf
+	}
+	return minDef
+}
+
 // EnabledSharedChains returns enabled EVM chains in deterministic evmChains order.
 func (cfg CryptoConfig) EnabledSharedChains() []string {
 	if !cfg.SharedAddressEnabled() {

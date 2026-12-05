@@ -322,3 +322,170 @@ func TestProcessTransferRechecksCanonicalAfterFinalityBeforeCredit(t *testing.T)
 	require.Len(t, h.pending, 1, "reorged transfer must be deferred to pending")
 	require.GreaterOrEqual(t, blockCalls.Load(), int32(2))
 }
+
+// Regression test for Major #2: a linked pending deposit (order_id IS NOT NULL)
+// whose receipt/block is non-canonical or reverted must NEVER revert status,
+// must NOT call OnPendingReverted, and MUST rotate last_attempt_at so it leaves
+// the head of the 50-row retryPending page.
+func TestReconcileLinkedPendingRevertRotatesLastAttemptWithoutReverting(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	// Make canonical block hash differ -> reconcile tries pending -> reverted (reorg_noncanonical_block).
+	fixture.blocks = map[uint64]any{
+		tr.BlockNumber: map[string]any{
+			"number":     fmt.Sprintf("0x%x", tr.BlockNumber),
+			"hash":       "0x" + strings.Repeat("ee", 32),
+			"parentHash": "0x" + strings.Repeat("cc", 32),
+			"timestamp":  "0x67518c00",
+		},
+	}
+	w, mock, base := workerFixture(t, fixture)
+	obs := &fakeSharedHeadObserver{recordingHandler: base, sharedTo: tr.To}
+	w.handler = obs
+
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows().AddRow(
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false, true))
+	// Conditional revert with order_id IS NULL affects 0 rows because order_id IS NOT NULL.
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions.*AND order_id IS NULL`).
+		WithArgs("reverted", "reorg_noncanonical_block", tr.Chain, tr.TxHash, tr.LogIndex, "pending", "").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	// Fallback rotation advances last_attempt_at while keeping status='pending'.
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions\s+SET last_attempt_at = NOW\(\)\s+WHERE chain = \$1 AND tx_hash = \$2 AND log_index = \$3\s+AND status = 'pending' AND order_id IS NOT NULL`).
+		WithArgs(tr.Chain, tr.TxHash, tr.LogIndex).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, w.retryPending(t.Context()))
+	require.Empty(t, obs.revertedCalls, "linked pending row must NOT trigger OnPendingReverted")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Regression test for Major #6: a linked pending deposit (order_id IS NOT NULL)
+// reincluded at the SAME (chain, tx_hash, log_index) in a different canonical block
+// refreshes block_number/block_hash and invokes Process so recovery finishes.
+func TestReconcileLinkedPendingSameLogIndexReincludedRefreshesBlockAndProcesses(t *testing.T) {
+	tr := testTransfer()
+	newBlockNum := tr.BlockNumber + 2
+	newBlockHash := "0x" + strings.Repeat("dd", 32)
+	fixture := newRPCFixture(tr)
+	blkHex := fmt.Sprintf("0x%x", newBlockNum)
+	fixture.receipt = map[string]any{
+		"status": "0x1", "blockNumber": blkHex, "blockHash": newBlockHash, "transactionHash": tr.TxHash,
+		"logs": []any{map[string]any{
+			"address": tr.Token, "topics": []string{transferTopic, padTopic(tr.From), padTopic(tr.To)},
+			"data": fmt.Sprintf("0x%064x", tr.Amount), "blockNumber": blkHex, "blockHash": newBlockHash,
+			"transactionHash": tr.TxHash, "logIndex": fmt.Sprintf("0x%x", tr.LogIndex), "removed": false,
+		}},
+	}
+	fixture.head = fmt.Sprintf("0x%x", newBlockNum+20)
+	fixture.safe = map[string]any{"number": fmt.Sprintf("0x%x", newBlockNum+10)}
+	fixture.finalized = map[string]any{"number": fmt.Sprintf("0x%x", newBlockNum+10)}
+	fixture.blocks = map[uint64]any{
+		newBlockNum: map[string]any{
+			"number": blkHex, "hash": newBlockHash,
+			"parentHash": "0x" + strings.Repeat("cc", 32),
+			"timestamp":  "0x67518c00",
+		},
+	}
+	w, mock, base := workerFixture(t, fixture)
+	obs := &fakeSharedHeadObserver{recordingHandler: base, sharedTo: tr.To}
+	w.handler = obs
+
+	// Linked pending row (order_id IS NOT NULL => hasOrderID=true) with stale old blockNumber/blockHash.
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows().AddRow(
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false, true))
+	// Same-logIndex reinclusion updates block_number/block_hash WITHOUT requiring order_id IS NULL.
+	mock.ExpectExec(`UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\) WHERE chain = \$3 AND tx_hash = \$4 AND log_index = \$5 AND status = 'pending' AND reason = \$6$`).
+		WithArgs(newBlockNum, newBlockHash, tr.Chain, tr.TxHash, tr.LogIndex, "").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, w.retryPending(t.Context()))
+	require.True(t, obs.reincludedHit)
+	require.Equal(t, [2]int{tr.LogIndex, tr.LogIndex}, obs.reincludedCall)
+	require.Len(t, base.processed, 1)
+	require.Equal(t, newBlockNum, base.processed[0].BlockNumber)
+	require.Equal(t, newBlockHash, base.processed[0].BlockHash)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type fakeSharedRequiredConfObserver struct {
+	*fakeSharedHeadObserver
+	requiredByChain map[string]uint64
+	observedConfs   [][2]uint64
+}
+
+func (f *fakeSharedRequiredConfObserver) SharedRequiredConfirmations(chain string) uint64 {
+	return f.requiredByChain[chain]
+}
+
+func (f *fakeSharedRequiredConfObserver) ObserveVerifiedUnconfirmed(_ context.Context, _ Transfer, _ int, conf, req uint64) error {
+	f.observedConfs = append(f.observedConfs, [2]uint64{conf, req})
+	return nil
+}
+
+// Regression test for Major #1: when HD mode uses confirmations=0 on Ethereum while
+// a draining shared order is tracked, processTransfer enforces the shared minimum (64)
+// for shared transfers while still allowing HD transfers at 0 confirmations.
+func TestScannerEnforcesSharedRequiredConfirmationsWhenHDConfirmationsZero(t *testing.T) {
+	tr := testTransfer()
+	tr.Chain = "ethereum"
+	tr.BlockNumber = 1000
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		blkHex := fmt.Sprintf("0x%x", tr.BlockNumber)
+		var result any
+		switch req.Method {
+		case "eth_getTransactionReceipt":
+			result = map[string]any{
+				"status": "0x1", "blockNumber": blkHex, "blockHash": tr.BlockHash, "transactionHash": tr.TxHash,
+				"logs": []any{map[string]any{
+					"address": tr.Token, "topics": []string{transferTopic, padTopic(tr.From), padTopic(tr.To)},
+					"data": fmt.Sprintf("0x%064x", tr.Amount), "blockNumber": blkHex, "blockHash": tr.BlockHash,
+					"transactionHash": tr.TxHash, "logIndex": fmt.Sprintf("0x%x", tr.LogIndex), "removed": false,
+				}},
+			}
+		case "eth_getBlockByNumber":
+			var tag string
+			_ = json.Unmarshal(req.Params[0], &tag)
+			if tag == "safe" {
+				result = map[string]any{"number": fmt.Sprintf("0x%x", tr.BlockNumber+10), "hash": tr.BlockHash}
+			} else {
+				result = map[string]any{
+					"number": blkHex, "hash": tr.BlockHash,
+					"parentHash": "0x" + strings.Repeat("cc", 32),
+					"timestamp":  "0x67518c00",
+				}
+			}
+		case "eth_blockNumber":
+			// Only 10 confirmations on top of block 1000 (far below ETH shared minimum 64).
+			result = fmt.Sprintf("0x%x", tr.BlockNumber+10)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	base := &recordingHandler{}
+	obs := &fakeSharedRequiredConfObserver{
+		fakeSharedHeadObserver: &fakeSharedHeadObserver{recordingHandler: base, sharedTo: tr.To},
+		requiredByChain:        map[string]uint64{"ethereum": 64},
+	}
+	w := &Worker{handler: obs}
+	w.noteHead("ethereum", tr.BlockNumber+10)
+	chain := ChainConfig{Chain: "ethereum", Tokens: []string{tr.Token}, Decimals: map[string]int{tr.Token: 6}, Confirmations: 0}
+
+	// Shared transfer at 10 confs MUST NOT settle (Process not called), MUST observe confirming 10/64 and record pending.
+	require.NoError(t, w.processTransfer(t.Context(), pool, chain, tr, 6))
+	require.Empty(t, base.processed, "draining shared transfer at 10 confs must not settle below ETH 64 confs")
+	require.Len(t, base.pending, 1)
+	require.Equal(t, [][2]uint64{{10, 64}}, obs.observedConfs)
+
+	// HD transfer (different recipient) on the same chain with Confirmations=0 still settles immediately.
+	obs.sharedTo = "0x" + strings.Repeat("99", 20)
+	require.NoError(t, w.processTransfer(t.Context(), pool, chain, tr, 6))
+	require.Len(t, base.processed, 1)
+}

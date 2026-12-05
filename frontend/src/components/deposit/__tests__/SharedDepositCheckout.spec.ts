@@ -12,7 +12,8 @@ const mocks = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
   refreshUser: vi.fn(),
   showSuccess: vi.fn(),
-  showError: vi.fn()
+  showError: vi.fn(),
+  user: null as { id: number; balance_disabled?: boolean } | null
 }))
 
 vi.mock('@/api/crypto', () => ({
@@ -23,7 +24,7 @@ vi.mock('@/api/crypto', () => ({
   cancelSharedDepositOrder: mocks.cancelSharedDepositOrder
 }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copyToClipboard }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ refreshUser: mocks.refreshUser }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ get user() { return mocks.user }, refreshUser: mocks.refreshUser }) }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess: mocks.showSuccess, showError: mocks.showError }) }))
 vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn().mockResolvedValue(undefined) } }))
 vi.mock('vue-i18n', async original => ({
@@ -79,6 +80,7 @@ function makeOrder(overrides: Partial<SharedDepositOrder> = {}): SharedDepositOr
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.user = null
   mocks.copyToClipboard.mockResolvedValue(true)
   mocks.refreshUser.mockResolvedValue(undefined)
   mocks.getActiveSharedDepositOrders.mockResolvedValue({ orders: [], server_time: new Date().toISOString() })
@@ -294,5 +296,42 @@ describe('SharedDepositCheckout', () => {
 
     // Order A expires at 12:15:00Z — must show 01:00 remaining, NOT 15:00 from stale 12:00 server_time.
     expect(wrapper.get('[data-testid="shared-pay-countdown"]').text().trim()).toBe('01:00')
+  })
+
+  it('shows balance-disabled alert and disables creating new shared orders when user.balance_disabled is true (#902 x #909)', async () => {
+    mocks.user = { id: 42, balance_disabled: true }
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo, networkStatuses: [] },
+      global: { stubs: { teleport: true } }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="shared-balance-disabled-alert"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="shared-balance-disabled-alert"]').text()).toContain('deposit.shared.balanceDisabledNotice')
+
+    await wrapper.get('[data-testid="shared-preset-50"]').trigger('click')
+    await flushPromises()
+
+    const submitBtn = wrapper.get('[data-testid="shared-create-submit"]')
+    expect(submitBtn.attributes('disabled')).toBeDefined()
+    await submitBtn.trigger('click')
+    await flushPromises()
+    expect(mocks.createSharedDepositOrder).not.toHaveBeenCalled()
+  })
+
+  it('still displays existing in-flight active order card while hiding create-another when balance_disabled is true', async () => {
+    mocks.user = { id: 42, balance_disabled: true }
+    const active = makeOrder({ status: 'confirming', confirmations: 1, required_confirmations: 3 })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({ items: [active], total: 1, server_time: active.server_time })
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo: { ...sharedInfo, max_active_orders_per_user: 2 }, networkStatuses: [] },
+      global: { stubs: { teleport: true } }
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(active.order_no)
+    expect(wrapper.find('[data-testid="shared-create-another-active"]').exists()).toBe(false)
   })
 })

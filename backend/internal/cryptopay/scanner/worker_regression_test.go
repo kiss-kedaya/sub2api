@@ -200,7 +200,7 @@ func expectPendingReincludedMove(mock sqlmock.Sqlmock, old Transfer, reason stri
 }
 
 func expectPendingReincludedSameIndex(mock sqlmock.Sqlmock, old Transfer, reason string, next Transfer) {
-	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\).*status = 'pending'.*order_id IS NULL`).
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\).*status = 'pending' AND reason = \$6`).
 		WithArgs(next.BlockNumber, next.BlockHash, old.Chain, old.TxHash, old.LogIndex, reason).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 }

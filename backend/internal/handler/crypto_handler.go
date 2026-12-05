@@ -50,6 +50,7 @@ type CryptoHandler struct {
 	sharedOrders                cryptoAdminSharedOrderService
 	sharedAddressChecker        cryptoSharedAddressCollisionChecker
 	sharedActiveOrderRPCChecker cryptoSharedActiveOrderRPCChecker
+	sharedConfigSaver           cryptoSharedConfigAtomicSaver
 }
 
 func NewCryptoHandler(addressService *addresses.Service, settings *service.SettingService, cryptoSvc *cryptopay.Service, totpService *service.TotpService, cfg *config.Config) *CryptoHandler {
@@ -316,7 +317,7 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 			return
 		}
 	}
-	if existing.SharedAddress != nil {
+	if existing.SharedAddress != nil || merged.SharedAddress != nil || cryptoRPCEndpointsRemoved(existing.RPC, merged.RPC) {
 		if err := h.checkSharedActiveOrderRPCs(c.Request.Context(), merged); err != nil {
 			if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
 				response.ErrorWithDetails(c, http.StatusBadRequest,
@@ -337,7 +338,13 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 		!h.notifyWalletAction(c, "shared_address_change", "verified") {
 		return
 	}
-	if err := cryptopay.SaveConfigIfUnchanged(c.Request.Context(), h.store, merged, expected); err != nil {
+	if err := h.saveCryptoConfigWithSharedAdmission(c.Request.Context(), existing, merged, expected); err != nil {
+		if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
+			response.ErrorWithDetails(c, http.StatusBadRequest,
+				"存在进行中的共享地址订单，请保留对应链的 RPC 节点直至订单结束",
+				"CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC", nil)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
 	}

@@ -15,7 +15,8 @@ const mocks = vi.hoisted(() => ({
   copy: vi.fn(),
   refreshUser: vi.fn(),
   showSuccess: vi.fn(),
-  showError: vi.fn()
+  showError: vi.fn(),
+  user: null as { id: number; balance_disabled?: boolean } | null
 }))
 
 vi.mock('@/api/crypto', () => ({
@@ -29,7 +30,7 @@ vi.mock('@/api/crypto', () => ({
   cancelSharedDepositOrder: mocks.cancelSharedDepositOrder
 }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copy }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ refreshUser: mocks.refreshUser, isSimpleMode: false }) }))
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ get user() { return mocks.user }, refreshUser: mocks.refreshUser, isSimpleMode: false }) }))
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showSuccess: mocks.showSuccess,
@@ -69,6 +70,7 @@ const sharedBlock = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.user = null
   mocks.getDepositHistory.mockResolvedValue([])
   mocks.getDepositNetworkStatus.mockResolvedValue([])
   mocks.getActiveSharedDepositOrders.mockResolvedValue({ orders: [], server_time: new Date().toISOString() })
@@ -151,5 +153,23 @@ describe('DepositView shared-address mode integration', () => {
     expect(wrapper.get('[data-testid="deposit-mode-hd"]').attributes('aria-selected')).toBe('true')
     expect(wrapper.find('.deposit-view__address-block').exists()).toBe(true)
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates balance_disabled to embedded SharedDepositCheckout and blocks shared order submission', async () => {
+    mocks.user = { id: 7, balance_disabled: true }
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      hd_enabled: false,
+      chains: [],
+      shared_address: sharedBlock,
+      min_amount: 10,
+      max_amount: 5000
+    })
+
+    const { wrapper } = await mountWithRouter('/deposit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="shared-balance-disabled-alert"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="shared-create-submit"]').attributes('disabled')).toBeDefined()
   })
 })

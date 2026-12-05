@@ -468,6 +468,16 @@ func (s *Service) depositPool(chain string) (*rpc.Pool, error) {
 	return selectDepositRPCPool(shared, configured)
 }
 
+func (s *Service) livePool(chain string) *rpc.Pool {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	pool := s.pools[chain]
+	s.mu.RUnlock()
+	return pool
+}
+
 func (s *Service) newDepositConfirmer(adminID int64, cfg CryptoConfig) *depositConfirmer {
 	processor := ledger.New(s.db, s.creditor, newAddressResolver(s.addresses),
 		cfg.CreditMinAmount, cfg.CreditMaxAmount, cfg.CreditMultiplier)
