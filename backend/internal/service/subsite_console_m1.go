@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -362,6 +363,9 @@ func (s *SubsiteConsoleService) BatchOwnerUsersWithOptions(
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
+	if subsite.Status != SubsiteStatusActive {
+		return nil, ErrSubsiteInactive
+	}
 	ids, err := NormalizeSubsiteBatchIDs(rawIDs, subsiteMaxBatchIDs)
 	if err != nil {
 		return nil, err
@@ -381,7 +385,11 @@ func (s *SubsiteConsoleService) BatchOwnerUsersWithOptions(
 		}
 	}
 	cleanReason := SanitizeSubsitePlainText(opts.Reason, 500)
-	cleanBatchKey := SanitizeSubsitePlainText(opts.IdempotencyKey, 128)
+	rawBatchKey := strings.TrimSpace(opts.IdempotencyKey)
+	if len(rawBatchKey) > 128 {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key must be at most 128 characters")
+	}
+	cleanBatchKey := SanitizeSubsitePlainText(rawBatchKey, 128)
 	if act == "disable" && reclaimMode != SubsiteDisableReclaimModeNone {
 		if cleanReason == "" {
 			return nil, infraerrors.BadRequest("INVALID_REQUEST", "reason is required when reclaiming balance")
@@ -481,25 +489,20 @@ func (s *SubsiteConsoleService) BatchOwnerUsersWithOptions(
 					s.revokeUserAccessEverywhere(ctx, uid, revokeReason)
 				}
 			}
-		case "disable_balance":
-			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, true)
+		case "disable_balance", "enable_balance":
+			disabled := act == "disable_balance"
+			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, disabled)
 			if opErr == nil {
-				s.invalidateAuthCache(ctx, uid)
+				// Evict the Redis balance-freeze bit before invalidating auth cache so
+				// concurrent refills cannot publish stale state; PG commit succeeded, so
+				// Redis invalidation errors warn/rely on outbox without marking the user failed.
 				if s.billingCache != nil {
 					if invErr := s.billingCache.InvalidateUserBalanceDisabled(ctx, uid); invErr != nil {
-						opErr = ErrServiceUnavailable.WithCause(invErr)
+						slog.Warn("subsite batch balance_disabled cache invalidation failed after PG commit",
+							"subsite_id", subsite.ID, "user_id", uid, "balance_disabled", disabled, "error", invErr)
 					}
 				}
-			}
-		case "enable_balance":
-			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, false)
-			if opErr == nil {
 				s.invalidateAuthCache(ctx, uid)
-				if s.billingCache != nil {
-					if invErr := s.billingCache.InvalidateUserBalanceDisabled(ctx, uid); invErr != nil {
-						opErr = ErrServiceUnavailable.WithCause(invErr)
-					}
-				}
 			}
 		case "set_allowed_groups":
 			opErr = repo.SetSubsiteUserAllowedGroups(ctx, subsite.ID, uid, validatedGroupIDs, restrictPublic)

@@ -19,6 +19,7 @@ func newMergeBillingParams(balanceSnapshot, cost float64) *postUsageBillingParam
 		Cost: &CostBreakdown{ActualCost: cost, TotalCost: cost},
 		User: &User{
 			ID:                   1,
+			Status:               StatusActive,
 			Balance:              balanceSnapshot,
 			BalanceNotifyEnabled: true,
 		},

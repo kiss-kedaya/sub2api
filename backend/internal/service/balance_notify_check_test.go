@@ -34,7 +34,7 @@ func TestCheckBalanceAfterDeduction_UserNotifyDisabled(t *testing.T) {
 	s, repo := newBalanceNotifyServiceForTest()
 	repo.data[SettingKeyBalanceLowNotifyEnabled] = "true"
 	repo.data[SettingKeyBalanceLowNotifyThreshold] = "10"
-	u := &User{ID: 1, BalanceNotifyEnabled: false}
+	u := &User{ID: 1, Status: StatusActive, BalanceNotifyEnabled: false}
 	// Even with a crossing, disabled flag short-circuits.
 	s.CheckBalanceAfterDeduction(context.Background(), u, 20, 15)
 }
@@ -42,7 +42,7 @@ func TestCheckBalanceAfterDeduction_UserNotifyDisabled(t *testing.T) {
 func TestCheckBalanceAfterDeduction_GlobalDisabled(t *testing.T) {
 	s, repo := newBalanceNotifyServiceForTest()
 	repo.data[SettingKeyBalanceLowNotifyEnabled] = "false"
-	u := &User{ID: 1, BalanceNotifyEnabled: true}
+	u := &User{ID: 1, Status: StatusActive, BalanceNotifyEnabled: true}
 	s.CheckBalanceAfterDeduction(context.Background(), u, 20, 15)
 }
 
@@ -50,7 +50,7 @@ func TestCheckBalanceAfterDeduction_ThresholdZero(t *testing.T) {
 	s, repo := newBalanceNotifyServiceForTest()
 	repo.data[SettingKeyBalanceLowNotifyEnabled] = "true"
 	repo.data[SettingKeyBalanceLowNotifyThreshold] = "0"
-	u := &User{ID: 1, BalanceNotifyEnabled: true}
+	u := &User{ID: 1, Status: StatusActive, BalanceNotifyEnabled: true}
 	s.CheckBalanceAfterDeduction(context.Background(), u, 20, 15)
 }
 
@@ -61,6 +61,7 @@ func TestCheckBalanceAfterDeduction_UserThresholdOverride(t *testing.T) {
 	customThreshold := 5.0
 	u := &User{
 		ID:                     1,
+		Status:                 StatusActive,
 		BalanceNotifyEnabled:   true,
 		BalanceNotifyThreshold: &customThreshold,
 	}
@@ -73,7 +74,7 @@ func TestCheckBalanceAfterDeduction_AboveThresholdOrNonPositiveCostNotFired(t *t
 	s, repo := newBalanceNotifyServiceForTest()
 	repo.data[SettingKeyBalanceLowNotifyEnabled] = "true"
 	repo.data[SettingKeyBalanceLowNotifyThreshold] = "10"
-	u := &User{ID: 1, BalanceNotifyEnabled: true}
+	u := &User{ID: 1, Status: StatusActive, BalanceNotifyEnabled: true}
 
 	// 100 -> 95, stays above threshold=10, nothing fires.
 	s.CheckBalanceAfterDeduction(context.Background(), u, 100, 5)

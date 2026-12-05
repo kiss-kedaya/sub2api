@@ -3,9 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
@@ -15,7 +17,21 @@ const (
 	SubsiteDisableReclaimModeNone         = "none"
 	SubsiteDisableReclaimModeOwnerFunded  = "owner_funded"
 	SubsiteDisableReclaimModeAllAvailable = "all_available"
+
+	subsiteBonusHeldLookupTimeout       = 2 * time.Second
+	subsiteClawbackBalanceSyncNamespace = "subsite_clawback"
+	subsiteDisableReclaimSyncNamespace  = "subsite_disable_reclaim"
+	subsiteDisableReclaimBalanceKeyPref = "dr:b:"
+	subsiteDisableReclaimBonusKeyPref   = "dr:g:"
 )
+
+// IsReservedSubsiteClawbackIdempotencyKey reports whether key uses an internal
+// prefix reserved for combined disable-and-reclaim clawback ledger rows.
+func IsReservedSubsiteClawbackIdempotencyKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	return strings.HasPrefix(lower, subsiteDisableReclaimBalanceKeyPref) ||
+		strings.HasPrefix(lower, subsiteDisableReclaimBonusKeyPref)
+}
 
 // NormalizeSubsiteDisableReclaimMode normalizes and validates the disable reclaim mode.
 func NormalizeSubsiteDisableReclaimMode(raw string) (string, error) {
@@ -238,6 +254,9 @@ func (s *SubsiteConsoleService) ClawbackUserBonus(
 	if idempKey == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required")
 	}
+	if IsReservedSubsiteClawbackIdempotencyKey(idempKey) {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key uses a reserved prefix")
+	}
 
 	amtDec := decimal.Zero
 	if !input.ZeroOut {
@@ -314,6 +333,9 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 	if idempKey == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required")
 	}
+	if IsReservedSubsiteClawbackIdempotencyKey(idempKey) {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key uses a reserved prefix")
+	}
 	amtDec := decimal.Zero
 	if !input.ZeroOut {
 		if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
@@ -347,7 +369,7 @@ func (s *SubsiteConsoleService) ClawbackUserBalance(
 		return nil, err
 	}
 
-	s.syncClawbackBalanceCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded)
+	s.syncClawbackBalanceCaches(ctx, subsiteClawbackBalanceSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.DeductedAmount, res.TargetSpendableBalance, res.OwnerRefunded)
 	if !res.IdempotentReplay {
 		s.RecordAuditLog(ctx, subsite.ID, actorUserID, "user_balance_clawback", "user", strconv.FormatInt(targetUserID, 10), map[string]any{
 			"user_id":          targetUserID,
@@ -394,19 +416,9 @@ func (s *SubsiteConsoleService) UpdateOwnerUserBalanceDisabled(
 	if err := bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, targetUserID, disabled); err != nil {
 		return nil, err
 	}
-	// Evict the Redis balance-freeze bit atomically (INCR epoch + DEL) so delayed
-	// out-of-order writes and concurrent cache-miss fills can never publish stale state.
-	var invErr error
-	if s.billingCache != nil {
-		invErr = s.billingCache.InvalidateUserBalanceDisabled(ctx, targetUserID)
-	}
-	// Do NOT revoke login sessions: user keeps read-only billing/ticket access while
-	// gateway/API auth caches are immediately invalidated so spending stops at once.
-	s.invalidateAuthCache(ctx, targetUserID)
-	if invErr != nil {
-		return nil, ErrServiceUnavailable.WithCause(invErr)
-	}
 
+	// PG commit succeeded: write audit log immediately so a subsequent Redis
+	// invalidation outage can neither mask the committed state nor drop audit trail.
 	cleanReason := SanitizeSubsitePlainText(reason, 500)
 	auditDetail := map[string]any{
 		"user_id":          targetUserID,
@@ -416,6 +428,20 @@ func (s *SubsiteConsoleService) UpdateOwnerUserBalanceDisabled(
 		auditDetail["reason"] = cleanReason
 	}
 	s.RecordAuditLog(ctx, subsite.ID, actorUserID, "subsite.user.balance_disabled.update", "user", strconv.FormatInt(targetUserID, 10), auditDetail, clientIP)
+
+	// Evict the Redis balance-freeze bit atomically (INCR epoch + DEL) before
+	// invalidating auth cache so delayed out-of-order writes and concurrent
+	// cache-miss fills cannot publish stale state. Failure here is logged only
+	// (outbox/TTL reconciles) instead of returning a false 503 after PG commit.
+	if s.billingCache != nil {
+		if invErr := s.billingCache.InvalidateUserBalanceDisabled(ctx, targetUserID); invErr != nil {
+			slog.Warn("subsite balance_disabled cache invalidation failed after PG commit",
+				"subsite_id", subsite.ID, "user_id", targetUserID, "balance_disabled", disabled, "error", invErr)
+		}
+	}
+	// Do NOT revoke login sessions: user keeps read-only billing/ticket access while
+	// gateway/API auth caches are immediately invalidated so spending stops at once.
+	s.invalidateAuthCache(ctx, targetUserID)
 	return s.GetOwnerUser(ctx, subsite, targetUserID)
 }
 
@@ -469,7 +495,9 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	if mode == SubsiteDisableReclaimModeAllAvailable && s.billingCache != nil {
 		subsiteID := subsite.ID
 		bonusHeldLookup = func(lookupCtx context.Context) (decimal.Decimal, error) {
-			held, hErr := s.billingCache.SubsiteBonusHeldTotal(lookupCtx, subsiteID, targetUserID)
+			redisCtx, cancel := context.WithTimeout(lookupCtx, subsiteBonusHeldLookupTimeout)
+			defer cancel()
+			held, hErr := s.billingCache.SubsiteBonusHeldTotal(redisCtx, subsiteID, targetUserID)
 			if hErr != nil {
 				return decimal.Zero, ErrServiceUnavailable.WithCause(hErr)
 			}
@@ -495,7 +523,7 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	}
 
 	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 {
-		s.syncClawbackBalanceCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded)
+		s.syncClawbackBalanceCaches(ctx, subsiteDisableReclaimSyncNamespace, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded)
 	}
 	// On delayed replay, never revoke sessions if the owner has already re-enabled
 	// the account; still revoke when the account remains disabled so a partial
@@ -531,14 +559,23 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	return res, nil
 }
 
+func subsiteClawbackLiveEventID(eventNamespace string, subsiteID int64, role, idempKey string) string {
+	ns := strings.TrimSpace(eventNamespace)
+	if ns == "" {
+		ns = subsiteClawbackBalanceSyncNamespace
+	}
+	return fmt.Sprintf("%s:%d:%s:%s", ns, subsiteID, role, idempKey)
+}
+
 func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 	ctx context.Context,
+	eventNamespace string,
 	subsiteID, ownerUserID, targetUserID int64,
 	idempKey string,
 	deductedAmount, targetSpendableBalance, ownerRefunded float64,
 ) {
 	if s.billingCache != nil && deductedAmount > 0 {
-		targetEventID := fmt.Sprintf("subsite_clawback:%d:target:%s", subsiteID, idempKey)
+		targetEventID := subsiteClawbackLiveEventID(eventNamespace, subsiteID, "target", idempKey)
 		if s.billingCache.mergeSettlementEnabled() {
 			targetSpendable := targetSpendableBalance
 			if targetSpendable < 0 {
@@ -565,7 +602,7 @@ func (s *SubsiteConsoleService) syncClawbackBalanceCaches(
 		syncCommittedLiveBalanceAdjustment(
 			s.billingCache,
 			ownerUserID,
-			fmt.Sprintf("subsite_clawback:%d:owner:%s", subsiteID, idempKey),
+			subsiteClawbackLiveEventID(eventNamespace, subsiteID, "owner", idempKey),
 			ownerRefunded,
 		)
 	}

@@ -452,15 +452,33 @@ type ChangePasswordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
+// BalanceNotifyNoEmailCacheInvalidator clears a user's process-local negative
+// email-recipient cache entry in BalanceNotifyService when notification emails
+// are added, verified, toggled, or updated.
+type BalanceNotifyNoEmailCacheInvalidator interface {
+	InvalidateUserNoEmailCache(userID int64)
+}
+
 // UserService 用户服务
 type UserService struct {
-	userRepo             UserRepository
-	settingRepo          SettingRepository
-	authCacheInvalidator APIKeyAuthCacheInvalidator
-	billingCache         BillingCache
-	lastActiveTouchL1    sync.Map
-	lastActiveTouchSF    singleflight.Group
-	asyncLastActiveTouch gatewayAsyncWritePool
+	userRepo                UserRepository
+	settingRepo             SettingRepository
+	authCacheInvalidator    APIKeyAuthCacheInvalidator
+	billingCache            BillingCache
+	noEmailCacheInvalidator BalanceNotifyNoEmailCacheInvalidator
+	lastActiveTouchL1       sync.Map
+	lastActiveTouchSF       singleflight.Group
+	asyncLastActiveTouch    gatewayAsyncWritePool
+}
+
+// SetBalanceNotifyNoEmailCacheInvalidator attaches the negative email-recipient
+// cache invalidator so newly added, verified, or re-enabled notification emails
+// take effect immediately on this instance.
+func (s *UserService) SetBalanceNotifyNoEmailCacheInvalidator(inv BalanceNotifyNoEmailCacheInvalidator) {
+	if s == nil {
+		return
+	}
+	s.noEmailCacheInvalidator = inv
 }
 
 // EnableAsyncLastActiveTouch offloads best-effort users.last_active_at updates
@@ -674,6 +692,9 @@ func (s *UserService) UpdateProfile(ctx context.Context, userID int64, req Updat
 		if s.authCacheInvalidator != nil && updated != nil && invalidateAuthCache {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 		}
+		if req.Email != nil && s.noEmailCacheInvalidator != nil {
+			s.noEmailCacheInvalidator.InvalidateUserNoEmailCache(userID)
+		}
 		return updated, nil
 	}
 
@@ -683,6 +704,9 @@ func (s *UserService) UpdateProfile(ctx context.Context, userID int64, req Updat
 	}
 	if s.authCacheInvalidator != nil && invalidateAuthCache {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	}
+	if req.Email != nil && s.noEmailCacheInvalidator != nil {
+		s.noEmailCacheInvalidator.InvalidateUserNoEmailCache(userID)
 	}
 	return updated, nil
 }
@@ -1711,6 +1735,9 @@ func (s *UserService) ToggleNotifyEmail(ctx context.Context, userID int64, email
 func (s *UserService) invalidateNotifyEmailAuthCache(ctx context.Context, userID int64) {
 	if s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	}
+	if s.noEmailCacheInvalidator != nil {
+		s.noEmailCacheInvalidator.InvalidateUserNoEmailCache(userID)
 	}
 }
 

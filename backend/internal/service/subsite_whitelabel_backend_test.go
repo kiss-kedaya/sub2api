@@ -440,6 +440,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		ID:                   subUserID,
 		Email:                "u@orbit-user.example.com",
 		Username:             "orbituser",
+		Status:               StatusActive,
 		SubsiteID:            &subID,
 		BalanceNotifyEnabled: true,
 	}
@@ -461,6 +462,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		ID:                   mainUserID,
 		Email:                "main@main-user.example.com",
 		Username:             "mainuser",
+		Status:               StatusActive,
 		BalanceNotifyEnabled: true,
 	}
 	beforeCount = smtpSrv.messageCount()

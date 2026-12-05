@@ -2489,16 +2489,20 @@ func debitSubsiteOwnerTx(ctx context.Context, tx *sql.Tx, subsiteID, ownerUserID
 	case "", "balance":
 		// Default funding source: users.balance already reflects frozen_balance holds.
 		var balRaw, frozenRaw string
+		var balanceDisabled bool
 		if err := tx.QueryRowContext(ctx,
-			`SELECT balance::text, frozen_balance::text FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+			`SELECT balance::text, frozen_balance::text, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 			ownerUserID,
-		).Scan(&balRaw, &frozenRaw); err != nil {
+		).Scan(&balRaw, &frozenRaw, &balanceDisabled); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return service.ErrUserNotFound
 			}
 			return err
 		}
 		_ = frozenRaw
+		if balanceDisabled {
+			return service.ErrBalanceDisabled
+		}
 		unsettledPersonal, err := sumUnsettledPersonalSettlementsQuery(ctx, tx, ownerUserID)
 		if err != nil {
 			return err
@@ -2511,7 +2515,7 @@ func debitSubsiteOwnerTx(ctx context.Context, tx *sql.Tx, subsiteID, ownerUserID
 			return service.ErrSubsiteInsufficientBalance
 		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND balance >= $1`,
+			`UPDATE users SET balance = balance - $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL AND balance_disabled = FALSE AND balance >= $1`,
 			amount.StringFixed(8), ownerUserID,
 		)
 		if err != nil {

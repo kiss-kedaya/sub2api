@@ -763,42 +763,34 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		quotaPlatform = PlatformFromAPIKey(apiKey)
 	}
 
-	billingErr := func() error {
-		_, err := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-			Cost:                     cost,
-			User:                     user,
-			APIKey:                   apiKey,
-			Account:                  account,
-			Subscription:             subscription,
-			RequestPayloadHash:       resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
-			IsSubscriptionBill:       isSubscriptionBilling,
-			NonBillableUpstreamError: nonBillableUpstreamError,
-			AccountRateMultiplier:    accountRateMultiplier,
-			APIKeyService:            input.APIKeyService,
-			Platform:                 quotaPlatform,
-			SubsiteHasFrozenRates:    subsiteFrozen,
-			SubsiteEffectiveRate:     subsiteEff,
-			SubsiteFloorRate:         subsiteFloor,
-			SubsiteSpreadEligible:    subsiteEligible,
-			SubsiteSnapshot:          subsiteSnap,
-		}, s.billingDeps(), s.usageBillingRepo)
-		return err
-	}()
-
-	if billingErr != nil {
-		if !nonBillableUpstreamError {
-			// Preserve actual cost as the reconciliation source when durable billing
-			// is temporarily unavailable. Zeroing it would silently turn a retryable
-			// accounting failure into an apparently free request.
-			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
-		}
-		return billingErr
+	billingParams := &postUsageBillingParams{
+		Cost:                     cost,
+		User:                     user,
+		APIKey:                   apiKey,
+		Account:                  account,
+		Subscription:             subscription,
+		RequestPayloadHash:       resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+		IsSubscriptionBill:       isSubscriptionBilling,
+		NonBillableUpstreamError: nonBillableUpstreamError,
+		AccountRateMultiplier:    accountRateMultiplier,
+		APIKeyService:            input.APIKeyService,
+		Platform:                 quotaPlatform,
+		SubsiteHasFrozenRates:    subsiteFrozen,
+		SubsiteEffectiveRate:     subsiteEff,
+		SubsiteFloorRate:         subsiteFloor,
+		SubsiteSpreadEligible:    subsiteEligible,
+		SubsiteSnapshot:          subsiteSnap,
 	}
-	if !nonBillableUpstreamError {
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
-	}
-
-	return nil
+	return applyAndLogUsageBilling(
+		ctx,
+		requestID,
+		usageLog,
+		billingParams,
+		s.billingDeps(),
+		s.usageBillingRepo,
+		s.usageLogRepo,
+		"service.openai_gateway",
+	)
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，

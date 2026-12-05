@@ -525,18 +525,46 @@ func TestUsageRecordWorkerPool_DBPoolCapBoundsAutoScaleMaxWorkers(t *testing.T) 
 		require.Equal(t, 102, opts.AutoScaleMaxWorkers)
 	})
 
-	t.Run("respects floor of 32 for small db pools", func(t *testing.T) {
+	t.Run("caps small db pools to 40 percent with floor of 1 instead of forcing 32", func(t *testing.T) {
 		cfg := &config.Config{}
-		cfg.Database.MaxOpenConns = 50 // 40% = 20 -> floor 32
+		cfg.Database.MaxOpenConns = 50 // 40% = 20 (must not exceed or inflate to 32)
 		cfg.Gateway.UsageRecord.WorkerCount = 128
 		cfg.Gateway.UsageRecord.AutoScaleEnabled = true
 		cfg.Gateway.UsageRecord.AutoScaleMinWorkers = 16
 		cfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 512
 
 		opts := usageRecordPoolOptionsFromConfig(cfg)
-		require.Equal(t, 32, opts.AutoScaleMaxWorkers)
+		require.Equal(t, 20, opts.AutoScaleMaxWorkers)
 		require.Equal(t, 16, opts.AutoScaleMinWorkers)
-		require.Equal(t, 32, opts.WorkerCount)
+		require.Equal(t, 20, opts.WorkerCount)
+
+		tinyCfg := &config.Config{}
+		tinyCfg.Database.MaxOpenConns = 2 // 40% = 0 -> floor 1
+		tinyCfg.Gateway.UsageRecord.WorkerCount = 16
+		tinyCfg.Gateway.UsageRecord.AutoScaleEnabled = true
+		tinyCfg.Gateway.UsageRecord.AutoScaleMinWorkers = 8
+		tinyCfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 64
+
+		tinyOpts := usageRecordPoolOptionsFromConfig(tinyCfg)
+		require.Equal(t, 1, tinyOpts.AutoScaleMaxWorkers)
+		require.Equal(t, 1, tinyOpts.AutoScaleMinWorkers)
+		require.Equal(t, 1, tinyOpts.WorkerCount)
+	})
+
+	t.Run("caps static mode workers by db pool too", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Database.MaxOpenConns = 50 // 40% = 20
+		cfg.Gateway.UsageRecord.WorkerCount = 128
+		cfg.Gateway.UsageRecord.AutoScaleEnabled = false
+
+		opts := usageRecordPoolOptionsFromConfig(cfg)
+		require.Equal(t, 20, opts.WorkerCount)
+		require.Equal(t, 20, opts.AutoScaleMinWorkers)
+		require.Equal(t, 20, opts.AutoScaleMaxWorkers)
+
+		pool := NewUsageRecordWorkerPool(cfg)
+		t.Cleanup(pool.Stop)
+		require.Equal(t, 20, pool.Stats().MaxConcurrency)
 	})
 
 	t.Run("never inflates explicitly smaller max workers", func(t *testing.T) {

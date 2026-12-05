@@ -148,9 +148,9 @@ func TestReserveBatchImageBalance_WithPreauthRollsBackOnPGInsufficientBalance(t 
 	mock.ExpectQuery(`(?s)UPDATE users\s+SET balance = balance - \$1`).
 		WithArgs(12.0, int64(42)).
 		WillReturnError(sql.ErrNoRows)
-	mock.ExpectQuery(`(?s)SELECT 1\s+FROM users\s+WHERE id = \$1`).
+	mock.ExpectQuery(`(?s)SELECT balance_disabled\s+FROM users\s+WHERE id = \$1`).
 		WithArgs(int64(42)).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
+		WillReturnRows(sqlmock.NewRows([]string{"balance_disabled"}).AddRow(false))
 	mock.ExpectRollback()
 
 	repo := &usageBillingRepository{db: db}

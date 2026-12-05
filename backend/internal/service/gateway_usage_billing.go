@@ -579,6 +579,12 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	return cmd
 }
 
+type usageBillingCoreOutcome struct {
+	applied                     bool
+	result                      *UsageBillingApplyResult
+	syncBalanceForSubsiteSpread bool
+}
+
 func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (applied bool, billingErr error) {
 	defer func() {
 		var account *Account
@@ -587,16 +593,18 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
 	}()
-	return applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
+	outcome, err := applyUsageBillingCore(ctx, nil, requestID, usageLog, p, deps, repo)
+	return outcome.applied, err
 }
 
-func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
+func applyUsageBillingCore(ctx, applyBudgetCtx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (usageBillingCoreOutcome, error) {
+	var outcome usageBillingCoreOutcome
 	if p == nil || deps == nil {
-		return false, nil
+		return outcome, nil
 	}
 	guard, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx)
 	if balancePreauthorized && !guard.IsCurrentOwner() {
-		return false, ErrBalancePreauthorizationOwnershipTransferred
+		return outcome, ErrBalancePreauthorizationOwnershipTransferred
 	}
 	// The reserve is admission state, never a usage measurement. BalanceCost
 	// must come only from the provider's billable units calculated above. A
@@ -605,6 +613,7 @@ func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *Usag
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd != nil {
 		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
+		outcome.syncBalanceForSubsiteSpread = cmd.SyncBalanceForSubsiteSpread
 	}
 	// buildUsageBillingCommand fingerprints the raw calculated amount before it
 	// quantizes the database command. Preserve that ordering for cross-version
@@ -622,20 +631,25 @@ func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *Usag
 	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
 		if balancePreauthorized {
-			return false, balancePreauthorizationUnavailable(errors.New("guarded usage billing repository is unavailable"))
+			return outcome, balancePreauthorizationUnavailable(errors.New("guarded usage billing repository is unavailable"))
 		}
 		if cmd != nil && cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 {
-			return false, errors.New("team balance usage billing requires usage billing repository")
+			return outcome, errors.New("team balance usage billing requires usage billing repository")
 		}
 		postUsageBilling(ctx, p, deps)
 		if !p.NonBillableUpstreamError {
 			settleSubsiteSpreadForUsage(ctx, requestID, usageLog, p, deps, nil)
 		}
-		return true, nil
+		outcome.applied = true
+		return outcome, nil
 	}
 
-	billingCtx, cancel := detachedBillingContext(ctx)
-	defer cancel()
+	applyCtx := applyBudgetCtx
+	if applyCtx == nil {
+		var applyCancel context.CancelFunc
+		applyCtx, applyCancel = detachedBillingContext(ctx)
+		defer applyCancel()
+	}
 
 	if !balancePreauthorized && !cmd.SyncBalanceForSubsiteSpread &&
 		cmd.BalanceCost > 0 && cmd.SubscriptionID == nil &&
@@ -643,17 +657,34 @@ func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *Usag
 		(cmd.TeamID == nil || *cmd.TeamID <= 0) &&
 		deps.subsiteService != nil &&
 		p.User != nil && p.User.SubsiteID == nil && p.User.Email == "" && p.User.Role == "" {
-		if sid, sidErr := deps.subsiteService.GetUserSubsiteIDCached(billingCtx, p.User.ID); sidErr == nil && sid != nil && *sid > 0 {
+		if sid, sidErr := deps.subsiteService.GetUserSubsiteIDCached(applyCtx, p.User.ID); sidErr == nil && sid != nil && *sid > 0 {
 			cmd.SyncBalanceForSubsiteSpread = true
+			outcome.syncBalanceForSubsiteSpread = true
 		}
 	}
 
-	result, applyErr := repo.Apply(billingCtx, cmd)
+	result, applyErr := repo.Apply(applyCtx, cmd)
+	outcome.result = result
+
+	var postCommitCtx context.Context
+	var postCommitCancel context.CancelFunc
+	ensurePostCommitCtx := func() context.Context {
+		if postCommitCtx == nil {
+			postCommitCtx, postCommitCancel = detachedBillingContextWithTimeout(ctx, postUsageBillingPostCommitTimeout)
+		}
+		return postCommitCtx
+	}
+	defer func() {
+		if postCommitCancel != nil {
+			postCommitCancel()
+		}
+	}()
+
 	if applyErr == nil && result != nil {
 		if result.Applied && IsSelfOperatedBonusOnly(p.SubsiteSnapshot) && usageLog != nil {
 			usageLog.SubsiteBonusDeducted = result.SubsiteBonusDeducted
 		}
-		evictExhaustedUsageAuthCaches(billingCtx, p, result)
+		evictExhaustedUsageAuthCaches(ensurePostCommitCtx(), p, result)
 	}
 	if balancePreauthorized {
 		// Finalize even when Apply reports a duplicate. A prior worker may have
@@ -669,22 +700,22 @@ func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *Usag
 		finalizeErr := guard.Finalize(finalizeCtx, finalizeAmount, cmd.RequestFingerprint)
 		finalizeCancel()
 		if applyErr != nil || finalizeErr != nil {
-			return false, errors.Join(applyErr, finalizeErr)
+			return outcome, errors.Join(applyErr, finalizeErr)
 		}
 		if !IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
 			live, hasLive := guard.FinalizedLiveBalanceResult()
 			applyPreauthFinalizedCollection(result, finalizeAmount, live, hasLive)
 		}
 	} else if applyErr != nil {
-		return false, applyErr
+		return outcome, applyErr
 	}
 
 	if result == nil || !result.Applied {
 		if balancePreauthorized && result != nil && result.BalanceFinalizationPending && !p.NonBillableUpstreamError {
-			settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps, result)
+			settleSubsiteSpreadForUsage(ensurePostCommitCtx(), requestID, usageLog, p, deps, result)
 		}
 		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
-		return false, nil
+		return outcome, nil
 	}
 
 	// Real PG repositories persist team_usage_daily atomically inside repo.Apply
@@ -694,26 +725,33 @@ func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *Usag
 		recordTeamUsageDailyBestEffort(ctx, deps.teamUsageRecorder, usageLog)
 	}
 
-	finalizePostUsageBilling(billingCtx, p, deps, result, balancePreauthorized)
+	cleanupCtx := ensurePostCommitCtx()
+	finalizePostUsageBilling(cleanupCtx, p, deps, result, balancePreauthorized)
 	if !p.NonBillableUpstreamError {
-		settleSubsiteSpreadForUsage(billingCtx, requestID, usageLog, p, deps, result)
+		settleSubsiteSpreadForUsage(cleanupCtx, requestID, usageLog, p, deps, result)
 	}
-	return true, nil
+	outcome.applied = true
+	return outcome, nil
 }
 
 func evictExhaustedUsageAuthCaches(ctx context.Context, p *postUsageBillingParams, result *UsageBillingApplyResult) {
 	if p == nil || result == nil {
 		return
 	}
-	// On a duplicate retry (Applied=false) of a team-scoped charge whose original
-	// worker may have crashed after DB commit before evicting cache, re-evict the
-	// key/team/member cache entries conservatively so an exhausted state cannot linger.
+	// On a duplicate retry (Applied=false) whose original worker may have crashed
+	// or disconnected after DB commit before evicting caches, conservatively evict
+	// auth cache entries for both team-scoped and personal keys so an exhausted
+	// or stale state cannot linger.
 	if !result.Applied {
-		if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
-			if teamInv, ok := p.APIKeyService.(interface {
-				InvalidateAuthCacheByTeamID(context.Context, int64)
-			}); ok {
-				teamInv.InvalidateAuthCacheByTeamID(ctx, *p.APIKey.TeamID)
+		if p.APIKey != nil {
+			if p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+				if teamInv, ok := p.APIKeyService.(interface {
+					InvalidateAuthCacheByTeamID(context.Context, int64)
+				}); ok {
+					teamInv.InvalidateAuthCacheByTeamID(ctx, *p.APIKey.TeamID)
+				} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
+					invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
+				}
 			} else if invalidator, ok := p.APIKeyService.(apiKeyAuthCacheInvalidator); ok {
 				invalidator.InvalidateAuthCacheForAPIKey(ctx, p.APIKey)
 			}
@@ -1190,12 +1228,20 @@ func notifyAccountQuota(p *postUsageBillingParams, deps *billingDeps, result *Us
 	deps.balanceNotifyService.CheckAccountQuotaAfterIncrement(notifyCtx, p.Account, accountCost, quotaState)
 }
 
+const postUsageBillingPostCommitTimeout = 5 * time.Second
+
+var usageBillingRetryBudgetTimeout = postUsageBillingTimeout
+
 func detachedBillingContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return detachedBillingContextWithTimeout(ctx, postUsageBillingTimeout)
+}
+
+func detachedBillingContextWithTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	base := context.Background()
 	if ctx != nil {
 		base = context.WithoutCancel(ctx)
 	}
-	return context.WithTimeout(base, postUsageBillingTimeout)
+	return context.WithTimeout(base, timeout)
 }
 
 func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Context, context.CancelFunc) {
@@ -1687,49 +1733,238 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		SubsiteSpreadEligible:    subsiteEligible,
 		SubsiteSnapshot:          subsiteSnap,
 	}
-	_, attempts, billingErr := applyUsageBillingWithTransientRetry(
+	return applyAndLogUsageBilling(
 		ctx,
 		requestID,
 		usageLog,
 		billingParams,
 		s.billingDeps(),
 		s.usageBillingRepo,
+		s.usageLogRepo,
+		"service.gateway",
+	)
+}
+
+var errUsageBillingAmbiguousCommitDuplicate = errors.New("usage billing retry matched duplicate after prior transient error (post-commit effects skipped)")
+
+func mayRequireSubsiteSpreadReconcile(p *postUsageBillingParams, usageLog *UsageLog, deps *billingDeps, syncBalanceForSubsiteSpread bool) bool {
+	if deps == nil || deps.subsiteService == nil || p == nil || p.NonBillableUpstreamError {
+		return false
+	}
+	if IsSelfOperatedBonusOnly(p.SubsiteSnapshot) {
+		return false
+	}
+	if syncBalanceForSubsiteSpread || p.SubsiteSpreadEligible {
+		return true
+	}
+	if p.SubsiteSnapshot != nil && p.SubsiteSnapshot.IsSelfOperated && p.SubsiteSnapshot.FundingMode == SubsiteFundingModeBalanceOnly {
+		return true
+	}
+	if p.User != nil && p.User.SubsiteID != nil && *p.User.SubsiteID > 0 {
+		return true
+	}
+	if usageLog != nil && usageLog.SubsiteID != nil && *usageLog.SubsiteID > 0 {
+		return true
+	}
+	if p.APIKey != nil && teamSubsiteIDFromAPIKey(p.APIKey) != nil {
+		return true
+	}
+	return false
+}
+
+func reconcileUserBalanceCacheAfterAmbiguousDebit(
+	ctx context.Context,
+	billingCache *BillingCacheService,
+	mergeSettlement bool,
+	userID int64,
+	chargeAmount float64,
+) {
+	if billingCache == nil || userID <= 0 {
+		return
+	}
+	if !mergeSettlement {
+		_ = billingCache.InvalidateUserBalance(ctx, userID)
+		return
+	}
+	if chargeAmount <= 0 {
+		return
+	}
+	if err := billingCache.DeductBalanceCache(ctx, userID, chargeAmount); err != nil {
+		if billingCache.userRepo != nil {
+			if user, loadErr := billingCache.userRepo.GetByID(ctx, userID); loadErr == nil && user != nil {
+				_ = billingCache.SetBalanceCacheAtMost(ctx, userID, user.Balance)
+			}
+		}
+	}
+}
+
+// reconcileAmbiguousCommitDuplicate safely refreshes/evicts balance, quota,
+// rate-limit, subscription, and auth caches when a transient retry hits
+// usage_billing_dedup (attempt > 0 && !Applied). Attempt 1 already committed on
+// PostgreSQL before its connection broke, so its post-commit cache updates were
+// lost:
+//   - Under merge settlement, billing:balance:{uid} is NEVER deleted (which
+//     would resurrect unsettled queued debits from users.balance); instead we
+//     apply a relative decrement matching syncCommittedLiveBalanceAdjustment.
+//   - For dissolved team keys whose debit fell back to the team owner, we
+//     refresh/evict the actual fallback payer from res.FallbackChargedUserID.
+//   - For API key quota, we NEVER delete apikey:quota:{id} (which could lose
+//     concurrent settled increments during DB reseeding); instead we mirror
+//     Attempt 1's committed debit via IncrementAPIKeyQuotaUsage while auth
+//     cache eviction ensures quota_exhausted state reloads from PostgreSQL.
+//
+// Subsite spread is intentionally NOT blindly re-settled here because Attempt
+// 1's NewBalance/Overdraft/CollectedAmount metadata is unavailable (and
+// zero-spread hourly/daily rollups are non-idempotent); callers emit a distinct
+// reconciliation flag instead.
+func reconcileAmbiguousCommitDuplicate(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, res *UsageBillingApplyResult) {
+	if p == nil {
+		return
+	}
+	reconcileCtx, cancel := detachedBillingContextWithTimeout(ctx, postUsageBillingPostCommitTimeout)
+	defer cancel()
+
+	var fallbackOwnerID int64
+	if res != nil && res.FallbackChargedUserID > 0 {
+		fallbackOwnerID = res.FallbackChargedUserID
+	}
+	var chargeAmount float64
+	if p.Cost != nil && p.Cost.ActualCost > 0 {
+		chargeAmount = p.Cost.ActualCost
+	}
+
+	if deps != nil && deps.billingCacheService != nil {
+		isBonusOnly := IsSelfOperatedBonusOnly(p.SubsiteSnapshot)
+		isTeamKey := p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0
+		mergeSettlement := deps.mergeSettlementEnabled() || deps.billingCacheService.mergeSettlementEnabled()
+		if !isBonusOnly {
+			if isTeamKey {
+				_ = deps.billingCacheService.InvalidateTeamBalance(reconcileCtx, *p.APIKey.TeamID)
+				if fallbackOwnerID > 0 {
+					reconcileUserBalanceCacheAfterAmbiguousDebit(
+						reconcileCtx,
+						deps.billingCacheService,
+						mergeSettlement,
+						fallbackOwnerID,
+						chargeAmount,
+					)
+				}
+			} else if p.User != nil && p.User.ID > 0 {
+				if mergeSettlement {
+					if !p.IsSubscriptionBill {
+						reconcileUserBalanceCacheAfterAmbiguousDebit(
+							reconcileCtx,
+							deps.billingCacheService,
+							true,
+							p.User.ID,
+							chargeAmount,
+						)
+					}
+				} else {
+					_ = deps.billingCacheService.InvalidateUserBalance(reconcileCtx, p.User.ID)
+				}
+			}
+		}
+		if p.APIKey != nil && p.APIKey.ID > 0 {
+			if p.Cost != nil && p.shouldDeductAPIKeyQuota() {
+				deps.billingCacheService.IncrementAPIKeyQuotaUsage(p.APIKey.ID, p.Cost.ActualCost)
+			}
+			if p.APIKey.HasRateLimits() {
+				_ = deps.billingCacheService.InvalidateAPIKeyRateLimit(reconcileCtx, p.APIKey.ID)
+			}
+		}
+		if p.IsSubscriptionBill && p.User != nil && p.User.ID > 0 && p.APIKey != nil && p.APIKey.GroupID != nil && *p.APIKey.GroupID > 0 {
+			_ = deps.billingCacheService.InvalidateSubscription(reconcileCtx, p.User.ID, *p.APIKey.GroupID)
+		}
+	}
+	if userInv, ok := p.APIKeyService.(interface {
+		InvalidateAuthCacheByUserID(context.Context, int64)
+	}); ok {
+		if p.User != nil && p.User.ID > 0 {
+			userInv.InvalidateAuthCacheByUserID(reconcileCtx, p.User.ID)
+		}
+		if fallbackOwnerID > 0 && (p.User == nil || fallbackOwnerID != p.User.ID) {
+			userInv.InvalidateAuthCacheByUserID(reconcileCtx, fallbackOwnerID)
+		}
+	}
+}
+
+func applyAndLogUsageBilling(
+	ctx context.Context,
+	requestID string,
+	usageLog *UsageLog,
+	p *postUsageBillingParams,
+	deps *billingDeps,
+	billingRepo UsageBillingRepository,
+	usageLogRepo UsageLogRepository,
+	logKey string,
+) error {
+	outcome, attempts, billingErr := applyUsageBillingWithTransientRetryDetailed(
+		ctx,
+		requestID,
+		usageLog,
+		p,
+		deps,
+		billingRepo,
 	)
 
+	nonBillable := p != nil && p.NonBillableUpstreamError
 	if billingErr != nil {
-		if !nonBillableUpstreamError {
+		if !nonBillable {
 			// Keep the provider-observed cost for reconciliation. Clearing it here
 			// makes a transient billing failure indistinguishable from a genuinely
 			// free request and prevents the durable preauthorization recovery path
 			// from reconstructing the amount that must be settled.
-			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+			writeUsageLogBestEffort(ctx, usageLogRepo, usageLog, logKey)
 		}
-		deductionKey := billingParams.DeductionKey
-		if deductionKey == "" {
-			deductionKey = balanceNotifyDeductionKey(usageLog.APIKeyID, requestID)
+		var deductionKey string
+		if p != nil {
+			deductionKey = p.DeductionKey
 		}
+		var userID, apiKeyID int64
 		var actualCost float64
-		if cost != nil {
-			actualCost = cost.ActualCost
-		} else {
+		if usageLog != nil {
+			userID = usageLog.UserID
+			apiKeyID = usageLog.APIKeyID
 			actualCost = usageLog.ActualCost
 		}
-		slog.Error("usage_billing_apply_failed",
-			"request_id", requestID,
-			"user_id", usageLog.UserID,
-			"api_key_id", usageLog.APIKeyID,
-			"actual_cost", actualCost,
-			"deduction_key", deductionKey,
-			"attempts", attempts,
-			"transient", isTransientUsageBillingError(billingErr),
-			"error", billingErr,
-		)
+		if deductionKey == "" {
+			deductionKey = balanceNotifyDeductionKey(apiKeyID, requestID)
+		}
+		if p != nil && p.Cost != nil {
+			actualCost = p.Cost.ActualCost
+		}
+		if errors.Is(billingErr, errUsageBillingAmbiguousCommitDuplicate) {
+			slog.Error("usage_billing_ambiguous_commit_duplicate",
+				"component", logKey,
+				"ambiguous_commit_duplicate", true,
+				"subsite_spread_reconcile_required", mayRequireSubsiteSpreadReconcile(p, usageLog, deps, outcome.syncBalanceForSubsiteSpread),
+				"request_id", requestID,
+				"user_id", userID,
+				"api_key_id", apiKeyID,
+				"actual_cost", actualCost,
+				"deduction_key", deductionKey,
+				"attempts", attempts,
+				"error", billingErr,
+			)
+		} else {
+			slog.Error("usage_billing_apply_failed",
+				"component", logKey,
+				"request_id", requestID,
+				"user_id", userID,
+				"api_key_id", apiKeyID,
+				"actual_cost", actualCost,
+				"deduction_key", deductionKey,
+				"attempts", attempts,
+				"transient", isTransientUsageBillingError(billingErr),
+				"error", billingErr,
+			)
+		}
 		return billingErr
 	}
-	if !nonBillableUpstreamError {
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	if !nonBillable {
+		writeUsageLogBestEffort(ctx, usageLogRepo, usageLog, logKey)
 	}
-
 	return nil
 }
 
@@ -1748,64 +1983,87 @@ func applyUsageBillingWithTransientRetry(
 	deps *billingDeps,
 	repo UsageBillingRepository,
 ) (applied bool, attempts int, billingErr error) {
+	outcome, attempts, billingErr := applyUsageBillingWithTransientRetryDetailed(ctx, requestID, usageLog, p, deps, repo)
+	return outcome.applied, attempts, billingErr
+}
+
+func applyUsageBillingWithTransientRetryDetailed(
+	ctx context.Context,
+	requestID string,
+	usageLog *UsageLog,
+	p *postUsageBillingParams,
+	deps *billingDeps,
+	repo UsageBillingRepository,
+) (outcome usageBillingCoreOutcome, attempts int, billingErr error) {
+	if _, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx); balancePreauthorized {
+		ok, err := applyUsageBilling(ctx, requestID, usageLog, p, deps, repo)
+		return usageBillingCoreOutcome{applied: ok}, 1, err
+	}
 	defer func() {
 		var account *Account
 		if p != nil {
 			account = p.Account
 		}
-		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
+		observeSmallUsage(ctx, usageLog, account, billingErr, outcome.applied)
 	}()
-	if _, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx); balancePreauthorized {
-		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
-		return ok, 1, err
-	}
 
 	hasRawCost := p != nil && p.Cost != nil
 	var rawActualCost float64
 	if hasRawCost {
 		rawActualCost = p.Cost.ActualCost
 	}
-	respectCancel := ctx != nil && ctx.Err() == nil
+	// Bound all DB attempts and retry backoffs under one shared detached billing
+	// budget (15s) so UsageRecordWorkerPool's 5s taskTimeout or client disconnect
+	// never aborts transient billing retries, while retries can never stack fresh
+	// 15s DB deadlines to occupy a worker for ~30s.
+	retryBudgetCtx, retryBudgetCancel := detachedBillingContextWithTimeout(ctx, usageBillingRetryBudgetTimeout)
+	defer retryBudgetCancel()
 
 	var lastErr error
+	var syncBalanceForSubsiteSpread bool
 	for attempt := 0; attempt < usageBillingTransientRetryMaxAttempts; attempt++ {
-		if attempt > 0 && hasRawCost {
-			// Restore pre-quantized ActualCost so buildUsageBillingCommand reproduces
-			// the exact same idempotency fingerprint in usage_billing_dedup across retries.
-			p.Cost.ActualCost = rawActualCost
-		}
-		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
-		if err == nil {
-			if attempt > 0 && !ok {
-				// A retry hit dedup (Applied=false) after an earlier transient error:
-				// the earlier attempt may have committed on PostgreSQL right before returning a
-				// connection/commit error, so finalizePostUsageBilling (balance cache, quota,
-				// subsite spread) did not run. Surface the error instead of masking it as success.
-				return false, attempt + 1, fmt.Errorf("usage billing retry matched duplicate after prior transient error (post-commit effects skipped): %w", lastErr)
+		if attempt > 0 {
+			if retryBudgetCtx.Err() != nil {
+				return usageBillingCoreOutcome{syncBalanceForSubsiteSpread: syncBalanceForSubsiteSpread}, attempt, lastErr
 			}
-			return ok, attempt + 1, nil
+			if hasRawCost {
+				// Restore pre-quantized ActualCost so buildUsageBillingCommand reproduces
+				// the exact same idempotency fingerprint in usage_billing_dedup across retries.
+				p.Cost.ActualCost = rawActualCost
+			}
+		}
+		attemptOutcome, err := applyUsageBillingCore(ctx, retryBudgetCtx, requestID, usageLog, p, deps, repo)
+		syncBalanceForSubsiteSpread = syncBalanceForSubsiteSpread || attemptOutcome.syncBalanceForSubsiteSpread
+		attemptOutcome.syncBalanceForSubsiteSpread = syncBalanceForSubsiteSpread
+		if err == nil {
+			if attempt > 0 && !attemptOutcome.applied {
+				// A retry hit dedup (Applied=false) after an earlier transient error:
+				// the earlier attempt committed on PostgreSQL right before returning a
+				// connection/commit error, so finalizePostUsageBilling (balance cache, quota,
+				// subscription cache, subsite spread) did not run. Safely reconcile caches
+				// and surface a distinct sentinel error instead of masking it.
+				reconcileAmbiguousCommitDuplicate(ctx, p, deps, attemptOutcome.result)
+				return attemptOutcome, attempt + 1, fmt.Errorf("%w: %w", errUsageBillingAmbiguousCommitDuplicate, lastErr)
+			}
+			return attemptOutcome, attempt + 1, nil
 		}
 		lastErr = err
 		if attempt+1 >= usageBillingTransientRetryMaxAttempts || !isTransientUsageBillingError(err) {
-			return false, attempt + 1, err
+			return attemptOutcome, attempt + 1, err
 		}
 		delay := usageBillingTransientRetryDelay(attempt)
 		if delay <= 0 {
 			continue
 		}
 		timer := time.NewTimer(delay)
-		if respectCancel {
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return false, attempt + 1, lastErr
-			}
-		} else {
-			<-timer.C
+		select {
+		case <-timer.C:
+		case <-retryBudgetCtx.Done():
+			timer.Stop()
+			return usageBillingCoreOutcome{syncBalanceForSubsiteSpread: syncBalanceForSubsiteSpread}, attempt + 1, lastErr
 		}
 	}
-	return false, usageBillingTransientRetryMaxAttempts, lastErr
+	return usageBillingCoreOutcome{syncBalanceForSubsiteSpread: syncBalanceForSubsiteSpread}, usageBillingTransientRetryMaxAttempts, lastErr
 }
 
 func usageBillingTransientRetryDelay(attempt int) time.Duration {

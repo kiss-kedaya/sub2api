@@ -59,7 +59,7 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if user.Status != payment.EntityStatusActive {
 		return nil, infraerrors.Forbidden("USER_INACTIVE", "user account is disabled")
 	}
-	if user.BalanceDisabled && req.OrderType == payment.OrderTypeSubscription {
+	if user.BalanceDisabled && (req.OrderType == payment.OrderTypeSubscription || req.OrderType == payment.OrderTypeBalance) {
 		return nil, ErrBalanceDisabled
 	}
 	if s.notificationEmailService != nil {

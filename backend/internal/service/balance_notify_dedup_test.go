@@ -38,6 +38,7 @@ func TestBalanceLowEmailsDoNotPersistSettingsDeliveryReceipts(t *testing.T) {
 		ID:                   7,
 		Username:             "alice",
 		Email:                "alice@example.com",
+		Status:               StatusActive,
 		BalanceNotifyEnabled: true,
 	}
 

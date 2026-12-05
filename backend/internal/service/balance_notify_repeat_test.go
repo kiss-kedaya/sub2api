@@ -35,12 +35,14 @@ func TestSettlementLowBalance_BelowThresholdRepeatsBarkEveryMinute(t *testing.T)
 	f.neverPushedMore(t, 10814, 1)
 
 	// 3. At +60s -> reminds again with live balance 80.00 and custom threshold 100.00.
-	//    (When emailService is configured, the 1-minute email reminder also checks live user state once per minute.)
+	//    Even when the 5-minute negative email cache skips email delivery, the Bark
+	//    reminder still validates live user state (balance/status/freeze/opt-out)
+	//    once per minute so topped-up or frozen users never receive stale pushes.
 	f.advance(30 * time.Second)
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{mkResult(88, 80)})
 	f.pushed(t, 10814, 2)
 	require.Contains(t, f.push.snapshot()[1].body, "当前余额 80.00，已低于提醒阈值 100.00")
-	require.Equal(t, 2, f.users.loadCalls(), "at +60s email reminder performs at most one user lookup per minute")
+	require.Equal(t, 2, f.users.loadCalls(), "at +60s cached-no-email Bark reminder still validates live user once per minute")
 
 	// 4. At +90s -> suppressed; at +120s -> third reminder with balance 60.00.
 	f.advance(30 * time.Second)
@@ -100,6 +102,7 @@ func TestNotifyInsufficientBalance_UsesCustomThresholdAndRepeatsEveryMinute(t *t
 	f.users.users[10814] = &User{
 		ID:                                10814,
 		Email:                             "user@example.com",
+		Status:                            StatusActive,
 		Balance:                           0,
 		BalanceNotifyEnabled:              true,
 		BalanceNotifyThresholdType:        thresholdTypeFixed,
@@ -111,6 +114,7 @@ func TestNotifyInsufficientBalance_UsesCustomThresholdAndRepeatsEveryMinute(t *t
 	staleSnapshot := &User{
 		ID:                                10814,
 		Email:                             "user@example.com",
+		Status:                            StatusActive,
 		Balance:                           0,
 		BalanceNotifyEnabled:              true,
 		BalanceNotifyThresholdType:        thresholdTypeFixed,
@@ -148,6 +152,7 @@ func TestNotifyInsufficientBalance_PercentageThreshold(t *testing.T) {
 	pct := 10.0
 	f.users.users[77] = &User{
 		ID:                         77,
+		Status:                     StatusActive,
 		Balance:                    0,
 		BalanceNotifyEnabled:       true,
 		BalanceNotifyThresholdType: thresholdTypePercentage,
@@ -165,6 +170,7 @@ func TestCheckBalanceAfterDeduction_RepeatsBarkEveryMinuteBelowThreshold(t *test
 	custom := 100.0
 	user := &User{
 		ID:                         55,
+		Status:                     StatusActive,
 		BalanceNotifyEnabled:       true,
 		BalanceNotifyThresholdType: thresholdTypeFixed,
 		BalanceNotifyThreshold:     &custom,
@@ -233,6 +239,7 @@ func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicas(t *testing.T) {
 		svc.SetUserReader(&settlementUserReaderStub{users: map[int64]*User{
 			10814: {
 				ID:                         10814,
+				Status:                     StatusActive,
 				Balance:                    0,
 				BalanceNotifyEnabled:       true,
 				BalanceNotifyThresholdType: thresholdTypeFixed,
@@ -245,7 +252,7 @@ func TestBalanceLowPush_ClusterCooldownCoordinatesAcrossReplicas(t *testing.T) {
 
 	nodeOld, pushOld := newNode()
 	nodeNew, pushNew := newNode()
-	u := &User{ID: 10814, Balance: 0, BalanceNotifyEnabled: true, BalanceNotifyThreshold: &custom}
+	u := &User{ID: 10814, Status: StatusActive, Balance: 0, BalanceNotifyEnabled: true, BalanceNotifyThreshold: &custom}
 
 	// T=0: nodeOld acquires cluster 1-minute cooldown and pushes once.
 	nodeOld.NotifyInsufficientBalance(context.Background(), u)
@@ -302,6 +309,7 @@ func TestBalanceLowPush_EnforcesDeadlineAndNoExtendOnEmailOnlyCheck(t *testing.T
 	custom := 100.0
 	f.users.users[10814] = &User{
 		ID:                                10814,
+		Status:                            StatusActive,
 		Balance:                           0,
 		BalanceNotifyEnabled:              true,
 		BalanceNotifyThresholdType:        thresholdTypeFixed,
@@ -381,6 +389,7 @@ func TestBalanceLowEmail_SettlementRepeatsEveryMinuteUntilRecharged(t *testing.T
 		ID:                         10814,
 		Username:                   "duck",
 		Email:                      "duck@example.com",
+		Status:                     StatusActive,
 		Balance:                    95,
 		BalanceNotifyEnabled:       true,
 		BalanceNotifyThresholdType: thresholdTypeFixed,
@@ -459,6 +468,7 @@ func TestBalanceLowEmail_CheckBalanceAfterDeductionRepeatsEveryMinute(t *testing
 		ID:                         202,
 		Username:                   "bob",
 		Email:                      "bob@example.com",
+		Status:                     StatusActive,
 		BalanceNotifyEnabled:       true,
 		BalanceNotifyThresholdType: thresholdTypeFixed,
 		BalanceNotifyThreshold:     &custom,
@@ -513,6 +523,7 @@ func TestBalanceLowEmail_NotifyInsufficientBalanceRepeatsEveryMinuteAcrossReplic
 			ID:                         303,
 			Username:                   "carol",
 			Email:                      "carol@example.com",
+			Status:                     StatusActive,
 			Balance:                    bal,
 			BalanceNotifyEnabled:       true,
 			BalanceNotifyThresholdType: thresholdTypeFixed,
