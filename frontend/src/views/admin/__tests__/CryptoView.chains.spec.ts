@@ -141,13 +141,13 @@ describe('section strip on a phone (routed)', () => {
     return { w, router }
   }
 
-  it('wraps the six entries in a box that scrolls sideways and hides its scrollbar', async () => {
+  it('wraps the entries in a box that scrolls sideways and hides its scrollbar', async () => {
     const { w } = await render('AdminCryptoChains')
     const strip = w.get('[data-testid="crypto-section-nav"]')
     expect(strip.classes()).toEqual(expect.arrayContaining(['overflow-x-auto', 'overflow-y-hidden', 'scrollbar-hide', 'min-w-0']))
     // Every entry, the settings one included, is inside the box that scrolls.
     const labels = strip.findAll('a').map(a => a.text())
-    expect(labels).toEqual(['概览', '地址', '归集', '到账记录', '节点状态', '配置'])
+    expect(labels).toEqual(['概览', '地址', '归集', '到账记录', '节点状态', '共享订单', '配置'])
   })
 
   it('brings the current entry into view when the page opens, without gliding', async () => {

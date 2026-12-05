@@ -7,6 +7,26 @@ import type { SignerShardStatus } from '@/api/admin/cryptoSigner'
 
 export type CreditRateMode = 'custom' | 'okx_c2c'
 
+export type CryptoSharedAmountStep = '0.01' | '0.001' | '0.0001'
+
+export interface CryptoSharedChainConfig {
+  enabled: boolean
+  receive_address: string
+  tokens: string[]
+}
+
+export interface CryptoSharedAddressConfig {
+  enabled: boolean
+  chains: Record<string, CryptoSharedChainConfig>
+  min_amount: number
+  max_amount: number
+  order_ttl_minutes: number
+  amount_step: CryptoSharedAmountStep
+  max_active_orders_per_user: number
+  user_cooldown_seconds: number
+  slot_reuse_cooldown_minutes: number
+}
+
 export interface CryptoCreditRatePreview {
   mode: CreditRateMode
   configured_mode: CreditRateMode
@@ -69,6 +89,8 @@ export interface CryptoConfig {
   // Ticker endpoint that settles native-coin (ETH/BNB) credits. Empty uses the
   // server's public default.
   native_price_url: string
+  // Embedded shared-address (unique decimal amount) USDT/USDC payment mode.
+  shared_address?: CryptoSharedAddressConfig
 }
 
 export type CryptoConfigPatch = Partial<Omit<CryptoConfig, 'hot_index' | 'rpc_configured'>>
@@ -1001,4 +1023,126 @@ export async function getChainStatus(signal?: AbortSignal): Promise<ChainStatusR
     },
     chains: Array.isArray(report?.chains) ? report.chains : []
   }
+}
+
+export type SharedOrderStatus = 'pending' | 'confirming' | 'paid' | 'expired' | 'cancelled'
+
+export interface AdminSharedOrder {
+  id: number
+  order_no: string
+  user_id: number
+  user_email?: string
+  chain: string
+  token_symbol: string
+  token_contract: string
+  receive_address: string
+  base_amount: string
+  payable_amount: string
+  credit_rate: string
+  credit_base_rate: string
+  credit_bonus_percent: string
+  credit_rate_source: string
+  expected_credit: string
+  status: SharedOrderStatus
+  tx_hash: string
+  log_index: number
+  from_address?: string
+  block_number?: number
+  confirmations: number
+  required_confirmations: number
+  manual_confirm_note?: string
+  expires_at: string
+  paid_at?: string | null
+  cancelled_at?: string | null
+  created_at: string
+  server_time?: string
+}
+
+export interface AdminSharedOrderSummary {
+  pending_count: number
+  confirming_count: number
+  paid_count: number
+  closed_count: number
+  total_paid_usdt: string
+}
+
+export interface AdminSharedOrderQuery {
+  status?: string
+  chain?: string
+  search?: string
+  page?: number
+  pageSize?: number
+}
+
+export interface AdminSharedOrderListResponse {
+  items: AdminSharedOrder[]
+  total: number
+  page: number
+  page_size: number
+  summary: AdminSharedOrderSummary
+}
+
+export async function listAdminSharedOrders(
+  query: AdminSharedOrderQuery = {}
+): Promise<AdminSharedOrderListResponse> {
+  const { status = '', chain = '', search = '', page = 1, pageSize = 20 } = query
+  const params: Record<string, string | number> = {
+    page,
+    page_size: pageSize
+  }
+  if (status) params.status = status
+  if (chain) params.chain = chain
+  if (search.trim()) params.search = search.trim()
+  const { data } = await apiClient.get('/admin/crypto/shared-orders', { params })
+  const body = data?.data ?? data
+  const summary = body?.summary ?? {}
+  return {
+    items: Array.isArray(body?.items) ? body.items : [],
+    total: Number.isFinite(Number(body?.total)) ? Number(body.total) : 0,
+    page: Number.isFinite(Number(body?.page)) ? Number(body.page) : page,
+    page_size: Number.isFinite(Number(body?.page_size)) ? Number(body.page_size) : pageSize,
+    summary: {
+      pending_count: Number(summary.pending_count ?? 0) || 0,
+      confirming_count: Number(summary.confirming_count ?? 0) || 0,
+      paid_count: Number(summary.paid_count ?? 0) || 0,
+      closed_count: Number(summary.closed_count ?? 0) || 0,
+      total_paid_usdt: typeof summary.total_paid_usdt === 'string'
+        ? summary.total_paid_usdt
+        : String(summary.total_paid_usdt ?? '0')
+    }
+  }
+}
+
+export interface AdminSharedOrderConfirmPayload {
+  tx_hash: string
+  log_index?: number | null
+  note?: string
+}
+
+export async function confirmAdminSharedOrder(
+  id: number,
+  payload: AdminSharedOrderConfirmPayload,
+  verification: CryptoVerification
+): Promise<AdminSharedOrder> {
+  const body: Record<string, unknown> = {
+    tx_hash: payload.tx_hash.trim()
+  }
+  if (payload.log_index !== null && payload.log_index !== undefined && Number.isInteger(payload.log_index) && payload.log_index >= 0) {
+    body.log_index = payload.log_index
+  }
+  const trimmedNote = payload.note?.trim()
+  if (trimmedNote) body.note = trimmedNote
+  const { data } = await apiClient.post(`/admin/crypto/shared-orders/${id}/confirm`, body, {
+    ...cryptoRequestOptions(verification),
+    timeout: 60_000
+  })
+  return data?.data ?? data
+}
+
+export async function cancelAdminSharedOrder(
+  id: number,
+  verification: CryptoVerification
+): Promise<AdminSharedOrder> {
+  const { data } = await apiClient.post(`/admin/crypto/shared-orders/${id}/cancel`, null, cryptoRequestOptions(verification))
+  return data?.data ?? data
 }

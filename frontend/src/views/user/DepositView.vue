@@ -3,7 +3,14 @@
     <div class="deposit-view">
       <UserPageHeader class="deposit-view__header" flush :title="t('deposit.title')" :description="t('deposit.description')">
         <template #actions>
-          <UBadge v-if="info?.enabled && !loading && !depositBlocked" color="success" variant="subtle" icon="i-lucide-shield-check">{{ t('deposit.exclusiveAddress') }}</UBadge>
+          <UBadge
+            v-if="anyDepositEnabled && !loading && !depositBlocked && activeDepositMode === 'shared'"
+            color="primary"
+            variant="subtle"
+            icon="i-lucide-layers"
+            data-testid="deposit-shared-mode-badge"
+          >{{ t('deposit.sharedOrderMode') }}</UBadge>
+          <UBadge v-else-if="anyDepositEnabled && !loading && !depositBlocked" color="success" variant="subtle" icon="i-lucide-shield-check">{{ t('deposit.exclusiveAddress') }}</UBadge>
           <UButton v-if="hasRouter && !authStore.isSimpleMode" to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">
             {{ t('billing.rechargeChannels.viewBilling') }}
           </UButton>
@@ -22,6 +29,48 @@
           :redeem-enabled="redeemMethodEnabled"
         />
         <KeyRotationRiskAckBanner v-if="riskAckActive" :status="keyRotationStatus" class="mb-4" />
+
+        <!-- Dual-mode segmented switcher when both HD exclusive address and Shared-Address order modes are enabled -->
+        <div
+          v-if="bothModesEnabled && !loading && !loadError"
+          class="mb-4 inline-flex w-full max-w-md rounded-xl border border-default bg-elevated/60 p-1 sm:w-auto"
+          role="tablist"
+          :aria-label="t('deposit.modeSwitcherLabel')"
+          data-testid="deposit-mode-switcher"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeDepositMode === 'hd'"
+            data-testid="deposit-mode-hd"
+            class="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-medium transition-colors cursor-pointer sm:flex-initial"
+            :class="
+              activeDepositMode === 'hd'
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
+                : 'text-muted hover:text-highlighted'
+            "
+            @click="switchDepositMode('hd')"
+          >
+            <UIcon name="i-lucide-shield-check" class="size-4 shrink-0" aria-hidden="true" />
+            <span>{{ t('deposit.modeExclusive') }}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeDepositMode === 'shared'"
+            data-testid="deposit-mode-shared"
+            class="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-medium transition-colors cursor-pointer sm:flex-initial"
+            :class="
+              activeDepositMode === 'shared'
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
+                : 'text-muted hover:text-highlighted'
+            "
+            @click="switchDepositMode('shared')"
+          >
+            <UIcon name="i-lucide-layers" class="size-4 shrink-0" aria-hidden="true" />
+            <span>{{ t('deposit.modeShared') }}</span>
+          </button>
+        </div>
         <!-- 首屏骨架：地址/二维码和右侧说明的版式先占位，避免白屏后整块跳变。 -->
         <div
           v-if="loading"
@@ -56,11 +105,18 @@
           <p>{{ t('deposit.loadFailedHint') }}</p>
           <UButton color="neutral" variant="outline" @click="load">{{ t('deposit.retry') }}</UButton>
         </div>
-        <div v-else-if="!info?.enabled" class="card deposit-view__empty">
+        <div v-else-if="!info || !anyDepositEnabled" class="card deposit-view__empty">
           <Icon name="wallet" size="md" />
           <strong>{{ t('deposit.disabled') }}</strong>
           <p>{{ t('deposit.disabledHint') }}</p>
         </div>
+        <SharedDepositCheckout
+          v-else-if="activeDepositMode === 'shared' && sharedInfo"
+          :shared-info="sharedInfo"
+          :network-statuses="networkStatuses"
+          @refresh-networks="refreshNetworkStatuses"
+          @key-rotation-denied="keyRotationDenied = true"
+        />
         <div v-else class="deposit-view__layout">
           <section class="card deposit-view__funding" :aria-label="t('deposit.yourAddress')">
             <div class="deposit-view__section-head deposit-view__section-head--network">
@@ -199,6 +255,7 @@
              隐藏左侧圆形图标板（无需头像式圆圈），启用新记录弹出加入动画；
              明细（原因、回滚提示、客服入口、确认进度、交易哈希）走 item-details 插槽。 -->
         <TransactionListCard
+          v-if="showHdHistory"
           class="deposit-view__history"
           :title="t('deposit.history')"
           :subtitle="canPollHistory ? (pendingRows.length ? t('deposit.autoRefreshPending') : t('deposit.autoRefresh')) : ''"
@@ -326,8 +383,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { routerKey } from 'vue-router'
+import { computed, defineAsyncComponent, inject, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -368,11 +425,17 @@ import {
   type DepositNetworkBadge,
 } from '@/utils/depositNetwork'
 
+const SharedDepositCheckout = defineAsyncComponent(
+  () => import('@/components/deposit/SharedDepositCheckout.vue')
+)
+
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 const appStore = useAppStore()
 const authStore = useAuthStore()
-const hasRouter = inject(routerKey, null) !== null
+const routerInstance = inject(routerKey, null)
+const routeLocation = inject(routeLocationKey, null)
+const hasRouter = routerInstance !== null
 const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false && !authStore.isSimpleMode)
 const redeemMethodEnabled = computed(() => !authStore.isSimpleMode)
 // 密钥轮换门禁：未完成整改时 USDT/链上充值入口整体替换为整改卡片。
@@ -428,8 +491,46 @@ const copiedTxKey = ref('')
 const qrError = ref(false)
 const loadError = ref(false)
 const historyError = ref(false)
+const sharedInfo = computed(() => info.value?.shared_address ?? null)
+const sharedEnabled = computed(() => Boolean(sharedInfo.value?.enabled))
+const hdEnabled = computed(() => {
+  if (!info.value) return false
+  if (typeof info.value.hd_enabled === 'boolean') return info.value.hd_enabled
+  return Boolean(info.value.enabled)
+})
+const anyDepositEnabled = computed(() => hdEnabled.value || sharedEnabled.value)
+const bothModesEnabled = computed(() => hdEnabled.value && sharedEnabled.value)
+const selectedDepositMode = ref<'hd' | 'shared'>(
+  routeLocation?.query?.mode === 'shared' ? 'shared' : 'hd'
+)
+const activeDepositMode = computed<'hd' | 'shared'>(() => {
+  if (sharedEnabled.value && !hdEnabled.value) return 'shared'
+  if (hdEnabled.value && !sharedEnabled.value) return 'hd'
+  return selectedDepositMode.value
+})
+const showHdHistory = computed(() =>
+  !sharedEnabled.value || activeDepositMode.value === 'hd' || !anyDepositEnabled.value || loading.value || loadError.value
+)
+
+function switchDepositMode(mode: 'hd' | 'shared') {
+  selectedDepositMode.value = mode
+  if (routerInstance && routeLocation) {
+    const nextQuery = { ...routeLocation.query, mode }
+    void routerInstance.replace({ query: nextQuery }).catch(() => undefined)
+  }
+}
+
+watch(
+  () => routeLocation?.query?.mode,
+  (mode) => {
+    if (mode === 'shared' || mode === 'hd') {
+      selectedDepositMode.value = mode
+    }
+  }
+)
+
 const canPollHistory = computed(() =>
-  !depositBlocked.value && !loading.value && info.value?.enabled === true && !historyError.value
+  !depositBlocked.value && !loading.value && hdEnabled.value && activeDepositMode.value === 'hd' && !historyError.value
 )
 let disposed = false
 let historyInFlight = false
@@ -1090,8 +1191,18 @@ async function load() {
   scheduleRateRefresh()
   // Wait for deposit-info to reach the existing gate before reading history.
   // Closed funding and ordinary read errors still allow the history request.
-  void refreshHistory()
+  if (!sharedEnabled.value || hdEnabled.value || !anyDepositEnabled.value) {
+    void refreshHistory()
+  }
 }
+
+watch(activeDepositMode, (mode) => {
+  if (mode === 'hd') {
+    if (canPollHistory.value) schedulePoll()
+  } else {
+    stopPolling()
+  }
+})
 
 watch(depositBlocked, (blocked) => {
   if (blocked) {
