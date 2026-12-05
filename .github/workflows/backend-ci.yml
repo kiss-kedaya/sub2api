@@ -493,7 +493,7 @@ jobs:
 
   build:
     needs: [changes, frontend]
-    if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.backend == 'true'
+    if: ${{ always() && !cancelled() && needs.changes.result == 'success' && needs.frontend.result == 'success' && (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
