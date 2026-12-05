@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -16,34 +17,43 @@ func TestBalanceNotifyDeductionKey(t *testing.T) {
 	require.Empty(t, balanceNotifyDeductionKey(42, "   "))
 }
 
-func TestBalanceLowReminderKeyIsStablePerDeduction(t *testing.T) {
-	first := balanceLowReminderKey("42:req-1")
-	require.NotEmpty(t, first)
-	require.True(t, strings.HasPrefix(first, "deduction:"))
-	require.Equal(t, first, balanceLowReminderKey("42:req-1"))
-	require.NotEqual(t, first, balanceLowReminderKey("42:req-2"), "another deduction must alert again")
-	require.NotEqual(t, first, balanceLowReminderKey("43:req-1"), "the same request id under another key must not dedup")
-}
+func TestBalanceLowEmailsDoNotPersistSettingsDeliveryReceipts(t *testing.T) {
+	ctx := context.Background()
+	repo := newNotificationEmailMemorySettingRepo()
+	smtpServer := startNotificationEmailTestSMTPServer(t)
+	require.NoError(t, repo.SetMultiple(ctx, smtpServer.settings()))
+	require.NoError(t, repo.Set(ctx, SettingKeyBalanceLowNotifyEnabled, "true"))
+	require.NoError(t, repo.Set(ctx, SettingKeyBalanceLowNotifyThreshold, "10"))
+	require.NoError(t, repo.Set(ctx, SettingKeyBalanceLowNotifyRechargeURL, "https://kedaya.ai/purchase"))
 
-func TestBalanceLowReminderKeyFallsBackToUTCDate(t *testing.T) {
-	require.Regexp(t, `^\d{4}-\d{2}-\d{2}$`, balanceLowReminderKey(""))
-}
+	emailSvc := NewEmailService(repo, nil)
+	notifSvc := NewNotificationEmailService(repo, emailSvc)
+	balSvc := NewBalanceNotifyService(emailSvc, repo, nil)
+	balSvc.SetNotificationEmailService(notifSvc)
 
-func TestBalanceLowDeliveryKeyScopesDedupToTheDeduction(t *testing.T) {
-	deliveryKey := func(deduction string) string {
-		return notificationEmailDeliveryKey(
-			NotificationEmailEventBalanceLow,
-			"balance_low",
-			"7",
-			"user@example.com",
-			balanceLowReminderKey(deduction),
-		)
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	balSvc.clock = func() time.Time { return now }
+
+	user := &User{
+		ID:                   7,
+		Username:             "alice",
+		Email:                "alice@example.com",
+		BalanceNotifyEnabled: true,
 	}
 
-	first := deliveryKey("42:req-1")
-	require.NotEmpty(t, first)
-	require.Equal(t, first, deliveryKey("42:req-1"), "replaying the same deduction must hit the same delivery record")
-	require.NotEqual(t, first, deliveryKey("42:req-2"), "a new crossing on the same day must send again")
+	balSvc.CheckBalanceAfterDeductionWithKey(ctx, user, 12, 4, "42:req-1")
+	require.Eventually(t, func() bool { return smtpServer.messageCount() == 1 }, 3*time.Second, 10*time.Millisecond)
+
+	now = now.Add(time.Minute)
+	balSvc.CheckBalanceAfterDeductionWithKey(ctx, user, 8, 2, "42:req-2")
+	require.Eventually(t, func() bool { return smtpServer.messageCount() == 2 }, 3*time.Second, 10*time.Millisecond)
+
+	repo.mu.RLock()
+	defer repo.mu.RUnlock()
+	for k := range repo.values {
+		require.False(t, strings.HasPrefix(k, notificationEmailDeliveryKeyPrefix),
+			"1-minute balance-low reminders must not bloat settings with delivery receipt key %q", k)
+	}
 }
 
 type balanceNotifyDeductionKeyRepoStub struct {

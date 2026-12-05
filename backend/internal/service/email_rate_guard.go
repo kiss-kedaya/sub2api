@@ -140,6 +140,14 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 			ScopeByKey:     true,
 			ApplyGlobalCap: true,
 		}
+	case NotificationEmailEventBalanceLow:
+		// 1-minute repeat low-balance reminders are coordinated per user by
+		// BalanceNotifyService's local + Redis cluster cooldown; keep them out
+		// of the 10/day global non-transactional cap while preserving synthetic
+		// domain fast-skip and user unsubscribe preferences.
+		return emailRatePolicy{
+			ApplyGlobalCap: false,
+		}
 	case NotificationEmailEventOpsAlert:
 		return emailRatePolicy{
 			Cooldown:       emailGuardOpsAlertCooldown,
