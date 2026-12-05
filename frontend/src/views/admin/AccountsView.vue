@@ -2852,8 +2852,20 @@ const handleToggleSchedulable = async (a: Account) => {
     void refreshTimerSummariesBatch()
     updateSchedulableInList([a.id], updated?.schedulable ?? nextSchedulable)
     if (updated?.extra) {
-      // Prefer the server's view of the operator-owned pause marker.
-      accounts.value = accounts.value.map(account => (account.id === a.id ? { ...account, extra: updated.extra } : account))
+      // Reconcile only the operator-owned pause marker from the server response
+      // so newer unrelated extra fields (e.g. upstream_billing_probe) that
+      // landed while setSchedulable was in flight are never clobbered.
+      const serverManualOff = (updated.extra as Record<string, unknown>).schedulable_manual_off
+      accounts.value = accounts.value.map((account) => {
+        if (account.id !== a.id) return account
+        const mergedExtra: Record<string, unknown> = { ...((account.extra as Record<string, unknown> | undefined) ?? {}) }
+        if (serverManualOff && typeof serverManualOff === 'object' && !Array.isArray(serverManualOff)) {
+          mergedExtra.schedulable_manual_off = serverManualOff
+        } else {
+          delete mergedExtra.schedulable_manual_off
+        }
+        return { ...account, extra: mergedExtra }
+      })
     }
     enterAutoRefreshSilentWindow()
   } catch (error) {

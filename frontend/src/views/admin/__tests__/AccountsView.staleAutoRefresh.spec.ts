@@ -9,6 +9,7 @@ const {
   listWithEtag,
   deleteAccount,
   setSchedulable,
+  probeUpstreamBilling,
   getBatchTodayStats,
   getUpstreamBillingProbeSettings,
   getAllProxies,
@@ -19,6 +20,7 @@ const {
   listWithEtag: vi.fn(),
   deleteAccount: vi.fn(),
   setSchedulable: vi.fn(),
+  probeUpstreamBilling: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
   getAllProxies: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock('@/api/admin', () => ({
       getUpstreamBillingProbeSettings,
       delete: deleteAccount,
       setSchedulable,
+      probeUpstreamBilling,
       getById: vi.fn(),
       batchClearError: vi.fn(),
       batchRefresh: vi.fn()
@@ -245,6 +248,46 @@ describe('admin AccountsView stale auto-refresh responses', () => {
     const wrapper = mountView()
     await flushPromises()
     expect(wrapper.findAll('[data-testid="schedulable-manual-off"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('preserves newer unrelated extra fields when setSchedulable resolves', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    let resolveToggle!: (value: unknown) => void
+    setSchedulable.mockReturnValue(new Promise((resolve) => {
+      resolveToggle = resolve
+    }))
+
+    await wrapper.get('[data-test="sched-switch"]').trigger('click')
+    await flushPromises()
+
+    // A concurrent upstream billing probe completes before setSchedulable returns.
+    probeUpstreamBilling.mockResolvedValue({
+      account_id: 42,
+      snapshot: { status: 'ok', synced_rate_multiplier: 1.75 }
+    })
+    await (wrapper.vm as unknown as { handleProbeUpstreamBilling: (a: unknown) => Promise<void> }).handleProbeUpstreamBilling(row)
+    await flushPromises()
+
+    // Server response carries an older extra snapshot without the newer probe data.
+    resolveToggle({
+      ...row,
+      schedulable: false,
+      extra: { schedulable_manual_off: { source: 'manual', by: 7 } }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="schedulable-manual-off"]').exists()).toBe(true)
+    const rows = wrapper.findComponent(DataTableStub).props('data') as Array<{
+      id: number
+      extra?: Record<string, unknown>
+    }>
+    const updatedRow = rows.find(item => item.id === 42)
+    expect(updatedRow).toBeDefined()
+    expect(updatedRow?.extra?.schedulable_manual_off).toEqual({ source: 'manual', by: 7 })
+    expect(updatedRow?.extra?.upstream_billing_probe).toEqual({ status: 'ok', synced_rate_multiplier: 1.75 })
     wrapper.unmount()
   })
 })

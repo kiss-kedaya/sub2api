@@ -353,7 +353,11 @@ func (s *Store) execute(ctx context.Context, candidate Task) error {
 		// Do not touch status, expiry, credentials, quotas, cooldown or quality fields.
 		var changed sql.Result
 		// An administrator-created timer is explicit intent: "close" becomes an
-		// operator-owned pause automatic recovery must respect, "open" ends it.
+		// operator-owned pause automatic recovery must respect, and an executed
+		// "open" ends it. When an "open" is skipped by the quality guard, the
+		// account row is intentionally left untouched (preserving operator
+		// ownership and local_reasoning_owners.account_updated_at) until an open
+		// actually executes or an administrator resumes scheduling.
 		changed, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=$1, updated_at=$2, extra=`+timerManualOffExtraSQL+` WHERE id=$3 AND deleted_at IS NULL
  AND NOT ($1 AND (COALESCE(jsonb_typeof(extra->'chanshui_quality_pauses')='object' AND extra->'chanshui_quality_pauses'<>'{}'::jsonb, FALSE)
  OR COALESCE(jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb,FALSE)))`, t.Action == "open", now, t.AccountID)

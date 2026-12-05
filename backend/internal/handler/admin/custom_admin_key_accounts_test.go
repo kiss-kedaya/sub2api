@@ -11,9 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -81,14 +83,16 @@ func TestScopedAdminAccountMiddlewareKeepsJWTAndDeniesUnavailableService(t *test
 type scopedBulkAccountService struct {
 	service.AdminService
 	calls  []int64
+	actors []int64
 	fields map[string]json.RawMessage
 }
 
 func (s *scopedBulkAccountService) ScopedAdminList(context.Context, pagination.PaginationParams, string, string, string, string) ([]service.Account, int64, error) {
 	panic("不应读取全站账户")
 }
-func (s *scopedBulkAccountService) ScopedAdminWrite(_ context.Context, id int64, _ string, fields map[string]json.RawMessage, _ func(context.Context, *service.Account) (*service.Account, error)) (*service.Account, error) {
+func (s *scopedBulkAccountService) ScopedAdminWrite(ctx context.Context, id int64, _ string, fields map[string]json.RawMessage, _ func(context.Context, *service.Account) (*service.Account, error)) (*service.Account, error) {
 	s.calls = append(s.calls, id)
+	s.actors = append(s.actors, accounttimer.ManualActor(ctx))
 	s.fields = fields
 	switch id {
 	case 2:
@@ -145,6 +149,74 @@ func TestScopedAdminBulkUpdateValidatesTargetsAndRedactsResults(t *testing.T) {
 				require.Equal(t, "操作未授权", result.Data.Results[2].Error)
 				require.Equal(t, "账户服务暂不可用", result.Data.Results[3].Error)
 			}
+		})
+	}
+}
+
+func TestScopedAdminSchedulingWritesCarryManualIntent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name       string
+		method     string
+		path       string
+		body       string
+		wantActors []int64
+	}{
+		{
+			name:       "POST schedulable stamps manual actor",
+			method:     http.MethodPost,
+			path:       "/api/v1/admin/accounts/1/schedulable",
+			body:       `{"schedulable":false}`,
+			wantActors: []int64{77},
+		},
+		{
+			name:       "PUT with schedulable stamps manual actor",
+			method:     http.MethodPut,
+			path:       "/api/v1/admin/accounts/1",
+			body:       `{"schedulable":true,"name":"acc"}`,
+			wantActors: []int64{77},
+		},
+		{
+			name:       "PUT without schedulable leaves manual actor zero",
+			method:     http.MethodPut,
+			path:       "/api/v1/admin/accounts/1",
+			body:       `{"name":"acc"}`,
+			wantActors: []int64{0},
+		},
+		{
+			name:       "POST bulk-update with schedulable stamps manual actor",
+			method:     http.MethodPost,
+			path:       "/api/v1/admin/accounts/bulk-update",
+			body:       `{"account_ids":[1,5],"schedulable":false}`,
+			wantActors: []int64{77, 77},
+		},
+		{
+			name:       "POST bulk-update without schedulable leaves manual actor zero",
+			method:     http.MethodPost,
+			path:       "/api/v1/admin/accounts/bulk-update",
+			body:       `{"account_ids":[1],"priority":5}`,
+			wantActors: []int64{0},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &scopedBulkAccountService{}
+			h := &AccountHandler{adminService: svc}
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 77})
+				c.Request = c.Request.WithContext(adminaccess.WithPrincipal(c.Request.Context(), &adminaccess.Principal{}))
+			})
+			r.Use(h.ScopedAdminKeyAccounts)
+			r.POST("/api/v1/admin/accounts/:id/schedulable", func(c *gin.Context) { c.Status(204) })
+			r.PUT("/api/v1/admin/accounts/:id", func(c *gin.Context) { c.Status(204) })
+			r.POST("/api/v1/admin/accounts/bulk-update", func(c *gin.Context) { c.Status(204) })
+
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, tc.wantActors, svc.actors)
 		})
 	}
 }
