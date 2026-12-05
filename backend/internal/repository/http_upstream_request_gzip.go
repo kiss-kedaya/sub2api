@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -309,6 +310,12 @@ func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*ht
 		return req, nil, "", 0, 0, false
 	}
 	if service.HTTPUpstreamRedirectsAllowed(req.Context()) {
+		return req, nil, "", 0, 0, false
+	}
+	if isGrokCLIProxyRequest(req) {
+		return req, nil, "", 0, 0, false
+	}
+	if requestcapture.FromContext(req.Context()) != nil {
 		return req, nil, "", 0, 0, false
 	}
 	if req.ContentLength < int64(state.minBytes) || req.ContentLength > maxUpstreamRequestGzipBytes {

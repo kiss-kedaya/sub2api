@@ -24,11 +24,11 @@ import (
 func buildLargePromptJSON(repeat int) []byte {
 	var sb strings.Builder
 	sb.Grow(repeat * 80)
-	sb.WriteString(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"`)
+	_, _ = sb.WriteString(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"`)
 	for i := 0; i < repeat; i++ {
-		sb.WriteString("The quick brown fox jumps over the lazy dog while coding JSON prompts. ")
+		_, _ = sb.WriteString("The quick brown fox jumps over the lazy dog while coding JSON prompts. ")
 	}
-	sb.WriteString(`"}]}`)
+	_, _ = sb.WriteString(`"}]}`)
 	return []byte(sb.String())
 }
 

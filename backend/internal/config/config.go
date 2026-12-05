@@ -1470,7 +1470,7 @@ type GatewayConfig struct {
 	// UpstreamRequestGzipHosts: 允许发送 Content-Encoding: gzip 压缩 JSON 请求体的上游主机白名单
 	// 每项支持精确 "host:port" 或裸主机名/IP；默认为空（按需显式启用）。
 	UpstreamRequestGzipHosts []string `mapstructure:"upstream_request_gzip_hosts"`
-	// UpstreamRequestGzipMinBytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096 字节）
+	// UpstreamRequestGzipMinBytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096 字节，设为 0 时回退默认 4096 字节）
 	UpstreamRequestGzipMinBytes int `mapstructure:"upstream_request_gzip_min_bytes"`
 	// ConcurrencySlotTTLMinutes: 并发槽位过期时间（分钟）
 	// 应大于最长 LLM 请求时间，防止请求完成前槽位过期
