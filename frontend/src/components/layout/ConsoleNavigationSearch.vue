@@ -219,17 +219,21 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
     class: 'console-search-result',
     onSelect: () => navigate(item.path)
   })
-  const navigation = ['admin', 'personal', 'settings'].map((group) => ({
-    id: `nav-${group}`,
-    label: group === 'personal' && results.value.some(item => item.group === 'admin')
-      ? t('nav.myAccount')
-      : group === 'settings'
-        ? t('admin.settings.title')
-        : undefined,
-    // Already filtered above; Fuse must not drop or reorder these.
-    ignoreFilter: true,
-    items: results.value.filter(item => item.group === group).map(toItem)
-  }))
+  const navigation = (['admin', 'personal', 'settings'] as const).flatMap((group) => {
+    const items = results.value.filter(item => item.group === group).map(toItem)
+    if (!items.length) return []
+    return [{
+      id: `nav-${group}`,
+      label: group === 'personal' && results.value.some(item => item.group === 'admin')
+        ? t('nav.myAccount')
+        : group === 'settings'
+          ? t('admin.settings.title')
+          : undefined,
+      // Already filtered above; Fuse must not drop or reorder these.
+      ignoreFilter: true,
+      items
+    }]
+  })
   // Our own theme group: Nuxt UI's colorMode is off, the site keeps its own light / dark state.
   const theme = {
     id: 'theme',
@@ -241,7 +245,7 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
       onSelect: () => colorMode.setPreference(mode)
     }))
   }
-  return [...navigation.filter(group => group.items.length), theme]
+  return [...navigation, theme]
 })
 
 watch(open, (value) => {

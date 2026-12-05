@@ -1,3 +1,5 @@
+import { authBindingsCoreMessages, authTotpMessages, errorMessages } from './authProfile'
+
 export default {
   dashboard: {
     loadFailed: 'Account overview could not be loaded',
@@ -1375,7 +1377,7 @@ export default {
       setupStep1: 'Scan the QR code below with your authenticator app',
       setupStep2: 'Enter the 6-digit code from your app',
       manualEntry: "Can't scan? Enter the key manually:",
-      enterCode: 'Enter 6-digit code',
+      ...authTotpMessages,
       verify: 'Verify',
       setupFailed: 'Failed to get setup information',
       verifyFailed: 'Invalid code, please try again',
@@ -1392,12 +1394,6 @@ export default {
       serverAuthorizationCode: 'Server one-time authorization code',
       useServerAuthorization: 'Authenticator unavailable? Use a server authorization code',
       disableServerAuthorizationHint: 'Use this only when you have lost access to 2FA. Generate a one-time authorization code for this account on the server. It expires in 10 minutes and can be used once. Your administrator password, email code, or previous authorization cannot replace this verification.',
-      loginTitle: 'Two-Factor Authentication',
-      loginRateLimited: 'Too many attempts, please try again in {seconds}s',
-      loginHint: 'Enter the 6-digit code from your authenticator app',
-      loginFailed: 'Verification failed, please try again',
-      loginInvalidCredentials:
-        'Email, password, or code is incorrect. Please try again; if this account has no two-factor authentication, tap Back and re-enter the password.',
       // New translations for email verification
       verifyEmailFirst: 'Please verify your email first',
       verifyPasswordFirst: 'Please verify your identity first',
@@ -1621,9 +1617,8 @@ export default {
       title: 'Connected Sign-In Methods',
       description: 'View current bindings and connect another provider to this account.',
       bindAction: 'Bind {providerName}',
-      bindSuccess: 'Account linked successfully',
+      ...authBindingsCoreMessages,
       bindFailed: 'Failed to start third-party account binding. Please try again.',
-      subsiteBindUnsupported: 'Direct third-party account binding is currently unavailable on this site. Please link your email or contact support.',
       emailPlaceholder: 'Enter email address',
       codePlaceholder: 'Enter verification code',
       passwordPlaceholder: 'Set a login password',
@@ -1692,16 +1687,7 @@ export default {
   },
 
   // Errors
-  errors: {
-    somethingWentWrong: 'Something went wrong',
-    pageNotFound: 'Page not found',
-    unauthorized: 'Unauthorized',
-    forbidden: 'Forbidden',
-    serverError: 'Server error',
-    networkError: 'Network error',
-    timeout: 'Request timeout',
-    tryAgain: 'Please try again'
-  },
+  errors: errorMessages,
 
   // Dates
   dates: {

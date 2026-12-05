@@ -1,8 +1,21 @@
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
+import { getActivePinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
-import { useAdminSettingsStore } from '@/stores/adminSettings'
+import type { CustomMenuItem } from '@/types'
 import { resolveRouteDocumentTitle } from './title'
+
+/**
+ * Read admin-only custom menu items from Pinia's state map without statically
+ * importing `useAdminSettingsStore` (and its admin API dependency) into boot.
+ */
+export function readLoadedAdminCustomMenuItems(): CustomMenuItem[] {
+  const pinia = getActivePinia()
+  const adminSettings = pinia?.state.value?.adminSettings as
+    | { customMenuItems?: CustomMenuItem[] }
+    | undefined
+  return Array.isArray(adminSettings?.customMenuItems) ? adminSettings.customMenuItems : []
+}
 
 /**
  * The one place that writes `document.title` for a route: translated title key, custom-menu page labels and the site name.
@@ -13,10 +26,9 @@ export function applyDocumentTitle(route: Pick<RouteLocationNormalizedLoaded, 'n
   if (typeof document === 'undefined') return
   const appStore = useAppStore()
   const authStore = useAuthStore()
-  const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
-    ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
+    ...(authStore.isAdmin ? readLoadedAdminCustomMenuItems() : []),
   ]
   document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
 }

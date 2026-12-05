@@ -1,5 +1,5 @@
 import type { RouteRecordRaw } from 'vue-router'
-import { getOperationsPages, operationsAreas } from '@/components/admin/operations/opsNavigation'
+import { getOperationsPages, operationsAreas } from '@/components/admin/operations/opsNavigationData'
 
 // Sys areas: sub-pages are sibling routes sharing one view (meta.section picks the sub-page).
 const mihomoView = () => import('@/views/admin/MihomoView.vue')
