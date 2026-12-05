@@ -1158,8 +1158,12 @@ func (s *TotpService) GetVerificationMethod(ctx context.Context, userID int64, o
 
 // SendVerifyCode sends an email verification code for TOTP operations
 func (s *TotpService) SendVerifyCode(ctx context.Context, userID int64, locale ...string) error {
-	// Check if email verification is enabled
-	if !s.settingService.IsEmailVerifyEnabled(ctx) {
+	// Check if email verification is enabled (fail closed on policy read error)
+	emailVerifyEnabled, err := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	if !emailVerifyEnabled {
 		return infraerrors.BadRequest("EMAIL_VERIFY_NOT_ENABLED", "email verification is not enabled")
 	}
 

@@ -308,6 +308,11 @@ func TestSubsiteEmailVerify_DefaultsOffAndAllowsCustomCloudflareOptIn(t *testing
 	errPub, err := errSettingSvc.GetPublicSettings(subCtx)
 	require.NoError(t, err)
 	require.False(t, errPub.PasswordResetEnabled)
+
+	// 7. Register CAPTCHA exemption must NOT trigger when subsite email-verify policy read fails.
+	authSvc := &AuthService{settingService: errSettingSvc}
+	captchaErr := authSvc.VerifyCaptchaForRegister(subCtx, CaptchaProof{}, "198.51.100.1", "123456")
+	require.ErrorIs(t, captchaErr, ErrServiceUnavailable, "failed subsite policy read must reject CAPTCHA exemption instead of returning nil")
 }
 
 type failingEmailVerifySecurityReader struct {

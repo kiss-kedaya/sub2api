@@ -612,9 +612,16 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 // 当邮箱验证开启且已提交验证码时，说明验证码发送阶段已完成验证码校验，
 // 此处跳过二次校验，避免一次性 token 在注册提交时重复使用导致误报失败。
 func (s *AuthService) VerifyCaptchaForRegister(ctx context.Context, proof CaptchaProof, remoteIP, verifyCode string) error {
-	if s.IsEmailVerifyEnabled(ctx) && strings.TrimSpace(verifyCode) != "" {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verify flow detected, skip duplicate captcha check on register")
-		return nil
+	if strings.TrimSpace(verifyCode) != "" && s.settingService != nil {
+		enabled, err := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+		if err != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Failed to check email verification policy for register captcha: %v", err)
+			return ErrServiceUnavailable
+		}
+		if enabled {
+			logger.LegacyPrintf("service.auth", "%s", "[Auth] Email verify flow detected, skip duplicate captcha check on register")
+			return nil
+		}
 	}
 	return s.VerifyCaptcha(ctx, proof, remoteIP)
 }
