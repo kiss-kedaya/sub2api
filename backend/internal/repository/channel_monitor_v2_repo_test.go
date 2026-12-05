@@ -204,6 +204,28 @@ func TestChannelMonitorV2MatrixDoesNotSeedGroupsForEmptyViewerScope(t *testing.T
 	require.Empty(t, accs)
 }
 
+func TestChannelMonitorV2MatrixSeedsMiniMaxGroupWhenKnownPlatformsEnabled(t *testing.T) {
+	platforms := make([]service.ChannelMonitorV2PlatformConfig, 0, len(service.ChannelMonitorV2KnownPlatforms))
+	for _, p := range service.ChannelMonitorV2KnownPlatforms {
+		platforms = append(platforms, service.ChannelMonitorV2PlatformConfig{Platform: p, Enabled: true})
+	}
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: platforms,
+		GroupIDs:  []int64{184},
+	}
+	accs := seedChannelMonitorV2MatrixAccumulators(
+		service.ChannelMonitorV2Filter{},
+		cfg,
+		service.ChannelMonitorV2GroupByPlatformGroup,
+		map[int64]channelMonitorV2GroupInfo{
+			184: {name: "MiniMax 官Key", platform: service.PlatformMiniMax},
+		},
+	)
+	key := channelMonitorV2MatrixKey{platform: service.PlatformMiniMax, groupID: 184}
+	require.Contains(t, accs, key)
+	require.Equal(t, "MiniMax 官Key", accs[key].groupName)
+}
+
 func TestChannelMonitorV2EmptyRestrictedScopeReturnsEmptyInventory(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)

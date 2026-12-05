@@ -191,27 +191,39 @@ describe('ChannelStatusV3View platform grouping', () => {
     }
   })
 
-  it('packs consecutive single-group platforms onto one row with their own headings', async () => {
+  it('packs all single-group platforms into one compact grid with their own headings even when separated by clusters', async () => {
     getMatrix.mockResolvedValue({
       coverage: coverage(),
       group_by: 'platform_group',
       items: [
         row('openai', 1, 'GPT'),
         row('openai', 2, 'Codex'),
-        row('anthropic', 5, 'kiro'),
-        row('grok', 6, 'Grok'),
-        row('gemini', 9, 'Gemini A'),
-        row('gemini', 10, 'Gemini B'),
+        row('grok', 5, 'Grok'),
+        row('kimi', 6, 'Kimi'),
+        row('deepseek', 9, 'DeepSeek A'),
+        row('deepseek', 10, 'DeepSeek B'),
+        row('gemini', 11, 'Gemini'),
+        row('zhipu', 12, 'GLM'),
+        row('minimax', 13, 'MiniMax'),
       ],
     })
     const wrapper = mountView()
     await flushPromises()
-    expect(wrapper.get('[data-testid="channel-status-compact-platforms"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="channel-status-platform-anthropic"]').find('h2').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="channel-status-platform-grok"]').find('h2').exists()).toBe(true)
-    const compact = wrapper.get('[data-testid="channel-status-compact-platforms"]')
-    expect(compact.find('[data-testid="card-5"]').text()).toBe('kiro')
-    expect(compact.find('[data-testid="card-6"]').text()).toBe('Grok')
+    const compactSections = wrapper.findAll('[data-testid="channel-status-compact-platforms"]')
+    expect(compactSections).toHaveLength(1)
+    const compact = compactSections[0]!
+    expect(compact.findAll('[data-testid^="channel-status-platform-"]').map(el => el.attributes('data-testid'))).toEqual([
+      'channel-status-platform-grok',
+      'channel-status-platform-kimi',
+      'channel-status-platform-gemini',
+      'channel-status-platform-zhipu',
+      'channel-status-platform-minimax',
+    ])
+    for (const platform of ['grok', 'kimi', 'gemini', 'zhipu', 'minimax']) {
+      expect(compact.get(`[data-testid="channel-status-platform-${platform}"]`).find('h2').exists()).toBe(true)
+    }
+    expect(compact.find('[data-testid="card-5"]').text()).toBe('Grok')
+    expect(compact.find('[data-testid="card-13"]').text()).toBe('MiniMax')
   })
 
   it('does not let a later singleton fill a previous multi-group row', async () => {

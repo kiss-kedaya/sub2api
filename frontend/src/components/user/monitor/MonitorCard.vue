@@ -79,6 +79,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { Provider } from '@/api/admin/channelMonitor'
 import type { UserMonitorView } from '@/api/channelMonitor'
 import {
   useChannelMonitorFormat,
@@ -91,8 +92,8 @@ import MonitorAvailabilityRow from './MonitorAvailabilityRow.vue'
 import MonitorTimeline from './MonitorTimeline.vue'
 import MonitorQuotaView from '@/components/common/MonitorQuotaView.vue'
 
-// 图标配色与 utils/platformColors.ts 的平台色对齐（新 4 家）。
-const PROVIDER_TINT: Record<string, string> = {
+// 图标配色与 utils/platformColors.ts 的平台色对齐（编译期覆盖全部 Provider）。
+const PROVIDER_TINT: Record<Provider, string> = {
   openai: 'text-emerald-600 dark:text-emerald-300',
   anthropic: 'text-orange-600 dark:text-orange-300',
   gemini: 'text-sky-600 dark:text-sky-300',
@@ -101,6 +102,7 @@ const PROVIDER_TINT: Record<string, string> = {
   kimi: 'text-pink-600 dark:text-pink-300',
   zhipu: 'text-indigo-600 dark:text-indigo-300',
   deepseek: 'text-teal-600 dark:text-teal-300',
+  minimax: 'text-rose-600 dark:text-rose-300',
 }
 
 const props = defineProps<{
@@ -125,7 +127,7 @@ const {
 } = useChannelMonitorFormat()
 
 const providerTintClass = computed(() =>
-  PROVIDER_TINT[props.item.provider] ?? 'text-muted'
+  PROVIDER_TINT[props.item.provider as Provider] ?? 'text-muted'
 )
 
 const quotaVisible = computed(

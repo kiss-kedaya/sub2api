@@ -31,6 +31,12 @@ import {
   CHECK_MODE_QUOTA,
   CHECK_MODE_QUOTA_PROBE,
 } from '@/constants/channelMonitor'
+import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
+
+const PLATFORM_FALLBACK_LABELS: Record<string, string> = {
+  ...Object.fromEntries(GROUP_PLATFORM_OPTIONS.map((option) => [option.value, option.label])),
+  kiro: 'Kiro',
+}
 
 const NEUTRAL_BADGE = 'bg-gray-100 text-gray-800 dark:bg-dark-700 dark:text-gray-300'
 
@@ -70,7 +76,7 @@ export function useChannelMonitorFormat() {
     if (PROVIDERS.includes(p as Provider)) {
       return t(`monitorCommon.providers.${p}`)
     }
-    return p || '-'
+    return PLATFORM_FALLBACK_LABELS[p] || p || '-'
   }
 
   function checkModeLabel(m: CheckMode | string): string {

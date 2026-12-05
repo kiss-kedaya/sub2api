@@ -308,23 +308,27 @@
 }
 
 .console-signal .signal-channel-v3 section[data-layout='cluster'] > .grid,
-.console-signal .signal-channel-v3 [data-testid='channel-status-compact-platforms'] > .grid {
+.console-signal .signal-channel-v3 section[data-layout='compact'] > .grid {
   gap: 16px;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 
-.console-signal .signal-channel-v3 [data-testid='channel-status-compact-platforms'] > .grid {
+.console-signal .signal-channel-v3 section[data-layout='compact'] > .grid {
   border-radius: 6px;
 }
 
-.console-signal .signal-channel-v3 [data-testid='channel-status-compact-platforms'] > .grid > div {
+.console-signal .signal-channel-v3 section[data-layout='compact'] > .grid > div {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   background: transparent;
 }
 
-.console-signal .signal-channel-v3 [data-testid='channel-status-compact-platforms'] > .grid .signal-platform-heading {
+.console-signal .signal-channel-v3 section[data-layout='compact'] > .grid .signal-platform-heading {
+  min-height: 26px;
+  gap: 6px;
   border-inline: 0;
   border-top: 0;
 }

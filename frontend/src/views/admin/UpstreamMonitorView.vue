@@ -585,6 +585,7 @@ import {
   type UpstreamUsageSummary,
   type UpstreamUsageWindow,
 } from '@/api/admin/upstreamMonitor'
+import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 
 const { t, locale } = useI18n()
 const text = (zh: string, en: string) => (locale.value.startsWith('zh') ? zh : en)
@@ -659,7 +660,7 @@ const statusItems = computed(() => [
 ])
 const platformItems = computed(() => [
   { label: text('全部平台', 'All platforms'), value: 'all' },
-  ...['anthropic', 'openai', 'gemini', 'grok', 'deepseek', 'kimi', 'zhipu'].map(value => ({ label: value, value })),
+  ...CONCRETE_PLATFORM_OPTIONS.map(option => ({ label: option.label, value: option.value })),
 ])
 const sortItems = computed(() => [
   { label: text('按名称', 'By name'), value: 'name' },

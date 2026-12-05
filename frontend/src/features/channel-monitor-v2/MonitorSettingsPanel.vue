@@ -103,6 +103,7 @@ import {
 } from '@/api/channelMonitorV2'
 import { adminAPI } from '@/api/admin'
 import { qualityCheckAPI, type GroupQualityCheckStatus } from '@/api/admin/qualityCheck'
+import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
 import type { AdminGroup } from '@/types'
 
 const { t, te } = useI18n()
@@ -260,22 +261,15 @@ function categoryLabel(category: string) {
   return te(key) ? t(key) : category
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  ...Object.fromEntries(GROUP_PLATFORM_OPTIONS.map((option) => [option.value, option.label])),
+  anthropic: 'Claude',
+  kiro: 'Kiro',
+  zhipu: 'Zhipu',
+}
+
 function platformLabel(value: string) {
-  return (
-    {
-      anthropic: 'Claude',
-      openai: 'OpenAI',
-      grok: 'Grok',
-      kiro: 'Kiro',
-      gemini: 'Gemini',
-      antigravity: 'Antigravity',
-      kimi: 'Kimi',
-      zhipu: 'Zhipu',
-      deepseek: 'DeepSeek',
-      minimax: 'MiniMax',
-      composite: 'Composite',
-    } as Record<string, string>
-  )[value] || value
+  return PLATFORM_LABELS[value] || value
 }
 
 function normalizeConfig(value: MonitorConfig): MonitorConfig {
