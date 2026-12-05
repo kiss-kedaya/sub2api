@@ -2,13 +2,17 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strconv"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/accounttimer"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // ApplyUpstreamRateGuardPause stops scheduling an active account and records
@@ -18,16 +22,17 @@ import (
 // Invariants:
 //   - Participates in any outer caller transaction via accountTransactionScope
 //     (avoiding self-deadlocks with scopedAdminTransaction).
+//   - When expectedUpdatedAt is non-zero, fences on accounts.updated_at so a
+//     stale periodic snapshot cannot pause an account whose rate was lowered.
 //   - Never attaches a rate-guard pause to an already-unschedulable account
 //     that has no automated pause ownership (e.g., DuplicateAccount review hold
 //     or manual-off #873), so later rate recovery cannot accidentally enable it.
 //   - Advances account_updated_at on matching local_reasoning_owners,
-//     local_quality_group_owners, and oauth_admission_leases (strictly disjoint
-//     from the 303_oauth_admission.sql idle-lease trigger) without laundering
+//     local_quality_group_owners, and oauth_admission_leases without laundering
 //     any previously fenced owner.
-func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, accountID int64, pause map[string]any) (bool, error) {
+func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, accountID int64, pause map[string]any, expectedUpdatedAt time.Time) (bool, error) {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.ApplyUpstreamRateGuardPause(ctx, accountID, pause)
+		return scoped.ApplyUpstreamRateGuardPause(ctx, accountID, pause, expectedUpdatedAt)
 	}
 	if accountID <= 0 || len(pause) == 0 {
 		return false, nil
@@ -39,8 +44,9 @@ func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, acc
 	if err != nil {
 		return false, err
 	}
+	checkUpdatedAt := !expectedUpdatedAt.IsZero()
 	const query = `WITH prior_stamp AS MATERIALIZED (
-		SELECT id, updated_at AS previous_updated_at, schedulable AS previous_schedulable
+		SELECT id, updated_at AS previous_updated_at
 		FROM accounts
 		WHERE id = $1
 		FOR UPDATE
@@ -53,6 +59,7 @@ func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, acc
 		WHERE accounts.id = stamp.id
 			AND deleted_at IS NULL
 			AND status = 'active'
+			AND (NOT $4::boolean OR accounts.updated_at = $5)
 			AND NOT ` + accountManualOffSQL + `
 			AND (
 				schedulable IS TRUE
@@ -65,7 +72,7 @@ func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, acc
 				schedulable IS TRUE
 				OR COALESCE(extra -> '` + accounttimer.RateGuardPauseExtraKey + `', 'null'::jsonb) IS DISTINCT FROM $2::jsonb
 			)
-		RETURNING accounts.id, accounts.updated_at, accounts.schedulable
+		RETURNING accounts.id, accounts.updated_at
 	), local_owners AS (
 		UPDATE local_reasoning_owners o
 		SET account_updated_at = c.updated_at
@@ -83,12 +90,11 @@ func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, acc
 		WHERE o.account_id = c.id
 			AND stamp.id = c.id
 			AND o.account_updated_at = stamp.previous_updated_at
-			AND (o.lease <> '' OR stamp.previous_schedulable IS DISTINCT FROM c.schedulable)
 	)
 	INSERT INTO scheduler_outbox(event_type, account_id, group_id, payload)
 	SELECT $3, id, NULL, NULL FROM changed`
 
-	result, err := r.sql.ExecContext(ctx, query, accountID, string(payload), service.SchedulerOutboxEventAccountChanged)
+	result, err := r.sql.ExecContext(ctx, query, accountID, string(payload), service.SchedulerOutboxEventAccountChanged, checkUpdatedAt, expectedUpdatedAt)
 	if err != nil {
 		return false, err
 	}
@@ -112,11 +118,12 @@ func (r *accountRepository) ApplyUpstreamRateGuardPause(ctx context.Context, acc
 // quality, admission, or expiry pause holds.
 //
 // When expectedUpdatedAt is non-zero, the update is fenced on accounts.updated_at
-// matching expectedUpdatedAt so a stale periodic snapshot cannot clear a newer
-// violation pause or resume a concurrently updated account.
-func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, accountID int64, autoResume bool, expectedUpdatedAt time.Time) (bool, error) {
+// matching expectedUpdatedAt. When expectedGroupUpdatedAts is non-empty, the
+// update is also fenced so any newly bound or modified active group rejects a
+// stale selling-price recovery.
+func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, accountID int64, autoResume bool, expectedUpdatedAt time.Time, expectedGroupUpdatedAts map[int64]time.Time) (bool, error) {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.ClearUpstreamRateGuardPause(ctx, accountID, autoResume, expectedUpdatedAt)
+		return scoped.ClearUpstreamRateGuardPause(ctx, accountID, autoResume, expectedUpdatedAt, expectedGroupUpdatedAts)
 	}
 	if accountID <= 0 {
 		return false, nil
@@ -125,8 +132,24 @@ func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, acc
 		return false, errors.New("account repository SQL executor not configured")
 	}
 	checkUpdatedAt := !expectedUpdatedAt.IsZero()
+	var groupStampsArg any
+	if len(expectedGroupUpdatedAts) > 0 {
+		encoded := make(map[string]string, len(expectedGroupUpdatedAts))
+		for gid, stamp := range expectedGroupUpdatedAts {
+			if gid > 0 && !stamp.IsZero() {
+				encoded[strconv.FormatInt(gid, 10)] = stamp.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		if len(encoded) > 0 {
+			raw, err := json.Marshal(encoded)
+			if err != nil {
+				return false, err
+			}
+			groupStampsArg = string(raw)
+		}
+	}
 	const query = `WITH prior_stamp AS MATERIALIZED (
-		SELECT id, updated_at AS previous_updated_at, schedulable AS previous_schedulable
+		SELECT id, updated_at AS previous_updated_at
 		FROM accounts
 		WHERE id = $1
 		FOR UPDATE
@@ -150,8 +173,23 @@ func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, acc
 		WHERE accounts.id = stamp.id
 			AND deleted_at IS NULL
 			AND (NOT $4::boolean OR accounts.updated_at = $5)
+			AND (
+				$6::jsonb IS NULL
+				OR NOT EXISTS (
+					SELECT 1
+					FROM account_groups ag
+					INNER JOIN groups g ON g.id = ag.group_id
+					WHERE ag.account_id = accounts.id
+						AND g.deleted_at IS NULL
+						AND g.status = 'active'
+						AND (
+							NOT ($6::jsonb ? g.id::text)
+							OR g.updated_at IS DISTINCT FROM ($6::jsonb ->> g.id::text)::timestamptz
+						)
+				)
+			)
 			AND ` + accountRateGuardPauseSQL + `
-		RETURNING accounts.id, accounts.updated_at, accounts.schedulable
+		RETURNING accounts.id, accounts.updated_at
 	), local_owners AS (
 		UPDATE local_reasoning_owners o
 		SET account_updated_at = c.updated_at
@@ -169,12 +207,11 @@ func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, acc
 		WHERE o.account_id = c.id
 			AND stamp.id = c.id
 			AND o.account_updated_at = stamp.previous_updated_at
-			AND (o.lease <> '' OR stamp.previous_schedulable IS DISTINCT FROM c.schedulable)
 	)
 	INSERT INTO scheduler_outbox(event_type, account_id, group_id, payload)
 	SELECT $3, id, NULL, NULL FROM changed`
 
-	result, err := r.sql.ExecContext(ctx, query, accountID, autoResume, service.SchedulerOutboxEventAccountChanged, checkUpdatedAt, expectedUpdatedAt)
+	result, err := r.sql.ExecContext(ctx, query, accountID, autoResume, service.SchedulerOutboxEventAccountChanged, checkUpdatedAt, expectedUpdatedAt, groupStampsArg)
 	if err != nil {
 		return false, err
 	}
@@ -195,7 +232,9 @@ func (r *accountRepository) ClearUpstreamRateGuardPause(ctx context.Context, acc
 
 // ListUpstreamRateGuardAccounts returns one keyset-paginated batch (id > afterID)
 // of active accounts that have opted into upstream_rate_guard or still carry an
-// upstream_rate_guard_pause marker.
+// upstream_rate_guard_pause marker. It projects only the rate-guard fields
+// directly from SQL without decrypting credentials or proxy passwords so one
+// unreadable credential/proxy never blocks later accounts on the sweep.
 func (r *accountRepository) ListUpstreamRateGuardAccounts(ctx context.Context, afterID int64, limit int) ([]service.Account, error) {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.ListUpstreamRateGuardAccounts(ctx, afterID, limit)
@@ -207,7 +246,7 @@ func (r *accountRepository) ListUpstreamRateGuardAccounts(ctx context.Context, a
 		return nil, errors.New("account repository SQL executor not configured")
 	}
 	rows, err := r.sql.QueryContext(ctx, `
-		SELECT id
+		SELECT id, status, schedulable, rate_multiplier, extra, updated_at
 		FROM accounts
 		WHERE deleted_at IS NULL
 			AND status = 'active'
@@ -224,31 +263,73 @@ func (r *accountRepository) ListUpstreamRateGuardAccounts(ctx context.Context, a
 	}
 	defer func() { _ = rows.Close() }()
 
+	accounts := make([]service.Account, 0, limit)
 	ids := make([]int64, 0, limit)
+	idxByID := make(map[int64]int, limit)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var (
+			id          int64
+			status      string
+			schedulable bool
+			rateMult    sql.NullFloat64
+			rawExtra    []byte
+			updatedAt   time.Time
+		)
+		if err := rows.Scan(&id, &status, &schedulable, &rateMult, &rawExtra, &updatedAt); err != nil {
 			return nil, err
 		}
+		var extra map[string]any
+		if len(rawExtra) > 0 {
+			if err := json.Unmarshal(rawExtra, &extra); err != nil {
+				slog.Warn("upstream_rate_guard_skip_malformed_extra", "account_id", id, "error", err)
+				extra = nil
+			}
+		}
+		var ratePtr *float64
+		if rateMult.Valid {
+			v := rateMult.Float64
+			ratePtr = &v
+		}
+		idxByID[id] = len(accounts)
 		ids = append(ids, id)
+		accounts = append(accounts, service.Account{
+			ID:             id,
+			Status:         status,
+			Schedulable:    schedulable,
+			RateMultiplier: ratePtr,
+			Extra:          extra,
+			UpdatedAt:      updatedAt,
+		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
-		return []service.Account{}, nil
+		return accounts, nil
 	}
 
-	loaded, err := r.GetByIDs(ctx, ids)
+	groupRows, err := r.sql.QueryContext(ctx, `
+		SELECT account_id, group_id
+		FROM account_groups
+		WHERE account_id = ANY($1)
+		ORDER BY account_id ASC, priority ASC, group_id ASC
+	`, pq.Array(ids))
 	if err != nil {
 		return nil, err
 	}
-	accounts := make([]service.Account, 0, len(loaded))
-	for _, account := range loaded {
-		if account == nil {
-			continue
+	defer func() { _ = groupRows.Close() }()
+
+	for groupRows.Next() {
+		var accountID, groupID int64
+		if err := groupRows.Scan(&accountID, &groupID); err != nil {
+			return nil, err
 		}
-		accounts = append(accounts, *account)
+		if idx, ok := idxByID[accountID]; ok {
+			accounts[idx].GroupIDs = append(accounts[idx].GroupIDs, groupID)
+		}
+	}
+	if err := groupRows.Err(); err != nil {
+		return nil, err
 	}
 	return accounts, nil
 }

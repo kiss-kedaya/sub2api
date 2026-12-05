@@ -150,7 +150,9 @@ func TestEvaluateUpstreamRateGuardModesAndSources(t *testing.T) {
 		require.False(t, eval.Violated)
 	})
 
-	t.Run("prefers live upstream billing probe rate including upstream peak factor", func(t *testing.T) {
+	t.Run("prefers fresh live upstream billing probe rate including upstream peak factor and falls back when expired", func(t *testing.T) {
+		receivedAt := now.Add(-10 * time.Minute)
+		freshUntil := now.Add(4 * time.Hour)
 		acc := &Account{
 			ID:             2,
 			Status:         StatusActive,
@@ -158,7 +160,9 @@ func TestEvaluateUpstreamRateGuardModesAndSources(t *testing.T) {
 			Extra: map[string]any{
 				UpstreamBillingProbeEnabledExtraKey: true,
 				UpstreamBillingProbeExtraKey: map[string]any{
-					"status": UpstreamBillingProbeStatusOK,
+					"status":      UpstreamBillingProbeStatusOK,
+					"received_at": receivedAt.UTC().Format(time.RFC3339Nano),
+					"fresh_until": freshUntil.UTC().Format(time.RFC3339Nano),
 					"data": map[string]any{
 						"billing_scope":            "token",
 						"resolved_rate_multiplier": 0.8,
@@ -183,10 +187,18 @@ func TestEvaluateUpstreamRateGuardModesAndSources(t *testing.T) {
 		require.InDelta(t, 1.6, evalPeak.UpstreamRate, 1e-9)
 		require.Equal(t, UpstreamRateGuardReasonCustom, evalPeak.Reason)
 
-		// At 13:00 UTC (outside upstream peak), effective rate = 0.8 <= 1.2
+		// At 13:00 UTC (outside upstream peak, still fresh), effective rate = 0.8 <= 1.2
 		offPeak := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
 		evalOffPeak := EvaluateUpstreamRateGuard(acc, nil, offPeak)
 		require.False(t, evalOffPeak.Violated)
+
+		// After fresh_until expires, stale low probe rate is ignored and account.RateMultiplier (2.0) triggers pause.
+		acc.RateMultiplier = float64Ptr(2.0)
+		expiredAt := freshUntil.Add(time.Minute)
+		evalExpired := EvaluateUpstreamRateGuard(acc, nil, expiredAt)
+		require.True(t, evalExpired.Violated)
+		require.Equal(t, UpstreamRateGuardSourceAccountRate, evalExpired.RateSource)
+		require.InDelta(t, 2.0, evalExpired.UpstreamRate, 1e-9)
 	})
 
 	t.Run("both mode applies stricter of selling price and custom threshold", func(t *testing.T) {
@@ -228,22 +240,30 @@ func TestEvaluateUpstreamRateGuardModesAndSources(t *testing.T) {
 }
 
 type stubRateGuardRepo struct {
-	pausedCalls []map[string]any
-	clearCalls  []bool
-	clearStamps []time.Time
-	clearResult func(expectedUpdatedAt time.Time) bool
+	pausedCalls  []map[string]any
+	pauseStamps  []time.Time
+	pauseResult  func(expectedUpdatedAt time.Time) bool
+	clearCalls   []bool
+	clearStamps  []time.Time
+	clearGroups  []map[int64]time.Time
+	clearResult  func(expectedUpdatedAt time.Time, groupStamps map[int64]time.Time) bool
 }
 
-func (s *stubRateGuardRepo) ApplyUpstreamRateGuardPause(_ context.Context, _ int64, pause map[string]any) (bool, error) {
+func (s *stubRateGuardRepo) ApplyUpstreamRateGuardPause(_ context.Context, _ int64, pause map[string]any, expectedUpdatedAt time.Time) (bool, error) {
 	s.pausedCalls = append(s.pausedCalls, pause)
+	s.pauseStamps = append(s.pauseStamps, expectedUpdatedAt)
+	if s.pauseResult != nil {
+		return s.pauseResult(expectedUpdatedAt), nil
+	}
 	return true, nil
 }
 
-func (s *stubRateGuardRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, autoResume bool, expectedUpdatedAt time.Time) (bool, error) {
+func (s *stubRateGuardRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, autoResume bool, expectedUpdatedAt time.Time, expectedGroupUpdatedAts map[int64]time.Time) (bool, error) {
 	s.clearCalls = append(s.clearCalls, autoResume)
 	s.clearStamps = append(s.clearStamps, expectedUpdatedAt)
+	s.clearGroups = append(s.clearGroups, expectedGroupUpdatedAts)
 	if s.clearResult != nil {
-		return s.clearResult(expectedUpdatedAt), nil
+		return s.clearResult(expectedUpdatedAt, expectedGroupUpdatedAts), nil
 	}
 	return true, nil
 }
@@ -346,13 +366,96 @@ func TestEvaluateAndApplyLoadedAccountUpstreamRateGuardLifecycle(t *testing.T) {
 		}
 		repo := &stubPaginatedRateGuardAccountRepo{accounts: []Account{*freshAcc}}
 		guard := &stubRateGuardRepo{
-			clearResult: func(expected time.Time) bool {
+			clearResult: func(expected time.Time, _ map[int64]time.Time) bool {
 				return expected.Equal(freshStamp)
 			},
 		}
 		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, guard, nil, staleAcc, now, true)
 		require.Equal(t, []time.Time{staleStamp}, guard.clearStamps, "stale clear must be fenced on stale updated_at and not retry-cleared after fresh state shows violation")
 		require.Empty(t, guard.pausedCalls)
+	})
+
+	t.Run("stale pause CAS rejection retries with fresh state and keeps lowered-rate account schedulable", func(t *testing.T) {
+		staleStamp := now.Add(-2 * time.Minute)
+		freshStamp := now.Add(-10 * time.Second)
+		staleAcc := &Account{
+			ID:             89,
+			Status:         StatusActive,
+			Schedulable:    true,
+			UpdatedAt:      staleStamp,
+			RateMultiplier: float64Ptr(2.0),
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":             true,
+					"mode":                UpstreamRateGuardModeCustom,
+					"max_rate_multiplier": 1.0,
+					"auto_resume":         false,
+				},
+			},
+		}
+		freshAcc := &Account{
+			ID:             89,
+			Status:         StatusActive,
+			Schedulable:    true,
+			UpdatedAt:      freshStamp,
+			RateMultiplier: float64Ptr(0.8),
+			Extra:          staleAcc.Extra,
+		}
+		repo := &stubPaginatedRateGuardAccountRepo{accounts: []Account{*freshAcc}}
+		guard := &stubRateGuardRepo{
+			pauseResult: func(expected time.Time) bool {
+				return expected.Equal(freshStamp)
+			},
+		}
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, guard, nil, staleAcc, now, true)
+		require.Equal(t, []time.Time{staleStamp}, guard.pauseStamps, "stale apply must fail CAS and retry must observe lowered rate without pausing again")
+		require.Empty(t, guard.clearCalls)
+	})
+
+	t.Run("stale group price CAS rejection reloads groups and prevents recovery at a loss", func(t *testing.T) {
+		accStamp := now.Add(-5 * time.Minute)
+		oldGroupStamp := now.Add(-2 * time.Minute)
+		newGroupStamp := now.Add(-5 * time.Second)
+		acc := &Account{
+			ID:             90,
+			Status:         StatusActive,
+			Schedulable:    false,
+			UpdatedAt:      accStamp,
+			RateMultiplier: float64Ptr(2.0),
+			GroupIDs:       []int64{11},
+			Groups: []*Group{
+				{ID: 11, Name: "Standard", Status: StatusActive, RateMultiplier: 3.0, UpdatedAt: oldGroupStamp},
+			},
+			Extra: map[string]any{
+				UpstreamRateGuardExtraKey: map[string]any{
+					"enabled":     true,
+					"mode":        UpstreamRateGuardModeSellingPrice,
+					"auto_resume": true,
+				},
+				UpstreamRateGuardPauseExtraKey: map[string]any{
+					"reason":        UpstreamRateGuardReasonSellingPrice,
+					"upstream_rate": 2.0,
+					"rate_source":   UpstreamRateGuardSourceAccountRate,
+					"threshold":     1.0,
+					"group_id":      int64(11),
+					"group_name":    "Standard",
+				},
+			},
+		}
+		freshAcc := *acc
+		freshAcc.Groups = []*Group{
+			{ID: 11, Name: "Standard", Status: StatusActive, RateMultiplier: 1.0, UpdatedAt: newGroupStamp},
+		}
+		repo := &stubPaginatedRateGuardAccountRepo{accounts: []Account{freshAcc}}
+		guard := &stubRateGuardRepo{
+			clearResult: func(_ time.Time, stamps map[int64]time.Time) bool {
+				return stamps[11].Equal(newGroupStamp)
+			},
+		}
+		evaluateAndApplyLoadedAccountUpstreamRateGuard(context.Background(), repo, guard, nil, acc, now, true)
+		require.Len(t, guard.clearGroups, 1)
+		require.True(t, guard.clearGroups[0][11].Equal(oldGroupStamp))
+		require.Empty(t, guard.pausedCalls, "fresh evaluation sees matching pause and keeps account paused without re-clearing")
 	})
 
 	t.Run("auto_resume=false keeps pause marker when rate recovers so automatic recovery cannot reopen", func(t *testing.T) {
@@ -478,12 +581,12 @@ func (r *stubPaginatedRateGuardAccountRepo) ListUpstreamRateGuardAccountIDsByGro
 	return out, nil
 }
 
-func (r *stubPaginatedRateGuardAccountRepo) ApplyUpstreamRateGuardPause(_ context.Context, accountID int64, _ map[string]any) (bool, error) {
+func (r *stubPaginatedRateGuardAccountRepo) ApplyUpstreamRateGuardPause(_ context.Context, accountID int64, _ map[string]any, _ time.Time) (bool, error) {
 	r.pausedIDs = append(r.pausedIDs, accountID)
 	return true, nil
 }
 
-func (r *stubPaginatedRateGuardAccountRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, _ bool, _ time.Time) (bool, error) {
+func (r *stubPaginatedRateGuardAccountRepo) ClearUpstreamRateGuardPause(_ context.Context, _ int64, _ bool, _ time.Time, _ map[int64]time.Time) (bool, error) {
 	return false, nil
 }
 
