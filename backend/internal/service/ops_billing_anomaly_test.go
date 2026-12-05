@@ -291,8 +291,14 @@ type billingEvalStubOpsRepo struct {
 	negBalanceCalls atomic.Int32
 	stuckHoldsCalls atomic.Int32
 	listRulesCalls  atomic.Int32
+	createdEvents   atomic.Int32
 	negBalanceVal   int64
 	stuckHoldsVal   int64
+}
+
+func (r *billingEvalStubOpsRepo) CreateAlertEvent(_ context.Context, event *OpsAlertEvent) (*OpsAlertEvent, error) {
+	r.createdEvents.Add(1)
+	return event, nil
 }
 
 func (r *billingEvalStubOpsRepo) ListAlertRules(context.Context) ([]*OpsAlertRule, error) {
@@ -412,7 +418,7 @@ func TestOpsAlertEvaluator_FallbackWithoutStockReaderStillMemoizesSnapshots(t *t
 	require.Equal(t, int32(1), repo.snapshotCalls.Load(), "all three 5m rules must reuse one snapshot on fallback")
 }
 
-func TestOpsAlertEvaluator_MultiInstanceCadenceGatePreventsStaggeredRepeats(t *testing.T) {
+func TestOpsAlertEvaluator_StickyLeaderLeasePreservesSustainedBreachesAndFailsOver(t *testing.T) {
 	t.Parallel()
 
 	mr := miniredis.RunT(t)
@@ -422,26 +428,33 @@ func TestOpsAlertEvaluator_MultiInstanceCadenceGatePreventsStaggeredRepeats(t *t
 	repo := &billingEvalStubOpsRepo{
 		opsRepoMock: &opsRepoMock{},
 		rules: []*OpsAlertRule{
-			{ID: 9, Name: "zero_cost_delta", Enabled: true, MetricType: OpsMetricBillingZeroCostRequestsDelta, Operator: ">", Threshold: 300, WindowMinutes: 5},
+			// Threshold 0 with delta = 1 (10 - 9) breaches every tick; SustainedMinutes=3 needs 3 consecutive breaches.
+			{ID: 9, Name: "zero_cost_delta", Enabled: true, MetricType: OpsMetricBillingZeroCostRequestsDelta, Operator: ">", Threshold: 0, WindowMinutes: 5, SustainedMinutes: 3},
 		},
 	}
 
 	replica1 := NewOpsAlertEvaluatorService(nil, repo, nil, rdb, nil, nil)
 	replica2 := NewOpsAlertEvaluatorService(nil, repo, nil, rdb, nil, nil)
 
-	// Replica 1 evaluates and releases its mutex lock, leaving the cadence key active.
+	// 3 consecutive intervals: replica1 holds & renews the sticky lease so its sustained counter reaches 3/3,
+	// while staggered replica2 skips every tick without stealing or resetting consecutive breaches.
+	for i := 0; i < 3; i++ {
+		replica1.evaluateOnce(60 * time.Second)
+		replica2.evaluateOnce(60 * time.Second)
+		mr.FastForward(60 * time.Second)
+	}
+	require.Equal(t, int32(3), repo.listRulesCalls.Load(), "only sticky leader should evaluate each cycle")
+	require.Equal(t, int32(1), repo.createdEvents.Load(), "sustained breach must fire across consecutive leader ticks")
+	require.True(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "sticky lease must stay active between ticks")
+
+	// Graceful Stop() releases the sticky lease so replica2 takes over immediately.
+	replica1.Stop()
+	require.False(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "Stop must release sticky leader lease")
+	replica2.evaluateOnce(60 * time.Second)
+	require.Equal(t, int32(4), repo.listRulesCalls.Load(), "peer must take over immediately after leader Stop()")
+
+	// Crash failover: without Stop(), once the 3*interval (180s) lease TTL expires, replica1 can re-acquire.
+	mr.FastForward(181 * time.Second)
 	replica1.evaluateOnce(60 * time.Second)
-	require.Equal(t, int32(1), repo.listRulesCalls.Load())
-	require.False(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "mutex lock must be released after evaluation")
-	require.True(t, mr.Exists(opsAlertEvaluatorLeaderLockKey+":cadence"), "cadence key must persist for TTL")
-
-	// Replica 2 fires seconds later: acquires & releases mutex, skips due to cadence key.
-	replica2.evaluateOnce(60 * time.Second)
-	require.Equal(t, int32(1), repo.listRulesCalls.Load(), "staggered peer must skip within cadence TTL")
-	require.False(t, mr.Exists(opsAlertEvaluatorLeaderLockKey), "skipped peer must also release mutex lock")
-
-	// Fast-forward past the 58s cadence TTL: replica 2 now evaluates the next cycle.
-	mr.FastForward(59 * time.Second)
-	replica2.evaluateOnce(60 * time.Second)
-	require.Equal(t, int32(2), repo.listRulesCalls.Load(), "next cycle must run once cadence TTL expires")
+	require.Equal(t, int32(5), repo.listRulesCalls.Load(), "peer must fail over once lease TTL expires")
 }

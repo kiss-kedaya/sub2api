@@ -20,7 +20,7 @@ func TestListRecoverableBalancePreauthorizationsReturnsFinalizationData(t *testi
 	finalizationCutoff := authorizationCutoff.Add(-30 * time.Second)
 	expiresAt := authorizationCutoff.Add(-time.Minute)
 	updatedAt := finalizationCutoff.Add(-time.Second)
-	mock.ExpectQuery(`(?s)WITH candidates AS MATERIALIZED .*WHERE status IN \(0, 1\)\s+AND expires_at <= \$1\s+ORDER BY expires_at, id\s+LIMIT \$3.*UNION ALL.*WHERE status = 2\s+AND updated_at <= \$2\s+ORDER BY updated_at, id\s+LIMIT \$3.*SELECT s\.request_id,.*FROM billing_balance_settlements AS s\s+JOIN candidates AS c ON c\.id = s\.id.*FOR UPDATE OF s SKIP LOCKED`).
+	mock.ExpectQuery(`(?s)WITH auth_expired AS \(.*WHERE status IN \(0, 1\)\s+AND expires_at <= \$1\s+ORDER BY expires_at, id\s+LIMIT \$3\s+FOR UPDATE SKIP LOCKED\s*\).*finalization_stale AS \(.*WHERE status = 2\s+AND updated_at <= \$2\s+ORDER BY updated_at, id\s+LIMIT \$3\s+FOR UPDATE SKIP LOCKED\s*\).*UNION ALL.*ORDER BY sort_at, id\s+LIMIT \$3`).
 		WithArgs(authorizationCutoff, finalizationCutoff, 500).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
@@ -46,7 +46,7 @@ func TestListRecoverableBalancePreauthorizationsClampsBatch(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	cutoff := time.Now().UTC()
-	mock.ExpectQuery(`(?s)WITH candidates AS MATERIALIZED .*FROM billing_balance_settlements.*LIMIT \$3.*FOR UPDATE OF s SKIP LOCKED`).
+	mock.ExpectQuery(`(?s)WITH auth_expired AS \(.*FOR UPDATE SKIP LOCKED\s*\).*finalization_stale AS \(.*FOR UPDATE SKIP LOCKED\s*\).*UNION ALL.*LIMIT \$3`).
 		WithArgs(cutoff, cutoff, 5000).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"request_id", "api_key_id", "user_id", "team_id", "request_fingerprint", "authorization_fingerprint",
@@ -67,7 +67,7 @@ func TestListRecoverableBalancePreauthorizationsSQLUsesPartialIndexLiterals(t *t
 	require.Contains(t, listRecoverableBalancePreauthorizationsSQL, "WHERE status IN (0, 1)")
 	require.Contains(t, listRecoverableBalancePreauthorizationsSQL, "WHERE status = 2")
 	require.Contains(t, listRecoverableBalancePreauthorizationsSQL, "UNION ALL")
-	require.Contains(t, listRecoverableBalancePreauthorizationsSQL, "FOR UPDATE OF s SKIP LOCKED")
+	require.Contains(t, listRecoverableBalancePreauthorizationsSQL, "LIMIT $3\n\t\tFOR UPDATE SKIP LOCKED")
 	require.NotContains(t, listRecoverableBalancePreauthorizationsSQL, "status IN ($")
 	require.NotContains(t, listRecoverableBalancePreauthorizationsSQL, "status = $")
 }

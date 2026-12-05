@@ -27,47 +27,66 @@ const (
 )
 
 const listRecoverableBalancePreauthorizationsSQL = `
-	WITH candidates AS MATERIALIZED (
-		SELECT id, sort_at
-		FROM (
-			(
-				SELECT id, expires_at AS sort_at
-				FROM billing_balance_settlements
-				WHERE status IN (0, 1)
-					AND expires_at <= $1
-				ORDER BY expires_at, id
-				LIMIT $3
-			)
-			UNION ALL
-			(
-				SELECT id, updated_at AS sort_at
-				FROM billing_balance_settlements
-				WHERE status = 2
-					AND updated_at <= $2
-				ORDER BY updated_at, id
-				LIMIT $3
-			)
-		) AS merged
-		ORDER BY sort_at, id
+	WITH auth_expired AS (
+		SELECT id,
+			expires_at AS sort_at,
+			request_id,
+			api_key_id,
+			user_id,
+			team_id,
+			request_fingerprint,
+			authorization_fingerprint,
+			hold_usd,
+			amount_usd,
+			status,
+			expires_at,
+			updated_at
+		FROM billing_balance_settlements
+		WHERE status IN (0, 1)
+			AND expires_at <= $1
+		ORDER BY expires_at, id
 		LIMIT $3
+		FOR UPDATE SKIP LOCKED
+	),
+	finalization_stale AS (
+		SELECT id,
+			updated_at AS sort_at,
+			request_id,
+			api_key_id,
+			user_id,
+			team_id,
+			request_fingerprint,
+			authorization_fingerprint,
+			hold_usd,
+			amount_usd,
+			status,
+			expires_at,
+			updated_at
+		FROM billing_balance_settlements
+		WHERE status = 2
+			AND updated_at <= $2
+		ORDER BY updated_at, id
+		LIMIT $3
+		FOR UPDATE SKIP LOCKED
 	)
-	SELECT s.request_id,
-		s.api_key_id,
-		s.user_id,
-		s.team_id,
-		s.request_fingerprint,
-		s.authorization_fingerprint,
-		s.hold_usd,
-		s.amount_usd,
-		s.status,
-		s.expires_at,
-		s.updated_at
-	FROM billing_balance_settlements AS s
-	JOIN candidates AS c ON c.id = s.id
-	WHERE (s.status IN (0, 1) AND s.expires_at <= $1)
-		OR (s.status = 2 AND s.updated_at <= $2)
-	ORDER BY c.sort_at, s.id
-	FOR UPDATE OF s SKIP LOCKED
+	SELECT request_id,
+		api_key_id,
+		user_id,
+		team_id,
+		request_fingerprint,
+		authorization_fingerprint,
+		hold_usd,
+		amount_usd,
+		status,
+		expires_at,
+		updated_at
+	FROM (
+		SELECT * FROM auth_expired
+		UNION ALL
+		SELECT * FROM finalization_stale
+	) AS merged
+	ORDER BY sort_at, id
+	LIMIT $3
 `
 
 func (r *usageBillingRepository) ListRecoverableBalancePreauthorizations(

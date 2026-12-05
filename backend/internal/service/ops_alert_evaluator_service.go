@@ -24,6 +24,17 @@ const (
 	opsAlertEvaluatorSkipLogInterval = 1 * time.Minute
 )
 
+var opsAlertEvaluatorAcquireLeaseScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  redis.call("PEXPIRE", KEYS[1], ARGV[2])
+  return 1
+end
+if redis.call("SET", KEYS[1], ARGV[1], "NX", "PX", ARGV[2]) then
+  return 1
+end
+return 0
+`)
+
 var opsAlertEvaluatorReleaseScript = redis.NewScript(`
 if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
@@ -46,8 +57,9 @@ type OpsAlertEvaluatorService struct {
 	stopOnce  sync.Once
 	wg        sync.WaitGroup
 
-	mu         sync.Mutex
-	ruleStates map[int64]*opsAlertRuleState
+	mu            sync.Mutex
+	ruleStates    map[int64]*opsAlertRuleState
+	leaderLockKey string
 
 	// metricDetails 保存本轮 5xx 分源指标的口径提示（按规则 id），
 	// 供告警事件文案使用：区分【网关自身 5xx】与【上游 503 透传】并带
@@ -149,6 +161,7 @@ func (s *OpsAlertEvaluatorService) Stop() {
 		}
 	})
 	s.wg.Wait()
+	s.releaseLeaderLease()
 }
 
 func (s *OpsAlertEvaluatorService) run() {
@@ -218,14 +231,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		}
 	}
 
-	release, ok := s.tryAcquireLeaderLock(ctx, runtimeCfg.DistributedLock)
-	if !ok {
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-	if !s.tryAcquireEvaluationCadence(ctx, runtimeCfg.DistributedLock, interval) {
+	if !s.tryAcquireLeaderLease(ctx, runtimeCfg.DistributedLock, interval) {
 		return
 	}
 
@@ -273,7 +279,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		windowStart := safeEnd.Add(-time.Duration(windowMinutes) * time.Minute)
 		windowEnd := safeEnd
 
-		metricValue, ok := s.computeRuleMetricWithCache(ctx, rule, systemMetrics, windowStart, windowEnd, scopePlatform, scopeGroupID, billingCache)
+		metricValue, ok := s.computeRuleMetric(ctx, rule, systemMetrics, windowStart, windowEnd, scopePlatform, scopeGroupID, billingCache)
 		if !ok {
 			s.resetRuleState(rule.ID, now)
 			continue
@@ -518,20 +524,12 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 	end time.Time,
 	platform string,
 	groupID *int64,
+	billingCaches ...*opsBillingEvalCache,
 ) (float64, bool) {
-	return s.computeRuleMetricWithCache(ctx, rule, systemMetrics, start, end, platform, groupID, nil)
-}
-
-func (s *OpsAlertEvaluatorService) computeRuleMetricWithCache(
-	ctx context.Context,
-	rule *OpsAlertRule,
-	systemMetrics *OpsSystemMetricsSnapshot,
-	start time.Time,
-	end time.Time,
-	platform string,
-	groupID *int64,
-	billingCache *opsBillingEvalCache,
-) (float64, bool) {
+	var billingCache *opsBillingEvalCache
+	if len(billingCaches) > 0 {
+		billingCache = billingCaches[0]
+	}
 	if rule == nil {
 		return 0, false
 	}
@@ -1404,76 +1402,97 @@ func opsAlertEvaluatorLockKey(lock OpsDistributedLockSettings) string {
 	return key
 }
 
-func opsAlertEvaluatorCadenceTTL(interval time.Duration) time.Duration {
-	margin := min(2*time.Second, interval/5)
-	return interval - margin
+func opsAlertEvaluatorLeaseTTL(lock OpsDistributedLockSettings, interval time.Duration) time.Duration {
+	ttl := time.Duration(lock.TTLSeconds) * time.Second
+	if ttl <= 0 {
+		ttl = opsAlertEvaluatorLeaderLockTTL
+	}
+	if minByInterval := interval * 3; minByInterval > ttl {
+		ttl = minByInterval
+	}
+	if minByTimeout := opsAlertEvaluatorTimeout + 15*time.Second; minByTimeout > ttl {
+		ttl = minByTimeout
+	}
+	return ttl
 }
 
-// tryAcquireEvaluationCadence claims a TTL-only cadence gate after the mutex lock
-// is acquired so staggered replicas do not re-evaluate rules every few seconds
-// once the previous leader releases its mutex. The cadence key is intentionally
-// never deleted on exit and expires naturally right before the next interval.
-func (s *OpsAlertEvaluatorService) tryAcquireEvaluationCadence(
+// tryAcquireLeaderLease acquires or renews a sticky Redis leader lease so one
+// replica runs alert evaluation continuously across intervals. Retaining the
+// lease between ticks (instead of releasing on every exit) prevents staggered
+// replicas from re-evaluating every few seconds AND preserves in-memory
+// sustained-breach counters (`ruleStates`) on the active leader. The lease is
+// released promptly on Stop() or expires automatically if the leader crashes.
+func (s *OpsAlertEvaluatorService) tryAcquireLeaderLease(
 	ctx context.Context,
 	lock OpsDistributedLockSettings,
 	interval time.Duration,
 ) bool {
-	if !lock.Enabled || s.redisClient == nil || interval < 5*time.Second {
-		return true
-	}
-	cadenceKey := opsAlertEvaluatorLockKey(lock) + ":cadence"
-	cadenceTTL := opsAlertEvaluatorCadenceTTL(interval)
-	if cadenceTTL <= 0 {
-		return true
-	}
-	ok, err := s.redisClient.SetNX(ctx, cadenceKey, s.instanceID, cadenceTTL).Result()
-	if err != nil {
-		s.warnNoRedisOnce.Do(func() {
-			logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] cadence lock SetNX failed; skipping this cycle: %v", err)
-		})
-		return false
-	}
-	if !ok {
-		s.maybeLogSkip(cadenceKey)
-		return false
-	}
-	return true
-}
-
-func (s *OpsAlertEvaluatorService) tryAcquireLeaderLock(ctx context.Context, lock OpsDistributedLockSettings) (func(), bool) {
 	if !lock.Enabled {
-		return nil, true
+		s.releaseLeaderLease()
+		return true
 	}
 	if s.redisClient == nil {
 		s.warnNoRedisOnce.Do(func() {
 			logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] redis not configured; running without distributed lock")
 		})
-		return nil, true
+		return true
 	}
 	key := opsAlertEvaluatorLockKey(lock)
-	ttl := time.Duration(lock.TTLSeconds) * time.Second
-	if ttl <= 0 {
-		ttl = opsAlertEvaluatorLeaderLockTTL
+	ttl := opsAlertEvaluatorLeaseTTL(lock, interval)
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = opsAlertEvaluatorLeaderLockTTL.Milliseconds()
 	}
 
-	ok, err := s.redisClient.SetNX(ctx, key, s.instanceID, ttl).Result()
+	acquired, err := opsAlertEvaluatorAcquireLeaseScript.Run(ctx, s.redisClient, []string{key}, s.instanceID, ttlMs).Int64()
 	if err != nil {
 		// Prefer fail-closed to avoid duplicate evaluators stampeding the DB when Redis is flaky.
 		// Single-node deployments can disable the distributed lock via runtime settings.
 		s.warnNoRedisOnce.Do(func() {
-			logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] leader lock SetNX failed; skipping this cycle: %v", err)
+			logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] leader lease acquire failed; skipping this cycle: %v", err)
 		})
-		return nil, false
+		return false
 	}
-	if !ok {
+	if acquired != 1 {
+		s.mu.Lock()
+		if s.leaderLockKey == key {
+			s.leaderLockKey = ""
+		}
+		s.mu.Unlock()
 		s.maybeLogSkip(key)
-		return nil, false
+		return false
 	}
-	return func() {
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer releaseCancel()
-		_, _ = opsAlertEvaluatorReleaseScript.Run(releaseCtx, s.redisClient, []string{key}, s.instanceID).Result()
-	}, true
+
+	s.mu.Lock()
+	prevKey := s.leaderLockKey
+	s.leaderLockKey = key
+	s.mu.Unlock()
+	if prevKey != "" && prevKey != key {
+		s.releaseLeaderLeaseKey(prevKey)
+	}
+	return true
+}
+
+func (s *OpsAlertEvaluatorService) releaseLeaderLease() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	key := s.leaderLockKey
+	s.leaderLockKey = ""
+	s.mu.Unlock()
+	if key != "" {
+		s.releaseLeaderLeaseKey(key)
+	}
+}
+
+func (s *OpsAlertEvaluatorService) releaseLeaderLeaseKey(key string) {
+	if s == nil || s.redisClient == nil || key == "" {
+		return
+	}
+	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer releaseCancel()
+	_, _ = opsAlertEvaluatorReleaseScript.Run(releaseCtx, s.redisClient, []string{key}, s.instanceID).Result()
 }
 
 func (s *OpsAlertEvaluatorService) maybeLogSkip(key string) {

@@ -295,7 +295,7 @@ func (s *DashboardAggregationService) runScheduledAggregation() {
 	if (s.lockCache != nil || s.db != nil) && interval >= 10*time.Second && err == nil && last.After(epoch) {
 		jitter := min(5*time.Second, interval/5)
 		cadenceMin := interval - jitter
-		if elapsed := now.Sub(last); elapsed >= -jitter && elapsed < cadenceMin {
+		if elapsed := time.Since(last); elapsed >= -jitter && elapsed < cadenceMin {
 			slog.Debug("[DashboardAggregation] 水位刚更新，跳过本轮重复聚合",
 				"last_aggregated_at", last.Format(time.RFC3339),
 				"elapsed", elapsed.String(),
