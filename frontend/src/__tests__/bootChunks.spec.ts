@@ -76,6 +76,24 @@ describe('createBootGraph (which third-party modules does the first page load ne
   it('treats an id Rollup has no info for as not loaded at boot', () => {
     expect(createBootGraph()('/repo/node_modules/ghost/index.js', graph(modules))).toBe(false)
   })
+
+  it('stops walking at pure third-party re-export barrels like reka-ui so lazy-only widgets stay out of vendor-misc', () => {
+    const rekaBarrel = '/repo/node_modules/reka-ui/dist/index.js'
+    const rangeCalendar = '/repo/node_modules/reka-ui/dist/RangeCalendar/RangeCalendarCellTrigger.js'
+    const intlDate = '/repo/node_modules/@internationalized/date/dist/index.mjs'
+    const ctx = graph({
+      '/repo/src/main.ts': { isEntry: true, imports: ['/repo/node_modules/@nuxt/ui/App.vue'] },
+      '/repo/node_modules/@nuxt/ui/App.vue': { imports: [rekaBarrel] },
+      [rekaBarrel]: { imports: [rangeCalendar] },
+      [rangeCalendar]: { imports: [intlDate] },
+      [intlDate]: {},
+    })
+    const atBoot = createBootGraph()
+    expect(atBoot('/repo/node_modules/@nuxt/ui/App.vue', ctx)).toBe(true)
+    expect(atBoot(rekaBarrel, ctx)).toBe(false)
+    expect(atBoot(rangeCalendar, ctx)).toBe(false)
+    expect(atBoot(intlDate, ctx)).toBe(false)
+  })
 })
 
 describe('vite.config.ts', () => {

@@ -91,6 +91,17 @@ export type ChunkContext = {
   getModuleIds: () => IterableIterator<string>
 }
 
+// Side-effect-free third-party re-export barrels whose pre-treeshake `importedIds`
+// list hundreds of lazy-route widgets (Calendar, Combobox, Select, Dialog, locales...)
+// that the boot shell never uses. Stopping the static boot walk at these barrels lets
+// Rollup's post-treeshake chunker keep only the tiny boot primitives on the first screen
+// while leaving heavy widgets (@internationalized/date, @tanstack/virtual-core, etc.)
+// with the lazy routes that actually import them.
+const PURE_THIRD_PARTY_BARRELS = [
+  /[\\/]node_modules[\\/]reka-ui[\\/]dist[\\/]index\.js$/,
+  /[\\/]node_modules[\\/]@nuxt[\\/]ui[\\/]dist[\\/]runtime[\\/]locale[\\/]index\.js$/,
+]
+
 export function createBootGraph() {
   let boot: Set<string> | undefined
   return (id: string, ctx: ChunkContext): boolean => {
@@ -106,7 +117,10 @@ export function createBootGraph() {
         const current = queue.pop() as string
         if (boot.has(current)) continue
         boot.add(current)
-        for (const next of ctx.getModuleInfo(current)?.importedIds ?? []) queue.push(next)
+        for (const next of ctx.getModuleInfo(current)?.importedIds ?? []) {
+          if (PURE_THIRD_PARTY_BARRELS.some((pattern) => pattern.test(next))) continue
+          queue.push(next)
+        }
       }
     }
     return boot.has(id)
@@ -241,6 +255,21 @@ export default defineConfig(({ mode }) => {
             // checkout.airwallex.com 多拉两份脚本（约 280 KB）。@airwallex/airtracker 是它的依赖，一起走。
             if (id.includes('/@airwallex/')) {
               return 'vendor-airwallex'
+            }
+
+            // Reka UI & Nuxt UI components/composables are imported via barrel re-exports (`reka-ui/dist/index.js`).
+            // Putting `@nuxt/ui` boot modules into `vendor-misc` forces Rollup's manualChunks
+            // transitive inclusion rule to pull ALL lazy-route widgets (Calendar/RangeCalendar,
+            // Combobox/Select, Dialog/Popover, @internationalized/date, @tanstack/virtual-core,
+            // @floating-ui/*, aria-hidden) into the first-screen chunk. Leaving them to Rollup's
+            // post-treeshake chunker keeps only the tiny boot primitives on the first screen while
+            // every heavy widget loads on demand with the lazy route that uses it.
+            if (
+              /[\\/]node_modules[\\/](?:reka-ui|@nuxt[\\/]ui|@internationalized|@tanstack|@floating-ui|aria-hidden)[\\/]/.test(
+                id,
+              )
+            ) {
+              return undefined
             }
 
             // 其他第三方库：只有「首屏会静态加载到」的才合进共享的 vendor-misc（哈希只随依赖变化，回访用户命中缓存）。

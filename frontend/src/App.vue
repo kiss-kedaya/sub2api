@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { useRouter, useRoute } from 'vue-router'
-import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, shallowRef, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
-import { applyDocumentTitle } from '@/router/documentTitle'
+import { applyDocumentTitle, readLoadedAdminCustomMenuItems } from '@/router/documentTitle'
 import ConfirmHost from '@/components/common/ConfirmHost.vue'
 import StepUpGate from '@/components/auth/StepUpGate.vue'
-import StepUpSkipNotice from '@/components/auth/StepUpSkipNotice.vue'
-import AppUpdateBanner from '@/components/common/AppUpdateBanner.vue'
 import { useAppUpdate } from '@/composables/useAppUpdate'
-import { useAppStore, useAuthStore, useSubscriptionStore, useAnnouncementStore, useAdminComplianceStore, useAdminSettingsStore } from '@/stores'
-import { useTicketNotificationStore } from '@/stores/ticketNotifications'
+import { stepUpSkipVisible } from '@/composables/useStepUpSkip'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { getSetupStatus } from '@/api/setup'
 import { updateFavicon } from '@/utils/branding'
 import { applyPlatformProfile } from '@/utils/platform'
@@ -20,13 +19,26 @@ import RoutePageTransition from '@/components/layout/RoutePageTransition.vue'
 import { isConsoleLayoutRoute } from '@/components/layout/consoleShell'
 import { useClientAnchorNavigation } from '@/composables/useClientAnchorNavigation'
 import { useRouteIntentPrefetch } from '@/composables/useRouteIntentPrefetch'
-import { ensureLocaleScopes } from '@/i18n/scopes'
+import { ensureLocaleScopes, type LocaleScope } from '@/i18n/scopes'
 
-// 懒加载控制台外壳与按需弹窗，避免公开首页/登录页首屏提前下载重型侧边栏、Markdown 与合规文档
+// 懒加载控制台外壳与按需弹窗，避免公开首页/登录页首屏提前下载重型侧边栏、Markdown、图标与合规文档
 const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayout.vue'))
 const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
 const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
+const AppUpdateBanner = defineAsyncComponent(() => import('@/components/common/AppUpdateBanner.vue'))
 const AppUpdateDialog = defineAsyncComponent(() => import('@/components/common/AppUpdateDialog.vue'))
+const StepUpSkipNotice = defineAsyncComponent(() => import('@/components/auth/StepUpSkipNotice.vue'))
+
+type SubscriptionStore = ReturnType<typeof import('@/stores/subscriptions').useSubscriptionStore>
+type AnnouncementStore = ReturnType<typeof import('@/stores/announcements').useAnnouncementStore>
+type TicketNotificationStore = ReturnType<typeof import('@/stores/ticketNotifications').useTicketNotificationStore>
+type AdminComplianceStore = ReturnType<typeof import('@/stores/adminCompliance').useAdminComplianceStore>
+
+interface AuthSessionStores {
+  subscriptions: SubscriptionStore
+  announcements: AnnouncementStore
+  tickets: TicketNotificationStore
+}
 
 const router = useRouter()
 useClientAnchorNavigation(router)
@@ -44,23 +56,79 @@ const PREFERS_REDUCED_MOTION =
     ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
     : false
 const SHELL_TRANSITION_MS = PREFERS_REDUCED_MOTION ? { enter: 120, leave: 120 } : { enter: 150, leave: 80 }
-const subscriptionStore = useSubscriptionStore()
-const announcementStore = useAnnouncementStore()
-const ticketStore = useTicketNotificationStore()
-const adminComplianceStore = useAdminComplianceStore()
-const adminSettingsStore = useAdminSettingsStore()
+
+const sessionStores = shallowRef<AuthSessionStores | null>(null)
+let sessionStoresLoadPromise: Promise<AuthSessionStores> | null = null
+
+function loadSessionStores(): Promise<AuthSessionStores> {
+  if (sessionStores.value) return Promise.resolve(sessionStores.value)
+  if (!sessionStoresLoadPromise) {
+    sessionStoresLoadPromise = Promise.all([
+      import('@/stores/subscriptions'),
+      import('@/stores/announcements'),
+      import('@/stores/ticketNotifications'),
+    ])
+      .then(([{ useSubscriptionStore }, { useAnnouncementStore }, { useTicketNotificationStore }]) => {
+        const loaded: AuthSessionStores = {
+          subscriptions: useSubscriptionStore(),
+          announcements: useAnnouncementStore(),
+          tickets: useTicketNotificationStore(),
+        }
+        sessionStores.value = loaded
+        return loaded
+      })
+      .finally(() => {
+        sessionStoresLoadPromise = null
+      })
+  }
+  return sessionStoresLoadPromise
+}
+
+const adminComplianceStore = shallowRef<AdminComplianceStore | null>(null)
+let adminComplianceLoadPromise: Promise<AdminComplianceStore> | null = null
+
+function loadAdminComplianceStore(): Promise<AdminComplianceStore> {
+  if (adminComplianceStore.value) return Promise.resolve(adminComplianceStore.value)
+  if (!adminComplianceLoadPromise) {
+    adminComplianceLoadPromise = import('@/stores/adminCompliance')
+      .then(({ useAdminComplianceStore }) => {
+        const store = useAdminComplianceStore()
+        adminComplianceStore.value = store
+        return store
+      })
+      .finally(() => {
+        adminComplianceLoadPromise = null
+      })
+  }
+  return adminComplianceLoadPromise
+}
+
 const showAdminComplianceDialog = computed(
-  () => authStore.isAuthenticated && authStore.isAdmin && !authStore.isAdminObserver && adminComplianceStore.shouldShow
+  () =>
+    authStore.isAuthenticated &&
+    authStore.isAdmin &&
+    !authStore.isAdminObserver &&
+    Boolean(adminComplianceStore.value?.shouldShow)
 )
-const hasAnnouncementPopup = computed(() => Boolean(announcementStore.currentPopup))
+const hasAnnouncementPopup = computed(() => Boolean(sessionStores.value?.announcements.currentPopup))
+const showStepUpSkipNotice = computed(() => stepUpSkipVisible.value)
+const showAppUpdateBanner = computed(() => appUpdate.updateAvailable.value)
 const showAppUpdateDialog = computed(() => appUpdate.blockingOpen.value)
 
 watch(
-  () => authStore.isAuthenticated && authStore.isAdmin,
-  (isAdminSession) => {
-    if (isAdminSession) {
-      void ensureLocaleScopes(['admin'])
+  [
+    () => authStore.isAuthenticated,
+    () => authStore.isAdmin,
+    () => appStore.isSubsite || authStore.isSubsiteUser,
+  ],
+  ([isAuthed, isAdmin, isTenantIsolated]) => {
+    if (!isAuthed) return
+    const scopes: LocaleScope[] = ['console', 'docs']
+    if (!isTenantIsolated) {
+      scopes.push('partnerNav')
+      if (isAdmin) scopes.push('admin')
     }
+    void ensureLocaleScopes(scopes)
   },
   { immediate: true }
 )
@@ -102,7 +170,7 @@ watch(
     () => appStore.siteName,
     () => appStore.cachedPublicSettings?.custom_menu_items,
     () => authStore.isAdmin,
-    () => adminSettingsStore.customMenuItems,
+    () => readLoadedAdminCustomMenuItems(),
   ],
   updateDocumentTitle,
   { deep: true }
@@ -112,8 +180,10 @@ watch(
 // ticket lists stay lazy and are fetched by the panel that shows them.
 function refreshBadges(force = false) {
   if (!authStore.isAuthenticated) return
-  void announcementStore.fetchSummary(force)
-  void ticketStore.fetchAll(authStore.isAdmin && !authStore.isAdminObserver, force)
+  const loaded = sessionStores.value
+  if (!loaded) return
+  void loaded.announcements.fetchSummary(force)
+  void loaded.tickets.fetchAll(authStore.isAdmin && !authStore.isAdminObserver, force)
 }
 
 // Watch for authentication state and manage subscription data + announcements
@@ -126,47 +196,72 @@ function onVisibilityChange() {
 function onAdminComplianceRequired(event: Event) {
   if (authStore.isAdminObserver) return
   const detail = (event as CustomEvent<Record<string, string>>).detail || {}
-  adminComplianceStore.requireAcknowledgement(detail)
+  void loadAdminComplianceStore()
+    .then((store) => store.requireAcknowledgement(detail))
+    .catch((error) => {
+      console.error('Failed to load admin compliance store:', error)
+    })
+}
+
+let loginDelayTimers: Array<ReturnType<typeof setTimeout>> = []
+
+function clearLoginDelayTimers() {
+  for (const timer of loginDelayTimers) clearTimeout(timer)
+  loginDelayTimers = []
 }
 
 watch(
   () => authStore.isAuthenticated,
   (isAuthenticated, oldValue) => {
     if (typeof document === 'undefined') return
+    clearLoginDelayTimers()
     if (isAuthenticated) {
       if (authStore.isAdmin && !authStore.isAdminObserver) {
-        adminComplianceStore.fetchStatus().catch((error) => {
-          console.error('Failed to fetch admin compliance status:', error)
+        void loadAdminComplianceStore()
+          .then((store) => store.fetchStatus())
+          .catch((error) => {
+            console.error('Failed to fetch admin compliance status:', error)
+          })
+      }
+
+      const isNewLogin = oldValue === false
+      void loadSessionStores()
+        .then((loaded) => {
+          if (!authStore.isAuthenticated) return
+
+          // User logged in: preload subscriptions and start polling
+          loaded.subscriptions.fetchActiveSubscriptions().catch((error) => {
+            console.error('Failed to preload subscriptions:', error)
+          })
+          loaded.subscriptions.startPolling()
+
+          // Announcements: new login vs page refresh restore.
+          // The summary carries the bell count; the popup bootstrap is the only
+          // first-paint call that carries bodies, and the server bounds it.
+          if (isNewLogin) {
+            // New login: delay 3s so the session settles, then refetch counts.
+            loginDelayTimers.push(
+              setTimeout(() => refreshBadges(true), 3000),
+              setTimeout(() => void loaded.announcements.fetchPopups(true), 3000),
+            )
+          } else {
+            // Page refresh restore (oldValue was undefined)
+            refreshBadges()
+            void loaded.announcements.fetchPopups()
+          }
         })
-      }
-
-      // User logged in: preload subscriptions and start polling
-      subscriptionStore.fetchActiveSubscriptions().catch((error) => {
-        console.error('Failed to preload subscriptions:', error)
-      })
-      subscriptionStore.startPolling()
-
-      // Announcements: new login vs page refresh restore.
-      // The summary carries the bell count; the popup bootstrap is the only
-      // first-paint call that carries bodies, and the server bounds it.
-      if (oldValue === false) {
-        // New login: delay 3s so the session settles, then refetch counts.
-        setTimeout(() => refreshBadges(true), 3000)
-        setTimeout(() => void announcementStore.fetchPopups(true), 3000)
-      } else {
-        // Page refresh restore (oldValue was undefined)
-        refreshBadges()
-        void announcementStore.fetchPopups()
-      }
+        .catch((error) => {
+          console.error('Failed to load authenticated session stores:', error)
+        })
 
       // Register visibility change listener
       document.addEventListener('visibilitychange', onVisibilityChange)
     } else {
       // User logged out: clear data and stop polling
-      subscriptionStore.clear()
-      announcementStore.reset()
-      ticketStore.reset()
-      adminComplianceStore.reset()
+      sessionStores.value?.subscriptions.clear()
+      sessionStores.value?.announcements.reset()
+      sessionStores.value?.tickets.reset()
+      adminComplianceStore.value?.reset()
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   },
@@ -180,6 +275,7 @@ router.afterEach(() => {
 })
 
 onBeforeUnmount(() => {
+  clearLoginDelayTimers()
   stopAppUpdate?.()
   stopAppUpdate = null
   if (typeof document === 'undefined') return
@@ -233,9 +329,9 @@ onMounted(async () => {
     <!-- 全局 step-up TOTP 门：管理端敏感接口 403 时统一弹码并自动重试一次 -->
     <StepUpGate />
     <!-- 5 分钟免授权窗口内跳过 2FA 时，右下角展示「已跳过 + 剩余倒计时」 -->
-    <StepUpSkipNotice />
+    <StepUpSkipNotice v-if="showStepUpSkipNotice" />
     <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 -->
-    <AppUpdateBanner />
+    <AppUpdateBanner v-if="showAppUpdateBanner" />
     <AppUpdateDialog v-if="showAppUpdateDialog" />
   </UApp>
 </template>
