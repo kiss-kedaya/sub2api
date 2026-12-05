@@ -164,21 +164,61 @@ func TestResponsesOutputMeter_AllEventTypesAndNoDoubleCounting(t *testing.T) {
 		require.Equal(t, EstimateTokensForTextFast(text), m.Tokens())
 	})
 
-	t.Run("done-only message, compaction, code interpreter, shell, apply_patch, web_search, mcp_call", func(t *testing.T) {
-		var m ResponsesOutputMeter
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"done only text"}]}}`))
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":1,"item":{"type":"compaction","encrypted_content":"`+strings.Repeat("B", 320)+`"}}`))
-		m.ObserveEvent("response.code_interpreter_call_code.delta", []byte(`{"type":"response.code_interpreter_call_code.delta","output_index":2,"delta":"print(1+1)"}`))
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":3,"item":{"type":"mcp_call","name":"fetch_doc","arguments":"{\"url\":\"https://example.com\"}"}}`))
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":4,"item":{"type":"local_shell_call","action":{"command":["bash","-lc","ls -la"]}}}`))
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":5,"item":{"type":"apply_patch_call","operation":{"path":"main.go","diff":"+return nil"}}}`))
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":6,"item":{"type":"web_search_call","action":{"query":"golang swar ascii"}}}`))
-		// image_generation_call must be ignored
-		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":7,"item":{"type":"image_generation_call","result":"`+strings.Repeat("Z", 10000)+`"}}`))
+	t.Run("each Responses output variant metered independently with exact expected count", func(t *testing.T) {
+		variants := []struct {
+			name string
+			ev   string
+			data string
+			want int
+		}{
+			{"done-only message", "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"done only text"}]}}`, EstimateTokensForTextFast("done only text")},
+			{"compaction", "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","encrypted_content":"` + strings.Repeat("B", 320) + `"}}`, EstimateEncryptedBlobTokens(320)},
+			{"code_interpreter delta", "response.code_interpreter_call_code.delta", `{"type":"response.code_interpreter_call_code.delta","output_index":0,"delta":"print(1+1)"}`, EstimateTokensForTextFast("print(1+1)")},
+			{"mcp_call", "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"mcp_call","name":"fetch_doc","arguments":"{\"url\":\"https://example.com\"}"}}`, EstimateTokensForTextFast("fetch_doc") + EstimateTokensForTextFast(`{"url":"https://example.com"}`)},
+			{"local_shell_call", "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"local_shell_call","action":{"command":["bash","-lc","ls -la"]}}}`, EstimateTokensForTextFast("bash-lcls -la")},
+			{"apply_patch_call", "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"apply_patch_call","operation":{"path":"main.go","diff":"+return nil"}}}`, EstimateTokensForTextFast("main.go+return nil")},
+			{"web_search_call", "response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","action":{"query":"golang swar ascii"}}}`, EstimateTokensForTextFast("golang swar ascii")},
+		}
+		for _, tc := range variants {
+			t.Run(tc.name, func(t *testing.T) {
+				var m ResponsesOutputMeter
+				m.ObserveEvent(tc.ev, []byte(tc.data))
+				require.Equal(t, tc.want, m.Tokens())
+			})
+		}
+	})
 
-		require.Greater(t, m.Tokens(), 30)
-		// Image result (10000 bytes) must not inflate text tokens.
-		require.Less(t, m.Tokens(), 200)
+	t.Run("mixed items across output_index sum without dropping delta or done items", func(t *testing.T) {
+		var m ResponsesOutputMeter
+		// Item 0: delta-only message; Item 1: done-only message (same category, different output_index -> must SUM)
+		m.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","output_index":0,"delta":"first message delta text"}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","content":[{"type":"output_text","text":"second message done only"}]}}`))
+		// Item 2: delta-only reasoning; Item 3: encrypted-only reasoning (must SUM)
+		m.ObserveEvent("response.reasoning_summary_text.delta", []byte(`{"type":"response.reasoning_summary_text.delta","output_index":2,"delta":"reasoning summary delta"}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":3,"item":{"type":"reasoning","encrypted_content":"`+strings.Repeat("R", 320)+`"}}`))
+		// Item 4: code_interpreter delta + matching done (same output_index -> max, no double count)
+		m.ObserveEvent("response.code_interpreter_call_code.delta", []byte(`{"type":"response.code_interpreter_call_code.delta","output_index":4,"delta":"print(1+1)"}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":4,"item":{"type":"code_interpreter_call","code":"print(1+1)"}}`))
+		// Item 5: local_shell_call; Item 6: apply_patch_call; Item 7: web_search_call (all sum independently)
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":5,"item":{"type":"local_shell_call","action":{"command":["bash","-lc","ls -la"]}}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":6,"item":{"type":"apply_patch_call","operation":{"path":"main.go","diff":"+return nil"}}}`))
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":7,"item":{"type":"web_search_call","action":{"query":"golang swar ascii"}}}`))
+
+		want := EstimateTokensForTextFast("first message delta text") +
+			EstimateTokensForTextFast("second message done only") +
+			EstimateTokensForTextFast("reasoning summary delta") +
+			EstimateEncryptedBlobTokens(320) +
+			EstimateTokensForTextFast("print(1+1)") +
+			EstimateTokensForTextFast("bash-lcls -la") +
+			EstimateTokensForTextFast("main.go+return nil") +
+			EstimateTokensForTextFast("golang swar ascii")
+		require.Equal(t, want, m.Tokens())
+	})
+
+	t.Run("image_generation_call is excluded from text token estimate", func(t *testing.T) {
+		var m ResponsesOutputMeter
+		m.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"image_generation_call","result":"`+strings.Repeat("Z", 10000)+`"}}`))
+		require.Zero(t, m.Tokens())
 	})
 
 	t.Run("unindexed tool deltas without output_item.added and >8 overflow tools", func(t *testing.T) {
@@ -225,14 +265,21 @@ func TestObserveAnthropicSSEPayload_EdgeCases(t *testing.T) {
 	mcp := ObserveAnthropicSSEPayload([]byte(`{"type":"content_block_start","index":1,"content_block":{"type":"mcp_tool_use","name":"search_docs"}}`))
 	require.Equal(t, AnthropicOutputTool, mcp.Kind)
 
-	// message_delta output_tokens=0 must NOT count as final output
+	// message_delta output_tokens=0 / null / non-positive / non-numeric must NOT count as final output;
+	// positive numbers and positive quoted integers DO count (matching passthrough usage parser).
 	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":0}}`)))
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"0"}}`)))
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"-5"}}`)))
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"abc"}}`)))
 	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":null}}`)))
-	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"12"}}`)))
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"12"}}`)))
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":" 12 "}}`)))
 	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":12}}`)))
 	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":12.0}}`)))
-	// Escaped key fallback
-	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"\u0074ype":"message_delta","usage":{"output_tokens":7}}`)))
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":1e20}}`)))
+	require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":0.5}}`)))
+	// Escaped key & escaped value support (zero gjson)
+	require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"\u0074ype":"message_\u0064elta","usage":{"\u006futput_tokens":7}}`)))
 }
 
 func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
@@ -244,10 +291,15 @@ func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
 		m1.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","meta":{"x":1,"delta":"FAKE_SHOULD_NOT_COUNT"},"delta":"REAL_TEXT"}`))
 		require.Equal(t, EstimateTokensForTextFast("REAL_TEXT"), m1.Tokens())
 
-		// 2. Mismatched JSON type overrides SSE eventType (must NOT count delta for response.completed)
+		// 2. Mismatched JSON type overrides SSE eventType in BOTH directions
 		var m2 ResponsesOutputMeter
 		m2.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.completed","delta":"IGNORE_ME"}`))
 		require.Zero(t, m2.Tokens())
+
+		var m2rev ResponsesOutputMeter
+		m2rev.ObserveEvent("response.completed", []byte(`{"type":"response.output_text.delta","delta":"MUST_COUNT"}`))
+		require.Equal(t, EstimateTokensForTextFast("MUST_COUNT"), m2rev.Tokens())
+		require.Equal(t, len("MUST_COUNT"), ResponsesSSEDataOutputBytesFast("response.completed", []byte(`{"type":"response.output_text.delta","delta":"MUST_COUNT"}`)))
 
 		// 3. Duplicate "type" key after delta overrides earlier type in cursor scan
 		var m3 ResponsesOutputMeter
@@ -365,5 +417,44 @@ func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
 		obs4 := ObserveAnthropicSSEPayload([]byte(`{"delta":{"text":"reordered","type":"text_delta"},"index":0,"type":"content_block_delta"}`))
 		require.Equal(t, AnthropicOutputText, obs4.Kind)
 		require.Equal(t, `"reordered"`, string(obs4.RawJSONString))
+	})
+
+	t.Run("Verifier red-team regressions: choices-before-type, event:message, multi-part rollback, escaped sig", func(t *testing.T) {
+		// Bug #1: choices preceding "type":"response.*" must NOT leak mutated chat meters (both fast-path and cursor shapes)
+		var m1 ResponsesOutputMeter
+		m1.ObserveEvent("", []byte(`{"id":"x","choices":[{"index":0,"delta":{"content":"FAKE_FAST"}}],"type":"response.completed"}`))
+		m1.ObserveEvent("", []byte(`{"choices":[{"index":0,"delta":{"content":"FAKE_CURSOR","reasoning_content":"FAKE_R"}}],"type":"response.completed"}`))
+		require.Zero(t, m1.Tokens())
+
+		// Bug #2: ResponsesSSEDataOutputBytesFast must handle RFC-standard event:"message" and reject mismatched JSON type
+		require.Equal(t, len("hello world"), ResponsesSSEDataOutputBytesFast("message", []byte(`{"type":"response.output_text.delta","delta":"hello world"}`)))
+		require.Zero(t, ResponsesSSEDataOutputBytesFast("response.output_text.delta", []byte(`{"type":"response.completed","delta":"MUST_IGNORE"}`)))
+		require.Zero(t, ResponsesSSEDataOutputBytesFast("", []byte(`{"id":"x","choices":[{"index":0,"delta":{"content":"FAKE"}}],"type":"response.completed"}`)))
+		require.Zero(t, ResponsesSSEDataOutputBytesFast("message", []byte(`{"choices":[{"index":0,"delta":{"content":"FAKE"}}],"type":"response.completed"}`)))
+
+		// Bug #3: Multi-part reasoning/message with escaped key on element 1 must count exact sum (no double-count),
+		// and genuinely malformed element 1 must roll back element 0 cleanly.
+		var m3 ResponsesOutputMeter
+		m3.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[{"text":"part one "},{"\u0074ext":"part two"}]}}`))
+		require.Equal(t, EstimateTokensForTextFast("part one part two"), m3.Tokens())
+
+		var m3b ResponsesOutputMeter
+		m3b.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"text":"first ok"},{"\u0074ext":"second ok"}]}}`))
+		require.Equal(t, EstimateTokensForTextFast("first oksecond ok"), m3b.Tokens())
+
+		var m3bad ResponsesOutputMeter
+		m3bad.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"text":"should rollback"},{"text":"unclosed`))
+		require.Zero(t, m3bad.Tokens())
+
+		// Bug #5: Escaped dummy thoughtSignature stays 0 while escaped real thoughtSignature is metered
+		var gm1 TextTokenMeter
+		genc1 := 0
+		require.Zero(t, ObserveGeminiChunk(&gm1, &genc1, []byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"\u0064ummy_sig"}]}}]}`), false, "dummy_sig"))
+		require.Zero(t, genc1)
+
+		var gm2 TextTokenMeter
+		genc2 := 0
+		require.Greater(t, ObserveGeminiChunk(&gm2, &genc2, []byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"\u0053`+strings.Repeat("S", 159)+`"}]}}]}`), false, "dummy_sig"), 0)
+		require.Equal(t, 10, genc2)
 	})
 }

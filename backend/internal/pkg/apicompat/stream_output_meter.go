@@ -3,13 +3,12 @@ package apicompat
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
-
-	"github.com/tidwall/gjson"
 )
 
 // ---------------------------------------------------------------------------
@@ -51,13 +50,12 @@ func hasBraceBracketOrBackslash(b []byte) bool {
 
 var (
 	jsonDeltaKeyNeedle          = []byte(`"delta"`)
-	jsonChoicesKeyNeedle        = []byte(`"choices"`)
 	jsonBackslashUNeedle        = []byte(`\u`)
 	anthropicMessageDeltaNeedle = []byte("message_delta")
 	geminiFinishReasonNeedle    = []byte("finishReason")
 
-	// Sound structural fast-path needles (an unescaped '"' preceded by ',' or '{'
-	// or '[' cannot occur inside any valid RFC 8259 JSON string literal).
+	// Sound structural fast-path needles (<sep>"<letter> with <sep> in {',','{','['}
+	// cannot appear inside a valid RFC 8259 JSON string literal).
 	needleRespDeltaStr          = []byte(`,"delta":"`)
 	needleChatChoicesArr        = []byte(`"choices":[{`)
 	needleChatDeltaContent      = []byte(`,"delta":{"content":"`)
@@ -71,6 +69,7 @@ var (
 	needleGeminiPlainRolePrefix = []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"`)
 	needleTypePrefix            = []byte(`{"type":"`)
 	needleTypeKey               = []byte(`"type"`)
+	needleOutputIndex           = []byte(`"output_index":`)
 )
 
 func isJSONSpaceByte(c byte) bool {
@@ -116,6 +115,114 @@ func parseHex4(b []byte) (uint32, bool) {
 		out = (out << 4) | d
 	}
 	return out, true
+}
+
+// decodeJSONEscape decodes one escape sequence starting at b[bsPos] == '\\'.
+// Returns the decoded rune, its UTF-8 byte length, the next byte index in b,
+// and whether the escape conforms strictly to RFC 8259.
+func decodeJSONEscape(b []byte, bsPos int) (r rune, utf8Len int, nextPos int, strictOK bool) {
+	if bsPos+1 >= len(b) {
+		return 0, 0, len(b), false
+	}
+	esc := b[bsPos+1]
+	switch esc {
+	case '"':
+		return '"', 1, bsPos + 2, true
+	case '\\':
+		return '\\', 1, bsPos + 2, true
+	case '/':
+		return '/', 1, bsPos + 2, true
+	case 'b':
+		return '\b', 1, bsPos + 2, true
+	case 'f':
+		return '\f', 1, bsPos + 2, true
+	case 'n':
+		return '\n', 1, bsPos + 2, true
+	case 'r':
+		return '\r', 1, bsPos + 2, true
+	case 't':
+		return '\t', 1, bsPos + 2, true
+	case 'u':
+		if bsPos+6 <= len(b) {
+			if u, ok := parseHex4(b[bsPos+2 : bsPos+6]); ok {
+				if u >= 0xD800 && u <= 0xDBFF {
+					if bsPos+12 <= len(b) && b[bsPos+6] == '\\' && b[bsPos+7] == 'u' {
+						if u2, ok2 := parseHex4(b[bsPos+8 : bsPos+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
+							cp := rune(0x10000 + ((u - 0xD800) << 10) + (u2 - 0xDC00))
+							return cp, 4, bsPos + 12, true
+						}
+					}
+					return utf8.RuneError, 3, bsPos + 6, true
+				}
+				if u >= 0xDC00 && u <= 0xDFFF {
+					return utf8.RuneError, 3, bsPos + 6, true
+				}
+				switch {
+				case u <= 0x7F:
+					return rune(u), 1, bsPos + 6, true
+				case u <= 0x7FF:
+					return rune(u), 2, bsPos + 6, true
+				default:
+					return rune(u), 3, bsPos + 6, true
+				}
+			}
+		}
+		return 'u', 1, bsPos + 2, false
+	default:
+		if esc < 0x80 {
+			return rune(esc), 1, bsPos + 2, false
+		}
+		dr, sz := utf8.DecodeRune(b[bsPos+1:])
+		return dr, sz, bsPos + 1 + sz, false
+	}
+}
+
+// decodeJSONStringInto decodes a JSON string literal starting at b[quotePos] == '"'
+// into dst without heap allocation. When the decoded string exceeds len(dst),
+// truncated is set to true while scanning continues to the closing quote.
+func decodeJSONStringInto(dst []byte, b []byte, quotePos int) (endPos int, n int, truncated bool, ok bool) {
+	if quotePos >= len(b) || b[quotePos] != '"' {
+		return quotePos, 0, false, false
+	}
+	i := quotePos + 1
+	limit := len(b)
+	var encBuf [4]byte
+	for i < limit {
+		c := b[i]
+		if c == '"' {
+			return i + 1, n, truncated, true
+		}
+		if c < 0x20 {
+			return i, 0, false, false
+		}
+		if c == '\\' {
+			r, _, next, strictOK := decodeJSONEscape(b, i)
+			if !strictOK {
+				return i, 0, false, false
+			}
+			if !truncated {
+				k := utf8.EncodeRune(encBuf[:], r)
+				if n+k > len(dst) {
+					truncated = true
+				} else {
+					copy(dst[n:], encBuf[:k])
+					n += k
+				}
+			}
+			i = next
+			continue
+		}
+		if !truncated {
+			if n < len(dst) {
+				dst[n] = c
+				n++
+			} else {
+				truncated = true
+			}
+		}
+		i++
+	}
+	return limit, 0, false, false
 }
 
 // countRunesAndASCII counts UTF-8 runes and ASCII runes (r <= 0x7f) in b using
@@ -354,57 +461,13 @@ func (m *TextTokenMeter) AddJSONStringFrom(b []byte, quotePos int) (int, int, bo
 			if i+1 >= n {
 				return n, 0, false
 			}
-			esc := b[i+1]
-			switch esc {
-			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-				runes++
+			r, ulen, next, _ := decodeJSONEscape(b, i)
+			runes++
+			if r <= 0x7F {
 				ascii++
-				decoded++
-				i += 2
-			case 'u':
-				if i+6 <= n {
-					if u, ok := parseHex4(b[i+2 : i+6]); ok {
-						if u >= 0xD800 && u <= 0xDBFF && i+12 <= n && b[i+6] == '\\' && b[i+7] == 'u' {
-							if u2, ok2 := parseHex4(b[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
-								runes++
-								decoded += 4
-								i += 12
-								continue
-							}
-						}
-						runes++
-						switch {
-						case u >= 0xD800 && u <= 0xDFFF:
-							decoded += 3
-						case u <= 0x7F:
-							ascii++
-							decoded++
-						case u <= 0x7FF:
-							decoded += 2
-						default:
-							decoded += 3
-						}
-						i += 6
-						continue
-					}
-				}
-				runes++
-				ascii++
-				decoded++
-				i += 2
-			default:
-				if esc < 0x80 {
-					runes++
-					ascii++
-					decoded++
-					i += 2
-				} else {
-					_, sz := utf8.DecodeRune(b[i+1:])
-					runes++
-					decoded += sz
-					i += 1 + sz
-				}
 			}
+			decoded += ulen
+			i = next
 			continue
 		}
 		if c < 0x80 {
@@ -681,66 +744,10 @@ func (m *TrimmedTextTokenMeter) AddJSONStringRaw(raw []byte) int {
 		if p+1 >= len(inner) {
 			break
 		}
-		esc := inner[p+1]
-		switch esc {
-		case '"', '\\', '/', 'b':
-			m.addASCIINonSpace()
-			decodedBytes++
-			i = p + 2
-		case 'f', 'n', 'r', 't':
-			m.addASCIISpace()
-			decodedBytes++
-			i = p + 2
-		case 'u':
-			if p+6 <= len(inner) {
-				if u, ok := parseHex4(inner[p+2 : p+6]); ok {
-					if u >= 0xD800 && u <= 0xDBFF && p+12 <= len(inner) && inner[p+6] == '\\' && inner[p+7] == 'u' {
-						if u2, ok2 := parseHex4(inner[p+8 : p+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
-							m.AddRune(rune(0x10000 + ((u - 0xD800) << 10) + (u2 - 0xDC00)))
-							decodedBytes += 4
-							i = p + 12
-							continue
-						}
-					}
-					var r rune
-					switch {
-					case u >= 0xD800 && u <= 0xDFFF:
-						r = utf8.RuneError
-						decodedBytes += 3
-					case u <= 0x7F:
-						r = rune(u)
-						decodedBytes++
-					case u <= 0x7FF:
-						r = rune(u)
-						decodedBytes += 2
-					default:
-						r = rune(u)
-						decodedBytes += 3
-					}
-					m.AddRune(r)
-					i = p + 6
-					continue
-				}
-			}
-			m.addASCIINonSpace()
-			decodedBytes++
-			i = p + 2
-		default:
-			if esc < 0x80 {
-				if isASCIISpaceByte(esc) {
-					m.addASCIISpace()
-				} else {
-					m.addASCIINonSpace()
-				}
-				decodedBytes++
-				i = p + 2
-			} else {
-				r, sz := utf8.DecodeRune(inner[p+1:])
-				m.AddRune(r)
-				decodedBytes += sz
-				i = p + 1 + sz
-			}
-		}
+		r, ulen, next, _ := decodeJSONEscape(inner, p)
+		m.AddRune(r)
+		decodedBytes += ulen
+		i = next
 	}
 	return decodedBytes
 }
@@ -754,25 +761,6 @@ func (m *TrimmedTextTokenMeter) AddAnthropicObservation(obs AnthropicOutputObser
 		return len(obs.DecodedText)
 	}
 	return 0
-}
-
-func (m *TrimmedTextTokenMeter) addASCIISpace() {
-	if m.started {
-		m.pendingSpaceRunes++
-		m.pendingSpaceASCII++
-	}
-}
-
-func (m *TrimmedTextTokenMeter) addASCIINonSpace() {
-	m.started = true
-	if m.pendingSpaceRunes > 0 {
-		m.runes += m.pendingSpaceRunes
-		m.ascii += m.pendingSpaceASCII
-		m.pendingSpaceRunes = 0
-		m.pendingSpaceASCII = 0
-	}
-	m.runes++
-	m.ascii++
 }
 
 func (m *TrimmedTextTokenMeter) Tokens() int {
@@ -791,7 +779,7 @@ func EstimateTokensForJSONString(raw []byte) int {
 }
 
 // ---------------------------------------------------------------------------
-// Compact zero-allocation single-pass jsonCursor (shared by all protocols)
+// Compact zero-allocation single-pass jsonCursor (native escaped-key support)
 // ---------------------------------------------------------------------------
 
 type jsonCursor struct {
@@ -830,69 +818,86 @@ func (c *jsonCursor) enterObj() bool {
 	return true
 }
 
-// nextKey reads an unescaped key + ':' and advances c.pos to the value start.
-// On subsequent iterations (first==false) it first consumes ',' or '}'.
-func (c *jsonCursor) nextKey(first *bool) (ks, ke int, ok bool) {
+// nextKey reads an object key (decoding \u/escaped keys into keyBuf with zero
+// heap allocation) plus ':' and advances c.pos to the value start.
+func (c *jsonCursor) nextKey(first *bool, keyBuf *[64]byte) ([]byte, bool) {
 	if c.err {
-		return 0, 0, false
+		return nil, false
 	}
 	if !*first {
 		c.skipWS()
 		if c.pos >= len(c.b) {
 			c.err = true
-			return 0, 0, false
+			return nil, false
 		}
 		switch c.b[c.pos] {
 		case '}':
 			c.pos++
-			return 0, 0, false
+			return nil, false
 		case ',':
 			c.pos++
 			c.skipWS()
 		default:
 			c.err = true
-			return 0, 0, false
+			return nil, false
 		}
 	}
 	*first = false
 	if c.pos >= len(c.b) || c.b[c.pos] != '"' {
 		c.err = true
-		return 0, 0, false
+		return nil, false
 	}
-	ks = c.pos + 1
+	quotePos := c.pos
+	ks := quotePos + 1
 	i := ks
 	n := len(c.b)
-	for i < n {
+	var key []byte
+	for {
+		if i >= n {
+			c.err = true
+			return nil, false
+		}
 		ch := c.b[i]
 		if ch == '"' {
-			ke = i
+			key = c.b[ks:i]
 			i++
-			for i < n && isJSONSpaceByte(c.b[i]) {
-				i++
-			}
-			if i >= n || c.b[i] != ':' {
-				c.err = true
-				return 0, 0, false
-			}
-			i++
-			for i < n && isJSONSpaceByte(c.b[i]) {
-				i++
-			}
-			if i >= n {
-				c.err = true
-				return 0, 0, false
-			}
-			c.pos = i
-			return ks, ke, true
+			break
 		}
-		if ch == '\\' || ch < 0x20 {
+		if ch == '\\' {
+			endPos, dn, truncated, ok := decodeJSONStringInto(keyBuf[:], c.b, quotePos)
+			if !ok {
+				c.err = true
+				return nil, false
+			}
+			if !truncated {
+				key = keyBuf[:dn]
+			}
+			i = endPos
+			break
+		}
+		if ch < 0x20 {
 			c.err = true
-			return 0, 0, false
+			return nil, false
 		}
 		i++
 	}
-	c.err = true
-	return 0, 0, false
+	for i < n && isJSONSpaceByte(c.b[i]) {
+		i++
+	}
+	if i >= n || c.b[i] != ':' {
+		c.err = true
+		return nil, false
+	}
+	i++
+	for i < n && isJSONSpaceByte(c.b[i]) {
+		i++
+	}
+	if i >= n {
+		c.err = true
+		return nil, false
+	}
+	c.pos = i
+	return key, true
 }
 
 // enterArr consumes '[' and leading whitespace. Returns false for empty '[]'.
@@ -957,6 +962,33 @@ func (c *jsonCursor) readSpan() (start, end int) {
 	start = c.pos
 	c.skipVal()
 	return start, c.pos
+}
+
+// readShortString reads a JSON string value (for short protocol enum values
+// like event/block/delta/item types) with zero allocation, decoding escapes
+// into valBuf when present. Non-string values are skipped and return ok=false.
+func (c *jsonCursor) readShortString(valBuf *[64]byte) (string, bool) {
+	if c.peek() != '"' {
+		c.skipVal()
+		return "", false
+	}
+	vs, ve := c.readSpan()
+	if c.err || ve-vs < 2 {
+		return "", false
+	}
+	inner := c.b[vs+1 : ve-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		return unsafeStringView(inner), true
+	}
+	_, dn, truncated, ok := decodeJSONStringInto(valBuf[:], c.b, vs)
+	if !ok {
+		c.err = true
+		return "", false
+	}
+	if truncated {
+		return "", false
+	}
+	return unsafeStringView(valBuf[:dn]), true
 }
 
 func (c *jsonCursor) readText(m *TextTokenMeter) int {
@@ -1087,32 +1119,6 @@ func skipJSONValue(b []byte, i int) (int, bool) {
 	}
 }
 
-func jsonStringView(b []byte, start, end int) (s string, hasEsc bool, ok bool) {
-	if end-start < 2 || b[start] != '"' || b[end-1] != '"' {
-		return "", false, false
-	}
-	inner := b[start+1 : end-1]
-	if bytes.IndexByte(inner, '\\') >= 0 {
-		return "", true, true
-	}
-	return unsafeStringView(inner), false, true
-}
-
-func decodeJSONStringValue(b []byte, start, end int) (string, bool) {
-	s, hasEsc, ok := jsonStringView(b, start, end)
-	if !ok {
-		return "", false
-	}
-	if !hasEsc {
-		return s, true
-	}
-	res := gjson.ParseBytes(b[start:end])
-	if res.Type != gjson.String {
-		return "", false
-	}
-	return res.String(), true
-}
-
 func parseJSONIntAt(b []byte, pos int) (val int, endPos int, ok bool) {
 	n := len(b)
 	if pos >= n {
@@ -1151,7 +1157,37 @@ func parsePositiveJSONNumberSpan(b []byte, start, end int) bool {
 	for end > start && isJSONSpaceByte(b[end-1]) {
 		end--
 	}
-	if start >= end || b[start] < '0' || b[start] > '9' {
+	if start >= end {
+		return false
+	}
+	if b[start] == '"' {
+		if end-start < 3 || b[end-1] != '"' {
+			return false
+		}
+		start++
+		end--
+		for start < end && isASCIISpaceByte(b[start]) {
+			start++
+		}
+		for end > start && isASCIISpaceByte(b[end-1]) {
+			end--
+		}
+		if start >= end || b[start] < '0' || b[start] > '9' {
+			return false
+		}
+		hasNonZero := false
+		for i := start; i < end; i++ {
+			c := b[i]
+			if c < '0' || c > '9' {
+				return false
+			}
+			if c > '0' {
+				hasNonZero = true
+			}
+		}
+		return hasNonZero
+	}
+	if b[start] < '0' || b[start] > '9' {
 		return false
 	}
 	hasNonZero, isFloat := false, false
@@ -1173,7 +1209,7 @@ func parsePositiveJSONNumberSpan(b []byte, start, end int) bool {
 		return hasNonZero
 	}
 	f, err := strconv.ParseFloat(unsafeStringView(b[start:end]), 64)
-	return err == nil && int64(f) > 0
+	return err == nil && !math.IsNaN(f) && f >= 1
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,10 +1259,8 @@ func AnthropicSSEPayloadHasFinalOutput(payload []byte) bool {
 
 // ObserveAnthropicSSEPayload parses one Anthropic SSE JSON payload with a
 // sound SIMD fast path for canonical content_block_delta frames and a compact
-// single-pass jsonCursor fallback for all other shapes.
+// single-pass jsonCursor parser for all other shapes (including escaped keys).
 func ObserveAnthropicSSEPayload(payload []byte) AnthropicOutputObservation {
-	// Fast path for 98%+ canonical Anthropic content_block_delta frames:
-	// {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"..."}}
 	if bytes.HasPrefix(payload, needleAnthropicCBDelta) && len(payload) > len(needleAnthropicCBDelta)+4 && payload[len(payload)-1] == '}' && payload[len(payload)-2] == '}' {
 		rest := payload[len(needleAnthropicCBDelta):]
 		var (
@@ -1256,23 +1290,17 @@ func ObserveAnthropicSSEPayload(payload []byte) AnthropicOutputObservation {
 	if !c.enterObj() {
 		return AnthropicOutputObservation{}
 	}
+	var keyBuf, typeBuf [64]byte
 	evType := ""
 	var out AnthropicOutputObservation
 	defDelta, defBlock, defUsage := -1, -1, -1
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(payload[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "type":
-			vs, ve := c.readSpan()
-			if c.err {
-				return observeAnthropicSSEPayloadFallback(payload)
-			}
-			s, hasEsc, strOK := jsonStringView(payload, vs, ve)
-			if !strOK {
+			s, strOK := c.readShortString(&typeBuf)
+			if c.err || !strOK {
 				return AnthropicOutputObservation{}
-			}
-			if hasEsc {
-				return observeAnthropicSSEPayloadFallback(payload)
 			}
 			evType = s
 		case "delta":
@@ -1307,13 +1335,13 @@ func ObserveAnthropicSSEPayload(payload []byte) AnthropicOutputObservation {
 		}
 	}
 	if c.err {
-		return observeAnthropicSSEPayloadFallback(payload)
+		return AnthropicOutputObservation{}
 	}
 	if evType == "content_block_delta" && defDelta >= 0 {
 		sub := jsonCursor{b: payload, pos: defDelta}
 		res := parseAnthropicDelta(&sub)
 		if sub.err {
-			return observeAnthropicSSEPayloadFallback(payload)
+			return AnthropicOutputObservation{}
 		}
 		return res
 	}
@@ -1321,7 +1349,7 @@ func ObserveAnthropicSSEPayload(payload []byte) AnthropicOutputObservation {
 		sub := jsonCursor{b: payload, pos: defBlock}
 		res := parseAnthropicBlock(&sub)
 		if sub.err {
-			return observeAnthropicSSEPayloadFallback(payload)
+			return AnthropicOutputObservation{}
 		}
 		return res
 	}
@@ -1329,7 +1357,7 @@ func ObserveAnthropicSSEPayload(payload []byte) AnthropicOutputObservation {
 		sub := jsonCursor{b: payload, pos: defUsage}
 		saw := parseAnthropicUsagePositive(&sub)
 		if sub.err {
-			return observeAnthropicSSEPayloadFallback(payload)
+			return AnthropicOutputObservation{}
 		}
 		return AnthropicOutputObservation{SawFinalOutput: saw}
 	}
@@ -1340,38 +1368,39 @@ func parseAnthropicDelta(c *jsonCursor) AnthropicOutputObservation {
 	if !c.enterObj() {
 		return AnthropicOutputObservation{}
 	}
+	var keyBuf, typeBuf [64]byte
 	dt := ""
 	var textRaw, thRaw, partRaw, ctRaw []byte
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		vs, ve := c.readSpan()
-		if c.err {
-			return AnthropicOutputObservation{}
-		}
-		switch string(c.b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "type":
-			s, hasEsc, strOK := jsonStringView(c.b, vs, ve)
-			if !strOK || hasEsc {
-				c.err = true
-				return AnthropicOutputObservation{}
+			s, strOK := c.readShortString(&typeBuf)
+			if strOK {
+				dt = s
 			}
-			dt = s
 		case "text":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				textRaw = c.b[vs:ve]
 			}
 		case "thinking":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				thRaw = c.b[vs:ve]
 			}
 		case "partial_json":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				partRaw = c.b[vs:ve]
 			}
 		case "content":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				ctRaw = c.b[vs:ve]
 			}
+		default:
+			c.skipVal()
 		}
 	}
 	if c.err {
@@ -1414,42 +1443,44 @@ func parseAnthropicBlock(c *jsonCursor) AnthropicOutputObservation {
 	if !c.enterObj() {
 		return AnthropicOutputObservation{}
 	}
+	var keyBuf, typeBuf [64]byte
 	bt := ""
 	var textRaw, thRaw, nameRaw, ctRaw, dataRaw []byte
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		vs, ve := c.readSpan()
-		if c.err {
-			return AnthropicOutputObservation{}
-		}
-		switch string(c.b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "type":
-			s, hasEsc, strOK := jsonStringView(c.b, vs, ve)
-			if !strOK || hasEsc {
-				c.err = true
-				return AnthropicOutputObservation{}
+			s, strOK := c.readShortString(&typeBuf)
+			if strOK {
+				bt = s
 			}
-			bt = s
 		case "text":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				textRaw = c.b[vs:ve]
 			}
 		case "thinking":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				thRaw = c.b[vs:ve]
 			}
 		case "name":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				nameRaw = c.b[vs:ve]
 			}
 		case "content":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				ctRaw = c.b[vs:ve]
 			}
 		case "data":
-			if c.b[vs] == '"' {
+			vs, ve := c.readSpan()
+			if !c.err && ve > vs && c.b[vs] == '"' {
 				dataRaw = c.b[vs:ve]
 			}
+		default:
+			c.skipVal()
 		}
 	}
 	if c.err {
@@ -1484,84 +1515,15 @@ func parseAnthropicUsagePositive(c *jsonCursor) bool {
 	if !c.enterObj() {
 		return false
 	}
+	var keyBuf [64]byte
 	positive, first := false, true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
 		vs, ve := c.readSpan()
-		if string(c.b[ks:ke]) == "output_tokens" {
+		if string(key) == "output_tokens" {
 			positive = parsePositiveJSONNumberSpan(c.b, vs, ve)
 		}
 	}
 	return !c.err && positive
-}
-
-func observeAnthropicSSEPayloadFallback(payload []byte) AnthropicOutputObservation {
-	if !gjson.ValidBytes(payload) {
-		return AnthropicOutputObservation{}
-	}
-	parsed := gjson.ParseBytes(payload)
-	switch parsed.Get("type").String() {
-	case "content_block_start":
-		block := parsed.Get("content_block")
-		switch block.Get("type").String() {
-		case "text":
-			if s := block.Get("text").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputText, DecodedText: s}
-			}
-		case "thinking":
-			if s := block.Get("thinking").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputThinking, DecodedText: s}
-			}
-		case "tool_use", "server_tool_use", "mcp_tool_use":
-			if s := block.Get("name").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputTool, DecodedText: s}
-			}
-		case "compaction":
-			if s := block.Get("content").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputText, DecodedText: s}
-			}
-		case "redacted_thinking":
-			if s := block.Get("data").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputEncrypted, DecodedText: s}
-			}
-		}
-	case "content_block_delta":
-		delta := parsed.Get("delta")
-		switch delta.Get("type").String() {
-		case "text_delta":
-			if s := delta.Get("text").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputText, DecodedText: s}
-			}
-		case "thinking_delta":
-			if s := delta.Get("thinking").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputThinking, DecodedText: s}
-			}
-		case "input_json_delta":
-			if s := delta.Get("partial_json").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputTool, DecodedText: s}
-			}
-		case "compaction_delta":
-			if s := delta.Get("content").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputText, DecodedText: s}
-			}
-		case "signature_delta":
-			return AnthropicOutputObservation{}
-		case "":
-			if s := delta.Get("text").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputText, DecodedText: s}
-			}
-			if s := delta.Get("thinking").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputThinking, DecodedText: s}
-			}
-			if s := delta.Get("partial_json").String(); s != "" {
-				return AnthropicOutputObservation{Kind: AnthropicOutputTool, DecodedText: s}
-			}
-		}
-	case "message_delta":
-		if v := parsed.Get("usage.output_tokens"); v.Type == gjson.Number && v.Int() > 0 {
-			return AnthropicOutputObservation{SawFinalOutput: true}
-		}
-	}
-	return AnthropicOutputObservation{}
 }
 
 // ---------------------------------------------------------------------------
@@ -1590,9 +1552,7 @@ func (m *ChatCompletionsOutputMeter) ObservePayloadBytes(data []byte) int {
 	if m == nil || len(data) == 0 {
 		return 0
 	}
-	// Sound SIMD fast path for 95%+ single-choice content delta chunks:
-	// {"...","choices":[{"index":0,"delta":{"content":"..."},...}]}
-	if dec, handled := tryFastChatSingleContentDelta(data, &m.Text); handled {
+	if dec, handled := tryFastChatSingleContentDelta(data, &m.Text, false); handled {
 		return dec
 	}
 	if !bytes.Contains(data, jsonDeltaKeyNeedle) && !bytes.Contains(data, jsonBackslashUNeedle) {
@@ -1603,9 +1563,10 @@ func (m *ChatCompletionsOutputMeter) ObservePayloadBytes(data []byte) int {
 		return 0
 	}
 	saved := *m
+	var keyBuf [64]byte
 	added, first := 0, true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		if string(data[ks:ke]) == "choices" && c.peek() == '[' {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		if string(key) == "choices" && c.peek() == '[' {
 			added += observeChatChoices(&c, &m.Text, &m.Refusal, &m.Reasoning, &m.Tools)
 		} else {
 			c.skipVal()
@@ -1613,12 +1574,12 @@ func (m *ChatCompletionsOutputMeter) ObservePayloadBytes(data []byte) int {
 	}
 	if c.err {
 		*m = saved
-		return m.observePayloadGJSONFallback(data)
+		return 0
 	}
 	return added
 }
 
-func tryFastChatSingleContentDelta(data []byte, target *TrimmedTextTokenMeter) (int, bool) {
+func tryFastChatSingleContentDelta(data []byte, target *TrimmedTextTokenMeter, rejectTopLevelType bool) (int, bool) {
 	if len(data) < 32 || data[0] != '{' || data[len(data)-1] != '}' {
 		return 0, false
 	}
@@ -1632,7 +1593,11 @@ func tryFastChatSingleContentDelta(data []byte, target *TrimmedTextTokenMeter) (
 	}
 	// Single-pass SWAR proof: no nested objects/arrays or escapes before
 	// "choices":[{ or between "choices":[{ and ,"delta":{"content":".
-	if hasBraceBracketOrBackslash(data[1:choicesIdx]) || hasBraceBracketOrBackslash(data[choicesIdx+len(needleChatChoicesArr):idx]) {
+	head := data[1:choicesIdx]
+	if hasBraceBracketOrBackslash(head) || hasBraceBracketOrBackslash(data[choicesIdx+len(needleChatChoicesArr):idx]) {
+		return 0, false
+	}
+	if rejectTopLevelType && bytes.Contains(head, needleTypeKey) {
 		return 0, false
 	}
 	valQuote := idx + len(needleChatDeltaContent) - 1
@@ -1641,7 +1606,14 @@ func tryFastChatSingleContentDelta(data []byte, target *TrimmedTextTokenMeter) (
 		saved = *target
 	}
 	end, dec, ok := target.AddJSONStringFrom(data, valQuote)
-	if !ok || end >= len(data) || data[end] != '}' || hasBraceBracketOrBackslash(data[end+1:]) {
+	if !ok || end >= len(data) || data[end] != '}' {
+		if target != nil {
+			*target = saved
+		}
+		return 0, false
+	}
+	tail := data[end+1:]
+	if hasBraceBracketOrBackslash(tail) || (rejectTopLevelType && bytes.Contains(tail, needleTypeKey)) {
 		if target != nil {
 			*target = saved
 		}
@@ -1656,6 +1628,7 @@ func observeChatChoices(c *jsonCursor, text, refusal, reasoning, tools *TrimmedT
 	if !c.enterArr() {
 		return 0
 	}
+	var keyBuf [64]byte
 	added, first := 0, true
 	for c.nextElem(&first) {
 		if c.peek() != '{' {
@@ -1664,8 +1637,8 @@ func observeChatChoices(c *jsonCursor, text, refusal, reasoning, tools *TrimmedT
 		}
 		if c.enterObj() {
 			cf := true
-			for ks, ke, ok := c.nextKey(&cf); ok; ks, ke, ok = c.nextKey(&cf) {
-				if string(c.b[ks:ke]) == "delta" && c.peek() == '{' {
+			for key, ok := c.nextKey(&cf, &keyBuf); ok; key, ok = c.nextKey(&cf, &keyBuf) {
+				if string(key) == "delta" && c.peek() == '{' {
 					added += observeChatDelta(c, text, refusal, reasoning, tools)
 				} else {
 					c.skipVal()
@@ -1680,10 +1653,11 @@ func observeChatDelta(c *jsonCursor, text, refusal, reasoning, tools *TrimmedTex
 	if !c.enterObj() {
 		return 0
 	}
+	var keyBuf, tkeyBuf [64]byte
 	added, hasRC, first := 0, false, true
 	fbStart, fbEnd := 0, 0
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(c.b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "content":
 			added += c.readTrimmed(text)
 		case "refusal":
@@ -1706,8 +1680,8 @@ func observeChatDelta(c *jsonCursor, text, refusal, reasoning, tools *TrimmedTex
 				for c.nextElem(&tf) {
 					if c.peek() == '{' && c.enterObj() {
 						ff := true
-						for tks, tke, tok := c.nextKey(&ff); tok; tks, tke, tok = c.nextKey(&ff) {
-							if string(c.b[tks:tke]) == "function" && c.peek() == '{' {
+						for tkey, tok := c.nextKey(&ff, &tkeyBuf); tok; tkey, tok = c.nextKey(&ff, &tkeyBuf) {
+							if string(tkey) == "function" && c.peek() == '{' {
 								added += observeChatFuncObj(c, tools)
 							} else {
 								c.skipVal()
@@ -1740,91 +1714,16 @@ func observeChatFuncObj(c *jsonCursor, tools *TrimmedTextTokenMeter) int {
 	if !c.enterObj() {
 		return 0
 	}
+	var keyBuf [64]byte
 	added, first := 0, true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		k := string(c.b[ks:ke])
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		k := string(key)
 		if k == "name" || k == "arguments" {
 			added += c.readTrimmed(tools)
 		} else {
 			c.skipVal()
 		}
 	}
-	return added
-}
-
-func (m *ChatCompletionsOutputMeter) observePayloadGJSONFallback(data []byte) int {
-	added := 0
-	gjson.GetBytes(data, "choices").ForEach(func(_, choice gjson.Result) bool {
-		delta := choice.Get("delta")
-		if !delta.IsObject() {
-			return true
-		}
-		var hasRC bool
-		var fallback gjson.Result
-		delta.ForEach(func(k, v gjson.Result) bool {
-			switch k.String() {
-			case "content":
-				if v.Type == gjson.String {
-					s := v.String()
-					m.Text.AddString(s)
-					added += len(s)
-				}
-			case "refusal":
-				if v.Type == gjson.String {
-					s := v.String()
-					m.Refusal.AddString(s)
-					added += len(s)
-				}
-			case "reasoning_content":
-				if v.Type == gjson.String {
-					s := v.String()
-					m.Reasoning.AddString(s)
-					added += len(s)
-					hasRC = true
-				}
-			case "reasoning":
-				if !hasRC {
-					fallback = v
-				}
-			case "tool_calls":
-				v.ForEach(func(_, call gjson.Result) bool {
-					if fn := call.Get("function"); fn.IsObject() {
-						if nv := fn.Get("name"); nv.Type == gjson.String {
-							s := nv.String()
-							m.Tools.AddString(s)
-							added += len(s)
-						}
-						if av := fn.Get("arguments"); av.Type == gjson.String {
-							s := av.String()
-							m.Tools.AddString(s)
-							added += len(s)
-						}
-					}
-					return true
-				})
-			case "function_call":
-				if v.IsObject() {
-					if nv := v.Get("name"); nv.Type == gjson.String {
-						s := nv.String()
-						m.Tools.AddString(s)
-						added += len(s)
-					}
-					if av := v.Get("arguments"); av.Type == gjson.String {
-						s := av.String()
-						m.Tools.AddString(s)
-						added += len(s)
-					}
-				}
-			}
-			return true
-		})
-		if !hasRC && fallback.Type == gjson.String {
-			s := fallback.String()
-			m.Reasoning.AddString(s)
-			added += len(s)
-		}
-		return true
-	})
 	return added
 }
 
@@ -1864,125 +1763,134 @@ func (m *ChatCompletionsOutputMeter) Tokens() int {
 // ResponsesOutputMeter (unified SIMD+SWAR+jsonCursor meter for Responses & CC)
 // ---------------------------------------------------------------------------
 
-type responsesToolMeterSlot struct {
+type responsesItemKind uint8
+
+const (
+	responsesKindText responsesItemKind = iota + 1
+	responsesKindRefusal
+	responsesKindReasoning
+	responsesKindCompaction
+	responsesKindTool
+	responsesKindCodeInterp
+	responsesKindAction
+)
+
+type responsesItemSlot struct {
 	outputIndex     int
-	used            bool
+	kind            responsesItemKind
+	delta           TrimmedTextTokenMeter
 	nameTokens      int
-	argsDelta       TrimmedTextTokenMeter
-	argsAddedTokens int
-	argsDoneTokens  int
+	addedTokens     int
+	leafDoneTokens  int
+	partDoneTokens  int
+	itemAddedTokens int
+	itemDoneTokens  int
+	encAddedTokens  int
+	encDoneTokens   int
 }
 
-func (s *responsesToolMeterSlot) observeNameJSON(raw []byte) {
-	if t := EstimateTokensForJSONString(raw); t > s.nameTokens {
-		s.nameTokens = t
-	}
-}
-func (s *responsesToolMeterSlot) observeNameString(name string) {
-	if t := EstimateTokensForTextFast(name); t > s.nameTokens {
-		s.nameTokens = t
-	}
-}
-func (s *responsesToolMeterSlot) observeAddedArgsJSON(raw []byte) {
-	if t := EstimateTokensForJSONString(raw); t > s.argsAddedTokens {
-		s.argsAddedTokens = t
-	}
-}
-func (s *responsesToolMeterSlot) observeAddedArgsString(args string) {
-	if t := EstimateTokensForTextFast(args); t > s.argsAddedTokens {
-		s.argsAddedTokens = t
-	}
-}
-func (s *responsesToolMeterSlot) observeDoneArgsJSON(raw []byte) {
-	if t := EstimateTokensForJSONString(raw); t > s.argsDoneTokens {
-		s.argsDoneTokens = t
-	}
-}
-func (s *responsesToolMeterSlot) observeDoneArgsString(args string) {
-	if t := EstimateTokensForTextFast(args); t > s.argsDoneTokens {
-		s.argsDoneTokens = t
-	}
-}
-func (s *responsesToolMeterSlot) tokens() int {
-	return s.nameTokens + max(s.argsDelta.Tokens(), s.argsAddedTokens, s.argsDoneTokens)
+func (s *responsesItemSlot) tokens() int {
+	return s.nameTokens + max(
+		s.delta.Tokens(),
+		s.addedTokens,
+		s.leafDoneTokens,
+		s.partDoneTokens,
+		s.itemAddedTokens,
+		s.itemDoneTokens,
+		s.encAddedTokens,
+		s.encDoneTokens,
+	)
 }
 
 // ResponsesOutputMeter tracks billable output tokens across all OpenAI Responses
 // streaming events (text, refusal, reasoning summary/text/encrypted_content,
-// message/compaction/tool/code_interpreter/shell/apply_patch/web_search items,
-// delta+done reconciliation without double-counting) as well as Chat Completions
-// streaming chunks proxied through passthrough paths, in O(1) stack memory
-// (0 allocations for <=8 tool calls per turn).
+// message/compaction/tool/code_interpreter/shell/apply_patch/web_search items)
+// as well as Chat Completions streaming chunks proxied through passthrough paths.
+// Observations are reconciled per (output_index, item_kind) so channels describing
+// the same item (delta/added/leaf-done/part-done/item-done/encrypted) never
+// double-count while distinct items always sum accurately, in O(1) stack memory
+// (0 allocations for <=8 output items per turn).
 type ResponsesOutputMeter struct {
-	textDelta, textAdded, textLeafDone, textPartDone, textItemDone                          TrimmedTextTokenMeter
-	refusalDelta, refusalAdded, refusalLeafDone, refusalPartDone, refusalItemDone           TrimmedTextTokenMeter
-	reasoningDelta, reasoningAdded, reasoningLeafDone, reasoningPartDone, reasoningItemDone TrimmedTextTokenMeter
-	extraDelta, extraAdded, extraLeafDone, extraPartDone, extraItemDone                     TrimmedTextTokenMeter
-
-	reasoningAddedEncryptedTokens  int
-	reasoningDoneEncryptedTokens   int
-	compactionAddedEncryptedTokens int
-	compactionDoneEncryptedTokens  int
-
-	chatTools     TrimmedTextTokenMeter
-	inlineTools   [8]responsesToolMeterSlot
-	overflowTools []responsesToolMeterSlot
+	chat          ChatCompletionsOutputMeter
+	inlineItems   [8]responsesItemSlot
+	inlineCount   int
+	overflowItems []responsesItemSlot
 }
 
 func (m *ResponsesOutputMeter) Reset() {
 	if m != nil {
-		overflow := m.overflowTools[:0]
-		*m = ResponsesOutputMeter{overflowTools: overflow}
+		overflow := m.overflowItems[:0]
+		*m = ResponsesOutputMeter{overflowItems: overflow}
 	}
 }
 
-func (m *ResponsesOutputMeter) toolSlot(outputIndex int) *responsesToolMeterSlot {
-	freeIdx := -1
-	for i := range m.inlineTools {
-		if m.inlineTools[i].used {
-			if m.inlineTools[i].outputIndex == outputIndex {
-				return &m.inlineTools[i]
-			}
-		} else if freeIdx < 0 {
-			freeIdx = i
+func (m *ResponsesOutputMeter) itemSlot(outputIndex int, kind responsesItemKind) *responsesItemSlot {
+	for i := 0; i < m.inlineCount; i++ {
+		if m.inlineItems[i].outputIndex == outputIndex && m.inlineItems[i].kind == kind {
+			return &m.inlineItems[i]
 		}
 	}
-	for i := range m.overflowTools {
-		if m.overflowTools[i].outputIndex == outputIndex {
-			return &m.overflowTools[i]
+	for i := range m.overflowItems {
+		if m.overflowItems[i].outputIndex == outputIndex && m.overflowItems[i].kind == kind {
+			return &m.overflowItems[i]
 		}
 	}
-	if freeIdx >= 0 {
-		m.inlineTools[freeIdx] = responsesToolMeterSlot{outputIndex: outputIndex, used: true}
-		return &m.inlineTools[freeIdx]
+	if m.inlineCount < len(m.inlineItems) {
+		idx := m.inlineCount
+		m.inlineCount++
+		m.inlineItems[idx] = responsesItemSlot{outputIndex: outputIndex, kind: kind}
+		return &m.inlineItems[idx]
 	}
-	m.overflowTools = append(m.overflowTools, responsesToolMeterSlot{outputIndex: outputIndex, used: true})
-	return &m.overflowTools[len(m.overflowTools)-1]
+	m.overflowItems = append(m.overflowItems, responsesItemSlot{outputIndex: outputIndex, kind: kind})
+	return &m.overflowItems[len(m.overflowItems)-1]
+}
+
+func hasCanonicalJSONTypePrefix(data []byte, eventType string) bool {
+	n := len(needleTypePrefix) + len(eventType)
+	return len(data) > n &&
+		bytes.HasPrefix(data, needleTypePrefix) &&
+		bytes.HasPrefix(data[len(needleTypePrefix):], unsafeBytesView(eventType)) &&
+		data[n] == '"'
 }
 
 // tryFastTopLevelDeltaStr extracts the top-level `"delta":"..."` string on a
-// known Responses delta event in ~15ns via one SIMD Index + one SWAR pass.
-// Guarantees matching `"type"`, depth-1 uniqueness, and no escaped/duplicate
-// keys; returns false to fall through to full jsonCursor parsing otherwise.
-func tryFastTopLevelDeltaStr(data []byte, wantType string, target *TrimmedTextTokenMeter) (int, bool) {
+// known Responses delta event in ~25ns via SIMD Index + one SWAR pass.
+// Guarantees matching `"type"`, depth-1 uniqueness, accurate `output_index`,
+// and no escaped/duplicate keys; falls through to jsonCursor otherwise.
+func tryFastTopLevelDeltaStr(data []byte, wantType string, m *ResponsesOutputMeter, kind responsesItemKind) (int, bool) {
 	if len(data) < len(needleTypePrefix)+len(wantType)+len(needleRespDeltaStr)+3 || data[0] != '{' || data[len(data)-1] != '}' {
 		return 0, false
 	}
-	if wantType != "" {
-		if !bytes.HasPrefix(data, needleTypePrefix) || !bytes.HasPrefix(data[len(needleTypePrefix):], unsafeBytesView(wantType)) || data[len(needleTypePrefix)+len(wantType)] != '"' {
-			return 0, false
-		}
+	if wantType != "" && !hasCanonicalJSONTypePrefix(data, wantType) {
+		return 0, false
 	}
 	idx := bytes.Index(data, needleRespDeltaStr)
 	if idx < 0 {
 		return 0, false
 	}
-	if hasBraceBracketOrBackslash(data[1:idx]) {
+	head := data[1:idx]
+	if hasBraceBracketOrBackslash(head) {
 		return 0, false
 	}
+	outputIndex := 0
+	if m != nil {
+		if oi := bytes.Index(head, needleOutputIndex); oi >= 0 {
+			if oi > 0 && head[oi-1] != ',' {
+				return 0, false
+			}
+			valStart := oi + len(needleOutputIndex)
+			v, endPos, ok := parseJSONIntAt(head, valStart)
+			if !ok || (endPos < len(head) && head[endPos] != ',') || bytes.Contains(head[endPos:], needleOutputIndex) {
+				return 0, false
+			}
+			outputIndex = v
+		}
+	}
 	valQuote := idx + len(needleRespDeltaStr) - 1
+	var target *TrimmedTextTokenMeter
 	var saved TrimmedTextTokenMeter
-	if target != nil {
+	if m != nil {
+		target = &m.itemSlot(outputIndex, kind).delta
 		saved = *target
 	}
 	end, dec, ok := target.AddJSONStringFrom(data, valQuote)
@@ -1997,7 +1905,10 @@ func tryFastTopLevelDeltaStr(data []byte, wantType string, target *TrimmedTextTo
 	}
 	if data[end] == ',' {
 		tail := data[end+1:]
-		if !bytes.Contains(tail, jsonDeltaKeyNeedle) && !bytes.Contains(tail, jsonBackslashUNeedle) && (wantType == "" || !bytes.Contains(tail, needleTypeKey)) {
+		if !bytes.Contains(tail, jsonDeltaKeyNeedle) &&
+			!bytes.Contains(tail, jsonBackslashUNeedle) &&
+			(wantType == "" || !bytes.Contains(tail, needleTypeKey)) &&
+			(m == nil || !bytes.Contains(tail, needleOutputIndex)) {
 			return dec, true
 		}
 	}
@@ -2029,25 +1940,27 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 			"response.image_generation_call.completed",
 			"keepalive",
 			"error":
-			return
+			if hasCanonicalJSONTypePrefix(data, eventType) {
+				return
+			}
 		case "response.output_text.delta":
-			if _, ok := tryFastTopLevelDeltaStr(data, eventType, &m.textDelta); ok {
+			if _, ok := tryFastTopLevelDeltaStr(data, eventType, m, responsesKindText); ok {
 				return
 			}
 		case "response.refusal.delta":
-			if _, ok := tryFastTopLevelDeltaStr(data, eventType, &m.refusalDelta); ok {
+			if _, ok := tryFastTopLevelDeltaStr(data, eventType, m, responsesKindRefusal); ok {
 				return
 			}
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-			if _, ok := tryFastTopLevelDeltaStr(data, eventType, &m.reasoningDelta); ok {
+			if _, ok := tryFastTopLevelDeltaStr(data, eventType, m, responsesKindReasoning); ok {
 				return
 			}
 		case "response.code_interpreter_call_code.delta":
-			if _, ok := tryFastTopLevelDeltaStr(data, eventType, &m.extraDelta); ok {
+			if _, ok := tryFastTopLevelDeltaStr(data, eventType, m, responsesKindCodeInterp); ok {
 				return
 			}
 		}
-	} else if _, ok := tryFastChatSingleContentDelta(data, &m.textDelta); ok {
+	} else if _, ok := tryFastChatSingleContentDelta(data, &m.chat.Text, true); ok {
 		return
 	}
 
@@ -2055,6 +1968,7 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 	if !c.enterObj() {
 		return
 	}
+	var keyBuf, typeBuf [64]byte
 	et := ""
 	if strings.HasPrefix(eventType, "response.") {
 		et = eventType
@@ -2071,20 +1985,12 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		choicesPos               = -1
 		outputIndex              int
 	)
-	savedText, savedRef, savedReas, savedTools := m.textDelta, m.refusalDelta, m.reasoningDelta, m.chatTools
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(data[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "type":
-			vs, ve := c.readSpan()
-			if !c.err {
-				if s, hasEsc, strOK := jsonStringView(data, vs, ve); strOK {
-					if hasEsc {
-						et, _ = decodeJSONStringValue(data, vs, ve)
-					} else {
-						et = s
-					}
-				}
+			if s, strOK := c.readShortString(&typeBuf); strOK {
+				et = s
 			}
 		case "delta":
 			deltaStart, deltaEnd = c.readSpan()
@@ -2115,22 +2021,15 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 			}
 			c.skipVal()
 		case "choices":
-			if !strings.HasPrefix(et, "response.") && c.peek() == '[' {
-				observeChatChoices(&c, &m.textDelta, &m.refusalDelta, &m.reasoningDelta, &m.chatTools)
-				choicesPos = -2
-			} else {
-				if c.peek() == '[' {
-					choicesPos = c.pos
-				}
-				c.skipVal()
+			if c.peek() == '[' {
+				choicesPos = c.pos
 			}
+			c.skipVal()
 		default:
 			c.skipVal()
 		}
 	}
 	if c.err {
-		m.textDelta, m.refusalDelta, m.reasoningDelta, m.chatTools = savedText, savedRef, savedReas, savedTools
-		m.observeEventGJSONFallback(eventType, data)
 		return
 	}
 	if et == "" {
@@ -2140,79 +2039,121 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 	switch et {
 	case "response.output_text.delta":
 		if deltaEnd > deltaStart && data[deltaStart] == '"' {
-			m.textDelta.AddJSONStringRaw(data[deltaStart:deltaEnd])
+			m.itemSlot(outputIndex, responsesKindText).delta.AddJSONStringRaw(data[deltaStart:deltaEnd])
 		}
 	case "response.output_text.done":
 		if textEnd > textStart && data[textStart] == '"' {
-			m.textLeafDone.AddJSONStringRaw(data[textStart:textEnd])
+			if t := EstimateTokensForJSONString(data[textStart:textEnd]); t > 0 {
+				m.itemSlot(outputIndex, responsesKindText).leafDoneTokens += t
+			}
 		}
 	case "response.refusal.delta":
 		if deltaEnd > deltaStart && data[deltaStart] == '"' {
-			m.refusalDelta.AddJSONStringRaw(data[deltaStart:deltaEnd])
+			m.itemSlot(outputIndex, responsesKindRefusal).delta.AddJSONStringRaw(data[deltaStart:deltaEnd])
 		}
 	case "response.refusal.done":
 		if refusalEnd > refusalStart && data[refusalStart] == '"' {
-			m.refusalLeafDone.AddJSONStringRaw(data[refusalStart:refusalEnd])
+			if t := EstimateTokensForJSONString(data[refusalStart:refusalEnd]); t > 0 {
+				m.itemSlot(outputIndex, responsesKindRefusal).leafDoneTokens += t
+			}
 		}
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		if deltaEnd > deltaStart && data[deltaStart] == '"' {
-			m.reasoningDelta.AddJSONStringRaw(data[deltaStart:deltaEnd])
+			m.itemSlot(outputIndex, responsesKindReasoning).delta.AddJSONStringRaw(data[deltaStart:deltaEnd])
 		}
 	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
 		if textEnd > textStart && data[textStart] == '"' {
-			m.reasoningLeafDone.AddJSONStringRaw(data[textStart:textEnd])
+			if t := EstimateTokensForJSONString(data[textStart:textEnd]); t > 0 {
+				m.itemSlot(outputIndex, responsesKindReasoning).leafDoneTokens += t
+			}
 		}
 	case "response.content_part.added":
-		if partPos >= 0 && !m.observeContentPart(data, partPos, &m.textAdded, &m.refusalAdded) {
-			m.observeEventGJSONFallback(et, data)
+		if partPos >= 0 {
+			var tm, rm TrimmedTextTokenMeter
+			if m.observeContentPart(data, partPos, &tm, &rm) {
+				if t := tm.Tokens(); t > 0 {
+					m.itemSlot(outputIndex, responsesKindText).addedTokens += t
+				}
+				if r := rm.Tokens(); r > 0 {
+					m.itemSlot(outputIndex, responsesKindRefusal).addedTokens += r
+				}
+			}
 		}
 	case "response.content_part.done":
-		if partPos >= 0 && !m.observeContentPart(data, partPos, &m.textPartDone, &m.refusalPartDone) {
-			m.observeEventGJSONFallback(et, data)
+		if partPos >= 0 {
+			var tm, rm TrimmedTextTokenMeter
+			if m.observeContentPart(data, partPos, &tm, &rm) {
+				if t := tm.Tokens(); t > 0 {
+					m.itemSlot(outputIndex, responsesKindText).partDoneTokens += t
+				}
+				if r := rm.Tokens(); r > 0 {
+					m.itemSlot(outputIndex, responsesKindRefusal).partDoneTokens += r
+				}
+			}
 		}
 	case "response.reasoning_summary_part.added":
-		if partPos >= 0 && !m.observeReasoningPart(data, partPos, &m.reasoningAdded) {
-			m.observeEventGJSONFallback(et, data)
+		if partPos >= 0 {
+			var rm TrimmedTextTokenMeter
+			if m.observeReasoningPart(data, partPos, &rm) {
+				if t := rm.Tokens(); t > 0 {
+					m.itemSlot(outputIndex, responsesKindReasoning).addedTokens += t
+				}
+			}
 		}
 	case "response.reasoning_summary_part.done":
-		if partPos >= 0 && !m.observeReasoningPart(data, partPos, &m.reasoningPartDone) {
-			m.observeEventGJSONFallback(et, data)
+		if partPos >= 0 {
+			var rm TrimmedTextTokenMeter
+			if m.observeReasoningPart(data, partPos, &rm) {
+				if t := rm.Tokens(); t > 0 {
+					m.itemSlot(outputIndex, responsesKindReasoning).partDoneTokens += t
+				}
+			}
 		}
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.mcp_call_arguments.delta":
 		if deltaEnd > deltaStart && data[deltaStart] == '"' {
-			m.toolSlot(outputIndex).argsDelta.AddJSONStringRaw(data[deltaStart:deltaEnd])
+			m.itemSlot(outputIndex, responsesKindTool).delta.AddJSONStringRaw(data[deltaStart:deltaEnd])
 		}
 	case "response.function_call_arguments.done", "response.mcp_call_arguments.done":
-		slot := m.toolSlot(outputIndex)
+		slot := m.itemSlot(outputIndex, responsesKindTool)
 		if nameEnd > nameStart && data[nameStart] == '"' {
-			slot.observeNameJSON(data[nameStart:nameEnd])
+			if t := EstimateTokensForJSONString(data[nameStart:nameEnd]); t > slot.nameTokens {
+				slot.nameTokens = t
+			}
 		}
 		if argsEnd > argsStart && data[argsStart] == '"' {
-			slot.observeDoneArgsJSON(data[argsStart:argsEnd])
+			if t := EstimateTokensForJSONString(data[argsStart:argsEnd]); t > slot.leafDoneTokens {
+				slot.leafDoneTokens = t
+			}
 		}
 	case "response.custom_tool_call_input.done":
 		if inputEnd > inputStart && data[inputStart] == '"' {
-			m.toolSlot(outputIndex).observeDoneArgsJSON(data[inputStart:inputEnd])
+			slot := m.itemSlot(outputIndex, responsesKindTool)
+			if t := EstimateTokensForJSONString(data[inputStart:inputEnd]); t > slot.leafDoneTokens {
+				slot.leafDoneTokens = t
+			}
 		}
 	case "response.code_interpreter_call_code.delta":
 		if deltaEnd > deltaStart && data[deltaStart] == '"' {
-			m.extraDelta.AddJSONStringRaw(data[deltaStart:deltaEnd])
+			m.itemSlot(outputIndex, responsesKindCodeInterp).delta.AddJSONStringRaw(data[deltaStart:deltaEnd])
 		}
 	case "response.code_interpreter_call_code.done":
 		if codeEnd > codeStart && data[codeStart] == '"' {
-			m.extraLeafDone.AddJSONStringRaw(data[codeStart:codeEnd])
+			slot := m.itemSlot(outputIndex, responsesKindCodeInterp)
+			if t := EstimateTokensForJSONString(data[codeStart:codeEnd]); t > slot.leafDoneTokens {
+				slot.leafDoneTokens = t
+			}
 		}
 	case "response.output_item.added", "response.output_item.done":
-		if itemPos >= 0 && !m.observeOutputItem(data, itemPos, outputIndex, et == "response.output_item.done") {
-			m.observeEventGJSONFallback(et, data)
+		if itemPos >= 0 {
+			m.observeOutputItem(data, itemPos, outputIndex, et == "response.output_item.done")
 		}
 	default:
 		if !strings.HasPrefix(et, "response.") && choicesPos >= 0 {
+			savedChat := m.chat
 			sub := jsonCursor{b: data, pos: choicesPos}
-			observeChatChoices(&sub, &m.textDelta, &m.refusalDelta, &m.reasoningDelta, &m.chatTools)
+			observeChatChoices(&sub, &m.chat.Text, &m.chat.Refusal, &m.chat.Reasoning, &m.chat.Tools)
 			if sub.err {
-				m.textDelta, m.refusalDelta, m.reasoningDelta, m.chatTools = savedText, savedRef, savedReas, savedTools
-				m.observeEventGJSONFallback(et, data)
+				m.chat = savedChat
 			}
 		}
 	}
@@ -2224,9 +2165,10 @@ func (m *ResponsesOutputMeter) observeContentPart(b []byte, pos int, textMeter, 
 		return !c.err
 	}
 	savedT, savedR := *textMeter, *refusalMeter
+	var keyBuf [64]byte
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "text":
 			c.readTrimmed(textMeter)
 		case "refusal":
@@ -2248,9 +2190,10 @@ func (m *ResponsesOutputMeter) observeReasoningPart(b []byte, pos int, rMeter *T
 		return !c.err
 	}
 	saved := *rMeter
+	var keyBuf [64]byte
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		if string(b[ks:ke]) == "text" {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		if string(key) == "text" {
 			c.readTrimmed(rMeter)
 		} else {
 			c.skipVal()
@@ -2268,8 +2211,9 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 	if !c.enterObj() {
 		return !c.err
 	}
+	var keyBuf, typeBuf [64]byte
+	itemType := ""
 	var (
-		typeS, typeE   int
 		nameS, nameE   int
 		argsS, argsE   int
 		inputS, inputE int
@@ -2281,10 +2225,12 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 		opPos          = -1
 	)
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "type":
-			typeS, typeE = c.readSpan()
+			if s, strOK := c.readShortString(&typeBuf); strOK {
+				itemType = s
+			}
 		case "name":
 			nameS, nameE = c.readSpan()
 		case "arguments":
@@ -2319,44 +2265,47 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 			c.skipVal()
 		}
 	}
-	if c.err || typeE <= typeS {
+	if c.err || itemType == "" {
 		return !c.err
-	}
-	itemType, okType := decodeJSONStringValue(b, typeS, typeE)
-	if !okType {
-		return true
 	}
 
 	switch itemType {
 	case "function_call", "mcp_call":
-		slot := m.toolSlot(outputIndex)
+		slot := m.itemSlot(outputIndex, responsesKindTool)
 		if nameE > nameS && b[nameS] == '"' {
-			slot.observeNameJSON(b[nameS:nameE])
+			if t := EstimateTokensForJSONString(b[nameS:nameE]); t > slot.nameTokens {
+				slot.nameTokens = t
+			}
 		}
 		if argsE > argsS && b[argsS] == '"' {
+			t := EstimateTokensForJSONString(b[argsS:argsE])
 			if isDone {
-				slot.observeDoneArgsJSON(b[argsS:argsE])
-			} else {
-				slot.observeAddedArgsJSON(b[argsS:argsE])
+				if t > slot.itemDoneTokens {
+					slot.itemDoneTokens = t
+				}
+			} else if t > slot.itemAddedTokens {
+				slot.itemAddedTokens = t
 			}
 		}
 	case "custom_tool_call":
-		slot := m.toolSlot(outputIndex)
+		slot := m.itemSlot(outputIndex, responsesKindTool)
 		if nameE > nameS && b[nameS] == '"' {
-			slot.observeNameJSON(b[nameS:nameE])
+			if t := EstimateTokensForJSONString(b[nameS:nameE]); t > slot.nameTokens {
+				slot.nameTokens = t
+			}
 		}
 		if inputE > inputS && b[inputS] == '"' {
+			t := EstimateTokensForJSONString(b[inputS:inputE])
 			if isDone {
-				slot.observeDoneArgsJSON(b[inputS:inputE])
-			} else {
-				slot.observeAddedArgsJSON(b[inputS:inputE])
+				if t > slot.itemDoneTokens {
+					slot.itemDoneTokens = t
+				}
+			} else if t > slot.itemAddedTokens {
+				slot.itemAddedTokens = t
 			}
 		}
 	case "reasoning":
-		rMeter := &m.reasoningAdded
-		if isDone {
-			rMeter = &m.reasoningItemDone
-		}
+		var localR TrimmedTextTokenMeter
 		for _, arrPos := range [2]int{summaryPos, contentPos} {
 			if arrPos >= 0 {
 				sub := jsonCursor{b: b, pos: arrPos}
@@ -2364,7 +2313,7 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 					ef := true
 					for sub.nextElem(&ef) {
 						if sub.peek() == '{' {
-							if !m.observeReasoningPart(b, sub.pos, rMeter) {
+							if !m.observeReasoningPart(b, sub.pos, &localR) {
 								return false
 							}
 						}
@@ -2376,26 +2325,38 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 				}
 			}
 		}
+		visToks := localR.Tokens()
+		encToks := 0
 		if encE > encS && b[encS] == '"' {
-			toks := EstimateEncryptedBlobTokens(JSONStringDecodedLen(b[encS:encE]))
+			encToks = EstimateEncryptedBlobTokens(JSONStringDecodedLen(b[encS:encE]))
+		}
+		if visToks > 0 || encToks > 0 {
+			slot := m.itemSlot(outputIndex, responsesKindReasoning)
 			if isDone {
-				m.reasoningDoneEncryptedTokens += toks
+				if visToks > slot.itemDoneTokens {
+					slot.itemDoneTokens = visToks
+				}
+				if encToks > slot.encDoneTokens {
+					slot.encDoneTokens = encToks
+				}
 			} else {
-				m.reasoningAddedEncryptedTokens += toks
+				if visToks > slot.itemAddedTokens {
+					slot.itemAddedTokens = visToks
+				}
+				if encToks > slot.encAddedTokens {
+					slot.encAddedTokens = encToks
+				}
 			}
 		}
 	case "message":
-		tMeter, refMeter := &m.textAdded, &m.refusalAdded
-		if isDone {
-			tMeter, refMeter = &m.textItemDone, &m.refusalItemDone
-		}
+		var localT, localRef TrimmedTextTokenMeter
 		if contentPos >= 0 {
 			sub := jsonCursor{b: b, pos: contentPos}
 			if sub.enterArr() {
 				ef := true
 				for sub.nextElem(&ef) {
 					if sub.peek() == '{' {
-						if !m.observeContentPart(b, sub.pos, tMeter, refMeter) {
+						if !m.observeContentPart(b, sub.pos, &localT, &localRef) {
 							return false
 						}
 					}
@@ -2406,46 +2367,102 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 				return false
 			}
 		}
+		if t := localT.Tokens(); t > 0 {
+			slot := m.itemSlot(outputIndex, responsesKindText)
+			if isDone {
+				if t > slot.itemDoneTokens {
+					slot.itemDoneTokens = t
+				}
+			} else if t > slot.itemAddedTokens {
+				slot.itemAddedTokens = t
+			}
+		}
+		if r := localRef.Tokens(); r > 0 {
+			slot := m.itemSlot(outputIndex, responsesKindRefusal)
+			if isDone {
+				if r > slot.itemDoneTokens {
+					slot.itemDoneTokens = r
+				}
+			} else if r > slot.itemAddedTokens {
+				slot.itemAddedTokens = r
+			}
+		}
 	case "compaction", "compaction_summary":
 		if encE > encS && b[encS] == '"' {
-			toks := EstimateEncryptedBlobTokens(JSONStringDecodedLen(b[encS:encE]))
-			if isDone {
-				m.compactionDoneEncryptedTokens += toks
-			} else {
-				m.compactionAddedEncryptedTokens += toks
+			if toks := EstimateEncryptedBlobTokens(JSONStringDecodedLen(b[encS:encE])); toks > 0 {
+				slot := m.itemSlot(outputIndex, responsesKindCompaction)
+				if isDone {
+					if toks > slot.encDoneTokens {
+						slot.encDoneTokens = toks
+					}
+				} else if toks > slot.encAddedTokens {
+					slot.encAddedTokens = toks
+				}
 			}
 		}
 	case "code_interpreter_call":
-		eMeter := &m.extraAdded
-		if isDone {
-			eMeter = &m.extraItemDone
-		}
 		if codeE > codeS && b[codeS] == '"' {
-			eMeter.AddJSONStringRaw(b[codeS:codeE])
+			if t := EstimateTokensForJSONString(b[codeS:codeE]); t > 0 {
+				slot := m.itemSlot(outputIndex, responsesKindCodeInterp)
+				if isDone {
+					if t > slot.itemDoneTokens {
+						slot.itemDoneTokens = t
+					}
+				} else if t > slot.itemAddedTokens {
+					slot.itemAddedTokens = t
+				}
+			}
 		}
 	case "local_shell_call", "shell_call":
 		if actionPos >= 0 {
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
+			var localA TrimmedTextTokenMeter
+			if !observeStringOrArrayFields(b, actionPos, "command", "", &localA) {
+				return false
 			}
-			return observeStringOrArrayFields(b, actionPos, "command", "", eMeter)
+			if t := localA.Tokens(); t > 0 {
+				slot := m.itemSlot(outputIndex, responsesKindAction)
+				if isDone {
+					if t > slot.itemDoneTokens {
+						slot.itemDoneTokens = t
+					}
+				} else if t > slot.itemAddedTokens {
+					slot.itemAddedTokens = t
+				}
+			}
 		}
 	case "apply_patch_call":
 		if opPos >= 0 {
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
+			var localA TrimmedTextTokenMeter
+			if !observeStringOrArrayFields(b, opPos, "diff", "path", &localA) {
+				return false
 			}
-			return observeStringOrArrayFields(b, opPos, "diff", "path", eMeter)
+			if t := localA.Tokens(); t > 0 {
+				slot := m.itemSlot(outputIndex, responsesKindAction)
+				if isDone {
+					if t > slot.itemDoneTokens {
+						slot.itemDoneTokens = t
+					}
+				} else if t > slot.itemAddedTokens {
+					slot.itemAddedTokens = t
+				}
+			}
 		}
 	case "web_search_call":
 		if actionPos >= 0 {
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
+			var localA TrimmedTextTokenMeter
+			if !observeStringOrArrayFields(b, actionPos, "query", "queries", &localA) {
+				return false
 			}
-			return observeStringOrArrayFields(b, actionPos, "query", "queries", eMeter)
+			if t := localA.Tokens(); t > 0 {
+				slot := m.itemSlot(outputIndex, responsesKindAction)
+				if isDone {
+					if t > slot.itemDoneTokens {
+						slot.itemDoneTokens = t
+					}
+				} else if t > slot.itemAddedTokens {
+					slot.itemAddedTokens = t
+				}
+			}
 		}
 	case "image_generation_call":
 		return true
@@ -2459,9 +2476,10 @@ func observeStringOrArrayFields(b []byte, objPos int, k1, k2 string, meter *Trim
 		return !c.err
 	}
 	saved := *meter
+	var keyBuf [64]byte
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		k := string(b[ks:ke])
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		k := string(key)
 		if k == k1 || (k2 != "" && k == k2) {
 			if c.peek() == '"' {
 				c.readTrimmed(meter)
@@ -2484,249 +2502,16 @@ func observeStringOrArrayFields(b []byte, objPos int, k1, k2 string, meter *Trim
 	return true
 }
 
-func (m *ResponsesOutputMeter) observeEventGJSONFallback(eventType string, data []byte) {
-	if !gjson.ValidBytes(data) {
-		return
-	}
-	root := gjson.ParseBytes(data)
-	if !root.IsObject() {
-		return
-	}
-	et := strings.TrimSpace(root.Get("type").String())
-	if et == "" {
-		et = strings.TrimSpace(eventType)
-	}
-	outputIndex := int(root.Get("output_index").Int())
-	switch et {
-	case "response.output_text.delta":
-		if v := root.Get("delta"); v.Type == gjson.String {
-			m.textDelta.AddString(v.String())
-		}
-	case "response.output_text.done":
-		if v := root.Get("text"); v.Type == gjson.String {
-			m.textLeafDone.AddString(v.String())
-		}
-	case "response.refusal.delta":
-		if v := root.Get("delta"); v.Type == gjson.String {
-			m.refusalDelta.AddString(v.String())
-		}
-	case "response.refusal.done":
-		if v := root.Get("refusal"); v.Type == gjson.String {
-			m.refusalLeafDone.AddString(v.String())
-		}
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-		if v := root.Get("delta"); v.Type == gjson.String {
-			m.reasoningDelta.AddString(v.String())
-		}
-	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
-		if v := root.Get("text"); v.Type == gjson.String {
-			m.reasoningLeafDone.AddString(v.String())
-		}
-	case "response.content_part.added":
-		if v := root.Get("part.text"); v.Type == gjson.String {
-			m.textAdded.AddString(v.String())
-		}
-		if v := root.Get("part.refusal"); v.Type == gjson.String {
-			m.refusalAdded.AddString(v.String())
-		}
-	case "response.content_part.done":
-		if v := root.Get("part.text"); v.Type == gjson.String {
-			m.textPartDone.AddString(v.String())
-		}
-		if v := root.Get("part.refusal"); v.Type == gjson.String {
-			m.refusalPartDone.AddString(v.String())
-		}
-	case "response.reasoning_summary_part.added":
-		if v := root.Get("part.text"); v.Type == gjson.String {
-			m.reasoningAdded.AddString(v.String())
-		}
-	case "response.reasoning_summary_part.done":
-		if v := root.Get("part.text"); v.Type == gjson.String {
-			m.reasoningPartDone.AddString(v.String())
-		}
-	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.mcp_call_arguments.delta":
-		if v := root.Get("delta"); v.Type == gjson.String {
-			m.toolSlot(outputIndex).argsDelta.AddString(v.String())
-		}
-	case "response.function_call_arguments.done", "response.mcp_call_arguments.done":
-		slot := m.toolSlot(outputIndex)
-		if v := root.Get("name"); v.Type == gjson.String {
-			slot.observeNameString(v.String())
-		}
-		if v := root.Get("arguments"); v.Type == gjson.String {
-			slot.observeDoneArgsString(v.String())
-		}
-	case "response.custom_tool_call_input.done":
-		if v := root.Get("input"); v.Type == gjson.String {
-			m.toolSlot(outputIndex).observeDoneArgsString(v.String())
-		}
-	case "response.code_interpreter_call_code.delta":
-		if v := root.Get("delta"); v.Type == gjson.String {
-			m.extraDelta.AddString(v.String())
-		}
-	case "response.code_interpreter_call_code.done":
-		if v := root.Get("code"); v.Type == gjson.String {
-			m.extraLeafDone.AddString(v.String())
-		}
-	case "response.output_item.added", "response.output_item.done":
-		isDone := et == "response.output_item.done"
-		item := root.Get("item")
-		if !item.IsObject() {
-			return
-		}
-		switch item.Get("type").String() {
-		case "function_call", "mcp_call":
-			slot := m.toolSlot(outputIndex)
-			if v := item.Get("name"); v.Type == gjson.String {
-				slot.observeNameString(v.String())
-			}
-			if v := item.Get("arguments"); v.Type == gjson.String {
-				if isDone {
-					slot.observeDoneArgsString(v.String())
-				} else {
-					slot.observeAddedArgsString(v.String())
-				}
-			}
-		case "custom_tool_call":
-			slot := m.toolSlot(outputIndex)
-			if v := item.Get("name"); v.Type == gjson.String {
-				slot.observeNameString(v.String())
-			}
-			if v := item.Get("input"); v.Type == gjson.String {
-				if isDone {
-					slot.observeDoneArgsString(v.String())
-				} else {
-					slot.observeAddedArgsString(v.String())
-				}
-			}
-		case "reasoning":
-			rMeter := &m.reasoningAdded
-			if isDone {
-				rMeter = &m.reasoningItemDone
-			}
-			item.Get("summary").ForEach(func(_, p gjson.Result) bool {
-				if v := p.Get("text"); v.Type == gjson.String {
-					rMeter.AddString(v.String())
-				}
-				return true
-			})
-			item.Get("content").ForEach(func(_, p gjson.Result) bool {
-				if v := p.Get("text"); v.Type == gjson.String {
-					rMeter.AddString(v.String())
-				}
-				return true
-			})
-			if v := item.Get("encrypted_content"); v.Type == gjson.String {
-				toks := EstimateEncryptedBlobTokens(len(v.String()))
-				if isDone {
-					m.reasoningDoneEncryptedTokens += toks
-				} else {
-					m.reasoningAddedEncryptedTokens += toks
-				}
-			}
-		case "message":
-			tMeter, refMeter := &m.textAdded, &m.refusalAdded
-			if isDone {
-				tMeter, refMeter = &m.textItemDone, &m.refusalItemDone
-			}
-			item.Get("content").ForEach(func(_, p gjson.Result) bool {
-				if v := p.Get("text"); v.Type == gjson.String {
-					tMeter.AddString(v.String())
-				}
-				if v := p.Get("refusal"); v.Type == gjson.String {
-					refMeter.AddString(v.String())
-				}
-				return true
-			})
-		case "compaction", "compaction_summary":
-			if v := item.Get("encrypted_content"); v.Type == gjson.String {
-				toks := EstimateEncryptedBlobTokens(len(v.String()))
-				if isDone {
-					m.compactionDoneEncryptedTokens += toks
-				} else {
-					m.compactionAddedEncryptedTokens += toks
-				}
-			}
-		case "code_interpreter_call":
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
-			}
-			if v := item.Get("code"); v.Type == gjson.String {
-				eMeter.AddString(v.String())
-			}
-		case "local_shell_call", "shell_call":
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
-			}
-			cmd := item.Get("action.command")
-			if cmd.Type == gjson.String {
-				eMeter.AddString(cmd.String())
-			} else if cmd.IsArray() {
-				cmd.ForEach(func(_, p gjson.Result) bool {
-					if p.Type == gjson.String {
-						eMeter.AddString(p.String())
-					}
-					return true
-				})
-			}
-		case "apply_patch_call":
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
-			}
-			if v := item.Get("operation.path"); v.Type == gjson.String {
-				eMeter.AddString(v.String())
-			}
-			if v := item.Get("operation.diff"); v.Type == gjson.String {
-				eMeter.AddString(v.String())
-			}
-		case "web_search_call":
-			eMeter := &m.extraAdded
-			if isDone {
-				eMeter = &m.extraItemDone
-			}
-			if v := item.Get("action.query"); v.Type == gjson.String {
-				eMeter.AddString(v.String())
-			}
-			item.Get("action.queries").ForEach(func(_, q gjson.Result) bool {
-				if q.Type == gjson.String {
-					eMeter.AddString(q.String())
-				}
-				return true
-			})
-		}
-	default:
-		if !strings.HasPrefix(et, "response.") {
-			cc := ChatCompletionsOutputMeter{Text: m.textDelta, Refusal: m.refusalDelta, Reasoning: m.reasoningDelta, Tools: m.chatTools}
-			cc.observePayloadGJSONFallback(data)
-			m.textDelta, m.refusalDelta, m.reasoningDelta, m.chatTools = cc.Text, cc.Refusal, cc.Reasoning, cc.Tools
-		}
-	}
-}
-
 func (m *ResponsesOutputMeter) Tokens() int {
 	if m == nil {
 		return 0
 	}
-	textTok := max(m.textDelta.Tokens(), m.textAdded.Tokens(), m.textLeafDone.Tokens(), m.textPartDone.Tokens(), m.textItemDone.Tokens())
-	refusalTok := max(m.refusalDelta.Tokens(), m.refusalAdded.Tokens(), m.refusalLeafDone.Tokens(), m.refusalPartDone.Tokens(), m.refusalItemDone.Tokens())
-	reasoningTok := max(
-		m.reasoningDelta.Tokens(), m.reasoningAdded.Tokens(), m.reasoningLeafDone.Tokens(), m.reasoningPartDone.Tokens(), m.reasoningItemDone.Tokens(),
-		m.reasoningAddedEncryptedTokens, m.reasoningDoneEncryptedTokens,
-	)
-	compactionTok := max(m.compactionAddedEncryptedTokens, m.compactionDoneEncryptedTokens)
-	extraTok := max(m.extraDelta.Tokens(), m.extraAdded.Tokens(), m.extraLeafDone.Tokens(), m.extraPartDone.Tokens(), m.extraItemDone.Tokens())
-
-	total := textTok + refusalTok + reasoningTok + compactionTok + extraTok + m.chatTools.Tokens()
-	for i := range m.inlineTools {
-		if m.inlineTools[i].used {
-			total += m.inlineTools[i].tokens()
-		}
+	total := m.chat.Tokens()
+	for i := 0; i < m.inlineCount; i++ {
+		total += m.inlineItems[i].tokens()
 	}
-	for i := range m.overflowTools {
-		total += m.overflowTools[i].tokens()
+	for i := range m.overflowItems {
+		total += m.overflowItems[i].tokens()
 	}
 	return total
 }
@@ -2743,8 +2528,10 @@ func (m *ResponsesOutputMeter) HasOutput() bool {
 // carried by a raw OpenAI Responses or Chat Completions SSE data payload with
 // zero heap allocations.
 func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
-	et := strings.TrimSpace(eventType)
-	if et != "" && strings.HasPrefix(et, "response.") {
+	rawET := strings.TrimSpace(eventType)
+	et := ""
+	if strings.HasPrefix(rawET, "response.") {
+		et = rawET
 		switch et {
 		case "response.output_text.delta",
 			"response.refusal.delta",
@@ -2754,38 +2541,32 @@ func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
 			"response.reasoning_text.delta",
 			"response.code_interpreter_call_code.delta",
 			"response.mcp_call_arguments.delta":
-			if dec, ok := tryFastTopLevelDeltaStr(data, "", nil); ok {
+			if dec, ok := tryFastTopLevelDeltaStr(data, et, nil, 0); ok {
 				return dec
 			}
 		case "response.content_part.added", "response.output_item.added":
 		default:
-			return 0
+			if hasCanonicalJSONTypePrefix(data, et) {
+				return 0
+			}
 		}
-	} else if et == "" {
-		if dec, ok := tryFastChatSingleContentDelta(data, nil); ok {
-			return dec
-		}
+	} else if dec, ok := tryFastChatSingleContentDelta(data, nil, true); ok {
+		return dec
 	}
 
 	c := jsonCursor{b: data}
 	if !c.enterObj() {
 		return 0
 	}
+	var keyBuf, typeBuf [64]byte
 	var deltaS, deltaE int
-	partPos, itemPos, choicesPos, choicesBytes := -1, -1, -1, -1
+	partPos, itemPos, choicesPos := -1, -1, -1
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(data[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "type":
-			vs, ve := c.readSpan()
-			if et == "" && !c.err {
-				if s, hasEsc, strOK := jsonStringView(data, vs, ve); strOK {
-					if hasEsc {
-						et, _ = decodeJSONStringValue(data, vs, ve)
-					} else {
-						et = strings.TrimSpace(s)
-					}
-				}
+			if s, strOK := c.readShortString(&typeBuf); strOK {
+				et = strings.TrimSpace(s)
 			}
 		case "delta":
 			deltaS, deltaE = c.readSpan()
@@ -2800,20 +2581,16 @@ func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
 			}
 			c.skipVal()
 		case "choices":
-			if !strings.HasPrefix(et, "response.") && c.peek() == '[' {
-				choicesBytes = observeChatChoices(&c, nil, nil, nil, nil)
-			} else {
-				if c.peek() == '[' {
-					choicesPos = c.pos
-				}
-				c.skipVal()
+			if c.peek() == '[' {
+				choicesPos = c.pos
 			}
+			c.skipVal()
 		default:
 			c.skipVal()
 		}
 	}
 	if c.err {
-		return responsesSSEDataOutputBytesGJSONFallback(et, data)
+		return 0
 	}
 	switch et {
 	case "response.output_text.delta", "response.refusal.delta",
@@ -2829,11 +2606,12 @@ func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
 			return 0
 		}
 		sub := jsonCursor{b: data, pos: partPos}
+		var pkBuf [64]byte
 		total := 0
 		if sub.enterObj() {
 			pf := true
-			for ks, ke, ok := sub.nextKey(&pf); ok; ks, ke, ok = sub.nextKey(&pf) {
-				k := string(data[ks:ke])
+			for key, ok := sub.nextKey(&pf, &pkBuf); ok; key, ok = sub.nextKey(&pf, &pkBuf) {
+				k := string(key)
 				if k == "text" || k == "refusal" {
 					total += sub.readText(nil)
 				} else {
@@ -2842,7 +2620,7 @@ func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
 			}
 		}
 		if sub.err {
-			return responsesSSEDataOutputBytesGJSONFallback(et, data)
+			return 0
 		}
 		return total
 	case "response.output_item.added":
@@ -2850,22 +2628,23 @@ func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
 			return 0
 		}
 		sub := jsonCursor{b: data, pos: itemPos}
+		var ikBuf, pkBuf [64]byte
 		total := 0
 		if sub.enterObj() {
 			itf := true
-			for ks, ke, ok := sub.nextKey(&itf); ok; ks, ke, ok = sub.nextKey(&itf) {
-				switch string(data[ks:ke]) {
+			for key, ok := sub.nextKey(&itf, &ikBuf); ok; key, ok = sub.nextKey(&itf, &ikBuf) {
+				switch string(key) {
 				case "name", "arguments":
 					total += sub.readText(nil)
 				case "content", "summary":
-					wantRefusal := string(data[ks:ke]) == "content"
+					wantRefusal := string(key) == "content"
 					if sub.peek() == '[' && sub.enterArr() {
 						ef := true
 						for sub.nextElem(&ef) {
 							if sub.peek() == '{' && sub.enterObj() {
 								pf := true
-								for pks, pke, pok := sub.nextKey(&pf); pok; pks, pke, pok = sub.nextKey(&pf) {
-									pk := string(data[pks:pke])
+								for pkey, pok := sub.nextKey(&pf, &pkBuf); pok; pkey, pok = sub.nextKey(&pf, &pkBuf) {
+									pk := string(pkey)
 									if pk == "text" || (wantRefusal && pk == "refusal") {
 										total += sub.readText(nil)
 									} else {
@@ -2885,83 +2664,20 @@ func ResponsesSSEDataOutputBytesFast(eventType string, data []byte) int {
 			}
 		}
 		if sub.err {
-			return responsesSSEDataOutputBytesGJSONFallback(et, data)
+			return 0
 		}
 		return total
 	}
 	if strings.HasPrefix(et, "response.") {
 		return 0
-	}
-	if choicesBytes >= 0 {
-		return choicesBytes
 	}
 	if choicesPos >= 0 {
 		sub := jsonCursor{b: data, pos: choicesPos}
 		total := observeChatChoices(&sub, nil, nil, nil, nil)
 		if sub.err {
-			return responsesSSEDataOutputBytesGJSONFallback(et, data)
+			return 0
 		}
 		return total
-	}
-	return 0
-}
-
-func responsesSSEDataOutputBytesGJSONFallback(eventType string, data []byte) int {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
-		return 0
-	}
-	et := strings.TrimSpace(eventType)
-	if et == "" {
-		et = strings.TrimSpace(gjson.GetBytes(trimmed, "type").String())
-	}
-	switch et {
-	case "response.output_text.delta", "response.refusal.delta",
-		"response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
-		"response.reasoning_summary_text.delta", "response.reasoning_text.delta",
-		"response.code_interpreter_call_code.delta", "response.mcp_call_arguments.delta":
-		return len(gjson.GetBytes(trimmed, "delta").String())
-	case "response.content_part.added":
-		total := 0
-		if v := gjson.GetBytes(trimmed, "part.text"); v.Type == gjson.String {
-			total += len(v.String())
-		}
-		if v := gjson.GetBytes(trimmed, "part.refusal"); v.Type == gjson.String {
-			total += len(v.String())
-		}
-		return total
-	case "response.output_item.added":
-		total := 0
-		item := gjson.GetBytes(trimmed, "item")
-		if v := item.Get("name"); v.Type == gjson.String {
-			total += len(v.String())
-		}
-		if v := item.Get("arguments"); v.Type == gjson.String {
-			total += len(v.String())
-		}
-		item.Get("content").ForEach(func(_, p gjson.Result) bool {
-			if v := p.Get("text"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			if v := p.Get("refusal"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			return true
-		})
-		item.Get("summary").ForEach(func(_, p gjson.Result) bool {
-			if v := p.Get("text"); v.Type == gjson.String {
-				total += len(v.String())
-			}
-			return true
-		})
-		return total
-	}
-	if strings.HasPrefix(et, "response.") {
-		return 0
-	}
-	if bytes.Contains(trimmed, jsonChoicesKeyNeedle) || bytes.Contains(trimmed, jsonDeltaKeyNeedle) || bytes.Contains(trimmed, jsonBackslashUNeedle) {
-		var cc ChatCompletionsOutputMeter
-		return cc.observePayloadGJSONFallback(trimmed)
 	}
 	return 0
 }
@@ -2975,25 +2691,30 @@ func isNonEmptyTrimmedJSONString(b []byte, start, end int) bool {
 		return false
 	}
 	inner := b[start+1 : end-1]
-	if bytes.IndexByte(inner, '\\') < 0 {
-		for i := 0; i < len(inner); {
-			c := inner[i]
-			if c < 0x80 {
-				if !isASCIISpaceByte(c) {
-					return true
-				}
-				i++
-				continue
-			}
-			r, sz := utf8.DecodeRune(inner[i:])
+	for i := 0; i < len(inner); {
+		c := inner[i]
+		if c == '\\' {
+			r, _, next, _ := decodeJSONEscape(inner, i)
 			if !unicode.IsSpace(r) {
 				return true
 			}
-			i += sz
+			i = next
+			continue
 		}
-		return false
+		if c < 0x80 {
+			if !isASCIISpaceByte(c) {
+				return true
+			}
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRune(inner[i:])
+		if !unicode.IsSpace(r) {
+			return true
+		}
+		i += sz
 	}
-	return strings.TrimSpace(gjson.ParseBytes(b[start:end]).String()) != ""
+	return false
 }
 
 func isNonDummyThoughtSignature(raw []byte, dummy string) bool {
@@ -3004,8 +2725,40 @@ func isNonDummyThoughtSignature(raw []byte, dummy string) bool {
 	if bytes.IndexByte(inner, '\\') < 0 {
 		return len(inner) > 0 && string(inner) != dummy
 	}
-	s := gjson.ParseBytes(raw).String()
-	return s != "" && s != dummy
+	// Zero-allocation unescape comparison against dummy signature.
+	var encBuf [4]byte
+	matched := 0
+	mismatch := false
+	total := 0
+	for i := 0; i < len(inner); {
+		c := inner[i]
+		if c == '\\' {
+			r, _, next, _ := decodeJSONEscape(inner, i)
+			k := utf8.EncodeRune(encBuf[:], r)
+			for j := 0; j < k; j++ {
+				if !mismatch {
+					if matched < len(dummy) && dummy[matched] == encBuf[j] {
+						matched++
+					} else {
+						mismatch = true
+					}
+				}
+				total++
+			}
+			i = next
+			continue
+		}
+		if !mismatch {
+			if matched < len(dummy) && dummy[matched] == c {
+				matched++
+			} else {
+				mismatch = true
+			}
+		}
+		total++
+		i++
+	}
+	return total > 0 && (mismatch || matched != len(dummy))
 }
 
 // ObserveGeminiChunk scans one Gemini JSON chunk (optionally unwrapping a Code
@@ -3015,8 +2768,6 @@ func ObserveGeminiChunk(meter *TextTokenMeter, encryptedTokens *int, chunk []byt
 	if meter == nil || len(chunk) == 0 {
 		return 0
 	}
-	// Sound SIMD fast path for 95%+ single-candidate single-text-part chunks:
-	// {"response":{"candidates":[{"content":{"parts":[{"text":"..."}]...}...}]...}}
 	if dec, ok := tryFastGeminiSingleTextPart(chunk, meter, unwrapResponse); ok {
 		return dec
 	}
@@ -3032,7 +2783,7 @@ func ObserveGeminiChunk(meter *TextTokenMeter, encryptedTokens *int, chunk []byt
 		if encryptedTokens != nil {
 			*encryptedTokens = savedEnc
 		}
-		return observeGeminiChunkGJSONFallback(meter, encryptedTokens, chunk, unwrapResponse, dummyThoughtSignature)
+		return 0
 	}
 	return added
 }
@@ -3072,9 +2823,10 @@ func observeGeminiObj(c *jsonCursor, meter *TextTokenMeter, encryptedTokens *int
 	if !c.enterObj() {
 		return 0
 	}
+	var keyBuf, ckeyBuf, ctkeyBuf [64]byte
 	added, first := 0, true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(c.b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "response":
 			if unwrapResponse && c.peek() == '{' {
 				added += observeGeminiObj(c, meter, encryptedTokens, false, dummySig)
@@ -3087,11 +2839,11 @@ func observeGeminiObj(c *jsonCursor, meter *TextTokenMeter, encryptedTokens *int
 				for c.nextElem(&cf) {
 					if c.peek() == '{' && c.enterObj() {
 						kf := true
-						for cks, cke, cok := c.nextKey(&kf); cok; cks, cke, cok = c.nextKey(&kf) {
-							if string(c.b[cks:cke]) == "content" && c.peek() == '{' && c.enterObj() {
+						for ckey, cok := c.nextKey(&kf, &ckeyBuf); cok; ckey, cok = c.nextKey(&kf, &ckeyBuf) {
+							if string(ckey) == "content" && c.peek() == '{' && c.enterObj() {
 								ctf := true
-								for ctks, ctke, ctok := c.nextKey(&ctf); ctok; ctks, ctke, ctok = c.nextKey(&ctf) {
-									if string(c.b[ctks:ctke]) == "parts" && c.peek() == '[' && c.enterArr() {
+								for ctkey, ctok := c.nextKey(&ctf, &ctkeyBuf); ctok; ctkey, ctok = c.nextKey(&ctf, &ctkeyBuf) {
+									if string(ctkey) == "parts" && c.peek() == '[' && c.enterArr() {
 										pf := true
 										for c.nextElem(&pf) {
 											if c.peek() == '{' {
@@ -3126,10 +2878,11 @@ func observeGeminiPart(c *jsonCursor, meter *TextTokenMeter, encryptedTokens *in
 	if !c.enterObj() {
 		return 0
 	}
+	var keyBuf, fkeyBuf [64]byte
 	added, visible, first := 0, false, true
 	sigS, sigE := 0, 0
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(c.b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "text", "thought":
 			if n := c.readText(meter); n > 0 {
 				added += n
@@ -3138,8 +2891,8 @@ func observeGeminiPart(c *jsonCursor, meter *TextTokenMeter, encryptedTokens *in
 		case "functionCall":
 			if c.peek() == '{' && c.enterObj() {
 				ff := true
-				for fks, fke, fok := c.nextKey(&ff); fok; fks, fke, fok = c.nextKey(&ff) {
-					switch string(c.b[fks:fke]) {
+				for fkey, fok := c.nextKey(&ff, &fkeyBuf); fok; fkey, fok = c.nextKey(&ff, &fkeyBuf) {
+					switch string(fkey) {
 					case "name":
 						if n := c.readText(meter); n > 0 {
 							added += n
@@ -3195,79 +2948,15 @@ func readNestedSingleStringField(c *jsonCursor, meter *TextTokenMeter, wantKey s
 	if !c.enterObj() {
 		return 0
 	}
+	var keyBuf [64]byte
 	added, first := 0, true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		if string(c.b[ks:ke]) == wantKey {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		if string(key) == wantKey {
 			added += c.readText(meter)
 		} else {
 			c.skipVal()
 		}
 	}
-	return added
-}
-
-func observeGeminiChunkGJSONFallback(meter *TextTokenMeter, encryptedTokens *int, chunk []byte, unwrapResponse bool, dummySig string) int {
-	root := gjson.ParseBytes(chunk)
-	if unwrapResponse {
-		if inner := root.Get("response"); inner.Type == gjson.JSON {
-			root = inner
-		}
-	}
-	added := 0
-	root.Get("candidates").ForEach(func(_, candidate gjson.Result) bool {
-		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			visible := false
-			if s := part.Get("text").String(); s != "" {
-				meter.AddString(s)
-				added += len(s)
-				visible = true
-			}
-			if thought := part.Get("thought"); thought.Type == gjson.String && thought.String() != "" {
-				s := thought.String()
-				meter.AddString(s)
-				added += len(s)
-				visible = true
-			}
-			if call := part.Get("functionCall"); call.Exists() {
-				if s := call.Get("name").String(); s != "" {
-					meter.AddString(s)
-					added += len(s)
-					visible = true
-				}
-				if args := call.Get("args"); args.Exists() && args.Raw != "" {
-					meter.AddString(args.Raw)
-					added += len(args.Raw)
-					visible = true
-				}
-			}
-			if s := part.Get("executableCode.code").String(); s != "" {
-				meter.AddString(s)
-				added += len(s)
-				visible = true
-			}
-			if s := part.Get("codeExecutionResult.output").String(); s != "" {
-				meter.AddString(s)
-				added += len(s)
-				visible = true
-			}
-			if !visible && encryptedTokens != nil {
-				sig := part.Get("thoughtSignature")
-				if !sig.Exists() {
-					sig = part.Get("thought_signature")
-				}
-				if sig.Type == gjson.String {
-					if s := sig.String(); s != "" && s != dummySig {
-						if toks := EstimateEncryptedBlobTokens(len(s)); toks > 0 {
-							*encryptedTokens += toks
-							added += toks * 4
-						}
-					}
-				}
-			}
-			return true
-		})
-		return true
-	})
 	return added
 }
 
@@ -3283,33 +2972,17 @@ func GeminiChunkHasFinishReason(chunk []byte, unwrapResponse bool) bool {
 	}
 	c := jsonCursor{b: chunk}
 	found := geminiObjHasFinishReason(&c, unwrapResponse)
-	if c.err {
-		root := gjson.ParseBytes(chunk)
-		if unwrapResponse {
-			if inner := root.Get("response"); inner.Type == gjson.JSON {
-				root = inner
-			}
-		}
-		res := false
-		root.Get("candidates").ForEach(func(_, candidate gjson.Result) bool {
-			if strings.TrimSpace(candidate.Get("finishReason").String()) != "" {
-				res = true
-				return false
-			}
-			return true
-		})
-		return res
-	}
-	return found
+	return !c.err && found
 }
 
 func geminiObjHasFinishReason(c *jsonCursor, unwrapResponse bool) bool {
 	if !c.enterObj() {
 		return false
 	}
+	var keyBuf, mkeyBuf [64]byte
 	first := true
-	for ks, ke, ok := c.nextKey(&first); ok; ks, ke, ok = c.nextKey(&first) {
-		switch string(c.b[ks:ke]) {
+	for key, ok := c.nextKey(&first, &keyBuf); ok; key, ok = c.nextKey(&first, &keyBuf) {
+		switch string(key) {
 		case "response":
 			if unwrapResponse && c.peek() == '{' {
 				if geminiObjHasFinishReason(c, false) {
@@ -3324,9 +2997,9 @@ func geminiObjHasFinishReason(c *jsonCursor, unwrapResponse bool) bool {
 				for c.nextElem(&cf) {
 					if c.peek() == '{' && c.enterObj() {
 						mf := true
-						for mks, mke, mok := c.nextKey(&mf); mok; mks, mke, mok = c.nextKey(&mf) {
+						for mkey, mok := c.nextKey(&mf, &mkeyBuf); mok; mkey, mok = c.nextKey(&mf, &mkeyBuf) {
 							vs, ve := c.readSpan()
-							if string(c.b[mks:mke]) == "finishReason" && isNonEmptyTrimmedJSONString(c.b, vs, ve) {
+							if !c.err && string(mkey) == "finishReason" && isNonEmptyTrimmedJSONString(c.b, vs, ve) {
 								return true
 							}
 						}

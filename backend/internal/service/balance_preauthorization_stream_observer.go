@@ -168,7 +168,10 @@ func responsesSSEDataOutputBytes(eventType string, data []byte) int {
 	return apicompat.ResponsesSSEDataOutputBytesFast(eventType, data)
 }
 
-var openAISSEUsageNeedle = []byte("usage")
+var (
+	openAISSEUsageNeedle      = []byte("usage")
+	openAISSEBackslashUNeedle = []byte(`\u`)
+)
 
 // scanPartialOpenAISSEBytes scans partially buffered SSE bytes (for example
 // from a non-streaming OAuth/Codex Responses turn canceled mid-flight by a 499
@@ -206,7 +209,7 @@ func scanPartialOpenAISSEBytes(body []byte) (*OpenAIUsage, int) {
 			}
 			dataBytes := unsafe.Slice(unsafe.StringData(trimmedPayload), len(trimmedPayload))
 			meter.ObserveEvent(pendingEventType, dataBytes)
-			if bytes.Contains(dataBytes, openAISSEUsageNeedle) {
+			if bytes.Contains(dataBytes, openAISSEUsageNeedle) || bytes.Contains(dataBytes, openAISSEBackslashUNeedle) {
 				if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(dataBytes); parsed {
 					mergeOpenAIUsageNonZero(&usage, parsedUsage)
 				}
@@ -303,7 +306,7 @@ func readUpstreamResponseBodyWithBalanceGuard(
 				if trimmedPayload != "" && trimmedPayload != "[DONE]" {
 					dataBytes := unsafe.Slice(unsafe.StringData(trimmedPayload), len(trimmedPayload))
 					meter.ObserveEvent(pendingEventType, dataBytes)
-					if bytes.Contains(dataBytes, openAISSEUsageNeedle) {
+					if bytes.Contains(dataBytes, openAISSEUsageNeedle) || bytes.Contains(dataBytes, openAISSEBackslashUNeedle) {
 						if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(dataBytes); parsed {
 							mergeOpenAIUsageNonZero(&usage, parsedUsage)
 						}

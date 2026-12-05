@@ -23,6 +23,10 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func init() {
+	gin.SetMode(gin.TestMode)
+}
+
 // ---------------------------------------------------------------------------
 // Category A regression tests (499 / client-disconnect output_tokens=0 fixes)
 // ---------------------------------------------------------------------------
@@ -87,7 +91,6 @@ func (r *partialDisconnectReader) Close() error { return nil }
 
 func TestDisconnectBilling_NonStreamingOAuthSSEDisconnectMetersPartialOutput(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	enc := strings.Repeat("R", 1600) // 100 tokens
 	ssePayload := strings.Join([]string{
@@ -154,6 +157,25 @@ func TestDisconnectBilling_AnthropicZeroMessageDeltaAndNewBlocks(t *testing.T) {
 
 		require.False(t, anthropicSSELineHasFinalOutput(`data: {"type":"message_delta","usage":{"output_tokens":0}}`))
 		require.True(t, anthropicSSELineHasFinalOutput(`data: {"type":"message_delta","usage":{"output_tokens":15}}`))
+
+		// Quoted positive integer output_tokens must preserve sawFinalOutput on incomplete streams.
+		var quotedTally compatAnthropicTally
+		quotedTally.AddData(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"` + strings.Repeat("word ", 60) + `"}}`)
+		quotedTally.AddData(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":"10"}}`)
+		require.True(t, quotedTally.sawFinalOutput)
+		recQ := httptest.NewRecorder()
+		cQ, _ := gin.CreateTestContext(recQ)
+		cQ.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		qUsage := OpenAIUsage{InputTokens: 100, OutputTokens: 10}
+		replaceUpTo := 0
+		if !quotedTally.sawFinalOutput {
+			replaceUpTo = qUsage.OutputTokens
+		}
+		applyCompatIncompleteUsage(cQ, &qUsage, compatIncompleteUsage{
+			Path: "anthropic_native_stream", Model: "claude-opus-5-5", ClientGone: true,
+			OutputEstimate: quotedTally.EstimateTokens(), ReplaceOutputUpTo: replaceUpTo,
+		})
+		require.Equal(t, 10, qUsage.OutputTokens)
 	})
 
 	t.Run("redacted_thinking, compaction, compaction_delta, mcp_tool_use metered while signature_delta stays 0", func(t *testing.T) {
@@ -201,6 +223,17 @@ func TestDisconnectBilling_AnthropicZeroMessageDeltaAndNewBlocks(t *testing.T) {
 		require.Greater(t, rawProgress.producedTokens(), 55)
 		require.Greater(t, tally.EstimateTokens(), 55)
 		require.Greater(t, gMeter.tokens(), 55)
+
+		// Whitespace-padded compaction content json.RawMessage must also be metered in observeEvent.
+		var paddedProgress anthropicStreamProgress
+		paddedProgress.observeEvent(&apicompat.AnthropicStreamEvent{
+			Type: "content_block_start",
+			ContentBlock: &apicompat.AnthropicContentBlock{
+				Type:    "compaction",
+				Content: json.RawMessage(`  "Compacted padded summary."  `),
+			},
+		})
+		require.Equal(t, apicompat.EstimateTokensForTextFast("Compacted padded summary."), paddedProgress.producedTokens())
 	})
 }
 
@@ -300,7 +333,6 @@ func (w *notifySubstringWriter) Write(p []byte) (int, error) {
 
 func TestDisconnectBilling_AntigravityUpstreamEOFAndExtractSSEUsage(t *testing.T) {
 	t.Parallel()
-	gin.SetMode(gin.TestMode)
 
 	svc := &AntigravityGatewayService{settingService: &SettingService{}}
 
@@ -332,12 +364,15 @@ func TestDisconnectBilling_AntigravityUpstreamEOFAndExtractSSEUsage(t *testing.T
 
 		pr, pw := io.Pipe()
 		go func() {
+			defer func() { _ = pw.Close() }()
 			_, _ = pw.Write([]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":80,\"output_tokens\":1}}}\n\n"))
 			_, _ = pw.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Delivered output text before 499 disconnect.\"}}\n\n"))
 			// Wait until streamUpstreamResponse has metered and relayed the delta before simulating 499 cancel.
-			<-deltaSeen
+			select {
+			case <-deltaSeen:
+			case <-time.After(2 * time.Second):
+			}
 			cancel()
-			_ = pw.Close()
 		}()
 
 		resp := &http.Response{StatusCode: http.StatusOK, Body: pr}
@@ -749,6 +784,25 @@ func BenchmarkCompatChatTally_100ChunkTurn(b *testing.B) {
 	})
 }
 
+func legacyEstimateIncompleteStreamOutputTokens(acc *apicompat.BufferedResponseAccumulator) int {
+	if acc == nil || !acc.HasContent() {
+		return 0
+	}
+	total := 0
+	for _, item := range acc.BuildOutput() {
+		for _, summary := range item.Summary {
+			total += estimateTokensForText(summary.Text)
+		}
+		for _, part := range item.Content {
+			total += estimateTokensForText(part.Text)
+			total += estimateTokensForText(part.Refusal)
+		}
+		total += estimateTokensForText(item.Name)
+		total += estimateTokensForText(item.Arguments)
+	}
+	return total
+}
+
 func BenchmarkWSAndResponsesMeter_100ChunkTurn(b *testing.B) {
 	b.Run("Legacy_ObserveOutputEvent_Accumulator", func(b *testing.B) {
 		b.ReportAllocs()
@@ -757,7 +811,7 @@ func BenchmarkWSAndResponsesMeter_100ChunkTurn(b *testing.B) {
 			for j := 0; j < 100; j++ {
 				openaiwsv2.ObserveOutputEvent(acc, "response.output_text.delta", benchResponsesDelta)
 			}
-			benchSinkInt = estimateIncompleteStreamOutputTokens(acc)
+			benchSinkInt = legacyEstimateIncompleteStreamOutputTokens(acc)
 		}
 	})
 	b.Run("New_ResponsesOutputMeter_ZeroAlloc", func(b *testing.B) {

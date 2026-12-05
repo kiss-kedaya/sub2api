@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -137,8 +138,8 @@ func (p *anthropicStreamProgress) observeEvent(event *apicompat.AnthropicStreamE
 			case "tool_use", "server_tool_use", "mcp_tool_use":
 				p.tool.add(block.Name)
 			case "compaction":
-				if len(block.Content) >= 2 && block.Content[0] == '"' {
-					p.text.addJSONRaw(block.Content)
+				if trimmed := bytes.TrimSpace(block.Content); len(trimmed) >= 2 && trimmed[0] == '"' {
+					p.text.addJSONRaw(trimmed)
 				}
 			case "redacted_thinking":
 				if block.Data != "" {
