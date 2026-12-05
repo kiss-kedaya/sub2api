@@ -870,6 +870,7 @@ export const settings: PublicSettings = {
   available_channels_enabled: true,
   model_plaza_enabled: true, model_plaza_require_auth: false, plugin_management_enabled: false,
   service_quota_enabled: false, affiliate_enabled: true, allow_user_view_error_requests: true,
+  subsite_enabled: true,
   subsite_self_apply_enabled: true,
   teams_enabled: true,
 }

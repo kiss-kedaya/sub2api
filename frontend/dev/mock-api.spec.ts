@@ -818,7 +818,18 @@ describe('local custom usage fixtures', () => {
 
     // Self-service subsite applications & config
     expect(api.handle('GET', '/api/v1/auth/me', query())).toMatchObject({ is_subsite_user: false })
-    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({
+      subsite_enabled: true,
+      subsite_self_apply_enabled: true,
+    })
+    expect(api.handle('PUT', '/api/v1/admin/settings', query(), { subsite_enabled: false })).toMatchObject({
+      subsite_enabled: false,
+    })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_enabled: false })
+    expect(api.handle('PUT', '/api/v1/admin/settings', query(), { subsite_enabled: true })).toMatchObject({
+      subsite_enabled: true,
+    })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_enabled: true })
     expect(
       api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
         self_apply_enabled: false,

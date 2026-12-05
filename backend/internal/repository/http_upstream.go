@@ -525,16 +525,24 @@ func isGrokCLIProxyRequest(req *http.Request) bool {
 }
 
 func isGrokCLIAccessDeniedFallbackCandidate(req *http.Request, resp *http.Response) bool {
-	return isGrokCLIProxyRequest(req) && req.GetBody != nil && resp != nil &&
+	replayable := req != nil && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
+	return isGrokCLIProxyRequest(req) && replayable && resp != nil &&
 		resp.StatusCode == http.StatusForbidden &&
 		strings.EqualFold(strings.TrimSpace(req.Header.Get("X-XAI-Token-Auth")), "xai-grok-cli") &&
 		strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Header.Get("Authorization"))), "bearer ")
 }
 
 func newGrokOfficialAPIFallbackRequest(req *http.Request) (*http.Request, error) {
-	body, err := req.GetBody()
-	if err != nil {
-		return nil, err
+	var body io.ReadCloser
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.GetBody == nil {
+			return nil, errors.New("request body is not replayable")
+		}
+		var err error
+		body, err = req.GetBody()
+		if err != nil {
+			return nil, err
+		}
 	}
 	fallbackReq := req.Clone(req.Context())
 	fallbackReq.Body = body

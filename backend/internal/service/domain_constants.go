@@ -818,3 +818,9 @@ const (
 	SettingKeyTeamsEnabled = "teams_enabled"
 	TeamsEnabledDefault    = true
 )
+
+// Subsite feature flag key and default (defaults to true for backwards compatibility).
+const (
+	SettingKeySubsiteEnabled = "subsite_enabled"
+	SubsiteEnabledDefault    = true
+)

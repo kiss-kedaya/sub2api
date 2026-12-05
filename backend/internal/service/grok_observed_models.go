@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
-	"github.com/tidwall/gjson"
 )
 
 const (
@@ -151,29 +150,11 @@ func (s *GrokQuotaService) syncGrokObservedModels(ctx context.Context, account *
 }
 
 func extractGrokModelIDsFromModelsBody(body []byte) []string {
-	data := gjson.GetBytes(body, "data")
-	if !data.IsArray() {
-		// Some gateways return a bare array.
-		data = gjson.ParseBytes(body)
+	ids, err := parseGrokUpstreamModelIDsOrdered(body)
+	if err != nil {
+		return nil
 	}
-	seen := make(map[string]struct{})
-	var out []string
-	data.ForEach(func(_, v gjson.Result) bool {
-		id := strings.TrimSpace(v.Get("id").String())
-		if id == "" {
-			id = strings.TrimSpace(v.String())
-		}
-		if id == "" {
-			return true
-		}
-		if _, ok := seen[id]; ok {
-			return true
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-		return true
-	})
-	return out
+	return ids
 }
 
 func parseGrokObservedModels(extra map[string]any) *grokObservedModelsSnapshot {

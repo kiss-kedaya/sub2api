@@ -869,6 +869,15 @@ func (s *SubsiteService) SetSettingService(settingService *SettingService) {
 	s.settingService = settingService
 }
 
+// IsSubsiteEnabled reports whether the global subsite feature toggle is enabled
+// (defaults to true for backwards compatibility when unset or unconfigured).
+func (s *SubsiteService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
+	if s == nil || s.settingService == nil {
+		return SubsiteEnabledDefault, nil
+	}
+	return s.settingService.IsSubsiteEnabled(ctx)
+}
+
 func (s *SubsiteService) SetAffiliateBinder(binder SubsiteAffiliateBinder) {
 	if s == nil {
 		return

@@ -53,6 +53,9 @@ async function loadSubsiteApplicationAccess(
     statusView.value = null
     return null
   }
+  if (appStore.cachedPublicSettings?.subsite_enabled === false) {
+    return null
+  }
 
   if (loaded.value && !force) {
     return statusView.value
@@ -91,7 +94,12 @@ async function loadSubsiteApplicationAccess(
 export function useSubsiteApplicationAccess() {
   const authStore = useAuthStore()
   const appStore = useAppStore()
-  const isSubsiteContext = computed(() => appStore.isSubsite || authStore.isSubsiteUser)
+  const isSubsiteContext = computed(
+    () =>
+      appStore.isSubsite ||
+      authStore.isSubsiteUser ||
+      appStore.cachedPublicSettings?.subsite_enabled === false,
+  )
   const isCurrentUser = computed(
     () => (authStore.isAuthenticated ? (authStore.user?.id ?? null) : null) === cacheUserId.value,
   )

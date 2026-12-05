@@ -407,6 +407,7 @@ type UpdateSettingsRequest struct {
 
 	AllowUserViewErrorRequests *bool `json:"allow_user_view_error_requests"`
 	TeamsEnabled               *bool `json:"teams_enabled"`
+	SubsiteEnabled             *bool `json:"subsite_enabled"`
 }
 
 // UpdateSettings 更新系统设置
@@ -703,6 +704,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if req.TeamsEnabled == nil {
 		omitted[service.SettingKeyTeamsEnabled] = struct{}{}
+	}
+	if req.SubsiteEnabled == nil {
+		omitted[service.SettingKeySubsiteEnabled] = struct{}{}
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
@@ -1983,6 +1987,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.TeamsEnabled
 		}(),
+		SubsiteEnabled: func() bool {
+			if req.SubsiteEnabled != nil {
+				return *req.SubsiteEnabled
+			}
+			return previousSettings.SubsiteEnabled
+		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
 				return *req.OpsMonitoringEnabled
@@ -2844,6 +2854,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AccountSchedulingThresholds: updatedSettings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  updatedSettings.AllowUserViewErrorRequests,
 		TeamsEnabled:                updatedSettings.TeamsEnabled,
+		SubsiteEnabled:              updatedSettings.SubsiteEnabled,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)

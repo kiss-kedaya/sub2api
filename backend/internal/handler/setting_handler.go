@@ -57,10 +57,13 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 	}
 
 	version := h.version
+	var subsiteEnabled *bool
 	var subsiteSelfApply *bool
 	if settings.TenantIsolated {
 		version = ""
 	} else {
+		e := settings.SubsiteEnabled
+		subsiteEnabled = &e
 		v := settings.SubsiteSelfApplyEnabled
 		subsiteSelfApply = &v
 	}
@@ -160,6 +163,7 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		SiteContactURL:          settings.SiteContactURL,
 		OAuthProviders:          append([]string(nil), settings.OAuthProviders...),
 		OAuthBrokerOrigin:       settings.OAuthBrokerOrigin,
+		SubsiteEnabled:          subsiteEnabled,
 		SubsiteSelfApplyEnabled: subsiteSelfApply,
 	}
 	if !settings.TenantIsolated {

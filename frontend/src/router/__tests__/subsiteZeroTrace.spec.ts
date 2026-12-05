@@ -77,6 +77,7 @@ describe('subsite zero-trace white-label frontend contract', () => {
     expect(appStore.subsiteFooterText).toBe('Alpha Legal Footer')
     expect(appStore.subsiteContactUrl).toBe('https://support.alpha-ai.test')
     expect(appStore.oauthCustomProviders).toEqual(['github', 'oidc'])
+    expect(appStore.cachedPublicSettings?.subsite_enabled).toBeUndefined()
     expect(appStore.cachedPublicSettings?.subsite_self_apply_enabled).toBeUndefined()
     expect(appStore.siteVersion).toBe('')
   })

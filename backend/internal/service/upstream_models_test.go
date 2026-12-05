@@ -1467,3 +1467,166 @@ func TestFilterUpstreamModelsByAccountPlatformKeepsAggregatorModels(t *testing.T
 	official := &Account{Platform: PlatformKimi, Credentials: map[string]any{"base_url": "https://api.moonshot.cn/v1"}}
 	require.Equal(t, []string{"kimi-k3"}, filterUpstreamModelsByAccountPlatform(official, models))
 }
+
+func TestFilterUpstreamModelsByAccountPlatformGrokOfficialVsCustomRelay(t *testing.T) {
+	models := []string{
+		"grok-4.6",
+		"xai/grok-4.7-build-fast",
+		"grok-imagine-image-pro",
+		"imagine-v2",
+		"composer-1",
+		"gpt-5.4",
+		"claude-sonnet-4-5",
+	}
+	wantOfficial := []string{
+		"grok-4.6",
+		"xai/grok-4.7-build-fast",
+		"grok-imagine-image-pro",
+		"imagine-v2",
+		"composer-1",
+	}
+	for _, tc := range []struct {
+		name    string
+		account *Account
+	}{
+		{
+			name:    "grok oauth empty base_url uses official cli proxy",
+			account: grokOAuthModelSyncTestAccount(""),
+		},
+		{
+			name:    "grok oauth explicit cli proxy host",
+			account: grokOAuthModelSyncTestAccount("https://cli-chat-proxy.grok.com/v1"),
+		},
+		{
+			name: "grok apikey official x.ai host",
+			account: &Account{
+				ID:          11,
+				Platform:    PlatformGrok,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-xai-key-value", "base_url": "https://api.x.ai/v1"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, wantOfficial, filterUpstreamModelsByAccountPlatform(tc.account, models))
+		})
+	}
+
+	relay := &Account{
+		ID:          12,
+		Platform:    PlatformGrok,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-relay-key-value", "base_url": "https://relay.example.com/v1"},
+	}
+	require.Equal(t, models, filterUpstreamModelsByAccountPlatform(relay, models))
+}
+
+func TestSyncUpstreamModelCatalogGrokDoesNotLeakDefaultMappingOn404(t *testing.T) {
+	t.Run("no explicit model_mapping returns upstream 404 error instead of default mapping", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{"error":"not found"}`))},
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))},
+		}}
+		repo := &upstreamModelMetadataRepoStub{}
+		svc := &AccountTestService{
+			accountRepo:       repo,
+			httpUpstream:      upstream,
+			cfg:               upstreamModelSyncTestConfig(),
+			grokTokenProvider: NewGrokTokenProvider(nil, nil),
+		}
+
+		catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), grokOAuthModelSyncTestAccount(""))
+		require.Error(t, err)
+		require.Nil(t, catalog)
+		require.Contains(t, err.Error(), "HTTP 404")
+	})
+
+	t.Run("explicit model_mapping still falls back on 404", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{"error":"not found"}`))},
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"xai":{"id":"xai","api":"https://api.x.ai/v1","models":{"grok-4.6":{"id":"grok-4.6","name":"Grok 4.6","reasoning":true,"modalities":{"input":["text","image"]},"limit":{"context":256000,"output":32768}}}}}`))},
+		}}
+		repo := &upstreamModelMetadataRepoStub{}
+		svc := &AccountTestService{
+			accountRepo:       repo,
+			httpUpstream:      upstream,
+			cfg:               upstreamModelSyncTestConfig(),
+			grokTokenProvider: NewGrokTokenProvider(nil, nil),
+		}
+		account := grokOAuthModelSyncTestAccount("")
+		account.Credentials["model_mapping"] = map[string]any{"grok-4.6": "grok-4.6"}
+
+		catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+		require.NoError(t, err)
+		require.Equal(t, []string{"grok-4.6"}, catalog.Models)
+		require.Equal(t, int64(256000), catalog.Metadata["grok-4.6"].ContextWindow)
+	})
+}
+
+func TestSyncUpstreamModelCatalogGrokFlexiblePayloadsAndModelsDevMatching(t *testing.T) {
+	t.Run("parses mixed data objects, non-string model field, xAI capabilities, and avoids default-mapping warnings", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"grok-4.7","model":{"kind":"chat"},"context_length":262144,"capabilities":{"reasoning_effort":["low","high"],"default_reasoning_effort":"high"},"input_modalities":["text","image"]},
+				{"id":"grok-4.6","model":"model","name":"Grok 4.6"},
+				"grok-imagine-image-pro",
+				{"modelId":"composer-1"}
+			]}`))},
+			{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"xai":{"id":"xai","api":"https://api.x.ai/v1","models":{
+				"grok-4.7":{"id":"grok-4.7","name":"Grok 4.7","description":"Flagship xAI Grok 4.7 model","reasoning":true,"modalities":{"input":["text","image"]},"limit":{"context":262144,"output":32768}},
+				"grok-4.6":{"id":"grok-4.6","name":"Grok 4.6","description":"xAI Grok 4.6 model","reasoning":true,"modalities":{"input":["text","image"]},"limit":{"context":256000,"output":32768}}
+			}}}`))},
+		}}
+		repo := &upstreamModelMetadataRepoStub{}
+		svc := &AccountTestService{
+			accountRepo:       repo,
+			httpUpstream:      upstream,
+			cfg:               upstreamModelSyncTestConfig(),
+			grokTokenProvider: NewGrokTokenProvider(nil, nil),
+		}
+
+		catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), grokOAuthModelSyncTestAccount("https://cli-chat-proxy.grok.com/v1"))
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			"composer-1",
+			"grok-4.6",
+			"grok-4.7",
+			"grok-imagine-image-pro",
+		}, catalog.Models)
+		require.Equal(t, int64(262144), catalog.Metadata["grok-4.7"].ContextWindow)
+		require.Equal(t, []string{"low", "high"}, catalog.Metadata["grok-4.7"].SupportedReasoningLevels)
+		require.Equal(t, "high", catalog.Metadata["grok-4.7"].DefaultReasoningLevel)
+		require.Equal(t, int64(256000), catalog.Metadata["grok-4.6"].ContextWindow)
+		// Default model_mapping models not returned by upstream must not be injected into metadata.
+		_, hasLegacy := catalog.Metadata["grok-3-mini"]
+		require.False(t, hasLegacy)
+	})
+
+	t.Run("parses models envelope and rejects error envelope", func(t *testing.T) {
+		ids, err := extractGrokUpstreamModelIDs([]byte(`{"models":[{"model":"grok-4.6"},{"id":"grok-4.7-build-fast"},"grok-code-fast-1"]}`))
+		require.NoError(t, err)
+		require.Equal(t, []string{"grok-4.6", "grok-4.7-build-fast", "grok-code-fast-1"}, ids)
+
+		_, err = extractGrokUpstreamModelIDs([]byte(`{"error":{"message":"invalid api key"}}`))
+		require.Error(t, err)
+	})
+
+	t.Run("matches xai models.dev provider for regional and cli-proxy hosts", func(t *testing.T) {
+		catalog := map[string]modelsDevProvider{
+			"xai": {
+				ID:     "xai",
+				API:    "https://api.x.ai/v1",
+				Models: map[string]modelsDevModel{"grok-4.6": {ID: "grok-4.6"}},
+			},
+		}
+		for _, rawURL := range []string{
+			"https://api.x.ai/v1",
+			"https://us-east-1.api.x.ai/v1",
+			"https://cli-chat-proxy.grok.com/v1",
+		} {
+			provider, ok := matchModelsDevProviderByKnownHost(catalog, rawURL)
+			require.True(t, ok, rawURL)
+			require.Equal(t, "xai", provider.ID, rawURL)
+		}
+	})
+}
