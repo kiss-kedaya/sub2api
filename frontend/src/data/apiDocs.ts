@@ -761,7 +761,7 @@ print(response.json())`,
           id: 'gemini-cached-contents',
           title: l('显式上下文缓存（Cached Contents）', 'Explicit context caching (Cached Contents)'),
           paragraphs: [
-            l('支持官方显式缓存接口：POST /v1beta/cachedContents 创建缓存，GET /v1beta/cachedContents 与 GET/PATCH/DELETE /v1beta/cachedContents/{cacheID} 查询、续期或删除；生成请求中传入 cachedContent 即可复用前缀上下文。是否可用取决于所选分组的上游账号类型。', 'Supports explicit context caching endpoints: POST /v1beta/cachedContents to create, and GET/PATCH/DELETE /v1beta/cachedContents/{cacheID} to inspect, renew, or delete. Pass cachedContent in generateContent requests to reuse cached prefixes where the upstream account supports it.'),
+            l('支持官方显式缓存接口：POST /v1beta/cachedContents 创建缓存，GET /v1beta/cachedContents 与 GET/PATCH/DELETE /v1beta/cachedContents/{cacheID} 查询、续期或删除；生成请求中传入 cachedContent 即可复用前缀上下文。注意：显式缓存接口及带 cachedContent 的生成请求必须使用单一非复合（non-composite）Gemini 分组密钥（多分组智能路由或 composite 密钥会返回 HTTP 400），且实际可用性同时取决于该分组上游账号类型是否支持缓存。', 'Supports explicit context caching endpoints: POST /v1beta/cachedContents to create, and GET/PATCH/DELETE /v1beta/cachedContents/{cacheID} to inspect, renew, or delete. Pass cachedContent in generateContent requests to reuse cached prefixes. Note: explicit caching and cachedContent generation require a single-group, non-composite Gemini API key (multi-group Smart Routing and composite keys return HTTP 400), and availability also depends on the upstream account supporting caching.'),
           ],
           links: [
             { label: l('配置 Gemini CLI 终端工具', 'Set up Gemini CLI'), page: 'agent-setup', agent: 'gemini-cli' },

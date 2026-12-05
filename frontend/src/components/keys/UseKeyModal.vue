@@ -206,8 +206,9 @@
                 <span class="min-w-0 truncate font-mono text-xs text-muted">{{ file.path }}</span>
                 <button
                   type="button"
+                  :disabled="isCopyDisabled"
                   @click="copyContent(file.content, index)"
-                  class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
                   :class="copiedIndex === index
                     ? 'bg-success/15 text-success'
                     : 'bg-default text-toned ring-1 ring-inset ring-default [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
@@ -550,8 +551,12 @@ const codexModelCatalogPath = computed(() => {
 const CODEX_MODEL_CATALOG_CONFIG_PATH = '~/.codex/codex-models.json'
 
 const DEFAULT_GEMINI_CLI_MODEL = 'gemini-4-neon'
-const NON_CHAT_GEMINI_MODEL_RE = /(?:^imagen|^veo|-image(?:-preview)?|-embedding|embedding-)/i
+/** Strict allowlist for model IDs written into copyable shell / PowerShell / CMD commands alongside the API key. */
+const SAFE_GEMINI_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
+const NON_CHAT_GEMINI_MODEL_RE = /(?:^imagen|^veo|(?:^|-)embedding(?:-|$)|-image(?:-|$))/i
+const GEMINI_DISCOVERY_TIMEOUT_MS = 5000
 const fetchedGeminiModels = ref<string[]>([])
+const geminiModelsLoading = ref(false)
 const selectedGeminiModel = ref('')
 let geminiModelsController: AbortController | null = null
 let geminiModelsRequestID = 0
@@ -561,6 +566,8 @@ const showGeminiCliModelPicker = computed(() =>
   activeClientTab.value === 'gemini' &&
   (props.platform === 'gemini' || props.platform === 'antigravity')
 )
+
+const isCopyDisabled = computed(() => showGeminiCliModelPicker.value && geminiModelsLoading.value)
 
 const geminiModelsContext = computed(() => {
   if (!showGeminiCliModelPicker.value || !props.apiKey) return ''
@@ -573,7 +580,8 @@ function normalizeGeminiModelIds(models: readonly string[]): string[] {
   for (const raw of models) {
     if (typeof raw !== 'string') continue
     const cleaned = raw.trim().replace(/^models\//, '')
-    if (!cleaned || seen.has(cleaned)) continue
+    if (!cleaned || !SAFE_GEMINI_MODEL_ID_RE.test(cleaned) || seen.has(cleaned)) continue
+    if (NON_CHAT_GEMINI_MODEL_RE.test(cleaned)) continue
     seen.add(cleaned)
     result.push(cleaned)
   }
@@ -626,13 +634,12 @@ const geminiModelOptions = computed(() =>
 const effectiveGeminiModel = computed(() => {
   const available = geminiAvailableModels.value
   const picked = selectedGeminiModel.value.trim()
-  if (picked && (!available.length || available.includes(picked))) {
+  if (picked && SAFE_GEMINI_MODEL_ID_RE.test(picked) && (!available.length || available.includes(picked))) {
     return picked
   }
   if (available.length > 0) {
-    const chatModels = available.filter((id) => !NON_CHAT_GEMINI_MODEL_RE.test(id))
-    const geminiChat = chatModels.filter((id) => /^gemini-/i.test(id))
-    const pool = geminiChat.length > 0 ? geminiChat : chatModels.length > 0 ? chatModels : available
+    const geminiChat = available.filter((id) => /^gemini-/i.test(id))
+    const pool = geminiChat.length > 0 ? geminiChat : available
     if (pool.includes(DEFAULT_GEMINI_CLI_MODEL)) return DEFAULT_GEMINI_CLI_MODEL
     return pool[0]
   }
@@ -640,8 +647,11 @@ const effectiveGeminiModel = computed(() => {
 })
 
 function onGeminiModelSelect(value: string | number | boolean | null) {
-  if (typeof value === 'string' && value.trim()) {
-    selectedGeminiModel.value = value.trim()
+  if (typeof value === 'string') {
+    const cleaned = value.trim()
+    if (cleaned && SAFE_GEMINI_MODEL_ID_RE.test(cleaned)) {
+      selectedGeminiModel.value = cleaned
+    }
   }
 }
 
@@ -649,6 +659,7 @@ function resetGeminiCliModels() {
   geminiModelsController?.abort()
   geminiModelsController = null
   geminiModelsRequestID += 1
+  geminiModelsLoading.value = false
   fetchedGeminiModels.value = []
   selectedGeminiModel.value = ''
 }
@@ -661,11 +672,20 @@ async function loadGeminiCliModels() {
   const controller = new AbortController()
   const requestID = ++geminiModelsRequestID
   geminiModelsController = controller
+  geminiModelsLoading.value = true
 
   const baseRoot = effectiveBaseUrl.value.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
-  if (!baseRoot) return
+  if (!baseRoot) {
+    geminiModelsLoading.value = false
+    geminiModelsController = null
+    return
+  }
   const prefix = props.platform === 'antigravity' ? `${baseRoot}/antigravity` : baseRoot
   const url = prefix.endsWith('/v1beta') ? `${prefix}/models` : `${prefix}/v1beta/models`
+
+  const timeoutId = setTimeout(() => {
+    controller.abort()
+  }, GEMINI_DISCOVERY_TIMEOUT_MS)
 
   try {
     const response = await fetch(url, {
@@ -684,7 +704,9 @@ async function loadGeminiCliModels() {
   } catch {
     // Degrade silently to DEFAULT_GEMINI_CLI_MODEL when live discovery is unavailable.
   } finally {
+    clearTimeout(timeoutId)
     if (requestID === geminiModelsRequestID) {
+      geminiModelsLoading.value = false
       geminiModelsController = null
     }
   }

@@ -457,6 +457,7 @@ describe('public API documentation', () => {
     expect(geminiText).toContain(':streamGenerateContent?alt=sse')
     expect(geminiText).toContain('/v1beta/cachedContents')
     expect(geminiText).toContain('x-goog-api-key')
+    expect(geminiText).toContain('non-composite')
 
     const geminiCli = resolveDocsPage(pages, 'gemini-cli')
     expect(geminiCli.id).toBe('gemini-cli')

@@ -236,20 +236,40 @@ export function resolveAgentGatewayOrigin(configuredBaseUrl: string | null | und
   return resolveDocsOrigin(browserOrigin)
 }
 
+export interface SiteDefaultModels {
+  claude?: string
+  codex?: string
+  gemini?: string
+  geminiUsesAntigravity?: boolean
+  grok?: string
+  opencode?: string
+}
+
 export interface AgentSetupCatalogOptions {
   siteName?: string
   isSubsite?: boolean
   /** Live default model IDs derived from the site's Model Plaza when available. */
-  siteDefaultModels?: Partial<Record<'claude' | 'codex' | 'gemini' | 'grok' | 'opencode', string>>
+  siteDefaultModels?: SiteDefaultModels
 }
 
 export interface PlazaModelGroupLike {
   platform?: string
-  models?: Array<{ name?: string; platform?: string }>
+  models?: Array<{ name?: string; platform?: string; output_modalities?: string[] }>
+}
+
+/**
+ * Strict allowlist for model IDs interpolated into copyable shell / PowerShell / CMD / TOML / .env snippets.
+ * Forbids whitespace, newlines, quotes, shell metacharacters, and leading hyphens (CLI flag injection).
+ */
+export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
+
+function sanitizeModelId(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw ?? '').trim()
+  return cleaned && SAFE_MODEL_ID_RE.test(cleaned) ? cleaned : fallback
 }
 
 const NON_CHAT_PLAZA_MODEL_RE =
-  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review)|-image(-preview)?$/i
+  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review|imagen|veo)|(?:^|-)embedding(?:-|$)|-image(?:-|$)/i
 
 const EFFORT_OR_VARIANT_SUFFIX_RE =
   /-(low|medium|high|xhigh|tiered|sonar|fast|preview|highspeed|legal|exp|20\d{6}|\d{4})$/i
@@ -311,11 +331,20 @@ function collectPlazaModelsByPlatform(groups: readonly PlazaModelGroupLike[]): M
   for (const group of groups) {
     const groupPlat = (group.platform || '').trim().toLowerCase()
     for (const model of group.models ?? []) {
-      if (typeof model?.name !== 'string' || !model.name.trim()) continue
+      if (typeof model?.name !== 'string') continue
+      const name = model.name.trim()
+      if (!name || !SAFE_MODEL_ID_RE.test(name)) continue
+      if (
+        Array.isArray(model.output_modalities) &&
+        model.output_modalities.length > 0 &&
+        !model.output_modalities.includes('text')
+      ) {
+        continue
+      }
       const plat = (model.platform || groupPlat).trim().toLowerCase()
       if (!plat) continue
       const list = raw.get(plat) ?? []
-      list.push(model.name.trim())
+      list.push(name)
       raw.set(plat, list)
     }
   }
@@ -390,18 +419,22 @@ export function extractPlazaModelsForMobileProtocol(
 /** Derives per-platform default models from Model Plaza groups for getAgentSetupCatalog. */
 export function resolveSiteDefaultModelsFromPlaza(
   groups: readonly PlazaModelGroupLike[],
-): NonNullable<AgentSetupCatalogOptions['siteDefaultModels']> {
+): SiteDefaultModels {
   if (!groups.length) return {}
   const byPlatform = collectPlazaModelsByPlatform(groups)
   const claude = byPlatform.get('anthropic')?.[0]
   const codex = byPlatform.get('openai')?.[0]
-  const gemini = byPlatform.get('gemini')?.[0] ?? byPlatform.get('antigravity')?.[0]
+  const nativeGemini = byPlatform.get('gemini')?.[0]
+  const antigravityGemini = byPlatform.get('antigravity')?.[0]
+  const gemini = nativeGemini ?? antigravityGemini
+  const geminiUsesAntigravity = Boolean(!nativeGemini && antigravityGemini)
   const grok = byPlatform.get('grok')?.[0]
   const opencode = claude || codex || gemini || grok
   return {
     ...(claude ? { claude } : {}),
     ...(codex ? { codex } : {}),
     ...(gemini ? { gemini } : {}),
+    ...(geminiUsesAntigravity ? { geminiUsesAntigravity: true } : {}),
     ...(grok ? { grok } : {}),
     ...(opencode ? { opencode } : {}),
   }
@@ -419,7 +452,8 @@ export function getAgentSetupCatalog(
   const origin = resolveAgentGatewayOrigin(originValue, originValue)
   const v1Base = `${origin}/v1`
   const v1BetaBase = `${origin}/v1beta`
-  const customModel = modelOverride.trim()
+  const rawOverride = modelOverride.trim()
+  const customModel = rawOverride && SAFE_MODEL_ID_RE.test(rawOverride) ? rawOverride : ''
   const pickModel = (fallback: string) => customModel || fallback
   const apiKey = apiKeyOverride.trim() || 'YOUR_API_KEY'
   const ccSwitchUrl = zh ? CC_SWITCH_HOME_ZH : CC_SWITCH_HOME_EN
@@ -433,11 +467,12 @@ export function getAgentSetupCatalog(
   const accountSummaryPath = options.isSubsite ? '/v1/account/summary' : '/v1/sub2api/account'
 
   const siteDefaults = options.siteDefaultModels ?? {}
-  const claudeDefault = siteDefaults.claude || 'claude-sonnet-5-5'
-  const codexDefault = siteDefaults.codex || 'gpt-6.2-sol'
-  const geminiDefault = siteDefaults.gemini || 'gemini-4-neon'
-  const grokDefault = siteDefaults.grok || 'grok-4.7'
-  const openCodeDefault = siteDefaults.opencode || claudeDefault
+  const claudeDefault = sanitizeModelId(siteDefaults.claude, 'claude-sonnet-5-5')
+  const codexDefault = sanitizeModelId(siteDefaults.codex, 'gpt-6.2-sol')
+  const geminiDefault = sanitizeModelId(siteDefaults.gemini, 'gemini-4-neon')
+  const geminiBaseOrigin = siteDefaults.geminiUsesAntigravity && !customModel ? `${origin}/antigravity` : origin
+  const grokDefault = sanitizeModelId(siteDefaults.grok, 'grok-4.7')
+  const openCodeDefault = sanitizeModelId(siteDefaults.opencode, claudeDefault)
 
   const claudeModel = customModel
   const claudeConcreteModel = pickModel(claudeDefault)
@@ -880,8 +915,8 @@ export function getAgentSetupCatalog(
       workflows: ['terminal'],
       siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
       protocolLabel: 'Gemini Native',
-      endpointPath: '/v1beta',
-      baseUrl: origin,
+      endpointPath: siteDefaults.geminiUsesAntigravity ? '/antigravity/v1beta' : '/v1beta',
+      baseUrl: geminiBaseOrigin,
       baseUrlRule: l('必须填裸域名（Gemini CLI 会自动拼 /v1beta，绝对不能加 /v1 或 /v1beta！）；如站点另配了 Antigravity 分组则填 <origin>/antigravity。', 'Must be the bare origin (Gemini CLI appends /v1beta automatically—never add /v1 or /v1beta). Use <origin>/antigravity only for Antigravity groups.'),
       defaultModel: geminiDefault,
       modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
@@ -895,7 +930,7 @@ export function getAgentSetupCatalog(
         appLabel: 'Gemini CLI (app=gemini)',
         sidebarName: 'Gemini CLI',
         installNote: l('在 CC Switch 左下角「应用」找到 Gemini CLI 点击「安装」并开启侧边栏显示。', 'In CC Switch → Apps, click Install next to Gemini CLI and enable the sidebar toggle.'),
-        endpoint: origin,
+        endpoint: geminiBaseOrigin,
         protocolLabel: 'Gemini Native (/v1beta)',
         defaultModel: geminiDefault,
         importHint: l(
@@ -932,7 +967,7 @@ export function getAgentSetupCatalog(
                 copyKind: 'command',
                 code: [
                   'unset GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI',
-                  `export GOOGLE_GEMINI_BASE_URL="${origin}"`,
+                  `export GOOGLE_GEMINI_BASE_URL="${geminiBaseOrigin}"`,
                   `export GEMINI_API_KEY="${apiKey}"`,
                   `export GEMINI_MODEL="${geminiModel}"`,
                 ].join('\n'),
@@ -942,7 +977,7 @@ export function getAgentSetupCatalog(
                 path: '~/.gemini/.env',
                 copyKind: 'config',
                 code: [
-                  `GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
                   `GEMINI_API_KEY=${apiKey}`,
                   `GEMINI_MODEL=${geminiModel}`,
                 ].join('\n'),
@@ -974,7 +1009,7 @@ export function getAgentSetupCatalog(
                 copyKind: 'command',
                 code: [
                   'Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI -ErrorAction SilentlyContinue',
-                  `$env:GOOGLE_GEMINI_BASE_URL="${origin}"`,
+                  `$env:GOOGLE_GEMINI_BASE_URL="${geminiBaseOrigin}"`,
                   `$env:GEMINI_API_KEY="${apiKey}"`,
                   `$env:GEMINI_MODEL="${geminiModel}"`,
                 ].join('\n'),
@@ -984,7 +1019,7 @@ export function getAgentSetupCatalog(
                 path: '%USERPROFILE%\\.gemini\\.env',
                 copyKind: 'config',
                 code: [
-                  `GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
                   `GEMINI_API_KEY=${apiKey}`,
                   `GEMINI_MODEL=${geminiModel}`,
                 ].join('\n'),
@@ -1017,7 +1052,7 @@ export function getAgentSetupCatalog(
                 code: [
                   'set GOOGLE_API_KEY=',
                   'set GOOGLE_GENAI_USE_VERTEXAI=',
-                  `set GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `set GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
                   `set GEMINI_API_KEY=${apiKey}`,
                   `set GEMINI_MODEL=${geminiModel}`,
                 ].join('\n'),
@@ -1027,7 +1062,7 @@ export function getAgentSetupCatalog(
                 path: '%USERPROFILE%\\.gemini\\.env',
                 copyKind: 'config',
                 code: [
-                  `GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
                   `GEMINI_API_KEY=${apiKey}`,
                   `GEMINI_MODEL=${geminiModel}`,
                 ].join('\n'),
@@ -1062,9 +1097,9 @@ export function getAgentSetupCatalog(
         },
       ],
       verifyCommands: {
-        unix: `curl -sS "${origin}/v1beta/models" \\\n  -H "x-goog-api-key: ${apiKey}"`,
-        powershell: `(Invoke-RestMethod -Uri "${origin}/v1beta/models" \`\n  -Headers @{ "x-goog-api-key" = "${apiKey}" }).models.name`,
-        cmd: `curl.exe -sS "${origin}/v1beta/models" -H "x-goog-api-key: ${apiKey}"`,
+        unix: `curl -sS "${geminiBaseOrigin}/v1beta/models" \\\n  -H "x-goog-api-key: ${apiKey}"`,
+        powershell: `(Invoke-RestMethod -Uri "${geminiBaseOrigin}/v1beta/models" \`\n  -Headers @{ "x-goog-api-key" = "${apiKey}" }).models.name`,
+        cmd: `curl.exe -sS "${geminiBaseOrigin}/v1beta/models" -H "x-goog-api-key: ${apiKey}"`,
       },
       examplePrompts: [
         l('通读 docs/ 下的所有文档，帮我总结系统架构和关键配置项。', 'Read everything under docs/ and summarize the system architecture.'),
@@ -1298,7 +1333,7 @@ export function getAgentSetupCatalog(
                       npm: '@ai-sdk/anthropic',
                       options: { baseURL: v1Base, apiKey },
                       models: {
-                        [openCodeModel]: { name: 'Claude via Gateway' },
+                        [claudeConcreteModel]: { name: 'Claude via Gateway' },
                       },
                     },
                     openai: {
