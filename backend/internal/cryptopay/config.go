@@ -1217,7 +1217,7 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
 				return fmt.Errorf("crypto config: shared_address enabled chain %q requires configured RPC endpoints", chain)
 			}
 			if conf, ok := cfg.Confirmations[chain]; ok {
-				if conf <= 0 {
+				if sa.Enabled && conf <= 0 {
 					return fmt.Errorf("crypto config: shared_address enabled chain %q requires confirmations >= 1", chain)
 				}
 			} else {

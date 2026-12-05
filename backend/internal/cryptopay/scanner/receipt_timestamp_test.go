@@ -190,6 +190,27 @@ func TestReconcileSharedPendingMissingReceiptReleasesConfirmingOrder(t *testing.
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// Regression test: a pending shared deposit that already has order_id IS NOT NULL
+// (CreditDeposit committed balance fulfillment before finalization rolled back)
+// must NEVER be marked reverted on missing receipts or detach its shared order.
+func TestReconcileSharedPendingWithOrderIDNeverRevertsOnMissingReceipt(t *testing.T) {
+	tr := testTransfer()
+	fixture := newRPCFixture(tr)
+	fixture.receipt = nil
+	w, mock, base := workerFixture(t, fixture)
+	obs := &fakeSharedHeadObserver{recordingHandler: base, sharedTo: tr.To}
+	w.handler = obs
+
+	for round := 1; round <= pendingSharedMissingReceiptThreshold+1; round++ {
+		mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows().AddRow(
+			tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false, true))
+		expectObservationUpdate(mock, tr, "pending", "", "pending", "").WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, w.retryPending(t.Context()))
+	}
+	require.Empty(t, obs.revertedCalls)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 // Regression test for H1 & idle SharedOnly observeHead skip.
 func TestReconcileSharedReincludedLogIndexAndIdleObserveSkip(t *testing.T) {
 	tr := testTransfer()

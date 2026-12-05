@@ -46,9 +46,10 @@ type CryptoHandler struct {
 	signer    cryptoSignerService
 	sweepGate cryptoSweepGateReader
 	// reloader is an optional test seam; production applies config through service.
-	reloader             cryptoConfigReloader
-	sharedOrders         cryptoAdminSharedOrderService
-	sharedAddressChecker cryptoSharedAddressCollisionChecker
+	reloader                    cryptoConfigReloader
+	sharedOrders                cryptoAdminSharedOrderService
+	sharedAddressChecker        cryptoSharedAddressCollisionChecker
+	sharedActiveOrderRPCChecker cryptoSharedActiveOrderRPCChecker
 }
 
 func NewCryptoHandler(addressService *addresses.Service, settings *service.SettingService, cryptoSvc *cryptopay.Service, totpService *service.TotpService, cfg *config.Config) *CryptoHandler {
@@ -309,6 +310,18 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 				response.ErrorWithDetails(c, http.StatusBadRequest,
 					"共享收款地址不能与 HD 地址池、用户专属地址或 Gas 钱包地址冲突",
 					"CRYPTO_SHARED_ADDRESS_COLLISION", nil)
+				return
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if existing.SharedAddress != nil {
+		if err := h.checkSharedActiveOrderRPCs(c.Request.Context(), merged); err != nil {
+			if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
+				response.ErrorWithDetails(c, http.StatusBadRequest,
+					"存在进行中的共享地址订单，请保留对应链的 RPC 节点直至订单结束",
+					"CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC", nil)
 				return
 			}
 			response.ErrorFrom(c, err)

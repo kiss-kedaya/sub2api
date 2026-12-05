@@ -43,6 +43,10 @@ type depositObservation struct {
 	// risk window: it is finalized once finality is reached and clawed back if
 	// the chain invalidates it.
 	provisional bool
+	// hasOrderID marks a row already linked to a payment_order (order_id IS NOT NULL).
+	// A pending row with a linked order may already have committed balance fulfillment
+	// while awaiting finalization, so missing receipts must never revert or detach it.
+	hasOrderID bool
 }
 
 // Close the result set before RPC/UPDATE work, including with a one-connection
@@ -52,7 +56,7 @@ func readObservations(rows *sql.Rows, status string) ([]depositObservation, erro
 	for rows.Next() {
 		p := depositObservation{status: status}
 		if err := rows.Scan(&p.chain, &p.txHash, &p.logIndex, &p.from, &p.to, &p.token,
-			&p.amount, &p.blockNumber, &p.blockHash, &p.reason, &p.provisional); err != nil {
+			&p.amount, &p.blockNumber, &p.blockHash, &p.reason, &p.provisional, &p.hasOrderID); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -135,7 +139,8 @@ func (w *Worker) recheckCredited(ctx context.Context, scope ...string) error {
 	intervalClause := w.creditedRecheckIntervalClause()
 	rows, err := w.db.QueryContext(ctx, `
 		SELECT d.chain, d.tx_hash, d.log_index, d.from_address, d.to_address, d.token,
-		       d.amount::text, d.block_number, d.block_hash, d.reason, d.provisional
+		       d.amount::text, d.block_number, d.block_hash, d.reason, d.provisional,
+		       (d.order_id IS NOT NULL)
 		  FROM deposit_transactions d
 		  LEFT JOIN payment_orders o ON o.id = d.order_id
 		 WHERE d.status = 'credited'
@@ -168,7 +173,8 @@ func (w *Worker) retryPending(ctx context.Context, scope ...string) error {
 	}
 	rows, err := w.db.QueryContext(ctx, `
 		SELECT chain, tx_hash, log_index, from_address, to_address, token,
-		       amount::text, block_number, block_hash, reason, provisional
+		       amount::text, block_number, block_hash, reason, provisional,
+		       (order_id IS NOT NULL)
 		  FROM deposit_transactions
 		 WHERE status = 'pending'
 		   AND (last_attempt_at IS NULL OR last_attempt_at < NOW() -
@@ -416,9 +422,10 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 			receipt, receiptErr := VerifyTransaction(rpcCtx, pool, p.txHash)
 			switch {
 			case errors.Is(receiptErr, ErrReceiptNotFound):
-				if p.status == "pending" && !isShared {
-					// A pending HD transfer is not evidence of a reorg. RPC nodes may
-					// lag receipt indexing after exposing a log; keep it retryable.
+				if p.status == "pending" && (!isShared || p.hasOrderID) {
+					// A pending HD transfer, or a pending transfer already linked to a
+					// payment_order (balance fulfillment may already have committed),
+					// must never be reverted on missing receipts; keep it retryable.
 					status, reason = "pending", ""
 					break
 				}
@@ -649,10 +656,14 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 }
 
 func (w *Worker) updateObservation(ctx context.Context, p depositObservation, status, reason string) (bool, error) {
-	result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions
+	query := `UPDATE deposit_transactions
 		SET status = $1, reason = $2, last_attempt_at = NOW()
 		WHERE chain = $3 AND tx_hash = $4 AND log_index = $5
-		  AND status = $6 AND reason = $7`,
+		  AND status = $6 AND reason = $7`
+	if p.status == "pending" && status == "reverted" {
+		query += ` AND order_id IS NULL`
+	}
+	result, err := w.db.ExecContext(ctx, query,
 		status, reason, p.chain, p.txHash, p.logIndex, p.status, p.reason)
 	if err != nil {
 		return false, fmt.Errorf("persist deposit recheck: %w", err)

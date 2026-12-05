@@ -585,7 +585,6 @@ async function handleCancelOrder(order: SharedDepositOrder) {
 }
 
 function selectActiveOrder(order: SharedDepositOrder) {
-  syncServerClock(order.server_time)
   resetGrace()
   creatingAdditional.value = false
   activeOrder.value = order

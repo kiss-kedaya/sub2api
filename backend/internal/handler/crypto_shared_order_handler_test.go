@@ -62,6 +62,17 @@ func (f fakeSharedCollisionChecker) CheckSharedAddressCollisions(context.Context
 	return f.err
 }
 
+type fakeSharedActiveRPCChecker struct {
+	fn func(context.Context, cryptopay.CryptoConfig) error
+}
+
+func (f fakeSharedActiveRPCChecker) CheckActiveSharedOrderRPCs(ctx context.Context, cfg cryptopay.CryptoConfig) error {
+	if f.fn != nil {
+		return f.fn(ctx, cfg)
+	}
+	return nil
+}
+
 func execSharedReq(method, path, body string, userID int64, idParam string, fn func(*gin.Context)) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -287,6 +298,53 @@ func TestCryptoConfigSharedAddressRequires2FACollisionCheckAndNotify(t *testing.
 		hSame.AdminUpdateConfig(c2)
 		require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
 		require.Empty(t, gotAction)
+	})
+
+	t.Run("rejects removing RPC on chain with active shared orders and allows disabling checkout with RPC intact", func(t *testing.T) {
+		initial := `{"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":true,"min_amount":10,"max_amount":500,"order_ttl_minutes":15,"amount_step":"0.01","max_active_orders_per_user":1,"user_cooldown_seconds":30,"slot_reuse_cooldown_minutes":10,"chains":{"bsc":{"enabled":true,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["USDT"]}}}}`
+		store := &cryptoConfigStore{values: map[string]string{cryptopay.SettingKeyCryptoConfig: initial}}
+		notified := false
+		hReject := &CryptoHandler{
+			store: store, security: &cryptoConfigTestSecurity{},
+			sharedAddressChecker: fakeSharedCollisionChecker{},
+			sharedActiveOrderRPCChecker: fakeSharedActiveRPCChecker{
+				fn: func(_ context.Context, cfg cryptopay.CryptoConfig) error {
+					if strings.TrimSpace(cfg.RPC[cryptopay.ChainBSC]) == "" {
+						return cryptopay.ErrSharedActiveOrdersNeedRPC
+					}
+					return nil
+				},
+			},
+			operationNotifier: operationNotificationFunc(func(_ context.Context, _, _ string) error {
+				notified = true
+				return nil
+			}),
+		}
+		// Disabling checkout AND clearing bsc RPC in the same save must fail with 400 CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC.
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/crypto/config",
+			strings.NewReader(`{"rpc":{"bsc":""},"shared_address":{"enabled":false,"chains":{"bsc":{"enabled":false,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["USDT"]}}}}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("X-Crypto-TOTP", "123456")
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		hReject.AdminUpdateConfig(c)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		require.Contains(t, w.Body.String(), "CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC")
+		require.False(t, notified)
+		require.Equal(t, initial, store.values[cryptopay.SettingKeyCryptoConfig])
+
+		// Disabling checkout while keeping bsc RPC intact must succeed.
+		w2 := httptest.NewRecorder()
+		c2, _ := gin.CreateTestContext(w2)
+		c2.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/crypto/config",
+			strings.NewReader(`{"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":false,"chains":{"bsc":{"enabled":false,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["USDT"]}}}}`))
+		c2.Request.Header.Set("Content-Type", "application/json")
+		c2.Request.Header.Set("X-Crypto-TOTP", "123456")
+		c2.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		hReject.AdminUpdateConfig(c2)
+		require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+		require.True(t, notified)
 	})
 
 	t.Run("AdminConfirmSharedOrder bounds pre-settlement context to 55s and honors cancellation", func(t *testing.T) {

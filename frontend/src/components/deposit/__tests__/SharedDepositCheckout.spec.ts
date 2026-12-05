@@ -252,4 +252,47 @@ describe('SharedDepositCheckout', () => {
     expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
     expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toContain('deposit.eta.card')
   })
+
+  it('does not recalibrate server clock offset from stale cached order timestamp on switch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+
+    const orderA = makeOrder({
+      id: 101,
+      order_no: 'CSU20261205TEST0101',
+      payable_amount: '50.02',
+      expires_at: '2026-12-05T12:15:00.000Z',
+      server_time: '2026-12-05T12:00:00.000Z'
+    })
+    const orderB = makeOrder({
+      id: 102,
+      order_no: 'CSU20261205TEST0102',
+      payable_amount: '100.03',
+      expires_at: '2026-12-05T12:29:00.000Z',
+      server_time: '2026-12-05T12:00:00.000Z'
+    })
+    mocks.listSharedDepositOrders.mockResolvedValueOnce({
+      items: [orderA, orderB],
+      total: 2,
+      server_time: '2026-12-05T12:00:00.000Z'
+    })
+    mocks.getSharedDepositOrder.mockRejectedValue(new Error('network blip'))
+
+    const wrapper = mount(SharedDepositCheckout, {
+      props: { sharedInfo: { ...sharedInfo, max_active_orders_per_user: 2 }, networkStatuses: [] },
+      global: { stubs: { teleport: true } }
+    })
+    await flushPromises()
+
+    // Switch to order B, advance wall clock 14 minutes to 12:14:00Z, then switch back to cached order A.
+    await wrapper.get('[data-testid="shared-active-tab-102"]').trigger('click')
+    await flushPromises()
+    vi.setSystemTime(new Date('2026-12-05T12:14:00.000Z'))
+
+    await wrapper.get('[data-testid="shared-active-tab-101"]').trigger('click')
+    await flushPromises()
+
+    // Order A expires at 12:15:00Z — must show 01:00 remaining, NOT 15:00 from stale 12:00 server_time.
+    expect(wrapper.get('[data-testid="shared-pay-countdown"]').text().trim()).toBe('01:00')
+  })
 })

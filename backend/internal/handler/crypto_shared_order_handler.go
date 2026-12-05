@@ -38,6 +38,10 @@ type cryptoSharedAddressCollisionChecker interface {
 	CheckSharedAddressCollisions(ctx context.Context, sa *cryptopay.CryptoSharedAddressConfig) error
 }
 
+type cryptoSharedActiveOrderRPCChecker interface {
+	CheckActiveSharedOrderRPCs(ctx context.Context, cfg cryptopay.CryptoConfig) error
+}
+
 const (
 	sharedOrderBodyLimit = 8 << 10
 	sharedOrderNoteRunes = 200
@@ -132,6 +136,19 @@ func (h *CryptoHandler) checkSharedAddressCollisions(ctx context.Context, sa *cr
 	}
 	if h.service != nil {
 		return h.service.CheckSharedAddressCollisions(ctx, sa)
+	}
+	return nil
+}
+
+func (h *CryptoHandler) checkSharedActiveOrderRPCs(ctx context.Context, cfg cryptopay.CryptoConfig) error {
+	if h == nil {
+		return nil
+	}
+	if h.sharedActiveOrderRPCChecker != nil {
+		return h.sharedActiveOrderRPCChecker.CheckActiveSharedOrderRPCs(ctx, cfg)
+	}
+	if h.service != nil {
+		return h.service.CheckActiveSharedOrderRPCs(ctx, cfg)
 	}
 	return nil
 }

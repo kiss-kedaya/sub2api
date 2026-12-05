@@ -9,6 +9,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,6 +38,11 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 			rows.AddRow(receiveAddr, tokenAddr, active)
 		}
 		mock.ExpectQuery(`SELECT lower\(receive_address\), lower\(token_contract\), 1`).WillReturnRows(rows)
+	}
+	lockDepCols := []string{"id", "status", "reason", "to_address", "token", "amount", "block_number", "block_hash", "order_id", "credited_at", "po_status"}
+	expectLockDep := func(mock sqlmock.Sqlmock, id int64, status, reason, amt string, blk uint64, bhash string, orderID, creditedAt any, poStatus string) {
+		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, token, amount::text`).
+			WillReturnRows(sqlmock.NewRows(lockDepCols).AddRow(id, status, reason, receiveAddr, tokenAddr, amt, blk, bhash, orderID, creditedAt, poStatus))
 	}
 
 	t.Run("ProcessProvisional never credits and sharedAddrCache avoids repeated PG scans", func(t *testing.T) {
@@ -118,8 +124,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectColdCache(mock, 1)
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), order_id, credited_at\s+FROM deposit_transactions`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "order_id", "credited_at"}).AddRow(int64(900), "pending", "", nil, nil))
+		expectLockDep(mock, 900, "pending", "", "50.02", 120, blockHash, nil, nil, "")
 		mock.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).WillReturnError(sql.ErrNoRows)
 		// H1 fallback matches confirming order with same tx_hash at new log_index!
 		mock.ExpectQuery(`AND status = 'confirming'`).WillReturnRows(
@@ -157,8 +162,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectColdCache(mock, 1)
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), order_id, credited_at\s+FROM deposit_transactions`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "order_id", "credited_at"}).AddRow(int64(900), "pending", "", nil, nil))
+		expectLockDep(mock, 900, "pending", "", "50.02", 120, blockHash, nil, nil, "")
 		mock.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).WillReturnRows(
 			sqlmock.NewRows(testSettlementCols).AddRow(
 				int64(55), "CSU55", int64(88), ChainBSC, "USDT", tokenAddr, 18,
@@ -187,8 +191,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		expectColdCache(mock, 0)
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(1, 1))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), order_id, credited_at\s+FROM deposit_transactions`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "order_id", "credited_at"}).AddRow(int64(901), "pending", "", nil, nil))
+		expectLockDep(mock, 901, "pending", "", "50.02", 120, blockHash, nil, nil, "")
 		mock.ExpectQuery(`AND log_index = \$3`).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`AND status = 'confirming'[\s\S]+FOR UPDATE$`).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`AND status IN \('pending', 'confirming', 'expired'\)[\s\S]+FOR UPDATE$`).WillReturnError(sql.ErrNoRows)
@@ -201,8 +204,7 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		// Second call: already credited with linked order_id -> finalizes any unpaid shared order without second credit.
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), order_id, credited_at\s+FROM deposit_transactions`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "order_id", "credited_at"}).AddRow(int64(900), "credited", "", int64(4400), now))
+		expectLockDep(mock, 900, "credited", "", "50.020000000000000000", 120, blockHash, int64(4400), now, payment.OrderStatusCompleted)
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
 
@@ -231,13 +233,16 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 
 		recCols := []string{"from_address", "to_address", "token", "amount", "block_number", "block_hash", "status", "reason", "order_id", "credited_at", "unpaid"}
 		// 1. Uncredited unlinked reorg_receipt_missing -> HasRecordedTransfer returns false (recoverable).
-		mock.ExpectQuery(`FROM deposit_transactions d`).
+		mock.ExpectQuery(`AND o\.tx_hash <> '' AND o\.log_index >= 0[\s\S]+FROM deposit_transactions d`).
 			WillReturnRows(sqlmock.NewRows(recCols).AddRow(senderAddr, receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, "reverted", "reorg_receipt_missing", nil, nil, false))
 		// 2. Credited row with unpaid linked shared order -> HasRecordedTransfer returns false (replay recovery).
-		mock.ExpectQuery(`FROM deposit_transactions d`).
+		mock.ExpectQuery(`AND o\.tx_hash <> '' AND o\.log_index >= 0[\s\S]+FROM deposit_transactions d`).
 			WillReturnRows(sqlmock.NewRows(recCols).AddRow(senderAddr, receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, "credited", "", int64(4400), now, true))
-		// 3. Superseded reverted row -> HasRecordedTransfer returns true (remains terminal).
-		mock.ExpectQuery(`FROM deposit_transactions d`).
+		// 3. Pending row with order_id (fulfilled awaiting finalization) -> HasRecordedTransfer returns false.
+		mock.ExpectQuery(`AND o\.tx_hash <> '' AND o\.log_index >= 0[\s\S]+FROM deposit_transactions d`).
+			WillReturnRows(sqlmock.NewRows(recCols).AddRow(senderAddr, receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, "pending", "", int64(4401), nil, true))
+		// 4. Superseded reverted row -> HasRecordedTransfer returns true (remains terminal).
+		mock.ExpectQuery(`AND o\.tx_hash <> '' AND o\.log_index >= 0[\s\S]+FROM deposit_transactions d`).
 			WillReturnRows(sqlmock.NewRows(recCols).AddRow(senderAddr, receiveAddr, tokenAddr, "50.02", uint64(120), blockHash, "reverted", "superseded_by_manual_confirm", nil, nil, false))
 
 		cred := &fakeSharedCreditor{}
@@ -251,18 +256,21 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		require.False(t, known)
 		known, err = matcher.HasRecordedTransfer(context.Background(), makeTransfer(), 18)
 		require.NoError(t, err)
+		require.False(t, known)
+		known, err = matcher.HasRecordedTransfer(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
 		require.True(t, known)
 
-		// 4. Process reopens uncredited unlinked reorg_receipt_missing and settles it.
+		// 5. Process reopens uncredited unlinked reorg_receipt_missing and validates bound order amount/token/recipient.
 		expectColdCache(mock, 1)
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), order_id, credited_at\s+FROM deposit_transactions`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "order_id", "credited_at"}).
-				AddRow(int64(905), "reverted", "reorg_receipt_missing", nil, nil))
+		expectLockDep(mock, 905, "reverted", "reorg_receipt_missing", "50.02", 120, blockHash, nil, nil, "")
 		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending', reason = ''`).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`AND log_index = \$3`).WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`AND lower\(receive_address\) = lower\(\$4\) AND lower\(token_contract\) = lower\(\$5\)\s+AND payable_raw_units = \$6::numeric`).
+			WithArgs(ChainBSC, txHash, 3, receiveAddr, tokenAddr, raw5002.String()).
+			WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`AND status = 'confirming'`).WillReturnError(sql.ErrNoRows)
 		mock.ExpectQuery(`AND status IN \('pending', 'confirming', 'expired'\)`).WillReturnRows(
 			sqlmock.NewRows(testSettlementCols).AddRow(
@@ -286,13 +294,34 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		require.True(t, credited)
 		require.Len(t, cred.calls, 1)
 
-		// 5. Process strictly refuses superseded_by_manual_confirm (no credit).
+		// 6. Process strictly refuses superseded_by_manual_confirm (no credit).
 		expectColdCache(mock, 0)
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), order_id, credited_at\s+FROM deposit_transactions`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "order_id", "credited_at"}).
-				AddRow(int64(906), "reverted", "superseded_by_manual_confirm", nil, nil))
+		expectLockDep(mock, 906, "reverted", "superseded_by_manual_confirm", "50.02", 120, blockHash, nil, nil, "")
+		mock.ExpectCommit()
+		credited, err = matcher.Process(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Len(t, cred.calls, 1)
+
+		// 7. Process finalizes fulfilled pending deposit (order_id IS NOT NULL + COMPLETED) in one tx without re-crediting.
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock, 907, "pending", "", "50.02", 120, blockHash, int64(5501), nil, payment.OrderStatusCompleted)
+		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'credited'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		credited, err = matcher.Process(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Len(t, cred.calls, 1)
+
+		// 8. Process refuses stale credited replay when amount/blockHash mismatches verified transfer (leaves for reconcile).
+		expectColdCache(mock, 1)
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		expectLockDep(mock, 908, "credited", "", "99.99", 120, blockHash, int64(5502), now, payment.OrderStatusCompleted)
 		mock.ExpectCommit()
 		credited, err = matcher.Process(context.Background(), makeTransfer(), 18)
 		require.NoError(t, err)

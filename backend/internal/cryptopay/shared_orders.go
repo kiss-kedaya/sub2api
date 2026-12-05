@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
@@ -48,6 +50,7 @@ const (
 var (
 	ErrSharedAddressDisabled         = errors.New("shared-address deposit mode is disabled")
 	ErrSharedAddressCollision        = errors.New("shared receiving address collides with HD deposit pool, assigned address, or gas wallet")
+	ErrSharedActiveOrdersNeedRPC     = errors.New("cannot remove RPC endpoints for chains with active shared orders")
 	ErrSharedOrderInvalid            = errors.New("invalid shared order request")
 	ErrSharedOrderNotFound           = errors.New("shared order not found")
 	ErrSharedOrderActiveLimit        = errors.New("active shared order limit reached")
@@ -254,6 +257,39 @@ func (s *Service) sharedChainState(ctx context.Context, cfg CryptoConfig, chain 
 		s.sharedAddrCache.mu.Unlock()
 	}
 	return state, nil
+}
+
+// CheckActiveSharedOrderRPCs rejects saving a config that removes all usable RPC
+// endpoints for any EVM chain that still has pending or confirming shared orders.
+func (s *Service) CheckActiveSharedOrderRPCs(ctx context.Context, cfg CryptoConfig) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT chain FROM crypto_shared_orders WHERE status IN ('pending', 'confirming')`)
+	if err != nil {
+		return fmt.Errorf("query active shared order chains for rpc check: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var missing []string
+	for rows.Next() {
+		var chain string
+		if err := rows.Scan(&chain); err != nil {
+			return fmt.Errorf("scan active shared order chain for rpc check: %w", err)
+		}
+		chain = strings.ToLower(strings.TrimSpace(chain))
+		if IsEVMChain(chain) && !hasConfiguredRPCEndpoint(cfg.RPC[chain]) {
+			missing = append(missing, chain)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate active shared order chains for rpc check: %w", err)
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("%w: %s", ErrSharedActiveOrdersNeedRPC, strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // activeSharedOrderChains returns EVM chains that still have in-flight pending/confirming
@@ -1394,56 +1430,39 @@ func (s *Service) claimSharedManualConfirm(
 	}
 
 	var depID int64
-	var depStatus, depReason, depTo string
+	var depStatus, depReason, depTo, depToken, depAmount, depBlockHash, paymentOrderStatus string
+	var depBlockNum uint64
 	var depOrderID sql.NullInt64
 	var depCreditedAt sql.NullTime
 	if err := tx.QueryRowContext(ctx, `
-		SELECT id, status, COALESCE(reason, ''), to_address, order_id, credited_at
+		SELECT id, status, COALESCE(reason, ''), to_address, token, amount::text,
+		       block_number, block_hash, order_id, credited_at,
+		       COALESCE((SELECT po.status FROM payment_orders po WHERE po.id = deposit_transactions.order_id), '')
 		  FROM deposit_transactions
 		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3
-		 FOR UPDATE`, order.chain, transfer.TxHash, transfer.LogIndex).Scan(&depID, &depStatus, &depReason, &depTo, &depOrderID, &depCreditedAt); err != nil {
+		 FOR UPDATE`, order.chain, transfer.TxHash, transfer.LogIndex).
+		Scan(&depID, &depStatus, &depReason, &depTo, &depToken, &depAmount,
+			&depBlockNum, &depBlockHash, &depOrderID, &depCreditedAt, &paymentOrderStatus); err != nil {
 		return 0, false, fmt.Errorf("lock deposit_transactions for manual shared confirm: %w", err)
 	}
 	if !strings.EqualFold(depTo, order.receiveAddress) {
 		return 0, false, ErrSharedConfirmTxAlreadyUsed
 	}
-	switch depStatus {
-	case "pending":
-		if depOrderID.Valid && (!strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex) {
+	finalizeFulfilled := func() (int64, bool, error) {
+		if !depOrderID.Valid || !strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex ||
+			!sharedDepositMatchesTransfer(depTo, depToken, depAmount, depBlockNum, depBlockHash, transfer, order.tokenDecimals) {
 			return 0, false, ErrSharedConfirmTxAlreadyUsed
 		}
-	case "ignored":
-		if depOrderID.Valid || depCreditedAt.Valid || (depReason != SharedDepositReasonUnmatched && depReason != SharedDepositReasonExpiredLate && depReason != SharedDepositReasonCancelled) {
-			return 0, false, ErrSharedConfirmTxAlreadyUsed
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE deposit_transactions
-			   SET status = 'pending', reason = 'manual_shared_confirm',
-			       from_address = $2, block_number = $3, block_hash = $4, last_attempt_at = NOW()
-			 WHERE id = $1 AND status = 'ignored' AND order_id IS NULL AND credited_at IS NULL`,
-			depID, strings.ToLower(transfer.From), transfer.BlockNumber, transfer.BlockHash); err != nil {
-			return 0, false, fmt.Errorf("reopen ignored shared deposit: %w", err)
-		}
-	case "reverted":
-		if depOrderID.Valid || depCreditedAt.Valid || depReason != "reorg_receipt_missing" {
-			return 0, false, ErrSharedConfirmTxAlreadyUsed
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE deposit_transactions
-			   SET status = 'pending', reason = 'manual_shared_confirm',
-			       from_address = $2, to_address = $3, token = $4, amount = $5,
-			       block_number = $6, block_hash = $7, last_attempt_at = NOW()
-			 WHERE id = $1 AND status = 'reverted' AND reason = 'reorg_receipt_missing'
-			   AND order_id IS NULL AND credited_at IS NULL`,
-			depID, strings.ToLower(transfer.From), strings.ToLower(transfer.To),
-			strings.ToLower(transfer.Token), amountStr, transfer.BlockNumber, transfer.BlockHash); err != nil {
-			return 0, false, fmt.Errorf("reopen missing-receipt shared deposit: %w", err)
-		}
-	case "credited":
-		// If this exact already-bound transfer was credited on the ledger but the
-		// shared order failed to finalize to 'paid', finish the order without a second credit.
-		if !depOrderID.Valid || !strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex {
-			return 0, false, ErrSharedConfirmTxAlreadyUsed
+		if depStatus == "pending" {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE deposit_transactions
+				   SET status = 'credited', provisional = FALSE, confirmations = $2,
+				       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP),
+				       last_attempt_at = NOW()
+				 WHERE id = $1 AND status = 'pending' AND order_id IS NOT NULL`,
+				depID, requiredConf); err != nil {
+				return 0, false, fmt.Errorf("finalize already-fulfilled shared deposit: %w", err)
+			}
 		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE crypto_shared_orders
@@ -1470,6 +1489,51 @@ func (s *Service) claimSharedManualConfirm(
 			return 0, false, fmt.Errorf("commit already-credited shared order finalization: %w", err)
 		}
 		return depID, true, nil
+	}
+	switch depStatus {
+	case "pending":
+		if depOrderID.Valid {
+			if !strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex ||
+				!sharedDepositMatchesTransfer(depTo, depToken, depAmount, depBlockNum, depBlockHash, transfer, order.tokenDecimals) {
+				return 0, false, ErrSharedConfirmTxAlreadyUsed
+			}
+			if paymentOrderStatus == payment.OrderStatusCompleted {
+				return finalizeFulfilled()
+			}
+		}
+	case "ignored":
+		if depOrderID.Valid || depCreditedAt.Valid || (depReason != SharedDepositReasonUnmatched && depReason != SharedDepositReasonExpiredLate && depReason != SharedDepositReasonCancelled) {
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'pending', reason = 'manual_shared_confirm',
+			       from_address = $2, token = $5, amount = $6,
+			       block_number = $3, block_hash = $4, last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'ignored' AND order_id IS NULL AND credited_at IS NULL`,
+			depID, strings.ToLower(transfer.From), transfer.BlockNumber, transfer.BlockHash,
+			strings.ToLower(transfer.Token), amountStr); err != nil {
+			return 0, false, fmt.Errorf("reopen ignored shared deposit: %w", err)
+		}
+	case "reverted":
+		if depOrderID.Valid || depCreditedAt.Valid || depReason != "reorg_receipt_missing" {
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'pending', reason = 'manual_shared_confirm',
+			       from_address = $2, to_address = $3, token = $4, amount = $5,
+			       block_number = $6, block_hash = $7, last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'reverted' AND reason = 'reorg_receipt_missing'
+			   AND order_id IS NULL AND credited_at IS NULL`,
+			depID, strings.ToLower(transfer.From), strings.ToLower(transfer.To),
+			strings.ToLower(transfer.Token), amountStr, transfer.BlockNumber, transfer.BlockHash); err != nil {
+			return 0, false, fmt.Errorf("reopen missing-receipt shared deposit: %w", err)
+		}
+	case "credited":
+		// If this exact already-bound transfer was credited on the ledger but the
+		// shared order failed to finalize to 'paid', finish the order without a second credit.
+		return finalizeFulfilled()
 	default:
 		return 0, false, ErrSharedConfirmTxAlreadyUsed
 	}

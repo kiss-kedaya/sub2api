@@ -123,7 +123,7 @@ func TestReorgRevokesProvisionalCreditOnce(t *testing.T) {
 	w.onReorg = func(chain, txHash string) { manualAlerts++ }
 
 	mock.ExpectQuery(`FROM deposit_transactions d`).WillReturnRows(observationRows().AddRow(
-		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", true))
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", true, true))
 	if err := w.recheckCredited(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestReorgOfFinalCreditKeepsManualReconciliation(t *testing.T) {
 	w.onReorg = func(chain, txHash string) { manualAlerts++ }
 
 	mock.ExpectQuery(`FROM deposit_transactions d`).WillReturnRows(observationRows().AddRow(
-		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false))
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false, true))
 	expectObservationUpdate(mock, tr, "credited", "", "reverted", "reorg_noncanonical_block").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	if err := w.recheckCredited(t.Context()); err != nil {
@@ -176,7 +176,7 @@ func TestFinalityPromotesProvisionalCreditWithoutCreditingAgain(t *testing.T) {
 	w, mock, handler := workerFixture(t, fixture)
 
 	mock.ExpectQuery(`FROM deposit_transactions d`).WillReturnRows(observationRows().AddRow(
-		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", true))
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", true, true))
 	mock.ExpectExec(`(?s)UPDATE deposit_transactions\s+SET provisional = FALSE, confirmations = \$4.*status = 'credited' AND provisional`).
 		WithArgs(tr.Chain, tr.TxHash, tr.LogIndex, int64(5)).
 		WillReturnResult(sqlmock.NewResult(0, 1))

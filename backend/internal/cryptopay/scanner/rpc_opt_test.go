@@ -1559,7 +1559,7 @@ func TestRecheckCreditedIntervalClauseHandlesNullReason(t *testing.T) {
 	var txHash string
 	if err := sqliteDB.QueryRowContext(t.Context(), strings.Replace(sqliteQuery, "d.reason,", "COALESCE(d.reason, ''),", 1)).Scan(
 		new(string), &txHash, new(int), new(string), new(string), new(string),
-		new(string), new(uint64), new(string), new(string), new(bool)); err != nil {
+		new(string), new(uint64), new(string), new(string), new(bool), new(bool)); err != nil {
 		t.Fatalf("finalized row with NULL reason was filtered out: %v\nSQL:\n%s", err, sqliteQuery)
 	}
 	if txHash != "null_reason_finalized" {

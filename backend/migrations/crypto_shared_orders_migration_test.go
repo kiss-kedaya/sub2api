@@ -2,11 +2,18 @@ package migrations
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+var alterTableStmtPattern = regexp.MustCompile(`(?i)\bALTER\s+TABLE\b`)
+
+func hasAlterTableStmt(sqlText string) bool {
+	return alterTableStmtPattern.MatchString(sqlText)
+}
 
 func TestCryptoSharedOrdersMigration415(t *testing.T) {
 	raw, err := os.ReadFile("415_crypto_shared_orders.sql")
@@ -18,8 +25,7 @@ func TestCryptoSharedOrdersMigration415(t *testing.T) {
 	require.Equal(t, "SET LOCAL lock_timeout = '5s';", strings.TrimSpace(lines[0]),
 		"first line must enforce 5s lock_timeout")
 
-	upper := strings.ToUpper(sqlText)
-	require.NotContains(t, upper, "ALTER TABLE", "migration 415 must be purely additive with zero ALTER on existing hot tables")
+	require.False(t, hasAlterTableStmt(sqlText), "migration 415 must be purely additive with zero ALTER on existing hot tables")
 
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS crypto_shared_orders",
@@ -37,4 +43,10 @@ func TestCryptoSharedOrdersMigration415(t *testing.T) {
 	} {
 		require.Contains(t, sqlText, want)
 	}
+}
+
+func TestHasAlterTableStmtDetectsMultilineTokens(t *testing.T) {
+	require.True(t, hasAlterTableStmt("ALTER TABLE users ADD COLUMN x INT;"))
+	require.True(t, hasAlterTableStmt("alter\n\tTABLE deposit_transactions ADD COLUMN x INT;"))
+	require.False(t, hasAlterTableStmt("CREATE TABLE IF NOT EXISTS crypto_shared_orders (id BIGSERIAL);"))
 }
