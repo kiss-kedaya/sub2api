@@ -26,6 +26,9 @@ const MONITOR_SCOPE_PREFIXES = [
   '/dashboard',
   '/keys',
   '/connect',
+  '/docs',
+  '/agent-setup',
+  '/tickets',
 ] as const
 
 export function resolveRouteLocaleScopes(

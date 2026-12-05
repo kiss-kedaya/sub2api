@@ -6,6 +6,7 @@ import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import { applyDocumentTitle, readLoadedAdminCustomMenuItems } from '@/router/documentTitle'
 import ConfirmHost from '@/components/common/ConfirmHost.vue'
 import StepUpGate from '@/components/auth/StepUpGate.vue'
+import AppUpdateBanner from '@/components/common/AppUpdateBanner.vue'
 import { useAppUpdate } from '@/composables/useAppUpdate'
 import { stepUpSkipVisible } from '@/composables/useStepUpSkip'
 import { useAppStore } from '@/stores/app'
@@ -25,7 +26,6 @@ import { ensureLocaleScopes, type LocaleScope } from '@/i18n/scopes'
 const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayout.vue'))
 const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
 const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
-const AppUpdateBanner = defineAsyncComponent(() => import('@/components/common/AppUpdateBanner.vue'))
 const AppUpdateDialog = defineAsyncComponent(() => import('@/components/common/AppUpdateDialog.vue'))
 const StepUpSkipNotice = defineAsyncComponent(() => import('@/components/auth/StepUpSkipNotice.vue'))
 
@@ -112,7 +112,6 @@ const showAdminComplianceDialog = computed(
 )
 const hasAnnouncementPopup = computed(() => Boolean(sessionStores.value?.announcements.currentPopup))
 const showStepUpSkipNotice = computed(() => stepUpSkipVisible.value)
-const showAppUpdateBanner = computed(() => appUpdate.updateAvailable.value)
 const showAppUpdateDialog = computed(() => appUpdate.blockingOpen.value)
 
 watch(
@@ -194,10 +193,13 @@ function onVisibilityChange() {
 }
 
 function onAdminComplianceRequired(event: Event) {
-  if (authStore.isAdminObserver) return
+  if (!authStore.isAuthenticated || !authStore.isAdmin || authStore.isAdminObserver) return
   const detail = (event as CustomEvent<Record<string, string>>).detail || {}
   void loadAdminComplianceStore()
-    .then((store) => store.requireAcknowledgement(detail))
+    .then((store) => {
+      if (!authStore.isAuthenticated || !authStore.isAdmin || authStore.isAdminObserver) return
+      store.requireAcknowledgement(detail)
+    })
     .catch((error) => {
       console.error('Failed to load admin compliance store:', error)
     })
@@ -218,7 +220,10 @@ watch(
     if (isAuthenticated) {
       if (authStore.isAdmin && !authStore.isAdminObserver) {
         void loadAdminComplianceStore()
-          .then((store) => store.fetchStatus())
+          .then((store) => {
+            if (!authStore.isAuthenticated || !authStore.isAdmin || authStore.isAdminObserver) return
+            return store.fetchStatus()
+          })
           .catch((error) => {
             console.error('Failed to fetch admin compliance status:', error)
           })
@@ -331,7 +336,7 @@ onMounted(async () => {
     <!-- 5 分钟免授权窗口内跳过 2FA 时，右下角展示「已跳过 + 剩余倒计时」 -->
     <StepUpSkipNotice v-if="showStepUpSkipNotice" />
     <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 -->
-    <AppUpdateBanner v-if="showAppUpdateBanner" />
+    <AppUpdateBanner />
     <AppUpdateDialog v-if="showAppUpdateDialog" />
   </UApp>
 </template>

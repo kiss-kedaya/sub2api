@@ -123,6 +123,8 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
 
     // Authenticated regular user routes
     expect(resolveRouteLocaleScopes('/billing', true, false)).toEqual(['console', 'docs', 'partnerNav'])
+    expect(resolveRouteLocaleScopes('/docs', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
+    expect(resolveRouteLocaleScopes('/tickets', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/dashboard', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/monitor', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/admin/accounts', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
