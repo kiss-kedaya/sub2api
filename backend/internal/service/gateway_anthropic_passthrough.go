@@ -998,6 +998,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					var writeErr error
 					if !inPartialEvent && !completeDataLine && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
+						if unflushedOutput && len(events) == 0 {
+							flusher.Flush()
+							unflushedOutput = false
+						}
 					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
 						_, writeErr = w.Write(eventBuf)

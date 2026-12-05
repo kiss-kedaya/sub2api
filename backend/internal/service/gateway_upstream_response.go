@@ -1211,7 +1211,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				}
 				if useNoopDeltaKeepalive && fast.hasIndex && claudeCodeKeepaliveFieldForDeltaType(fast.deltaType) != "" {
 					noopDeltaKeepaliveBlockIndex = fast.index
-					noopDeltaKeepaliveDeltaType = fast.deltaType
+					noopDeltaKeepaliveDeltaType = strings.Clone(fast.deltaType)
 				}
 			case "content_block_start":
 				lastObservedOutputBytes, sseUnescapeBuf = observeAnthropicFastStartProgress(progress, fast.blockType, fast.blockPayloadRaw, sseUnescapeBuf)
@@ -1542,7 +1542,6 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 								if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamBalanceGuardCtx, observedBytes); topUpErr != nil {
 									if unflushedOutput {
 										flusher.Flush()
-										unflushedOutput = false
 									}
 									if hasData {
 										if firstTokenMs == nil && !isDone {
@@ -1595,6 +1594,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			pendingEventLines = append(pendingEventLines, line)
 			if ev.ringEndPos != 0 {
 				pendingRingEndPos = ev.ringEndPos
+			}
+			if unflushedOutput && !clientDisconnected && len(events) == 0 {
+				flusher.Flush()
+				unflushedOutput = false
 			}
 
 		case <-intervalCh:

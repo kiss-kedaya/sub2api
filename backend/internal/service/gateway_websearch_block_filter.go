@@ -46,7 +46,7 @@ var (
 // Returns the original body unchanged when nothing needs stripping.
 func FilterWebSearchHistoryBlocks(body []byte, mappedModel string) []byte {
 	stripAll := ResolveThinkingProtocol(mappedModel) == ThinkingProtocolPassbackRequired
-	if !stripAll && !bytes.Contains(body, patternWebSearchToolUseIDPrefix) {
+	if !stripAll && !bytes.Contains(body, patternWebSearchToolUseIDPrefix) && !bytes.Contains(body, []byte(`\u`)) {
 		return body
 	}
 	if !bytes.Contains(body, patternServerToolUse) && !bytes.Contains(body, patternWebSearchToolResult) {
