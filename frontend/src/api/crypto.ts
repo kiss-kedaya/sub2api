@@ -139,6 +139,9 @@ export interface DepositNetworkStatus {
   // Confirmations a transfer needs on this chain, for transparency. Zero means
   // the chain credits on detection.
   required_confirmations?: number
+  // True when HD 0-conf instant credit is active on this chain; its ETA must not
+  // be reused as a fallback for Shared-Address mode (which requires full finality).
+  instant_credit?: boolean
 }
 
 export interface DepositRecord {
@@ -213,6 +216,7 @@ export async function getDepositNetworkStatus(signal?: AbortSignal): Promise<Dep
     if (raw_expires_at !== undefined && raw_expires_at !== null && typeof raw_expires_at !== 'string') continue
     const expires_at = typeof raw_expires_at === 'string' ? raw_expires_at : undefined
     const observed_at = 'observed_at' in network && typeof network.observed_at === 'string' ? network.observed_at : undefined
+    const instant_credit = 'instant_credit' in network && typeof network.instant_credit === 'boolean' ? network.instant_credit : undefined
     statuses.push({
       chain: network.chain,
       status: network.status,
@@ -220,7 +224,8 @@ export async function getDepositNetworkStatus(signal?: AbortSignal): Promise<Dep
       expires_at,
       eta_seconds: 'eta_seconds' in network ? optionalNumber(network.eta_seconds) : undefined,
       backlog_seconds: 'backlog_seconds' in network ? optionalNumber(network.backlog_seconds) : undefined,
-      required_confirmations: 'required_confirmations' in network ? optionalNumber(network.required_confirmations) : undefined
+      required_confirmations: 'required_confirmations' in network ? optionalNumber(network.required_confirmations) : undefined,
+      ...(instant_credit !== undefined ? { instant_credit } : {})
     })
   }
   return statuses

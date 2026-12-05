@@ -321,13 +321,13 @@ const canCreateAdditional = computed(() => activeOrders.value.length < (props.sh
 const showActiveSwitcher = computed(() => activeOrders.value.length > 0 && ((props.sharedInfo.max_active_orders_per_user || 1) > 1 || activeOrders.value.length > 1))
 const showingPayCard = computed(() => Boolean(activeOrder.value) && !creatingAdditional.value)
 
-// M2: Prefer backend final-confirmation ETA (`c.eta_seconds`). Only fall back to
-// `/deposit-network-status` ETA when the chain is NOT instant-credit (`required_confirmations !== 0`).
+// M2/R2-M2: Prefer backend final-confirmation ETA (`c.eta_seconds`). Only fall back to
+// `/deposit-network-status` ETA when HD 0-conf instant credit is NOT active on this chain.
 const chainOptions = computed(() =>
   (props.sharedInfo.chains ?? []).map(c => {
     const netRow = networkStatusByChain.value.get(c.chain)
     const state = networkStateOf(networkStatusByChain.value, c.chain)
-    const fallbackEta = netRow && netRow.required_confirmations !== 0 ? parseEtaSeconds(netRow.eta_seconds) : null
+    const fallbackEta = netRow && netRow.instant_credit !== true && netRow.required_confirmations !== 0 ? parseEtaSeconds(netRow.eta_seconds) : null
     const etaSeconds = parseEtaSeconds(c.eta_seconds) ?? fallbackEta
     const view = { state, etaSeconds, instantCredit: false }
     return { chain: c.chain, tokens: c.tokens, label: sharedChainLabel(c.chain), badge: networkBadge(view, t), eta: cardEtaText(view, t) }

@@ -226,4 +226,30 @@ describe('SharedDepositCheckout', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="shared-pay-order-no"]').text()).toContain(order1.order_no)
   })
+
+  it('does not leak HD instant_credit ETA when shared chain omits eta_seconds even with non-zero confirmations (R2-M2)', async () => {
+    const wrapper = mount(SharedDepositCheckout, {
+      props: {
+        sharedInfo: {
+          ...sharedInfo,
+          chains: [{ chain: 'bsc', tokens: ['USDT'], confirmations: 3 }]
+        },
+        networkStatuses: [
+          {
+            chain: 'bsc',
+            status: 'available',
+            eta_seconds: 5,
+            required_confirmations: 3,
+            instant_credit: true,
+            expires_at: new Date(Date.now() + 60_000).toISOString()
+          }
+        ]
+      },
+      global: { stubs: { teleport: true } }
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
+    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toContain('deposit.eta.card')
+  })
 })
