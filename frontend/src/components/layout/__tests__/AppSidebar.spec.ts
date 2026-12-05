@@ -554,21 +554,32 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(router.currentRoute.value.path).toBe('/billing')
     expect(wrapper.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(true)
 
-    // L2 'billing': quick-recharge hides trailing chevron and links directly to recharge path
-    const l2Recharge = wrapper.get('[data-testid="sidebar-quick-recharge"]')
-    expect(l2Recharge.element.tagName.toLowerCase()).toBe('a')
-    expect(l2Recharge.attributes('href')).toBe('/purchase')
-    expect(l2Recharge.find('.size-3\\.5').exists()).toBe(false)
+    // L2 'billing': top quick-recharge collapses into the expanded recharge methods section
+    // so /purchase is not duplicated and active states never double-highlight.
+    expect(wrapper.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(false)
 
-    // L2 'billing': single settings section with /profile, /billing, /security and NO /orders or duplicate recharge entries
+    // L2 'billing': surfaces recharge methods (/purchase, /redeem; /deposit gated by crypto_enabled)
+    // alongside settings (/profile, /billing, /security) with NO /orders duplicate.
     const subMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(true)
+    expect(subMenu.find('[data-to="/deposit"]').exists()).toBe(false)
     expect(subMenu.find('[data-to="/profile"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/billing"]').exists()).toBe(true)
     expect(subMenu.find('[data-to="/security"]').exists()).toBe(true)
-    expect(subMenu.find('[data-to="/purchase"]').exists()).toBe(false)
-    expect(subMenu.find('[data-to="/redeem"]').exists()).toBe(false)
     expect(subMenu.find('[data-to="/orders"]').exists()).toBe(false)
     expect(subMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
+
+    // Enabling crypto_enabled exposes /deposit right inside L2 'billing' recharge methods
+    const prevSettings = sidebarAppState.cachedPublicSettings
+    sidebarAppState.cachedPublicSettings = { ...prevSettings, crypto_enabled: true }
+    const cryptoMount = mountSidebar('/dashboard')
+    await cryptoMount.router.isReady()
+    await cryptoMount.router.push('/billing')
+    await flushPromises()
+    expect(cryptoMount.wrapper.findAll('[data-testid="nav-menu"]')[0].find('[data-to="/deposit"]').exists()).toBe(true)
+    cryptoMount.wrapper.unmount()
+    sidebarAppState.cachedPublicSettings = prevSettings
 
     // /orders still activates L2 'billing' and highlights /billing without any duplicate /orders entry
     await router.push('/orders')

@@ -81,6 +81,25 @@
               {{ formatHeaderMoney(subsiteBonusBalance) }}
             </span>
           </div>
+          <div
+            v-if="headerRechargeLinks.length > 0"
+            class="mt-2.5 border-t border-default pt-2.5"
+            data-testid="header-balance-quick-recharge"
+          >
+            <p class="mb-1.5 text-[11px] font-medium text-dimmed">{{ quickRechargeHeading }}</p>
+            <div class="grid grid-cols-2 gap-1.5">
+              <router-link
+                v-for="item in headerRechargeLinks"
+                :key="item.to"
+                :to="item.to"
+                class="flex items-center gap-1.5 rounded-lg border border-default/80 bg-elevated/45 px-2 py-1.5 text-[11.5px] font-medium text-default transition-colors hover:border-primary/45 hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                @click="blurHeaderBalance"
+              >
+                <UIcon :name="item.icon" :class="['size-3.5 shrink-0', item.iconClass]" aria-hidden="true" />
+                <span class="truncate">{{ item.label }}</span>
+              </router-link>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -140,6 +159,50 @@ const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.f
 const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
 const balanceSubsiteBonusText = computed(() => t('common.subsiteBonusBalance') === 'common.subsiteBonusBalance' ? '赠金余额' : t('common.subsiteBonusBalance'))
 const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeaderMoney(frozenBalance.value)}`)
+const headerT = (key: string, fallback: string) => {
+  const translated = t(key)
+  return translated === key ? fallback : translated
+}
+const quickRechargeHeading = computed(() => headerT('billing.rechargeChannels.quickHeading', '快捷充值'))
+const headerRechargeLinks = computed(() => {
+  if (!user.value || authStore.isAdmin || authStore.isSimpleMode || appStore.backendModeEnabled) return []
+  const links: Array<{ to: string; label: string; icon: string; iconClass: string }> = []
+  if (appStore.cachedPublicSettings?.payment_enabled !== false) {
+    links.push({
+      to: '/purchase',
+      label: headerT('billing.rechargeChannels.onlineTitle', '在线充值'),
+      icon: 'i-lucide-credit-card',
+      iconClass: 'text-primary',
+    })
+  }
+  if (appStore.cachedPublicSettings?.crypto_enabled === true) {
+    links.push({
+      to: '/deposit',
+      label: headerT('billing.rechargeChannels.usdtTitle', 'USDT 充值'),
+      icon: 'i-lucide-wallet',
+      iconClass: 'text-emerald-600 dark:text-emerald-400',
+    })
+  }
+  links.push({
+    to: '/redeem',
+    label: headerT('billing.useRedeemCode', '兑换码'),
+    icon: 'i-lucide-gift',
+    iconClass: 'text-violet-600 dark:text-violet-400',
+  })
+  links.push({
+    to: '/billing',
+    label: headerT('billing.title', '账单'),
+    icon: 'i-lucide-receipt',
+    iconClass: 'text-toned',
+  })
+  return links
+})
+
+function blurHeaderBalance() {
+  if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur()
+  }
+}
 
 // Nuxt UI's own strings (zh_cn / en follow the app locale through UApp).
 const themeToggleLabel = computed(() => colorMode.isDark.value ? uiT('colorMode.switchToLight') : uiT('colorMode.switchToDark'))
@@ -294,7 +357,7 @@ function formatHeaderMoney(value: number) {
   right: 0;
   z-index: 50;
   display: none;
-  width: 224px;
+  width: 248px;
   max-width: calc(100dvw - 32px);
   margin-top: 8px;
   padding: 12px;
@@ -303,7 +366,14 @@ function formatHeaderMoney(value: number) {
   background: var(--ui-bg);
   box-shadow: var(--app-shadow-popover);
   font-size: 12px;
-  pointer-events: none;
+  pointer-events: auto;
+}
+
+.console-navbar .header-balance-detail::before {
+  content: '';
+  position: absolute;
+  inset: -10px 0 auto 0;
+  height: 10px;
 }
 
 @media (hover: hover) and (pointer: fine) {

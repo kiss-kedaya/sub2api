@@ -4,6 +4,9 @@
       <UserPageHeader class="deposit-view__header" flush :title="t('deposit.title')" :description="t('deposit.description')">
         <template #actions>
           <UBadge v-if="info?.enabled && !loading && !depositBlocked" color="success" variant="subtle" icon="i-lucide-shield-check">{{ t('deposit.exclusiveAddress') }}</UBadge>
+          <UButton v-if="hasRouter" to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">
+            {{ t('billing.rechargeChannels.viewBilling') }}
+          </UButton>
         </template>
       </UserPageHeader>
 
@@ -11,6 +14,13 @@
         <KeyRotationGateNotice :status="keyRotationStatus" />
       </div>
       <template v-else>
+        <RechargeMethodNav
+          active="crypto"
+          class="mb-4"
+          :payment-enabled="paymentMethodEnabled"
+          :crypto-enabled="true"
+          :redeem-enabled="redeemMethodEnabled"
+        />
         <KeyRotationRiskAckBanner v-if="riskAckActive" :status="keyRotationStatus" class="mb-4" />
         <!-- 首屏骨架：地址/二维码和右侧说明的版式先占位，避免白屏后整块跳变。 -->
         <div
@@ -316,11 +326,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, inject, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { routerKey } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
+import RechargeMethodNav from '@/components/payment/RechargeMethodNav.vue'
 import Icon from '@/components/icons/Icon.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
 import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
@@ -360,6 +372,9 @@ const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const hasRouter = inject(routerKey, null) !== null
+const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false && !authStore.isSimpleMode)
+const redeemMethodEnabled = computed(() => !authStore.isSimpleMode)
 // 密钥轮换门禁：未完成整改时 USDT/链上充值入口整体替换为整改卡片。
 const { required: keyRotationRequired, status: keyRotationStatus } = useKeyRotationGate()
 // An explicit denial must survive an older shared status read finishing afterwards.

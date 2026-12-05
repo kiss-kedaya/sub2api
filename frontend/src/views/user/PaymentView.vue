@@ -31,6 +31,13 @@
             <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('payment.orders.title') }}</UButton>
           </template>
         </UserPageHeader>
+        <RechargeMethodNav
+          v-if="paymentPhase === 'select' && !selectedPlan"
+          active="payment"
+          :payment-enabled="paymentMethodEnabled"
+          :crypto-enabled="cryptoMethodEnabled"
+          :redeem-enabled="redeemMethodEnabled"
+        />
         <div
           v-if="showTeamBillingNote && paymentPhase === 'select' && !selectedPlan"
           class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-elevated/40 px-3.5 py-2 text-xs text-muted"
@@ -455,6 +462,7 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
+import RechargeMethodNav from '@/components/payment/RechargeMethodNav.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'
 import { METHOD_ORDER, getPaymentPopupFeatures, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
 import {
@@ -495,6 +503,9 @@ const authStore = useAuthStore()
 const paymentStore = usePaymentStore()
 const subscriptionStore = useSubscriptionStore()
 const appStore = useAppStore()
+const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false)
+const cryptoMethodEnabled = computed(() => appStore.cachedPublicSettings?.crypto_enabled === true)
+const redeemMethodEnabled = computed(() => !authStore.isSimpleMode)
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
 const isBillingEligibleTeam = (team: { my_role?: string } | null | undefined): boolean =>
   team?.my_role === 'owner' || team?.my_role === 'admin'
@@ -1758,5 +1769,13 @@ html.dark .signal-payment .signal-exchange-link {
 
 html:not(.dark) .signal-payment .pay-submit:is(.btn-alipay, .btn-wxpay, .btn-stripe, .btn-airwallex) {
   box-shadow: 0 1px 2px rgba(10, 10, 10, 0.08);
+}
+
+html.dark .signal-payment .pay-submit {
+  color: #ffffff;
+}
+
+html.dark .signal-payment .pay-submit:disabled {
+  color: rgba(255, 255, 255, 0.78);
 }
 </style>

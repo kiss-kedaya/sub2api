@@ -935,4 +935,29 @@ describe('BillingView', () => {
     expect(wrapper.text()).toContain('invoice.redeemTypes.admin_balance')
     expect(wrapper.text()).not.toContain('3% + 1%')
   })
+
+  it('renders unified multi-channel quick recharge grid in balance card gated by payment_enabled and crypto_enabled', async () => {
+    appState.cachedPublicSettings = {
+      payment_enabled: true,
+      crypto_enabled: true,
+      invoice_enabled: false,
+    }
+    const first = await mountBilling()
+    expect(first.wrapper.find('[data-testid="billing-recharge-channels"]').exists()).toBe(true)
+    expect(first.wrapper.get('[data-testid="billing-recharge-cta"]').attributes('href')).toBe('/purchase')
+    expect(first.wrapper.get('[data-testid="billing-crypto-cta"]').attributes('href')).toBe('/deposit')
+    expect(first.wrapper.get('[data-testid="billing-redeem-cta"]').attributes('href')).toBe('/redeem')
+    first.wrapper.unmount()
+
+    appStoreSingleton = null
+    appState.cachedPublicSettings = {
+      payment_enabled: false,
+      crypto_enabled: false,
+      invoice_enabled: false,
+    }
+    const second = await mountBilling()
+    expect(second.wrapper.find('[data-testid="billing-recharge-cta"]').exists()).toBe(false)
+    expect(second.wrapper.find('[data-testid="billing-crypto-cta"]').exists()).toBe(false)
+    expect(second.wrapper.find('[data-testid="billing-redeem-cta"]').exists()).toBe(true)
+  })
 })

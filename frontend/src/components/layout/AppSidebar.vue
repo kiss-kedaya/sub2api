@@ -112,25 +112,11 @@
           </router-link>
         </div>
 
-        <!-- Quick actions under balance: Recharge (L1 -> Billing L2 + /billing; L2 -> direct recharge path) + Usage -->
+        <!-- Quick actions under balance: L1 Recharge (-> Billing L2 + /billing) + Usage.
+             In L2 'billing', the expanded "充值方式" nav group below replaces the single Recharge button to avoid duplicate /purchase links and double active highlights. -->
         <div class="space-y-0.5">
-          <router-link
-            v-if="activeSubPanel === 'billing' && sidebarRechargePath"
-            :to="sidebarRechargePath"
-            data-testid="sidebar-quick-recharge"
-            class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            :class="isRechargeRouteActive
-              ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
-              : 'text-muted hover:bg-elevated/60 hover:text-highlighted'"
-            @click="closeMobile"
-          >
-            <span class="flex min-w-0 items-center gap-2.5">
-              <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0 text-toned" aria-hidden="true" />
-              <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
-            </span>
-          </router-link>
           <button
-            v-else-if="sidebarRechargePath"
+            v-if="activeSubPanel !== 'billing' && sidebarRechargePath"
             type="button"
             data-testid="sidebar-quick-recharge"
             class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
@@ -662,7 +648,29 @@ function buildFocusedUserNavItems(): NavItem[] {
   }
 
   if (activeSubPanel.value === 'billing') {
-    const visible = finalizeNav([
+    const rechargeItems = finalizeNav([
+      {
+        path: '/purchase',
+        label: t('billing.rechargeChannels.onlineTitle'),
+        icon: 'i-lucide-credit-card',
+        hideInSimpleMode: true,
+        featureFlag: flagPayment,
+      },
+      {
+        path: '/deposit',
+        label: t('billing.rechargeChannels.usdtTitle'),
+        icon: 'i-lucide-wallet',
+        hideInSimpleMode: true,
+        featureFlag: flagCrypto,
+      },
+      {
+        path: '/redeem',
+        label: t('billing.rechargeChannels.redeemTitle'),
+        icon: 'i-lucide-gift',
+        hideInSimpleMode: true,
+      },
+    ])
+    const settingsItems = finalizeNav([
       { path: '/profile', label: t('connectHub.sidebar.navAccount'), icon: 'i-lucide-user' },
       {
         path: '/billing',
@@ -673,9 +681,14 @@ function buildFocusedUserNavItems(): NavItem[] {
       },
       { path: '/security', label: t('connectHub.sidebar.navSecurity'), icon: 'i-lucide-shield-check' },
     ])
-    return visible.length
-      ? [{ path: '#sub-billing-settings', label: t('common.settings'), section: true }, ...visible]
-      : []
+    const result: NavItem[] = []
+    if (rechargeItems.length) {
+      result.push({ path: '#sub-billing-recharge', label: t('connectHub.sidebar.subPanelBillingRecharge'), section: true }, ...rechargeItems)
+    }
+    if (settingsItems.length) {
+      result.push({ path: '#sub-billing-settings', label: t('common.settings'), section: true }, ...settingsItems)
+    }
+    return result
   }
 
   if (activeSubPanel.value === 'tools') {
