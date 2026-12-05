@@ -40,7 +40,7 @@
             "
             :aria-pressed="reclaimMode === opt.value"
             :data-testid="`disable-reclaim-mode-${opt.value}`"
-            @click="reclaimMode = opt.value"
+            @click="selectReclaimMode(opt.value)"
           >
             <span
               class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors"
@@ -193,9 +193,16 @@ const previewLoading = ref(false)
 let previewSeq = 0
 
 const reclaimMode = ref<SubsiteDisableReclaimMode>('none')
+const userSelectedMode = ref(false)
 const reason = ref('')
 const submitting = ref(false)
+let openSession = 0
 const draftKeys = new Map<string, string>()
+
+function selectReclaimMode(mode: SubsiteDisableReclaimMode) {
+  userSelectedMode.value = true
+  reclaimMode.value = mode
+}
 
 const reclaimModeOptions = computed<Array<{ value: SubsiteDisableReclaimMode; title: string; desc: string }>>(() => [
   {
@@ -270,15 +277,19 @@ async function loadSinglePreview(userId: number) {
     const data = await subsiteAdminAPI.getUserClawbackPreview(userId)
     if (seq !== previewSeq) return
     preview.value = data
-    const refundable =
-      typeof data.max_refundable_clawback === 'number'
-        ? data.max_refundable_clawback
-        : Math.min(data.max_balance_clawback, data.owner_net_funded)
-    reclaimMode.value = refundable > 0 ? 'owner_funded' : 'none'
+    if (!userSelectedMode.value) {
+      const refundable =
+        typeof data.max_refundable_clawback === 'number'
+          ? data.max_refundable_clawback
+          : Math.min(data.max_balance_clawback, data.owner_net_funded)
+      reclaimMode.value = refundable > 0 ? 'owner_funded' : 'none'
+    }
   } catch {
     if (seq !== previewSeq) return
     preview.value = null
-    reclaimMode.value = 'none'
+    if (!userSelectedMode.value) {
+      reclaimMode.value = 'none'
+    }
   } finally {
     if (seq === previewSeq) previewLoading.value = false
   }
@@ -287,12 +298,14 @@ async function loadSinglePreview(userId: number) {
 watch(
   () => props.show,
   (visible) => {
+    openSession++
     if (!visible) {
       previewSeq++
       return
     }
     reason.value = ''
     preview.value = null
+    userSelectedMode.value = false
     draftKeys.clear()
     if (props.user) {
       reclaimMode.value = (props.user.max_refundable_clawback ?? props.user.owner_net_funded ?? 0) > 0 ? 'owner_funded' : 'none'
@@ -305,20 +318,25 @@ watch(
 
 async function handleSubmit() {
   if (submitDisabled.value) return
+  const session = openSession
+  const submittedBatch = isBatch.value
+  const submittedIds = [...props.selectedIds]
+  const submittedUserId = props.user?.id ?? null
+  const submittedMode = reclaimMode.value
   const trimmedReason = reason.value.trim()
   submitting.value = true
   try {
-    if (isBatch.value) {
-      const sig = JSON.stringify({ ids: props.selectedIds, mode: reclaimMode.value, reason: trimmedReason })
-      const idempKey = reclaimMode.value !== 'none' ? resolveIdempKey(sig) : undefined
+    if (submittedBatch) {
+      const sig = JSON.stringify({ ids: submittedIds, mode: submittedMode, reason: trimmedReason })
+      const idempKey = submittedMode !== 'none' ? resolveIdempKey(sig) : undefined
       const res = await subsiteAdminAPI.batchUpdateUsers({
-        ids: props.selectedIds,
+        ids: submittedIds,
         action: 'disable',
         ...(trimmedReason ? { reason: trimmedReason } : {}),
-        ...(reclaimMode.value !== 'none' ? { reclaim_mode: reclaimMode.value, idempotency_key: idempKey } : {}),
+        ...(submittedMode !== 'none' ? { reclaim_mode: submittedMode, idempotency_key: idempKey } : {}),
       })
       draftKeys.clear()
-      if (reclaimMode.value !== 'none' && res.success_count > 0 && res.failed_count === 0) {
+      if (submittedMode !== 'none' && res.success_count > 0 && res.failed_count === 0) {
         appStore.showSuccess(
           t('subsiteAdmin.users.disableReclaimBatchSuccess', {
             success: res.success_count,
@@ -331,22 +349,22 @@ async function handleSubmit() {
         notifySubsiteBatchResult(res, appStore, t)
       }
       emit('completed', { successIds: res.success_ids, batch: res })
-      emit('close')
+      if (session === openSession) emit('close')
       return
     }
 
-    if (!props.user) return
-    if (reclaimMode.value === 'none') {
-      await subsiteAdminAPI.updateUserStatus(props.user.id, 'disabled', trimmedReason || undefined)
+    if (!submittedUserId) return
+    if (submittedMode === 'none') {
+      await subsiteAdminAPI.updateUserStatus(submittedUserId, 'disabled', trimmedReason || undefined)
       appStore.showSuccess(t('subsiteAdmin.users.disableReclaimSuccessOnly'))
-      emit('completed', { userId: props.user.id })
-      emit('close')
+      emit('completed', { userId: submittedUserId })
+      if (session === openSession) emit('close')
       return
     }
 
-    const sig = JSON.stringify({ uid: props.user.id, mode: reclaimMode.value, reason: trimmedReason })
-    const res = await subsiteAdminAPI.disableUserAndReclaim(props.user.id, {
-      reclaim_mode: reclaimMode.value,
+    const sig = JSON.stringify({ uid: submittedUserId, mode: submittedMode, reason: trimmedReason })
+    const res = await subsiteAdminAPI.disableUserAndReclaim(submittedUserId, {
+      reclaim_mode: submittedMode,
       reason: trimmedReason,
       idempotency_key: resolveIdempKey(sig),
     })
@@ -360,8 +378,8 @@ async function handleSubmit() {
         bonus: formatSubsiteUsd(res.bonus_deducted, 2),
       }),
     )
-    emit('completed', { userId: props.user.id })
-    emit('close')
+    emit('completed', { userId: res.user_id || submittedUserId })
+    if (session === openSession) emit('close')
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))

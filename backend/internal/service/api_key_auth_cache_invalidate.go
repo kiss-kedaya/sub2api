@@ -79,13 +79,35 @@ func (s *APIKeyService) InvalidateAuthCacheByCredential(ctx context.Context, cre
 // 批量查询返回的是 key_hash（不再读明文），因此直接按哈希失效；
 // 剥离上游请求取消信号并使用有界超时（带一次重试），避免请求取消跳过失效导致旧授权残留。
 func (s *APIKeyService) InvalidateAuthCacheByUserID(ctx context.Context, userID int64) {
-	if s == nil || s.apiKeyRepo == nil || userID <= 0 {
+	if s == nil || userID <= 0 {
 		return
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	baseCtx := context.WithoutCancel(ctx)
+	// Always bump local & shared user auth epoch BEFORE key-hash enumeration so
+	// concurrent personal-key fills that read pre-freeze DB state cannot publish
+	// stale snapshots even if ListKeyHashesByUserID later fails.
+	s.bumpLocalUserAuthGen(userID)
+	var nextEpoch int64
+	if epochCache, ok := s.cache.(UserAuthEpochCache); ok {
+		epochCtx, epochCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+		ep, epErr := epochCache.BumpUserAuthEpoch(epochCtx, userID)
+		epochCancel()
+		if epErr == nil && ep > 0 {
+			nextEpoch = ep
+			s.advanceLocalUserAuthEpoch(userID, ep)
+		}
+	}
+	if s.cache != nil {
+		pubCtx, pubCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
+		_ = s.cache.PublishAuthCacheInvalidation(pubCtx, formatUserAuthCacheInvalidation(userID, nextEpoch))
+		pubCancel()
+	}
+	if s.apiKeyRepo == nil {
+		return
+	}
 	lookupCtx, lookupCancel := context.WithTimeout(baseCtx, cacheWriteTimeout)
 	hashes, err := s.apiKeyRepo.ListKeyHashesByUserID(lookupCtx, userID)
 	lookupCancel()

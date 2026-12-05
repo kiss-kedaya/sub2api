@@ -544,6 +544,11 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		return nil, 0, false, infraerrors.BadRequest("INVOICE_AMOUNT_EXCEEDS_MAX", "merged invoice amount exceeds maximum allowed limit")
 	}
 
+	feeDeducted := calc.FeeBalanceAmount.GreaterThan(decimal.Zero)
+	if feeDeducted && userBalanceDisabled {
+		return nil, 0, false, service.ErrBalanceDisabled
+	}
+
 	// Check available balance excluding unsettled personal preauth/merge settlements.
 	unsettled, err := sumUnsettledPersonalSettlementsQuery(ctx, tx, input.UserID)
 	if err != nil {
@@ -553,16 +558,11 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 	if available.IsNegative() {
 		available = decimal.Zero
 	}
-	if calc.FeeBalanceAmount.GreaterThan(decimal.Zero) && (available.LessThan(calc.FeeBalanceAmount) || userBal.LessThan(calc.FeeBalanceAmount)) {
+	if feeDeducted && (available.LessThan(calc.FeeBalanceAmount) || userBal.LessThan(calc.FeeBalanceAmount)) {
 		return nil, 0, false, infraerrors.BadRequest(
 			"INSUFFICIENT_BALANCE",
 			fmt.Sprintf("insufficient available balance for invoice fee: required %s, available %s", calc.FeeBalanceAmount.StringFixed(4), available.StringFixed(4)),
 		)
-	}
-
-	feeDeducted := calc.FeeBalanceAmount.GreaterThan(decimal.Zero)
-	if feeDeducted && userBalanceDisabled {
-		return nil, 0, false, service.ErrBalanceDisabled
 	}
 	var (
 		reqID     int64

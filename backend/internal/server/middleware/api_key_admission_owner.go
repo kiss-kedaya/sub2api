@@ -40,7 +40,12 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 	// HTTP non-queue requests keep their existing shape.
 	installRevalidator := key.ConcurrencyLimit > 0 || isResponsesWebSocketRoute(c)
 	if installRevalidator {
-		revalidate := newAPIKeyAuthRevalidatorWithSubsite(lookup, subsiteCheck, credential, trustedClientIP, key)
+		skipBillingCheck := c != nil && c.Request != nil && c.Request.URL != nil &&
+			(isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) ||
+				c.Request.URL.Path == "/v1/usage" ||
+				isKeySelfServicePath(c.Request.URL.Path) ||
+				isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path))
+		revalidate := newAPIKeyAuthRevalidatorWithOptions(lookup, subsiteCheck, credential, trustedClientIP, key, skipBillingCheck)
 		base := service.WithAPIKeyQueueAuthRevalidator(
 			service.WithAPIKeyQueueRequestPermissions(c.Request.Context(), initialKeyQueuePermissions(c)),
 			revalidate,
@@ -65,6 +70,10 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 // Share all identity, permission and expiry gates between cached HTTP queue
 // revalidation and authoritative WS turn revalidation.
 func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*service.APIKey, error), subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool, credential string, trustedClientIP string, initial *service.APIKey) service.APIKeyQueueAuthRevalidator {
+	return newAPIKeyAuthRevalidatorWithOptions(lookup, subsiteCheck, credential, trustedClientIP, initial, false)
+}
+
+func newAPIKeyAuthRevalidatorWithOptions(lookup func(context.Context, string) (*service.APIKey, error), subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool, credential string, trustedClientIP string, initial *service.APIKey, skipBilling bool) service.APIKeyQueueAuthRevalidator {
 	identity := captureAPIKeyQueueIdentity(initial)
 	return func(ctx context.Context) (int, error) {
 		if lookup == nil || credential == "" || initial == nil {
@@ -97,7 +106,7 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 		if latest.User == nil || !latest.User.IsActive() {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("USER_INACTIVE", "User account is not active"))
 		}
-		if latest.TeamID == nil && latest.User.BalanceDisabled && (latest.Group == nil || !latest.Group.IsSubscriptionType()) {
+		if !skipBilling && latest.TeamID == nil && latest.User.BalanceDisabled && (latest.Group == nil || !latest.Group.IsSubscriptionType()) {
 			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrBalanceDisabled)
 		}
 		if latest.TeamID != nil && *latest.TeamID > 0 {

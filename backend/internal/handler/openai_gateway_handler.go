@@ -2426,6 +2426,8 @@ func openAIWSAPIKeyCloseStatusAndReason(err error) (coderws.StatusCode, string) 
 		return coderws.StatusPolicyViolation, "api key disabled"
 	case errors.Is(err, service.ErrAPIKeyNotFound):
 		return coderws.StatusPolicyViolation, "api key is no longer valid"
+	case errors.Is(err, service.ErrBalanceDisabled):
+		return coderws.StatusPolicyViolation, "balance is disabled"
 	default:
 		// Transient DB / cache / overload lookup failures close with 1013 so
 		// SDKs reconnect and retry instead of treating it as permanent auth failure.

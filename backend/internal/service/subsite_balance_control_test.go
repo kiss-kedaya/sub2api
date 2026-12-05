@@ -5,11 +5,30 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
+
+type stubLiveBalanceDisabledCache struct {
+	BillingCache
+	frozen map[int64]bool
+}
+
+func (c *stubLiveBalanceDisabledCache) GetUserBalanceDisabled(_ context.Context, userID int64) (bool, bool, error) {
+	v, ok := c.frozen[userID]
+	return v, ok, nil
+}
+
+func (c *stubLiveBalanceDisabledCache) SetUserBalanceDisabled(_ context.Context, userID int64, disabled bool, _ time.Duration) error {
+	if c.frozen == nil {
+		c.frozen = map[int64]bool{}
+	}
+	c.frozen[userID] = disabled
+	return nil
+}
 
 type stubSubsiteBalanceControlRepo struct {
 	SubsiteRepository
@@ -109,6 +128,21 @@ func TestBillingCacheService_CheckBillingEligibility_BalanceDisabled(t *testing.
 		key := &APIKey{ID: 2, UserID: user.ID, GroupID: &gid, User: user, Group: group}
 		err := bcs.CheckBillingEligibility(context.Background(), user, key, group, nil, PlatformOpenAI)
 		require.ErrorIs(t, err, ErrBalanceDisabled)
+	})
+
+	t.Run("live Redis balance-disabled cache blocks stale pre-wait User snapshot on balance and bonus paths", func(t *testing.T) {
+		liveBCS := &BillingCacheService{
+			cfg:   &config.Config{RunMode: config.RunModeStandard},
+			cache: &stubLiveBalanceDisabledCache{frozen: map[int64]bool{101: true}},
+		}
+		staleUser := &User{ID: 101, Status: StatusActive, Balance: 100, BalanceDisabled: false, SubsiteID: &sid}
+		group := &Group{ID: gid, SubscriptionType: SubscriptionTypeStandard}
+		key := &APIKey{ID: 3, UserID: staleUser.ID, GroupID: &gid, User: staleUser, Group: group}
+		require.ErrorIs(t, liveBCS.CheckBillingEligibility(context.Background(), staleUser, key, group, nil, PlatformOpenAI), ErrBalanceDisabled)
+
+		bonusGroup := &Group{ID: gid, SubscriptionType: SubscriptionTypeStandard, SubsiteID: &sid, SelfOperatedFundingMode: &mode}
+		bonusKey := &APIKey{ID: 4, UserID: staleUser.ID, GroupID: &gid, User: staleUser, Group: bonusGroup}
+		require.ErrorIs(t, liveBCS.CheckBillingEligibility(context.Background(), staleUser, bonusKey, bonusGroup, nil, PlatformOpenAI), ErrBalanceDisabled)
 	})
 }
 

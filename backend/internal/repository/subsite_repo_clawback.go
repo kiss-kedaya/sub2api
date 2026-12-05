@@ -760,7 +760,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		firstID, secondID = secondID, firstID
 	}
 	userRows, err := tx.QueryContext(ctx, `
-		SELECT id, balance::text, subsite_id, role
+		SELECT id, balance::text, status, subsite_id, role
 		FROM users
 		WHERE id IN ($1, $2) AND deleted_at IS NULL
 		ORDER BY id ASC
@@ -772,6 +772,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 	var (
 		ownerFound, targetFound bool
 		targetBal               decimal.Decimal
+		targetStatus            string
 		targetSubsite           sql.NullInt64
 		targetRole              string
 	)
@@ -779,10 +780,11 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		var (
 			uid    int64
 			balStr string
+			st     string
 			subID  sql.NullInt64
 			role   string
 		)
-		if scanErr := userRows.Scan(&uid, &balStr, &subID, &role); scanErr != nil {
+		if scanErr := userRows.Scan(&uid, &balStr, &st, &subID, &role); scanErr != nil {
 			_ = userRows.Close()
 			return nil, scanErr
 		}
@@ -792,6 +794,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		if uid == input.TargetUserID {
 			targetFound = true
 			targetBal = subsiteTrunc8(subsiteParseDecimal(balStr))
+			targetStatus = st
 			targetSubsite = subID
 			targetRole = role
 		}
@@ -809,105 +812,75 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		return nil, fmt.Errorf("subsite owner %d not found", input.OwnerUserID)
 	}
 
-	// Idempotency replay check for reclaim modes.
+	// Dedicated combined disable-and-reclaim idempotency check (isolated from
+	// standalone clawbacks, durable even when both deductions are 0, and never
+	// re-disables an account that the owner subsequently re-enabled).
 	var (
-		replayedBalance bool
-		replayedBonus   bool
-		balDeducted     decimal.Decimal
-		debtOffset      decimal.Decimal
-		ownerRefunded   decimal.Decimal
-		forfeited       decimal.Decimal
-		bonusDeducted   decimal.Decimal
+		balDeducted   decimal.Decimal
+		debtOffset    decimal.Decimal
+		ownerRefunded decimal.Decimal
+		forfeited     decimal.Decimal
+		bonusDeducted decimal.Decimal
 	)
-	bonusIdempKey := input.IdempotencyKey + ":bonus"
-	expectedZeroOut := input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable
 	if input.ReclaimMode != service.SubsiteDisableReclaimModeNone && input.IdempotencyKey != "" {
 		var (
-			sChan, sAmtStr, sDebtStr, sRefStr, sForfStr, sReason string
-			sUID                                                 int64
-			sZeroOut                                             bool
+			sUID                                                                                           int64
+			sMode, sReason                                                                                 string
+			sBalDed, sBeforeBal, sAfterBal, sBonusDed, sBeforeBonus, sAfterBonus, sDebt, sRefund, sForfeit string
 		)
 		qErr := tx.QueryRowContext(ctx, `
-			SELECT channel, user_id, zero_out, amount::text, debt_offset::text, owner_refunded::text,
-			       COALESCE(forfeited_amount, 0)::text, reason
-			FROM subsite_offline_clawbacks
+			SELECT user_id, reclaim_mode, reason,
+			       balance_deducted::text, before_balance::text, after_balance::text,
+			       bonus_deducted::text, before_bonus_balance::text, after_bonus_balance::text,
+			       debt_offset::text, owner_refunded::text, forfeited_amount::text
+			FROM subsite_disable_reclaims
 			WHERE subsite_id = $1 AND idempotency_key = $2
-		`, input.SubsiteID, input.IdempotencyKey).Scan(&sChan, &sUID, &sZeroOut, &sAmtStr, &sDebtStr, &sRefStr, &sForfStr, &sReason)
+		`, input.SubsiteID, input.IdempotencyKey).Scan(
+			&sUID, &sMode, &sReason,
+			&sBalDed, &sBeforeBal, &sAfterBal,
+			&sBonusDed, &sBeforeBonus, &sAfterBonus,
+			&sDebt, &sRefund, &sForfeit,
+		)
 		if qErr == nil {
-			if sChan != "balance" || sUID != input.TargetUserID || sZeroOut != expectedZeroOut || sReason != input.Reason {
-				return nil, infraerrors.Conflict("CLAWBACK_IDEMPOTENCY_CONFLICT", "idempotency_key already used with different clawback parameters")
+			if sUID != input.TargetUserID || sMode != input.ReclaimMode || sReason != input.Reason {
+				return nil, infraerrors.Conflict("CLAWBACK_IDEMPOTENCY_CONFLICT", "idempotency_key already used with different disable-and-reclaim parameters")
 			}
-			replayedBalance = true
-			balDeducted = subsiteTrunc8(subsiteParseDecimal(sAmtStr))
-			debtOffset = subsiteTrunc8(subsiteParseDecimal(sDebtStr))
-			ownerRefunded = subsiteTrunc8(subsiteParseDecimal(sRefStr))
-			forfeited = subsiteTrunc8(subsiteParseDecimal(sForfStr))
-		} else if !errors.Is(qErr, sql.ErrNoRows) {
-			return nil, qErr
-		}
-
-		if input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable {
-			var (
-				bChan, bAmtStr, bReason string
-				bUID                    int64
-			)
-			bErr := tx.QueryRowContext(ctx, `
-				SELECT channel, user_id, amount::text, reason
-				FROM subsite_offline_clawbacks
-				WHERE subsite_id = $1 AND idempotency_key = $2
-			`, input.SubsiteID, bonusIdempKey).Scan(&bChan, &bUID, &bAmtStr, &bReason)
-			if bErr == nil {
-				if bChan != "bonus" || bUID != input.TargetUserID || bReason != input.Reason {
-					return nil, infraerrors.Conflict("CLAWBACK_IDEMPOTENCY_CONFLICT", "idempotency_key already used with different clawback parameters")
-				}
-				replayedBonus = true
-				bonusDeducted = subsiteTrunc8(subsiteParseDecimal(bAmtStr))
-			} else if !errors.Is(bErr, sql.ErrNoRows) {
-				return nil, bErr
-			}
-		}
-
-		if replayedBalance || replayedBonus {
-			// Ensure user remains disabled on replay, then return stored amounts cleanly.
 			unsettled, uErr := sumUnsettledPersonalSettlementsQuery(ctx, tx, input.TargetUserID)
 			if uErr != nil {
 				return nil, uErr
-			}
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE users
-				SET status = $1, updated_at = NOW()
-				WHERE id = $2 AND subsite_id = $3 AND deleted_at IS NULL AND role <> 'admin'
-			`, service.StatusDisabled, input.TargetUserID, input.SubsiteID); err != nil {
-				return nil, err
-			}
-			if err := tx.Commit(); err != nil {
-				return nil, err
 			}
 			spendable := subsiteTrunc8(targetBal.Sub(unsettled))
 			if spendable.IsNegative() {
 				spendable = decimal.Zero
 			}
-			balF, _ := targetBal.Float64()
 			spendF, _ := spendable.Float64()
-			balDedF, _ := balDeducted.Float64()
-			bonusDedF, _ := bonusDeducted.Float64()
-			debtF, _ := debtOffset.Float64()
-			refF, _ := ownerRefunded.Float64()
-			forfF, _ := forfeited.Float64()
+			balDedF, _ := subsiteTrunc8(subsiteParseDecimal(sBalDed)).Float64()
+			beforeBalF, _ := subsiteTrunc8(subsiteParseDecimal(sBeforeBal)).Float64()
+			afterBalF, _ := subsiteTrunc8(subsiteParseDecimal(sAfterBal)).Float64()
+			bonusDedF, _ := subsiteTrunc8(subsiteParseDecimal(sBonusDed)).Float64()
+			beforeBonusF, _ := subsiteTrunc8(subsiteParseDecimal(sBeforeBonus)).Float64()
+			afterBonusF, _ := subsiteTrunc8(subsiteParseDecimal(sAfterBonus)).Float64()
+			debtF, _ := subsiteTrunc8(subsiteParseDecimal(sDebt)).Float64()
+			refF, _ := subsiteTrunc8(subsiteParseDecimal(sRefund)).Float64()
+			forfF, _ := subsiteTrunc8(subsiteParseDecimal(sForfeit)).Float64()
 			return &service.SubsiteDisableAndReclaimResult{
 				UserID:                 input.TargetUserID,
-				Status:                 service.StatusDisabled,
-				ReclaimMode:            input.ReclaimMode,
+				Status:                 targetStatus,
+				ReclaimMode:            sMode,
 				BalanceDeducted:        balDedF,
-				BeforeBalance:          balF,
-				AfterBalance:           balF,
+				BeforeBalance:          beforeBalF,
+				AfterBalance:           afterBalF,
 				TargetSpendableBalance: spendF,
 				BonusDeducted:          bonusDedF,
+				BeforeBonusBalance:     beforeBonusF,
+				AfterBonusBalance:      afterBonusF,
 				DebtOffset:             debtF,
 				OwnerRefunded:          refF,
 				ForfeitedAmount:        forfF,
 				IdempotentReplay:       true,
 			}, nil
+		} else if !errors.Is(qErr, sql.ErrNoRows) {
+			return nil, qErr
 		}
 	}
 
@@ -926,6 +899,8 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		beforeBonus       decimal.Decimal
 		afterBonus        decimal.Decimal
 	)
+	balClawbackKey := "dr:" + input.IdempotencyKey
+	bonusClawbackKey := "dr:" + input.IdempotencyKey + ":bonus"
 
 	// Step 2: Reclaim main balance when requested.
 	if input.ReclaimMode == service.SubsiteDisableReclaimModeOwnerFunded || input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable {
@@ -1008,7 +983,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 				input.TargetUserID,
 				input.OwnerUserID,
 				input.ActorUserID,
-				input.IdempotencyKey,
+				balClawbackKey,
 				zeroOutFlag,
 				reqAmtCol.StringFixed(8),
 				deduct.StringFixed(8),
@@ -1059,7 +1034,7 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 					bonusDeducted.Neg().StringFixed(8),
 					beforeBonus.StringFixed(8),
 					afterBonus.StringFixed(8),
-					"clawback:"+bonusIdempKey,
+					"clawback:"+bonusClawbackKey,
 					input.Reason,
 				); err != nil {
 					return nil, err
@@ -1075,13 +1050,46 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 					input.TargetUserID,
 					input.OwnerUserID,
 					input.ActorUserID,
-					bonusIdempKey,
+					bonusClawbackKey,
 					bonusDeducted.StringFixed(8),
 					input.Reason,
 				); err != nil {
 					return nil, err
 				}
 			}
+		}
+	}
+
+	// Step 4: Always record durable completion for reclaim modes even when both deductions are 0
+	// so delayed retries never make a fresh financial decision after holds expire.
+	if input.ReclaimMode != service.SubsiteDisableReclaimModeNone && input.IdempotencyKey != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO subsite_disable_reclaims (
+				subsite_id, user_id, owner_user_id, actor_user_id, idempotency_key,
+				reclaim_mode, reason,
+				balance_deducted, before_balance, after_balance,
+				bonus_deducted, before_bonus_balance, after_bonus_balance,
+				debt_offset, owner_refunded, forfeited_amount, created_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW())
+		`,
+			input.SubsiteID,
+			input.TargetUserID,
+			input.OwnerUserID,
+			input.ActorUserID,
+			input.IdempotencyKey,
+			input.ReclaimMode,
+			input.Reason,
+			balDeducted.StringFixed(8),
+			targetBal.StringFixed(8),
+			afterBal.StringFixed(8),
+			bonusDeducted.StringFixed(8),
+			beforeBonus.StringFixed(8),
+			afterBonus.StringFixed(8),
+			debtOffset.StringFixed(8),
+			ownerRefunded.StringFixed(8),
+			forfeited.StringFixed(8),
+		); err != nil {
+			return nil, err
 		}
 	}
 

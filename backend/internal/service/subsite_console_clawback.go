@@ -389,6 +389,11 @@ func (s *SubsiteConsoleService) UpdateOwnerUserBalanceDisabled(
 	if err := bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, targetUserID, disabled); err != nil {
 		return nil, err
 	}
+	// Publish live freeze flag to Redis immediately so queued requests waiting for
+	// a user concurrency slot observe the freeze before spending admission.
+	if s.billingCache != nil {
+		s.billingCache.SetUserBalanceDisabled(ctx, targetUserID, disabled)
+	}
 	// Do NOT revoke login sessions: user keeps read-only billing/ticket access while
 	// gateway/API auth caches are immediately invalidated so spending stops at once.
 	s.invalidateAuthCache(ctx, targetUserID)
@@ -431,8 +436,8 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	if mode != SubsiteDisableReclaimModeNone && reason == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "reason is required when reclaiming balance")
 	}
-	// Reserve 6 chars for ":bonus" suffix inside VARCHAR(128) idempotency_key column.
-	idempKey := SanitizeSubsitePlainText(input.IdempotencyKey, 118)
+	// Reserve prefix/suffix room ("dr:" + ":bonus") inside VARCHAR(128) idempotency_key column.
+	idempKey := SanitizeSubsitePlainText(input.IdempotencyKey, 110)
 	if mode != SubsiteDisableReclaimModeNone && idempKey == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required when reclaiming balance")
 	}
@@ -460,11 +465,16 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	if res.BalanceDeducted > 0 || res.OwnerRefunded > 0 {
 		s.syncClawbackBalanceCaches(ctx, subsite.ID, subsite.OwnerUserID, targetUserID, idempKey, res.BalanceDeducted, res.TargetSpendableBalance, res.OwnerRefunded)
 	}
-	revokeReason := reason
-	if revokeReason == "" {
-		revokeReason = "subsite_owner_disable_and_reclaim"
+	// On delayed replay, never revoke sessions if the owner has already re-enabled
+	// the account; still revoke when the account remains disabled so a partial
+	// post-commit revocation can recover safely.
+	if !res.IdempotentReplay || res.Status == StatusDisabled {
+		revokeReason := reason
+		if revokeReason == "" {
+			revokeReason = "subsite_owner_disable_and_reclaim"
+		}
+		s.revokeUserAccessEverywhere(ctx, targetUserID, revokeReason)
 	}
-	s.revokeUserAccessEverywhere(ctx, targetUserID, revokeReason)
 	if res.OwnerRefunded > 0 {
 		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
 	}

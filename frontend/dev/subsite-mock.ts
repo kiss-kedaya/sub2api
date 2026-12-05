@@ -2559,6 +2559,22 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const u = downstreamUsers.find((item) => item.id === Number(userDisableReclaimMatch[1]))
         if (!u) throw new PreviewError(404, '下级用户不存在')
         const mode = String(body.reclaim_mode || 'none') as 'none' | 'owner_funded' | 'all_available'
+        const reason = typeof body.reason === 'string' ? body.reason.trim() : ''
+        const idempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
+        if (mode !== 'none' && !idempKey) throw new PreviewError(400, '缺少幂等请求标识', 'IDEMPOTENCY_KEY_REQUIRED')
+        const cacheKey = `${s.id}:dr:${idempKey}`
+        const existing = clawbackIdemp.get(cacheKey)
+        if (mode !== 'none' && existing) {
+          if (existing.channel === (`dr:${mode}` as string) && existing.userId === u.id && existing.reason === reason) {
+            return {
+              ...(existing.result as unknown as Record<string, unknown>),
+              status: u.status,
+              idempotent_replay: true,
+              user: enrichDownstreamUser(u),
+            }
+          }
+          throw new PreviewError(409, '幂等请求标识冲突', 'CLAWBACK_IDEMPOTENCY_CONFLICT')
+        }
         const beforeBal = Number(u.balance.toFixed(8))
         const beforeBonus = Number((userBonusBalances.get(u.id) ?? 0).toFixed(8))
         const unsettled = Number((userUnsettledBalance.get(u.id) ?? 0).toFixed(8))
@@ -2589,9 +2605,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           owner_refunded: ownerRefunded,
           forfeited_amount: forfeited,
         })
-        return {
+        const resPayload = {
           user_id: u.id,
-          status: 'disabled',
+          status: 'disabled' as const,
           reclaim_mode: mode,
           balance_deducted: balDed,
           before_balance: beforeBal,
@@ -2605,6 +2621,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           idempotent_replay: false,
           user: enrichDownstreamUser(u),
         }
+        if (mode !== 'none') {
+          clawbackIdemp.set(cacheKey, {
+            channel: `dr:${mode}` as 'bonus' | 'balance',
+            userId: u.id,
+            zeroOut: mode === 'all_available',
+            requestedAmount: 0,
+            reason,
+            result: clone(resPayload) as never,
+          })
+        }
+        return resPayload
       }
       const userStatus = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/status$/)
       if (method === 'PUT' && userStatus) {

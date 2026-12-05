@@ -2575,7 +2575,7 @@
                   variant="subtle"
                   icon="i-lucide-pause-circle"
                   :loading="batchRunningUsers"
-                  :label="t('subsiteAdmin.batch.disable')"
+                  :label="t('subsiteAdmin.batch.disableUsers')"
                   data-testid="users-batch-disable"
                   @click="openUsersBatchDisableDialog"
                 />
@@ -5978,10 +5978,29 @@ async function handleBalanceFreezeCompleted(payload: { user?: SubsiteDownstreamU
   if (payload.successIds && payload.successIds.length > 0) {
     userSelection.removeMany(payload.successIds)
   }
-  if (payload.user && managingUser.value?.id === payload.user.id) {
-    managingUser.value.balance_disabled = payload.user.balance_disabled
+  const tasks: Promise<unknown>[] = [loadUsers()]
+  if (managingUser.value) {
+    const uid = managingUser.value.id
+    if (payload.user && payload.user.id === uid) {
+      // Bump manageUserRequestSeq so an older in-flight openManageUserModal load
+      // cannot overwrite the freshly committed balance_disabled state.
+      manageUserRequestSeq += 1
+      managingUser.value.balance_disabled = payload.user.balance_disabled
+    } else if (payload.successIds?.includes(uid)) {
+      const refreshSeq = ++manageUserRequestSeq
+      tasks.push(
+        subsiteAdminAPI
+          .getUser(uid)
+          .then((fresh) => {
+            if (refreshSeq === manageUserRequestSeq && managingUser.value?.id === uid) {
+              managingUser.value = { ...fresh, group_rates: { ...(fresh.group_rates || {}) } }
+            }
+          })
+          .catch(() => undefined),
+      )
+    }
   }
-  await loadUsers()
+  await Promise.all(tasks)
 }
 
 function requestToggleUserStatus() {

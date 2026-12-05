@@ -48,6 +48,14 @@ var (
 	ErrBalanceDisabled = infraerrors.Forbidden("BALANCE_DISABLED", "Account balance is disabled")
 )
 
+// UserBalanceDisabledCache is an optional extension on BillingCache that stores
+// a fast cluster-shared user balance-freeze bit so requests waiting for a user
+// concurrency slot observe newly committed balance freezes before admission.
+type UserBalanceDisabledCache interface {
+	GetUserBalanceDisabled(ctx context.Context, userID int64) (disabled bool, found bool, err error)
+	SetUserBalanceDisabled(ctx context.Context, userID int64, disabled bool, ttl time.Duration) error
+}
+
 // subscriptionCacheData 订阅缓存数据结构（内部使用）
 type subscriptionCacheData struct {
 	Status       string
@@ -1164,8 +1172,8 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 			return ErrTeamSelfOperatedNotSupported
 		}
 		if IsSelfOperatedBonusOnly(selfOperatedSnap) {
-			if user != nil && user.BalanceDisabled {
-				return ErrBalanceDisabled
+			if err := s.checkUserBalanceNotDisabled(ctx, user); err != nil {
+				return err
 			}
 			if err := s.CheckSubsiteBonusEligibility(ctx, selfOperatedSnap.SubsiteID, user.ID); err != nil {
 				return err
@@ -1226,8 +1234,8 @@ func (s *BillingCacheService) checkBalanceModeEligibility(
 	group *Group,
 	platform string,
 ) error {
-	if user != nil && user.BalanceDisabled {
-		return ErrBalanceDisabled
+	if err := s.checkUserBalanceNotDisabled(ctx, user); err != nil {
+		return err
 	}
 	var prefetched *BillingEligibilityPrefetchResult
 	if s.cache != nil {
@@ -1474,6 +1482,67 @@ func (s *BillingCacheService) checkBalanceEligibilityWithPrefetch(
 		return ErrInsufficientBalance
 	}
 
+	return nil
+}
+
+// SetUserBalanceDisabled publishes the authoritative user balance-freeze bit to
+// Redis so queued requests waiting for a concurrency slot observe freezes at once.
+func (s *BillingCacheService) SetUserBalanceDisabled(ctx context.Context, userID int64, disabled bool) {
+	if s == nil || s.cache == nil || userID <= 0 {
+		return
+	}
+	bdCache, ok := s.cache.(UserBalanceDisabledCache)
+	if !ok {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(nonNilContext(ctx)), cacheWriteTimeout)
+	defer cancel()
+	_ = bdCache.SetUserBalanceDisabled(writeCtx, userID, disabled, 0)
+}
+
+func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, user *User) error {
+	if user == nil {
+		return nil
+	}
+	if user.BalanceDisabled {
+		return ErrBalanceDisabled
+	}
+	if s == nil || user.ID <= 0 {
+		return nil
+	}
+	bdCache, hasCache := s.cache.(UserBalanceDisabledCache)
+	if hasCache {
+		disabled, found, err := bdCache.GetUserBalanceDisabled(nonNilContext(ctx), user.ID)
+		if err == nil && found {
+			if disabled {
+				return ErrBalanceDisabled
+			}
+			return nil
+		}
+	}
+	if s.userRepo != nil {
+		key := fmt.Sprintf("balance_disabled:%d", user.ID)
+		val, sfErr, _ := s.balanceLoadSF.Do(key, func() (any, error) {
+			dbCtx, cancel := context.WithTimeout(context.Background(), balanceLoadTimeout)
+			defer cancel()
+			fresh, err := s.userRepo.GetByID(dbCtx, user.ID)
+			if err != nil {
+				return false, err
+			}
+			if fresh == nil {
+				return false, nil
+			}
+			if hasCache {
+				_ = bdCache.SetUserBalanceDisabled(dbCtx, user.ID, fresh.BalanceDisabled, 0)
+			}
+			return fresh.BalanceDisabled, nil
+		})
+		if sfErr == nil {
+			if disabled, ok := val.(bool); ok && disabled {
+				return ErrBalanceDisabled
+			}
+		}
+	}
 	return nil
 }
 

@@ -123,10 +123,12 @@ const appStore = useAppStore()
 const isBatch = computed(() => !props.user && props.selectedIds.length > 0)
 const reason = ref('')
 const submitting = ref(false)
+let openSession = 0
 
 watch(
   () => props.show,
   (visible) => {
+    openSession++
     if (visible) {
       reason.value = ''
     }
@@ -135,33 +137,38 @@ watch(
 
 async function handleSubmit() {
   if (props.readOnly || submitting.value) return
+  const session = openSession
+  const submittedBatch = isBatch.value
+  const submittedIds = [...props.selectedIds]
+  const submittedUserId = props.user?.id ?? null
+  const submittedTargetDisabled = props.targetDisabled
   submitting.value = true
   try {
     const trimmed = reason.value.trim()
-    if (isBatch.value) {
+    if (submittedBatch) {
       const res = await subsiteAdminAPI.batchUpdateUsers({
-        ids: props.selectedIds,
-        action: props.targetDisabled ? 'disable_balance' : 'enable_balance',
+        ids: submittedIds,
+        action: submittedTargetDisabled ? 'disable_balance' : 'enable_balance',
         ...(trimmed ? { reason: trimmed } : {}),
       })
       notifySubsiteBatchResult(res, appStore, t)
       emit('completed', { successIds: res.success_ids, batch: res })
-      emit('close')
+      if (session === openSession) emit('close')
       return
     }
-    if (!props.user) return
+    if (!submittedUserId) return
     const updated = await subsiteAdminAPI.updateUserBalanceDisabled(
-      props.user.id,
-      props.targetDisabled,
+      submittedUserId,
+      submittedTargetDisabled,
       trimmed || undefined,
     )
     appStore.showSuccess(
-      props.targetDisabled
+      submittedTargetDisabled
         ? t('subsiteAdmin.users.balanceDisabledSuccess')
         : t('subsiteAdmin.users.balanceEnabledSuccess'),
     )
     emit('completed', { user: updated })
-    emit('close')
+    if (session === openSession) emit('close')
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))

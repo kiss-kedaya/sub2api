@@ -23,6 +23,10 @@ const (
 	// messages ("team:<teamID>:<epoch>") so every gateway instance can evict all
 	// L1 snapshots for a disabled/changed team without needing DB key-hash listings.
 	AuthCacheTeamInvalidationPrefix = "team:"
+	// AuthCacheUserInvalidationPrefix namespaces user-wide pubsub invalidation
+	// messages ("user:<userID>:<epoch>") so personal-key snapshots started before
+	// a balance freeze or status change cannot repopulate stale auth entries.
+	AuthCacheUserInvalidationPrefix = "user:"
 )
 
 // TeamAuthEpochCache is an optional extension on APIKeyCache providing a shared
@@ -31,6 +35,37 @@ const (
 type TeamAuthEpochCache interface {
 	GetTeamAuthEpoch(ctx context.Context, teamID int64) (int64, error)
 	BumpTeamAuthEpoch(ctx context.Context, teamID int64) (int64, error)
+}
+
+// UserAuthEpochCache is an optional extension on APIKeyCache providing a shared
+// monotonic per-user auth invalidation epoch in Redis so personal-key fills
+// racing a balance freeze cannot publish stale BalanceDisabled=false snapshots.
+type UserAuthEpochCache interface {
+	GetUserAuthEpoch(ctx context.Context, userID int64) (int64, error)
+	BumpUserAuthEpoch(ctx context.Context, userID int64) (int64, error)
+}
+
+func formatUserAuthCacheInvalidation(userID, epoch int64) string {
+	return AuthCacheUserInvalidationPrefix + strconv.FormatInt(userID, 10) + ":" + strconv.FormatInt(epoch, 10)
+}
+
+func parseUserAuthCacheInvalidation(payload string) (userID int64, epoch int64, ok bool) {
+	if !strings.HasPrefix(payload, AuthCacheUserInvalidationPrefix) {
+		return 0, 0, false
+	}
+	rest := strings.TrimPrefix(payload, AuthCacheUserInvalidationPrefix)
+	parts := strings.SplitN(rest, ":", 2)
+	uid, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || uid <= 0 {
+		return 0, 0, false
+	}
+	var ep int64
+	if len(parts) == 2 && parts[1] != "" {
+		if parsed, err := strconv.ParseInt(parts[1], 10, 64); err == nil && parsed > 0 {
+			ep = parsed
+		}
+	}
+	return uid, ep, true
 }
 
 func formatTeamAuthCacheInvalidation(teamID, epoch int64) string {
@@ -204,6 +239,13 @@ func (s *APIKeyService) invalidateLocalAuthCache(cacheKey string) {
 		}
 		return
 	}
+	if userID, epoch, ok := parseUserAuthCacheInvalidation(cacheKey); ok {
+		s.bumpLocalUserAuthGen(userID)
+		if epoch > 0 {
+			s.advanceLocalUserAuthEpoch(userID, epoch)
+		}
+		return
+	}
 	if s.authCacheL1 != nil {
 		s.authCacheL1.Del(cacheKey)
 	}
@@ -289,6 +331,86 @@ func (s *APIKeyService) isTeamAuthSnapshotFreshLocal(snapshot *APIKeyAuthSnapsho
 	return true
 }
 
+func (s *APIKeyService) getLocalUserAuthGen(userID int64) int64 {
+	if s == nil || userID <= 0 {
+		return 0
+	}
+	v, ok := s.userAuthLocalGen.Load(userID)
+	if !ok {
+		return 0
+	}
+	counter, ok := v.(*atomic.Int64)
+	if !ok || counter == nil {
+		return 0
+	}
+	return counter.Load()
+}
+
+func (s *APIKeyService) bumpLocalUserAuthGen(userID int64) int64 {
+	if s == nil || userID <= 0 {
+		return 0
+	}
+	s.userInvalidationSeq.Add(1)
+	v, _ := s.userAuthLocalGen.LoadOrStore(userID, &atomic.Int64{})
+	if counter, ok := v.(*atomic.Int64); ok && counter != nil {
+		return counter.Add(1)
+	}
+	return 0
+}
+
+func (s *APIKeyService) getLocalUserAuthEpoch(userID int64) int64 {
+	if s == nil || userID <= 0 {
+		return 0
+	}
+	v, ok := s.userAuthMinEpoch.Load(userID)
+	if !ok {
+		return 0
+	}
+	counter, ok := v.(*atomic.Int64)
+	if !ok || counter == nil {
+		return 0
+	}
+	return counter.Load()
+}
+
+func (s *APIKeyService) advanceLocalUserAuthEpoch(userID, epoch int64) {
+	if s == nil || userID <= 0 || epoch <= 0 {
+		return
+	}
+	v, _ := s.userAuthMinEpoch.LoadOrStore(userID, &atomic.Int64{})
+	counter, ok := v.(*atomic.Int64)
+	if !ok || counter == nil {
+		return
+	}
+	for {
+		cur := counter.Load()
+		if cur >= epoch {
+			return
+		}
+		if counter.CompareAndSwap(cur, epoch) {
+			s.userInvalidationSeq.Add(1)
+			return
+		}
+	}
+}
+
+func (s *APIKeyService) isUserAuthSnapshotFreshLocal(snapshot *APIKeyAuthSnapshot) bool {
+	if snapshot == nil || snapshot.UserID <= 0 {
+		return true
+	}
+	if snapshot.TeamID != nil && *snapshot.TeamID > 0 {
+		return true
+	}
+	uid := snapshot.UserID
+	if snapshot.userLocalAuthGen < s.getLocalUserAuthGen(uid) {
+		return false
+	}
+	if snapshot.UserAuthEpoch < s.getLocalUserAuthEpoch(uid) {
+		return false
+	}
+	return true
+}
+
 type AuthCacheInvalidationSubscriberHealth struct {
 	Connected bool   `json:"connected"`
 	Failures  uint64 `json:"failures"`
@@ -333,7 +455,10 @@ func (s *APIKeyService) getAuthCacheEntryForPlaintext(ctx context.Context, key, 
 	if s.authCacheL1 != nil {
 		if val, ok := s.authCacheL1.Get(personalCacheKey); ok {
 			if entry, ok := val.(*APIKeyAuthCacheEntry); ok {
-				return entry, true
+				if s.isUserAuthSnapshotFreshLocal(entry.Snapshot) {
+					return entry, true
+				}
+				s.authCacheL1.Del(personalCacheKey)
 			}
 		}
 		if val, ok := s.authCacheL1.Get(teamCacheKey); ok {
@@ -356,6 +481,25 @@ func (s *APIKeyService) getAuthCacheEntryForPlaintext(ctx context.Context, key, 
 		return nil, false
 	}
 	if entry, err := s.cache.GetAuthCache(ctx, personalCacheKey); err == nil {
+		if entry != nil && entry.Snapshot != nil && entry.Snapshot.UserID > 0 && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
+			uid := entry.Snapshot.UserID
+			if entry.Snapshot.UserAuthEpoch < s.getLocalUserAuthEpoch(uid) {
+				return nil, false
+			}
+			if epochCache, ok := s.cache.(UserAuthEpochCache); ok {
+				redisEpoch, epochErr := epochCache.GetUserAuthEpoch(ctx, uid)
+				if epochErr != nil {
+					return nil, false
+				}
+				if redisEpoch > s.getLocalUserAuthEpoch(uid) {
+					s.advanceLocalUserAuthEpoch(uid, redisEpoch)
+				}
+				if entry.Snapshot.UserAuthEpoch < redisEpoch {
+					return nil, false
+				}
+			}
+			entry.Snapshot.userLocalAuthGen = s.getLocalUserAuthGen(uid)
+		}
 		s.setAuthCacheL1(personalCacheKey, entry)
 		return entry, true
 	}
@@ -431,6 +575,7 @@ func (s *APIKeyService) deleteAuthCache(ctx context.Context, cacheKey string) {
 
 func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey string) (*APIKeyAuthCacheEntry, error) {
 	preLocalSeq := s.teamInvalidationSeq.Load()
+	preUserLocalSeq := s.userInvalidationSeq.Load()
 	apiKey, err := s.lookupAPIKeyForAuth(ctx, key)
 	if err != nil {
 		if errors.Is(err, ErrAPIKeyNotFound) {
@@ -447,6 +592,8 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 	}
 	var teamAuthEpoch int64
 	var teamLocalGen int64
+	var userAuthEpoch int64
+	var userLocalGen int64
 	canCache := true
 	if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 		tid := *apiKey.TeamID
@@ -482,6 +629,40 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 		if s.teamInvalidationSeq.Load() != preLocalSeq {
 			canCache = false
 		}
+	} else if apiKey.UserID > 0 {
+		uid := apiKey.UserID
+		userLocalGen = s.getLocalUserAuthGen(uid)
+		if epochCache, ok := s.cache.(UserAuthEpochCache); ok {
+			ep, epErr := epochCache.GetUserAuthEpoch(ctx, uid)
+			if epErr != nil {
+				canCache = false
+			} else {
+				userAuthEpoch = ep
+				if ep > s.getLocalUserAuthEpoch(uid) {
+					s.advanceLocalUserAuthEpoch(uid, ep)
+					preUserLocalSeq = s.userInvalidationSeq.Load()
+					userLocalGen = s.getLocalUserAuthGen(uid)
+					// A remote user invalidation (e.g. balance freeze) advanced the Redis
+					// epoch before this lookup completed; reload once from DB so the newer
+					// epoch is never stamped onto a stale pre-freeze snapshot.
+					refreshed, refreshErr := s.lookupAPIKeyForAuth(ctx, key)
+					if refreshErr != nil {
+						if errors.Is(refreshErr, ErrAPIKeyNotFound) {
+							return &APIKeyAuthCacheEntry{NotFound: true}, nil
+						}
+						return nil, fmt.Errorf("get api key: %w", refreshErr)
+					}
+					apiKey = refreshed
+					ep2, ep2Err := epochCache.GetUserAuthEpoch(ctx, uid)
+					if ep2Err != nil || ep2 != userAuthEpoch {
+						canCache = false
+					}
+				}
+			}
+		}
+		if s.userInvalidationSeq.Load() != preUserLocalSeq {
+			canCache = false
+		}
 	}
 	apiKey.Key = key
 	apiKey.EnsureKeyHash()
@@ -492,6 +673,9 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 	if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 		snapshot.TeamAuthEpoch = teamAuthEpoch
 		snapshot.teamLocalAuthGen = teamLocalGen
+	} else if apiKey.UserID > 0 {
+		snapshot.UserAuthEpoch = userAuthEpoch
+		snapshot.userLocalAuthGen = userLocalGen
 	}
 	entry := &APIKeyAuthCacheEntry{Snapshot: snapshot}
 	// Team API keys are cached under their domain-separated key_hash (HashTeamAPIKey)
@@ -501,7 +685,8 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 	if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 		targetCacheKey = s.authTeamCacheKey(key)
 	}
-	if canCache && (apiKey.TeamID == nil || *apiKey.TeamID <= 0 || s.teamInvalidationSeq.Load() == preLocalSeq) {
+	isTeam := apiKey.TeamID != nil && *apiKey.TeamID > 0
+	if canCache && ((isTeam && s.teamInvalidationSeq.Load() == preLocalSeq) || (!isTeam && s.userInvalidationSeq.Load() == preUserLocalSeq)) {
 		s.setAuthCacheEntry(ctx, targetCacheKey, entry, s.authCfg.l2TTL)
 	}
 	return entry, nil

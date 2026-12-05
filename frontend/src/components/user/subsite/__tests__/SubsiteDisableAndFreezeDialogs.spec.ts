@@ -129,6 +129,39 @@ describe('SubsiteDisableUserDialog & SubsiteBalanceFreezeDialog', () => {
     wrapper.unmount()
   })
 
+  it('preserves explicit operator reclaim policy when preview resolves late', async () => {
+    let resolvePreview!: (value: unknown) => void
+    apiMock.getUserClawbackPreview.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePreview = resolve
+      }),
+    )
+
+    const wrapper = mount(SubsiteDisableUserDialog, {
+      props: { show: false, user: sampleUser },
+      global: { stubs: { BaseDialog: dialogStub, Skeleton: { template: '<div />' } } },
+    })
+    await wrapper.setProps({ show: true })
+    // Operator explicitly chooses 'none' before preview completes
+    await wrapper.get('[data-testid="disable-reclaim-mode-none"]').trigger('click')
+    resolvePreview({
+      user_id: 910003,
+      bonus_balance: 0,
+      user_balance: 1.0,
+      unsettled_balance: 0,
+      available_balance: 1.0,
+      owner_net_funded: 1.0,
+      max_refundable_clawback: 1.0,
+      forfeitable_balance: 0,
+      max_balance_clawback: 1.0,
+      owner_debt_balance: 0,
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="disable-reclaim-mode-none"]').attributes('aria-pressed')).toBe('true')
+    wrapper.unmount()
+  })
+
   it('supports batch balance freeze and single balance freeze', async () => {
     const single = mount(SubsiteBalanceFreezeDialog, {
       props: { show: true, user: sampleUser, targetDisabled: true },

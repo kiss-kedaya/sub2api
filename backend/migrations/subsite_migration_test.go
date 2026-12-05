@@ -28,6 +28,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		"405_channels_subsite_id_reconcile.sql",
 		"412_users_balance_disabled.sql",
 		"413_subsite_offline_clawbacks_forfeited_amount.sql",
+		"414_subsite_disable_reclaims.sql",
 	}
 
 	for _, name := range txFiles {
@@ -343,6 +344,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.Equal(t, "405_channels_subsite_id_reconcile.sql", seen["405"])
 		require.Equal(t, "412_users_balance_disabled.sql", seen["412"])
 		require.Equal(t, "413_subsite_offline_clawbacks_forfeited_amount.sql", seen["413"])
+		require.Equal(t, "414_subsite_disable_reclaims.sql", seen["414"])
 	})
 
 	t.Run("412_users_balance_disabled_single_table", func(t *testing.T) {
@@ -350,6 +352,7 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		require.NoError(t, err)
 		sql := strings.Join(strings.Fields(string(raw)), " ")
 		require.Contains(t, sql, "ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_disabled BOOLEAN NOT NULL DEFAULT FALSE;")
+		require.Contains(t, sql, "OLD.balance_disabled IS NOT DISTINCT FROM NEW.balance_disabled")
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
 	})
 
@@ -359,6 +362,15 @@ func TestSubsiteMigrationsInvariants(t *testing.T) {
 		sql := strings.Join(strings.Fields(string(raw)), " ")
 		require.Contains(t, sql, "ALTER TABLE subsite_offline_clawbacks ADD COLUMN IF NOT EXISTS forfeited_amount NUMERIC(20, 8) NOT NULL DEFAULT 0 CHECK (forfeited_amount >= 0);")
 		require.Equal(t, 1, strings.Count(strings.ToUpper(sql), "ALTER TABLE "))
+	})
+
+	t.Run("414_subsite_disable_reclaims", func(t *testing.T) {
+		raw, err := FS.ReadFile("414_subsite_disable_reclaims.sql")
+		require.NoError(t, err)
+		sql := strings.Join(strings.Fields(string(raw)), " ")
+		require.Contains(t, sql, "CREATE TABLE IF NOT EXISTS subsite_disable_reclaims")
+		require.Contains(t, sql, "CREATE UNIQUE INDEX IF NOT EXISTS uq_subsite_disable_reclaims_subsite_idemp ON subsite_disable_reclaims (subsite_id, idempotency_key)")
+		require.NotContains(t, strings.ToUpper(sql), "ALTER TABLE")
 	})
 }
 

@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	billingBalanceKeyPrefix   = "billing:balance:"
-	billingSubKeyPrefix       = "billing:sub:"
-	billingRateLimitKeyPrefix = "apikey:rate:"
-	subCacheInvalidateChannel = "subscription:cache:invalidate"
-	billingCacheTTL           = 5 * time.Minute
-	billingCacheJitter        = 30 * time.Second
-	rateLimitCacheTTL         = 7 * 24 * time.Hour // 7 days matches the longest window
+	billingBalanceKeyPrefix         = "billing:balance:"
+	billingBalanceDisabledKeyPrefix = "billing:balance_disabled:"
+	billingSubKeyPrefix             = "billing:sub:"
+	billingRateLimitKeyPrefix       = "apikey:rate:"
+	subCacheInvalidateChannel       = "subscription:cache:invalidate"
+	billingCacheTTL                 = 5 * time.Minute
+	billingCacheJitter              = 30 * time.Second
+	rateLimitCacheTTL               = 7 * 24 * time.Hour // 7 days matches the longest window
 
 	// Rate limit window durations — must match service.RateLimitWindow* constants.
 	rateLimitWindow5h = 5 * time.Hour
@@ -43,6 +44,40 @@ func jitteredTTL() time.Duration {
 // billingBalanceKey generates the Redis key for user balance cache.
 func billingBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceKeyPrefix, userID)
+}
+
+func billingBalanceDisabledKey(userID int64) string {
+	return fmt.Sprintf("%s%d", billingBalanceDisabledKeyPrefix, userID)
+}
+
+var _ service.UserBalanceDisabledCache = (*billingCache)(nil)
+
+func (c *billingCache) GetUserBalanceDisabled(ctx context.Context, userID int64) (bool, bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, false, nil
+	}
+	val, err := c.rdb.Get(ctx, billingBalanceDisabledKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return val == "1" || strings.EqualFold(val, "true"), true, nil
+}
+
+func (c *billingCache) SetUserBalanceDisabled(ctx context.Context, userID int64, disabled bool, ttl time.Duration) error {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = jitteredTTL()
+	}
+	val := "0"
+	if disabled {
+		val = "1"
+	}
+	return c.rdb.Set(ctx, billingBalanceDisabledKey(userID), val, ttl).Err()
 }
 
 // billingSubKey generates the Redis key for subscription cache.
