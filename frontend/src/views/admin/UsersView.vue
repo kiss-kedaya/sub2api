@@ -31,7 +31,7 @@
               @update:model-value="handleSearch"
             />
 
-            <div v-if="visibleFilters.has('role')" class="w-36">
+            <div v-if="visibleFilters.has('role')" class="w-[calc(50%-0.25rem)] sm:w-36">
               <Select
                 v-model="filters.role"
                 :options="[
@@ -43,7 +43,7 @@
               />
             </div>
 
-            <div v-if="visibleFilters.has('status')" class="w-36">
+            <div v-if="visibleFilters.has('status')" class="w-[calc(50%-0.25rem)] sm:w-36">
               <Select
                 v-model="filters.status"
                 :options="[
@@ -310,9 +310,9 @@
               </UTooltip>
               <UButton
                 color="success"
-                variant="ghost"
+                variant="soft"
                 size="xs"
-                class="max-sm:min-h-11 pointer-coarse:min-h-11"
+                class="rounded-md px-2.5 py-1 max-md:min-h-8"
                 :label="t('admin.users.deposit')"
                 :title="t('admin.users.deposit')"
                 @click.stop="handleDeposit(row)"

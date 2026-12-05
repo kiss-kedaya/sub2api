@@ -10,7 +10,7 @@
       <!-- Settings Form -->
       <UForm v-else :state="form" :disabled="saving" class="space-y-6" novalidate @submit="saveSettings">
         <!-- Toolbar: sticky translucent tab bar on the left, the form save action on the right -->
-        <div class="settings-toolbar sticky top-0 z-20 flex min-h-14 flex-wrap items-center gap-3 border-b border-default bg-(--ui-bg)/90 px-1 py-1 backdrop-blur-md">
+        <div class="settings-toolbar sticky top-0 z-20 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-default bg-(--ui-bg)/90 px-1 py-1.5 backdrop-blur-md sm:min-h-14 sm:py-1">
           <UTabs
             :model-value="activeTab"
             :items="settingsTabItems"
@@ -19,7 +19,7 @@
             size="sm"
             class="settings-toolbar-tabs min-w-0 flex-1 basis-[40rem]"
             :ui="{
-              list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+              list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 pe-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] sm:pe-0',
               trigger: 'shrink-0 py-3',
               indicator: 'bottom-0',
             }"
@@ -34,7 +34,7 @@
             type="submit"
             :loading="saving"
             :disabled="saving || loadFailed"
-            class="settings-toolbar-save ml-auto shrink-0"
+            class="settings-toolbar-save ml-auto shrink-0 max-sm:w-full max-sm:justify-center"
           >
             {{ saving ? t("admin.settings.saving") : t("admin.settings.saveSettings") }}
           </UButton>

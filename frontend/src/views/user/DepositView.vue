@@ -1249,19 +1249,33 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
 .deposit-view button:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 3px; }
 @media (max-width: 1100px) { .deposit-view__layout { grid-template-columns: minmax(0, 1fr); } .deposit-view__terms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; } }
 @media (max-width: 640px) {
-  /* 底部安全区：iPhone 上最后一屏内容 / 复制按钮不被 Home 指示条压住。 */
-  .deposit-view { padding: 1rem .75rem calc(1rem + env(safe-area-inset-bottom)); }
-  .deposit-view__funding, .deposit-view__guide { padding: 1.125rem; border-radius: .875rem; }
-  .deposit-view__chains { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .deposit-view__chain { padding: .65rem .4rem; font-size: .75rem; }
-  .deposit-view__assets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* 底部安全区：iPhone 上最后一屏内容 / 复制按钮不被 Home 指示条压住；压缩上方间距确保首屏可见二维码、地址与复制按钮。 */
+  .deposit-view { padding: .625rem .75rem calc(1rem + env(safe-area-inset-bottom)); }
+  .deposit-view__header { margin-bottom: .75rem; }
+  .deposit-view__funding, .deposit-view__guide { padding: .875rem; border-radius: .875rem; }
+  .deposit-view__section-head { gap: .5rem; margin-bottom: .625rem; }
+  .deposit-view__section-head--address { padding-top: .875rem; margin-top: .875rem; }
+  .deposit-view__funding:has(.deposit-view__assets) .deposit-view__section-head--address .deposit-view__token { display: none; }
+  .deposit-view__chains { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+  .deposit-view__chain { padding: .5rem .625rem; font-size: .75rem; }
+  .deposit-view__chain:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .deposit-view__eta-notice { padding: .5rem .75rem; margin-top: .5rem; line-height: 1.45; }
+  .deposit-view__assets { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+  .deposit-view__asset { flex: 1 1 auto; padding: .45rem .625rem; font-size: .75rem; }
   .deposit-view__chain,
   .deposit-view__asset,
   .deposit-view__network-refresh,
-  .deposit-view__hash-copy { min-height: 2.75rem; }
-  .deposit-view__hash-copy { min-width: 2.75rem; }
-  .deposit-view__address-block { grid-template-columns: minmax(0, 1fr); }
+  .deposit-view__hash-copy { min-height: 2.5rem; }
+  .deposit-view__hash-copy { min-width: 2.5rem; }
+  .deposit-view__address-block { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   .deposit-view__qr-wrap { justify-self: center; }
+  .deposit-view__qr { width: 9.75rem; min-height: 9.75rem; }
+  .deposit-view__qr-wrap p { margin-top: .375rem; }
+  .deposit-view__label { margin: 0 0 .375rem; }
+  .deposit-view__address { padding: .625rem .75rem; font-size: .75rem; line-height: 1.5; }
+  .deposit-view__copy { margin-top: .5rem; }
+  .deposit-view__copy-status { margin-top: .5rem; line-height: 1.45; }
+  .deposit-view__notice { padding: .625rem .75rem; margin-top: .875rem; line-height: 1.5; }
   .deposit-view__terms { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .deposit-view__terms > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; }
   .deposit-view__terms dt { flex: 0 1 auto; min-width: 0; overflow-wrap: break-word; }

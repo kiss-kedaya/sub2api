@@ -1717,16 +1717,21 @@ onUnmounted(() => {
 .recharge-center-shell:fullscreen iframe { height: 100%; min-height: 0; }
 
 @media (max-width: 767px) {
-  .signal-payment { gap: 14px; }
-  .pay-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .pay-section { padding: 16px; }
+  .signal-payment { gap: 12px; }
+  .pay-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .pay-section { padding: 14px; }
+  .pay-section__title { margin-bottom: 10px; }
   .pay-summary { position: static; overflow: visible; }
-  .signal-payment:has(.pay-action) { padding-bottom: 98px; }
-  .pay-action { position: fixed; bottom: 0; left: 0; right: 0; z-index: 25; display: flex; align-items: center; gap: 16px; padding: 14px 16px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-border); background: var(--ui-bg); box-shadow: 0 -6px 24px #0000000a; }
-  .pay-action > .pay-submit { flex: 1; min-width: 0; width: auto; font-size: 14px; }
-  .pay-action__mobile-total { display: grid; flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+  .pay-summary__account { padding: 14px 16px; }
+  .pay-summary__total { padding: 14px 16px; gap: 6px; }
+  .pay-summary__total strong { font-size: 26px; }
+  .pay-summary__rows { gap: 8px; padding: 14px 16px; }
+  .signal-payment:has(.pay-action) { padding-bottom: calc(108px + env(safe-area-inset-bottom, 0px)); }
+  .pay-action { position: fixed; bottom: 0; left: 0; right: 0; z-index: 25; display: flex; align-items: center; gap: 14px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--ui-border); background: var(--ui-bg); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.14); }
+  .pay-action > .pay-submit { flex: 1; min-width: 0; width: auto; min-height: 44px; font-size: 14px; }
+  .pay-action__mobile-total { display: grid; flex: 0 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
   .pay-action__mobile-total small { font-size: 11px; color: var(--ui-text-muted); }
-  .pay-action__mobile-total strong { font-size: 22px; overflow-wrap: anywhere; }
+  .pay-action__mobile-total strong { font-size: 21px; line-height: 1.15; overflow-wrap: anywhere; }
   .pay-submit__amount { display: none; }
   .recharge-center-toolbar { align-items: flex-start; flex-direction: column; }
 }

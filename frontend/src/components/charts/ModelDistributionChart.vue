@@ -54,20 +54,54 @@
       @select="(model) => toggleBreakdown('model', model.model)"
     >
       <template #model-cell="{ row }">
-        <span
-          class="inline-flex max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate font-medium"
-          :class="enableBreakdown ? 'text-primary' : 'text-highlighted'"
-          :title="row.original.model"
+        <HelpTooltip
+          v-if="!enableBreakdown"
+          trigger="auto"
+          :content="row.original.model"
+          width-class="w-max max-w-[calc(100vw-2rem)]"
+          class="!ml-0 min-w-0"
         >
-          <UIcon
-            v-if="enableBreakdown"
-            :name="expandedKey === `model-${row.original.model}` ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
-            class="size-3 shrink-0"
-          />
-          <span class="truncate">{{ row.original.model }}</span>
-        </span>
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate rounded-sm font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              :title="row.original.model"
+            >
+              <span class="truncate">{{ row.original.model }}</span>
+            </button>
+          </template>
+        </HelpTooltip>
+        <HelpTooltip
+          v-else
+          trigger="hover"
+          :content="row.original.model"
+          width-class="w-max max-w-[calc(100vw-2rem)]"
+          class="!ml-0 min-w-0"
+        >
+          <template #trigger>
+            <button
+              type="button"
+              class="inline-flex max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate rounded-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              :title="row.original.model"
+              :aria-expanded="expandedKey === `model-${row.original.model}`"
+              @click.stop="toggleBreakdown('model', row.original.model)"
+            >
+              <UIcon
+                :name="expandedKey === `model-${row.original.model}` ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+                class="size-3 shrink-0"
+              />
+              <span class="truncate">{{ row.original.model }}</span>
+            </button>
+          </template>
+        </HelpTooltip>
       </template>
       <template #expanded>
+        <p
+          v-if="expandedModelName"
+          class="mb-1.5 break-all font-mono text-[11px] font-medium text-highlighted @md:hidden"
+        >
+          {{ expandedModelName }}
+        </p>
         <UserBreakdownSubTable
           :items="breakdownItems"
           :loading="breakdownLoading"
@@ -118,6 +152,7 @@ import { useI18n } from 'vue-i18n'
 import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
 import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, useChartTheme } from './chartTheme'
@@ -174,6 +209,9 @@ const props = withDefaults(defineProps<{
 })
 
 const expandedKey = ref<string | null>(null)
+const expandedModelName = computed(() =>
+  expandedKey.value?.startsWith('model-') ? expandedKey.value.slice('model-'.length) : ''
+)
 const breakdownItems = ref<UserBreakdownItem[]>([])
 const breakdownLoading = ref(false)
 

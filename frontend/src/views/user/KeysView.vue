@@ -56,11 +56,11 @@
               {{ t('keys.rotationShowAll') }}
             </UButton>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
             <SearchInput
               v-model="filterSearch"
               :placeholder="t('keys.searchPlaceholder')"
-              class="w-full sm:w-64"
+              class="col-span-2 w-full sm:w-64"
               @search="onFilterChange"
             />
             <Select
@@ -246,7 +246,7 @@
                 :icon="copiedKeyId === row.id ? 'i-lucide-check' : 'i-lucide-copy'"
                 :aria-label="t('keys.copyKey')"
                 :title="t('keys.copyKey')"
-                class="shrink-0"
+                class="shrink-0 max-md:min-h-9 max-md:min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 data-test="key-copy"
                 @click.stop="copyRowKey(row)"
               />
@@ -4359,6 +4359,13 @@ onUnmounted(() => {
 .key-row-action { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 5px 6px; border-radius: 6px; color: var(--ui-text-muted); font-size: 11px; line-height: 14px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .key-row-action:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 1px; }
 .key-risk-rotate { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ui-warning) 45%, transparent); color: color-mix(in srgb, var(--ui-warning) 90%, var(--ui-text)); font-size: 11px; line-height: 16px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+@media (pointer: coarse), (max-width: 767px) {
+  .key-row-action {
+    min-height: 40px;
+    min-width: 44px;
+    padding: 6px 10px;
+  }
+}
 @media (pointer: coarse) {
   .key-row-action {
     min-height: 44px;

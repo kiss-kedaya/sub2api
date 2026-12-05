@@ -464,8 +464,8 @@ function formatHeaderMoney(value: number) {
   }
 }
 
-/* Phones (<=639px): the navbar keeps one row and the toolbar splits into two lines,
-   filters first and page actions under them, instead of squeezing both into one. */
+/* Phones (<=639px): keep the navbar single-row and let compact toolbars (e.g. date + granularity + refresh)
+   stay on one line while multi-control filter bars wrap cleanly below. */
 @media (max-width: 639px) {
   /* Notch inset: stays 0 until the document opts into viewport-fit=cover. */
   .console-navbar {
@@ -480,15 +480,26 @@ function formatHeaderMoney(value: number) {
     overflow: hidden;
   }
 
-  .console-toolbar > .console-toolbar-start,
-  .console-toolbar > .console-toolbar-end {
-    flex: 1 1 100%;
+  .console-navbar .header-bell > button {
+    width: 40px;
+    height: 40px;
+  }
+
+  .console-toolbar > .console-toolbar-start {
+    flex: 1 1 auto;
     max-width: 100%;
   }
 
   .console-toolbar > .console-toolbar-end {
-    margin-inline-start: 0;
+    flex: 0 1 auto;
+    max-width: 100%;
+    margin-inline-start: auto;
     justify-content: flex-end;
+  }
+
+  .console-toolbar:not(:has(> .console-toolbar-start:not(:empty))) > .console-toolbar-end {
+    flex: 1 1 100%;
+    margin-inline-start: 0;
   }
 
   .console-navbar-actions {
@@ -498,7 +509,8 @@ function formatHeaderMoney(value: number) {
 
 /* Touch screens: Nuxt UI's 32px icon button is a pointer size. A finger needs 44px. */
 @media (pointer: coarse) {
-  .console-navbar :is(button, [role='button']) {
+  .console-navbar :is(button, [role='button']),
+  .console-navbar .header-bell > button {
     min-width: 44px;
     min-height: 44px;
   }

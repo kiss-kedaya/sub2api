@@ -61,10 +61,14 @@
                   <UButton
                     color="neutral"
                     variant="outline"
-                    trailing-icon="i-lucide-settings-2"
-                    :label="t('admin.accounts.viewColumns')"
+                    icon="i-lucide-settings-2"
+                    class="max-md:px-2"
+                    :title="t('admin.accounts.viewColumns')"
+                    :aria-label="t('admin.accounts.viewColumns')"
                     data-test="account-columns-menu"
-                  />
+                  >
+                    <span class="hidden md:inline">{{ t('admin.accounts.viewColumns') }}</span>
+                  </UButton>
                 </UDropdownMenu>
 
                 <!-- More tools -->

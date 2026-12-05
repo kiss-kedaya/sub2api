@@ -10,7 +10,7 @@
     :ui="{
       body: 'min-h-0 overflow-visible',
       footer: 'sidebar-footer lg:border-t lg:border-default',
-      content: 'console-sidebar-drawer w-[86vw] max-w-[20rem] sm:w-80 sm:max-w-80'
+      content: 'console-sidebar-drawer w-[80vw] max-w-[18.5rem] sm:w-80 sm:max-w-80'
     }"
   >
     <!-- Header (TeamsMenu in the template): logo, site name and version. -->
@@ -101,13 +101,13 @@
                 {{ sidebarFormattedTodayUsed }}
               </span>
             </div>
-            <div v-if="sidebarFrozenBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
-              <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.frozenLabel') }}</span>
-              <span class="shrink-0 font-mono tabular-nums text-warning">{{ formatSidebarMoney(sidebarFrozenBalance) }}</span>
+            <div v-if="sidebarFrozenBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12px] leading-5">
+              <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.frozenLabel') }}</span>
+              <span class="shrink-0 font-mono font-medium tabular-nums text-warning">{{ formatSidebarMoney(sidebarFrozenBalance) }}</span>
             </div>
-            <div v-else-if="sidebarBonusBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[11.5px] leading-4">
-              <span class="min-w-0 truncate text-dimmed">{{ t('connectHub.sidebar.bonusLabel') }}</span>
-              <span class="shrink-0 font-mono tabular-nums text-success">{{ formatSidebarMoney(sidebarBonusBalance) }}</span>
+            <div v-else-if="sidebarBonusBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12px] leading-5">
+              <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.bonusLabel') }}</span>
+              <span class="shrink-0 font-mono font-medium tabular-nums text-success">{{ formatSidebarMoney(sidebarBonusBalance) }}</span>
             </div>
           </router-link>
         </div>
@@ -1861,8 +1861,8 @@ html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   margin-top: auto;
 }
 
-/* Touch screens: nav rows and the footer account button get a 44px target. */
-@media (pointer: coarse) {
+/* Touch screens and narrow phones: nav rows and drawer header button get a 44px target. */
+@media (pointer: coarse), (max-width: 639px) {
   .console-sidebar-drawer [data-slot='body'] :is(a, button) {
     min-height: 44px;
   }

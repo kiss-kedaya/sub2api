@@ -315,6 +315,10 @@ const resetFilters = () => {
 }
 
 @media (max-width: 767px) {
+  .account-filter-search-row {
+    flex-basis: 100%;
+  }
+
   .account-filter-search {
     width: 100%;
     flex-basis: 100%;
@@ -322,12 +326,18 @@ const resetFilters = () => {
 
   .account-filter-inline {
     width: auto;
-    flex: 1 1 140px;
+    min-width: 0;
+    flex: 1 1 110px;
+  }
+
+  .account-filter-toggle {
+    min-height: 38px;
+    min-width: 38px;
   }
 
   .account-filter-actions {
     width: 100%;
-    justify-content: flex-start;
+    justify-content: flex-end;
   }
 
   .account-filter-panel {

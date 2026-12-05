@@ -9,6 +9,7 @@
               <DateRangePicker
                 ref="rangeToolbarRef"
                 include-time
+                trigger-class="max-sm:h-10 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
                 @change="onDateRangeChange"
@@ -1225,22 +1226,28 @@ defineExpose({ requestedModelStats, refreshData })
     gap: 14px;
   }
 
-  .usage-range-controls,
-  .usage-control-cluster {
-    align-items: stretch;
-  }
-
   .usage-range-controls {
     width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
   }
 
   .usage-control-cluster {
+    display: grid;
     width: 100%;
-    flex-direction: column;
+    grid-template-columns: 4.75rem minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+
+  .usage-control-cluster > span {
+    flex-shrink: 0;
   }
 
   .usage-control-cluster > div {
     width: 100%;
+    min-width: 0;
   }
 
   .usage-detail-tabs {

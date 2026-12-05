@@ -60,7 +60,7 @@
       size="xs"
       icon="i-lucide-refresh-cw"
       square
-      class="shrink-0"
+      class="shrink-0 justify-center max-md:h-8 max-md:w-8"
       :loading="probing"
       :disabled="probing"
       :aria-label="t('admin.accounts.upstreamBalance.manualProbe')"

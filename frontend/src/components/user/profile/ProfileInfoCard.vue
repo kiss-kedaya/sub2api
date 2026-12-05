@@ -5,8 +5,8 @@
         data-testid="profile-overview-hero"
         class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
       >
-        <div class="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:p-6">
-          <div class="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-elevated text-xl font-semibold text-highlighted ring ring-default">
+        <div class="flex flex-row items-center gap-3.5 p-4 sm:gap-4 sm:p-6">
+          <div class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-elevated text-lg font-semibold text-highlighted ring ring-default sm:size-14 sm:text-xl">
             <img
               v-if="avatarUrl"
               :src="avatarUrl"
@@ -52,28 +52,28 @@
           </div>
         </div>
 
-        <div class="grid grid-cols-1 divide-y divide-default border-t border-default sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-          <div data-testid="profile-overview-metric-balance" class="px-5 py-4 sm:px-6">
-            <p class="text-xs font-medium text-muted">
+        <div class="grid grid-cols-3 divide-x divide-default border-t border-default">
+          <div data-testid="profile-overview-metric-balance" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
+            <p class="truncate text-[11px] font-medium text-muted sm:text-xs">
               {{ t('profile.accountBalance') }}
             </p>
-            <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
+            <p class="mt-0.5 truncate text-sm font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-lg">
               {{ formatCurrency(user?.balance || 0) }}
             </p>
           </div>
-          <div data-testid="profile-overview-metric-concurrency" class="px-5 py-4 sm:px-6">
-            <p class="text-xs font-medium text-muted">
+          <div data-testid="profile-overview-metric-concurrency" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
+            <p class="truncate text-[11px] font-medium text-muted sm:text-xs">
               {{ t('profile.concurrencyLimit') }}
             </p>
-            <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
+            <p class="mt-0.5 truncate text-sm font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-lg">
               {{ user?.concurrency || 0 }}
             </p>
           </div>
-          <div data-testid="profile-overview-metric-member-since" class="px-5 py-4 sm:px-6">
-            <p class="text-xs font-medium text-muted">
+          <div data-testid="profile-overview-metric-member-since" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
+            <p class="truncate text-[11px] font-medium text-muted sm:text-xs">
               {{ t('profile.memberSince') }}
             </p>
-            <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
+            <p class="mt-0.5 truncate text-sm font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-lg">
               {{ memberSinceLabel }}
             </p>
           </div>

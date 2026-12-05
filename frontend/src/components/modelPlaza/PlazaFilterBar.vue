@@ -270,6 +270,20 @@ function onRateChange(value: string | number | boolean | null) {
     grid-column: 1 / -1;
   }
 
+  .plaza-seg-wrap {
+    scrollbar-width: none;
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+
+  .plaza-seg-wrap::-webkit-scrollbar {
+    display: none;
+  }
+
+  .plaza-seg {
+    padding-inline-end: 24px;
+  }
+
   .plaza-seg-item {
     min-height: 44px;
   }

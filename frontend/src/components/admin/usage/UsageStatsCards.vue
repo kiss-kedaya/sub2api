@@ -1,37 +1,35 @@
 <template>
   <div
-    class="relative z-10 grid grid-cols-2 gap-4 transition-opacity lg:grid-cols-4"
+    class="relative z-10 grid grid-cols-2 gap-3 transition-opacity sm:gap-4 lg:grid-cols-4"
     :class="{ 'opacity-60': refreshing }"
     :aria-busy="loading || undefined"
   >
-    <div class="card p-4 flex items-center gap-3">
-      <div class="usage-stat-icon flex size-10 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default">
+    <div class="card flex items-center gap-2.5 p-3 sm:gap-3 sm:p-4">
+      <div class="usage-stat-icon flex size-8 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default sm:size-10">
         <Icon name="document" size="md" />
       </div>
       <div class="min-w-0">
         <p class="text-xs font-medium text-muted">{{ t('usage.totalRequests') }}</p>
-        <p class="text-xl font-bold text-highlighted tabular-nums">
+        <p class="text-lg font-bold text-highlighted tabular-nums sm:text-xl">
           <span v-if="pending" class="inline-block rounded-sm bg-elevated align-middle motion-safe:animate-pulse h-5 w-16" aria-hidden="true" />
           <template v-else>{{ stats?.total_requests?.toLocaleString() || '0' }}</template>
         </p>
         <p class="text-xs text-muted">{{ t('usage.inSelectedRange') }}</p>
       </div>
     </div>
-    <div class="card p-4 flex items-center gap-3">
-      <div class="usage-stat-icon flex size-10 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default"><svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg></div>
+    <div class="card flex items-center gap-2.5 p-3 sm:gap-3 sm:p-4">
+      <div class="usage-stat-icon flex size-8 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default sm:size-10"><svg class="h-4 w-4 sm:h-5 sm:w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg></div>
       <div class="min-w-0">
         <p class="text-xs font-medium text-muted">{{ t('usage.totalTokens') }}</p>
-        <p class="text-xl font-bold text-highlighted tabular-nums">
+        <p class="text-lg font-bold text-highlighted tabular-nums sm:text-xl">
           <span v-if="pending" class="inline-block rounded-sm bg-elevated align-middle motion-safe:animate-pulse h-5 w-16" aria-hidden="true" />
           <template v-else>{{ formatTokens(stats?.total_tokens || 0) }}</template>
         </p>
         <p v-if="pending" class="text-xs"><span class="inline-block rounded-sm bg-elevated align-middle motion-safe:animate-pulse h-3 w-36" aria-hidden="true" /></p>
-        <p v-else class="flex flex-wrap items-center gap-x-1 text-xs text-muted tabular-nums">
-          <span>{{ t('usage.in') }}: {{ formatTokens(stats?.total_input_tokens || 0) }}</span>
-          <span>/</span>
-          <span>{{ t('usage.out') }}: {{ formatTokens(stats?.total_output_tokens || 0) }}</span>
-          <span>/</span>
-          <span class="group relative inline-flex cursor-help items-center gap-0.5" tabindex="0">
+        <p v-else class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted tabular-nums sm:text-xs">
+          <span class="whitespace-nowrap">{{ t('usage.in') }}: {{ formatTokens(stats?.total_input_tokens || 0) }}</span>
+          <span class="whitespace-nowrap">{{ t('usage.out') }}: {{ formatTokens(stats?.total_output_tokens || 0) }}</span>
+          <span class="group relative inline-flex cursor-help items-center gap-0.5 whitespace-nowrap" tabindex="0">
             <span>{{ cacheLabel() }}: {{ formatTokens(stats?.total_cache_tokens || 0) }}</span>
             <svg
               class="h-3.5 w-3.5 text-dimmed"
@@ -76,18 +74,18 @@
         </p>
       </div>
     </div>
-    <div class="card p-4 flex items-center gap-3">
-      <div class="usage-stat-icon flex size-10 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default">
+    <div class="card flex items-center gap-2.5 p-3 sm:gap-3 sm:p-4">
+      <div class="usage-stat-icon flex size-8 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default sm:size-10">
         <Icon name="dollar" size="md" />
       </div>
       <div class="min-w-0 flex-1">
         <p class="text-xs font-medium text-muted">{{ t('usage.totalCost') }}</p>
-        <p class="text-xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
+        <p class="text-lg font-bold tabular-nums text-emerald-700 sm:text-xl dark:text-emerald-400">
           <span v-if="pending" class="inline-block rounded-sm bg-elevated align-middle motion-safe:animate-pulse h-5 w-20" aria-hidden="true" />
           <template v-else>${{ (stats?.total_actual_cost || 0).toFixed(4) }}</template>
         </p>
         <p v-if="pending" class="text-xs"><span class="inline-block rounded-sm bg-elevated align-middle motion-safe:animate-pulse h-3 w-24" aria-hidden="true" /></p>
-        <p v-else class="text-xs text-muted tabular-nums">
+        <p v-else class="text-[11px] text-muted tabular-nums sm:text-xs">
           <template v-if="showAccountCost && totalAccountCost != null">
             <span class="text-amber-700 dark:text-amber-400">{{ t('usage.accountCost') }} ${{ totalAccountCost.toFixed(4) }}</span>
             <span> · </span>
@@ -98,18 +96,18 @@
           </template>
           <span>
             {{ t('usage.standardCost') }}
-            <span :class="{ 'line-through': strikeStandardCost }">${{ (stats?.total_cost || 0).toFixed(4) }}</span>
+            <span :class="{ 'line-through': shouldStrikeStandardCost }">${{ (stats?.total_cost || 0).toFixed(4) }}</span>
           </span>
         </p>
       </div>
     </div>
-    <div class="card p-4 flex items-center gap-3">
-      <div class="usage-stat-icon flex size-10 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default">
+    <div class="card flex items-center gap-2.5 p-3 sm:gap-3 sm:p-4">
+      <div class="usage-stat-icon flex size-8 shrink-0 items-center justify-center rounded-full bg-elevated/90 text-highlighted ring-1 ring-inset ring-default sm:size-10">
         <Icon name="clock" size="md" />
       </div>
       <div class="min-w-0">
         <p class="text-xs font-medium text-muted">{{ t('usage.avgDuration') }}</p>
-        <p class="text-xl font-bold text-highlighted tabular-nums">
+        <p class="text-lg font-bold text-highlighted tabular-nums sm:text-xl">
           <span v-if="pending" class="inline-block rounded-sm bg-elevated align-middle motion-safe:animate-pulse h-5 w-14" aria-hidden="true" />
           <template v-else>{{ formatDuration(stats?.average_duration_ms || 0) }}</template>
         </p>
@@ -156,7 +154,12 @@ const ownerCostValue = computed(() => {
 })
 const refreshing = computed(() => props.loading && !!props.stats)
 const showAccountCost = computed(() => props.showAccountCost)
-const strikeStandardCost = computed(() => props.strikeStandardCost)
+const shouldStrikeStandardCost = computed(() => {
+  if (!props.strikeStandardCost) return false
+  const standard = props.stats?.total_cost || 0
+  const actual = props.stats?.total_actual_cost || 0
+  return Math.abs(standard - actual) >= 0.00005
+})
 
 const formatDuration = (ms: number) =>
   ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(2)}s`

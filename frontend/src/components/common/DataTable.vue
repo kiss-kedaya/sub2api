@@ -45,7 +45,7 @@
             color="neutral"
             variant="outline"
             square
-            class="shrink-0 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+            class="shrink-0 justify-center max-md:h-[38px] max-md:w-[38px]"
             :icon="sortOrder === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'"
             :disabled="!sortKey"
             :title="sortOrder === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
