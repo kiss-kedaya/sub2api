@@ -6,7 +6,6 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"strings"
@@ -227,7 +226,7 @@ func fetchAndCacheBatch(
 		results, err := lookupWith(ctx, endpoint, client, chunk)
 		now := time.Now()
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
+			if ctx.Err() != nil {
 				return
 			}
 			mu.Lock()

@@ -361,3 +361,40 @@ func TestCacheBoundedLRUEviction(t *testing.T) {
 		t.Fatalf("unexpected LRU eviction state: has1=%v has2=%v has3=%v has6=%v", has1, has2, has3, has6)
 	}
 }
+
+func TestCallerDeadlineExpiryDoesNotNegativeCache(t *testing.T) {
+	resetForTest()
+	t.Cleanup(resetForTest)
+
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		if n == 1 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		_ = json.NewEncoder(w).Encode([]batchResult{
+			{Status: "success", Query: "198.51.100.42", Hosting: true, City: "Frankfurt"},
+		})
+	}))
+	defer server.Close()
+	oldURL := lookupURL
+	lookupURL = server.URL
+	defer func() { lookupURL = oldURL }()
+
+	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	got := ClassifyDatacenterIPs(shortCtx, []string{"198.51.100.42"})
+	if got["198.51.100.42"] {
+		t.Fatalf("expected timed-out call to return fail-open false")
+	}
+
+	// Next live caller must NOT hit a negative cache entry from the previous caller's deadline expiry.
+	got = ClassifyDatacenterIPs(context.Background(), []string{"198.51.100.42"})
+	if !got["198.51.100.42"] || calls.Load() != 2 {
+		t.Fatalf("expected fresh lookup after caller deadline expiry, got=%#v calls=%d", got, calls.Load())
+	}
+}
