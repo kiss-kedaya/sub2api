@@ -109,7 +109,9 @@ func TestGenericExtraPatchCannotWriteManualOffMarker(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.NotEmpty(t, exec.execArgs)
+	rawPatch, ok := exec.execArgs[0][0].([]byte)
+	require.True(t, ok, "expected JSONB patch bytes")
 	var patch map[string]any
-	require.NoError(t, json.Unmarshal(exec.execArgs[0][0].([]byte), &patch))
+	require.NoError(t, json.Unmarshal(rawPatch, &patch))
 	require.Equal(t, map[string]any{"note": "kept"}, patch)
 }
