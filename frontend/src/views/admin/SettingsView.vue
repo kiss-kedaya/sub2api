@@ -7227,6 +7227,7 @@ import KeyRotationRiskAckSettings from "@/views/admin/settings/KeyRotationRiskAc
 import RegistrationEmailBlacklistEditor from "@/components/admin/settings/RegistrationEmailBlacklistEditor.vue";
 import OpenAIFastPolicyUserSelector from "@/views/admin/settings/OpenAIFastPolicyUserSelector.vue";
 import { useClipboard } from "@/composables/useClipboard";
+import { confirm } from "@/composables/useConfirmation";
 import {
   useStepUp,
   isStepUpCancelled,
@@ -8728,7 +8729,7 @@ function webSearchQuotaSummary(provider: WebSearchProviderConfig): string {
 async function resetWebSearchUsage(idx: number) {
   const provider = webSearchConfig.providers[idx];
   if (!provider) return;
-  if (!confirm(t("admin.settings.webSearchEmulation.resetUsageConfirm")))
+  if (!(await confirm(t("admin.settings.webSearchEmulation.resetUsageConfirm"))))
     return;
   try {
     await adminAPI.settings.resetWebSearchUsage({
@@ -10531,7 +10532,7 @@ async function loadAdminApiKey() {
 }
 
 async function deleteAdminApiKey() {
-  if (!confirm(t("admin.settings.adminApiKey.deleteConfirm"))) return;
+  if (!(await confirm(t("admin.settings.adminApiKey.deleteConfirm")))) return;
   adminApiKeyOperating.value = true;
   try {
     await settingsStepUp.run(() => adminAPI.settings.deleteAdminApiKey());

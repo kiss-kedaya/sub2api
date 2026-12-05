@@ -18,6 +18,7 @@
       v-model:open="isModalOpen"
       :title="t('announcements.title')"
       :description="activeUnreadCount > 0 ? `${activeUnreadCount} ${t('announcements.unread')}` : undefined"
+      :ui="{ header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1' }"
     >
       <template #actions>
         <UButton
@@ -225,7 +226,7 @@
     <UModal
       v-model:open="detailModalOpen"
       :title="selectedAnnouncement?.title"
-      :ui="{ content: 'sm:max-w-3xl', body: 'max-h-[60dvh] overflow-y-auto', footer: 'justify-between gap-3' }"
+      :ui="{ content: 'sm:max-w-3xl', header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1', body: 'max-h-[60dvh] overflow-y-auto', footer: 'justify-between gap-3' }"
       @after:leave="onDetailClosed"
     >
       <template #description>

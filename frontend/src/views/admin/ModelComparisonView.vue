@@ -111,10 +111,9 @@
             <Select :model-value="groupId" :options="groupSelectOptions" :aria-label="text('分组', 'Group')" class="w-full sm:w-44" @update:model-value="groupId = Number($event ?? 0)" />
             <Select :model-value="billingMode" :options="billingModeOptions" :aria-label="text('计费方式', 'Billing mode')" class="w-full sm:w-36" @update:model-value="billingMode = String($event ?? '')" />
             <Select :model-value="sort" :options="sortOptions" :aria-label="text('排序', 'Sort')" class="w-full sm:w-40" @update:model-value="sort = $event === 'input' || $event === 'output' || $event === 'name' ? $event : 'spread'" />
-            <label class="flex min-h-11 items-center gap-1.5 text-xs text-default sm:min-h-9">
-              <input v-model="onlyComparable" type="checkbox" />
-              {{ text('只看多分组', 'Multi-group only') }}
-            </label>
+            <div class="flex min-h-11 items-center sm:min-h-9">
+              <UCheckbox v-model="onlyComparable" size="sm" :label="text('只看多分组', 'Multi-group only')" />
+            </div>
           </div>
         </div>
 

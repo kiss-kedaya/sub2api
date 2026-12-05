@@ -33,12 +33,12 @@
       </div>
       </template>
     </UCollapsible>
-    <p class="text-xs text-gray-500">{{ t('admin.scheduledTests.auditLimits') }}</p>
+    <p class="text-xs text-muted">{{ t('admin.scheduledTests.auditLimits') }}</p>
     <ChanshuiStopConditions :model-value="config.stop_condition" :model="model" @update:model-value="update('stop_condition', $event)" />
-    <p v-if="!isChanshuiPolicyValid(config)" class="text-xs text-red-600" role="alert">{{ t('admin.scheduledTests.invalidStopCondition') }}</p>
-    <p class="text-xs text-gray-500">{{ t('admin.scheduledTests.auditPolicyHint') }}</p>
+    <p v-if="!isChanshuiPolicyValid(config)" class="text-xs text-red-600 dark:text-red-400" role="alert">{{ t('admin.scheduledTests.invalidStopCondition') }}</p>
+    <p class="text-xs text-muted">{{ t('admin.scheduledTests.auditPolicyHint') }}</p>
     <p v-if="config.sections.length === 1 && config.sections[0] === 'thinking' && !model.startsWith('claude-')"
-      class="text-xs text-red-600" role="alert">{{ t('admin.scheduledTests.thinkingOnlyClaude') }}</p>
+      class="text-xs text-red-600 dark:text-red-400" role="alert">{{ t('admin.scheduledTests.thinkingOnlyClaude') }}</p>
   </div>
 </template>
 

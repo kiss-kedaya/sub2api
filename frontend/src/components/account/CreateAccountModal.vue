@@ -545,7 +545,7 @@
   
               <div
                 v-if="!geminiAIStudioOAuthEnabled"
-                class="pointer-events-none absolute right-0 top-full z-50 mt-2 w-80 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning opacity-0 shadow-lg transition-opacity group-hover:opacity-100"
+                class="pointer-events-none absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-warning/40 bg-default px-3 py-2 text-xs text-warning opacity-0 shadow-lg transition-opacity group-hover:opacity-100"
               >
                 {{ t('admin.accounts.oauth.gemini.aiStudioNotConfiguredTip') }}
               </div>

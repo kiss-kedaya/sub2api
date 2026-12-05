@@ -4,13 +4,15 @@
     <p class="text-sm text-muted">{{ t('adminAccessKeys.authorizationHint') }}</p>
     <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ t('adminAccessKeys.sharedAccountWarning') }}</p>
     <p class="rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-900/20 dark:text-sky-200">{{ t('adminAccessKeys.legacyHint') }}</p>
-    <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }}</p>
-    <p v-if="notice" role="status" class="text-sm text-green-600">{{ notice }}</p>
-    <div v-if="secret" class="space-y-2 rounded-lg border border-amber-300 p-4">
-      <p>{{ t('adminAccessKeys.secretWarning') }}</p>
-      <code class="block select-all wrap-anywhere">{{ secret }}</code>
-      <button type="button" class="btn btn-secondary btn-sm" @click="copySecret">{{ t('adminAccessKeys.copySecret') }}</button>
-      <button type="button" data-test="dismiss-secret" class="btn btn-secondary btn-sm" @click="secret = ''">{{ t('adminAccessKeys.dismissSecret') }}</button>
+    <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+    <p v-if="notice" role="status" class="text-sm text-emerald-600 dark:text-emerald-400">{{ notice }}</p>
+    <div v-if="secret" class="space-y-2 rounded-lg border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-500/40 dark:bg-amber-950/25">
+      <p class="text-sm font-medium text-amber-900 dark:text-amber-200">{{ t('adminAccessKeys.secretWarning') }}</p>
+      <code class="block select-all wrap-anywhere rounded-md border border-default bg-default px-3 py-2 font-mono text-xs text-highlighted">{{ secret }}</code>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn btn-secondary btn-sm" @click="copySecret">{{ t('adminAccessKeys.copySecret') }}</button>
+        <button type="button" data-test="dismiss-secret" class="btn btn-secondary btn-sm" @click="secret = ''">{{ t('adminAccessKeys.dismissSecret') }}</button>
+      </div>
     </div>
     <div class="flex gap-2">
       <button type="button" data-test="create" class="btn btn-primary" :disabled="busy || loading || !loaded" @click="edit()">{{ t('adminAccessKeys.create') }}</button>
@@ -29,10 +31,10 @@
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="edit(item)">{{ t('adminAccessKeys.editPermissions') }}</button>
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="toggle(item)">{{ item.enabled ? t('adminAccessKeys.disable') : t('adminAccessKeys.enable') }}</button>
         <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="rotateKey(item)">{{ t('adminAccessKeys.rotate') }}</button>
-        <button type="button" class="btn btn-secondary btn-sm text-red-600" :disabled="busy" @click="revokeKey(item)">{{ t('adminAccessKeys.revoke') }}</button>
+        <button type="button" class="btn btn-secondary btn-sm text-red-600 dark:text-red-400" :disabled="busy" @click="revokeKey(item)">{{ t('adminAccessKeys.revoke') }}</button>
       </div>
       <div v-else>
-        <button type="button" class="btn btn-secondary btn-sm text-red-600" :disabled="busy" @click="deleteRecord(item)">{{ t('adminAccessKeys.deleteRecord') }}</button>
+        <button type="button" class="btn btn-secondary btn-sm text-red-600 dark:text-red-400" :disabled="busy" @click="deleteRecord(item)">{{ t('adminAccessKeys.deleteRecord') }}</button>
       </div>
     </div>
     <div v-if="draft" class="space-y-4 rounded-lg border border-default p-4">
@@ -105,7 +107,7 @@
             </UCheckbox>
           </div>
         </div>
-        <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3">
+        <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3 dark:border-amber-500/40">
           <p>{{ t('adminAccessKeys.groupOperations') }}</p>
           <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.modelAllowlistHint') }}</p>
           <div class="grid gap-2 sm:grid-cols-2">
@@ -125,7 +127,7 @@
         <button type="button" class="btn btn-secondary btn-sm" @click="draft.policy.rules.splice(index, 1)">{{ t('adminAccessKeys.removeRule') }}</button>
       </fieldset>
       <button type="button" data-test="add-rule" class="btn btn-secondary btn-sm" @click="draft.policy.rules.push(emptyRule())">{{ t('adminAccessKeys.addRule') }}</button>
-      <fieldset class="space-y-3 rounded-lg border border-amber-300 p-3">
+      <fieldset class="space-y-3 rounded-lg border border-amber-300 p-3 dark:border-amber-500/40">
         <legend>{{ t('adminAccessKeys.globalPermissions') }}</legend>
         <fieldset v-for="category in globalCategories" :key="category.name" class="space-y-2 rounded border border-default p-3">
           <legend class="text-sm font-medium">{{ category.name }}</legend>
@@ -157,6 +159,7 @@ import { getAllIncludingInactive } from '@/api/admin/groups'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import Select from '@/components/common/Select.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import { confirm } from '@/composables/useConfirmation'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 
 const { t } = useI18n()
@@ -259,16 +262,16 @@ async function save() {
 }
 async function toggle(item: AdminKey) { await mutate(async () => { replace(await api.update(item.id, { name: item.name, description: item.description, enabled: !item.enabled, expires_at: item.expires_at, allowed_ips: item.allowed_ips, policy: item.policy })); notice.value = t('adminAccessKeys.statusUpdated') }) }
 async function rotateKey(item: AdminKey) {
-  if (!confirm(t('adminAccessKeys.rotateConfirm', { name: item.name }))) return
+  if (!(await confirm(t('adminAccessKeys.rotateConfirm', { name: item.name })))) return
   await mutate(async () => { const result = await api.rotate(item.id); replace(result.item); secret.value = result.key; notice.value = t('adminAccessKeys.rotated') })
 }
 async function revokeKey(item: AdminKey) {
-  if (!confirm(t('adminAccessKeys.revokeConfirm', { name: item.name }))) return
+  if (!(await confirm(t('adminAccessKeys.revokeConfirm', { name: item.name })))) return
   await mutate(async () => { await api.revoke(item.id); replace({ ...item, enabled: false, revoked_at: new Date().toISOString() }); if (editingID.value === item.id) draft.value = null; notice.value = t('adminAccessKeys.revoked') })
 }
 async function deleteRecord(item: AdminKey) {
   if (busy.value || !item.revoked_at) return
-  if (!confirm(t('adminAccessKeys.deleteConfirm', { name: item.name }))) return
+  if (!(await confirm(t('adminAccessKeys.deleteConfirm', { name: item.name })))) return
   await mutate(async () => {
     await api.deleteRecord(item.id)
     items.value = items.value.filter(key => key.id !== item.id)

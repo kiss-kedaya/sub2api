@@ -31,7 +31,7 @@
         v-if="showDropdown"
         class="absolute left-0 right-0 top-full z-50 mt-1 rounded-md bg-default shadow-lg ring ring-default"
       >
-        <div class="sticky top-0 border-b border-default bg-default p-2">
+        <div class="sticky top-0 z-10 border-b border-default bg-default p-2">
           <UInput v-model="searchQuery" icon="i-lucide-search" class="w-full" :placeholder="t('admin.accounts.searchModels')" @click.stop />
         </div>
         <div class="max-h-52 overflow-auto">

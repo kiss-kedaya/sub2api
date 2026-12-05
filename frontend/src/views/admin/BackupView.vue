@@ -805,6 +805,56 @@
       </div>
     </template>
   </BaseDialog>
+  <!-- 恢复备份密码确认对话框：替代原生明文 window.prompt，遮蔽管理员密码 -->
+  <BaseDialog
+    :show="!!restoreTargetId"
+    :title="t('admin.backup.actions.restore')"
+    width="narrow"
+    :close-on-click-outside="!restoringId"
+    :close-on-escape="!restoringId"
+    @close="closeRestoreDialog"
+  >
+    <div class="space-y-4">
+      <UAlert
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        :description="t('admin.backup.actions.restoreConfirm')"
+      />
+      <form id="backup-restore-form" class="space-y-2" @submit.prevent="submitRestoreBackup">
+        <label for="backup-restore-password" class="input-label">
+          {{ t('admin.backup.actions.restorePasswordPrompt') }}
+        </label>
+        <UInput
+          id="backup-restore-password"
+          v-model="restorePassword"
+          type="password"
+          autocomplete="current-password"
+          class="w-full"
+          :placeholder="t('common.password')"
+          data-testid="backup-restore-password-input"
+          autofocus
+        />
+      </form>
+    </div>
+    <template #footer>
+      <div class="flex justify-end gap-2">
+        <UButton color="neutral" variant="outline" :disabled="!!restoringId" data-testid="backup-restore-cancel" @click="closeRestoreDialog">
+          {{ t('common.cancel') }}
+        </UButton>
+        <UButton
+          type="submit"
+          form="backup-restore-form"
+          color="error"
+          :loading="!!restoringId"
+          :disabled="!!restoringId || !restorePassword"
+          data-testid="backup-restore-confirm"
+        >
+          {{ t('admin.backup.actions.restore') }}
+        </UButton>
+      </div>
+    </template>
+  </BaseDialog>
   <TotpStepUpDialog :controller="backupStepUp" />
 </template>
 
@@ -1038,6 +1088,8 @@ const backups = ref<BackupRecord[]>([])
 const loadingBackups = ref(false)
 const creatingBackup = ref(false)
 const restoringId = ref('')
+const restoreTargetId = ref('')
+const restorePassword = ref('')
 const manualExpireDays = ref(14)
 const manualCriticalOnly = ref(false)
 const manualStorageProvider = ref<BackupStorageProvider>('s3')
@@ -1512,18 +1564,31 @@ function closeDownloadParts() {
   downloadParts.value = []
 }
 
-async function restoreBackup(id: string) {
+function restoreBackup(id: string) {
   const target = backups.value.find(r => r.id === id)
   if (target && isRestoreUnsupported(target)) {
     appStore.showWarning(t('admin.backup.actions.restoreManualOnly'))
     return
   }
-  if (!(await confirm(t('admin.backup.actions.restoreConfirm')))) return
-  const password = window.prompt(t('admin.backup.actions.restorePasswordPrompt'))
-  if (!password) return
+  restoreTargetId.value = id
+  restorePassword.value = ''
+}
+
+function closeRestoreDialog() {
+  if (restoringId.value) return
+  restoreTargetId.value = ''
+  restorePassword.value = ''
+}
+
+async function submitRestoreBackup() {
+  const id = restoreTargetId.value
+  const password = restorePassword.value
+  if (!id || !password) return
   restoringId.value = id
   try {
     const record = await backupStepUp.run(() => adminAPI.backup.restoreBackup(id, password))
+    restoreTargetId.value = ''
+    restorePassword.value = ''
     updateRecordInList(record)
     startRestorePolling(id)
   } catch (error: any) {

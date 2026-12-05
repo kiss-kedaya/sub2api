@@ -6,13 +6,26 @@
   >
     <template #content>
       <div class="space-y-4 p-5">
-        <header class="space-y-1">
-          <h2 class="text-base font-semibold tabular-nums">
-            {{ t('keys.bulkEdit.title', { count: selectedIds.length }) }}
-          </h2>
-          <p class="text-sm text-muted">
-            {{ t('keys.bulkEdit.hint') }}
-          </p>
+        <header class="flex items-start justify-between gap-3">
+          <div class="min-w-0 flex-1 space-y-1">
+            <h2 class="text-base font-semibold tabular-nums text-highlighted">
+              {{ t('keys.bulkEdit.title', { count: selectedIds.length }) }}
+            </h2>
+            <p class="text-sm text-muted">
+              {{ t('keys.bulkEdit.hint') }}
+            </p>
+          </div>
+          <UButton
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-x"
+            square
+            class="-me-1 -mt-1 shrink-0"
+            :aria-label="t('common.close')"
+            :disabled="saving"
+            data-test="bulk-edit-close"
+            @click="emit('close')"
+          />
         </header>
 
         <div class="max-h-[60dvh] space-y-4 overflow-y-auto overscroll-contain pr-1">

@@ -274,3 +274,42 @@ describe('ProfilePasskeyCard 删除 Passkey', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('ProfilePasskeyCard 重命名 Passkey', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    isSupported.mockReturnValue(true)
+    totpStatus.mockResolvedValue({ enabled: false, feature_enabled: true })
+  })
+
+  it('renames a passkey via BaseDialog instead of window.prompt', async () => {
+    const promptSpy = vi.spyOn(window, 'prompt')
+    rename.mockResolvedValue(undefined)
+    const wrapper = await mountCard([{ ...savedCredential }])
+
+    await buttonByText(wrapper, 'common.edit')!.trigger('click')
+    expect(promptSpy).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('profile.passkey.renamePrompt')
+
+    await wrapper.find('#passkey-rename-input').setValue('MacBook Touch ID')
+    await wrapper.find('#passkey-rename-form').trigger('submit')
+    await flushPromises()
+
+    expect(rename).toHaveBeenCalledWith(savedCredential.id, 'MacBook Touch ID')
+    expect(showSuccess).toHaveBeenCalledWith('profile.passkey.renamed')
+    expect(wrapper.text()).toContain('MacBook Touch ID')
+  })
+
+  it('keeps the rename dialog open when the API rejects', async () => {
+    rename.mockRejectedValueOnce({ status: 400, message: 'rename failed' })
+    const wrapper = await mountCard([{ ...savedCredential }])
+
+    await buttonByText(wrapper, 'common.edit')!.trigger('click')
+    await wrapper.find('#passkey-rename-input').setValue('Desk Key')
+    await wrapper.find('#passkey-rename-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).toHaveBeenCalledWith('rename failed')
+    expect(wrapper.find('#passkey-rename-form').exists()).toBe(true)
+  })
+})

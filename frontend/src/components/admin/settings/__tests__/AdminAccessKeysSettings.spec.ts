@@ -14,10 +14,11 @@ vi.mock('vue-i18n', () => ({ useI18n: () => ({
   }
 }) }))
 import { getAllIncludingInactive } from '@/api/admin/groups'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), rotate: vi.fn(), revoke: vi.fn(), deleteRecord: vi.fn(), stepUp: vi.fn((fn: () => unknown) => fn()) }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), rotate: vi.fn(), revoke: vi.fn(), deleteRecord: vi.fn(), stepUp: vi.fn((fn: () => unknown) => fn()), confirm: vi.fn() }))
 vi.mock('@/api/admin/adminAccessKeys', () => mocks)
 vi.mock('@/api/admin/groups', () => ({ getAllIncludingInactive: vi.fn().mockResolvedValue([{ id: 7, name: '测试分组' }]) }))
 vi.mock('@/components/auth/TotpStepUpDialog.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/composables/useConfirmation', () => ({ confirm: mocks.confirm }))
 vi.mock('@/composables/useStepUp', () => ({ useStepUp: () => ({ run: mocks.stepUp }), isStepUpCancelled: () => false }))
 beforeEach(() => {
   vi.clearAllMocks()
@@ -128,7 +129,7 @@ describe('管理员受限密钥配置', () => {
     mocks.update.mockResolvedValueOnce({ ...item, enabled: false })
     await click('停用')
     expect(wrapper.text()).toContain('已停用')
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    mocks.confirm.mockResolvedValue(true)
     mocks.rotate.mockResolvedValueOnce({ item: { ...item, enabled: false }, key: 'rotated-once' })
     await click('轮换')
     expect(mocks.rotate).toHaveBeenCalledWith('key-1')
@@ -143,7 +144,6 @@ describe('管理员受限密钥配置', () => {
     expect(wrapper.text()).toContain('已撤销')
     expect(wrapper.findAll('button').some(button => button.text() === '删除记录')).toBe(true)
     expect(mocks.stepUp).toHaveBeenCalledTimes(5)
-    vi.restoreAllMocks()
   })
 
   it('删除已撤销记录时提示历史保留，取消和失败不移除，服务器确认后才移除', async () => {
@@ -154,14 +154,15 @@ describe('管理员受限密钥配置', () => {
     const remove = () => wrapper.findAll('button').find(button => button.text() === '删除记录')!
     expect(remove()).toBeDefined()
     expect(wrapper.findAll('button').some(button => button.text() === '永久撤销')).toBe(false)
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    mocks.confirm.mockResolvedValue(false)
     try {
       await remove().trigger('click')
-      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('删除只是从列表移除，历史操作记录仍会继续保留'))
+      await flushPromises()
+      expect(mocks.confirm).toHaveBeenCalledWith(expect.stringContaining('删除只是从列表移除，历史操作记录仍会继续保留'))
       expect(mocks.deleteRecord).not.toHaveBeenCalled()
       expect(wrapper.text()).toContain('revoked-prefix')
 
-      confirm.mockReturnValue(true)
+      mocks.confirm.mockResolvedValue(true)
       mocks.deleteRecord.mockRejectedValueOnce(new Error('删除失败'))
       await remove().trigger('click')
       await flushPromises()
@@ -171,6 +172,7 @@ describe('管理员受限密钥配置', () => {
       let resolve!: (value: { message: string }) => void
       mocks.deleteRecord.mockReturnValueOnce(new Promise(r => { resolve = r }))
       await remove().trigger('click')
+      await flushPromises()
       expect(remove().attributes('disabled')).toBeDefined()
       expect(wrapper.text()).toContain('revoked-prefix')
       resolve({ message: 'ok' })
@@ -180,7 +182,6 @@ describe('管理员受限密钥配置', () => {
       expect(wrapper.text()).not.toContain('revoked-prefix')
       expect(wrapper.text()).toContain('历史操作记录仍会继续保留')
     } finally {
-      confirm.mockRestore()
       wrapper.unmount()
     }
   })

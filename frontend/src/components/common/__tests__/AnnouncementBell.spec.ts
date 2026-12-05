@@ -223,4 +223,17 @@ describe('AnnouncementBell', () => {
     expect(links[0]?.getAttribute('rel')).toBe('noopener noreferrer')
     expect(links[1]?.getAttribute('href')).toBeNull()
   })
+
+  it('reserves header trailing space for the close button with exactly one close trigger in slideover and detail modal', async () => {
+    await open()
+    const slideoverHeader = document.body.querySelector('[data-slot="header"]')
+    expect(slideoverHeader?.className).toContain('pe-14')
+    expect(document.body.querySelectorAll('[data-slot="close"]')).toHaveLength(1)
+
+    await bodyFindAll('[data-test="announcement-row"]')[0].trigger('click')
+    await flushPromises()
+    const headers = Array.from(document.body.querySelectorAll('[data-slot="header"]'))
+    expect(headers.length).toBeGreaterThanOrEqual(2)
+    expect(headers.every((el) => el.className.includes('pe-14'))).toBe(true)
+  })
 })

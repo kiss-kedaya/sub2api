@@ -295,6 +295,7 @@
       v-model:open="showRedeemResult"
       :title="t('redeem.redeemSuccess')"
       :description="t('redeem.resultDescription')"
+      :ui="{ header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1' }"
       data-testid="redeem-result-modal"
     >
       <template #body>

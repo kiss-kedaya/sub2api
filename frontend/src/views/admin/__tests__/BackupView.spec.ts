@@ -14,6 +14,7 @@ const {
   createBackup,
   listBackups,
   getDownloadURL,
+  restoreBackup,
 } = vi.hoisted(() => ({
   getS3Config: vi.fn(),
   getGitHubConfig: vi.fn(),
@@ -25,6 +26,7 @@ const {
   createBackup: vi.fn(),
   listBackups: vi.fn(),
   getDownloadURL: vi.fn(),
+  restoreBackup: vi.fn(),
 }))
 
 vi.mock('@/api', () => ({
@@ -46,7 +48,7 @@ vi.mock('@/api', () => ({
       getBackup: vi.fn(),
       deleteBackup: vi.fn(),
       getDownloadURL,
-      restoreBackup: vi.fn(),
+      restoreBackup,
     },
   },
 }))
@@ -112,6 +114,7 @@ describe('admin BackupView 分卷备份', () => {
     updateSchedule.mockReset()
     createBackup.mockReset()
     getDownloadURL.mockReset()
+    restoreBackup.mockReset()
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
   })
 
@@ -544,6 +547,40 @@ describe('admin BackupView 分卷备份', () => {
       critical_only: true,
       storage_provider: 'github',
     })
+    wrapper.unmount()
+  })
+
+  it('恢复备份时通过遮蔽密码的 BaseDialog 确认而非明文 window.prompt', async () => {
+    const promptSpy = vi.spyOn(window, 'prompt')
+    listBackups.mockResolvedValue({ items: [baseRecord('full-1')] })
+    restoreBackup.mockResolvedValue({
+      ...baseRecord('full-1'),
+      restore_status: 'completed',
+    })
+
+    const wrapper = mountBackupView()
+    await flushPromises()
+
+    const restoreBtn = wrapper.findAll('button').find(b => b.text().includes('admin.backup.actions.restore'))
+    expect(restoreBtn).toBeDefined()
+    await restoreBtn!.trigger('click')
+    await flushPromises()
+
+    expect(promptSpy).not.toHaveBeenCalled()
+    const passwordInput = document.body.querySelector<HTMLInputElement>('#backup-restore-password')
+    expect(passwordInput).not.toBeNull()
+    expect(passwordInput?.type).toBe('password')
+
+    passwordInput!.value = 'admin-secret-pass'
+    passwordInput!.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushPromises()
+
+    const form = document.body.querySelector<HTMLFormElement>('#backup-restore-form')
+    expect(form).not.toBeNull()
+    form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushPromises()
+
+    expect(restoreBackup).toHaveBeenCalledWith('full-1', 'admin-secret-pass')
     wrapper.unmount()
   })
 })

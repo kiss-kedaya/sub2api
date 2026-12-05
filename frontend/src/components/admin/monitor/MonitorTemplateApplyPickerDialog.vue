@@ -48,11 +48,11 @@
           class="flex cursor-pointer items-center gap-3 px-3 py-2 [@media(hover:hover)]:hover:bg-muted"
           @click="toggle(m.id)"
         >
-          <input
-            type="checkbox"
-            :checked="selectedSet.has(m.id)"
-            class="h-4 w-4 rounded-sm border-default text-primary-600 focus:ring-primary-500"
-            @click.stop="toggle(m.id)"
+          <UCheckbox
+            :model-value="selectedSet.has(m.id)"
+            :aria-label="m.name"
+            @click.stop
+            @update:model-value="toggle(m.id)"
           />
           <span class="font-medium text-highlighted">{{ m.name }}</span>
           <span class="text-xs text-muted">{{ m.provider }}</span>

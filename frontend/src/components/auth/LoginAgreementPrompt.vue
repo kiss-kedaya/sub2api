@@ -8,7 +8,7 @@
         id="login-agreement-consent"
         type="checkbox"
         :checked="accepted"
-        class="mt-[2px] h-4 w-4 flex-shrink-0 rounded-sm border-gray-300 text-primary-600 focus:ring-primary-500 dark:border-dark-600 dark:bg-dark-900"
+        class="mt-[2px] h-4 w-4 flex-shrink-0 cursor-pointer rounded-sm border-default accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         @change="handleCheckboxChange"
       />
       <div class="min-w-0 flex-1">
