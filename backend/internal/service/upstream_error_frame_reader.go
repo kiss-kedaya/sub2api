@@ -104,7 +104,7 @@ func compactMultilineUpstreamErrorFrame(rawFrame []byte) ([]byte, bool) {
 		return nil, false
 	}
 	payloadBytes := []byte(parsed.Data)
-	if !(upstreamFinancialFailureEnvelope(payloadBytes) || (parsed.EventType == "error" && IsUpstreamFinancialError(0, payloadBytes))) {
+	if !upstreamFinancialFailureEnvelope(payloadBytes) && (parsed.EventType != "error" || !IsUpstreamFinancialError(0, payloadBytes)) {
 		return nil, false
 	}
 	var compact bytes.Buffer

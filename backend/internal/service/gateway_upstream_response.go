@@ -1253,7 +1253,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if eventType == "message_start" || lifecycle.Model != "" || (lifecycle.Message != nil && lifecycle.Message.Model != "") {
 						observer.ObserveAnthropic(dataBytes)
 					}
-					if eventType == "message_delta" && lifecycle.Usage != nil && lifecycle.Usage.OutputTokens != nil && lifecycle.Usage.OutputTokens.isNumber {
+					if eventType == "message_delta" && lifecycle.Usage != nil && lifecycle.Usage.OutputTokens.isNumber {
 						progress.outputReported = true
 					}
 					if eventName == "" {
@@ -2400,130 +2400,290 @@ type anthropicFlexibleInt struct {
 	isNumber bool
 }
 
-func (f *anthropicFlexibleInt) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
-		return nil
+func decodeAnthropicLifecycleJSONString(raw string) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
 	}
-	if b[0] == '"' {
-		var s string
-		if err := json.Unmarshal(b, &s); err == nil {
-			if parsed, convErr := strconv.Atoi(strings.TrimSpace(s)); convErr == nil {
-				f.val = parsed
-				f.valid = true
+	if strings.IndexByte(raw, '\\') < 0 {
+		return raw[1 : len(raw)-1], true
+	}
+	var s string
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// parseAnthropicFlexibleIntRaw mirrors encoding/json -> map[string]any +
+// parseSSEUsageInt semantics for a single raw JSON value. Returning a zero
+// anthropicFlexibleInt on non-numeric / non-integer values guarantees that a
+// duplicate key (e.g. `"output_tokens":42,"output_tokens":false`) clears the
+// earlier value just like map[string]any overwriting the key.
+func parseAnthropicFlexibleIntRaw(raw string) anthropicFlexibleInt {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 {
+		return anthropicFlexibleInt{}
+	}
+	if raw[0] == '"' {
+		if s, ok := decodeAnthropicLifecycleJSONString(raw); ok {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+				return anthropicFlexibleInt{val: parsed, valid: true}
 			}
 		}
-		return nil
+		return anthropicFlexibleInt{}
 	}
-	if b[0] == '-' || (b[0] >= '0' && b[0] <= '9') {
-		s := jsonView(b)
-		if parsed, err := strconv.Atoi(s); err == nil {
-			f.val = parsed
-			f.valid = true
-			f.isNumber = true
-			return nil
+	if raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9') {
+		if len(raw) <= 15 {
+			if parsed, err := strconv.Atoi(raw); err == nil {
+				return anthropicFlexibleInt{val: parsed, valid: true, isNumber: true}
+			}
 		}
-		if parsed, err := strconv.ParseFloat(s, 64); err == nil {
-			f.val = int(parsed)
-			f.valid = true
-			f.isNumber = true
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil {
+			return anthropicFlexibleInt{val: int(parsed), valid: true, isNumber: true}
 		}
 	}
-	return nil
+	return anthropicFlexibleInt{}
 }
 
 type anthropicSSECacheCreation struct {
-	Ephemeral5mInputTokens *anthropicFlexibleInt `json:"ephemeral_5m_input_tokens"`
-	Ephemeral1hInputTokens *anthropicFlexibleInt `json:"ephemeral_1h_input_tokens"`
+	Ephemeral5mInputTokens anthropicFlexibleInt
+	Ephemeral1hInputTokens anthropicFlexibleInt
 }
 
 type anthropicSSEServerToolUse struct {
-	WebSearchRequests *anthropicFlexibleInt `json:"web_search_requests"`
+	WebSearchRequests anthropicFlexibleInt
 }
 
 type anthropicSSEUsage struct {
-	InputTokens              *anthropicFlexibleInt      `json:"input_tokens"`
-	OutputTokens             *anthropicFlexibleInt      `json:"output_tokens"`
-	CacheCreationInputTokens *anthropicFlexibleInt      `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     *anthropicFlexibleInt      `json:"cache_read_input_tokens"`
-	CachedTokens             *anthropicFlexibleInt      `json:"cached_tokens"`
-	CacheCreation            *anthropicSSECacheCreation `json:"cache_creation"`
-	ServerToolUse            *anthropicSSEServerToolUse `json:"server_tool_use"`
+	InputTokens              anthropicFlexibleInt
+	OutputTokens             anthropicFlexibleInt
+	CacheCreationInputTokens anthropicFlexibleInt
+	CacheReadInputTokens     anthropicFlexibleInt
+	CachedTokens             anthropicFlexibleInt
+	CacheCreation            *anthropicSSECacheCreation
+	ServerToolUse            *anthropicSSEServerToolUse
 }
 
 type anthropicSSELifecycleMessage struct {
-	ID       string             `json:"id"`
-	Model    string             `json:"model"`
-	UsageRaw json.RawMessage    `json:"usage"`
-	Usage    *anthropicSSEUsage `json:"-"`
+	ID    string
+	Model string
+	Usage *anthropicSSEUsage
 }
 
 type anthropicSSELifecycleDelta struct {
-	StopReason string `json:"stop_reason"`
+	StopReason string
 }
 
 type anthropicSSELifecycleEvent struct {
-	Type     string                        `json:"type"`
-	Model    string                        `json:"model"`
-	Message  *anthropicSSELifecycleMessage `json:"message"`
-	Delta    *anthropicSSELifecycleDelta   `json:"delta"`
-	UsageRaw json.RawMessage               `json:"usage"`
-	Usage    *anthropicSSEUsage            `json:"-"`
+	Type    string
+	Model   string
+	Message *anthropicSSELifecycleMessage
+	Delta   *anthropicSSELifecycleDelta
+	Usage   *anthropicSSEUsage
 }
 
+func parseAnthropicCacheCreationFast(raw string) (*anthropicSSECacheCreation, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, true
+	}
+	var cc anthropicSSECacheCreation
+	ok := jsonForEachMember(raw, func(key, val string) bool {
+		switch key {
+		case "ephemeral_5m_input_tokens":
+			cc.Ephemeral5mInputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "ephemeral_1h_input_tokens":
+			cc.Ephemeral1hInputTokens = parseAnthropicFlexibleIntRaw(val)
+		}
+		return true
+	})
+	if !ok {
+		return nil, false
+	}
+	return &cc, true
+}
+
+func parseAnthropicServerToolUseFast(raw string) (*anthropicSSEServerToolUse, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, true
+	}
+	var stu anthropicSSEServerToolUse
+	memberCount := 0
+	ok := jsonForEachMember(raw, func(key, val string) bool {
+		memberCount++
+		if key == "web_search_requests" {
+			stu.WebSearchRequests = parseAnthropicFlexibleIntRaw(val)
+		}
+		return true
+	})
+	if !ok {
+		return nil, false
+	}
+	if memberCount == 0 {
+		return nil, true
+	}
+	return &stu, true
+}
+
+func parseAnthropicSSEUsageFast(raw string) (*anthropicSSEUsage, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, true
+	}
+	var u anthropicSSEUsage
+	memberCount := 0
+	nestedOK := true
+	ok := jsonForEachMember(raw, func(key, val string) bool {
+		memberCount++
+		switch key {
+		case "input_tokens":
+			u.InputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "output_tokens":
+			u.OutputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cache_creation_input_tokens":
+			u.CacheCreationInputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cache_read_input_tokens":
+			u.CacheReadInputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cached_tokens":
+			u.CachedTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cache_creation":
+			cc, ccOK := parseAnthropicCacheCreationFast(val)
+			if !ccOK {
+				nestedOK = false
+				return false
+			}
+			u.CacheCreation = cc
+		case "server_tool_use":
+			stu, stuOK := parseAnthropicServerToolUseFast(val)
+			if !stuOK {
+				nestedOK = false
+				return false
+			}
+			u.ServerToolUse = stu
+		}
+		return true
+	})
+	if !ok || !nestedOK {
+		return nil, false
+	}
+	if memberCount == 0 {
+		return nil, true
+	}
+	return &u, true
+}
+
+// parseAnthropicSSELifecycleEvent decodes message_start / message_delta frames
+// via a single-pass exact-key scanner. Unlike encoding/json struct unmarshaling,
+// key matching is strictly case-sensitive and duplicate keys overwrite earlier
+// values identically to map[string]any. Any escaped key or malformed JSON
+// returns ok=false so the caller falls back to map[string]any.
 func parseAnthropicSSELifecycleEvent(data []byte) (anthropicSSELifecycleEvent, bool) {
 	var ev anthropicSSELifecycleEvent
-	if err := json.Unmarshal(data, &ev); err != nil {
+	if !validJSON(data) {
+		return ev, false
+	}
+	nestedOK := true
+	ok := jsonForEachMember(jsonView(data), func(key, val string) bool {
+		switch key {
+		case "type":
+			if s, sOK := decodeAnthropicLifecycleJSONString(val); sOK {
+				ev.Type = s
+			} else {
+				ev.Type = ""
+			}
+		case "model":
+			if s, sOK := decodeAnthropicLifecycleJSONString(val); sOK {
+				ev.Model = s
+			} else {
+				ev.Model = ""
+			}
+		case "message":
+			trimmed := strings.TrimSpace(val)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				ev.Message = nil
+				return true
+			}
+			msg := &anthropicSSELifecycleMessage{}
+			msgNestedOK := true
+			msgOK := jsonForEachMember(trimmed, func(mk, mv string) bool {
+				switch mk {
+				case "id":
+					if s, sOK := decodeAnthropicLifecycleJSONString(mv); sOK {
+						msg.ID = s
+					} else {
+						msg.ID = ""
+					}
+				case "model":
+					if s, sOK := decodeAnthropicLifecycleJSONString(mv); sOK {
+						msg.Model = s
+					} else {
+						msg.Model = ""
+					}
+				case "usage":
+					u, uOK := parseAnthropicSSEUsageFast(mv)
+					if !uOK {
+						msgNestedOK = false
+						return false
+					}
+					msg.Usage = u
+				}
+				return true
+			})
+			if !msgOK || !msgNestedOK {
+				nestedOK = false
+				return false
+			}
+			ev.Message = msg
+		case "delta":
+			trimmed := strings.TrimSpace(val)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				ev.Delta = nil
+				return true
+			}
+			delta := &anthropicSSELifecycleDelta{}
+			deltaOK := jsonForEachMember(trimmed, func(dk, dv string) bool {
+				if dk == "stop_reason" {
+					if s, sOK := decodeAnthropicLifecycleJSONString(dv); sOK {
+						delta.StopReason = s
+					} else {
+						delta.StopReason = ""
+					}
+				}
+				return true
+			})
+			if !deltaOK {
+				nestedOK = false
+				return false
+			}
+			ev.Delta = delta
+		case "usage":
+			u, uOK := parseAnthropicSSEUsageFast(val)
+			if !uOK {
+				nestedOK = false
+				return false
+			}
+			ev.Usage = u
+		}
+		return true
+	})
+	if !ok || !nestedOK {
 		return ev, false
 	}
 	if ev.Type != "message_start" && ev.Type != "message_delta" {
 		return ev, false
 	}
-	if ev.Message != nil && len(ev.Message.UsageRaw) > 0 {
-		trimmed := bytes.TrimSpace(ev.Message.UsageRaw)
-		if len(trimmed) > 0 && trimmed[0] == '{' && !isEmptyJSONObjectBytes(trimmed) {
-			var u anthropicSSEUsage
-			if err := json.Unmarshal(trimmed, &u); err != nil {
-				return ev, false
-			}
-			ev.Message.Usage = &u
-		}
-	}
-	if len(ev.UsageRaw) > 0 {
-		trimmed := bytes.TrimSpace(ev.UsageRaw)
-		if len(trimmed) > 0 && trimmed[0] == '{' && !isEmptyJSONObjectBytes(trimmed) {
-			var u anthropicSSEUsage
-			if err := json.Unmarshal(trimmed, &u); err != nil {
-				return ev, false
-			}
-			ev.Usage = &u
-		}
-	}
 	return ev, true
-}
-
-func isEmptyJSONObjectBytes(b []byte) bool {
-	if len(b) < 2 || b[0] != '{' || b[len(b)-1] != '}' {
-		return false
-	}
-	for i := 1; i < len(b)-1; i++ {
-		switch b[i] {
-		case ' ', '\t', '\r', '\n':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func anthropicSSEUsageNeedsReconcileCachedTokens(u *anthropicSSEUsage) bool {
 	if u == nil {
 		return false
 	}
-	if u.CacheReadInputTokens != nil && u.CacheReadInputTokens.isNumber && u.CacheReadInputTokens.val > 0 {
+	if u.CacheReadInputTokens.isNumber && u.CacheReadInputTokens.val > 0 {
 		return false
 	}
-	return u.CachedTokens != nil && u.CachedTokens.isNumber && u.CachedTokens.val > 0
+	return u.CachedTokens.isNumber && u.CachedTokens.val > 0
 }
 
 func anthropicSSEUsageNeedsCacheTTLRewrite(u *anthropicSSEUsage, target string) bool {
@@ -2531,11 +2691,11 @@ func anthropicSSEUsageNeedsCacheTTLRewrite(u *anthropicSSEUsage, target string) 
 		return false
 	}
 	v5m := 0
-	if u.CacheCreation.Ephemeral5mInputTokens != nil && u.CacheCreation.Ephemeral5mInputTokens.valid {
+	if u.CacheCreation.Ephemeral5mInputTokens.valid {
 		v5m = u.CacheCreation.Ephemeral5mInputTokens.val
 	}
 	v1h := 0
-	if u.CacheCreation.Ephemeral1hInputTokens != nil && u.CacheCreation.Ephemeral1hInputTokens.valid {
+	if u.CacheCreation.Ephemeral1hInputTokens.valid {
 		v1h = u.CacheCreation.Ephemeral1hInputTokens.val
 	}
 	total := v5m + v1h
@@ -2578,20 +2738,20 @@ func (u *anthropicSSEUsage) reportsPositiveCacheUsage() bool {
 	if u == nil {
 		return false
 	}
-	if u.CacheReadInputTokens != nil && u.CacheReadInputTokens.valid && u.CacheReadInputTokens.val > 0 {
+	if u.CacheReadInputTokens.valid && u.CacheReadInputTokens.val > 0 {
 		return true
 	}
-	if u.CacheCreationInputTokens != nil && u.CacheCreationInputTokens.valid && u.CacheCreationInputTokens.val > 0 {
+	if u.CacheCreationInputTokens.valid && u.CacheCreationInputTokens.val > 0 {
 		return true
 	}
-	if u.CachedTokens != nil && u.CachedTokens.valid && u.CachedTokens.val > 0 {
+	if u.CachedTokens.valid && u.CachedTokens.val > 0 {
 		return true
 	}
 	if u.CacheCreation != nil {
-		if u.CacheCreation.Ephemeral5mInputTokens != nil && u.CacheCreation.Ephemeral5mInputTokens.valid && u.CacheCreation.Ephemeral5mInputTokens.val > 0 {
+		if u.CacheCreation.Ephemeral5mInputTokens.valid && u.CacheCreation.Ephemeral5mInputTokens.val > 0 {
 			return true
 		}
-		if u.CacheCreation.Ephemeral1hInputTokens != nil && u.CacheCreation.Ephemeral1hInputTokens.valid && u.CacheCreation.Ephemeral1hInputTokens.val > 0 {
+		if u.CacheCreation.Ephemeral1hInputTokens.valid && u.CacheCreation.Ephemeral1hInputTokens.val > 0 {
 			return true
 		}
 	}
@@ -2602,7 +2762,7 @@ func (u *anthropicSSEUsage) reportsPositiveInputUsage() bool {
 	if u == nil {
 		return false
 	}
-	if u.InputTokens != nil && u.InputTokens.valid && u.InputTokens.val > 0 {
+	if u.InputTokens.valid && u.InputTokens.val > 0 {
 		return true
 	}
 	return u.reportsPositiveCacheUsage()
@@ -2616,33 +2776,33 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 		}
 		u := ev.Message.Usage
 		patch := &sseUsagePatch{}
-		if u.OutputTokens != nil && u.OutputTokens.valid {
+		if u.OutputTokens.valid {
 			patch.outputTokens = clampNonNegativeInt(u.OutputTokens.val)
 			patch.hasOutputTokens = true
 		}
 		patch.hasInputTokens = true
-		if u.InputTokens != nil && u.InputTokens.valid {
+		if u.InputTokens.valid {
 			patch.inputTokens = clampNonNegativeInt(u.InputTokens.val)
 		}
 		patch.hasCacheCreationInput = true
-		if u.CacheCreationInputTokens != nil && u.CacheCreationInputTokens.valid {
+		if u.CacheCreationInputTokens.valid {
 			patch.cacheCreationInputTokens = clampNonNegativeInt(u.CacheCreationInputTokens.val)
 		}
 		patch.hasCacheReadInput = true
-		if u.CacheReadInputTokens != nil && u.CacheReadInputTokens.valid {
+		if u.CacheReadInputTokens.valid {
 			patch.cacheReadInputTokens = clampNonNegativeInt(u.CacheReadInputTokens.val)
 		}
 		if u.CacheCreation != nil {
-			if u.CacheCreation.Ephemeral5mInputTokens != nil && u.CacheCreation.Ephemeral5mInputTokens.valid {
+			if u.CacheCreation.Ephemeral5mInputTokens.valid {
 				patch.cacheCreation5mTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral5mInputTokens.val)
 				patch.hasCacheCreation5m = true
 			}
-			if u.CacheCreation.Ephemeral1hInputTokens != nil && u.CacheCreation.Ephemeral1hInputTokens.valid {
+			if u.CacheCreation.Ephemeral1hInputTokens.valid {
 				patch.cacheCreation1hTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral1hInputTokens.val)
 				patch.hasCacheCreation1h = true
 			}
 		}
-		if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests != nil && u.ServerToolUse.WebSearchRequests.valid {
+		if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests.valid {
 			patch.webSearchRequests = clampNonNegativeInt(u.ServerToolUse.WebSearchRequests.val)
 			patch.hasWebSearchRequests = true
 		}
@@ -2661,7 +2821,7 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 			return nil
 		}
 		hasPositiveInputUsage := u.reportsPositiveInputUsage()
-		if u.InputTokens != nil && u.InputTokens.valid {
+		if u.InputTokens.valid {
 			raw := u.InputTokens.val
 			v := clampNonNegativeInt(raw)
 			if v != 0 || (raw == 0 && u.reportsPositiveCacheUsage()) {
@@ -2669,11 +2829,11 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 				patch.hasInputTokens = true
 			}
 		}
-		if u.OutputTokens != nil && u.OutputTokens.valid {
+		if u.OutputTokens.valid {
 			patch.outputTokens = clampNonNegativeInt(u.OutputTokens.val)
 			patch.hasOutputTokens = true
 		}
-		if u.CacheCreationInputTokens != nil && u.CacheCreationInputTokens.valid {
+		if u.CacheCreationInputTokens.valid {
 			raw := u.CacheCreationInputTokens.val
 			v := clampNonNegativeInt(raw)
 			if v != 0 || (raw == 0 && hasPositiveInputUsage) {
@@ -2681,7 +2841,7 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 				patch.hasCacheCreationInput = true
 			}
 		}
-		if u.CacheReadInputTokens != nil && u.CacheReadInputTokens.valid {
+		if u.CacheReadInputTokens.valid {
 			raw := u.CacheReadInputTokens.val
 			v := clampNonNegativeInt(raw)
 			if v != 0 || (raw == 0 && hasPositiveInputUsage) {
@@ -2690,16 +2850,16 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 			}
 		}
 		if u.CacheCreation != nil {
-			if u.CacheCreation.Ephemeral5mInputTokens != nil && u.CacheCreation.Ephemeral5mInputTokens.valid {
+			if u.CacheCreation.Ephemeral5mInputTokens.valid {
 				patch.cacheCreation5mTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral5mInputTokens.val)
 				patch.hasCacheCreation5m = true
 			}
-			if u.CacheCreation.Ephemeral1hInputTokens != nil && u.CacheCreation.Ephemeral1hInputTokens.valid {
+			if u.CacheCreation.Ephemeral1hInputTokens.valid {
 				patch.cacheCreation1hTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral1hInputTokens.val)
 				patch.hasCacheCreation1h = true
 			}
 		}
-		if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests != nil && u.ServerToolUse.WebSearchRequests.valid {
+		if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests.valid {
 			patch.webSearchRequests = clampNonNegativeInt(u.ServerToolUse.WebSearchRequests.val)
 			patch.hasWebSearchRequests = true
 		}

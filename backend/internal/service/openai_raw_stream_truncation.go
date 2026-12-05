@@ -100,57 +100,52 @@ func (t *openAIRawStreamTerminalState) ObserveRoot(root gjson.Result, payload st
 }
 
 // rawStreamUsageMayBeObject is a one-sided byte pre-filter that skips gjson
-// lookups on Chat Completions delta chunks carrying `"usage":null`. Escaped
-// keys (`\u`) or comments conservatively return true.
+// lookups on Chat Completions delta chunks carrying only `"usage":null`.
 func rawStreamUsageMayBeObject(payload string) bool {
-	if !jsonMayContainText(payload, "usage") {
-		return false
-	}
-	if strings.Contains(payload, `\u`) {
-		return true
-	}
-	const key = `"usage"`
-	for pos := 0; pos < len(payload); {
-		idx := strings.Index(payload[pos:], key)
-		if idx < 0 {
-			return false
-		}
-		i := jsonSkipSpace(payload, pos+idx+len(key))
-		if i < len(payload) && payload[i] == ':' {
-			i = jsonSkipSpace(payload, i+1)
-			if i < len(payload) && (payload[i] == '{' || payload[i] == '/') {
-				return true
-			}
-		}
-		pos += idx + len(key)
-	}
-	return false
+	return rawStreamKeyMayNotBeNull(payload, "usage")
 }
 
 // rawStreamFinishReasonMayBeNonNull is a one-sided byte pre-filter that skips
 // gjson lookups on Chat Completions delta chunks where every `"finish_reason"`
-// member has literal value `null`. Escaped keys (`\u`) conservatively return true.
+// member has literal value `null`.
 func rawStreamFinishReasonMayBeNonNull(payload string) bool {
-	if !jsonMayContainText(payload, "finish_reason") {
+	return rawStreamKeyMayNotBeNull(payload, "finish_reason")
+}
+
+// rawStreamKeyMayNotBeNull returns false ONLY when either key cannot exist in
+// payload (per jsonMayContainText) OR every literal occurrence of key in
+// payload is an unescaped `"<key>" : null` member followed by a JSON delimiter
+// with no \u escape anywhere in payload. Any escape, comment, missing colon,
+// corrupted syntax, or non-null value returns true so gjson decides faithfully.
+func rawStreamKeyMayNotBeNull(payload, key string) bool {
+	if !jsonMayContainText(payload, key) {
 		return false
 	}
 	if strings.Contains(payload, `\u`) {
 		return true
 	}
-	const key = `"finish_reason"`
 	for pos := 0; pos < len(payload); {
 		idx := strings.Index(payload[pos:], key)
 		if idx < 0 {
 			return false
 		}
-		i := jsonSkipSpace(payload, pos+idx+len(key))
-		if i < len(payload) && payload[i] == ':' {
-			i = jsonSkipSpace(payload, i+1)
-			if !isJSONNullTokenAt(payload, i) {
-				return true
-			}
+		abs := pos + idx
+		end := abs + len(key)
+		if abs == 0 || payload[abs-1] != '"' || end >= len(payload) || payload[end] != '"' {
+			return true
 		}
-		pos += idx + len(key)
+		if abs >= 2 && payload[abs-2] == '\\' {
+			return true
+		}
+		i := jsonSkipSpace(payload, end+1)
+		if i >= len(payload) || payload[i] != ':' {
+			return true
+		}
+		i = jsonSkipSpace(payload, i+1)
+		if !isJSONNullTokenAt(payload, i) {
+			return true
+		}
+		pos = i + 4
 	}
 	return false
 }

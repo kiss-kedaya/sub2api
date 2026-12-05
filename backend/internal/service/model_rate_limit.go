@@ -218,13 +218,21 @@ func setAccountModelRateLimitSnapshot(account *Account, scope string, resetAt ti
 	if account == nil || strings.TrimSpace(scope) == "" {
 		return
 	}
-	if account.Extra == nil {
-		account.Extra = make(map[string]any)
+	// Copy-on-write: request-path scheduler snapshots share Extra and nested
+	// model_rate_limits maps across concurrent requests, so never mutate them
+	// in place.
+	nextExtra := make(map[string]any, len(account.Extra)+1)
+	for k, v := range account.Extra {
+		nextExtra[k] = v
 	}
-	limits, ok := account.Extra[modelRateLimitsKey].(map[string]any)
-	if !ok {
-		limits = make(map[string]any)
-		account.Extra[modelRateLimitsKey] = limits
+	var nextLimits map[string]any
+	if existing, ok := account.Extra[modelRateLimitsKey].(map[string]any); ok && len(existing) > 0 {
+		nextLimits = make(map[string]any, len(existing)+1)
+		for k, v := range existing {
+			nextLimits[k] = v
+		}
+	} else {
+		nextLimits = make(map[string]any, 1)
 	}
 	payload := map[string]any{
 		"rate_limited_at":     now.UTC().Format(time.RFC3339),
@@ -233,5 +241,7 @@ func setAccountModelRateLimitSnapshot(account *Account, scope string, resetAt ti
 	if reason = strings.TrimSpace(reason); reason != "" {
 		payload["reason"] = reason
 	}
-	limits[scope] = payload
+	nextLimits[scope] = payload
+	nextExtra[modelRateLimitsKey] = nextLimits
+	account.Extra = nextExtra
 }

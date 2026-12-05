@@ -785,18 +785,6 @@ func (s *SchedulerSnapshotService) storeDecodedSnapshot(bucket SchedulerBucket, 
 	})
 }
 
-func accountsToPointers(accounts []Account) []*Account {
-	if len(accounts) == 0 {
-		return nil
-	}
-	out := make([]*Account, len(accounts))
-	for i := range accounts {
-		account := accounts[i]
-		out[i] = &account
-	}
-	return out
-}
-
 // prepareDecodedSnapshotAccounts owns an immutable deep clone of each cached
 // account and pre-warms its thread-safe modelMappingCache BEFORE publishing
 // into s.decodeCache. Subsequent request-path reads can copy Account structs

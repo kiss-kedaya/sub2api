@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -320,6 +321,13 @@ func TestWave2B_SchedulerSnapshotReadOnlyViewsSharePrewarmedMappingCacheRaceFree
 	require.NotNil(t, initial[0].modelMappingCache, "modelMappingCache should be pre-warmed before publication")
 
 	var wg sync.WaitGroup
+	errCh := make(chan error, 64)
+	reportErr := func(e error) {
+		select {
+		case errCh <- e:
+		default:
+		}
+	}
 	// 12 concurrent read-only request-path readers
 	for range 12 {
 		wg.Add(1)
@@ -327,11 +335,20 @@ func TestWave2B_SchedulerSnapshotReadOnlyViewsSharePrewarmedMappingCacheRaceFree
 			defer wg.Done()
 			for range 40 {
 				accs, _, readErr := svc.listSchedulableAccountsForRequest(context.Background(), nil, PlatformOpenAI, false)
-				require.NoError(t, readErr)
-				require.Len(t, accs, 2)
+				if readErr != nil {
+					reportErr(fmt.Errorf("read-only list failed: %w", readErr))
+					return
+				}
+				if len(accs) != 2 {
+					reportErr(fmt.Errorf("expected 2 accounts, got %d", len(accs)))
+					return
+				}
 				for i := range accs {
 					m := accs[i].GetModelMapping()
-					require.NotEmpty(t, m)
+					if len(m) == 0 {
+						reportErr(fmt.Errorf("empty model mapping for account %d", accs[i].ID))
+						return
+					}
 					_ = accs[i].IsModelSupported("gpt-5.4")
 				}
 			}
@@ -344,18 +361,53 @@ func TestWave2B_SchedulerSnapshotReadOnlyViewsSharePrewarmedMappingCacheRaceFree
 			defer wg.Done()
 			for range 20 {
 				cloned, _, cloneErr := svc.ListSchedulableAccounts(context.Background(), nil, PlatformOpenAI, false)
-				require.NoError(t, cloneErr)
+				if cloneErr != nil {
+					reportErr(fmt.Errorf("cloned list failed: %w", cloneErr))
+					return
+				}
 				cloned[0].Credentials["base_url"] = "https://mutated.example"
 				cloned[0].Extra["tier"] = "mutated"
 			}
 		}()
 	}
+	// 6 concurrent Fable scheduling threshold writers exercising setAccountModelRateLimitSnapshot
+	// on read-only snapshot candidates (must copy-on-write without racing with shared Extra maps).
+	now := time.Now().UTC()
+	for worker := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for iter := range 30 {
+				accs, _, readErr := svc.listSchedulableAccountsForRequest(context.Background(), nil, PlatformOpenAI, false)
+				if readErr != nil {
+					reportErr(fmt.Errorf("fable worker %d list failed: %w", id, readErr))
+					return
+				}
+				setAccountModelRateLimitSnapshot(
+					&accs[0],
+					anthropicFableRateLimitKey,
+					now.Add(time.Duration(iter+1)*time.Minute),
+					fmt.Sprintf("worker-%d-iter-%d", id, iter),
+					now,
+				)
+				if !accs[0].isRateLimitActiveForKey(anthropicFableRateLimitKey) {
+					reportErr(fmt.Errorf("fable worker %d expected rate limit active on local copy", id))
+					return
+				}
+			}
+		}(worker)
+	}
 	wg.Wait()
+	close(errCh)
+	for workerErr := range errCh {
+		require.NoError(t, workerErr)
+	}
 
 	after, _, err := svc.listSchedulableAccountsForRequest(context.Background(), nil, PlatformOpenAI, false)
 	require.NoError(t, err)
 	require.Equal(t, "https://api.openai.com/v1", after[0].Credentials["base_url"])
 	require.Equal(t, "standard", after[0].Extra["tier"])
+	require.False(t, after[0].isRateLimitActiveForKey(anthropicFableRateLimitKey), "copy-on-write rate limit must not pollute shared snapshot")
 }
 
 func TestWave2B_DeriveOpenAIContentSessionHashesExactEquivalence(t *testing.T) {
@@ -397,6 +449,7 @@ func TestWave2B_DeriveOpenAIContentSessionHashesExactEquivalence(t *testing.T) {
 
 	// Concurrent safety check under -race.
 	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
 	for range 8 {
 		wg.Add(1)
 		go func() {
@@ -404,39 +457,52 @@ func TestWave2B_DeriveOpenAIContentSessionHashesExactEquivalence(t *testing.T) {
 			for range 30 {
 				c1, l1 := deriveOpenAIContentSessionHashes(chatBody, "")
 				c2, l2 := deriveOpenAIContentSessionHashes(responsesBody, "grok-affinity:v1:grok-4.6:")
-				require.NotEmpty(t, c1)
-				require.NotEmpty(t, l1)
-				require.NotEmpty(t, c2)
-				require.NotEmpty(t, l2)
+				if c1 == "" || l1 == "" || c2 == "" || l2 == "" {
+					select {
+					case errCh <- fmt.Errorf("empty hash output: c1=%q l1=%q c2=%q l2=%q", c1, l1, c2, l2):
+					default:
+					}
+					return
+				}
 			}
 		}()
 	}
 	wg.Wait()
+	close(errCh)
+	for workerErr := range errCh {
+		require.NoError(t, workerErr)
+	}
 }
 
 func TestWave2B_ResponsesStreamOutputItemsMemoryCapAndLargeImageSkip(t *testing.T) {
-	t.Run("skips >256KiB base64 image_generation_call and preserves via imageOutputs", func(t *testing.T) {
+	t.Run("merges skipped >256KiB images in exact output_index order without duplicating small images", func(t *testing.T) {
 		doneItems := newResponsesStreamOutputItems()
 		seenImages := make(map[string]struct{})
 		var imageOutputs []json.RawMessage
 
-		reasoningFrame := parseOpenAISSEDataFrame([]byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}`), "")
-		doneItems.ObserveFrame(reasoningFrame)
-
-		largeB64 := strings.Repeat("A", (300 << 10))
-		imageEvent := []byte(`{"type":"response.output_item.done","output_index":1,"item":{"id":"ig_1","type":"image_generation_call","status":"completed","result":"` + largeB64 + `"}}`)
-		imageFrame := parseOpenAISSEDataFrame(imageEvent, "")
-		if img, ok := extractImageGenerationOutputFromSSEFrame(imageFrame, seenImages); ok {
-			imageOutputs = append(imageOutputs, img)
+		observeEvent := func(raw []byte) {
+			frame := parseOpenAISSEDataFrame(raw, "")
+			if img, ok := extractImageGenerationOutputFromSSEFrame(frame, seenImages); ok {
+				imageOutputs = append(imageOutputs, img)
+			}
+			doneItems.ObserveFrame(frame)
 		}
-		doneItems.ObserveFrame(imageFrame)
 
-		require.Equal(t, 2, doneItems.Count(), "distinct output_index count must include skipped large image")
-		require.Len(t, doneItems.items, 1, "large base64 image must not be copied into doneItems.items")
-		require.Less(t, doneItems.totalBytes, 1024)
-		require.True(t, doneItems.skippedLargeImage)
+		largeB64A := strings.Repeat("A", 300<<10)
+		largeB64B := strings.Repeat("B", 300<<10)
+		smallB64 := strings.Repeat("C", 16<<10)
 
-		// Empty terminal output still rebuilds BOTH reasoning and large image!
+		observeEvent([]byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"ig_large_0","type":"image_generation_call","status":"completed","result":"` + largeB64A + `"}}`))
+		observeEvent([]byte(`{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_1","type":"message","status":"completed","content":[{"type":"output_text","text":"caption"}]}}`))
+		observeEvent([]byte(`{"type":"response.output_item.done","output_index":2,"item":{"id":"ig_small_2","type":"image_generation_call","status":"completed","result":"` + smallB64 + `"}}`))
+		observeEvent([]byte(`{"type":"response.output_item.done","output_index":3,"item":{"id":"ig_large_3","type":"image_generation_call","status":"completed","result":"` + largeB64B + `"}}`))
+
+		require.Equal(t, 4, doneItems.Count(), "distinct output_index count must include skipped large images")
+		require.Len(t, doneItems.items, 2, "only non-large-image items (msg_1 and ig_small_2) should be retained in doneItems.items")
+		require.Len(t, doneItems.skippedLargeImages, 2)
+		require.Less(t, doneItems.totalBytes, 32<<10)
+
+		// Empty terminal output must rebuild all 4 items in exact [0,1,2,3] order with zero duplicates.
 		normalized, changed := normalizeResponsesStreamingTerminalOutput(
 			[]byte(`{"type":"response.completed","response":{"status":"completed","output":[]}}`),
 			nil,
@@ -445,12 +511,57 @@ func TestWave2B_ResponsesStreamOutputItemsMemoryCapAndLargeImageSkip(t *testing.
 		)
 		require.True(t, changed)
 		output := gjson.GetBytes(normalized, "response.output").Array()
-		require.Len(t, output, 2)
-		require.Equal(t, "rs_1", output[0].Get("id").String())
-		require.Equal(t, "ig_1", output[1].Get("id").String())
+		require.Len(t, output, 4)
+		require.Equal(t, "ig_large_0", output[0].Get("id").String())
+		require.Equal(t, "msg_1", output[1].Get("id").String())
+		require.Equal(t, "ig_small_2", output[2].Get("id").String())
+		require.Equal(t, "ig_large_3", output[3].Get("id").String())
 	})
 
-	t.Run("enforces 2MiB per-stream retention cap", func(t *testing.T) {
+	t.Run("declines partial doneItems when 2MiB cap drops non-image item and falls back to accumulator", func(t *testing.T) {
+		doneItems := newResponsesStreamOutputItems()
+		acc := apicompat.NewBufferedResponseAccumulator()
+
+		reasoningDelta := parseOpenAISSEDataFrame([]byte(`{"type":"response.reasoning_summary_text.delta","delta":"thinking step"}`), "")
+		observeResponsesStreamOutputFrame(acc, reasoningDelta)
+		reasoningDone := parseOpenAISSEDataFrame([]byte(`{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_0","type":"reasoning","summary":[{"type":"summary_text","text":"thinking step"}]}}`), "")
+		doneItems.ObserveFrame(reasoningDone)
+
+		hugeArgs := strings.Repeat("x", (2<<20)+1024)
+		fnEventRaw := []byte(`{"type":"response.output_item.done","output_index":1,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"write_file","arguments":"` + hugeArgs + `"}}`)
+		fnFrame := parseOpenAISSEDataFrame(fnEventRaw, "")
+		doneItems.ObserveFrame(fnFrame)
+		observeResponsesStreamOutputFrame(acc, fnFrame)
+
+		require.Equal(t, 2, doneItems.Count())
+		require.True(t, doneItems.cappedNonImage)
+		require.LessOrEqual(t, doneItems.totalBytes, responsesStreamOutputItemsMaxBytes)
+		_, ok := doneItems.BuildOutput()
+		require.False(t, ok, "BuildOutput must decline partial list when a non-image item was dropped by the 2MiB cap")
+
+		// Empty terminal output must fall back to acc so the >2MiB function_call is preserved alongside reasoning.
+		normalized, changed := normalizeResponsesStreamingTerminalOutput(
+			[]byte(`{"type":"response.completed","response":{"status":"completed","output":[]}}`),
+			acc,
+			doneItems,
+			nil,
+		)
+		require.True(t, changed)
+		output := gjson.GetBytes(normalized, "response.output").Array()
+		require.Len(t, output, 2)
+		require.Equal(t, "reasoning", output[0].Get("type").String())
+		require.Equal(t, "function_call", output[1].Get("type").String())
+		require.Equal(t, "call_1", output[1].Get("call_id").String())
+		require.Len(t, output[1].Get("arguments").String(), len(hugeArgs))
+
+		// Complete terminal output carrying both items stays untouched.
+		completeTerminal := []byte(`{"type":"response.completed","response":{"status":"completed","output":[{"id":"rs_0"},{"id":"fc_1"}]}}`)
+		kept, changed := normalizeResponsesStreamingTerminalOutput(completeTerminal, acc, doneItems, nil)
+		require.False(t, changed)
+		require.Equal(t, string(completeTerminal), string(kept))
+	})
+
+	t.Run("enforces 2MiB per-stream retention cap without downgrading non-empty terminal", func(t *testing.T) {
 		doneItems := newResponsesStreamOutputItems()
 		chunkText := strings.Repeat("x", 600<<10)
 		for i := 0; i < 5; i++ {
@@ -458,16 +569,80 @@ func TestWave2B_ResponsesStreamOutputItemsMemoryCapAndLargeImageSkip(t *testing.
 			doneItems.Observe([]byte(ev))
 		}
 		require.Equal(t, 5, doneItems.Count())
-		require.True(t, doneItems.capped)
+		require.True(t, doneItems.cappedNonImage)
 		require.LessOrEqual(t, doneItems.totalBytes, responsesStreamOutputItemsMaxBytes)
 		require.Equal(t, 3, len(doneItems.items), "3 x 600KiB fits in 2MiB, 4th and 5th are capped")
 
-		// Terminal carrying 4 items must NOT be downgraded to the 3 capped items.
+		// Terminal carrying 4 items must NOT be downgraded or wiped to [].
 		terminal := []byte(`{"type":"response.completed","response":{"status":"completed","output":[{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"}]}}`)
 		normalized, changed := normalizeResponsesStreamingTerminalOutput(terminal, nil, doneItems, nil)
 		require.False(t, changed)
 		require.Equal(t, string(terminal), string(normalized))
 	})
+}
+
+func TestWave2B_AnthropicLifecycleDuplicateAndCaseSensitiveKeys(t *testing.T) {
+	gw := &GatewayService{}
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "duplicate_output_tokens_overwritten_by_bool",
+			raw:  `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42,"output_tokens":false}}`,
+		},
+		{
+			name: "duplicate_input_tokens_overwritten_by_null",
+			raw:  `{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":100,"input_tokens":null,"output_tokens":5}}}`,
+		},
+		{
+			name: "duplicate_cache_creation_replaced_not_merged",
+			raw:  `{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":10,"cache_creation":{"ephemeral_5m_input_tokens":30},"cache_creation":{"ephemeral_1h_input_tokens":10}}}}`,
+		},
+		{
+			name: "case_sensitive_uppercase_does_not_overwrite_lowercase",
+			raw:  `{"type":"message_start","message":{"id":"msg_1","model":"claude-sonnet-4-5","usage":{"input_tokens":5,"INPUT_TOKENS":999,"OUTPUT_TOKENS":777}}}`,
+		},
+		{
+			name: "case_sensitive_uppercase_type_ignored",
+			raw:  `{"TYPE":"message_start","message":{"id":"msg_1","usage":{"input_tokens":50}}}`,
+		},
+		{
+			name: "case_sensitive_uppercase_only_usage_ignored",
+			raw:  `{"type":"message_delta","delta":{"STOP_REASON":"refusal"},"usage":{"OUTPUT_TOKENS":123}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mapEvent map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &mapEvent))
+			want := gw.extractSSEUsagePatch(mapEvent)
+
+			lifecycle, ok := parseAnthropicSSELifecycleEvent([]byte(tc.raw))
+			if !ok {
+				// Falling back to map decoder always matches mapEvent.
+				return
+			}
+			got := lifecycle.extractUsagePatch()
+			require.Equal(t, want, got, "typed lifecycle patch must match map[string]any decoder for %s", tc.raw)
+		})
+	}
+}
+
+func TestWave2B_OpenAIRawStreamTruncationCorruptedFrames(t *testing.T) {
+	cases := []string{
+		`{"object":"chat.completion.chunk","id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason"\"error"}]}`,
+		`{"object":"chat.completion.chunk","id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason\q":"stop"}]}`,
+		`{"object":"chat.completion.chunk","id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason"/*c*/:"stop"}]}`,
+		`{"object":"chat.completion.chunk","id":"chatcmpl-1","choices":[],"usage"/*c*/:{"prompt_tokens":1}}`,
+	}
+	for _, raw := range cases {
+		var got, want openAIRawStreamTerminalState
+		got.ObserveDataLine(raw)
+		refObserveDataLine(&want, raw)
+		require.Equal(t, want, got, "mismatch on %q", raw)
+	}
 }
 
 func BenchmarkWave2B_AnthropicSSEStream(b *testing.B) {

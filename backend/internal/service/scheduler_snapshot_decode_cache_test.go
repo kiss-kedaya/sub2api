@@ -54,6 +54,18 @@ func (c *decodeCacheProbe) SetSnapshot(_ context.Context, _ SchedulerBucket, _ S
 	return nil
 }
 
+func accountsToPointers(accounts []Account) []*Account {
+	if len(accounts) == 0 {
+		return nil
+	}
+	out := make([]*Account, len(accounts))
+	for i := range accounts {
+		account := accounts[i]
+		out[i] = &account
+	}
+	return out
+}
+
 func TestSchedulerSnapshotDecodedCacheAvoidsRepeatedCacheReads(t *testing.T) {
 	cache := &decodeCacheProbe{
 		hit: true,
