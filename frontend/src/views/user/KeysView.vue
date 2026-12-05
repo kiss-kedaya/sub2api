@@ -157,7 +157,7 @@
               :aria-label="t('common.refresh')"
               @click="loadApiKeys"
             />
-            <div class="relative hidden md:block" ref="columnDropdownRef">
+            <div class="relative" ref="columnDropdownRef">
               <UButton
                 color="neutral"
                 variant="outline"

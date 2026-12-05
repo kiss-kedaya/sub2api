@@ -224,12 +224,7 @@ function onRateChange(value: string | number | boolean | null) {
 .plaza-seg-wrap {
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
-}
-
-.plaza-seg-wrap::-webkit-scrollbar {
-  display: none;
 }
 
 .plaza-seg {
@@ -276,8 +271,13 @@ function onRateChange(value: string | number | boolean | null) {
   }
 
   .plaza-seg-wrap {
+    scrollbar-width: none;
     mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+
+  .plaza-seg-wrap::-webkit-scrollbar {
+    display: none;
   }
 
   .plaza-seg {

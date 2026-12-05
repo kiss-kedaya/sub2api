@@ -25,19 +25,19 @@
       >
         <div class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
           <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.currentBalance') }}</p>
-          <p class="mt-0.5 truncate text-lg font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-2xl">
+          <p class="mt-0.5 break-words text-base font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-2xl">
             ${{ user?.balance?.toFixed(2) || '0.00' }}
           </p>
         </div>
         <div v-if="showSubsiteBonusCard" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4" data-testid="redeem-subsite-bonus-balance">
           <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.subsiteBonusBalance') }}</p>
-          <p class="mt-0.5 truncate text-lg font-semibold tabular-nums text-emerald-600 sm:mt-1 sm:text-2xl dark:text-emerald-400">
+          <p class="mt-0.5 break-words text-base font-semibold tabular-nums text-emerald-600 sm:mt-1 sm:text-2xl dark:text-emerald-400">
             ${{ Number(user?.bonus_balance ?? user?.subsite_bonus_balance ?? 0).toFixed(2) }}
           </p>
         </div>
         <div class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
           <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.concurrency') }}</p>
-          <p class="mt-0.5 truncate text-lg font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-2xl">
+          <p class="mt-0.5 break-words text-base font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-2xl">
             {{ user?.concurrency || 0 }} <span class="text-[11px] font-normal text-muted sm:text-xs">{{ t('redeem.requests') }}</span>
           </p>
         </div>
@@ -124,6 +124,7 @@
       >
         <UAlert
           v-if="errorMessage"
+          role="alert"
           color="error"
           variant="subtle"
           icon="i-lucide-circle-alert"

@@ -54,18 +54,21 @@
       @select="(model) => toggleBreakdown('model', model.model)"
     >
       <template #model-cell="{ row }">
-        <span
-          class="inline-flex max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate font-medium"
-          :class="enableBreakdown ? 'text-primary' : 'text-highlighted'"
-          :title="row.original.model"
-        >
-          <UIcon
-            v-if="enableBreakdown"
-            :name="expandedKey === `model-${row.original.model}` ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
-            class="size-3 shrink-0"
-          />
-          <span class="truncate">{{ row.original.model }}</span>
-        </span>
+        <UTooltip :text="row.original.model" :delay-duration="0">
+          <span
+            class="inline-flex max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate rounded-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+            :class="enableBreakdown ? 'text-primary' : 'text-highlighted'"
+            :title="row.original.model"
+            tabindex="0"
+          >
+            <UIcon
+              v-if="enableBreakdown"
+              :name="expandedKey === `model-${row.original.model}` ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+              class="size-3 shrink-0"
+            />
+            <span class="truncate">{{ row.original.model }}</span>
+          </span>
+        </UTooltip>
       </template>
       <template #expanded>
         <UserBreakdownSubTable

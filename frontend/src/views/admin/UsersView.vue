@@ -158,7 +158,7 @@
                 color="neutral"
                 variant="outline"
                 trailing-icon="i-lucide-settings-2"
-                class="hidden md:inline-flex"
+                class="max-sm:px-1.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
                 :title="t('admin.users.displayColumns')"
                 :aria-label="t('admin.users.displayColumns')"
               >

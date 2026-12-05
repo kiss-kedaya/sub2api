@@ -183,7 +183,7 @@
             :aria-label="t('common.reset')"
             @click="resetFilters"
           />
-          <div class="relative hidden md:block" ref="columnDropdownRef">
+          <div class="relative" ref="columnDropdownRef">
             <UButton
               color="neutral"
               variant="outline"
