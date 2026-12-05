@@ -63,9 +63,8 @@ func CanonicalGrokImagineVideoPriceFamily(model string) string {
 // into the 480p bucket.
 // isDomesticVideoPriceFamily reports whether a video_model_prices family key refers to a
 // mainstream domestic video model (Kling, Hailuo, Seedance, Wan, CogVideoX, Vidu, Jimeng).
-// Domestic families accept standard resolutions (480p/540p/720p/768p/1080p) as well as
-// per_second, per_request, and request_Ns keys, while Grok Imagine Video families keep
-// strict 480p/720p/1080p resolution validation.
+// Domestic families accept per-second resolution keys (480p/540p/720p/768p/1080p) and per_second
+// fallback, while Grok Imagine Video families keep strict 480p/720p/1080p resolution validation.
 func isDomesticVideoPriceFamily(family string) bool {
 	f := strings.ToLower(strings.TrimSpace(family))
 	for _, prefix := range []string{
@@ -84,10 +83,7 @@ func normalizeDomesticVideoTierKey(tierKey string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(tierKey))
 	switch k {
 	case VideoBillingResolution480P, "540p", VideoBillingResolution720P, "768p", VideoBillingResolution1080P,
-		MiniMaxH3PerSecond, MiniMaxH3PerRequest:
-		return k, true
-	}
-	if _, valid := miniMaxH3RequestSeconds(k); valid {
+		MiniMaxH3PerSecond:
 		return k, true
 	}
 	return LookupVideoBillingResolution(k)

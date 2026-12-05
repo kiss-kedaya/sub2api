@@ -378,3 +378,103 @@ func TestMediaBillingNotificationLookupFailureDoesNotChangeCharge(t *testing.T) 
 	require.Equal(t, int64(42), params.User.ID)
 	require.False(t, params.User.BalanceNotifyEnabled)
 }
+
+func TestGrokVideoDurableBilling_DurationTiersAndSeedanceSettlement(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("mixed per_second default plus exact duration_tier honors tier at reserve and settle", func(t *testing.T) {
+		svc, repo, input, _ := newMediaBillingServiceTest(t)
+		rate := 7.0
+		perSecCNY := 0.35 // ¥0.35/s -> $0.05/s
+		hailuoPricing := ChannelModelPricing{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"hailuo-02"},
+			BillingMode:     BillingModeVideo,
+			PricingCurrency: PricingCurrencyCNY,
+			CNYExchangeRate: &rate,
+			PerRequestPrice: &perSecCNY,
+			Intervals:       []PricingInterval{{TierLabel: "768p", PerRequestPrice: &perSecCNY, SortOrder: 0}},
+			VideoPricing: &ChannelVideoPricing{
+				Unit: ChannelVideoUnitPerSecond,
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "768p", DurationSeconds: 6, Price: 2.10 - 0.14, Unit: ChannelVideoUnitPerRequest}, // ¥1.96 -> $0.28 flat (vs 6*0.05 = $0.30)
+				},
+			},
+		}
+		input.APIKey.Group.Platform = PlatformOpenAI
+		input.APIKey.Group.RateMultiplier = 1.0
+		input.APIKey.Group.VideoRateIndependent = false
+		input.APIKey.Group.VideoModelPrices = nil
+		input.APIKey.Group.ModelPricing = []ChannelModelPricing{hailuoPricing}
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		input.Result = &OpenAIForwardResult{Model: "hailuo-02", BillingModel: "hailuo-02"}
+
+		pending := GrokVideoPendingBilling{
+			GroupID: input.APIKey.Group.ID, BindingGroupID: 9,
+			Model: "hailuo-02", BillingModel: "hailuo-02",
+			VideoResolution: "768p", VideoDurationSeconds: 6,
+			CreatedAt: time.Now().Format(time.RFC3339Nano),
+		}
+		job, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err)
+		require.InDelta(t, 0.28, job.ReservedAmount, 1e-8, "6s duration_tier ($0.28) must override 6*$0.05=$0.30")
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, "task_hailuo_6s", pending))
+		stored, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_hailuo_6s")
+		require.NoError(t, err)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 6}))
+		require.InDelta(t, 100-0.28, repo.balance, 1e-8, "settlement at 6s must bill the exact frozen 6s tier")
+
+		// A second job settling at 8s (no 8s tier) must fall back to 8 * $0.05 = $0.40.
+		job2, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err)
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job2, "task_hailuo_8s", pending))
+		stored2, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_hailuo_8s")
+		require.NoError(t, err)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored2, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}))
+		require.InDelta(t, 100-0.28-0.40, repo.balance, 1e-8, "settlement at non-tier 8s must scale per-second fallback")
+	})
+
+	t.Run("Seedance duration_tiers-only card accepts submission and settles actual upstream duration tier", func(t *testing.T) {
+		svc, repo, input, _ := newMediaBillingServiceTest(t)
+		rate := 7.0
+		seedancePricing := ChannelModelPricing{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"doubao-seedance-1-0-pro"},
+			BillingMode:     BillingModeVideo,
+			PricingCurrency: PricingCurrencyCNY,
+			CNYExchangeRate: &rate,
+			VideoPricing: &ChannelVideoPricing{
+				Unit: ChannelVideoUnitPerRequest,
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "720p", DurationSeconds: 5, Price: 1.40, Unit: ChannelVideoUnitPerRequest},  // $0.20
+					{Resolution: "720p", DurationSeconds: 10, Price: 2.80, Unit: ChannelVideoUnitPerRequest}, // $0.40
+				},
+			},
+		}
+		input.APIKey.Group.Platform = PlatformOpenAI
+		input.APIKey.Group.RateMultiplier = 1.0
+		input.APIKey.Group.VideoRateIndependent = false
+		input.APIKey.Group.VideoModelPrices = nil
+		input.APIKey.Group.ModelPricing = []ChannelModelPricing{seedancePricing}
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		input.Result = &OpenAIForwardResult{Model: "doubao-seedance-1-0-pro", BillingModel: "doubao-seedance-1-0-pro"}
+
+		pending := GrokVideoPendingBilling{
+			Provider: VideoProviderSeedance,
+			GroupID:  input.APIKey.Group.ID, BindingGroupID: 9,
+			Model: "doubao-seedance-1-0-pro", BillingModel: "doubao-seedance-1-0-pro",
+			VideoResolution: "720p", VideoDurationSeconds: 5,
+			CreatedAt: time.Now().Format(time.RFC3339Nano),
+		}
+		job, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err, "duration_tiers-only Seedance card must not be rejected because 1s probe is zero")
+		require.InDelta(t, 0.20, job.ReservedAmount, 1e-8)
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, "task_seedance_10s", pending))
+
+		// Upstream actually returned a 10s video instead of submitted 5s: must settle the frozen 10s tier ($0.40).
+		stored, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_seedance_10s")
+		require.NoError(t, err)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 10}))
+		require.InDelta(t, 100-0.40, repo.balance, 1e-8, "settlement at 10s must bill frozen 10s tier ($0.40), not 5s ($0.20)")
+	})
+}

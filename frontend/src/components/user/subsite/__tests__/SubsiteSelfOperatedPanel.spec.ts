@@ -1328,4 +1328,47 @@ describe('SubsiteSelfOperatedPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('preserves explicit 0 (free) media prices instead of sending null when saving a self-operated group', async () => {
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8199,
+      name: 'Free Media Group',
+      platform: 'openai',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      image_price_1k: 0,
+      video_price_480p: 0,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('Free Media Group')
+    await wrapper.get('[data-testid="self-operated-group-image-1k"]').setValue('0')
+    await wrapper.get('[data-testid="self-operated-group-video-480p"]').setValue('0')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Free Media Group',
+        image_price_1k: 0,
+        image_price_2k: null,
+        image_price_4k: null,
+        video_price_480p: 0,
+        video_price_720p: null,
+        video_price_1080p: null,
+      }),
+    )
+
+    wrapper.unmount()
+  })
 })

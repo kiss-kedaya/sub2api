@@ -323,6 +323,7 @@
                 :channel-cny-exchange-rate="form.domestic_cny_exchange_rate"
                 :fetch-model-default-pricing="adapter.getModelDefaultPricing"
                 enable-time-pricing
+                :enable-official-peak-auto-fill="form.domestic_official_peak_enabled"
                 enable-tier-multipliers
                 @update="updatePricingEntry(section._uid, entry._uid!, $event)"
                 @remove="removePricingEntry(section._uid, entry._uid!)"
@@ -466,15 +467,17 @@
                     {{ t('admin.channels.form.noPricingRules') }}
                   </p>
                   <div v-else class="space-y-2">
-                    <!-- Account-stats override pricing does not persist time_pricing in DB
-                         (backend validateAccountStatsPricingRules rejects time_pricing with
-                         ACCOUNT_STATS_TIME_PRICING_UNSUPPORTED); keep explicitly disabled. -->
+                    <!-- Account-stats override pricing does not persist time_pricing, CNY currency,
+                         or video_pricing in DB (backend validateAccountStatsPricingRules rejects them);
+                         keep all three explicitly disabled here. -->
                     <PricingEntryCard
                       v-for="entry in rule.pricing"
                       :key="entry._uid"
                       :entry="entry"
                       :platform="section.platform"
                       :enable-time-pricing="false"
+                      :enable-currency-pricing="false"
+                      :enable-video-pricing="false"
                       :fetch-model-default-pricing="adapter.getModelDefaultPricing"
                       @update="updateRulePricingEntry(section._uid, rule._uid, entry._uid!, $event)"
                       @remove="removeRulePricingEntry(section._uid, rule._uid, entry._uid!)"
@@ -916,6 +919,8 @@ function addRulePricingEntry(sectionUid: string, ruleUid: string) {
     _uid: createDraftUid('pricing'),
     models: [],
     billing_mode: 'token',
+    pricing_currency: 'USD',
+    cny_exchange_rate: null,
     input_price: null,
     output_price: null,
     cache_write_price: null,
@@ -927,6 +932,7 @@ function addRulePricingEntry(sectionUid: string, ruleUid: string) {
     per_request_price: null,
     intervals: [],
     time_pricing: createDefaultTimePricingForm(),
+    video_pricing: createDefaultVideoPricingForm(),
   })
 }
 
@@ -1147,6 +1153,8 @@ function accountStatsRulesToAPI(): AccountStatsPricingRule[] {
             platform: section.platform,
             models: p.models,
             billing_mode: p.billing_mode,
+            pricing_currency: 'USD' as const,
+            cny_exchange_rate: null,
             input_price: mTokToPerToken(p.input_price),
             output_price: mTokToPerToken(p.output_price),
             cache_write_price: mTokToPerToken(p.cache_write_price),
@@ -1158,6 +1166,7 @@ function accountStatsRulesToAPI(): AccountStatsPricingRule[] {
             per_request_price: p.per_request_price != null && p.per_request_price !== '' ? Number(p.per_request_price) : null,
             intervals: formIntervalsToAPI(p.intervals || []),
             time_pricing: null,
+            video_pricing: null,
           })),
       })
     }
@@ -1375,6 +1384,8 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
         _uid: createDraftUid('pricing'),
         models: [...(p.models || [])],
         billing_mode: p.billing_mode,
+        pricing_currency: 'USD',
+        cny_exchange_rate: null,
         input_price: perTokenToMTok(p.input_price),
         output_price: perTokenToMTok(p.output_price),
         cache_write_price: perTokenToMTok(p.cache_write_price),
@@ -1386,6 +1397,7 @@ function distributeRulesToPlatforms(apiRules: AccountStatsPricingRule[]) {
         per_request_price: p.per_request_price,
         intervals: apiIntervalsToForm(p.intervals || []),
         time_pricing: createDefaultTimePricingForm(),
+        video_pricing: createDefaultVideoPricingForm(),
       } as PricingFormEntry)),
     }
     section.account_stats_pricing_rules.push(formRule)
@@ -1554,12 +1566,20 @@ async function handleSubmit() {
           return
         }
       }
-      const hasVideoDurationTiers =
-        entry.billing_mode === 'video' && (entry.video_pricing?.duration_tiers?.length ?? 0) > 0
+      const hasCatchAllVideoTier =
+        entry.billing_mode === 'video' &&
+        (entry.video_pricing?.duration_tiers?.some(
+          tier =>
+            tier.resolution.trim() === '' &&
+            (tier.duration_seconds == null || tier.duration_seconds === '' || Number(tier.duration_seconds) === 0) &&
+            tier.with_audio === 'any' &&
+            tier.price != null &&
+            tier.price !== '',
+        ) ?? false)
       if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image' || entry.billing_mode === 'video') &&
           (entry.per_request_price == null || entry.per_request_price === '') &&
           (!entry.intervals || entry.intervals.length === 0) &&
-          !hasVideoDurationTiers) {
+          !hasCatchAllVideoTier) {
         appStore.showError(t('admin.channels.form.perRequestPriceRequired'))
         activeTab.value = section.platform
         return

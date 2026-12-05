@@ -1711,7 +1711,7 @@ function groupToMediaPricingForm(group: SubsiteSelfOperatedGroup): SubsiteGroupM
 
 function serializeGroupVideoModelPrices(
   raw: Record<string, Record<string, string>>,
-): Record<string, Record<string, number>> {
+): { value: Record<string, Record<string, number>>; valid: boolean } {
   const out: Record<string, Record<string, number>> = {}
   for (const [rawFamily, tiers] of Object.entries(raw || {})) {
     const family = rawFamily.trim().toLowerCase()
@@ -1722,15 +1722,16 @@ function serializeGroupVideoModelPrices(
       const trimmed = String(rawVal ?? '').trim()
       if (!tier || trimmed === '') continue
       const num = Number(trimmed)
-      if (Number.isFinite(num) && num >= 0) {
-        parsedTiers[tier] = num
+      if (!Number.isFinite(num) || num < 0 || num > 999999) {
+        return { value: {}, valid: false }
       }
+      parsedTiers[tier] = num
     }
     if (Object.keys(parsedTiers).length > 0) {
       out[family] = parsedTiers
     }
   }
-  return out
+  return { value: out, valid: true }
 }
 
 const groupDialogOpen = ref(false)
@@ -2587,6 +2588,16 @@ function parseOptionalLimit(val: string | number): number | null {
   return Number.isFinite(num) && num > 0 ? num : null
 }
 
+function parseOptionalMediaPrice(val: string | number): { value: number | null; valid: boolean } {
+  const trimmed = String(val ?? '').trim()
+  if (trimmed === '') return { value: null, valid: true }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || num < 0 || num > 999999) {
+    return { value: null, valid: false }
+  }
+  return { value: num, valid: true }
+}
+
 function goToChannelsFromGroupModal() {
   groupDialogOpen.value = false
   void switchSubtab('channels')
@@ -2629,14 +2640,26 @@ async function handleSaveGroup() {
     return
   }
 
+  const img1k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_1k)
+  const img2k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_2k)
+  const img4k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_4k)
+  const vid480 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_480p)
+  const vid720 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_720p)
+  const vid1080 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_1080p)
+  const vidModels = serializeGroupVideoModelPrices(groupForm.media_pricing.video_model_prices)
+  if (!img1k.valid || !img2k.valid || !img4k.valid || !vid480.valid || !vid720.valid || !vid1080.valid || !vidModels.valid) {
+    appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
+    return
+  }
+
   const mediaPayload = {
-    image_price_1k: parseOptionalLimit(groupForm.media_pricing.image_price_1k),
-    image_price_2k: parseOptionalLimit(groupForm.media_pricing.image_price_2k),
-    image_price_4k: parseOptionalLimit(groupForm.media_pricing.image_price_4k),
-    video_price_480p: parseOptionalLimit(groupForm.media_pricing.video_price_480p),
-    video_price_720p: parseOptionalLimit(groupForm.media_pricing.video_price_720p),
-    video_price_1080p: parseOptionalLimit(groupForm.media_pricing.video_price_1080p),
-    video_model_prices: serializeGroupVideoModelPrices(groupForm.media_pricing.video_model_prices),
+    image_price_1k: img1k.value,
+    image_price_2k: img2k.value,
+    image_price_4k: img4k.value,
+    video_price_480p: vid480.value,
+    video_price_720p: vid720.value,
+    video_price_1080p: vid1080.value,
+    video_model_prices: vidModels.value,
   }
 
   savingGroup.value = true

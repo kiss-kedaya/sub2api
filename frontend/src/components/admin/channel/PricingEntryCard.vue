@@ -33,7 +33,7 @@
           </span>
         </div>
         <UBadge
-          v-if="effectiveCurrency === 'CNY'"
+          v-if="enableCurrencyPricing && effectiveCurrency === 'CNY'"
           label="¥ CNY"
           color="warning"
           variant="subtle"
@@ -79,7 +79,7 @@
               :options="billingModeOptions"
             />
           </UFormField>
-          <UFormField :label="t('admin.channels.form.pricingCurrency')" size="xs" :ui="fieldUi" class="w-28">
+          <UFormField v-if="enableCurrencyPricing" :label="t('admin.channels.form.pricingCurrency')" size="xs" :ui="fieldUi" class="w-28">
             <Select
               :modelValue="effectiveCurrency"
               :options="currencyOptions"
@@ -88,7 +88,7 @@
             />
           </UFormField>
           <UFormField
-            v-if="effectiveCurrency === 'CNY'"
+            v-if="enableCurrencyPricing && effectiveCurrency === 'CNY'"
             :label="t('admin.channels.form.cnyExchangeRateShort')"
             size="xs"
             :ui="fieldUi"
@@ -253,7 +253,7 @@
           </div>
 
           <!-- Video billing unit + audio options -->
-          <div v-if="entry.billing_mode === 'video'" class="mt-4 grid grid-cols-1 items-end gap-2 sm:grid-cols-4">
+          <div v-if="entry.billing_mode === 'video' && enableVideoPricing" class="mt-4 grid grid-cols-1 items-end gap-2 sm:grid-cols-4">
             <UFormField :label="t('admin.channels.form.videoBillingUnit')" size="xs" :ui="fieldUi">
               <Select
                 :modelValue="effectiveVideoPricing.unit"
@@ -463,12 +463,18 @@ const props = withDefaults(defineProps<{
   channelCnyExchangeRate?: number | string | null
   hideTokenIntervals?: boolean
   enableTimePricing?: boolean
+  enableOfficialPeakAutoFill?: boolean
   enableTierMultipliers?: boolean
+  enableCurrencyPricing?: boolean
+  enableVideoPricing?: boolean
   fetchModelDefaultPricing?: (model: string) => Promise<ModelDefaultPricing>
 }>(), {
   hideTokenIntervals: false,
   enableTimePricing: false,
+  enableOfficialPeakAutoFill: true,
   enableTierMultipliers: false,
+  enableCurrencyPricing: true,
+  enableVideoPricing: true,
 })
 
 const emit = defineEmits<{
@@ -484,7 +490,7 @@ const fieldUi = { label: 'font-normal text-muted', container: 'mt-0.5' }
 const sectionFieldUi = { label: 'text-highlighted', hint: 'text-dimmed', container: 'mt-1.5' }
 
 const effectiveCurrency = computed<PricingCurrency>(() =>
-  props.entry.pricing_currency === 'CNY' ? 'CNY' : 'USD',
+  props.enableCurrencyPricing && props.entry.pricing_currency === 'CNY' ? 'CNY' : 'USD',
 )
 const currencySymbol = computed(() => (effectiveCurrency.value === 'CNY' ? '¥' : '$'))
 const cnyRatePlaceholder = computed(() => {
@@ -514,16 +520,23 @@ const audioConditionOptions = computed(() => [
   { value: 'true', label: t('admin.channels.form.videoAudioWith') },
 ])
 
-const mediaPresets = computed(() =>
-  DOMESTIC_MEDIA_PRESETS.filter(preset => preset.billing_mode === props.entry.billing_mode),
-)
+const mediaPresets = computed(() => {
+  if (!props.enableCurrencyPricing) return []
+  if (props.entry.billing_mode === 'video' && !props.enableVideoPricing) return []
+  return DOMESTIC_MEDIA_PRESETS.filter(preset => preset.billing_mode === props.entry.billing_mode)
+})
 
-const billingModeOptions = computed(() => [
-  { value: 'token', label: t('admin.channels.billingMode.token') },
-  { value: 'per_request', label: t('admin.channels.billingMode.perRequest') },
-  { value: 'image', label: t('admin.channels.billingMode.image') },
-  { value: 'video', label: t('admin.channels.billingMode.video') }
-])
+const billingModeOptions = computed(() => {
+  const options = [
+    { value: 'token', label: t('admin.channels.billingMode.token') },
+    { value: 'per_request', label: t('admin.channels.billingMode.perRequest') },
+    { value: 'image', label: t('admin.channels.billingMode.image') },
+  ]
+  if (props.enableVideoPricing) {
+    options.push({ value: 'video', label: t('admin.channels.billingMode.video') })
+  }
+  return options
+})
 
 const billingModeLabel = computed(() => {
   const opt = billingModeOptions.value.find(o => o.value === props.entry.billing_mode)
@@ -705,12 +718,13 @@ async function onModelsUpdate(newModels: string[]) {
   const addedModels = newModels.filter(m => !oldModels.includes(m))
   if (addedModels.length === 0) return
 
-  // 检查是否所有价格字段都为空
-  const e = props.entry
-  const hasPrice = e.input_price != null || e.output_price != null ||
-                   e.cache_write_price != null || e.cache_write_1h_price != null || e.cache_write_12h_price != null || e.cache_read_price != null ||
-                   e.per_request_price != null || (e.intervals?.length ?? 0) > 0
-  if (hasPrice) return
+  // 检查是否所有价格字段都为空（含视频时长层级）
+  const hasConfiguredPrices = (e: PricingFormEntry): boolean =>
+    e.input_price != null || e.output_price != null ||
+    e.cache_write_price != null || e.cache_write_1h_price != null || e.cache_write_12h_price != null || e.cache_read_price != null ||
+    e.per_request_price != null || (e.intervals?.length ?? 0) > 0 ||
+    (e.video_pricing?.duration_tiers?.some(tier => tier.price != null && tier.price !== '') ?? false)
+  if (hasConfiguredPrices(props.entry)) return
 
   // 查询第一个新增模型的默认价格
   try {
@@ -719,19 +733,20 @@ async function onModelsUpdate(newModels: string[]) {
     if (isUnmounted || seq !== defaultPricingLookupSeq) return
     if (expectedUid !== undefined && props.entry._uid !== expectedUid) return
     const current = props.entry
-    const currentHasPrice =
-      current.input_price != null || current.output_price != null ||
-      current.cache_write_price != null || current.cache_write_1h_price != null ||
-      current.cache_write_12h_price != null || current.cache_read_price != null ||
-      current.per_request_price != null || (current.intervals?.length ?? 0) > 0
-    if (currentHasPrice) return
+    if (hasConfiguredPrices(current)) return
     if (result.found) {
-      if (result.is_domestic && result.cny_pricing) {
+      if (
+        props.enableCurrencyPricing &&
+        result.is_domestic &&
+        result.cny_pricing &&
+        (result.billing_mode !== 'video' || props.enableVideoPricing)
+      ) {
         const cny = result.cny_pricing
         const nextMode = result.billing_mode || current.billing_mode
         const nextTimePricing =
           nextMode === 'token' &&
           props.enableTimePricing &&
+          props.enableOfficialPeakAutoFill &&
           current.time_pricing.periods.length === 0 &&
           result.official_time_pricing
             ? apiTimePricingToForm(result.official_time_pricing)
@@ -757,6 +772,8 @@ async function onModelsUpdate(newModels: string[]) {
       emit('update', {
         ...current,
         models: newModels,
+        pricing_currency: 'USD',
+        cny_exchange_rate: null,
         input_price: perTokenToMTok(result.input_price ?? null),
         output_price: perTokenToMTok(result.output_price ?? null),
         cache_write_price: perTokenToMTok(result.cache_write_price ?? null),

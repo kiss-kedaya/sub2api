@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -51,6 +52,31 @@ type ChannelVideoDurationTier struct {
 	WithAudio       *bool   `json:"with_audio,omitempty"`
 	Price           float64 `json:"price"`
 	Unit            string  `json:"unit,omitempty"` // optional override: "per_second" or "per_request"
+}
+
+// UnmarshalJSON requires an explicit non-null price on every duration tier so
+// payloads like `duration_tiers: [{}]` cannot silently decode as a free wildcard tier.
+// Explicit `"price": 0` remains valid for intentionally free tiers.
+func (t *ChannelVideoDurationTier) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Resolution      string   `json:"resolution"`
+		DurationSeconds int      `json:"duration_seconds"`
+		WithAudio       *bool    `json:"with_audio"`
+		Price           *float64 `json:"price"`
+		Unit            string   `json:"unit"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Price == nil {
+		return fmt.Errorf("video duration tier price is required")
+	}
+	t.Resolution = raw.Resolution
+	t.DurationSeconds = raw.DurationSeconds
+	t.WithAudio = raw.WithAudio
+	t.Price = *raw.Price
+	t.Unit = raw.Unit
+	return nil
 }
 
 // Clone deep-copies ChannelVideoPricing so cached snapshots cannot be mutated.
@@ -317,10 +343,25 @@ func IsDomesticPlatform(platform string) bool {
 	}
 }
 
+func normalizeDomesticModelName(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return ""
+	}
+	// Strip common provider prefixes (e.g. "deepseek/", "zhipu/", "moonshot/", "minimax/", "dashscope/", "volcengine/").
+	for _, prefix := range []string{"deepseek/", "zhipu/", "bigmodel/", "moonshot/", "kimi/", "minimax/", "qwen/", "dashscope/", "aliyun/", "doubao/", "volcengine/", "ark/", "kling/", "vidu/"} {
+		if strings.HasPrefix(m, prefix) {
+			m = strings.TrimPrefix(m, prefix)
+			break
+		}
+	}
+	return m
+}
+
 // LookupDomesticOfficialTimePricing returns the vendor's official peak/valley time-pricing
 // schedule for a domestic model/platform, or nil if the vendor uses flat all-day pricing.
 func LookupDomesticOfficialTimePricing(model, platform string) *ChannelTimePricing {
-	m := strings.ToLower(strings.TrimSpace(model))
+	m := normalizeDomesticModelName(model)
 	p := strings.ToLower(strings.TrimSpace(platform))
 
 	switch {
@@ -339,16 +380,9 @@ func LookupDomesticOfficialTimePricing(model, platform string) *ChannelTimePrici
 // for mainstream domestic models (text, image, and video).
 // Returns (nil, false) for non-domestic or unrecognized models.
 func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, bool) {
-	m := strings.ToLower(strings.TrimSpace(model))
+	m := normalizeDomesticModelName(model)
 	if m == "" {
 		return nil, false
-	}
-	// Strip common provider prefixes (e.g. "deepseek/", "zhipu/", "moonshot/", "minimax/", "dashscope/", "volcengine/").
-	for _, prefix := range []string{"deepseek/", "zhipu/", "bigmodel/", "moonshot/", "kimi/", "minimax/", "qwen/", "dashscope/", "aliyun/", "doubao/", "volcengine/", "ark/", "kling/", "vidu/"} {
-		if strings.HasPrefix(m, prefix) {
-			m = strings.TrimPrefix(m, prefix)
-			break
-		}
 	}
 
 	switch {
@@ -480,7 +514,10 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 		}, true
 
 	// ---- MiniMax (海螺视频 / M2 / M3) ----
-	case strings.HasPrefix(m, "hailuo") || strings.HasPrefix(m, "minimax-hailuo") || strings.HasPrefix(m, "minimax-h3") || strings.HasPrefix(m, "video-01"):
+	// Native minimax-h3 uses group-level MiniMaxH3BaseCost exclusively, so never return a channel preset.
+	case strings.HasPrefix(m, "minimax-h3"):
+		return nil, false
+	case strings.HasPrefix(m, "hailuo") || strings.HasPrefix(m, "minimax-hailuo") || strings.HasPrefix(m, "video-01"):
 		return &DomesticOfficialPricingSpec{
 			Vendor:          "minimax",
 			BillingMode:     BillingModeVideo,
@@ -811,10 +848,11 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 		}
 	} else {
 		var unitPrice float64
+		matchedTier := false
 		if resolution != "" && input.Resolver != nil {
-			unitPrice = input.Resolver.GetRequestTierPrice(resolved, resolution)
+			unitPrice, matchedTier = input.Resolver.LookupRequestTierPrice(resolved, resolution)
 		}
-		if unitPrice == 0 {
+		if !matchedTier {
 			unitPrice = resolved.DefaultPerRequestPrice
 		}
 		unitPriceDec = decimal.NewFromFloat(unitPrice)
@@ -861,15 +899,24 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 // parseVideoWithAudioFlag extracts whether a video generation request requested audio output.
 // Recognizes common domestic & international parameter names: generate_audio, with_audio, audio, sound.
 func parseVideoWithAudioFlag(body []byte) bool {
+	val, _ := parseVideoWithAudioFlagExplicit(body)
+	return val
+}
+
+// parseVideoWithAudioFlagExplicit parses explicit audio flags and also reports
+// whether any recognized audio parameter was present in the JSON payload.
+func parseVideoWithAudioFlagExplicit(body []byte) (value bool, present bool) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return false
+		return false, false
 	}
 	for _, key := range []string{"generate_audio", "with_audio", "audio", "sound"} {
-		if parseVideoAudioJSONField(body, key) {
-			return true
+		res := gjson.GetBytes(body, key)
+		if !res.Exists() {
+			continue
 		}
+		return parseVideoAudioJSONField(body, key), true
 	}
-	return false
+	return false, false
 }
 
 func parseVideoAudioJSONField(body []byte, key string) bool {

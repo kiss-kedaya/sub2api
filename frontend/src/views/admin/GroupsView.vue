@@ -3820,11 +3820,15 @@ import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
   apiIntervalsToForm,
+  apiVideoPricingToForm,
   createDefaultTimePricingForm,
+  createDefaultVideoPricingForm,
   formIntervalsToAPI,
+  formVideoPricingToAPI,
   mTokToPerToken,
   perTokenToMTok,
   toNullableNumber,
+  validateVideoPricing,
 } from "@/components/admin/channel/types";
 import type { ChannelModelPricing } from "@/api/admin/channels";
 import { VueDraggable } from "vue-draggable-plus";
@@ -3907,6 +3911,8 @@ const supportsLivePlatform = (platform: string): boolean =>
 const emptyGroupPricing = (): PricingFormEntry => ({
   models: [],
   billing_mode: "token",
+  pricing_currency: "USD",
+  cny_exchange_rate: null,
   input_price: null,
   output_price: null,
   cache_write_price: null,
@@ -3918,6 +3924,7 @@ const emptyGroupPricing = (): PricingFormEntry => ({
   per_request_price: null,
   intervals: [],
   time_pricing: createDefaultTimePricingForm(),
+  video_pricing: createDefaultVideoPricingForm(),
 });
 
 const addGroupPricing = (entries: PricingFormEntry[]) =>
@@ -3929,6 +3936,8 @@ const groupPricingFromAPI = (
   (pricing || []).map((entry) => ({
     models: entry.models || [],
     billing_mode: entry.billing_mode || "token",
+    pricing_currency: entry.pricing_currency === "CNY" ? "CNY" : "USD",
+    cny_exchange_rate: entry.cny_exchange_rate ?? null,
     input_price: perTokenToMTok(entry.input_price),
     output_price: perTokenToMTok(entry.output_price),
     cache_write_price: perTokenToMTok(entry.cache_write_price),
@@ -3940,6 +3949,7 @@ const groupPricingFromAPI = (
     per_request_price: entry.per_request_price,
     intervals: apiIntervalsToForm(entry.intervals || []),
     time_pricing: createDefaultTimePricingForm(),
+    video_pricing: apiVideoPricingToForm(entry.video_pricing),
   }));
 
 const groupPricingToAPI = (
@@ -3952,6 +3962,11 @@ const groupPricingToAPI = (
       platform,
       models: entry.models,
       billing_mode: entry.billing_mode,
+      pricing_currency: entry.pricing_currency === "CNY" ? "CNY" : "USD",
+      cny_exchange_rate:
+        entry.pricing_currency === "CNY"
+          ? toNullableNumber(entry.cny_exchange_rate)
+          : null,
       input_price: mTokToPerToken(entry.input_price),
       output_price: mTokToPerToken(entry.output_price),
       cache_write_price: mTokToPerToken(entry.cache_write_price),
@@ -3966,7 +3981,67 @@ const groupPricingToAPI = (
           ? []
           : formIntervalsToAPI(entry.intervals || []),
       time_pricing: null,
+      video_pricing: formVideoPricingToAPI(
+        entry.billing_mode,
+        entry.video_pricing,
+      ),
     }));
+
+const validateGroupModelPricing = (entries: PricingFormEntry[]): boolean => {
+  for (const entry of entries) {
+    if (entry.models.length === 0) continue;
+    const modelLabel =
+      entry.models.join(", ") || t("admin.channels.form.unnamed");
+    if (
+      entry.pricing_currency === "CNY" &&
+      entry.cny_exchange_rate != null &&
+      entry.cny_exchange_rate !== ""
+    ) {
+      const rate = Number(entry.cny_exchange_rate);
+      if (!Number.isFinite(rate) || rate <= 0 || rate > 1000) {
+        appStore.showError(
+          `${modelLabel}: ${t("admin.channels.form.invalidCnyExchangeRate")}`,
+        );
+        return false;
+      }
+    }
+    const hasCatchAllVideoTier =
+      entry.billing_mode === "video" &&
+      (entry.video_pricing?.duration_tiers?.some(
+        (tier) =>
+          tier.resolution.trim() === "" &&
+          (tier.duration_seconds == null ||
+            tier.duration_seconds === "" ||
+            Number(tier.duration_seconds) === 0) &&
+          tier.with_audio === "any" &&
+          tier.price != null &&
+          tier.price !== "",
+      ) ?? false);
+    if (
+      (entry.billing_mode === "per_request" ||
+        entry.billing_mode === "image" ||
+        entry.billing_mode === "video") &&
+      (entry.per_request_price == null || entry.per_request_price === "") &&
+      (!entry.intervals || entry.intervals.length === 0) &&
+      !hasCatchAllVideoTier
+    ) {
+      appStore.showError(
+        `${modelLabel}: ${t("admin.channels.form.perRequestPriceRequired")}`,
+      );
+      return false;
+    }
+    const videoErr = validateVideoPricing(
+      entry.billing_mode,
+      entry.video_pricing,
+      t,
+    );
+    if (videoErr) {
+      appStore.showError(`${modelLabel}: ${videoErr}`);
+      return false;
+    }
+  }
+  return true;
+};
 
 const { t } = useI18n();
 const appStore = useAppStore();
@@ -5807,7 +5882,8 @@ const handleCreateGroup = async () => {
   if (
     !validateProfitControlForm(createForm) ||
     !validateDeepseekToolPrices(createForm) ||
-    !validateOpenAITierMultipliers("create", createForm)
+    !validateOpenAITierMultipliers("create", createForm) ||
+    !validateGroupModelPricing(createForm.model_pricing)
   ) {
     return;
   }
@@ -6232,7 +6308,8 @@ const handleUpdateGroup = async () => {
   if (
     !validateProfitControlForm(editForm) ||
     !validateDeepseekToolPrices(editForm) ||
-    !validateOpenAITierMultipliers("edit", editForm)
+    !validateOpenAITierMultipliers("edit", editForm) ||
+    !validateGroupModelPricing(editForm.model_pricing)
   ) {
     return;
   }

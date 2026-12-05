@@ -896,6 +896,14 @@ func validateAccountStatsPricingRules(rules []AccountStatsPricingRule) error {
 				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
 					infraerrors.BadRequest("ACCOUNT_STATS_TIME_PRICING_UNSUPPORTED", "account stats pricing does not support time pricing"))
 			}
+			if strings.EqualFold(strings.TrimSpace(pricing.PricingCurrency), PricingCurrencyCNY) || pricing.CNYExchangeRate != nil {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_CURRENCY_UNSUPPORTED", "account stats pricing does not support non-USD currency"))
+			}
+			if pricing.BillingMode == BillingModeVideo || (pricing.VideoPricing != nil && !pricing.VideoPricing.IsEmpty()) {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_VIDEO_PRICING_UNSUPPORTED", "account stats pricing does not support video pricing"))
+			}
 		}
 		if err := validatePricingEntries(rules[i].Pricing); err != nil {
 			return fmt.Errorf("account stats pricing rule #%d: %w", i+1, err)
@@ -922,8 +930,16 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 
 func checkBillingModeRequirements(p ChannelModelPricing) error {
 	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
-		hasVideoTiers := p.BillingMode == BillingModeVideo && p.VideoPricing != nil && len(p.VideoPricing.DurationTiers) > 0
-		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasVideoTiers {
+		hasCatchAllVideoTier := false
+		if p.BillingMode == BillingModeVideo && p.VideoPricing != nil {
+			for _, tier := range p.VideoPricing.DurationTiers {
+				if strings.TrimSpace(tier.Resolution) == "" && tier.DurationSeconds == 0 && tier.WithAudio == nil {
+					hasCatchAllVideoTier = true
+					break
+				}
+			}
+		}
+		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier {
 			return infraerrors.BadRequest(
 				"BILLING_MODE_MISSING_PRICE",
 				"per-request price or intervals required for per_request/image/video billing mode",

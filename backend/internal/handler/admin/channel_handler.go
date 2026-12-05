@@ -86,11 +86,11 @@ type updateChannelRequest struct {
 }
 
 type channelVideoDurationTierRequest struct {
-	Resolution      string  `json:"resolution"`
-	DurationSeconds int     `json:"duration_seconds"`
-	WithAudio       *bool   `json:"with_audio"`
-	Price           float64 `json:"price"`
-	Unit            string  `json:"unit"`
+	Resolution      string   `json:"resolution"`
+	DurationSeconds int      `json:"duration_seconds"`
+	WithAudio       *bool    `json:"with_audio"`
+	Price           *float64 `json:"price" binding:"required,gte=0"`
+	Unit            string   `json:"unit"`
 }
 
 type channelVideoPricingRequest struct {
@@ -503,11 +503,15 @@ func videoPricingRequestToService(value *channelVideoPricingRequest) *service.Ch
 	}
 	tiers := make([]service.ChannelVideoDurationTier, 0, len(value.DurationTiers))
 	for _, tier := range value.DurationTiers {
+		price := -1.0
+		if tier.Price != nil {
+			price = *tier.Price
+		}
 		tiers = append(tiers, service.ChannelVideoDurationTier{
 			Resolution:      strings.TrimSpace(tier.Resolution),
 			DurationSeconds: tier.DurationSeconds,
 			WithAudio:       tier.WithAudio,
-			Price:           tier.Price,
+			Price:           price,
 			Unit:            strings.ToLower(strings.TrimSpace(tier.Unit)),
 		})
 	}

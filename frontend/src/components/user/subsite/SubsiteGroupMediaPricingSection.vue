@@ -369,12 +369,15 @@ const minimaxH3Value = computed<MiniMaxH3Pricing>(() => {
   const result: MiniMaxH3Pricing = {}
   const raw = props.modelValue.video_model_prices[MINIMAX_H3_FAMILY]
   if (!raw) return result
-  const out: Record<string, number> = {}
+  const out: Record<string, number | string | null> = {}
   for (const [k, v] of Object.entries(raw)) {
-    const n = Number(v)
-    if (v.trim() !== '' && Number.isFinite(n) && n >= 0) {
-      out[k] = n
+    const trimmed = String(v ?? '').trim()
+    if (trimmed === '') {
+      out[k] = null
+      continue
     }
+    const n = Number(trimmed)
+    out[k] = Number.isFinite(n) && n >= 0 ? n : trimmed
   }
   if (Object.keys(out).length > 0) {
     result[MINIMAX_H3_FAMILY] = out
@@ -440,9 +443,7 @@ function updateMiniMaxH3(nextH3: MiniMaxH3Pricing) {
   } else {
     const strTiers: Record<string, string> = {}
     for (const [k, v] of Object.entries(h3Entry)) {
-      if (v != null && Number.isFinite(Number(v))) {
-        strTiers[k] = String(v)
-      }
+      strTiers[k] = v == null ? '' : String(v)
     }
     next[MINIMAX_H3_FAMILY] = strTiers
   }

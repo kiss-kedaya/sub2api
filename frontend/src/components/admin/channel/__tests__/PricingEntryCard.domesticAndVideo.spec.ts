@@ -227,4 +227,122 @@ describe('PricingEntryCard domestic CNY & video pricing', () => {
     expect(updated.video_pricing?.duration_tiers[0].resolution).toBe('720p')
     expect(updated.video_pricing?.duration_tiers[0].duration_seconds).toBe(5)
   })
+
+  it('hides currency and video controls and falls back to USD auto-fill when disabled (account-stats rules)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      found: true,
+      is_domestic: true,
+      billing_mode: 'token',
+      input_price: 4.5 / 7.14 / 1_000_000,
+      output_price: 13.5 / 7.14 / 1_000_000,
+      cny_pricing: {
+        input_price: 4.5 / 1_000_000,
+        output_price: 13.5 / 1_000_000,
+      },
+    })
+
+    const wrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({ pricing_currency: 'USD' }),
+        platform: 'deepseek',
+        enableCurrencyPricing: false,
+        enableVideoPricing: false,
+        fetchModelDefaultPricing: fetchMock,
+      },
+      global: { stubs: globalStubs },
+    })
+
+    expect(wrapper.find('[data-testid="pricing-entry-currency"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pricing-entry-cny-rate"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="media-pricing-presets"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('$/MTok')
+    expect(wrapper.text()).not.toContain('¥/MTok')
+
+    await wrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const emitted = wrapper.emitted('update')
+    expect(emitted).toBeTruthy()
+    const latest = emitted![emitted!.length - 1][0] as PricingFormEntry
+    expect(latest.pricing_currency).toBe('USD')
+    expect(latest.input_price).toBeCloseTo(4.5 / 7.14, 4)
+  })
+
+  it('resets currency to USD on generic non-domestic auto-fill and honors enableOfficialPeakAutoFill=false', async () => {
+    const fetchUsdMock = vi.fn().mockResolvedValue({
+      found: true,
+      is_domestic: false,
+      input_price: 2.5 / 1_000_000,
+      output_price: 10 / 1_000_000,
+    })
+
+    const usdWrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({ pricing_currency: 'CNY', cny_exchange_rate: 7.2 }),
+        platform: 'openai',
+        fetchModelDefaultPricing: fetchUsdMock,
+      },
+      global: { stubs: globalStubs },
+    })
+
+    await usdWrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+    const usdLatest = usdWrapper.emitted('update')!.at(-1)![0] as PricingFormEntry
+    expect(usdLatest.pricing_currency).toBe('USD')
+    expect(usdLatest.cny_exchange_rate).toBeNull()
+    expect(usdLatest.input_price).toBe(2.5)
+
+    // When channel official-peak option is off, auto-fill skips installing official periods.
+    const fetchDomesticMock = vi.fn().mockResolvedValue({
+      found: true,
+      is_domestic: true,
+      billing_mode: 'token',
+      cny_pricing: { input_price: 4.5 / 1_000_000, output_price: 13.5 / 1_000_000 },
+      official_time_pricing: {
+        timezone: 'Asia/Shanghai',
+        weekdays_only: true,
+        periods: [{ start_time: '09:00', end_time: '12:00', multiplier: 2 }],
+      },
+    })
+    const peakOffWrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({ pricing_currency: 'CNY' }),
+        platform: 'deepseek',
+        enableTimePricing: true,
+        enableOfficialPeakAutoFill: false,
+        fetchModelDefaultPricing: fetchDomesticMock,
+      },
+      global: { stubs: globalStubs },
+    })
+    await peakOffWrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
+    await Promise.resolve()
+    await Promise.resolve()
+    const peakOffLatest = peakOffWrapper.emitted('update')!.at(-1)![0] as PricingFormEntry
+    expect(peakOffLatest.pricing_currency).toBe('CNY')
+    expect(peakOffLatest.time_pricing.periods).toHaveLength(0)
+
+    // Configured video duration tiers block auto-fill lookup so existing tiers are never overwritten.
+    const tierFetchMock = vi.fn()
+    const tierWrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({
+          billing_mode: 'video',
+          video_pricing: {
+            unit: 'per_request',
+            audio_price: null,
+            audio_multiplier: null,
+            duration_tiers: [{ resolution: '720p', duration_seconds: 5, with_audio: 'any', price: 2, unit: 'per_request' }],
+          },
+        }),
+        platform: 'openai',
+        fetchModelDefaultPricing: tierFetchMock,
+      },
+      global: { stubs: globalStubs },
+    })
+    await tierWrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
+    await Promise.resolve()
+    expect(tierFetchMock).not.toHaveBeenCalled()
+  })
 })

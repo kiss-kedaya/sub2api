@@ -30,6 +30,18 @@ func (e GrokMediaEndpoint) IsSeedance() bool {
 // SeedanceTaskKey isolates ownership and billing keys from other video providers.
 func SeedanceTaskKey(id string) string { return "seedance:" + strings.TrimSpace(id) }
 
+// seedanceDefaultWithAudio reports whether a Seedance model generates audio by
+// default when the caller omits generate_audio (e.g. Seedance 1.5 Pro / 2.0 / 2.5).
+func seedanceDefaultWithAudio(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	for _, needle := range []string{"seedance-1-5", "seedance-1.5", "seedance-2-0", "seedance-2.0", "seedance-2-5", "seedance-2.5"} {
+		if strings.Contains(m, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 	var info GrokMediaRequestInfo
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
@@ -48,7 +60,11 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 		info.DurationSeconds = int(duration.Int())
 	}
 	info.Resolution = gjson.GetBytes(body, "resolution").String()
-	info.WithAudio = parseVideoWithAudioFlag(body)
+	if audioVal, present := parseVideoWithAudioFlagExplicit(body); present {
+		info.WithAudio = audioVal
+	} else {
+		info.WithAudio = seedanceDefaultWithAudio(info.Model)
+	}
 	var texts []string
 	for _, item := range content.Array() {
 		switch item.Get("type").String() {

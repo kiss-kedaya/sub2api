@@ -70,7 +70,18 @@ const stubs = {
   UIcon: true,
   MiniMaxH3PricingFields: defineComponent({
     name: 'MiniMaxH3PricingFields',
-    setup: () => () => h('div', { 'data-testid': 'minimax-h3-stub' }),
+    props: { modelValue: Object },
+    emits: ['update:modelValue'],
+    setup(props, { emit }) {
+      return () =>
+        h('div', { 'data-testid': 'minimax-h3-stub', 'data-has-h3': String(Boolean(props.modelValue && 'minimax-h3' in props.modelValue)) }, [
+          h('button', {
+            type: 'button',
+            'data-testid': 'enable-minimax-h3-empty',
+            onClick: () => emit('update:modelValue', { 'minimax-h3': { per_second: null } }),
+          }, 'enable'),
+        ])
+    },
   }),
 }
 
@@ -113,5 +124,23 @@ describe('SubsiteGroupMediaPricingSection', () => {
     const emitted = wrapper.emitted('update:modelValue')!
     const updated = emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm
     expect(updated.video_model_prices['vidu-2.0']).toEqual({ '480p': '', '720p': '', '1080p': '' })
+  })
+
+  it('preserves incomplete MiniMax-H3 draft values so the toggle does not snap back to disabled', async () => {
+    const wrapper = mount(SubsiteGroupMediaPricingSection, {
+      props: {
+        platform: 'minimax',
+        modelValue: emptyForm(),
+      },
+      global: { stubs },
+    })
+
+    await wrapper.find('[data-testid="enable-minimax-h3-empty"]').trigger('click')
+    const emitted = wrapper.emitted('update:modelValue')!
+    const draft = emitted[emitted.length - 1][0] as SubsiteGroupMediaPricingForm
+    expect(draft.video_model_prices['minimax-h3']).toEqual({ per_second: '' })
+
+    await wrapper.setProps({ modelValue: draft })
+    expect(wrapper.find('[data-testid="minimax-h3-stub"]').attributes('data-has-h3')).toBe('true')
   })
 })

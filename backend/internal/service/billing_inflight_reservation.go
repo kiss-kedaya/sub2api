@@ -717,7 +717,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 					Group:                apiKey.Group,
 					RequestCount:         units,
 					UsageUnits:           float64(units * dur),
-					SizeTier:             NormalizeVideoBillingResolutionOrDefault(req.VideoResolution),
+					SizeTier:             NormalizeVideoBillingResolutionForModel(model, req.VideoResolution),
 					VideoDurationSeconds: dur,
 					VideoWithAudio:       req.VideoWithAudio,
 					RateMultiplier:       videoRate,

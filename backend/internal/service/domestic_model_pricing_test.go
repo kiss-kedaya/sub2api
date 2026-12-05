@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -342,26 +343,50 @@ func TestChannelVideoPricing_ExactDecimalModesAndAudio(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.InDelta(t, 0.90, c5.TotalCost, 1e-9)
+
+	// 6. Explicit zero price on a matched resolution tier must stay free ($0), not fall back to default.
+	zero := 0.0
+	one := 1.0
+	bsFree, _, resolverFree, gidFree := newDomesticPricingTestHarness(t, Channel{
+		ID:   11,
+		Name: "free-tier-video",
+		ModelPricing: []ChannelModelPricing{{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"kling-v2"},
+			BillingMode:     BillingModeVideo,
+			PricingCurrency: PricingCurrencyUSD,
+			PerRequestPrice: &one,
+			Intervals:       []PricingInterval{{TierLabel: "720p", PerRequestPrice: &zero, SortOrder: 0}},
+			VideoPricing:    &ChannelVideoPricing{Unit: ChannelVideoUnitPerSecond},
+		}},
+	}, PlatformOpenAI)
+	cFree, err := bsFree.CalculateCostUnified(CostInput{
+		Ctx: ctx, Model: "kling-v2", GroupID: &gidFree,
+		RequestCount: 1, SizeTier: "720p", VideoDurationSeconds: 5,
+		RateMultiplier: 1.0, Resolver: resolverFree,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0.0, cFree.TotalCost)
 }
 
 func TestNormalizeVideoModelPrices_DomesticFamiliesPreserveGrokRules(t *testing.T) {
 	normalized := NormalizeVideoModelPrices(map[string]map[string]float64{
-		"grok-imagine-video":     {"720p": 0.07, "4k": 9.99},
-		"kling-v2":               {"720p": 0.06, "1080p": 0.10, "request_5s": 0.28},
-		"hailuo-02":              {"768p": 0.05, "1080p": 0.09, "per_second": 0.05},
+		"grok-imagine-video":      {"720p": 0.07, "4k": 9.99},
+		"kling-v2":                {"720p": 0.06, "1080p": 0.10, "request_5s": 0.28},
+		"hailuo-02":               {"768p": 0.05, "1080p": 0.09, "per_second": 0.05},
 		"doubao-seedance-1-0-pro": {"480p": 0.03, "720p": 0.07, "1080p": 0.13},
-		"wan2.1-t2v":             {"720p": 0.055},
-		"cogvideox-3":            {"720p": 0.07, "per_request": 0.14},
+		"wan2.1-t2v":              {"540p": 0.04, "720p": 0.055},
+		"cogvideox-3":             {"720p": 0.07, "per_request": 0.14},
 	})
 
 	// Grok still drops unknown "4k" tier.
 	require.Equal(t, map[string]float64{"720p": 0.07}, normalized["grok-imagine-video"])
-	// Domestic families preserve resolution + per_second/per_request/request_Ns tiers.
-	require.Equal(t, map[string]float64{"720p": 0.06, "1080p": 0.10, "request_5s": 0.28}, normalized["kling-v2"])
+	// Domestic families preserve billed resolution + per_second keys and drop unused per_request/request_Ns keys.
+	require.Equal(t, map[string]float64{"720p": 0.06, "1080p": 0.10}, normalized["kling-v2"])
 	require.Equal(t, map[string]float64{"768p": 0.05, "1080p": 0.09, "per_second": 0.05}, normalized["hailuo-02"])
 	require.Equal(t, map[string]float64{"480p": 0.03, "720p": 0.07, "1080p": 0.13}, normalized["doubao-seedance-1-0-pro"])
-	require.Equal(t, map[string]float64{"720p": 0.055}, normalized["wan2.1-t2v"])
-	require.Equal(t, map[string]float64{"720p": 0.07, "per_request": 0.14}, normalized["cogvideox-3"])
+	require.Equal(t, map[string]float64{"540p": 0.04, "720p": 0.055}, normalized["wan2.1-t2v"])
+	require.Equal(t, map[string]float64{"720p": 0.07}, normalized["cogvideox-3"])
 
 	// Lookup hits 768p directly for hailuo-02 and falls back to per_second for unlisted resolution.
 	p768 := LookupVideoModelPrice(normalized, "hailuo-02", "768p")
@@ -380,6 +405,20 @@ func TestParseVideoWithAudioFlag(t *testing.T) {
 	infoNoAudio, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","resolution":"720p","duration":5,"generate_audio":false,"content":[{"type":"text","text":"cat"}]}`))
 	require.NoError(t, err)
 	require.False(t, infoNoAudio.WithAudio)
+
+	// Omitted generate_audio on audio-by-default Seedance 1.5 Pro / 2.0 defaults to true; explicit false wins.
+	info15Default, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-5-pro","resolution":"720p","duration":5,"content":[{"type":"text","text":"cat"}]}`))
+	require.NoError(t, err)
+	require.True(t, info15Default.WithAudio)
+
+	info15ExplicitOff, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-5-pro","resolution":"720p","duration":5,"generate_audio":false,"content":[{"type":"text","text":"cat"}]}`))
+	require.NoError(t, err)
+	require.False(t, info15ExplicitOff.WithAudio)
+
+	// Legacy Seedance 1.0 omits audio by default.
+	info10Default, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","resolution":"720p","duration":5,"content":[{"type":"text","text":"cat"}]}`))
+	require.NoError(t, err)
+	require.False(t, info10Default.WithAudio)
 
 	grokInfo := ParseGrokMediaRequest("application/json", []byte(`{"model":"kling-v2","prompt":"sunset","resolution":"1080p","duration":5,"sound":"on"}`))
 	require.True(t, grokInfo.WithAudio)
@@ -401,8 +440,8 @@ func TestValidatePricingCurrencyAndVideo(t *testing.T) {
 		BillingMode: BillingModeToken, InputPrice: &p,
 		VideoPricing: &ChannelVideoPricing{Unit: ChannelVideoUnitPerRequest},
 	}}))
-	// BillingModeVideo with duration_tiers alone satisfies price requirement.
-	require.NoError(t, validatePricingEntries([]ChannelModelPricing{{
+	// BillingModeVideo with ONLY narrow duration_tiers and no fallback/catch-all is rejected.
+	require.Error(t, validatePricingEntries([]ChannelModelPricing{{
 		Platform: PlatformOpenAI, Models: []string{"kling-v2"},
 		BillingMode: BillingModeVideo, PricingCurrency: "CNY",
 		VideoPricing: &ChannelVideoPricing{
@@ -411,5 +450,81 @@ func TestValidatePricingCurrencyAndVideo(t *testing.T) {
 				{Resolution: "720p", DurationSeconds: 5, Price: 2.0},
 			},
 		},
+	}}))
+	// BillingModeVideo with a catch-all wildcard duration_tier is accepted.
+	require.NoError(t, validatePricingEntries([]ChannelModelPricing{{
+		Platform: PlatformOpenAI, Models: []string{"kling-v2"},
+		BillingMode: BillingModeVideo, PricingCurrency: "CNY",
+		VideoPricing: &ChannelVideoPricing{
+			Unit: ChannelVideoUnitPerRequest,
+			DurationTiers: []ChannelVideoDurationTier{
+				{Resolution: "720p", DurationSeconds: 5, Price: 2.0},
+				{Price: 3.0},
+			},
+		},
+	}}))
+
+	// ChannelVideoDurationTier JSON decoding rejects omitted/null price while keeping explicit 0 valid.
+	var omittedTier ChannelVideoDurationTier
+	require.Error(t, json.Unmarshal([]byte(`{}`), &omittedTier))
+	require.Error(t, json.Unmarshal([]byte(`{"price":null}`), &omittedTier))
+	var freeTier ChannelVideoDurationTier
+	require.NoError(t, json.Unmarshal([]byte(`{"resolution":"720p","price":0}`), &freeTier))
+	require.Equal(t, 0.0, freeTier.Price)
+
+	// Provider-prefixed official schedule lookup normalizes prefixes; native minimax-h3 is omitted from channel presets.
+	require.NotNil(t, LookupDomesticOfficialTimePricing("deepseek/deepseek-v4-pro", ""))
+	_, hasMiniMaxH3 := LookupDomesticOfficialPricing("minimax-h3")
+	require.False(t, hasMiniMaxH3)
+}
+
+func TestValidateAccountStatsPricingRules_RejectsCNYAndVideoPricing(t *testing.T) {
+	p := 0.5
+	rate := 7.14
+
+	// Rejects CNY currency.
+	require.Error(t, validateAccountStatsPricingRules([]AccountStatsPricingRule{{
+		Name: "cny-rule",
+		Pricing: []ChannelModelPricing{{
+			Platform: PlatformDeepseek, Models: []string{"deepseek-v4-pro"},
+			BillingMode: BillingModeToken, PricingCurrency: PricingCurrencyCNY, InputPrice: &p,
+		}},
+	}}))
+
+	// Rejects CNY exchange rate even if currency omitted.
+	require.Error(t, validateAccountStatsPricingRules([]AccountStatsPricingRule{{
+		Name: "rate-rule",
+		Pricing: []ChannelModelPricing{{
+			Platform: PlatformDeepseek, Models: []string{"deepseek-v4-pro"},
+			BillingMode: BillingModeToken, CNYExchangeRate: &rate, InputPrice: &p,
+		}},
+	}}))
+
+	// Rejects video billing mode.
+	require.Error(t, validateAccountStatsPricingRules([]AccountStatsPricingRule{{
+		Name: "video-mode-rule",
+		Pricing: []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"kling-v2"},
+			BillingMode: BillingModeVideo, PerRequestPrice: &p,
+		}},
+	}}))
+
+	// Rejects non-empty video_pricing.
+	require.Error(t, validateAccountStatsPricingRules([]AccountStatsPricingRule{{
+		Name: "video-pricing-rule",
+		Pricing: []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"kling-v2"},
+			BillingMode: BillingModePerRequest, PerRequestPrice: &p,
+			VideoPricing: &ChannelVideoPricing{Unit: ChannelVideoUnitPerRequest},
+		}},
+	}}))
+
+	// USD token rule remains accepted.
+	require.NoError(t, validateAccountStatsPricingRules([]AccountStatsPricingRule{{
+		Name: "usd-token-rule",
+		Pricing: []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"gpt-5"},
+			BillingMode: BillingModeToken, PricingCurrency: PricingCurrencyUSD, InputPrice: &p,
+		}},
 	}}))
 }
