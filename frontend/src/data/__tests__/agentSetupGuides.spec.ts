@@ -348,25 +348,25 @@ describe('agentSetupGuides data', () => {
     it('generates accurate Gemini CLI install, env-cleanup, persistent settings.json, and explicit -m launch commands without legacy 2.5 defaults', () => {
       const origin = 'https://gateway.example.test'
       const catalog = getAgentSetupCatalog('zh', origin, '', 'demo-token', {
-        siteDefaultModels: { gemini: 'gemini-4-neon' },
+        siteDefaultModels: { gemini: 'gemini-4-hydrogen' },
       })
       const gemini = resolveAgentGuide(catalog.agents, 'gemini-cli')!
 
-      expect(gemini.defaultModel).toBe('gemini-4-neon')
+      expect(gemini.defaultModel).toBe('gemini-4-hydrogen')
       expect(gemini.modelPresets.every((m) => !/^gemini-(2\.|3\.1|3-pro)/.test(m))).toBe(true)
-      expect(gemini.launchCommand).toBe('gemini -m gemini-4-neon')
+      expect(gemini.launchCommand).toBe('gemini -m gemini-4-hydrogen')
 
       const psSnippets = gemini.manualSteps.flatMap((s) => s.snippets?.powershell ?? [])
       const psAll = psSnippets.map((s) => s.code).join('\n')
       expect(psAll).toContain('npm install -g @google/gemini-cli')
       expect(psAll).toContain('Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI')
       expect(psAll).toContain(`$env:GOOGLE_GEMINI_BASE_URL="${origin}"`)
-      expect(psAll).toContain('$env:GEMINI_MODEL="gemini-4-neon"')
+      expect(psAll).toContain('$env:GEMINI_MODEL="gemini-4-hydrogen"')
       expect(psAll).toContain('"selectedType": "gemini-api-key"')
-      expect(psAll).toContain('"name": "gemini-4-neon"')
+      expect(psAll).toContain('"name": "gemini-4-hydrogen"')
 
       const launchCode = gemini.manualSteps[gemini.manualSteps.length - 1].genericSnippets?.[0]?.code ?? ''
-      expect(launchCode).toContain('gemini -m gemini-4-neon')
+      expect(launchCode).toContain('gemini -m gemini-4-hydrogen')
       expect(gemini.verifyCommands.powershell).toContain(`${origin}/v1beta/models`)
       expect(gemini.verifyCommands.powershell).toContain('.models.name')
       expect(gemini.verifyCommands.cmd).toContain('curl.exe')
@@ -412,6 +412,64 @@ describe('agentSetupGuides data', () => {
       expect(extractPlazaModelsForAgent(anthropicOnly, { id: 'gemini-cli', platform: 'gemini' })).toEqual([])
       // Multi-protocol agent without a fixed platform still collects across available platforms
       expect(extractPlazaModelsForAgent(anthropicOnly, { id: 'opencode', platform: undefined })).toContain('claude-opus-5-5')
+    })
+
+    it('rejects shell/TOML-unsafe model IDs, excludes embedding and non-text modality models, scopes Antigravity base URL, and keeps OpenCode Anthropic on Claude', () => {
+      const hostileAndMixedGroups = [
+        {
+          platform: 'openai',
+          models: [
+            { name: 'gpt-6.2-sol"; touch /tmp/pwn #' },
+            { name: 'gpt-6.2-sol$(whoami)' },
+            { name: 'gpt-6.2-sol' },
+          ],
+        },
+        {
+          platform: 'antigravity',
+          models: [
+            { name: 'gemini-embedding-001' },
+            { name: 'custom-image-only', output_modalities: ['image'] },
+            { name: 'gemini-4-carbon', output_modalities: ['text'] },
+          ],
+        },
+      ]
+
+      expect(extractPlazaModelsForAgent(hostileAndMixedGroups, { id: 'codex', platform: 'openai' })).toEqual(['gpt-6.2-sol'])
+      expect(extractPlazaModelsForAgent(hostileAndMixedGroups, { id: 'gemini-cli', platform: 'gemini' })).toEqual(['gemini-4-carbon'])
+
+      const defaults = resolveSiteDefaultModelsFromPlaza(hostileAndMixedGroups)
+      expect(defaults).toMatchObject({
+        codex: 'gpt-6.2-sol',
+        gemini: 'gemini-4-carbon',
+        geminiUsesAntigravity: true,
+      })
+
+      const origin = 'https://gateway.example.test'
+      const catalog = getAgentSetupCatalog('en', origin, 'bad";rm -rf /', 'demo-token', {
+        siteDefaultModels: {
+          codex: 'evil"\n[inject]',
+          gemini: defaults.gemini,
+          geminiUsesAntigravity: defaults.geminiUsesAntigravity,
+          opencode: 'gpt-6.2-sol',
+        },
+      })
+
+      const codex = resolveAgentGuide(catalog.agents, 'codex')!
+      expect(codex.defaultModel).toBe('gpt-6.2-sol')
+      const codexToml = codex.manualSteps[0].snippets!.unix[0].code
+      expect(codexToml).toContain('model = "gpt-6.2-sol"')
+      expect(codexToml).not.toContain('evil')
+      expect(codexToml).not.toContain('rm -rf')
+      expect(codex.verifyCommands.unix).not.toContain('evil')
+
+      const gemini = resolveAgentGuide(catalog.agents, 'gemini-cli')!
+      expect(gemini.baseUrl).toBe(`${origin}/antigravity`)
+      expect(gemini.verifyCommands.unix).toContain(`${origin}/antigravity/v1beta/models`)
+
+      const opencode = resolveAgentGuide(catalog.agents, 'opencode')!
+      const openCodeJson = JSON.parse(opencode.manualSteps[0].genericSnippets![0].code)
+      expect(Object.keys(openCodeJson.provider.anthropic.models)).toEqual(['claude-sonnet-5-5'])
+      expect(Object.keys(openCodeJson.provider.openai.models)).toEqual(['gpt-6.2-sol'])
     })
   })
 })

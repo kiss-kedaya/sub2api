@@ -2437,6 +2437,7 @@ function onMagpieDeeplinkClick(appUrl: string, webUrl: string) {
 const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
+const liveModelsSource = ref<'v1' | 'v1beta' | null>(null)
 const autoFilledMobileModel = ref('')
 const plazaGroups = ref<ModelPlazaGroup[]>([])
 let plazaAbort: AbortController | null = null
@@ -2640,14 +2641,23 @@ const mobileVerifyEndpointUrl = computed(() =>
 function resolveMobileLiveModelsPool(
   models: readonly string[],
   proto: { id: MobileProtocolId; defaultModel: string } | null,
+  source: 'v1' | 'v1beta' | null = liveModelsSource.value,
 ): string[] {
   if (!models.length || !proto) return []
-  const matcher = proto.id === 'claude' ? /^claude/i : proto.id === 'gemini' ? /^gemini/i : null
+  if (proto.id === 'gemini') {
+    // Native /v1beta discovery may include bridge models without a gemini- prefix;
+    // /v1/models lists must not leak non-Gemini models into the Gemini native tab.
+    const pool = source === 'v1beta' ? [...models] : models.filter((id) => /^gemini/i.test(id))
+    if (!pool.length) return []
+    const preferred = pool.includes(proto.defaultModel) ? proto.defaultModel : pool[0]
+    return [preferred, ...pool.filter((id) => id !== preferred)]
+  }
+  const matcher = proto.id === 'claude' ? /^claude/i : null
   const pool = matcher ? models.filter((id) => matcher.test(id)) : models
-  const source = pool.length > 0 ? pool : models
-  const preferred = source.includes(proto.defaultModel) ? proto.defaultModel : source[0]
+  const candidates = pool.length > 0 ? pool : models
+  const preferred = candidates.includes(proto.defaultModel) ? proto.defaultModel : candidates[0]
   if (!preferred) return []
-  const rest = source.filter((id) => id !== preferred)
+  const rest = candidates.filter((id) => id !== preferred)
   return [preferred, ...rest]
 }
 
@@ -2658,6 +2668,10 @@ const effectiveMobileModel = computed(() => {
     const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
     if (verified) return verified
   }
+  if (activeMobileProtocol.value) {
+    const plazaFirst = extractPlazaModelsForMobileProtocol(plazaGroups.value, activeMobileProtocol.value.id)[0]
+    if (plazaFirst) return plazaFirst
+  }
   return activeMobileProtocol.value?.defaultModel || 'claude-sonnet-5-5'
 })
 
@@ -2665,7 +2679,10 @@ const displayedMobileModelPresets = computed(() => {
   const proto = activeMobileProtocol.value
   if (!proto) return []
   if (liveModels.value.length > 0) {
-    return resolveMobileLiveModelsPool(liveModels.value, proto).slice(0, 4)
+    const verifiedPool = resolveMobileLiveModelsPool(liveModels.value, proto)
+    if (verifiedPool.length > 0) {
+      return verifiedPool.slice(0, 4)
+    }
   }
   const plazaModels = extractPlazaModelsForMobileProtocol(plazaGroups.value, proto.id)
   if (plazaModels.length > 0) {
@@ -2691,6 +2708,7 @@ function selectMobileProtocol(proto: MobileProtocolId) {
   customModel.value = ''
   autoFilledMobileModel.value = ''
   verifyResult.value = null
+  verifyRunning.value = false
   if (liveModels.value.length > 0 && activeMobileProtocol.value) {
     const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
     if (verified) {
@@ -2927,8 +2945,9 @@ function selectOs(os: AgentShellOs) {
   osAutoDetected.value = false
 }
 
-function onModelsLoaded(models: string[]) {
+function onModelsLoaded(models: string[], source: 'v1' | 'v1beta' = 'v1') {
   liveModels.value = models
+  liveModelsSource.value = models.length ? source : null
   if (!models.length) {
     if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
       customModel.value = ''
@@ -2949,7 +2968,7 @@ function onModelsLoaded(models: string[]) {
   if (activeMobileProtocol.value) {
     const current = customModel.value.trim()
     if (current && models.includes(current)) return
-    const verified = resolveMobileLiveModelsPool(models, activeMobileProtocol.value)[0]
+    const verified = resolveMobileLiveModelsPool(models, activeMobileProtocol.value, source)[0]
     if (verified) {
       customModel.value = verified
       autoFilledMobileModel.value = verified
@@ -2967,24 +2986,47 @@ async function runBrowserConnectivityTest() {
     requestFillKey()
     return
   }
+  const requestKey = key
+  const requestProtocolId = activeMobileProtocol.value?.id
+  const requestAgentId = activeAgent.value?.id
+  const requestMobileAgentId = activeMobileAgent.value?.id
   verifyRunning.value = true
   verifyResult.value = null
   const isGemini = activeMobileAgent.value
     ? activeMobileProtocol.value?.id === 'gemini'
     : activeAgent.value?.id === 'gemini-cli'
-  const url = isGemini ? `${catalog.value.origin}/v1beta/models` : `${catalog.value.v1BaseUrl}/models`
+  const geminiBase = activeMobileAgent.value ? catalog.value.origin : (activeAgent.value?.baseUrl || catalog.value.origin)
+  const url = isGemini ? `${geminiBase}/v1beta/models` : `${catalog.value.v1BaseUrl}/models`
   const headers: Record<string, string> = isGemini
     ? { 'x-goog-api-key': key }
     : { Authorization: `Bearer ${key}` }
   const started = performance.now()
   try {
     const resp = await fetch(url, { headers })
+    if (
+      isUnmounted ||
+      liveApiKey.value.trim() !== requestKey ||
+      activeMobileProtocol.value?.id !== requestProtocolId ||
+      activeAgent.value?.id !== requestAgentId ||
+      activeMobileAgent.value?.id !== requestMobileAgentId
+    ) {
+      return
+    }
     const elapsedMs = Math.max(1, Math.round(performance.now() - started))
     if (resp.ok) {
       const payload = await resp.json().catch(() => ({}))
+      if (
+        isUnmounted ||
+        liveApiKey.value.trim() !== requestKey ||
+        activeMobileProtocol.value?.id !== requestProtocolId ||
+        activeAgent.value?.id !== requestAgentId ||
+        activeMobileAgent.value?.id !== requestMobileAgentId
+      ) {
+        return
+      }
       const models = parseVerifyModelsList(payload)
       if (models.length > 0) {
-        onModelsLoaded(models)
+        onModelsLoaded(models, isGemini ? 'v1beta' : 'v1')
       }
       verifyResult.value = {
         ok: true,
@@ -3001,13 +3043,29 @@ async function runBrowserConnectivityTest() {
       }
     }
   } catch (err) {
+    if (
+      isUnmounted ||
+      liveApiKey.value.trim() !== requestKey ||
+      activeMobileProtocol.value?.id !== requestProtocolId ||
+      activeAgent.value?.id !== requestAgentId ||
+      activeMobileAgent.value?.id !== requestMobileAgentId
+    ) {
+      return
+    }
     const detail = err instanceof Error ? err.message : 'Network error'
     verifyResult.value = {
       ok: false,
       message: t('docs.agentSetup.verifyBrowserTestErrOther', { detail }),
     }
   } finally {
-    verifyRunning.value = false
+    if (
+      liveApiKey.value.trim() === requestKey &&
+      activeMobileProtocol.value?.id === requestProtocolId &&
+      activeAgent.value?.id === requestAgentId &&
+      activeMobileAgent.value?.id === requestMobileAgentId
+    ) {
+      verifyRunning.value = false
+    }
   }
 }
 
@@ -3081,6 +3139,21 @@ const tocItems = computed<AgentTocItem[]>(() => {
     { id: 'troubleshooting', title: t('docs.agentSetup.troubleshootingTitle') },
   ]
 })
+
+watch(
+  () => liveApiKey.value.trim(),
+  (nextKey, prevKey) => {
+    if (nextKey === prevKey) return
+    liveModels.value = []
+    liveModelsSource.value = null
+    verifyResult.value = null
+    verifyRunning.value = false
+    if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
+      customModel.value = ''
+    }
+    autoFilledMobileModel.value = ''
+  },
+)
 
 watch(
   hasLiveKey,

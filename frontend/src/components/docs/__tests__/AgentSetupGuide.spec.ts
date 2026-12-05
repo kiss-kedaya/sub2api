@@ -1163,4 +1163,55 @@ describe('AgentSetupGuide', () => {
 
     wrapper.unmount()
   })
+
+  it('clears stale mobile auto-filled model when key changes and discards late connectivity results after protocol switch', async () => {
+    let resolveLateCheck!: (val: unknown) => void
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith('/v1beta/models')) {
+        return new Promise((resolve) => {
+          resolveLateCheck = resolve
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [{ id: 'claude-only-key-a' }] }),
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { wrapper } = await mountGuide({
+      selectedAgentId: 'chatbox',
+      initialUrl: '/docs?page=agent-setup&device=mobile&agent=chatbox',
+    })
+
+    // Key A returns only Claude models -> OpenAI tab auto-fills it, Gemini tab must NOT recommend Claude from /v1/models
+    await wrapper.get('[data-testid="docs-apikey-paste-input"]').setValue('demo-key-alpha-01')
+    await wrapper.get('[data-testid="docs-apikey-apply-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="mobile-protocol-param-card"]').text()).toContain('claude-only-key-a')
+
+    await wrapper.get('[data-testid="mobile-protocol-gemini"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="mobile-protocol-param-card"]').text()).not.toContain('claude-only-key-a')
+
+    // Start Gemini connectivity check, then switch to Claude and enter a custom Claude model before it resolves
+    await wrapper.get('[data-testid="agent-browser-verify-btn"]').trigger('click')
+    await wrapper.get('[data-testid="mobile-protocol-claude"]').trigger('click')
+    await wrapper.get('[data-testid="agent-model-input"]').setValue('claude-opus-5-5')
+    await flushPromises()
+
+    resolveLateCheck({
+      ok: true,
+      status: 200,
+      json: async () => ({ models: [{ name: 'models/gemini-late-stale' }] }),
+    })
+    await flushPromises()
+
+    // Late Gemini response must be discarded and never overwrite the active Claude model
+    expect((wrapper.get('[data-testid="agent-model-input"]').element as HTMLInputElement).value).toBe('claude-opus-5-5')
+    expect(wrapper.get('[data-testid="mobile-protocol-param-card"]').text()).not.toContain('gemini-late-stale')
+
+    wrapper.unmount()
+  })
 })
