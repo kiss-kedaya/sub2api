@@ -3635,6 +3635,9 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				}
 
 				isKeepaliveObj := !framer.IsErrorEvent() && isGeminiEmptyKeepalivePayload(rawBytes)
+				if isKeepaliveObj && framer.SuppressKeepalive() {
+					continue
+				}
 				if !isKeepaliveObj {
 					sawDataEvent = true
 				}

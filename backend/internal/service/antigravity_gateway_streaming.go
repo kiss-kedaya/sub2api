@@ -336,6 +336,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 
 			isKeepaliveObj := !framer.IsErrorEvent() && isGeminiEmptyKeepalivePayload(rawBytes)
+			if isKeepaliveObj && framer.SuppressKeepalive() {
+				continue
+			}
 			sig, _ := detectGeminiResponseSignal(rawBytes, framer.EventType())
 			nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 

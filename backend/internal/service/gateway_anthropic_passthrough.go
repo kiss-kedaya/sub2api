@@ -426,7 +426,7 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	// base 取值同源（GetBaseURL），详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, account.GetBaseURL(), body)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(WithHTTPUpstreamRequestGzipDisabled(ctx), http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -998,10 +998,6 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					var writeErr error
 					if !inPartialEvent && !completeDataLine && len(eventBuf)+len(out)+1 <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
-						if unflushedOutput && len(events) == 0 {
-							flusher.Flush()
-							unflushedOutput = false
-						}
 					} else if len(eventBuf) > 0 && len(eventBuf)+len(out) <= anthropicSSEEventBufferCap {
 						eventBuf = append(eventBuf, out...)
 						_, writeErr = w.Write(eventBuf)
@@ -1034,28 +1030,34 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					}
 					if writeErr != nil {
 						markClientGone("client write failed")
-					} else if observedBytes > 0 {
-						if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
-							releaseRing()
-							if len(eventBuf) > 0 {
-								eventBuf = append(eventBuf, '\n')
-								_, _ = w.Write(eventBuf)
-								eventBuf = eventBuf[:0]
-							} else if inPartialEvent {
-								_, _ = io.WriteString(w, "\n")
-							}
-							inPartialEvent = false
+					} else {
+						if unflushedOutput && !clientDisconnected && len(events) == 0 {
 							flusher.Flush()
 							unflushedOutput = false
-							_ = resp.Body.Close()
-							logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Stream output hold top-up failed, aborting upstream: account=%d error=%v", account.ID, topUpErr)
-							return &streamingResult{
-								usage:            usage,
-								firstTokenMs:     firstTokenMs,
-								clientDisconnect: clientDisconnected,
-								incompleteStream: !sawTerminalEvent,
-								progress:         progress,
-							}, wrapStreamOutputHoldTopUpFailure(topUpErr)
+						}
+						if observedBytes > 0 {
+							if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
+								releaseRing()
+								if len(eventBuf) > 0 {
+									eventBuf = append(eventBuf, '\n')
+									_, _ = w.Write(eventBuf)
+									eventBuf = eventBuf[:0]
+								} else if inPartialEvent {
+									_, _ = io.WriteString(w, "\n")
+								}
+								inPartialEvent = false
+								flusher.Flush()
+								unflushedOutput = false
+								_ = resp.Body.Close()
+								logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Stream output hold top-up failed, aborting upstream: account=%d error=%v", account.ID, topUpErr)
+								return &streamingResult{
+									usage:            usage,
+									firstTokenMs:     firstTokenMs,
+									clientDisconnect: clientDisconnected,
+									incompleteStream: !sawTerminalEvent,
+									progress:         progress,
+								}, wrapStreamOutputHoldTopUpFailure(topUpErr)
+							}
 						}
 					}
 				}

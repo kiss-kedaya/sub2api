@@ -482,4 +482,40 @@ func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
 		require.Greater(t, ObserveGeminiChunk(&gm2, &genc2, []byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"\u0053`+strings.Repeat("S", 159)+`"}]}}]}`), false, "dummy_sig"), 0)
 		require.Equal(t, 10, genc2)
 	})
+
+	t.Run("Audit hardening: overflowItems cap, spaced output_index colon fallback, negative quotePos guard", func(t *testing.T) {
+		// #908 M8: ResponsesOutputMeter.overflowItems must stay bounded at 64 exact slots + 1 shared slot.
+		var mCap ResponsesOutputMeter
+		for i := 0; i < 120; i++ {
+			payload := []byte(fmt.Sprintf(`{"type":"response.output_text.delta","output_index":%d,"delta":"abcd"}`, i))
+			mCap.ObserveEvent("response.output_text.delta", payload)
+		}
+		require.LessOrEqual(t, len(mCap.overflowItems), maxResponsesOverflowItems+1)
+		require.Equal(t, 120, mCap.Tokens())
+
+		// #908 M9: "output_index" : 2 (space before colon) in head or tail must fall back to jsonCursor.
+		var mSpace ResponsesOutputMeter
+		mSpace.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","output_index" : 2,"delta":"hello world"}`))
+		mSpace.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"second item","output_index" : 5}`))
+		mSpace.ObserveEvent("response.output_text.done", []byte(`{"type":"response.output_text.done","output_index":2,"text":"hello world"}`))
+		require.Equal(t, EstimateTokensForTextFast("hello world")+EstimateTokensForTextFast("second item"), mSpace.Tokens())
+
+		// #908 L3: negative quotePos must not panic in AddJSONStringFrom / JSONStringDecodedLenFrom.
+		var tm TextTokenMeter
+		end, dec, ok := tm.AddJSONStringFrom([]byte(`"abc"`), -1)
+		require.False(t, ok)
+		require.Equal(t, -1, end)
+		require.Zero(t, dec)
+
+		var ttm TrimmedTextTokenMeter
+		end, dec, ok = ttm.AddJSONStringFrom([]byte(`"abc"`), -5)
+		require.False(t, ok)
+		require.Equal(t, -5, end)
+		require.Zero(t, dec)
+
+		end, dec, ok = JSONStringDecodedLenFrom([]byte(`"abc"`), -1)
+		require.False(t, ok)
+		require.Equal(t, -1, end)
+		require.Zero(t, dec)
+	})
 }

@@ -69,7 +69,7 @@ var (
 	needleGeminiPlainRolePrefix = []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"`)
 	needleTypePrefix            = []byte(`{"type":"`)
 	needleTypeKey               = []byte(`"type"`)
-	needleOutputIndex           = []byte(`"output_index":`)
+	needleOutputIndex           = []byte(`"output_index"`)
 )
 
 func isJSONSpaceByte(c byte) bool {
@@ -439,7 +439,7 @@ func (m *TextTokenMeter) addTrimmed(src TrimmedTextTokenMeter) {
 // single SWAR pass (zero re-scan, zero allocation), updating m when non-nil and
 // returning (endPosPastQuote, decodedUTF8Bytes, ok).
 func (m *TextTokenMeter) AddJSONStringFrom(b []byte, quotePos int) (int, int, bool) {
-	if quotePos >= len(b) || b[quotePos] != '"' {
+	if quotePos < 0 || quotePos >= len(b) || b[quotePos] != '"' {
 		return quotePos, 0, false
 	}
 	start := quotePos + 1
@@ -703,7 +703,7 @@ func (m *TrimmedTextTokenMeter) AddJSONStringFrom(b []byte, quotePos int) (int, 
 	if m == nil {
 		return (*TextTokenMeter)(nil).AddJSONStringFrom(b, quotePos)
 	}
-	if quotePos >= len(b) || b[quotePos] != '"' {
+	if quotePos < 0 || quotePos >= len(b) || b[quotePos] != '"' {
 		return quotePos, 0, false
 	}
 	start := quotePos + 1
@@ -1840,13 +1840,19 @@ func (m *ResponsesOutputMeter) Reset() {
 	}
 }
 
+const maxResponsesOverflowItems = 64
+
 func (m *ResponsesOutputMeter) itemSlot(outputIndex int, kind responsesItemKind) *responsesItemSlot {
 	for i := 0; i < m.inlineCount; i++ {
 		if m.inlineItems[i].outputIndex == outputIndex && m.inlineItems[i].kind == kind {
 			return &m.inlineItems[i]
 		}
 	}
-	for i := range m.overflowItems {
+	exactCount := len(m.overflowItems)
+	if exactCount > maxResponsesOverflowItems {
+		exactCount = maxResponsesOverflowItems
+	}
+	for i := 0; i < exactCount; i++ {
 		if m.overflowItems[i].outputIndex == outputIndex && m.overflowItems[i].kind == kind {
 			return &m.overflowItems[i]
 		}
@@ -1857,8 +1863,14 @@ func (m *ResponsesOutputMeter) itemSlot(outputIndex int, kind responsesItemKind)
 		m.inlineItems[idx] = responsesItemSlot{outputIndex: outputIndex, kind: kind}
 		return &m.inlineItems[idx]
 	}
-	m.overflowItems = append(m.overflowItems, responsesItemSlot{outputIndex: outputIndex, kind: kind})
-	return &m.overflowItems[len(m.overflowItems)-1]
+	if len(m.overflowItems) < maxResponsesOverflowItems {
+		m.overflowItems = append(m.overflowItems, responsesItemSlot{outputIndex: outputIndex, kind: kind})
+		return &m.overflowItems[len(m.overflowItems)-1]
+	}
+	if len(m.overflowItems) == maxResponsesOverflowItems {
+		m.overflowItems = append(m.overflowItems, responsesItemSlot{outputIndex: -1})
+	}
+	return &m.overflowItems[maxResponsesOverflowItems]
 }
 
 func hasCanonicalJSONTypePrefix(data []byte, eventType string) bool {
@@ -1894,7 +1906,11 @@ func tryFastTopLevelDeltaStr(data []byte, wantType string, m *ResponsesOutputMet
 			if oi > 0 && head[oi-1] != ',' {
 				return 0, false
 			}
-			valStart := oi + len(needleOutputIndex)
+			colonPos := oi + len(needleOutputIndex)
+			if colonPos >= len(head) || head[colonPos] != ':' {
+				return 0, false
+			}
+			valStart := colonPos + 1
 			v, endPos, ok := parseJSONIntAt(head, valStart)
 			if !ok || (endPos < len(head) && head[endPos] != ',') || bytes.Contains(head[endPos:], needleOutputIndex) {
 				return 0, false

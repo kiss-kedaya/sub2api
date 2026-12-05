@@ -187,6 +187,14 @@ func (s *APIKeyService) StartAuthCacheInvalidationSubscriber(ctx context.Context
 	s.authInvalidationStart.Do(func() {
 		subscriberCtx, cancel := context.WithCancel(ctx)
 		subscriberCtx = withAuthCacheSubscriptionReady(subscriberCtx, func() {
+			if s.authInvalidationFailures.Load() > 0 {
+				if s.authCacheL1 != nil {
+					s.authCacheL1.Clear()
+				}
+				if s.authNegativeCacheL1 != nil {
+					s.authNegativeCacheL1.Clear()
+				}
+			}
 			s.authInvalidationConnected.Store(true)
 		})
 		s.authInvalidationCancel = cancel

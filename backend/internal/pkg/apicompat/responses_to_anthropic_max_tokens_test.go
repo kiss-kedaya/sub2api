@@ -37,6 +37,7 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "minimax-hailuo-02", want: 8192},
 
 		// Kimi 1M-context flagships → 131072
+		{model: "k3", want: 131072},
 		{model: "kimi-k3", want: 131072},
 		{model: "Kimi-K3", want: 131072},
 		{model: "kimi-k3-1", want: 131072},
@@ -47,10 +48,14 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "moonshotai/Kimi-K3", want: 131072},
 		{model: "kimi-k2.8", want: 131072},
 		{model: "kimi-k2.8-preview", want: 131072},
+		{model: "kimi-k2.9", want: 131072},
+		{model: "kimi-k2.9-turbo", want: 131072},
 		{model: "kimi-k4", want: 131072},
 		{model: "kimi-k5-pro", want: 131072},
 
 		// Kimi K2 / 256K-context coding series → 32768
+		{model: "k3-256k", want: 32768},
+		{model: "kimi-k3-256k", want: 32768},
 		{model: "kimi-k2", want: 32768},
 		{model: "kimi-k2.5", want: 32768},
 		{model: "moonshotai/Kimi-K2.5", want: 32768},
@@ -61,7 +66,12 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "kimi-thinking-preview", want: 32768},
 		{model: "kimi-latest", want: 32768},
 
-		// Legacy moonshot-v1-* and non-Kimi/MiniMax models remain on 8192
+		// Legacy/unknown kimi-* (non-flagship), moonshot-v1-*, and non-Kimi/MiniMax models remain on 8192
+		{model: "kimi-k1", want: 8192},
+		{model: "kimi-k1.5", want: 8192},
+		{model: "kimi-vl-a3b-thinking", want: 8192},
+		{model: "kimi-audio-7b", want: 8192},
+		{model: "kimi-unknown", want: 8192},
 		{model: "moonshot-v1-8k", want: 8192},
 		{model: "moonshot-v1-128k", want: 8192},
 		{model: "claude-sonnet-4-5", want: 8192},

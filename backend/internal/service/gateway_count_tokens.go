@@ -275,6 +275,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 	}
 
 	upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
+	upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamRequestGzipDisabled(upstreamReq.Context()))
 	resp, err := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	if err != nil {
 		setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(err.Error()), "")

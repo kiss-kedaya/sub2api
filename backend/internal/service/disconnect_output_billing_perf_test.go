@@ -126,15 +126,16 @@ func TestDisconnectBilling_NonStreamingOAuthSSEDisconnectMetersPartialOutput(t *
 	}
 
 	// Production default: PREAUTH=false (guard == nil), inspectSSE == true
-	body, partialUsage, estOutput, err := readUpstreamResponseBodyWithBalanceGuard(ctx, resp, nil, c, nil, true)
+	body, partialUsage, estOutput, hasTerminal, err := readUpstreamResponseBodyWithBalanceGuard(ctx, resp, nil, c, nil, true)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotEmpty(t, body)
 	require.Nil(t, partialUsage)
+	require.False(t, hasTerminal)
 	wantOutput := 100 + apicompat.EstimateTokensForTextFast("Partial non-streaming OAuth text before 499 disconnect.")
 	require.Equal(t, wantOutput, estOutput)
 
 	fwd := newClientGoneOpenAIForwardResultWithPartial(
-		c, &Account{ID: 42}, reqBody, "gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol", nil, false, time.Now(), partialUsage, estOutput,
+		c, &Account{ID: 42}, reqBody, "gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol", nil, false, time.Now(), partialUsage, estOutput, hasTerminal,
 	)
 	require.NotNil(t, fwd)
 	require.True(t, fwd.ClientDisconnect)
@@ -303,14 +304,50 @@ func TestDisconnectBilling_NeverOverwritesAuthoritativeUsage(t *testing.T) {
 	fwd := newClientGoneOpenAIForwardResultWithPartial(
 		c, &Account{ID: 7}, []byte(`{"model":"gpt-6.1-sol","input":"hi"}`),
 		"gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol", nil, false, time.Now(),
-		&OpenAIUsage{InputTokens: 500, OutputTokens: 12}, 900,
+		&OpenAIUsage{InputTokens: 500, OutputTokens: 12}, 900, true,
 	)
 	require.NotNil(t, fwd)
 	require.Equal(t, 12, fwd.Usage.OutputTokens)
 	require.Equal(t, 500, fwd.Usage.InputTokens)
 
+	// Non-terminal provisional usage (e.g. output_tokens: 1 on response.in_progress)
+	// must NOT prevent SWAR output estimation on 499 disconnect.
+	provisionalSSE := "event: response.in_progress\n" +
+		"data: {\"type\":\"response.in_progress\",\"response\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":1}}}\n\n" +
+		"event: response.output_text.delta\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + strings.Repeat("word ", 120) + "\"}\n\n"
+	partialU, estTok, hasTerm := scanPartialOpenAISSEBytes([]byte(provisionalSSE))
+	require.NotNil(t, partialU)
+	require.Equal(t, 1, partialU.OutputTokens)
+	require.False(t, hasTerm)
+	require.Greater(t, estTok, 100)
+	fwdProv := newClientGoneOpenAIForwardResultWithPartial(
+		c, &Account{ID: 7}, []byte(`{"model":"gpt-6.1-sol","input":"hi"}`),
+		"gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol", nil, false, time.Now(),
+		partialU, estTok, hasTerm,
+	)
+	require.NotNil(t, fwdProv)
+	require.Equal(t, estTok, fwdProv.Usage.OutputTokens)
+
+	// Terminal response.completed with positive output_tokens marks hasTerminal=true.
+	terminalSSE := "event: response.output_text.delta\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + strings.Repeat("word ", 120) + "\"}\n\n" +
+		"event: response.completed\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":500,\"output_tokens\":12}}}\n\n"
+	termU, termEst, termFlag := scanPartialOpenAISSEBytes([]byte(terminalSSE))
+	require.NotNil(t, termU)
+	require.True(t, termFlag)
+	require.Greater(t, termEst, 100)
+	fwdTerm := newClientGoneOpenAIForwardResultWithPartial(
+		c, &Account{ID: 7}, []byte(`{"model":"gpt-6.1-sol","input":"hi"}`),
+		"gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-sol", nil, false, time.Now(),
+		termU, termEst, termFlag,
+	)
+	require.NotNil(t, fwdTerm)
+	require.Equal(t, 12, fwdTerm.Usage.OutputTokens)
+
 	// Guard against accidental error leak when non-disconnect error hits partial scan
-	_, _, _, err := readUpstreamResponseBodyWithBalanceGuard(context.Background(), &http.Response{
+	_, _, _, _, err := readUpstreamResponseBodyWithBalanceGuard(context.Background(), &http.Response{
 		Body: &partialDisconnectReader{err: errors.New("boom")},
 	}, nil, nil, nil, true)
 	require.Error(t, err)

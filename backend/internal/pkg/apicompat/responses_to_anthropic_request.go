@@ -259,6 +259,17 @@ func normalizeAnthropicDefaultMaxTokensModel(model string) string {
 	return m
 }
 
+func hasModelVersionToken(m, prefix string) bool {
+	if !strings.HasPrefix(m, prefix) {
+		return false
+	}
+	if len(m) == len(prefix) {
+		return true
+	}
+	next := m[len(prefix)]
+	return next == '-' || next == '_' || next == '.'
+}
+
 func modelSpecificAnthropicMaxTokensNormalized(m string) (int, bool) {
 	if m == "" {
 		return 0, false
@@ -283,22 +294,40 @@ func modelSpecificAnthropicMaxTokensNormalized(m string) (int, bool) {
 			return defaultAnthropicMaxTokens128K, true
 		}
 		return 0, false
-	// Kimi 1M-context flagships (K2.8 / K3 / K3.1 Pro / K4+): unlock 128K default.
-	case strings.HasPrefix(m, "kimi-k2.8"),
-		strings.HasPrefix(m, "kimi-k3"),
-		strings.HasPrefix(m, "kimi-k4"),
-		strings.HasPrefix(m, "k3.1-"):
+	// Kimi 256K-context K3 variant must stay within 32K default before general K3 matching.
+	case m == "k3-256k", hasModelVersionToken(m, "k3-256k"),
+		m == "kimi-k3-256k", hasModelVersionToken(m, "kimi-k3-256k"):
+		return defaultAnthropicMaxTokens32K, true
+	// Short K3 aliases (e.g. "k3", "k3.1", "k3.1-pro-highspeed"): unlock 128K default.
+	case m == "k3", m == "k3.1", strings.HasPrefix(m, "k3.1-"):
 		return defaultAnthropicMaxTokens128K, true
-	// Kimi K2 series & coding aliases (256K context; official K2 default 32K, avoids exceeding 32K provider caps or 256K window).
-	case strings.HasPrefix(m, "kimi-k2"),
-		strings.HasPrefix(m, "kimi-for-coding"),
+	// Kimi K-series explicit version parsing:
+	// - kimi-k<major> with major >= 3 (K3 / K3.1 / K4 / K5+): unlock 128K default.
+	// - kimi-k2.8 / kimi-k2.9 (1M-context flagships): unlock 128K default.
+	// - Other kimi-k2* (256K-context series): 32K default.
+	// - Legacy kimi-k1* or non-numeric kimi-k*: retain 8192 fallback.
+	case strings.HasPrefix(m, "kimi-k"):
+		major, ok := parseMiniMaxMajorVersion(m[len("kimi-k"):])
+		if !ok {
+			return 0, false
+		}
+		if major >= 3 {
+			return defaultAnthropicMaxTokens128K, true
+		}
+		if major == 2 {
+			if hasModelVersionToken(m, "kimi-k2.8") || hasModelVersionToken(m, "kimi-k2.9") {
+				return defaultAnthropicMaxTokens128K, true
+			}
+			return defaultAnthropicMaxTokens32K, true
+		}
+		return 0, false
+	// Kimi coding/thinking/latest aliases (256K context): 32K default.
+	case strings.HasPrefix(m, "kimi-for-coding"),
 		strings.HasPrefix(m, "kimi-thinking"),
 		m == "kimi-latest":
 		return defaultAnthropicMaxTokens32K, true
-	// Other/future Kimi flagship models (e.g. kimi-k5): unlock 128K default.
-	// Legacy moonshot-v1-* (including moonshot-v1-8k) intentionally remains on 8192.
-	case strings.HasPrefix(m, "kimi-"):
-		return defaultAnthropicMaxTokens128K, true
+	// Legacy moonshot-v1-* and unknown/older kimi-* models (e.g. kimi-vl-*, kimi-audio-*)
+	// intentionally fall back to 8192.
 	default:
 		return 0, false
 	}

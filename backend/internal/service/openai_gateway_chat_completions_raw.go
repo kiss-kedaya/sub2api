@@ -1000,13 +1000,19 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			return false
 		}
 		// Standard SSE frames end with a blank separator line ("") right after
-		// data:, which flushes the complete event in one write. Only flush on a
-		// non-empty line for [DONE] or blank-line-less consecutive data: lines,
-		// avoiding double Flush() syscalls on every chunk.
-		if !clientDisconnected && clientOutputStarted && len(eventBuf) == 0 && (terminal.sawDone || (wasEventInProgress && strings.HasPrefix(outLine, "data:") && (queueDrained || !firstEventFlushed))) {
-			c.Writer.Flush()
-			firstEventFlushed = true
-			unflushedOutput = false
+		// data:, which flushes the complete event in one write. On a non-empty
+		// line, flush for [DONE], blank-line-less consecutive data: lines, or any
+		// unflushed completed/data output once the channel queue is drained so
+		// events never stall inside the 4 KiB HTTP writer buffer.
+		if !clientDisconnected && clientOutputStarted {
+			if len(eventBuf) == 0 && (terminal.sawDone || (wasEventInProgress && strings.HasPrefix(outLine, "data:") && (queueDrained || !firstEventFlushed))) {
+				c.Writer.Flush()
+				firstEventFlushed = true
+				unflushedOutput = false
+			} else if unflushedOutput && queueDrained {
+				c.Writer.Flush()
+				unflushedOutput = false
+			}
 		}
 		if observedBytes > 0 {
 			if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
