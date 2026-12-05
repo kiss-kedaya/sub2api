@@ -1,6 +1,7 @@
 <template>
   <AppLayout>
     <div
+      ref="billingTopRef"
       class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7 pb-16 pt-1 sm:gap-8"
       data-testid="billing-view"
     >
@@ -1055,6 +1056,7 @@ const syncingInvoiceId = ref<number | null>(null)
 const downloadingKey = ref<string | null>(null)
 
 const ledgerFilter = ref<LedgerFilterType>('all')
+const billingTopRef = ref<HTMLElement | null>(null)
 const ledgerSectionRef = ref<HTMLElement | null>(null)
 
 // Cross-page persistent selection maps keyed by order ID / redeem ID
@@ -1440,14 +1442,13 @@ function clearSelection() {
 }
 
 function scrollToBillingTop() {
-  if (typeof window === 'undefined' || typeof window.scrollTo !== 'function') return
+  const el = billingTopRef.value
+  if (!el || typeof el.scrollIntoView !== 'function') return
   const reduceMotion =
-    typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  try {
-    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' })
-  } catch {
-    // Ignore unsupported scrollTo in headless/jsdom environments.
-  }
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' })
 }
 
 function openApplyModal(targetOrders: PaymentOrder[], targetRedeemItems: RedeemHistoryItem[]) {
@@ -1800,6 +1801,40 @@ let redeemRequestSeq = 0
 let invoiceRequestSeq = 0
 let cryptoDepositsRequestSeq = 0
 
+// Per-operation loading tokens ensure concurrent retries/fetches never clear a
+// section's loading flag prematurely or get stuck true when an unrelated source
+// request advances its own sequence counter.
+const activeRechargesLoads = new Set<symbol>()
+const activeLedgerLoads = new Set<symbol>()
+
+function beginRechargesLoad(): symbol {
+  const token = Symbol('recharges-load')
+  activeRechargesLoads.add(token)
+  loadingRecharges.value = true
+  return token
+}
+
+function endRechargesLoad(token: symbol) {
+  activeRechargesLoads.delete(token)
+  if (!disposed) {
+    loadingRecharges.value = activeRechargesLoads.size > 0
+  }
+}
+
+function beginLedgerLoad(): symbol {
+  const token = Symbol('ledger-load')
+  activeLedgerLoads.add(token)
+  loadingLedger.value = true
+  return token
+}
+
+function endLedgerLoad(token: symbol) {
+  activeLedgerLoads.delete(token)
+  if (!disposed) {
+    loadingLedger.value = activeLedgerLoads.size > 0
+  }
+}
+
 const RAW_TRANSPORT_ERROR_RE = /^(request failed with status code \d+|network error|timeout of \d+ms exceeded|econnaborted|err_network)/i
 
 function formatLoadError(err: unknown, namespace: string): string {
@@ -1819,7 +1854,7 @@ async function fetchOrdersPage(manageLoading = true) {
     orders.value = []
     orderPagination.total = 0
     ordersError.value = ''
-    if (manageLoading) loadingRecharges.value = false
+    if (manageLoading && activeRechargesLoads.size === 0) loadingRecharges.value = false
     return
   }
   const gen = billingLoadGeneration
@@ -1829,7 +1864,7 @@ async function fetchOrdersPage(manageLoading = true) {
     gen !== billingLoadGeneration ||
     reqSeq !== ordersRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
-  if (manageLoading) loadingRecharges.value = true
+  const loadToken = manageLoading ? beginRechargesLoad() : null
   ordersError.value = ''
   try {
     const params: { page: number; page_size: number; status?: string } = {
@@ -1859,8 +1894,8 @@ async function fetchOrdersPage(manageLoading = true) {
       }
     }
   } finally {
-    if (manageLoading && !isStale()) {
-      loadingRecharges.value = false
+    if (loadToken !== null) {
+      endRechargesLoad(loadToken)
     }
   }
 }
@@ -1898,7 +1933,7 @@ async function fetchRedeemPage(manageLoading = true) {
     redeemItems.value = []
     redeemPagination.total = 0
     redeemError.value = ''
-    if (manageLoading) loadingLedger.value = false
+    if (manageLoading && activeLedgerLoads.size === 0) loadingLedger.value = false
     return
   }
   const gen = billingLoadGeneration
@@ -1908,7 +1943,7 @@ async function fetchRedeemPage(manageLoading = true) {
     gen !== billingLoadGeneration ||
     reqSeq !== redeemRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
-  if (manageLoading) loadingLedger.value = true
+  const loadToken = manageLoading ? beginLedgerLoad() : null
   redeemError.value = ''
   try {
     const res = await redeemAPI.getHistory(redeemPagination.page, redeemPagination.page_size)
@@ -1926,8 +1961,8 @@ async function fetchRedeemPage(manageLoading = true) {
       redeemError.value = formatLoadError(err, 'redeem.errors')
     }
   } finally {
-    if (manageLoading && !isStale()) {
-      loadingLedger.value = false
+    if (loadToken !== null) {
+      endLedgerLoad(loadToken)
     }
   }
 }
@@ -2029,53 +2064,28 @@ function handleLedgerOrderPageSizeChange(size: number) {
 }
 
 async function retryRecharges() {
-  const gen = billingLoadGeneration
-  const accountId = authStore.user?.id ?? null
-  loadingRecharges.value = true
-  const tasks: Promise<void>[] = [fetchOrdersPage(false)]
-  const expectedOrdersSeq = ordersRequestSeq
-  if (paymentEnabled.value) tasks.push(fetchLedgerOrders())
-  if (cryptoEnabled.value) tasks.push(fetchCryptoDeposits())
-  const expectedCryptoSeq = cryptoDepositsRequestSeq
+  const loadToken = beginRechargesLoad()
   try {
-    await Promise.allSettled(tasks)
+    await Promise.allSettled([
+      fetchOrdersPage(false),
+      ...(paymentEnabled.value ? [fetchLedgerOrders()] : []),
+      ...(cryptoEnabled.value ? [fetchCryptoDeposits()] : []),
+    ])
   } finally {
-    if (
-      !disposed &&
-      gen === billingLoadGeneration &&
-      (authStore.user?.id ?? null) === accountId &&
-      ordersRequestSeq === expectedOrdersSeq &&
-      cryptoDepositsRequestSeq === expectedCryptoSeq
-    ) {
-      loadingRecharges.value = false
-    }
+    endRechargesLoad(loadToken)
   }
 }
 
 async function retryLedger() {
-  const gen = billingLoadGeneration
-  const accountId = authStore.user?.id ?? null
-  loadingLedger.value = true
-  const tasks: Promise<void>[] = []
-  if (paymentEnabled.value) tasks.push(fetchLedgerOrders())
-  const expectedLedgerOrdersSeq = ledgerOrdersRequestSeq
-  tasks.push(fetchRedeemPage(false))
-  const expectedRedeemSeq = redeemRequestSeq
-  if (cryptoEnabled.value) tasks.push(fetchCryptoDeposits())
-  const expectedCryptoSeq = cryptoDepositsRequestSeq
+  const loadToken = beginLedgerLoad()
   try {
-    await Promise.allSettled(tasks)
+    await Promise.allSettled([
+      ...(paymentEnabled.value ? [fetchLedgerOrders()] : []),
+      fetchRedeemPage(false),
+      ...(cryptoEnabled.value ? [fetchCryptoDeposits()] : []),
+    ])
   } finally {
-    if (
-      !disposed &&
-      gen === billingLoadGeneration &&
-      (authStore.user?.id ?? null) === accountId &&
-      ledgerOrdersRequestSeq === expectedLedgerOrdersSeq &&
-      redeemRequestSeq === expectedRedeemSeq &&
-      cryptoDepositsRequestSeq === expectedCryptoSeq
-    ) {
-      loadingLedger.value = false
-    }
+    endLedgerLoad(loadToken)
   }
 }
 
@@ -2136,13 +2146,10 @@ async function handleInvoiceSubmitted(created: InvoiceRequest) {
 }
 
 async function loadBillingData() {
-  const gen = ++billingLoadGeneration
+  billingLoadGeneration += 1
   const accountId = authStore.user?.id ?? null
-  const isStale = () =>
-    disposed || gen !== billingLoadGeneration || (authStore.user?.id ?? null) !== accountId
-
-  loadingRecharges.value = true
-  loadingLedger.value = true
+  const rechargesToken = beginRechargesLoad()
+  const ledgerToken = beginLedgerLoad()
 
   const tasks: Promise<void>[] = []
 
@@ -2160,10 +2167,11 @@ async function loadBillingData() {
   tasks.push(fetchRedeemPage(false))
   tasks.push(fetchMyInvoices())
 
-  await Promise.allSettled(tasks)
-  if (!isStale()) {
-    loadingRecharges.value = false
-    loadingLedger.value = false
+  try {
+    await Promise.allSettled(tasks)
+  } finally {
+    endRechargesLoad(rechargesToken)
+    endLedgerLoad(ledgerToken)
   }
 }
 
@@ -2201,6 +2209,8 @@ watch(
     closeInvoiceDetail()
     cancelTargetId.value = null
     refundTarget.value = null
+    activeRechargesLoads.clear()
+    activeLedgerLoads.clear()
     loadingRecharges.value = false
     loadingInvoices.value = false
     loadingLedger.value = false
