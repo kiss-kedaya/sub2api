@@ -109,9 +109,10 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("finalized transfer settles matched order (and H1 reincluded fallback)", func(t *testing.T) {
+	t.Run("finalized transfer settles matched order under R2-H1 confirm lock (and H1 reincluded fallback)", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
+		db.SetMaxOpenConns(4)
 		defer func() { _ = db.Close() }()
 		expectColdCache(mock, 1)
 		mock.ExpectBegin()
@@ -128,9 +129,12 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 				txHash, 2, 3, now.Add(5*time.Minute), now.Add(-5*time.Minute)))
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 		mock.ExpectQuery(`UPDATE deposit_transactions\s+SET status = 'credited'`).
 			WillReturnRows(sqlmock.NewRows([]string{"order_id"}).AddRow(int64(4400)))
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
 
 		cred := &fakeSharedCreditor{}
 		matcher := newSharedOrderMatcher(&Service{db: db, config: cfg, creditor: cred}, cfg, nil)
@@ -139,6 +143,37 @@ func TestSharedOrderMatcherLifecycleCacheAndH1(t *testing.T) {
 		require.True(t, credited)
 		require.Len(t, cred.calls, 1)
 		require.InDelta(t, 355.142, cred.calls[0].CreditUSDT, 1e-6)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("R2-H1 aborts credit without double-credit if superseded before confirm lock", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		db.SetMaxOpenConns(4)
+		defer func() { _ = db.Close() }()
+		expectColdCache(mock, 1)
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(`SELECT id, status FROM deposit_transactions`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(int64(900), "pending"))
+		mock.ExpectQuery(`WHERE chain = \$1 AND lower\(tx_hash\) = lower\(\$2\) AND log_index = \$3`).WillReturnRows(
+			sqlmock.NewRows(testSettlementCols).AddRow(
+				int64(55), "CSU55", int64(88), ChainBSC, "USDT", tokenAddr, 18,
+				receiveAddr, "50.02", raw5002.String(), "7.1", "7.0", "1.4286", "okx_c2c",
+				now.Add(-2*time.Minute), "355.142", SharedOrderStatusConfirming,
+				txHash, 3, 3, now.Add(5*time.Minute), now.Add(-5*time.Minute)))
+		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = CASE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		mock.ExpectQuery(`SELECT pg_try_advisory_lock`).WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+		mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectQuery(`SELECT pg_advisory_unlock`).WillReturnRows(sqlmock.NewRows([]string{"unlocked"}).AddRow(true))
+
+		cred := &fakeSharedCreditor{}
+		matcher := newSharedOrderMatcher(&Service{db: db, config: cfg, creditor: cred}, cfg, nil)
+		credited, err := matcher.Process(context.Background(), makeTransfer(), 18)
+		require.NoError(t, err)
+		require.False(t, credited)
+		require.Empty(t, cred.calls)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 

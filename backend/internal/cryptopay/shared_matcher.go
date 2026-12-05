@@ -292,6 +292,31 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 		return false, fmt.Errorf("commit shared order match claim: %w", err)
 	}
 
+	// Serialize settlement against concurrent AdminConfirmSharedOrder on the same order_id (R2-H1).
+	release, err := m.svc.trySharedOrderConfirmLock(ctx, order.id)
+	if err != nil {
+		return false, err
+	}
+	if release == nil {
+		return false, ErrSharedConfirmBusy
+	}
+	defer func() {
+		if relErr := release(); relErr != nil {
+			slog.Warn("[cryptopay] shared order confirm lock release failed", "order_id", order.id, "error", relErr)
+		}
+	}()
+	var stillBound bool
+	if err := m.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM crypto_shared_orders
+			 WHERE id = $1 AND status <> 'paid' AND lower(tx_hash) = lower($2) AND log_index = $3
+		)`, order.id, txHash, t.LogIndex).Scan(&stillBound); err != nil {
+		return false, fmt.Errorf("recheck bound shared order %d: %w", order.id, err)
+	}
+	if !stillBound {
+		return false, nil
+	}
+
 	if err := m.svc.creditBoundSharedOrder(ctx, order, t, depositTxID, requiredConf); err != nil {
 		if errors.Is(err, ledger.ErrReorgedDuplicateTransfer) {
 			const reason = "reorg_duplicate_credit_manual_review"

@@ -539,21 +539,26 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// Q1: Sequential per-user -> per-slot advisory xact locks (deadlock-free) + expire overdue pending rows.
+	// Q1a: Unconditionally acquire sequential per-user -> per-slot advisory xact locks (deadlock-free).
 	receiveAddr := strings.ToLower(strings.TrimSpace(chainCfg.ReceiveAddress))
 	tokenContract := strings.ToLower(strings.TrimSpace(tok.Contract))
 	lockKey := sharedOrderSlotLockKey(chain, receiveAddr, tokenContract)
+	var lockAck sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		WITH u_lock AS MATERIALIZED (SELECT pg_advisory_xact_lock($1, $2))
+		SELECT pg_advisory_xact_lock(hashtext($3))::text FROM u_lock`,
+		sharedOrderUserLockNamespace, foldLockID(userID), lockKey).Scan(&lockAck); err != nil {
+		return nil, fmt.Errorf("acquire shared order locks: %w", err)
+	}
+	// Q1b: Expire overdue pending rows under a fresh post-lock MVCC snapshot.
 	if _, err := tx.ExecContext(ctx, `
-		WITH u_lock AS MATERIALIZED (SELECT pg_advisory_xact_lock($1, $2) AS l),
-		     s_lock AS MATERIALIZED (SELECT pg_advisory_xact_lock(hashtext($3)) AS l FROM u_lock)
 		UPDATE crypto_shared_orders
 		   SET status = 'expired', updated_at = NOW()
-		  FROM s_lock
 		 WHERE status = 'pending'
 		   AND expires_at <= NOW()
-		   AND (user_id = $4 OR (chain = $5 AND lower(receive_address) = lower($6) AND lower(token_contract) = lower($7)))`,
-		sharedOrderUserLockNamespace, foldLockID(userID), lockKey, userID, chain, receiveAddr, tokenContract); err != nil {
-		return nil, fmt.Errorf("lock and expire shared orders: %w", err)
+		   AND (user_id = $1 OR (chain = $2 AND lower(receive_address) = lower($3) AND lower(token_contract) = lower($4)))`,
+		userID, chain, receiveAddr, tokenContract); err != nil {
+		return nil, fmt.Errorf("expire overdue shared orders: %w", err)
 	}
 
 	// Q2: Single indexed CTE snapshot of clock, active count, user cooldown, subsite, and occupied raw units.
@@ -1008,6 +1013,8 @@ func (s *Service) AdminListSharedOrders(ctx context.Context, filter AdminSharedO
 			if uid, err := strconv.ParseInt(search, 10, 64); err == nil {
 				baseArgs = append(baseArgs, uid)
 				baseWhere += fmt.Sprintf(" AND o.user_id = $%d", len(baseArgs))
+			} else {
+				baseWhere += " AND 1=0"
 			}
 		default:
 			needsUserJoin = true
@@ -1343,6 +1350,32 @@ func (s *Service) claimSharedManualConfirm(
 		return 0, fmt.Errorf("check shared order tx uniqueness: %w", err)
 	}
 
+	// If overriding an existing different tx binding (e.g. RBF-dropped 0-conf tx1), lock and
+	// mark the superseded deposit_transactions row reverted atomically before touching the order.
+	if order.txHash != "" && (!strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex) {
+		var oldDepID int64
+		var oldDepStatus string
+		var oldDepOrderID sql.NullInt64
+		oldErr := tx.QueryRowContext(ctx, `
+			SELECT id, status, order_id
+			  FROM deposit_transactions
+			 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
+			 FOR UPDATE`, order.chain, order.txHash, order.logIndex).Scan(&oldDepID, &oldDepStatus, &oldDepOrderID)
+		if oldErr == nil {
+			if oldDepStatus == "credited" || oldDepOrderID.Valid {
+				return 0, ErrSharedOrderAlreadyPaid
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE deposit_transactions
+				   SET status = 'reverted', reason = 'superseded_by_manual_confirm', last_attempt_at = NOW()
+				 WHERE id = $1 AND status <> 'credited' AND order_id IS NULL`, oldDepID); err != nil {
+				return 0, fmt.Errorf("supersede prior shared deposit: %w", err)
+			}
+		} else if !errors.Is(oldErr, sql.ErrNoRows) {
+			return 0, fmt.Errorf("lock prior shared deposit: %w", oldErr)
+		}
+	}
+
 	amountStr := decimal.NewFromBigInt(transfer.Amount, -int32(order.tokenDecimals)).String()
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO deposit_transactions
@@ -1387,8 +1420,7 @@ func (s *Service) claimSharedManualConfirm(
 		return 0, ErrSharedConfirmTxAlreadyUsed
 	}
 
-	// Allow overriding an uncredited tx_hash (e.g. RBF-dropped 0-conf tx) on non-paid orders,
-	// while uq_crypto_shared_orders_tx_log + deposit_transactions enforce global tx uniqueness.
+	// CAS against the exact prior (tx_hash, log_index) binding we validated/superseded above.
 	res, err := tx.ExecContext(ctx, `
 		UPDATE crypto_shared_orders
 		   SET tx_hash = $2, log_index = $3, from_address = $4,
@@ -1399,20 +1431,11 @@ func (s *Service) claimSharedManualConfirm(
 		       updated_at = NOW()
 		 WHERE id = $1
 		   AND status IN ('pending', 'confirming', 'expired', 'cancelled')
-		   AND (
-		       tx_hash = ''
-		       OR (lower(tx_hash) = lower($2) AND log_index = $3)
-		       OR NOT EXISTS (
-		           SELECT 1 FROM deposit_transactions d
-		            WHERE d.chain = crypto_shared_orders.chain
-		              AND d.tx_hash = lower(crypto_shared_orders.tx_hash)
-		              AND d.log_index = crypto_shared_orders.log_index
-		              AND d.status = 'credited'
-		       )
-		   )`,
+		   AND lower(tx_hash) = lower($12)
+		   AND log_index = $13`,
 		order.id, transfer.TxHash, transfer.LogIndex, transfer.From,
 		transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp.UTC(),
-		requiredConf, depID, adminID, note)
+		requiredConf, depID, adminID, note, order.txHash, order.logIndex)
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" {

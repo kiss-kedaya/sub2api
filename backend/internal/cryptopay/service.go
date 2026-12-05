@@ -493,10 +493,16 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	cfg.Enabled = hdEnabled
 	sharedEnabled := cfg.SharedAddressEnabled()
 	var drainChains []string
-	if service.CryptoInstanceEnabled() && !sharedEnabled && cfg.SharedAddress != nil && s.db != nil {
+	if service.CryptoInstanceEnabled() && cfg.SharedAddress != nil && s.db != nil {
 		drainCtx, cancelDrain := context.WithTimeout(ctx, 5*time.Second)
-		drainChains = s.activeSharedOrderChains(drainCtx, cfg)
+		activeChains := s.activeSharedOrderChains(drainCtx, cfg)
 		cancelDrain()
+		configured := cfg.EffectiveScanChains()
+		for _, c := range activeChains {
+			if !slices.Contains(configured, c) {
+				drainChains = append(drainChains, c)
+			}
+		}
 	}
 	hdScanEnabled := hdEnabled && service.CryptoInstanceEnabled()
 	scanEnabled := (hdEnabled || sharedEnabled || len(drainChains) > 0) && service.CryptoInstanceEnabled()
