@@ -28,7 +28,7 @@ func newClientGoneOpenAIForwardResult(
 	startTime time.Time,
 ) *OpenAIForwardResult {
 	return newClientGoneOpenAIForwardResultWithPartial(
-		c, account, requestBody, originalModel, billingModel, upstreamModel, reasoningEffort, stream, startTime, nil, 0,
+		c, account, requestBody, originalModel, billingModel, upstreamModel, reasoningEffort, stream, startTime, nil, 0, false,
 	)
 }
 
@@ -42,6 +42,7 @@ func newClientGoneOpenAIForwardResultWithPartial(
 	startTime time.Time,
 	partialUsage *OpenAIUsage,
 	outputEstimate int,
+	hasTerminal bool,
 ) *OpenAIForwardResult {
 	var usage OpenAIUsage
 	if partialUsage != nil {
@@ -51,7 +52,7 @@ func newClientGoneOpenAIForwardResultWithPartial(
 		extractRequestedMaxOutputTokens(requestBody),
 		resolveModelMaxOutputTokens(nil, account, upstreamModel, originalModel),
 	)
-	hasFinalOutput := partialUsage != nil && partialUsage.OutputTokens > 0
+	hasFinalOutput := hasTerminal && partialUsage != nil && partialUsage.OutputTokens > 0
 	filledOutput, rawOutput, effectiveCap, _ := fillIncompleteStreamUsageWithCap(&usage, outputEstimate, requestBody, 0, false, outputCap, hasFinalOutput)
 	if !openAIUsageHasTokens(&usage) {
 		return nil

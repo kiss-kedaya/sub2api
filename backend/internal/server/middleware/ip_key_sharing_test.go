@@ -4,8 +4,11 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -770,4 +773,45 @@ func TestIPKeySharingOneUserManyKeysIsNotSharing(t *testing.T) {
 		advance(31 * time.Second)
 	}
 	require.NotNil(t, crossing, "different accounts must eventually trip the rule")
+}
+
+type failFirstSetNXHook struct {
+	calls atomic.Int32
+}
+
+func (h *failFirstSetNXHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *failFirstSetNXHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+func (h *failFirstSetNXHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		if strings.EqualFold(cmd.Name(), "set") && h.calls.Add(1) == 1 {
+			return errors.New("transient redis setnx failure")
+		}
+		return next(ctx, cmd)
+	}
+}
+
+func TestIPKeySharingSetNXErrorDoesNotSuppressObserveCooldown(t *testing.T) {
+	ctx := context.Background()
+	detector, _, client, _ := sharingAcceptanceFixture(t, 2, 5)
+	detector.WithObserveDedup(60*time.Second, 1024)
+	hook := &failFirstSetNXHook{}
+	client.AddHook(hook)
+
+	ip := "207.32.218.149"
+	// User 1 below threshold.
+	_, ok := detector.Observe(ctx, ip, 8001, sharingAcceptanceKey(8001, 8001, 40))
+	require.False(t, ok)
+
+	// User 2 crosses threshold; first SetNX fails transiently and must NOT arm observe dedup.
+	_, ok = detector.Observe(ctx, ip, 8002, sharingAcceptanceKey(8002, 8002, 40))
+	require.False(t, ok)
+	require.Equal(t, int32(1), hook.calls.Load())
+
+	// Immediate retry by the same user (without advancing clock) must proceed to SetNX and trigger hit.
+	hit, ok := detector.Observe(ctx, ip, 8002, sharingAcceptanceKey(8002, 8002, 40))
+	require.True(t, ok, "transient SetNX error must not suppress subsequent observation for 30s")
+	require.Equal(t, ip, hit.IP)
+	require.Equal(t, int32(2), hook.calls.Load())
 }

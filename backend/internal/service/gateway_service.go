@@ -1311,6 +1311,9 @@ func (s *GatewayService) extractCacheableContent(parsed *ParsedRequest) string {
 }
 
 func parseRawJSONView(raw []byte) gjson.Result {
+	if len(raw) >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
+		raw = raw[3:]
+	}
 	if len(raw) == 0 {
 		return gjson.Result{}
 	}

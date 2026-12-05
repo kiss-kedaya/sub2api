@@ -1612,12 +1612,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					// Headers arrived and the body read was cut by the client leaving.
 					var partialUsage *OpenAIUsage
 					partialOutputTokens := 0
+					partialHasFinalOutput := false
 					if nonStreamResult != nil {
 						partialUsage = nonStreamResult.usage
 						partialOutputTokens = nonStreamResult.incompleteOutputTokens
+						partialHasFinalOutput = nonStreamResult.hasFinalOutput
 					}
 					return newClientGoneOpenAIForwardResultWithPartial(
-						c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, reqStream, startTime, partialUsage, partialOutputTokens,
+						c, account, body, originalModel, billingModel, upstreamModel, reasoningEffort, reqStream, startTime, partialUsage, partialOutputTokens, partialHasFinalOutput,
 					), clientErr
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(err); ok {

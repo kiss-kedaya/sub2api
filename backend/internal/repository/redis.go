@@ -36,17 +36,18 @@ func InitRedis(cfg *config.Config) *redis.Client {
 // 缩小连接池的那几处）也能得到可用的选项。
 func buildRedisOptions(cfg *config.Config) *redis.Options {
 	opts := &redis.Options{
-		Addr:         cfg.Redis.Address(),
-		Username:     cfg.Redis.Username,
-		Password:     cfg.Redis.Password,
-		DB:           cfg.Redis.DB,
-		DialTimeout:  time.Duration(cfg.Redis.DialTimeoutSeconds) * time.Second,  // 建连超时
-		ReadTimeout:  time.Duration(cfg.Redis.ReadTimeoutSeconds) * time.Second,  // 读取超时
-		WriteTimeout: time.Duration(cfg.Redis.WriteTimeoutSeconds) * time.Second, // 写入超时
-		PoolSize:     cfg.Redis.PoolSize,                                         // 连接池大小
-		MinIdleConns: cfg.Redis.MinIdleConns,                                     // 最小空闲连接
-		MaxIdleConns: redisMaxIdleConns(cfg.Redis),                               // 空闲连接上限
-		PoolFIFO:     cfg.Redis.PoolFIFO,                                         // 空闲连接轮转
+		Addr:                  cfg.Redis.Address(),
+		Username:              cfg.Redis.Username,
+		Password:              cfg.Redis.Password,
+		DB:                    cfg.Redis.DB,
+		DialTimeout:           time.Duration(cfg.Redis.DialTimeoutSeconds) * time.Second,  // 建连超时
+		ReadTimeout:           time.Duration(cfg.Redis.ReadTimeoutSeconds) * time.Second,  // 读取超时
+		WriteTimeout:          time.Duration(cfg.Redis.WriteTimeoutSeconds) * time.Second, // 写入超时
+		ContextTimeoutEnabled: true,                                                       // 让调用方更短的 context deadline 真正约束 Redis socket I/O
+		PoolSize:              cfg.Redis.PoolSize,                                         // 连接池大小
+		MinIdleConns:          cfg.Redis.MinIdleConns,                                     // 最小空闲连接
+		MaxIdleConns:          redisMaxIdleConns(cfg.Redis),                               // 空闲连接上限
+		PoolFIFO:              cfg.Redis.PoolFIFO,                                         // 空闲连接轮转
 		// 池耗尽时的等待上限；0 表示用库默认（ReadTimeout+1s）。
 		PoolTimeout: time.Duration(cfg.Redis.PoolTimeoutMS) * time.Millisecond,
 		// go-redis 里 0 会被悄悄换成 30 分钟，要“不按空闲时间回收”必须传负数。

@@ -6,8 +6,11 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -94,28 +97,44 @@ type waitingIP struct {
 	call *inflightLookup
 }
 
+func normalizeIPKey(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil || addr.Zone() != "" {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}
+
 // resolveIPs fulfills ips from the bounded LRU cache and coalesces concurrent
 // misses per IP (singleflight across both single-IP and overlapping batch calls)
 // while keeping upstream requests batched up to 100 IPs per round trip.
 func resolveIPs(ctx context.Context, ips []string) map[string]cacheEntry {
 	unique := make([]string, 0, len(ips))
-	seen := make(map[string]struct{}, len(ips))
+	origByCanon := make(map[string][]string, len(ips))
+	seenOrig := make(map[string]struct{}, len(ips))
 	for _, raw := range ips {
-		ip := strings.TrimSpace(raw)
-		if ip == "" || net.ParseIP(ip) == nil {
+		trimmed := strings.TrimSpace(raw)
+		canon, ok := normalizeIPKey(trimmed)
+		if !ok {
 			continue
 		}
-		if _, dup := seen[ip]; dup {
-			continue
+		if _, exists := origByCanon[canon]; !exists {
+			unique = append(unique, canon)
 		}
-		seen[ip] = struct{}{}
-		unique = append(unique, ip)
+		if _, dup := seenOrig[trimmed]; !dup {
+			seenOrig[trimmed] = struct{}{}
+			origByCanon[canon] = append(origByCanon[canon], trimmed)
+		}
 	}
 	if len(unique) == 0 {
 		return nil
 	}
 
-	out := make(map[string]cacheEntry, len(unique))
+	canonOut := make(map[string]cacheEntry, len(unique))
 	pending := unique
 	for attempt := 0; attempt < 2 && len(pending) > 0; attempt++ {
 		now := time.Now()
@@ -129,7 +148,7 @@ func resolveIPs(ctx context.Context, ips []string) map[string]cacheEntry {
 				if now.Before(entry.expiresAt) {
 					touchCacheEntryLocked(ip, entry)
 					if !entry.failed {
-						out[ip] = entry
+						canonOut[ip] = entry
 					}
 					continue
 				}
@@ -157,7 +176,7 @@ func resolveIPs(ctx context.Context, ips []string) map[string]cacheEntry {
 		// Always complete and publish our own claimed batch BEFORE waiting on any
 		// peer call so two overlapping batches can never form a wait cycle.
 		if len(toFetch) > 0 {
-			fetchAndCacheBatch(ctx, toFetch, myCall, endpoint, client, out)
+			fetchAndCacheBatch(ctx, toFetch, myCall, endpoint, client, canonOut)
 		}
 		if len(waiting) == 0 {
 			break
@@ -187,7 +206,7 @@ func resolveIPs(ctx context.Context, ips []string) map[string]cacheEntry {
 			if entry, ok := cache[w.ip]; ok && now.Before(entry.expiresAt) {
 				touchCacheEntryLocked(w.ip, entry)
 				if !entry.failed {
-					out[w.ip] = entry
+					canonOut[w.ip] = entry
 				}
 				continue
 			}
@@ -197,6 +216,13 @@ func resolveIPs(ctx context.Context, ips []string) map[string]cacheEntry {
 		}
 		mu.Unlock()
 		pending = nextPending
+	}
+
+	out := make(map[string]cacheEntry, len(seenOrig))
+	for canon, entry := range canonOut {
+		for _, orig := range origByCanon[canon] {
+			out[orig] = entry
+		}
 	}
 	return out
 }
@@ -229,21 +255,39 @@ func fetchAndCacheBatch(
 			if ctx.Err() != nil {
 				return
 			}
+			var netErr net.Error
+			abortBatch := errors.Is(err, errLookupStatus) ||
+				errors.Is(err, context.DeadlineExceeded) ||
+				(errors.As(err, &netErr) && netErr.Timeout())
+			target := chunk
+			if abortBatch {
+				target = toFetch[start:]
+			}
 			mu.Lock()
-			for _, ip := range chunk {
+			for _, ip := range target {
 				putCacheLocked(ip, cacheEntry{
 					failed:    true,
 					expiresAt: now.Add(negativeTTL),
 				})
 			}
 			mu.Unlock()
+			if abortBatch {
+				break
+			}
 			continue
+		}
+		chunkSet := make(map[string]struct{}, len(chunk))
+		for _, ip := range chunk {
+			chunkSet[ip] = struct{}{}
 		}
 		resolved := make(map[string]struct{}, len(results))
 		mu.Lock()
 		for _, result := range results {
-			q := strings.TrimSpace(result.Query)
-			if q == "" {
+			q, ok := normalizeIPKey(result.Query)
+			if !ok {
+				continue
+			}
+			if _, inChunk := chunkSet[q]; !inChunk {
 				continue
 			}
 			resolved[q] = struct{}{}
@@ -387,8 +431,9 @@ func lookupWith(ctx context.Context, endpoint string, client *http.Client, ips [
 	if resp.StatusCode != http.StatusOK {
 		return nil, errLookupStatus
 	}
+	const maxLookupResponseBytes = 1 << 20
 	var results []batchResult
-	if err := json.NewDecoder(resp.Body).Decode(&results); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLookupResponseBytes)).Decode(&results); err != nil {
 		return nil, err
 	}
 	return results, nil

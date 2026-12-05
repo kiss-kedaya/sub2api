@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ const (
 	upstreamRequestGzipMinSavingsBytes = 64
 	upstreamRequestGzipBufferPoolCap   = 256 * 1024
 	upstreamRequestGzipUnsupportedTTL  = 10 * time.Minute
+	upstreamRequestGzipErrorPeekBytes  = 4096
 )
 
 var errUpstreamGzipBodyTooLarge = errors.New("upstream request body exceeds gzip size cap")
@@ -44,23 +46,49 @@ var upstreamRequestGzipBufPool = sync.Pool{
 	},
 }
 
-// upstreamRequestGzipState 保存已编译的上游请求体 gzip 白名单和 415 临时熔断表。
+// upstreamRequestGzipState 保存已编译的上游请求体 gzip 白名单和 415/501/400 临时熔断表。
 // 熔断表的键严格受白名单主机集合约束，不会因任意目标主机无限增长。
 type upstreamRequestGzipState struct {
-	exactHostPorts map[string]struct{}
-	bareHosts      map[string]struct{}
-	minBytes       int
-	unsupportedTTL time.Duration
-	nowFn          func() time.Time
+	exactOriginHostPorts map[string]struct{}
+	exactHostPorts       map[string]struct{}
+	bareHosts            map[string]struct{}
+	minBytes             int
+	unsupportedTTL       time.Duration
+	nowFn                func() time.Time
 
 	unsupportedMu    sync.RWMutex
 	unsupportedUntil map[string]time.Time
+}
+
+func normalizeGzipAllowlistHost(raw string) string {
+	host := strings.ToLower(strings.TrimSpace(raw))
+	host = strings.Trim(host, "[]")
+	host = strings.TrimRight(host, ".")
+	if host == "" {
+		return ""
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && addr.Zone() == "" {
+		return addr.Unmap().String()
+	}
+	return host
+}
+
+func defaultPortForHTTPSScheme(scheme string) string {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
 }
 
 func newUpstreamRequestGzipState(entries []string, minBytes int) *upstreamRequestGzipState {
 	if len(entries) == 0 {
 		return nil
 	}
+	exactOriginHostPorts := make(map[string]struct{})
 	exactHostPorts := make(map[string]struct{})
 	bareHosts := make(map[string]struct{})
 	for _, raw := range entries {
@@ -70,42 +98,58 @@ func newUpstreamRequestGzipState(entries []string, minBytes int) *upstreamReques
 		}
 		if strings.Contains(entry, "://") {
 			u, err := url.Parse(entry)
-			if err != nil || u.Host == "" {
+			if err != nil || u.Host == "" || strings.ContainsAny(u.Host, "* \t\r\n/") {
 				continue
 			}
-			entry = u.Host
-		} else {
-			entry = strings.TrimRight(entry, "/")
+			scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+			if scheme != "http" && scheme != "https" {
+				continue
+			}
+			host := normalizeGzipAllowlistHost(u.Hostname())
+			if host == "" {
+				continue
+			}
+			port := strings.TrimSpace(u.Port())
+			if port == "" {
+				port = defaultPortForHTTPSScheme(scheme)
+			}
+			if port == "" {
+				continue
+			}
+			exactOriginHostPorts[scheme+"://"+net.JoinHostPort(host, port)] = struct{}{}
+			continue
 		}
+		entry = strings.TrimRight(entry, "/")
 		if entry == "" || strings.ContainsAny(entry, "* \t\r\n/") {
 			continue
 		}
 		if host, port, err := net.SplitHostPort(entry); err == nil {
-			host = strings.ToLower(strings.Trim(host, "[]"))
+			host = normalizeGzipAllowlistHost(host)
 			port = strings.TrimSpace(port)
 			if host != "" && port != "" {
 				exactHostPorts[net.JoinHostPort(host, port)] = struct{}{}
 			}
 			continue
 		}
-		host := strings.ToLower(strings.Trim(entry, "[]"))
+		host := normalizeGzipAllowlistHost(entry)
 		if host != "" {
 			bareHosts[host] = struct{}{}
 		}
 	}
-	if len(exactHostPorts) == 0 && len(bareHosts) == 0 {
+	if len(exactOriginHostPorts) == 0 && len(exactHostPorts) == 0 && len(bareHosts) == 0 {
 		return nil
 	}
 	if minBytes <= 0 {
 		minBytes = defaultUpstreamRequestGzipMinBytes
 	}
 	return &upstreamRequestGzipState{
-		exactHostPorts:   exactHostPorts,
-		bareHosts:        bareHosts,
-		minBytes:         minBytes,
-		unsupportedTTL:   upstreamRequestGzipUnsupportedTTL,
-		nowFn:            time.Now,
-		unsupportedUntil: make(map[string]time.Time),
+		exactOriginHostPorts: exactOriginHostPorts,
+		exactHostPorts:       exactHostPorts,
+		bareHosts:            bareHosts,
+		minBytes:             minBytes,
+		unsupportedTTL:       upstreamRequestGzipUnsupportedTTL,
+		nowFn:                time.Now,
+		unsupportedUntil:     make(map[string]time.Time),
 	}
 }
 
@@ -120,22 +164,23 @@ func (g *upstreamRequestGzipState) matchURL(u *url.URL) (string, bool) {
 	if g == nil || u == nil {
 		return "", false
 	}
-	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	hostname := normalizeGzipAllowlistHost(u.Hostname())
 	if hostname == "" {
 		return "", false
 	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	port := strings.TrimSpace(u.Port())
 	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		}
+		port = defaultPortForHTTPSScheme(scheme)
 	}
 	hostKey := hostname
 	if port != "" {
 		hostKey = net.JoinHostPort(hostname, port)
+	}
+	if scheme != "" && port != "" {
+		if _, ok := g.exactOriginHostPorts[scheme+"://"+hostKey]; ok {
+			return hostKey, true
+		}
 	}
 	if _, ok := g.exactHostPorts[hostKey]; ok {
 		return hostKey, true
@@ -213,15 +258,56 @@ func isUpstreamJSONContentType(contentType string) bool {
 	return mediaType == "application/json" || (strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
 }
 
+func getHeaderCaseInsensitive(h http.Header, name string) string {
+	for k, vals := range h {
+		if strings.EqualFold(k, name) {
+			for _, v := range vals {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func hasHeaderCaseInsensitive(h http.Header, name string) bool {
+	return getHeaderCaseInsensitive(h, name) != ""
+}
+
+func delHeaderCaseInsensitive(h http.Header, name string) {
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			delete(h, k)
+		}
+	}
+}
+
 func isSignedUpstreamRequest(req *http.Request) bool {
-	if req == nil {
+	if req == nil || len(req.Header) == 0 {
 		return false
 	}
-	if req.Header.Get("X-Amz-Signature") != "" || req.Header.Get("X-Amz-Content-Sha256") != "" {
-		return true
+	for k, vals := range req.Header {
+		switch {
+		case (len(k) >= 6 && strings.EqualFold(k[:6], "X-Amz-")),
+			strings.EqualFold(k, "Content-MD5"),
+			strings.EqualFold(k, "Digest"),
+			strings.EqualFold(k, "Content-Digest"):
+			for _, v := range vals {
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			}
+		case strings.EqualFold(k, "Authorization"):
+			for _, v := range vals {
+				auth := strings.TrimSpace(v)
+				if len(auth) >= 5 && strings.EqualFold(auth[:5], "AWS4-") {
+					return true
+				}
+			}
+		}
 	}
-	auth := strings.TrimSpace(req.Header.Get("Authorization"))
-	return len(auth) >= 5 && strings.EqualFold(auth[:5], "AWS4-")
+	return false
 }
 
 type cappedGzipWriter struct {
@@ -309,6 +395,9 @@ func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*ht
 	if !isUpstreamGzipEligibleMethod(req.Method) {
 		return req, nil, "", 0, 0, false
 	}
+	if service.HTTPUpstreamRequestGzipDisabled(req.Context()) {
+		return req, nil, "", 0, 0, false
+	}
 	if service.HTTPUpstreamRedirectsAllowed(req.Context()) {
 		return req, nil, "", 0, 0, false
 	}
@@ -321,10 +410,10 @@ func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*ht
 	if req.ContentLength < int64(state.minBytes) || req.ContentLength > maxUpstreamRequestGzipBytes {
 		return req, nil, "", 0, 0, false
 	}
-	if req.Header.Get("Content-Encoding") != "" {
+	if hasHeaderCaseInsensitive(req.Header, "Content-Encoding") {
 		return req, nil, "", 0, 0, false
 	}
-	if !isUpstreamJSONContentType(req.Header.Get("Content-Type")) {
+	if !isUpstreamJSONContentType(getHeaderCaseInsensitive(req.Header, "Content-Type")) {
 		return req, nil, "", 0, 0, false
 	}
 	if isSignedUpstreamRequest(req) {
@@ -341,8 +430,9 @@ func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*ht
 	}
 
 	gzipReq := req.Clone(req.Context())
+	delHeaderCaseInsensitive(gzipReq.Header, "Content-Encoding")
+	delHeaderCaseInsensitive(gzipReq.Header, "Content-Length")
 	gzipReq.Header.Set("Content-Encoding", "gzip")
-	gzipReq.Header.Del("Content-Length")
 	gzipReq.ContentLength = int64(len(compressed))
 	gzipReq.Body = io.NopCloser(bytes.NewReader(compressed))
 	gzipReq.GetBody = func() (io.ReadCloser, error) {
@@ -351,8 +441,117 @@ func (s *httpUpstreamService) prepareGzipUpstreamRequest(req *http.Request) (*ht
 	return gzipReq, state, hostKey, rawBytes, len(compressed), true
 }
 
+type gzipPeekMultiReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+type gzipPeekErrReader struct {
+	err error
+}
+
+func (r gzipPeekErrReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if bytes.IndexByte(body, 0x1f) >= 0 {
+		return true
+	}
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "content-encoding") ||
+		strings.Contains(lower, "content encoding") ||
+		strings.Contains(lower, `invalid character '\x1f'`) ||
+		strings.Contains(lower, `invalid character '\\x1f'`) ||
+		strings.Contains(lower, `\u001f`) ||
+		strings.Contains(lower, `\x1f`) ||
+		strings.Contains(lower, "decode byte 0x8b") ||
+		strings.Contains(lower, "unsupported encoding") ||
+		strings.Contains(lower, "encoding not supported") ||
+		strings.Contains(lower, "unsupported compression") ||
+		strings.Contains(lower, "compression not supported") ||
+		strings.Contains(lower, "decompress") ||
+		strings.Contains(lower, "gunzip") {
+		return true
+	}
+	if !strings.Contains(lower, "gzip") {
+		return false
+	}
+	// Require explicit compression/decoding error phrases around "gzip" so ordinary
+	// parameter validation errors (e.g. {"type":"invalid_request_error","message":"Unknown model gzip-test"})
+	// never trip plaintext replay or the 10-minute host cooldown.
+	for _, phrase := range []string{
+		"unsupported gzip",
+		"gzip not supported",
+		"gzip is not supported",
+		"gzip encoding",
+		"gzip compression",
+		"gzip compressed",
+		"gzip header",
+		"gzip stream",
+		"gzip body",
+		"gzip payload",
+		"gzip data",
+		"gzip format",
+		"gzip request",
+		"invalid gzip",
+		"corrupt gzip",
+		"malformed gzip",
+		"bad gzip",
+		"decode gzip",
+		"decoding gzip",
+		"gzip decode",
+		"gzip error",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldFallbackGzipResponse(resp *http.Response) bool {
+	if resp == nil {
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusUnsupportedMediaType, http.StatusNotImplemented:
+		return true
+	case http.StatusBadRequest:
+		if resp.Body == nil {
+			return false
+		}
+		origBody := resp.Body
+		// Peek up to limit+1 bytes so we only trigger fallback when the complete 400 body
+		// is <= upstreamRequestGzipErrorPeekBytes (4096 bytes); larger validation responses
+		// are restored losslessly without replay or cooldown.
+		prefix, err := io.ReadAll(io.LimitReader(origBody, upstreamRequestGzipErrorPeekBytes+1))
+		if err == nil && len(prefix) > 0 && len(prefix) <= upstreamRequestGzipErrorPeekBytes && looksLikeUnsupportedGzipBadRequest(prefix) {
+			return true
+		}
+		if err != nil {
+			resp.Body = &gzipPeekMultiReadCloser{
+				Reader: io.MultiReader(bytes.NewReader(prefix), gzipPeekErrReader{err: err}),
+				Closer: origBody,
+			}
+			return false
+		}
+		resp.Body = &gzipPeekMultiReadCloser{
+			Reader: io.MultiReader(bytes.NewReader(prefix), origBody),
+			Closer: origBody,
+		}
+		return false
+	default:
+		return false
+	}
+}
+
 // executeRequestWithOptionalGzip 仅对白名单内且满足条件的大 JSON 请求体启用 gzip.BestSpeed 压缩；
-// 若上游返回 415 Unsupported Media Type，则对该主机临时熔断 10 分钟并透明重放明文请求，保证零故障退化。
+// 若上游返回 415/501 或 400 中命中明确的不支持压缩/把 gzip 二进制当 JSON 解析特征，
+// 则对该主机临时熔断 10 分钟并透明重放明文请求，保证零故障退化。
 func (s *httpUpstreamService) executeRequestWithOptionalGzip(client *http.Client, req *http.Request) (*http.Request, *http.Response, func(), error) {
 	gzipReq, state, hostKey, rawBytes, gzipBytes, compressed := s.prepareGzipUpstreamRequest(req)
 	if !compressed {
@@ -360,7 +559,7 @@ func (s *httpUpstreamService) executeRequestWithOptionalGzip(client *http.Client
 	}
 
 	finalReq, resp, releaseGzip, err := executeUpstreamRequestWithIdleConnRetry(client, gzipReq)
-	if err == nil && resp != nil && resp.StatusCode == http.StatusUnsupportedMediaType && req.Context().Err() == nil {
+	if err == nil && resp != nil && req.Context().Err() == nil && shouldFallbackGzipResponse(resp) {
 		state.markUnsupported(hostKey)
 		slog.Warn("upstream_request_gzip_unsupported_fallback",
 			"host", hostKey,

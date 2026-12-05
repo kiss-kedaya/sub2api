@@ -37,6 +37,7 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "minimax-hailuo-02", want: 8192},
 
 		// Kimi 1M-context flagships → 131072
+		{model: "k3", want: 131072},
 		{model: "kimi-k3", want: 131072},
 		{model: "Kimi-K3", want: 131072},
 		{model: "kimi-k3-1", want: 131072},
@@ -47,10 +48,14 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "moonshotai/Kimi-K3", want: 131072},
 		{model: "kimi-k2.8", want: 131072},
 		{model: "kimi-k2.8-preview", want: 131072},
+		{model: "kimi-k2.9", want: 131072},
+		{model: "kimi-k2.9-turbo", want: 131072},
 		{model: "kimi-k4", want: 131072},
 		{model: "kimi-k5-pro", want: 131072},
 
 		// Kimi K2 / 256K-context coding series → 32768
+		{model: "k3-256k", want: 32768},
+		{model: "kimi-k3-256k", want: 32768},
 		{model: "kimi-k2", want: 32768},
 		{model: "kimi-k2.5", want: 32768},
 		{model: "moonshotai/Kimi-K2.5", want: 32768},
@@ -61,7 +66,12 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "kimi-thinking-preview", want: 32768},
 		{model: "kimi-latest", want: 32768},
 
-		// Legacy moonshot-v1-* and non-Kimi/MiniMax models remain on 8192
+		// Legacy/unknown kimi-* (non-flagship), moonshot-v1-*, and non-Kimi/MiniMax models remain on 8192
+		{model: "kimi-k1", want: 8192},
+		{model: "kimi-k1.5", want: 8192},
+		{model: "kimi-vl-a3b-thinking", want: 8192},
+		{model: "kimi-audio-7b", want: 8192},
+		{model: "kimi-unknown", want: 8192},
 		{model: "moonshot-v1-8k", want: 8192},
 		{model: "moonshot-v1-128k", want: 8192},
 		{model: "claude-sonnet-4-5", want: 8192},
@@ -186,5 +196,49 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 		require.Equal(t, 131072, out.MaxTokens)
 		require.NotNil(t, out.Thinking)
 		require.Equal(t, 32768, out.Thinking.BudgetTokens)
+	})
+
+	t.Run("fallback 8192 max_tokens clamps synthesized thinking budget below max_tokens", func(t *testing.T) {
+		t.Parallel()
+		for _, effort := range []string{"max", "xhigh", "high"} {
+			req := &ResponsesRequest{
+				Model:     "kimi-k1.5",
+				Input:     json.RawMessage(`"solve"`),
+				Reasoning: &ResponsesReasoning{Effort: effort},
+			}
+			out, err := ResponsesToAnthropicRequest(req)
+			require.NoError(t, err)
+			require.Equal(t, 8192, out.MaxTokens, "effort=%s", effort)
+			require.NotNil(t, out.Thinking, "effort=%s", effort)
+			require.Equal(t, "enabled", out.Thinking.Type, "effort=%s", effort)
+			require.Less(t, out.Thinking.BudgetTokens, out.MaxTokens, "effort=%s", effort)
+			require.Equal(t, 8192-defaultThinkingOutputHeadroom, out.Thinking.BudgetTokens, "effort=%s", effort)
+		}
+
+		// Medium effort (4096) already fits below 8192 and stays unchanged.
+		medReq := &ResponsesRequest{
+			Model:     "kimi-k1.5",
+			Input:     json.RawMessage(`"solve"`),
+			Reasoning: &ResponsesReasoning{Effort: "medium"},
+		}
+		medOut, err := ResponsesToAnthropicRequest(medReq)
+		require.NoError(t, err)
+		require.Equal(t, 8192, medOut.MaxTokens)
+		require.NotNil(t, medOut.Thinking)
+		require.Equal(t, 4096, medOut.Thinking.BudgetTokens)
+
+		// Explicit max_output_tokens leaves existing budget synthesis behavior unchanged.
+		explicit := 8192
+		expReq := &ResponsesRequest{
+			Model:           "kimi-k1.5",
+			Input:           json.RawMessage(`"solve"`),
+			MaxOutputTokens: &explicit,
+			Reasoning:       &ResponsesReasoning{Effort: "max"},
+		}
+		expOut, err := ResponsesToAnthropicRequest(expReq)
+		require.NoError(t, err)
+		require.Equal(t, 8192, expOut.MaxTokens)
+		require.NotNil(t, expOut.Thinking)
+		require.Equal(t, 32768, expOut.Thinking.BudgetTokens)
 	})
 }

@@ -4,6 +4,7 @@ package apicompat
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -481,5 +482,92 @@ func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
 		genc2 := 0
 		require.Greater(t, ObserveGeminiChunk(&gm2, &genc2, []byte(`{"candidates":[{"content":{"parts":[{"thoughtSignature":"\u0053`+strings.Repeat("S", 159)+`"}]}}]}`), false, "dummy_sig"), 0)
 		require.Equal(t, 10, genc2)
+	})
+
+	t.Run("Audit hardening: overflowItems cap, spaced output_index colon fallback, negative quotePos guard", func(t *testing.T) {
+		// #908 M8: ResponsesOutputMeter.overflowItems must stay bounded at 64 exact slots
+		// while preserving exact distinct-item totals across delta, done-only, full lifecycle,
+		// tool calls, and mixed kinds beyond the cap.
+		var mCap ResponsesOutputMeter
+		for i := 0; i < 120; i++ {
+			payload := []byte(fmt.Sprintf(`{"type":"response.output_text.delta","output_index":%d,"delta":"abcd"}`, i))
+			mCap.ObserveEvent("response.output_text.delta", payload)
+		}
+		require.LessOrEqual(t, len(mCap.overflowItems), maxResponsesOverflowItems)
+		require.Equal(t, 120, mCap.Tokens())
+
+		// 120 distinct response.output_item.done messages ("abcd" = 1 token each) must return 120 tokens, not 73.
+		var mDoneOnly ResponsesOutputMeter
+		for i := 0; i < 120; i++ {
+			payload := []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"message","content":[{"type":"output_text","text":"abcd"}]}}`, i))
+			mDoneOnly.ObserveEvent("response.output_item.done", payload)
+		}
+		require.LessOrEqual(t, len(mDoneOnly.overflowItems), maxResponsesOverflowItems)
+		require.Equal(t, 120, mDoneOnly.Tokens())
+
+		// 120 distinct items delivering full lifecycle (delta + leaf done + part done + item done) must NOT double-count.
+		var mFull ResponsesOutputMeter
+		for i := 0; i < 120; i++ {
+			mFull.ObserveEvent("response.output_text.delta", []byte(fmt.Sprintf(`{"type":"response.output_text.delta","output_index":%d,"delta":"ab"}`, i)))
+			mFull.ObserveEvent("response.output_text.delta", []byte(fmt.Sprintf(`{"type":"response.output_text.delta","output_index":%d,"delta":"cd"}`, i)))
+			mFull.ObserveEvent("response.output_text.done", []byte(fmt.Sprintf(`{"type":"response.output_text.done","output_index":%d,"text":"abcd"}`, i)))
+			mFull.ObserveEvent("response.content_part.done", []byte(fmt.Sprintf(`{"type":"response.content_part.done","output_index":%d,"part":{"type":"output_text","text":"abcd"}}`, i)))
+			mFull.ObserveEvent("response.output_item.done", []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"message","content":[{"type":"output_text","text":"abcd"}]}}`, i)))
+		}
+		require.LessOrEqual(t, len(mFull.overflowItems), maxResponsesOverflowItems)
+		require.Equal(t, 120, mFull.Tokens())
+
+		// 120 distinct function_call items (added + args.delta + args.done + item.done) preserve exact totals without double-counting name or args.
+		var mTools ResponsesOutputMeter
+		for i := 0; i < 120; i++ {
+			mTools.ObserveEvent("response.output_item.added", []byte(fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","name":"toolcall","arguments":""}}`, i)))
+			mTools.ObserveEvent("response.function_call_arguments.delta", []byte(fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":%d,"delta":"{\"k\":12}"}`, i)))
+			mTools.ObserveEvent("response.function_call_arguments.done", []byte(fmt.Sprintf(`{"type":"response.function_call_arguments.done","output_index":%d,"name":"toolcall","arguments":"{\"k\":12}"}`, i)))
+			mTools.ObserveEvent("response.output_item.done", []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"function_call","name":"toolcall","arguments":"{\"k\":12}"}}`, i)))
+		}
+		require.LessOrEqual(t, len(mTools.overflowItems), maxResponsesOverflowItems)
+		require.Equal(t, 120*(EstimateTokensForTextFast("toolcall")+EstimateTokensForTextFast(`{"k":12}`)), mTools.Tokens())
+
+		// Mixed kinds past the exact-slot cap (reasoning encrypted + message text) must sum independently.
+		var mMixed ResponsesOutputMeter
+		enc := strings.Repeat("E", 320) // 20 tokens
+		for i := 0; i < 80; i++ {
+			mMixed.ObserveEvent("response.output_item.done", []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"message","content":[{"type":"output_text","text":"abcd"}]}}`, i)))
+		}
+		for i := 80; i < 90; i++ {
+			mMixed.ObserveEvent("response.output_item.done", []byte(fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"ok"}],"encrypted_content":"%s"}}`, i, enc)))
+		}
+		require.Equal(t, 80+10*EstimateEncryptedBlobTokens(len(enc)), mMixed.Tokens())
+
+		// Negative output_index must remain an exact slot (not misclassified as overflow).
+		var mNeg ResponsesOutputMeter
+		mNeg.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":-1,"item":{"type":"message","content":[{"type":"output_text","text":"abcd"}]}}`))
+		mNeg.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":-1,"item":{"type":"message","content":[{"type":"output_text","text":"abcd"}]}}`))
+		require.Equal(t, 1, mNeg.Tokens())
+
+		// #908 M9: "output_index" : 2 (space before colon) in head or tail must fall back to jsonCursor.
+		var mSpace ResponsesOutputMeter
+		mSpace.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","output_index" : 2,"delta":"hello world"}`))
+		mSpace.ObserveEvent("response.output_text.delta", []byte(`{"type":"response.output_text.delta","delta":"second item","output_index" : 5}`))
+		mSpace.ObserveEvent("response.output_text.done", []byte(`{"type":"response.output_text.done","output_index":2,"text":"hello world"}`))
+		require.Equal(t, EstimateTokensForTextFast("hello world")+EstimateTokensForTextFast("second item"), mSpace.Tokens())
+
+		// #908 L3: negative quotePos must not panic in AddJSONStringFrom / JSONStringDecodedLenFrom.
+		var tm TextTokenMeter
+		end, dec, ok := tm.AddJSONStringFrom([]byte(`"abc"`), -1)
+		require.False(t, ok)
+		require.Equal(t, -1, end)
+		require.Zero(t, dec)
+
+		var ttm TrimmedTextTokenMeter
+		end, dec, ok = ttm.AddJSONStringFrom([]byte(`"abc"`), -5)
+		require.False(t, ok)
+		require.Equal(t, -5, end)
+		require.Zero(t, dec)
+
+		end, dec, ok = JSONStringDecodedLenFrom([]byte(`"abc"`), -1)
+		require.False(t, ok)
+		require.Equal(t, -1, end)
+		require.Zero(t, dec)
 	})
 }

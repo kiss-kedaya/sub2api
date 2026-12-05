@@ -610,7 +610,11 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	// one settings write per period, while a burst that keeps growing still gets
 	// its peak recorded on the next period.
 	claimed, err := d.redis.SetNX(ctx, ipKeySharingThrottlePrefix+ip, "1", ipKeySharingWriteThrottle).Result()
-	if err != nil || !claimed {
+	if err != nil {
+		slog.Debug("gateway IP sharing write throttle unavailable", "ip", ip, "error", err)
+		return IPKeySharingHit{}, false
+	}
+	if !claimed {
 		d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
 		return IPKeySharingHit{}, false
 	}

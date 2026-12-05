@@ -24,6 +24,7 @@ type httpUpstreamProfileContextKey struct{}
 type httpUpstreamDisableRedirectsContextKey struct{}
 type httpUpstreamAllowRedirectsContextKey struct{}
 type httpUpstreamPublicHostsOnlyContextKey struct{}
+type httpUpstreamDisableRequestGzipContextKey struct{}
 
 // WithHTTPUpstreamProfile injects an upstream transport profile into ctx.
 func WithHTTPUpstreamProfile(ctx context.Context, profile HTTPUpstreamProfile) context.Context {
@@ -98,6 +99,20 @@ func WithHTTPUpstreamPublicHostsOnly(ctx context.Context) context.Context {
 
 func HTTPUpstreamPublicHostsOnly(ctx context.Context) bool {
 	return ctx != nil && ctx.Value(httpUpstreamPublicHostsOnlyContextKey{}) == true
+}
+
+// WithHTTPUpstreamRequestGzipDisabled disables opt-in upstream request body gzip
+// compression for this request (used by strict passthrough paths that must
+// forward client bodies and framing headers verbatim).
+func WithHTTPUpstreamRequestGzipDisabled(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, httpUpstreamDisableRequestGzipContextKey{}, true)
+}
+
+func HTTPUpstreamRequestGzipDisabled(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(httpUpstreamDisableRequestGzipContextKey{}) == true
 }
 
 // WithSelfOperatedAccountOutboundGuard enforces public-hosts-only dialing and
