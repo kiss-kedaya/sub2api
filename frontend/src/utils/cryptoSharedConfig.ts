@@ -211,18 +211,6 @@ export function enabledSharedChains(cfg?: CryptoSharedAddressConfig | null): str
   return cfg?.chains ? SHARED_SUPPORTED_CHAINS.map(c => c.id).filter(id => cfg.chains[id]?.enabled === true) : []
 }
 
-/** True when any chain's shared receiving address changed (for Bark requested-phase alert). */
-export function hasSharedReceiveAddressChange(
-  before?: Partial<CryptoSharedAddressConfig> | null,
-  after?: Partial<CryptoSharedAddressConfig> | null
-): boolean {
-  const a = normalizeSharedAddressConfig(before)
-  const b = normalizeSharedAddressConfig(after)
-  return SHARED_SUPPORTED_CHAINS.some(
-    c => (a.chains[c.id]?.receive_address ?? '') !== (b.chains[c.id]?.receive_address ?? '')
-  )
-}
-
 export interface SharedConfigValidationIssue {
   key: string
   params?: Record<string, unknown>

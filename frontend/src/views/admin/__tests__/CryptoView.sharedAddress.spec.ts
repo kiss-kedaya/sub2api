@@ -104,6 +104,51 @@ describe('CryptoView shared-address config & shared orders management', () => {
     )
   })
 
+  it('triggers shared_address_change intent notification on policy-only shared_address edits without receive_address changes', async () => {
+    state.config = makeBaseCryptoConfig({
+      shared_address: {
+        enabled: true,
+        chains: { bsc: { enabled: true, receive_address: TEST_SHARED_ADDR, tokens: ['USDT', 'USDC'] } },
+        min_amount: 10,
+        max_amount: 5000,
+        order_ttl_minutes: 15,
+        amount_step: '0.01',
+        max_active_orders_per_user: 1,
+        user_cooldown_seconds: 60,
+        slot_reuse_cooldown_minutes: 15
+      }
+    })
+    installCryptoViewApiMocks(mocks, state)
+
+    const wrapper = await mountCryptoView(CryptoView, true)
+    await openCryptoTab(wrapper, 'admin.crypto.tabConfig')
+
+    await wrapper.get('[data-testid="shared-order-ttl"]').setValue('30')
+    await flushPromises()
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/admin/crypto/security/operation-intent',
+      { action: 'shared_address_change' },
+      expect.any(Object)
+    )
+    expect(mocks.put).not.toHaveBeenCalled()
+    expect(wrapper.find('#crypto-security-code').exists()).toBe(true)
+
+    await verifyCrypto2FA(wrapper)
+    expect(mocks.put).toHaveBeenCalledWith(
+      '/admin/crypto/config',
+      expect.objectContaining({
+        shared_address: expect.objectContaining({
+          order_ttl_minutes: 30,
+          chains: { bsc: { enabled: true, receive_address: TEST_SHARED_ADDR, tokens: ['USDT', 'USDC'] } }
+        })
+      }),
+      expect.objectContaining({ headers: { 'X-Crypto-Grant': TEST_GRANT_CREDENTIAL } })
+    )
+  })
+
   it('aborts saving shared receive_address when shared_address_change intent notification fails (M4)', async () => {
     const basePost = mocks.post.getMockImplementation()!
     mocks.post.mockImplementation(async (path: string, body?: Record<string, unknown>) => {

@@ -38,38 +38,42 @@
           :aria-label="t('deposit.modeSwitcherLabel')"
           data-testid="deposit-mode-switcher"
         >
-          <button
+          <UButton
             type="button"
             role="tab"
+            color="neutral"
+            variant="ghost"
             :aria-selected="activeDepositMode === 'hd'"
             data-testid="deposit-mode-hd"
             class="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-medium transition-colors cursor-pointer sm:flex-initial"
             :class="
               activeDepositMode === 'hd'
-                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
-                : 'text-muted hover:text-highlighted'
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default active:bg-default'
+                : 'text-muted hover:text-highlighted hover:bg-transparent'
             "
             @click="switchDepositMode('hd')"
           >
             <UIcon name="i-lucide-shield-check" class="size-4 shrink-0" aria-hidden="true" />
             <span>{{ t('deposit.modeExclusive') }}</span>
-          </button>
-          <button
+          </UButton>
+          <UButton
             type="button"
             role="tab"
+            color="neutral"
+            variant="ghost"
             :aria-selected="activeDepositMode === 'shared'"
             data-testid="deposit-mode-shared"
             class="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-lg px-3.5 text-sm font-medium transition-colors cursor-pointer sm:flex-initial"
             :class="
               activeDepositMode === 'shared'
-                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
-                : 'text-muted hover:text-highlighted'
+                ? 'bg-default text-highlighted shadow-xs ring-1 ring-default hover:bg-default active:bg-default'
+                : 'text-muted hover:text-highlighted hover:bg-transparent'
             "
             @click="switchDepositMode('shared')"
           >
             <UIcon name="i-lucide-layers" class="size-4 shrink-0" aria-hidden="true" />
             <span>{{ t('deposit.modeShared') }}</span>
-          </button>
+          </UButton>
         </div>
         <!-- 首屏骨架：地址/二维码和右侧说明的版式先占位，避免白屏后整块跳变。 -->
         <div

@@ -1522,7 +1522,6 @@ import {
   CRYPTO_STAT_CARD_UI,
   CRYPTO_TABLE_UI,
   enabledSharedChains,
-  hasSharedReceiveAddressChange,
   normalizeSharedAddressConfig,
   validateSharedAddressConfig
 } from '@/utils/cryptoSharedConfig'
@@ -2948,7 +2947,7 @@ async function saveConfig() {
   try {
     if (('hot_wallet_evm' in patch || 'hot_wallet_solana' in patch) && !await notifyOperationIntent('destination_change')) return
     if (activeTab.value !== operationTab) return
-    if ('shared_address' in patch && hasSharedReceiveAddressChange(loadedSnapshot.value?.shared_address, patch.shared_address)) {
+    if ('shared_address' in patch) {
       if (!await notifyOperationIntent('shared_address_change')) return
       if (activeTab.value !== operationTab) return
     }
