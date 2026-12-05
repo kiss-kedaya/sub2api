@@ -1467,6 +1467,11 @@ type GatewayConfig struct {
 	// 超过此时间未使用的客户端会被标记为可回收
 	// 建议值：根据用户访问频率设置，一般 10-30 分钟
 	ClientIdleTTLSeconds int `mapstructure:"client_idle_ttl_seconds"`
+	// UpstreamRequestGzipHosts: 允许发送 Content-Encoding: gzip 压缩 JSON 请求体的上游主机白名单
+	// 每项支持精确 "host:port" 或裸主机名/IP；默认为空（按需显式启用）。
+	UpstreamRequestGzipHosts []string `mapstructure:"upstream_request_gzip_hosts"`
+	// UpstreamRequestGzipMinBytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096 字节）
+	UpstreamRequestGzipMinBytes int `mapstructure:"upstream_request_gzip_min_bytes"`
 	// ConcurrencySlotTTLMinutes: 并发槽位过期时间（分钟）
 	// 应大于最长 LLM 请求时间，防止请求完成前槽位过期
 	ConcurrencySlotTTLMinutes int `mapstructure:"concurrency_slot_ttl_minutes"`
@@ -2446,6 +2451,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	// viper 的 AutomaticEnv 无法把逗号分隔的字符串反序列化成 []string，列表型配置
 	// 需要像 trusted_proxies 一样显式读取环境变量。
 	imagesExtraPrefixesEnv, imagesExtraPrefixesEnvConfigured := os.LookupEnv("GATEWAY_OPENAI_IMAGES_EXTRA_MODEL_PREFIXES")
+	upstreamRequestGzipHostsEnv, upstreamRequestGzipHostsEnvConfigured := os.LookupEnv("GATEWAY_UPSTREAM_REQUEST_GZIP_HOSTS")
 	trustedProxiesConfigured := viper.InConfig("server.trusted_proxies") ||
 		viper.IsSet("server.trusted_proxies") || trustedProxiesEnvConfigured
 
@@ -2461,6 +2467,11 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	}
 	if imagesExtraPrefixesEnvConfigured {
 		cfg.Gateway.OpenAIImagesExtraModelPrefixes = normalizeStringSlice(strings.Split(imagesExtraPrefixesEnv, ","))
+	}
+	if upstreamRequestGzipHostsEnvConfigured {
+		cfg.Gateway.UpstreamRequestGzipHosts = normalizeStringSlice(strings.Split(upstreamRequestGzipHostsEnv, ","))
+	} else {
+		cfg.Gateway.UpstreamRequestGzipHosts = normalizeStringSlice(cfg.Gateway.UpstreamRequestGzipHosts)
 	}
 	if honeypotExemptEnv, ok := os.LookupEnv("SECURITY_HONEYPOT_EXEMPT_NETS"); ok {
 		cfg.Security.HoneypotExemptNets = normalizeStringSlice(strings.Split(honeypotExemptEnv, ","))
@@ -3243,6 +3254,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.idle_conn_timeout_seconds", 45) // 空闲连接超时（秒，严格小于上游常见 60–65s 空闲断连阈值）
 	viper.SetDefault("gateway.max_upstream_clients", 5000)
 	viper.SetDefault("gateway.client_idle_ttl_seconds", 900)
+	viper.SetDefault("gateway.upstream_request_gzip_hosts", []string{})
+	viper.SetDefault("gateway.upstream_request_gzip_min_bytes", 4096)
 	viper.SetDefault("gateway.concurrency_slot_ttl_minutes", 30) // 并发槽位过期时间（支持超长请求）
 	viper.SetDefault("gateway.stream_data_interval_timeout", 180)
 	viper.SetDefault("gateway.stream_keepalive_interval", 10)
@@ -4276,6 +4289,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.ClientIdleTTLSeconds <= 0 {
 		return fmt.Errorf("gateway.client_idle_ttl_seconds must be positive")
+	}
+	if c.Gateway.UpstreamRequestGzipMinBytes < 0 {
+		return fmt.Errorf("gateway.upstream_request_gzip_min_bytes must be non-negative")
 	}
 	if c.Gateway.ConcurrencySlotTTLMinutes <= 0 {
 		return fmt.Errorf("gateway.concurrency_slot_ttl_minutes must be positive")
