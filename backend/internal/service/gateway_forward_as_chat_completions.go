@@ -53,17 +53,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	clientStream := ccReq.Stream
 	includeUsage := ccReq.StreamOptions != nil && ccReq.StreamOptions.IncludeUsage
 
-	// 2. Convert CC → Responses → Anthropic (chained conversion)
-	anthropicReq, err := apicompat.ChatCompletionsToAnthropicRequest(&ccReq)
-	if err != nil {
-		return nil, fmt.Errorf("convert chat completions to anthropic: %w", err)
-	}
-
-	// 3. Force upstream streaming
-	anthropicReq.Stream = true
-	reqStream := true
-
-	// 4. Model mapping
+	// 2. Model mapping（提前解析，使 CC→Responses→Anthropic 默认 max_tokens 对映射后的 Kimi/MiniMax 模型也生效）
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
@@ -79,6 +69,18 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			mappedModel = normalized
 		}
 	}
+
+	// 3. Convert CC → Responses → Anthropic (chained conversion)
+	anthropicReq, err := apicompat.ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &apicompat.ChatCompletionsToResponsesOptions{
+		TargetModel: mappedModel,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("convert chat completions to anthropic: %w", err)
+	}
+
+	// 4. Force upstream streaming
+	anthropicReq.Stream = true
+	reqStream := true
 	anthropicReq.Model = mappedModel
 
 	logger.L().Debug("gateway forward_as_chat_completions: model mapping applied",
