@@ -64,6 +64,30 @@ func (r *routeTestSubsiteRepo) ListAuditLogs(_ context.Context, _ int64, _ servi
 	return nil, &pagination.PaginationResult{}, nil
 }
 
+func (r *routeTestSubsiteRepo) GetDomainByID(_ context.Context, _ int64) (*service.SubsiteDomain, error) {
+	return nil, service.ErrSubsiteDomainNotFound
+}
+
+func (r *routeTestSubsiteRepo) ListGroupConfigsBySubsiteID(_ context.Context, _ int64) ([]service.SubsiteGroupConfig, error) {
+	return nil, nil
+}
+
+func (r *routeTestSubsiteRepo) ListCommissionLedger(_ context.Context, _ int64, _ service.SubsiteLedgerFilter) ([]service.SubsiteCommissionLedgerEntry, *pagination.PaginationResult, error) {
+	return nil, &pagination.PaginationResult{}, nil
+}
+
+func (r *routeTestSubsiteRepo) ListSubsiteUsers(_ context.Context, _ int64, _ service.SubsiteUserFilter) ([]service.SubsiteUserSummary, *pagination.PaginationResult, error) {
+	return nil, &pagination.PaginationResult{}, nil
+}
+
+func (r *routeTestSubsiteRepo) ListDistributableGroups(_ context.Context) ([]service.SubsiteDistributableGroup, error) {
+	return nil, nil
+}
+
+func (r *routeTestSubsiteRepo) ListSubsitePaymentOrders(_ context.Context, _ int64, _ service.SubsiteOrderFilter) ([]service.SubsitePaymentOrderSummary, *pagination.PaginationResult, error) {
+	return nil, &pagination.PaginationResult{}, nil
+}
+
 type routeTestSecurityRepo struct {
 	mu  sync.Mutex
 	cfg *service.SubsiteSecurityConfig
@@ -315,5 +339,134 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 	} {
 		wRemoved := doReq(http.MethodPost, removedPath, map[string]any{"amount": 10})
 		require.Equal(t, http.StatusNotFound, wRemoved.Code, "removed route %s MUST return 404", removedPath)
+	}
+}
+
+func TestSubsiteAdminRoutes_NilStepUpFailsClosed503(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	sub := &service.Subsite{
+		ID:          77,
+		OwnerUserID: 101,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    "FailClosed Sub",
+	}
+	subRepo := &routeTestSubsiteRepo{subsite: sub}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := &handler.Handlers{SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc)}
+
+	passthroughJWT := middleware.JWTAuthMiddleware(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: sub.OwnerUserID, Concurrency: 1})
+		c.Next()
+	})
+	passthroughOwner := middleware.SubsiteOwnerAuthMiddleware(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeySubsiteOwnerSubsite), sub)
+		c.Next()
+	})
+
+	r := gin.New()
+	v1 := r.Group("/api/v1")
+	// Passing nil subsiteOwnerStepUp must fail closed (503), never silently pass through.
+	RegisterSubsiteAdminRoutes(v1, h, passthroughJWT, nil, passthroughOwner, nil, nil)
+
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/subsite-admin/users/batch"},
+		{http.MethodPut, "/api/v1/subsite-admin/security/smtp"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/export"},
+		{http.MethodPost, "/api/v1/subsite-admin/balance-transfers"},
+		{http.MethodPost, "/api/v1/subsite-admin/self-operated/groups"},
+	} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader([]byte(`{}`)))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, "%s %s must fail closed with 503 when stepUp is nil", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), "STEP_UP_UNAVAILABLE", tc.path)
+	}
+
+	// Non-step-up route remains reachable and does not return STEP_UP_UNAVAILABLE.
+	wRead := httptest.NewRecorder()
+	r.ServeHTTP(wRead, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/brand", nil))
+	require.NotContains(t, wRead.Body.String(), "STEP_UP_UNAVAILABLE")
+}
+
+func TestSubsiteAdminRoutes_HeavyRateLimiterCoversAggregationAndDomainProbes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	t.Cleanup(mr.Close)
+
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	sub := &service.Subsite{
+		ID:          77,
+		OwnerUserID: 202,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    "HeavyLimit Sub",
+	}
+	subRepo := &routeTestSubsiteRepo{subsite: sub}
+	subSvc := service.NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := &handler.Handlers{SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc)}
+
+	passthroughJWT := middleware.JWTAuthMiddleware(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: sub.OwnerUserID, Concurrency: 1})
+		c.Next()
+	})
+	passthroughOwner := middleware.SubsiteOwnerAuthMiddleware(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeySubsiteOwnerSubsite), sub)
+		c.Next()
+	})
+	allowStepUp := middleware.SubsiteOwnerStepUpMiddleware(func(c *gin.Context) { c.Next() })
+
+	rateLimitSettings := service.NewSettingService(&scopedPaymentRateSettings{}, nil)
+	panelRateLimiter := middleware.NewPanelRateLimiter(rdb, rateLimitSettings)
+
+	r := gin.New()
+	v1 := r.Group("/api/v1")
+	RegisterSubsiteAdminRoutes(v1, h, passthroughJWT, nil, passthroughOwner, allowStepUp, panelRateLimiter)
+
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/subsite-admin/usage"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/stats"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/trend"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/dashboard/models"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/export"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/users"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/api-keys"},
+		{http.MethodGet, "/api/v1/subsite-admin/usage/groups"},
+		{http.MethodGet, "/api/v1/subsite-admin/orders"},
+		{http.MethodGet, "/api/v1/subsite-admin/commission-ledger"},
+		{http.MethodGet, "/api/v1/subsite-admin/audit-logs"},
+		{http.MethodPost, "/api/v1/subsite-admin/domains/1/verify-dns"},
+		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-cname"},
+		{http.MethodPost, "/api/v1/subsite-admin/domains/1/check-https"},
+	}
+
+	for _, tc := range cases {
+		mr.FlushAll()
+
+		// First call consumes heavy_rpm=1 bucket (not rate-limited).
+		w1 := httptest.NewRecorder()
+		r.ServeHTTP(w1, httptest.NewRequest(tc.method, tc.path, nil))
+		require.NotEqual(t, http.StatusTooManyRequests, w1.Code, "first call to %s %s should pass heavy limiter", tc.method, tc.path)
+
+		// Second call in the same window must hit panelRateLimiter.Heavy() -> 429.
+		w2 := httptest.NewRecorder()
+		r.ServeHTTP(w2, httptest.NewRequest(tc.method, tc.path, nil))
+		require.Equal(t, http.StatusTooManyRequests, w2.Code, "second call to %s %s must be rate-limited by Heavy()", tc.method, tc.path)
+
+		heavyKeys, keyErr := rdb.Keys(context.Background(), "*heavy*").Result()
+		require.NoError(t, keyErr)
+		require.NotEmpty(t, heavyKeys, "%s %s must record a heavy rate-limit bucket", tc.method, tc.path)
 	}
 }

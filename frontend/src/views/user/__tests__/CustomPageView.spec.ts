@@ -170,13 +170,52 @@ describe('custom page open button', () => {
     expect(button.style.left).toBe('')
   })
 
-  it('keeps Markdown pages separate from the embedded-page controls', async () => {
+  it('sandboxes embedded iframes and suppresses referrer leakage', () => {
+    const wrapper = mountPage()
+    const iframe = wrapper.get('iframe')
+    expect(iframe.attributes('referrerpolicy')).toBe('no-referrer')
+    const sandbox = iframe.attributes('sandbox') ?? ''
+    expect(sandbox).toBe(
+      'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals',
+    )
+    expect(sandbox).not.toContain('allow-top-navigation')
+  })
+
+  it('keeps Markdown pages separate from the embedded-page controls and sanitizes unsafe HTML', async () => {
     appStore.cachedPublicSettings.custom_menu_items = [{ id: 'docs', url: 'md:guide' }]
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: async () => '# Guide' }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => [
+        '# Guide',
+        '',
+        '![Diagram](diagram.png)',
+        '',
+        '[Docs](https://docs.example.test)',
+        '',
+        '[Bad](javascript:alert(1))',
+        '',
+        '<iframe src="https://evil.example/embed"></iframe>',
+        '<script>window.__xss = 1</script>',
+        '<form action="https://evil.example"><input name="pw" /></form>',
+      ].join('\n'),
+    }))
     const wrapper = mountPage()
     await flushPromises()
     expect(wrapper.find('.custom-open-fab').exists()).toBe(false)
     expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('script').exists()).toBe(false)
+    expect(wrapper.find('form').exists()).toBe(false)
     expect(wrapper.get('.markdown-page-content h1').text()).toBe('Guide')
+
+    const img = wrapper.get('.markdown-page-content img')
+    expect(img.attributes('src')).toBe('/api/v1/pages/guide/images/diagram.png')
+    expect(img.attributes('referrerpolicy')).toBe('no-referrer')
+
+    const links = wrapper.findAll('.markdown-page-content a')
+    expect(links).toHaveLength(2)
+    expect(links[0].attributes('href')).toBe('https://docs.example.test/')
+    expect(links[0].attributes('target')).toBe('_blank')
+    expect(links[0].attributes('rel')).toBe('noopener noreferrer')
+    expect(links[1].attributes('href')).toBeUndefined()
   })
 })

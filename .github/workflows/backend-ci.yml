@@ -16,13 +16,15 @@ permissions:
 
 jobs:
 
-  # Decides whether the Go test jobs are needed. Only pull requests are
-  # filtered: pushes to main and manual runs always run everything.
+  # Decides which CI suites are needed. Only pull requests are filtered:
+  # pushes to main and manual runs always run everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       backend: ${{ steps.classify.outputs.backend }}
+      frontend: ${{ steps.classify.outputs.frontend }}
+      deploy: ${{ steps.classify.outputs.deploy }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -33,12 +35,16 @@ jobs:
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # actions/checkout checks out the PR merge commit; its first parent is the base tip.
           if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
             echo "HEAD is not a merge commit, running everything"
             echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git diff --name-only --no-renames HEAD^1 HEAD | bash .github/ci/changed-paths.sh | tee -a "$GITHUB_OUTPUT"
@@ -159,15 +165,21 @@ jobs:
           go test -race ./internal/util/clientprivacy ./internal/util/responseheaders -count=1
           go test -race -p 1 -tags=unit ./internal/service -run '^Test(ClientErrorPrivacy|DeepSeekDirectTransportCooldown|WSHTTPBridgeClientErrorPrivacy|ForwardWSV2ClientErrorPrivacy|ToUserErrorRequest|AnthropicPassthroughForwardStreamErrors|ForwardDeepSeekTools|ForwardAlphaSearch)' -count=1
 
+  # Runs macOS-specific apple-container.sh checks (plutil, BSD stat -f, macOS
+  # /bin/bash) alongside deploy compose/Caddy checks. Gated by deploy=true on
+  # PRs so normal backend/frontend PRs do not pay macOS runner cost.
   shell:
     runs-on: macos-15-intel
     timeout-minutes: 15
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true'
     steps:
       - uses: actions/checkout@v6
-      - name: Check deployment scripts
+      - name: Check deployment and CI scripts
         run: |
           /bin/bash -n deploy/apple-container.sh
           /bin/bash deploy/tests/apple-container-test.sh
+          /bin/bash .github/ci/changed-paths_test.sh
           /bin/sh deploy/tests/docker-compose-security-test.sh
           /bin/sh deploy/tests/docker-compose-gateway-env-test.sh
           /bin/sh deploy/tests/docker-runtime-resources-test.sh
@@ -375,6 +387,8 @@ jobs:
   frontend-build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.backend == 'true'
     env:
       NODE_OPTIONS: --max-old-space-size=4096
     steps:
@@ -393,6 +407,7 @@ jobs:
         working-directory: frontend
         run: pnpm install --frozen-lockfile
       - name: Frontend lint, typecheck and preview contract tests
+        if: needs.changes.outputs.frontend == 'true'
         run: make test-frontend-checks
       - name: Verify production frontend build
         working-directory: frontend
@@ -415,6 +430,8 @@ jobs:
   frontend-test:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -443,24 +460,40 @@ jobs:
   # One stable check for the whole frontend pipeline (build + all sharded Vitest
   # specs). Keeps the `frontend` check name and `build` job dependency unchanged.
   frontend:
-    needs: [frontend-build, frontend-test]
+    needs: [changes, frontend-build, frontend-test]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require frontend build and all vitest shards
         env:
+          CHANGES: ${{ needs.changes.result }}
+          BACKEND: ${{ needs.changes.outputs.backend }}
+          FRONTEND: ${{ needs.changes.outputs.frontend }}
           R_BUILD: ${{ needs.frontend-build.result }}
           R_TEST: ${{ needs.frontend-test.result }}
         run: |
           set -euo pipefail
-          if [ "$R_BUILD" != success ] || [ "$R_TEST" != success ]; then
-            echo "frontend-build=$R_BUILD frontend-test=$R_TEST"
+          if [ "$CHANGES" != success ]; then
+            echo "change detection: $CHANGES"
+            exit 1
+          fi
+          want_build=skipped
+          if [ "$FRONTEND" = true ] || [ "$BACKEND" = true ]; then
+            want_build=success
+          fi
+          want_test=skipped
+          if [ "$FRONTEND" = true ]; then
+            want_test=success
+          fi
+          if [ "$R_BUILD" != "$want_build" ] || [ "$R_TEST" != "$want_test" ]; then
+            echo "frontend-build=$R_BUILD (expected $want_build) frontend-test=$R_TEST (expected $want_test)"
             exit 1
           fi
 
   build:
-    needs: frontend
+    needs: [changes, frontend]
+    if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

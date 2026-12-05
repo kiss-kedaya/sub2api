@@ -177,15 +177,25 @@ func TestSecurityHeadersAPIRouteSkipsFrameOriginsCallbackAndCachesMainSite(t *te
 		return origins
 	})
 
-	// API route must short-circuit before calling getFrameSrcOrigins.
-	wAPI := httptest.NewRecorder()
-	cAPI, _ := gin.CreateTestContext(wAPI)
-	cAPI.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	mw(cAPI)
-	assert.Equal(t, int64(0), calls.Load())
-	assert.Equal(t, "nosniff", wAPI.Header().Get("X-Content-Type-Options"))
-	assert.Equal(t, "DENY", wAPI.Header().Get("X-Frame-Options"))
-	assert.Empty(t, wAPI.Header().Get("Content-Security-Policy"))
+	// API routes (/v1/* and /api/*) must short-circuit before calling getFrameSrcOrigins
+	// and emit the compact API CSP header without nonce generation.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/v1/messages"},
+		{http.MethodGet, "/api/v1/users"},
+	} {
+		wAPI := httptest.NewRecorder()
+		cAPI, _ := gin.CreateTestContext(wAPI)
+		cAPI.Request = httptest.NewRequest(tc.method, tc.path, nil)
+		mw(cAPI)
+		assert.Equal(t, int64(0), calls.Load(), tc.path)
+		assert.Equal(t, "nosniff", wAPI.Header().Get("X-Content-Type-Options"), tc.path)
+		assert.Equal(t, "DENY", wAPI.Header().Get("X-Frame-Options"), tc.path)
+		assert.Equal(t, "geolocation=(), camera=(), usb=()", wAPI.Header().Get("Permissions-Policy"), tc.path)
+		assert.Equal(t, "default-src 'none'; frame-ancestors 'none'", wAPI.Header().Get("Content-Security-Policy"), tc.path)
+	}
 
 	// Page route calls getFrameSrcOrigins and injects dynamic frame-src; updates take effect on change.
 	w1 := httptest.NewRecorder()
@@ -325,7 +335,7 @@ func BenchmarkSecurityHeadersAPIV1(b *testing.B) {
 	}))
 	r.POST("/v1/messages", func(c *gin.Context) {})
 	req := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
-	w := &noopHTTPResponseWriter{header: make(http.Header, 4)}
+	w := &noopHTTPResponseWriter{header: make(http.Header, 6)}
 
 	b.ReportAllocs()
 	b.ResetTimer()

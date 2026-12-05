@@ -117,6 +117,8 @@
           </a>
           <iframe
             :src="embeddedUrl"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
+            referrerpolicy="no-referrer"
             class="custom-embed-frame"
             allowfullscreen
           ></iframe>
@@ -137,8 +139,8 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { buildApiUrl } from '@/api/client'
 import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
+import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { marked } from 'marked'
-import DOMPurify from 'dompurify'
 
 interface TocItem {
   id: string
@@ -309,10 +311,7 @@ async function fetchAndRenderMarkdown(slug: string) {
     )
 
     const html = marked.parse(raw) as string
-    const sanitized = DOMPurify.sanitize(html, {
-      ADD_TAGS: ['iframe'],
-      ADD_ATTR: ['allowfullscreen', 'frameborder', 'src'],
-    })
+    const sanitized = sanitizeMarkdownHtml(html)
 
     // Inject IDs into headings and build TOC
     const toc: TocItem[] = []
