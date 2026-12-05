@@ -946,7 +946,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		mock1.ExpectBegin()
 		mock1.ExpectQuery(`SELECT pg_advisory_xact_lock\(\$1\)::text`).WithArgs(sharedConfigAdmissionLockKey).
 			WillReturnRows(sqlmock.NewRows([]string{"lock"}).AddRow(""))
-		mock1.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE[\s\S]+status = 'expired'`).
+		mock1.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders WHERE[\s\S]+status = 'expired'[\s\S]+OR \(status <> 'paid' AND tx_hash <> '' AND log_index >= 0\)`).
 			WillReturnRows(sqlmock.NewRows([]string{"chain"}).AddRow(ChainBSC))
 		mock1.ExpectRollback()
 		err = (&Service{db: db1}).SaveConfigAtomicSharedAdmission(context.Background(), nil, cfgDrop, &expected)

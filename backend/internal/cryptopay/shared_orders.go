@@ -49,8 +49,10 @@ const (
 
 	// sharedOrderDrainableWhere matches every shared order that can still be
 	// automatically settled or needs chain RPC to finish draining: pending/confirming
-	// orders plus expired orders still inside their finality/cooldown window.
-	sharedOrderDrainableWhere = `(status IN ('pending', 'confirming') OR (status = 'expired' AND GREATEST(COALESCE(cooldown_until, expires_at + INTERVAL '15 minutes'), expires_at + INTERVAL '15 minutes') > NOW()))`
+	// orders, expired orders still inside their finality/cooldown window, and any
+	// unpaid order already bound to an on-chain transfer (e.g. an unfinished manual
+	// confirm claim on a cancelled/expired order).
+	sharedOrderDrainableWhere = `(status IN ('pending', 'confirming') OR (status = 'expired' AND GREATEST(COALESCE(cooldown_until, expires_at + INTERVAL '15 minutes'), expires_at + INTERVAL '15 minutes') > NOW()) OR (status <> 'paid' AND tx_hash <> '' AND log_index >= 0))`
 
 	sharedReopenableRevertReasonsSQL = `('reorg_receipt_missing', 'reorg_noncanonical_block', 'reorg_noncanonical')`
 
@@ -240,7 +242,13 @@ func (s *Service) sharedChainState(ctx context.Context, cfg CryptoConfig, chain 
 			 WHERE chain = $1
 			   AND status NOT IN ('pending', 'confirming')
 			   AND expires_at >= NOW() - INTERVAL '125 minutes'
-			   AND GREATEST(cooldown_until, expires_at + INTERVAL '15 minutes') >= NOW()`, chain)
+			   AND GREATEST(cooldown_until, expires_at + INTERVAL '15 minutes') >= NOW()
+			UNION ALL
+			SELECT lower(receive_address), lower(token_contract), 0
+			  FROM crypto_shared_orders
+			 WHERE chain = $1
+			   AND status NOT IN ('pending', 'confirming', 'paid')
+			   AND tx_hash <> '' AND log_index >= 0`, chain)
 		if err != nil {
 			return state, err
 		}
@@ -691,7 +699,6 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 	if err != nil {
 		return nil, err
 	}
-	requiredConf := requiredSharedConfirmations(chain, cfg)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -793,7 +800,7 @@ func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req Creat
 		return nil, fmt.Errorf("%w: amount must be between %g and %g", ErrSharedOrderInvalid, latestSA.MinAmount, latestSA.MaxAmount)
 	}
 	sa = latestSA
-	requiredConf = requiredSharedConfirmations(chain, latestCfg)
+	requiredConf := requiredSharedConfirmations(chain, latestCfg)
 
 	if !userNotDeleted || !strings.EqualFold(strings.TrimSpace(userStatus), "active") {
 		return nil, ErrSharedOrderUserInactive

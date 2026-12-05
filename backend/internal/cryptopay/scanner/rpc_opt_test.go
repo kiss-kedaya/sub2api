@@ -1971,7 +1971,7 @@ func TestVerifyCanonicalBlockCachedRefreshesHeaderOnMidBatchReorgConflict(t *tes
 	mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = \$1, reason = \$2, last_attempt_at = NOW\(\)`).
 		WithArgs("pending", "", "ethereum", tx1, 0, "pending", "").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\)`).
-		WithArgs(uint64(101), hashB, "ethereum", tx2, 0, "").WillReturnResult(sqlmock.NewResult(0, 1))
+		WithArgs(uint64(101), hashB, "ethereum", tx2, 0, "", tr2Old.BlockNumber, tr2Old.BlockHash).WillReturnResult(sqlmock.NewResult(0, 1))
 
 	observations := []depositObservation{
 		{chain: "ethereum", txHash: tx1, logIndex: 0, from: fromAddr, to: toAddr, token: token, amount: "1", blockNumber: 101, blockHash: hashA, status: "pending"},

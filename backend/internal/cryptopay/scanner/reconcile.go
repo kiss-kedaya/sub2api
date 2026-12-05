@@ -241,21 +241,26 @@ func findReincludedTransfer(receipt *ReceiptCheck, observation depositObservatio
 
 func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObservation, transfer Transfer, beforeMove func() error) (bool, error) {
 	if old.logIndex == transfer.LogIndex {
+		// Same (chain, tx_hash, log_index) preserves the deterministic payment_order
+		// identity (out_trade_no), so a still-pending row may safely refresh its
+		// canonical block metadata even when order_id is already linked. CAS on
+		// (block_number, block_hash) prevents a stale scan from overwriting a newer
+		// concurrent manual-confirm update.
+		result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET block_number = $1, block_hash = $2, last_attempt_at = NOW() WHERE chain = $3 AND tx_hash = $4 AND log_index = $5 AND status = 'pending' AND reason = $6 AND block_number = $7 AND block_hash = $8`,
+			transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason, old.blockNumber, old.blockHash)
+		if err != nil {
+			return false, fmt.Errorf("refresh pending observation at reincluded log: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil || affected <= 0 {
+			return false, err
+		}
 		if beforeMove != nil {
 			if err := beforeMove(); err != nil {
 				return false, err
 			}
 		}
-		// Same (chain, tx_hash, log_index) preserves the deterministic payment_order
-		// identity (out_trade_no), so a still-pending row may safely refresh its
-		// canonical block metadata even when order_id is already linked.
-		result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET block_number = $1, block_hash = $2, last_attempt_at = NOW() WHERE chain = $3 AND tx_hash = $4 AND log_index = $5 AND status = 'pending' AND reason = $6`,
-			transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason)
-		if err != nil {
-			return false, fmt.Errorf("refresh pending observation at reincluded log: %w", err)
-		}
-		affected, err := result.RowsAffected()
-		return affected == 1, err
+		return true, nil
 	}
 	// Refuse to relocate an unlinked pending deposit when a PAID order for
 	// its old deterministic identity already exists. Retrying that order via
@@ -273,7 +278,8 @@ func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObs
 			return false, err
 		}
 	}
-	result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET log_index = $1, block_number = $2, block_hash = $3, last_attempt_at = NOW() WHERE chain = $4 AND tx_hash = $5 AND log_index = $6 AND status = 'pending' AND reason = $7 AND order_id IS NULL`, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason)
+	result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET log_index = $1, block_number = $2, block_hash = $3, last_attempt_at = NOW() WHERE chain = $4 AND tx_hash = $5 AND log_index = $6 AND status = 'pending' AND reason = $7 AND order_id IS NULL AND block_number = $8 AND block_hash = $9`,
+		transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason, old.blockNumber, old.blockHash)
 	if err != nil {
 		return false, fmt.Errorf("move pending observation to reincluded log: %w", err)
 	}
@@ -281,7 +287,7 @@ func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObs
 	if err != nil {
 		return false, err
 	}
-	return affected == 1, nil
+	return affected > 0, nil
 }
 
 func depositOrderNo(chain, txHash string, logIndex int) string {
@@ -395,6 +401,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 			return errors.Join(append(errs, context.DeadlineExceeded)...)
 		}
 		reason, status := p.reason, p.status
+		progressBlock := p.blockNumber
 		reincluded := false
 		observedThisTick := false
 		obs, hasObs := w.handler.(headConfirmingObserver)
@@ -476,6 +483,7 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 								status, reason, verifyErr = "reverted", "reorg_transfer_changed", nil
 							} else if verifyErr == nil {
 								transfer.BlockTimestamp = blockTime
+								progressBlock = transfer.BlockNumber
 								reincluded = true
 							}
 						} else {
@@ -634,13 +642,13 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 		}
 		if changed && status == "pending" && w.liveProgress {
 			if head, ok := w.passHead(p.chain); ok {
-				conf := confirmationsAt(head, p.blockNumber, chain.Confirmations)
+				conf := confirmationsAt(head, progressBlock, chain.Confirmations)
 				if err := w.updatePendingConfirmations(ctx, p.chain, p.txHash, p.logIndex, conf); err != nil {
 					errs = append(errs, err)
 				}
 				if hasObs && !observedThisTick {
 					effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
-					sharedConf := confirmationsAt(head, p.blockNumber, effectiveConf)
+					sharedConf := confirmationsAt(head, progressBlock, effectiveConf)
 					if err := obs.UpdateConfirmingProgress(ctx, p.chain, p.txHash, p.logIndex, sharedConf, effectiveConf); err != nil {
 						errs = append(errs, err)
 					}

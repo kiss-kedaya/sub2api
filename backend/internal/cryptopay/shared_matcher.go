@@ -100,10 +100,10 @@ func (m *SharedOrderMatcher) updateConfirmingCount(ctx context.Context, chain, t
 	res, err := m.db.ExecContext(ctx, `
 		UPDATE crypto_shared_orders
 		   SET confirmations = $4,
-		       required_confirmations = CASE WHEN $5 > 0 THEN $5 ELSE required_confirmations END,
+		       required_confirmations = CASE WHEN $5 > required_confirmations THEN $5 ELSE required_confirmations END,
 		       updated_at = NOW()
 		 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
-		   AND status = 'confirming' AND confirmations <> $4`,
+		   AND status = 'confirming' AND (confirmations <> $4 OR $5 > required_confirmations)`,
 		chain, strings.ToLower(txHash), logIndex, int(confirmations), int(required))
 	if err != nil {
 		return 0, err
@@ -149,7 +149,7 @@ func (m *SharedOrderMatcher) ObserveVerifiedUnconfirmed(ctx context.Context, t s
 		   SET status = 'confirming', tx_hash = $5, log_index = $6, from_address = $7,
 		       block_number = $8, block_hash = $9, block_timestamp = $10,
 		       confirmations = $11,
-		       required_confirmations = CASE WHEN $12 > 0 THEN $12 ELSE required_confirmations END,
+		       required_confirmations = CASE WHEN $12 > required_confirmations THEN $12 ELSE required_confirmations END,
 		       updated_at = NOW()
 		 WHERE id = (
 		       SELECT id FROM crypto_shared_orders
@@ -316,6 +316,7 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 	}
 	amountStr := amountDec.String()
 	requiredConf := requiredSharedConfirmations(t.Chain, m.cfg)
+	verifiedConf := 0
 
 	// Enforce mandatory shared-order finality before auto-crediting, including draining
 	// orders when shared_address.enabled=false and HD mode uses confirmations=0 (e.g. ETH).
@@ -333,214 +334,49 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 			}
 			return false, nil
 		}
+		verifiedConf = requiredConf
 	}
 
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, fmt.Errorf("begin shared match tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO deposit_transactions
-		    (chain, tx_hash, log_index, from_address, to_address, token, amount, block_number, block_hash, status)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending')
-		ON CONFLICT (chain, tx_hash, log_index) DO NOTHING`,
-		t.Chain, txHash, t.LogIndex, from, to, token, amountStr, t.BlockNumber, t.BlockHash); err != nil {
-		return false, fmt.Errorf("insert shared deposit_transactions: %w", err)
-	}
-
-	var depositTxID int64
-	var depStatus, depReason, depTo, depToken, depAmount, depBlockHash, paymentOrderStatus string
-	var depBlockNum uint64
-	var depOrderID sql.NullInt64
-	var depCreditedAt sql.NullTime
-	if err := tx.QueryRowContext(ctx, `
-		SELECT id, status, COALESCE(reason, ''), to_address, token, amount::text,
-		       block_number, block_hash, order_id, credited_at,
-		       COALESCE((SELECT po.status FROM payment_orders po WHERE po.id = deposit_transactions.order_id), '')
-		  FROM deposit_transactions
-		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3 FOR UPDATE`, t.Chain, txHash, t.LogIndex).
-		Scan(&depositTxID, &depStatus, &depReason, &depTo, &depToken, &depAmount,
-			&depBlockNum, &depBlockHash, &depOrderID, &depCreditedAt, &paymentOrderStatus); err != nil {
-		return false, fmt.Errorf("lock shared deposit_transactions: %w", err)
-	}
-	// Reopen an uncredited, unlinked shared deposit that only reverted due to
-	// transient missing receipts or non-canonical block reorg, refreshing it with
-	// freshly verified canonical metadata.
-	if depStatus == "reverted" && isReopenableSharedRevertReason(depReason) && !depOrderID.Valid && !depCreditedAt.Valid {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE deposit_transactions
-			   SET status = 'pending', reason = '', from_address = $2, to_address = $3,
-			       token = $4, amount = $5, block_number = $6, block_hash = $7,
-			       last_attempt_at = NOW()
-			 WHERE id = $1 AND status = 'reverted' AND reason IN `+sharedReopenableRevertReasonsSQL+`
-			   AND order_id IS NULL AND credited_at IS NULL`,
-			depositTxID, from, to, token, amountStr, t.BlockNumber, t.BlockHash); err != nil {
-			return false, fmt.Errorf("reopen reverted shared deposit: %w", err)
+	var (
+		order             sharedOrderSettlementRow
+		depositTxID       int64
+		effectiveRequired int
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		var (
+			done            bool
+			recheckRequired int
+			stepErr         error
+		)
+		order, depositTxID, effectiveRequired, recheckRequired, done, stepErr = m.claimOrderForSettlementTx(
+			ctx, t, decimals, txHash, from, to, token, amountStr, blockTS, requiredConf, verifiedConf,
+		)
+		if stepErr != nil {
+			return false, stepErr
 		}
-		depStatus = "pending"
-	}
-	// Replay recovery: if a prior settlement already linked/fulfilled a payment_order:
-	//   - 'credited' rows enforce strict block consistency (block_number + block_hash);
-	//   - 'pending' linked rows whose transfer identity stayed intact may refresh their
-	//     canonical block_number/block_hash under the row lock and either finalize
-	//     without re-crediting (if payment_order is COMPLETED) or resume fulfillment.
-	if (depStatus == "credited" || depStatus == "pending") && depOrderID.Valid {
-		if depStatus == "credited" {
-			if !sharedDepositMatchesTransfer(depTo, depToken, depAmount, depBlockNum, depBlockHash, t, decimals) {
-				slog.Warn("[cryptopay] skipping shared order finalization for mismatched credited deposit",
-					"chain", t.Chain, "tx", txHash, "log_index", t.LogIndex, "status", depStatus)
-				return false, tx.Commit()
-			}
-		} else {
-			if !sharedDepositMatchesTransferIdentity(depTo, depToken, depAmount, t, decimals) {
-				slog.Warn("[cryptopay] skipping shared order recovery for mismatched pending linked deposit",
-					"chain", t.Chain, "tx", txHash, "log_index", t.LogIndex, "status", depStatus)
-				return false, tx.Commit()
-			}
+		if done {
+			return false, nil
 		}
-		if depStatus == "credited" || paymentOrderStatus == payment.OrderStatusCompleted {
-			if depStatus == "pending" {
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE deposit_transactions
-					   SET status = 'credited', provisional = FALSE, confirmations = $2,
-					       block_number = $3, block_hash = $4,
-					       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP),
-					       last_attempt_at = NOW()
-					 WHERE id = $1 AND status = 'pending' AND order_id IS NOT NULL`,
-					depositTxID, requiredConf, t.BlockNumber, t.BlockHash); err != nil {
-					return false, fmt.Errorf("finalize already-fulfilled shared deposit: %w", err)
-				}
-			}
-			res, err := tx.ExecContext(ctx, `
-				UPDATE crypto_shared_orders
-				   SET status = 'paid',
-				       payment_order_id = COALESCE($4, payment_order_id),
-				       deposit_tx_id = CASE WHEN $5 > 0 THEN $5 ELSE deposit_tx_id END,
-				       confirmations = CASE WHEN $6 > confirmations THEN $6 ELSE confirmations END,
-				       block_number = CASE WHEN $10 > 0 THEN $10 ELSE block_number END,
-				       block_hash = CASE WHEN $11 <> '' THEN $11 ELSE block_hash END,
-				       block_timestamp = COALESCE($12, block_timestamp),
-				       paid_at = COALESCE(paid_at, NOW()),
-				       updated_at = NOW()
-				 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
-				   AND tx_hash <> '' AND log_index >= 0
-				   AND lower(receive_address) = lower($7) AND lower(token_contract) = lower($8)
-				   AND payable_raw_units = $9::numeric
-				   AND status <> 'paid'`,
-				t.Chain, txHash, t.LogIndex, depOrderID, depositTxID, requiredConf,
-				to, token, t.Amount.String(), t.BlockNumber, t.BlockHash, blockTS)
-			if err != nil {
-				return false, fmt.Errorf("finalize already-credited shared order: %w", err)
-			}
-			affected, err := res.RowsAffected()
-			if err != nil {
-				return false, fmt.Errorf("check finalized shared order rows affected: %w", err)
-			}
-			if affected == 0 {
-				var alreadyPaid bool
-				if err := tx.QueryRowContext(ctx, `
-					SELECT EXISTS (
-						SELECT 1 FROM crypto_shared_orders
-						 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
-						   AND tx_hash <> '' AND log_index >= 0
-						   AND lower(receive_address) = lower($4) AND lower(token_contract) = lower($5)
-						   AND payable_raw_units = $6::numeric
-						   AND status = 'paid'
-					)`, t.Chain, txHash, t.LogIndex, to, token, t.Amount.String()).Scan(&alreadyPaid); err != nil {
-					return false, fmt.Errorf("verify already-paid shared order %s/%s/%d: %w", t.Chain, txHash, t.LogIndex, err)
-				}
-				if !alreadyPaid {
-					return false, fmt.Errorf("shared order replay finalization missing or mismatched binding for %s/%s/%d", t.Chain, txHash, t.LogIndex)
-				}
-			}
-			if err := tx.Commit(); err != nil {
+		if recheckRequired == 0 {
+			break
+		}
+		if attempt == 1 {
+			return false, fmt.Errorf("shared order finality requirement increased concurrently for %s/%s/%d", t.Chain, txHash, t.LogIndex)
+		}
+		final, conf, finErr := m.verifySharedFinality(ctx, t.Chain, t.BlockNumber, uint64(recheckRequired))
+		if finErr != nil {
+			return false, fmt.Errorf("verify shared order finality for %s/%s/%d: %w", t.Chain, txHash, t.LogIndex, finErr)
+		}
+		if !final {
+			if err := m.ProcessPending(ctx, t, decimals); err != nil {
 				return false, err
 			}
-			if affected > 0 {
-				m.svc.invalidateSharedAddrCache(t.Chain)
+			if err := m.ObserveVerifiedUnconfirmed(ctx, t, decimals, conf, uint64(recheckRequired)); err != nil {
+				return false, err
 			}
 			return false, nil
 		}
-		if depBlockNum != t.BlockNumber || !strings.EqualFold(strings.TrimSpace(depBlockHash), strings.TrimSpace(t.BlockHash)) {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE deposit_transactions
-				   SET block_number = $2, block_hash = $3, last_attempt_at = NOW()
-				 WHERE id = $1 AND status = 'pending' AND order_id IS NOT NULL`,
-				depositTxID, t.BlockNumber, t.BlockHash); err != nil {
-				return false, fmt.Errorf("refresh reorged linked shared deposit block metadata: %w", err)
-			}
-		}
-	}
-	if depStatus != "pending" {
-		return false, tx.Commit()
-	}
-
-	order, found, err := findOrderForFinalizedTransferTx(ctx, tx, t.Chain, to, token, t.Amount, txHash, t.LogIndex, blockTS)
-	if err != nil {
-		if errors.Is(err, errSharedBoundTxMismatch) {
-			slog.Warn("[cryptopay] shared transfer conflicts with existing bound order; routing to manual review",
-				"chain", t.Chain, "tx", txHash, "log_index", t.LogIndex, "error", err)
-			if !depOrderID.Valid {
-				if _, upErr := tx.ExecContext(ctx, `
-					UPDATE deposit_transactions SET status = 'ignored', reason = $2, last_attempt_at = NOW()
-					 WHERE id = $1 AND status = 'pending' AND order_id IS NULL`,
-					depositTxID, SharedDepositReasonBoundTxMismatch); upErr != nil {
-					return false, fmt.Errorf("mark conflicting shared deposit ignored: %w", upErr)
-				}
-			}
-			if commitErr := tx.Commit(); commitErr != nil {
-				return false, commitErr
-			}
-			if m.onUnmatched != nil {
-				m.onUnmatched(ctx, t, SharedDepositReasonBoundTxMismatch)
-			}
-			return false, nil
-		}
-		return false, err
-	}
-	if !found {
-		ignoreReason := classifyUnmatchedSharedTransferTx(ctx, tx, t.Chain, to, token, t.Amount, blockTS)
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE deposit_transactions SET status = 'ignored', reason = $2, last_attempt_at = NOW()
-			 WHERE id = $1 AND status = 'pending'`, depositTxID, ignoreReason); err != nil {
-			return false, fmt.Errorf("mark unmatched shared deposit ignored: %w", err)
-		}
-		if err := tx.Commit(); err != nil {
-			return false, err
-		}
-		if m.onUnmatched != nil {
-			m.onUnmatched(ctx, t, ignoreReason)
-		}
-		return false, nil
-	}
-	if order.status == SharedOrderStatusPaid {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE deposit_transactions
-			   SET status = 'credited', provisional = FALSE, confirmations = $2,
-			       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP)
-			 WHERE id = $1 AND status = 'pending'`, depositTxID, requiredConf); err != nil {
-			return false, err
-		}
-		return false, tx.Commit()
-	}
-
-	// Keep 'expired' status intact during bind to avoid colliding with uq_crypto_shared_orders_active_slot.
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE crypto_shared_orders
-		   SET status = CASE WHEN status = 'pending' THEN 'confirming' ELSE status END,
-		       tx_hash = $2, log_index = $3, from_address = $4,
-		       block_number = $5, block_hash = $6, block_timestamp = $7,
-		       confirmations = $8,
-		       required_confirmations = CASE WHEN $8 > required_confirmations THEN $8 ELSE required_confirmations END,
-		       deposit_tx_id = $9, updated_at = NOW()
-		 WHERE id = $1 AND status <> 'paid'`,
-		order.id, txHash, t.LogIndex, from, t.BlockNumber, t.BlockHash, blockTS, requiredConf, depositTxID); err != nil {
-		return false, fmt.Errorf("bind matched shared order %d: %w", order.id, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit shared order match claim: %w", err)
+		verifiedConf = recheckRequired
 	}
 
 	// Serialize settlement against concurrent AdminConfirmSharedOrder on the same order_id (R2-H1).
@@ -568,7 +404,7 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 		return false, nil
 	}
 
-	if err := m.svc.creditBoundSharedOrder(ctx, order, t, depositTxID, requiredConf); err != nil {
+	if err := m.svc.creditBoundSharedOrder(ctx, order, t, depositTxID, effectiveRequired); err != nil {
 		if errors.Is(err, ledger.ErrReorgedDuplicateTransfer) {
 			const reason = "reorg_duplicate_credit_manual_review"
 			_, _ = m.db.ExecContext(ctx, `
@@ -586,6 +422,229 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 		"chain", t.Chain, "token", order.tokenSymbol, "payable_amount", order.payableAmount,
 		"expected_credit", order.expectedCredit, "tx", txHash, "log_index", t.LogIndex)
 	return true, nil
+}
+
+func (m *SharedOrderMatcher) claimOrderForSettlementTx(
+	ctx context.Context, t scanner.Transfer, decimals int,
+	txHash, from, to, token, amountStr string, blockTS time.Time,
+	requiredConf, verifiedConf int,
+) (order sharedOrderSettlementRow, depositTxID int64, effectiveRequired int, recheckRequired int, done bool, err error) {
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return order, 0, 0, 0, false, fmt.Errorf("begin shared match tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO deposit_transactions
+		    (chain, tx_hash, log_index, from_address, to_address, token, amount, block_number, block_hash, status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending')
+		ON CONFLICT (chain, tx_hash, log_index) DO NOTHING`,
+		t.Chain, txHash, t.LogIndex, from, to, token, amountStr, t.BlockNumber, t.BlockHash); err != nil {
+		return order, 0, 0, 0, false, fmt.Errorf("insert shared deposit_transactions: %w", err)
+	}
+
+	var depStatus, depReason, depTo, depToken, depAmount, depBlockHash, paymentOrderStatus string
+	var depBlockNum uint64
+	var depOrderID sql.NullInt64
+	var depCreditedAt sql.NullTime
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id, status, COALESCE(reason, ''), to_address, token, amount::text,
+		       block_number, block_hash, order_id, credited_at,
+		       COALESCE((SELECT po.status FROM payment_orders po WHERE po.id = deposit_transactions.order_id), '')
+		  FROM deposit_transactions
+		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3 FOR UPDATE`, t.Chain, txHash, t.LogIndex).
+		Scan(&depositTxID, &depStatus, &depReason, &depTo, &depToken, &depAmount,
+			&depBlockNum, &depBlockHash, &depOrderID, &depCreditedAt, &paymentOrderStatus); err != nil {
+		return order, 0, 0, 0, false, fmt.Errorf("lock shared deposit_transactions: %w", err)
+	}
+	// Reopen an uncredited, unlinked shared deposit that only reverted due to
+	// transient missing receipts or non-canonical block reorg, refreshing it with
+	// freshly verified canonical metadata.
+	if depStatus == "reverted" && isReopenableSharedRevertReason(depReason) && !depOrderID.Valid && !depCreditedAt.Valid {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'pending', reason = '', from_address = $2, to_address = $3,
+			       token = $4, amount = $5, block_number = $6, block_hash = $7,
+			       last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'reverted' AND reason IN `+sharedReopenableRevertReasonsSQL+`
+			   AND order_id IS NULL AND credited_at IS NULL`,
+			depositTxID, from, to, token, amountStr, t.BlockNumber, t.BlockHash); err != nil {
+			return order, 0, 0, 0, false, fmt.Errorf("reopen reverted shared deposit: %w", err)
+		}
+		depStatus = "pending"
+	}
+	// Replay recovery: if a prior settlement already linked/fulfilled a payment_order:
+	//   - 'credited' rows enforce strict block consistency (block_number + block_hash);
+	//   - 'pending' linked rows whose transfer identity stayed intact may refresh their
+	//     canonical block_number/block_hash under the row lock and either finalize
+	//     without re-crediting (if payment_order is COMPLETED) or resume fulfillment.
+	if (depStatus == "credited" || depStatus == "pending") && depOrderID.Valid {
+		if depStatus == "credited" {
+			if !sharedDepositMatchesTransfer(depTo, depToken, depAmount, depBlockNum, depBlockHash, t, decimals) {
+				slog.Warn("[cryptopay] skipping shared order finalization for mismatched credited deposit",
+					"chain", t.Chain, "tx", txHash, "log_index", t.LogIndex, "status", depStatus)
+				return order, 0, 0, 0, true, tx.Commit()
+			}
+		} else {
+			if !sharedDepositMatchesTransferIdentity(depTo, depToken, depAmount, t, decimals) {
+				slog.Warn("[cryptopay] skipping shared order recovery for mismatched pending linked deposit",
+					"chain", t.Chain, "tx", txHash, "log_index", t.LogIndex, "status", depStatus)
+				return order, 0, 0, 0, true, tx.Commit()
+			}
+		}
+		if depStatus == "credited" || paymentOrderStatus == payment.OrderStatusCompleted {
+			if depStatus == "pending" {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE deposit_transactions
+					   SET status = 'credited', provisional = FALSE, confirmations = $2,
+					       block_number = $3, block_hash = $4,
+					       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP),
+					       last_attempt_at = NOW()
+					 WHERE id = $1 AND status = 'pending' AND order_id IS NOT NULL`,
+					depositTxID, requiredConf, t.BlockNumber, t.BlockHash); err != nil {
+					return order, 0, 0, 0, false, fmt.Errorf("finalize already-fulfilled shared deposit: %w", err)
+				}
+			}
+			res, err := tx.ExecContext(ctx, `
+				UPDATE crypto_shared_orders
+				   SET status = 'paid',
+				       payment_order_id = COALESCE($4, payment_order_id),
+				       deposit_tx_id = CASE WHEN $5 > 0 THEN $5 ELSE deposit_tx_id END,
+				       confirmations = CASE WHEN $6 > confirmations THEN $6 ELSE confirmations END,
+				       block_number = CASE WHEN $10 > 0 THEN $10 ELSE block_number END,
+				       block_hash = CASE WHEN $11 <> '' THEN $11 ELSE block_hash END,
+				       block_timestamp = COALESCE($12, block_timestamp),
+				       paid_at = COALESCE(paid_at, NOW()),
+				       updated_at = NOW()
+				 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
+				   AND tx_hash <> '' AND log_index >= 0
+				   AND lower(receive_address) = lower($7) AND lower(token_contract) = lower($8)
+				   AND payable_raw_units = $9::numeric
+				   AND status <> 'paid'`,
+				t.Chain, txHash, t.LogIndex, depOrderID, depositTxID, requiredConf,
+				to, token, t.Amount.String(), t.BlockNumber, t.BlockHash, blockTS)
+			if err != nil {
+				return order, 0, 0, 0, false, fmt.Errorf("finalize already-credited shared order: %w", err)
+			}
+			affected, err := res.RowsAffected()
+			if err != nil {
+				return order, 0, 0, 0, false, fmt.Errorf("check finalized shared order rows affected: %w", err)
+			}
+			if affected == 0 {
+				var alreadyPaid bool
+				if err := tx.QueryRowContext(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM crypto_shared_orders
+						 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
+						   AND tx_hash <> '' AND log_index >= 0
+						   AND lower(receive_address) = lower($4) AND lower(token_contract) = lower($5)
+						   AND payable_raw_units = $6::numeric
+						   AND status = 'paid'
+					)`, t.Chain, txHash, t.LogIndex, to, token, t.Amount.String()).Scan(&alreadyPaid); err != nil {
+					return order, 0, 0, 0, false, fmt.Errorf("verify already-paid shared order %s/%s/%d: %w", t.Chain, txHash, t.LogIndex, err)
+				}
+				if !alreadyPaid {
+					return order, 0, 0, 0, false, fmt.Errorf("shared order replay finalization missing or mismatched binding for %s/%s/%d", t.Chain, txHash, t.LogIndex)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				return order, 0, 0, 0, false, err
+			}
+			if affected > 0 {
+				m.svc.invalidateSharedAddrCache(t.Chain)
+			}
+			return order, 0, 0, 0, true, nil
+		}
+		if depBlockNum != t.BlockNumber || !strings.EqualFold(strings.TrimSpace(depBlockHash), strings.TrimSpace(t.BlockHash)) {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE deposit_transactions
+				   SET block_number = $2, block_hash = $3, last_attempt_at = NOW()
+				 WHERE id = $1 AND status = 'pending' AND order_id IS NOT NULL`,
+				depositTxID, t.BlockNumber, t.BlockHash); err != nil {
+				return order, 0, 0, 0, false, fmt.Errorf("refresh reorged linked shared deposit block metadata: %w", err)
+			}
+		}
+	}
+	if depStatus != "pending" {
+		return order, 0, 0, 0, true, tx.Commit()
+	}
+
+	var found bool
+	order, found, err = findOrderForFinalizedTransferTx(ctx, tx, t.Chain, to, token, t.Amount, txHash, t.LogIndex, blockTS)
+	if err != nil {
+		if errors.Is(err, errSharedBoundTxMismatch) {
+			slog.Warn("[cryptopay] shared transfer conflicts with existing bound order; routing to manual review",
+				"chain", t.Chain, "tx", txHash, "log_index", t.LogIndex, "error", err)
+			if !depOrderID.Valid {
+				if _, upErr := tx.ExecContext(ctx, `
+					UPDATE deposit_transactions SET status = 'ignored', reason = $2, last_attempt_at = NOW()
+					 WHERE id = $1 AND status = 'pending' AND order_id IS NULL`,
+					depositTxID, SharedDepositReasonBoundTxMismatch); upErr != nil {
+					return order, 0, 0, 0, false, fmt.Errorf("mark conflicting shared deposit ignored: %w", upErr)
+				}
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return order, 0, 0, 0, false, commitErr
+			}
+			if m.onUnmatched != nil {
+				m.onUnmatched(ctx, t, SharedDepositReasonBoundTxMismatch)
+			}
+			return order, 0, 0, 0, true, nil
+		}
+		return order, 0, 0, 0, false, err
+	}
+	if !found {
+		ignoreReason := classifyUnmatchedSharedTransferTx(ctx, tx, t.Chain, to, token, t.Amount, blockTS)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions SET status = 'ignored', reason = $2, last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'pending'`, depositTxID, ignoreReason); err != nil {
+			return order, 0, 0, 0, false, fmt.Errorf("mark unmatched shared deposit ignored: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return order, 0, 0, 0, false, err
+		}
+		if m.onUnmatched != nil {
+			m.onUnmatched(ctx, t, ignoreReason)
+		}
+		return order, 0, 0, 0, true, nil
+	}
+	effectiveRequired = max(order.requiredConfirmations, requiredConf)
+	if order.status == SharedOrderStatusPaid {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'credited', provisional = FALSE, confirmations = $2,
+			       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP)
+			 WHERE id = $1 AND status = 'pending'`, depositTxID, effectiveRequired); err != nil {
+			return order, 0, 0, 0, false, err
+		}
+		return order, 0, 0, 0, true, tx.Commit()
+	}
+
+	// Enforce the order's frozen confirmation floor even if chain confirmations
+	// were lowered after order creation (or when the outer gate skipped RPC verification).
+	if effectiveRequired > verifiedConf &&
+		(effectiveRequired > requiredConf || m.finalityCheck != nil || m.cfg.Confirmations[t.Chain] < effectiveRequired || !m.cfg.SharedAddressEnabled() || m.svc.livePool(t.Chain) != nil) {
+		return order, 0, 0, effectiveRequired, false, nil
+	}
+
+	// Keep 'expired' status intact during bind to avoid colliding with uq_crypto_shared_orders_active_slot.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE crypto_shared_orders
+		   SET status = CASE WHEN status = 'pending' THEN 'confirming' ELSE status END,
+		       tx_hash = $2, log_index = $3, from_address = $4,
+		       block_number = $5, block_hash = $6, block_timestamp = $7,
+		       confirmations = $8,
+		       required_confirmations = CASE WHEN $8 > required_confirmations THEN $8 ELSE required_confirmations END,
+		       deposit_tx_id = $9, updated_at = NOW()
+		 WHERE id = $1 AND status <> 'paid'`,
+		order.id, txHash, t.LogIndex, from, t.BlockNumber, t.BlockHash, blockTS, effectiveRequired, depositTxID); err != nil {
+		return order, 0, 0, 0, false, fmt.Errorf("bind matched shared order %d: %w", order.id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return order, 0, 0, 0, false, fmt.Errorf("commit shared order match claim: %w", err)
+	}
+	return order, depositTxID, effectiveRequired, 0, false, nil
 }
 
 func findOrderForFinalizedTransferTx(

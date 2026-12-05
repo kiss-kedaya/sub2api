@@ -2011,11 +2011,12 @@ func (w *Worker) creditProvisional(ctx context.Context, chain ChainConfig, trans
 	return credited, true, err
 }
 
-// verifyAndCreditProvisionalWithCache is the head-observation path: the transfer was
-// only just discovered, so it must be proven on the canonical chain before any
-// balance moves. A verification failure is not evidence against the deposit;
-// the row stays pending and the confirmation-gated retry path owns it.
-func (w *Worker) verifyAndCreditProvisionalWithCache(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int, cache *reconcileBatchCache) (credited bool, handled bool, observed bool, err error) {
+// verifyAndCreditProvisional is the head-observation path: the transfer was
+// only just discovered, so it must be proven live on the canonical chain before
+// any balance moves or confirming state transitions. A verification failure is
+// not evidence against the deposit; the row stays pending and the
+// confirmation-gated retry path owns it.
+func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) (credited bool, handled bool, observed bool, err error) {
 	_, supportsProvisional := w.handler.(provisionalCreditHandler)
 	obs, supportsConfirming := w.handler.(headConfirmingObserver)
 	if !supportsProvisional && !supportsConfirming {
@@ -2032,7 +2033,9 @@ func (w *Worker) verifyAndCreditProvisionalWithCache(ctx context.Context, pool *
 	receipt, verifyErr := VerifyTransaction(verifyCtx, pool, transfer.TxHash)
 	var blockTime time.Time
 	if verifyErr == nil {
-		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, cache, requireTS)
+		// Always pass a nil cache to force a live canonical block check before
+		// provisional crediting or confirming observation.
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, nil, requireTS)
 	}
 	if verifyErr == nil {
 		transfer.BlockTimestamp = blockTime
@@ -2281,7 +2284,6 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 	}
 	recorded, _ := w.handler.(recordedTransferHandler)
 	obs, hasObs := w.handler.(headConfirmingObserver)
-	batchCache := newReconcileBatchCache()
 	var errs []error
 	if scanErr != nil {
 		errs = append(errs, scanErr)
@@ -2314,7 +2316,7 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 			if w.securityRange == nil || w.securityCovered(chain.Chain, transfer.BlockNumber) {
 				var credited bool
 				var creditErr error
-				credited, _, observedThisTick, creditErr = w.verifyAndCreditProvisionalWithCache(ctx, pool, chain, transfer, decimals, batchCache)
+				credited, _, observedThisTick, creditErr = w.verifyAndCreditProvisional(ctx, pool, chain, transfer, decimals)
 				if creditErr != nil {
 					errs = append(errs, fmt.Errorf("observe instant credit %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, creditErr))
 					continue

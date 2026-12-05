@@ -138,12 +138,14 @@ type fakeSharedHeadObserver struct {
 	reincludedCall [2]int
 	reincludedHit  bool
 	reincludedErr  error
+	progressCalls  [][2]uint64
 }
 
 func (f *fakeSharedHeadObserver) ObserveVerifiedUnconfirmed(context.Context, Transfer, int, uint64, uint64) error {
 	return nil
 }
-func (f *fakeSharedHeadObserver) UpdateConfirmingProgress(context.Context, string, string, int, uint64, uint64) error {
+func (f *fakeSharedHeadObserver) UpdateConfirmingProgress(_ context.Context, _, _ string, _ int, conf, req uint64) error {
+	f.progressCalls = append(f.progressCalls, [2]uint64{conf, req})
 	return nil
 }
 func (f *fakeSharedHeadObserver) OnPendingReverted(_ context.Context, chain, txHash string, logIndex int, reason string) error {
@@ -393,9 +395,9 @@ func TestReconcileLinkedPendingSameLogIndexReincludedRefreshesBlockAndProcesses(
 	// Linked pending row (order_id IS NOT NULL => hasOrderID=true) with stale old blockNumber/blockHash.
 	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows().AddRow(
 		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false, true))
-	// Same-logIndex reinclusion updates block_number/block_hash WITHOUT requiring order_id IS NULL.
-	mock.ExpectExec(`UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\) WHERE chain = \$3 AND tx_hash = \$4 AND log_index = \$5 AND status = 'pending' AND reason = \$6$`).
-		WithArgs(newBlockNum, newBlockHash, tr.Chain, tr.TxHash, tr.LogIndex, "").
+	// Same-logIndex reinclusion updates block_number/block_hash with CAS on old (block_number, block_hash).
+	mock.ExpectExec(`UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\) WHERE chain = \$3 AND tx_hash = \$4 AND log_index = \$5 AND status = 'pending' AND reason = \$6 AND block_number = \$7 AND block_hash = \$8$`).
+		WithArgs(newBlockNum, newBlockHash, tr.Chain, tr.TxHash, tr.LogIndex, "", tr.BlockNumber, tr.BlockHash).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	require.NoError(t, w.retryPending(t.Context()))
@@ -404,6 +406,153 @@ func TestReconcileLinkedPendingSameLogIndexReincludedRefreshesBlockAndProcesses(
 	require.Len(t, base.processed, 1)
 	require.Equal(t, newBlockNum, base.processed[0].BlockNumber)
 	require.Equal(t, newBlockHash, base.processed[0].BlockHash)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// CAS miss (RowsAffected=0, e.g. concurrent manual confirm already moved row to block C):
+	// skips OnPendingReincluded and skips Process so next pass retries with the newer observation.
+	obs.reincludedHit = false
+	base.processed = nil
+	mock.ExpectQuery(`FROM deposit_transactions`).WillReturnRows(observationRows().AddRow(
+		tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, "1", tr.BlockNumber, tr.BlockHash, "", false, true))
+	mock.ExpectExec(`UPDATE deposit_transactions SET block_number = \$1, block_hash = \$2, last_attempt_at = NOW\(\) WHERE chain = \$3 AND tx_hash = \$4 AND log_index = \$5 AND status = 'pending' AND reason = \$6 AND block_number = \$7 AND block_hash = \$8$`).
+		WithArgs(newBlockNum, newBlockHash, tr.Chain, tr.TxHash, tr.LogIndex, "", tr.BlockNumber, tr.BlockHash).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	require.NoError(t, w.retryPending(t.Context()))
+	require.False(t, obs.reincludedHit, "CAS miss must not call OnPendingReincluded with stale block")
+	require.Empty(t, base.processed, "CAS miss must skip Process and defer to next pass")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Regression test for Minor #1: a pending transfer reincluded in a newer canonical block
+// that has NOT reached finality must compute confirmation progress from receipt.BlockNumber
+// instead of stale p.blockNumber so UI/confirming progress never reports inflated confirmations.
+func TestReconcileNonFinalReincludedUsesReceiptBlockForProgress(t *testing.T) {
+	tr := testTransfer() // block 101
+	newBlockNum := tr.BlockNumber + 4
+	newBlockHash := "0x" + strings.Repeat("ee", 32)
+	fixture := newRPCFixture(tr)
+	blkHex := fmt.Sprintf("0x%x", newBlockNum)
+	fixture.receipt = map[string]any{
+		"status": "0x1", "blockNumber": blkHex, "blockHash": newBlockHash, "transactionHash": tr.TxHash,
+		"logs": []any{map[string]any{
+			"address": tr.Token, "topics": []string{transferTopic, padTopic(tr.From), padTopic(tr.To)},
+			"data": fmt.Sprintf("0x%064x", tr.Amount), "blockNumber": blkHex, "blockHash": newBlockHash,
+			"transactionHash": tr.TxHash, "logIndex": fmt.Sprintf("0x%x", tr.LogIndex), "removed": false,
+		}},
+	}
+	// Head is only 1 block above newBlockNum (106 vs 105), but 5 blocks above old p.blockNumber (101)!
+	headNum := newBlockNum + 1
+	fixture.head = fmt.Sprintf("0x%x", headNum)
+	fixture.safe = map[string]any{"number": fmt.Sprintf("0x%x", tr.BlockNumber)}
+	fixture.finalized = map[string]any{"number": fmt.Sprintf("0x%x", tr.BlockNumber)}
+	fixture.blocks = map[uint64]any{
+		newBlockNum: map[string]any{
+			"number": blkHex, "hash": newBlockHash,
+			"parentHash": "0x" + strings.Repeat("cc", 32),
+			"timestamp":  "0x67518c00",
+		},
+	}
+	w, mock, base := workerFixture(t, fixture)
+	w.liveProgress = true
+	w.noteHead(tr.Chain, headNum)
+	obs := &fakeSharedHeadObserver{recordingHandler: base, sharedTo: tr.To}
+	w.handler = obs
+
+	expectObservation(mock, tr, "1", "")
+	expectObservationUpdate(mock, tr, "pending", "", "pending", "").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET confirmations = \$1.*status = 'pending'`).
+		WithArgs(int64(1), tr.Chain, tr.TxHash, tr.LogIndex).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, w.retryPending(t.Context()))
+	require.Empty(t, base.processed)
+	require.Equal(t, [][2]uint64{{1, 5}}, obs.progressCalls, "must report 1/5 from receipt.BlockNumber, not 5/5 from stale p.blockNumber")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Regression test for Minor #2: observeHead verifies canonical blocks live (nil cache)
+// before provisional credit so a mid-pass reorg between two transfers in the same block
+// cannot reuse a stale cached header from the first transfer.
+func TestObserveHeadProvisionalVerifiesCanonicalBlockLiveWithoutCache(t *testing.T) {
+	tr1 := headTransfer()
+	tr2 := headTransfer()
+	tr2.TxHash = "0x" + strings.Repeat("22", 32)
+	tr2.LogIndex = tr1.LogIndex + 1
+
+	reorgHash := "0x" + strings.Repeat("99", 32)
+	var blockCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		blkHex := fmt.Sprintf("0x%x", tr1.BlockNumber)
+		mkLog := func(tr Transfer) map[string]any {
+			return map[string]any{
+				"address": tr.Token, "topics": []string{transferTopic, padTopic(tr.From), padTopic(tr.To)},
+				"data": fmt.Sprintf("0x%064x", tr.Amount), "blockNumber": blkHex, "blockHash": tr.BlockHash,
+				"transactionHash": tr.TxHash, "logIndex": fmt.Sprintf("0x%x", tr.LogIndex), "removed": false,
+			}
+		}
+		var result any
+		switch req.Method {
+		case "eth_getLogs":
+			result = []any{mkLog(tr1), mkLog(tr2)}
+		case "eth_getTransactionReceipt":
+			var txHash string
+			_ = json.Unmarshal(req.Params[0], &txHash)
+			tr := tr1
+			if strings.EqualFold(txHash, tr2.TxHash) {
+				tr = tr2
+			}
+			result = map[string]any{
+				"status": "0x1", "blockNumber": blkHex, "blockHash": tr.BlockHash, "transactionHash": tr.TxHash,
+				"logs": []any{mkLog(tr)},
+			}
+		case "eth_getBlockByNumber":
+			h := tr1.BlockHash
+			if blockCalls.Add(1) >= 2 {
+				h = reorgHash // block reorged before tr2 provisional check!
+			}
+			result = map[string]any{
+				"number": blkHex, "hash": h,
+				"parentHash": "0x" + strings.Repeat("cc", 32),
+				"timestamp":  "0x67518c00",
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	instant := newInstantLedger()
+	w := &Worker{
+		db:           db,
+		pools:        map[string]*rpc.Pool{tr1.Chain: rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())},
+		chains:       []ChainConfig{{Chain: tr1.Chain, Tokens: []string{tr1.Token}, Decimals: map[string]int{tr1.Token: 6}, Confirmations: 5}},
+		handler:      instant,
+		liveProgress: true,
+		maxRange:     2000,
+		addresses:    func(context.Context, string) ([]string, error) { return []string{tr1.To}, nil },
+	}
+	// tr1 credits provisionally (recording full confirmations); tr2 fails live canonical check and stays pending.
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET confirmations = \$1.*status = 'credited'`).
+		WithArgs(int64(5), tr1.Chain, tr1.TxHash, tr1.LogIndex).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`(?s)UPDATE deposit_transactions SET confirmations = \$1.*status = 'pending'`).
+		WithArgs(int64(2), tr2.Chain, tr2.TxHash, tr2.LogIndex).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	require.NoError(t, w.observeHead(t.Context(), w.pools[tr1.Chain], w.chains[0], 110))
+	require.Equal(t, int32(2), blockCalls.Load(), "each transfer must verify canonical block live without batch cache")
+	require.Equal(t, 1, instant.provisionalCredits, "only canonical tr1 may credit provisionally; reorged tr2 must stay pending")
+	require.Equal(t, "credited", instant.statusFor(tr1))
+	require.Equal(t, "pending", instant.statusFor(tr2))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
