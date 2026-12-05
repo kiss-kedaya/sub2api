@@ -1566,6 +1566,9 @@ func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, u
 	disabled, found, err := bdCache.GetUserBalanceDisabled(nonNilContext(ctx), user.ID)
 	if err == nil && found {
 		if disabled {
+			if s.circuitBreaker != nil {
+				s.circuitBreaker.OnSuccess()
+			}
 			return ErrBalanceDisabled
 		}
 		return nil
@@ -1603,11 +1606,17 @@ func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, u
 			return fresh.BalanceDisabled, nil
 		})
 		if sfErr != nil {
+			if s.circuitBreaker != nil {
+				s.circuitBreaker.OnFailure(sfErr)
+			}
 			// Fail closed: do not allow a request to bypass a newly committed freeze
 			// if the required post-invalidation DB reload fails.
-			return ErrBillingServiceUnavailable
+			return ErrBillingServiceUnavailable.WithCause(sfErr)
 		}
 		if disabled, ok := val.(bool); ok && disabled {
+			if s.circuitBreaker != nil {
+				s.circuitBreaker.OnSuccess()
+			}
 			return ErrBalanceDisabled
 		}
 	}
