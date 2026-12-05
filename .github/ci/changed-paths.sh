@@ -15,12 +15,17 @@
 # - "deploy=true" whenever deployment/packaging scripts or CI workflow files
 #   change, or when no paths are given (gates the macOS shell job).
 set -euo pipefail
+null_delim=false
+if [ "${1:-}" = "-z" ] || [ "${1:-}" = "--null" ]; then
+  null_delim=true
+fi
 backend=false
 frontend=false
 deploy=false
 seen=false
-while IFS= read -r path; do
-  [ -n "$path" ] || continue
+classify_path() {
+  local path=$1
+  [ -n "$path" ] || return 0
   seen=true
   case "$path" in
     frontend/*|docs/*|openspec/*|*.md) ;;
@@ -36,7 +41,16 @@ while IFS= read -r path; do
       deploy=true
       ;;
   esac
-done
+}
+if [ "$null_delim" = true ]; then
+  while IFS= read -r -d '' path; do
+    classify_path "$path"
+  done
+else
+  while IFS= read -r path; do
+    classify_path "$path"
+  done
+fi
 if [ "$seen" != true ]; then
   backend=true
   frontend=true

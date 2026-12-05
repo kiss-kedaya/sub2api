@@ -192,6 +192,12 @@ describe('custom page open button', () => {
         '',
         '[Docs](https://docs.example.test)',
         '',
+        '[Dashboard](/dashboard)',
+        '',
+        '[Jump](#guide-0)',
+        '',
+        '[ProtoRel](//evil.example/phish)',
+        '',
         '[Bad](javascript:alert(1))',
         '',
         '<iframe src="https://evil.example/embed"></iframe>',
@@ -212,10 +218,15 @@ describe('custom page open button', () => {
     expect(img.attributes('referrerpolicy')).toBe('no-referrer')
 
     const links = wrapper.findAll('.markdown-page-content a')
-    expect(links).toHaveLength(2)
+    expect(links).toHaveLength(5)
     expect(links[0].attributes('href')).toBe('https://docs.example.test/')
     expect(links[0].attributes('target')).toBe('_blank')
     expect(links[0].attributes('rel')).toBe('noopener noreferrer')
-    expect(links[1].attributes('href')).toBeUndefined()
+    expect(links[1].attributes('href')).toBe('/dashboard')
+    expect(links[1].attributes('target')).toBeUndefined()
+    expect(links[2].attributes('href')).toBe('#guide-0')
+    expect(links[2].attributes('target')).toBeUndefined()
+    expect(links[3].attributes('href')).toBeUndefined()
+    expect(links[4].attributes('href')).toBeUndefined()
   })
 })

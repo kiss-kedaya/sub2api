@@ -44,6 +44,12 @@ export interface SanitizeMarkdownHtmlOptions {
    * When false, removes all `<img>` elements regardless of source.
    */
   allowImages?: boolean
+  /**
+   * When true, preserves safe site-relative links (`/dashboard`) and in-page fragment
+   * links (`#guide-0`) in addition to `https:`, `http:`, and `mailto:` links, while still
+   * rejecting protocol-relative URLs (`//evil.example`) and unsafe schemes.
+   */
+  allowRelativeLinks?: boolean
 }
 
 const MARKDOWN_FORBID_TAGS = [
@@ -90,23 +96,34 @@ const MARKDOWN_FORBID_ATTR = [
   'xlink:href',
 ]
 
-function sanitizeAllowedMarkdownHref(rawHref: string): string {
-  if (!rawHref || hasUnsafeControlOrBackslash(rawHref)) return ''
+function sanitizeAllowedMarkdownHref(
+  rawHref: string,
+  allowRelativeLinks = false,
+): { href: string; external: boolean } | null {
+  if (!rawHref || hasUnsafeControlOrBackslash(rawHref)) return null
   const trimmed = rawHref.trim()
-  if (!trimmed) return ''
+  if (!trimmed) return null
+  if (allowRelativeLinks) {
+    if (trimmed.startsWith('#')) {
+      return { href: trimmed, external: false }
+    }
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('://')) {
+      return { href: trimmed, external: false }
+    }
+  }
   try {
     const parsed = new URL(trimmed)
     const protocol = parsed.protocol.toLowerCase()
     if (protocol === 'https:' || protocol === 'http:') {
-      if (parsed.username || parsed.password) return ''
-      return parsed.toString()
+      if (parsed.username || parsed.password) return null
+      return { href: parsed.toString(), external: true }
     }
     if (protocol === 'mailto:') {
-      return trimmed
+      return { href: trimmed, external: true }
     }
-    return ''
+    return null
   } catch {
-    return ''
+    return null
   }
 }
 
@@ -125,21 +142,27 @@ export function sanitizeMarkdownHtml(
 
   const forbidExternalImages = options.forbidExternalImages === true
   const allowImages = options.allowImages !== false
+  const allowRelativeLinks = options.allowRelativeLinks === true
 
   const hook = (node: Element) => {
     const tag = (node.tagName || '').toUpperCase()
     if (tag === 'A') {
       const rawHref = node.getAttribute('href')
       if (rawHref !== null) {
-        const safeHref = sanitizeAllowedMarkdownHref(rawHref)
-        if (!safeHref) {
+        const safe = sanitizeAllowedMarkdownHref(rawHref, allowRelativeLinks)
+        if (!safe) {
           node.removeAttribute('href')
           node.removeAttribute('target')
           node.removeAttribute('rel')
         } else {
-          node.setAttribute('href', safeHref)
-          node.setAttribute('target', '_blank')
-          node.setAttribute('rel', 'noopener noreferrer')
+          node.setAttribute('href', safe.href)
+          if (safe.external) {
+            node.setAttribute('target', '_blank')
+            node.setAttribute('rel', 'noopener noreferrer')
+          } else {
+            node.removeAttribute('target')
+            node.removeAttribute('rel')
+          }
         }
       } else {
         node.removeAttribute('target')

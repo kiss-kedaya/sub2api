@@ -142,7 +142,7 @@ func TestInfiniteCanvasHandler_AllowsSameOriginEmbed(t *testing.T) {
 	api := httptest.NewRecorder()
 	r.ServeHTTP(api, httptest.NewRequest(http.MethodPost, "/v1/messages", nil))
 	require.Equal(t, "DENY", api.Header().Get("X-Frame-Options"))
-	require.Empty(t, api.Header().Get("Content-Security-Policy"))
+	require.Equal(t, "default-src 'none'; frame-ancestors 'none'", api.Header().Get("Content-Security-Policy"))
 }
 
 func TestInfiniteCanvasHandler_OverridesUpstreamFrameDeny(t *testing.T) {

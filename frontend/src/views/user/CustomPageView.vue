@@ -311,7 +311,7 @@ async function fetchAndRenderMarkdown(slug: string) {
     )
 
     const html = marked.parse(raw) as string
-    const sanitized = sanitizeMarkdownHtml(html)
+    const sanitized = sanitizeMarkdownHtml(html, { allowRelativeLinks: true })
 
     // Inject IDs into headings and build TOC
     const toc: TocItem[] = []

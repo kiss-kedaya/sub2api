@@ -32,4 +32,24 @@ assert_classify "backend resources trigger deploy check" $'backend/resources/mod
 assert_classify "ci workflow triggers all" $'.github/workflows/backend-ci.yml\n' true true true
 assert_classify "ci helper triggers all" $'.github/ci/changed-paths.sh\n' true true true
 
+# Regression test through the real Git diff -z boundary with non-ASCII Unicode paths
+tmp_repo="$(mktemp -d)"
+trap 'rm -rf "$tmp_repo"' EXIT
+git -C "$tmp_repo" init -q
+git -C "$tmp_repo" config user.email "ci-test@example.invalid"
+git -C "$tmp_repo" config user.name "CI Test"
+touch "$tmp_repo/README.md"
+git -C "$tmp_repo" add README.md
+git -C "$tmp_repo" commit -q -m "base"
+mkdir -p "$tmp_repo/frontend/src/__tests__"
+printf 'test\n' > "$tmp_repo/frontend/src/__tests__/中文.spec.ts"
+git -C "$tmp_repo" add .
+git -C "$tmp_repo" commit -q -m "add unicode spec"
+actual_unicode="$(git -C "$tmp_repo" -c core.quotePath=false diff --name-only --no-renames -z HEAD^1 HEAD | bash "$CLASSIFIER" -z)"
+expected_unicode="$(printf 'backend=false\nfrontend=true\ndeploy=false')"
+if [ "$actual_unicode" != "$expected_unicode" ]; then
+  printf 'FAIL [unicode git diff -z boundary]:\nexpected:\n%s\nactual:\n%s\n' "$expected_unicode" "$actual_unicode" >&2
+  exit 1
+fi
+
 printf 'changed-paths classifier tests passed.\n'

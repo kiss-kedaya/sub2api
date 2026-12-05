@@ -497,6 +497,32 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 			assert.Equal(t, 1, countDirectiveValue(config.DefaultCSPPolicy, required.directive, required.value),
 				"DefaultCSPPolicy 缺少 %s %s", required.directive, required.value)
 		}
+		assert.NotContains(t, config.DefaultCSPPolicy, AirwallexDemoStaticDomain)
+		assert.NotContains(t, config.DefaultCSPPolicy, AirwallexDemoCheckoutDomain)
+	})
+
+	t.Run("empty_policy_omits_airwallex_demo_domains_while_explicit_policy_preserves_them", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rDefault := gin.New()
+		rDefault.Use(SecurityHeaders(config.CSPConfig{Enabled: true, Policy: ""}, nil))
+		rDefault.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+		wDefault := httptest.NewRecorder()
+		rDefault.ServeHTTP(wDefault, httptest.NewRequest(http.MethodGet, "/", nil))
+		defaultCSP := wDefault.Header().Get("Content-Security-Policy")
+		assert.Contains(t, defaultCSP, AirwallexStaticDomain)
+		assert.Contains(t, defaultCSP, AirwallexCheckoutDomain)
+		assert.NotContains(t, defaultCSP, AirwallexDemoStaticDomain)
+		assert.NotContains(t, defaultCSP, AirwallexDemoCheckoutDomain)
+
+		explicit := "default-src 'self'; script-src 'self' __CSP_NONCE__ " + AirwallexDemoStaticDomain + "; frame-src 'self' " + AirwallexDemoCheckoutDomain
+		rExplicit := gin.New()
+		rExplicit.Use(SecurityHeaders(config.CSPConfig{Enabled: true, Policy: explicit}, nil))
+		rExplicit.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+		wExplicit := httptest.NewRecorder()
+		rExplicit.ServeHTTP(wExplicit, httptest.NewRequest(http.MethodGet, "/", nil))
+		explicitCSP := wExplicit.Header().Get("Content-Security-Policy")
+		assert.Contains(t, explicitCSP, AirwallexDemoStaticDomain)
+		assert.Contains(t, explicitCSP, AirwallexDemoCheckoutDomain)
 	})
 
 	t.Run("handles_policy_without_script_src", func(t *testing.T) {

@@ -47,7 +47,7 @@ jobs:
             echo "deploy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff --name-only --no-renames HEAD^1 HEAD | bash .github/ci/changed-paths.sh | tee -a "$GITHUB_OUTPUT"
+          git -c core.quotePath=false diff --name-only --no-renames -z HEAD^1 HEAD | bash .github/ci/changed-paths.sh -z | tee -a "$GITHUB_OUTPUT"
 
   account-timer-integration:
     runs-on: ubuntu-latest
