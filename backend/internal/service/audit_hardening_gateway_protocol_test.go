@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -152,6 +153,57 @@ func TestOpenAIGatewayClientGoneProvisionalUsageDoesNotMaskSWAR(t *testing.T) {
 	)
 	require.NotNil(t, fwdCC)
 	require.Equal(t, 14, fwdCC.Usage.OutputTokens)
+
+	// Terminal cancellation and failure events (both spellings and payload-only type) with positive
+	// output_tokens must preserve upstream authoritative counts over larger SWAR estimates;
+	// zero output_tokens still falls back to SWAR estimation.
+	for _, tc := range []struct {
+		name      string
+		eventLine string
+		termType  string
+		outTokens int
+		wantTerm  bool
+	}{
+		{name: "response.cancelled with event header", eventLine: "event: response.cancelled", termType: "response.cancelled", outTokens: 12, wantTerm: true},
+		{name: "response.cancelled payload only", eventLine: "", termType: "response.cancelled", outTokens: 12, wantTerm: true},
+		{name: "response.canceled payload only", eventLine: "", termType: "response.canceled", outTokens: 12, wantTerm: true},
+		{name: "response.failed payload only", eventLine: "", termType: "response.failed", outTokens: 12, wantTerm: true},
+		{name: "response.cancelled zero output stays provisional", eventLine: "event: response.cancelled", termType: "response.cancelled", outTokens: 0, wantTerm: false},
+		{name: "response.failed zero output stays provisional", eventLine: "", termType: "response.failed", outTokens: 0, wantTerm: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{
+				"event: response.output_text.delta",
+				`data: {"type":"response.output_text.delta","delta":"` + strings.Repeat("billing token check ", 60) + `"}`,
+				"",
+			}
+			if tc.eventLine != "" {
+				lines = append(lines, tc.eventLine)
+			}
+			lines = append(lines,
+				fmt.Sprintf(`data: {"type":%q,"response":{"usage":{"input_tokens":200,"output_tokens":%d}}}`, tc.termType, tc.outTokens),
+				"",
+			)
+			termUsage, termEst, isTerm := scanPartialOpenAISSEBytes([]byte(strings.Join(lines, "\n")))
+			require.NotNil(t, termUsage)
+			require.Greater(t, termEst, 100)
+			require.Equal(t, tc.wantTerm, isTerm)
+
+			fwdTerm := newClientGoneOpenAIForwardResultWithPartial(
+				c,
+				&Account{ID: 99, Platform: PlatformOpenAI},
+				[]byte(`{"model":"gpt-5","input":"hi"}`),
+				"gpt-5", "gpt-5", "gpt-5", nil, false, time.Now(),
+				termUsage, termEst, isTerm,
+			)
+			require.NotNil(t, fwdTerm)
+			if tc.wantTerm {
+				require.Equal(t, tc.outTokens, fwdTerm.Usage.OutputTokens, "authoritative terminal event usage must be preserved over larger SWAR estimate")
+			} else {
+				require.Equal(t, termEst, fwdTerm.Usage.OutputTokens, "zero terminal output_tokens must remain eligible for SWAR estimation")
+			}
+		})
+	}
 }
 
 // #910 [Low #4]: parseRawJSONView skips leading UTF-8 BOM without copying.

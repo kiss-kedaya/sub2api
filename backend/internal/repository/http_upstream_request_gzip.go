@@ -462,15 +462,55 @@ func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
 		return true
 	}
 	lower := strings.ToLower(string(body))
-	return strings.Contains(lower, "content-encoding") ||
-		strings.Contains(lower, "gzip") ||
+	if strings.Contains(lower, "content-encoding") ||
+		strings.Contains(lower, "content encoding") ||
 		strings.Contains(lower, `invalid character '\x1f'`) ||
 		strings.Contains(lower, `invalid character '\\x1f'`) ||
 		strings.Contains(lower, `\u001f`) ||
 		strings.Contains(lower, `\x1f`) ||
 		strings.Contains(lower, "decode byte 0x8b") ||
 		strings.Contains(lower, "unsupported encoding") ||
-		strings.Contains(lower, "encoding not supported")
+		strings.Contains(lower, "encoding not supported") ||
+		strings.Contains(lower, "unsupported compression") ||
+		strings.Contains(lower, "compression not supported") ||
+		strings.Contains(lower, "decompress") ||
+		strings.Contains(lower, "gunzip") {
+		return true
+	}
+	if !strings.Contains(lower, "gzip") {
+		return false
+	}
+	// Require explicit compression/decoding error phrases around "gzip" so ordinary
+	// parameter validation errors (e.g. {"type":"invalid_request_error","message":"Unknown model gzip-test"})
+	// never trip plaintext replay or the 10-minute host cooldown.
+	for _, phrase := range []string{
+		"unsupported gzip",
+		"gzip not supported",
+		"gzip is not supported",
+		"gzip encoding",
+		"gzip compression",
+		"gzip compressed",
+		"gzip header",
+		"gzip stream",
+		"gzip body",
+		"gzip payload",
+		"gzip data",
+		"gzip format",
+		"gzip request",
+		"invalid gzip",
+		"corrupt gzip",
+		"malformed gzip",
+		"bad gzip",
+		"decode gzip",
+		"decoding gzip",
+		"gzip decode",
+		"gzip error",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 func shouldFallbackGzipResponse(resp *http.Response) bool {
@@ -485,8 +525,11 @@ func shouldFallbackGzipResponse(resp *http.Response) bool {
 			return false
 		}
 		origBody := resp.Body
-		prefix, err := io.ReadAll(io.LimitReader(origBody, upstreamRequestGzipErrorPeekBytes))
-		if len(prefix) > 0 && looksLikeUnsupportedGzipBadRequest(prefix) {
+		// Peek up to limit+1 bytes so we only trigger fallback when the complete 400 body
+		// is <= upstreamRequestGzipErrorPeekBytes (4096 bytes); larger validation responses
+		// are restored losslessly without replay or cooldown.
+		prefix, err := io.ReadAll(io.LimitReader(origBody, upstreamRequestGzipErrorPeekBytes+1))
+		if err == nil && len(prefix) > 0 && len(prefix) <= upstreamRequestGzipErrorPeekBytes && looksLikeUnsupportedGzipBadRequest(prefix) {
 			return true
 		}
 		if err != nil {

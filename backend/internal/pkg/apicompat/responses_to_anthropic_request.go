@@ -87,7 +87,6 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 
 	// max_output_tokens → max_tokens
 	defaultMaxTokensApplied := false
-	modelSpecificDefault := false
 	if req.MaxOutputTokens != nil && *req.MaxOutputTokens > 0 {
 		out.MaxTokens = *req.MaxOutputTokens
 	}
@@ -98,7 +97,7 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 		if opts != nil {
 			targetModel = opts.TargetModel
 		}
-		out.MaxTokens, modelSpecificDefault = resolveDefaultAnthropicMaxTokens(targetModel, req.Model)
+		out.MaxTokens = resolveDefaultAnthropicMaxTokens(targetModel, req.Model)
 		defaultMaxTokensApplied = true
 	}
 
@@ -129,10 +128,10 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 		default:
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
 			budget := defaultThinkingBudget(effort)
-			// When a model-specific default max_tokens (e.g. 32768 for Kimi K2) was
-			// synthesized and effort="max"/"xhigh" yields budget >= max_tokens, reserve
-			// visible output headroom so Anthropic Messages validation (max_tokens > budget_tokens) passes.
-			if defaultMaxTokensApplied && modelSpecificDefault && budget >= out.MaxTokens && out.MaxTokens > defaultThinkingOutputHeadroom {
+			// When max_tokens was synthesized (model-specific default or 8192 fallback)
+			// and the thinking budget reaches or exceeds it, reserve visible output headroom
+			// so Anthropic Messages validation (max_tokens > budget_tokens) passes.
+			if defaultMaxTokensApplied && budget >= out.MaxTokens && out.MaxTokens > defaultThinkingOutputHeadroom {
 				budget = out.MaxTokens - defaultThinkingOutputHeadroom
 			}
 			out.Thinking = &AnthropicThinking{
@@ -160,24 +159,23 @@ func DefaultAnthropicMaxTokens(model string) int {
 }
 
 func defaultAnthropicMaxTokens(model string) int {
-	v, _ := resolveDefaultAnthropicMaxTokens(model, "")
-	return v
+	return resolveDefaultAnthropicMaxTokens(model, "")
 }
 
-func resolveDefaultAnthropicMaxTokens(targetModel, reqModel string) (int, bool) {
+func resolveDefaultAnthropicMaxTokens(targetModel, reqModel string) int {
 	normalizedTarget := normalizeAnthropicDefaultMaxTokensModel(targetModel)
 	if normalizedTarget != "" {
 		if v, ok := modelSpecificAnthropicMaxTokensNormalized(normalizedTarget); ok {
-			return v, true
+			return v
 		}
 		if !isOpaqueAnthropicTargetModel(normalizedTarget) {
-			return defaultAnthropicMaxTokensFallback, false
+			return defaultAnthropicMaxTokensFallback
 		}
 	}
 	if v, ok := modelSpecificAnthropicMaxTokensNormalized(normalizeAnthropicDefaultMaxTokensModel(reqModel)); ok {
-		return v, true
+		return v
 	}
-	return defaultAnthropicMaxTokensFallback, false
+	return defaultAnthropicMaxTokensFallback
 }
 
 // isOpaqueAnthropicTargetModel reports whether a normalized upstream target

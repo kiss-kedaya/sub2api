@@ -176,18 +176,29 @@ var (
 	openAISSEResponseCompletedNeedle = []byte("response.completed")
 	openAISSEResponseDoneNeedle      = []byte("response.done")
 	openAISSEResponseIncompNeedle    = []byte("response.incomplete")
+	openAISSEResponseFailedNeedle    = []byte("response.failed")
+	openAISSEResponseCancelledNeedle = []byte("response.cancelled")
+	openAISSEResponseCanceledNeedle  = []byte("response.canceled")
 )
 
 func isOpenAIPartialAuthoritativeTerminalEvent(eventType string, dataBytes []byte) bool {
 	et := strings.TrimSpace(eventType)
-	if et == "" && (bytes.Contains(dataBytes, openAISSEResponseCompletedNeedle) ||
+	if (et == "" || et == "message") && (bytes.Contains(dataBytes, openAISSEResponseCompletedNeedle) ||
 		bytes.Contains(dataBytes, openAISSEResponseDoneNeedle) ||
 		bytes.Contains(dataBytes, openAISSEResponseIncompNeedle) ||
+		bytes.Contains(dataBytes, openAISSEResponseFailedNeedle) ||
+		bytes.Contains(dataBytes, openAISSEResponseCancelledNeedle) ||
+		bytes.Contains(dataBytes, openAISSEResponseCanceledNeedle) ||
 		bytes.Contains(dataBytes, openAISSEBackslashUNeedle)) {
 		et = strings.TrimSpace(parseRawJSONView(dataBytes).Get("type").String())
 	}
 	switch et {
-	case "response.completed", "response.done", "response.incomplete":
+	case "response.completed",
+		"response.done",
+		"response.incomplete",
+		"response.failed",
+		"response.cancelled",
+		"response.canceled":
 		return true
 	default:
 		return false

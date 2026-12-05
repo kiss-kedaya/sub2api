@@ -188,6 +188,15 @@ var (
 	authCacheInvalidationRetryMaxWorkers = 16
 )
 
+func (c *apiKeyCache) deleteAuthCacheWithTimeout(ctx context.Context, key string, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = authCacheInvalidationDeleteTimeout
+	}
+	delCtx, delCancel := context.WithTimeout(ctx, timeout)
+	defer delCancel()
+	return c.DeleteAuthCache(delCtx, key)
+}
+
 // SubscribeAuthCacheInvalidation subscribes to cache invalidation messages
 func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handler func(cacheKey string)) error {
 	pubsub := c.rdb.Subscribe(ctx, authCacheInvalidateChannel)
@@ -229,10 +238,13 @@ func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handle
 				// Keep the wire message as the shared key hash. An old binary
 				// publishes exactly this payload, so every current-version peer
 				// must evict its own L2 namespace even when it has no L1 cache.
-				delCtx, delCancel := context.WithTimeout(ctx, authCacheInvalidationDeleteTimeout)
-				deleteErr := c.DeleteAuthCache(delCtx, msg.Payload)
-				delCancel()
-				if deleteErr != nil {
+				deleteErr := c.deleteAuthCacheWithTimeout(ctx, msg.Payload, authCacheInvalidationDeleteTimeout)
+				if deleteErr == nil {
+					// Re-evict L1 after L2 deletion succeeds so a concurrent auth lookup
+					// that refilled L1 from stale L2 between the initial eviction and DEL
+					// cannot leave stale authorization state pinned in L1.
+					handler(msg.Payload)
+				} else {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
@@ -268,9 +280,7 @@ func (c *apiKeyCache) retryDeleteAuthCache(ctx context.Context, payload string, 
 			return
 		case <-timer.C:
 		}
-		delCtx, delCancel := context.WithTimeout(ctx, authCacheInvalidationDeleteTimeout)
-		err := c.DeleteAuthCache(delCtx, payload)
-		delCancel()
+		err := c.deleteAuthCacheWithTimeout(ctx, payload, authCacheInvalidationDeleteTimeout)
 		if err == nil {
 			// Re-evict L1 after L2 deletion succeeds in case a concurrent reader
 			// re-hydrated L1 from stale L2 during the transient Redis failure.

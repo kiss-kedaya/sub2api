@@ -33,6 +33,7 @@ func TestBuildRedisOptions(t *testing.T) {
 	require.Equal(t, 5*time.Second, opts.DialTimeout)
 	require.Equal(t, 3*time.Second, opts.ReadTimeout)
 	require.Equal(t, 4*time.Second, opts.WriteTimeout)
+	require.True(t, opts.ContextTimeoutEnabled)
 	require.Equal(t, 100, opts.PoolSize)
 	require.Equal(t, 10, opts.MinIdleConns)
 	require.Nil(t, opts.TLSConfig)

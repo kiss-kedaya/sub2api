@@ -73,13 +73,16 @@ func TestAPIKeyAuthL2LegacyPublicationEvictsCurrentNamespace(t *testing.T) {
 	// and its own DEL cannot know the current version's Redis key prefix.
 	require.NoError(t, client.Del(ctx, legacy).Err())
 	require.NoError(t, client.Publish(ctx, authCacheInvalidateChannel, hash).Err())
-	select {
-	case got := <-received:
-		require.Equal(t, hash, got)
-	case <-time.After(time.Second):
-		t.Fatal("legacy invalidation was not delivered")
+	// Expect immediate pre-DEL eviction followed by post-DEL re-eviction.
+	for i := 0; i < 2; i++ {
+		select {
+		case got := <-received:
+			require.Equal(t, hash, got)
+		case <-time.After(time.Second):
+			t.Fatalf("legacy invalidation delivery %d did not arrive", i+1)
+		}
 	}
-	require.Zero(t, client.Exists(ctx, current).Val(), "new peer must evict L2 before acknowledging invalidation")
+	require.Zero(t, client.Exists(ctx, current).Val(), "new peer must evict L2 before post-DEL L1 re-eviction")
 	cancel()
 	select {
 	case <-returned:

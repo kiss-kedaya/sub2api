@@ -1789,11 +1789,21 @@ const (
 	responsesKindTool
 	responsesKindCodeInterp
 	responsesKindAction
+	responsesKindCount
+)
+
+type responsesNameChannel uint8
+
+const (
+	responsesNameAdded responsesNameChannel = iota
+	responsesNameLeafDone
+	responsesNameItemDone
 )
 
 type responsesItemSlot struct {
 	outputIndex     int
 	kind            responsesItemKind
+	isOverflow      bool
 	delta           TrimmedTextTokenMeter
 	nameTokens      int
 	added           TextTokenMeter
@@ -1818,6 +1828,83 @@ func (s *responsesItemSlot) tokens() int {
 	)
 }
 
+func (s *responsesItemSlot) observeLeafDoneSingle(tm TrimmedTextTokenMeter) {
+	if !tm.HasContent() {
+		return
+	}
+	if s.isOverflow {
+		s.leafDone.addTrimmed(tm)
+		return
+	}
+	if tm.Tokens() > s.leafDone.Tokens() {
+		s.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
+	}
+}
+
+func (s *responsesItemSlot) observeItemTokens(tokens int, isDone bool) {
+	if tokens <= 0 {
+		return
+	}
+	if s.isOverflow {
+		if isDone {
+			s.itemDoneTokens += tokens
+		} else {
+			s.itemAddedTokens += tokens
+		}
+		return
+	}
+	if isDone {
+		if tokens > s.itemDoneTokens {
+			s.itemDoneTokens = tokens
+		}
+	} else if tokens > s.itemAddedTokens {
+		s.itemAddedTokens = tokens
+	}
+}
+
+func (s *responsesItemSlot) observeEncTokens(tokens int, isDone bool) {
+	if tokens <= 0 {
+		return
+	}
+	if s.isOverflow {
+		if isDone {
+			s.encDoneTokens += tokens
+		} else {
+			s.encAddedTokens += tokens
+		}
+		return
+	}
+	if isDone {
+		if tokens > s.encDoneTokens {
+			s.encDoneTokens = tokens
+		}
+	} else if tokens > s.encAddedTokens {
+		s.encAddedTokens = tokens
+	}
+}
+
+func (s *responsesItemSlot) observeReasoningTokens(visToks, encToks int, isDone bool) {
+	if s.isOverflow {
+		// Reconcile visible vs encrypted per reasoning item before summing across
+		// distinct overflow items so one item's encrypted blob never masks another's text.
+		s.observeItemTokens(max(visToks, encToks), isDone)
+		return
+	}
+	s.observeItemTokens(visToks, isDone)
+	s.observeEncTokens(encToks, isDone)
+}
+
+type responsesOverflowBucket struct {
+	slot         responsesItemSlot
+	nameAdded    int
+	nameLeafDone int
+	nameItemDone int
+}
+
+func (b *responsesOverflowBucket) tokens() int {
+	return max(b.nameAdded, b.nameLeafDone, b.nameItemDone) + b.slot.tokens()
+}
+
 // ResponsesOutputMeter tracks billable output tokens across all OpenAI Responses
 // streaming events (text, refusal, reasoning summary/text/encrypted_content,
 // message/compaction/tool/code_interpreter/shell/apply_patch/web_search items)
@@ -1827,10 +1914,11 @@ func (s *responsesItemSlot) tokens() int {
 // double-count while distinct items always sum accurately, in O(1) stack memory
 // (0 allocations for <=8 output items per turn).
 type ResponsesOutputMeter struct {
-	chat          ChatCompletionsOutputMeter
-	inlineItems   [8]responsesItemSlot
-	inlineCount   int
-	overflowItems []responsesItemSlot
+	chat            ChatCompletionsOutputMeter
+	inlineItems     [8]responsesItemSlot
+	inlineCount     int
+	overflowItems   []responsesItemSlot
+	overflowBuckets *[responsesKindCount]responsesOverflowBucket
 }
 
 func (m *ResponsesOutputMeter) Reset() {
@@ -1842,17 +1930,48 @@ func (m *ResponsesOutputMeter) Reset() {
 
 const maxResponsesOverflowItems = 64
 
+func (m *ResponsesOutputMeter) overflowBucket(kind responsesItemKind) *responsesOverflowBucket {
+	if m.overflowBuckets == nil {
+		m.overflowBuckets = new([responsesKindCount]responsesOverflowBucket)
+		for i := range m.overflowBuckets {
+			m.overflowBuckets[i].slot.kind = responsesItemKind(i)
+			m.overflowBuckets[i].slot.isOverflow = true
+		}
+	}
+	if int(kind) < 0 || int(kind) >= len(m.overflowBuckets) {
+		return &m.overflowBuckets[0]
+	}
+	return &m.overflowBuckets[kind]
+}
+
+func (m *ResponsesOutputMeter) observeSlotName(slot *responsesItemSlot, ch responsesNameChannel, tokens int) {
+	if tokens <= 0 {
+		return
+	}
+	if !slot.isOverflow {
+		if tokens > slot.nameTokens {
+			slot.nameTokens = tokens
+		}
+		return
+	}
+	b := m.overflowBucket(slot.kind)
+	switch ch {
+	case responsesNameAdded:
+		b.nameAdded += tokens
+	case responsesNameLeafDone:
+		b.nameLeafDone += tokens
+	case responsesNameItemDone:
+		b.nameItemDone += tokens
+	}
+}
+
 func (m *ResponsesOutputMeter) itemSlot(outputIndex int, kind responsesItemKind) *responsesItemSlot {
 	for i := 0; i < m.inlineCount; i++ {
 		if m.inlineItems[i].outputIndex == outputIndex && m.inlineItems[i].kind == kind {
 			return &m.inlineItems[i]
 		}
 	}
-	exactCount := len(m.overflowItems)
-	if exactCount > maxResponsesOverflowItems {
-		exactCount = maxResponsesOverflowItems
-	}
-	for i := 0; i < exactCount; i++ {
+	for i := range m.overflowItems {
 		if m.overflowItems[i].outputIndex == outputIndex && m.overflowItems[i].kind == kind {
 			return &m.overflowItems[i]
 		}
@@ -1867,10 +1986,7 @@ func (m *ResponsesOutputMeter) itemSlot(outputIndex int, kind responsesItemKind)
 		m.overflowItems = append(m.overflowItems, responsesItemSlot{outputIndex: outputIndex, kind: kind})
 		return &m.overflowItems[len(m.overflowItems)-1]
 	}
-	if len(m.overflowItems) == maxResponsesOverflowItems {
-		m.overflowItems = append(m.overflowItems, responsesItemSlot{outputIndex: -1})
-	}
-	return &m.overflowItems[maxResponsesOverflowItems]
+	return &m.overflowBucket(kind).slot
 }
 
 func hasCanonicalJSONTypePrefix(data []byte, eventType string) bool {
@@ -2154,25 +2270,19 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 	case "response.function_call_arguments.done", "response.mcp_call_arguments.done":
 		slot := m.itemSlot(outputIndex, responsesKindTool)
 		if nameEnd > nameStart && data[nameStart] == '"' {
-			if t := EstimateTokensForJSONString(data[nameStart:nameEnd]); t > slot.nameTokens {
-				slot.nameTokens = t
-			}
+			m.observeSlotName(slot, responsesNameLeafDone, EstimateTokensForJSONString(data[nameStart:nameEnd]))
 		}
 		if argsEnd > argsStart && data[argsStart] == '"' {
 			var tm TrimmedTextTokenMeter
 			tm.AddJSONStringRaw(data[argsStart:argsEnd])
-			if tm.Tokens() > slot.leafDone.Tokens() {
-				slot.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
-			}
+			slot.observeLeafDoneSingle(tm)
 		}
 	case "response.custom_tool_call_input.done":
 		if inputEnd > inputStart && data[inputStart] == '"' {
 			slot := m.itemSlot(outputIndex, responsesKindTool)
 			var tm TrimmedTextTokenMeter
 			tm.AddJSONStringRaw(data[inputStart:inputEnd])
-			if tm.Tokens() > slot.leafDone.Tokens() {
-				slot.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
-			}
+			slot.observeLeafDoneSingle(tm)
 		}
 	case "response.code_interpreter_call_code.delta":
 		if deltaEnd > deltaStart && data[deltaStart] == '"' {
@@ -2183,9 +2293,7 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 			slot := m.itemSlot(outputIndex, responsesKindCodeInterp)
 			var tm TrimmedTextTokenMeter
 			tm.AddJSONStringRaw(data[codeStart:codeEnd])
-			if tm.Tokens() > slot.leafDone.Tokens() {
-				slot.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
-			}
+			slot.observeLeafDoneSingle(tm)
 		}
 	case "response.output_item.added", "response.output_item.done":
 		if itemPos >= 0 {
@@ -2313,40 +2421,26 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 		return !c.err
 	}
 
+	nameCh := responsesNameAdded
+	if isDone {
+		nameCh = responsesNameItemDone
+	}
 	switch itemType {
 	case "function_call", "mcp_call":
 		slot := m.itemSlot(outputIndex, responsesKindTool)
 		if nameE > nameS && b[nameS] == '"' {
-			if t := EstimateTokensForJSONString(b[nameS:nameE]); t > slot.nameTokens {
-				slot.nameTokens = t
-			}
+			m.observeSlotName(slot, nameCh, EstimateTokensForJSONString(b[nameS:nameE]))
 		}
 		if argsE > argsS && b[argsS] == '"' {
-			t := EstimateTokensForJSONString(b[argsS:argsE])
-			if isDone {
-				if t > slot.itemDoneTokens {
-					slot.itemDoneTokens = t
-				}
-			} else if t > slot.itemAddedTokens {
-				slot.itemAddedTokens = t
-			}
+			slot.observeItemTokens(EstimateTokensForJSONString(b[argsS:argsE]), isDone)
 		}
 	case "custom_tool_call":
 		slot := m.itemSlot(outputIndex, responsesKindTool)
 		if nameE > nameS && b[nameS] == '"' {
-			if t := EstimateTokensForJSONString(b[nameS:nameE]); t > slot.nameTokens {
-				slot.nameTokens = t
-			}
+			m.observeSlotName(slot, nameCh, EstimateTokensForJSONString(b[nameS:nameE]))
 		}
 		if inputE > inputS && b[inputS] == '"' {
-			t := EstimateTokensForJSONString(b[inputS:inputE])
-			if isDone {
-				if t > slot.itemDoneTokens {
-					slot.itemDoneTokens = t
-				}
-			} else if t > slot.itemAddedTokens {
-				slot.itemAddedTokens = t
-			}
+			slot.observeItemTokens(EstimateTokensForJSONString(b[inputS:inputE]), isDone)
 		}
 	case "reasoning":
 		var localR TrimmedTextTokenMeter
@@ -2376,21 +2470,7 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 		}
 		if visToks > 0 || encToks > 0 {
 			slot := m.itemSlot(outputIndex, responsesKindReasoning)
-			if isDone {
-				if visToks > slot.itemDoneTokens {
-					slot.itemDoneTokens = visToks
-				}
-				if encToks > slot.encDoneTokens {
-					slot.encDoneTokens = encToks
-				}
-			} else {
-				if visToks > slot.itemAddedTokens {
-					slot.itemAddedTokens = visToks
-				}
-				if encToks > slot.encAddedTokens {
-					slot.encAddedTokens = encToks
-				}
-			}
+			slot.observeReasoningTokens(visToks, encToks, isDone)
 		}
 	case "message":
 		var localT, localRef TrimmedTextTokenMeter
@@ -2413,48 +2493,24 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 		}
 		if t := localT.Tokens(); t > 0 {
 			slot := m.itemSlot(outputIndex, responsesKindText)
-			if isDone {
-				if t > slot.itemDoneTokens {
-					slot.itemDoneTokens = t
-				}
-			} else if t > slot.itemAddedTokens {
-				slot.itemAddedTokens = t
-			}
+			slot.observeItemTokens(t, isDone)
 		}
 		if r := localRef.Tokens(); r > 0 {
 			slot := m.itemSlot(outputIndex, responsesKindRefusal)
-			if isDone {
-				if r > slot.itemDoneTokens {
-					slot.itemDoneTokens = r
-				}
-			} else if r > slot.itemAddedTokens {
-				slot.itemAddedTokens = r
-			}
+			slot.observeItemTokens(r, isDone)
 		}
 	case "compaction", "compaction_summary":
 		if encE > encS && b[encS] == '"' {
 			if toks := EstimateEncryptedBlobTokens(JSONStringDecodedLen(b[encS:encE])); toks > 0 {
 				slot := m.itemSlot(outputIndex, responsesKindCompaction)
-				if isDone {
-					if toks > slot.encDoneTokens {
-						slot.encDoneTokens = toks
-					}
-				} else if toks > slot.encAddedTokens {
-					slot.encAddedTokens = toks
-				}
+				slot.observeEncTokens(toks, isDone)
 			}
 		}
 	case "code_interpreter_call":
 		if codeE > codeS && b[codeS] == '"' {
 			if t := EstimateTokensForJSONString(b[codeS:codeE]); t > 0 {
 				slot := m.itemSlot(outputIndex, responsesKindCodeInterp)
-				if isDone {
-					if t > slot.itemDoneTokens {
-						slot.itemDoneTokens = t
-					}
-				} else if t > slot.itemAddedTokens {
-					slot.itemAddedTokens = t
-				}
+				slot.observeItemTokens(t, isDone)
 			}
 		}
 	case "local_shell_call", "shell_call":
@@ -2465,13 +2521,7 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 			}
 			if t := localA.Tokens(); t > 0 {
 				slot := m.itemSlot(outputIndex, responsesKindAction)
-				if isDone {
-					if t > slot.itemDoneTokens {
-						slot.itemDoneTokens = t
-					}
-				} else if t > slot.itemAddedTokens {
-					slot.itemAddedTokens = t
-				}
+				slot.observeItemTokens(t, isDone)
 			}
 		}
 	case "apply_patch_call":
@@ -2482,13 +2532,7 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 			}
 			if t := localA.Tokens(); t > 0 {
 				slot := m.itemSlot(outputIndex, responsesKindAction)
-				if isDone {
-					if t > slot.itemDoneTokens {
-						slot.itemDoneTokens = t
-					}
-				} else if t > slot.itemAddedTokens {
-					slot.itemAddedTokens = t
-				}
+				slot.observeItemTokens(t, isDone)
 			}
 		}
 	case "web_search_call":
@@ -2499,13 +2543,7 @@ func (m *ResponsesOutputMeter) observeOutputItem(b []byte, pos, outputIndex int,
 			}
 			if t := localA.Tokens(); t > 0 {
 				slot := m.itemSlot(outputIndex, responsesKindAction)
-				if isDone {
-					if t > slot.itemDoneTokens {
-						slot.itemDoneTokens = t
-					}
-				} else if t > slot.itemAddedTokens {
-					slot.itemAddedTokens = t
-				}
+				slot.observeItemTokens(t, isDone)
 			}
 		}
 	case "image_generation_call":
@@ -2556,6 +2594,11 @@ func (m *ResponsesOutputMeter) Tokens() int {
 	}
 	for i := range m.overflowItems {
 		total += m.overflowItems[i].tokens()
+	}
+	if m.overflowBuckets != nil {
+		for i := range m.overflowBuckets {
+			total += m.overflowBuckets[i].tokens()
+		}
 	}
 	return total
 }

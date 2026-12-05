@@ -197,4 +197,48 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 		require.NotNil(t, out.Thinking)
 		require.Equal(t, 32768, out.Thinking.BudgetTokens)
 	})
+
+	t.Run("fallback 8192 max_tokens clamps synthesized thinking budget below max_tokens", func(t *testing.T) {
+		t.Parallel()
+		for _, effort := range []string{"max", "xhigh", "high"} {
+			req := &ResponsesRequest{
+				Model:     "kimi-k1.5",
+				Input:     json.RawMessage(`"solve"`),
+				Reasoning: &ResponsesReasoning{Effort: effort},
+			}
+			out, err := ResponsesToAnthropicRequest(req)
+			require.NoError(t, err)
+			require.Equal(t, 8192, out.MaxTokens, "effort=%s", effort)
+			require.NotNil(t, out.Thinking, "effort=%s", effort)
+			require.Equal(t, "enabled", out.Thinking.Type, "effort=%s", effort)
+			require.Less(t, out.Thinking.BudgetTokens, out.MaxTokens, "effort=%s", effort)
+			require.Equal(t, 8192-defaultThinkingOutputHeadroom, out.Thinking.BudgetTokens, "effort=%s", effort)
+		}
+
+		// Medium effort (4096) already fits below 8192 and stays unchanged.
+		medReq := &ResponsesRequest{
+			Model:     "kimi-k1.5",
+			Input:     json.RawMessage(`"solve"`),
+			Reasoning: &ResponsesReasoning{Effort: "medium"},
+		}
+		medOut, err := ResponsesToAnthropicRequest(medReq)
+		require.NoError(t, err)
+		require.Equal(t, 8192, medOut.MaxTokens)
+		require.NotNil(t, medOut.Thinking)
+		require.Equal(t, 4096, medOut.Thinking.BudgetTokens)
+
+		// Explicit max_output_tokens leaves existing budget synthesis behavior unchanged.
+		explicit := 8192
+		expReq := &ResponsesRequest{
+			Model:           "kimi-k1.5",
+			Input:           json.RawMessage(`"solve"`),
+			MaxOutputTokens: &explicit,
+			Reasoning:       &ResponsesReasoning{Effort: "max"},
+		}
+		expOut, err := ResponsesToAnthropicRequest(expReq)
+		require.NoError(t, err)
+		require.Equal(t, 8192, expOut.MaxTokens)
+		require.NotNil(t, expOut.Thinking)
+		require.Equal(t, 32768, expOut.Thinking.BudgetTokens)
+	})
 }

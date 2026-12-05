@@ -608,6 +608,76 @@ func TestHTTPUpstreamRequestGzip_FallbackOn501AndGzip400PreservesNormal400Lossle
 		require.Equal(t, int32(2), gzipHits.Load())
 		require.Equal(t, int32(2), plainHits.Load())
 	})
+
+	t.Run("400_over_4kb_or_unrelated_gzip_model_error_never_falls_back_and_restores_body_losslessly", func(t *testing.T) {
+		var mode atomic.Int32 // 0 = 8KB body with "Unknown model gzip-test" + "content-encoding", 1 = small body with "Unknown model gzip-test"
+		var gzipHits, plainHits atomic.Int32
+		large8KB400 := `{"type":"error","error":{"type":"invalid_request_error","message":"Unknown model gzip-test; content-encoding hint: ` + strings.Repeat("x", 8192) + `"}}`
+		smallModel400 := `{"type":"error","error":{"type":"invalid_request_error","message":"Unknown model gzip-test"}}`
+		require.Greater(t, len(large8KB400), 8192)
+		require.Less(t, len(smallModel400), upstreamRequestGzipErrorPeekBytes)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				if mode.Load() == 0 {
+					_, _ = w.Write([]byte(large8KB400))
+				} else {
+					_, _ = w.Write([]byte(smallModel400))
+				}
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		parsedURL, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		svc := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipHosts:    []string{parsedURL.Host},
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		})
+
+		// 1. 8KB 400 containing "Unknown model gzip-test" and even "content-encoding" in first 4KB MUST NOT fallback.
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		got1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp1.StatusCode)
+		require.Equal(t, large8KB400, string(got1))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(0), plainHits.Load())
+
+		// 2. Small (<=4KB) 400 with unrelated "Unknown model gzip-test" MUST NOT fallback or trigger cooldown.
+		mode.Store(1)
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		got2, err := io.ReadAll(resp2.Body)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp2.StatusCode)
+		require.Equal(t, smallModel400, string(got2))
+		require.Equal(t, int32(2), gzipHits.Load())
+		require.Equal(t, int32(0), plainHits.Load())
+
+		// Verify signature classifier directly for positive compression errors vs false positives.
+		require.False(t, looksLikeUnsupportedGzipBadRequest([]byte(smallModel400)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"Unsupported Content-Encoding: gzip"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"invalid gzip header"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"failed to decompress request body"}`)))
+		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"gunzip failed"}`)))
+	})
 }
 
 func TestHTTPUpstreamRequestGzip_ConcurrentRaceSafety(t *testing.T) {
