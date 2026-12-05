@@ -52615,6 +52615,7 @@ type UserMutation struct {
 	addrpm_limit                          *int
 	subsite_id                            *int64
 	addsubsite_id                         *int64
+	balance_disabled                      *bool
 	clearedFields                         map[string]struct{}
 	api_keys                              map[int64]struct{}
 	removedapi_keys                       map[int64]struct{}
@@ -53963,6 +53964,42 @@ func (m *UserMutation) ResetSubsiteID() {
 	delete(m.clearedFields, user.FieldSubsiteID)
 }
 
+// SetBalanceDisabled sets the "balance_disabled" field.
+func (m *UserMutation) SetBalanceDisabled(b bool) {
+	m.balance_disabled = &b
+}
+
+// BalanceDisabled returns the value of the "balance_disabled" field in the mutation.
+func (m *UserMutation) BalanceDisabled() (r bool, exists bool) {
+	v := m.balance_disabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBalanceDisabled returns the old "balance_disabled" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldBalanceDisabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBalanceDisabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBalanceDisabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBalanceDisabled: %w", err)
+	}
+	return oldValue.BalanceDisabled, nil
+}
+
+// ResetBalanceDisabled resets all changes to the "balance_disabled" field.
+func (m *UserMutation) ResetBalanceDisabled() {
+	m.balance_disabled = nil
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by ids.
 func (m *UserMutation) AddAPIKeyIDs(ids ...int64) {
 	if m.api_keys == nil {
@@ -54699,7 +54736,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 27)
+	fields := make([]string, 0, 28)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -54781,6 +54818,9 @@ func (m *UserMutation) Fields() []string {
 	if m.subsite_id != nil {
 		fields = append(fields, user.FieldSubsiteID)
 	}
+	if m.balance_disabled != nil {
+		fields = append(fields, user.FieldBalanceDisabled)
+	}
 	return fields
 }
 
@@ -54843,6 +54883,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.RpmLimit()
 	case user.FieldSubsiteID:
 		return m.SubsiteID()
+	case user.FieldBalanceDisabled:
+		return m.BalanceDisabled()
 	}
 	return nil, false
 }
@@ -54906,6 +54948,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldRpmLimit(ctx)
 	case user.FieldSubsiteID:
 		return m.OldSubsiteID(ctx)
+	case user.FieldBalanceDisabled:
+		return m.OldBalanceDisabled(ctx)
 	}
 	return nil, fmt.Errorf("unknown User field %s", name)
 }
@@ -55103,6 +55147,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSubsiteID(v)
+		return nil
+	case user.FieldBalanceDisabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBalanceDisabled(v)
 		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)
@@ -55365,6 +55416,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldSubsiteID:
 		m.ResetSubsiteID()
+		return nil
+	case user.FieldBalanceDisabled:
+		m.ResetBalanceDisabled()
 		return nil
 	}
 	return fmt.Errorf("unknown User field %s", name)

@@ -127,6 +127,11 @@ func (User) Fields() []ent.Field {
 		field.Int64("subsite_id").
 			Optional().
 			Nillable(),
+
+		// 独立余额禁用开关：为 true 时用户仍可正常登录看账单/提工单，但个人余额与赠金消费、
+		// 购买订阅及余额划转全部拦截（见 migration 412）。
+		field.Bool("balance_disabled").
+			Default(false),
 	}
 }
 

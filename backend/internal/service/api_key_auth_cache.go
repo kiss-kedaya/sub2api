@@ -4,7 +4,7 @@ import "time"
 
 // APIKeyAuthCacheSchemaVersion namespaces L2 entries as well as validating
 // payloads. Different rolling-release writers must not replace each other.
-const APIKeyAuthCacheSchemaVersion = 28
+const APIKeyAuthCacheSchemaVersion = 29
 
 // APIKeyAuthSnapshot API Key 认证缓存快照（仅包含认证所需字段）
 type APIKeyAuthSnapshot struct {
@@ -17,6 +17,8 @@ type APIKeyAuthSnapshot struct {
 	TeamIdentityLoaded bool                          `json:"team_identity_loaded"`
 	TeamAuthEpoch      int64                         `json:"team_auth_epoch,omitempty"`
 	teamLocalAuthGen   int64                         `json:"-"`
+	UserAuthEpoch      int64                         `json:"user_auth_epoch,omitempty"`
+	userLocalAuthGen   int64                         `json:"-"`
 	RouteGroupIDs      []int64                       `json:"route_group_ids,omitempty"`
 	Name               string                        `json:"name"`
 	Status             string                        `json:"status"`
@@ -80,6 +82,9 @@ type APIKeyAuthUserSnapshot struct {
 	// requests so multi-tenant rate resolution and spread billing never fall
 	// back to PostgreSQL or miss subsite billing on main-site requests.
 	SubsiteID *int64 `json:"subsite_id,omitempty"`
+
+	// BalanceDisabled blocks balance/bonus API consumption while preserving user login.
+	BalanceDisabled bool `json:"balance_disabled,omitempty"`
 }
 
 // APIKeyAuthGroupSnapshot 分组快照

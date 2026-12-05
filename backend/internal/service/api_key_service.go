@@ -400,6 +400,9 @@ type APIKeyService struct {
 	teamAuthLocalGen          sync.Map // teamID(int64) -> *atomic.Int64
 	teamAuthMinEpoch          sync.Map // teamID(int64) -> *atomic.Int64
 	teamInvalidationSeq       atomic.Int64
+	userAuthLocalGen          sync.Map // userID(int64) -> *atomic.Int64
+	userAuthMinEpoch          sync.Map // userID(int64) -> *atomic.Int64
+	userInvalidationSeq       atomic.Int64
 	lastUsedTouchL1           sync.Map // keyID -> nextAllowedAt(time.Time)
 	lastUsedTouchSF           singleflight.Group
 	// lastUsedScheduler is installed by the production wiring after the shared

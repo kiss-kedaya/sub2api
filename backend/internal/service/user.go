@@ -63,6 +63,10 @@ type User struct {
 	// SubsiteID 用户注册归属分站 ID（NULL 为主站用户；一旦非空不可变）。
 	SubsiteID *int64
 
+	// BalanceDisabled 独立余额禁用开关：为 true 时用户仍可登录看账单/提工单，
+	// 但个人余额与赠金消费、购买订阅与余额划转全部拦截。
+	BalanceDisabled bool
+
 	// UserGroupRPMOverride 来自 auth cache snapshot 的 (user, group) RPM 覆盖值。
 	// nil = 该 API Key 对应的 (user, group) 无 override；非 nil 时 checkRPM 直接使用。
 	// UserGroupRPMOverrideLoaded 为 true 时，nil 也表示已确认没有 override，
@@ -80,6 +84,10 @@ func (u *User) IsAdmin() bool {
 
 func (u *User) IsActive() bool {
 	return u.Status == StatusActive
+}
+
+func (u *User) IsBalanceDisabled() bool {
+	return u != nil && u.BalanceDisabled
 }
 
 // CanBindGroup checks whether a user can bind to a given group.

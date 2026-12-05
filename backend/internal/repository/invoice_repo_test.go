@@ -26,10 +26,10 @@ func TestInvoiceRepoCreateAtomicDuplicateOrderConflict(t *testing.T) {
 	ctx := context.Background()
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
 		WithArgs(int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
-			AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
 
 	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
 		WithArgs(pq.Array([]int64{10, 11})).
@@ -78,10 +78,10 @@ func TestInvoiceRepoCreateAtomicDeductsBalanceAndWritesLedger(t *testing.T) {
 	ctx := context.Background()
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
 		WithArgs(int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
-			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
 	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
 		WithArgs(pq.Array([]int64{10})).
@@ -143,10 +143,10 @@ func TestInvoiceRepoCreateAtomicRejectsEPUSDTOrderWithoutSnapshotCurrency(t *tes
 	ctx := context.Background()
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
 		WithArgs(int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
-			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
 	mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders`).
 		WithArgs(pq.Array([]int64{15})).
@@ -382,10 +382,10 @@ func TestInvoiceRepoCreateAtomicRedeemCodesOnlyAndLockOrder(t *testing.T) {
 
 	mock.ExpectBegin()
 	// Lock 1: users FOR UPDATE
-	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
 		WithArgs(int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
-			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
 	// Lock 2 skipped (empty PaymentOrderIDs); Lock 3: redeem_codes ORDER BY id ASC FOR UPDATE
 	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+ORDER BY id ASC\s+FOR UPDATE`).
@@ -458,10 +458,10 @@ func TestInvoiceRepoCreateAtomicDuplicateRedeemConflict(t *testing.T) {
 	now := time.Now().UTC()
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+	mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
 		WithArgs(int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
-			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+			AddRow("user@example.com", "50.00000000", payment.EntityStatusActive, nil, false))
 
 	mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes`).
 		WithArgs(pq.Array([]int64{301})).
@@ -754,10 +754,10 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 			{502, "", "crypto-a"},
 		} {
 			mock.ExpectBegin()
-			mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id FROM users`).
+			mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
 				WithArgs(int64(7)).
-				WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id"}).
-					AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil))
+				WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+					AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
 			mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+ORDER BY id ASC\s+FOR UPDATE`).
 				WithArgs(pq.Array([]int64{tc.id})).
 				WillReturnRows(sqlmock.NewRows([]string{

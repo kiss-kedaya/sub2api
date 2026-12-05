@@ -20,10 +20,14 @@ const (
 	apiKeyAuthCacheLegacyPrefix = "apikey:auth:"
 	apiKeyAuthTeamEpochPrefix   = "apikey:auth:team_gen:"
 	apiKeyAuthTeamEpochTTL      = 24 * time.Hour
+	apiKeyAuthUserEpochPrefix   = "apikey:auth:user_gen:"
 	authCacheInvalidateChannel  = "auth:cache:invalidate"
 )
 
-var _ service.TeamAuthEpochCache = (*apiKeyCache)(nil)
+var (
+	_ service.TeamAuthEpochCache = (*apiKeyCache)(nil)
+	_ service.UserAuthEpochCache = (*apiKeyCache)(nil)
+)
 
 var bumpTeamAuthEpochScript = redis.NewScript(`
 local next_epoch = redis.call('INCR', KEYS[1])
@@ -147,6 +151,30 @@ func (c *apiKeyCache) BumpTeamAuthEpoch(ctx context.Context, teamID int64) (int6
 	).Int64()
 }
 
+func apiKeyAuthUserEpochKey(userID int64) string {
+	return fmt.Sprintf("%s%d", apiKeyAuthUserEpochPrefix, userID)
+}
+
+func (c *apiKeyCache) GetUserAuthEpoch(ctx context.Context, userID int64) (int64, error) {
+	if userID <= 0 {
+		return 0, nil
+	}
+	epoch, err := c.rdb.Get(ctx, apiKeyAuthUserEpochKey(userID)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return epoch, err
+}
+
+func (c *apiKeyCache) BumpUserAuthEpoch(ctx context.Context, userID int64) (int64, error) {
+	if userID <= 0 {
+		return 0, nil
+	}
+	// Keep user epoch monotonic without a 24h TTL so live nodes retaining a local
+	// minimum epoch floor never diverge from an expired Redis 0 counter.
+	return c.rdb.Incr(ctx, apiKeyAuthUserEpochKey(userID)).Result()
+}
+
 // PublishAuthCacheInvalidation publishes a cache invalidation message to all instances
 func (c *apiKeyCache) PublishAuthCacheInvalidation(ctx context.Context, cacheKey string) error {
 	return c.rdb.Publish(ctx, authCacheInvalidateChannel, cacheKey).Err()
@@ -180,7 +208,8 @@ func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handle
 				return errors.New("auth cache invalidation pubsub channel closed")
 			}
 			if msg != nil {
-				if strings.HasPrefix(msg.Payload, service.AuthCacheTeamInvalidationPrefix) {
+				if strings.HasPrefix(msg.Payload, service.AuthCacheTeamInvalidationPrefix) ||
+					strings.HasPrefix(msg.Payload, service.AuthCacheUserInvalidationPrefix) {
 					handler(msg.Payload)
 					continue
 				}

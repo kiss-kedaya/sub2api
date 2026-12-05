@@ -82,7 +82,8 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 		!service.IsOpenAIWSSessionPreemptedError(err) &&
 		!service.IsBalanceHoldTopUpError(err) &&
 		!errors.Is(err, service.ErrBalanceWithholdingFailed) &&
-		!errors.Is(err, service.ErrInsufficientBalance)
+		!errors.Is(err, service.ErrInsufficientBalance) &&
+		!errors.Is(err, service.ErrBalanceDisabled)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -2425,6 +2426,8 @@ func openAIWSAPIKeyCloseStatusAndReason(err error) (coderws.StatusCode, string) 
 		return coderws.StatusPolicyViolation, "api key disabled"
 	case errors.Is(err, service.ErrAPIKeyNotFound):
 		return coderws.StatusPolicyViolation, "api key is no longer valid"
+	case errors.Is(err, service.ErrBalanceDisabled):
+		return coderws.StatusPolicyViolation, "balance is disabled"
 	default:
 		// Transient DB / cache / overload lookup failures close with 1013 so
 		// SDKs reconnect and retry instead of treating it as permanent auth failure.
@@ -2473,6 +2476,9 @@ func validateOpenAIWSTurnAPIKey(key *service.APIKey, requireExplicitActive bool)
 		}
 	} else if key.User.Status != "" && !key.User.IsActive() {
 		return errOpenAIWSUserDisabled
+	}
+	if key.User != nil && key.User.BalanceDisabled && (key.TeamID == nil || *key.TeamID <= 0) && (key.Group == nil || !key.Group.IsSubscriptionType()) {
+		return service.ErrBalanceDisabled
 	}
 
 	if key.TeamID != nil && *key.TeamID > 0 {

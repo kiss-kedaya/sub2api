@@ -190,6 +190,11 @@ func SubsiteID(v int64) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldSubsiteID, v))
 }
 
+// BalanceDisabled applies equality check predicate on the "balance_disabled" field. It's identical to BalanceDisabledEQ.
+func BalanceDisabled(v bool) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldBalanceDisabled, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldCreatedAt, v))
@@ -1468,6 +1473,16 @@ func SubsiteIDIsNil() predicate.User {
 // SubsiteIDNotNil applies the NotNil predicate on the "subsite_id" field.
 func SubsiteIDNotNil() predicate.User {
 	return predicate.User(sql.FieldNotNull(FieldSubsiteID))
+}
+
+// BalanceDisabledEQ applies the EQ predicate on the "balance_disabled" field.
+func BalanceDisabledEQ(v bool) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldBalanceDisabled, v))
+}
+
+// BalanceDisabledNEQ applies the NEQ predicate on the "balance_disabled" field.
+func BalanceDisabledNEQ(v bool) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldBalanceDisabled, v))
 }
 
 // HasAPIKeys applies the HasEdge predicate on the "api_keys" edge.

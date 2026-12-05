@@ -732,7 +732,8 @@ describe('local custom usage fixtures', () => {
     })
     expect(() => api.handle('PUT', '/api/v1/admin/subsites/config', query(), { cname_target: '127.0.0.1' })).toThrow(PreviewError)
     expect(api.handle('GET', '/api/v1/subsite-admin/groups', query())).toMatchObject({ items: expect.any(Array) })
-    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 2 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 3 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/users', query('balance_disabled=true'))).toMatchObject({ total: 1 })
     expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query())).toMatchObject({ total: 1 })
     expect(
       api.handle('POST', '/api/v1/subsite-admin/tickets', query(), {
@@ -1529,18 +1530,22 @@ describe('local custom usage fixtures', () => {
       }),
     ).toThrow('幂等')
 
-    // Channels A & B: clawback-preview, bonus-clawback & balance-clawback
+    // Channels A & B: two-tier clawback-preview, bonus-clawback, balance-clawback, balance-disabled & disable-and-reclaim
     const preview910002 = api.handle('GET', '/api/v1/subsite-admin/users/910002/clawback-preview', query()) as {
       bonus_balance: number
       available_balance: number
       owner_net_funded: number
+      max_refundable_clawback: number
+      forfeitable_balance: number
       max_balance_clawback: number
     }
     expect(preview910002).toMatchObject({
       bonus_balance: 12.5,
       available_balance: 16.2,
       owner_net_funded: 10,
-      max_balance_clawback: 10,
+      max_refundable_clawback: 10,
+      forfeitable_balance: 6.2,
+      max_balance_clawback: 16.2,
     })
 
     const bonusCb = api.handle('POST', '/api/v1/subsite-admin/users/910002/bonus-clawback', query(), {
@@ -1552,21 +1557,42 @@ describe('local custom usage fixtures', () => {
 
     expect(() =>
       api.handle('POST', '/api/v1/subsite-admin/users/910002/balance-clawback', query(), {
-        amount: 11,
-        reason: 'Exceeds owner_net_funded 10',
+        amount: 20,
+        reason: 'Exceeds available balance 16.2',
         idempotency_key: 'cb-bal-over',
       }),
-    ).toThrow('上限')
+    ).toThrow('可用主余额')
 
     const balCb = api.handle('POST', '/api/v1/subsite-admin/users/910002/balance-clawback', query(), {
-      amount: 6,
-      reason: 'Offline refund settlement',
+      amount: 12,
+      reason: 'Two-tier refund settlement',
       idempotency_key: 'cb-bal-1',
-    }) as { deducted_amount: number; after_balance: number; owner_net_funded_remaining: number }
+    }) as { deducted_amount: number; after_balance: number; owner_net_funded_remaining: number; forfeited_amount: number }
     expect(balCb).toMatchObject({
-      deducted_amount: 6,
-      after_balance: 12.2,
-      owner_net_funded_remaining: 4,
+      deducted_amount: 12,
+      after_balance: 6.2,
+      owner_net_funded_remaining: 0,
+      forfeited_amount: 2,
+    })
+
+    expect(
+      api.handle('PUT', '/api/v1/subsite-admin/users/910002/balance-disabled', query(), {
+        balance_disabled: true,
+        reason: 'Risk freeze',
+      }),
+    ).toMatchObject({ id: 910002, balance_disabled: true })
+
+    expect(
+      api.handle('POST', '/api/v1/subsite-admin/users/910003/disable-and-reclaim', query(), {
+        reclaim_mode: 'owner_funded',
+        reason: 'Redeem code refund',
+        idempotency_key: 'dr-910003',
+      }),
+    ).toMatchObject({
+      user_id: 910003,
+      status: 'disabled',
+      balance_deducted: 1,
+      forfeited_amount: 0,
     })
   })
 

@@ -16,13 +16,15 @@ import (
 )
 
 const (
-	billingBalanceKeyPrefix   = "billing:balance:"
-	billingSubKeyPrefix       = "billing:sub:"
-	billingRateLimitKeyPrefix = "apikey:rate:"
-	subCacheInvalidateChannel = "subscription:cache:invalidate"
-	billingCacheTTL           = 5 * time.Minute
-	billingCacheJitter        = 30 * time.Second
-	rateLimitCacheTTL         = 7 * 24 * time.Hour // 7 days matches the longest window
+	billingBalanceKeyPrefix              = "billing:balance:"
+	billingBalanceDisabledKeyPrefix      = "billing:balance_disabled:"
+	billingBalanceDisabledEpochKeyPrefix = "billing:balance_disabled_epoch:"
+	billingSubKeyPrefix                  = "billing:sub:"
+	billingRateLimitKeyPrefix            = "apikey:rate:"
+	subCacheInvalidateChannel            = "subscription:cache:invalidate"
+	billingCacheTTL                      = 5 * time.Minute
+	billingCacheJitter                   = 30 * time.Second
+	rateLimitCacheTTL                    = 7 * 24 * time.Hour // 7 days matches the longest window
 
 	// Rate limit window durations — must match service.RateLimitWindow* constants.
 	rateLimitWindow5h = 5 * time.Hour
@@ -43,6 +45,133 @@ func jitteredTTL() time.Duration {
 // billingBalanceKey generates the Redis key for user balance cache.
 func billingBalanceKey(userID int64) string {
 	return fmt.Sprintf("%s%d", billingBalanceKeyPrefix, userID)
+}
+
+func billingBalanceDisabledKey(userID int64) string {
+	return fmt.Sprintf("%s%d", billingBalanceDisabledKeyPrefix, userID)
+}
+
+func billingBalanceDisabledEpochKey(userID int64) string {
+	return fmt.Sprintf("%s%d", billingBalanceDisabledEpochKeyPrefix, userID)
+}
+
+// invalidateUserBalanceDisabledScript atomically advances the per-user
+// invalidation epoch (persistent, no TTL) and deletes the cached freeze bit so
+// any in-flight DB read that started before the freeze commit cannot repopulate
+// a stale "0" after this invalidation.
+var invalidateUserBalanceDisabledScript = redis.NewScript(`
+redis.call("INCR", KEYS[2])
+redis.call("DEL", KEYS[1])
+return 1
+`)
+
+// setUserBalanceDisabledIfEpochScript writes the cached balance-freeze bit only
+// if the per-user invalidation epoch is still equal to ARGV[3].
+var setUserBalanceDisabledIfEpochScript = redis.NewScript(`
+local cur = tonumber(redis.call("GET", KEYS[2]) or "0")
+if cur ~= tonumber(ARGV[3]) then
+    return 0
+end
+redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+return 1
+`)
+
+var (
+	_ service.UserBalanceDisabledCache      = (*billingCache)(nil)
+	_ service.UserBalanceDisabledEpochCache = (*billingCache)(nil)
+)
+
+func (c *billingCache) GetUserBalanceDisabled(ctx context.Context, userID int64) (bool, bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, false, nil
+	}
+	val, err := c.rdb.Get(ctx, billingBalanceDisabledKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return val == "1" || strings.EqualFold(val, "true"), true, nil
+}
+
+func (c *billingCache) SetUserBalanceDisabled(ctx context.Context, userID int64, disabled bool, ttl time.Duration) error {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = jitteredTTL()
+	}
+	val := "0"
+	if disabled {
+		val = "1"
+	}
+	return c.rdb.Set(ctx, billingBalanceDisabledKey(userID), val, ttl).Err()
+}
+
+func (c *billingCache) DeleteUserBalanceDisabled(ctx context.Context, userID int64) error {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return nil
+	}
+	return c.rdb.Del(ctx, billingBalanceDisabledKey(userID)).Err()
+}
+
+func (c *billingCache) GetUserBalanceDisabledEpoch(ctx context.Context, userID int64) (int64, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return 0, nil
+	}
+	val, err := c.rdb.Get(ctx, billingBalanceDisabledEpochKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	ep, parseErr := strconv.ParseInt(val, 10, 64)
+	if parseErr != nil {
+		return 0, parseErr
+	}
+	return ep, nil
+}
+
+func (c *billingCache) SetUserBalanceDisabledIfEpoch(ctx context.Context, userID int64, disabled bool, expectedEpoch int64, ttl time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return false, nil
+	}
+	if ttl <= 0 {
+		ttl = jitteredTTL()
+	}
+	ttlMs := ttl.Milliseconds()
+	if ttlMs <= 0 {
+		ttlMs = 1000
+	}
+	val := "0"
+	if disabled {
+		val = "1"
+	}
+	res, err := setUserBalanceDisabledIfEpochScript.Run(
+		ctx,
+		c.rdb,
+		[]string{billingBalanceDisabledKey(userID), billingBalanceDisabledEpochKey(userID)},
+		val,
+		ttlMs,
+		expectedEpoch,
+	).Int()
+	if err != nil {
+		return false, err
+	}
+	return res == 1, nil
+}
+
+func (c *billingCache) InvalidateUserBalanceDisabledAtomic(ctx context.Context, userID int64) error {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return nil
+	}
+	return invalidateUserBalanceDisabledScript.Run(
+		ctx,
+		c.rdb,
+		[]string{billingBalanceDisabledKey(userID), billingBalanceDisabledEpochKey(userID)},
+	).Err()
 }
 
 // billingSubKey generates the Redis key for subscription cache.

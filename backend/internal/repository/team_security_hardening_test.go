@@ -357,9 +357,9 @@ func TestTeamRepo_DepositToTeamAtomic_DisabledDebtRepaymentAndPersonalUnsettled(
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 			WithArgs(int64(5), "repay-ok").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(11)).
-			WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "status", "balance_disabled"}).AddRow("50.00000000", service.StatusActive, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
@@ -409,9 +409,9 @@ func TestTeamRepo_DepositToTeamAtomic_DisabledDebtRepaymentAndPersonalUnsettled(
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 			WithArgs(int64(5), "dep-unsettled").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(11)).
-			WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "status", "balance_disabled"}).AddRow("50.00000000", service.StatusActive, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("35.00000000"))
@@ -1432,9 +1432,9 @@ func TestTeamRepo_P1_1_DepositAsyncProvisionalGuardsAndOwnerWithdrawCap(t *testi
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 			WithArgs(int64(5), "dep-media").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(11)).
-			WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "status", "balance_disabled"}).AddRow("50.00000000", service.StatusActive, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))
@@ -1464,9 +1464,9 @@ func TestTeamRepo_P1_1_DepositAsyncProvisionalGuardsAndOwnerWithdrawCap(t *testi
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, team_id, actor_user_id, action`)).
 			WithArgs(int64(5), "dep-prov").
 			WillReturnRows(sqlmock.NewRows([]string{"id", "team_id", "actor_user_id", "action", "amount", "team_balance_after", "user_balance_after", "ref_id", "note", "created_at"}))
-		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, status, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(11)).
-			WillReturnRows(sqlmock.NewRows([]string{"balance", "status"}).AddRow("50.00000000", service.StatusActive))
+			WillReturnRows(sqlmock.NewRows([]string{"balance", "status", "balance_disabled"}).AddRow("50.00000000", service.StatusActive, false))
 		mock.ExpectQuery(`(?s)FROM billing_balance_settlements AS s.*s\.user_id = \$1.*s\.team_id IS NULL`).
 			WithArgs(int64(11)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0.00000000"))

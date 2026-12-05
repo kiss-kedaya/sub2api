@@ -88,6 +88,16 @@
             </UButton>
           </div>
         </div>
+        <UAlert
+          v-if="user?.balance_disabled"
+          color="warning"
+          variant="subtle"
+          orientation="horizontal"
+          icon="i-lucide-snowflake"
+          :title="t('billing.balanceDisabledTitle')"
+          :description="t('billing.balanceDisabledNotice')"
+          data-testid="dashboard-balance-disabled-alert"
+        />
         <!-- 负余额 = 临时入账被链上回滚 + 已消费，余额口径保持为负，这里只解释原因。 -->
         <UAlert
           v-if="isNegativeBalance"

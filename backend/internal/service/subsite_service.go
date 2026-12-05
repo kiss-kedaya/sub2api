@@ -233,25 +233,27 @@ type SubsiteDashboardSummary struct {
 }
 
 type SubsiteUserSummary struct {
-	ID                   int64             `json:"id"`
-	Email                string            `json:"email"`
-	Username             string            `json:"username"`
-	Status               string            `json:"status"`
-	Balance              float64           `json:"balance"`
-	BonusBalance         float64           `json:"bonus_balance"`
-	OwnerNetFunded       float64           `json:"owner_net_funded"`
-	MaxBalanceClawback   float64           `json:"max_balance_clawback"`
-	TotalSpent           float64           `json:"total_spent"`
-	TotalRecharged       float64           `json:"total_recharged"`
-	TotalRequests        int64             `json:"total_requests"`
-	RestrictPublicGroups bool              `json:"restrict_public_groups"`
-	AllowedGroups        []int64           `json:"allowed_groups"`
-	GroupRates           map[int64]float64 `json:"group_rates,omitempty"`
-	APIKeysCount         int64             `json:"api_keys_count"`
-	SubsiteID            int64             `json:"subsite_id"`
-	LastLoginAt          *time.Time        `json:"last_login_at,omitempty"`
-	LastActiveAt         *time.Time        `json:"last_active_at,omitempty"`
-	CreatedAt            time.Time         `json:"created_at"`
+	ID                    int64             `json:"id"`
+	Email                 string            `json:"email"`
+	Username              string            `json:"username"`
+	Status                string            `json:"status"`
+	BalanceDisabled       bool              `json:"balance_disabled"`
+	Balance               float64           `json:"balance"`
+	BonusBalance          float64           `json:"bonus_balance"`
+	OwnerNetFunded        float64           `json:"owner_net_funded"`
+	MaxRefundableClawback float64           `json:"max_refundable_clawback"`
+	MaxBalanceClawback    float64           `json:"max_balance_clawback"`
+	TotalSpent            float64           `json:"total_spent"`
+	TotalRecharged        float64           `json:"total_recharged"`
+	TotalRequests         int64             `json:"total_requests"`
+	RestrictPublicGroups  bool              `json:"restrict_public_groups"`
+	AllowedGroups         []int64           `json:"allowed_groups"`
+	GroupRates            map[int64]float64 `json:"group_rates,omitempty"`
+	APIKeysCount          int64             `json:"api_keys_count"`
+	SubsiteID             int64             `json:"subsite_id"`
+	LastLoginAt           *time.Time        `json:"last_login_at,omitempty"`
+	LastActiveAt          *time.Time        `json:"last_active_at,omitempty"`
+	CreatedAt             time.Time         `json:"created_at"`
 }
 
 type SubsiteDistributableGroup struct {
@@ -350,8 +352,9 @@ type SubsiteListFilter struct {
 }
 
 type SubsiteUserFilter struct {
-	Status string
-	Search string
+	Status          string
+	BalanceDisabled *bool
+	Search          string
 	pagination.PaginationParams
 }
 

@@ -943,12 +943,13 @@ func TestRedTeamMiddleware_H6_RuntimeAPIKeySubsiteGroupAuthorization(t *testing.
 	require.Equal(t, http.StatusForbidden, wGoog.Code)
 
 	// 3. Queue/WS admission revalidator also rejects with GROUP_NOT_ALLOWED
-	revalidator := newAPIKeyAuthRevalidatorWithSubsite(
+	revalidator := newAPIKeyAuthRevalidatorWithOptions(
 		apiKeySvc.GetByKey,
 		apiKeySvc.IsGroupAllowedForSubsiteAPIKey,
 		keyStr,
 		"203.0.113.10",
 		apiKeyObj,
+		false,
 	)
 	_, revErr := revalidator(context.Background())
 	require.Error(t, revErr)

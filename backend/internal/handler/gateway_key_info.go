@@ -287,6 +287,8 @@ func keyUsability(apiKey *service.APIKey, groups []keyInfoGroupRef) (bool, strin
 		return false, "quota_exhausted"
 	case !apiKey.IsActive():
 		return false, "disabled"
+	case !isTeamAPIKey(apiKey) && apiKey.User != nil && apiKey.User.BalanceDisabled && (apiKey.Group == nil || !apiKey.Group.IsSubscriptionType()):
+		return false, "balance_disabled"
 	case isTeamAPIKey(apiKey) && (apiKey.Team == nil || !apiKey.Team.IsActive()):
 		return false, "team_disabled"
 	case isTeamAPIKey(apiKey) && (apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive()):
