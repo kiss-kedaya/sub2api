@@ -578,12 +578,12 @@ export function createMockApi(now = new Date()) {
   const demoKeySecrets = new Map<string, number>()
   const demoSecretSeals = new Map<number, Record<string, unknown>>()
   const platformDemoModels: Record<string, string[]> = {
-    anthropic: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5-20251001'],
-    openai: ['gpt-5.4', 'gpt-5.4-mini', 'gpt-5'],
-    gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-    grok: ['grok-4', 'grok-4-fast'],
-    deepseek: ['deepseek-chat', 'deepseek-reasoner'],
-    kimi: ['kimi-k2'],
+    anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
+    openai: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol'],
+    gemini: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+    grok: ['grok-4.7', 'grok-4.6', 'grok-4.5'],
+    deepseek: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
+    kimi: ['kimi-k3.1-pro', 'kimi-k3'],
   }
   const modelsForBearer = (authorization?: string): string[] => {
     const token = (authorization || '').replace(/^Bearer\s+/i, '').trim()

@@ -239,6 +239,171 @@ export function resolveAgentGatewayOrigin(configuredBaseUrl: string | null | und
 export interface AgentSetupCatalogOptions {
   siteName?: string
   isSubsite?: boolean
+  /** Live default model IDs derived from the site's Model Plaza when available. */
+  siteDefaultModels?: Partial<Record<'claude' | 'codex' | 'gemini' | 'grok' | 'opencode', string>>
+}
+
+export interface PlazaModelGroupLike {
+  platform?: string
+  models?: Array<{ name?: string }>
+}
+
+const NON_CHAT_PLAZA_MODEL_RE =
+  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review)|-image$/i
+
+const EFFORT_OR_VARIANT_SUFFIX_RE =
+  /-(low|medium|high|xhigh|tiered|sonar|fast|preview|highspeed|legal|exp|20\d{6}|\d{4})$/i
+
+function parseModelVersionTuple(id: string): number[] {
+  const matches = id.match(/\d+(?:\.\d+)?/g)
+  if (!matches) return [0]
+  return matches.flatMap((part) => part.split('.').map((seg) => Number(seg) || 0))
+}
+
+function compareModelVersionDesc(a: string, b: string): number {
+  const aVariant = EFFORT_OR_VARIANT_SUFFIX_RE.test(a) ? 1 : 0
+  const bVariant = EFFORT_OR_VARIANT_SUFFIX_RE.test(b) ? 1 : 0
+  if (aVariant !== bVariant) return aVariant - bVariant
+
+  const aVer = parseModelVersionTuple(a)
+  const bVer = parseModelVersionTuple(b)
+  const len = Math.max(aVer.length, bVer.length)
+  for (let i = 0; i < len; i += 1) {
+    const diff = (bVer[i] ?? 0) - (aVer[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return a.localeCompare(b)
+}
+
+function rankPlazaPlatformModels(models: string[], platform?: string): string[] {
+  const deduped = Array.from(new Set(models.map((m) => m.trim()).filter(Boolean)))
+  const chatModels = deduped.filter((id) => !NON_CHAT_PLAZA_MODEL_RE.test(id))
+  if (platform === 'anthropic') {
+    const claude = chatModels.filter((id) => /^claude-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^claude-/i.test(id)).sort(compareModelVersionDesc)
+    return [...claude, ...others]
+  }
+  if (platform === 'openai') {
+    const gpt = chatModels.filter((id) => /^(gpt-|o[134])/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^(gpt-|o[134])/i.test(id)).sort(compareModelVersionDesc)
+    return [...gpt, ...others]
+  }
+  if (platform === 'gemini') {
+    const gemini = chatModels.filter((id) => /^gemini-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^gemini-/i.test(id)).sort(compareModelVersionDesc)
+    return [...gemini, ...others]
+  }
+  if (platform === 'grok') {
+    const grok = chatModels.filter((id) => /^grok-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^grok-/i.test(id)).sort(compareModelVersionDesc)
+    return [...grok, ...others]
+  }
+  if (platform === 'deepseek') {
+    const ds = chatModels.filter((id) => /^deepseek-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^deepseek-/i.test(id)).sort(compareModelVersionDesc)
+    return [...ds, ...others]
+  }
+  return chatModels.sort(compareModelVersionDesc)
+}
+
+function collectPlazaModelsByPlatform(groups: readonly PlazaModelGroupLike[]): Map<string, string[]> {
+  const raw = new Map<string, string[]>()
+  for (const group of groups) {
+    const plat = (group.platform || '').trim().toLowerCase()
+    if (!plat) continue
+    const list = raw.get(plat) ?? []
+    for (const model of group.models ?? []) {
+      if (typeof model?.name === 'string' && model.name.trim()) {
+        list.push(model.name.trim())
+      }
+    }
+    raw.set(plat, list)
+  }
+  const ranked = new Map<string, string[]>()
+  for (const [plat, list] of raw.entries()) {
+    const sorted = rankPlazaPlatformModels(list, plat)
+    if (sorted.length > 0) ranked.set(plat, sorted)
+  }
+  return ranked
+}
+
+/**
+ * Extracts real live site models from public Model Plaza groups for a desktop agent.
+ * Returns clean base models ranked ahead of effort/tier variants so presets stay concise & accurate.
+ */
+export function extractPlazaModelsForAgent(
+  groups: readonly PlazaModelGroupLike[],
+  agent: Pick<AgentGuide, 'id' | 'platform'>,
+): string[] {
+  if (!groups.length) return []
+  const byPlatform = collectPlazaModelsByPlatform(groups)
+  if (agent.platform) {
+    const exact = byPlatform.get(agent.platform)
+    if (exact?.length) return exact
+    if (agent.platform === 'gemini') {
+      const ag = byPlatform.get('antigravity')
+      if (ag?.length) return ag
+    }
+  }
+  // Multi-protocol agents: pick top flagship from each live platform in priority order.
+  const order = ['anthropic', 'openai', 'gemini', 'grok', 'deepseek', 'zhipu', 'kimi', 'minimax']
+  const picked: string[] = []
+  const seen = new Set<string>()
+  for (const plat of order) {
+    const first = byPlatform.get(plat)?.[0]
+    if (first && !seen.has(first)) {
+      seen.add(first)
+      picked.push(first)
+    }
+  }
+  for (const list of byPlatform.values()) {
+    for (const id of list) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        picked.push(id)
+      }
+    }
+  }
+  return picked
+}
+
+/**
+ * Extracts real live site models from public Model Plaza groups for a mobile protocol tab.
+ */
+export function extractPlazaModelsForMobileProtocol(
+  groups: readonly PlazaModelGroupLike[],
+  protocolId: MobileProtocolId,
+): string[] {
+  if (!groups.length) return []
+  const byPlatform = collectPlazaModelsByPlatform(groups)
+  if (protocolId === 'claude') {
+    return byPlatform.get('anthropic') ?? []
+  }
+  if (protocolId === 'gemini') {
+    return byPlatform.get('gemini') ?? byPlatform.get('antigravity') ?? []
+  }
+  // OpenAI Compatible: surface top live models across platforms.
+  return extractPlazaModelsForAgent(groups, { id: 'opencode', platform: undefined })
+}
+
+/** Derives per-platform default models from Model Plaza groups for getAgentSetupCatalog. */
+export function resolveSiteDefaultModelsFromPlaza(
+  groups: readonly PlazaModelGroupLike[],
+): NonNullable<AgentSetupCatalogOptions['siteDefaultModels']> {
+  if (!groups.length) return {}
+  const byPlatform = collectPlazaModelsByPlatform(groups)
+  const claude = byPlatform.get('anthropic')?.[0]
+  const codex = byPlatform.get('openai')?.[0]
+  const gemini = byPlatform.get('gemini')?.[0] ?? byPlatform.get('antigravity')?.[0]
+  const grok = byPlatform.get('grok')?.[0]
+  const opencode = claude || codex || gemini || grok
+  return {
+    ...(claude ? { claude } : {}),
+    ...(codex ? { codex } : {}),
+    ...(gemini ? { gemini } : {}),
+    ...(grok ? { grok } : {}),
+    ...(opencode ? { opencode } : {}),
+  }
 }
 
 export function getAgentSetupCatalog(
@@ -266,12 +431,19 @@ export function getAgentSetupCatalog(
   const keyCheckPath = options.isSubsite ? '/v1/account/key' : '/v1/sub2api/key'
   const accountSummaryPath = options.isSubsite ? '/v1/account/summary' : '/v1/sub2api/account'
 
+  const siteDefaults = options.siteDefaultModels ?? {}
+  const claudeDefault = siteDefaults.claude || 'claude-sonnet-5-5'
+  const codexDefault = siteDefaults.codex || 'gpt-6.2-sol'
+  const geminiDefault = siteDefaults.gemini || 'gemini-4-neon'
+  const grokDefault = siteDefaults.grok || 'grok-4.7'
+  const openCodeDefault = siteDefaults.opencode || claudeDefault
+
   const claudeModel = customModel
-  const claudeConcreteModel = pickModel('claude-sonnet-4-6')
-  const codexModel = pickModel('gpt-5.6-sol')
-  const geminiModel = pickModel('gemini-2.5-pro')
-  const grokModel = pickModel('grok-4.6')
-  const openCodeModel = pickModel('claude-sonnet-4-6')
+  const claudeConcreteModel = pickModel(claudeDefault)
+  const codexModel = pickModel(codexDefault)
+  const geminiModel = pickModel(geminiDefault)
+  const grokModel = pickModel(grokDefault)
+  const openCodeModel = pickModel(openCodeDefault)
 
   const siteWorkflowSteps: SiteWorkflowStep[] = [
     {
@@ -334,8 +506,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/messages',
       baseUrl: origin,
       baseUrlRule: l('CCS 一键导入自动填裸域名；即使手动填成 /v1，本站网关也会自动折叠重复前缀。', 'CCS writes the bare origin automatically; even if /v1 is added manually, this gateway folds duplicates.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+      defaultModel: claudeDefault,
+      modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
       officialDocsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
       launchCommand: 'claude',
       firstLaunchNote: l('首次启动如果弹出 Anthropic 登录引导，保持 CC Switch 处于「使用中」并新开终端后即可直接走中转密钥，无需官方账号。', 'With CC Switch active and a fresh terminal, Claude Code authenticates via the imported key without needing an Anthropic account.'),
@@ -348,7 +520,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Claude Code 点击「安装」，安装完成后打开右侧开关显示在左侧栏。', 'In CC Switch → Apps, click Install next to Claude Code and enable its sidebar toggle.'),
         endpoint: origin,
         protocolLabel: 'Anthropic Messages',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: claudeDefault,
         importHint: l(
           '在控制台「API 密钥」新建或查看密钥 → 点击「导入到 CCS」→ 应用选 Claude Code → 从下拉列表选择本密钥可用模型（默认跟随平台），确认后自动写入端点、密钥、CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 及余额查询脚本。',
           'In Console → API Keys, click "Import to CCS" → Claude Code → choose an allowed model from the live list to write endpoint, key, and balance tracking automatically.',
@@ -537,8 +709,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/responses',
       baseUrl: v1Base,
       baseUrlRule: l('CCS 导入自动配好 Responses 协议与端点；手动写 config.toml 时 base_url 填带 /v1 的地址。', 'CCS sets Responses protocol automatically; manual config.toml uses the /v1 base URL.'),
-      defaultModel: 'gpt-5.6-sol',
-      modelPresets: ['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'gpt-6.1-sol'],
+      defaultModel: codexDefault,
+      modelPresets: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.6-sol'],
       officialDocsUrl: 'https://developers.openai.com/codex/',
       launchCommand: 'codex',
       firstLaunchNote: l('启动后输入 /model 可查看当前可用的模型列表；若需在本站拉取完整模型清单，也可在控制台「使用密钥 → Codex」下载 codex-models.json。', 'Run /model inside Codex to verify available models; Console → Use Key can also fetch codex-models.json.'),
@@ -551,10 +723,10 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Codex 点「安装」，并打开右侧开关。', 'In CC Switch → Apps, click Install next to Codex and toggle it on.'),
         endpoint: origin,
         protocolLabel: 'OpenAI Responses',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
-          '对 OpenAI 分组（或含 OpenAI 的智能路由）密钥点「导入到 CCS」→ 应用选 Codex → 选择推荐模型（如 gpt-5.6-sol），CC Switch 会自动写好 config.toml、auth.json 与余额查询脚本。',
-          'Click "Import to CCS" → Codex on an OpenAI or Smart Routing key to auto-generate config.toml, auth.json, and usage tracking.',
+          `对 OpenAI 分组（或含 OpenAI 的智能路由）密钥点「导入到 CCS」→ 应用选 Codex → 选择推荐模型（如 ${codexDefault}），CC Switch 会自动写好 config.toml、auth.json 与余额查询脚本。`,
+          `Click "Import to CCS" → Codex on an OpenAI or Smart Routing key (e.g. ${codexDefault}) to auto-generate config.toml, auth.json, and usage tracking.`,
         ),
       },
       manualSteps: [
@@ -701,20 +873,20 @@ export function getAgentSetupCatalog(
         'Google open-source terminal agent on native /v1beta.',
       ),
       description: l(
-        '走原生 /v1beta 路径（勿加 /v1）。通过本站「导入到 CCS」会自动匹配 Gemini 与 Antigravity 端点。',
-        'Uses native /v1beta (never add /v1). "Import to CCS" configures Gemini & Antigravity endpoints automatically.',
+        '走原生 /v1beta 路径（GOOGLE_GEMINI_BASE_URL 填裸域名，绝对不要加 /v1 或 /v1beta）。务必将模型设为本站 Gemini 分组真实在线模型，并通过 settings.json 锁定 API Key 认证。',
+        'Uses native /v1beta (set GOOGLE_GEMINI_BASE_URL to the bare origin—never add /v1 or /v1beta). Pin an active model from this site’s Gemini group and lock API Key auth in settings.json.',
       ),
       workflows: ['terminal'],
-      siteGroupAdvice: l('Gemini / Antigravity 分组', 'Gemini / Antigravity'),
+      siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
       protocolLabel: 'Gemini Native',
       endpointPath: '/v1beta',
       baseUrl: origin,
-      baseUrlRule: l('必须填裸域名（Gemini 原生走 /v1beta，绝对不能加 /v1！）；Antigravity 分组填 <origin>/antigravity，CCS 导入会自动处理。', 'Must be the bare origin (Gemini uses /v1beta — never add /v1); Antigravity groups use <origin>/antigravity automatically via CCS.'),
-      defaultModel: 'gemini-2.5-pro',
-      modelPresets: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview', 'gemini-3.1-pro-preview'],
+      baseUrlRule: l('必须填裸域名（Gemini CLI 会自动拼 /v1beta，绝对不能加 /v1 或 /v1beta！）；如站点另配了 Antigravity 分组则填 <origin>/antigravity。', 'Must be the bare origin (Gemini CLI appends /v1beta automatically—never add /v1 or /v1beta). Use <origin>/antigravity only for Antigravity groups.'),
+      defaultModel: geminiDefault,
+      modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
       officialDocsUrl: 'https://github.com/google-gemini/gemini-cli',
-      launchCommand: 'gemini',
-      firstLaunchNote: l('首次启动如果弹出认证选择，选「Use Gemini API Key」即可直接使用导入好的本站密钥。', 'If prompted on first launch, choose "Use Gemini API Key".'),
+      launchCommand: `gemini -m ${geminiModel}`,
+      firstLaunchNote: l(`启动时请显式带 -m ${geminiModel}（或写入 ~/.gemini/settings.json 的 model.name），避免 Gemini CLI 默认走 auto 请求本站未提供的旧版模型导致 404；首次若弹认证请选择「Use Gemini API Key」。`, `Launch with -m ${geminiModel} (or set model.name in ~/.gemini/settings.json) so Gemini CLI does not default to auto/legacy models that return 404; if prompted for auth, pick "Use Gemini API Key".`),
       ccSwitch: {
         supported: true,
         oneClickInstallInApp: true,
@@ -724,87 +896,203 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Gemini CLI 点击「安装」并开启侧边栏显示。', 'In CC Switch → Apps, click Install next to Gemini CLI and enable the sidebar toggle.'),
         endpoint: origin,
         protocolLabel: 'Gemini Native (/v1beta)',
-        defaultModel: 'gemini-2.5-pro',
+        defaultModel: geminiDefault,
         importHint: l(
-          '在控制台为 Gemini 或 Antigravity 分组密钥点「导入到 CCS」→ 应用选 Gemini CLI；Antigravity 分组会自动将端点设为 <origin>/antigravity。',
-          'Click "Import to CCS" → Gemini CLI on a Gemini or Antigravity key; Antigravity groups automatically target <origin>/antigravity.',
+          '在控制台为 Gemini 分组（或含 Gemini 的智能路由）密钥点「导入到 CCS」→ 应用选 Gemini CLI → 从自动拉取的实时列表里选择本站可用模型，CC Switch 会自动写入 ~/.gemini/.env 与 settings.json。',
+          'Click "Import to CCS" → Gemini CLI on a Gemini or Smart Routing key and pick an active model from the live dropdown—CC Switch writes ~/.gemini/.env and settings.json automatically.',
         ),
       },
       manualSteps: [
         {
-          title: l('手动设置环境变量（注意不要带 /v1）', 'Manual environment variables (without /v1)'),
+          title: l('安装 Gemini CLI（已安装可跳过）', 'Install Gemini CLI (skip if installed)'),
+          description: l('确认本机已安装 Node.js 20+ 后全局安装官方 CLI，装完可执行 gemini --version 检查。', 'Requires Node.js 20+. Install globally and verify with gemini --version.'),
+          snippets: {
+            unix: [
+              { label: 'npm / Homebrew', copyKind: 'command', code: 'npm install -g @google/gemini-cli\n# macOS 也可用：brew install gemini-cli' },
+            ],
+            powershell: [
+              { label: 'PowerShell', copyKind: 'command', code: 'npm install -g @google/gemini-cli' },
+            ],
+            cmd: [
+              { label: 'Command Prompt', copyKind: 'command', code: 'npm install -g @google/gemini-cli' },
+            ],
+          },
+        },
+        {
+          title: l('写入配置或设置环境变量（注意不要带 /v1）', 'Write config files or set env vars (without /v1)'),
           description: l(
-            `将 GOOGLE_GEMINI_BASE_URL 指向站点根地址。若密钥绑定的是 Antigravity 分组，请将地址改为 ${origin}/antigravity。`,
-            `Set GOOGLE_GEMINI_BASE_URL to the site root. For Antigravity groups, use ${origin}/antigravity instead.`,
+            '推荐同时保存 .gemini/.env 与 .gemini/settings.json（永久生效且自动锁定 API Key 认证）；临时在当前终端测试时，请一并清掉可能冲突的 GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI。',
+            'Saving both .gemini/.env and .gemini/settings.json persists across terminals and locks API Key auth. For quick session env vars, clear conflicting GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI first.',
           ),
           snippets: {
             unix: [
               {
-                label: 'Terminal',
+                label: 'Terminal (当前终端临时生效)',
                 copyKind: 'command',
                 code: [
+                  'unset GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI',
                   `export GOOGLE_GEMINI_BASE_URL="${origin}"`,
                   `export GEMINI_API_KEY="${apiKey}"`,
                   `export GEMINI_MODEL="${geminiModel}"`,
                 ].join('\n'),
               },
+              {
+                label: '~/.gemini/.env',
+                path: '~/.gemini/.env',
+                copyKind: 'config',
+                code: [
+                  `GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `GEMINI_API_KEY=${apiKey}`,
+                  `GEMINI_MODEL=${geminiModel}`,
+                ].join('\n'),
+              },
+              {
+                label: '~/.gemini/settings.json',
+                path: '~/.gemini/settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    security: {
+                      auth: {
+                        selectedType: 'gemini-api-key',
+                      },
+                    },
+                    model: {
+                      name: geminiModel,
+                    },
+                  },
+                  null,
+                  2,
+                ),
+                note: l('保存后新开终端即永久生效，不会弹出 Google OAuth 登录。', 'Takes effect in any new terminal and bypasses Google OAuth prompts.'),
+              },
             ],
             powershell: [
               {
-                label: 'PowerShell',
+                label: 'PowerShell (当前终端临时生效)',
                 copyKind: 'command',
                 code: [
+                  'Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI -ErrorAction SilentlyContinue',
                   `$env:GOOGLE_GEMINI_BASE_URL="${origin}"`,
                   `$env:GEMINI_API_KEY="${apiKey}"`,
                   `$env:GEMINI_MODEL="${geminiModel}"`,
                 ].join('\n'),
               },
+              {
+                label: '%USERPROFILE%\\.gemini\\.env',
+                path: '%USERPROFILE%\\.gemini\\.env',
+                copyKind: 'config',
+                code: [
+                  `GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `GEMINI_API_KEY=${apiKey}`,
+                  `GEMINI_MODEL=${geminiModel}`,
+                ].join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.gemini\\settings.json',
+                path: '%USERPROFILE%\\.gemini\\settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    security: {
+                      auth: {
+                        selectedType: 'gemini-api-key',
+                      },
+                    },
+                    model: {
+                      name: geminiModel,
+                    },
+                  },
+                  null,
+                  2,
+                ),
+                note: l('推荐保存在 %USERPROFILE%\\.gemini\\ 目录下，新开 PowerShell 窗口自动生效。', 'Save under %USERPROFILE%\\.gemini\\ so every new PowerShell window picks it up automatically.'),
+              },
             ],
             cmd: [
               {
-                label: 'Command Prompt',
+                label: 'Command Prompt (当前终端临时生效)',
                 copyKind: 'command',
                 code: [
+                  'set GOOGLE_API_KEY=',
+                  'set GOOGLE_GENAI_USE_VERTEXAI=',
                   `set GOOGLE_GEMINI_BASE_URL=${origin}`,
                   `set GEMINI_API_KEY=${apiKey}`,
                   `set GEMINI_MODEL=${geminiModel}`,
                 ].join('\n'),
               },
+              {
+                label: '%USERPROFILE%\\.gemini\\.env',
+                path: '%USERPROFILE%\\.gemini\\.env',
+                copyKind: 'config',
+                code: [
+                  `GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  `GEMINI_API_KEY=${apiKey}`,
+                  `GEMINI_MODEL=${geminiModel}`,
+                ].join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.gemini\\settings.json',
+                path: '%USERPROFILE%\\.gemini\\settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    security: {
+                      auth: {
+                        selectedType: 'gemini-api-key',
+                      },
+                    },
+                    model: {
+                      name: geminiModel,
+                    },
+                  },
+                  null,
+                  2,
+                ),
+              },
             ],
           },
         },
         {
-          title: l('启动 Gemini CLI', 'Launch Gemini CLI'),
-          description: l('在项目目录执行 gemini，认证方式选择「Use Gemini API Key」。', 'Run gemini in your project root and select "Use Gemini API Key".'),
-          genericSnippets: [{ label: 'Shell', copyKind: 'command', code: 'cd your-project\ngemini' }],
+          title: l('显式指定模型启动 Gemini CLI', 'Launch Gemini CLI with explicit -m model'),
+          description: l(`在项目目录通过 -m ${geminiModel} 启动，避免 CLI 的 auto 路由去请求本站未上架的旧版默认模型。`, `Start with -m ${geminiModel} so the CLI does not fall back to auto/legacy default models unavailable on this site.`),
+          genericSnippets: [{ label: 'Shell', copyKind: 'command', code: `cd your-project\ngemini -m ${geminiModel}` }],
         },
       ],
       verifyCommands: {
-        unix: `curl "${origin}/v1beta/models" \\\n  -H "x-goog-api-key: ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${origin}/v1beta/models" \`\n  -Headers @{ "x-goog-api-key" = "${apiKey}" }`,
-        cmd: `curl "${origin}/v1beta/models" -H "x-goog-api-key: ${apiKey}"`,
+        unix: `curl -sS "${origin}/v1beta/models" \\\n  -H "x-goog-api-key: ${apiKey}"`,
+        powershell: `(Invoke-RestMethod -Uri "${origin}/v1beta/models" \`\n  -Headers @{ "x-goog-api-key" = "${apiKey}" }).models.name`,
+        cmd: `curl.exe -sS "${origin}/v1beta/models" -H "x-goog-api-key: ${apiKey}"`,
       },
       examplePrompts: [
         l('通读 docs/ 下的所有文档，帮我总结系统架构和关键配置项。', 'Read everything under docs/ and summarize the system architecture.'),
       ],
       tips: [
-        l('只有 Gemini 原生接口走 /v1beta，不属于 /v1 折叠范围；使用「导入到 CCS」能保证端点格式 100% 正确。', 'Gemini uses /v1beta (not rewritten by /v1 folding); "Import to CCS" guarantees the exact endpoint.'),
+        l('只有 Gemini 原生接口走 /v1beta，不属于 /v1 折叠范围；GOOGLE_GEMINI_BASE_URL 填裸域名即可，不要加 /v1 或 /v1beta。', 'Gemini uses /v1beta (not rewritten by /v1 folding); set GOOGLE_GEMINI_BASE_URL to the bare origin without /v1 or /v1beta.'),
+        l('可用模型完全以本站模型广场或 GET /v1beta/models 返回为准；启动时请用 gemini -m <模型ID> 或在 settings.json 指定 model.name。', 'Always pick an exact model from Model Plaza or GET /v1beta/models, and pass gemini -m <model> or set model.name in settings.json.'),
       ],
       faq: [
         {
-          question: l('为什么加了 /v1 会报 404？', 'Why does adding /v1 return 404?'),
+          question: l('提示 404 Model "gemini-2.5-pro" / "gemini-3-flash-preview" is not available？', '404: Model "gemini-2.5-pro" or "gemini-3-flash-preview" is not available?'),
           answer: l(
-            '多写 /v1 会让 Gemini CLI 请求 /v1/v1beta/*，删掉末尾 /v1（或重新点一次「导入到 CCS」）即可恢复。',
-            'Adding /v1 makes Gemini CLI request /v1/v1beta/* which 404s. Remove /v1 or re-import via CCS.',
+            '这说明 Gemini CLI 仍在使用内置 auto 或辅助路由的旧模型名，而本站 Gemini 分组上架的是页面上方列出的真实在线模型。请先跑上方验证命令确认可用模型 ID，启动时加 -m <模型ID> 并在 ~/.gemini/settings.json 固定 model.name。',
+            'Gemini CLI defaults to built-in auto or legacy helper model IDs that this site does not serve. Run the verify command above to list exact live IDs, pass -m <model>, and pin model.name in ~/.gemini/settings.json.',
+          ),
+        },
+        {
+          question: l('为什么加了 /v1 或 /v1beta 会报 404？', 'Why does adding /v1 or /v1beta return 404?'),
+          answer: l(
+            'Gemini CLI 底层 SDK 会自动拼接 /v1beta/models/*，多写 /v1 或 /v1beta 会拼出 /v1/v1beta/* 或 /v1beta/v1beta/* 导致 404。删掉后缀只留裸域名即可。',
+            'The underlying Google GenAI SDK appends /v1beta/models/* automatically, so adding /v1 or /v1beta produces duplicated paths and 404s. Keep GOOGLE_GEMINI_BASE_URL as the bare origin.',
           ),
         },
       ],
       troubleshooting: [
         {
-          question: l('启动后弹出 Google 账号 OAuth 登录', 'Prompts for Google OAuth login'),
+          question: l('启动后仍弹出 Google 账号 OAuth 登录，或忽略自定义 Base URL', 'Still prompts for Google OAuth login or ignores custom Base URL'),
           answer: l(
-            '确认已在 CC Switch 启用本站供应商，然后在 Gemini CLI 中执行 /auth 切换为 Gemini API Key 模式。',
-            'Verify the provider is active in CC Switch, then run /auth inside Gemini CLI to switch to API Key mode.',
+            '先确认终端未残留 GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI 环境变量，并在 ~/.gemini/settings.json 写入 "security": { "auth": { "selectedType": "gemini-api-key" } }，或在 CLI 内执行 /auth 切换为 Gemini API Key。',
+            'Unset conflicting GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI variables, set security.auth.selectedType to "gemini-api-key" in ~/.gemini/settings.json, or run /auth inside Gemini CLI.',
           ),
         },
       ],
@@ -829,8 +1117,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/responses',
       baseUrl: v1Base,
       baseUrlRule: l('「导入到 CCS」会自动为 Grok Build 补齐 /v1 后缀。', '"Import to CCS" automatically appends /v1 for Grok Build.'),
-      defaultModel: 'grok-4.6',
-      modelPresets: ['grok-4.6', 'grok-4.5', 'grok-build-0.1', 'grok-4.3'],
+      defaultModel: grokDefault,
+      modelPresets: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
       officialDocsUrl: 'https://docs.x.ai/',
       launchCommand: 'grok',
       firstLaunchNote: l('启动前可先跑一次 grok inspect，确认认证方式显示 api_key 且端点指向本站。', 'Run grok inspect first to confirm api_key auth and the gateway endpoint.'),
@@ -843,7 +1131,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Grok Build 点击「安装」并开启左侧栏显示。', 'In CC Switch → Apps, install Grok Build and toggle it on in the sidebar.'),
         endpoint: v1Base,
         protocolLabel: 'OpenAI Responses',
-        defaultModel: 'grok-4.6',
+        defaultModel: grokDefault,
         importHint: l(
           '在控制台为 Grok 分组密钥点「导入到 CCS」→ 应用默认自动选中 Grok，端点自动带 /v1，点击确认即可。',
           'Click "Import to CCS" on a Grok-group key—Grok and its /v1 endpoint are pre-selected automatically.',
@@ -968,8 +1256,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/messages & /v1/responses',
       baseUrl: v1Base,
       baseUrlRule: l('CCS 导入自动处理；手动写 opencode.json 时 Anthropic/OpenAI/Grok 填 /v1，Gemini 填 /v1beta。', 'Handled by CCS; manual opencode.json uses /v1 for Anthropic/OpenAI/Grok and /v1beta for Gemini.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro', 'grok-4.6'],
+      defaultModel: openCodeDefault,
+      modelPresets: [claudeDefault, codexDefault, geminiDefault, grokDefault],
       officialDocsUrl: 'https://opencode.ai/docs/',
       launchCommand: 'opencode',
       firstLaunchNote: l('进入界面后执行 /models 即可选择已导入的本站模型。', 'Run /models inside OpenCode to select your imported gateway model.'),
@@ -982,7 +1270,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 OpenCode 点击「安装」并开启左侧栏显示。', 'In CC Switch → Apps, install OpenCode and toggle it on.'),
         endpoint: origin,
         protocolLabel: 'Multi-protocol',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
           '在控制台对密钥点「导入到 CCS」→ 应用选 OpenCode → 确认后在 CC Switch 点「启用」即可写好 opencode.json。',
           'Click "Import to CCS" → OpenCode from Console → API Keys, then Activate in CC Switch to write opencode.json.',
@@ -1014,7 +1302,7 @@ export function getAgentSetupCatalog(
                     openai: {
                       options: { baseURL: v1Base, apiKey },
                       models: {
-                        'gpt-5.6-sol': { name: 'GPT via Gateway', options: { store: false } },
+                        [codexModel]: { name: 'GPT via Gateway', options: { store: false } },
                       },
                     },
                   },
@@ -1085,8 +1373,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/messages',
       baseUrl: origin,
       baseUrlRule: l('由 CC Switch 托管路由到本站裸域名。', 'Routed to the bare site origin via CC Switch.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5'],
+      defaultModel: claudeDefault,
+      modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
       officialDocsUrl: 'https://claude.ai/download',
       launchCommand: 'CC Switch → Claude Desktop → 启用',
       firstLaunchNote: l('在 CC Switch 点「启用」后，请完全退出 Claude Desktop（含托盘图标）再重新打开。', 'After clicking Activate in CC Switch, fully quit Claude Desktop (including tray) and reopen it.'),
@@ -1099,7 +1387,7 @@ export function getAgentSetupCatalog(
         installNote: l('先在电脑安装 Claude Desktop 客户端，并在 CC Switch 左下角「应用」打开 Claude Desktop 的左侧栏开关。', 'Install Claude Desktop on your computer, then enable it in CC Switch → Apps.'),
         endpoint: origin,
         protocolLabel: 'Anthropic Messages',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: claudeDefault,
         importHint: l(
           '在控制台点「导入到 CCS」→ 应用选 Claude Desktop → 确认导入，随后在 CC Switch 左侧切到 Claude Desktop 点「启用」。',
           'Click "Import to CCS" → Claude Desktop in Console → API Keys, then click Activate in CC Switch.',
@@ -1176,8 +1464,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/chat/completions & /v1/messages',
       baseUrl: v1Base,
       baseUrlRule: l('CCS 导入自动配置；手动写配置时 OpenAI 兼容用 /v1，Anthropic 用裸域名。', 'Handled by CCS; manually use /v1 for OpenAI-compatible or bare origin for Anthropic.'),
-      defaultModel: 'gpt-5.6-sol',
-      modelPresets: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
+      defaultModel: codexDefault,
+      modelPresets: [codexDefault, claudeDefault, geminiDefault, grokDefault],
       officialDocsUrl: 'https://github.com/openclaw/openclaw',
       launchCommand: 'openclaw',
       firstLaunchNote: l('在 CC Switch 点「启用」写入配置后，记得重启 OpenClaw gateway 进程使其加载新供应商。', 'Restart the OpenClaw gateway process after clicking Activate in CC Switch.'),
@@ -1190,7 +1478,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」安装或启用 OpenClaw，使其出现在左侧栏。', 'Install or toggle on OpenClaw inside CC Switch → Apps.'),
         endpoint: origin,
         protocolLabel: 'Multi-protocol',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
           '在控制台点「导入到 CCS」→ 应用选 OpenClaw → 确认导入，再回到 CC Switch 启用并重启 OpenClaw 网关。',
           'Click "Import to CCS" → OpenClaw, activate in CC Switch, and restart the OpenClaw gateway.',
@@ -1209,7 +1497,7 @@ export function getAgentSetupCatalog(
                   provider: providerSlug,
                   baseUrl: v1Base,
                   apiKey,
-                  model: customModel || 'gpt-5.6-sol',
+                  model: customModel || codexDefault,
                 },
                 null,
                 2,
@@ -1262,8 +1550,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/* & /v1beta/*',
       baseUrl: origin,
       baseUrlRule: l('全部由「导入到 CCS」按所选应用自动填充；注意 Pi 系列（pi / mcode / kimi / dsh / omp）导入时必须选定默认模型。', 'Filled automatically by "Import to CCS". Note: Pi-family apps (pi, mcode, kimi, dsh, omp) require a model ID.'),
-      defaultModel: 'gpt-5.6-sol',
-      modelPresets: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'deepseek-v4.1', 'gemini-2.5-pro', 'grok-4.6'],
+      defaultModel: codexDefault,
+      modelPresets: [codexDefault, claudeDefault, 'deepseek-v4.1-flash', geminiDefault, grokDefault],
       officialDocsUrl: ccSwitchUrl,
       launchCommand: 'hermes / pi / dsh / agy / omp',
       firstLaunchNote: l('在 CC Switch 左侧切到对应应用并点击本站配置右侧「启用」后，新开终端运行该工具命令即可。', 'Activate the imported provider under that app in CC Switch, then open a fresh terminal.'),
@@ -1276,7 +1564,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」里，这几款工具均提供一键「安装」按钮（自动跑官方脚本或 npm），装完后打开右侧开关即可在左侧栏看到。', 'In CC Switch → Apps, click Install next to any of these tools and flip its sidebar toggle on.'),
         endpoint: origin,
         protocolLabel: 'Auto per app',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
           '在控制台「API 密钥」点「导入到 CCS」，下拉框选择对应工具即可。Pi 系列（pi / mcode / kimi / dsh / omp）会强制要求填模型名，直接从弹窗自动拉取的下拉列表里选一个即可。',
           'Pick the app in Console → "Import to CCS". Pi-family apps (pi, mcode, kimi, dsh, omp) require a model—pick one from the auto-loaded dropdown.',
@@ -1296,10 +1584,10 @@ export function getAgentSetupCatalog(
               rows: [
                 { label: 'Base URL (7 款通用)', value: origin, kind: 'url', copyable: true, hint: l('7 款应用统一填本站裸域名', 'Shared bare origin for all 7 apps') },
                 { label: 'API Key', value: apiKey, kind: 'apiKey', copyable: true },
-                { label: 'hermes (Hermes Agent)', value: 'gpt-5.6-sol', kind: 'model', copyable: true, hint: l('也可选 claude-sonnet-4-6', 'or claude-sonnet-4-6') },
-                { label: 'pi / omp / mcode / kimi', value: 'gpt-5.6-sol', kind: 'model', copyable: true, hint: l('Pi 系列导入或添加时必填模型 ID', 'Model ID is required for Pi-family apps') },
-                { label: 'dsh (DeepSeek Harness)', value: 'deepseek-v4.1', kind: 'model', copyable: true, hint: l('也可选 gpt-5.6-sol', 'or gpt-5.6-sol') },
-                { label: 'agy (Antigravity)', value: 'gemini-2.5-pro', kind: 'model', copyable: true },
+                { label: 'hermes (Hermes Agent)', value: codexDefault, kind: 'model', copyable: true, hint: l(`也可选 ${claudeDefault}`, `or ${claudeDefault}`) },
+                { label: 'pi / omp / mcode / kimi', value: codexDefault, kind: 'model', copyable: true, hint: l('Pi 系列导入或添加时必填模型 ID', 'Model ID is required for Pi-family apps') },
+                { label: 'dsh (DeepSeek Harness)', value: 'deepseek-v4.1-flash', kind: 'model', copyable: true, hint: l(`也可选 ${codexDefault}`, `or ${codexDefault}`) },
+                { label: 'agy (Antigravity)', value: geminiDefault, kind: 'model', copyable: true },
               ],
             },
           ],
@@ -1355,8 +1643,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/chat/completions',
       baseUrl: v1Base,
       baseUrlRule: l('在 Override OpenAI Base URL 中填写完整的 <origin>/v1。', 'Enter the full <origin>/v1 URL in Override OpenAI Base URL.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro'],
+      defaultModel: openCodeDefault,
+      modelPresets: [claudeDefault, codexDefault, geminiDefault],
       officialDocsUrl: 'https://docs.cursor.com/',
       launchCommand: 'Cursor → Settings → Models',
       firstLaunchNote: l('点击 Verify 前，先在 Model Names 里添加并勾选你在本站有权限的模型 ID，关掉未绑定的默认模型。', 'Add a model ID from GET /v1/models and disable unavailable default models before clicking Verify.'),
@@ -1369,7 +1657,7 @@ export function getAgentSetupCatalog(
         installNote: l('Cursor 为独立桌面 IDE，在图形界面直接填入本站 /v1 地址与密钥即可。', 'Cursor is a standalone IDE configured directly inside Settings → Models.'),
         endpoint: v1Base,
         protocolLabel: 'OpenAI Compatible (/v1)',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: openCodeDefault,
         importHint: l('Cursor 不需要 CC Switch，直接在 Settings → Models 粘贴下方 Base URL 与本站密钥。', 'No CC Switch needed—paste the Base URL and key directly in Cursor Settings → Models.'),
       },
       manualSteps: [
@@ -1446,8 +1734,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/chat/completions or /v1/messages',
       baseUrl: v1Base,
       baseUrlRule: l('OpenAI Compatible 填 <origin>/v1；Anthropic Custom Base URL 填 <origin>。', 'Use <origin>/v1 for OpenAI Compatible, or <origin> for Anthropic Custom Base URL.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro'],
+      defaultModel: openCodeDefault,
+      modelPresets: [claudeDefault, codexDefault, geminiDefault],
       officialDocsUrl: 'https://code.visualstudio.com/docs/copilot/overview',
       launchCommand: 'VS Code → Extensions → Cline / Roo Code',
       firstLaunchNote: l('使用 Claude 模型时，在 Cline / Roo Code 中选 Anthropic + 自定义 Base URL 可保留原生 Prompt 缓存。', 'Choose Anthropic + custom base URL in Cline/Roo for Claude models to preserve prompt caching.'),
@@ -1460,7 +1748,7 @@ export function getAgentSetupCatalog(
         installNote: l('Claude Code / Codex 插件直接继承 CC Switch 配置；Cline / Roo Code 在插件设置面板填下方参数。', 'Claude Code & Codex extensions reuse CC Switch; configure Cline/Roo directly in the extension settings.'),
         endpoint: v1Base,
         protocolLabel: 'OpenAI / Anthropic',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: openCodeDefault,
         importHint: l('在 VS Code 扩展设置粘贴下方 Base URL 与本站 API 密钥即可。', 'Paste the Base URL and your site API key into extension settings.'),
       },
       manualSteps: [
@@ -1723,7 +2011,7 @@ export function getAgentSetupCatalog(
           apiPathHint: l('API 路径保持留空，Chatbox 会自动补全 /chat/completions', 'Leave API Path empty so Chatbox appends /chat/completions'),
           endpointPath: '/v1/chat/completions',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro', 'deepseek-v4.1'],
+          modelPresets: [claudeDefault, codexDefault, geminiDefault, 'deepseek-v4.1-flash'],
           siteGroupAdvice: l('推荐「智能路由」或通用 OpenAI / 对话分组（勿选仅限 Claude Code 的分组）', 'Smart Routing or general chat/OpenAI group (avoid Claude Code-only groups)'),
           ruleNote: l('API 主机填带 /v1 的地址，API 路径留空；并打开「改善网络兼容性」。', 'Set API Host to the /v1 URL, leave API Path blank, and turn ON "Improve Network Compatibility".'),
           extraRows: [
@@ -1740,7 +2028,7 @@ export function getAgentSetupCatalog(
           apiPathHint: l('API 路径保持留空', 'Leave API Path empty'),
           endpointPath: '/v1/messages',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5'],
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
           siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
           ruleNote: l(`API 主机填 ${v1Base}，API 路径留空；即使多带 /v1，本站网关也会自动折叠。`, `Set API Host to ${v1Base} and leave API Path blank; this gateway folds duplicate /v1 prefixes automatically.`),
           extraRows: [
@@ -1756,7 +2044,7 @@ export function getAgentSetupCatalog(
           baseUrl: origin,
           endpointPath: '/v1beta/models',
           defaultModel: geminiModel,
-          modelPresets: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview'],
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
           siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
           ruleNote: l('Chatbox 内部会无条件为 Gemini 拼接 /v1beta，因此 API 主机必须只填裸域名！', 'Chatbox unconditionally appends /v1beta for Gemini—API Host MUST be the bare origin only!'),
           pitfallNote: l('严禁填 /v1 或 /v1beta：填 /v1 会拼出 /v1/v1beta 报 404，填 /v1beta 会重复拼接导致失败。', 'Never enter /v1 or /v1beta: Chatbox appends /v1beta internally, so adding either suffix causes 404.'),
@@ -1880,7 +2168,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1Base,
           endpointPath: '/v1/chat/completions',
           defaultModel: codexModel,
-          modelPresets: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'gemini-2.5-pro', 'deepseek-v4.1'],
+          modelPresets: [codexDefault, claudeDefault, geminiDefault, 'deepseek-v4.1-flash'],
           siteGroupAdvice: l('OpenAI 分组 / 智能路由', 'OpenAI / Smart Routing'),
           ruleNote: l(`API Base URL 填 ${v1Base}；Kelivo 支持同时切换 Chat Completions 与 Responses API，且页面实时预览完整请求地址。`, `Set API Base URL to ${v1Base}. Kelivo supports both Chat Completions and Responses API with a live URL preview.`),
         },
@@ -1892,7 +2180,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1Base,
           endpointPath: '/v1/messages',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5'],
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
           siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
           ruleNote: l(`API Base URL 填 ${v1Base}，可保留原生 Claude Prompt Caching 降低多轮长对话成本。`, `Set API Base URL to ${v1Base} to keep native Claude Prompt Caching for multi-turn chats.`),
         },
@@ -1904,7 +2192,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1BetaBase,
           endpointPath: '/v1beta/models',
           defaultModel: geminiModel,
-          modelPresets: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview'],
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
           siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
           ruleNote: l(`Gemini 供应商的 API Base URL 必须填 ${v1BetaBase}，可通过 Kelivo 实时预览确认最终路径正确。`, `Gemini providers require ${v1BetaBase}—verify the full request path in Kelivo’s live URL preview.`),
           pitfallNote: l('严禁填 /v1：多写或改写为 /v1 会导致 Gemini 请求 404。', 'Never use /v1 for Gemini native—doing so returns 404.'),
@@ -2011,7 +2299,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1Base,
           endpointPath: '/v1/chat/completions',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro', 'deepseek-v4.1'],
+          modelPresets: [claudeDefault, codexDefault, geminiDefault, 'deepseek-v4.1-flash'],
           siteGroupAdvice: l('推荐「智能路由」或通用 OpenAI 分组', 'Smart Routing or general OpenAI group'),
           ruleNote: l(`RikkaHub 不做自动版本补全，必须完整填 ${v1Base} 且末尾不要加斜杠 /。`, `RikkaHub does not auto-complete version paths: enter ${v1Base} exactly with no trailing slash.`),
         },
@@ -2023,7 +2311,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1Base,
           endpointPath: '/v1/messages',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5'],
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
           siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
           ruleNote: l(`必须完整填 ${v1Base} 且末尾不要加 /；原生支持 Claude 提示缓存。`, `Enter ${v1Base} with no trailing slash; native Claude prompt caching is supported.`),
         },
@@ -2035,7 +2323,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1BetaBase,
           endpointPath: '/v1beta/models',
           defaultModel: geminiModel,
-          modelPresets: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview'],
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
           siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
           ruleNote: l(`RikkaHub 不会自动补 /v1beta，Gemini 模式必须显式填 ${v1BetaBase} 且末尾不加 /。`, `RikkaHub does not auto-append /v1beta—enter ${v1BetaBase} explicitly with no trailing slash.`),
           pitfallNote: l('勿填裸域名或 /v1，也不要在末尾多加 /（例如写成 /v1beta/）。', 'Do not use bare origin, /v1, or a trailing slash like /v1beta/.'),
@@ -2148,7 +2436,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1Base,
           endpointPath: '/v1/chat/completions',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro', 'deepseek-v4.1'],
+          modelPresets: [claudeDefault, codexDefault, geminiDefault, 'deepseek-v4.1-flash'],
           siteGroupAdvice: l('推荐「智能路由」或通用 OpenAI 分组', 'Smart Routing or general OpenAI group'),
           ruleNote: l(`填入 ${v1Base} 即可，切勿手动粘贴 /chat/completions 后缀。`, `Enter ${v1Base} only—do not paste /chat/completions at the end.`),
         },
@@ -2160,7 +2448,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1Base,
           endpointPath: '/v1/messages',
           defaultModel: claudeConcreteModel,
-          modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5'],
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
           siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
           ruleNote: l(`填入 ${v1Base}，勿附加 /messages 路径。`, `Enter ${v1Base} without appending /messages.`),
         },
@@ -2172,7 +2460,7 @@ export function getAgentSetupCatalog(
           baseUrl: v1BetaBase,
           endpointPath: '/v1beta/models',
           defaultModel: geminiModel,
-          modelPresets: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview'],
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
           siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
           ruleNote: l(`Gemini 协议地址请填写 ${v1BetaBase}（严禁填 /v1）。`, `Set the Gemini endpoint to ${v1BetaBase} (never /v1).`),
           pitfallNote: l('严禁填 /v1，也不要粘贴具体模型或 :generateContent 后缀。', 'Never enter /v1 or paste a model/:generateContent suffix.'),

@@ -847,11 +847,11 @@
               </div>
             </div>
 
-            <div class="min-w-[240px] flex-1">
+            <div class="min-w-[260px] flex-1">
               <label for="agent-model-input" class="block text-xs font-medium text-slate-500 dark:text-slate-400">
                 {{ t('docs.agentSetup.modelSelector') }}
               </label>
-              <div class="mt-2 flex flex-wrap items-center gap-2">
+              <div class="mt-2 space-y-2">
                 <input
                   id="agent-model-input"
                   v-model="customModel"
@@ -866,20 +866,22 @@
                   data-1p-ignore="true"
                   data-form-type="other"
                   :placeholder="activeAgent.defaultModel"
-                  class="h-10 min-w-[160px] flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
+                  class="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 font-mono text-[13px] text-slate-800 outline-hidden transition focus:border-primary focus:bg-white focus:ring-2 focus:ring-primary/20 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-100"
                 />
-                <button
-                  v-for="preset in displayedModelPresets"
-                  :key="preset"
-                  type="button"
-                  class="rounded-lg border px-2.5 py-1.5 font-mono text-xs transition"
-                  :class="effectiveModel === preset
-                    ? 'border-primary bg-primary/10 text-primary'
-                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
-                  @click="customModel = preset"
-                >
-                  {{ preset }}
-                </button>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    v-for="preset in displayedModelPresets"
+                    :key="preset"
+                    type="button"
+                    class="rounded-lg border px-2.5 py-1.5 font-mono text-xs transition"
+                    :class="effectiveModel === preset
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 dark:border-dark-700 dark:bg-dark-950 dark:text-slate-300'"
+                    @click="customModel = preset"
+                  >
+                    {{ preset }}
+                  </button>
+                </div>
               </div>
               <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 {{ t('docs.agentSetup.beginnerModelHint') }}
@@ -2314,11 +2316,14 @@ import {
   DESKTOP_ONLY_ANCHORS,
   MOBILE_ONLY_ANCHORS,
   detectDefaultDeviceMode,
+  extractPlazaModelsForAgent,
+  extractPlazaModelsForMobileProtocol,
   getAgentSetupCatalog,
   normalizeDeviceMode,
   resolveAgentDeviceForId,
   resolveAgentGuide,
   resolveMobileAgentGuide,
+  resolveSiteDefaultModelsFromPlaza,
   type AgentCodeSnippet,
   type AgentDeviceMode,
   type AgentFilterKey,
@@ -2327,6 +2332,7 @@ import {
   type AgentWorkflow,
   type MobileProtocolId,
 } from '@/data/agentSetupGuides'
+import { getModelPlaza, type ModelPlazaGroup } from '@/api/modelPlaza'
 import type { GroupPlatform } from '@/types'
 
 export interface AgentTocItem {
@@ -2431,6 +2437,9 @@ function onMagpieDeeplinkClick(appUrl: string, webUrl: string) {
 const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
+const plazaGroups = ref<ModelPlazaGroup[]>([])
+let plazaAbort: AbortController | null = null
+let isUnmounted = false
 const liveKeyPlatform = ref<GroupPlatform | undefined>(undefined)
 const importedToCcs = ref(false)
 const pendingCcsImportAfterKey = ref<{ defaultApp?: CcSwitchApp; allowedApps?: CcSwitchApp[] } | null>(null)
@@ -2482,10 +2491,13 @@ const displayApiKey = computed(() => {
 
 const rawApiKeyForCatalog = computed(() => liveApiKey.value.trim() || 'YOUR_API_KEY')
 
+const siteDefaultModels = computed(() => resolveSiteDefaultModelsFromPlaza(plazaGroups.value))
+
 const catalog = computed(() =>
   getAgentSetupCatalog(locale.value, props.origin, customModel.value, displayApiKey.value, {
     siteName: props.siteName,
     isSubsite: isSubsite.value,
+    siteDefaultModels: siteDefaultModels.value,
   }),
 )
 const rawCatalog = computed(() =>
@@ -2493,6 +2505,7 @@ const rawCatalog = computed(() =>
     ? getAgentSetupCatalog(locale.value, props.origin, customModel.value, rawApiKeyForCatalog.value, {
         siteName: props.siteName,
         isSubsite: isSubsite.value,
+        siteDefaultModels: siteDefaultModels.value,
       })
     : catalog.value,
 )
@@ -2639,6 +2652,10 @@ const displayedMobileModelPresets = computed(() => {
     const rest = source.filter((id) => id !== preferred)
     return [preferred, ...rest].slice(0, 4)
   }
+  const plazaModels = extractPlazaModelsForMobileProtocol(plazaGroups.value, proto.id)
+  if (plazaModels.length > 0) {
+    return plazaModels.slice(0, 4)
+  }
   return proto.modelPresets.slice(0, 4)
 })
 
@@ -2702,6 +2719,10 @@ const displayedModelPresets = computed(() => {
     )
     const rest = liveModels.value.filter((id) => id !== preferred)
     return [preferred, ...rest].slice(0, 4)
+  }
+  const plazaModels = extractPlazaModelsForAgent(plazaGroups.value, activeAgent.value)
+  if (plazaModels.length > 0) {
+    return plazaModels.slice(0, 4)
   }
   return activeAgent.value.modelPresets.slice(0, 4)
 })
@@ -3077,6 +3098,32 @@ watch(
   { immediate: true },
 )
 
+const modelPlazaEnabled = computed(() => appStore?.cachedPublicSettings?.model_plaza_enabled === true)
+
+async function loadSitePlazaModels() {
+  if (!modelPlazaEnabled.value || isUnmounted) return
+  plazaAbort?.abort()
+  plazaAbort = new AbortController()
+  try {
+    const res = await getModelPlaza({ signal: plazaAbort.signal })
+    if (!isUnmounted && Array.isArray(res?.groups)) {
+      plazaGroups.value = res.groups
+    }
+  } catch {
+    // Public docs degrade silently to static fallback presets when Model Plaza is disabled or unreachable.
+  }
+}
+
+watch(
+  modelPlazaEnabled,
+  (enabled) => {
+    if (enabled && plazaGroups.value.length === 0) {
+      void loadSitePlazaModels()
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
   if (typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '')) {
     selectedOs.value = 'powershell'
@@ -3085,8 +3132,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   if (copiedTimer) clearTimeout(copiedTimer)
   if (ccsFeedbackTimer) clearTimeout(ccsFeedbackTimer)
+  plazaAbort?.abort()
   clearMagpieFallbackWatch()
 })
 </script>

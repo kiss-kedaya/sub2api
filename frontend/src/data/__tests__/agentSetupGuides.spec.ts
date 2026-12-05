@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   detectDefaultDeviceMode,
+  extractPlazaModelsForAgent,
+  extractPlazaModelsForMobileProtocol,
   getAgentSetupCatalog,
   getHomeAgentHighlights,
   normalizeDeviceMode,
@@ -8,6 +10,7 @@ import {
   resolveAgentGatewayOrigin,
   resolveAgentGuide,
   resolveMobileAgentGuide,
+  resolveSiteDefaultModelsFromPlaza,
 } from '../agentSetupGuides'
 import { CC_SWITCH_APPS } from '@/utils/ccswitchImport'
 
@@ -265,6 +268,108 @@ describe('agentSetupGuides data', () => {
       const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)')
       expect(detectDefaultDeviceMode()).toBe('mobile')
       uaSpy.mockRestore()
+    })
+  })
+
+  describe('live Model Plaza discovery & Gemini CLI command accuracy', () => {
+    const sampleGroups = [
+      {
+        platform: 'gemini',
+        models: [
+          { name: 'gemini-3.8-flash-high' },
+          { name: 'gemini-3.8-flash' },
+          { name: 'gemini-4-carbon-low' },
+          { name: 'gemini-4-carbon' },
+          { name: 'gemini-4-hydrogen-xhigh' },
+          { name: 'gemini-4-hydrogen' },
+          { name: 'gemini-4-neon-high' },
+          { name: 'gemini-4-neon' },
+        ],
+      },
+      {
+        platform: 'openai',
+        models: [
+          { name: 'codex-auto-review' },
+          { name: 'gpt-5.6-sol' },
+          { name: 'gpt-6.2-sol' },
+          { name: 'gpt-6.1-sol' },
+          { name: 'gpt-image-2.6-sunburst' },
+        ],
+      },
+      {
+        platform: 'anthropic',
+        models: [
+          { name: 'Qwen/Qwen3.8-27B' },
+          { name: 'claude-sonnet-4-6' },
+          { name: 'claude-sonnet-5-5' },
+          { name: 'claude-opus-5-5' },
+        ],
+      },
+      {
+        platform: 'deepseek',
+        models: [
+          { name: 'deepseek-tools-search' },
+          { name: 'deepseek-v4.1-flash' },
+          { name: 'deepseek-v4-pro' },
+        ],
+      },
+    ]
+
+    it('ranks base live Model Plaza models ahead of effort variants and excludes non-chat tool/image pseudo-models', () => {
+      expect(extractPlazaModelsForAgent(sampleGroups, { id: 'gemini-cli', platform: 'gemini' }).slice(0, 4)).toEqual([
+        'gemini-4-carbon',
+        'gemini-4-hydrogen',
+        'gemini-4-neon',
+        'gemini-3.8-flash',
+      ])
+      expect(extractPlazaModelsForAgent(sampleGroups, { id: 'codex', platform: 'openai' })).toEqual([
+        'gpt-6.2-sol',
+        'gpt-6.1-sol',
+        'gpt-5.6-sol',
+      ])
+      expect(extractPlazaModelsForAgent(sampleGroups, { id: 'claude-code', platform: 'anthropic' }).slice(0, 3)).toEqual([
+        'claude-opus-5-5',
+        'claude-sonnet-5-5',
+        'claude-sonnet-4-6',
+      ])
+      expect(extractPlazaModelsForMobileProtocol(sampleGroups, 'gemini').slice(0, 4)).toEqual([
+        'gemini-4-carbon',
+        'gemini-4-hydrogen',
+        'gemini-4-neon',
+        'gemini-3.8-flash',
+      ])
+      expect(resolveSiteDefaultModelsFromPlaza(sampleGroups)).toMatchObject({
+        claude: 'claude-opus-5-5',
+        codex: 'gpt-6.2-sol',
+        gemini: 'gemini-4-carbon',
+      })
+    })
+
+    it('generates accurate Gemini CLI install, env-cleanup, persistent settings.json, and explicit -m launch commands without legacy 2.5 defaults', () => {
+      const origin = 'https://gateway.example.test'
+      const catalog = getAgentSetupCatalog('zh', origin, '', 'demo-token', {
+        siteDefaultModels: { gemini: 'gemini-4-neon' },
+      })
+      const gemini = resolveAgentGuide(catalog.agents, 'gemini-cli')!
+
+      expect(gemini.defaultModel).toBe('gemini-4-neon')
+      expect(gemini.modelPresets.every((m) => !/^gemini-(2\.|3\.1|3-pro)/.test(m))).toBe(true)
+      expect(gemini.launchCommand).toBe('gemini -m gemini-4-neon')
+
+      const psSnippets = gemini.manualSteps.flatMap((s) => s.snippets?.powershell ?? [])
+      const psAll = psSnippets.map((s) => s.code).join('\n')
+      expect(psAll).toContain('npm install -g @google/gemini-cli')
+      expect(psAll).toContain('Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI')
+      expect(psAll).toContain(`$env:GOOGLE_GEMINI_BASE_URL="${origin}"`)
+      expect(psAll).toContain('$env:GEMINI_MODEL="gemini-4-neon"')
+      expect(psAll).toContain('"selectedType": "gemini-api-key"')
+      expect(psAll).toContain('"name": "gemini-4-neon"')
+
+      const launchCode = gemini.manualSteps[gemini.manualSteps.length - 1].genericSnippets?.[0]?.code ?? ''
+      expect(launchCode).toContain('gemini -m gemini-4-neon')
+      expect(gemini.verifyCommands.powershell).toContain(`${origin}/v1beta/models`)
+      expect(gemini.verifyCommands.powershell).toContain('.models.name')
+      expect(gemini.verifyCommands.cmd).toContain('curl.exe')
     })
   })
 })
