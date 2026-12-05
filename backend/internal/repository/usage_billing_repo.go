@@ -105,7 +105,7 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 			}
 			result.BalanceFinalizationPending = pending
 		} else if cmd.TeamID != nil && *cmd.TeamID > 0 && cmd.BalanceCost > 0 &&
-			!(cmd.SubsiteSelfOperated && cmd.SubsiteFundingMode == service.SubsiteFundingModeBonusOnly) {
+			(!cmd.SubsiteSelfOperated || cmd.SubsiteFundingMode != service.SubsiteFundingModeBonusOnly) {
 			// If the team was dissolved while the original request was in flight,
 			// Attempt 1 fell back to charging the team owner's personal balance.
 			// Surface the owner ID on duplicate retries so ambiguous-commit
