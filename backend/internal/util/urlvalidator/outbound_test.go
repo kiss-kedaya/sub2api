@@ -3,11 +3,15 @@ package urlvalidator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -320,4 +324,227 @@ func TestValidateOutboundURLRejectsNonCanonicalIPv4AndControlChars(t *testing.T)
 		_, err := ValidateOutboundURL(context.Background(), raw, OutboundPolicy{AllowInsecureHTTP: true})
 		require.ErrorIs(t, err, ErrOutboundTargetNotAllowed, raw)
 	}
+}
+
+func TestOutboundHostDNSCache_CachesPublicAndExpiresByTTL(t *testing.T) {
+	t.Parallel()
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	cache := newOutboundHostDNSCache(15*time.Second, 64)
+	cache.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var lookups atomic.Int32
+	resolver := func(context.Context, string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+
+	require.NoError(t, cache.validate(context.Background(), "api.openai.com", resolver))
+	require.Equal(t, int32(1), lookups.Load())
+
+	// Within 15s TTL: cached hit performs zero DNS lookups.
+	advance(14 * time.Second)
+	for i := 0; i < 10; i++ {
+		require.NoError(t, cache.validate(context.Background(), "api.openai.com", resolver))
+	}
+	require.Equal(t, int32(1), lookups.Load())
+
+	// At/after TTL expiry: must re-resolve.
+	advance(1 * time.Second)
+	require.NoError(t, cache.validate(context.Background(), "api.openai.com", resolver))
+	require.Equal(t, int32(2), lookups.Load())
+}
+
+func TestOutboundHostDNSCache_SingleflightCoalescesAndRespectsCtxCancel(t *testing.T) {
+	t.Parallel()
+
+	cache := newOutboundHostDNSCache(15*time.Second, 64)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var lookups atomic.Int32
+
+	resolver := func(ctx context.Context, _ string) ([]netip.Addr, error) {
+		if lookups.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	// Start a caller with a short timeout that cancels while lookup is in flight.
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer shortCancel()
+	shortErrCh := make(chan error, 1)
+	go func() {
+		shortErrCh <- cache.validate(shortCtx, "coalesce.example.com", resolver)
+	}()
+
+	<-started
+
+	// Launch 32 concurrent callers sharing the same singleflight lookup.
+	const waiters = 32
+	var wg sync.WaitGroup
+	errs := make([]error, waiters)
+	for i := 0; i < waiters; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = cache.validate(context.Background(), "coalesce.example.com", resolver)
+		}(i)
+	}
+
+	// The canceled caller must exit promptly with DNS lookup failure without aborting siblings.
+	shortErr := <-shortErrCh
+	require.ErrorIs(t, shortErr, ErrOutboundTargetNotAllowed)
+	require.ErrorIs(t, shortErr, ErrOutboundDNSLookupFailed)
+
+	// Unblock the single underlying DNS lookup; all 32 siblings must succeed from the single call.
+	close(release)
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, "waiter %d", i)
+	}
+	require.Equal(t, int32(1), lookups.Load(), "singleflight must coalesce concurrent lookups into 1 DNS call")
+}
+
+func TestOutboundHostDNSCache_NeverCachesPrivateOrErrorsAndBoundedCapacity(t *testing.T) {
+	t.Parallel()
+
+	cache := newOutboundHostDNSCache(15*time.Second, 3)
+
+	// Mixed public + private/CGNAT must be rejected and never cached.
+	var mixedLookups atomic.Int32
+	mixedResolver := func(context.Context, string) ([]netip.Addr, error) {
+		mixedLookups.Add(1)
+		return []netip.Addr{
+			netip.MustParseAddr("93.184.216.34"),
+			netip.MustParseAddr("100.100.100.200"),
+		}, nil
+	}
+	for i := 0; i < 3; i++ {
+		err := cache.validate(context.Background(), "mixed.example.com", mixedResolver)
+		require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+		require.NotErrorIs(t, err, ErrOutboundDNSLookupFailed)
+	}
+	require.Equal(t, int32(3), mixedLookups.Load(), "private/mixed results must never be cached")
+
+	// DNS errors must be rejected and never cached.
+	var errLookups atomic.Int32
+	errResolver := func(context.Context, string) ([]netip.Addr, error) {
+		errLookups.Add(1)
+		return nil, errors.New("servfail")
+	}
+	for i := 0; i < 3; i++ {
+		err := cache.validate(context.Background(), "fail.example.com", errResolver)
+		require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+		require.ErrorIs(t, err, ErrOutboundDNSLookupFailed)
+	}
+	require.Equal(t, int32(3), errLookups.Load(), "DNS errors must never be cached")
+
+	// Bounded capacity (maxEntries=3): inserting 5 distinct public hosts keeps only the newest 3.
+	var pubLookups atomic.Int32
+	pubResolver := func(context.Context, string) ([]netip.Addr, error) {
+		pubLookups.Add(1)
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	for i := 1; i <= 5; i++ {
+		require.NoError(t, cache.validate(context.Background(), fmt.Sprintf("host-%d.example.com", i), pubResolver))
+	}
+	require.Equal(t, int32(5), pubLookups.Load())
+	cache.mu.RLock()
+	require.Len(t, cache.entries, 3)
+	cache.mu.RUnlock()
+
+	// Newest 3 hosts hit cache; oldest host-1 was evicted and triggers a new lookup.
+	for i := 3; i <= 5; i++ {
+		require.NoError(t, cache.validate(context.Background(), fmt.Sprintf("host-%d.example.com", i), pubResolver))
+	}
+	require.Equal(t, int32(5), pubLookups.Load())
+	require.NoError(t, cache.validate(context.Background(), "host-1.example.com", pubResolver))
+	require.Equal(t, int32(6), pubLookups.Load())
+}
+
+func TestValidateOutboundHost_DefaultResolverCachesAndDialRebindEvicts(t *testing.T) {
+	// Not t.Parallel(): exercises process-level default resolver & cache via SetResolveOutboundHostForTest.
+	var rebindToPrivate atomic.Bool
+	var lookups atomic.Int32
+	restore := SetResolveOutboundHostForTest(func(context.Context, string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		if rebindToPrivate.Load() {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	})
+	defer restore()
+
+	// Repeated ValidateOutboundHost calls hit the 15s cache.
+	require.NoError(t, ValidateOutboundHost(context.Background(), "API.Cache.Example.com.", false))
+	require.NoError(t, ValidateOutboundHost(context.Background(), "api.cache.example.com", false))
+	require.Equal(t, int32(1), lookups.Load())
+
+	// DNS flips to loopback: dial-time SafeDialContext MUST resolve fresh (never use cache),
+	// reject the connection, AND evict the stale validation cache entry.
+	rebindToPrivate.Store(true)
+	dial := NewSafeDialContext(OutboundPolicy{})
+	_, err := dial(context.Background(), "tcp", "api.cache.example.com:443")
+	require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+	require.Equal(t, int32(2), lookups.Load(), "dial-time check must bypass validation cache")
+
+	// Because dial-time evicted the cache entry, even ValidateOutboundHost immediately re-resolves & rejects.
+	err = ValidateOutboundHost(context.Background(), "api.cache.example.com", false)
+	require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+	require.NotErrorIs(t, err, ErrOutboundDNSLookupFailed)
+	require.Equal(t, int32(3), lookups.Load())
+}
+
+func TestOutboundHostDNSCache_ConcurrentRaceSafety(t *testing.T) {
+	t.Parallel()
+
+	cache := newOutboundHostDNSCache(15*time.Second, 32)
+	resolver := func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "private.example.com" {
+			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				switch i % 5 {
+				case 0:
+					_ = cache.validate(context.Background(), fmt.Sprintf("pub-%d.example.com", (id+i)%64), resolver)
+				case 1:
+					err := cache.validate(context.Background(), "private.example.com", resolver)
+					require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+				case 2:
+					cache.delete(fmt.Sprintf("pub-%d.example.com", (id+i)%64))
+				case 3:
+					if i%25 == 3 {
+						cache.reset()
+					}
+				default:
+					require.NoError(t, cache.validate(context.Background(), "hot.example.com", resolver))
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
 }

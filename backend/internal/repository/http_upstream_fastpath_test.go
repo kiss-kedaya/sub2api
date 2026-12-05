@@ -438,3 +438,175 @@ func TestDecompressResponseBody_MidStreamEarlyCloseReusesPoolCleanly(t *testing.
 		})
 	}
 }
+
+func assertUpstreamLRUIntegrity(t *testing.T, svc *httpUpstreamService) {
+	t.Helper()
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+
+	require.Equal(t, len(svc.clients), svc.lruLen, "lruLen must equal len(clients)")
+	if svc.lruLen == 0 {
+		require.Nil(t, svc.lruHead)
+		require.Nil(t, svc.lruTail)
+		return
+	}
+	require.NotNil(t, svc.lruHead)
+	require.NotNil(t, svc.lruTail)
+	require.Nil(t, svc.lruHead.lruPrev)
+	require.Nil(t, svc.lruTail.lruNext)
+
+	seen := make(map[*upstreamClientEntry]struct{}, svc.lruLen)
+	var prev *upstreamClientEntry
+	for cur := svc.lruHead; cur != nil; cur = cur.lruNext {
+		require.True(t, cur.inLRU)
+		require.Equal(t, prev, cur.lruPrev)
+		require.Same(t, cur, svc.clients[cur.cacheKey])
+		_, dup := seen[cur]
+		require.False(t, dup, "LRU list must not contain cycles")
+		seen[cur] = struct{}{}
+		prev = cur
+	}
+	require.Equal(t, svc.lruTail, prev)
+	require.Len(t, seen, svc.lruLen)
+}
+
+func TestHTTPUpstreamLRU_PromotesRLockHitAndEvictsTrueOldestIdle(t *testing.T) {
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+			MaxUpstreamClients:      2,
+			ClientIdleTTLSeconds:    900,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	entry1, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entry1)
+
+	entry2, err := svc.acquireClient("", 2, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entry2)
+
+	// Attach a lock-checking transport to entry2 so we also verify CloseIdleConnections runs unlocked.
+	rt2 := &lockCheckingRoundTripper{mu: &svc.mu}
+	svc.mu.Lock()
+	entry2.client.Transport = rt2
+	svc.mu.Unlock()
+
+	// Ensure entry1 has a strictly newer timestamp on the RLock fast path than entry2,
+	// even though entry1 is sitting at the LRU tail.
+	time.Sleep(2 * time.Millisecond)
+	reused, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	require.Same(t, entry1, reused)
+	releaseUpstreamClientEntry(reused)
+
+	// Cache miss for account 3 must lazily promote entry1 and evict entry2 (the true oldest idle).
+	entry3, err := svc.acquireClient("", 3, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(entry3)
+
+	require.True(t, hasEntry(svc, entry1), "hot entry refreshed on RLock fast path must survive")
+	require.False(t, hasEntry(svc, entry2), "oldest unrefreshed idle entry must be evicted")
+	require.True(t, hasEntry(svc, entry3))
+	require.Equal(t, int32(1), rt2.closeCalls.Load())
+	require.True(t, rt2.unlockedSeen.Load(), "CloseIdleConnections must run outside s.mu.Lock()")
+	assertUpstreamLRUIntegrity(t, svc)
+}
+
+func TestHTTPUpstreamLRU_SkipsActiveEntriesAndRespectsHardLimit(t *testing.T) {
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+			MaxUpstreamClients:      3,
+			ClientIdleTTLSeconds:    900,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	// Account 1 & 2 stay active (inFlight=1); account 3 is idle (inFlight=0) at head.
+	e1, err := svc.acquireClient("", 1, 1)
+	require.NoError(t, err)
+	e2, err := svc.acquireClient("", 2, 1)
+	require.NoError(t, err)
+	e3, err := svc.acquireClient("", 3, 1)
+	require.NoError(t, err)
+	releaseUpstreamClientEntry(e3)
+
+	// Account 4 must skip active tail entries e1/e2, evict idle e3, and succeed.
+	e4, err := svc.acquireClient("", 4, 1)
+	require.NoError(t, err)
+	require.True(t, hasEntry(svc, e1))
+	require.True(t, hasEntry(svc, e2))
+	require.False(t, hasEntry(svc, e3))
+	require.True(t, hasEntry(svc, e4))
+
+	// Now all 3 cached entries (e1, e2, e4) are active -> account 5 must fail with limit error.
+	e5, err := svc.acquireClient("", 5, 1)
+	require.ErrorIs(t, err, errUpstreamClientLimitReached)
+	require.Nil(t, e5)
+
+	// Once e1 releases, account 5 can immediately evict e1 and succeed.
+	releaseUpstreamClientEntry(e1)
+	e5, err = svc.acquireClient("", 5, 1)
+	require.NoError(t, err)
+	require.NotNil(t, e5)
+	require.False(t, hasEntry(svc, e1))
+
+	releaseUpstreamClientEntry(e2)
+	releaseUpstreamClientEntry(e4)
+	releaseUpstreamClientEntry(e5)
+	assertUpstreamLRUIntegrity(t, svc)
+}
+
+func TestHTTPUpstreamLRU_HighConcurrencyEvictionRaceAndIntegrity(t *testing.T) {
+	const maxClients = 64
+	svc, ok := NewHTTPUpstream(&config.Config{
+		Gateway: config.GatewayConfig{
+			ConnectionPoolIsolation: config.ConnectionPoolIsolationAccount,
+			MaxUpstreamClients:      maxClients,
+			ClientIdleTTLSeconds:    900,
+		},
+	}).(*httpUpstreamService)
+	require.True(t, ok)
+
+	tlsProfile := &tlsfingerprint.Profile{Name: "race-test"}
+	var wg sync.WaitGroup
+	var rejected atomic.Int64
+
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				accountID := int64((worker*37 + i) % 256)
+				var (
+					entry *upstreamClientEntry
+					err   error
+				)
+				if i%4 == 0 {
+					entry, err = svc.acquireClientWithTLS("", accountID, 2, tlsProfile, service.HTTPUpstreamProfileDefault, i%8 == 0)
+				} else {
+					entry, err = svc.acquireClientWithProfile("", accountID, 2, service.HTTPUpstreamProfileDefault, "", i%5 == 0)
+				}
+				if err != nil {
+					require.ErrorIs(t, err, errUpstreamClientLimitReached)
+					rejected.Add(1)
+					continue
+				}
+				require.NotNil(t, entry)
+				require.GreaterOrEqual(t, atomic.LoadInt64(&entry.inFlight), int64(1))
+				releaseUpstreamClientEntry(entry)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	svc.mu.RLock()
+	size := len(svc.clients)
+	svc.mu.RUnlock()
+	require.LessOrEqual(t, size, maxClients)
+	require.Zero(t, rejected.Load(), "with 16 goroutines and maxClients=64, idle entries must always be evictable")
+	assertUpstreamLRUIntegrity(t, svc)
+}

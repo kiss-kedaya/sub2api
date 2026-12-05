@@ -708,6 +708,9 @@ const (
 		`SUM(account_cost) AS account_cost, ` +
 		`SUM(duration_count)::bigint AS duration_count, ` +
 		`SUM(total_duration_ms)::bigint AS total_duration_ms`
+	dashboardDimensionDirectMeasuresSQL = `total_requests, input_tokens, output_tokens, ` +
+		`cache_creation_tokens, cache_read_tokens, total_cost, actual_cost, ` +
+		`account_cost, duration_count, total_duration_ms`
 )
 
 const dashboardDimensionUpsertSQL = `
@@ -733,77 +736,119 @@ const dashboardDimensionUpsertSQL = `
 			FROM usage_logs
 			WHERE created_at >= $2 AND created_at < $3
 			GROUP BY 1, 2, 3, 4, 5, 6, 7
+		), by_user_group AS MATERIALIZED (
+			SELECT bucket_start, user_id, group_id,
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, group_id
+		), by_user_model AS MATERIALIZED (
+			SELECT bucket_start, user_id, requested_model, upstream_model,
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, requested_model, upstream_model
+		), by_model AS MATERIALIZED (
+			SELECT bucket_start, requested_model, upstream_model,
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM by_user_model GROUP BY bucket_start, requested_model, upstream_model
+		), by_user_endpoint AS MATERIALIZED (
+			SELECT bucket_start, user_id, inbound_endpoint, upstream_endpoint,
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM base GROUP BY bucket_start, user_id, inbound_endpoint, upstream_endpoint
+		), by_endpoint AS MATERIALIZED (
+			SELECT bucket_start, inbound_endpoint, upstream_endpoint,
+				` + dashboardDimensionRollupMeasuresSQL + `
+			FROM by_user_endpoint GROUP BY bucket_start, inbound_endpoint, upstream_endpoint
 		), dims AS (
 			SELECT bucket_start, 'user'::text AS dimension_type, user_id::text AS dimension_key,
 				user_id, 0::bigint AS group_id, ''::text AS endpoint_type,
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id
+			FROM by_user_group GROUP BY bucket_start, user_id
 			UNION ALL
 			SELECT bucket_start, 'model', requested_model, 0, 0, '',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, requested_model
+			FROM by_model GROUP BY bucket_start, requested_model
 			UNION ALL
 			SELECT bucket_start, 'model_upstream', upstream_model, 0, 0, '',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, upstream_model
+			FROM by_model GROUP BY bucket_start, upstream_model
 			UNION ALL
 			SELECT bucket_start, 'model_mapping', requested_model || ' -> ' || upstream_model, 0, 0, '',
-				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, requested_model, upstream_model
+				` + dashboardDimensionDirectMeasuresSQL + `
+			FROM by_model
 			UNION ALL
 			SELECT bucket_start, 'user_model', requested_model, user_id, 0, '',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, requested_model
+			FROM by_user_model GROUP BY bucket_start, user_id, requested_model
 			UNION ALL
 			SELECT bucket_start, 'user_model_upstream', upstream_model, user_id, 0, '',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, upstream_model
+			FROM by_user_model GROUP BY bucket_start, user_id, upstream_model
 			UNION ALL
 			SELECT bucket_start, 'user_model_mapping', requested_model || ' -> ' || upstream_model, user_id, 0, '',
-				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, requested_model, upstream_model
+				` + dashboardDimensionDirectMeasuresSQL + `
+			FROM by_user_model
 			UNION ALL
 			SELECT bucket_start, 'group', group_id::text, 0, group_id, '',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, group_id
+			FROM by_user_group GROUP BY bucket_start, group_id
 			UNION ALL
 			SELECT bucket_start, 'user_group', group_id::text, user_id, group_id, '',
-				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, group_id
+				` + dashboardDimensionDirectMeasuresSQL + `
+			FROM by_user_group
 			UNION ALL
 			SELECT bucket_start, 'endpoint', inbound_endpoint, 0, 0, 'inbound',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, inbound_endpoint
+			FROM by_endpoint GROUP BY bucket_start, inbound_endpoint
 			UNION ALL
 			SELECT bucket_start, 'endpoint', upstream_endpoint, 0, 0, 'upstream',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, upstream_endpoint
+			FROM by_endpoint GROUP BY bucket_start, upstream_endpoint
 			UNION ALL
 			SELECT bucket_start, 'endpoint', inbound_endpoint || ' -> ' || upstream_endpoint, 0, 0, 'path',
-				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, inbound_endpoint, upstream_endpoint
+				` + dashboardDimensionDirectMeasuresSQL + `
+			FROM by_endpoint
 			UNION ALL
 			SELECT bucket_start, 'user_endpoint', inbound_endpoint, user_id, 0, 'inbound',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, inbound_endpoint
+			FROM by_user_endpoint GROUP BY bucket_start, user_id, inbound_endpoint
 			UNION ALL
 			SELECT bucket_start, 'user_endpoint', upstream_endpoint, user_id, 0, 'upstream',
 				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, upstream_endpoint
+			FROM by_user_endpoint GROUP BY bucket_start, user_id, upstream_endpoint
 			UNION ALL
 			SELECT bucket_start, 'user_endpoint', inbound_endpoint || ' -> ' || upstream_endpoint, user_id, 0, 'path',
-				` + dashboardDimensionRollupMeasuresSQL + `
-			FROM base GROUP BY bucket_start, user_id, inbound_endpoint, upstream_endpoint
+				` + dashboardDimensionDirectMeasuresSQL + `
+			FROM by_user_endpoint
 		)
-		INSERT INTO usage_dashboard_hourly_dimensions (
+		INSERT INTO usage_dashboard_hourly_dimensions AS target (
 			bucket_start, dimension_type, dimension_key, user_id, group_id, endpoint_type,
 			total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
 			total_cost, actual_cost, account_cost, duration_count, total_duration_ms, computed_at
 		)
-		SELECT bucket_start, dimension_type, dimension_key, user_id, group_id, endpoint_type,
-			total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-			total_cost, actual_cost, account_cost, duration_count, total_duration_ms, NOW()
-		FROM dims
+		SELECT d.bucket_start, d.dimension_type, d.dimension_key, d.user_id, d.group_id, d.endpoint_type,
+			d.total_requests, d.input_tokens, d.output_tokens, d.cache_creation_tokens, d.cache_read_tokens,
+			d.total_cost::numeric(20, 10), d.actual_cost::numeric(20, 10), d.account_cost::numeric(20, 10),
+			d.duration_count, d.total_duration_ms, NOW()
+		FROM dims d
+		LEFT JOIN usage_dashboard_hourly_dimensions cur
+			ON cur.bucket_start = d.bucket_start
+			AND cur.dimension_type = d.dimension_type
+			AND cur.dimension_key = d.dimension_key
+			AND cur.user_id = d.user_id
+			AND cur.group_id = d.group_id
+			AND cur.endpoint_type = d.endpoint_type
+			AND cur.bucket_start >= date_trunc('hour', $2::timestamptz AT TIME ZONE $1) AT TIME ZONE $1
+			AND cur.bucket_start <= date_trunc('hour', ($3::timestamptz - interval '1 microsecond') AT TIME ZONE $1) AT TIME ZONE $1
+		WHERE cur.bucket_start IS NULL
+			OR (
+				cur.total_requests, cur.input_tokens, cur.output_tokens,
+				cur.cache_creation_tokens, cur.cache_read_tokens,
+				cur.total_cost, cur.actual_cost, cur.account_cost,
+				cur.duration_count, cur.total_duration_ms
+			) IS DISTINCT FROM (
+				d.total_requests, d.input_tokens, d.output_tokens,
+				d.cache_creation_tokens, d.cache_read_tokens,
+				d.total_cost::numeric(20, 10), d.actual_cost::numeric(20, 10), d.account_cost::numeric(20, 10),
+				d.duration_count, d.total_duration_ms
+			)
 		ON CONFLICT (bucket_start, dimension_type, dimension_key, user_id, group_id, endpoint_type)
 		DO UPDATE SET
 			total_requests = EXCLUDED.total_requests,
@@ -817,23 +862,59 @@ const dashboardDimensionUpsertSQL = `
 			duration_count = EXCLUDED.duration_count,
 			total_duration_ms = EXCLUDED.total_duration_ms,
 			computed_at = EXCLUDED.computed_at
+		WHERE (
+			target.total_requests, target.input_tokens, target.output_tokens,
+			target.cache_creation_tokens, target.cache_read_tokens,
+			target.total_cost, target.actual_cost, target.account_cost,
+			target.duration_count, target.total_duration_ms
+		) IS DISTINCT FROM (
+			EXCLUDED.total_requests, EXCLUDED.input_tokens, EXCLUDED.output_tokens,
+			EXCLUDED.cache_creation_tokens, EXCLUDED.cache_read_tokens,
+			EXCLUDED.total_cost, EXCLUDED.actual_cost, EXCLUDED.account_cost,
+			EXCLUDED.duration_count, EXCLUDED.total_duration_ms
+		)
 `
 
+// splitDimensionRollupChunks 将跨多小时的聚合窗口切分为单小时有界块，
+// 降低每次 HashAggregate 的峰值内存与临时文件落盘压力；
+// 若遇到 DST 回拨重复小时，则把同一本地小时的两段合并在单块内，避免后块覆盖前块。
+func splitDimensionRollupChunks(start, end time.Time) []timeRange {
+	if !end.After(start) {
+		return nil
+	}
+	var chunks []timeRange
+	for cursor := start; cursor.Before(end); {
+		next := cursor.Add(time.Hour)
+		if next.Before(end) && isRepeatedLocalHour(next) {
+			next = next.Add(time.Hour)
+		}
+		if next.After(end) {
+			next = end
+		}
+		chunks = append(chunks, timeRange{start: cursor, end: next})
+		cursor = next
+	}
+	return chunks
+}
+
 // upsertDimensionAggregates materializes the dimensions used by dashboard and
-// user usage reports in one bounded scan. Pre-grouping usage_logs by the 7
-// finest dimension keys inside a MATERIALIZED CTE shrinks the intermediate row
-// set by ~200x before the 15 rollup branches scan it, avoiding multi-GB temp
-// disk spills while preserving exact rollup semantics.
+// user usage reports in bounded per-hour scans. Pre-grouping usage_logs by the 7
+// finest dimension keys inside a MATERIALIZED CTE, hierarchically rolling up
+// the 15 dimension projections (3 base scans instead of 15), and skipping rows
+// whose measures are unchanged eliminates both temp-file spills and no-op row
+// rewrites / WAL bloat.
 func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.Context, start, end time.Time) error {
 	tzName := timezone.Name()
-	if _, err := r.sql.ExecContext(ctx, dashboardDimensionUpsertSQL, tzName, start, end); err != nil {
-		return err
+	for _, chunk := range splitDimensionRollupChunks(start, end) {
+		if _, err := r.sql.ExecContext(ctx, dashboardDimensionUpsertSQL, tzName, chunk.start, chunk.end); err != nil {
+			return err
+		}
 	}
 	_, err := r.sql.ExecContext(ctx, `
 		INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, computed_at)
 		SELECT bucket_start, NOW()
 		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
-		ON CONFLICT (bucket_start) DO UPDATE SET computed_at = EXCLUDED.computed_at
+		ON CONFLICT (bucket_start) DO NOTHING
 	`, start, end)
 	return err
 }

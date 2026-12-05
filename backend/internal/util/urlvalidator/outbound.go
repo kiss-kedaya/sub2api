@@ -10,8 +10,12 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
 // 管理面出站目标的统一校验。此前各入口（备份 S3 / 图床 / 风控 / 审计节点 /
@@ -47,10 +51,12 @@ type OutboundPolicy struct {
 }
 
 const (
-	outboundResolveTimeout = 5 * time.Second
-	outboundDialTimeout    = 5 * time.Second
-	outboundFallbackDelay  = 300 * time.Millisecond
-	outboundMaxRedirects   = 5
+	outboundResolveTimeout     = 5 * time.Second
+	outboundDialTimeout        = 5 * time.Second
+	outboundFallbackDelay      = 300 * time.Millisecond
+	outboundMaxRedirects       = 5
+	outboundDNSCacheTTL        = 15 * time.Second
+	outboundDNSCacheMaxEntries = 2048
 )
 
 // resolveOutboundHost 是测试可替换的解析入口；生产默认用系统解析器。
@@ -58,7 +64,237 @@ const (
 // 它只能通过 SetResolveOutboundHostForTest 在测试里整体替换，替换是
 // 进程级全局状态。测试用注入版（WithResolver）从下面 contextResolver
 // 取值，不改这里，因此可继续 t.Parallel()。
-var resolveOutboundHost = systemResolveOutboundHost
+var (
+	resolveOutboundHostMu sync.RWMutex
+	resolveOutboundHost   = systemResolveOutboundHost
+)
+
+type validatedHostCacheEntry struct {
+	host      string
+	addrs     []netip.Addr
+	expiresAt time.Time
+	prev      *validatedHostCacheEntry
+	next      *validatedHostCacheEntry
+}
+
+// outboundHostDNSCache 缓存短 TTL 内已通过公网校验的域名解析结果，并通过 singleflight
+// 合并并发 DNS 查询，避免高 RPM 保活连接场景下每次请求重复触发 UDP DNS 解析。
+//
+// 安全不变量：
+//   - 仅缓存非空且全部解析 IP 均通过 IsPublicResolvedIP 的结果；私网/保留段/DNS 失败永不缓存并立即驱逐旧条目。
+//   - 命中缓存时再次内存校验所有缓存 IP 均合法（零分配纵深防御）。
+//   - 仅用于请求前主机校验（ValidateOutboundHost / ValidateOutboundURL）；
+//     建连拨号（safeOutboundDialContext）始终实时解析并校验，不读缓存，失败时主动驱逐缓存条目，阻断 DNS rebinding。
+//   - 当 ctx 携带 WithResolver 自定义解析器时绕过全局缓存，保持并行单测隔离。
+type outboundHostDNSCache struct {
+	mu         sync.RWMutex
+	entries    map[string]*validatedHostCacheEntry
+	head       *validatedHostCacheEntry // 最新写入（最晚过期）
+	tail       *validatedHostCacheEntry // 最早写入（最早过期）
+	maxEntries int
+	ttl        time.Duration
+	nowFn      func() time.Time
+	sf         singleflight.Group
+	generation atomic.Uint64
+}
+
+func newOutboundHostDNSCache(ttl time.Duration, maxEntries int) *outboundHostDNSCache {
+	return &outboundHostDNSCache{
+		entries:    make(map[string]*validatedHostCacheEntry),
+		maxEntries: maxEntries,
+		ttl:        ttl,
+		nowFn:      time.Now,
+	}
+}
+
+var defaultOutboundHostCache = newOutboundHostDNSCache(outboundDNSCacheTTL, outboundDNSCacheMaxEntries)
+
+func (c *outboundHostDNSCache) now() time.Time {
+	if c.nowFn != nil {
+		return c.nowFn()
+	}
+	return time.Now()
+}
+
+func allPublicResolvedIPs(addrs []netip.Addr) bool {
+	if len(addrs) == 0 {
+		return false
+	}
+	for _, addr := range addrs {
+		if !IsPublicResolvedIP(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *outboundHostDNSCache) pushFrontLocked(entry *validatedHostCacheEntry) {
+	entry.prev = nil
+	entry.next = c.head
+	if c.head != nil {
+		c.head.prev = entry
+	} else {
+		c.tail = entry
+	}
+	c.head = entry
+}
+
+func (c *outboundHostDNSCache) unlinkLocked(entry *validatedHostCacheEntry) {
+	if entry.prev != nil {
+		entry.prev.next = entry.next
+	} else {
+		c.head = entry.next
+	}
+	if entry.next != nil {
+		entry.next.prev = entry.prev
+	} else {
+		c.tail = entry.prev
+	}
+	entry.prev = nil
+	entry.next = nil
+}
+
+func (c *outboundHostDNSCache) getValidated(host string) bool {
+	now := c.now()
+	c.mu.RLock()
+	entry, ok := c.entries[host]
+	if !ok || !now.Before(entry.expiresAt) || len(entry.addrs) == 0 {
+		c.mu.RUnlock()
+		return false
+	}
+	addrs := entry.addrs
+	c.mu.RUnlock()
+	return allPublicResolvedIPs(addrs)
+}
+
+func (c *outboundHostDNSCache) putValidated(host string, addrs []netip.Addr, expectedGen uint64) {
+	if c.ttl <= 0 || c.maxEntries <= 0 || !allPublicResolvedIPs(addrs) {
+		return
+	}
+	snapshot := make([]netip.Addr, len(addrs))
+	copy(snapshot, addrs)
+
+	now := c.now()
+	expiresAt := now.Add(c.ttl)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.generation.Load() != expectedGen {
+		return
+	}
+	if c.entries == nil {
+		c.entries = make(map[string]*validatedHostCacheEntry)
+	}
+	if existing, ok := c.entries[host]; ok {
+		c.unlinkLocked(existing)
+		delete(c.entries, host)
+	}
+	// 固定 TTL 下链表尾部恒为最早过期的条目，O(1) 驱逐过期与超限条目。
+	for c.tail != nil && !now.Before(c.tail.expiresAt) {
+		victim := c.tail
+		c.unlinkLocked(victim)
+		delete(c.entries, victim.host)
+	}
+	for len(c.entries) >= c.maxEntries && c.tail != nil {
+		victim := c.tail
+		c.unlinkLocked(victim)
+		delete(c.entries, victim.host)
+	}
+	entry := &validatedHostCacheEntry{
+		host:      host,
+		addrs:     snapshot,
+		expiresAt: expiresAt,
+	}
+	c.pushFrontLocked(entry)
+	c.entries[host] = entry
+}
+
+func (c *outboundHostDNSCache) delete(host string) {
+	c.mu.Lock()
+	if entry, ok := c.entries[host]; ok {
+		c.unlinkLocked(entry)
+		delete(c.entries, host)
+	}
+	c.mu.Unlock()
+}
+
+func (c *outboundHostDNSCache) reset() {
+	c.mu.Lock()
+	c.generation.Add(1)
+	clear(c.entries)
+	c.head = nil
+	c.tail = nil
+	c.mu.Unlock()
+}
+
+func (c *outboundHostDNSCache) validate(ctx context.Context, host string, resolver Resolver) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
+	}
+	if c.getValidated(host) {
+		return nil
+	}
+	if resolver == nil {
+		return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
+	}
+
+	gen := c.generation.Load()
+	sfKey := host
+	if gen != 0 {
+		sfKey = fmt.Sprintf("%d:%s", gen, host)
+	}
+
+	// 底层查询与单个调用方 ctx 解耦，避免一个提前取消的请求连带打断同域名其他并发等待者；
+	// 当前调用方在下方 select 立即响应自身 ctx.Done()。
+	ch := c.sf.DoChan(sfKey, func() (any, error) {
+		if c.getValidated(host) {
+			return nil, nil
+		}
+		lookupCtx, cancel := context.WithTimeout(context.Background(), outboundResolveTimeout)
+		defer cancel()
+		addrs, err := resolver(lookupCtx, host)
+		if err != nil || len(addrs) == 0 {
+			c.delete(host)
+			return nil, fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
+		}
+		if !allPublicResolvedIPs(addrs) {
+			c.delete(host)
+			return nil, ErrOutboundTargetNotAllowed
+		}
+		c.putValidated(host, addrs, gen)
+		return nil, nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
+	case res := <-ch:
+		return res.Err
+	}
+}
+
+func getDefaultOutboundResolver() Resolver {
+	resolveOutboundHostMu.RLock()
+	fn := resolveOutboundHost
+	resolveOutboundHostMu.RUnlock()
+	return fn
+}
+
+func hasContextResolver(ctx context.Context) (Resolver, bool) {
+	if ctx != nil {
+		if fn, ok := ctx.Value(resolverKey{}).(Resolver); ok && fn != nil {
+			return fn, true
+		}
+	}
+	return nil, false
+}
+
+func normalizeOutboundHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
 
 // dialOutboundAddr 仅供单元测试在已校验公网 IP 之后拦截实际 socket 拨号
 // （例如模拟 IPv6 丢包黑洞 + IPv4 快速回退）；生产环境恒为 nil。
@@ -99,12 +335,10 @@ type resolverKey struct{}
 // 给 ctx 挂一个假解析器，就能锁死 DNS 结果，且不碰任何包级变量——这样
 // 多个 t.Parallel() 用例、甚至不同包的测试并发跑也不会互相覆盖。
 func contextResolver(ctx context.Context, host string) ([]netip.Addr, error) {
-	if ctx != nil {
-		if fn, ok := ctx.Value(resolverKey{}).(Resolver); ok && fn != nil {
-			return fn(ctx, host)
-		}
+	if fn, ok := hasContextResolver(ctx); ok {
+		return fn(ctx, host)
 	}
-	if fn := resolveOutboundHost; fn != nil {
+	if fn := getDefaultOutboundResolver(); fn != nil {
 		return fn(ctx, host)
 	}
 	return nil, errors.New("no resolver configured")
@@ -134,11 +368,19 @@ func WithResolver(ctx context.Context, fn func(ctx context.Context, host string)
 // 新测试请改用 WithResolver 做 per-call 注入；只有必须验证「默认解析器」行为
 // 的用例才在这里替换，且这类用例不得 t.Parallel()。
 func SetResolveOutboundHostForTest(fn func(ctx context.Context, host string) ([]netip.Addr, error)) func() {
+	resolveOutboundHostMu.Lock()
 	previous := resolveOutboundHost
 	if fn != nil {
 		resolveOutboundHost = fn
 	}
-	return func() { resolveOutboundHost = previous }
+	resolveOutboundHostMu.Unlock()
+	defaultOutboundHostCache.reset()
+	return func() {
+		resolveOutboundHostMu.Lock()
+		resolveOutboundHost = previous
+		resolveOutboundHostMu.Unlock()
+		defaultOutboundHostCache.reset()
+	}
 }
 
 // ValidateOutboundURL 校验并规范化一个由管理员填写的出站 URL。
@@ -162,7 +404,7 @@ func ValidateOutboundURL(ctx context.Context, raw string, policy OutboundPolicy)
 	if err != nil || parsed.Hostname() == "" {
 		return "", ErrOutboundTargetNotAllowed
 	}
-	if err := validateResolvedHostAllowed(ctx, parsed.Hostname()); err != nil {
+	if err := ValidateOutboundHost(ctx, parsed.Hostname(), false); err != nil {
 		return "", err
 	}
 	return normalized, nil
@@ -171,7 +413,7 @@ func ValidateOutboundURL(ctx context.Context, raw string, policy OutboundPolicy)
 // ValidateOutboundHost 校验一个主机名（不含 scheme）：字面量私网拒绝，
 // 域名解析后每个地址都必须是公网；DNS 失败/超时按拒绝处理。
 func ValidateOutboundHost(ctx context.Context, host string, allowPrivate bool) error {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	host = normalizeOutboundHost(host)
 	if host == "" {
 		return ErrOutboundTargetNotAllowed
 	}
@@ -196,20 +438,25 @@ func validateResolvedHostAllowed(ctx context.Context, host string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(ctx, outboundResolveTimeout)
-	defer cancel()
-	addrs, err := contextResolver(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		// 解析失败、超时、空结果仍包装 ErrOutboundTargetNotAllowed 保持 SSRF 拒绝语义，
-		// 同时挂接 ErrOutboundDNSLookupFailed 供上层诊断接口区分 DNS 未解析与私网拦截。
-		return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
+	host = normalizeOutboundHost(host)
+	if host == "" {
+		return ErrOutboundTargetNotAllowed
 	}
-	for _, addr := range addrs {
-		if !IsPublicResolvedIP(addr) {
+	if fn, ok := hasContextResolver(ctx); ok {
+		lookupCtx, cancel := context.WithTimeout(ctx, outboundResolveTimeout)
+		defer cancel()
+		addrs, err := fn(lookupCtx, host)
+		if err != nil || len(addrs) == 0 {
+			// 解析失败、超时、空结果仍包装 ErrOutboundTargetNotAllowed 保持 SSRF 拒绝语义，
+			// 同时挂接 ErrOutboundDNSLookupFailed 供上层诊断接口区分 DNS 未解析与私网拦截。
+			return fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
+		}
+		if !allPublicResolvedIPs(addrs) {
 			return ErrOutboundTargetNotAllowed
 		}
+		return nil
 	}
-	return nil
+	return defaultOutboundHostCache.validate(ctx, host, getDefaultOutboundResolver())
 }
 
 // CanonicalOrigin 返回 URL 的规范化 origin（scheme://host:port），端口缺失时按 http:80 / https:443 补齐。
@@ -501,12 +748,19 @@ func safeOutboundDialContext(dialer *net.Dialer) func(ctx context.Context, netwo
 			}
 			return dialFn(ctx, network, net.JoinHostPort(ip.String(), port))
 		}
+		_, hasCustomResolver := hasContextResolver(ctx)
 		ips, err := contextResolver(ctx, host)
 		if err != nil || len(ips) == 0 {
+			if !hasCustomResolver {
+				defaultOutboundHostCache.delete(normalizeOutboundHost(host))
+			}
 			return nil, fmt.Errorf("%w: %w", ErrOutboundTargetNotAllowed, ErrOutboundDNSLookupFailed)
 		}
 		for _, ip := range ips {
 			if !IsPublicResolvedIP(ip) {
+				if !hasCustomResolver {
+					defaultOutboundHostCache.delete(normalizeOutboundHost(host))
+				}
 				return nil, ErrOutboundTargetNotAllowed
 			}
 		}

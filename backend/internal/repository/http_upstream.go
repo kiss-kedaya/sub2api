@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,6 +78,10 @@ const (
 	defaultMaxUpstreamClients = 5000
 	// defaultClientIdleTTLSeconds: 默认客户端空闲回收阈值（15分钟）
 	defaultClientIdleTTLSeconds = 900
+	// 单次缓存未命中期间的有界淘汰步长，确保写锁临界区保持 O(1) 常数时间
+	maxIdleEvictChecksPerMiss = 16
+	maxIdleEvictCountPerMiss  = 64
+	maxOldestIdlePromotions   = 8
 	// OpenAI HTTP/2 代理回退策略默认值
 	defaultOpenAIHTTP2FallbackErrorThreshold = 2
 	defaultOpenAIHTTP2FallbackWindow         = 60 * time.Second
@@ -133,11 +138,18 @@ type openAIHTTP2Settings struct {
 // 记录客户端实例及其元数据，用于连接池管理和淘汰策略
 type upstreamClientEntry struct {
 	client       *http.Client // HTTP 客户端实例
+	cacheKey     string       // 缓存键（便于从 LRU 尾部 O(1) 删除）
 	proxyKey     string       // 代理标识（用于检测代理变更）
 	poolKey      string       // 连接池配置标识（用于检测配置变更）
 	protocolMode string       // 协议模式（default/long_stream_h2/openai_h1/openai_h2/openai_h1_fallback）
 	lastUsed     int64        // 最后使用时间戳（纳秒），用于 LRU 淘汰
 	inFlight     int64        // 当前进行中的请求数，>0 时不可淘汰
+
+	// 侵入式双向 LRU 链表指针与入队快照，仅在持有 httpUpstreamService.mu 写锁时读写。
+	lruPrev     *upstreamClientEntry
+	lruNext     *upstreamClientEntry
+	lruEnqueued int64
+	inLRU       bool
 }
 
 type openAIHTTP2FallbackState struct {
@@ -166,8 +178,11 @@ type openAIHTTP2FallbackState struct {
 // 8. 账号并发数与连接池上限对应（账号隔离策略下）
 type httpUpstreamService struct {
 	cfg     *config.Config                  // 全局配置
-	mu      sync.RWMutex                    // 保护 clients map 的读写锁
+	mu      sync.RWMutex                    // 保护 clients map 与侵入式 LRU 链表的读写锁
 	clients map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
+	lruHead *upstreamClientEntry            // MRU 端（最新入队/提升）
+	lruTail *upstreamClientEntry            // LRU 端（最久未入队/提升）
+	lruLen  int                             // LRU 链表中的条目数（生产路径恒等于 len(clients)）
 	// OpenAI 走 HTTP/HTTPS 代理时的 H2->H1 回退状态（key=标准化 proxyKey）
 	openAIHTTP2Fallbacks sync.Map
 	// attemptObserver 观察每次上游 HTTP 尝试的结果（账号错误率断路器），启动时挂一次，可为空。
@@ -322,8 +337,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	clearCallerRequestPayload(origReq, finalReq)
 	if err != nil {
 		// 请求失败，立即减少计数
-		atomic.AddInt64(&entry.inFlight, -1)
-		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
+		releaseUpstreamClientEntry(entry)
 		return nil, err
 	}
 	s.recordOpenAIHTTP2Success(profile, entry.protocolMode, entry.proxyKey)
@@ -333,8 +347,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	// 包装响应体，在关闭时自动减少计数并更新时间戳
 	// 这确保了流式响应（如 SSE）在完全读取前不会被淘汰
 	resp.Body = wrapTrackedBody(resp.Body, func() {
-		atomic.AddInt64(&entry.inFlight, -1)
-		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
+		releaseUpstreamClientEntry(entry)
 	})
 
 	return resp, nil
@@ -399,15 +412,13 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	releaseWrappedPayload()
 	clearCallerRequestPayload(origReq, finalReq)
 	if err != nil {
-		atomic.AddInt64(&entry.inFlight, -1)
-		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
+		releaseUpstreamClientEntry(entry)
 		slog.Debug("tls_fingerprint_request_failed", "account_id", accountID, "error", err)
 		return nil, err
 	}
 
 	resp.Body = wrapTrackedBody(resp.Body, func() {
-		atomic.AddInt64(&entry.inFlight, -1)
-		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
+		releaseUpstreamClientEntry(entry)
 	})
 
 	return resp, nil
@@ -651,10 +662,10 @@ func (s *httpUpstreamService) getClientEntryWithTLSPolicy(proxyURL string, accou
 	// 读锁快速路径
 	s.mu.RLock()
 	if entry, ok := s.clients[cacheKey]; ok && s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
-		atomic.StoreInt64(&entry.lastUsed, nowUnix)
 		if markInFlight {
 			atomic.AddInt64(&entry.inFlight, 1)
 		}
+		atomic.StoreInt64(&entry.lastUsed, nowUnix)
 		s.mu.RUnlock()
 		slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
 		return entry, nil
@@ -666,9 +677,12 @@ func (s *httpUpstreamService) getClientEntryWithTLSPolicy(proxyURL string, accou
 	s.mu.Lock()
 	if entry, ok := s.clients[cacheKey]; ok {
 		if s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
-			atomic.StoreInt64(&entry.lastUsed, nowUnix)
 			if markInFlight {
 				atomic.AddInt64(&entry.inFlight, 1)
+			}
+			atomic.StoreInt64(&entry.lastUsed, nowUnix)
+			if entry.inLRU {
+				s.lruMoveToFrontLocked(entry, nowUnix)
 			}
 			s.mu.Unlock()
 			slog.Debug("tls_fingerprint_reusing_client", "account_id", accountID, "cache_key", cacheKey)
@@ -721,7 +735,7 @@ func (s *httpUpstreamService) getClientEntryWithTLSPolicy(proxyURL string, accou
 	if markInFlight {
 		atomic.StoreInt64(&entry.inFlight, 1)
 	}
-	s.clients[cacheKey] = entry
+	s.addClientLocked(cacheKey, entry, nowUnix)
 
 	if !evictedIdle {
 		evicted = s.evictIdleLocked(evicted, now)
@@ -871,10 +885,10 @@ func (s *httpUpstreamService) getClientEntryWithPolicy(proxyURL string, accountI
 	// 读锁快速路径：命中缓存直接返回，减少锁竞争
 	s.mu.RLock()
 	if entry, ok := s.clients[cacheKey]; ok && s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
-		atomic.StoreInt64(&entry.lastUsed, nowUnix)
 		if markInFlight {
 			atomic.AddInt64(&entry.inFlight, 1)
 		}
+		atomic.StoreInt64(&entry.lastUsed, nowUnix)
 		s.mu.RUnlock()
 		return entry, nil
 	}
@@ -885,9 +899,12 @@ func (s *httpUpstreamService) getClientEntryWithPolicy(proxyURL string, accountI
 	s.mu.Lock()
 	if entry, ok := s.clients[cacheKey]; ok {
 		if s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
-			atomic.StoreInt64(&entry.lastUsed, nowUnix)
 			if markInFlight {
 				atomic.AddInt64(&entry.inFlight, 1)
+			}
+			atomic.StoreInt64(&entry.lastUsed, nowUnix)
+			if entry.inLRU {
+				s.lruMoveToFrontLocked(entry, nowUnix)
 			}
 			s.mu.Unlock()
 			return entry, nil
@@ -932,7 +949,7 @@ func (s *httpUpstreamService) getClientEntryWithPolicy(proxyURL string, accountI
 	if markInFlight {
 		atomic.StoreInt64(&entry.inFlight, 1)
 	}
-	s.clients[cacheKey] = entry
+	s.addClientLocked(cacheKey, entry, nowUnix)
 
 	// 执行淘汰策略：先淘汰空闲超时的（若上面未执行过），再淘汰超出数量限制的
 	if !evictedIdle {
@@ -959,6 +976,13 @@ func (s *httpUpstreamService) shouldReuseEntry(entry *upstreamClientEntry, isola
 	return true
 }
 
+// releaseUpstreamClientEntry 先刷新 lastUsed 再递减 inFlight，
+// 保证并发淘汰路径观察到 inFlight == 0 时一定能看到最新的 lastUsed 时间戳。
+func releaseUpstreamClientEntry(entry *upstreamClientEntry) {
+	atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
+	atomic.AddInt64(&entry.inFlight, -1)
+}
+
 // closeIdleClients 在全局锁外批量关闭已淘汰客户端的空闲连接，避免 CloseIdleConnections
 // 拉长 s.mu 写锁临界区。
 func closeIdleClients(clients []*http.Client) {
@@ -970,62 +994,230 @@ func closeIdleClients(clients []*http.Client) {
 	}
 }
 
-// removeClientLocked 从缓存中删除客户端并收集待关闭实例（需持有锁，关闭在锁外执行）。
+func (s *httpUpstreamService) lruPushFrontLocked(entry *upstreamClientEntry, stamp int64) {
+	if entry == nil {
+		return
+	}
+	if entry.inLRU {
+		s.lruMoveToFrontLocked(entry, stamp)
+		return
+	}
+	entry.lruPrev = nil
+	entry.lruNext = s.lruHead
+	if s.lruHead != nil {
+		s.lruHead.lruPrev = entry
+	} else {
+		s.lruTail = entry
+	}
+	s.lruHead = entry
+	entry.lruEnqueued = stamp
+	entry.inLRU = true
+	s.lruLen++
+}
+
+func (s *httpUpstreamService) lruRemoveLocked(entry *upstreamClientEntry) {
+	if entry == nil || !entry.inLRU {
+		return
+	}
+	if entry.lruPrev != nil {
+		entry.lruPrev.lruNext = entry.lruNext
+	} else {
+		s.lruHead = entry.lruNext
+	}
+	if entry.lruNext != nil {
+		entry.lruNext.lruPrev = entry.lruPrev
+	} else {
+		s.lruTail = entry.lruPrev
+	}
+	entry.lruPrev = nil
+	entry.lruNext = nil
+	entry.inLRU = false
+	s.lruLen--
+}
+
+func (s *httpUpstreamService) lruMoveToFrontLocked(entry *upstreamClientEntry, stamp int64) {
+	if entry == nil {
+		return
+	}
+	if !entry.inLRU {
+		s.lruPushFrontLocked(entry, stamp)
+		return
+	}
+	entry.lruEnqueued = stamp
+	if entry == s.lruHead {
+		return
+	}
+	entry.lruPrev.lruNext = entry.lruNext
+	if entry.lruNext != nil {
+		entry.lruNext.lruPrev = entry.lruPrev
+	} else {
+		s.lruTail = entry.lruPrev
+	}
+	entry.lruPrev = nil
+	entry.lruNext = s.lruHead
+	s.lruHead.lruPrev = entry
+	s.lruHead = entry
+}
+
+func (s *httpUpstreamService) addClientLocked(key string, entry *upstreamClientEntry, nowUnix int64) {
+	if s.clients == nil {
+		s.clients = make(map[string]*upstreamClientEntry)
+	}
+	entry.cacheKey = key
+	s.clients[key] = entry
+	s.lruPushFrontLocked(entry, nowUnix)
+}
+
+// syncUntrackedClientsLocked 仅在白盒测试直接读写 s.clients map（绕过 addClientLocked/removeClientLocked）
+// 时同步侵入式 LRU 链表；生产路径 s.lruLen == len(s.clients) 恒成立，O(1) 直接返回。
+func (s *httpUpstreamService) syncUntrackedClientsLocked() {
+	if s.lruLen == len(s.clients) {
+		return
+	}
+	for cur := s.lruHead; cur != nil; {
+		next := cur.lruNext
+		cur.lruPrev = nil
+		cur.lruNext = nil
+		cur.inLRU = false
+		cur = next
+	}
+	s.lruHead = nil
+	s.lruTail = nil
+	s.lruLen = 0
+	if len(s.clients) == 0 {
+		return
+	}
+	type keyedEntry struct {
+		key      string
+		entry    *upstreamClientEntry
+		lastUsed int64
+	}
+	all := make([]keyedEntry, 0, len(s.clients))
+	for k, e := range s.clients {
+		if e == nil {
+			delete(s.clients, k)
+			continue
+		}
+		all = append(all, keyedEntry{
+			key:      k,
+			entry:    e,
+			lastUsed: atomic.LoadInt64(&e.lastUsed),
+		})
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].lastUsed < all[j].lastUsed
+	})
+	for _, item := range all {
+		item.entry.cacheKey = item.key
+		s.lruPushFrontLocked(item.entry, item.lastUsed)
+	}
+}
+
+// removeClientLocked 从缓存与 LRU 链表中 O(1) 删除客户端并收集待关闭实例（需持有锁，关闭在锁外执行）。
 func (s *httpUpstreamService) removeClientLocked(evicted []*http.Client, key string, entry *upstreamClientEntry) []*http.Client {
 	delete(s.clients, key)
+	s.lruRemoveLocked(entry)
 	if entry != nil && entry.client != nil {
 		evicted = append(evicted, entry.client)
 	}
 	return evicted
 }
 
-// evictIdleLocked 淘汰空闲超时的客户端（需持有锁）
-// 遍历所有客户端，移除超过 TTL 且无活跃请求的条目，返回待在锁外关闭的客户端列表。
+// evictIdleLocked 从 LRU 尾部 O(1) 淘汰空闲超时的客户端（需持有锁）。
+// 利用尾部按 lruEnqueued 单调有序的特性：遇到未超时且未被读锁热路径刷新的尾部条目即刻停止，
+// 并限制单次 miss 的检查与淘汰上限，彻底消除 5000 条目的全表扫描。
 func (s *httpUpstreamService) evictIdleLocked(evicted []*http.Client, now time.Time) []*http.Client {
 	ttl := s.clientIdleTTL()
 	if ttl <= 0 {
 		return evicted
 	}
-	// 计算淘汰截止时间
+	s.syncUntrackedClientsLocked()
 	cutoff := now.Add(-ttl).UnixNano()
-	for key, entry := range s.clients {
-		// 跳过有活跃请求的客户端
+	nowUnix := now.UnixNano()
+
+	checks := 0
+	evictedCount := 0
+	for s.lruTail != nil && evictedCount < maxIdleEvictCountPerMiss && checks < maxIdleEvictChecksPerMiss {
+		entry := s.lruTail
+		// 先检查 inFlight 再读 lastUsed，配合 releaseUpstreamClientEntry 的写序保证不误杀刚释放的条目。
 		if atomic.LoadInt64(&entry.inFlight) != 0 {
+			lastUsed := atomic.LoadInt64(&entry.lastUsed)
+			s.lruMoveToFrontLocked(entry, max(lastUsed, nowUnix))
+			checks++
+			if checks >= s.lruLen {
+				break
+			}
 			continue
 		}
-		// 淘汰超时的空闲客户端
-		if atomic.LoadInt64(&entry.lastUsed) <= cutoff {
-			evicted = s.removeClientLocked(evicted, key, entry)
+		lastUsed := atomic.LoadInt64(&entry.lastUsed)
+		if lastUsed <= cutoff {
+			evicted = s.removeClientLocked(evicted, entry.cacheKey, entry)
+			evictedCount++
+			continue
 		}
+		if lastUsed > entry.lruEnqueued {
+			// 在读锁热路径上被刷新过，惰性提升至 MRU 端。
+			s.lruMoveToFrontLocked(entry, lastUsed)
+			checks++
+			if checks >= s.lruLen {
+				break
+			}
+			continue
+		}
+		// 尾部未超时且未刷新：链表前序条目均不早于当前条目，直接结束。
+		break
 	}
 	return evicted
 }
 
-// evictOldestIdleLocked 淘汰最久未使用且无活跃请求的客户端（需持有锁）
+// evictOldestIdleLocked 从 LRU 尾部 O(1) 淘汰最久未使用且无活跃请求的客户端（需持有锁）。
 func (s *httpUpstreamService) evictOldestIdleLocked(evicted []*http.Client) ([]*http.Client, bool) {
+	s.syncUntrackedClientsLocked()
+	if s.lruTail == nil {
+		return evicted, false
+	}
+
 	var (
-		oldestKey   string
-		oldestEntry *upstreamClientEntry
-		oldestTime  int64
+		candidate     *upstreamClientEntry
+		candidateTime int64
+		promotions    int
+		visited       int
+		total         = s.lruLen
 	)
-	// 查找最久未使用且无活跃请求的客户端
-	for key, entry := range s.clients {
-		// 跳过有活跃请求的客户端
+
+	for visited < total && s.lruTail != nil {
+		entry := s.lruTail
+		visited++
 		if atomic.LoadInt64(&entry.inFlight) != 0 {
+			// 活跃条目不可淘汰，移到头部避免后续淘汰反复撞到同一批活跃条目。
+			lastUsed := atomic.LoadInt64(&entry.lastUsed)
+			s.lruMoveToFrontLocked(entry, lastUsed)
 			continue
 		}
 		lastUsed := atomic.LoadInt64(&entry.lastUsed)
-		if oldestEntry == nil || lastUsed < oldestTime {
-			oldestKey = key
-			oldestEntry = entry
-			oldestTime = lastUsed
+		if lastUsed <= entry.lruEnqueued {
+			if candidate != nil && candidateTime < lastUsed {
+				evicted = s.removeClientLocked(evicted, candidate.cacheKey, candidate)
+				return evicted, true
+			}
+			evicted = s.removeClientLocked(evicted, entry.cacheKey, entry)
+			return evicted, true
+		}
+		if candidate == nil || lastUsed < candidateTime {
+			candidate = entry
+			candidateTime = lastUsed
+		}
+		s.lruMoveToFrontLocked(entry, lastUsed)
+		promotions++
+		if promotions >= maxOldestIdlePromotions {
+			break
 		}
 	}
-	// 所有客户端都有活跃请求，无法淘汰
-	if oldestEntry == nil {
+
+	if candidate == nil {
 		return evicted, false
 	}
-	evicted = s.removeClientLocked(evicted, oldestKey, oldestEntry)
+	evicted = s.removeClientLocked(evicted, candidate.cacheKey, candidate)
 	return evicted, true
 }
 
