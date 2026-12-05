@@ -74,6 +74,7 @@ type flakyUsageBillingRepoStub struct {
 
 	mu           sync.Mutex
 	errs         []error
+	results      []*UsageBillingApplyResult
 	calls        int
 	fingerprints []string
 	costs        []float64
@@ -91,6 +92,9 @@ func (s *flakyUsageBillingRepoStub) Apply(_ context.Context, cmd *UsageBillingCo
 	}
 	if idx < len(s.errs) && s.errs[idx] != nil {
 		return nil, s.errs[idx]
+	}
+	if idx < len(s.results) && s.results[idx] != nil {
+		return s.results[idx], nil
 	}
 	return &UsageBillingApplyResult{Applied: true, BalanceSettlementDeferred: true}, nil
 }
@@ -183,6 +187,65 @@ func TestApplyUsageBillingWithTransientRetry_SkipsRetryWhenPreauthorized(t *test
 	require.False(t, applied)
 	require.Equal(t, 1, attempts)
 	require.Equal(t, 1, repo.calls, "preauthorized requests must not retry after guard.Finalize")
+}
+
+func TestApplyUsageBillingWithTransientRetry_AmbiguousCommitDedupDoesNotMaskFailure(t *testing.T) {
+	// Attempt 1 fails with io.EOF (ambiguous commit); attempt 2 hits dedup (Applied=false, err=nil),
+	// meaning attempt 1 committed on PG without running finalizePostUsageBilling.
+	// The retry helper must surface an error wrapping io.EOF instead of reporting success.
+	repo := &flakyUsageBillingRepoStub{
+		errs: []error{io.EOF, nil},
+		results: []*UsageBillingApplyResult{
+			nil,
+			{Applied: false},
+		},
+	}
+	usageLog := &UsageLog{RequestID: "req-ambiguous-commit-1", UserID: 42, APIKeyID: 7, AccountID: 9}
+	params := &postUsageBillingParams{
+		Cost:    &CostBreakdown{TotalCost: 1.5, ActualCost: 1.5},
+		User:    &User{ID: 42, Balance: 50},
+		APIKey:  &APIKey{ID: 7, UserID: 42},
+		Account: &Account{ID: 9, Type: AccountTypeAPIKey},
+	}
+
+	applied, attempts, err := applyUsageBillingWithTransientRetry(
+		context.Background(),
+		usageLog.RequestID,
+		usageLog,
+		params,
+		&billingDeps{deferredService: &DeferredService{}},
+		repo,
+	)
+	require.ErrorIs(t, err, io.EOF)
+	require.False(t, applied)
+	require.Equal(t, 2, attempts)
+	require.Equal(t, 2, repo.calls)
+}
+
+func TestApplyUsageBillingWithTransientRetry_FirstAttemptDuplicateRemainsCleanSuccess(t *testing.T) {
+	repo := &flakyUsageBillingRepoStub{
+		results: []*UsageBillingApplyResult{{Applied: false}},
+	}
+	usageLog := &UsageLog{RequestID: "req-normal-dup-1", UserID: 42, APIKeyID: 7, AccountID: 9}
+	params := &postUsageBillingParams{
+		Cost:    &CostBreakdown{TotalCost: 1.5, ActualCost: 1.5},
+		User:    &User{ID: 42, Balance: 50},
+		APIKey:  &APIKey{ID: 7, UserID: 42},
+		Account: &Account{ID: 9, Type: AccountTypeAPIKey},
+	}
+
+	applied, attempts, err := applyUsageBillingWithTransientRetry(
+		context.Background(),
+		usageLog.RequestID,
+		usageLog,
+		params,
+		&billingDeps{deferredService: &DeferredService{}},
+		repo,
+	)
+	require.NoError(t, err)
+	require.False(t, applied)
+	require.Equal(t, 1, attempts)
+	require.Equal(t, 1, repo.calls)
 }
 
 func TestRecordUsageCore_TransientRetryAndStructuredRecoveryLog(t *testing.T) {

@@ -251,12 +251,14 @@ func (w *UsageBalanceSettlementWorker) flushOnce(parent context.Context) (uint64
 
 func (w *UsageBalanceSettlementWorker) cleanup(parent context.Context) {
 	cutoff := time.Now().Add(-usageBalanceSettlementRetention)
+	cycleCtx, cycleCancel := context.WithTimeout(parent, usageBalanceSettlementCleanupEvery)
+	defer cycleCancel()
 	var totalDeleted int64
 	for batch := range usageBalanceSettlementCleanupMaxBatches {
-		if parent.Err() != nil {
+		if cycleCtx.Err() != nil {
 			break
 		}
-		ctx, cancel := context.WithTimeout(parent, usageBalanceSettlementCleanupBatchTimeout)
+		ctx, cancel := context.WithTimeout(cycleCtx, usageBalanceSettlementCleanupBatchTimeout)
 		deleted, err := w.repo.DeleteAppliedBalanceSettlements(
 			ctx,
 			cutoff,

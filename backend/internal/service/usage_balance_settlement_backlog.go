@@ -40,11 +40,8 @@ type UsageBalanceSettlementBacklog struct {
 	// Pending 是 status=settlement_pending 的行数；PendingCapped 为 true 时只表示「至少这么多」。
 	Pending       int64
 	PendingCapped bool
-	// OldestAge 是就绪队首（status=settlement_pending 且 available_at <= NOW()，按
-	// available_at,id 排序的前若干行）里最老一笔扣费已等待的时间，队列为空时为 0。
-	// 已转入死信态（BalanceSettlementTerminal）与仍在退避期（available_at > NOW()）的毒行
-	// 不计入；就绪队首中存在正常新行（attempts = 0）时优先以它们衡量等待，仅当就绪队首全部
-	// 处于未达上限的重试态时才回退衡量重试行，避免单个毒行饿死全集群同步退回保护。
+	// OldestAge 是队首（按 available_at,id 排序的前若干行）里最老一笔扣费已等待的时间，
+	// 队列为空时为 0。
 	OldestAge time.Duration
 }
 

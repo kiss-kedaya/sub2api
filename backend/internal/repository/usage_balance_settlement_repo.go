@@ -21,14 +21,13 @@ const (
 
 	// balanceSettlementOldestProbeRows 是读「最老一笔」时从队首看的行数。
 	balanceSettlementOldestProbeRows = 256
-	// balanceSettlementMaxAttempts 限制持续失败结算行的最大重试次数。
-	// 退避上限 30s，20 次重试约覆盖 6.5 分钟短暂故障窗口；超限后转入
-	// BalanceSettlementTerminal (status = 6) 死信态并保留 last_error，
-	// 避免单条毒行永久钉住 OldestAge 迫使全集群退回同步扣费。
-	balanceSettlementMaxAttempts = 20
+	// balanceSettlementStalledAttemptsThreshold 是触发长退避与运维告警的连续失败次数阈值。
+	// 达到该阈值后保持 status = 3（绝不转入 status = 6，避免漏算团队未结负债或误杀同批无辜用户），
+	// 仅将退避上限从 30s 提升至 300s 并输出结构化 Error 日志供排查。
+	balanceSettlementStalledAttemptsThreshold = 20
 )
 
-// 部分索引 SQL 硬编码了 status 字面量（3=Pending, 4=Applied, 5=Refunded, 6=Terminal），
+// 部分索引 SQL 硬编码了 status 字面量（3=Pending, 4=Applied, 5=Refunded），
 // 编译期钉住枚举值避免漂移，同时确保 PostgreSQL generic plan 始终命中对应部分索引。
 const (
 	_ uint = uint(service.BalanceSettlementPending - 3)
@@ -37,20 +36,14 @@ const (
 	_ uint = uint(4 - service.BalanceSettlementApplied)
 	_ uint = uint(service.BalanceSettlementRefunded - 5)
 	_ uint = uint(5 - service.BalanceSettlementRefunded)
-	_ uint = uint(service.BalanceSettlementTerminal - 6)
-	_ uint = uint(6 - service.BalanceSettlementTerminal)
 )
 
 // balanceSettlementBacklogSQL 读取队列积压，成本与队列深度无关：
 //
 //   - 深度：在部分索引 idx_billing_balance_settlements_pending (available_at, id)
-//     WHERE status = 3 上最多数 $1 行，到达上限即停（调用方把它当「至少这么多」）；
-//     status = 6 死信行天然被排除在外。
-//   - 最老一笔：按索引序 (available_at, id) 只取就绪队首（available_at <= NOW()）
-//     前 $2 行，优先取尚未失败过（attempts = 0）的正常待结算行最小 created_at；
-//     仅当就绪队首全部处于重试态时，再回退到未达死信上限（attempts < $3）的行。
-//     这样单个毒行在退避期或偶发唤醒窗口内不会卡死全集群的 OldestAge 保护，
-//     而整条结算链路停摆或全批持续失败时仍会及时触发同步退回。
+//     WHERE status = 3 上最多数 $1 行，到达上限即停（调用方把它当「至少这么多」）。
+//   - 最老一笔：按索引序 (available_at, id) 只取队首前 $2 行，取其中最早的 created_at；
+//     这样即使失败退避把 available_at 推到未来，持续失败的扣费仍会暴露真实等待时长。
 //
 // 这里使用字面量 status = 3（对应 service.BalanceSettlementPending）而非参数占位符，
 // 确保即使在 plan_cache_mode = force_generic_plan 或未来使用 prepared statement 时，
@@ -64,19 +57,11 @@ const balanceSettlementBacklogSQL = `
 			) AS counted
 		),
 		COALESCE((
-			SELECT GREATEST(
-				0,
-				EXTRACT(EPOCH FROM (
-					NOW() - COALESCE(
-						MIN(head.created_at) FILTER (WHERE head.attempts = 0),
-						MIN(head.created_at) FILTER (WHERE head.attempts < $3)
-					)
-				)) * 1000
-			)::bigint
+			SELECT GREATEST(0, EXTRACT(EPOCH FROM (NOW() - MIN(head.created_at))) * 1000)::bigint
 			FROM (
-				SELECT created_at, attempts
+				SELECT created_at
 				FROM billing_balance_settlements
-				WHERE status = 3 AND available_at <= NOW()
+				WHERE status = 3
 				ORDER BY available_at, id
 				LIMIT $2
 			) AS head
@@ -103,9 +88,7 @@ func (r *usageBalanceSettlementRepository) BalanceSettlementBacklog(
 		depthCap = 20000
 	}
 	var pending, oldestMs int64
-	if err := r.db.QueryRowContext(ctx, balanceSettlementBacklogSQL,
-		depthCap, balanceSettlementOldestProbeRows, balanceSettlementMaxAttempts,
-	).Scan(&pending, &oldestMs); err != nil {
+	if err := r.db.QueryRowContext(ctx, balanceSettlementBacklogSQL, depthCap, balanceSettlementOldestProbeRows).Scan(&pending, &oldestMs); err != nil {
 		return service.UsageBalanceSettlementBacklog{}, err
 	}
 	return service.UsageBalanceSettlementBacklog{
@@ -533,17 +516,13 @@ func (r *usageBalanceSettlementRepository) recordBalanceSettlementFailure(
 	if len(message) > 2000 {
 		message = message[:2000]
 	}
-	var deadLettered int64
+	var stalled int64
 	err := r.db.QueryRowContext(ctx, `
 		WITH updated AS (
 			UPDATE billing_balance_settlements
-			SET status = CASE
-					WHEN attempts + 1 >= $3 THEN 6
-					ELSE status
-				END,
-				attempts = attempts + 1,
+			SET attempts = attempts + 1,
 				available_at = CASE
-					WHEN attempts + 1 >= $3 THEN available_at
+					WHEN attempts + 1 >= $3 THEN NOW() + INTERVAL '300 seconds'
 					ELSE NOW() + (
 						LEAST(30::double precision, POWER(2::double precision, LEAST(attempts, 7)) * 0.25)
 						* INTERVAL '1 second'
@@ -552,18 +531,18 @@ func (r *usageBalanceSettlementRepository) recordBalanceSettlementFailure(
 				last_error = $2,
 				updated_at = NOW()
 			WHERE id = ANY($1::bigint[]) AND status = 3
-			RETURNING status
+			RETURNING attempts
 		)
-		SELECT COUNT(*) FILTER (WHERE status = 6) FROM updated
-	`, pq.Array(ids), message, balanceSettlementMaxAttempts).Scan(&deadLettered)
+		SELECT COUNT(*) FILTER (WHERE attempts >= $3) FROM updated
+	`, pq.Array(ids), message, balanceSettlementStalledAttemptsThreshold).Scan(&stalled)
 	if err != nil {
 		return err
 	}
-	if deadLettered > 0 {
-		logger.L().Error("billing.balance_settlement_dead_lettered",
-			zap.Int64("dead_lettered_rows", deadLettered),
+	if stalled > 0 {
+		logger.L().Error("billing.balance_settlement_retry_stalled",
+			zap.Int64("stalled_rows", stalled),
 			zap.Int("batch_size", len(ids)),
-			zap.Int("max_attempts", balanceSettlementMaxAttempts),
+			zap.Int("stalled_threshold", balanceSettlementStalledAttemptsThreshold),
 			zap.String("last_error", message),
 		)
 	}

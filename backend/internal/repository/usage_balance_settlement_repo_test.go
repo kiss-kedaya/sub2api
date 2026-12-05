@@ -151,9 +151,9 @@ func TestFlushPendingBalanceSettlementsBacksOffSelectedRows(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(errors.New("lock timeout"))
 	mock.ExpectRollback()
-	mock.ExpectQuery(`(?s)WITH updated AS \(.*UPDATE billing_balance_settlements.*WHEN attempts \+ 1 >= \$3 THEN 6.*available_at.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3.*RETURNING status.*SELECT COUNT\(\*\) FILTER \(WHERE status = 6\) FROM updated`).
-		WithArgs(sqlmock.AnyArg(), "lock timeout", balanceSettlementMaxAttempts).
-		WillReturnRows(sqlmock.NewRows([]string{"dead_lettered"}).AddRow(int64(0)))
+	mock.ExpectQuery(`(?s)WITH updated AS \(.*UPDATE billing_balance_settlements.*WHEN attempts \+ 1 >= \$3 THEN NOW\(\) \+ INTERVAL '300 seconds'.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3.*RETURNING attempts.*SELECT COUNT\(\*\) FILTER \(WHERE attempts >= \$3\) FROM updated`).
+		WithArgs(sqlmock.AnyArg(), "lock timeout", balanceSettlementStalledAttemptsThreshold).
+		WillReturnRows(sqlmock.NewRows([]string{"stalled"}).AddRow(int64(0)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
 	_, err = repo.FlushPendingBalanceSettlements(context.Background(), 100)
@@ -161,19 +161,17 @@ func TestFlushPendingBalanceSettlementsBacksOffSelectedRows(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestRecordBalanceSettlementFailureDeadLettersAfterMaxAttempts(t *testing.T) {
-	require.Equal(t, int16(6), service.BalanceSettlementTerminal, "recordBalanceSettlementFailure hardcodes status = 6")
-
+func TestRecordBalanceSettlementFailureEscalatesBackoffWithoutDroppingStatus3(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	mock.ExpectQuery(`(?s)WITH updated AS \(.*SET status = CASE\s+WHEN attempts \+ 1 >= \$3 THEN 6.*last_error = \$2.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3.*SELECT COUNT\(\*\) FILTER \(WHERE status = 6\) FROM updated`).
-		WithArgs(sqlmock.AnyArg(), "persistent constraint failure", balanceSettlementMaxAttempts).
-		WillReturnRows(sqlmock.NewRows([]string{"dead_lettered"}).AddRow(int64(2)))
+	mock.ExpectQuery(`(?s)WITH updated AS \(.*SET attempts = attempts \+ 1,\s+available_at = CASE\s+WHEN attempts \+ 1 >= \$3 THEN NOW\(\) \+ INTERVAL '300 seconds'.*last_error = \$2.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3.*SELECT COUNT\(\*\) FILTER \(WHERE attempts >= \$3\) FROM updated`).
+		WithArgs(sqlmock.AnyArg(), "persistent lock contention", balanceSettlementStalledAttemptsThreshold).
+		WillReturnRows(sqlmock.NewRows([]string{"stalled"}).AddRow(int64(2)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
-	require.NoError(t, repo.recordBalanceSettlementFailure(context.Background(), []int64{10, 11}, errors.New("persistent constraint failure")))
+	require.NoError(t, repo.recordBalanceSettlementFailure(context.Background(), []int64{10, 11}, errors.New("persistent lock contention")))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -318,17 +316,13 @@ func TestFlushPendingBalanceSettlementsReturnsAlertPreferences(t *testing.T) {
 // 没有 FOR UPDATE（不和结算 worker 争锁）。
 func TestBalanceSettlementBacklogQueryIsBoundedAndIndexShaped(t *testing.T) {
 	require.Equal(t, int16(3), service.BalanceSettlementPending, "balanceSettlementBacklogSQL hardcodes status = 3")
-	require.Equal(t, int16(6), service.BalanceSettlementTerminal, "terminal rows have status = 6 and are excluded by status = 3")
 
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
-	mock.ExpectQuery(`(?s)SELECT 1 FROM billing_balance_settlements WHERE status = 3 LIMIT \$1.*`+
-		`MIN\(head\.created_at\) FILTER \(WHERE head\.attempts = 0\).*`+
-		`MIN\(head\.created_at\) FILTER \(WHERE head\.attempts < \$3\).*`+
-		`WHERE status = 3 AND available_at <= NOW\(\)\s+ORDER BY available_at, id\s+LIMIT \$2`).
-		WithArgs(int64(40000), 256, balanceSettlementMaxAttempts).
+	mock.ExpectQuery(`(?s)SELECT 1 FROM billing_balance_settlements WHERE status = 3 LIMIT \$1.*WHERE status = 3\s+ORDER BY available_at, id\s+LIMIT \$2`).
+		WithArgs(int64(40000), 256).
 		WillReturnRows(sqlmock.NewRows([]string{"depth", "oldest_ms"}).AddRow(int64(1234), int64(2500)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
@@ -349,7 +343,7 @@ func TestBalanceSettlementBacklogReportsCappedDepthAndDefaultsTheCap(t *testing.
 	t.Cleanup(func() { _ = db.Close() })
 
 	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
-		WithArgs(int64(20000), 256, balanceSettlementMaxAttempts).
+		WithArgs(int64(20000), 256).
 		WillReturnRows(sqlmock.NewRows([]string{"depth", "oldest_ms"}).AddRow(int64(20000), int64(0)))
 
 	repo := &usageBalanceSettlementRepository{db: db}

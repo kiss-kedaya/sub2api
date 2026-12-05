@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -586,6 +587,10 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
 	}()
+	return applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
+}
+
+func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
 	if p == nil || deps == nil {
 		return false, nil
 	}
@@ -1711,10 +1716,17 @@ func applyUsageBillingWithTransientRetry(
 	p *postUsageBillingParams,
 	deps *billingDeps,
 	repo UsageBillingRepository,
-) (bool, int, error) {
+) (applied bool, attempts int, billingErr error) {
+	defer func() {
+		var account *Account
+		if p != nil {
+			account = p.Account
+		}
+		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
+	}()
 	if _, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx); balancePreauthorized {
-		applied, err := applyUsageBilling(ctx, requestID, usageLog, p, deps, repo)
-		return applied, 1, err
+		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
+		return ok, 1, err
 	}
 
 	hasRawCost := p != nil && p.Cost != nil
@@ -1731,9 +1743,16 @@ func applyUsageBillingWithTransientRetry(
 			// the exact same idempotency fingerprint in usage_billing_dedup across retries.
 			p.Cost.ActualCost = rawActualCost
 		}
-		applied, err := applyUsageBilling(ctx, requestID, usageLog, p, deps, repo)
+		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
 		if err == nil {
-			return applied, attempt + 1, nil
+			if attempt > 0 && !ok {
+				// A retry hit dedup (Applied=false) after an earlier transient error:
+				// the earlier attempt may have committed on PostgreSQL right before returning a
+				// connection/commit error, so finalizePostUsageBilling (balance cache, quota,
+				// subsite spread) did not run. Surface the error instead of masking it as success.
+				return false, attempt + 1, fmt.Errorf("usage billing retry matched duplicate after prior transient error (post-commit effects skipped): %w", lastErr)
+			}
+			return ok, attempt + 1, nil
 		}
 		lastErr = err
 		if attempt+1 >= usageBillingTransientRetryMaxAttempts || !isTransientUsageBillingError(err) {
