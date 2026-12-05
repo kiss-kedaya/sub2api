@@ -106,9 +106,9 @@ const sampleRedeemItems: RedeemHistoryItem[] = [
     invoice_amount_cny: 40,
   },
   {
-    id: 9106,
-    code: 'DEMO-ADMIN-60',
-    type: 'admin_balance',
+    id: 9102,
+    code: 'DEMO-BALANCE-60',
+    type: 'balance',
     value: 60,
     status: 'used',
     used_at: '2026-12-03T00:00:00Z',
@@ -384,13 +384,12 @@ describe('InvoiceApplyModal', () => {
 
     const text = wrapper.text()
     expect(text).toContain('DEMO-BALANCE-40')
-    expect(text).toContain('DEMO-ADMIN-60')
+    expect(text).toContain('DEMO-BALANCE-60')
     expect(text).toContain('invoice.redeemTypes.balance')
-    expect(text).toContain('invoice.redeemTypes.admin_balance')
     expect(text).toContain('¥100.00')
     expect(previewMock).toHaveBeenCalledWith({
       payment_order_ids: [],
-      redeem_code_ids: [9105, 9106],
+      redeem_code_ids: [9105, 9102],
       category: 'normal',
       seller: 'default',
       tax_rate: 'EXEMPT',
@@ -404,7 +403,7 @@ describe('InvoiceApplyModal', () => {
     expect(submitMock).toHaveBeenCalledWith(
       expect.objectContaining({
         payment_order_ids: [],
-        redeem_code_ids: [9105, 9106],
+        redeem_code_ids: [9105, 9102],
         buyer_name: '兑换开票测试有限公司',
       }),
     )

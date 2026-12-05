@@ -95,7 +95,7 @@ type InvoiceRequestOrder struct {
 	CreatedAt           time.Time `json:"created_at"`
 }
 
-// InvoiceRequestRedeemItem records one positive balance or admin_balance redeem record merged into an invoice request.
+// InvoiceRequestRedeemItem records one positive balance redeem record merged into an invoice request.
 type InvoiceRequestRedeemItem struct {
 	ID                 int64     `json:"id"`
 	InvoiceRequestID   int64     `json:"invoice_request_id"`

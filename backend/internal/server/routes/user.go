@@ -237,12 +237,11 @@ func RegisterUserRoutes(
 		}
 
 		// 卡密兑换
-		// 密钥轮换门禁：未完成「更换 Key / 设置 IP 白名单」的用户禁止兑换，
-		// 兑换历史查询同样拦截，避免绕过前端直接读兑换面数据。
+		// 密钥轮换门禁：未完成「更换 Key / 设置 IP 白名单」的用户禁止兑换写操作；
+		// 历史兑换与余额流水查询（GET /history）保持只读可查，避免账单页空白。
 		redeem := authenticated.Group("/redeem")
-		applyKeyRotationGate(redeem, keyRotationGate)
 		{
-			redeem.POST("", h.Redeem.Redeem)
+			redeem.POST("", withKeyRotationGate(keyRotationGate, h.Redeem.Redeem)...)
 			redeem.GET("/history", h.Redeem.GetHistory)
 		}
 

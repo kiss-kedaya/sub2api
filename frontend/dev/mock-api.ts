@@ -390,7 +390,7 @@ export function createMockApi(now = new Date()) {
     delete cloned.invoice_amount_cny
     if (!isInvoiceActive()) return cloned
     if (cloned.subsite_id != null && cloned.subsite_id > 0) return cloned
-    if (cloned.status !== 'used' || (cloned.type !== 'balance' && cloned.type !== 'admin_balance')) {
+    if (cloned.status !== 'used' || cloned.type !== 'balance') {
       return cloned
     }
     if (isLegacyShadowRedeemCode(cloned)) {
@@ -455,11 +455,11 @@ export function createMockApi(now = new Date()) {
       }
       if (item.invoice) throw new PreviewError(409, '所选充值记录已关联有效开票申请', 'ORDER_ALREADY_INVOICED')
       if (item.status !== 'used') throw new PreviewError(400, '仅已使用的充值记录支持开票', 'REDEEM_NOT_USED')
-      if (item.type !== 'balance' && item.type !== 'admin_balance') {
-        throw new PreviewError(400, '仅支持正向余额兑换充值与管理员充值记录开票', 'REDEEM_TYPE_UNSUPPORTED')
+      if (item.type !== 'balance') {
+        throw new PreviewError(400, '仅支持正向余额兑换码充值记录开票', 'REDEEM_TYPE_UNSUPPORTED')
       }
       if (isLegacyShadowRedeemCode(item)) {
-        throw new PreviewError(400, '仅支持正向余额兑换充值与管理员充值记录开票', 'REDEEM_TYPE_UNSUPPORTED')
+        throw new PreviewError(400, '仅支持正向余额兑换码充值记录开票', 'REDEEM_TYPE_UNSUPPORTED')
       }
       if (!(Number(item.value || 0) > 0)) {
         throw new PreviewError(400, '仅正向入账金额支持开票', 'REDEEM_AMOUNT_NON_POSITIVE')

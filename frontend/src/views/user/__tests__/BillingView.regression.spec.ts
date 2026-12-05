@@ -99,6 +99,28 @@ vi.mock('@/api/client', () => ({
   },
 }))
 
+vi.mock('@/composables/useKeyRotationGate', async () => {
+  const { ref } = await import('vue')
+  return {
+    useKeyRotationGate: () => ({
+      required: ref(false),
+      status: ref(null),
+      refresh: vi.fn(),
+    }),
+    resetKeyRotationGate: vi.fn(),
+    markKeyRotationRequired: vi.fn(),
+    ensureKeyRotationGate: vi.fn(),
+  }
+})
+vi.mock('@/api/keyRotationGate', async () => {
+  const codes = await vi.importActual<typeof import('@/api/keyRotationGateCodes')>('@/api/keyRotationGateCodes')
+  return {
+    ...codes,
+    isKeyRotationRequiredError: codes.isKeyRotationRequiredPayload,
+    keyRotationGateAPI: { getStatus: vi.fn() },
+  }
+})
+
 enableAutoUnmount(afterEach)
 
 async function mountBilling() {
@@ -119,6 +141,8 @@ async function mountBilling() {
       plugins: [pinia, router],
       stubs: {
         AppLayout: { template: '<div><slot /></div>' },
+        KeyRotationGateNotice: { template: '<div data-testid="key-rotation-gate-notice" />' },
+        KeyRotationRiskAckBanner: { template: '<div data-testid="key-rotation-risk-ack-banner" />' },
         teleport: true,
       },
     },

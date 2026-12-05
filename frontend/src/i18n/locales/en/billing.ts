@@ -12,6 +12,9 @@ export default {
   bonusAmount: 'Bonus',
   balanceExhausted: 'Your balance has run out.',
   balanceHealthy: 'Balance is active and ready for API calls.',
+  retry: 'Retry',
+  loadFailed: 'Failed to load records. Please try again.',
+  partialLoadFailed: 'Some records failed to load; the displayed list may be incomplete.',
   rechargeRecords: {
     title: 'Recharge History',
     subtitle: 'Online payments and on-chain deposits, newest first.',
@@ -35,7 +38,7 @@ export default {
   },
   invoices: {
     title: 'Invoices',
-    subtitle: 'Request invoices for paid orders or eligible positive balance credits.',
+    subtitle: 'Request invoices for paid online orders or eligible balance redeem code top-ups.',
     applyBtn: 'Request invoice',
     empty: 'No invoice requests yet',
     downloadPdf: 'Download PDF',
