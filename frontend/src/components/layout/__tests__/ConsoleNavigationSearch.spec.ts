@@ -285,4 +285,17 @@ describe('console navigation search', () => {
     expect(wrapper.text()).toContain('nav.invoiceManagement')
     expect(wrapper.text()).toContain('nav.billing')
   })
+
+  it('renders real monochrome brand SVGs for all 6 connect and quick-start search destinations', async () => {
+    const { wrapper } = await render('user')
+    await search('/connect/')
+    const brandIcons = wrapper
+      .findAll('[data-slot="item"] svg[data-brand-icon]')
+      .map((el) => el.attributes('data-brand-icon'))
+    expect(brandIcons).toEqual(['ccswitch', 'magpie', 'anthropic', 'openai', 'deepseek-harness', 'pi'])
+    for (const svg of wrapper.findAll('[data-slot="item"] svg[data-brand-icon]')) {
+      expect(svg.attributes('data-slot')).toBe('itemLeadingIcon')
+      expect(svg.html()).not.toMatch(/#[0-9a-fA-F]{3,8}/)
+    }
+  })
 })

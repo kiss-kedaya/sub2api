@@ -775,7 +775,7 @@
                 : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
               @click="setupMode = 'ccswitch'"
             >
-              <Icon name="bolt" size="xs" />
+              <AgentBrandIcon icon-key="ccswitch" size="sm" inherit-color />
               <span>{{ t('docs.agentSetup.modeCcSwitchShort') }}</span>
             </button>
             <button
@@ -789,7 +789,7 @@
                 : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'"
               @click="setupMode = 'magpie'"
             >
-              <AgentBrandIcon icon-key="magpie" size="sm" />
+              <AgentBrandIcon icon-key="magpie" size="sm" inherit-color />
               <span>{{ t('docs.agentSetup.modeMagpieShort') }}</span>
             </button>
           </div>
