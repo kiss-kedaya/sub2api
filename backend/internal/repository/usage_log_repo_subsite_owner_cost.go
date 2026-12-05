@@ -39,7 +39,16 @@ func (r *usageLogRepository) SumSubsiteOwnerUsageCost(ctx context.Context, subsi
 	if subsiteID <= 0 || filters.UserSubsiteID != subsiteID || filters.StartTime == nil || filters.EndTime == nil {
 		return 0, errSubsiteOwnerCostScope
 	}
-	conditions, args := usageStatsFilterConditions(filters)
+	var subsiteUserIDs []int64
+	if filters.UserID == 0 {
+		if ids, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+			if isEmpty {
+				return 0, nil
+			}
+			subsiteUserIDs = ids
+		}
+	}
+	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs)
 	args = append(args, subsiteID)
 	sidArg := len(args)
 	// The filter conditions use unqualified usage_logs column names (user_id, created_at, group_id

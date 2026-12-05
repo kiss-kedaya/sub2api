@@ -113,6 +113,13 @@ func (s *GatewayService) GatewayProfitControlVetoLatest(ctx context.Context, sel
 	return profitControlVetoLatest(ctx, selected, s.schedulerSnapshot)
 }
 
+func sameOptionalFloat64(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *SchedulerSnapshotService) (*Account, bool, string) {
 	gate, _ := ctx.Value(openAIProfitControlGateCtxKey{}).(*openAIProfitControlGate)
 	if gate == nil || selected == nil {
@@ -124,20 +131,34 @@ func profitControlVetoLatest(ctx context.Context, selected *Account, snapshot *S
 		// compatibility PostgreSQL fallback for explicit recovery callers, but
 		// using it here on the terminal profit check would silently reintroduce a
 		// per-request GetByID whenever Redis is cold or briefly unavailable.
-		var refreshed *Account
-		var err error
 		if schedulerSnapshotOnlyFromContext(ctx) {
-			refreshed, err = snapshot.GetAccountSnapshot(ctx, selected.ID)
+			refreshed, err := snapshot.getAccountSnapshotReadOnly(ctx, selected.ID)
+			if err != nil || refreshed == nil {
+				slog.Warn("profit_control_account_refresh_failed", "group_id", gate.groupID, "platform", gate.platform, "account_id", selected.ID, "error", err)
+				openAIProfitControlObserverInstance.recordRefreshFailure(gate.groupID, gate.platform, gate.threshold)
+			} else if !refreshed.UpdatedAt.Before(selected.UpdatedAt) {
+				// Fast path: evaluate the veto against the read-only snapshot view first.
+				// Only pay for an isolated clone when the account actually changed or was vetoed.
+				vetoed, reason := openAIProfitControlVetoReason(ctx, refreshed)
+				if !vetoed &&
+					refreshed.UpdatedAt.Equal(selected.UpdatedAt) &&
+					refreshed.Status == selected.Status &&
+					refreshed.Schedulable == selected.Schedulable &&
+					sameOptionalFloat64(refreshed.RateMultiplier, selected.RateMultiplier) {
+					return selected, false, ""
+				}
+				return isolateSelectedSnapshotAccount(refreshed), vetoed, reason
+			}
 		} else {
-			refreshed, err = snapshot.GetAccount(ctx, selected.ID)
-		}
-		if err != nil || refreshed == nil {
-			slog.Warn("profit_control_account_refresh_failed", "group_id", gate.groupID, "platform", gate.platform, "account_id", selected.ID, "error", err)
-			openAIProfitControlObserverInstance.recordRefreshFailure(gate.groupID, gate.platform, gate.threshold)
-		} else if !refreshed.UpdatedAt.Before(selected.UpdatedAt) {
-			// 选号路径可能已做过 DB recheck，selected 比缓存快照更新鲜；只有
-			// 快照不落后时才替换，避免终检把新鲜账号换回较旧的缓存对象。
-			latest = refreshed
+			refreshed, err := snapshot.GetAccount(ctx, selected.ID)
+			if err != nil || refreshed == nil {
+				slog.Warn("profit_control_account_refresh_failed", "group_id", gate.groupID, "platform", gate.platform, "account_id", selected.ID, "error", err)
+				openAIProfitControlObserverInstance.recordRefreshFailure(gate.groupID, gate.platform, gate.threshold)
+			} else if !refreshed.UpdatedAt.Before(selected.UpdatedAt) {
+				// 选号路径可能已做过 DB recheck，selected 比缓存快照更新鲜；只有
+				// 快照不落后时才替换，避免终检把新鲜账号换回较旧的缓存对象。
+				latest = refreshed
+			}
 		}
 	}
 	vetoed, reason := openAIProfitControlVetoReason(ctx, latest)

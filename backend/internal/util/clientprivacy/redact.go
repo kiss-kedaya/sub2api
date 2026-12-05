@@ -51,6 +51,9 @@ func redactText(input string, keepPublicURLs bool) string {
 	if len(input) > maxInputBytes {
 		return redacted
 	}
+	if len(input) == 0 {
+		return input
+	}
 	// Diagnostics can contain HTML entities or JSON escapes even when they are
 	// embedded in a larger text message. Decode for detection, but preserve the
 	// original encoding when it contained no sensitive content.
@@ -58,52 +61,131 @@ func redactText(input string, keepPublicURLs bool) string {
 	if !ok {
 		return redacted
 	}
-	// Input that already carries placeholder runes could forge a kept link, so
-	// it gets the strict path.
-	keeper := urlKeeper{enabled: keepPublicURLs && !hasURLPlaceholder(decoded)}
-	out := privateKeyPattern.ReplaceAllString(decoded, redacted)
-	out = urlPattern.ReplaceAllStringFunc(out, keeper.replace)
-	out = credentialPattern.ReplaceAllString(out, redacted)
-	out = credentialContextPattern.ReplaceAllString(out, `${1}`+redacted)
-	out = accountContextPattern.ReplaceAllString(out, redacted)
-	out = tokenPattern.ReplaceAllString(out, redacted)
-	out = emailPattern.ReplaceAllString(out, redacted)
+
+	// Single-pass ASCII feature scan to skip regexes that mathematically cannot
+	// match harmless header/status strings (e.g. "text/event-stream", "no-cache",
+	// "1000", ISO timestamps, request IDs).
+	var (
+		hasDash, hasUnderscore, hasColon, hasSlash  bool
+		hasAt, hasSpace, hasDigit, hasA, hasB, hasP bool
+		hasDoubleColon, hasAlphaBeforeDelim         bool
+		colonCount, dotCount                        int
+	)
+	var prev byte
+	for i := 0; i < len(decoded); i++ {
+		c := decoded[i]
+		switch {
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '-':
+			hasDash = true
+		case c == '_':
+			hasUnderscore = true
+		case c == ':':
+			hasColon = true
+			colonCount++
+			if prev == ':' {
+				hasDoubleColon = true
+			}
+			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == '\f' {
+				hasAlphaBeforeDelim = true
+			}
+		case c == '=':
+			if isASCIIAlpha(prev) || prev == '"' || prev == '\'' || prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == '\f' {
+				hasAlphaBeforeDelim = true
+			}
+		case c == '/':
+			hasSlash = true
+		case c == '@':
+			hasAt = true
+		case c == '.':
+			dotCount++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f':
+			hasSpace = true
+		case c == 'a' || c == 'A':
+			hasA = true
+		case c == 'b' || c == 'B':
+			hasB = true
+		case c == 'p' || c == 'P':
+			hasP = true
+		}
+		prev = c
+	}
+
+	hasDot := dotCount > 0
+	out := decoded
+	if hasDash && strings.Contains(out, "-----BEGIN ") && privateKeyPattern.MatchString(out) {
+		out = privateKeyPattern.ReplaceAllString(out, redacted)
+	}
+	var keeper urlKeeper
+	if hasColon && hasSlash && strings.Contains(out, "://") && urlPattern.MatchString(out) {
+		// Input that already carries placeholder runes could forge a kept link, so
+		// it gets the strict path.
+		keeper.enabled = keepPublicURLs && !hasURLPlaceholder(decoded)
+		out = urlPattern.ReplaceAllStringFunc(out, keeper.replace)
+	}
+	if hasSpace && hasB && credentialPattern.MatchString(out) {
+		out = credentialPattern.ReplaceAllString(out, redacted)
+	}
+	if hasAlphaBeforeDelim && hasSpace && credentialContextPattern.MatchString(out) {
+		out = credentialContextPattern.ReplaceAllString(out, `${1}`+redacted)
+	}
+	if hasSpace && hasDigit && (hasA || hasP) && accountContextPattern.MatchString(out) {
+		out = accountContextPattern.ReplaceAllString(out, redacted)
+	}
+	if mayContainTokenPrefix(out, hasDash, hasUnderscore, dotCount) && tokenPattern.MatchString(out) {
+		out = tokenPattern.ReplaceAllString(out, redacted)
+	}
+	if hasAt && hasDot && emailPattern.MatchString(out) {
+		out = emailPattern.ReplaceAllString(out, redacted)
+	}
 	// IPv6 runs first so IPv4-mapped IPv6 addresses are removed as a whole.
-	out = ipv6Pattern.ReplaceAllStringFunc(out, func(value string) string {
-		if _, err := netip.ParseAddr(value); err == nil {
-			return redacted
-		}
-		return value
-	})
-	out = ipv4Pattern.ReplaceAllStringFunc(out, func(value string) string {
-		address := value
-		if host, _, err := net.SplitHostPort(value); err == nil {
-			address = host
-		}
-		if _, err := netip.ParseAddr(address); err == nil {
-			return redacted
-		}
-		return value
-	})
+	// Every valid RFC 4291 IPv6 address has either "::" or at least 6 colons.
+	if (hasDoubleColon || colonCount >= 6) && ipv6Pattern.MatchString(out) {
+		out = ipv6Pattern.ReplaceAllStringFunc(out, func(value string) string {
+			if _, err := netip.ParseAddr(value); err == nil {
+				return redacted
+			}
+			return value
+		})
+	}
+	if dotCount >= 3 && hasDigit && ipv4Pattern.MatchString(out) {
+		out = ipv4Pattern.ReplaceAllStringFunc(out, func(value string) string {
+			address := value
+			if host, _, err := net.SplitHostPort(value); err == nil {
+				address = host
+			}
+			if _, err := netip.ParseAddr(address); err == nil {
+				return redacted
+			}
+			return value
+		})
+	}
 	// Redact hostnames appearing in transport/DNS diagnostic phrases before
 	// JSON-path exemptions so hosts like "lookup messages.relay.it" never slip through.
-	out = hostDiagnosticPattern.ReplaceAllStringFunc(out, func(match string) string {
-		parts := hostDiagnosticPattern.FindStringSubmatch(match)
-		if len(parts) != 3 {
-			return match
-		}
-		if !isHostDiagnosticToken(parts[2]) {
-			return match
-		}
-		return parts[1] + redacted
-	})
-	out = domainPattern.ReplaceAllStringFunc(out, func(value string) string {
-		if !shouldRedactDomainToken(value) {
-			return value
-		}
-		return redacted
-	})
-	out = assignmentPattern.ReplaceAllString(out, `${1}`+redacted)
+	if hasDot && hasSpace && hostDiagnosticPattern.MatchString(out) {
+		out = hostDiagnosticPattern.ReplaceAllStringFunc(out, func(match string) string {
+			parts := hostDiagnosticPattern.FindStringSubmatch(match)
+			if len(parts) != 3 {
+				return match
+			}
+			if !isHostDiagnosticToken(parts[2]) {
+				return match
+			}
+			return parts[1] + redacted
+		})
+	}
+	if hasDot && domainPattern.MatchString(out) {
+		out = domainPattern.ReplaceAllStringFunc(out, func(value string) string {
+			if !shouldRedactDomainToken(value) {
+				return value
+			}
+			return redacted
+		})
+	}
+	if hasAlphaBeforeDelim && assignmentPattern.MatchString(out) {
+		out = assignmentPattern.ReplaceAllString(out, `${1}`+redacted)
+	}
 	out = keeper.restore(out)
 	if out == decoded {
 		return input
@@ -111,16 +193,52 @@ func redactText(input string, keepPublicURLs bool) string {
 	return out
 }
 
+// mayContainTokenPrefix checks exact case-sensitive prefixes required by
+// tokenPattern before entering the regexp engine.
+func mayContainTokenPrefix(s string, hasDash, hasUnderscore bool, dotCount int) bool {
+	if hasDash {
+		if strings.Contains(s, "sk-") || strings.Contains(s, "rk-") || strings.Contains(s, "pk-") ||
+			strings.Contains(s, "ghp-") || strings.Contains(s, "gho-") ||
+			strings.Contains(s, "github_pat-") || strings.Contains(s, "GOCSPX-") {
+			return true
+		}
+	}
+	if hasUnderscore {
+		if strings.Contains(s, "sk_") || strings.Contains(s, "rk_") || strings.Contains(s, "pk_") ||
+			strings.Contains(s, "ghp_") || strings.Contains(s, "gho_") || strings.Contains(s, "github_pat_") {
+			return true
+		}
+	}
+	if len(s) >= 34 && strings.Contains(s, "AIza") {
+		return true
+	}
+	if dotCount >= 2 && strings.Contains(s, "eyJ") {
+		return true
+	}
+	return false
+}
+
 func decodeDiagnosticText(input string) (string, bool) {
+	if strings.IndexByte(input, '&') < 0 && strings.IndexByte(input, '\\') < 0 {
+		return input, true
+	}
 	decoded := input
 	for depth := 0; depth <= maxDepth; depth++ {
-		next := html.UnescapeString(strings.ReplaceAll(decoded, `\/`, "/"))
-		next = unicodeEscapePattern.ReplaceAllStringFunc(next, func(value string) string {
-			if unquoted, err := strconv.Unquote(`"` + value + `"`); err == nil {
-				return unquoted
-			}
-			return value
-		})
+		next := decoded
+		if strings.Contains(next, `\/`) {
+			next = strings.ReplaceAll(next, `\/`, "/")
+		}
+		if strings.IndexByte(next, '&') >= 0 {
+			next = html.UnescapeString(next)
+		}
+		if strings.Contains(next, `\u`) {
+			next = unicodeEscapePattern.ReplaceAllStringFunc(next, func(value string) string {
+				if unquoted, err := strconv.Unquote(`"` + value + `"`); err == nil {
+					return unquoted
+				}
+				return value
+			})
+		}
 		if next == decoded {
 			return decoded, true
 		}

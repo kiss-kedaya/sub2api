@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,6 +90,27 @@ func NormalizeSubsiteBatchIDs(ids []int64, maxCount int) ([]int64, error) {
 
 // --- R1: Subsite Usage Filter Helpers & Scope Verification ---
 
+func parsePositiveSubsiteSearchID(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	s = strings.TrimPrefix(s, "#")
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
 func (s *SubsiteConsoleService) SearchOwnerUsageUsers(ctx context.Context, subsite *Subsite, keyword string, limit int) ([]SubsiteUsageUserOption, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
@@ -109,15 +131,57 @@ func (s *SubsiteConsoleService) SearchOwnerUsageUsers(ctx context.Context, subsi
 		}
 		return items, nil
 	}
+	kw := strings.TrimSpace(keyword)
 	users, _, err := repo.ListSubsiteUsers(ctx, subsite.ID, SubsiteUserFilter{
-		Search:           strings.TrimSpace(keyword),
+		Search:           kw,
 		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: limit},
 	})
 	if err != nil {
 		return nil, err
 	}
 	out := make([]SubsiteUsageUserOption, 0, len(users))
+	seen := make(map[int64]struct{}, len(users)+1)
+	if parsedID, ok := parsePositiveSubsiteSearchID(kw); ok {
+		var exact *SubsiteUsageUserOption
+		for _, u := range users {
+			if u.ID == parsedID {
+				opt := SubsiteUsageUserOption{
+					ID:       u.ID,
+					Email:    u.Email,
+					Username: u.Username,
+					Deleted:  false,
+				}
+				exact = &opt
+				break
+			}
+		}
+		if exact == nil {
+			u, getErr := repo.GetSubsiteUserByID(ctx, subsite.ID, parsedID)
+			if getErr == nil && u != nil {
+				opt := SubsiteUsageUserOption{
+					ID:       u.ID,
+					Email:    u.Email,
+					Username: u.Username,
+					Deleted:  false,
+				}
+				exact = &opt
+			} else if getErr != nil && !errors.Is(getErr, ErrSubsiteUserNotMember) && !errors.Is(getErr, ErrUserNotFound) {
+				return nil, getErr
+			}
+		}
+		if exact != nil {
+			out = append(out, *exact)
+			seen[exact.ID] = struct{}{}
+		}
+	}
 	for _, u := range users {
+		if len(out) >= limit {
+			break
+		}
+		if _, dup := seen[u.ID]; dup {
+			continue
+		}
+		seen[u.ID] = struct{}{}
 		out = append(out, SubsiteUsageUserOption{
 			ID:       u.ID,
 			Email:    u.Email,

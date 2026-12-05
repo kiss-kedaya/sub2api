@@ -2857,18 +2857,72 @@ func derefAccounts(accounts []*Account) []Account {
 	return out
 }
 
+// isImmutableSnapshotCredentialKey reports nested Credentials entries that are
+// only ever read or replaced wholesale (never mutated in-place by request-path
+// handlers), allowing cloneSnapshotAccount to share their backing maps/slices
+// safely while still deep-cloning any other nested values.
+func isImmutableSnapshotCredentialKey(key string) bool {
+	switch key {
+	case "model_mapping",
+		"api_base_urls",
+		"temp_unschedulable_rules",
+		"custom_error_codes",
+		"pool_mode_retry_status_codes",
+		openAIEndpointCapabilitiesCredentialKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// isImmutableSnapshotExtraKey reports nested Extra entries that are only ever
+// read or replaced wholesale (never mutated in-place by request-path handlers).
+func isImmutableSnapshotExtraKey(key string) bool {
+	switch key {
+	case UpstreamBillingProbeExtraKey,
+		UpstreamModelMetadataExtraKey,
+		grokQuotaSnapshotExtraKey,
+		OllamaCloudUsageSnapshotExtraKey,
+		"openai_codex_usage_snapshot",
+		"claude_usage_snapshot":
+		return true
+	default:
+		return false
+	}
+}
+
 // cloneSnapshotAccount keeps the scheduler decode cache immutable from request
-// handlers. Account is intentionally copied by value for the hot path, but its
-// JSON maps can be updated by rate-limit, quota and token-refresh code. Clone
-// JSON-shaped values recursively while preserving typed runtime observations
-// that are treated as immutable by the scheduler.
+// handlers. Account is intentionally copied by value for the hot path, and its
+// JSON maps are cloned so per-request mutations never alias cached entries,
+// while known read-only/wholesale-replaced large subtrees (model_mapping,
+// upstream_model_metadata, billing probes, etc.) avoid recursive allocation.
 func cloneSnapshotAccount(account *Account) Account {
 	if account == nil {
 		return Account{}
 	}
 	clone := *account
-	clone.Credentials = cloneSnapshotJSONMap(account.Credentials)
-	clone.Extra = cloneSnapshotJSONMap(account.Extra)
+	if account.Credentials != nil {
+		creds := make(map[string]any, len(account.Credentials))
+		for k, v := range account.Credentials {
+			if isImmutableSnapshotCredentialKey(k) {
+				creds[k] = v
+			} else {
+				creds[k] = cloneSnapshotJSONValue(v)
+			}
+		}
+		clone.Credentials = creds
+	}
+	if account.Extra != nil {
+		extra := make(map[string]any, len(account.Extra))
+		for k, v := range account.Extra {
+			if isImmutableSnapshotExtraKey(k) {
+				extra[k] = v
+			} else {
+				extra[k] = cloneSnapshotJSONValue(v)
+			}
+		}
+		clone.Extra = extra
+	}
 	// Credentials/Extra now belong exclusively to this request object. Reset
 	// non-persistent memo fields instead of sharing a model-mapping atomic state
 	// or a header override map whose fingerprints refer to the old map identity.

@@ -1152,8 +1152,8 @@ func (h *SubsiteAdminHandler) GetSelfOperatedAccountUpstreamBillingRates(c *gin.
 	}
 	page, pageSize := response.ParsePagination(c)
 	search := strings.TrimSpace(c.Query("search"))
-	if len(search) > 100 {
-		search = search[:100]
+	if runes := []rune(search); len(runes) > 100 {
+		search = strings.TrimSpace(string(runes[:100]))
 	}
 	items, total, err := h.consoleSvc.ListOwnerSelfOperatedAccountBillingRates(
 		c.Request.Context(),

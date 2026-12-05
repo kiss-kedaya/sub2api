@@ -406,7 +406,9 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 		body = updatedBody
 	}
 	// Claude 5.x thinking 改写受「请求整流器」开关控制，默认关闭即原样透传。
-	body = s.settingService.RewriteAnthropicThinkingForModel(ctx, body, gjson.GetBytes(body, "model").String())
+	if s.settingService.IsAnthropicThinkingRewriteEnabled(ctx) {
+		body = s.settingService.RewriteAnthropicThinkingForModel(ctx, body, gjson.GetBytes(body, "model").String())
+	}
 	targetURL := claudeAPIURL
 	baseURL := account.GetBaseURL()
 	if baseURL != "" {
@@ -718,7 +720,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 
 	for {
-		if !clientDisconnected && clientWatch.isGone() {
+		if !clientDisconnected && clientWatch.isGoneFast() {
 			markClientGone("request context ended")
 		}
 		select {

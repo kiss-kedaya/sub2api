@@ -15,6 +15,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -1179,24 +1180,77 @@ func (s *PaymentService) GetOrderByID(ctx context.Context, orderID int64) (*dben
 	return o, nil
 }
 
+const paymentOrderBoundedCountCap = 10001
+
+func paymentOrderBoundedCountLimit(offset, pageSize int) int {
+	if offset < 0 {
+		offset = 0
+	}
+	if pageSize < 0 {
+		pageSize = 0
+	}
+	needed := offset + pageSize + 1
+	if needed < paymentOrderBoundedCountCap {
+		return paymentOrderBoundedCountCap
+	}
+	return needed
+}
+
+func paymentOrderBoundedCountQuery(dialectName string, preds []dbpredicate.PaymentOrder, countCap int) (string, []any) {
+	sub := entsql.Dialect(dialectName).
+		SelectExpr(entsql.Expr("1")).
+		From(entsql.Table(paymentorder.Table)).
+		Limit(countCap)
+	for _, p := range preds {
+		p(sub)
+	}
+	outer := entsql.Dialect(dialectName).
+		Select(entsql.Count("*")).
+		From(sub.As("_c"))
+	return outer.Query()
+}
+
+func (s *PaymentService) boundedPaymentOrderCount(ctx context.Context, preds []dbpredicate.PaymentOrder, countCap int) (int, error) {
+	dialectName := dialect.Postgres
+	if s.entClient != nil && s.entClient.Driver() != nil {
+		dialectName = s.entClient.Driver().Dialect()
+	}
+	query, args := paymentOrderBoundedCountQuery(dialectName, preds, countCap)
+	rows, err := s.entClient.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return 0, rows.Err()
+	}
+	var total int
+	if err := rows.Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, rows.Err()
+}
+
 func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p OrderListParams) ([]*dbent.PaymentOrder, int, error) {
 	if s == nil || s.entClient == nil {
 		return nil, 0, errors.New("payment service is not initialized")
 	}
-	q := s.entClient.PaymentOrder.Query().Where(paymentorder.UserIDEQ(userID))
+	preds := []dbpredicate.PaymentOrder{paymentorder.UserIDEQ(userID)}
 	if p.Status != "" {
-		q = q.Where(paymentorder.StatusEQ(p.Status))
+		preds = append(preds, paymentorder.StatusEQ(p.Status))
 	}
 	if p.OrderType != "" {
-		q = q.Where(paymentorder.OrderTypeEQ(p.OrderType))
+		preds = append(preds, paymentorder.OrderTypeEQ(p.OrderType))
 	}
 	if p.PaymentType != "" {
-		q = q.Where(paymentorder.PaymentTypeEQ(p.PaymentType))
+		preds = append(preds, paymentorder.PaymentTypeEQ(p.PaymentType))
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
-	listQ := q.Clone().Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps)
+	offset := (pg - 1) * ps
+	countCap := paymentOrderBoundedCountLimit(offset, ps)
+	listQ := s.entClient.PaymentOrder.Query().Where(preds...).Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset(offset)
 	if !canParallelizePaymentClient(ctx, s.entClient) {
-		total, err := q.Clone().Count(ctx)
+		total, err := s.boundedPaymentOrderCount(ctx, preds, countCap)
 		if err != nil {
 			return nil, 0, fmt.Errorf("count user orders: %w", err)
 		}
@@ -1213,7 +1267,7 @@ func (s *PaymentService) GetUserOrders(ctx context.Context, userID int64, p Orde
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var err error
-		total, err = q.Clone().Count(gctx)
+		total, err = s.boundedPaymentOrderCount(gctx, preds, countCap)
 		if err != nil {
 			return fmt.Errorf("count user orders: %w", err)
 		}
@@ -1238,36 +1292,38 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	if s == nil || s.entClient == nil {
 		return nil, 0, errors.New("payment service is not initialized")
 	}
-	q := s.entClient.PaymentOrder.Query()
+	preds := make([]dbpredicate.PaymentOrder, 0, 7)
 	if userID > 0 {
-		q = q.Where(paymentorder.UserIDEQ(userID))
+		preds = append(preds, paymentorder.UserIDEQ(userID))
 	}
 	if p.Status != "" {
-		q = q.Where(paymentorder.StatusEQ(p.Status))
+		preds = append(preds, paymentorder.StatusEQ(p.Status))
 	}
 	if p.OrderType != "" {
-		q = q.Where(paymentorder.OrderTypeEQ(p.OrderType))
+		preds = append(preds, paymentorder.OrderTypeEQ(p.OrderType))
 	}
 	if p.PaymentType != "" {
-		q = q.Where(paymentorder.PaymentTypeEQ(p.PaymentType))
+		preds = append(preds, paymentorder.PaymentTypeEQ(p.PaymentType))
 	}
 	if p.Keyword != "" {
-		q = q.Where(paymentorder.Or(
+		preds = append(preds, paymentorder.Or(
 			paymentorder.OutTradeNoContainsFold(p.Keyword),
 			paymentorder.UserEmailContainsFold(p.Keyword),
 			paymentorder.UserNameContainsFold(p.Keyword),
 		))
 	}
 	if p.StartTime != nil {
-		q = q.Where(paymentorder.CreatedAtGTE(*p.StartTime))
+		preds = append(preds, paymentorder.CreatedAtGTE(*p.StartTime))
 	}
 	if p.EndTime != nil {
-		q = q.Where(paymentorder.CreatedAtLT(*p.EndTime))
+		preds = append(preds, paymentorder.CreatedAtLT(*p.EndTime))
 	}
 	ps, pg := applyPagination(p.PageSize, p.Page)
-	listQ := q.Clone().Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset((pg - 1) * ps)
+	offset := (pg - 1) * ps
+	countCap := paymentOrderBoundedCountLimit(offset, ps)
+	listQ := s.entClient.PaymentOrder.Query().Where(preds...).Order(dbent.Desc(paymentorder.FieldCreatedAt), dbent.Desc(paymentorder.FieldID)).Limit(ps).Offset(offset)
 	if !canParallelizePaymentClient(ctx, s.entClient) {
-		total, err := q.Clone().Count(ctx)
+		total, err := s.boundedPaymentOrderCount(ctx, preds, countCap)
 		if err != nil {
 			return nil, 0, fmt.Errorf("count admin orders: %w", err)
 		}
@@ -1284,7 +1340,7 @@ func (s *PaymentService) AdminListOrders(ctx context.Context, userID int64, p Or
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var err error
-		total, err = q.Clone().Count(gctx)
+		total, err = s.boundedPaymentOrderCount(gctx, preds, countCap)
 		if err != nil {
 			return fmt.Errorf("count admin orders: %w", err)
 		}

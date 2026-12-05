@@ -404,7 +404,9 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 	body = sanitizeCountTokensRequestBody(body)
 
 	// Claude 5.x thinking 改写受「请求整流器」开关控制，默认关闭即原样透传。
-	body = s.settingService.RewriteAnthropicThinkingForModel(ctx, body, gjson.GetBytes(body, "model").String())
+	if s.settingService.IsAnthropicThinkingRewriteEnabled(ctx) {
+		body = s.settingService.RewriteAnthropicThinkingForModel(ctx, body, gjson.GetBytes(body, "model").String())
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -601,7 +603,13 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	if c != nil && tokenType == "oauth" {
-		c.Set(claudeMimicDebugInfoKey, buildClaudeMimicDebugLine(req, body, account, tokenType, mimicClaudeCode))
+		c.Set(claudeMimicDebugInfoKey, claudeMimicDebugSnapshot{
+			req:             req,
+			body:            body,
+			account:         account,
+			tokenType:       tokenType,
+			mimicClaudeCode: mimicClaudeCode,
+		})
 	}
 	if s.debugClaudeMimicEnabled() {
 		logClaudeMimicDebug(req, body, account, tokenType, mimicClaudeCode)

@@ -527,9 +527,9 @@ type BatchUsersUsageRequest struct {
 	IncludePlatformBreakdown *bool `json:"include_platform_breakdown"`
 }
 
-var dashboardUsersRankingCache = newSnapshotCache(5 * time.Minute)
-var dashboardBatchUsersUsageCache = newSnapshotCache(30 * time.Second)
-var dashboardBatchAPIKeysUsageCache = newSnapshotCache(30 * time.Second)
+var dashboardUsersRankingCache = newNamedSnapshotCache("dashboard-users-ranking", reportCacheTTL)
+var dashboardBatchUsersUsageCache = newNamedSnapshotCache("dashboard-batch-users-usage", 30*time.Second)
+var dashboardBatchAPIKeysUsageCache = newNamedSnapshotCache("dashboard-batch-api-keys-usage", 30*time.Second)
 
 func parseRankingLimit(raw string) int {
 	limit, err := strconv.Atoi(strings.TrimSpace(raw))
@@ -561,7 +561,9 @@ func (h *DashboardHandler) GetUserSpendingRanking(c *gin.Context) {
 	})
 	cacheKey := string(keyRaw)
 	cached, hit, err := dashboardUsersRankingCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
-		ranking, err := h.dashboardService.GetUserSpendingRanking(c.Request.Context(), startTime, endTime, limit)
+		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
+		defer cancel()
+		ranking, err := h.dashboardService.GetUserSpendingRanking(loadCtx, startTime, endTime, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -616,22 +618,21 @@ func (h *DashboardHandler) GetBatchUsersUsage(c *gin.Context) {
 		Platform: includePlatformBreakdown,
 	})
 	cacheKey := string(keyRaw)
-	if cached, ok := dashboardBatchUsersUsageCache.Get(cacheKey); ok {
-		c.Header("X-Snapshot-Cache", "hit")
-		response.Success(c, cached.Payload)
-		return
-	}
-
-	stats, err := h.dashboardService.GetBatchUserUsageStats(c.Request.Context(), userIDs, time.Time{}, time.Time{}, includePlatformBreakdown)
+	cached, hit, err := dashboardBatchUsersUsageCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
+		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
+		defer cancel()
+		stats, loadErr := h.dashboardService.GetBatchUserUsageStats(loadCtx, userIDs, time.Time{}, time.Time{}, includePlatformBreakdown)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		return gin.H{"stats": stats}, nil
+	})
 	if err != nil {
 		response.Error(c, 500, "Failed to get user usage stats")
 		return
 	}
-
-	payload := gin.H{"stats": stats}
-	dashboardBatchUsersUsageCache.Set(cacheKey, payload)
-	c.Header("X-Snapshot-Cache", "miss")
-	response.Success(c, payload)
+	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
+	response.Success(c, cached.Payload)
 }
 
 // BatchAPIKeysUsageRequest represents the request body for batch api key usage stats
@@ -654,28 +655,30 @@ func (h *DashboardHandler) GetBatchAPIKeysUsage(c *gin.Context) {
 		return
 	}
 
+	// Include current local date so midnight rollover never serves stale "today" usage.
 	keyRaw, _ := json.Marshal(struct {
+		Day       string  `json:"day"`
 		APIKeyIDs []int64 `json:"api_key_ids"`
 	}{
+		Day:       timezone.Today().Format("2006-01-02"),
 		APIKeyIDs: apiKeyIDs,
 	})
 	cacheKey := string(keyRaw)
-	if cached, ok := dashboardBatchAPIKeysUsageCache.Get(cacheKey); ok {
-		c.Header("X-Snapshot-Cache", "hit")
-		response.Success(c, cached.Payload)
-		return
-	}
-
-	stats, err := h.dashboardService.GetBatchAPIKeyUsageStats(c.Request.Context(), apiKeyIDs, time.Time{}, time.Time{})
+	cached, hit, err := dashboardBatchAPIKeysUsageCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
+		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
+		defer cancel()
+		stats, loadErr := h.dashboardService.GetBatchAPIKeyUsageStats(loadCtx, apiKeyIDs, time.Time{}, time.Time{})
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		return gin.H{"stats": stats}, nil
+	})
 	if err != nil {
 		response.Error(c, 500, "Failed to get API key usage stats")
 		return
 	}
-
-	payload := gin.H{"stats": stats}
-	dashboardBatchAPIKeysUsageCache.Set(cacheKey, payload)
-	c.Header("X-Snapshot-Cache", "miss")
-	response.Success(c, payload)
+	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
+	response.Success(c, cached.Payload)
 }
 
 // GetUserBreakdown handles getting per-user usage breakdown within a dimension.

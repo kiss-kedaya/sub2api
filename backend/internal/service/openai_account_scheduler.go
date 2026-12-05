@@ -2471,11 +2471,20 @@ func (s *OpenAIGatewayService) RefreshSchedulerAccountFreshness(ctx context.Cont
 		// model mappings, and transient pauses advance between turns without a
 		// PostgreSQL fallback. A missing snapshot entry is treated as no longer
 		// schedulable and asks the client to reconnect.
-		latest, err := s.schedulerSnapshot.GetAccountSnapshot(ctx, account.ID)
+		latest, err := s.schedulerSnapshot.getAccountSnapshotReadOnly(ctx, account.ID)
 		if err != nil || latest == nil {
 			return nil, false
 		}
-		account = latest
+		if !latest.IsSchedulable() {
+			return nil, false
+		}
+		if latest.UpdatedAt.Equal(account.UpdatedAt) &&
+			latest.Status == account.Status &&
+			latest.Schedulable == account.Schedulable &&
+			sameOptionalFloat64(latest.RateMultiplier, account.RateMultiplier) {
+			return account, true
+		}
+		return isolateSelectedSnapshotAccount(latest), true
 	}
 	if state == nil || !state.enabled() {
 		if !account.IsSchedulable() {
@@ -2496,8 +2505,8 @@ func (s *OpenAIGatewayService) RefreshSchedulerAccountFreshness(ctx context.Cont
 	if s.isOpenAIAccountRequestRuntimeBlocked(ctx, fresh, requestedModel, false) || s.isOpenAIProxyStreamQuarantined(ctx, fresh) || s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, fresh) {
 		return nil, false
 	}
-	rememberSchedulerHydratedAccount(ctx, fresh)
-	return fresh, true
+	rememberSchedulerHydratedAccountReadOnly(ctx, fresh)
+	return isolateSelectedSnapshotAccount(fresh), true
 }
 
 // SelectAccountWithSchedulerForCapability 按能力要求调度账号。

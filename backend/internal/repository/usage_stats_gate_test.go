@@ -270,22 +270,22 @@ func requireNoOwnersLeft(t *testing.T, gate *usageStatsGate) {
 	require.Empty(t, gate.owners, "the per-owner bookkeeping must not outlive the aggregates")
 }
 
-func TestUsageStatsGateOwnerShareIsAQuarterOfTheSlotsAndAtLeastTwo(t *testing.T) {
-	for slots, want := range map[int]int{1: 2, 2: 2, 3: 2, 7: 2, 8: 2, 11: 2, 12: 3, 16: 4, 40: 10} {
+func TestUsageStatsGateOwnerShareIsAQuarterOfTheSlotsAndAtLeastFour(t *testing.T) {
+	for slots, want := range map[int]int{1: 4, 2: 4, 3: 4, 7: 4, 8: 4, 11: 4, 12: 4, 16: 4, 20: 5, 40: 10} {
 		require.Equal(t, want, newUsageStatsGate(slots, time.Second).ownerSlots, "slots=%d", slots)
 	}
 }
 
 func TestUsageStatsGateOneOwnerCannotTakeEverySlot(t *testing.T) {
-	gate := newUsageStatsGate(8, 5*time.Second)
-	require.Equal(t, 2, gate.ownerSlots)
+	gate := newUsageStatsGate(16, 5*time.Second)
+	require.Equal(t, 4, gate.ownerSlots)
 
-	// A client that re-asks with a new date range every time: eight misses at once, each holding its slot until
-	// the test lets go.
+	// A client that re-asks with a new date range every time: sixteen misses at once (ownerSlots * backlog),
+	// each holding its slot until the test lets go.
 	var running, peak atomic.Int64
 	proceed := make(chan struct{})
-	results := make(chan error, 8)
-	for range 8 {
+	results := make(chan error, 16)
+	for range 16 {
 		go func() {
 			release, err := gate.acquire(context.Background(), "u1")
 			if err != nil {
@@ -299,40 +299,42 @@ func TestUsageStatsGateOneOwnerCannotTakeEverySlot(t *testing.T) {
 			results <- nil
 		}()
 	}
-	waitForOwnerPending(t, gate, "u1", 8)
-	require.Eventually(t, func() bool { return running.Load() == 2 }, 5*time.Second, time.Millisecond)
-	require.Never(t, func() bool { return running.Load() > 2 }, 100*time.Millisecond, 5*time.Millisecond,
+	waitForOwnerPending(t, gate, "u1", 16)
+	require.Eventually(t, func() bool { return running.Load() == 4 }, 5*time.Second, time.Millisecond)
+	require.Never(t, func() bool { return running.Load() > 4 }, 100*time.Millisecond, 5*time.Millisecond,
 		"one owner holds at most its share of the slots at once")
-	require.Equal(t, 2, len(gate.slots))
+	require.Equal(t, 4, len(gate.slots))
 
 	// Everybody else is untouched: they get a slot at once, not a place behind the flood.
 	other := requireGrabWithin(t, acquireAsync(gate, "u2"), time.Second, "another user waited behind the flood")
 	another := requireGrabWithin(t, acquireAsync(gate, "k5"), time.Second, "an api key waited behind the flood")
-	require.Equal(t, 4, len(gate.slots))
+	require.Equal(t, 6, len(gate.slots))
 	require.Zero(t, gate.waiting.Load(), "the flood's surplus waits for its owner, not in the shared queue")
 
-	// A ninth miss from the flooding owner is turned away at once instead of queueing behind eight.
+	// A 17th miss from the flooding owner is turned away at once instead of queueing behind sixteen.
 	started := time.Now()
 	_, err := gate.acquire(context.Background(), "u1")
 	require.ErrorIs(t, err, ErrUsageStatsBusy)
 	require.Less(t, time.Since(started), time.Second, "beyond its backlog an owner is turned away immediately")
 
-	// Draining: the waiting ones run as the owner's earlier misses finish, never more than two at a time.
+	// Draining: the waiting ones run as the owner's earlier misses finish, never more than four at a time.
 	other.release()
 	another.release()
 	close(proceed)
-	for range 8 {
+	for range 16 {
 		require.NoError(t, <-results)
 	}
-	require.EqualValues(t, 2, peak.Load())
+	require.EqualValues(t, 4, peak.Load())
 	require.Zero(t, len(gate.slots))
 	requireNoOwnersLeft(t, gate)
 }
 
 func TestUsageStatsGateOwnerSurplusGivesUpAtTheQueueTimeout(t *testing.T) {
 	gate := newUsageStatsGate(8, 60*time.Millisecond)
-	first := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "first")
-	second := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "second")
+	holds := make([]gateGrab, 0, 4)
+	for i := range 4 {
+		holds = append(holds, requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, fmt.Sprintf("hold-%d", i)))
+	}
 
 	started := time.Now()
 	_, err := gate.acquire(context.Background(), "u1")
@@ -340,35 +342,43 @@ func TestUsageStatsGateOwnerSurplusGivesUpAtTheQueueTimeout(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(started), 50*time.Millisecond, "the owner's surplus waits for its own turn, up to the queue timeout")
 	require.Zero(t, gate.waiting.Load(), "and not in the shared queue")
 
-	first.release()
-	second.release()
+	for _, h := range holds {
+		h.release()
+	}
 	requireNoOwnersLeft(t, gate)
 }
 
 func TestUsageStatsGateOwnerSurplusTakesATurnThatComesFreeInTime(t *testing.T) {
 	gate := newUsageStatsGate(8, 5*time.Second)
-	first := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "first")
-	second := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "second")
+	holds := make([]gateGrab, 0, 4)
+	for i := range 4 {
+		holds = append(holds, requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, fmt.Sprintf("hold-%d", i)))
+	}
 
-	third := acquireAsync(gate, "u1")
-	requireStillWaiting(t, third)
-	first.release()
-	grab := requireGrabWithin(t, third, 2*time.Second, "a freed turn must go to the waiting miss")
+	fifth := acquireAsync(gate, "u1")
+	requireStillWaiting(t, fifth)
+	holds[0].release()
+	grab := requireGrabWithin(t, fifth, 2*time.Second, "a freed turn must go to the waiting miss")
 	grab.release()
-	second.release()
+	for _, h := range holds[1:] {
+		h.release()
+	}
 	requireNoOwnersLeft(t, gate)
 }
 
 func TestUsageStatsGateWithoutQueueNeverWaitsForAnOwnerTurnEither(t *testing.T) {
 	gate := newUsageStatsGate(8, 0)
-	first := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "first")
-	second := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "second")
+	holds := make([]gateGrab, 0, 4)
+	for i := range 4 {
+		holds = append(holds, requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, fmt.Sprintf("hold-%d", i)))
+	}
 	started := time.Now()
 	_, err := gate.acquire(context.Background(), "u1")
 	require.ErrorIs(t, err, ErrUsageStatsBusy)
 	require.Less(t, time.Since(started), 500*time.Millisecond)
-	first.release()
-	second.release()
+	for _, h := range holds {
+		h.release()
+	}
 	requireNoOwnersLeft(t, gate)
 }
 
@@ -402,15 +412,18 @@ func TestUsageStatsGateAnEmptyOwnerOnlyCompetesForSharedSlots(t *testing.T) {
 }
 
 func TestUsageStatsGateReleaseIsIdempotentPerOwner(t *testing.T) {
-	gate := newUsageStatsGate(4, 300*time.Millisecond)
+	gate := newUsageStatsGate(8, 300*time.Millisecond)
 	grab := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "grab")
 	grab.release()
 	grab.release() // extra calls are ignored: they must not hand back somebody else's turn or slot
-	first := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "first")
-	second := requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, "second")
+	var held []gateGrab
+	for i := range 4 {
+		held = append(held, requireGrabWithin(t, acquireAsync(gate, "u1"), time.Second, fmt.Sprintf("grab %d", i+1)))
+	}
 	requireStillWaiting(t, acquireAsync(gate, "u1"))
-	first.release()
-	second.release()
+	for _, g := range held {
+		g.release()
+	}
 }
 
 // The usage page asks about six aggregates at once on a cold cache. One user's page must still load in full:
@@ -418,16 +431,16 @@ func TestUsageStatsGateReleaseIsIdempotentPerOwner(t *testing.T) {
 func TestUsageStatsGateLetsOneUsersWholePageLoad(t *testing.T) {
 	cache := newGatedUsageStatsTestCache(t, 8, 5*time.Second)
 	var running, peak atomic.Int64
-	var twoRunning sync.Once
-	both := make(chan struct{})
+	var fourRunning sync.Once
+	allFour := make(chan struct{})
 	load := func(context.Context) (int, error) {
 		n := running.Add(1)
 		bumpPeak(&peak, n)
-		if n == 2 {
-			twoRunning.Do(func() { close(both) })
+		if n == 4 {
+			fourRunning.Do(func() { close(allFour) })
 		}
-		select { // the first two wait for each other, so the cap is measured, not raced
-		case <-both:
+		select { // the first four wait for each other, so the cap is measured, not raced
+		case <-allFour:
 		case <-time.After(2 * time.Second):
 		}
 		running.Add(-1)
@@ -449,7 +462,7 @@ func TestUsageStatsGateLetsOneUsersWholePageLoad(t *testing.T) {
 	for err := range errs {
 		require.NoError(t, err, "a normal page load must not be turned away")
 	}
-	require.EqualValues(t, 2, peak.Load(), "but it never takes more than its share of the database at once")
+	require.EqualValues(t, 4, peak.Load(), "but it never takes more than its share of the database at once")
 }
 
 // A user at their share must not slow anybody else's page: while one user's misses are stuck on the
@@ -469,10 +482,11 @@ func TestUsageStatsGateOneUsersStuckScansDoNotDelayOthers(t *testing.T) {
 				})
 		}()
 	}
-	<-started
-	<-started
+	for range 4 {
+		<-started
+	}
 	require.Never(t, func() bool { return len(started) > 0 }, 100*time.Millisecond, 5*time.Millisecond,
-		"the flooding user has a third scan on the database")
+		"the flooding user has a fifth scan on the database")
 
 	for userID := int64(2); userID <= 4; userID++ {
 		done := make(chan error, 1)
@@ -627,7 +641,7 @@ func TestUsageStatsGateIsBuiltFromConfig(t *testing.T) {
 	require.NotNil(t, cache.gate)
 	require.Equal(t, 8, cap(cache.gate.slots))
 	require.Equal(t, 3*time.Second, cache.gate.queueTimeout)
-	require.Equal(t, 2, cache.gate.ownerSlots)
+	require.Equal(t, 4, cache.gate.ownerSlots)
 
 	off := newUsageStatsCache(client, &config.Config{UsageStatsCache: config.UsageStatsCacheConfig{Enabled: true, TTL: time.Minute}})
 	require.Nil(t, off.gate)

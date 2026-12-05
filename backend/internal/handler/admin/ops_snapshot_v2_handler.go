@@ -67,9 +67,13 @@ func (h *OpsHandler) GetDashboardSnapshotV2(c *gin.Context) {
 	}
 	bucketSeconds := pickThroughputBucketSeconds(endTime.Sub(startTime))
 
+	keyStep := time.Minute
+	if endTime.Sub(startTime) > 24*time.Hour {
+		keyStep = 5 * time.Minute
+	}
 	keyRaw, _ := json.Marshal(opsDashboardSnapshotV2CacheKey{
-		StartTime:    startTime.UTC().Format(time.RFC3339),
-		EndTime:      endTime.UTC().Format(time.RFC3339),
+		StartTime:    startTime.UTC().Truncate(keyStep).Format(time.RFC3339),
+		EndTime:      endTime.UTC().Truncate(keyStep).Format(time.RFC3339),
 		Platform:     filter.Platform,
 		GroupID:      filter.GroupID,
 		QueryMode:    filter.QueryMode,

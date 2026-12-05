@@ -2,11 +2,13 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -21,6 +23,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 type userUsageFilters struct {
@@ -51,14 +54,95 @@ type userGroupStat struct {
 	ActualCost  float64 `json:"actual_cost"`
 }
 
+const (
+	userSnapshotV2CacheTTL        = 45 * time.Second
+	userSnapshotV2CacheMaxEntries = 2048
+	userSnapshotV2LoadTimeout     = 4500 * time.Millisecond
+)
+
+type userSnapshotV2CacheEntry struct {
+	raw       json.RawMessage
+	expiresAt time.Time
+}
+
+type userSnapshotV2Cache struct {
+	mu      sync.RWMutex
+	entries map[string]userSnapshotV2CacheEntry
+	sf      singleflight.Group
+}
+
+func newUserSnapshotV2Cache() *userSnapshotV2Cache {
+	return &userSnapshotV2Cache{
+		entries: make(map[string]userSnapshotV2CacheEntry, 64),
+	}
+}
+
+func (c *userSnapshotV2Cache) get(key string, now time.Time) (json.RawMessage, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.raw, true
+}
+
+func (c *userSnapshotV2Cache) set(key string, raw json.RawMessage, now time.Time) {
+	if len(raw) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]userSnapshotV2CacheEntry, 64)
+	}
+	if len(c.entries) >= userSnapshotV2CacheMaxEntries {
+		if _, exists := c.entries[key]; !exists {
+			for k, e := range c.entries {
+				if !now.Before(e.expiresAt) {
+					delete(c.entries, k)
+				}
+			}
+			if len(c.entries) >= userSnapshotV2CacheMaxEntries {
+				var oldestKey string
+				var oldest time.Time
+				for k, e := range c.entries {
+					if oldestKey == "" || e.expiresAt.Before(oldest) {
+						oldestKey = k
+						oldest = e.expiresAt
+					}
+				}
+				if oldestKey != "" {
+					delete(c.entries, oldestKey)
+				}
+			}
+		}
+	}
+	c.entries[key] = userSnapshotV2CacheEntry{
+		raw:       raw,
+		expiresAt: now.Add(userSnapshotV2CacheTTL),
+	}
+}
+
 // UsageHandler handles usage-related requests
 type UsageHandler struct {
-	usageService   *service.UsageService
-	apiKeyService  *service.APIKeyService
-	opsService     *service.OpsService
-	settingService *service.SettingService
-	teamService    *service.TeamService
-	channelService *service.ChannelService
+	usageService      *service.UsageService
+	apiKeyService     *service.APIKeyService
+	opsService        *service.OpsService
+	settingService    *service.SettingService
+	teamService       *service.TeamService
+	channelService    *service.ChannelService
+	snapshotV2Cache   *userSnapshotV2Cache
+	snapshotCacheOnce sync.Once
+}
+
+func (h *UsageHandler) getSnapshotV2Cache() *userSnapshotV2Cache {
+	h.snapshotCacheOnce.Do(func() {
+		if h.snapshotV2Cache == nil {
+			h.snapshotV2Cache = newUserSnapshotV2Cache()
+		}
+	})
+	return h.snapshotV2Cache
 }
 
 // NewUsageHandler creates a new UsageHandler
@@ -69,10 +153,11 @@ func NewUsageHandler(
 	settingService *service.SettingService,
 ) *UsageHandler {
 	return &UsageHandler{
-		usageService:   usageService,
-		apiKeyService:  apiKeyService,
-		opsService:     opsService,
-		settingService: settingService,
+		usageService:    usageService,
+		apiKeyService:   apiKeyService,
+		opsService:      opsService,
+		settingService:  settingService,
+		snapshotV2Cache: newUserSnapshotV2Cache(),
 	}
 }
 
@@ -815,68 +900,138 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 		return
 	}
 
-	resp := gin.H{
-		"generated_at": time.Now().UTC().Format(time.RFC3339),
-		"start_date":   parsed.StartTime.Format("2006-01-02"),
-		"end_date":     parsed.EndTime.Add(-24 * time.Hour).Format("2006-01-02"),
-		"granularity":  granularity,
+	keyStep := time.Minute
+	if parsed.EndTime.Sub(parsed.StartTime) > 24*time.Hour {
+		keyStep = 5 * time.Minute
+	}
+	cacheKeyRaw, _ := json.Marshal(struct {
+		ViewerUserID       int64  `json:"viewer_user_id"`
+		UserID             int64  `json:"user_id"`
+		TeamID             *int64 `json:"team_id,omitempty"`
+		PersonalOnly       bool   `json:"personal_only"`
+		PersonalAPIKeyAuth bool   `json:"personal_api_key_auth"`
+		APIKeyID           int64  `json:"api_key_id"`
+		GroupID            int64  `json:"group_id"`
+		Model              string `json:"model"`
+		RequestType        *int16 `json:"request_type,omitempty"`
+		Stream             *bool  `json:"stream,omitempty"`
+		NativeCompactionV2 *bool  `json:"native_compaction_v2,omitempty"`
+		BillingType        *int8  `json:"billing_type,omitempty"`
+		BillingMode        string `json:"billing_mode"`
+		StartTime          string `json:"start_time"`
+		EndTime            string `json:"end_time"`
+		Granularity        string `json:"granularity"`
+		IncludeTrend       bool   `json:"include_trend"`
+		IncludeModels      bool   `json:"include_models"`
+		IncludeGroups      bool   `json:"include_groups"`
+	}{
+		ViewerUserID:       parsed.ViewerUserID,
+		UserID:             parsed.Filters.UserID,
+		TeamID:             parsed.Filters.TeamID,
+		PersonalOnly:       parsed.Filters.PersonalOnly,
+		PersonalAPIKeyAuth: isPersonalAPIKeyAuth(c),
+		APIKeyID:           parsed.Filters.APIKeyID,
+		GroupID:            parsed.Filters.GroupID,
+		Model:              parsed.Filters.Model,
+		RequestType:        parsed.Filters.RequestType,
+		Stream:             parsed.Filters.Stream,
+		NativeCompactionV2: parsed.Filters.NativeCompactionV2,
+		BillingType:        parsed.Filters.BillingType,
+		BillingMode:        parsed.Filters.BillingMode,
+		StartTime:          parsed.StartTime.UTC().Truncate(keyStep).Format(time.RFC3339),
+		EndTime:            parsed.EndTime.UTC().Truncate(keyStep).Format(time.RFC3339),
+		Granularity:        granularity,
+		IncludeTrend:       includeTrend,
+		IncludeModels:      includeModels,
+		IncludeGroups:      includeGroups,
+	})
+	cacheKey := string(cacheKeyRaw)
+	cache := h.getSnapshotV2Cache()
+	if raw, hit := cache.get(cacheKey, time.Now()); hit {
+		c.Header("X-Snapshot-Cache", "hit")
+		response.Success(c, raw)
+		return
 	}
 
-	var (
-		trend      []usagestats.TrendDataPoint
-		models     []userModelStat
-		groupStats []userGroupStat
-	)
-	g, gctx := errgroup.WithContext(c.Request.Context())
+	val, err, _ := cache.sf.Do(cacheKey, func() (any, error) {
+		if raw, hit := cache.get(cacheKey, time.Now()); hit {
+			return raw, nil
+		}
+		loadCtx, cancel := context.WithTimeout(c.Request.Context(), userSnapshotV2LoadTimeout)
+		defer cancel()
 
-	if includeTrend {
-		g.Go(func() error {
-			res, err := h.usageService.GetUsageTrendWithFilters(gctx, parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)
-			if err != nil {
-				return err
-			}
-			trend = res
-			return nil
-		})
-	}
-	if includeModels {
-		g.Go(func() error {
-			res, err := h.usageService.GetModelStatsWithFiltersBySource(gctx, parsed.StartTime, parsed.EndTime, parsed.Filters, usagestats.ModelSourceRequested)
-			if err != nil {
-				return err
-			}
-			models = userModelStatsFromUsageStats(res)
-			return nil
-		})
-	}
-	if includeGroups {
-		g.Go(func() error {
-			res, err := h.usageService.GetGroupStatsWithFilters(gctx, parsed.StartTime, parsed.EndTime, parsed.Filters)
-			if err != nil {
-				return err
-			}
-			gs := userGroupStatsFromUsageStats(res)
-			h.overlaySubsiteGroupStats(gctx, parsed.ViewerUserID, gs)
-			groupStats = gs
-			return nil
-		})
-	}
+		resp := gin.H{
+			"generated_at": time.Now().UTC().Format(time.RFC3339),
+			"start_date":   parsed.StartTime.Format("2006-01-02"),
+			"end_date":     parsed.EndTime.Add(-24 * time.Hour).Format("2006-01-02"),
+			"granularity":  granularity,
+		}
 
-	if err := g.Wait(); err != nil {
+		var (
+			trend      []usagestats.TrendDataPoint
+			models     []userModelStat
+			groupStats []userGroupStat
+		)
+		g, gctx := errgroup.WithContext(loadCtx)
+
+		if includeTrend {
+			g.Go(func() error {
+				res, err := h.usageService.GetUsageTrendWithFilters(gctx, parsed.StartTime, parsed.EndTime, granularity, parsed.Filters)
+				if err != nil {
+					return err
+				}
+				trend = res
+				return nil
+			})
+		}
+		if includeModels {
+			g.Go(func() error {
+				res, err := h.usageService.GetModelStatsWithFiltersBySource(gctx, parsed.StartTime, parsed.EndTime, parsed.Filters, usagestats.ModelSourceRequested)
+				if err != nil {
+					return err
+				}
+				models = userModelStatsFromUsageStats(res)
+				return nil
+			})
+		}
+		if includeGroups {
+			g.Go(func() error {
+				res, err := h.usageService.GetGroupStatsWithFilters(gctx, parsed.StartTime, parsed.EndTime, parsed.Filters)
+				if err != nil {
+					return err
+				}
+				gs := userGroupStatsFromUsageStats(res)
+				h.overlaySubsiteGroupStats(gctx, parsed.ViewerUserID, gs)
+				groupStats = gs
+				return nil
+			})
+		}
+
+		if err := g.Wait(); err != nil {
+			return nil, err
+		}
+		if includeTrend {
+			resp["trend"] = trend
+		}
+		if includeModels {
+			resp["models"] = models
+		}
+		if includeGroups {
+			resp["groups"] = groupStats
+		}
+		raw, marshalErr := json.Marshal(resp)
+		if marshalErr != nil {
+			return resp, nil
+		}
+		cache.set(cacheKey, json.RawMessage(raw), time.Now())
+		return json.RawMessage(raw), nil
+	})
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if includeTrend {
-		resp["trend"] = trend
-	}
-	if includeModels {
-		resp["models"] = models
-	}
-	if includeGroups {
-		resp["groups"] = groupStats
-	}
-
-	response.Success(c, resp)
+	c.Header("X-Snapshot-Cache", "miss")
+	response.Success(c, val)
 }
 
 func userModelStatsFromUsageStats(stats []usagestats.ModelStat) []userModelStat {

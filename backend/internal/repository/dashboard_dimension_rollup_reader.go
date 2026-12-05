@@ -113,6 +113,13 @@ func (r *usageLogRepository) rollupBounds(ctx context.Context, start, end time.T
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !end.After(start) {
 		return rollupWindow{}, false
 	}
+	return r.computeHourlyRollupBounds(ctx, start, end)
+}
+
+func (r *usageLogRepository) computeHourlyRollupBounds(ctx context.Context, start, end time.Time) (rollupWindow, bool) {
+	if r == nil || r.sql == nil || !end.After(start) {
+		return rollupWindow{}, false
+	}
 	now := time.Now().UTC()
 	effectiveEnd := end.UTC()
 	if effectiveEnd.After(now) {

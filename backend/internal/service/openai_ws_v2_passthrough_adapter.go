@@ -530,16 +530,20 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) observeUpstreamActivity(msgTyp
 	if c == nil {
 		return
 	}
-	if msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
-		c.disarmDeadline(0)
-		return
+	var eventType string
+	if msgType == coderws.MessageText {
+		eventType = extractOpenAIWSPassthroughEventType(payload)
+		if isOpenAIWSPassthroughTerminalEventType(eventType) {
+			c.disarmDeadline(0)
+			return
+		}
 	}
 	state := c.deadlineState()
 	if state.armed && state.deadline.phase == openAIWSPassthroughDeadlinePhaseActiveRead {
 		c.armActiveReadDeadline()
 		return
 	}
-	if msgType == coderws.MessageText && openAIWSPassthroughStartsSemanticOutput(payload) {
+	if msgType == coderws.MessageText && isOpenAIWSPassthroughSemanticStartEventType(eventType) {
 		c.armActiveReadDeadline()
 	}
 }
@@ -597,8 +601,26 @@ func (c *openAIWSPassthroughFirstOutputFrameConn) notifyDeadlineChanged() {
 	}
 }
 
-func openAIWSPassthroughStartsSemanticOutput(payload []byte) bool {
-	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+func extractOpenAIWSPassthroughEventType(payload []byte) string {
+	var raw string
+	var found bool
+	if jsonForEachMember(jsonView(payload), func(key, val string) bool {
+		if key == "type" {
+			raw = val
+			found = true
+			return false
+		}
+		return true
+	}) {
+		if !found || len(raw) < 2 || raw[0] != '"' {
+			return ""
+		}
+		return strings.TrimSpace(extractJSONMemberString(raw, false))
+	}
+	return strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+}
+
+func isOpenAIWSPassthroughSemanticStartEventType(eventType string) bool {
 	switch eventType {
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		return true
@@ -610,13 +632,21 @@ func openAIWSPassthroughStartsSemanticOutput(payload []byte) bool {
 		strings.HasPrefix(eventType, "response.output")
 }
 
-func openAIWSPassthroughIsTerminalOutput(payload []byte) bool {
-	switch strings.TrimSpace(gjson.GetBytes(payload, "type").String()) {
+func isOpenAIWSPassthroughTerminalEventType(eventType string) bool {
+	switch eventType {
 	case "response.completed", "response.done", "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
 		return true
 	default:
 		return false
 	}
+}
+
+func openAIWSPassthroughStartsSemanticOutput(payload []byte) bool {
+	return isOpenAIWSPassthroughSemanticStartEventType(extractOpenAIWSPassthroughEventType(payload))
+}
+
+func openAIWSPassthroughIsTerminalOutput(payload []byte) bool {
+	return isOpenAIWSPassthroughTerminalEventType(extractOpenAIWSPassthroughEventType(payload))
 }
 
 var _ openaiwsv2.FrameConn = (*openAIWSClientFrameConn)(nil)

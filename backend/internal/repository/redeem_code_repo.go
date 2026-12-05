@@ -8,11 +8,14 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	dbpredicate "github.com/Wei-Shaw/sub2api/ent/predicate"
 	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
+	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
 	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"golang.org/x/sync/errgroup"
 )
@@ -171,27 +174,30 @@ func (r *redeemCodeRepository) List(ctx context.Context, params pagination.Pagin
 	return r.ListWithFilters(ctx, params, "", "", "")
 }
 
+const redeemCodeSearchMaxUserIDs = 500
+
 func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, codeType, status, search string) ([]service.RedeemCode, *pagination.PaginationResult, error) {
 	if r == nil || r.client == nil {
 		return nil, nil, errors.New("redeem code repository is not initialized")
 	}
 	// crypto_revoke / invoice_fee / invoice_fee_refund 均为系统写入的合成余额流水行，
 	// 不是卡密：后台「卡密管理/导出」必须排除它们；用户/后台余额明细走 ListByUserPaginated 不受影响。
-	q := r.client.RedeemCode.Query().
-		Where(redeemcode.TypeNotIn(
+	preds := []dbpredicate.RedeemCode{
+		redeemcode.TypeNotIn(
 			service.RedeemTypeCryptoRevoke,
 			service.RedeemTypeInvoiceFee,
 			service.RedeemTypeInvoiceFeeRefund,
-		))
+		),
+	}
 
 	if codeType != "" {
-		q = q.Where(redeemcode.TypeEQ(codeType))
+		preds = append(preds, redeemcode.TypeEQ(codeType))
 	}
 	if status != "" {
 		now := time.Now()
 		switch status {
 		case service.StatusExpired:
-			q = q.Where(redeemcode.Or(
+			preds = append(preds, redeemcode.Or(
 				redeemcode.StatusEQ(service.StatusExpired),
 				redeemcode.And(
 					redeemcode.StatusEQ(service.StatusUnused),
@@ -200,7 +206,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 				),
 			))
 		case service.StatusUnused:
-			q = q.Where(
+			preds = append(preds,
 				redeemcode.StatusEQ(service.StatusUnused),
 				redeemcode.Or(
 					redeemcode.ExpiresAtIsNil(),
@@ -208,37 +214,56 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 				),
 			)
 		default:
-			q = q.Where(redeemcode.StatusEQ(status))
+			preds = append(preds, redeemcode.StatusEQ(status))
 		}
 	}
-	if search != "" {
-		// 库里已经没有明文之后，后台「搜索卡密」只能三路并查：
+	if search = strings.TrimSpace(search); search != "" {
+		// 库里已经没有明文之后，后台「搜索卡密」按索引友好的条件并查：
 		//   - code_hash 等值：管理员手里有完整卡密（哈希命中，唯一可靠路径）；
 		//   - code_prefix 前缀：只记得开头几位；
-		//   - code 等值：尚未回填的历史明文行（回填完成后永远不命中）。
+		//   - code 等值：尚未回填的历史明文行（回填完成后永远不命中）；
+		//   - used_by IN (...)：先从 users 解析上限内的匹配用户 ID（含精确 ID / #ID），
+		//     避免 `OR EXISTS (SELECT 1 FROM users ...)` 触发 redeem_codes 全表扫描。
 		//
 		// 这里刻意不用「明文子串 LIKE」：子串查询本身就是逐字符确认卡密片段的
 		// oracle（#489 审计 B-2 第 2 条），卡密哈希化之后必须删除。前缀查询不是
 		// 新增信息——前缀本来就出现在后台列表里。
-		normalizedSearch := service.NormalizeRedeemCode(search)
-		searchCondition := redeemcode.HasUserWith(user.EmailContainsFold(search))
-		if normalizedSearch != "" {
-			searchCondition = redeemcode.Or(
+		userPreds := []dbpredicate.User{user.EmailContainsFold(search)}
+		parsedUserID, hasParsedUserID := parsePositiveSearchID(search)
+		if hasParsedUserID {
+			userPreds = append([]dbpredicate.User{user.IDEQ(parsedUserID)}, userPreds...)
+		}
+		userQuery := r.client.User.Query().
+			Where(user.Or(userPreds...)).
+			Limit(redeemCodeSearchMaxUserIDs)
+		if hasParsedUserID {
+			userQuery = userQuery.Order(exactIDFirstOrder(user.FieldID, parsedUserID))
+		}
+		matchedUserIDs, err := userQuery.IDs(mixins.SkipSoftDelete(ctx))
+		if err != nil {
+			return nil, nil, err
+		}
+
+		orConds := make([]dbpredicate.RedeemCode, 0, 4)
+		if normalizedSearch := service.NormalizeRedeemCode(search); normalizedSearch != "" {
+			orConds = append(orConds,
 				redeemcode.CodeHashEQ(service.HashRedeemCode(normalizedSearch)),
 				redeemcode.CodeEQ(normalizedSearch),
-				searchCondition,
 			)
 			if prefix := service.RedeemCodePrefixFromPlaintext(normalizedSearch); prefix != "" {
-				searchCondition = redeemcode.Or(
-					redeemcode.CodePrefixHasPrefix(prefix),
-					searchCondition,
-				)
+				orConds = append(orConds, redeemcode.CodePrefixHasPrefix(prefix))
 			}
 		}
-		q = q.Where(searchCondition)
+		if len(matchedUserIDs) > 0 {
+			orConds = append(orConds, redeemcode.UsedByIn(matchedUserIDs...))
+		}
+		if len(orConds) > 0 {
+			preds = append(preds, redeemcode.Or(orConds...))
+		}
 	}
 
-	codesQuery := q.Clone().
+	codesQuery := r.client.RedeemCode.Query().
+		Where(preds...).
 		WithUser().
 		WithGroup().
 		Offset(params.Offset()).
@@ -246,6 +271,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 	for _, order := range redeemCodeListOrder(params) {
 		codesQuery = codesQuery.Order(order)
 	}
+	countCap := boundedListCountLimit(params.Offset(), params.Limit())
 
 	var (
 		total int
@@ -253,7 +279,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		err   error
 	)
 	if !canParallelizeEntClient(ctx, r.client) {
-		total, err = q.Clone().Count(ctx)
+		total, err = r.boundedCount(ctx, preds, countCap)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -265,7 +291,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() error {
 			var countErr error
-			total, countErr = q.Clone().Count(gctx)
+			total, countErr = r.boundedCount(gctx, preds, countCap)
 			return countErr
 		})
 		g.Go(func() error {
@@ -281,6 +307,41 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 	outCodes := redeemCodeEntitiesToService(codes)
 
 	return outCodes, paginationResultFromTotal(int64(total), params), nil
+}
+
+func redeemCodeBoundedCountQuery(dialectName string, preds []dbpredicate.RedeemCode, countCap int) (string, []any) {
+	sub := entsql.Dialect(dialectName).
+		SelectExpr(entsql.Expr("1")).
+		From(entsql.Table(redeemcode.Table)).
+		Limit(countCap)
+	for _, p := range preds {
+		p(sub)
+	}
+	outer := entsql.Dialect(dialectName).
+		Select(entsql.Count("*")).
+		From(sub.As("_c"))
+	return outer.Query()
+}
+
+func (r *redeemCodeRepository) boundedCount(ctx context.Context, preds []dbpredicate.RedeemCode, countCap int) (int, error) {
+	dialectName := dialect.Postgres
+	if r.client != nil && r.client.Driver() != nil {
+		dialectName = r.client.Driver().Dialect()
+	}
+	query, args := redeemCodeBoundedCountQuery(dialectName, preds, countCap)
+	rows, err := clientFromContext(ctx, r.client).QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return 0, rows.Err()
+	}
+	var total int
+	if err := rows.Scan(&total); err != nil {
+		return 0, err
+	}
+	return total, rows.Err()
 }
 
 func redeemCodeListOrder(params pagination.PaginationParams) []func(*entsql.Selector) {

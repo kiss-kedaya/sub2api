@@ -32,7 +32,6 @@ import (
 
 var (
 	openAIModelDatePattern = regexp.MustCompile(`-\d{8}$`)
-	openAIModelBasePattern = regexp.MustCompile(`^(gpt-\d+(?:\.\d+)?)(?:-|$)`)
 	// aboveTierPricePattern 匹配 LiteLLM 长上下文绝对价字段名
 	// （input_cost_per_token_above_272k_tokens / output_cost_per_token_above_200k_tokens 等）。
 	// 带 _flex/_priority 服务档后缀的变体与 cache 侧字段不参与阈值/倍率折算。
@@ -1666,6 +1665,27 @@ func (s *PricingService) validatePricingURL(raw string) (string, error) {
 	return normalized, nil
 }
 
+// pricingTrimLower trims whitespace and lowercases modelName without allocating
+// on the common case where modelName is already trimmed lowercase ASCII.
+func pricingTrimLower(modelName string) string {
+	start := 0
+	end := len(modelName)
+	for start < end && (modelName[start] == ' ' || modelName[start] == '\t' || modelName[start] == '\n' || modelName[start] == '\r') {
+		start++
+	}
+	for end > start && (modelName[end-1] == ' ' || modelName[end-1] == '\t' || modelName[end-1] == '\n' || modelName[end-1] == '\r') {
+		end--
+	}
+	s := modelName[start:end]
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+			return strings.ToLower(strings.TrimSpace(s))
+		}
+	}
+	return s
+}
+
 // GetModelPricing 获取模型价格（带模糊匹配）
 func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing {
 	s.mu.RLock()
@@ -1676,8 +1696,20 @@ func (s *PricingService) GetModelPricing(modelName string) *LiteLLMModelPricing 
 	}
 
 	// 标准化模型名称（同时兼容 "models/xxx"、VertexAI 资源名等前缀）
-	modelLower := strings.ToLower(strings.TrimSpace(modelName))
-	lookupCandidates := s.buildModelLookupCandidates(modelLower)
+	modelLower := pricingTrimLower(modelName)
+	if modelLower != "" {
+		// Zero-alloc exact fast path: when canonical normalization leaves modelLower
+		// unchanged, modelLower is guaranteed to be candidates[0] across every branch
+		// of buildModelLookupCandidates.
+		if normalizeModelNameForPricing(modelLower) == modelLower {
+			if pricing, ok := s.pricingData[modelLower]; ok && pricing != nil {
+				return pricing
+			}
+		}
+	}
+
+	var candidateBuf [16]string
+	lookupCandidates := s.fillModelLookupCandidates(candidateBuf[:0], modelLower)
 
 	// 1~3. 确定性识别（精确名 / 已知拼写变体 / 去掉日期版本后缀）
 	if pricing := s.lookupIdentifiedModelPricingLocked(lookupCandidates); pricing != nil {
@@ -1719,6 +1751,9 @@ func (s *PricingService) lookupIdentifiedModelPricingLocked(lookupCandidates []s
 	// 2. 处理常见的模型名称变体
 	// claude-opus-4-5-20251101 -> claude-opus-4.5-20251101
 	for _, candidate := range lookupCandidates {
+		if !strings.Contains(candidate, "-4-5-") {
+			continue
+		}
 		normalized := strings.ReplaceAll(candidate, "-4-5-", "-4.5-")
 		if pricing, ok := s.pricingData[normalized]; ok {
 			return pricing
@@ -1796,29 +1831,57 @@ func (s *PricingService) GetIdentifiedModelPricing(modelName string) *LiteLLMMod
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	modelLower := pricingTrimLower(modelName)
 	if modelLower == "" {
 		return nil
 	}
-	return s.lookupIdentifiedModelPricingLocked(s.buildModelLookupCandidates(modelLower))
+	if normalizeModelNameForPricing(modelLower) == modelLower {
+		if pricing, ok := s.pricingData[modelLower]; ok {
+			return pricing
+		}
+	}
+	var candidateBuf [16]string
+	return s.lookupIdentifiedModelPricingLocked(s.fillModelLookupCandidates(candidateBuf[:0], modelLower))
+}
+
+func appendUniqueTrimmedCandidate(dst []string, raw string) []string {
+	c := strings.TrimSpace(raw)
+	if c == "" {
+		return dst
+	}
+	for _, existing := range dst {
+		if existing == c {
+			return dst
+		}
+	}
+	return append(dst, c)
 }
 
 func (s *PricingService) buildModelLookupCandidates(modelLower string) []string {
-	rawCandidates := []string{
-		modelLower,
-		strings.TrimPrefix(modelLower, "models/"),
-		lastSegment(modelLower),
-		lastSegment(strings.TrimPrefix(modelLower, "models/")),
-	}
+	return s.fillModelLookupCandidates(make([]string, 0, 8), modelLower)
+}
+
+func (s *PricingService) fillModelLookupCandidates(dst []string, modelLower string) []string {
+	var rawBuf [12]string
+	rawCandidates := rawBuf[:0]
+	trimmedModels := strings.TrimPrefix(modelLower, "models/")
+	modelID := lastSegment(modelLower)
+	rawCandidates = appendUniqueTrimmedCandidate(rawCandidates, modelLower)
+	rawCandidates = appendUniqueTrimmedCandidate(rawCandidates, trimmedModels)
+	rawCandidates = appendUniqueTrimmedCandidate(rawCandidates, modelID)
+	rawCandidates = appendUniqueTrimmedCandidate(rawCandidates, lastSegment(trimmedModels))
+
 	// 点号写法变体：用户会打 anthropic/claude-opus-5.5，而目录键是
 	// claude-opus-5-5。不补这一条，点号写法匹配不上精确键，只能落到系列模糊匹配，
 	// 可能命中错误的旧系列价（超收）。同时补 -thinking 剥离变体。
-	for _, c := range append([]string(nil), rawCandidates...) {
+	baseRawLen := len(rawCandidates)
+	for i := 0; i < baseRawLen; i++ {
+		c := rawCandidates[i]
 		if v := claude.DottedVersionToHyphen(c); v != c {
-			rawCandidates = append(rawCandidates, v)
+			rawCandidates = appendUniqueTrimmedCandidate(rawCandidates, v)
 		}
 		if v := strings.TrimSuffix(c, "-thinking"); v != c {
-			rawCandidates = append(rawCandidates, v)
+			rawCandidates = appendUniqueTrimmedCandidate(rawCandidates, v)
 		}
 	}
 	normalized := normalizeModelNameForPricing(modelLower)
@@ -1826,40 +1889,34 @@ func (s *PricingService) buildModelLookupCandidates(modelLower string) []string 
 	// A tier-specific entry should take precedence when the pricing catalog gains
 	// one later. Known Gemini thinking tiers share their base model's rate,
 	// so the normalized base remains the fallback after the exact aliases.
-	candidates := rawCandidates
-	modelID := lastSegment(modelLower)
+	out := dst[:0]
 	if base := normalizeGeminiThinkingTierAlias(modelID); base != modelID {
 		namespace := strings.TrimSuffix(modelLower, modelID)
 		switch {
 		case namespace == "":
-			candidates = append(candidates, base)
+			for _, c := range rawCandidates {
+				out = appendUniqueTrimmedCandidate(out, c)
+			}
+			out = appendUniqueTrimmedCandidate(out, base)
 		case isGeminiModelResourceName(modelLower):
 			// Google resource URLs identify the public model without a provider alias.
-			candidates = []string{modelLower, modelID, base}
+			out = appendUniqueTrimmedCandidate(out, modelLower)
+			out = appendUniqueTrimmedCandidate(out, modelID)
+			out = appendUniqueTrimmedCandidate(out, base)
 		default:
 			// An explicit provider stays within its own price namespace.
-			candidates = []string{modelLower, namespace + base}
+			out = appendUniqueTrimmedCandidate(out, modelLower)
+			out = appendUniqueTrimmedCandidate(out, namespace+base)
 		}
 	} else {
 		// Prefer canonical model names for all other aliases (including models/xxx).
-		candidates = append([]string{normalized}, candidates...)
-	}
-
-	seen := make(map[string]struct{}, len(candidates))
-	out := make([]string, 0, len(candidates))
-	for _, c := range candidates {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
+		out = appendUniqueTrimmedCandidate(out, normalized)
+		for _, c := range rawCandidates {
+			out = appendUniqueTrimmedCandidate(out, c)
 		}
-		if _, ok := seen[c]; ok {
-			continue
-		}
-		seen[c] = struct{}{}
-		out = append(out, c)
 	}
 	if len(out) == 0 {
-		return []string{modelLower}
+		return append(out, modelLower)
 	}
 	return out
 }
@@ -2274,34 +2331,87 @@ func (s *PricingService) resetImageFallbackLogCache() {
 	s.imageFallbackLoggedCount.Store(0)
 }
 
+// stripTrailing8DigitDate strips a trailing "-YYYYMMDD" suffix without regexp.
+func stripTrailing8DigitDate(model string) string {
+	n := len(model)
+	if n < 9 || model[n-9] != '-' {
+		return model
+	}
+	for i := n - 8; i < n; i++ {
+		if model[i] < '0' || model[i] > '9' {
+			return model
+		}
+	}
+	return model[:n-9]
+}
+
+// extractOpenAIModelBase matches ^(gpt-\d+(?:\.\d+)?)(?:-|$) without regexp.
+func extractOpenAIModelBase(model string) string {
+	if !strings.HasPrefix(model, "gpt-") {
+		return ""
+	}
+	i := 4
+	start := i
+	for i < len(model) && model[i] >= '0' && model[i] <= '9' {
+		i++
+	}
+	if i == start {
+		return ""
+	}
+	if i < len(model) && model[i] == '.' {
+		dotStart := i + 1
+		j := dotStart
+		for j < len(model) && model[j] >= '0' && model[j] <= '9' {
+			j++
+		}
+		if j == dotStart {
+			return ""
+		}
+		i = j
+	}
+	if i < len(model) && model[i] != '-' {
+		return ""
+	}
+	return model[:i]
+}
+
 // generateOpenAIModelVariants 生成 OpenAI 模型的回退变体列表
 func (s *PricingService) generateOpenAIModelVariants(model string, datePattern *regexp.Regexp) []string {
-	seen := make(map[string]bool)
-	var variants []string
+	variants := make([]string, 0, 3)
 
 	addVariant := func(v string) {
-		if v != model && !seen[v] {
-			seen[v] = true
-			variants = append(variants, v)
+		if v == "" || v == model {
+			return
 		}
+		for _, existing := range variants {
+			if existing == v {
+				return
+			}
+		}
+		variants = append(variants, v)
 	}
 
 	// 1. 去掉日期版本号: gpt-5.2-20251222 -> gpt-5.2
-	withoutDate := datePattern.ReplaceAllString(model, "")
+	var withoutDate string
+	if datePattern == nil || datePattern == openAIModelDatePattern {
+		withoutDate = stripTrailing8DigitDate(model)
+	} else {
+		withoutDate = datePattern.ReplaceAllString(model, "")
+	}
 	if withoutDate != model {
 		addVariant(withoutDate)
 	}
 
 	// 2. 提取基础版本号: gpt-5.2-codex -> gpt-5.2
 	// 只匹配纯数字版本号格式 gpt-X 或 gpt-X.Y，不匹配 gpt-4o 这种带字母后缀的
-	if matches := openAIModelBasePattern.FindStringSubmatch(model); len(matches) > 1 {
-		addVariant(matches[1])
+	if base := extractOpenAIModelBase(model); base != "" {
+		addVariant(base)
 	}
 
 	// 3. 同时去掉日期后再提取基础版本号
 	if withoutDate != model {
-		if matches := openAIModelBasePattern.FindStringSubmatch(withoutDate); len(matches) > 1 {
-			addVariant(matches[1])
+		if base := extractOpenAIModelBase(withoutDate); base != "" {
+			addVariant(base)
 		}
 	}
 

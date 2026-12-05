@@ -19,23 +19,41 @@ const (
 	// reportCacheTTL keeps the expensive admin reports warm across normal panel
 	// refreshes. The underlying data is still refreshed on the next cache miss.
 	reportCacheTTL = 5 * time.Minute
-	// Dashboard aggregates scan a high-volume usage table on a cold cache. Keep
-	// the work alive long enough to finish after the browser retries, while the
-	// shared load budget prevents multiple cold scans from saturating Postgres.
-	// Keep expensive report scans alive for the same 180s budget exposed by the
-	// frontend.  The shared load semaphore still bounds concurrent scans.
-	reportCacheLoadTimeout = 180 * time.Second
-	reportCacheMaxEntries  = 256
-	reportCacheMaxLoads    = 2
-	reportCacheSweepEvery  = 30 * time.Second
-	reportCacheMaxPayload  = 4 << 20
+	// Keep cold report loads bounded so a slow query cannot pin connections or
+	// starve other admin panels.
+	reportCacheLoadTimeout    = 15 * time.Second
+	reportCacheMaxEntries     = 256
+	reportCacheMaxLoads       = 2
+	reportCacheFamilyMaxLoads = 3
+	reportCacheSweepEvery     = 30 * time.Second
+	reportCacheMaxPayload     = 4 << 20
 )
 
-// All report caches share one budget. Without a process-wide limit, five
-// independent caches can each start expensive scans at the same time.
+// reportCacheLoadSlots is the default shared budget; named report families each
+// get their own slot pool via reportCacheSlotsForFamily so one slow report
+// family cannot block unrelated admin pages.
 var reportCacheLoadSlots = make(chan struct{}, reportCacheMaxLoads)
+var reportCacheFamilySlots sync.Map // map[string]chan struct{}
 var reportCacheRedis atomic.Pointer[redis.Client]
 var snapshotCacheReleaseLockScript = redis.NewScript(`if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end`)
+
+func reportCacheSlotsForFamily(namespace string) chan struct{} {
+	family := strings.TrimSpace(namespace)
+	if family == "" || family == "default" {
+		return reportCacheLoadSlots
+	}
+	if existing, ok := reportCacheFamilySlots.Load(family); ok {
+		if ch, valid := existing.(chan struct{}); valid {
+			return ch
+		}
+	}
+	ch := make(chan struct{}, reportCacheFamilyMaxLoads)
+	actual, _ := reportCacheFamilySlots.LoadOrStore(family, ch)
+	if loaded, valid := actual.(chan struct{}); valid {
+		return loaded
+	}
+	return ch
+}
 
 // ConfigureReportCacheRedis installs the shared cache used by all API
 // replicas. A nil client disables the distributed layer and keeps the local
@@ -54,11 +72,11 @@ func reportCacheLoadContext(parent context.Context) (context.Context, context.Ca
 	return context.WithTimeout(base, reportCacheLoadTimeout)
 }
 
-// reportCacheVersion rotates keys every minute so cached rollup responses do
-// not outlive the configured freshness window even while retaining the longer
-// five-minute TTL for request bursts.
+// reportCacheVersion identifies the cache key schema version so each cache's
+// configured TTL (e.g. 2-5m) actually holds instead of forcing a synchronized
+// 1-minute stampede across all admin report keys.
 func reportCacheVersion() string {
-	return time.Now().UTC().Truncate(time.Minute).Format(time.RFC3339)
+	return "v1"
 }
 
 type snapshotCacheEntry struct {
@@ -88,7 +106,7 @@ func newSnapshotCache(ttl time.Duration) *snapshotCache {
 }
 
 func newNamedSnapshotCache(namespace string, ttl time.Duration) *snapshotCache {
-	return newNamedSnapshotCacheWithLoadSlots(namespace, ttl, reportCacheLoadSlots)
+	return newNamedSnapshotCacheWithLoadSlots(namespace, ttl, reportCacheSlotsForFamily(namespace))
 }
 
 func newNamedSnapshotCacheWithLoadSlots(namespace string, ttl time.Duration, loadSlots chan struct{}) *snapshotCache {

@@ -105,31 +105,22 @@ func (s *GroupQualityCheckService) clearGroupQualityPauses(ctx context.Context, 
 	}
 }
 
-// GetGroupStatus returns the aggregated degradation status for one group.
-// Groups that never enabled detection report Enabled=false/Status=unknown.
-func (s *GroupQualityCheckService) GetGroupStatus(ctx context.Context, groupID int64) (*GroupQualityStatus, error) {
-	settings, err := s.repo.GetSettings(ctx, groupID)
-	if err != nil {
-		// No row: detection was never enabled for this group.
-		return &GroupQualityStatus{GroupID: groupID, Enabled: false, Status: "unknown"}, nil
-	}
+// groupQualityBatchResultsReader is an optional batch extension implemented by
+// the PostgreSQL repository so ListGroupStatuses resolves all enabled groups in
+// one query instead of issuing 1 + 2N round trips.
+type groupQualityBatchResultsReader interface {
+	ListRecentResultsByGroupIDs(ctx context.Context, groupIDs []int64, since time.Time, perGroupLimit int) (map[int64][]*GroupQualityCheckResult, error)
+}
 
+func computeGroupQualityStatus(settings *GroupQualityCheckSettings, results []*GroupQualityCheckResult) *GroupQualityStatus {
 	status := &GroupQualityStatus{
-		GroupID:   groupID,
+		GroupID:   settings.GroupID,
 		Enabled:   settings.Enabled,
 		Status:    "unknown",
 		LastRunAt: settings.LastRunAt,
 	}
-	if !settings.Enabled {
-		return status, nil
-	}
-
-	results, err := s.repo.ListRecentResults(ctx, groupID, time.Now().Add(-groupQualityStatusWindow), 200)
-	if err != nil {
-		return nil, err
-	}
-	if len(results) == 0 {
-		return status, nil
+	if !settings.Enabled || len(results) == 0 {
+		return status
 	}
 
 	newest := results[0].CreatedAt
@@ -146,7 +137,7 @@ func (s *GroupQualityCheckService) GetGroupStatus(ctx context.Context, groupID i
 	}
 	status.LastRunAt = &newest
 	if status.CheckedAccounts == 0 {
-		return status, nil
+		return status
 	}
 
 	if status.DegradedAccounts == 0 {
@@ -156,7 +147,26 @@ func (s *GroupQualityCheckService) GetGroupStatus(ctx context.Context, groupID i
 	} else {
 		status.Status = "healthy"
 	}
-	return status, nil
+	return status
+}
+
+// GetGroupStatus returns the aggregated degradation status for one group.
+// Groups that never enabled detection report Enabled=false/Status=unknown.
+func (s *GroupQualityCheckService) GetGroupStatus(ctx context.Context, groupID int64) (*GroupQualityStatus, error) {
+	settings, err := s.repo.GetSettings(ctx, groupID)
+	if err != nil {
+		// No row: detection was never enabled for this group.
+		return &GroupQualityStatus{GroupID: groupID, Enabled: false, Status: "unknown"}, nil
+	}
+	if !settings.Enabled {
+		return computeGroupQualityStatus(settings, nil), nil
+	}
+
+	results, err := s.repo.ListRecentResults(ctx, groupID, time.Now().Add(-groupQualityStatusWindow), 200)
+	if err != nil {
+		return nil, err
+	}
+	return computeGroupQualityStatus(settings, results), nil
 }
 
 // ListRecentResults returns the most recent probe results for a group.
@@ -195,12 +205,41 @@ func (s *GroupQualityCheckService) ListGroupStatuses(ctx context.Context) (map[i
 		return nil, err
 	}
 	out := make(map[int64]*GroupQualityStatus, len(settings))
+	enabledSettings := make([]*GroupQualityCheckSettings, 0, len(settings))
+	enabledGroupIDs := make([]int64, 0, len(settings))
 	for _, setting := range settings {
-		status, err := s.GetGroupStatus(ctx, setting.GroupID)
+		if setting == nil {
+			continue
+		}
+		if !setting.Enabled {
+			out[setting.GroupID] = computeGroupQualityStatus(setting, nil)
+			continue
+		}
+		enabledSettings = append(enabledSettings, setting)
+		enabledGroupIDs = append(enabledGroupIDs, setting.GroupID)
+	}
+	if len(enabledGroupIDs) == 0 {
+		return out, nil
+	}
+
+	since := time.Now().Add(-groupQualityStatusWindow)
+	if batchRepo, ok := s.repo.(groupQualityBatchResultsReader); ok {
+		byGroup, err := batchRepo.ListRecentResultsByGroupIDs(ctx, enabledGroupIDs, since, 200)
 		if err != nil {
 			return nil, err
 		}
-		out[setting.GroupID] = status
+		for _, setting := range enabledSettings {
+			out[setting.GroupID] = computeGroupQualityStatus(setting, byGroup[setting.GroupID])
+		}
+		return out, nil
+	}
+
+	for _, setting := range enabledSettings {
+		results, err := s.repo.ListRecentResults(ctx, setting.GroupID, since, 200)
+		if err != nil {
+			return nil, err
+		}
+		out[setting.GroupID] = computeGroupQualityStatus(setting, results)
 	}
 	return out, nil
 }
@@ -252,7 +291,36 @@ func (s *GroupQualityCheckService) ListGroupSeries(
 	if len(wanted) == 0 {
 		return map[int64]*GroupQualitySeries{}, nil
 	}
+	return s.listGroupSeriesForWanted(ctx, wanted, since, bucketSeconds)
+}
 
+// ListAllEnabledGroupSeries returns degradation buckets for every group with
+// detection enabled so callers can query quality series in parallel with
+// matrix aggregation before matrix rows are materialized.
+func (s *GroupQualityCheckService) ListAllEnabledGroupSeries(
+	ctx context.Context,
+	since time.Time,
+	bucketSeconds int64,
+) (map[int64]*GroupQualitySeries, error) {
+	if s == nil || bucketSeconds <= 0 {
+		return map[int64]*GroupQualitySeries{}, nil
+	}
+	enabled, err := s.EnabledGroupIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(enabled) == 0 {
+		return map[int64]*GroupQualitySeries{}, nil
+	}
+	return s.listGroupSeriesForWanted(ctx, enabled, since, bucketSeconds)
+}
+
+func (s *GroupQualityCheckService) listGroupSeriesForWanted(
+	ctx context.Context,
+	wanted []int64,
+	since time.Time,
+	bucketSeconds int64,
+) (map[int64]*GroupQualitySeries, error) {
 	buckets, err := s.repo.ListGroupBuckets(ctx, wanted, since, bucketSeconds)
 	if err != nil {
 		return nil, err

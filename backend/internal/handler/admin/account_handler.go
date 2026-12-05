@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
@@ -761,8 +762,8 @@ func (h *AccountHandler) List(c *gin.Context) {
 	sortOrder := c.DefaultQuery("sort_order", "asc")
 	// 标准化和验证 search 参数
 	search = strings.TrimSpace(search)
-	if len(search) > 100 {
-		search = search[:100]
+	if utf8.RuneCountInString(search) > 100 {
+		search = string([]rune(search)[:100])
 	}
 	lite := parseBoolQueryWithDefault(c.Query("lite"), false)
 	// 调度分需要跨候选池批量打分并读取负载，默认列表不计算；只有前端列可见时才显式开启。
@@ -912,13 +913,16 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}()
 	}
 
-	// 始终获取窗口费用：一次 VALUES join 批量聚合，替换逐账号 N 次查询。
+	// 始终获取窗口费用：按 accountID + 分钟对齐起点做 per-ID 缓存（本地 + Redis MGET/MSET），
+	// 仅对未命中的账号执行一次 VALUES join 批量聚合。
 	if len(windowCostStarts) > 0 && h.accountUsageService != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			costs := make(map[int64]float64, len(windowCostStarts))
-			if stats, statsErr := h.accountUsageService.GetAccountWindowStatsBatchByStart(reqCtx, windowCostStarts); statsErr == nil {
+			if stats, _, statsErr := loadAccountWindowStatsByStartPerID(reqCtx, windowCostStarts, func(loadCtx context.Context, missedStarts map[int64]time.Time) (map[int64]*usagestats.AccountStats, error) {
+				return h.accountUsageService.GetAccountWindowStatsBatchByStart(loadCtx, missedStarts)
+			}); statsErr == nil {
 				for id, stat := range stats {
 					if stat != nil {
 						costs[id] = stat.StandardCost
@@ -1887,11 +1891,9 @@ func (h *AccountHandler) ApplyOAuthCredentials(c *gin.Context) {
 // GET /api/v1/admin/accounts/:id/stats
 const (
 	// accountStatsRequestTimeout is the outer deadline for this endpoint. The
-	// repository applies its own 90s database budget (60s per statement), so a
-	// hopeless aggregation still ends in a readable 503 inside the ~100s
-	// Cloudflare origin limit instead of a hung request; the extra headroom only
-	// covers response assembly.
-	accountStatsRequestTimeout = 100 * time.Second
+	// repository applies a 4.5s statement timeout (5s DB budget), keeping
+	// interactive admin account stats reads under the 5s guardrail.
+	accountStatsRequestTimeout = 5 * time.Second
 )
 
 func (h *AccountHandler) GetStats(c *gin.Context) {
@@ -2929,30 +2931,25 @@ func (h *AccountHandler) GetBatchTodayStats(c *gin.Context) {
 	if !h.requireAccountBatchOwnerAccess(c, accountIDs) {
 		return
 	}
-	cacheKey := buildAccountTodayStatsBatchCacheKey(accountIDs)
-	cached, hit, err := accountTodayStatsBatchCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
-		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
-		defer cancel()
-		stats, loadErr := h.accountUsageService.GetTodayStatsBatch(loadCtx, accountIDs)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		return gin.H{"stats": stats}, nil
+	stats, hit, err := loadAccountTodayStatsPerID(c.Request.Context(), accountIDs, func(loadCtx context.Context, missedIDs []int64) (map[int64]*service.WindowStats, error) {
+		return h.accountUsageService.GetTodayStatsBatch(loadCtx, missedIDs)
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if cached.ETag != "" {
-		c.Header("ETag", cached.ETag)
+	payload := gin.H{"stats": stats}
+	etag := buildETagFromAny(payload)
+	if etag != "" {
+		c.Header("ETag", etag)
 		c.Header("Vary", "If-None-Match")
-		if ifNoneMatchMatched(c.GetHeader("If-None-Match"), cached.ETag) {
+		if ifNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
 			c.Status(http.StatusNotModified)
 			return
 		}
 	}
 	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
-	response.Success(c, cached.Payload)
+	response.Success(c, payload)
 }
 
 // GetBatchUsage 批量获取多个账号的 current usage。

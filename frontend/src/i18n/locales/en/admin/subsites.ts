@@ -327,7 +327,7 @@ export default {
       },
       filters: {
         subsiteIdPlaceholder: 'Subsite ID',
-        searchPlaceholder: 'Search name...',
+        searchPlaceholder: 'Search name or ID...',
         allPlatforms: 'All Platforms',
         allTypes: 'All Types',
         allStatuses: 'All Statuses'

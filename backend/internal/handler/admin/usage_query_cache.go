@@ -30,13 +30,17 @@ type usageStatsCacheKeyData struct {
 }
 
 func usageStatsCacheKey(filters usagestats.UsageLogFilters) string {
+	bucket := time.Minute
+	if filters.StartTime != nil && filters.EndTime != nil && filters.EndTime.Sub(*filters.StartTime) > 24*time.Hour {
+		bucket = 5 * time.Minute
+	}
 	start := ""
 	if filters.StartTime != nil {
-		start = filters.StartTime.UTC().Format(time.RFC3339)
+		start = filters.StartTime.UTC().Truncate(bucket).Format(time.RFC3339)
 	}
 	end := ""
 	if filters.EndTime != nil {
-		end = filters.EndTime.UTC().Format(time.RFC3339)
+		end = filters.EndTime.UTC().Truncate(bucket).Format(time.RFC3339)
 	}
 	return mustMarshalDashboardCacheKey(usageStatsCacheKeyData{
 		RollupVersion:         reportCacheVersion(),

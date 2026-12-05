@@ -742,3 +742,21 @@ func BenchmarkCompressUpstreamRequestBody_200KB(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkCompressUpstreamRequestBodyPooled_200KB(b *testing.B) {
+	rawPayload := buildLargePromptJSON(2800) // ~200 KiB JSON prompt
+	b.SetBytes(int64(len(rawPayload)))
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		req, err := http.NewRequest(http.MethodPost, "https://relay.example.org/v1/messages", bytes.NewReader(rawPayload))
+		if err != nil {
+			b.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		pooled, _, ok := compressUpstreamRequestBodyPooled(req, 4096)
+		if !ok || pooled == nil || len(pooled.bytes()) == 0 {
+			b.Fatal("expected pooled compressed output")
+		}
+		pooled.release()
+	}
+}

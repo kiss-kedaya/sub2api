@@ -264,7 +264,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if err := validateAPIKeyRouteSubscriptionIdentity(apiKey, user, subscription); err != nil {
 		return err
 	}
-	billingAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+	billingAccount, err := resolveCredentialAccountReadOnly(ctx, s.accountRepo, account)
 	if err != nil {
 		return err
 	}

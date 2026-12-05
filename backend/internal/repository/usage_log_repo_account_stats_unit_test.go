@@ -22,7 +22,7 @@ func TestGetAccountUsageStatsScansAggregateAndBreakdownOnceEach(t *testing.T) {
 	end := start.AddDate(0, 0, 30)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '70s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT.*duration_sum.*duration_count.*FROM usage_logs.*GROUP BY created_at::date`).
 		WithArgs(int64(7), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{

@@ -76,6 +76,8 @@ func (r *usageLogRepository) getAllGroupUsageSummaryFromRollups(ctx context.Cont
 		}
 		defer func() { _ = tx.Rollback() }()
 		txRepo := &usageLogRepository{sql: tx}
+		txRepo.rollupReadEnabled.Store(r.rollupReadEnabled.Load())
+		txRepo.rollupStalenessNanos.Store(r.rollupStalenessNanos.Load())
 		results, err := txRepo.getAllGroupUsageSummaryFromRollups(ctx, todayStart)
 		if err != nil {
 			return nil, err
@@ -97,6 +99,18 @@ func (r *usageLogRepository) getAllGroupUsageSummaryFromRollups(ctx context.Cont
 		return nil, err
 	}
 
+	// When hourly dimension rollups cover closed hours since state.tailStart, read
+	// [state.tailStart, hw.cutoff) from usage_dashboard_hourly_dimensions (dimension_type='group')
+	// and restrict the raw usage_logs tail scan to only the open <1h bucket [hw.cutoff, now).
+	var hourlyCutoff time.Time
+	useHourlyTail := false
+	if state.valid && r.rollupReadEnabled.Load() {
+		if hw, ok := r.rollupBoundsForDimension(ctx, state.tailStart, time.Now().UTC(), "group", 0); ok && hw.from.Equal(state.tailStart) && hw.cutoff.After(state.tailStart) {
+			hourlyCutoff = hw.cutoff
+			useHourlyTail = true
+		}
+	}
+
 	// 尾段起点必须以**查询参数**的形式给进来。
 	//
 	// 此前它是在同一条 SQL 里由 state CTE 算出、再 CROSS JOIN 给 tail 用的，
@@ -110,7 +124,77 @@ func (r *usageLogRepository) getAllGroupUsageSummaryFromRollups(ctx context.Cont
 	//   Execution Time: 34 ms
 	// 只有可与 groups.id 匹配的用量才会进入结果。显式排除 NULL group_id，
 	// 让尾段能使用 (created_at, group_id) INCLUDE (actual_cost) 的部分覆盖索引。
-	const query = `
+	var rows *sql.Rows
+	if useHourlyTail {
+		const hourlyTailQuery = `
+		WITH historical AS (
+			SELECT
+				rollup.group_id,
+				COALESCE(SUM(rollup.actual_cost), 0) AS actual_cost,
+				COALESCE(SUM(rollup.actual_cost) FILTER (
+					WHERE rollup.bucket_date = $3::date
+				), 0) AS yesterday_cost
+			FROM usage_group_daily_rollups rollup
+			WHERE $4::boolean
+				AND rollup.bucket_date >= $5::date
+				AND rollup.bucket_date < $6::date
+			GROUP BY rollup.group_id
+		),
+		hourly_tail AS (
+			SELECT
+				d.group_id,
+				COALESCE(SUM(d.actual_cost), 0) AS actual_cost,
+				COALESCE(SUM(d.actual_cost) FILTER (WHERE d.bucket_start >= $1), 0) AS today_cost,
+				COALESCE(SUM(d.actual_cost) FILTER (
+					WHERE d.bucket_start >= $2
+						AND d.bucket_start < $1
+				), 0) AS yesterday_cost
+			FROM usage_dashboard_hourly_dimensions d
+			WHERE d.dimension_type = 'group'
+				AND d.group_id > 0
+				AND d.bucket_start >= $7
+				AND d.bucket_start < $8
+			GROUP BY d.group_id
+		),
+		tail AS (
+			SELECT
+				ul.group_id,
+				COALESCE(SUM(ul.actual_cost), 0) AS actual_cost,
+				COALESCE(SUM(ul.actual_cost) FILTER (WHERE ul.created_at >= $1), 0) AS today_cost,
+				COALESCE(SUM(ul.actual_cost) FILTER (
+					WHERE ul.created_at >= $2
+						AND ul.created_at < $1
+				), 0) AS yesterday_cost
+			FROM usage_logs ul
+			WHERE ul.created_at >= $8
+				AND ul.group_id IS NOT NULL
+			GROUP BY ul.group_id
+		)
+		SELECT
+			g.id AS group_id,
+			COALESCE(historical.actual_cost, 0) + COALESCE(hourly_tail.actual_cost, 0) + COALESCE(tail.actual_cost, 0) AS total_cost,
+			COALESCE(hourly_tail.today_cost, 0) + COALESCE(tail.today_cost, 0) AS today_cost,
+			COALESCE(historical.yesterday_cost, 0) + COALESCE(hourly_tail.yesterday_cost, 0) + COALESCE(tail.yesterday_cost, 0) AS yesterday_cost
+		FROM groups g
+		LEFT JOIN historical ON historical.group_id = g.id
+		LEFT JOIN hourly_tail ON hourly_tail.group_id = g.id
+		LEFT JOIN tail ON tail.group_id = g.id
+		ORDER BY g.id
+	`
+		rows, err = r.sql.QueryContext(
+			ctx,
+			hourlyTailQuery,
+			todayStart,
+			yesterdayStart,
+			yesterdayDate,
+			state.valid,
+			state.retainedDate,
+			state.closedBefore,
+			state.tailStart,
+			hourlyCutoff,
+		)
+	} else {
+		const query = `
 		WITH historical AS (
 			SELECT
 				rollup.group_id,
@@ -148,18 +232,18 @@ func (r *usageLogRepository) getAllGroupUsageSummaryFromRollups(ctx context.Cont
 		LEFT JOIN tail ON tail.group_id = g.id
 		ORDER BY g.id
 	`
-
-	rows, err := r.sql.QueryContext(
-		ctx,
-		query,
-		todayStart,
-		yesterdayStart,
-		yesterdayDate,
-		state.valid,
-		state.retainedDate,
-		state.closedBefore,
-		state.tailStart,
-	)
+		rows, err = r.sql.QueryContext(
+			ctx,
+			query,
+			todayStart,
+			yesterdayStart,
+			yesterdayDate,
+			state.valid,
+			state.retainedDate,
+			state.closedBefore,
+			state.tailStart,
+		)
+	}
 	if err != nil {
 		return nil, err
 	}

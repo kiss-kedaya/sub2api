@@ -1644,8 +1644,12 @@ func (r *accountRepository) accountListFilteredBaseQuery(platform, accountType, 
 			q = q.Where(dbaccount.StatusEQ(status))
 		}
 	}
-	if search != "" {
-		q = q.Where(dbaccount.NameContainsFold(search))
+	if search = strings.TrimSpace(search); search != "" {
+		if parsedID, ok := parsePositiveSearchID(search); ok {
+			q = q.Where(dbaccount.Or(dbaccount.IDEQ(parsedID), dbaccount.NameContainsFold(search)))
+		} else {
+			q = q.Where(dbaccount.NameContainsFold(search))
+		}
 	}
 	if groupID == service.AccountListGroupUngrouped {
 		q = q.Where(dbaccount.Not(dbaccount.HasAccountGroups()))
@@ -1684,6 +1688,9 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 	accountsQuery := q.
 		Offset(params.Offset()).
 		Limit(params.Limit())
+	if parsedID, ok := parsePositiveSearchID(search); ok {
+		accountsQuery = accountsQuery.Order(exactIDFirstOrder(dbaccount.FieldID, parsedID))
+	}
 	for _, order := range accountListOrder(params) {
 		accountsQuery = accountsQuery.Order(order)
 	}
@@ -5151,12 +5158,15 @@ func sameGroupSubsitePredicate(groupID int64) dbpredicate.Account {
 	}
 }
 
-func (r *accountRepository) listSubsiteScopedAccounts(ctx context.Context, q *dbent.AccountQuery, params pagination.PaginationParams) ([]service.Account, *pagination.PaginationResult, error) {
+func (r *accountRepository) listSubsiteScopedAccounts(ctx context.Context, q *dbent.AccountQuery, params pagination.PaginationParams, search string) ([]service.Account, *pagination.PaginationResult, error) {
 	total, err := q.Clone().Count(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	accountsQuery := q.Offset(params.Offset()).Limit(params.Limit())
+	if parsedID, ok := parsePositiveSearchID(search); ok {
+		accountsQuery = accountsQuery.Order(exactIDFirstOrder(dbaccount.FieldID, parsedID))
+	}
 	for _, order := range accountListOrder(params) {
 		accountsQuery = accountsQuery.Order(order)
 	}
@@ -5177,7 +5187,7 @@ func (r *accountRepository) ListBySubsiteID(ctx context.Context, subsiteID int64
 	}
 	q := r.accountListFilteredBaseQuery(platform, accountType, status, search, 0, "").
 		Where(dbaccount.SubsiteIDEQ(subsiteID))
-	return r.listSubsiteScopedAccounts(ctx, q, params)
+	return r.listSubsiteScopedAccounts(ctx, q, params, search)
 }
 
 func (r *accountRepository) ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]service.Account, *pagination.PaginationResult, error) {
@@ -5187,7 +5197,7 @@ func (r *accountRepository) ListAllSelfOperated(ctx context.Context, subsiteID *
 	} else {
 		q = q.Where(dbaccount.SubsiteIDNotNil())
 	}
-	return r.listSubsiteScopedAccounts(ctx, q, params)
+	return r.listSubsiteScopedAccounts(ctx, q, params, search)
 }
 
 func (r *accountRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*service.Account, error) {

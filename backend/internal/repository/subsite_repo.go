@@ -598,11 +598,19 @@ func (r *subsiteRepository) ListSubsites(ctx context.Context, filter service.Sub
 		args = append(args, st)
 		where = append(where, fmt.Sprintf("s.status = $%d", len(args)))
 	}
+	orderBy := "s.id DESC"
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
 		args = append(args, pattern)
 		p := len(args)
-		where = append(where, fmt.Sprintf(`(s.site_name ILIKE $%d ESCAPE '\' OR COALESCE(u.email, '') ILIKE $%d ESCAPE '\' OR COALESCE(u.username, '') ILIKE $%d ESCAPE '\' OR EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.domain ILIKE $%d ESCAPE '\'))`, p, p, p, p))
+		if parsedID, ok := parsePositiveSearchID(search); ok {
+			args = append(args, parsedID)
+			idPos := len(args)
+			where = append(where, fmt.Sprintf(`(s.id = $%d OR s.owner_user_id = $%d OR s.site_name ILIKE $%d ESCAPE '\' OR COALESCE(u.email, '') ILIKE $%d ESCAPE '\' OR COALESCE(u.username, '') ILIKE $%d ESCAPE '\' OR EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.domain ILIKE $%d ESCAPE '\'))`, idPos, idPos, p, p, p, p))
+			orderBy = fmt.Sprintf(`(s.id = $%d) DESC, (s.owner_user_id = $%d) DESC, s.id DESC`, idPos, idPos)
+		} else {
+			where = append(where, fmt.Sprintf(`(s.site_name ILIKE $%d ESCAPE '\' OR COALESCE(u.email, '') ILIKE $%d ESCAPE '\' OR COALESCE(u.username, '') ILIKE $%d ESCAPE '\' OR EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.domain ILIKE $%d ESCAPE '\'))`, p, p, p, p))
+		}
 	}
 	if filter.AwaitingDomainsOnly {
 		where = append(where, `EXISTS (SELECT 1 FROM subsite_domains d WHERE d.subsite_id = s.id AND d.status = 'dns_verified')`)
@@ -616,7 +624,7 @@ func (r *subsiteRepository) ListSubsites(ctx context.Context, filter service.Sub
 
 	args = append(args, filter.Limit(), filter.Offset())
 	rows, err := r.db.QueryContext(ctx,
-		fmt.Sprintf(`%s WHERE %s ORDER BY s.id DESC LIMIT $%d OFFSET $%d`, subsiteSelectCols, whereSQL, len(args)-1, len(args)),
+		fmt.Sprintf(`%s WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`, subsiteSelectCols, whereSQL, orderBy, len(args)-1, len(args)),
 		args...,
 	)
 	if err != nil {
@@ -3410,11 +3418,19 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		args = append(args, *filter.BalanceDisabled)
 		where = append(where, fmt.Sprintf("u.balance_disabled = $%d", len(args)))
 	}
+	orderBy := "u.id DESC"
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
 		args = append(args, pattern)
 		p := len(args)
-		where = append(where, fmt.Sprintf(`(u.email ILIKE $%d ESCAPE '\' OR u.username ILIKE $%d ESCAPE '\')`, p, p))
+		if parsedID, ok := parsePositiveSearchID(search); ok {
+			args = append(args, parsedID)
+			idPos := len(args)
+			where = append(where, fmt.Sprintf(`(u.id = $%d OR u.email ILIKE $%d ESCAPE '\' OR u.username ILIKE $%d ESCAPE '\')`, idPos, p, p))
+			orderBy = fmt.Sprintf(`(u.id = $%d) DESC, u.id DESC`, idPos)
+		} else {
+			where = append(where, fmt.Sprintf(`(u.email ILIKE $%d ESCAPE '\' OR u.username ILIKE $%d ESCAPE '\')`, p, p))
+		}
 	}
 	whereSQL := strings.Join(where, " AND ")
 
@@ -3429,8 +3445,8 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		                    u.restrict_public_groups, u.subsite_id, u.last_login_at, u.created_at
 		               FROM users u
 		              WHERE %s
-		              ORDER BY u.id DESC
-		              LIMIT $%d OFFSET $%d`, whereSQL, len(args)-1, len(args)),
+		              ORDER BY %s
+		              LIMIT $%d OFFSET $%d`, whereSQL, orderBy, len(args)-1, len(args)),
 		args...,
 	)
 	if err != nil {
@@ -6447,13 +6463,16 @@ func (r *subsiteRepository) SearchSubsiteUsageUsers(ctx context.Context, subsite
 	}
 	where := []string{"subsite_id = $1"}
 	args := []any{subsiteID}
+	orderBy := "id DESC"
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		pattern := "%" + escapeSQLLike(kw) + "%"
 		args = append(args, pattern)
 		p := len(args)
-		if parsedID, err := strconv.ParseInt(kw, 10, 64); err == nil && parsedID > 0 {
+		if parsedID, ok := parsePositiveSearchID(kw); ok {
 			args = append(args, parsedID)
-			where = append(where, fmt.Sprintf(`(email ILIKE $%d ESCAPE '\' OR COALESCE(username, '') ILIKE $%d ESCAPE '\' OR id = $%d)`, p, p, len(args)))
+			idPos := len(args)
+			where = append(where, fmt.Sprintf(`(id = $%d OR email ILIKE $%d ESCAPE '\' OR COALESCE(username, '') ILIKE $%d ESCAPE '\')`, idPos, p, p))
+			orderBy = fmt.Sprintf(`(id = $%d) DESC, id DESC`, idPos)
 		} else {
 			where = append(where, fmt.Sprintf(`(email ILIKE $%d ESCAPE '\' OR COALESCE(username, '') ILIKE $%d ESCAPE '\')`, p, p))
 		}
@@ -6462,8 +6481,8 @@ func (r *subsiteRepository) SearchSubsiteUsageUsers(ctx context.Context, subsite
 	query := fmt.Sprintf(`SELECT id, email, COALESCE(username, ''), deleted_at
 		FROM users
 		WHERE %s
-		ORDER BY id DESC
-		LIMIT $%d`, strings.Join(where, " AND "), len(args))
+		ORDER BY %s
+		LIMIT $%d`, strings.Join(where, " AND "), orderBy, len(args))
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

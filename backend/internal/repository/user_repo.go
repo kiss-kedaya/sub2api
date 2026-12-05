@@ -518,20 +518,24 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	if filters.Role != "" {
 		q = q.Where(dbuser.RoleEQ(filters.Role))
 	}
-	if filters.Search != "" {
-		q = q.Where(
-			dbuser.Or(
-				dbuser.EmailContainsFold(filters.Search),
-				dbuser.UsernameContainsFold(filters.Search),
-				dbuser.NotesContainsFold(filters.Search),
-				// 明文列在阶段 B 清理后为 NULL：按 key 搜索必须同时命中 key_prefix，
-				// 否则新版上「用 key 搜用户」会静默搜不到。
-				dbuser.HasAPIKeysWith(apikey.Or(
-					apikey.KeyContainsFold(filters.Search),
-					apikey.KeyPrefixContainsFold(filters.Search),
-				)),
-			),
-		)
+	search := strings.TrimSpace(filters.Search)
+	parsedSearchID, hasSearchID := parsePositiveSearchID(search)
+	if search != "" {
+		searchPredicates := []predicate.User{
+			dbuser.EmailContainsFold(search),
+			dbuser.UsernameContainsFold(search),
+			dbuser.NotesContainsFold(search),
+			// 明文列在阶段 B 清理后为 NULL：按 key 搜索必须同时命中 key_prefix，
+			// 否则新版上「用 key 搜用户」会静默搜不到。
+			dbuser.HasAPIKeysWith(apikey.Or(
+				apikey.KeyContainsFold(search),
+				apikey.KeyPrefixContainsFold(search),
+			)),
+		}
+		if hasSearchID {
+			searchPredicates = append([]predicate.User{dbuser.IDEQ(parsedSearchID)}, searchPredicates...)
+		}
+		q = q.Where(dbuser.Or(searchPredicates...))
 	}
 
 	if filters.GroupName != "" {
@@ -574,6 +578,9 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	usersQuery := q.
 		Offset(params.Offset()).
 		Limit(params.Limit())
+	if hasSearchID {
+		usersQuery = usersQuery.Order(exactIDFirstOrder(dbuser.FieldID, parsedSearchID))
+	}
 	for _, order := range userListOrder(params) {
 		usersQuery = usersQuery.Order(order)
 	}
@@ -778,7 +785,11 @@ func (r *userRepository) GetLatestUsedAtByUserID(ctx context.Context, userID int
 func userLastUsedAtOrder(sortOrder string) []func(*entsql.Selector) {
 	orderExpr := func(direction, nulls string, tieOrder func(string) string) func(*entsql.Selector) {
 		return func(s *entsql.Selector) {
-			subquery := fmt.Sprintf("(SELECT MAX(created_at) FROM usage_logs WHERE user_id = %s)", s.C(dbuser.FieldID))
+			// Use a backward index probe (ORDER BY created_at DESC LIMIT 1) on
+			// idx_usage_logs_user_created(user_id, created_at) instead of correlated
+			// MAX(created_at), which Postgres cannot rewrite via preprocess_minmax_aggregates
+			// and would otherwise scan every historical usage_logs row per user.
+			subquery := fmt.Sprintf("(SELECT ul.created_at FROM usage_logs AS ul WHERE ul.user_id = %s ORDER BY ul.created_at DESC LIMIT 1)", s.C(dbuser.FieldID))
 			s.OrderExpr(entsql.Expr(subquery + " " + direction + " NULLS " + nulls))
 			s.OrderBy(tieOrder(s.C(dbuser.FieldID)))
 		}

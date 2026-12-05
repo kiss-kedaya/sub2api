@@ -467,12 +467,16 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		period := c.DefaultQuery("period", "today")
 		switch period {
 		case "today":
+			now = now.Truncate(time.Minute)
 			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
 		case "week":
+			now = now.Truncate(5 * time.Minute)
 			startTime = now.AddDate(0, 0, -7)
 		case "month":
+			now = now.Truncate(5 * time.Minute)
 			startTime = now.AddDate(0, -1, 0)
 		default:
+			now = now.Truncate(time.Minute)
 			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
 		}
 		endTime = now
@@ -523,7 +527,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 // SearchUsers handles searching users by email keyword
 // GET /api/v1/admin/usage/search-users
 func (h *UsageHandler) SearchUsers(c *gin.Context) {
-	keyword := c.Query("q")
+	keyword := strings.TrimSpace(c.Query("q"))
 	if keyword == "" {
 		response.Success(c, []any{})
 		return

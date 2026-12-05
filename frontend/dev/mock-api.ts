@@ -109,6 +109,21 @@ export class PreviewError extends Error {
   ) { super(message) }
 }
 
+function parsePositiveSearchId(raw: string | null | undefined): number | null {
+  const trimmed = (raw ?? '').trim()
+  const match = /^#?([1-9]\d*)$/.exec(trimmed)
+  if (!match) return null
+  const parsed = Number(match[1])
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+function prioritizeExactId<T extends { id: number }>(items: T[], exactId: number | null): T[] {
+  if (exactId === null) return items
+  const idx = items.findIndex(item => item.id === exactId)
+  if (idx <= 0) return items
+  return [items[idx], ...items.slice(0, idx), ...items.slice(idx + 1)]
+}
+
 function integer(value: string | null, fallback: number, max: number) {
   if (value === null || value === '') return fallback
   const n = Number(value)
@@ -2351,14 +2366,17 @@ export function createMockApi(now = new Date()) {
           })), start_date: ranking.start_date, end_date: ranking.end_date }
         }
         if (path === '/api/v1/admin/accounts') {
-          const search = query.get('search')?.toLowerCase()
+          const rawSearch = query.get('search')?.trim() ?? ''
+          const search = rawSearch.toLowerCase()
+          const searchId = parsePositiveSearchId(rawSearch)
           const items = data.adminAccounts.filter(account =>
-            (!search || `${account.name} ${account.notes ?? ''}`.toLowerCase().includes(search)) &&
+            (!search || (searchId !== null && account.id === searchId) || `${account.name} ${account.notes ?? ''}`.toLowerCase().includes(search)) &&
             (!query.get('platform') || account.platform === query.get('platform')) &&
             (!query.get('type') || account.type === query.get('type')) &&
             (!query.get('status') || account.status === query.get('status')) &&
             (!query.get('group') || account.group_ids?.includes(Number(query.get('group')))))
-          return page(sort(items, query, ['id', 'name', 'platform', 'type', 'status', 'priority', 'created_at', 'last_used_at'], 'id'), query)
+          const sorted = sort(items, query, ['id', 'name', 'platform', 'type', 'status', 'priority', 'created_at', 'last_used_at'], 'id')
+          return page(prioritizeExactId(sorted, searchId), query)
         }
         if (path === '/api/v1/admin/accounts/upstream-billing-rates') {
           const result = page(data.adminAccounts.map(account => ({
@@ -2485,16 +2503,19 @@ export function createMockApi(now = new Date()) {
           return group
         }
         if (path === '/api/v1/admin/users') {
-          const search = query.get('search')?.toLowerCase()
+          const rawSearch = query.get('search')?.trim() ?? ''
+          const search = rawSearch.toLowerCase()
+          const searchId = parsePositiveSearchId(rawSearch)
           const groupName = query.get('group_name')?.toLowerCase()
           const keyGroup = Number(query.get('api_key_group_id') || 0)
           const items = data.adminUsers.filter(user =>
-            (!search || `${user.email} ${user.username} ${user.notes}`.toLowerCase().includes(search)) &&
+            (!search || (searchId !== null && user.id === searchId) || `${user.email} ${user.username} ${user.notes}`.toLowerCase().includes(search)) &&
             (!query.get('status') || user.status === query.get('status')) &&
             (!query.get('role') || user.role === query.get('role')) &&
             (!groupName || data.adminGroups.some(group => user.allowed_groups?.includes(group.id) && group.name.toLowerCase().includes(groupName))) &&
             (!keyGroup || data.adminKeys.some(key => key.user_id === user.id && key.group_ids?.includes(keyGroup))))
-          return page(sort(items, query, ['id', 'email', 'username', 'balance', 'status', 'role', 'created_at', 'last_active_at'], 'id'), query)
+          const sorted = sort(items, query, ['id', 'email', 'username', 'balance', 'status', 'role', 'created_at', 'last_active_at'], 'id')
+          return page(prioritizeExactId(sorted, searchId), query)
         }
         const userApiKeys = path.match(/^\/api\/v1\/admin\/users\/(\d+)\/api-keys$/)
         if (userApiKeys) return page(data.adminKeys.filter(key => key.user_id === Number(userApiKeys[1])), query)
@@ -2532,13 +2553,16 @@ export function createMockApi(now = new Date()) {
           return { ...summarize(rows), total_account_cost: rows.reduce((sum, row) => sum + (row.account_stats_cost ?? row.total_cost), 0), endpoints, upstream_endpoints: [], endpoint_paths: [] }
         }
         if (path === '/api/v1/admin/usage/search-users') {
-          const keyword = (query.get('q') ?? '').trim().toLowerCase()
-          return data.adminUsers.filter(user =>
+          const rawKeyword = (query.get('q') ?? '').trim()
+          const keyword = rawKeyword.toLowerCase()
+          const searchId = parsePositiveSearchId(rawKeyword)
+          const matched = data.adminUsers.filter(user =>
             !keyword ||
+            (searchId !== null && user.id === searchId) ||
             user.email.toLowerCase().includes(keyword) ||
-            (user.username || '').toLowerCase().includes(keyword) ||
-            String(user.id) === keyword
-          ).slice(0, 30)
+            (user.username || '').toLowerCase().includes(keyword)
+          )
+          return prioritizeExactId(matched, searchId).slice(0, 30)
             .map(user => ({ id: user.id, email: user.email, username: user.username || '', deleted: Boolean(user.deleted_at) }))
         }
         if (path === '/api/v1/admin/usage/search-api-keys') {

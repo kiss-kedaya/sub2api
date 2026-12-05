@@ -24,7 +24,7 @@ const (
 	// One owner (a user, or an API key when the aggregate is key-scoped) may hold at most
 	// max(usageStatsOwnerMinSlots, slots/usageStatsOwnerShare) database slots at once, so a single
 	// client re-asking with a different date range every time can never take all of them.
-	usageStatsOwnerMinSlots = 2
+	usageStatsOwnerMinSlots = 4
 	usageStatsOwnerShare    = 4
 	// usageStatsOwnerBacklog is how many times its slot share one owner may have inside the gate (running, or
 	// waiting for one of its own turns) before further misses are turned away at once. The usage page itself
