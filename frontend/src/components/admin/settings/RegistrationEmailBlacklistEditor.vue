@@ -122,10 +122,40 @@
               <UInput
                 v-model="search"
                 type="search"
+                name="email-blacklist-search"
+                autocomplete="off"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+                icon="i-lucide-search"
+                size="sm"
                 class="w-full sm:w-64"
+                :ui="searchInputUi"
                 :placeholder="t('admin.settings.registration.emailBlacklist.searchPlaceholder')"
+                :aria-label="t('admin.settings.registration.emailBlacklist.searchPlaceholder')"
                 data-testid="email-blacklist-search"
-              />
+              >
+                <template v-if="search" #trailing>
+                  <UButton
+                    type="button"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    square
+                    icon="i-lucide-x"
+                    data-testid="email-blacklist-search-clear"
+                    class="size-5 rounded-md p-0 text-dimmed active:scale-95 focus-visible:outline-2 focus-visible:outline-primary"
+                    :aria-label="t('common.clear')"
+                    :title="t('common.clear')"
+                    @mousedown.prevent
+                    @click="search = ''"
+                  />
+                </template>
+              </UInput>
               <UButton
                 type="button"
                 color="neutral"
@@ -296,6 +326,15 @@ const editorOpen = ref(false)
 const draft = ref<string[]>([])
 const bulkInput = ref('')
 const search = ref('')
+const searchInputUi = computed(() => ({
+  base: [
+    'h-9 rounded-lg focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
+    search.value ? 'pe-8' : ''
+  ]
+    .filter(Boolean)
+    .join(' '),
+  trailing: 'pe-1.5'
+}))
 const saving = ref(false)
 const discardConfirmOpen = ref(false)
 const addResult = ref<{ added: number; duplicates: number; invalid: string[] } | null>(null)

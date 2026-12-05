@@ -242,4 +242,23 @@ describe('RegistrationEmailBlacklistEditor', () => {
     expect(mocks.batchDisable.mock.calls[2]![0]).toEqual(users.slice(1000).map((user) => user.id))
     expect(wrapper.find('[data-testid="email-blacklist-matched-users"]').exists()).toBe(false)
   })
+
+  it('搜索框仅在有输入时显示单个清除按钮并能一键恢复列表', async () => {
+    mocks.getBlacklist.mockResolvedValue({ emails: ['alpha@gmail.com', 'beta@gmail.com'], max: 20000 })
+    const wrapper = mountEditor()
+    await flushPromises()
+    await wrapper.get('[data-testid="email-blacklist-edit"]').trigger('click')
+
+    expect(wrapper.findAll('[data-testid="email-blacklist-row"]')).toHaveLength(2)
+    expect(wrapper.find('[data-testid="email-blacklist-search-clear"]').exists()).toBe(false)
+
+    const searchInput = wrapper.get('[data-testid="email-blacklist-search"]')
+    await searchInput.setValue('alpha')
+    expect(wrapper.findAll('[data-testid="email-blacklist-row"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-testid="email-blacklist-search-clear"]')).toHaveLength(1)
+
+    await wrapper.get('[data-testid="email-blacklist-search-clear"]').trigger('click')
+    expect((searchInput.element as HTMLInputElement).value).toBe('')
+    expect(wrapper.findAll('[data-testid="email-blacklist-row"]')).toHaveLength(2)
+  })
 })

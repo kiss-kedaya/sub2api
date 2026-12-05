@@ -1,12 +1,12 @@
 <template>
-  <div class="inline-flex flex-col gap-0.5 text-xs font-medium">
-    <!-- Row 1: Platform + Type -->
-    <div class="inline-flex items-center overflow-hidden rounded-md">
-      <span :class="['inline-flex items-center gap-1 px-2 py-1', platformClass]">
+  <div class="inline-flex flex-col items-start gap-1 text-[11px] font-medium leading-4">
+    <!-- Row 1: Platform + Type (aligned to 22px pill rhythm with subtle hairline divider & ring) -->
+    <div class="inline-flex h-[22px] items-center overflow-hidden rounded-md ring-1 ring-inset ring-black/[0.07] dark:ring-white/[0.09]">
+      <span :class="['inline-flex h-full items-center gap-1 px-1.5 py-0.5 whitespace-nowrap', platformClass]">
         <PlatformIcon :platform="platform" size="xs" />
         <span>{{ platformLabel }}</span>
       </span>
-      <span v-if="type" :class="['inline-flex items-center gap-1 px-1.5 py-1', typeClass]">
+      <span v-if="type" :class="['inline-flex h-full items-center gap-1 border-l border-current/15 px-1.5 py-0.5 whitespace-nowrap', typeClass]">
         <!-- OAuth icon -->
         <svg
           v-if="type === 'oauth'"
@@ -31,8 +31,8 @@
       </span>
     </div>
     <!-- Row 2: Plan type + Privacy mode (only if either exists) -->
-    <div v-if="planLabel || privacyBadge" class="inline-flex items-center overflow-hidden rounded-md">
-      <span v-if="planLabel" :class="['inline-flex items-center gap-1 px-1.5 py-1', planBadgeClass]">
+    <div v-if="planLabel || privacyBadge" class="inline-flex h-[22px] items-center overflow-hidden rounded-md ring-1 ring-inset ring-black/[0.07] dark:ring-white/[0.09]">
+      <span v-if="planLabel" :class="['inline-flex h-full items-center gap-1 px-1.5 py-0.5 whitespace-nowrap', planBadgeClass]">
         <GrokFreeIcon
           v-if="isGrokFreePlan"
           data-testid="grok-free-plan-icon"
@@ -48,7 +48,7 @@
       </span>
       <span
         v-if="privacyBadge"
-        :class="['inline-flex items-center gap-1 px-1.5 py-1', privacyBadge.class]"
+        :class="['inline-flex h-full items-center gap-1 px-1.5 py-0.5 whitespace-nowrap', planLabel ? 'border-l border-current/15' : '', privacyBadge.class]"
         :title="privacyBadge.title"
       >
         <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">

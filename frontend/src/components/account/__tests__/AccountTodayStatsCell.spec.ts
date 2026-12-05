@@ -73,4 +73,21 @@ describe('AccountTodayStatsCell list', () => {
     expect(text).toContain('185.8K')
     expect(text).not.toContain('Failed')
   })
+
+  it('dims zero values while highlighting non-zero billed costs in a right-aligned tabular ledger', () => {
+    const zeroWrapper = mount(AccountTodayStatsCell, {
+      props: { stats: stats({ requests: 0, tokens: 0, cost: 0, user_cost: 0 }) }
+    })
+    const zeroValues = zeroWrapper.findAll('dd')
+    expect(zeroValues).toHaveLength(4)
+    for (const dd of zeroValues) {
+      expect(dd.classes()).toContain('text-dimmed')
+      expect(dd.classes()).toContain('text-right')
+    }
+
+    const billedWrapper = mount(AccountTodayStatsCell, { props: { stats: stats() } })
+    const billedValues = billedWrapper.findAll('dd')
+    expect(billedValues[2].classes()).toEqual(expect.arrayContaining(['font-semibold', 'text-highlighted']))
+    expect(billedValues[3].classes()).toEqual(expect.arrayContaining(['font-semibold', 'text-highlighted']))
+  })
 })

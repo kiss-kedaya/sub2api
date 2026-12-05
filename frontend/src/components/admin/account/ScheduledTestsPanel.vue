@@ -201,7 +201,7 @@
             </div>
 
             <div class="flex items-center gap-3">
-              <span v-if="plan.active_audit" class="text-xs text-blue-600" :title="plan.active_audit.id">{{ t('admin.scheduledTests.auditPending') }} · {{ plan.active_audit.status }}</span>
+              <span v-if="plan.active_audit" class="text-xs text-blue-600 dark:text-blue-400" :title="plan.active_audit.id">{{ t('admin.scheduledTests.auditPending') }} · {{ plan.active_audit.status }}</span>
               <!-- Last Run -->
               <div v-if="plan.last_run_at" class="hidden text-right text-xs text-muted sm:block">
                 <div>{{ t('admin.scheduledTests.lastRun') }}</div>

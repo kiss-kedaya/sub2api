@@ -337,12 +337,17 @@ describe('admin AccountsView — 账号行展示', () => {
     expect(link.classes()).toEqual(expect.arrayContaining([
       'border-dotted',
       'text-highlighted',
+      'min-w-0',
+      'max-w-[168px]',
     ]))
     expect(link.classes()).not.toContain('text-primary-600')
+    const linkLabel = link.get('span')
+    expect(linkLabel.classes()).toEqual(expect.arrayContaining(['min-w-0', 'truncate']))
+    expect(linkLabel.attributes('title')).toBe('relay-account')
     const tooltip = wrapper.findComponent(HelpTooltip)
     expect(tooltip.props('content')).toBe('https://relay.example.com')
     expect(tooltip.props('widthClass')).toBe('w-max max-w-sm wrap-anywhere')
-    expect(tooltip.classes()).toEqual(expect.arrayContaining(['self-start']))
+    expect(tooltip.classes()).toEqual(expect.arrayContaining(['self-start', 'min-w-0', 'max-w-[168px]', 'ml-0!']))
     expect(wrapper.text()).toContain('oauth-account')
     expect(wrapper.text()).toContain('invalid-url')
 

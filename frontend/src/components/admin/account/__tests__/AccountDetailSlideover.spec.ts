@@ -74,4 +74,11 @@ describe('AccountDetailSlideover', () => {
     await mountDetail({ account: null })
     expect(tab('admin.accounts.accountDetail.overview')).toBeUndefined()
   })
+
+  it('reserves header trailing space for the close button with a single close trigger', async () => {
+    await mountDetail()
+    const header = document.body.querySelector('[data-slot="header"]')
+    expect(header?.className).toContain('pe-14')
+    expect(document.body.querySelectorAll('[data-slot="close"]')).toHaveLength(1)
+  })
 })

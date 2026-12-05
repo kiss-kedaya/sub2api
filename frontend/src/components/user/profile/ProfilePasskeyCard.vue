@@ -176,6 +176,51 @@
       </div>
     </div>
 
+    <!-- 重命名 Passkey 对话框：替代原生 window.prompt，保持双主题视觉一致 -->
+    <BaseDialog
+      v-if="clientMounted"
+      :show="!!renameTarget"
+      :title="t('common.edit')"
+      width="narrow"
+      :close-on-click-outside="!busy"
+      :close-on-escape="!busy"
+      @close="closeRenameDialog"
+    >
+      <form id="passkey-rename-form" class="space-y-4" @submit.prevent="confirmRename">
+        <div>
+          <label for="passkey-rename-input" class="input-label">{{
+            t('profile.passkey.renamePrompt')
+          }}</label>
+          <UInput
+            id="passkey-rename-input"
+            v-model="renameName"
+            class="w-full"
+            maxlength="100"
+            :placeholder="t('profile.passkey.namePlaceholder')"
+            data-test="passkey-rename-input"
+            autofocus
+          />
+        </div>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-3">
+          <UButton type="button" color="neutral" variant="outline" :disabled="busy" data-test="passkey-rename-cancel" @click="closeRenameDialog">
+            {{ t('common.cancel') }}
+          </UButton>
+          <UButton
+            type="submit"
+            form="passkey-rename-form"
+            color="primary"
+            :disabled="busy || !renameName.trim() || renameName.trim() === renameTarget?.name"
+            :loading="busy"
+            data-test="passkey-rename-confirm"
+          >
+            {{ busy ? t('common.processing') : t('common.save') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
+
     <!-- 删除确认：吊销凭据需验证当前密码，防止被窃会话静默移除 Passkey -->
     <BaseDialog
       v-if="clientMounted"
@@ -267,6 +312,8 @@ const busy = ref(false)
 const showAddForm = ref(false)
 const newName = ref('')
 const newPassword = ref('')
+const renameTarget = ref<PasskeyCredentialSummary | null>(null)
+const renameName = ref('')
 const deleteTarget = ref<PasskeyCredentialSummary | null>(null)
 const deletePassword = ref('')
 const credentials = ref<PasskeyCredentialSummary[]>([])
@@ -365,14 +412,26 @@ function cancelAdd(): void {
   newPassword.value = ''
 }
 
-async function renamePasskey(credential: PasskeyCredentialSummary): Promise<void> {
-  const name = window.prompt(t('profile.passkey.renamePrompt'), credential.name)?.trim()
-  if (!name || name === credential.name) return
+function renamePasskey(credential: PasskeyCredentialSummary): void {
+  renameTarget.value = credential
+  renameName.value = credential.name
+}
+
+function closeRenameDialog(): void {
+  renameTarget.value = null
+  renameName.value = ''
+}
+
+async function confirmRename(): Promise<void> {
+  const credential = renameTarget.value
+  const name = renameName.value.trim()
+  if (!credential || !name || name === credential.name) return
   busy.value = true
   try {
     await passkeyAPI.rename(credential.id, name)
     credential.name = name
     appStore.showSuccess(t('profile.passkey.renamed'))
+    closeRenameDialog()
   } catch (error) {
     appStore.showError(passkeyErrorMessage(error, t('profile.passkey.renameFailed')))
   } finally {

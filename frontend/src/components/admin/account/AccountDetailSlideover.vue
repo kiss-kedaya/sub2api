@@ -5,7 +5,7 @@
     :open="open && !!account"
     :title="account?.name ?? ''"
     :description="account ? `${account.platform} · ${account.type} · #${account.id}` : ''"
-    :ui="{ content: 'max-w-xl' }"
+    :ui="{ content: 'max-w-xl', header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1' }"
     @update:open="onOpenChange"
   >
     <template #body>

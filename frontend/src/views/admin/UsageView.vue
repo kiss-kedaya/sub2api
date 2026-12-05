@@ -1196,7 +1196,7 @@ defineExpose({ requestedModelStats, refreshData })
 .usage-detail-content {
   min-width: 0;
   overflow: hidden;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 12px 12px;
 }
 
 .usage-detail-content :deep(.table-wrapper) {

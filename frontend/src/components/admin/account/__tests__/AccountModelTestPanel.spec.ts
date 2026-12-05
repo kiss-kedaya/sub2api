@@ -95,6 +95,28 @@ describe('AccountModelTestPanel race regressions', () => {
     expect(wrapper.get('input[type="search"]').attributes('aria-label')).toBe('admin.accounts.batchTest.filterModels')
   })
 
+  it('模型搜索框仅渲染单个前置搜索图标与单个清除按钮，点清除立即恢复列表', async () => {
+    getAvailableModels.mockResolvedValue([
+      { id: 'gpt-one', display_name: 'GPT One' },
+      { id: 'claude-two', display_name: 'Claude Two' }
+    ])
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+
+    const wrap = wrapper.get('.model-test-search-wrap')
+    expect(wrap.findAll('[data-slot="leading"]')).toHaveLength(1)
+    expect(wrap.find('[data-testid="model-test-search-clear"]').exists()).toBe(false)
+
+    await wrap.get('input[type="search"]').setValue('claude')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+    expect(wrap.findAll('[data-testid="model-test-search-clear"]')).toHaveLength(1)
+
+    await wrap.get('[data-testid="model-test-search-clear"]').trigger('click')
+    expect((wrap.get('input[type="search"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+  })
+
   it('失败筛选按钮暴露选中状态，按钮保持在同一操作组', async () => {
     const wrapper = mountPanel()
     await flushPromises()

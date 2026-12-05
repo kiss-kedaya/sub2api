@@ -34,7 +34,7 @@
       <!-- Table: view + the one action the order state allows -->
       <OrderTable :orders="orders" :loading="ordersLoading" show-user>
         <template #actions="{ row }">
-          <div class="flex items-center gap-0.5">
+          <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
             <AdminRowAction :label="t('common.view')" icon="eye" @click="showOrderDetail(row)" />
             <UButton v-if="row.status === 'PENDING'" color="warning" variant="ghost" size="xs" icon="i-lucide-x" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.orders.cancel')" @click="handleCancelOrder(row)" />
             <UButton v-if="row.status === 'FAILED'" color="info" variant="ghost" size="xs" icon="i-lucide-rotate-cw" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('payment.admin.retry')" @click="handleRetryOrder(row)" />

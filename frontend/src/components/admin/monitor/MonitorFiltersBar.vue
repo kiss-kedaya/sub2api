@@ -1,7 +1,39 @@
 <template>
   <PageToolbar>
     <template #left>
-      <UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="t('admin.channelMonitor.searchPlaceholder')" :aria-label="t('admin.channelMonitor.searchPlaceholder')" @input="$emit('search-input')" />
+      <UInput
+        v-model="search"
+        type="search"
+        name="channel-monitor-search"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="off"
+        spellcheck="false"
+        data-lpignore="true"
+        data-1p-ignore="true"
+        data-bwignore="true"
+        data-form-type="other"
+        icon="i-lucide-search"
+        :ui="searchInputUi"
+        class="w-64 max-w-full"
+        :placeholder="t('admin.channelMonitor.searchPlaceholder')"
+        :aria-label="t('admin.channelMonitor.searchPlaceholder')"
+        @input="emit('search-input')"
+      >
+        <template v-if="search" #trailing>
+          <button
+            type="button"
+            data-testid="monitor-filter-search-clear"
+            class="inline-flex size-6 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus-visible:outline-2 focus-visible:outline-primary"
+            :aria-label="t('common.clear')"
+            :title="t('common.clear')"
+            @mousedown.prevent
+            @click="clearSearch"
+          >
+            <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+          </button>
+        </template>
+      </UInput>
       <Select v-model="provider" :options="providerFilterOptions" :placeholder="t('admin.channelMonitor.allProviders')" class="w-44" @change="$emit('reload')" />
       <Select v-model="enabled" :options="enabledFilterOptions" :placeholder="t('admin.channelMonitor.enabledFilter')" class="w-40" @change="$emit('reload')" />
     </template>
@@ -32,7 +64,7 @@ import {
 } from '@/constants/channelMonitor'
 
 defineProps<{ loading: boolean }>()
-defineEmits<{
+const emit = defineEmits<{
   (e: 'reload'): void
   (e: 'create'): void
   (e: 'manage-templates'): void
@@ -42,6 +74,19 @@ const search = defineModel<string>('search', { required: true })
 const provider = defineModel<Provider | ''>('provider', { required: true })
 const enabled = defineModel<'' | 'true' | 'false'>('enabled', { required: true })
 const { t } = useI18n()
+const searchInputUi = computed(() => ({
+  base: [
+    'h-10 rounded-xl focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
+    search.value ? 'pe-10' : ''
+  ]
+    .filter(Boolean)
+    .join(' '),
+  trailing: 'pe-2'
+}))
+function clearSearch() {
+  search.value = ''
+  emit('search-input')
+}
 const providerFilterOptions = computed(() => [
   { value: '', label: t('admin.channelMonitor.allProviders') },
   { value: PROVIDER_OPENAI, label: t('monitorCommon.providers.openai') },
