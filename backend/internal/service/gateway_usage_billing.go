@@ -2,10 +2,17 @@ package service
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"math/rand/v2"
+	"net"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -580,6 +587,10 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		}
 		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
 	}()
+	return applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
+}
+
+func applyUsageBillingCore(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
 	if p == nil || deps == nil {
 		return false, nil
 	}
@@ -1658,7 +1669,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		}
 	}
 	requestID := usageLog.RequestID
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+	billingParams := &postUsageBillingParams{
 		Cost:                     cost,
 		User:                     user,
 		APIKey:                   apiKey,
@@ -1675,7 +1686,15 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		SubsiteFloorRate:         subsiteFloor,
 		SubsiteSpreadEligible:    subsiteEligible,
 		SubsiteSnapshot:          subsiteSnap,
-	}, s.billingDeps(), s.usageBillingRepo)
+	}
+	_, attempts, billingErr := applyUsageBillingWithTransientRetry(
+		ctx,
+		requestID,
+		usageLog,
+		billingParams,
+		s.billingDeps(),
+		s.usageBillingRepo,
+	)
 
 	if billingErr != nil {
 		if !nonBillableUpstreamError {
@@ -1685,6 +1704,26 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			// from reconstructing the amount that must be settled.
 			writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		}
+		deductionKey := billingParams.DeductionKey
+		if deductionKey == "" {
+			deductionKey = balanceNotifyDeductionKey(usageLog.APIKeyID, requestID)
+		}
+		var actualCost float64
+		if cost != nil {
+			actualCost = cost.ActualCost
+		} else {
+			actualCost = usageLog.ActualCost
+		}
+		slog.Error("usage_billing_apply_failed",
+			"request_id", requestID,
+			"user_id", usageLog.UserID,
+			"api_key_id", usageLog.APIKeyID,
+			"actual_cost", actualCost,
+			"deduction_key", deductionKey,
+			"attempts", attempts,
+			"transient", isTransientUsageBillingError(billingErr),
+			"error", billingErr,
+		)
 		return billingErr
 	}
 	if !nonBillableUpstreamError {
@@ -1692,6 +1731,147 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	return nil
+}
+
+const usageBillingTransientRetryMaxAttempts = 3
+
+var usageBillingTransientRetryBaseBackoffs = [...]time.Duration{
+	25 * time.Millisecond,
+	75 * time.Millisecond,
+}
+
+func applyUsageBillingWithTransientRetry(
+	ctx context.Context,
+	requestID string,
+	usageLog *UsageLog,
+	p *postUsageBillingParams,
+	deps *billingDeps,
+	repo UsageBillingRepository,
+) (applied bool, attempts int, billingErr error) {
+	defer func() {
+		var account *Account
+		if p != nil {
+			account = p.Account
+		}
+		observeSmallUsage(ctx, usageLog, account, billingErr, applied)
+	}()
+	if _, balancePreauthorized := BalancePreauthorizationGuardFromContext(ctx); balancePreauthorized {
+		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
+		return ok, 1, err
+	}
+
+	hasRawCost := p != nil && p.Cost != nil
+	var rawActualCost float64
+	if hasRawCost {
+		rawActualCost = p.Cost.ActualCost
+	}
+	respectCancel := ctx != nil && ctx.Err() == nil
+
+	var lastErr error
+	for attempt := 0; attempt < usageBillingTransientRetryMaxAttempts; attempt++ {
+		if attempt > 0 && hasRawCost {
+			// Restore pre-quantized ActualCost so buildUsageBillingCommand reproduces
+			// the exact same idempotency fingerprint in usage_billing_dedup across retries.
+			p.Cost.ActualCost = rawActualCost
+		}
+		ok, err := applyUsageBillingCore(ctx, requestID, usageLog, p, deps, repo)
+		if err == nil {
+			if attempt > 0 && !ok {
+				// A retry hit dedup (Applied=false) after an earlier transient error:
+				// the earlier attempt may have committed on PostgreSQL right before returning a
+				// connection/commit error, so finalizePostUsageBilling (balance cache, quota,
+				// subsite spread) did not run. Surface the error instead of masking it as success.
+				return false, attempt + 1, fmt.Errorf("usage billing retry matched duplicate after prior transient error (post-commit effects skipped): %w", lastErr)
+			}
+			return ok, attempt + 1, nil
+		}
+		lastErr = err
+		if attempt+1 >= usageBillingTransientRetryMaxAttempts || !isTransientUsageBillingError(err) {
+			return false, attempt + 1, err
+		}
+		delay := usageBillingTransientRetryDelay(attempt)
+		if delay <= 0 {
+			continue
+		}
+		timer := time.NewTimer(delay)
+		if respectCancel {
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return false, attempt + 1, lastErr
+			}
+		} else {
+			<-timer.C
+		}
+	}
+	return false, usageBillingTransientRetryMaxAttempts, lastErr
+}
+
+func usageBillingTransientRetryDelay(attempt int) time.Duration {
+	if attempt < 0 || attempt >= len(usageBillingTransientRetryBaseBackoffs) {
+		return 0
+	}
+	base := usageBillingTransientRetryBaseBackoffs[attempt]
+	jitterRange := base / 4
+	if jitterRange <= 0 {
+		return base
+	}
+	return base + time.Duration(rand.Int64N(int64(jitterRange)+1))
+}
+
+func isTransientUsageBillingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, ErrUsageBillingRequestIDRequired) ||
+		errors.Is(err, ErrUsageBillingRequestConflict) ||
+		errors.Is(err, ErrUserNotFound) ||
+		errors.Is(err, ErrBalancePreauthorizationOwnershipTransferred) {
+		return false
+	}
+
+	var sqlState interface{ SQLState() string }
+	if errors.As(err, &sqlState) {
+		code := sqlState.SQLState()
+		switch code {
+		case "40P01", // deadlock_detected
+			"40001", // serialization_failure
+			"55P03", // lock_not_available / lock_timeout
+			"53300", // too_many_connections
+			"57P01", // admin_shutdown
+			"57P02", // crash_shutdown
+			"57P03": // cannot_connect_now
+			return true
+		}
+		return strings.HasPrefix(code, "08")
+	}
+
+	if errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "deadlock detected") ||
+		strings.Contains(msg, "could not serialize access") ||
+		strings.Contains(msg, "lock timeout") ||
+		strings.Contains(msg, "bad connection") ||
+		strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "unexpected eof")
 }
 
 // calculateRecordUsageCost 根据请求类型计算费用（保留给旧调用方/单测；

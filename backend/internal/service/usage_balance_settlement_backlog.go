@@ -41,9 +41,7 @@ type UsageBalanceSettlementBacklog struct {
 	Pending       int64
 	PendingCapped bool
 	// OldestAge 是队首（按 available_at,id 排序的前若干行）里最老一笔扣费已等待的时间，
-	// 队列为空时为 0。只看索引序的队首是近似：精确的 min(created_at) 没有索引，全表求最小值
-	// 会扫描整个待结算集；队首近似在「worker 停了/慢了」时与精确值一致，在「整批反复失败」
-	// 时因失败退避会让队首混入不同年龄的行，取其中最老的一笔仍能反映真实等待。
+	// 队列为空时为 0。
 	OldestAge time.Duration
 }
 

@@ -8,15 +8,24 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
+	"go.uber.org/zap"
 )
 
-const usageBalanceSettlementAdvisoryLock int64 = 0x5355423242414c
+const (
+	usageBalanceSettlementAdvisoryLock        int64 = 0x5355423242414c // "SUB2BAL"
+	usageBalanceSettlementCleanupAdvisoryLock int64 = 0x5355423242434c // "SUB2BCL"
 
-// balanceSettlementOldestProbeRows 是读「最老一笔」时从队首看的行数。
-const balanceSettlementOldestProbeRows = 256
+	// balanceSettlementOldestProbeRows 是读「最老一笔」时从队首看的行数。
+	balanceSettlementOldestProbeRows = 256
+	// balanceSettlementStalledAttemptsThreshold 是触发长退避与运维告警的连续失败次数阈值。
+	// 达到该阈值后保持 status = 3（绝不转入 status = 6，避免漏算团队未结负债或误杀同批无辜用户），
+	// 仅将退避上限从 30s 提升至 300s 并输出结构化 Error 日志供排查。
+	balanceSettlementStalledAttemptsThreshold = 20
+)
 
 // 部分索引 SQL 硬编码了 status 字面量（3=Pending, 4=Applied, 5=Refunded），
 // 编译期钉住枚举值避免漂移，同时确保 PostgreSQL generic plan 始终命中对应部分索引。
@@ -32,10 +41,9 @@ const (
 // balanceSettlementBacklogSQL 读取队列积压，成本与队列深度无关：
 //
 //   - 深度：在部分索引 idx_billing_balance_settlements_pending (available_at, id)
-//     WHERE status = 3 上最多数 $1 行，到达上限即停（调用方把它当「至少这么多」）；
-//   - 最老一笔：按索引序 (available_at, id) 只取队首 $2 行，再在这几行里求最小 created_at。
-//     精确的 min(created_at) 没有索引（建一个就要给热点写入表多一份索引维护），而对全体
-//     待结算行求最小值是全表扫；队首近似的取舍见 service.UsageBalanceSettlementBacklog。
+//     WHERE status = 3 上最多数 $1 行，到达上限即停（调用方把它当「至少这么多」）。
+//   - 最老一笔：按索引序 (available_at, id) 只取队首前 $2 行，取其中最早的 created_at；
+//     这样即使失败退避把 available_at 推到未来，持续失败的扣费仍会暴露真实等待时长。
 //
 // 这里使用字面量 status = 3（对应 service.BalanceSettlementPending）而非参数占位符，
 // 确保即使在 plan_cache_mode = force_generic_plan 或未来使用 prepared statement 时，
@@ -80,9 +88,7 @@ func (r *usageBalanceSettlementRepository) BalanceSettlementBacklog(
 		depthCap = 20000
 	}
 	var pending, oldestMs int64
-	if err := r.db.QueryRowContext(ctx, balanceSettlementBacklogSQL,
-		depthCap, balanceSettlementOldestProbeRows,
-	).Scan(&pending, &oldestMs); err != nil {
+	if err := r.db.QueryRowContext(ctx, balanceSettlementBacklogSQL, depthCap, balanceSettlementOldestProbeRows).Scan(&pending, &oldestMs); err != nil {
 		return service.UsageBalanceSettlementBacklog{}, err
 	}
 	return service.UsageBalanceSettlementBacklog{
@@ -123,7 +129,12 @@ func (r *usageBalanceSettlementRepository) FlushPendingBalanceSettlements(
 		}
 		retryCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = r.recordBalanceSettlementFailure(retryCtx, retryIDs, err)
+		if retryErr := r.recordBalanceSettlementFailure(retryCtx, retryIDs, err); retryErr != nil {
+			logger.L().Warn("billing.balance_settlement_record_failure_failed",
+				zap.Int("batch_size", len(retryIDs)),
+				zap.Error(retryErr),
+			)
+		}
 	}()
 	var leader bool
 	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, usageBalanceSettlementAdvisoryLock).Scan(&leader); err != nil {
@@ -498,22 +509,44 @@ func (r *usageBalanceSettlementRepository) recordBalanceSettlementFailure(
 	if len(ids) == 0 {
 		return nil
 	}
-	message := cause.Error()
+	message := ""
+	if cause != nil {
+		message = cause.Error()
+	}
 	if len(message) > 2000 {
 		message = message[:2000]
 	}
-	_, err := r.db.ExecContext(ctx, `
-		UPDATE billing_balance_settlements
-		SET attempts = attempts + 1,
-			available_at = NOW() + (
-				LEAST(30::double precision, POWER(2::double precision, LEAST(attempts, 7)) * 0.25)
-				* INTERVAL '1 second'
-			),
-			last_error = $2,
-			updated_at = NOW()
-		WHERE id = ANY($1::bigint[]) AND status = 3
-	`, pq.Array(ids), message)
-	return err
+	var stalled int64
+	err := r.db.QueryRowContext(ctx, `
+		WITH updated AS (
+			UPDATE billing_balance_settlements
+			SET attempts = attempts + 1,
+				available_at = CASE
+					WHEN attempts + 1 >= $3 THEN NOW() + INTERVAL '300 seconds'
+					ELSE NOW() + (
+						LEAST(30::double precision, POWER(2::double precision, LEAST(attempts, 7)) * 0.25)
+						* INTERVAL '1 second'
+					)
+				END,
+				last_error = $2,
+				updated_at = NOW()
+			WHERE id = ANY($1::bigint[]) AND status = 3
+			RETURNING attempts
+		)
+		SELECT COUNT(*) FILTER (WHERE attempts >= $3) FROM updated
+	`, pq.Array(ids), message, balanceSettlementStalledAttemptsThreshold).Scan(&stalled)
+	if err != nil {
+		return err
+	}
+	if stalled > 0 {
+		logger.L().Error("billing.balance_settlement_retry_stalled",
+			zap.Int64("stalled_rows", stalled),
+			zap.Int("batch_size", len(ids)),
+			zap.Int("stalled_threshold", balanceSettlementStalledAttemptsThreshold),
+			zap.String("last_error", message),
+		)
+	}
+	return nil
 }
 
 func (r *usageBalanceSettlementRepository) DeleteAppliedBalanceSettlements(
@@ -527,21 +560,51 @@ func (r *usageBalanceSettlementRepository) DeleteAppliedBalanceSettlements(
 	if limit <= 0 {
 		limit = 5000
 	}
-	result, err := r.db.ExecContext(ctx, `
-		WITH doomed AS (
-			SELECT id
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var leader bool
+	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1)`, usageBalanceSettlementCleanupAdvisoryLock).Scan(&leader); err != nil {
+		return 0, err
+	}
+	if !leader {
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `SET LOCAL statement_timeout = '8s'`); err != nil {
+		return 0, err
+	}
+
+	result, err := tx.ExecContext(ctx, `
+		DELETE FROM billing_balance_settlements
+		WHERE ctid = ANY(ARRAY(
+			SELECT ctid
 			FROM billing_balance_settlements
 			WHERE status IN (4, 5) AND applied_at < $1
 			ORDER BY applied_at, id
 			LIMIT $2
-			FOR UPDATE SKIP LOCKED
-		)
-		DELETE FROM billing_balance_settlements AS s
-		USING doomed
-		WHERE s.id = doomed.id
+		))
+		AND status IN (4, 5)
 	`, before, limit)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected()
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
 }
