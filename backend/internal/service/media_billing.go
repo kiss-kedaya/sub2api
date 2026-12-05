@@ -745,7 +745,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 			if err != nil {
 				return nil, err
 			}
-			explicitFreeFallback := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, p1, result.VideoWithAudio)
+			explicitFreeFallback := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, p1, result.VideoWithAudio) ||
+				apiKeyHasConfiguredVideoPrice(input.APIKey, billingModel, result.VideoResolution)
 			perSecond = (i1.Usage.TotalCost > 0 || i1.Usage.ActualCost > 0) &&
 				(i2.Usage.TotalCost != i1.Usage.TotalCost || i2.Usage.ActualCost != i1.Usage.ActualCost)
 			if i1.Usage.TotalCost > 0 || i1.Usage.ActualCost > 0 || explicitFreeFallback {
@@ -783,7 +784,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 					return nil, err
 				}
 				if onlyIntent.Usage.TotalCost > 0 || onlyIntent.Usage.ActualCost > 0 ||
-					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, onlyNonTier, result.VideoWithAudio) {
+					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, onlyNonTier, result.VideoWithAudio) ||
+					apiKeyHasConfiguredVideoPrice(input.APIKey, billingModel, result.VideoResolution) {
 					durationUnits[onlyNonTier] = *onlyIntent
 				}
 			}
@@ -1007,7 +1009,13 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 		} else if tierIntent, ok := snapshot.DurationUnits[seconds]; ok {
 			intent = scaleVideoMediaIntent(tierIntent, 1.0, seconds)
 		} else if snapshot.StrictDurationTiers {
-			return fmt.Errorf("no video duration tier configured for %ds", seconds)
+			// Release the hold deterministically so an unmatched completed duration
+			// on a narrow tier-only schedule neither mischarges the submitted tier
+			// nor leaves the reservation stuck across repeated polls/reconciliation.
+			if failErr := s.FailGrokVideoBillingJob(ctx, job); failErr != nil {
+				return failErr
+			}
+			return fmt.Errorf("no video duration tier configured for %ds (reservation released)", seconds)
 		} else {
 			factor := 1.0
 			if snapshot.PerSecond {

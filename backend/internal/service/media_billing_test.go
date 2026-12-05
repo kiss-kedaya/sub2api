@@ -477,13 +477,18 @@ func TestGrokVideoDurableBilling_DurationTiersAndSeedanceSettlement(t *testing.T
 		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 10}))
 		require.InDelta(t, 100-0.40, repo.balance, 1e-8, "settlement at 10s must bill frozen 10s tier ($0.40), not 5s ($0.20)")
 
-		// Unmatched 8s completion on a strict tier-only card must error rather than mischarging the 5s tier.
+		// Unmatched 8s completion on a strict tier-only card must release the hold and
+		// transition the job to MediaBillingFailed rather than mischarging 5s or sticking.
 		jobUnmatched, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
 		require.NoError(t, err)
 		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, jobUnmatched, "task_seedance_8s_unmatched", pending))
 		storedUnmatched, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_seedance_8s_unmatched")
 		require.NoError(t, err)
 		require.ErrorContains(t, svc.SettleGrokVideoBillingJob(ctx, storedUnmatched, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}), "no video duration tier configured")
+		failedJob, err := repo.GetMediaBillingJobByID(ctx, jobUnmatched.ID)
+		require.NoError(t, err)
+		require.Equal(t, MediaBillingFailed, failedJob.Status, "unmatched strict tier must transition to MediaBillingFailed")
+		require.InDelta(t, 100-0.40, repo.balance, 1e-8, "unmatched strict tier must refund its reservation hold")
 	})
 
 	t.Run("explicitly free Seedance resolution tier passes admission and bills zero", func(t *testing.T) {
@@ -597,5 +602,52 @@ func TestGrokVideoDurableBilling_DurationTiersAndSeedanceSettlement(t *testing.T
 		require.NoError(t, err)
 		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 60}))
 		require.InDelta(t, 100-6.0, repo.balance, 1e-8)
+	})
+
+	t.Run("free group VideoPrice720P=0 acts as valid fallback alongside channel duration tier", func(t *testing.T) {
+		svc, repo, input, _ := newMediaBillingServiceTest(t)
+		zero := 0.0
+		input.APIKey.Group.Platform = PlatformOpenAI
+		input.APIKey.Group.RateMultiplier = 1.0
+		input.APIKey.Group.VideoRateIndependent = false
+		input.APIKey.Group.VideoPrice720P = &zero
+		input.APIKey.Group.VideoModelPrices = nil
+		input.APIKey.Group.ModelPricing = nil
+		ch := Channel{
+			ID: 56, Name: "kling-ch", Status: StatusActive, GroupIDs: []int64{input.APIKey.Group.ID},
+			ModelPricing: []ChannelModelPricing{{
+				Platform: PlatformOpenAI, Models: []string{"kling-v2"},
+				BillingMode: BillingModeVideo,
+				VideoPricing: &ChannelVideoPricing{
+					Unit: ChannelVideoUnitPerRequest,
+					DurationTiers: []ChannelVideoDurationTier{
+						{Resolution: "720p", DurationSeconds: 6, Price: 2.0, Unit: ChannelVideoUnitPerRequest},
+					},
+				},
+			}},
+		}
+		chSvc := NewChannelService(&domesticPricingChannelRepoStub{
+			channels:       []Channel{ch},
+			groupPlatforms: map[int64]string{input.APIKey.Group.ID: PlatformOpenAI},
+		}, nil, nil, nil, nil)
+		svc.resolver = NewModelPricingResolver(chSvc, svc.billingService)
+		input.Result = &OpenAIForwardResult{Model: "kling-v2", BillingModel: "kling-v2"}
+		pending := GrokVideoPendingBilling{
+			GroupID: input.APIKey.Group.ID, BindingGroupID: 9,
+			Model: "kling-v2", BillingModel: "kling-v2",
+			VideoResolution: "720p", VideoDurationSeconds: 6,
+			CreatedAt: time.Now().Format(time.RFC3339Nano),
+		}
+		job, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err)
+		require.Equal(t, 0.0, job.ReservedAmount)
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, "task_free_group_8s", pending))
+		stored, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_free_group_8s")
+		require.NoError(t, err)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}))
+		doneJob, err := repo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, MediaBillingDone, doneJob.Status)
+		require.InDelta(t, 100.0, repo.balance, 1e-8)
 	})
 }
