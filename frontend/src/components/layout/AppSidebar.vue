@@ -44,14 +44,14 @@
           <UIcon name="i-lucide-arrow-left" class="size-4 shrink-0" aria-hidden="true" />
           <span class="truncate">{{ t('connectHub.sidebar.backToMain') }}</span>
           <span
-            v-if="activeAdminSubPanelTitle"
+            v-if="activeSubPanelTitle"
             data-testid="sidebar-subpanel-title"
             class="ml-auto max-w-[9.5rem] truncate rounded-md border border-default/80 bg-elevated/80 px-2 py-0.5 text-[11px] font-medium leading-4 text-toned"
           >
-            {{ activeAdminSubPanelTitle }}
+            {{ activeSubPanelTitle }}
           </span>
         </button>
-        <div v-else key="search" class="sidebar-subpanel-enter w-full">
+        <div v-else key="search" class="sidebar-subpanel-enter sidebar-subpanel-enter--back w-full">
           <UDashboardSearchButton
             :collapsed="false"
             tooltip
@@ -70,11 +70,11 @@
       <div
         v-if="!collapsed && showSidebarBalanceCard"
         data-testid="sidebar-balance-card"
-        class="sidebar-balance-wrap shrink-0 space-y-1.5"
+        class="sidebar-balance-wrap shrink-0 space-y-1.5 border-b border-default/60 pb-2"
       >
         <div
           class="sidebar-balance-card relative rounded-xl border bg-default transition-colors"
-          :class="isActive('/billing') ? 'border-accented' : 'border-default'"
+          :class="isActive('/billing') || isActive('/orders') ? 'border-accented' : 'border-default'"
           :data-sync="balanceSync"
           :aria-busy="balanceSync === 'loading'"
           :style="{ '--balance-flash': `${FLASH_CYCLE_MS}ms` }"
@@ -83,7 +83,7 @@
             to="/billing"
             data-testid="sidebar-balance-link"
             class="block overflow-hidden rounded-[inherit] px-3 py-2.5 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            @click="closeMobile"
+            @click="handleBalanceCardClick"
           >
             <div class="flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
               <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.balanceLabel') }}</span>
@@ -112,15 +112,16 @@
           </router-link>
         </div>
 
-        <!-- Quick actions under balance: L1 Recharge (-> Billing L2 + /billing) + Usage.
-             In L2 'billing', the expanded "充值方式" nav group below replaces the single Recharge button to avoid duplicate /purchase links and double active highlights. -->
+        <!-- Quick actions under balance: L1 Recharge (-> unified Billing & Account L2 + /billing) + Usage.
+             Inside the unified L2 'account' panel, the expanded "充值方式" group below replaces the single
+             Recharge button so /purchase is never duplicated and active states never double-highlight. -->
         <div class="space-y-0.5">
           <button
-            v-if="activeSubPanel !== 'billing' && sidebarRechargePath"
+            v-if="activeSubPanel !== 'account' && sidebarRechargePath"
             type="button"
             data-testid="sidebar-quick-recharge"
             class="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-full px-3 text-[13.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-            :class="isRechargeRouteActive || isActive('/billing') || isActive('/orders')
+            :class="isRechargeRouteActive
               ? 'bg-elevated text-highlighted ring-1 ring-inset ring-default'
               : 'bg-elevated/75 text-highlighted hover:bg-elevated'"
             @click="handleQuickRechargeClick"
@@ -149,7 +150,12 @@
 
       <!-- The links scroll on their own; the bottom group stays in view. -->
       <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide" :aria-label="t('common.toggleMenu')">
-        <div v-if="mainNavItems.length" :key="activeSubPanel || 'l1'" class="sidebar-subpanel-enter min-w-0">
+        <div
+          v-if="mainNavItems.length"
+          :key="activeSubPanel || 'l1'"
+          class="sidebar-subpanel-enter min-w-0"
+          :class="{ 'sidebar-subpanel-enter--back': subPanelDirection === 'back' }"
+        >
           <UNavigationMenu
             v-model="expandedGroups"
             :items="toMenuItems(mainNavItems, collapsed)"
@@ -247,7 +253,7 @@ import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
 
-type UserSidebarSubPanel = 'billing' | 'tools' | 'account'
+type UserSidebarSubPanel = 'tools' | 'account'
 type AdminSidebarSubPanel = 'admin-ops' | 'admin-commerce' | 'admin-security' | 'admin-personal'
 type SidebarSubPanel = UserSidebarSubPanel | AdminSidebarSubPanel
 
@@ -401,13 +407,27 @@ const isRechargeRouteActive = computed(
   () => isActive('/purchase') || isActive('/deposit') || isActive('/redeem'),
 )
 function handleQuickRechargeClick() {
-  openSubPanel('billing')
+  openSubPanel('account')
   void router.push('/billing')
+  closeMobile()
+}
+function handleBalanceCardClick() {
+  if (activeSubPanel.value !== 'account') {
+    openSubPanel('account')
+  }
   closeMobile()
 }
 const showSidebarBalanceCard = computed(
   () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
 )
+
+// Custom menu items filtered by visibility (keep legacy embedded recharge-center slot hidden from sidebar)
+const customMenuItemsForUser = computed(() => {
+  const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
+  return items
+    .filter((item) => item.visibility === 'user' && item.id !== LEGACY_RECHARGE_CENTER_MENU_ID)
+    .sort((a, b) => a.sort_order - b.sort_order)
+})
 
 // Focused Level-2 sub-sidebar state (shared clean L1 main rail + L2 focused rail for both users and admins).
 const subPanelOverride = ref<SidebarSubPanel | 'main' | null>(null)
@@ -467,9 +487,6 @@ const routeSubPanel = computed<SidebarSubPanel | null>(() => {
     if (isAdminPersonalRoute.value) return 'admin-personal'
     return null
   }
-  if (isActive('/billing') || isActive('/purchase') || isActive('/deposit') || isActive('/redeem') || isActive('/orders')) {
-    return 'billing'
-  }
   if (
     isActive('/infinite-canvas') ||
     isActive('/batch-image') ||
@@ -479,7 +496,17 @@ const routeSubPanel = computed<SidebarSubPanel | null>(() => {
   ) {
     return 'tools'
   }
-  if (isActive('/profile') || isActive('/security') || isActive('/tickets') || isActive('/affiliate')) {
+  if (
+    isActive('/billing') ||
+    isActive('/orders') ||
+    isActive('/purchase') ||
+    isActive('/deposit') ||
+    isActive('/redeem') ||
+    isActive('/profile') ||
+    isActive('/security') ||
+    isActive('/tickets') ||
+    isActive('/affiliate')
+  ) {
     return 'account'
   }
   return null
@@ -501,8 +528,12 @@ const activeSubPanel = computed<SidebarSubPanel | null>(() => {
   const candidate = subPanelOverride.value ?? routeSubPanel.value
   return candidate && !isAdminSubPanel(candidate) ? candidate : null
 })
-const activeAdminSubPanelTitle = computed(() => {
+const activeSubPanelTitle = computed(() => {
   switch (activeSubPanel.value) {
+    case 'account':
+      return t('connectHub.sidebar.entryBillingAccount')
+    case 'tools':
+      return t('connectHub.sidebar.entryTools')
     case 'admin-ops':
       return t('opsCenter.title')
     case 'admin-commerce':
@@ -515,13 +546,30 @@ const activeAdminSubPanelTitle = computed(() => {
       return ''
   }
 })
+const subPanelDirection = ref<'forward' | 'back'>('forward')
+
+watch(
+  activeSubPanel,
+  (next, prev) => {
+    if (next === prev) return
+    if (next && !prev) {
+      subPanelDirection.value = 'forward'
+    } else if (!next && prev) {
+      subPanelDirection.value = 'back'
+    }
+    if (sidebarNavRef.value) sidebarNavRef.value.scrollTop = 0
+  },
+  { flush: 'sync' },
+)
 
 function openSubPanel(panel: SidebarSubPanel) {
+  subPanelDirection.value = 'forward'
   subPanelOverride.value = panel
   if (sidebarNavRef.value) sidebarNavRef.value.scrollTop = 0
 }
 
 function backToMainSidebar() {
+  subPanelDirection.value = 'back'
   subPanelOverride.value = 'main'
   if (sidebarNavRef.value) sidebarNavRef.value.scrollTop = 0
 }
@@ -647,7 +695,17 @@ function buildFocusedUserNavItems(): NavItem[] {
     return buildSelfNavItems(true)
   }
 
-  if (activeSubPanel.value === 'billing') {
+  if (activeSubPanel.value === 'tools') {
+    const visible = userToolsSubPanelItems.value
+    return visible.length
+      ? [{ path: '#sub-tools', label: t('connectHub.sidebar.subPanelTools'), section: true }, ...visible]
+      : []
+  }
+
+  // Unified Billing & Account L2 panel: switching between /billing, /profile, /security, /tickets,
+  // /affiliate, /purchase, /deposit, and /redeem keeps the exact same stable menu with zero renaming
+  // or disappearing items.
+  if (activeSubPanel.value === 'account') {
     const rechargeItems = finalizeNav([
       {
         path: '/purchase',
@@ -670,46 +728,28 @@ function buildFocusedUserNavItems(): NavItem[] {
         hideInSimpleMode: true,
       },
     ])
-    const settingsItems = finalizeNav([
-      { path: '/profile', label: t('connectHub.sidebar.navAccount'), icon: 'i-lucide-user' },
+    const accountItems = finalizeNav([
       {
         path: '/billing',
-        label: t('nav.billing'),
+        label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
         icon: 'i-lucide-receipt',
         hideInSimpleMode: true,
         active: isActive('/billing') || isActive('/orders'),
       },
-      { path: '/security', label: t('connectHub.sidebar.navSecurity'), icon: 'i-lucide-shield-check' },
-    ])
-    const result: NavItem[] = []
-    if (rechargeItems.length) {
-      result.push({ path: '#sub-billing-recharge', label: t('connectHub.sidebar.subPanelBillingRecharge'), section: true }, ...rechargeItems)
-    }
-    if (settingsItems.length) {
-      result.push({ path: '#sub-billing-settings', label: t('common.settings'), section: true }, ...settingsItems)
-    }
-    return result
-  }
-
-  if (activeSubPanel.value === 'tools') {
-    const visible = userToolsSubPanelItems.value
-    return visible.length
-      ? [{ path: '#sub-tools', label: t('connectHub.sidebar.subPanelTools'), section: true }, ...visible]
-      : []
-  }
-
-  if (activeSubPanel.value === 'account') {
-    const visible = finalizeNav([
       { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
-      { path: '/billing', label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'), icon: 'i-lucide-receipt', hideInSimpleMode: true },
       { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check' },
       { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
       { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
       { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
     ])
-    return visible.length
-      ? [{ path: '#sub-account', label: t('connectHub.sidebar.subPanelAccount'), section: true }, ...visible]
-      : []
+    const result: NavItem[] = []
+    if (rechargeItems.length) {
+      result.push({ path: '#sub-account-recharge', label: t('connectHub.sidebar.subPanelBillingRecharge'), section: true }, ...rechargeItems)
+    }
+    if (accountItems.length) {
+      result.push({ path: '#sub-account', label: t('connectHub.sidebar.subPanelAccount'), section: true }, ...accountItems)
+    }
+    return result
   }
 
   // Level-1 Main Sidebar: minimal core features + direct Connect & Quick Start entries
@@ -735,7 +775,7 @@ function buildFocusedUserNavItems(): NavItem[] {
           label: t('connectHub.sidebar.entryBillingAccount'),
           icon: 'i-lucide-sliders-vertical',
           subPanel: 'account' as const,
-          active: routeSubPanel.value === 'account' || routeSubPanel.value === 'billing',
+          active: routeSubPanel.value === 'account' && !isRechargeRouteActive.value,
           customBadge: ticketBadge('/tickets'),
         },
         ...customUserNavItems.value,
@@ -774,14 +814,6 @@ const userNavItems = computed((): NavItem[] => buildFocusedUserNavItems())
 // Admins access 可用渠道 from this section just like regular users — there is no
 // separate admin entry, since the page is purely a user-facing view.
 const personalNavItems = computed((): NavItem[] => buildSelfNavItems(false, true))
-
-// Custom menu items filtered by visibility (keep legacy embedded recharge-center slot hidden from sidebar)
-const customMenuItemsForUser = computed(() => {
-  const items = appStore.cachedPublicSettings?.custom_menu_items ?? []
-  return items
-    .filter((item) => item.visibility === 'user' && item.id !== LEGACY_RECHARGE_CENTER_MENU_ID)
-    .sort((a, b) => a.sort_order - b.sort_order)
-})
 
 const customUserNavItems = computed<NavItem[]>(() =>
   customMenuItemsForUser.value.map((item): NavItem => ({
@@ -1812,6 +1844,23 @@ html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   padding-left: env(safe-area-inset-left, 0px);
 }
 
+/* On phones, let the drawer body scroll as one continuous list so the pinned balance card
+   and bottom secondary links never crush middle L2 nav items (e.g. Tickets / Affiliate). */
+.console-sidebar-drawer [data-slot='body'] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.console-sidebar-drawer .sidebar-nav {
+  flex: 0 0 auto;
+  overflow-y: visible;
+}
+
+.console-sidebar-drawer .sidebar-secondary {
+  flex-shrink: 0;
+  margin-top: auto;
+}
+
 /* Touch screens: nav rows and the footer account button get a 44px target. */
 @media (pointer: coarse) {
   .console-sidebar-drawer [data-slot='body'] :is(a, button) {
@@ -1824,7 +1873,7 @@ html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   }
 }
 
-/* Level-1 <-> Level-2 sub-sidebar enter animation: synchronous DOM swap in tests, smooth 140ms glide in browsers. */
+/* Level-1 <-> Level-2 sub-sidebar enter animation: synchronous DOM swap in tests, smooth 140ms directional glide in browsers. */
 @keyframes sidebar-subpanel-in {
   from {
     opacity: 0;
@@ -1836,12 +1885,28 @@ html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   }
 }
 
+@keyframes sidebar-subpanel-back-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 .sidebar-subpanel-enter {
   animation: sidebar-subpanel-in 140ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
+.sidebar-subpanel-enter--back {
+  animation-name: sidebar-subpanel-back-in;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-subpanel-enter {
+  .sidebar-subpanel-enter,
+  .sidebar-subpanel-enter--back {
     animation: none;
   }
 }
