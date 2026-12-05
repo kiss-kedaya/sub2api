@@ -144,16 +144,16 @@
                 v-if="accountHomepageUrl(row)"
                 :content="accountHomepageUrl(row)"
                 width-class="w-max max-w-sm wrap-anywhere"
-                class="-ml-1 max-w-full self-start"
+                class="ml-0! min-w-0 max-w-[168px] self-start"
               >
                 <template #trigger>
                   <a
                     :href="accountHomepageUrl(row)"
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="inline-flex max-w-full items-center gap-1 border-b border-dotted border-accented/60 font-medium text-highlighted transition-colors hover:border-primary/70 hover:text-primary"
+                    class="inline-flex min-w-0 max-w-[168px] items-center gap-1 overflow-hidden border-b border-dotted border-accented/60 font-medium text-highlighted transition-colors hover:border-primary/70 hover:text-primary"
                   >
-                    <span class="truncate">{{ value }}</span>
+                    <span class="min-w-0 truncate" :title="value">{{ value }}</span>
                   </a>
                 </template>
               </HelpTooltip>
