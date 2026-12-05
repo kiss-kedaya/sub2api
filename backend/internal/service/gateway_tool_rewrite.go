@@ -8,8 +8,10 @@ import (
 	"math/rand"
 	"sort"
 	"strings"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -24,6 +26,16 @@ var staticToolNameRewrites = map[string]string{
 	"sessions_": "cc_sess_",
 	"session_":  "cc_ses_",
 }
+
+// staticToolNameReverseBytes 是 staticToolNameRewrites 的预编译字节逆向表
+// （按假名长度倒序），配合公共前缀哨兵避免每次 SSE 帧做 map 遍历与 string(data) 拷贝。
+var (
+	staticToolNameFakeGuard    = []byte("cc_ses")
+	staticToolNameReverseBytes = [][2][]byte{
+		{[]byte("cc_sess_"), []byte("sessions_")},
+		{[]byte("cc_ses_"), []byte("session_")},
+	}
+)
 
 // fakeToolNamePrefixes 是"动态映射"的前缀池，与 Parrot _FAKE_PREFIXES 一致。
 // 当 tools 数量 > dynamicToolMapThreshold 时随机选用其中前缀生成可读假名。
@@ -272,22 +284,22 @@ func applyToolsLastCacheBreakpoint(body []byte) []byte {
 	if !tools.IsArray() {
 		return body
 	}
-	arr := tools.Array()
-	if len(arr) == 0 {
-		return body
-	}
 	lastIdx := -1
-	for idx, tool := range arr {
-		if isDeferredLoadingTool(tool) {
-			continue
+	var lastTool gjson.Result
+	idx := 0
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		if !isDeferredLoadingTool(tool) {
+			lastIdx = idx
+			lastTool = tool
 		}
-		lastIdx = idx
-	}
+		idx++
+		return true
+	})
 	if lastIdx == -1 {
 		return body
 	}
 
-	existingCC := arr[lastIdx].Get("cache_control")
+	existingCC := lastTool.Get("cache_control")
 
 	if existingCC.Exists() && existingCC.Get("ttl").String() != "" {
 		return body
@@ -315,21 +327,40 @@ func isDeferredLoadingTool(tool gjson.Result) bool {
 // stripDeferredToolCacheControl removes the cache marker Anthropic rejects on
 // deferred tools. Only the literal JSON boolean true enables deferred loading.
 func stripDeferredToolCacheControl(body []byte) []byte {
-	if !bytes.Contains(body, []byte("defer_loading")) && !bytes.Contains(body, []byte(`\u`)) {
+	return stripDeferredToolCacheControlCtx(nil, body)
+}
+
+func stripDeferredToolCacheControlCtx(c *gin.Context, body []byte) []byte {
+	if len(body) == 0 {
 		return body
 	}
-	tools := gjson.Get(jsonView(body), "tools")
+	var tools gjson.Result
+	if top := RequestBodyTop(c, body); top.idx != nil {
+		tools = top.Get("tools")
+	} else {
+		if !bytes.Contains(body, []byte("defer_loading")) && !bytes.Contains(body, []byte(`\u`)) {
+			return body
+		}
+		tools = gjson.Get(jsonView(body), "tools")
+	}
 	if !tools.IsArray() {
 		return body
 	}
-	for idx, tool := range tools.Array() {
-		if !isDeferredLoadingTool(tool) || !tool.Get("cache_control").Exists() {
-			continue
-		}
-		if next, err := sjson.DeleteBytes(body, fmt.Sprintf("tools.%d.cache_control", idx)); err == nil {
-			body = next
-		}
+	// Check defer_loading and cache_control inside tools only (prompts often contain \u escapes).
+	if (!strings.Contains(tools.Raw, "defer_loading") || !strings.Contains(tools.Raw, "cache_control")) &&
+		strings.IndexByte(tools.Raw, '\\') < 0 {
+		return body
 	}
+	idx := 0
+	tools.ForEach(func(_, tool gjson.Result) bool {
+		if isDeferredLoadingTool(tool) && tool.Get("cache_control").Exists() {
+			if next, err := sjson.DeleteBytes(body, fmt.Sprintf("tools.%d.cache_control", idx)); err == nil {
+				body = next
+			}
+		}
+		idx++
+		return true
+	})
 	return body
 }
 
@@ -340,6 +371,9 @@ func stripDeferredToolCacheControl(body []byte) []byte {
 //
 // rw 可为 nil；nil 时仍会做静态前缀还原。
 func restoreToolNamesInBytes(data []byte, rw *ToolNameRewrite) []byte {
+	if len(data) == 0 {
+		return data
+	}
 	if rw != nil {
 		for _, pair := range rw.ReverseOrdered {
 			fake, real := pair[0], pair[1]
@@ -349,18 +383,26 @@ func restoreToolNamesInBytes(data []byte, rw *ToolNameRewrite) []byte {
 			data = replaceAllBytes(data, fake, real)
 		}
 	}
-	for prefix, replacement := range staticToolNameRewrites {
-		data = replaceAllBytes(data, replacement, prefix)
+	if bytes.Contains(data, staticToolNameFakeGuard) {
+		for _, pair := range staticToolNameReverseBytes {
+			if bytes.Contains(data, pair[0]) {
+				data = bytes.ReplaceAll(data, pair[0], pair[1])
+			}
+		}
 	}
 	return data
 }
 
-// replaceAllBytes 是 bytes.ReplaceAll 的便捷封装，避免每个调用点各自做 []byte 转换。
+// replaceAllBytes 是 bytes.ReplaceAll 的零拷贝探测封装，未命中时零分配直接返回原切片。
 func replaceAllBytes(data []byte, from, to string) []byte {
-	if len(data) == 0 || from == to || !strings.Contains(string(data), from) {
+	if len(data) == 0 || from == "" || from == to {
 		return data
 	}
-	return []byte(strings.ReplaceAll(string(data), from, to))
+	fromBytes := unsafe.Slice(unsafe.StringData(from), len(from))
+	if !bytes.Contains(data, fromBytes) {
+		return data
+	}
+	return bytes.ReplaceAll(data, fromBytes, unsafe.Slice(unsafe.StringData(to), len(to)))
 }
 
 // toolNameRewriteFromContext 从 gin.Context 取出请求阶段保存的工具名映射。

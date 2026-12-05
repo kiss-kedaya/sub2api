@@ -9,16 +9,71 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+type sseFrameFlags uint16
+
+const (
+	sseFrameFlagHasUsage sseFrameFlags = 1 << iota
+	sseFrameFlagHasError
+	sseFrameFlagHasStatus
+	sseFrameFlagHasData
+	sseFrameFlagHasToolCall
+	sseFrameFlagHasEscapedKey
+)
+
 // openAISSEDataFrame validates one SSE data payload and caches the effective
 // event type plus a reusable gjson root. Hot-path consumers must use this
 // metadata instead of independently validating and rescanning the same frame.
 type openAISSEDataFrame struct {
-	data             []byte
-	trimmed          []byte
-	root             gjson.Result
-	validJSON        bool
-	payloadEventType string
-	eventType        string
+	data                []byte
+	trimmed             []byte
+	root                gjson.Result
+	validJSON           bool
+	flagsExact          bool
+	flags               sseFrameFlags
+	hasPlainDelta       bool
+	deltaStr            string
+	hasPlainOutputIndex bool
+	outputIndex         int
+	payloadEventType    string
+	eventType           string
+}
+
+func (f openAISSEDataFrame) mayContainUsage() bool {
+	return !f.flagsExact || f.flags&sseFrameFlagHasUsage != 0
+}
+
+func (f openAISSEDataFrame) mayContainStatusOrError() bool {
+	return !f.flagsExact || f.flags&(sseFrameFlagHasError|sseFrameFlagHasStatus) != 0
+}
+
+func (f openAISSEDataFrame) mayContainToolCall() bool {
+	return !f.flagsExact || f.flags&sseFrameFlagHasToolCall != 0
+}
+
+func (f openAISSEDataFrame) deltaString() (string, bool) {
+	if f.hasPlainDelta {
+		return f.deltaStr, true
+	}
+	d := f.root.Get("delta")
+	if d.Type == gjson.String {
+		return d.Str, true
+	}
+	return "", false
+}
+
+func (f openAISSEDataFrame) deltaNonEmpty() bool {
+	if f.hasPlainDelta {
+		return f.deltaStr != ""
+	}
+	d := f.root.Get("delta")
+	return d.Exists() && d.String() != ""
+}
+
+func (f openAISSEDataFrame) outputIndexInt() int {
+	if f.hasPlainOutputIndex {
+		return f.outputIndex
+	}
+	return int(f.root.Get("output_index").Int())
 }
 
 func parseOpenAISSEDataFrame(data []byte, fallbackEventType string) openAISSEDataFrame {
@@ -59,10 +114,18 @@ func newOpenAISSEDataFrame(data []byte, fallbackEventType string, trustedJSON bo
 				frame.payloadEventType = canonicalOpenAISSEEventTypeString(frame.root.Get("type").String())
 			}
 		} else {
-			valid, payloadType, needFallback := validateAndExtractSSEEventType(trimmed)
-			frame.validJSON = valid
-			if valid && !needFallback {
-				frame.payloadEventType = payloadType
+			meta := validateAndExtractSSEEventType(trimmed)
+			frame.validJSON = meta.valid
+			if meta.valid && meta.flags&sseFrameFlagHasEscapedKey == 0 {
+				frame.flagsExact = true
+				frame.flags = meta.flags
+				frame.hasPlainDelta = meta.hasPlainDelta
+				frame.deltaStr = meta.deltaStr
+				frame.hasPlainOutputIndex = meta.hasPlainOutputIndex
+				frame.outputIndex = meta.outputIndex
+			}
+			if meta.valid && !meta.needFallback {
+				frame.payloadEventType = meta.eventType
 			} else {
 				frame.payloadEventType = canonicalOpenAISSEEventTypeString(frame.root.Get("type").String())
 			}
@@ -107,10 +170,21 @@ func extractOpenAISSETypeTrusted(b []byte) (string, bool) {
 	return resolved, true
 }
 
+type sseEventScanMeta struct {
+	valid               bool
+	needFallback        bool
+	eventType           string
+	flags               sseFrameFlags
+	hasPlainDelta       bool
+	deltaStr            string
+	hasPlainOutputIndex bool
+	outputIndex         int
+}
+
 // validateAndExtractSSEEventType validates a JSON object starting at b[0]=='{'
-// with the same RFC 8259 rules as validJSON while extracting the first
-// top-level plain string "type" field in the same SWAR pass.
-func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, needFallback bool) {
+// with the same RFC 8259 rules as validJSON while extracting top-level "type",
+// plain "delta", plain "output_index", and key presence flags in the same SWAR pass.
+func validateAndExtractSSEEventType(b []byte) sseEventScanMeta {
 	n := len(b)
 	var stackBuf [64]byte
 	stack := append(stackBuf[:0], '{')
@@ -122,10 +196,62 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 		sArrFirst
 		sAfter
 	)
+	const (
+		topKeyNone uint8 = iota
+		topKeyType
+		topKeyDelta
+		topKeyOutputIndex
+	)
 	state := sObjFirst
 	i := 1
-	foundType := false
-	currentKeyIsType := false
+	var (
+		foundType        bool
+		foundDelta       bool
+		foundOutputIndex bool
+		currentTopKey    uint8
+		meta             sseEventScanMeta
+	)
+	classifyKey := func(key []byte, depth int) {
+		switch len(key) {
+		case 4:
+			if depth == 1 && !foundType && !meta.needFallback && string(key) == "type" {
+				currentTopKey = topKeyType
+			} else if string(key) == "data" {
+				meta.flags |= sseFrameFlagHasData
+			}
+		case 5:
+			switch string(key) {
+			case "usage":
+				meta.flags |= sseFrameFlagHasUsage
+			case "error":
+				meta.flags |= sseFrameFlagHasError
+			case "delta":
+				if depth == 1 && !foundDelta {
+					currentTopKey = topKeyDelta
+				}
+			}
+		case 6:
+			if string(key) == "status" {
+				meta.flags |= sseFrameFlagHasStatus
+			}
+		case 8:
+			if string(key) == "function" {
+				meta.flags |= sseFrameFlagHasToolCall
+			}
+		case 10:
+			if string(key) == "tool_calls" {
+				meta.flags |= sseFrameFlagHasToolCall
+			}
+		case 12:
+			if depth == 1 && !foundOutputIndex && string(key) == "output_index" {
+				currentTopKey = topKeyOutputIndex
+			}
+		case 13:
+			if string(key) == "function_call" {
+				meta.flags |= sseFrameFlagHasToolCall
+			}
+		}
+	}
 	for {
 		for i < n {
 			c := b[i]
@@ -135,37 +261,87 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 			i++
 		}
 		if i >= n {
-			return state == sAfter && len(stack) == 0, eventType, needFallback
+			if state == sAfter && len(stack) == 0 {
+				meta.valid = true
+				if meta.flags&sseFrameFlagHasEscapedKey == 0 {
+					if !foundDelta {
+						meta.hasPlainDelta = true
+					}
+					if !foundOutputIndex {
+						meta.hasPlainOutputIndex = true
+					}
+				}
+				return meta
+			}
+			return sseEventScanMeta{needFallback: true}
 		}
 		c := b[i]
 		switch state {
 		case sValue:
-			if currentKeyIsType {
-				currentKeyIsType = false
-				foundType = true
-				if c == '"' {
-					valStart := i + 1
-					plainEnd := skipSafeJSONStringRun(b, valStart)
-					if plainEnd < n && b[plainEnd] == '"' {
-						eventType = canonicalOpenAISSEEventTypeBytes(b[valStart:plainEnd])
-						i = plainEnd + 1
-						state = sAfter
-						continue
+			if currentTopKey != topKeyNone {
+				tk := currentTopKey
+				currentTopKey = topKeyNone
+				switch tk {
+				case topKeyType:
+					foundType = true
+					if c == '"' {
+						valStart := i + 1
+						plainEnd := skipSafeJSONStringRun(b, valStart)
+						if plainEnd < n && b[plainEnd] == '"' {
+							meta.eventType = canonicalOpenAISSEEventTypeBytes(b[valStart:plainEnd])
+							i = plainEnd + 1
+							state = sAfter
+							continue
+						}
+					}
+					meta.needFallback = true
+				case topKeyDelta:
+					foundDelta = true
+					if c == '"' {
+						valStart := i + 1
+						plainEnd := skipSafeJSONStringRun(b, valStart)
+						if plainEnd < n && b[plainEnd] == '"' {
+							meta.deltaStr = jsonView(b[valStart:plainEnd])
+							meta.hasPlainDelta = true
+							i = plainEnd + 1
+							state = sAfter
+							continue
+						}
+					}
+				case topKeyOutputIndex:
+					foundOutputIndex = true
+					if c >= '0' && c <= '9' {
+						j := i
+						val := 0
+						if c == '0' {
+							j = i + 1
+						} else {
+							for j < n && b[j] >= '0' && b[j] <= '9' && j-i < 7 {
+								val = val*10 + int(b[j]-'0')
+								j++
+							}
+						}
+						if j == n || (b[j] != '.' && b[j] != 'e' && b[j] != 'E' && (b[j] < '0' || b[j] > '9')) {
+							meta.outputIndex = val
+							meta.hasPlainOutputIndex = true
+							i = j
+							state = sAfter
+							continue
+						}
 					}
 				}
-				needFallback = true
 			}
 			switch {
 			case c == '{':
 				if len(stack) >= jsonMaxDepth {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				stack = append(stack, '{')
 				i++
 				state = sObjFirst
 			case c == '[':
 				if len(stack) >= jsonMaxDepth {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				stack = append(stack, '[')
 				i++
@@ -173,35 +349,35 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 			case c == '"':
 				var ok bool
 				if i, ok = validJSONString(b, i+1); !ok {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				state = sAfter
 			case c == '-' || (c >= '0' && c <= '9'):
 				var ok bool
 				if i, ok = validJSONNumber(b, i); !ok {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				state = sAfter
 			case c == 't':
 				if !validJSONLiteral(b, i, "true") {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				i += 4
 				state = sAfter
 			case c == 'f':
 				if !validJSONLiteral(b, i, "false") {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				i += 5
 				state = sAfter
 			case c == 'n':
 				if !validJSONLiteral(b, i, "null") {
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 				i += 4
 				state = sAfter
 			default:
-				return false, "", true
+				return sseEventScanMeta{needFallback: true}
 			}
 		case sObjFirst:
 			switch c {
@@ -210,60 +386,48 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 				i++
 				state = sAfter
 			case '"':
-				if len(stack) == 1 && !foundType && !needFallback {
-					keyStart := i + 1
-					plainEnd := skipSafeJSONStringRun(b, keyStart)
-					if plainEnd < n && b[plainEnd] == '"' {
-						i = plainEnd + 1
-						if plainEnd-keyStart == 4 && string(b[keyStart:plainEnd]) == "type" {
-							currentKeyIsType = true
-						}
-					} else {
-						needFallback = true
-						var ok bool
-						if i, ok = validJSONString(b, keyStart); !ok {
-							return false, "", true
-						}
-					}
-				} else {
-					var ok bool
-					if i, ok = validJSONString(b, i+1); !ok {
-						return false, "", true
-					}
-				}
-				state = sColon
-			default:
-				return false, "", true
-			}
-		case sKey:
-			if c != '"' {
-				return false, "", true
-			}
-			if len(stack) == 1 && !foundType && !needFallback {
 				keyStart := i + 1
 				plainEnd := skipSafeJSONStringRun(b, keyStart)
 				if plainEnd < n && b[plainEnd] == '"' {
 					i = plainEnd + 1
-					if plainEnd-keyStart == 4 && string(b[keyStart:plainEnd]) == "type" {
-						currentKeyIsType = true
-					}
+					classifyKey(b[keyStart:plainEnd], len(stack))
 				} else {
-					needFallback = true
+					meta.flags |= sseFrameFlagHasEscapedKey
+					if len(stack) == 1 && !foundType {
+						meta.needFallback = true
+					}
 					var ok bool
 					if i, ok = validJSONString(b, keyStart); !ok {
-						return false, "", true
+						return sseEventScanMeta{needFallback: true}
 					}
 				}
+				state = sColon
+			default:
+				return sseEventScanMeta{needFallback: true}
+			}
+		case sKey:
+			if c != '"' {
+				return sseEventScanMeta{needFallback: true}
+			}
+			keyStart := i + 1
+			plainEnd := skipSafeJSONStringRun(b, keyStart)
+			if plainEnd < n && b[plainEnd] == '"' {
+				i = plainEnd + 1
+				classifyKey(b[keyStart:plainEnd], len(stack))
 			} else {
+				meta.flags |= sseFrameFlagHasEscapedKey
+				if len(stack) == 1 && !foundType {
+					meta.needFallback = true
+				}
 				var ok bool
-				if i, ok = validJSONString(b, i+1); !ok {
-					return false, "", true
+				if i, ok = validJSONString(b, keyStart); !ok {
+					return sseEventScanMeta{needFallback: true}
 				}
 			}
 			state = sColon
 		case sColon:
 			if c != ':' {
-				return false, "", true
+				return sseEventScanMeta{needFallback: true}
 			}
 			i++
 			state = sValue
@@ -277,7 +441,7 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 			}
 		case sAfter:
 			if len(stack) == 0 {
-				return false, "", true
+				return sseEventScanMeta{needFallback: true}
 			}
 			if stack[len(stack)-1] == '{' {
 				switch c {
@@ -288,7 +452,7 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 					stack = stack[:len(stack)-1]
 					i++
 				default:
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 			} else {
 				switch c {
@@ -299,7 +463,7 @@ func validateAndExtractSSEEventType(b []byte) (valid bool, eventType string, nee
 					stack = stack[:len(stack)-1]
 					i++
 				default:
-					return false, "", true
+					return sseEventScanMeta{needFallback: true}
 				}
 			}
 		}

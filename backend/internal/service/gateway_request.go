@@ -310,8 +310,9 @@ func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) erro
 
 	bodyBytes := parsed.Body.Bytes()
 	// Keep the hard JSON validity gate: callers rely on rejecting malformed
-	// bodies before any downstream rewrite runs.
-	if !gjson.ValidBytes(bodyBytes) {
+	// bodies before any downstream rewrite runs. validJSON is exact RFC 8259
+	// SWAR validation; fall back to gjson.ValidBytes only when validJSON rejects.
+	if !validJSON(bodyBytes) && !gjson.ValidBytes(bodyBytes) {
 		return DescribeInvalidJSON(bodyBytes)
 	}
 	clearGatewayRequestDerivedState(parsed)
@@ -1336,20 +1337,71 @@ func stripAnthropicMessageOutputConfigUnlessBeta(body []byte, anthropicBetaHeade
 	if !bytes.Contains(body, []byte("output_config")) {
 		return body, false
 	}
-	msgsRes := gjson.GetBytes(body, "messages")
+	msgsRes := parseRawJSONView(body).Get("messages")
 	if !msgsRes.Exists() || !msgsRes.IsArray() {
+		return body, false
+	}
+	if !strings.Contains(msgsRes.Raw, "output_config") && strings.IndexByte(msgsRes.Raw, '\\') < 0 {
 		return body, false
 	}
 
 	hasMessageOutputConfig := false
-	for _, msg := range msgsRes.Array() {
+	msgsRes.ForEach(func(_, msg gjson.Result) bool {
 		if msg.Get("output_config").Exists() {
 			hasMessageOutputConfig = true
-			break
+			return false
 		}
-	}
+		return true
+	})
 	if !hasMessageOutputConfig {
 		return body, false
+	}
+
+	// Fast single-allocation splice: validate the messages array span once via
+	// SWAR validJSON and rebuild body directly without copying/unmarshaling/
+	// marshaling every untouched message.
+	if msgStart, msgEnd, ok := jsonResultSpan(body, msgsRes); ok {
+		if !validJSON(body[msgStart:msgEnd]) {
+			// gjson 的 IsArray 只做形态判断、不保证 JSON 完整合法；此分支保守返回原 body。
+			return body, false
+		}
+		out := make([]byte, 0, len(body))
+		out = append(out, body[:msgStart]...)
+		out = append(out, '[')
+		changed := false
+		written := 0
+		msgsRes.ForEach(func(_, msg gjson.Result) bool {
+			if !msg.Get("output_config").Exists() {
+				if written > 0 {
+					out = append(out, ',')
+				}
+				out = append(out, msg.Raw...)
+				written++
+				return true
+			}
+			changed = true
+			// 空正文的 system 控制消息整条删除；其余消息只剥字段。
+			if msg.Get("role").String() == "system" && !anthropicMessageContentHasBody(msg.Get("content")) {
+				return true
+			}
+			stripped, err := sjson.DeleteBytes([]byte(msg.Raw), "output_config")
+			if written > 0 {
+				out = append(out, ',')
+			}
+			if err != nil {
+				out = append(out, msg.Raw...)
+			} else {
+				out = append(out, stripped...)
+			}
+			written++
+			return true
+		})
+		if !changed {
+			return body, false
+		}
+		out = append(out, ']')
+		out = append(out, body[msgEnd:]...)
+		return out, true
 	}
 
 	var messages []json.RawMessage

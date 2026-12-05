@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -41,6 +42,12 @@ func normalizeStrictChatDeveloperRoles(account *Account, targetURL string, body 
 	// instead of unmarshalling the body, the messages and every message.
 	if !strictChatRolesMayChange(body) {
 		return body, nil
+	}
+	// Fast span-patch rewrite when messages[] are well-formed and developer
+	// roles are unescaped: replaces only the "developer" spans in a single
+	// allocation instead of unmarshalling/marshalling the entire conversation.
+	if out, ok := tryNormalizeStrictChatDeveloperRolesFast(body); ok {
+		return out, nil
 	}
 	var root map[string]json.RawMessage
 	if json.Unmarshal(body, &root) != nil || root == nil {
@@ -84,4 +91,92 @@ func normalizeStrictChatDeveloperRoles(account *Account, targetURL string, body 
 	}
 	root["messages"] = updated
 	return json.Marshal(root)
+}
+
+func tryNormalizeStrictChatDeveloperRolesFast(body []byte) ([]byte, bool) {
+	if !validJSON(body) {
+		return nil, false
+	}
+	objStart := skipJSONWhitespace(body, 0)
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objStart >= objEnd || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return nil, false
+	}
+	var msgArrStart, msgArrEnd int
+	var hasMessages, dup bool
+	if !jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		if key == "messages" {
+			dup, hasMessages = dup || hasMessages, true
+			msgArrStart, msgArrEnd = valStart, valEnd
+		}
+		return !dup
+	}) || dup {
+		return nil, false
+	}
+	if !hasMessages || (msgArrEnd-msgArrStart == 4 && string(body[msgArrStart:msgArrEnd]) == "null") {
+		return body, true
+	}
+	if body[msgArrStart] != '[' {
+		return nil, false
+	}
+
+	patch := newJSONSpanPatcher(body)
+	fallback := false
+	elemOK := jsonForEachElementSpan(body, msgArrStart, msgArrEnd, func(msgStart, msgEnd int) bool {
+		if body[msgStart] != '{' {
+			fallback = true
+			return false
+		}
+		var roleStart, roleEnd int
+		seenRole := false
+		memOK := jsonForEachMemberSpan(body, msgStart, msgEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			if key == "role" {
+				if seenRole {
+					fallback = true
+					return false
+				}
+				seenRole = true
+				roleStart, roleEnd = valStart, valEnd
+			}
+			return true
+		})
+		if !memOK || !seenRole || fallback {
+			fallback = true
+			return false
+		}
+		roleRaw := body[roleStart:roleEnd]
+		switch roleRaw[0] {
+		case '"':
+			if bytes.IndexByte(roleRaw, '\\') >= 0 {
+				fallback = true
+				return false
+			}
+			if string(roleRaw) == `"developer"` {
+				patch.add(roleStart, roleEnd, false, `"system"`)
+			}
+		case 'n':
+			if string(roleRaw) != "null" {
+				fallback = true
+				return false
+			}
+		default:
+			fallback = true
+			return false
+		}
+		return true
+	})
+	if !elemOK || fallback {
+		return nil, false
+	}
+	if !patch.dirty() {
+		return body, true
+	}
+	out, changed := patch.apply()
+	if !changed {
+		return nil, false
+	}
+	return out, true
 }

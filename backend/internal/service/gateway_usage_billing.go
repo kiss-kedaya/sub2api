@@ -974,10 +974,15 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		}
 	}
 
-	// Notification checks run async — all parameters are already captured,
-	// no dependency on the request context or upstream connection.
-	go notifyBalanceLow(p, deps, result)
-	go notifyAccountQuota(p, deps, result)
+	// Notification checks run async — pre-check cheaply synchronously so requests
+	// owned by the settlement worker or without account quota limits never spawn
+	// two wasted goroutines.
+	if shouldNotifyBalanceLow(p, deps, result) {
+		go notifyBalanceLow(p, deps, result)
+	}
+	if shouldNotifyAccountQuota(p, deps) {
+		go notifyAccountQuota(p, deps, result)
+	}
 }
 
 func syncFallbackOwnerBalanceCache(
@@ -1060,6 +1065,28 @@ func syncBalanceCacheAfterDeduction(ctx context.Context, p *postUsageBillingPara
 // before/after balance of every flush and fires once per downward crossing
 // (see BalanceNotifyService.ObserveBalanceSettlements). Checking here as well
 // would only repeat it with the stale authentication snapshot.
+const billingNotifyAsyncTimeout = 15 * time.Second
+
+func shouldNotifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) bool {
+	if p == nil || deps == nil || deps.balanceNotifyService == nil || p.User == nil || p.Cost == nil {
+		return false
+	}
+	if p.APIKey != nil && p.APIKey.TeamID != nil && *p.APIKey.TeamID > 0 {
+		return false
+	}
+	if p.IsSubscriptionBill || p.Cost.ActualCost <= 0 {
+		return false
+	}
+	return !balanceLowOwnedBySettlementWorker(result)
+}
+
+func shouldNotifyAccountQuota(p *postUsageBillingParams, deps *billingDeps) bool {
+	if p == nil || deps == nil || deps.balanceNotifyService == nil || p.Account == nil || p.Cost == nil {
+		return false
+	}
+	return p.Cost.TotalCost > 0 && p.Account.SupportsAccountQuota() && p.Account.HasAnyQuotaLimit()
+}
+
 func notifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1092,7 +1119,9 @@ func notifyBalanceLow(p *postUsageBillingParams, deps *billingDeps, result *Usag
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.CheckBalanceAfterDeductionWithKey(context.Background(), p.User, oldBalance, p.Cost.ActualCost, p.DeductionKey)
+	notifyCtx, cancel := context.WithTimeout(context.Background(), billingNotifyAsyncTimeout)
+	defer cancel()
+	deps.balanceNotifyService.CheckBalanceAfterDeductionWithKey(notifyCtx, p.User, oldBalance, p.Cost.ActualCost, p.DeductionKey)
 }
 
 // resolveOldBalance returns the pre-deduction balance.
@@ -1145,7 +1174,9 @@ func notifyAccountQuota(p *postUsageBillingParams, deps *billingDeps, result *Us
 		"account_cost", accountCost,
 		"has_quota_state", quotaState != nil,
 	)
-	deps.balanceNotifyService.CheckAccountQuotaAfterIncrement(context.Background(), p.Account, accountCost, quotaState)
+	notifyCtx, cancel := context.WithTimeout(context.Background(), billingNotifyAsyncTimeout)
+	defer cancel()
+	deps.balanceNotifyService.CheckAccountQuotaAfterIncrement(notifyCtx, p.Account, accountCost, quotaState)
 }
 
 func detachedBillingContext(ctx context.Context) (context.Context, context.CancelFunc) {

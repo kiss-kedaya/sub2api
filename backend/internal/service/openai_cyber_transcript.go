@@ -191,10 +191,14 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 				_, _ = h.Write(unsafe.Slice(unsafe.StringData(instrStr), len(instrStr)))
 			}
 		} else {
-			var instrSlice []byte
-			instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
 			_, _ = h.Write(cyberTranscriptInstructionsPrefix)
-			_, _ = h.Write(instrSlice)
+			if len(instructionsRaw) > 4096 {
+				streamCompatSeedJSON(instructionsRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+			} else {
+				var instrSlice []byte
+				instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
+				_, _ = h.Write(instrSlice)
+			}
 		}
 	}
 
@@ -321,8 +325,69 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 				}
 			}
 
+			if len(itemRaw) > 4096 {
+				if hasModelGenerated && hasLastDigest {
+					startsUserTurn := false
+					if itemParsed {
+						startsUserTurn = openAICyberTranscriptItemStartsUserTurn(parsedItem)
+					} else {
+						startsUserTurn = openAICyberTranscriptItemStartsUserTurnRaw(roleStr, typeStr, contentRaw, hasContent)
+					}
+					if startsUserTurn {
+						preLatestDigest = lastDigest
+						hasPreLatest = true
+					}
+				}
+				_, _ = h.Write(cyberTranscriptItemPrefix)
+				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				h.Sum(lastDigest[:0])
+				hasLastDigest = true
+				if requireUserAnchor && !wasAnchorChecked && anchorChecked && anchored {
+					firstTurnDigest = lastDigest
+					hasFirstTurnDigest = true
+				}
+				if !onlyLatestPair {
+					ring[ringWrite] = lastDigest
+					ringWrite = (ringWrite + 1) % maxOpenAICyberTranscriptLookupKeys
+					if ringLen < maxOpenAICyberTranscriptLookupKeys {
+						ringLen++
+					} else {
+						lookupKeysTruncated = true
+					}
+				}
+				if itemParsed {
+					if openAICyberTranscriptItemIsModelGenerated(parsedItem) {
+						hasModelGenerated = true
+					}
+				} else if openAICyberTranscriptItemIsModelGeneratedFields(roleStr, typeStr) {
+					hasModelGenerated = true
+				}
+				return true
+			}
 			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '[' {
+			if len(itemRaw) > 4096 {
+				if hasModelGenerated && hasLastDigest {
+					if itemParsed && openAICyberTranscriptItemStartsUserTurn(parsedItem) {
+						preLatestDigest = lastDigest
+						hasPreLatest = true
+					}
+				}
+				_, _ = h.Write(cyberTranscriptItemPrefix)
+				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				h.Sum(lastDigest[:0])
+				hasLastDigest = true
+				if !onlyLatestPair {
+					ring[ringWrite] = lastDigest
+					ringWrite = (ringWrite + 1) % maxOpenAICyberTranscriptLookupKeys
+					if ringLen < maxOpenAICyberTranscriptLookupKeys {
+						ringLen++
+					} else {
+						lookupKeysTruncated = true
+					}
+				}
+				return true
+			}
 			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '"' {
 			s := jsonRawStringValue(itemRaw)
@@ -412,10 +477,14 @@ func deriveOpenAICyberTranscriptBlockKeysInternal(
 						_, _ = h.Write(unsafe.Slice(unsafe.StringData(instrStr), len(instrStr)))
 					}
 				} else {
-					var instrSlice []byte
-					instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
 					_, _ = h.Write(cyberTranscriptInstructionsPrefix)
-					_, _ = h.Write(instrSlice)
+					if len(instructionsRaw) > 4096 {
+						streamCompatSeedJSON(instructionsRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+					} else {
+						var instrSlice []byte
+						instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
+						_, _ = h.Write(instrSlice)
+					}
 				}
 			}
 		}
@@ -657,10 +726,14 @@ func deriveOpenAICyberTranscriptFirstTurn(
 					_, _ = h.Write(unsafe.Slice(unsafe.StringData(instrStr), len(instrStr)))
 				}
 			} else {
-				var instrSlice []byte
-				instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
 				_, _ = h.Write(cyberTranscriptInstructionsPrefix)
-				_, _ = h.Write(instrSlice)
+				if len(instructionsRaw) > 4096 {
+					streamCompatSeedJSON(instructionsRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				} else {
+					var instrSlice []byte
+					instrSlice, canonBuf = compatSeedJSONSlice(canonBuf, instructionsRaw, scratch)
+					_, _ = h.Write(instrSlice)
+				}
 			}
 		}
 	}
@@ -784,8 +857,23 @@ func deriveOpenAICyberTranscriptFirstTurn(
 				}
 			}
 
+			if len(itemRaw) > 4096 {
+				_, _ = h.Write(cyberTranscriptItemPrefix)
+				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				if anchorChecked && anchored {
+					h.Sum(firstTurnDigest[:0])
+					hasFirstTurnDigest = true
+					return false
+				}
+				return true
+			}
 			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '[' {
+			if len(itemRaw) > 4096 {
+				_, _ = h.Write(cyberTranscriptItemPrefix)
+				streamCompatSeedJSON(itemRaw, scratch, func(p []byte) { _, _ = h.Write(p) })
+				return true
+			}
 			canonSlice, canonBuf = compatSeedJSONSlice(canonBuf, itemRaw, scratch)
 		} else if len(itemRaw) > 0 && itemRaw[0] == '"' {
 			// A bare string item before the first user anchor could match a prior

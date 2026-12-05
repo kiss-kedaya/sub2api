@@ -1623,8 +1623,7 @@ func openAIStreamFrameStartsVisibleOutput(frame openAISSEDataFrame) bool {
 	}
 	eventType := frame.eventType
 	if strings.HasSuffix(eventType, ".delta") {
-		delta := frame.root.Get("delta")
-		return delta.Exists() && delta.String() != ""
+		return frame.deltaNonEmpty()
 	}
 	switch eventType {
 	case "response.output_text.done",

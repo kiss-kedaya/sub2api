@@ -1421,7 +1421,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			return a
 		}
 		if schedulerSnapshotOnlyFromContext(ctx) && s.schedulerSnapshot != nil {
-			a, err := s.schedulerSnapshot.getAccountForRequest(ctx, id)
+			a, err := s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, id)
 			if err == nil {
 				parentCacheL2[id] = a
 				return a
@@ -1921,7 +1921,7 @@ func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Acco
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
-	if account, ok := schedulerHydratedAccount(ctx, accountID); ok {
+	if account, ok := schedulerHydratedAccountReadOnly(ctx, accountID); ok {
 		if s.isOpenAIAccountBlockedBySchedulingThreshold(ctx, account) {
 			return nil, nil
 		}
@@ -1937,7 +1937,7 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 		err     error
 	)
 	if s.schedulerSnapshot != nil {
-		account, err = s.schedulerSnapshot.getAccountForRequest(ctx, accountID)
+		account, err = s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, accountID)
 	} else {
 		account, err = s.accountRepo.GetByID(ctx, accountID)
 	}
@@ -1960,7 +1960,7 @@ func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accoun
 			return nil, nil
 		}
 	}
-	rememberSchedulerHydratedAccount(ctx, account)
+	rememberSchedulerHydratedAccountReadOnly(ctx, account)
 	return account, nil
 }
 

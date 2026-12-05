@@ -450,21 +450,21 @@ func (s *APIKeyService) authTeamCacheKey(key string) string {
 	return HashTeamAPIKey(key)
 }
 
-func (s *APIKeyService) getAuthCacheEntryForPlaintext(ctx context.Context, key, personalCacheKey string) (*APIKeyAuthCacheEntry, bool) {
-	teamCacheKey := s.authTeamCacheKey(key)
+func (s *APIKeyService) getAuthCacheEntryL1ForPlaintext(key, personalCacheKey string) (*APIKeyAuthCacheEntry, string, bool) {
 	if s.authCacheL1 != nil {
 		if val, ok := s.authCacheL1.Get(personalCacheKey); ok {
 			if entry, ok := val.(*APIKeyAuthCacheEntry); ok {
 				if s.isUserAuthSnapshotFreshLocal(entry.Snapshot) {
-					return entry, true
+					return entry, personalCacheKey, true
 				}
 				s.authCacheL1.Del(personalCacheKey)
 			}
 		}
+		teamCacheKey := s.authTeamCacheKey(key)
 		if val, ok := s.authCacheL1.Get(teamCacheKey); ok {
 			if entry, ok := val.(*APIKeyAuthCacheEntry); ok {
 				if s.isTeamAuthSnapshotFreshLocal(entry.Snapshot) {
-					return entry, true
+					return entry, teamCacheKey, true
 				}
 				s.authCacheL1.Del(teamCacheKey)
 			}
@@ -473,60 +473,78 @@ func (s *APIKeyService) getAuthCacheEntryForPlaintext(ctx context.Context, key, 
 	if s.authNegativeCacheL1 != nil {
 		if val, ok := s.authNegativeCacheL1.Get(personalCacheKey); ok {
 			if entry, ok := val.(*APIKeyAuthCacheEntry); ok && entry.NotFound {
-				return entry, true
+				return entry, personalCacheKey, true
 			}
 		}
 	}
+	return nil, "", false
+}
+
+func (s *APIKeyService) getAuthCacheEntryL2ForPlaintext(ctx context.Context, key, personalCacheKey string) (*APIKeyAuthCacheEntry, string, bool) {
 	if s.cache == nil || !s.authCfg.l2Enabled() {
-		return nil, false
+		return nil, "", false
 	}
 	if entry, err := s.cache.GetAuthCache(ctx, personalCacheKey); err == nil {
 		if entry != nil && entry.Snapshot != nil && entry.Snapshot.UserID > 0 && (entry.Snapshot.TeamID == nil || *entry.Snapshot.TeamID <= 0) {
 			uid := entry.Snapshot.UserID
 			if entry.Snapshot.UserAuthEpoch < s.getLocalUserAuthEpoch(uid) {
-				return nil, false
+				return nil, "", false
 			}
 			if epochCache, ok := s.cache.(UserAuthEpochCache); ok {
 				redisEpoch, epochErr := epochCache.GetUserAuthEpoch(ctx, uid)
 				if epochErr != nil {
-					return nil, false
+					return nil, "", false
 				}
 				if redisEpoch > s.getLocalUserAuthEpoch(uid) {
 					s.advanceLocalUserAuthEpoch(uid, redisEpoch)
 				}
 				if entry.Snapshot.UserAuthEpoch < redisEpoch {
-					return nil, false
+					return nil, "", false
 				}
 			}
 			entry.Snapshot.userLocalAuthGen = s.getLocalUserAuthGen(uid)
 		}
+		prepareAuthCacheEntryForL1(entry)
 		s.setAuthCacheL1(personalCacheKey, entry)
-		return entry, true
+		return entry, personalCacheKey, true
 	}
+	teamCacheKey := s.authTeamCacheKey(key)
 	if entry, err := s.cache.GetAuthCache(ctx, teamCacheKey); err == nil {
 		if entry != nil && entry.Snapshot != nil && entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 {
 			tid := *entry.Snapshot.TeamID
 			if entry.Snapshot.TeamAuthEpoch < s.getLocalTeamAuthEpoch(tid) {
-				return nil, false
+				return nil, "", false
 			}
 			if epochCache, ok := s.cache.(TeamAuthEpochCache); ok {
 				redisEpoch, epochErr := epochCache.GetTeamAuthEpoch(ctx, tid)
 				if epochErr != nil {
-					return nil, false
+					return nil, "", false
 				}
 				if redisEpoch > s.getLocalTeamAuthEpoch(tid) {
 					s.advanceLocalTeamAuthEpoch(tid, redisEpoch)
 				}
 				if entry.Snapshot.TeamAuthEpoch < redisEpoch {
-					return nil, false
+					return nil, "", false
 				}
 			}
 			entry.Snapshot.teamLocalAuthGen = s.getLocalTeamAuthGen(tid)
 		}
+		prepareAuthCacheEntryForL1(entry)
 		s.setAuthCacheL1(teamCacheKey, entry)
-		return entry, true
+		return entry, teamCacheKey, true
 	}
-	return nil, false
+	return nil, "", false
+}
+
+func prepareAuthCacheEntryForL1(entry *APIKeyAuthCacheEntry) {
+	if entry == nil || entry.Snapshot == nil || entry.Snapshot.Group == nil {
+		return
+	}
+	g := entry.Snapshot.Group
+	if !g.videoModelPricesNormalized {
+		g.VideoModelPrices = NormalizeVideoModelPrices(g.VideoModelPrices)
+		g.videoModelPricesNormalized = true
+	}
 }
 
 func (s *APIKeyService) setAuthCacheL1(cacheKey string, entry *APIKeyAuthCacheEntry) {
@@ -722,7 +740,7 @@ func (s *APIKeyService) lookupAPIKeyForAuth(ctx context.Context, key string) (*A
 	return s.apiKeyRepo.GetByKeyForAuth(ctx, key)
 }
 
-func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry) (*APIKey, bool, error) {
+func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEntry, precomputedKeyHash ...string) (*APIKey, bool, error) {
 	if entry == nil {
 		return nil, false, nil
 	}
@@ -760,7 +778,7 @@ func (s *APIKeyService) applyAuthCacheEntry(key string, entry *APIKeyAuthCacheEn
 	if entry.Snapshot.TeamID != nil && *entry.Snapshot.TeamID > 0 && entry.Snapshot.Team == nil {
 		return nil, false, nil
 	}
-	return s.snapshotToAPIKey(key, entry.Snapshot), true, nil
+	return s.snapshotToAPIKey(key, entry.Snapshot, precomputedKeyHash...), true, nil
 }
 
 func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) *APIKeyAuthSnapshot {
@@ -855,6 +873,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			VideoPrice720P:                    apiKey.Group.VideoPrice720P,
 			VideoPrice1080P:                   apiKey.Group.VideoPrice1080P,
 			VideoModelPrices:                  NormalizeVideoModelPrices(apiKey.Group.VideoModelPrices),
+			videoModelPricesNormalized:        true,
 			WebSearchPricePerCall:             apiKey.Group.WebSearchPricePerCall,
 			ToolRateIndependent:               apiKey.Group.ToolRateIndependent,
 			ToolRateMultiplier:                apiKey.Group.ToolRateMultiplier,
@@ -939,9 +958,15 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 	return snapshot
 }
 
-func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapshot) *APIKey {
+func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapshot, precomputedKeyHash ...string) *APIKey {
 	if snapshot == nil {
 		return nil
+	}
+	var keyHash string
+	if len(precomputedKeyHash) > 0 && precomputedKeyHash[0] != "" {
+		keyHash = precomputedKeyHash[0]
+	} else {
+		keyHash = HashAPIKeyForScope(key, snapshot.TeamID)
 	}
 	apiKey := &APIKey{
 		ID:            snapshot.APIKeyID,
@@ -951,7 +976,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		RouteGroupIDs: snapshot.RouteGroupIDs,
 		Key:           key,
 		// 缓存键与落库 key_hash 一致：个人 key 为 sha256(明文)，团队 key 为域分离摘要。
-		KeyHash:     HashAPIKeyForScope(key, snapshot.TeamID),
+		KeyHash:     keyHash,
 		KeyPrefix:   APIKeyPrefixFromPlaintext(key),
 		Name:        snapshot.Name,
 		Status:      snapshot.Status,
@@ -1016,7 +1041,12 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			VideoPrice480P:                  snapshot.Group.VideoPrice480P,
 			VideoPrice720P:                  snapshot.Group.VideoPrice720P,
 			VideoPrice1080P:                 snapshot.Group.VideoPrice1080P,
-			VideoModelPrices:                NormalizeVideoModelPrices(snapshot.Group.VideoModelPrices),
+			VideoModelPrices: func() map[string]map[string]float64 {
+				if snapshot.Group.videoModelPricesNormalized {
+					return snapshot.Group.VideoModelPrices
+				}
+				return NormalizeVideoModelPrices(snapshot.Group.VideoModelPrices)
+			}(),
 			WebSearchPricePerCall:           snapshot.Group.WebSearchPricePerCall,
 			ToolRateIndependent:             snapshot.Group.ToolRateIndependent,
 			ToolRateMultiplier:              snapshot.Group.ToolRateMultiplier,

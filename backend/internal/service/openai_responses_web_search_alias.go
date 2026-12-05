@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -24,28 +25,57 @@ const openAIResponsesWebSearchPreviewType = "web_search_preview"
 //
 // 无命中时返回原切片（fast path 只做一次子串搜索，不解析 JSON）。
 func normalizeOpenAIResponsesLegacyWebSearchToolType(body []byte) ([]byte, bool, error) {
-	if len(body) == 0 || !bytes.Contains(body, []byte(openAIResponsesWebSearchPreviewType)) {
+	return normalizeOpenAIResponsesLegacyWebSearchToolTypeCtx(nil, body)
+}
+
+func normalizeOpenAIResponsesLegacyWebSearchToolTypeCtx(c *gin.Context, body []byte) ([]byte, bool, error) {
+	if len(body) == 0 {
 		return body, false, nil
+	}
+
+	var tools, choice gjson.Result
+	if top := RequestBodyTop(c, body); top.idx != nil {
+		tools = top.Get("tools")
+		choice = top.Get("tool_choice")
+		hasToolsCandidate := tools.IsArray() && strings.Contains(tools.Raw, openAIResponsesWebSearchPreviewType)
+		hasChoiceCandidate := choice.IsObject() && strings.Contains(choice.Raw, openAIResponsesWebSearchPreviewType)
+		if !hasToolsCandidate && !hasChoiceCandidate {
+			return body, false, nil
+		}
+	} else {
+		if !bytes.Contains(body, []byte(openAIResponsesWebSearchPreviewType)) {
+			return body, false, nil
+		}
+		view := parseRawJSONView(body)
+		tools = view.Get("tools")
+		choice = view.Get("tool_choice")
 	}
 
 	out := body
 	changed := false
 
-	if tools := gjson.GetBytes(out, "tools"); tools.IsArray() {
-		for i, tool := range tools.Array() {
-			if !isLegacyWebSearchPreviewType(tool.Get("type").String()) {
-				continue
+	if tools.IsArray() && strings.Contains(tools.Raw, openAIResponsesWebSearchPreviewType) {
+		var setErr error
+		idx := 0
+		tools.ForEach(func(_, tool gjson.Result) bool {
+			if isLegacyWebSearchPreviewType(tool.Get("type").String()) {
+				next, err := sjson.SetBytes(out, "tools."+strconv.Itoa(idx)+".type", "web_search")
+				if err != nil {
+					setErr = err
+					return false
+				}
+				out = next
+				changed = true
 			}
-			next, err := sjson.SetBytes(out, "tools."+strconv.Itoa(i)+".type", "web_search")
-			if err != nil {
-				return body, false, err
-			}
-			out = next
-			changed = true
+			idx++
+			return true
+		})
+		if setErr != nil {
+			return body, false, setErr
 		}
 	}
 
-	if choice := gjson.GetBytes(out, "tool_choice"); choice.IsObject() &&
+	if choice.IsObject() && strings.Contains(choice.Raw, openAIResponsesWebSearchPreviewType) &&
 		isLegacyWebSearchPreviewType(choice.Get("type").String()) {
 		next, err := sjson.SetBytes(out, "tool_choice.type", "web_search")
 		if err != nil {

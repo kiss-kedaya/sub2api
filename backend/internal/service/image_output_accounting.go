@@ -101,6 +101,9 @@ func openAISSEFrameMayContainImageOutput(frame openAISSEDataFrame) bool {
 	case "", "response.output_item.done", "response.completed", "response.done", "image_generation.completed":
 		return true
 	default:
+		if frame.flagsExact {
+			return frame.flags&sseFrameFlagHasData != 0
+		}
 		// Preserve compatible Images API extensions that report a top-level
 		// data array under a vendor-specific event type without making every
 		// ordinary Responses delta walk the image accounting paths.

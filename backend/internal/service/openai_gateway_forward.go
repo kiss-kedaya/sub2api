@@ -146,7 +146,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	// 旧版 OpenAI 工具名 web_search_preview 多数第三方 Responses 上游不认
 	// （官方会内部折算成 web_search）。出站前统一折算，避免按账号池反复 400。
-	if aliasBody, aliasChanged, aliasErr := normalizeOpenAIResponsesLegacyWebSearchToolType(body); aliasErr != nil {
+	if aliasBody, aliasChanged, aliasErr := normalizeOpenAIResponsesLegacyWebSearchToolTypeCtx(c, body); aliasErr != nil {
 		return nil, aliasErr
 	} else if aliasChanged {
 		body = aliasBody
@@ -270,21 +270,26 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 	}
 	if account.IsOpenAIApiKey() {
+		apiKeyBodyChanged := false
 		if normalized, changed, normalizeErr := normalizeOpenAIParallelToolCallsWithoutTools(c, body, responsesLite); normalizeErr != nil {
 			return nil, normalizeErr
 		} else if changed {
 			body = normalized
 			originalBody = normalized
+			apiKeyBodyChanged = true
 		}
 		if normalized, changed, normalizeErr := normalizeOpenAIAPIKeyStoreFalseReasoningReplay(c, body, isOpenAIResponsesCompactPath(c)); normalizeErr != nil {
 			return nil, normalizeErr
 		} else if changed {
 			body = normalized
 			originalBody = normalized
+			apiKeyBodyChanged = true
 		}
-		requestView = newOpenAIRequestView(body)
-		reqModel, reqStream, promptCacheKey = requestView.Model, requestView.Stream, requestView.PromptCacheKey
-		originalModel = reqModel
+		if apiKeyBodyChanged {
+			requestView = newOpenAIRequestViewCtx(c, body)
+			reqModel, reqStream, promptCacheKey = requestView.Model, requestView.Stream, requestView.PromptCacheKey
+			originalModel = reqModel
+		}
 	}
 
 	if shouldPreemptivelyConvertInboundResponsesToChat(account) {
@@ -300,7 +305,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if reasoningChanged {
 			body = normalizedReasoningBody
 			originalBody = normalizedReasoningBody
-			requestView = newOpenAIRequestView(normalizedReasoningBody)
+			requestView = newOpenAIRequestViewCtx(c, normalizedReasoningBody)
 			reqModel, reqStream, promptCacheKey = requestView.Model, requestView.Stream, requestView.PromptCacheKey
 			originalModel = reqModel
 		}
@@ -311,7 +316,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if changed {
 			body = sanitizedBody
 			originalBody = sanitizedBody
-			requestView = newOpenAIRequestView(sanitizedBody)
+			requestView = newOpenAIRequestViewCtx(c, sanitizedBody)
 			reqModel, reqStream, promptCacheKey = requestView.Model, requestView.Stream, requestView.PromptCacheKey
 			originalModel = reqModel
 		}
@@ -399,7 +404,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				return nil, patchErr
 			}
 			body = patchedBody
-			requestView = newOpenAIRequestView(body)
+			requestView = newOpenAIRequestViewCtx(c, body)
 			reqBody = nil
 			bodyModified = false
 		}
@@ -815,7 +820,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if requestView.HasPatches() {
 			if patchedBody, patchErr := requestView.ApplyPatches(); patchErr == nil {
 				body = patchedBody
-				requestView = newOpenAIRequestView(body)
+				requestView = newOpenAIRequestViewCtx(c, body)
 				reqBody = nil
 				bodyModified = false
 			}
@@ -830,7 +835,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if marshalErr != nil {
 				return nil, fmt.Errorf("serialize request body: %w", marshalErr)
 			}
-			requestView = newOpenAIRequestView(body)
+			requestView = newOpenAIRequestViewCtx(c, body)
 		}
 	}
 	// Run after orphan-output filtering and all request-map rebuilds so a
@@ -857,7 +862,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			)
 			if strippedCount > 0 {
 				body = strippedBody
-				requestView = newOpenAIRequestView(body)
+				requestView = newOpenAIRequestViewCtx(c, body)
 				reqBody = nil
 			}
 		}
@@ -1333,7 +1338,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 				if changed {
 					body = liteBody
-					requestView = newOpenAIRequestView(body)
+					requestView = newOpenAIRequestViewCtx(c, body)
 					reqBody = nil
 					responsesLiteParallelToolCallsRetryTried = true
 					rejectedFieldRetryState.remember(body)
@@ -1369,7 +1374,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					if err != nil {
 						return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
 					}
-					requestView = newOpenAIRequestView(body)
+					requestView = newOpenAIRequestViewCtx(c, body)
 					reqBody = nil
 					if len(invalidDigests) > 0 {
 						if lineageSessionHash == "" {
@@ -1388,7 +1393,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				return nil, fmt.Errorf("normalize rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
 				body = retryBody
-				requestView = newOpenAIRequestView(body)
+				requestView = newOpenAIRequestViewCtx(c, body)
 				reqBody = nil
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request after %s (account: %s)", reason, account.Name)
 				continue
@@ -1547,7 +1552,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					); retry {
 						s.appendOpenAICompactFallbackRetryOps(c, account, resp, signal.payload, signal.message, false)
 						body = retryBody
-						requestView = newOpenAIRequestView(body)
+						requestView = newOpenAIRequestViewCtx(c, body)
 						upstreamModel = fallbackModel
 						compactModelFallbackRetried = true
 						SetOpsUpstreamModel(c, fallbackModel)
@@ -1613,7 +1618,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					); retry {
 						s.appendOpenAICompactFallbackRetryOps(c, account, resp, signal.payload, signal.message, false)
 						body = retryBody
-						requestView = newOpenAIRequestView(body)
+						requestView = newOpenAIRequestViewCtx(c, body)
 						upstreamModel = fallbackModel
 						compactModelFallbackRetried = true
 						SetOpsUpstreamModel(c, fallbackModel)

@@ -19,18 +19,27 @@ func normalizeOpenAIResponsesLegacyIngress(c *gin.Context, body []byte) ([]byte,
 	}
 	// Native requests can contain large image data URLs. Decode the full object
 	// only when a legacy top-level field needs compatibility handling.
-	view := parseRawJSONView(body)
-	if view.IsObject() && RequestBodyTop(c, body).Valid() {
-		hasLegacyField := false
-		view.ForEach(func(key, _ gjson.Result) bool {
-			switch key.Str {
-			case "messages", "prompt", "commands":
-				hasLegacyField = true
+	top := RequestBodyTop(c, body)
+	if top.idx != nil {
+		if first := skipJSONWhitespace(body, 0); first < len(body) && body[first] == '{' && top.Valid() {
+			if !top.Get("messages").Exists() && !top.Get("prompt").Exists() && !top.Get("commands").Exists() {
+				return body, false, nil
 			}
-			return !hasLegacyField
-		})
-		if !hasLegacyField {
-			return body, false, nil
+		}
+	} else {
+		view := parseRawJSONView(body)
+		if view.IsObject() && top.Valid() {
+			hasLegacyField := false
+			view.ForEach(func(key, _ gjson.Result) bool {
+				switch key.Str {
+				case "messages", "prompt", "commands":
+					hasLegacyField = true
+				}
+				return !hasLegacyField
+			})
+			if !hasLegacyField {
+				return body, false, nil
+			}
 		}
 	}
 

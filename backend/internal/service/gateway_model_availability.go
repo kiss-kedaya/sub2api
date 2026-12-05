@@ -166,7 +166,7 @@ func diagnoseModelAvailabilityFromSchedulerSnapshot(
 	if requestedModel == "" || strings.TrimSpace(platform) == "" {
 		return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}
 	}
-	accounts, _, err := snapshot.ListSchedulableAccountsSnapshot(ctx, groupID, platform, false)
+	accounts, _, err := snapshot.listSchedulableAccountsSnapshotReadOnly(ctx, groupID, platform, false)
 	if err != nil {
 		// Cache not ready or snapshot miss stays on 503. A 404 here would be
 		// a false "model missing" while the real pool is still warming up.

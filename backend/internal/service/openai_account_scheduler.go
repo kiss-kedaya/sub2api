@@ -1997,7 +1997,7 @@ func (s *defaultOpenAIAccountScheduler) lookupShadowParentAccount(ctx context.Co
 		var account *Account
 		var err error
 		if schedulerSnapshotOnlyFromContext(ctx) {
-			account, err = s.service.schedulerSnapshot.getAccountForRequest(ctx, id)
+			account, err = s.service.schedulerSnapshot.getAccountForRequestReadOnly(ctx, id)
 		} else {
 			account, err = s.service.schedulerSnapshot.GetAccount(ctx, id)
 		}

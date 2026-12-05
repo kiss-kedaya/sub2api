@@ -458,7 +458,7 @@ func (s *GeminiMessagesCompatService) GetAntigravityGatewayService() *Antigravit
 
 func (s *GeminiMessagesCompatService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
 	if s.schedulerSnapshot != nil {
-		account, err := s.schedulerSnapshot.getAccountForRequest(ctx, accountID)
+		account, err := s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, accountID)
 		if err != nil || account == nil {
 			return account, err
 		}

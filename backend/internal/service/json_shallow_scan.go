@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/binary"
+	"math/bits"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -251,8 +252,23 @@ var jsonStringClass = func() (t [256]uint8) {
 // It accepts exactly the documents json.Valid accepts (RFC 8259 text, nesting up
 // to jsonMaxDepth, no UTF-8 check), at several times the speed.
 func validJSON(b []byte) bool {
-	ok, _ := validJSONCompactLen(b)
+	ok, _, _ := validateJSONCore(b)
 	return ok
+}
+
+func validJSONStringBytes(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	return validJSON(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
+// validJSONStreamSafe validates RFC 8259 JSON and reports whether every number
+// token in b is guaranteed to parse cleanly into float64 (no exponent notation
+// or >300-digit integer), allowing streaming canonicalization without fallback.
+func validJSONStreamSafe(b []byte) (valid bool, streamSafe bool) {
+	ok, _, safe := validateJSONCore(b)
+	return ok, safe
 }
 
 // validJSONCompactLen validates RFC 8259 JSON with the exact same rules as
@@ -260,6 +276,11 @@ func validJSON(b []byte) bool {
 // whitespace. Callers can pre-size output buffers to compactLen without letting
 // whitespace-padded inputs trigger oversized allocations.
 func validJSONCompactLen(b []byte) (bool, int) {
+	ok, compactLen, _ := validateJSONCore(b)
+	return ok, compactLen
+}
+
+func validateJSONCore(b []byte) (bool, int, bool) {
 	n := len(b)
 	var stackBuf [64]byte
 	stack := stackBuf[:0]
@@ -274,6 +295,7 @@ func validJSONCompactLen(b []byte) (bool, int) {
 	state := sValue
 	i := 0
 	outerWS := 0
+	streamSafe := true
 	for {
 		wsStart := i
 		for i < n {
@@ -286,9 +308,9 @@ func validJSONCompactLen(b []byte) (bool, int) {
 		outerWS += i - wsStart
 		if i >= n {
 			if state == sAfter && len(stack) == 0 {
-				return true, n - outerWS
+				return true, n - outerWS, streamSafe
 			}
-			return false, 0
+			return false, 0, false
 		}
 		c := b[i]
 		switch state {
@@ -296,14 +318,14 @@ func validJSONCompactLen(b []byte) (bool, int) {
 			switch {
 			case c == '{':
 				if len(stack) >= jsonMaxDepth {
-					return false, 0
+					return false, 0, false
 				}
 				stack = append(stack, '{')
 				i++
 				state = sObjFirst
 			case c == '[':
 				if len(stack) >= jsonMaxDepth {
-					return false, 0
+					return false, 0, false
 				}
 				stack = append(stack, '[')
 				i++
@@ -311,35 +333,39 @@ func validJSONCompactLen(b []byte) (bool, int) {
 			case c == '"':
 				var ok bool
 				if i, ok = validJSONString(b, i+1); !ok {
-					return false, 0
+					return false, 0, false
 				}
 				state = sAfter
 			case c == '-' || (c >= '0' && c <= '9'):
-				var ok bool
-				if i, ok = validJSONNumber(b, i); !ok {
-					return false, 0
+				numStart := i
+				var hasExp, ok bool
+				if i, hasExp, ok = validJSONNumberDetailed(b, i); !ok {
+					return false, 0, false
+				}
+				if hasExp || i-numStart > 300 {
+					streamSafe = false
 				}
 				state = sAfter
 			case c == 't':
 				if !validJSONLiteral(b, i, "true") {
-					return false, 0
+					return false, 0, false
 				}
 				i += 4
 				state = sAfter
 			case c == 'f':
 				if !validJSONLiteral(b, i, "false") {
-					return false, 0
+					return false, 0, false
 				}
 				i += 5
 				state = sAfter
 			case c == 'n':
 				if !validJSONLiteral(b, i, "null") {
-					return false, 0
+					return false, 0, false
 				}
 				i += 4
 				state = sAfter
 			default:
-				return false, 0
+				return false, 0, false
 			}
 		case sObjFirst:
 			switch c {
@@ -350,24 +376,24 @@ func validJSONCompactLen(b []byte) (bool, int) {
 			case '"':
 				var ok bool
 				if i, ok = validJSONString(b, i+1); !ok {
-					return false, 0
+					return false, 0, false
 				}
 				state = sColon
 			default:
-				return false, 0
+				return false, 0, false
 			}
 		case sKey:
 			if c != '"' {
-				return false, 0
+				return false, 0, false
 			}
 			var ok bool
 			if i, ok = validJSONString(b, i+1); !ok {
-				return false, 0
+				return false, 0, false
 			}
 			state = sColon
 		case sColon:
 			if c != ':' {
-				return false, 0
+				return false, 0, false
 			}
 			i++
 			state = sValue
@@ -381,7 +407,7 @@ func validJSONCompactLen(b []byte) (bool, int) {
 			}
 		case sAfter:
 			if len(stack) == 0 {
-				return false, 0
+				return false, 0, false
 			}
 			if stack[len(stack)-1] == '{' {
 				switch c {
@@ -392,7 +418,7 @@ func validJSONCompactLen(b []byte) (bool, int) {
 					stack = stack[:len(stack)-1]
 					i++
 				default:
-					return false, 0
+					return false, 0, false
 				}
 			} else {
 				switch c {
@@ -403,7 +429,7 @@ func validJSONCompactLen(b []byte) (bool, int) {
 					stack = stack[:len(stack)-1]
 					i++
 				default:
-					return false, 0
+					return false, 0, false
 				}
 			}
 		}
@@ -419,26 +445,42 @@ const (
 	jsonStringSWARHi = uint64(0x8080808080808080)
 )
 
+func jsonStringBadMask(w uint64) uint64 {
+	ctrl := (w - 0x20*jsonStringSWARLo) &^ w & jsonStringSWARHi
+	q := w ^ (0x22 * jsonStringSWARLo)
+	quote := (q - jsonStringSWARLo) &^ q & jsonStringSWARHi
+	e := w ^ (0x5c * jsonStringSWARLo)
+	esc := (e - jsonStringSWARLo) &^ e & jsonStringSWARHi
+	return ctrl | quote | esc
+}
+
 // skipSafeJSONStringRun advances i across bytes that are valid unescaped JSON
-// string content (0x20..0xff excluding '"' and '\\'), 8 bytes at a time via SWAR.
+// string content (0x20..0xff excluding '"' and '\\'), 32 bytes at a time via SWAR.
 func skipSafeJSONStringRun(b []byte, i int) int {
 	n := len(b)
-	if i < n && jsonStringClass[b[i]] == 0 {
-		for i+8 <= n {
-			w := binary.LittleEndian.Uint64(b[i:])
-			ctrl := (w - 0x20*jsonStringSWARLo) &^ w & jsonStringSWARHi
-			q := w ^ (0x22 * jsonStringSWARLo)
-			quote := (q - jsonStringSWARLo) &^ q & jsonStringSWARHi
-			e := w ^ (0x5c * jsonStringSWARLo)
-			esc := (e - jsonStringSWARLo) &^ e & jsonStringSWARHi
-			if (ctrl | quote | esc) != 0 {
-				break
-			}
-			i += 8
+	for i+32 <= n {
+		if m := jsonStringBadMask(binary.LittleEndian.Uint64(b[i:])); m != 0 {
+			return i + (bits.TrailingZeros64(m) >> 3)
 		}
-		for i < n && jsonStringClass[b[i]] == 0 {
-			i++
+		if m := jsonStringBadMask(binary.LittleEndian.Uint64(b[i+8:])); m != 0 {
+			return i + 8 + (bits.TrailingZeros64(m) >> 3)
 		}
+		if m := jsonStringBadMask(binary.LittleEndian.Uint64(b[i+16:])); m != 0 {
+			return i + 16 + (bits.TrailingZeros64(m) >> 3)
+		}
+		if m := jsonStringBadMask(binary.LittleEndian.Uint64(b[i+24:])); m != 0 {
+			return i + 24 + (bits.TrailingZeros64(m) >> 3)
+		}
+		i += 32
+	}
+	for i+8 <= n {
+		if m := jsonStringBadMask(binary.LittleEndian.Uint64(b[i:])); m != 0 {
+			return i + (bits.TrailingZeros64(m) >> 3)
+		}
+		i += 8
+	}
+	for i < n && jsonStringClass[b[i]] == 0 {
+		i++
 	}
 	return i
 }
@@ -486,11 +528,17 @@ func validJSONString(b []byte, i int) (int, bool) {
 
 // validJSONNumber scans -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)? at b[i].
 func validJSONNumber(b []byte, i int) (int, bool) {
+	end, _, ok := validJSONNumberDetailed(b, i)
+	return end, ok
+}
+
+func validJSONNumberDetailed(b []byte, i int) (int, bool, bool) {
 	n := len(b)
+	hasExp := false
 	if b[i] == '-' {
 		i++
 		if i >= n {
-			return i, false
+			return i, false, false
 		}
 	}
 	switch {
@@ -501,28 +549,29 @@ func validJSONNumber(b []byte, i int) (int, bool) {
 			i++
 		}
 	default:
-		return i, false
+		return i, false, false
 	}
 	if i < n && b[i] == '.' {
 		i++
 		if i >= n || b[i] < '0' || b[i] > '9' {
-			return i, false
+			return i, false, false
 		}
 		for i < n && b[i] >= '0' && b[i] <= '9' {
 			i++
 		}
 	}
 	if i < n && (b[i] == 'e' || b[i] == 'E') {
+		hasExp = true
 		i++
 		if i < n && (b[i] == '+' || b[i] == '-') {
 			i++
 		}
 		if i >= n || b[i] < '0' || b[i] > '9' {
-			return i, false
+			return i, true, false
 		}
 		for i < n && b[i] >= '0' && b[i] <= '9' {
 			i++
 		}
 	}
-	return i, true
+	return i, hasExp, true
 }
