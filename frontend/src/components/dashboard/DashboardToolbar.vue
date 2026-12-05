@@ -4,6 +4,7 @@
     <template #left>
       <DateRangePicker
         class="dash-range -ms-1"
+        trigger-class="max-sm:h-9 max-sm:min-h-9 max-sm:bg-default max-sm:ring-default"
         :start-date="startDate"
         :end-date="endDate"
         @update:startDate="emit('update:startDate', $event)"
@@ -15,7 +16,7 @@
         :items="granularityItems"
         :aria-label="granularityLabel"
         variant="ghost"
-        class="rounded-lg border border-transparent transition-colors hover:border-default hover:bg-elevated/80 data-[state=open]:border-default data-[state=open]:bg-elevated"
+        class="rounded-lg border border-transparent transition-colors hover:border-default hover:bg-elevated/80 data-[state=open]:border-default data-[state=open]:bg-elevated max-sm:h-9 max-sm:min-h-9 max-sm:border-0 max-sm:bg-default max-sm:ring max-sm:ring-inset max-sm:ring-default"
         :ui="{ base: 'text-sm font-medium', trailingIcon: 'group-data-[state=open]:rotate-180 transition-transform duration-200' }"
         @update:model-value="onGranularity"
       />
@@ -25,7 +26,7 @@
         color="neutral"
         variant="ghost"
         icon="i-lucide-refresh-cw"
-        class="rounded-lg border border-transparent hover:border-default hover:bg-elevated/80"
+        class="rounded-lg border border-transparent hover:border-default hover:bg-elevated/80 max-sm:h-9 max-sm:min-h-9 max-sm:w-9 max-sm:min-w-9 max-sm:justify-center max-sm:border-0 max-sm:bg-default max-sm:ring max-sm:ring-inset max-sm:ring-default"
         :ui="{ leadingIcon: refreshing ? 'animate-spin' : '' }"
         :title="refreshLabel"
         :aria-label="refreshLabel"
@@ -86,6 +87,15 @@ function onGranularity(value: unknown) {
     border-color: var(--ui-border);
     background: var(--ui-bg-elevated);
     box-shadow: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .dash-range.dash-range :deep(.date-picker-trigger) {
+    height: 36px;
+    min-height: 36px;
+    border-color: color-mix(in oklab, var(--ui-border-accented) 80%, transparent);
+    background: var(--ui-bg);
   }
 }
 

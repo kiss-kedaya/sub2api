@@ -2,12 +2,12 @@
   <AppLayout>
     <div
       ref="billingTopRef"
-      class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-7 pb-16 pt-1 sm:gap-8"
+      class="billing-page mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-5 pb-16 pt-0 sm:gap-8 sm:pt-1"
       data-testid="billing-view"
     >
       <!-- Page Title -->
       <header>
-        <h1 class="text-[26px] font-semibold leading-tight tracking-[-0.025em] text-highlighted sm:text-[28px]">
+        <h1 class="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-highlighted sm:text-[28px]">
           {{ t('billing.title') }}
         </h1>
       </header>
@@ -32,13 +32,13 @@
         </div>
 
         <div class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card)">
-          <div class="p-5 sm:p-6">
-            <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+          <div class="p-4 sm:p-6">
+            <div class="flex flex-col justify-between gap-3.5 sm:flex-row sm:items-start sm:gap-4">
               <div class="min-w-0">
                 <h3 class="text-[15px] font-semibold text-highlighted">
                   {{ t('billing.balanceTitle') }}
                 </h3>
-                <p class="mt-1 text-[13px] text-muted">
+                <p class="mt-0.5 text-[13px] text-muted sm:mt-1">
                   {{ t('billing.balanceSubtitle') }}
                 </p>
               </div>
@@ -76,14 +76,14 @@
             <!-- Unified multi-channel quick recharge grid (Online / USDT / Redeem) -->
             <div
               v-if="billingRechargeChannels.length > 0"
-              class="mt-5 border-t border-default/75 pt-4"
+              class="mt-4 border-t border-default/75 pt-3.5 sm:mt-5 sm:pt-4"
               data-testid="billing-recharge-channels"
             >
-              <p class="mb-2.5 text-[12px] font-medium text-muted">
+              <p class="mb-2 text-[12px] font-medium text-muted sm:mb-2.5">
                 {{ t('billing.rechargeChannels.sectionLabel') }}
               </p>
               <div
-                class="grid grid-cols-1 gap-2.5"
+                class="grid grid-cols-1 gap-2 sm:gap-2.5"
                 :class="billingRechargeChannels.length >= 3 ? 'sm:grid-cols-3' : billingRechargeChannels.length === 2 ? 'sm:grid-cols-2' : ''"
               >
                 <router-link
@@ -307,21 +307,21 @@
                 </p>
               </div>
             </div>
-            <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:shrink-0">
-              <div class="text-right font-mono tabular-nums">
+            <div class="flex w-full min-w-0 max-w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:shrink-0 sm:justify-end">
+              <div class="text-left font-mono tabular-nums sm:text-right">
                 <div class="text-[14px] font-medium text-highlighted">{{ item.amountDisplay }}</div>
                 <div v-if="item.creditedDisplay" class="text-[11px] text-muted">
                   {{ item.creditedDisplay }}
                 </div>
               </div>
-              <template v-if="item.order">
+              <div v-if="item.order" class="flex flex-wrap items-center gap-1.5">
                 <UButton
                   v-if="invoiceEnabled && canSelectOrderForInvoice(item.order)"
                   color="primary"
                   variant="soft"
                   size="xs"
                   icon="i-lucide-file-plus-2"
-                  class="rounded-lg"
+                  class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   :data-testid="`recharge-apply-order-${item.order.id}`"
                   @click="openApplyModal([item.order], [])"
                 >
@@ -333,7 +333,7 @@
                   variant="soft"
                   size="xs"
                   icon="i-lucide-refresh-cw"
-                  class="rounded-lg"
+                  class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   :loading="verifyingOrderId === item.order.id"
                   @click="handleVerifyOrder(item.order)"
                 >
@@ -345,7 +345,7 @@
                   variant="outline"
                   size="xs"
                   icon="i-lucide-arrow-right"
-                  class="rounded-lg"
+                  class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="handleContinuePay(item.order)"
                 >
                   {{ t('billing.rechargeRecords.continuePay') }}
@@ -356,7 +356,7 @@
                   variant="soft"
                   size="xs"
                   icon="i-lucide-x"
-                  class="rounded-lg"
+                  class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="cancelTargetId = item.order.id"
                 >
                   {{ t('payment.orders.cancel') }}
@@ -367,7 +367,7 @@
                   variant="ghost"
                   size="xs"
                   icon="i-lucide-circle-dollar-sign"
-                  class="rounded-lg"
+                  class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="openRefundDialog(item.order)"
                 >
                   {{ t('payment.orders.requestRefund') }}
@@ -377,12 +377,12 @@
                   variant="ghost"
                   size="xs"
                   icon="i-lucide-eye"
-                  class="rounded-lg"
+                  class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="detailOrder = item.order"
                 >
                   {{ t('billing.rechargeRecords.viewDetail') }}
                 </UButton>
-              </template>
+              </div>
             </div>
           </li>
           </ul>

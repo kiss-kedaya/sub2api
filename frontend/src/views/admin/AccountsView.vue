@@ -62,6 +62,7 @@
                     color="neutral"
                     variant="outline"
                     trailing-icon="i-lucide-settings-2"
+                    class="hidden md:inline-flex"
                     :label="t('admin.accounts.viewColumns')"
                     data-test="account-columns-menu"
                   />

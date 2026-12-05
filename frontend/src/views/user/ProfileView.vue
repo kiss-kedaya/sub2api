@@ -20,7 +20,7 @@
           size="sm"
           class="min-w-0 flex-1"
           :ui="{
-            list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+            list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 pe-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] sm:pe-0',
             trigger: 'shrink-0 py-3',
             indicator: 'bottom-0',
           }"

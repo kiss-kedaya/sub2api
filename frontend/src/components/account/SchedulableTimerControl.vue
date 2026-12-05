@@ -12,6 +12,7 @@
       icon="i-lucide-alarm-clock"
       size="xs"
       square
+      class="justify-center max-md:h-8 max-md:w-8"
       :disabled="busy || loading"
       :aria-expanded="expanded"
       aria-haspopup="dialog"

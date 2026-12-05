@@ -171,7 +171,7 @@ const modalUi = computed(() => ({
   content: `base-dialog-panel relative inset-auto translate-none w-full max-h-[95dvh] sm:max-h-[90dvh] ${widthClasses[props.width]}`,
   header: ['base-dialog-header', props.showCloseButton && 'pe-14 sm:pe-14'].filter(Boolean).join(' '),
   body: 'base-dialog-body',
-  footer: 'base-dialog-footer justify-end gap-2'
+  footer: 'base-dialog-footer flex-wrap justify-end gap-2 max-sm:pb-[max(0.875rem,env(safe-area-inset-bottom))]'
 }))
 
 const contentProps = computed(() => ({
@@ -189,7 +189,8 @@ const panelElement = () => overlayRef.value?.querySelector<HTMLElement>('.base-d
 // `closeButtonDisabled` keeps the control visible but inert for minimum-display dialogs.
 const closeButtonProps = computed(() => ({
   onClick: () => emit('close'),
-  disabled: props.closeButtonDisabled
+  disabled: props.closeButtonDisabled,
+  class: 'max-sm:min-h-10 max-sm:min-w-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11'
 }))
 
 const onPanelLeft = () => {

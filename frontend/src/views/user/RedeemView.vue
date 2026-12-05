@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="signal-account-page mx-auto max-w-3xl space-y-6">
+    <div class="signal-account-page mx-auto max-w-3xl space-y-4 sm:space-y-6">
       <UserPageHeader flush :title="t('redeem.title')">
         <template v-if="hasRouter" #actions>
           <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('billing.rechargeChannels.viewBilling') }}</UButton>
@@ -20,25 +20,25 @@
       <KeyRotationRiskAckBanner v-else-if="riskAckActive" :status="keyRotationStatus" />
       <TwoFactorSuggestionBanner storage-key="redeem" />
       <div
-        class="grid grid-cols-1 divide-y divide-default overflow-hidden rounded-lg bg-default shadow-xs ring ring-default sm:divide-x sm:divide-y-0 dark:shadow-none"
-        :class="showSubsiteBonusCard ? 'sm:grid-cols-3' : 'sm:grid-cols-[1.4fr_1fr]'"
+        class="grid divide-x divide-default overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
+        :class="showSubsiteBonusCard ? 'grid-cols-3' : 'grid-cols-2 sm:grid-cols-[1.4fr_1fr]'"
       >
-        <div class="px-5 py-4 sm:px-6">
-          <p class="text-sm text-muted">{{ t('redeem.currentBalance') }}</p>
-          <p class="mt-1 text-2xl font-semibold tabular-nums text-highlighted">
+        <div class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
+          <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.currentBalance') }}</p>
+          <p class="mt-0.5 truncate text-lg font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-2xl">
             ${{ user?.balance?.toFixed(2) || '0.00' }}
           </p>
         </div>
-        <div v-if="showSubsiteBonusCard" class="px-5 py-4 sm:px-6" data-testid="redeem-subsite-bonus-balance">
-          <p class="text-sm text-muted">{{ t('redeem.subsiteBonusBalance') }}</p>
-          <p class="mt-1 text-2xl font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+        <div v-if="showSubsiteBonusCard" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4" data-testid="redeem-subsite-bonus-balance">
+          <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.subsiteBonusBalance') }}</p>
+          <p class="mt-0.5 truncate text-lg font-semibold tabular-nums text-emerald-600 sm:mt-1 sm:text-2xl dark:text-emerald-400">
             ${{ Number(user?.bonus_balance ?? user?.subsite_bonus_balance ?? 0).toFixed(2) }}
           </p>
         </div>
-        <div class="px-5 py-4 sm:px-6">
-          <p class="text-sm text-muted">{{ t('redeem.concurrency') }}</p>
-          <p class="mt-1 text-2xl font-semibold tabular-nums text-highlighted">
-            {{ user?.concurrency || 0 }} <span class="text-xs font-normal text-muted">{{ t('redeem.requests') }}</span>
+        <div class="min-w-0 px-3 py-3 sm:px-6 sm:py-4">
+          <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.concurrency') }}</p>
+          <p class="mt-0.5 truncate text-lg font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-2xl">
+            {{ user?.concurrency || 0 }} <span class="text-[11px] font-normal text-muted sm:text-xs">{{ t('redeem.requests') }}</span>
           </p>
         </div>
       </div>
@@ -77,8 +77,8 @@
       />
 
       <!-- Redeem Form -->
-      <section v-if="!keyRotationRequired" class="rounded-lg bg-default p-5 shadow-xs ring ring-default sm:p-6 dark:shadow-none">
-        <form @submit.prevent="handleRedeem" class="space-y-5">
+      <section v-if="!keyRotationRequired" class="rounded-lg bg-default p-4 shadow-xs ring ring-default sm:p-6 dark:shadow-none">
+        <form @submit.prevent="handleRedeem" class="space-y-4 sm:space-y-5">
           <div>
             <label for="code" class="mb-1.5 block text-sm font-medium text-default">
               {{ t('redeem.redeemCodeLabel') }}
@@ -116,7 +116,12 @@
       </section>
 
       <!-- Error Message -->
-      <div class="h-24 min-h-24 overflow-y-auto rounded-lg" aria-live="polite" :tabindex="errorMessage ? 0 : undefined">
+      <div
+        class="min-h-0 max-h-24 overflow-y-auto rounded-lg sm:h-24 sm:min-h-24"
+        :class="{ 'hidden sm:block': !errorMessage }"
+        aria-live="polite"
+        :tabindex="errorMessage ? 0 : undefined"
+      >
         <UAlert
           v-if="errorMessage"
           color="error"
@@ -130,7 +135,7 @@
       <!-- Information Card -->
       <UAlert color="neutral" variant="subtle" icon="i-lucide-info" :title="t('redeem.aboutCodes')">
         <template #description>
-          <ul class="mt-1 list-inside list-disc space-y-1">
+          <ul class="mt-1 list-outside list-disc space-y-1 pl-4">
             <li>{{ t('redeem.codeRule1') }}</li>
             <li>{{ t('redeem.codeRule2') }}</li>
             <li>

@@ -25,7 +25,7 @@ export const statCardUi = {
   // Tiles in a row share one height. content-start (lg grid) and a non-growing wrapper
   // (flex column below lg) keep everything packed at the top, so the numbers line up
   // whether or not a tile has a sub line.
-  container: 'gap-y-2 p-4 sm:p-5 content-start',
+  container: 'gap-y-2 p-3.5 sm:p-5 content-start',
   wrapper: 'flex-none items-start',
   leading: 'mb-1 inline-flex items-center justify-center rounded-lg bg-elevated/80 p-2 text-toned ring-1 ring-inset ring-default',
   leadingIcon: 'size-4 text-toned',

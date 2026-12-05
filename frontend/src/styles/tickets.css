@@ -165,9 +165,15 @@
   .tickets-heading { gap: 12px; padding-bottom: 14px; }
   .tickets-heading h1 { font-size: 20px; }
   .tickets-heading-icon { display: none; }
-  .tickets-heading-actions { gap: 4px; }
+  .tickets-heading-actions { gap: 8px; }
+  .tickets-heading-actions .ticket-icon-button,
+  .tickets-pagination .ticket-icon-button { border: 1px solid var(--signal-control-line); background: var(--signal-surface); color: var(--signal-text); }
+  .tickets-pagination > div { gap: 6px; }
   .tickets-sync { display: none; }
-  .tickets-status-tabs { gap: 20px; }
+  .tickets-status-tabs { gap: 18px; padding-inline-end: 24px; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+  .tickets-list-tools { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; padding: 12px; }
+  .tickets-search { flex: 1 1 auto; min-height: 42px; }
+  .tickets-list-filters { flex: 0 0 auto; padding-top: 0; }
   .tickets-quota { font-size: 11px; margin: 0 0 12px; }
   .tickets-quota time { width: 100%; margin-left: 24px; }
   .tickets-quota-balance { gap: 4px 12px; }

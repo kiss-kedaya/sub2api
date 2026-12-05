@@ -224,7 +224,12 @@ function onRateChange(value: string | number | boolean | null) {
 .plaza-seg-wrap {
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+}
+
+.plaza-seg-wrap::-webkit-scrollbar {
+  display: none;
 }
 
 .plaza-seg {
@@ -268,6 +273,15 @@ function onRateChange(value: string | number | boolean | null) {
 
   .plaza-search {
     grid-column: 1 / -1;
+  }
+
+  .plaza-seg-wrap {
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+
+  .plaza-seg {
+    padding-inline-end: 24px;
   }
 
   .plaza-seg-item {

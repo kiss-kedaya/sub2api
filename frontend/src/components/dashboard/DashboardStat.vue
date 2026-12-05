@@ -2,7 +2,7 @@
   <UPageCard :icon="icon" :title="title" variant="subtle" :ui="cardUi">
     <template v-if="$slots.title" #title><slot name="title" /></template>
     <div class="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
-      <span class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">
+      <span class="text-xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted sm:text-2xl">
         <slot name="value">{{ value }}</slot>
       </span>
       <slot name="badge" />

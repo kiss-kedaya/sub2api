@@ -6,7 +6,7 @@
     <div class="size-40 shrink-0 @md:size-32 @xl:size-40 @3xl:size-48">
       <Doughnut :data="chartData" :options="chartOptions" />
     </div>
-    <div class="max-h-56 w-full min-w-0 flex-1 overflow-auto">
+    <div class="max-h-56 w-full min-w-0 flex-1 overflow-auto [-webkit-overflow-scrolling:touch]">
       <UTable
         :data="rows"
         :columns="columns"
@@ -17,10 +17,10 @@
         sticky
         class="text-xs"
         :ui="{
-          base: 'text-xs',
+          base: 'w-full text-[11px] @md:text-xs',
           thead: 'bg-default',
-          th: 'px-1.5 py-1.5 text-xs font-medium text-muted whitespace-nowrap first:pl-0 last:pr-0',
-          td: 'px-1.5 py-1.5 text-xs text-muted whitespace-nowrap first:pl-0 last:pr-0',
+          th: 'px-1 py-1.5 text-[11px] font-medium text-muted whitespace-nowrap first:pl-0 last:pr-0 @md:px-1.5 @md:text-xs',
+          td: 'px-1 py-1.5 text-[11px] text-muted whitespace-nowrap first:pl-0 last:pr-0 @md:px-1.5 @md:text-xs',
           separator: 'h-px bg-(--ui-border-muted)',
           tbody: 'divide-y divide-default'
         }"

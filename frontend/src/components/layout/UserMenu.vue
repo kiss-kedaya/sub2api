@@ -111,7 +111,9 @@ const avatar = computed(() => ({
   src: user.value?.avatar_url?.trim() || undefined,
   alt: displayName.value,
   text: userInitials.value,
-  class: 'bg-accented/75 ring-1 ring-inset ring-default'
+  size: props.variant === 'header' ? ('sm' as const) : undefined,
+  class: 'bg-elevated text-highlighted ring-1 ring-inset ring-accented/70',
+  ui: { fallback: 'text-[10px] leading-none font-semibold text-highlighted' }
 }))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
@@ -222,6 +224,13 @@ function formatMoney(value: number) {
 <style>
 /* Phones: the avatar is the only account entry in the navbar, so it gets a finger-sized
    hit area instead of the desktop 32px. */
+@media (max-width: 639px) {
+  .header-user-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
 @media (pointer: coarse) {
   .header-user-button {
     min-width: 44px;
