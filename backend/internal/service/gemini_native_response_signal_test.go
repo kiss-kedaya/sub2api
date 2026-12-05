@@ -393,19 +393,47 @@ func TestGeminiForwardNative_StreamNonSSEEmptyBodyIsEmpty(t *testing.T) {
 
 func TestGeminiForwardNative_StreamWithoutDataEventsIsEmpty(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for name, body := range map[string]string{
-		"keepalive comments only": ": keepalive\n\n: keepalive\n\n",
-		"done marker only":        "data: [DONE]\n\n",
-		"blank data only":         "data: \n\n",
-		"whitespace only":         "\n\n   \n",
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{
+			name:     "keepalive comments only",
+			body:     ": keepalive\n\n: keepalive\n\n",
+			wantBody: "",
+		},
+		{
+			name:     "empty keepalive objects only",
+			body:     "data: {}\n\ndata: {}\n\n",
+			wantBody: "data: {}\n\ndata: {}\n\n",
+		},
+		{
+			name:     "done marker only",
+			body:     "data: [DONE]\n\n",
+			wantBody: "data: [DONE]\n\n",
+		},
+		{
+			name:     "blank data only",
+			body:     "data: \n\n",
+			wantBody: "data: \n\n",
+		},
+		{
+			name:     "whitespace only",
+			body:     "\n\n   \n",
+			wantBody: "   \n",
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			svc := newGeminiSignalService("text/event-stream", body)
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newGeminiSignalService("text/event-stream", tc.body)
 			c, rec := newGeminiNativeTestContext(t)
-			_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
+			result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
 			require.NoError(t, err)
-			require.Equal(t, body, rec.Body.String())
+			require.NotNil(t, result)
+			require.Nil(t, result.FirstTokenMs)
+			require.Equal(t, tc.wantBody, rec.Body.String())
+			require.NotContains(t, rec.Body.String(), ": keepalive")
 			streamErrs := GetOpsStreamErrors(c)
 			require.Len(t, streamErrs, 1)
 			require.Equal(t, geminiSignalEmptyStreamReason, streamErrs[0].Code)

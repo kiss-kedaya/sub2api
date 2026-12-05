@@ -1471,7 +1471,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			return err
 		}
 		MarkResponseCommitted(c)
-		if _, err := fmt.Fprint(c.Writer, ":\n\n"); err != nil {
+		if _, err := fmt.Fprint(c.Writer, geminiNativeSSEKeepaliveFrame); err != nil {
 			result.ClientDisconnect = true
 			return err
 		}

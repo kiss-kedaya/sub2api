@@ -3305,6 +3305,25 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 	return &ClaudeUsage{}, nil
 }
 
+// geminiNativeSSEKeepaliveFrame is an empty JSON object SSE event used as a
+// keepalive ping on Gemini native streaming endpoints. Standard SSE comments
+// (":\n\n") crash Google's official Go (google.golang.org/genai), Python
+// (google-genai), and legacy JS (@google/generative-ai) SDKs, while bare blank
+// lines ("\n\n") break legacy @google/generative-ai's /^data: (.*)\n\n/ parser.
+// An empty JSON object ("data: {}\n\n") is accepted cleanly by all four official
+// Google SDKs as an empty GenerateContentResponse with no candidates or usage.
+const geminiNativeSSEKeepaliveFrame = "data: {}\n\n"
+
+// isGeminiEmptyKeepalivePayload reports whether raw is an empty JSON object
+// ("{}") used as an SDK-compatible Gemini SSE keepalive frame.
+func isGeminiEmptyKeepalivePayload(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return false
+	}
+	return len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0
+}
+
 func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, isOAuth bool, account *Account, upstreamRequestID string, observeGrounding func([]byte)) (*geminiNativeStreamResult, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Streaming Response Headers ==========")
@@ -3355,6 +3374,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 	fallback := &geminiSSEFallbackBody{}
 	pendingErrorHeader := ""
 	upstreamEventType := ""
+	inEventBlock := false
 	// A failed client write means the client left. The stream then ends at once and the
 	// caller's deferred body close hangs up on the upstream, instead of draining it.
 	clientGone := false
@@ -3408,15 +3428,27 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 					// Preserve field order: the last event field in this frame wins.
 					emit(pendingErrorHeader + line)
 					pendingErrorHeader = ""
+					inEventBlock = true
 				}
 				continue
 			}
 			if strings.HasPrefix(trimmed, ":") {
-				emit(line)
+				// Strip SSE comment lines on Gemini native streams: official Google Go
+				// (google.golang.org/genai), Python (google-genai), and legacy JS
+				// (@google/generative-ai) SDKs crash when parsing comment lines.
 				continue
 			}
 			if trimmed == "" {
 				upstreamEventType = ""
+				if pendingErrorHeader != "" {
+					emit(pendingErrorHeader + line)
+					pendingErrorHeader = ""
+					inEventBlock = false
+				} else if inEventBlock {
+					emit(line)
+					inEventBlock = false
+				}
+				continue
 			}
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
@@ -3424,6 +3456,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				if payload == "" || payload == "[DONE]" {
 					emit(pendingErrorHeader + line)
 					pendingErrorHeader = ""
+					inEventBlock = true
 				} else {
 					var rawToWrite string
 					rawToWrite = payload
@@ -3439,7 +3472,10 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						rawBytes = []byte(payload)
 					}
 
-					sawDataEvent = true
+					isKeepaliveObj := upstreamEventType != "error" && isGeminiEmptyKeepalivePayload(rawBytes)
+					if !isKeepaliveObj {
+						sawDataEvent = true
+					}
 					sig, ok := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 					nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 					if ok && sig.Kind > best.Kind {
@@ -3463,7 +3499,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						return &geminiNativeStreamResult{usage: usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, nil
 					}
 
-					if firstTokenMs == nil {
+					if firstTokenMs == nil && !isKeepaliveObj {
 						ms := int(time.Since(startTime).Milliseconds())
 						firstTokenMs = &ms
 					}
@@ -3477,9 +3513,11 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 						// SSE format requires double newline (\n\n) to separate events
 						emit(fmt.Sprintf("%sdata: %s\n\n", pendingErrorHeader, clientBytes))
 						eventTerminated = true
+						inEventBlock = false
 					} else {
 						// Pass-through for AI Studio responses.
 						emit(pendingErrorHeader + line)
+						inEventBlock = true
 					}
 					pendingErrorHeader = ""
 					if observedBytes > 0 {
@@ -3510,6 +3548,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponse(c *gin.Conte
 				}
 				emit(pendingErrorHeader + line)
 				pendingErrorHeader = ""
+				inEventBlock = true
 			}
 		}
 

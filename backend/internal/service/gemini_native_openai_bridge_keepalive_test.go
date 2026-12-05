@@ -128,14 +128,14 @@ func TestGeminiBridgeStreamKeepalive_DelayedFirstOutputWithUpstreamPings(t *test
 		done <- pipeOut{res: res, outputTokens: outTok, hasFinalOutput: hasFinal, err: err}
 	}()
 
-	// Must receive at least 2 flushed keepalive comments BEFORE upstream emits
+	// Must receive at least 2 flushed keepalive frames BEFORE upstream emits
 	// any real token, even though upstream sends ": PING" every 15ms (< 40ms).
 	keepalives := 0
 	deadline := time.After(2 * time.Second)
 	for keepalives < 2 {
 		select {
 		case chunk := <-rec.chunks:
-			require.Equal(t, ":\n\n", chunk)
+			require.Equal(t, geminiNativeSSEKeepaliveFrame, chunk)
 			keepalives++
 		case <-deadline:
 			t.Fatalf("timed out waiting for keepalive chunks; got %d", keepalives)
@@ -165,6 +165,7 @@ func TestGeminiBridgeStreamKeepalive_DelayedFirstOutputWithUpstreamPings(t *test
 	require.Equal(t, 34, out.res.Usage.OutputTokens)
 	require.Equal(t, "no", rec.Header().Get("X-Accel-Buffering"))
 
+	require.NotContains(t, rec.bodyString(), ":\n\n")
 	var texts []string
 	var final []byte
 	forEachOpenAISSEDataPayload(rec.bodyString(), func(data []byte) {
@@ -247,7 +248,7 @@ func TestGeminiBridgeStreamKeepalive_MidStreamIdle(t *testing.T) {
 				case chunk := <-rec.chunks:
 					if strings.Contains(chunk, `"part1"`) {
 						sawPart1 = true
-					} else if sawPart1 && chunk == ":\n\n" {
+					} else if sawPart1 && chunk == geminiNativeSSEKeepaliveFrame {
 						sawMidKeepalive = true
 					}
 				case <-deadline:
@@ -269,6 +270,7 @@ func TestGeminiBridgeStreamKeepalive_MidStreamIdle(t *testing.T) {
 			require.Equal(t, 80, out.res.Usage.InputTokens)
 			require.Equal(t, 20, out.res.Usage.OutputTokens)
 
+			require.NotContains(t, rec.bodyString(), ":\n\n")
 			var got bytes.Buffer
 			var final []byte
 			forEachOpenAISSEDataPayload(rec.bodyString(), func(data []byte) {
@@ -343,9 +345,9 @@ func TestGeminiBridgeStreamKeepalive_ForwardNativeEndToEndAndPreSSE429(t *testin
 
 		select {
 		case chunk := <-rec.chunks:
-			require.Equal(t, ":\n\n", chunk)
+			require.Equal(t, geminiNativeSSEKeepaliveFrame, chunk)
 		case <-time.After(3 * time.Second):
-			t.Fatal("timed out waiting for 1s configured keepalive comment")
+			t.Fatal("timed out waiting for 1s configured keepalive frame")
 		}
 		close(allowToken)
 
@@ -391,6 +393,7 @@ func TestGeminiBridgeStreamKeepalive_ForwardNativeEndToEndAndPreSSE429(t *testin
 		require.Nil(t, res)
 		require.Equal(t, http.StatusTooManyRequests, rec.Code)
 		require.NotContains(t, rec.bodyString(), ":\n\n")
+		require.NotContains(t, rec.bodyString(), geminiNativeSSEKeepaliveFrame)
 		require.Equal(t, int64(http.StatusTooManyRequests), gjson.Get(rec.bodyString(), "error.code").Int())
 		require.Contains(t, gjson.Get(rec.bodyString(), "error.message").String(), "rate limit exceeded upstream")
 	})

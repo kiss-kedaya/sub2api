@@ -236,20 +236,21 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.StreamKeepaliveInterval > 0 {
 		keepaliveInterval = time.Duration(s.settingService.cfg.Gateway.StreamKeepaliveInterval) * time.Second
 	}
-	var keepaliveTicker *time.Ticker
+	lastDataAt := time.Now()
+	var keepaliveTimer *time.Timer
 	if keepaliveInterval > 0 {
-		keepaliveTicker = time.NewTicker(keepaliveInterval)
-		defer keepaliveTicker.Stop()
+		keepaliveTimer = time.NewTimer(keepaliveInterval)
+		defer keepaliveTimer.Stop()
 	}
 	var keepaliveCh <-chan time.Time
-	if keepaliveTicker != nil {
-		keepaliveCh = keepaliveTicker.C
+	if keepaliveTimer != nil {
+		keepaliveCh = keepaliveTimer.C
 	}
-	lastDataAt := time.Now()
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity gemini")
 	pendingErrorHeader := ""
 	upstreamEventType := ""
+	inEventBlock := false
 	nonBillableUpstreamError := false
 	// The client leaving ends the stream at once and hangs up on the upstream (no drain
 	// window): the body close unblocks the reader goroutine, and the caller bills what
@@ -291,6 +292,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					usage:                    usage,
 					firstTokenMs:             firstTokenMs,
 					clientDisconnect:         cw.Disconnected(),
+					outputTokens:             meter.tokens(),
 					hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
 					nonBillableUpstreamError: nonBillableUpstreamError,
 				}, nil
@@ -315,8 +317,6 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				return nil, ev.err
 			}
 
-			lastDataAt = time.Now()
-
 			line := ev.line
 			s.observeAntigravityGeminiSSELine(c, line)
 			trimmed := strings.TrimRight(line, "\r\n")
@@ -327,17 +327,38 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				} else {
 					cw.Fprintf("%s%s\n", pendingErrorHeader, line)
 					pendingErrorHeader = ""
+					inEventBlock = true
+					lastDataAt = time.Now()
 				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, ":") {
+				// Strip upstream SSE comment lines on Gemini native streams (official
+				// Go/Python/legacy-JS Google SDKs reject comments) without resetting
+				// lastDataAt so downstream keepalive still fires during comment-only waits.
 				continue
 			}
 			if trimmed == "" {
 				upstreamEventType = ""
+				if pendingErrorHeader != "" {
+					cw.Fprintf("%s\n", pendingErrorHeader)
+					pendingErrorHeader = ""
+					inEventBlock = false
+					lastDataAt = time.Now()
+				} else if inEventBlock {
+					cw.Fprintf("\n")
+					inEventBlock = false
+					lastDataAt = time.Now()
+				}
+				continue
 			}
 			if strings.HasPrefix(trimmed, "data:") {
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				if payload == "" || payload == "[DONE]" {
 					cw.Fprintf("%s%s\n", pendingErrorHeader, line)
 					pendingErrorHeader = ""
+					inEventBlock = true
+					lastDataAt = time.Now()
 					continue
 				}
 
@@ -350,6 +371,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					rawBytes = inner
 				}
 
+				isKeepaliveObj := upstreamEventType != "error" && isGeminiEmptyKeepalivePayload(rawBytes)
 				sig, _ := detectGeminiResponseSignal(rawBytes, upstreamEventType)
 				nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, sig)
 
@@ -392,7 +414,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					}
 				}
 
-				if firstTokenMs == nil {
+				if firstTokenMs == nil && !isKeepaliveObj {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
@@ -408,6 +430,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				}
 				cw.Fprintf("%sdata: %s\n\n", pendingErrorHeader, clientPayload)
 				pendingErrorHeader = ""
+				inEventBlock = false
+				lastDataAt = time.Now()
 				if observedBytes > 0 {
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
 						_ = resp.Body.Close()
@@ -428,6 +452,8 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 
 			cw.Fprintf("%s%s\n", pendingErrorHeader, line)
 			pendingErrorHeader = ""
+			inEventBlock = true
+			lastDataAt = time.Now()
 
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
@@ -436,12 +462,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity gemini), returning collected usage")
-				return &antigravityStreamResult{
-					usage:                    usage,
-					firstTokenMs:             firstTokenMs,
-					clientDisconnect:         true,
-					nonBillableUpstreamError: nonBillableUpstreamError,
-				}, nil
+				return goneResult()
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity)")
 			sendErrorEvent("stream_timeout")
@@ -455,14 +476,22 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			if cw.Disconnected() {
 				continue
 			}
-			if time.Since(lastDataAt) < keepaliveInterval {
+			if inEventBlock || pendingErrorHeader != "" {
+				keepaliveTimer.Reset(keepaliveInterval)
 				continue
 			}
-			// SSE ping/keepalive：保持连接活跃防止 Cloudflare Tunnel 等代理断开
-			if !cw.Fprintf(":\n\n") {
+			if elapsed := time.Since(lastDataAt); elapsed < keepaliveInterval {
+				keepaliveTimer.Reset(keepaliveInterval - elapsed)
+				continue
+			}
+			// Gemini 原生 SSE keepalive：使用空 JSON 帧 `data: {}\n\n` 而非注释 `:\n\n`，
+			// 避免 Google 官方 Go/Python/legacy-JS SDK 解析注释行崩溃，同时保持代理连接活跃。
+			if !cw.Fprintf(geminiNativeSSEKeepaliveFrame) {
 				logger.LegacyPrintf("service.antigravity_gateway", "Client disconnected during keepalive ping (antigravity gemini), closing upstream")
 				continue
 			}
+			lastDataAt = time.Now()
+			keepaliveTimer.Reset(keepaliveInterval)
 		}
 	}
 }
@@ -1635,7 +1664,13 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 					}
 				}
 				u := convertUsage(agUsage)
-				return &antigravityStreamResult{usage: u, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected(), hasFinalOutput: sawFinishReason && u.OutputTokens > 0}, nil
+				return &antigravityStreamResult{
+					usage:            u,
+					firstTokenMs:     firstTokenMs,
+					clientDisconnect: cw.Disconnected(),
+					outputTokens:     meter.tokens(),
+					hasFinalOutput:   sawFinishReason && u.OutputTokens > 0,
+				}, nil
 			}
 			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity claude"); handled {
@@ -1767,10 +1802,13 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity claude), returning collected usage")
+				u := finishUsage()
 				return &antigravityStreamResult{
-					usage:                    finishUsage(),
+					usage:                    u,
 					firstTokenMs:             firstTokenMs,
 					clientDisconnect:         true,
+					outputTokens:             meter.tokens(),
+					hasFinalOutput:           sawFinishReason && u.OutputTokens > 0,
 					nonBillableUpstreamError: nonBillableUpstreamError,
 				}, nil
 			}
