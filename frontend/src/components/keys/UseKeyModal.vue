@@ -553,7 +553,8 @@ const CODEX_MODEL_CATALOG_CONFIG_PATH = '~/.codex/codex-models.json'
 const DEFAULT_GEMINI_CLI_MODEL = 'gemini-4-neon'
 /** Strict allowlist for model IDs written into copyable shell / PowerShell / CMD commands alongside the API key. */
 const SAFE_GEMINI_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
-const NON_CHAT_GEMINI_MODEL_RE = /(?:^imagen|^veo|(?:^|-)embedding(?:-|$)|-image(?:-preview)?$)/i
+const NON_CHAT_GEMINI_MODEL_RE = /(?:^imagen|^veo|(?:^|-)embedding(?:-|$)|-image(?:-|$))/i
+const GEMINI_DISCOVERY_TIMEOUT_MS = 5000
 const fetchedGeminiModels = ref<string[]>([])
 const geminiModelsLoading = ref(false)
 const selectedGeminiModel = ref('')
@@ -682,6 +683,10 @@ async function loadGeminiCliModels() {
   const prefix = props.platform === 'antigravity' ? `${baseRoot}/antigravity` : baseRoot
   const url = prefix.endsWith('/v1beta') ? `${prefix}/models` : `${prefix}/v1beta/models`
 
+  const timeoutId = setTimeout(() => {
+    controller.abort()
+  }, GEMINI_DISCOVERY_TIMEOUT_MS)
+
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -699,6 +704,7 @@ async function loadGeminiCliModels() {
   } catch {
     // Degrade silently to DEFAULT_GEMINI_CLI_MODEL when live discovery is unavailable.
   } finally {
+    clearTimeout(timeoutId)
     if (requestID === geminiModelsRequestID) {
       geminiModelsLoading.value = false
       geminiModelsController = null

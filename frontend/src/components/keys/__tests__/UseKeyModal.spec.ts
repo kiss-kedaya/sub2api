@@ -1636,6 +1636,7 @@ describe('UseKeyModal no-group warning', () => {
           { name: 'models/$(whoami)' },
           { name: 'models/--evil-flag' },
           { name: 'models/gemini-3.1-flash-image' },
+          { name: 'models/gemini-2.0-flash-exp-image-generation' },
           { name: 'models/gemini-embedding-001' },
           { name: 'models/gemini-2.5-flash' },
         ],

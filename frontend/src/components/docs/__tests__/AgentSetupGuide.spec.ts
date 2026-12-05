@@ -966,7 +966,7 @@ describe('AgentSetupGuide', () => {
     await flushPromises()
     expect(fetchMock).toHaveBeenLastCalledWith(
       'https://gateway.example.test/v1/models',
-      { headers: { Authorization: `Bearer ${demoKey}` } },
+      expect.objectContaining({ headers: { Authorization: `Bearer ${demoKey}` } }),
     )
 
     // Switch Chatbox to Gemini -> bare origin ONLY + pitfall warning + hits /v1beta/models with x-goog-api-key
@@ -980,7 +980,7 @@ describe('AgentSetupGuide', () => {
     await flushPromises()
     expect(fetchMock).toHaveBeenLastCalledWith(
       'https://gateway.example.test/v1beta/models',
-      { headers: { 'x-goog-api-key': demoKey } },
+      expect.objectContaining({ headers: { 'x-goog-api-key': demoKey } }),
     )
     expect(wrapper.get('[data-testid="agent-browser-verify-result"]').text()).toContain('2')
 

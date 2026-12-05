@@ -269,7 +269,7 @@ function sanitizeModelId(raw: string | undefined, fallback: string): string {
 }
 
 const NON_CHAT_PLAZA_MODEL_RE =
-  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review|imagen|veo)|(?:^|-)embedding(?:-|$)|-image(-preview)?$/i
+  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review|imagen|veo)|(?:^|-)embedding(?:-|$)|-image(?:-|$)/i
 
 const EFFORT_OR_VARIANT_SUFFIX_RE =
   /-(low|medium|high|xhigh|tiered|sonar|fast|preview|highspeed|legal|exp|20\d{6}|\d{4})$/i
@@ -470,7 +470,7 @@ export function getAgentSetupCatalog(
   const claudeDefault = sanitizeModelId(siteDefaults.claude, 'claude-sonnet-5-5')
   const codexDefault = sanitizeModelId(siteDefaults.codex, 'gpt-6.2-sol')
   const geminiDefault = sanitizeModelId(siteDefaults.gemini, 'gemini-4-neon')
-  const geminiBaseOrigin = siteDefaults.geminiUsesAntigravity ? `${origin}/antigravity` : origin
+  const geminiBaseOrigin = siteDefaults.geminiUsesAntigravity && !customModel ? `${origin}/antigravity` : origin
   const grokDefault = sanitizeModelId(siteDefaults.grok, 'grok-4.7')
   const openCodeDefault = sanitizeModelId(siteDefaults.opencode, claudeDefault)
 

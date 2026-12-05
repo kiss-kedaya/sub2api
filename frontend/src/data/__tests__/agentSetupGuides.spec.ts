@@ -466,6 +466,14 @@ describe('agentSetupGuides data', () => {
       expect(gemini.baseUrl).toBe(`${origin}/antigravity`)
       expect(gemini.verifyCommands.unix).toContain(`${origin}/antigravity/v1beta/models`)
 
+      // Custom model alias (e.g. composite key route) must keep the bare origin rather than forcing /antigravity
+      const customAliasCatalog = getAgentSetupCatalog('en', origin, 'gemini-team', 'demo-token', {
+        siteDefaultModels: { gemini: defaults.gemini, geminiUsesAntigravity: true },
+      })
+      const customGemini = resolveAgentGuide(customAliasCatalog.agents, 'gemini-cli')!
+      expect(customGemini.baseUrl).toBe(origin)
+      expect(customGemini.verifyCommands.unix).toContain(`${origin}/v1beta/models`)
+
       const opencode = resolveAgentGuide(catalog.agents, 'opencode')!
       const openCodeJson = JSON.parse(opencode.manualSteps[0].genericSnippets![0].code)
       expect(Object.keys(openCodeJson.provider.anthropic.models)).toEqual(['claude-sonnet-5-5'])

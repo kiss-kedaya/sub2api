@@ -2447,6 +2447,8 @@ const importedToCcs = ref(false)
 const pendingCcsImportAfterKey = ref<{ defaultApp?: CcSwitchApp; allowedApps?: CcSwitchApp[] } | null>(null)
 const verifyRunning = ref(false)
 const verifyResult = ref<{ ok: boolean; message: string } | null>(null)
+let verifyRequestId = 0
+let verifyAbort: AbortController | null = null
 const ccsImportFeedback = ref('')
 const copiedId = ref('')
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
@@ -2493,7 +2495,16 @@ const displayApiKey = computed(() => {
 
 const rawApiKeyForCatalog = computed(() => liveApiKey.value.trim() || 'YOUR_API_KEY')
 
-const siteDefaultModels = computed(() => resolveSiteDefaultModelsFromPlaza(plazaGroups.value))
+const siteDefaultModels = computed(() => {
+  const base = resolveSiteDefaultModelsFromPlaza(plazaGroups.value)
+  if (hasLiveKey.value) {
+    return {
+      ...base,
+      geminiUsesAntigravity: liveKeyPlatform.value === 'antigravity',
+    }
+  }
+  return base
+})
 
 const catalog = computed(() =>
   getAgentSetupCatalog(locale.value, props.origin, customModel.value, displayApiKey.value, {
@@ -2702,13 +2713,20 @@ function selectDeviceMode(next: AgentDeviceMode) {
   })
 }
 
+function cancelBrowserConnectivityTest() {
+  verifyRequestId += 1
+  verifyAbort?.abort()
+  verifyAbort = null
+  verifyRunning.value = false
+  verifyResult.value = null
+}
+
 function selectMobileProtocol(proto: MobileProtocolId) {
   if (selectedMobileProtocol.value === proto) return
   selectedMobileProtocol.value = proto
   customModel.value = ''
   autoFilledMobileModel.value = ''
-  verifyResult.value = null
-  verifyRunning.value = false
+  cancelBrowserConnectivityTest()
   if (liveModels.value.length > 0 && activeMobileProtocol.value) {
     const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
     if (verified) {
@@ -2986,10 +3004,10 @@ async function runBrowserConnectivityTest() {
     requestFillKey()
     return
   }
-  const requestKey = key
-  const requestProtocolId = activeMobileProtocol.value?.id
-  const requestAgentId = activeAgent.value?.id
-  const requestMobileAgentId = activeMobileAgent.value?.id
+  verifyAbort?.abort()
+  const controller = new AbortController()
+  verifyAbort = controller
+  const reqId = ++verifyRequestId
   verifyRunning.value = true
   verifyResult.value = null
   const isGemini = activeMobileAgent.value
@@ -3002,28 +3020,12 @@ async function runBrowserConnectivityTest() {
     : { Authorization: `Bearer ${key}` }
   const started = performance.now()
   try {
-    const resp = await fetch(url, { headers })
-    if (
-      isUnmounted ||
-      liveApiKey.value.trim() !== requestKey ||
-      activeMobileProtocol.value?.id !== requestProtocolId ||
-      activeAgent.value?.id !== requestAgentId ||
-      activeMobileAgent.value?.id !== requestMobileAgentId
-    ) {
-      return
-    }
+    const resp = await fetch(url, { headers, signal: controller.signal })
+    if (isUnmounted || reqId !== verifyRequestId) return
     const elapsedMs = Math.max(1, Math.round(performance.now() - started))
     if (resp.ok) {
       const payload = await resp.json().catch(() => ({}))
-      if (
-        isUnmounted ||
-        liveApiKey.value.trim() !== requestKey ||
-        activeMobileProtocol.value?.id !== requestProtocolId ||
-        activeAgent.value?.id !== requestAgentId ||
-        activeMobileAgent.value?.id !== requestMobileAgentId
-      ) {
-        return
-      }
+      if (isUnmounted || reqId !== verifyRequestId) return
       const models = parseVerifyModelsList(payload)
       if (models.length > 0) {
         onModelsLoaded(models, isGemini ? 'v1beta' : 'v1')
@@ -3043,28 +3045,16 @@ async function runBrowserConnectivityTest() {
       }
     }
   } catch (err) {
-    if (
-      isUnmounted ||
-      liveApiKey.value.trim() !== requestKey ||
-      activeMobileProtocol.value?.id !== requestProtocolId ||
-      activeAgent.value?.id !== requestAgentId ||
-      activeMobileAgent.value?.id !== requestMobileAgentId
-    ) {
-      return
-    }
+    if (isUnmounted || reqId !== verifyRequestId) return
     const detail = err instanceof Error ? err.message : 'Network error'
     verifyResult.value = {
       ok: false,
       message: t('docs.agentSetup.verifyBrowserTestErrOther', { detail }),
     }
   } finally {
-    if (
-      liveApiKey.value.trim() === requestKey &&
-      activeMobileProtocol.value?.id === requestProtocolId &&
-      activeAgent.value?.id === requestAgentId &&
-      activeMobileAgent.value?.id === requestMobileAgentId
-    ) {
+    if (reqId === verifyRequestId) {
       verifyRunning.value = false
+      verifyAbort = null
     }
   }
 }
@@ -3146,8 +3136,7 @@ watch(
     if (nextKey === prevKey) return
     liveModels.value = []
     liveModelsSource.value = null
-    verifyResult.value = null
-    verifyRunning.value = false
+    cancelBrowserConnectivityTest()
     if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
       customModel.value = ''
     }
@@ -3180,7 +3169,7 @@ watch(
     selectedMobileProtocol.value = activeMobileAgent.value?.defaultProtocol ?? 'openai'
     customModel.value = ''
     autoFilledMobileModel.value = ''
-    verifyResult.value = null
+    cancelBrowserConnectivityTest()
     if (liveModels.value.length > 0 && activeMobileProtocol.value) {
       const verified = resolveMobileLiveModelsPool(liveModels.value, activeMobileProtocol.value)[0]
       if (verified) {
@@ -3204,7 +3193,7 @@ watch(
   () => activeAgent.value?.id,
   () => {
     customModel.value = ''
-    verifyResult.value = null
+    cancelBrowserConnectivityTest()
     ccsImportFeedback.value = ''
     magpieFallback.value = null
     clearMagpieFallbackWatch()
@@ -3267,6 +3256,7 @@ onBeforeUnmount(() => {
   if (copiedTimer) clearTimeout(copiedTimer)
   if (ccsFeedbackTimer) clearTimeout(ccsFeedbackTimer)
   plazaAbort?.abort()
+  verifyAbort?.abort()
   clearMagpieFallbackWatch()
 })
 </script>
