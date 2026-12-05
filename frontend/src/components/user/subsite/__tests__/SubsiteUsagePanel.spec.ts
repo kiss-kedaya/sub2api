@@ -70,7 +70,7 @@ function mountPanel() {
       stubs: {
         UsageStatsCards: {
           name: 'UsageStatsCards',
-          props: ['stats', 'loading', 'showAccountCost', 'strikeStandardCost'],
+          props: ['stats', 'loading', 'showAccountCost', 'strikeStandardCost', 'ownerCostLabel'],
           template: '<div data-testid="usage-stats-cards-stub" />',
         },
         TokenUsageTrend: {
@@ -120,7 +120,7 @@ function mountPanel() {
         },
         UsageTable: {
           name: 'UsageTable',
-          props: ['data', 'loading', 'columns', 'showAccountBilling', 'showUpstreamEndpoint'],
+          props: ['data', 'loading', 'columns', 'showAccountBilling', 'showUpstreamEndpoint', 'ownerCostLabel'],
           emits: ['sort', 'user-click'],
           template: '<div data-testid="usage-table-stub"><button data-testid="trigger-user-click" @click="$emit(\'user-click\', 910001)">user</button></div>',
         },
@@ -223,6 +223,7 @@ describe('SubsiteUsagePanel', () => {
     const statsCards = wrapper.findComponent({ name: 'UsageStatsCards' })
     expect(statsCards.props('showAccountCost')).toBe(false)
     expect(statsCards.props('strikeStandardCost')).toBe(false)
+    expect(statsCards.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
 
     const trendChart = wrapper.findComponent({ name: 'TokenUsageTrend' })
     expect(trendChart.exists()).toBe(true)
@@ -245,6 +246,7 @@ describe('SubsiteUsagePanel', () => {
     const table = wrapper.findComponent({ name: 'UsageTable' })
     expect(table.props('showAccountBilling')).toBe(false)
     expect(table.props('showUpstreamEndpoint')).toBe(false)
+    expect(table.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
     const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
     expect(columnKeys).not.toContain('account')
     expect(columnKeys).not.toContain('upstream_request_id')

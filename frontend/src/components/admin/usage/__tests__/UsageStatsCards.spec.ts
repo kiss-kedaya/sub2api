@@ -149,4 +149,15 @@ describe('UsageStatsCards loading', () => {
     expect(empty.findAll('[aria-hidden="true"]').length).toBe(0)
     expect(empty.text()).toContain('$0.0000')
   })
+
+  it('shows the subsite owner cost total only with a label and a finite value', () => {
+    const plain = mountCards({ stats: { ...stats, total_owner_cost: 1.23456 }, showAccountCost: false })
+    expect(plain.find('[data-testid="usage-stats-owner-cost"]').exists()).toBe(false)
+
+    const labelled = mountCards({ stats: { ...stats, total_owner_cost: 1.23456 }, showAccountCost: false, ownerCostLabel: 'Cost' })
+    expect(labelled.get('[data-testid="usage-stats-owner-cost"]').text()).toBe('Cost $1.2346')
+
+    const unavailable = mountCards({ stats, showAccountCost: false, ownerCostLabel: 'Cost' })
+    expect(unavailable.find('[data-testid="usage-stats-owner-cost"]').exists()).toBe(false)
+  })
 })

@@ -5,6 +5,7 @@
       :loading="statsLoading"
       :show-account-cost="false"
       :strike-standard-cost="false"
+      :owner-cost-label="t('subsiteAdmin.usage.ownerCost')"
     />
 
     <!-- Tenant-scoped Usage Charts (reusing main-site TokenUsageTrend & ModelDistributionChart) -->
@@ -89,6 +90,7 @@
           :columns="visibleColumns"
           :show-account-billing="false"
           :show-upstream-endpoint="false"
+          :owner-cost-label="t('subsiteAdmin.usage.ownerCost')"
           :server-side-sort="true"
           :default-sort-key="sortState.sort_by"
           :default-sort-order="sortState.sort_order"

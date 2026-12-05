@@ -159,6 +159,40 @@ describe('admin UsageTable tooltip', () => {
     expect(wrapper.props('data')[0].actual_cost).toBe(0.4)
     expect(wrapper.props('data')[1].actual_cost).toBe(0.4)
   })
+
+  it('shows the subsite owner cost only when the caller passes a label', () => {
+    const rows = [
+      { ...baseImageRow, request_id: 'owner-cost-row', owner_cost: 0.12345678 },
+      { ...baseImageRow, request_id: 'owner-cost-missing', owner_cost: null },
+    ]
+    const stubs = { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true }
+    const admin = mount(UsageTable, {
+      props: { data: rows as never, loading: false, columns: [] },
+      global: { stubs },
+    })
+    expect(admin.find('[data-testid="usage-owner-cost"]').exists()).toBe(false)
+
+    const subsite = mount(UsageTable, {
+      props: { data: rows as never, loading: false, columns: [], showAccountBilling: false, ownerCostLabel: 'Cost' },
+      global: { stubs },
+    })
+    const costs = subsite.findAll('[data-testid="usage-owner-cost"]')
+    expect(costs).toHaveLength(1)
+    expect(costs[0].text()).toBe('Cost $0.12345678')
+
+    // Opening the cost detail tooltip shows owner_cost without leaking admin account billing.
+    const triggers = subsite.findAll('.group.relative')
+    expect(triggers.length).toBeGreaterThan(0)
+    triggers[0].trigger('click')
+    return subsite.vm.$nextTick().then(() => {
+      const tipCost = subsite.find('[data-testid="usage-tooltip-owner-cost"]')
+      expect(tipCost.exists()).toBe(true)
+      expect(tipCost.text()).toContain('Cost')
+      expect(tipCost.text()).toContain('$0.12345678')
+      expect(subsite.text()).not.toContain('usage.accountBilled')
+      expect(subsite.text()).not.toContain('usage.accountMultiplier')
+    })
+  })
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       x: 0,

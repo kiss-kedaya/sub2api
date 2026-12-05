@@ -53,6 +53,7 @@
       <p v-if="noteText" class="mt-2 border-t border-default pt-2 text-muted" data-testid="upstream-balance-note">{{ noteText }}</p>
     </HelpTooltip>
     <UButton
+      v-if="!readOnly"
       type="button"
       color="neutral"
       variant="ghost"
@@ -88,7 +89,9 @@ const props = withDefaults(defineProps<{
   probing?: boolean
   // 'end' (list column): fixed width, right aligned so amounts line up. 'start' (detail panel): follows its heading.
   align?: 'end' | 'start'
-}>(), { align: 'end', probing: false })
+  // Hides the manual refresh button for viewers that may not trigger an upstream read.
+  readOnly?: boolean
+}>(), { align: 'end', probing: false, readOnly: false })
 
 defineEmits<{ (event: 'probe'): void }>()
 

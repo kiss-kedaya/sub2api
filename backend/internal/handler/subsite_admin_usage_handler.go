@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -46,6 +47,11 @@ type SubsiteUsageLogDTO struct {
 	UpstreamReasoningEffort *string             `json:"upstream_reasoning_effort,omitempty"`
 	ModelMappingChain       *string             `json:"model_mapping_chain,omitempty"`
 	BillingTier             *string             `json:"billing_tier,omitempty"`
+	// OwnerCost is what the subsite owner pays for this row: its own upstream account cost for
+	// self-operated rows, or the wholesale amount charged for distributed rows. It never exposes
+	// the platform's internal upstream cost of distributed rows. Omitted when the wholesale amount
+	// of a distributed row could not be loaded (never guessed).
+	OwnerCost *float64 `json:"owner_cost,omitempty"`
 }
 
 // SubsiteUsageStatsDTO omits main-site account cost and upstream endpoint breakdowns.
@@ -59,6 +65,7 @@ type SubsiteUsageStatsDTO struct {
 	TotalTokens              int64                     `json:"total_tokens"`
 	TotalCost                float64                   `json:"total_cost"`
 	TotalActualCost          float64                   `json:"total_actual_cost"`
+	TotalOwnerCost           *float64                  `json:"total_owner_cost,omitempty"`
 	AverageDurationMs        float64                   `json:"average_duration_ms"`
 	Endpoints                []usagestats.EndpointStat `json:"endpoints,omitempty"`
 }
@@ -108,7 +115,7 @@ func subsiteUpstreamReasoningEffort(l *service.UsageLog) *string {
 	return &forwarded
 }
 
-func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map[int64]string, ownedChannelIDs map[int64]struct{}) SubsiteUsageLogDTO {
+func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map[int64]string, ownedChannelIDs map[int64]struct{}, platformCosts map[string]float64) SubsiteUsageLogDTO {
 	base := dto.UsageLogFromService(l)
 	if base != nil && len(groupNameMap) > 0 {
 		if base.GroupSummary != nil && base.GroupSummary.ID > 0 {
@@ -127,6 +134,21 @@ func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map
 	out := SubsiteUsageLogDTO{
 		UsageLog:       base,
 		IsSelfOperated: isSelfOperated,
+	}
+	if l != nil {
+		if isSelfOperated {
+			cost := service.SubsiteOwnerUsageCost(l, subsiteID, nil)
+			out.OwnerCost = &cost
+		} else if platformCosts != nil {
+			// A nil map means the ledger lookup failed: leave the cost unset instead of
+			// falling back to actual_cost, which would overstate the owner's cost.
+			var ledgerCost *float64
+			if v, ok := platformCosts[l.RequestID]; ok {
+				ledgerCost = &v
+			}
+			cost := service.SubsiteOwnerUsageCost(l, subsiteID, ledgerCost)
+			out.OwnerCost = &cost
+		}
 	}
 	if !isSelfOperated {
 		if base != nil {
@@ -162,6 +184,27 @@ func toSubsiteUsageLogDTO(l *service.UsageLog, subsiteID int64, groupNameMap map
 	out.ModelMappingChain = l.ModelMappingChain
 	out.BillingTier = l.BillingTier
 	return out
+}
+
+// loadSubsiteUsagePlatformCosts returns the ledger wholesale costs for the distributed rows of
+// records, or nil when they cannot be loaded (distributed owner costs are then left unset).
+func (h *SubsiteAdminHandler) loadSubsiteUsagePlatformCosts(ctx context.Context, subsiteID int64, records []service.UsageLog) map[string]float64 {
+	if h == nil || h.usageSvc == nil {
+		return nil
+	}
+	costs, err := h.usageSvc.SubsiteUsagePlatformCosts(ctx, subsiteID, records)
+	if err != nil {
+		slog.Warn("subsite_usage_owner_cost_unavailable", "subsite_id", subsiteID, "error", err)
+		return nil
+	}
+	return costs
+}
+
+func formatSubsiteOwnerCostCSV(cost *float64) string {
+	if cost == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*cost, 'f', 8, 64)
 }
 
 func (h *SubsiteAdminHandler) resolveOwnedUsageChannelIDs(ctx context.Context, subsiteID int64, records []service.UsageLog) map[int64]struct{} {
@@ -563,9 +606,10 @@ func (h *SubsiteAdminHandler) ListUsage(c *gin.Context) {
 	}
 	groupNameMap := h.consoleSvc.OwnerUsageGroupNameMap(c.Request.Context(), subsite)
 	ownedChannelIDs := h.resolveOwnedUsageChannelIDs(c.Request.Context(), subsite.ID, records)
+	platformCosts := h.loadSubsiteUsagePlatformCosts(c.Request.Context(), subsite.ID, records)
 	out := make([]SubsiteUsageLogDTO, 0, len(records))
 	for i := range records {
-		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs))
+		out = append(out, toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, ownedChannelIDs, platformCosts))
 	}
 	var total int64
 	if pageRes != nil {
@@ -596,6 +640,12 @@ func (h *SubsiteAdminHandler) GetUsageStats(c *gin.Context) {
 	if stats == nil {
 		stats = &usagestats.UsageStats{}
 	}
+	// Owner cost totals are best effort: a failure must not hide the regular usage totals, so the
+	// field is simply omitted and the console shows it as unavailable.
+	var totalOwnerCost *float64
+	if ownerCost, costErr := h.usageSvc.SumSubsiteOwnerUsageCost(c.Request.Context(), subsite.ID, filters); costErr == nil {
+		totalOwnerCost = &ownerCost
+	}
 	response.Success(c, SubsiteUsageStatsDTO{
 		TotalRequests:            stats.TotalRequests,
 		TotalInputTokens:         stats.TotalInputTokens,
@@ -606,6 +656,7 @@ func (h *SubsiteAdminHandler) GetUsageStats(c *gin.Context) {
 		TotalTokens:              stats.TotalTokens,
 		TotalCost:                stats.TotalCost,
 		TotalActualCost:          stats.TotalActualCost,
+		TotalOwnerCost:           totalOwnerCost,
 		AverageDurationMs:        stats.AverageDurationMs,
 		Endpoints:                stats.Endpoints,
 	})
@@ -638,7 +689,7 @@ func (h *SubsiteAdminHandler) ExportUsage(c *gin.Context) {
 		"group_id", "group_name", "traffic_source", "account_name", "model",
 		"request_type", "stream", "billing_type", "input_tokens", "output_tokens",
 		"cache_creation_tokens", "cache_read_tokens", "total_cost", "actual_cost",
-		"rate_multiplier", "duration_ms", "first_token_ms", "request_id",
+		"rate_multiplier", "duration_ms", "first_token_ms", "request_id", "owner_cost",
 	}); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -664,12 +715,13 @@ func (h *SubsiteAdminHandler) ExportUsage(c *gin.Context) {
 			return
 		}
 
+		platformCosts := h.loadSubsiteUsagePlatformCosts(c.Request.Context(), subsite.ID, records)
 		for i := range records {
 			if rowsWritten >= subsiteMaxUsageExportRows {
 				truncated = true
 				break
 			}
-			rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, nil)
+			rowDTO := toSubsiteUsageLogDTO(&records[i], subsite.ID, groupNameMap, nil, platformCosts)
 			var userEmail, apiKeyName, groupIDStr, groupName, accountName string
 			if rowDTO.UserSummary != nil {
 				userEmail = rowDTO.UserSummary.Email
@@ -730,6 +782,7 @@ func (h *SubsiteAdminHandler) ExportUsage(c *gin.Context) {
 				durationMs,
 				firstTokenMs,
 				subsiteCSVSafe(rowDTO.RequestID),
+				formatSubsiteOwnerCostCSV(rowDTO.OwnerCost),
 			}); err != nil {
 				response.ErrorFrom(c, err)
 				return

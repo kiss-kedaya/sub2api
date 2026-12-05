@@ -92,6 +92,10 @@
             <span class="text-amber-700 dark:text-amber-400">{{ t('usage.accountCost') }} ${{ totalAccountCost.toFixed(4) }}</span>
             <span> · </span>
           </template>
+          <template v-if="ownerCostLabel && ownerCostValue != null">
+            <span class="text-amber-700 dark:text-amber-400" data-testid="usage-stats-owner-cost">{{ ownerCostLabel }} ${{ ownerCostValue.toFixed(4) }}</span>
+            <span> · </span>
+          </template>
           <span>
             {{ t('usage.standardCost') }}
             <span :class="{ 'line-through': strikeStandardCost }">${{ (stats?.total_cost || 0).toFixed(4) }}</span>
@@ -128,10 +132,14 @@ const props = withDefaults(defineProps<{
   // While the totals are on their way: placeholders on the first load (no number to show yet, and a 0 would be
   // a wrong one), dimmed numbers on a refresh.
   loading?: boolean
+  // Subsite console: label for stats.total_owner_cost (empty hides it). Passed in so this shared card never
+  // carries subsite wording on admin/user pages.
+  ownerCostLabel?: string
 }>(), {
   showAccountCost: true,
   strikeStandardCost: false,
   loading: false,
+  ownerCostLabel: '',
 })
 
 const { t } = useI18n()
@@ -141,6 +149,11 @@ const totalAccountCost = computed(() => {
   return stats?.total_account_cost ?? null
 })
 const pending = computed(() => props.loading && !props.stats)
+const ownerCostValue = computed(() => {
+  const stats = props.stats as (AdminUsageStatsResponse & { total_owner_cost?: number }) | null
+  const value = stats?.total_owner_cost
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+})
 const refreshing = computed(() => props.loading && !!props.stats)
 const showAccountCost = computed(() => props.showAccountCost)
 const strikeStandardCost = computed(() => props.strikeStandardCost)

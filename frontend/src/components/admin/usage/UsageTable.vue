@@ -237,6 +237,13 @@
             <div v-if="showAccountBilling && row.account_rate_multiplier != null" class="mt-0.5 text-[11px] text-orange-500 dark:text-orange-400">
               A ${{ accountBilled(row).toFixed(8) }}
             </div>
+            <div
+              v-if="ownerCostLabel && typeof row.owner_cost === 'number'"
+              class="mt-0.5 text-[11px] text-orange-500 dark:text-orange-400"
+              data-testid="usage-owner-cost"
+            >
+              {{ ownerCostLabel }} ${{ row.owner_cost.toFixed(8) }}
+            </div>
           </div>
         </template>
 
@@ -590,6 +597,14 @@
             <span class="text-muted">{{ t('usage.userBilled') }}</span>
             <span class="font-semibold text-emerald-600 dark:text-green-400">${{ tooltipData?.actual_cost?.toFixed(8) || '0.00000000' }}</span>
           </div>
+          <div
+            v-if="ownerCostLabel && typeof tooltipData?.owner_cost === 'number'"
+            class="flex items-center justify-between gap-6 border-t border-default pt-1.5"
+            data-testid="usage-tooltip-owner-cost"
+          >
+            <span class="text-muted">{{ ownerCostLabel }}</span>
+            <span class="font-semibold text-orange-500 dark:text-orange-400">${{ tooltipData.owner_cost.toFixed(8) }}</span>
+          </div>
           <!-- Account billing (separated from user billing)；上游成本和账号计费一样只给管理端看（用户端传 showAccountBilling=false） -->
           <template v-if="showAccountBilling">
             <div v-if="tooltipTierPricing" data-testid="usage-upstream-cost" class="border-t border-default pt-1.5">
@@ -707,6 +722,8 @@ interface Props {
   /** 嵌入统一卡片内使用：去掉自身卡片外观 */
   flat?: boolean
   observer?: boolean
+  /** 分站后台：行内 owner_cost 的标签（空=不显示），由调用方传入，共享表格不带分站文案 */
+  ownerCostLabel?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -717,7 +734,8 @@ const props = withDefaults(defineProps<Props>(), {
   showAccountBilling: true,
   showUpstreamEndpoint: true,
   flat: false,
-  observer: false
+  observer: false,
+  ownerCostLabel: ''
 })
 const emit = defineEmits<{
   requestIdClick: [requestID: string]

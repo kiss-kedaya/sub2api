@@ -118,6 +118,7 @@ function mountPanel() {
                 <slot name="cell-concurrency" :row="row" />
                 <slot name="cell-rate_multiplier" :row="row" />
                 <slot name="cell-upstream_billing" :row="row" />
+                <slot name="cell-upstream_balance" :row="row" />
                 <slot name="cell-groups" :row="row" />
                 <slot name="cell-status" :row="row" />
                 <slot name="cell-actions" :row="row" />
@@ -148,6 +149,12 @@ function mountPanel() {
           props: ['account', 'now', 'probing', 'globalProbeEnabled'],
           emits: ['probe'],
           template: '<button type="button" :data-testid="\'probe-billing-\' + account.id" :data-synced-rate="String(account?.extra?.upstream_billing_probe?.synced_rate_multiplier ?? \'\')" @click="$emit(\'probe\')">probe</button>',
+        },
+        UpstreamBalanceCell: {
+          name: 'UpstreamBalanceCell',
+          props: ['account', 'now', 'probing', 'readOnly'],
+          emits: ['probe'],
+          template: '<button type="button" :data-testid="\'probe-balance-\' + account.id" :data-read-only="String(Boolean(readOnly))" :data-remaining="String(account?.extra?.upstream_billing_probe?.balance?.data?.remaining ?? \'\')" @click="$emit(\'probe\')">balance</button>',
         },
         AccountCapacityCell: {
           name: 'AccountCapacityCell',
@@ -1170,6 +1177,59 @@ describe('SubsiteSelfOperatedPanel', () => {
     expect(wrapper.get('[data-testid="self-operated-account-priority-9101"]').text()).toContain('P50')
     expect(wrapper.get('[data-testid="account-status-indicator-9101"]').text()).toBe('active')
     expect(wrapper.get('[data-testid="account-groups-cell"]').text()).toContain('Self Claude')
+    wrapper.unmount()
+  })
+
+  it('shows the upstream balance column for owned self-operated accounts and refreshes it through the owned probe route', async () => {
+    apiMock.probeSelfOperatedUpstreamBilling.mockResolvedValue({ account_id: 9301 })
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [
+        {
+          id: 9301,
+          name: 'Balance Pool',
+          platform: 'openai',
+          type: 'apikey',
+          status: 'active',
+          schedulable: true,
+          concurrency: 2,
+          priority: 50,
+          rate_multiplier: 1,
+          extra: {
+            upstream_billing_probe: {
+              status: 'ok',
+              last_attempt_at: '2026-12-01T00:00:00Z',
+              next_probe_at: '2026-12-01T00:10:00Z',
+              balance: { status: 'ok', data: { remaining: 12.5 }, last_attempt_at: '2026-12-01T00:00:00Z' },
+            },
+          },
+          account_groups: [],
+          group_ids: [],
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+
+    const table = wrapper.findComponent({ name: 'DataTable' })
+    const columnKeys = (table.props('columns') as Array<{ key: string }>).map((c) => c.key)
+    expect(columnKeys).toContain('upstream_balance')
+    expect(columnKeys.indexOf('upstream_balance')).toBe(columnKeys.indexOf('upstream_billing') + 1)
+
+    const cell = wrapper.get('[data-testid="probe-balance-9301"]')
+    expect(cell.attributes('data-remaining')).toBe('12.5')
+    expect(cell.attributes('data-read-only')).toBe('false')
+    await cell.trigger('click')
+    await flushPromises()
+    expect(apiMock.probeSelfOperatedUpstreamBilling).toHaveBeenCalledWith(9301, undefined)
     wrapper.unmount()
   })
 

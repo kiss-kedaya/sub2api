@@ -1453,6 +1453,7 @@ export default {
         concurrencyPriority: 'Concurrency / Priority',
         rate: 'Rate',
         upstreamBilling: 'Upstream Billing',
+        upstreamBalance: 'Upstream Balance',
         groups: 'Bound Groups',
         status: 'Status',
         schedulable: 'Scheduling',
@@ -1534,6 +1535,7 @@ export default {
     granularityDay: 'Daily',
     granularityHour: 'Hourly',
     chartsTitle: 'Usage Trend & Model Distribution',
+    ownerCost: 'Cost',
     columns: {
       user: 'User',
       apiKey: 'API Key',

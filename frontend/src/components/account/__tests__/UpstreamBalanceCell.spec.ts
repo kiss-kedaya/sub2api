@@ -236,6 +236,19 @@ describe('UpstreamBalanceCell', () => {
     expect(wrapper.emitted('probe')).toHaveLength(1)
   })
 
+  it('hides the manual refresh button in readOnly mode while keeping the balance visible', () => {
+    const wrapper = mount(UpstreamBalanceCell, {
+      props: {
+        account: makeAccount({ upstream_kind: 'sub2api', balance: ok({ unit: 'USD', remaining: 42.5 }) }),
+        now: NOW,
+        readOnly: true
+      },
+      global: { stubs: { UIcon: true, HelpTooltip: HelpTooltipStub, UButton: { template: '<button v-bind="$attrs" />' } } }
+    })
+    expect(wrapper.get('[data-testid="upstream-balance-value"]').text()).toBe('$42.50')
+    expect(wrapper.find('[data-testid="upstream-balance-probe"]').exists()).toBe(false)
+  })
+
   // The refresh button used to be a plain <button> with no type, so inside any
   // surrounding form it defaulted to type=submit and reloaded the page. It must
   // stay a non-submitting button and swallow the default action.

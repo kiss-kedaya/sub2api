@@ -1453,6 +1453,7 @@ export default {
         concurrencyPriority: '并发 / 优先级',
         rate: '成本倍率',
         upstreamBilling: '上游计费',
+        upstreamBalance: '上游余额',
         groups: '已绑分组',
         status: '状态',
         schedulable: '调度开关',
@@ -1534,6 +1535,7 @@ export default {
     granularityDay: '按天',
     granularityHour: '按小时',
     chartsTitle: '用量趋势与模型分布',
+    ownerCost: '成本',
     columns: {
       user: '用户',
       apiKey: 'API Key',
