@@ -1429,4 +1429,31 @@ describe('PaymentView key rotation gate', () => {
     expect(wrapper.find('key-rotation-gate-notice-stub').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('payment.createOrder')
   })
+
+  it('renders unified RechargeMethodNav on select phase so users can switch to USDT or redeem code', async () => {
+    vi.useRealTimers()
+    routeState.path = '/purchase'
+    routeState.query = {}
+    getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture())
+
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    const nav = wrapper.find('recharge-method-nav-stub')
+    expect(nav.exists()).toBe(true)
+    expect(nav.attributes('active')).toBe('payment')
+    expect(nav.attributes('redeemenabled')).toBe('true')
+  })
 })

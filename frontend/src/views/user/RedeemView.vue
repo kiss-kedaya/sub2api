@@ -1,7 +1,19 @@
 <template>
   <AppLayout>
     <div class="signal-account-page mx-auto max-w-3xl space-y-6">
-      <UserPageHeader flush :title="t('redeem.title')" />
+      <UserPageHeader flush :title="t('redeem.title')">
+        <template v-if="hasRouter" #actions>
+          <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('billing.rechargeChannels.viewBilling') }}</UButton>
+        </template>
+      </UserPageHeader>
+
+      <RechargeMethodNav
+        v-if="!keyRotationRequired"
+        active="redeem"
+        :payment-enabled="paymentMethodEnabled"
+        :crypto-enabled="cryptoMethodEnabled"
+        :redeem-enabled="true"
+      />
 
       <!-- 密钥轮换门禁：未完成整改时兑换全链路（含历史读取）被后端 403 拦截 -->
       <KeyRotationGateNotice v-if="keyRotationRequired" :status="keyRotationStatus" />
@@ -360,7 +372,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, inject, onMounted } from 'vue'
+import { routerKey } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
@@ -375,6 +388,7 @@ import Icon from '@/components/icons/Icon.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
 import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
+import RechargeMethodNav from '@/components/payment/RechargeMethodNav.vue'
 import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
@@ -384,6 +398,9 @@ import { extractApiErrorCode, localizeStepUpErrorCode } from '@/utils/apiError'
 const { t, te } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const hasRouter = Boolean(inject(routerKey, null))
+const paymentMethodEnabled = computed(() => appStore.cachedPublicSettings?.payment_enabled !== false)
+const cryptoMethodEnabled = computed(() => appStore.cachedPublicSettings?.crypto_enabled === true)
 const subscriptionStore = useSubscriptionStore()
 const teamsStore = getActivePinia() ? useTeamsStore() : null
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)

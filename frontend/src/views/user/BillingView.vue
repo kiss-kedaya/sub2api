@@ -42,71 +42,78 @@
                   {{ t('billing.balanceSubtitle') }}
                 </p>
               </div>
-              <div class="flex shrink-0 flex-wrap items-center gap-2">
-                <UButton
-                  v-if="!authStore.isSimpleMode"
-                  to="/redeem"
-                  color="neutral"
-                  variant="outline"
-                  size="sm"
-                  icon="i-lucide-gift"
-                  class="min-h-10 rounded-xl px-3.5 font-medium"
-                  data-testid="billing-redeem-cta"
+              <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1.5 sm:flex-col sm:items-end">
+                <span
+                  class="font-mono text-[30px] font-semibold leading-none tracking-tight tabular-nums text-highlighted sm:text-[34px]"
+                  data-testid="billing-balance-amount"
                 >
-                  {{ t('billing.useRedeemCode') }}
-                </UButton>
-                <UButton
-                  v-if="cryptoEnabled && paymentEnabled"
-                  to="/deposit"
-                  color="neutral"
-                  variant="outline"
-                  size="sm"
-                  icon="i-lucide-wallet"
-                  class="min-h-10 rounded-xl px-3.5 font-medium"
-                  data-testid="billing-crypto-cta"
-                >
-                  {{ t('billing.rechargeUsdt') }}
-                </UButton>
-                <UButton
-                  v-if="rechargePath"
-                  :to="rechargePath"
-                  color="neutral"
-                  variant="solid"
-                  size="sm"
-                  class="min-h-10 rounded-xl bg-inverted px-5 font-medium text-inverted hover:opacity-90"
-                  data-testid="billing-recharge-cta"
-                >
-                  {{ paymentEnabled ? t('billing.recharge') : cryptoEnabled ? t('billing.rechargeUsdt') : t('billing.useRedeemCode') }}
-                </UButton>
+                  {{ formatMoney(availableBalance) }}
+                </span>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 sm:justify-end">
+                  <span
+                    v-if="todayCost !== null && todayCostUserId === (authStore.user?.id ?? null)"
+                    class="text-xs tabular-nums text-muted"
+                    data-testid="billing-today-spent"
+                  >
+                    {{ t('billing.todaySpent') }} {{ formatMoney(todayCost) }}
+                  </span>
+                  <span
+                    v-if="frozenBalance > 0"
+                    class="text-xs tabular-nums text-warning"
+                  >
+                    {{ t('billing.frozenAmount') }} {{ formatMoney(frozenBalance) }}
+                  </span>
+                  <span
+                    v-if="bonusBalance > 0"
+                    class="text-xs tabular-nums text-success"
+                  >
+                    {{ t('billing.bonusAmount') }} {{ formatMoney(bonusBalance) }}
+                  </span>
+                </div>
               </div>
             </div>
 
-            <div class="mt-5 flex flex-wrap items-baseline gap-x-4 gap-y-2">
-              <span
-                class="font-mono text-[30px] font-semibold leading-none tracking-tight tabular-nums text-highlighted sm:text-[34px]"
-                data-testid="billing-balance-amount"
+            <!-- Unified multi-channel quick recharge grid (Online / USDT / Redeem) -->
+            <div
+              v-if="billingRechargeChannels.length > 0"
+              class="mt-5 border-t border-default/75 pt-4"
+              data-testid="billing-recharge-channels"
+            >
+              <p class="mb-2.5 text-[12px] font-medium text-muted">
+                {{ t('billing.rechargeChannels.sectionLabel') }}
+              </p>
+              <div
+                class="grid grid-cols-1 gap-2.5"
+                :class="billingRechargeChannels.length >= 3 ? 'sm:grid-cols-3' : billingRechargeChannels.length === 2 ? 'sm:grid-cols-2' : ''"
               >
-                {{ formatMoney(availableBalance) }}
-              </span>
-              <span
-                v-if="todayCost !== null && todayCostUserId === (authStore.user?.id ?? null)"
-                class="text-xs tabular-nums text-muted"
-                data-testid="billing-today-spent"
-              >
-                {{ t('billing.todaySpent') }} {{ formatMoney(todayCost) }}
-              </span>
-              <span
-                v-if="frozenBalance > 0"
-                class="text-xs tabular-nums text-warning"
-              >
-                {{ t('billing.frozenAmount') }} {{ formatMoney(frozenBalance) }}
-              </span>
-              <span
-                v-if="bonusBalance > 0"
-                class="text-xs tabular-nums text-success"
-              >
-                {{ t('billing.bonusAmount') }} {{ formatMoney(bonusBalance) }}
-              </span>
+                <router-link
+                  v-for="ch in billingRechargeChannels"
+                  :key="ch.id"
+                  :to="ch.to"
+                  :data-testid="ch.testId"
+                  class="group flex min-h-[60px] min-w-0 items-center gap-3 rounded-xl border border-default bg-elevated/35 px-3.5 py-2.5 transition-all duration-150 hover:border-primary/45 hover:bg-elevated/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                >
+                  <span
+                    :class="['flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors', ch.iconClass]"
+                    aria-hidden="true"
+                  >
+                    <UIcon :name="ch.icon" class="size-[18px]" />
+                  </span>
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-[13.5px] font-semibold leading-5 text-highlighted">
+                      {{ ch.title }}
+                    </span>
+                    <span class="mt-0.5 block truncate text-[11.5px] leading-4 text-muted">
+                      {{ ch.desc }}
+                    </span>
+                  </span>
+                  <UIcon
+                    name="i-lucide-arrow-right"
+                    class="size-4 shrink-0 text-dimmed transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary motion-reduce:transform-none"
+                    aria-hidden="true"
+                  />
+                </router-link>
+              </div>
             </div>
           </div>
 
@@ -1012,11 +1019,41 @@ const bonusBalance = computed(() =>
   Number(authStore.user?.bonus_balance ?? authStore.user?.subsite_bonus_balance ?? 0),
 )
 
-const rechargePath = computed(() => {
-  if (authStore.isSimpleMode) return ''
-  if (paymentEnabled.value) return '/purchase'
-  if (cryptoEnabled.value) return '/deposit'
-  return '/redeem'
+const billingRechargeChannels = computed(() => {
+  if (authStore.isSimpleMode) return []
+  const items: Array<{ id: string; to: string; testId: string; icon: string; iconClass: string; title: string; desc: string }> = []
+  if (paymentEnabled.value) {
+    items.push({
+      id: 'payment',
+      to: '/purchase',
+      testId: 'billing-recharge-cta',
+      icon: 'i-lucide-credit-card',
+      iconClass: 'bg-primary/12 text-primary group-hover:bg-primary/18',
+      title: t('billing.rechargeChannels.onlineTitle'),
+      desc: t('billing.rechargeChannels.onlineDesc'),
+    })
+  }
+  if (cryptoEnabled.value) {
+    items.push({
+      id: 'crypto',
+      to: '/deposit',
+      testId: 'billing-crypto-cta',
+      icon: 'i-lucide-wallet',
+      iconClass: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/18',
+      title: t('billing.rechargeChannels.usdtTitle'),
+      desc: t('billing.rechargeChannels.usdtDesc'),
+    })
+  }
+  items.push({
+    id: 'redeem',
+    to: '/redeem',
+    testId: 'billing-redeem-cta',
+    icon: 'i-lucide-gift',
+    iconClass: 'bg-violet-500/12 text-violet-600 dark:text-violet-400 group-hover:bg-violet-500/18',
+    title: t('billing.rechargeChannels.redeemTitle'),
+    desc: t('billing.rechargeChannels.redeemDesc'),
+  })
+  return items
 })
 
 const loadingRecharges = ref(false)
@@ -1185,19 +1222,42 @@ const allRechargeItems = computed<RechargeRow[]>(() => {
   }
   if (!orderStatusFilter.value && orderPagination.page === 1) {
     for (const [idx, dep] of cryptoDeposits.value.entries()) {
+      const depStatus = formatCryptoDepositStatus(dep.status)
       rows.push({
         key: `crypto-${dep.chain}-${dep.tx_hash || dep.created_at}-${idx}`,
         title: `${t('billing.rechargeRecords.channelCrypto')} · ${dep.token} (${dep.chain})`,
         subtitle: dep.tx_hash ? `${dep.tx_hash.slice(0, 10)}…` : dep.chain,
         createdAt: dep.created_at,
-        statusLabel: dep.status,
-        badgeColor: dep.status === 'confirmed' || dep.status === 'credited' ? 'success' : 'neutral',
+        statusLabel: depStatus.label,
+        badgeColor: depStatus.color,
         amountDisplay: formatMoney(Number(dep.credited ?? 0)),
       })
     }
   }
   return rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
 })
+
+function formatCryptoDepositStatus(status: string): { label: string; color: RechargeRow['badgeColor'] } {
+  switch (status) {
+    case 'credited':
+    case 'confirmed':
+      return { label: t('deposit.statusCredited'), color: 'success' }
+    case 'pending':
+      return { label: t('deposit.statusPending'), color: 'warning' }
+    case 'confirming':
+      return { label: t('deposit.statusConfirming'), color: 'warning' }
+    case 'provisional':
+      return { label: t('deposit.statusProvisional'), color: 'info' }
+    case 'revoked':
+      return { label: t('deposit.statusRevoked'), color: 'error' }
+    case 'reverted':
+      return { label: t('deposit.statusReverted'), color: 'error' }
+    case 'ignored':
+      return { label: t('deposit.statusIgnored'), color: 'neutral' }
+    default:
+      return { label: status, color: 'neutral' }
+  }
+}
 
 const hasMoreRecharges = computed(() => allRechargeItems.value.length > 5 || orderPagination.total > 5)
 
