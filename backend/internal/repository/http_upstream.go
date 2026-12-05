@@ -81,6 +81,7 @@ const (
 	maxIdleEvictChecksPerMiss = 16
 	maxIdleEvictCountPerMiss  = 64
 	maxOldestIdlePromotions   = 8
+	maxOldestIdleActiveSkips  = 32
 	// OpenAI HTTP/2 代理回退策略默认值
 	defaultOpenAIHTTP2FallbackErrorThreshold = 2
 	defaultOpenAIHTTP2FallbackWindow         = 60 * time.Second
@@ -1187,7 +1188,8 @@ func (s *httpUpstreamService) evictIdleLocked(evicted []*http.Client, now time.T
 }
 
 // evictOldestIdleLocked 从最小堆顶淘汰最久未使用且无活跃请求的客户端（需持有锁）。
-// 惰性刷新条目按真实 lastUsed 下沉至堆内正确位置，避免反复提升反转新旧顺序。
+// 稳态命中在堆顶 O(log N) 内完成并利用堆不变式早停；若活跃根过多或脏条目预算耗尽，
+// 则恢复暂离条目并对堆切片做一次零分配、不改堆结构的精确扫描，避免饱和写锁内重建整堆并严格保证淘汰最老空闲客户端。
 func (s *httpUpstreamService) evictOldestIdleLocked(evicted []*http.Client) ([]*http.Client, bool) {
 	s.syncUntrackedClientsLocked()
 	if len(s.lruHeap) == 0 {
@@ -1199,8 +1201,9 @@ func (s *httpUpstreamService) evictOldestIdleLocked(evicted []*http.Client) ([]*
 		candidate     *upstreamClientEntry
 		candidateTime int64
 		reconciles    int
+		needExactScan bool
 	)
-	defer func() {
+	restoreSkipped := func() {
 		for _, entry := range skipped {
 			lastUsed := atomic.LoadInt64(&entry.lastUsed)
 			if lastUsed < entry.lruEnqueued {
@@ -1208,12 +1211,24 @@ func (s *httpUpstreamService) evictOldestIdleLocked(evicted []*http.Client) ([]*
 			}
 			s.heapPushLocked(entry, lastUsed)
 		}
-	}()
+		skipped = nil
+	}
+	defer restoreSkipped()
 
 	for len(s.lruHeap) > 0 {
 		entry := s.lruHeap[0]
+		// 堆不变式：堆内剩余任意条目 lastUsed >= lruEnqueued >= entry.lruEnqueued。
+		// 若当前候选空闲条目的 lastUsed 已不晚于堆顶 lruEnqueued，则候选必为全局最老空闲条目。
+		if candidate != nil && candidateTime <= entry.lruEnqueued {
+			evicted = s.removeClientLocked(evicted, candidate.cacheKey, candidate)
+			return evicted, true
+		}
 		if atomic.LoadInt64(&entry.inFlight) != 0 {
-			// 活跃条目不可淘汰：先暂离堆顶，待选出空闲淘汰目标或堆空后放回。
+			if len(skipped) >= maxOldestIdleActiveSkips {
+				needExactScan = true
+				break
+			}
+			// 活跃条目不可淘汰：先暂离堆顶，待选出空闲淘汰目标或触发扫描上限后放回。
 			s.heapRemoveLocked(entry)
 			skipped = append(skipped, entry)
 			continue
@@ -1234,8 +1249,34 @@ func (s *httpUpstreamService) evictOldestIdleLocked(evicted []*http.Client) ([]*
 		s.heapUpdateLocked(entry, lastUsed)
 		reconciles++
 		if reconciles >= maxOldestIdlePromotions {
+			if len(s.lruHeap) > 0 && candidateTime <= s.lruHeap[0].lruEnqueued {
+				evicted = s.removeClientLocked(evicted, candidate.cacheKey, candidate)
+				return evicted, true
+			}
+			needExactScan = true
 			break
 		}
+	}
+
+	if needExactScan {
+		restoreSkipped()
+		var oldest *upstreamClientEntry
+		var oldestTime int64
+		for _, entry := range s.lruHeap {
+			if entry == nil || atomic.LoadInt64(&entry.inFlight) != 0 {
+				continue
+			}
+			lu := atomic.LoadInt64(&entry.lastUsed)
+			if oldest == nil || lu < oldestTime {
+				oldest = entry
+				oldestTime = lu
+			}
+		}
+		if oldest == nil {
+			return evicted, false
+		}
+		evicted = s.removeClientLocked(evicted, oldest.cacheKey, oldest)
+		return evicted, true
 	}
 
 	if candidate == nil {

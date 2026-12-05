@@ -883,26 +883,65 @@ func nextLocalHourBoundary(t time.Time) time.Time {
 	return next
 }
 
+type localHourBucketKey struct {
+	year  int
+	month time.Month
+	day   int
+	hour  int
+}
+
+func localHourKey(t time.Time, loc *time.Location) localHourBucketKey {
+	lt := t.In(loc)
+	return localHourBucketKey{
+		year:  lt.Year(),
+		month: lt.Month(),
+		day:   lt.Day(),
+		hour:  lt.Hour(),
+	}
+}
+
 // splitDimensionRollupChunks 将跨多小时的聚合窗口切分为单小时有界块，
 // 降低每次 HashAggregate 的峰值内存与临时文件落盘压力；
 // 切分点严格对齐配置时区的本地整点边界（兼容半小时/45 分钟偏移时区），
-// 若遇到 DST 回拨重复小时，则把同一本地小时的两段合并在单块内，避免后块覆盖前块。
+// 若窗口内因 1 小时或多小时 DST 回拨（如 America/New_York、Antarctica/Troll）
+// 出现相同本地小时键，则按区间合并将其归入同一块，避免后块覆盖前块。
 func splitDimensionRollupChunks(start, end time.Time) []timeRange {
 	if !end.After(start) {
 		return nil
 	}
 	origLoc := start.Location()
-	var chunks []timeRange
+	loc := timezone.Location()
+	var raw []timeRange
 	for cursor := start; cursor.Before(end); {
 		next := nextLocalHourBoundary(cursor).In(origLoc)
-		if next.Before(end) && isRepeatedLocalHour(next) {
-			next = nextLocalHourBoundary(next).In(origLoc)
-		}
 		if next.After(end) {
 			next = end
 		}
-		chunks = append(chunks, timeRange{start: cursor, end: next})
+		raw = append(raw, timeRange{start: cursor, end: next})
 		cursor = next
+	}
+	if len(raw) <= 1 {
+		return raw
+	}
+
+	keys := make([]localHourBucketKey, len(raw))
+	lastIdx := make(map[localHourBucketKey]int, len(raw))
+	for i, r := range raw {
+		k := localHourKey(r.start, loc)
+		keys[i] = k
+		lastIdx[k] = i
+	}
+
+	chunks := make([]timeRange, 0, len(raw))
+	for i := 0; i < len(raw); {
+		endIdx := lastIdx[keys[i]]
+		for j := i; j <= endIdx; j++ {
+			if last := lastIdx[keys[j]]; last > endIdx {
+				endIdx = last
+			}
+		}
+		chunks = append(chunks, timeRange{start: raw[i].start, end: raw[endIdx].end})
+		i = endIdx + 1
 	}
 	return chunks
 }

@@ -175,6 +175,33 @@ func TestSplitDimensionRollupChunks_FractionalOffsetAlignsToLocalHours(t *testin
 	}, chunks)
 }
 
+func TestSplitDimensionRollupChunks_MultiHourDSTFallBackKeepsRepeatedBucketsTogether(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("Antarctica/Troll"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	// Antarctica/Troll falls back 2 hours at 2026-10-25 01:00 UTC (03:00 +02 -> 01:00 +00):
+	// 22:00 UTC = 00:00 +02
+	// 23:00 UTC = 01:00 +02, 00:00 UTC = 02:00 +02
+	// 01:00 UTC = 01:00 +00 (repeat), 02:00 UTC = 02:00 +00 (repeat), 03:00 UTC = 03:00 +00.
+	start := time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC)
+
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC)))
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC)))
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)))
+	require.True(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 1, 0, 0, 0, time.UTC)))
+	require.True(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 2, 0, 0, 0, time.UTC)))
+	require.False(t, isRepeatedLocalHour(time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC)))
+
+	chunks := splitDimensionRollupChunks(start, end)
+	require.Equal(t, []timeRange{
+		{start: time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC), end: time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC)},
+		{start: time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC), end: time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC)},
+		{start: time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC), end: time.Date(2026, 10, 25, 4, 0, 0, 0, time.UTC)},
+	}, chunks)
+}
+
 func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *testing.T) {
 	origTZ := timezone.Name()
 	require.NoError(t, timezone.Init("Asia/Kolkata"))

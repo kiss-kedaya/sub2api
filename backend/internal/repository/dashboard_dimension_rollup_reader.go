@@ -92,16 +92,21 @@ func ceilLocalHour(t time.Time) time.Time {
 	return floor
 }
 
-// isRepeatedLocalHour reports whether t is the second (standard-time) occurrence
-// of a DST fall-back repeated hour in the aggregation timezone. PostgreSQL maps
-// both occurrences of that wall-clock hour into the second bucket_start, so
-// splitting raw vs rollup right at that bucket would double-count rows from the
-// first occurrence.
+// isRepeatedLocalHour reports whether t is a repeated (standard-time) occurrence
+// of a DST fall-back hour in the aggregation timezone (including multi-hour
+// fall-backs such as Antarctica/Troll's 2-hour transition). PostgreSQL maps
+// repeated occurrences of the same wall-clock hour into one bucket_start, so
+// splitting raw vs rollup right at that bucket would double-count rows.
 func isRepeatedLocalHour(t time.Time) bool {
 	loc := timezone.Location()
 	cur := t.In(loc)
-	prev := t.Add(-time.Hour).In(loc)
-	return cur.Year() == prev.Year() && cur.Month() == prev.Month() && cur.Day() == prev.Day() && cur.Hour() == prev.Hour()
+	for back := 1; back <= 3; back++ {
+		prev := t.Add(-time.Duration(back) * time.Hour).In(loc)
+		if cur.Year() == prev.Year() && cur.Month() == prev.Month() && cur.Day() == prev.Day() && cur.Hour() == prev.Hour() {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *usageLogRepository) rollupBounds(ctx context.Context, start, end time.Time) (rollupWindow, bool) {
