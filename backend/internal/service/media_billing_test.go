@@ -650,4 +650,45 @@ func TestGrokVideoDurableBilling_DurationTiersAndSeedanceSettlement(t *testing.T
 		require.Equal(t, MediaBillingDone, doneJob.Status)
 		require.InDelta(t, 100.0, repo.balance, 1e-8)
 	})
+
+	t.Run("shadowed group VideoPrice720P does not mask strict unmatched duration tier on group ModelPricing card", func(t *testing.T) {
+		svc, repo, input, _ := newMediaBillingServiceTest(t)
+		shadowed720 := 0.10
+		p1080 := 0.50
+		input.APIKey.Group.Platform = PlatformOpenAI
+		input.APIKey.Group.RateMultiplier = 1.0
+		input.APIKey.Group.VideoRateIndependent = false
+		input.APIKey.Group.VideoPrice720P = &shadowed720
+		input.APIKey.Group.VideoModelPrices = nil
+		input.APIKey.Group.ModelPricing = []ChannelModelPricing{{
+			Platform: PlatformOpenAI, Models: []string{"kling-v2"},
+			BillingMode: BillingModeVideo,
+			Intervals:   []PricingInterval{{TierLabel: "1080p", PerRequestPrice: &p1080, SortOrder: 0}},
+			VideoPricing: &ChannelVideoPricing{
+				Unit: ChannelVideoUnitPerRequest,
+				DurationTiers: []ChannelVideoDurationTier{
+					{Resolution: "720p", DurationSeconds: 6, Price: 2.0, Unit: ChannelVideoUnitPerRequest},
+				},
+			},
+		}}
+		svc.resolver = NewModelPricingResolver(nil, svc.billingService)
+		input.Result = &OpenAIForwardResult{Model: "kling-v2", BillingModel: "kling-v2"}
+		pending := GrokVideoPendingBilling{
+			GroupID: input.APIKey.Group.ID, BindingGroupID: 9,
+			Model: "kling-v2", BillingModel: "kling-v2",
+			VideoResolution: "720p", VideoDurationSeconds: 6,
+			CreatedAt: time.Now().Format(time.RFC3339Nano),
+		}
+		job, err := svc.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err)
+		require.InDelta(t, 2.0, job.ReservedAmount, 1e-8)
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, "task_shadowed_group_8s", pending))
+		stored, err := repo.GetMediaBillingJob(ctx, 42, 71, "task_shadowed_group_8s")
+		require.NoError(t, err)
+		require.ErrorContains(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 8}), "no video duration tier configured")
+		failedJob, err := repo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, MediaBillingFailed, failedJob.Status)
+		require.InDelta(t, 100.0, repo.balance, 1e-8)
+	})
 }

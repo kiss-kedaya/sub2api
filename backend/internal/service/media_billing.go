@@ -558,6 +558,17 @@ func (s *OpenAIGatewayService) hasExplicitFreeVideoTier(ctx context.Context, bil
 	return false
 }
 
+// hasEffectiveGroupVideoPriceFallback reports whether the group's dedicated video
+// price fields (VideoPrice* / VideoModelPrices) are active for this request rather
+// than shadowed by a higher-precedence group ModelPricing card.
+func (s *OpenAIGatewayService) hasEffectiveGroupVideoPriceFallback(ctx context.Context, billingModel string, apiKey *APIKey, resolution string) bool {
+	if !apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
+		return false
+	}
+	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	return resolved == nil || resolved.Source != PricingSourceGroup
+}
+
 func (s *OpenAIGatewayService) collectAsyncVideoTierDurations(ctx context.Context, billingModel string, apiKey *APIKey) []int {
 	seen := make(map[int]struct{})
 	if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
@@ -746,7 +757,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 				return nil, err
 			}
 			explicitFreeFallback := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, p1, result.VideoWithAudio) ||
-				apiKeyHasConfiguredVideoPrice(input.APIKey, billingModel, result.VideoResolution)
+				s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, input.APIKey, result.VideoResolution)
 			perSecond = (i1.Usage.TotalCost > 0 || i1.Usage.ActualCost > 0) &&
 				(i2.Usage.TotalCost != i1.Usage.TotalCost || i2.Usage.ActualCost != i1.Usage.ActualCost)
 			if i1.Usage.TotalCost > 0 || i1.Usage.ActualCost > 0 || explicitFreeFallback {
@@ -785,7 +796,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 				}
 				if onlyIntent.Usage.TotalCost > 0 || onlyIntent.Usage.ActualCost > 0 ||
 					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, onlyNonTier, result.VideoWithAudio) ||
-					apiKeyHasConfiguredVideoPrice(input.APIKey, billingModel, result.VideoResolution) {
+					s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, input.APIKey, result.VideoResolution) {
 					durationUnits[onlyNonTier] = *onlyIntent
 				}
 			}
