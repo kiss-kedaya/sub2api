@@ -132,5 +132,27 @@ func channelMappedTargetForPlaza(ch *Channel, platform, modelName string) string
 			return strings.TrimSpace(target)
 		}
 	}
-	return ""
+	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	bestPrefixLen := -1
+	bestSrc := ""
+	bestTarget := ""
+	for src, target := range mapping {
+		trimmedSrc := strings.TrimSpace(src)
+		prefix, isWild := splitWildcardSuffix(trimmedSrc)
+		if !isWild {
+			continue
+		}
+		trimmedTarget := strings.TrimSpace(target)
+		if trimmedTarget == "" {
+			continue
+		}
+		if strings.HasPrefix(modelLower, strings.ToLower(prefix)) {
+			if len(prefix) > bestPrefixLen || (len(prefix) == bestPrefixLen && (bestSrc == "" || trimmedSrc < bestSrc)) {
+				bestPrefixLen = len(prefix)
+				bestSrc = trimmedSrc
+				bestTarget = trimmedTarget
+			}
+		}
+	}
+	return bestTarget
 }

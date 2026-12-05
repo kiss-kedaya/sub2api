@@ -1235,6 +1235,20 @@ func TestListGroups_ClosedAccountWhitelistAndGroupAllowlistFilterChannelModels(t
 	require.Contains(t, m116, "deepseek-v4.1-flash")
 	require.Contains(t, m116, "deepseek-flash")
 	require.NotContains(t, m116, "deepseek-v4-pro")
+
+	// 6. Wildcard channel source alias (e.g. alias-* -> MiniMax-M3) resolves deterministically by longest prefix.
+	wildCh := &Channel{
+		ModelMapping: map[string]map[string]string{
+			PlatformMiniMax: {
+				"alias-*":     "MiniMax-M4",
+				"alias-pro-*": "MiniMax-M3",
+			},
+		},
+	}
+	require.Equal(t, "MiniMax-M3", channelMappedTargetForPlaza(wildCh, PlatformMiniMax, "alias-pro-max"))
+	require.Equal(t, "MiniMax-M4", channelMappedTargetForPlaza(wildCh, PlatformMiniMax, "alias-small"))
+	require.True(t, channelModelAllowedByClosedAccounts(wildCh, PlatformMiniMax, "alias-pro-max", []string{"MiniMax-M3"}))
+	require.False(t, channelModelAllowedByClosedAccounts(wildCh, PlatformMiniMax, "alias-small", []string{"MiniMax-M3"}))
 }
 
 func TestModelsFromSchedulableAccountsWithState_ClosedVsOpen(t *testing.T) {
@@ -1252,6 +1266,22 @@ func TestModelsFromSchedulableAccountsWithState_ClosedVsOpen(t *testing.T) {
 	models, closed = modelsFromSchedulableAccountsWithState(mixedWithUnmapped, PlatformMiniMax)
 	require.False(t, closed, "an unmapped sibling account keeps the group catalog open")
 	require.Equal(t, []string{"MiniMax-M3"}, models)
+
+	// Grok account without explicit model_mapping uses xAI default map for GetModelMapping()
+	// but passes through any grok-* model at runtime, so it must stay open (closed=false).
+	grokUnmapped := []Account{
+		{ID: 4, Platform: PlatformGrok, Type: AccountTypeAPIKey, Credentials: map[string]any{}},
+	}
+	_, closed = modelsFromSchedulableAccountsWithState(grokUnmapped, PlatformGrok)
+	require.False(t, closed, "unmapped Grok account must not close Model Plaza catalog")
+
+	// DeepSeek account with explicit mapping containing only filtered tool aliases remains closed (empty closed set).
+	dsToolsOnly := []Account{
+		{ID: 5, Platform: PlatformDeepseek, Credentials: map[string]any{"model_mapping": map[string]any{"deepseek-tts": "deepseek-tts"}}},
+	}
+	models, closed = modelsFromSchedulableAccountsWithState(dsToolsOnly, PlatformDeepseek)
+	require.True(t, closed, "explicitly mapped DeepSeek account with all models excluded stays closed")
+	require.Nil(t, models)
 
 	passthrough := []Account{
 		{ID: 3, Platform: PlatformOpenAI, Credentials: map[string]any{"model_mapping": map[string]any{"gpt-5": "gpt-5"}}, Extra: map[string]any{"openai_passthrough": true}},

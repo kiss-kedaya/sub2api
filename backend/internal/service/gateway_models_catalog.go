@@ -277,7 +277,7 @@ func modelsFromSchedulableAccountsWithState(accounts []Account, platform string)
 			return nil, false
 		}
 		mapping := acc.GetModelMapping()
-		if len(mapping) == 0 {
+		if len(mapping) == 0 || (acc.Platform == PlatformGrok && !grokAccountHasExplicitModelMapping(acc)) {
 			hasUnmappedAccount = true
 			continue
 		}
@@ -291,8 +291,11 @@ func modelsFromSchedulableAccountsWithState(accounts []Account, platform string)
 			modelSet[model] = struct{}{}
 		}
 	}
-	if matchedAccounts == 0 || len(modelSet) == 0 {
+	if matchedAccounts == 0 {
 		return nil, false
+	}
+	if len(modelSet) == 0 {
+		return nil, !hasUnmappedAccount
 	}
 	models := make([]string, 0, len(modelSet))
 	for model := range modelSet {
