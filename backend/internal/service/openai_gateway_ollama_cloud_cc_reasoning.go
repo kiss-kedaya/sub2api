@@ -63,13 +63,6 @@ func applyOllamaCloudRawChatCompletionsResponse(account *Account, body []byte) [
 	return normalizeOllamaCloudChatCompletionsResponseJSON(body)
 }
 
-func applyOllamaCloudRawChatCompletionsSSELine(account *Account, line string) string {
-	if !isOllamaCloudRawChatCompletionsAccount(account) || line == "" {
-		return line
-	}
-	return normalizeOllamaCloudChatCompletionsSSELine(line)
-}
-
 func normalizeOllamaCloudChatCompletionsRequest(body []byte) []byte {
 	if !gjson.ValidBytes(body) {
 		return body

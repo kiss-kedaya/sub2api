@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1329,8 +1330,24 @@ func FuzzStrictChatDeveloperRolesBody(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body []byte) {
 		want, wantErr := legacyNormalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
 		got, gotErr := normalizeStrictChatDeveloperRoles(account, "https://api.deepseek.com/v1/chat/completions", body)
-		if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || !bytes.Equal(want, got) || sameBytes(want, body) != sameBytes(got, body) {
+		if fmt.Sprint(wantErr) != fmt.Sprint(gotErr) || sameBytes(want, body) != sameBytes(got, body) {
 			t.Fatalf("body %q: legacy %q/%v, got %q/%v", body, want, wantErr, got, gotErr)
+		}
+		if bytes.Equal(want, got) {
+			return
+		}
+		// Span-patching preserves original object key order whereas legacy
+		// encoding/json map round-trips sort keys alphabetically; verify
+		// semantic JSON equivalence.
+		var wantVal, gotVal any
+		if err := json.Unmarshal(want, &wantVal); err != nil {
+			t.Fatalf("body %q: unmarshal legacy %q: %v", body, want, err)
+		}
+		if err := json.Unmarshal(got, &gotVal); err != nil {
+			t.Fatalf("body %q: unmarshal got %q: %v", body, got, err)
+		}
+		if !reflect.DeepEqual(wantVal, gotVal) {
+			t.Fatalf("body %q: legacy %q, got %q", body, want, got)
 		}
 	})
 }

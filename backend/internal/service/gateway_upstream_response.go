@@ -1397,7 +1397,6 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if !ok {
 				if unflushedOutput && !clientDisconnected {
 					flusher.Flush()
-					unflushedOutput = false
 				}
 				// 上游完成，返回结果
 				if !sawTerminalEvent {
@@ -1412,7 +1411,6 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if ev.err != nil {
 				if unflushedOutput && !clientDisconnected {
 					flusher.Flush()
-					unflushedOutput = false
 				}
 				if sawTerminalEvent {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
@@ -1481,7 +1479,6 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				if err != nil {
 					if unflushedOutput && !clientDisconnected {
 						flusher.Flush()
-						unflushedOutput = false
 					}
 					if clientDisconnected {
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true, nonBillableUpstreamError: true}, nil
