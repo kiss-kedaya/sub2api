@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -3395,12 +3397,48 @@ func normalizeCompletedImageGenerationStatusFrame(frame openAISSEDataFrame) ([]b
 // therefore cannot preserve item identity, per-item status/phase, ordering, or
 // item types it does not know about. The streaming path had no equivalent
 // because it never sees the whole body at once; this collector gives it one.
+const (
+	// responsesStreamOutputItemsMaxBytes caps retained raw output_item.done
+	// payloads per stream so multi-image / massive tool outputs cannot blow up
+	// heap allocations during long streaming turns.
+	responsesStreamOutputItemsMaxBytes = 2 << 20
+	// responsesStreamLargeImageItemSkipBytes skips copying large base64
+	// image_generation_call items already tracked by imageCounter and
+	// streamImageOutputs.
+	responsesStreamLargeImageItemSkipBytes = 256 << 10
+)
+
+type responsesStreamImageFingerprint struct {
+	id     string
+	digest [32]byte
+}
+
+func responsesStreamImageKey(item gjson.Result) responsesStreamImageFingerprint {
+	if id := strings.TrimSpace(item.Get("id").String()); id != "" {
+		return responsesStreamImageFingerprint{id: strings.Clone(id)}
+	}
+	h := sha256.New()
+	_, _ = io.WriteString(h, strings.TrimSpace(item.Get("output_format").String()))
+	_, _ = io.WriteString(h, "|")
+	_, _ = io.WriteString(h, strings.TrimSpace(item.Get("result").String()))
+	var fp responsesStreamImageFingerprint
+	h.Sum(fp.digest[:0])
+	return fp
+}
+
 type responsesStreamOutputItems struct {
-	items map[int]json.RawMessage
+	items              map[int]json.RawMessage
+	seenIndexes        map[int]struct{}
+	skippedLargeImages map[int]responsesStreamImageFingerprint
+	totalBytes         int
+	cappedNonImage     bool
 }
 
 func newResponsesStreamOutputItems() *responsesStreamOutputItems {
-	return &responsesStreamOutputItems{items: make(map[int]json.RawMessage)}
+	return &responsesStreamOutputItems{
+		items:       make(map[int]json.RawMessage),
+		seenIndexes: make(map[int]struct{}),
+	}
 }
 
 // Observe records the item of a response.output_item.done event verbatim. The
@@ -3408,6 +3446,16 @@ func newResponsesStreamOutputItems() *responsesStreamOutputItems {
 // the rebuild.
 func (r *responsesStreamOutputItems) Observe(data []byte) {
 	r.ObserveFrame(parseOpenAISSEDataFrame(data, ""))
+}
+
+func isResponsesLargeBase64ImageItem(item gjson.Result) bool {
+	if len(item.Raw) <= responsesStreamLargeImageItemSkipBytes {
+		return false
+	}
+	if item.Get("type").String() != "image_generation_call" {
+		return false
+	}
+	return strings.TrimSpace(item.Get("result").String()) != ""
 }
 
 func (r *responsesStreamOutputItems) ObserveFrame(frame openAISSEDataFrame) {
@@ -3418,12 +3466,48 @@ func (r *responsesStreamOutputItems) ObserveFrame(frame openAISSEDataFrame) {
 	if !item.Exists() || !item.IsObject() {
 		return
 	}
+	if r.items == nil {
+		r.items = make(map[int]json.RawMessage)
+	}
+	if r.seenIndexes == nil {
+		r.seenIndexes = make(map[int]struct{})
+	}
 	index := int(frame.root.Get("output_index").Int())
+	r.seenIndexes[index] = struct{}{}
+
+	if isResponsesLargeBase64ImageItem(item) {
+		if prev, exists := r.items[index]; exists {
+			r.totalBytes -= len(prev)
+			delete(r.items, index)
+		}
+		if r.skippedLargeImages == nil {
+			r.skippedLargeImages = make(map[int]responsesStreamImageFingerprint, 1)
+		}
+		r.skippedLargeImages[index] = responsesStreamImageKey(item)
+		return
+	}
+
+	if r.skippedLargeImages != nil {
+		delete(r.skippedLargeImages, index)
+	}
+
+	prevLen := len(r.items[index])
+	nextTotal := r.totalBytes - prevLen + len(item.Raw)
+	if nextTotal > responsesStreamOutputItemsMaxBytes {
+		if prevLen > 0 {
+			r.totalBytes -= prevLen
+			delete(r.items, index)
+		}
+		r.cappedNonImage = true
+		return
+	}
+
 	r.items[index] = json.RawMessage(append([]byte(nil), item.Raw...))
+	r.totalBytes = nextTotal
 }
 
 func (r *responsesStreamOutputItems) HasItems() bool {
-	return r != nil && len(r.items) > 0
+	return r != nil && (len(r.items) > 0 || len(r.seenIndexes) > 0)
 }
 
 // Count reports how many distinct output items the stream reported as done.
@@ -3431,22 +3515,65 @@ func (r *responsesStreamOutputItems) Count() int {
 	if r == nil {
 		return 0
 	}
+	if len(r.seenIndexes) > 0 {
+		return len(r.seenIndexes)
+	}
 	return len(r.items)
 }
 
 // BuildOutput returns the remembered items ordered by output_index.
+// When any non-image item was dropped by the 2 MiB retention cap or any skipped
+// large image cannot be fulfilled without imageOutputs, BuildOutput declines
+// partial reconstruction and returns (nil, false).
 func (r *responsesStreamOutputItems) BuildOutput() ([]byte, bool) {
-	if !r.HasItems() {
+	return r.buildOutputWithImages(nil)
+}
+
+func (r *responsesStreamOutputItems) buildOutputWithImages(imageOutputs []json.RawMessage) ([]byte, bool) {
+	if r == nil || r.cappedNonImage {
 		return nil, false
 	}
-	indexes := make([]int, 0, len(r.items))
+	if len(r.items) == 0 && len(r.skippedLargeImages) == 0 {
+		return nil, false
+	}
+	var imagesByKey map[responsesStreamImageFingerprint]json.RawMessage
+	if len(r.skippedLargeImages) > 0 {
+		if len(imageOutputs) == 0 {
+			return nil, false
+		}
+		imagesByKey = make(map[responsesStreamImageFingerprint]json.RawMessage, len(imageOutputs))
+		for _, raw := range imageOutputs {
+			parsed := gjson.ParseBytes(raw)
+			fp := responsesStreamImageKey(parsed)
+			if _, exists := imagesByKey[fp]; !exists {
+				imagesByKey[fp] = raw
+			}
+		}
+	}
+	indexes := make([]int, 0, len(r.items)+len(r.skippedLargeImages))
 	for index := range r.items {
+		indexes = append(indexes, index)
+	}
+	for index := range r.skippedLargeImages {
 		indexes = append(indexes, index)
 	}
 	sort.Ints(indexes)
 	ordered := make([]json.RawMessage, 0, len(indexes))
 	for _, index := range indexes {
-		ordered = append(ordered, r.items[index])
+		if raw, ok := r.items[index]; ok {
+			ordered = append(ordered, raw)
+			continue
+		}
+		if fp, ok := r.skippedLargeImages[index]; ok {
+			raw, found := imagesByKey[fp]
+			if !found {
+				return nil, false
+			}
+			ordered = append(ordered, raw)
+		}
+	}
+	if len(ordered) == 0 {
+		return nil, false
 	}
 	encoded, err := json.Marshal(ordered)
 	if err != nil {
@@ -3472,8 +3599,9 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 
 	output := frame.root.Get("response.output")
 	hasAccumulatedOutput := (acc != nil && acc.HasContent()) || len(imageOutputs) > 0 || doneItems.HasItems()
+	terminalCount := 0
 	if output.Exists() && output.IsArray() {
-		terminalCount := len(output.Array())
+		terminalCount = len(output.Array())
 		// A terminal output carrying at least as many items as the stream
 		// reported is left untouched. Carrying fewer means the terminal
 		// dropped items the stream already reported as done, and those
@@ -3486,14 +3614,27 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 		}
 	}
 
-	outputJSON := []byte("[]")
+	var outputJSON []byte
 	// Same precedence as reconstructResponseOutputFromSSE: the items the stream
-	// actually reported win over anything rebuilt from deltas. Image generation
-	// items arrive as done events too, so imageOutputs would duplicate them here.
-	if reconstructed, ok := doneItems.BuildOutput(); ok {
+	// actually reported win over anything rebuilt from deltas, merging any
+	// skipped >256KiB base64 image items back at their recorded output_index
+	// without duplicating small images already retained in doneItems.items.
+	// If doneItems dropped a non-image item due to the 2 MiB retention cap,
+	// decline partial reconstruction and fall back to acc + imageOutputs.
+	if reconstructed, ok := doneItems.buildOutputWithImages(imageOutputs); ok {
 		outputJSON = reconstructed
 	} else if reconstructed, ok := buildResponsesOutputJSON(acc, imageOutputs); ok {
+		if terminalCount > 0 && doneItems != nil && doneItems.cappedNonImage {
+			if len(gjson.ParseBytes(reconstructed).Array()) <= terminalCount {
+				return data, false
+			}
+		}
 		outputJSON = reconstructed
+	} else {
+		if terminalCount > 0 {
+			return data, false
+		}
+		outputJSON = []byte("[]")
 	}
 	updated, err := sjson.SetRawBytes(data, "response.output", outputJSON)
 	if err != nil {

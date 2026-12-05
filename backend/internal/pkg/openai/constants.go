@@ -101,22 +101,67 @@ func latestCodexInstructions() string {
 	return DefaultInstructions
 }
 
+var openAIModelAliasCompactReplacements = [5]struct {
+	from string
+	to   string
+}{
+	{"gpt-5.4mini", "gpt-5.4-mini"},
+	{"gpt-5.4nano", "gpt-5.4-nano"},
+	{"gpt-5.3-codexspark", "gpt-5.3-codex-spark"},
+	{"gpt-5.3codexspark", "gpt-5.3-codex-spark"},
+	{"gpt-5.3codex", "gpt-5.3-codex"},
+}
+
 // CanonicalizeOpenAIModelAliasSpelling normalizes provider prefixes, case,
 // separators, and known compact spellings used by OpenAI model aliases.
 func CanonicalizeOpenAIModelAliasSpelling(model string) string {
-	model = strings.TrimSpace(model)
-	if slash := strings.LastIndexByte(model, '/'); slash >= 0 {
-		model = strings.TrimSpace(model[slash+1:])
-	}
-	model = strings.ToLower(model)
 	if model == "" {
 		return ""
 	}
 
-	normalized := strings.ReplaceAll(model, "_", "-")
-	normalized = strings.Join(strings.Fields(normalized), "-")
-	for strings.Contains(normalized, "--") {
-		normalized = strings.ReplaceAll(normalized, "--", "-")
+	// Fast path for clean lowercase ASCII model IDs (99.9%+ of calls): avoids
+	// strings.ToLower, strings.ReplaceAll, and strings.Fields slice allocations.
+	clean := true
+	prevDash := false
+	for i := 0; i < len(model); i++ {
+		c := model[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' {
+			prevDash = false
+			continue
+		}
+		if c == '-' {
+			if prevDash {
+				clean = false
+				break
+			}
+			prevDash = true
+			continue
+		}
+		if c > ' ' && c < 0x7f && (c < 'A' || c > 'Z') && c != '/' && c != '_' {
+			prevDash = false
+			continue
+		}
+		clean = false
+		break
+	}
+
+	var normalized string
+	if clean {
+		normalized = model
+	} else {
+		trimmed := strings.TrimSpace(model)
+		if slash := strings.LastIndexByte(trimmed, '/'); slash >= 0 {
+			trimmed = strings.TrimSpace(trimmed[slash+1:])
+		}
+		trimmed = strings.ToLower(trimmed)
+		if trimmed == "" {
+			return ""
+		}
+		normalized = strings.ReplaceAll(trimmed, "_", "-")
+		normalized = strings.Join(strings.Fields(normalized), "-")
+		for strings.Contains(normalized, "--") {
+			normalized = strings.ReplaceAll(normalized, "--", "-")
+		}
 	}
 
 	if strings.HasPrefix(normalized, "gpt5") {
@@ -126,18 +171,14 @@ func CanonicalizeOpenAIModelAliasSpelling(model string) string {
 		return ""
 	}
 
-	replacements := []struct {
-		from string
-		to   string
-	}{
-		{"gpt-5.4mini", "gpt-5.4-mini"},
-		{"gpt-5.4nano", "gpt-5.4-nano"},
-		{"gpt-5.3-codexspark", "gpt-5.3-codex-spark"},
-		{"gpt-5.3codexspark", "gpt-5.3-codex-spark"},
-		{"gpt-5.3codex", "gpt-5.3-codex"},
-	}
-	for _, replacement := range replacements {
-		normalized = strings.ReplaceAll(normalized, replacement.from, replacement.to)
+	// All compact spelling fixes require at least 11 bytes ("gpt-5.4mini") and
+	// contain either "5.3" or "5.4"; skip replacement scans for all other IDs.
+	if len(normalized) >= len("gpt-5.4mini") && (strings.Contains(normalized, "5.3") || strings.Contains(normalized, "5.4")) {
+		for _, replacement := range openAIModelAliasCompactReplacements {
+			if strings.Contains(normalized, replacement.from) {
+				normalized = strings.ReplaceAll(normalized, replacement.from, replacement.to)
+			}
+		}
 	}
 	return normalized
 }

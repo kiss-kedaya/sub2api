@@ -6,13 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
+)
+
+const upstreamErrorFrameBufRetainCap = 64 << 10
+
+var (
+	sseDoneSentinelBytes  = []byte("[DONE]")
+	sseEventPrefixBytes   = []byte("event:")
+	sseErrorEventBytes    = []byte("error")
+	sseDataLinePrefixByte = []byte("data: ")
 )
 
 type upstreamErrorFrameReader struct {
 	reader     *bufio.Reader
 	limit      int64
 	pending    []byte
+	buf        []byte
 	err        error
 	errorLimit int64
 }
@@ -46,83 +55,148 @@ func (reader *upstreamErrorFrameReader) Read(target []byte) (int, error) {
 	return count, nil
 }
 
-func (reader *upstreamErrorFrameReader) readFrame() ([]byte, error) {
-	var frame bytes.Buffer
+func trimRightCRLFBytes(b []byte) []byte {
+	end := len(b)
+	for end > 0 && (b[end-1] == '\n' || b[end-1] == '\r') {
+		end--
+	}
+	return b[:end]
+}
+
+func isSSEErrorEventLineBytes(trimmed []byte) bool {
+	if !bytes.HasPrefix(trimmed, sseEventPrefixBytes) {
+		return false
+	}
+	return bytes.Equal(bytes.TrimSpace(trimmed[len(sseEventPrefixBytes):]), sseErrorEventBytes)
+}
+
+func isCompleteSingleLineSSEPayloadBytes(data []byte) bool {
+	if bytes.Equal(data, sseDoneSentinelBytes) {
+		return true
+	}
+	// Fast check: a complete single-line JSON document must end with a valid
+	// JSON token boundary; validJSON validates RFC 8259 without allocations.
+	return validJSON(data)
+}
+
+func compactMultilineUpstreamErrorFrame(rawFrame []byte) ([]byte, bool) {
 	var parser openAICompatSSEFrameParser
+	var parsed openAICompatSSEFrame
+	ready := false
+	pos := 0
+	for pos < len(rawFrame) {
+		nl := bytes.IndexByte(rawFrame[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = rawFrame[pos:]
+			pos = len(rawFrame)
+		} else {
+			line = rawFrame[pos : pos+nl+1]
+			pos += nl + 1
+		}
+		text := string(trimRightCRLFBytes(line))
+		parsed, ready = parser.AddLine(text)
+	}
+	if !ready {
+		parsed, ready = parser.Finish()
+	}
+	if !ready {
+		return nil, false
+	}
+	payloadBytes := []byte(parsed.Data)
+	if !upstreamFinancialFailureEnvelope(payloadBytes) && (parsed.EventType != "error" || !IsUpstreamFinancialError(0, payloadBytes)) {
+		return nil, false
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, payloadBytes) != nil {
+		return nil, false
+	}
+	out := make([]byte, 0, len("event: error\ndata: \n\n")+compact.Len())
+	out = append(out, "event: error\ndata: "...)
+	out = append(out, compact.Bytes()...)
+	out = append(out, '\n', '\n')
+	return out, true
+}
+
+func (reader *upstreamErrorFrameReader) readFrame() ([]byte, error) {
+	if cap(reader.buf) > upstreamErrorFrameBufRetainCap {
+		reader.buf = nil
+	} else {
+		reader.buf = reader.buf[:0]
+	}
 	dataLines := 0
 	plainJSON := false
 	lineStart := 0
 	namedError := false
 	for {
 		line, err := reader.reader.ReadSlice('\n')
-		if namedError && reader.errorLimit > 0 && int64(frame.Len()+len(line)) > reader.errorLimit {
+		if namedError && reader.errorLimit > 0 && int64(len(reader.buf)+len(line)) > reader.errorLimit {
 			return nil, errUpstreamErrorFrameTooLarge
 		}
-		if int64(frame.Len()+len(line)) > reader.limit {
+		if int64(len(reader.buf)+len(line)) > reader.limit {
 			return nil, bufio.ErrTooLong
 		}
-		if frame.Len() == 0 && err != bufio.ErrBufferFull {
-			text := strings.TrimRight(string(line), "\r\n")
-			if text == "" || strings.HasPrefix(text, ":") {
+		if len(reader.buf) == 0 && err != bufio.ErrBufferFull {
+			trimmed := trimRightCRLFBytes(line)
+			if len(trimmed) == 0 || trimmed[0] == ':' {
 				return line, err
 			}
-			if data, ok := extractOpenAISSEDataLine(text); ok && (data == "[DONE]" || json.Valid([]byte(data))) {
+			if data, ok := extractOpenAISSEDataLineBytes(trimmed); ok && isCompleteSingleLineSSEPayloadBytes(data) {
 				return line, err
 			}
 		}
-		_, _ = frame.Write(line)
+		reader.buf = append(reader.buf, line...)
 		if err == bufio.ErrBufferFull {
 			continue
 		}
-		line = frame.Bytes()[lineStart:]
-		lineStart = frame.Len()
+		line = reader.buf[lineStart:]
+		lineStart = len(reader.buf)
 		if dataLines == 0 {
-			trimmed := bytes.TrimSpace(frame.Bytes())
-			plainJSON = bytes.HasPrefix(trimmed, []byte("{")) || bytes.HasPrefix(trimmed, []byte("["))
+			trimmedBuf := bytes.TrimSpace(reader.buf)
+			plainJSON = len(trimmedBuf) > 0 && (trimmedBuf[0] == '{' || trimmedBuf[0] == '[')
 		}
 		if plainJSON {
-			if err != nil || json.Valid(frame.Bytes()) {
-				body := frame.Bytes()
+			if err != nil || validJSON(reader.buf) {
+				body := reader.buf
 				if upstreamFinancialFailureEnvelope(body) {
 					var failure any = json.RawMessage(body)
-					if !json.Valid(body) {
+					if !validJSON(body) {
 						failure = string(body)
 					}
 					payload, _ := json.Marshal(map[string]any{"type": "error", "error": failure})
-					return append(append([]byte("data: "), payload...), '\n', '\n'), err
+					out := make([]byte, 0, len(sseDataLinePrefixByte)+len(payload)+2)
+					out = append(out, sseDataLinePrefixByte...)
+					out = append(out, payload...)
+					out = append(out, '\n', '\n')
+					return out, err
 				}
 				return body, err
 			}
 			continue
 		}
-		text := strings.TrimRight(string(line), "\r\n")
-		if eventName, ok := strings.CutPrefix(text, "event:"); ok && strings.TrimSpace(eventName) == "error" {
+		trimmed := trimRightCRLFBytes(line)
+		if isSSEErrorEventLineBytes(trimmed) {
 			namedError = true
-			if reader.errorLimit > 0 && int64(frame.Len()) > reader.errorLimit {
+			if reader.errorLimit > 0 && int64(len(reader.buf)) > reader.errorLimit {
 				return nil, errUpstreamErrorFrameTooLarge
 			}
 		}
-		if frame.Len() == len(line) && strings.HasPrefix(text, ":") {
-			return frame.Bytes(), err
+		if len(reader.buf) == len(line) && len(trimmed) > 0 && trimmed[0] == ':' {
+			return reader.buf, err
 		}
-		if data, ok := extractOpenAISSEDataLine(text); ok {
+		if data, ok := extractOpenAISSEDataLineBytes(trimmed); ok {
 			dataLines++
-			if dataLines == 1 && (data == "[DONE]" || json.Valid([]byte(data))) {
-				return frame.Bytes(), err
+			if dataLines == 1 && isCompleteSingleLineSSEPayloadBytes(data) {
+				return reader.buf, err
 			}
 		}
-		parsed, ready := parser.AddLine(text)
-		if err != nil && !ready {
-			parsed, ready = parser.Finish()
-		}
-		if text == "" || err != nil {
-			if ready && dataLines > 1 && (upstreamFinancialFailureEnvelope([]byte(parsed.Data)) || parsed.EventType == "error" && IsUpstreamFinancialError(0, []byte(parsed.Data))) {
-				var compact bytes.Buffer
-				if json.Compact(&compact, []byte(parsed.Data)) == nil {
-					return []byte("event: error\ndata: " + compact.String() + "\n\n"), err
+		if len(trimmed) == 0 || err != nil {
+			if dataLines > 1 {
+				if compacted, ok := compactMultilineUpstreamErrorFrame(reader.buf); ok {
+					return compacted, err
 				}
 			}
-			return frame.Bytes(), err
+			return reader.buf, err
 		}
 	}
 }
