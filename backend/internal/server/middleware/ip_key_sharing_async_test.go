@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -126,4 +127,124 @@ func TestGatewayIPSharing_AsyncObserveDetectsAndDrainsCleanly(t *testing.T) {
 	require.Len(t, policy.AutoEntries, 1)
 	require.Equal(t, "203.0.113.99", policy.AutoEntries[0].IP)
 	require.Equal(t, 3, policy.AutoEntries[0].DistinctUsers)
+}
+
+func TestIPKeySharingDetector_DedupAboveThresholdNonDatacenterAndThrottled(t *testing.T) {
+	t.Run("non_datacenter_above_threshold_dedups_for_write_throttle_cooldown", func(t *testing.T) {
+		server := miniredis.RunT(t)
+		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+		t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+		settings := noticeTestSettings(t)
+		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+		detector := NewIPKeySharingDetector(settings, client).WithObserveDedup(60*time.Second, 1024)
+		detector.now = func() time.Time { return now }
+
+		prev := datacenterClassifier
+		t.Cleanup(func() { datacenterClassifier = prev })
+		var classifyCalls atomic.Int32
+		datacenterClassifier = func(context.Context, string) bool {
+			classifyCalls.Add(1)
+			return false
+		}
+
+		ip := "203.0.113.120"
+		k1 := &service.APIKey{ID: 101, UserID: 1, KeyPrefix: "pref-1", CreatedAt: sharingTestKeyCreatedAt}
+		k2 := &service.APIKey{ID: 201, UserID: 2, KeyPrefix: "pref-2", CreatedAt: sharingTestKeyCreatedAt}
+		k3 := &service.APIKey{ID: 301, UserID: 3, KeyPrefix: "pref-3", CreatedAt: sharingTestKeyCreatedAt}
+		k4 := &service.APIKey{ID: 401, UserID: 4, KeyPrefix: "pref-4", CreatedAt: sharingTestKeyCreatedAt}
+
+		_, hit := detector.Observe(context.Background(), ip, 1, k1)
+		require.False(t, hit)
+		_, hit = detector.Observe(context.Background(), ip, 2, k2)
+		require.False(t, hit)
+		require.Zero(t, classifyCalls.Load())
+
+		// Third distinct user crosses threshold and triggers classifier once (non-datacenter).
+		_, hit = detector.Observe(context.Background(), ip, 3, k3)
+		require.False(t, hit)
+		require.Equal(t, int32(1), classifyCalls.Load())
+
+		// Repeat requests for (ip, user=3, key=301) within writeThrottle must hit local dedup
+		// without calling Redis or the classifier again.
+		for range 10 {
+			_, hit = detector.Observe(context.Background(), ip, 3, k3)
+			require.False(t, hit)
+		}
+		require.Equal(t, int32(1), classifyCalls.Load())
+
+		// A new user (user=4) is not suppressed by user=3's dedup entry.
+		_, hit = detector.Observe(context.Background(), ip, 4, k4)
+		require.False(t, hit)
+		require.Equal(t, int32(2), classifyCalls.Load())
+
+		// After writeThrottle (30s) expires, (ip, user=3, key=301) is observed again.
+		now = now.Add(ipKeySharingWriteThrottle + time.Second)
+		server.FastForward(ipKeySharingWriteThrottle + time.Second)
+		_, hit = detector.Observe(context.Background(), ip, 3, k3)
+		require.False(t, hit)
+		require.Equal(t, int32(3), classifyCalls.Load())
+	})
+
+	t.Run("datacenter_claimed_and_setnx_throttled_outcomes_dedup_within_cooldown", func(t *testing.T) {
+		server := miniredis.RunT(t)
+		client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+		t.Cleanup(func() { require.NoError(t, client.Close()) })
+
+		settings := noticeTestSettings(t)
+		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+		detector := NewIPKeySharingDetector(settings, client).WithObserveDedup(60*time.Second, 1024)
+		detector.now = func() time.Time { return now }
+
+		prev := datacenterClassifier
+		t.Cleanup(func() { datacenterClassifier = prev })
+		var classifyCalls atomic.Int32
+		datacenterClassifier = func(context.Context, string) bool {
+			classifyCalls.Add(1)
+			return true
+		}
+
+		ip := "203.0.113.121"
+		k1 := &service.APIKey{ID: 111, UserID: 11, KeyPrefix: "pref-11", CreatedAt: sharingTestKeyCreatedAt}
+		k2 := &service.APIKey{ID: 112, UserID: 12, KeyPrefix: "pref-12", CreatedAt: sharingTestKeyCreatedAt}
+		k3 := &service.APIKey{ID: 113, UserID: 13, KeyPrefix: "pref-13", CreatedAt: sharingTestKeyCreatedAt}
+		k4 := &service.APIKey{ID: 114, UserID: 14, KeyPrefix: "pref-14", CreatedAt: sharingTestKeyCreatedAt}
+
+		_, hit := detector.Observe(context.Background(), ip, 11, k1)
+		require.False(t, hit)
+		_, hit = detector.Observe(context.Background(), ip, 12, k2)
+		require.False(t, hit)
+
+		// User 13 crosses threshold and claims SetNX write throttle.
+		res, hit := detector.Observe(context.Background(), ip, 13, k3)
+		require.True(t, hit)
+		require.Equal(t, 3, res.DistinctUsers)
+		require.Equal(t, int32(1), classifyCalls.Load())
+
+		// Repeat requests from user 13 within throttle cooldown are suppressed locally.
+		for range 10 {
+			_, hit = detector.Observe(context.Background(), ip, 13, k3)
+			require.False(t, hit)
+		}
+		require.Equal(t, int32(1), classifyCalls.Load())
+
+		// User 14 arrives within throttle window: updates Redis counters, hits SetNX throttle (!claimed),
+		// and remembers local cooldown so repeats from user 14 do not hammer Redis/classifier.
+		_, hit = detector.Observe(context.Background(), ip, 14, k4)
+		require.False(t, hit)
+		require.Equal(t, int32(2), classifyCalls.Load())
+		for range 10 {
+			_, hit = detector.Observe(context.Background(), ip, 14, k4)
+			require.False(t, hit)
+		}
+		require.Equal(t, int32(2), classifyCalls.Load())
+
+		// Once writeThrottle elapses, dedup expires and peak growth (4 users) is reported.
+		now = now.Add(ipKeySharingWriteThrottle + time.Second)
+		server.FastForward(ipKeySharingWriteThrottle + time.Second)
+		res, hit = detector.Observe(context.Background(), ip, 14, k4)
+		require.True(t, hit)
+		require.Equal(t, 4, res.PeakUsers)
+		require.Equal(t, int32(3), classifyCalls.Load())
+	})
 }

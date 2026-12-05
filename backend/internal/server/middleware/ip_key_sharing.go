@@ -165,9 +165,12 @@ type IPKeySharingDetector struct {
 	trustedProxies *ipnotice.IPPrefixSet
 	now            func() time.Time
 
-	// Optional short-TTL per-(ip, userID, keyID) deduplication cache for
-	// below-threshold observations (enabled in production route setup; disabled
-	// by default so unit tests observe every Redis call).
+	// Optional short-TTL per-(ip, userID, keyID) deduplication cache for repeat
+	// observations (enabled in production route setup; disabled by default so
+	// unit tests observe every Redis call). Below threshold it suppresses repeats
+	// up to min(dedupTTL, window/2, remaining); above threshold it caps cooldown
+	// at ipKeySharingWriteThrottle so busy CGNAT/office/datacenter IPs do not
+	// hammer Redis or the IP classifier on every request.
 	dedupMu  sync.Mutex
 	dedup    map[ipKeySharingDedupKey]time.Time
 	dedupTTL time.Duration
@@ -589,24 +592,17 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		return IPKeySharingHit{}, false
 	}
 	distinct, totalKeys := int(counters[0]), int(counters[1])
+	remaining := observeRemainingTTL(counters, now, window)
 	if distinct < threshold {
-		scoreMs := now.UnixMilli()
-		if len(counters) >= 3 && counters[2] > 0 {
-			scoreMs = counters[2]
-		}
-		remaining := time.UnixMilli(scoreMs).Add(window).Sub(now)
-		if len(counters) >= 4 && counters[3] > 0 {
-			if keysRemaining := time.Duration(counters[3]) * time.Millisecond; keysRemaining < remaining {
-				remaining = keysRemaining
-			}
-		}
 		d.rememberObserved(ip, userID, apiKey, now, window, remaining)
 		return IPKeySharingHit{}, false
 	}
+	aboveThresholdCooldown := min(remaining, ipKeySharingWriteThrottle)
 	// A home or office NAT can legitimately carry several users, so the count alone
 	// must not stop their keys. Only a hosting/proxy address acts; the classifier is
 	// fail-open, so an unknown or unreachable answer means 'do not act'.
 	if !isDatacenterSourceIP(ctx, ip) {
+		d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
 		return IPKeySharingHit{}, false
 	}
 
@@ -615,8 +611,10 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 	// its peak recorded on the next period.
 	claimed, err := d.redis.SetNX(ctx, ipKeySharingThrottlePrefix+ip, "1", ipKeySharingWriteThrottle).Result()
 	if err != nil || !claimed {
+		d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
 		return IPKeySharingHit{}, false
 	}
+	d.rememberObserved(ip, userID, apiKey, now, window, aboveThresholdCooldown)
 
 	hit := IPKeySharingHit{
 		IP:            ip,
@@ -656,6 +654,22 @@ func (d *IPKeySharingDetector) Observe(ctx context.Context, ip string, userID in
 		hit.KeyPrefixes = []string{apiKeyMaskedPrefix(apiKey)}
 	}
 	return hit, true
+}
+
+// observeRemainingTTL computes how long the current (ip, user, key) observation
+// stays covered by Redis state before the user's window entry or the key set expires.
+func observeRemainingTTL(counters []int64, now time.Time, window time.Duration) time.Duration {
+	scoreMs := now.UnixMilli()
+	if len(counters) >= 3 && counters[2] > 0 {
+		scoreMs = counters[2]
+	}
+	remaining := time.UnixMilli(scoreMs).Add(window).Sub(now)
+	if len(counters) >= 4 && counters[3] > 0 {
+		if keysRemaining := time.Duration(counters[3]) * time.Millisecond; keysRemaining < remaining {
+			remaining = keysRemaining
+		}
+	}
+	return remaining
 }
 
 // apiKeyMaskedPrefix 返回可落证据 / 日志的脱敏前缀：优先用落库的 key_prefix
