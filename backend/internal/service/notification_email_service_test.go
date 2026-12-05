@@ -786,9 +786,10 @@ type notificationEmailTestSMTPServer struct {
 
 func startNotificationEmailTestSMTPServer(t *testing.T) *notificationEmailTestSMTPServer {
 	t.Helper()
-	// 生产默认拒绝回环目标；这里放行是为了让测试能连本机的假 SMTP。
+	// 生产默认拒绝回环目标；这里放行是为了让测试能连本机的假 SMTP，结束后恢复原值避免污染同包后续用例。
+	prev := smtpAllowPrivateTargets.Load()
 	SetSMTPAllowPrivateTargetsForTest(true)
-	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(false) })
+	t.Cleanup(func() { SetSMTPAllowPrivateTargetsForTest(prev) })
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 

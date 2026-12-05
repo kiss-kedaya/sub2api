@@ -64,22 +64,22 @@ func TestCheckBalanceAfterDeduction_UserThresholdOverride(t *testing.T) {
 		BalanceNotifyEnabled:   true,
 		BalanceNotifyThreshold: &customThreshold,
 	}
-	// User's 5.0 threshold takes precedence over global 100. 20 -> 15 does not
-	// cross 5, so nothing fires (verified by absence of panic).
-	s.CheckBalanceAfterDeduction(context.Background(), u, 20, 15)
+	// User's 5.0 threshold takes precedence over global 100. 20 -> 10 stays
+	// above 5 (even though below global 100), so nothing fires.
+	s.CheckBalanceAfterDeduction(context.Background(), u, 20, 10)
 }
 
-func TestCheckBalanceAfterDeduction_NoCrossingNotFired(t *testing.T) {
+func TestCheckBalanceAfterDeduction_AboveThresholdOrNonPositiveCostNotFired(t *testing.T) {
 	s, repo := newBalanceNotifyServiceForTest()
 	repo.data[SettingKeyBalanceLowNotifyEnabled] = "true"
 	repo.data[SettingKeyBalanceLowNotifyThreshold] = "10"
 	u := &User{ID: 1, BalanceNotifyEnabled: true}
 
-	// 100 -> 95, both remain above threshold=10, no crossing.
+	// 100 -> 95, stays above threshold=10, nothing fires.
 	s.CheckBalanceAfterDeduction(context.Background(), u, 100, 5)
-	// 5 -> 3, both already below threshold, no crossing (only fires on first
-	// cross from above-to-below).
-	s.CheckBalanceAfterDeduction(context.Background(), u, 5, 2)
+	// Zero or negative cost (no balance drop) must not fire even when already below threshold.
+	s.CheckBalanceAfterDeduction(context.Background(), u, 5, 0)
+	s.CheckBalanceAfterDeduction(context.Background(), u, 5, -2)
 }
 
 // ---------- nil-service guards on CheckAccountQuotaAfterIncrement ----------
