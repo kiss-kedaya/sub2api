@@ -2,6 +2,7 @@ package service
 
 import (
 	"math"
+	"strings"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -201,4 +202,40 @@ func preserveManagedAccountExtra(account *Account, normalizedExtra map[string]an
 			normalizedExtra[key] = value
 		}
 	}
+}
+
+// applyDefaultModelWhitelistAutoSyncOnCreate opts an API-key account out of
+// default-on background whitelist auto-sync when the administrator explicitly
+// configures a non-empty model_mapping during account creation without also
+// passing model_whitelist_auto_sync. This prevents the runner from overwriting
+// hand-picked models seconds after creation with an aggregator's full catalog.
+func applyDefaultModelWhitelistAutoSyncOnCreate(accountType string, credentials, extra map[string]any) map[string]any {
+	if accountType != AccountTypeAPIKey || credentials == nil {
+		return extra
+	}
+	if extra != nil {
+		if _, explicit := extra[ModelWhitelistAutoSyncExtraKey]; explicit {
+			return extra
+		}
+	}
+	hasExplicitMapping := false
+	for k, v := range stringMappingFromRaw(credentials["model_mapping"]) {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			hasExplicitMapping = true
+			break
+		}
+	}
+	if !hasExplicitMapping {
+		return extra
+	}
+	out := make(map[string]any, len(extra)+1)
+	for k, v := range extra {
+		out[k] = v
+	}
+	out[ModelWhitelistAutoSyncExtraKey] = map[string]any{
+		"enabled":        false,
+		"interval_hours": modelWhitelistAutoSyncDefaultIntervalHours,
+		"mode":           ModelWhitelistAutoSyncModeWhitelist,
+	}
+	return out
 }
