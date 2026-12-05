@@ -11,13 +11,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -377,6 +380,11 @@ func TestDisconnectBilling_AntigravityUpstreamEOFAndExtractSSEUsage(t *testing.T
 
 		resp := &http.Response{StatusCode: http.StatusOK, Body: pr}
 		res := svc.streamUpstreamResponse(c, resp, time.Now())
+		select {
+		case <-deltaSeen:
+		default:
+			t.Fatal("timed out waiting for delta to be relayed before canceling")
+		}
 		require.NotNil(t, res)
 		require.True(t, res.clientDisconnect)
 		require.False(t, res.hasFinalOutput)
@@ -402,6 +410,136 @@ func TestDisconnectBilling_AntigravityUpstreamEOFAndExtractSSEUsage(t *testing.T
 		require.True(t, res.hasFinalOutput)
 		require.Equal(t, 25, res.usage.OutputTokens)
 	})
+}
+
+type stubPreemptClientWS struct {
+	mu     sync.Mutex
+	writes [][]byte
+}
+
+func (w *stubPreemptClientWS) Read(ctx context.Context) (coderws.MessageType, []byte, error) {
+	<-ctx.Done()
+	return 0, nil, ctx.Err()
+}
+
+func (w *stubPreemptClientWS) Write(_ context.Context, _ coderws.MessageType, p []byte) error {
+	w.mu.Lock()
+	w.writes = append(w.writes, append([]byte(nil), p...))
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *stubPreemptClientWS) Close(_ coderws.StatusCode, _ string) error { return nil }
+func (w *stubPreemptClientWS) CloseNow() error                            { return nil }
+func (w *stubPreemptClientWS) SetReadLimit(int64)                         {}
+
+type openAIWSPreemptAfterReadConn struct {
+	*openAIWSCaptureConn
+	cancel context.CancelCauseFunc
+	once   sync.Once
+}
+
+func (c *openAIWSPreemptAfterReadConn) ReadMessage(ctx context.Context) ([]byte, error) {
+	msg, err := c.openAIWSCaptureConn.ReadMessage(ctx)
+	if err == nil {
+		c.once.Do(func() {
+			c.cancel(errOpenAIWSSessionPreempted)
+		})
+	}
+	return msg, err
+}
+
+func TestDisconnectBilling_WSIngressPreemptedTurnSettlesDeliveredOutput(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+	lifecycleCtx, cancelLifecycle := context.WithCancelCause(context.Background())
+	defer cancelLifecycle(context.Canceled)
+	controlCtx, cancelControl := context.WithCancelCause(lifecycleCtx)
+	defer cancelControl(context.Canceled)
+
+	const deltaText = "Delivered WS text before session preemption."
+	upstreamConn := &openAIWSPreemptAfterReadConn{
+		openAIWSCaptureConn: &openAIWSCaptureConn{events: [][]byte{
+			[]byte(`{"type":"response.output_text.delta","output_index":0,"delta":"` + deltaText + `"}`),
+		}},
+		cancel: cancelControl,
+	}
+	pool := newOpenAIWSConnPool(cfg)
+	pool.setClientDialerForTest(&openAIWSSingleConnDialer{conn: upstreamConn})
+	defer pool.Close()
+
+	svc := &OpenAIGatewayService{
+		cfg:              cfg,
+		httpUpstream:     &httpUpstreamRecorder{},
+		cache:            &stubGatewayCache{},
+		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+		toolCorrector:    NewCodexToolCorrector(),
+		openaiWSPool:     pool,
+	}
+	account := &Account{
+		ID:          119,
+		Name:        "openai-ingress-preempt-settle",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{"api_key": "sk-test"},
+		Extra:       map[string]any{"responses_websockets_v2_enabled": true},
+	}
+
+	rec := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(rec)
+	req := httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(controlCtx)
+	req.Header.Set("User-Agent", "unit-test-agent/1.0")
+	ginCtx.Request = req
+
+	clientWS := &stubPreemptClientWS{}
+	var (
+		afterTurnCalls int
+		settledResult  *OpenAIForwardResult
+		settledErr     error
+	)
+	firstMessage := []byte(`{"type":"response.create","model":"gpt-5.1","input":"Explain distributed consensus briefly."}`)
+	err := svc.ProxyResponsesWebSocketFromClient(
+		controlCtx,
+		ginCtx,
+		clientWS,
+		account,
+		"sk-test",
+		firstMessage,
+		&OpenAIWSIngressHooks{
+			ClientLifecycleContext: lifecycleCtx,
+			AfterTurn: func(_ int, result *OpenAIForwardResult, turnErr error) {
+				afterTurnCalls++
+				settledResult = result
+				settledErr = turnErr
+			},
+		},
+	)
+
+	require.ErrorIs(t, err, errOpenAIWSSessionPreempted)
+	require.Equal(t, 1, afterTurnCalls)
+	require.NotNil(t, settledResult)
+	require.True(t, settledResult.ClientDisconnect)
+	require.ErrorIs(t, settledErr, errOpenAIWSSessionPreempted)
+	require.Equal(t, apicompat.EstimateTokensForTextFast(deltaText), settledResult.Usage.OutputTokens)
+	require.Greater(t, settledResult.Usage.InputTokens, 0)
+	clientWS.mu.Lock()
+	require.NotEmpty(t, clientWS.writes)
+	clientWS.mu.Unlock()
 }
 
 // ---------------------------------------------------------------------------

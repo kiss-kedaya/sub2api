@@ -1134,7 +1134,14 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					}
 					return abandonedResult, ErrOpenAIWSIngressLeaseLost
 				}
-				if !isOpenAIWSSessionPreempted(ctx) && ((ctx != nil && ctx.Err() != nil) || (c != nil && c.Request != nil && c.Request.Context().Err() != nil)) {
+				if isOpenAIWSSessionPreempted(ctx) {
+					abandonedResult, abandonErr := abandonTurn(lastEventType)
+					if abandonErr != nil {
+						return nil, errOpenAIWSSessionPreempted
+					}
+					return abandonedResult, errOpenAIWSSessionPreempted
+				}
+				if (ctx != nil && ctx.Err() != nil) || (c != nil && c.Request != nil && c.Request.Context().Err() != nil) {
 					return abandonTurn(lastEventType)
 				}
 				return nil, wrapOpenAIWSIngressTurnError(
@@ -1960,7 +1967,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize)
 		if relayErr != nil {
 			lastTurnClean = false
-			if isBalanceHoldTopUpError(relayErr) || errors.Is(relayErr, ErrOpenAIWSIngressLeaseLost) {
+			if isBalanceHoldTopUpError(relayErr) || errors.Is(relayErr, ErrOpenAIWSIngressLeaseLost) || errors.Is(relayErr, errOpenAIWSSessionPreempted) {
 				if hooks != nil && hooks.AfterTurn != nil {
 					hooks.AfterTurn(turn, result, relayErr)
 				}
@@ -1982,6 +1989,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			if isOpenAIWSSessionPreempted(ctx) {
+				if hooks != nil && hooks.AfterTurn != nil {
+					hooks.AfterTurn(turn, result, errOpenAIWSSessionPreempted)
+				}
 				sessionLease.MarkBroken()
 				return errOpenAIWSSessionPreempted
 			}

@@ -427,6 +427,14 @@ func (m *TextTokenMeter) AddRune(r rune) {
 	}
 }
 
+func (m *TextTokenMeter) addTrimmed(src TrimmedTextTokenMeter) {
+	if m == nil || src.runes <= 0 {
+		return
+	}
+	m.runes += src.runes
+	m.ascii += src.ascii
+}
+
 // AddJSONStringFrom scans a JSON string starting at b[quotePos] == '"' in ONE
 // single SWAR pass (zero re-scan, zero allocation), updating m when non-nil and
 // returning (endPosPastQuote, decodedUTF8Bytes, ok).
@@ -1164,20 +1172,28 @@ func parsePositiveJSONNumberSpan(b []byte, start, end int) bool {
 		if end-start < 3 || b[end-1] != '"' {
 			return false
 		}
-		start++
-		end--
-		for start < end && isASCIISpaceByte(b[start]) {
-			start++
+		inner := b[start+1 : end-1]
+		var escBuf [32]byte
+		if bytes.IndexByte(inner, '\\') >= 0 {
+			endPos, n, truncated, ok := decodeJSONStringInto(escBuf[:], b, start)
+			if !ok || truncated || endPos != end {
+				return false
+			}
+			inner = escBuf[:n]
 		}
-		for end > start && isASCIISpaceByte(b[end-1]) {
-			end--
+		lo, hi := 0, len(inner)
+		for lo < hi && isASCIISpaceByte(inner[lo]) {
+			lo++
 		}
-		if start >= end || b[start] < '0' || b[start] > '9' {
+		for hi > lo && isASCIISpaceByte(inner[hi-1]) {
+			hi--
+		}
+		if lo >= hi || inner[lo] < '0' || inner[lo] > '9' {
 			return false
 		}
 		hasNonZero := false
-		for i := start; i < end; i++ {
-			c := b[i]
+		for i := lo; i < hi; i++ {
+			c := inner[i]
 			if c < '0' || c > '9' {
 				return false
 			}
@@ -1780,9 +1796,9 @@ type responsesItemSlot struct {
 	kind            responsesItemKind
 	delta           TrimmedTextTokenMeter
 	nameTokens      int
-	addedTokens     int
-	leafDoneTokens  int
-	partDoneTokens  int
+	added           TextTokenMeter
+	leafDone        TextTokenMeter
+	partDone        TextTokenMeter
 	itemAddedTokens int
 	itemDoneTokens  int
 	encAddedTokens  int
@@ -1792,9 +1808,9 @@ type responsesItemSlot struct {
 func (s *responsesItemSlot) tokens() int {
 	return s.nameTokens + max(
 		s.delta.Tokens(),
-		s.addedTokens,
-		s.leafDoneTokens,
-		s.partDoneTokens,
+		s.added.Tokens(),
+		s.leafDone.Tokens(),
+		s.partDone.Tokens(),
 		s.itemAddedTokens,
 		s.itemDoneTokens,
 		s.encAddedTokens,
@@ -2043,8 +2059,10 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		}
 	case "response.output_text.done":
 		if textEnd > textStart && data[textStart] == '"' {
-			if t := EstimateTokensForJSONString(data[textStart:textEnd]); t > 0 {
-				m.itemSlot(outputIndex, responsesKindText).leafDoneTokens += t
+			var tm TrimmedTextTokenMeter
+			tm.AddJSONStringRaw(data[textStart:textEnd])
+			if tm.HasContent() {
+				m.itemSlot(outputIndex, responsesKindText).leafDone.addTrimmed(tm)
 			}
 		}
 	case "response.refusal.delta":
@@ -2053,8 +2071,10 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		}
 	case "response.refusal.done":
 		if refusalEnd > refusalStart && data[refusalStart] == '"' {
-			if t := EstimateTokensForJSONString(data[refusalStart:refusalEnd]); t > 0 {
-				m.itemSlot(outputIndex, responsesKindRefusal).leafDoneTokens += t
+			var tm TrimmedTextTokenMeter
+			tm.AddJSONStringRaw(data[refusalStart:refusalEnd])
+			if tm.HasContent() {
+				m.itemSlot(outputIndex, responsesKindRefusal).leafDone.addTrimmed(tm)
 			}
 		}
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
@@ -2063,19 +2083,21 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		}
 	case "response.reasoning_summary_text.done", "response.reasoning_text.done":
 		if textEnd > textStart && data[textStart] == '"' {
-			if t := EstimateTokensForJSONString(data[textStart:textEnd]); t > 0 {
-				m.itemSlot(outputIndex, responsesKindReasoning).leafDoneTokens += t
+			var tm TrimmedTextTokenMeter
+			tm.AddJSONStringRaw(data[textStart:textEnd])
+			if tm.HasContent() {
+				m.itemSlot(outputIndex, responsesKindReasoning).leafDone.addTrimmed(tm)
 			}
 		}
 	case "response.content_part.added":
 		if partPos >= 0 {
 			var tm, rm TrimmedTextTokenMeter
 			if m.observeContentPart(data, partPos, &tm, &rm) {
-				if t := tm.Tokens(); t > 0 {
-					m.itemSlot(outputIndex, responsesKindText).addedTokens += t
+				if tm.HasContent() {
+					m.itemSlot(outputIndex, responsesKindText).added.addTrimmed(tm)
 				}
-				if r := rm.Tokens(); r > 0 {
-					m.itemSlot(outputIndex, responsesKindRefusal).addedTokens += r
+				if rm.HasContent() {
+					m.itemSlot(outputIndex, responsesKindRefusal).added.addTrimmed(rm)
 				}
 			}
 		}
@@ -2083,11 +2105,11 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		if partPos >= 0 {
 			var tm, rm TrimmedTextTokenMeter
 			if m.observeContentPart(data, partPos, &tm, &rm) {
-				if t := tm.Tokens(); t > 0 {
-					m.itemSlot(outputIndex, responsesKindText).partDoneTokens += t
+				if tm.HasContent() {
+					m.itemSlot(outputIndex, responsesKindText).partDone.addTrimmed(tm)
 				}
-				if r := rm.Tokens(); r > 0 {
-					m.itemSlot(outputIndex, responsesKindRefusal).partDoneTokens += r
+				if rm.HasContent() {
+					m.itemSlot(outputIndex, responsesKindRefusal).partDone.addTrimmed(rm)
 				}
 			}
 		}
@@ -2095,8 +2117,8 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		if partPos >= 0 {
 			var rm TrimmedTextTokenMeter
 			if m.observeReasoningPart(data, partPos, &rm) {
-				if t := rm.Tokens(); t > 0 {
-					m.itemSlot(outputIndex, responsesKindReasoning).addedTokens += t
+				if rm.HasContent() {
+					m.itemSlot(outputIndex, responsesKindReasoning).added.addTrimmed(rm)
 				}
 			}
 		}
@@ -2104,8 +2126,8 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 		if partPos >= 0 {
 			var rm TrimmedTextTokenMeter
 			if m.observeReasoningPart(data, partPos, &rm) {
-				if t := rm.Tokens(); t > 0 {
-					m.itemSlot(outputIndex, responsesKindReasoning).partDoneTokens += t
+				if rm.HasContent() {
+					m.itemSlot(outputIndex, responsesKindReasoning).partDone.addTrimmed(rm)
 				}
 			}
 		}
@@ -2121,15 +2143,19 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 			}
 		}
 		if argsEnd > argsStart && data[argsStart] == '"' {
-			if t := EstimateTokensForJSONString(data[argsStart:argsEnd]); t > slot.leafDoneTokens {
-				slot.leafDoneTokens = t
+			var tm TrimmedTextTokenMeter
+			tm.AddJSONStringRaw(data[argsStart:argsEnd])
+			if tm.Tokens() > slot.leafDone.Tokens() {
+				slot.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
 			}
 		}
 	case "response.custom_tool_call_input.done":
 		if inputEnd > inputStart && data[inputStart] == '"' {
 			slot := m.itemSlot(outputIndex, responsesKindTool)
-			if t := EstimateTokensForJSONString(data[inputStart:inputEnd]); t > slot.leafDoneTokens {
-				slot.leafDoneTokens = t
+			var tm TrimmedTextTokenMeter
+			tm.AddJSONStringRaw(data[inputStart:inputEnd])
+			if tm.Tokens() > slot.leafDone.Tokens() {
+				slot.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
 			}
 		}
 	case "response.code_interpreter_call_code.delta":
@@ -2139,8 +2165,10 @@ func (m *ResponsesOutputMeter) ObserveEvent(eventType string, data []byte) {
 	case "response.code_interpreter_call_code.done":
 		if codeEnd > codeStart && data[codeStart] == '"' {
 			slot := m.itemSlot(outputIndex, responsesKindCodeInterp)
-			if t := EstimateTokensForJSONString(data[codeStart:codeEnd]); t > slot.leafDoneTokens {
-				slot.leafDoneTokens = t
+			var tm TrimmedTextTokenMeter
+			tm.AddJSONStringRaw(data[codeStart:codeEnd])
+			if tm.Tokens() > slot.leafDone.Tokens() {
+				slot.leafDone = TextTokenMeter{runes: tm.runes, ascii: tm.ascii}
 			}
 		}
 	case "response.output_item.added", "response.output_item.done":

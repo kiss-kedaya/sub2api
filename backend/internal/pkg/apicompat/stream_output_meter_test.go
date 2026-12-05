@@ -443,8 +443,33 @@ func TestSIMDFastPaths_AdversarialParity(t *testing.T) {
 		require.Equal(t, EstimateTokensForTextFast("first oksecond ok"), m3b.Tokens())
 
 		var m3bad ResponsesOutputMeter
-		m3bad.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"text":"should rollback"},{"text":"unclosed`))
+		// Balanced item with invalid escape in part 1's key: outer skipVal succeeds so
+		// observeOutputItem actually executes and must roll back part 0 cleanly.
+		m3bad.ObserveEvent("response.output_item.done", []byte(`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"text":"should rollback"},{"\q":"second"}]}}`))
 		require.Zero(t, m3bad.Tokens())
+
+		// Multi-part .done / content_part.done / content_part.added must combine counts before rounding once.
+		var mLeaf ResponsesOutputMeter
+		mLeaf.ObserveEvent("response.output_text.done", []byte(`{"type":"response.output_text.done","output_index":0,"content_index":0,"text":"A"}`))
+		mLeaf.ObserveEvent("response.output_text.done", []byte(`{"type":"response.output_text.done","output_index":0,"content_index":1,"text":"B"}`))
+		require.Equal(t, 1, mLeaf.Tokens())
+
+		var mPart ResponsesOutputMeter
+		mPart.ObserveEvent("response.content_part.done", []byte(`{"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"A"}}`))
+		mPart.ObserveEvent("response.content_part.done", []byte(`{"type":"response.content_part.done","output_index":0,"content_index":1,"part":{"type":"output_text","text":"B"}}`))
+		require.Equal(t, 1, mPart.Tokens())
+
+		var mAdded ResponsesOutputMeter
+		mAdded.ObserveEvent("response.content_part.added", []byte(`{"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text","text":"A"}}`))
+		mAdded.ObserveEvent("response.content_part.added", []byte(`{"type":"response.content_part.added","output_index":0,"content_index":1,"part":{"type":"output_text","text":"B"}}`))
+		require.Equal(t, 1, mAdded.Tokens())
+
+		// Escaped quoted output_tokens must decode zero-alloc and set SawFinalOutput.
+		require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"\u0031\u0030"}}`)))
+		require.True(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":" \u0031\u0030 "}}`)))
+		require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"\u0030"}}`)))
+		require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"\u002d5"}}`)))
+		require.False(t, AnthropicSSEPayloadHasFinalOutput([]byte(`{"type":"message_delta","usage":{"output_tokens":"\q"}}`)))
 
 		// Bug #5: Escaped dummy thoughtSignature stays 0 while escaped real thoughtSignature is metered
 		var gm1 TextTokenMeter
