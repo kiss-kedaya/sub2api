@@ -430,9 +430,12 @@ func ChannelMonitorV2BootstrapProgress(now, coveredFrom time.Time, hasData bool)
 }
 
 const (
-	channelMonitorV2ReadCacheTTL         = 20 * time.Second
-	channelMonitorV2ReadCacheMaxEntries  = 512
-	channelMonitorV2ReadCacheLoadTimeout = 30 * time.Second
+	channelMonitorV2ReadCacheTTL          = 30 * time.Second
+	channelMonitorV2DegradedCacheTTL      = 15 * time.Second
+	channelMonitorV2QualityTimeout        = 2 * time.Second
+	channelMonitorV2QualityEventsCacheTTL = 45 * time.Second
+	channelMonitorV2ReadCacheMaxEntries   = 512
+	channelMonitorV2ReadCacheLoadTimeout  = 4800 * time.Millisecond
 )
 
 // channelMonitorV2RouteQualityRepository 是 ChannelMonitorV2Repository 的可选轻量化扩展接口：
@@ -501,13 +504,14 @@ func (c *channelMonitorV2ReadCache) clear() {
 }
 
 type ChannelMonitorV2Service struct {
-	repo          ChannelMonitorV2Repository
-	settings      channelMonitorRuntimeReader
-	quality       *GroupQualityCheckService
-	now           func() time.Time
-	readCache     channelMonitorV2ReadCache
-	userReadCache channelMonitorV2ReadCache
-	readCacheTTL  time.Duration
+	repo               ChannelMonitorV2Repository
+	settings           channelMonitorRuntimeReader
+	quality            *GroupQualityCheckService
+	now                func() time.Time
+	readCache          channelMonitorV2ReadCache
+	userReadCache      channelMonitorV2ReadCache
+	qualityEventsCache channelMonitorV2ReadCache
+	readCacheTTL       time.Duration
 }
 
 func NewChannelMonitorV2Service(repo ChannelMonitorV2Repository) *ChannelMonitorV2Service {
@@ -650,6 +654,7 @@ func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelM
 	if err == nil {
 		s.readCache.clear()
 		s.userReadCache.clear()
+		s.qualityEventsCache.clear()
 	}
 	return updated, err
 }
@@ -749,13 +754,75 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 		return nil, err
 	}
 	key := buildChannelMonitorV2CacheKey("matrix", admin, filter, *cfg, groupBy, 0)
-	matrix, err := channelMonitorV2LoadCachedFrom(ctx, s, &s.readCache, key, cloneChannelMonitorV2Matrix, func(loadCtx context.Context) (*ChannelMonitorV2Matrix, bool, error) {
+	matrix, err := channelMonitorV2LoadCachedWithTTL(ctx, s, &s.readCache, key, cloneChannelMonitorV2Matrix, func(loadCtx context.Context) (*ChannelMonitorV2Matrix, time.Duration, error) {
+		wantQuality := s.quality != nil && filter.Bucket > 0 &&
+			(groupBy == ChannelMonitorV2GroupByPlatformGroup || groupBy == ChannelMonitorV2GroupByPlatformGroupModel)
+		scopedGroups, emptyScope := channelMonitorV2CanonicalScopedGroups(filter, *cfg)
+		if emptyScope {
+			wantQuality = false
+		}
+
+		type qualityResult struct {
+			series map[int64]*GroupQualitySeries
+			err    error
+		}
+		var (
+			qualityDone chan qualityResult
+			qCtx        context.Context
+			qCancel     context.CancelFunc
+		)
+		if wantQuality {
+			qCtx, qCancel = context.WithTimeout(loadCtx, channelMonitorV2QualityTimeout)
+			defer qCancel()
+			qualityDone = make(chan qualityResult, 1)
+			bucketSeconds := int64(filter.Bucket.Seconds())
+			go func() {
+				var (
+					series map[int64]*GroupQualitySeries
+					qErr   error
+				)
+				if len(scopedGroups) > 0 {
+					series, qErr = s.quality.ListGroupSeries(qCtx, scopedGroups, filter.Start, bucketSeconds)
+				} else {
+					series, qErr = s.quality.ListAllEnabledGroupSeries(qCtx, filter.Start, bucketSeconds)
+				}
+				qualityDone <- qualityResult{series: series, err: qErr}
+			}()
+		}
+
 		loaded, loadErr := s.repo.GetMatrix(loadCtx, filter, *cfg, groupBy, admin)
 		if loadErr != nil {
-			return nil, false, loadErr
+			return nil, 0, loadErr
 		}
-		qualityOK := s.attachQualityBuckets(loadCtx, loaded, filter)
-		return loaded, qualityOK, nil
+		cacheTTL := s.cacheTTL()
+		if wantQuality && loaded != nil && len(loaded.Items) > 0 {
+			hasGroupItem := false
+			for i := range loaded.Items {
+				if id := loaded.Items[i].GroupID; id != nil && *id > 0 {
+					hasGroupItem = true
+					break
+				}
+			}
+			if hasGroupItem {
+				select {
+				case qRes := <-qualityDone:
+					if qRes.err != nil {
+						logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] quality buckets load failed: %v", qRes.err)
+						if cacheTTL > channelMonitorV2DegradedCacheTTL {
+							cacheTTL = channelMonitorV2DegradedCacheTTL
+						}
+					} else {
+						applyQualitySeriesToMatrix(loaded, qRes.series)
+					}
+				case <-qCtx.Done():
+					logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] quality buckets load timed out")
+					if cacheTTL > channelMonitorV2DegradedCacheTTL {
+						cacheTTL = channelMonitorV2DegradedCacheTTL
+					}
+				}
+			}
+		}
+		return loaded, cacheTTL, nil
 	})
 	if err != nil {
 		return nil, err
@@ -792,28 +859,9 @@ func (s *ChannelMonitorV2Service) RouteQualityRows(ctx context.Context, filter C
 	return matrix.Items, nil
 }
 
-// attachQualityBuckets decorates group-scoped matrix rows with each group's
-// degradation history. The probes come from the group accounts' scheduled test
-// plans, so this is a read-only join; groups without detection enabled get no
-// buckets and the UI omits the strip. Returns false when the probe lookup failed
-// so callers can degrade gracefully without caching an incomplete matrix.
-func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matrix *ChannelMonitorV2Matrix, filter ChannelMonitorV2Filter) bool {
-	if s == nil || s.quality == nil || matrix == nil || len(matrix.Items) == 0 || filter.Bucket <= 0 {
-		return true
-	}
-	groupIDs := make([]int64, 0, len(matrix.Items))
-	for i := range matrix.Items {
-		if id := matrix.Items[i].GroupID; id != nil && *id > 0 {
-			groupIDs = append(groupIDs, *id)
-		}
-	}
-	if len(groupIDs) == 0 {
-		return true
-	}
-	series, err := s.quality.ListGroupSeries(ctx, groupIDs, filter.Start, int64(filter.Bucket.Seconds()))
-	if err != nil {
-		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] quality buckets load failed: %v", err)
-		return false
+func applyQualitySeriesToMatrix(matrix *ChannelMonitorV2Matrix, series map[int64]*GroupQualitySeries) {
+	if matrix == nil || len(series) == 0 {
+		return
 	}
 	for i := range matrix.Items {
 		id := matrix.Items[i].GroupID
@@ -834,7 +882,6 @@ func (s *ChannelMonitorV2Service) attachQualityBuckets(ctx context.Context, matr
 		}
 		matrix.Items[i].QualityBuckets = buckets
 	}
-	return true
 }
 
 func ParseChannelMonitorV2GroupBy(value string) (ChannelMonitorV2GroupBy, error) {
@@ -1502,7 +1549,48 @@ func (s *ChannelMonitorV2Service) QualityEvents(ctx context.Context, groupID int
 	if s == nil || s.quality == nil {
 		return nil, errors.New("quality check service unavailable")
 	}
-	return s.quality.ListGroupEvents(ctx, groupID, limit)
+	normalizedLimit := limit
+	if normalizedLimit <= 0 {
+		normalizedLimit = 30
+	} else if normalizedLimit > 100 {
+		normalizedLimit = 100
+	}
+	key := strconv.FormatInt(groupID, 10) + "|" + strconv.Itoa(normalizedLimit)
+	return channelMonitorV2LoadCachedWithTTL(ctx, s, &s.qualityEventsCache, key, cloneGroupQualityEvents, func(loadCtx context.Context) ([]*GroupQualityEvent, time.Duration, error) {
+		events, err := s.quality.ListGroupEvents(loadCtx, groupID, normalizedLimit)
+		if err != nil {
+			return nil, 0, err
+		}
+		return events, channelMonitorV2QualityEventsCacheTTL, nil
+	})
+}
+
+func cloneGroupQualityEvents(in []*GroupQualityEvent) []*GroupQualityEvent {
+	if in == nil {
+		return nil
+	}
+	out := make([]*GroupQualityEvent, len(in))
+	for i, ev := range in {
+		if ev == nil {
+			continue
+		}
+		cp := *ev
+		if ev.AuditSummary != nil {
+			sum := *ev.AuditSummary
+			sum.Score = cloneFloat64Ptr(ev.AuditSummary.Score)
+			if ev.AuditSummary.Sections != nil {
+				sections := make([]ChanshuiPublicSection, len(ev.AuditSummary.Sections))
+				for j, sec := range ev.AuditSummary.Sections {
+					sec.Score = cloneFloat64Ptr(sec.Score)
+					sections[j] = sec
+				}
+				sum.Sections = sections
+			}
+			cp.AuditSummary = &sum
+		}
+		out[i] = &cp
+	}
+	return out
 }
 
 // QualityArtwork returns one probe's stored artwork, scoped to its group.
@@ -1534,12 +1622,28 @@ func channelMonitorV2LoadCachedFrom[T any](
 	cloneFn func(T) T,
 	loadFn func(context.Context) (T, bool, error),
 ) (T, error) {
+	return channelMonitorV2LoadCachedWithTTL(ctx, s, cache, key, cloneFn, func(loadCtx context.Context) (T, time.Duration, error) {
+		val, cacheable, err := loadFn(loadCtx)
+		if err != nil || !cacheable {
+			return val, 0, err
+		}
+		return val, s.cacheTTL(), nil
+	})
+}
+
+func channelMonitorV2LoadCachedWithTTL[T any](
+	ctx context.Context,
+	s *ChannelMonitorV2Service,
+	cache *channelMonitorV2ReadCache,
+	key string,
+	cloneFn func(T) T,
+	loadFn func(context.Context) (T, time.Duration, error),
+) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	ttl := s.cacheTTL()
-	if ttl <= 0 || cache == nil {
+	if s.cacheTTL() <= 0 || cache == nil {
 		val, _, err := loadFn(ctx)
 		return val, err
 	}
@@ -1556,13 +1660,13 @@ func channelMonitorV2LoadCachedFrom[T any](
 		}
 		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelMonitorV2ReadCacheLoadTimeout)
 		defer cancel()
-		val, cacheable, err := loadFn(loadCtx)
+		val, entryTTL, err := loadFn(loadCtx)
 		if err != nil {
 			return nil, err
 		}
-		if cacheable {
+		if entryTTL > 0 {
 			// 缓存内始终存放深拷贝副本，确保后续原地脱敏/分站改名绝不污染缓存。
-			cache.set(key, cloneFn(val), s.clock(), ttl)
+			cache.set(key, cloneFn(val), s.clock(), entryTTL)
 		}
 		return val, nil
 	})

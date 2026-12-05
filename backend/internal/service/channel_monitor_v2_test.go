@@ -1130,7 +1130,8 @@ func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing
 		Bucket: 5 * time.Minute,
 	}
 
-	// Call 1: quality lookup fails -> returns base matrix gracefully without caching incomplete enrichment.
+	// Call 1: quality lookup fails -> returns base matrix gracefully and caches with short degraded TTL
+	// so concurrent/subsequent refreshes do not trigger a 0s cache-bypass storm on GetMatrix.
 	m1, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
 	require.Len(t, m1.Items, 1)
@@ -1138,10 +1139,19 @@ func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing
 	require.Empty(t, m1.Items[0].QualityBuckets)
 	require.Equal(t, int32(1), repo.matrixCalls.Load())
 
-	// Call 2: quality service recovers -> must NOT be stuck on undecorated cached matrix.
+	// Call 2 (within degraded TTL): serves degraded cache without hammering GetMatrix or quality service.
 	qualityRepo.mu.Lock()
 	qualityRepo.failBuckets = false
 	qualityRepo.mu.Unlock()
+
+	m1Cached, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
+	require.NoError(t, err)
+	require.Len(t, m1Cached.Items, 1)
+	require.False(t, m1Cached.Items[0].QualityEnabled)
+	require.Equal(t, int32(1), repo.matrixCalls.Load())
+
+	// Call 3 (after degraded TTL expires): reloads and caches full enriched matrix for standard TTL.
+	now = now.Add(channelMonitorV2DegradedCacheTTL + time.Second)
 
 	m2, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
@@ -1151,7 +1161,7 @@ func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing
 	require.Equal(t, 2, m2.Items[0].QualityBuckets[0].Degraded)
 	require.Equal(t, int32(2), repo.matrixCalls.Load())
 
-	// Call 3: enriched matrix is now cached -> hits cache without hitting repo or quality service again.
+	// Call 4: enriched matrix is now cached -> hits cache without hitting repo or quality service again.
 	m3, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
 	require.True(t, m3.Items[0].QualityEnabled)

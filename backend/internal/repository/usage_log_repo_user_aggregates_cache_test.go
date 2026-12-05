@@ -243,19 +243,19 @@ func TestCachedUserAggregatesEqualTheUncachedPath(t *testing.T) {
 func TestAPIKeysUsage24hIsSharedWithinTheTTL(t *testing.T) {
 	repo, mock, _ := newCachedUsageRepo(t)
 	ctx := context.Background()
-	minute := time.Date(2026, 11, 25, 12, 34, 0, 0, time.UTC)
+	windowStart := time.Date(2026, 11, 25, 12, 30, 0, 0, time.UTC)
 	cols := []string{"api_key_id", "requests", "actual_cost"}
 	expect := func(since time.Time, ids string, rows *sqlmock.Rows) {
 		mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE api_key_id = ANY\(\$1\)\s+AND created_at >= \$2\s+GROUP BY api_key_id`).
 			WithArgs(ids, since).WillReturnRows(rows)
 	}
 
-	// Two visits within the same minute (their `since` differs by seconds) share one scan, and the scan starts at
-	// the minute boundary so the cached answer is exactly the answer to its own question.
-	expect(minute, "{7,9}", sqlmock.NewRows(cols).AddRow(int64(7), int64(12), 0.25))
-	first, err := repo.GetAPIKeysUsage24h(ctx, []int64{9, 7, 7, 0, -3}, minute.Add(12*time.Second))
+	// Two visits within the same 5-minute bucket share per-ID cached entries, and the scan starts at
+	// the 5-minute boundary so the cached answer matches its bucketed window.
+	expect(windowStart, "{7,9}", sqlmock.NewRows(cols).AddRow(int64(7), int64(12), 0.25))
+	first, err := repo.GetAPIKeysUsage24h(ctx, []int64{9, 7, 7, 0, -3}, windowStart.Add(12*time.Second))
 	require.NoError(t, err)
-	second, err := repo.GetAPIKeysUsage24h(ctx, []int64{7, 9}, minute.Add(47*time.Second))
+	second, err := repo.GetAPIKeysUsage24h(ctx, []int64{7, 9}, windowStart.Add(4*time.Minute+47*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, first, second)
 	require.Equal(t, int64(12), first[7].Requests)
@@ -264,19 +264,25 @@ func TestAPIKeysUsage24hIsSharedWithinTheTTL(t *testing.T) {
 	require.Equal(t, int64(0), first[9].Requests)
 	require.Len(t, first, 2)
 
-	// The next minute and another set of keys are different questions.
-	expect(minute.Add(time.Minute), "{7,9}", sqlmock.NewRows(cols).AddRow(int64(7), int64(13), 0.5))
-	next, err := repo.GetAPIKeysUsage24h(ctx, []int64{7, 9}, minute.Add(time.Minute+5*time.Second))
+	// Per-ID MGET/MSET: querying subset [7] hits cache with zero DB queries; [7, 10] queries ONLY missed key 10.
+	subset, err := repo.GetAPIKeysUsage24h(ctx, []int64{7}, windowStart)
+	require.NoError(t, err)
+	require.Equal(t, int64(12), subset[7].Requests)
+	require.NotContains(t, subset, int64(9))
+
+	expect(windowStart, "{10}", sqlmock.NewRows(cols).AddRow(int64(10), int64(3), 0.09))
+	mixed, err := repo.GetAPIKeysUsage24h(ctx, []int64{7, 10}, windowStart.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, int64(12), mixed[7].Requests)
+	require.Equal(t, int64(3), mixed[10].Requests)
+
+	// The next 5-minute bucket queries the database cleanly.
+	expect(windowStart.Add(5*time.Minute), "{7,9}", sqlmock.NewRows(cols).AddRow(int64(7), int64(13), 0.5))
+	next, err := repo.GetAPIKeysUsage24h(ctx, []int64{7, 9}, windowStart.Add(5*time.Minute+5*time.Second))
 	require.NoError(t, err)
 	require.Equal(t, int64(13), next[7].Requests)
 
-	expect(minute, "{7}", sqlmock.NewRows(cols).AddRow(int64(7), int64(1), 0.01))
-	subset, err := repo.GetAPIKeysUsage24h(ctx, []int64{7}, minute)
-	require.NoError(t, err)
-	require.Equal(t, int64(1), subset[7].Requests)
-	require.NotContains(t, subset, int64(9))
-
-	empty, err := repo.GetAPIKeysUsage24h(ctx, []int64{0, -1}, minute)
+	empty, err := repo.GetAPIKeysUsage24h(ctx, []int64{0, -1}, windowStart)
 	require.NoError(t, err)
 	require.Empty(t, empty)
 	require.NoError(t, mock.ExpectationsWereMet())

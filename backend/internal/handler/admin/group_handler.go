@@ -23,6 +23,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var groupUsageSummaryCache = newNamedSnapshotCache("group-usage-summary", 60*time.Second)
+
 // GroupHandler handles admin group management
 type GroupHandler struct {
 	adminService         service.AdminService
@@ -1044,13 +1046,24 @@ func (h *GroupHandler) GetUsageSummary(c *gin.Context) {
 		return
 	}
 	todayStart := service.GroupUsageTodayStart(time.Now())
+	cacheKey := reportCacheVersion() + ":" + todayStart.UTC().Format(time.RFC3339)
 
-	results, err := h.dashboardService.GetGroupUsageSummary(c.Request.Context(), todayStart)
+	cached, hit, err := groupUsageSummaryCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
+		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
+		defer cancel()
+		return h.dashboardService.GetGroupUsageSummary(loadCtx, todayStart)
+	})
+	if err != nil {
+		response.Error(c, 500, "Failed to get group usage summary")
+		return
+	}
+	results, err := snapshotPayloadAs[[]usagestats.GroupUsageSummary](cached.Payload)
 	if err != nil {
 		response.Error(c, 500, "Failed to get group usage summary")
 		return
 	}
 
+	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 	response.Success(c, results)
 }
 

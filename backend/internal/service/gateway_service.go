@@ -319,6 +319,30 @@ func extractSystemPreviewFromBody(body []byte) string {
 	}
 }
 
+type claudeMimicDebugSnapshot struct {
+	req             *http.Request
+	body            []byte
+	account         *Account
+	tokenType       string
+	mimicClaudeCode bool
+}
+
+func resolveClaudeMimicDebugInfo(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case claudeMimicDebugSnapshot:
+		return buildClaudeMimicDebugLine(val.req, val.body, val.account, val.tokenType, val.mimicClaudeCode)
+	case *claudeMimicDebugSnapshot:
+		if val == nil {
+			return ""
+		}
+		return buildClaudeMimicDebugLine(val.req, val.body, val.account, val.tokenType, val.mimicClaudeCode)
+	default:
+		return ""
+	}
+}
+
 func buildClaudeMimicDebugLine(req *http.Request, body []byte, account *Account, tokenType string, mimicClaudeCode bool) string {
 	if req == nil {
 		return ""
@@ -1964,6 +1988,10 @@ func (s *GatewayService) initDebugGatewayBodyFile(path string) {
 	}
 	s.debugGatewayBodyFile.Store(f)
 	slog.Info("gateway debug logging enabled", "path", path)
+}
+
+func (s *GatewayService) debugGatewayBodyEnabled() bool {
+	return s != nil && s.debugGatewayBodyFile.Load() != nil
 }
 
 // debugLogGatewaySnapshot 将网关请求的完整快照（headers + body）写入独立的调试日志文件，

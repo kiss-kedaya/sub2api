@@ -3353,20 +3353,30 @@ func (s *SubsiteConsoleService) ListOwnerAffiliateUserRates(
 		if err != nil {
 			return nil, nil, err
 		}
+		parsedSearchID, hasParsedSearchID := parsePositiveSubsiteSearchID(filter.Search)
 		matched := make([]SubsiteAffiliateUserRateView, 0, len(hydrated))
+		var exactMatched []SubsiteAffiliateUserRateView
 		for _, item := range hydrated {
 			if statusTrim != "" && strings.ToLower(strings.TrimSpace(item.Status)) != statusTrim {
 				continue
 			}
 			if searchTrim != "" {
 				uidStr := strconv.FormatInt(item.UserID, 10)
-				if !strings.Contains(strings.ToLower(item.Email), searchTrim) &&
-					!strings.Contains(strings.ToLower(item.Username), searchTrim) &&
-					!strings.Contains(uidStr, searchTrim) {
+				idMatch := (hasParsedSearchID && item.UserID == parsedSearchID) || strings.Contains(uidStr, searchTrim)
+				if !idMatch &&
+					!strings.Contains(strings.ToLower(item.Email), searchTrim) &&
+					!strings.Contains(strings.ToLower(item.Username), searchTrim) {
 					continue
 				}
 			}
-			matched = append(matched, item)
+			if hasParsedSearchID && item.UserID == parsedSearchID {
+				exactMatched = append(exactMatched, item)
+			} else {
+				matched = append(matched, item)
+			}
+		}
+		if len(exactMatched) > 0 {
+			matched = append(exactMatched, matched...)
 		}
 		page := filter.Page
 		if page <= 0 {

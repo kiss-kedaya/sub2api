@@ -1295,11 +1295,12 @@ func (s *AntigravityGatewayService) updateAccountModelRateLimitInCache(ctx conte
 		account.Extra = make(map[string]any)
 	}
 
-	limits, _ := account.Extra["model_rate_limits"].(map[string]any)
+	rawLimits, _ := account.Extra["model_rate_limits"].(map[string]any)
+	limits := cloneSnapshotJSONMap(rawLimits)
 	if limits == nil {
 		limits = make(map[string]any)
-		account.Extra["model_rate_limits"] = limits
 	}
+	account.Extra["model_rate_limits"] = limits
 
 	limits[modelKey] = map[string]any{
 		"rate_limited_at":     time.Now().UTC().Format(time.RFC3339),

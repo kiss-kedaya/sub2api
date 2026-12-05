@@ -10,7 +10,48 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/lib/pq"
 )
+
+func usageStatsCacheTimeBucket(start, end time.Time) time.Duration {
+	if !start.IsZero() && !end.IsZero() && end.Sub(start) > 24*time.Hour {
+		return 5 * time.Minute
+	}
+	return time.Minute
+}
+
+func formatUsageStatsCacheTime(t time.Time, bucket time.Duration) string {
+	if t.IsZero() {
+		return ""
+	}
+	if bucket <= 0 {
+		bucket = time.Minute
+	}
+	return t.UTC().Truncate(bucket).Format(time.RFC3339)
+}
+
+func usageFiltersFingerprintNormalized(filters UsageLogFilters, startHint, endHint time.Time) *usageFiltersFingerprint {
+	fp := usageFiltersFingerprintOf(filters)
+	if fp == nil {
+		return nil
+	}
+	start := startHint
+	end := endHint
+	if start.IsZero() && filters.StartTime != nil {
+		start = *filters.StartTime
+	}
+	if end.IsZero() && filters.EndTime != nil {
+		end = *filters.EndTime
+	}
+	bucket := usageStatsCacheTimeBucket(start, end)
+	if filters.StartTime != nil {
+		fp.StartTime = formatUsageStatsCacheTime(*filters.StartTime, bucket)
+	}
+	if filters.EndTime != nil {
+		fp.EndTime = formatUsageStatsCacheTime(*filters.EndTime, bucket)
+	}
+	return fp
+}
 
 // TrendDataPoint represents a single point in trend data
 type TrendDataPoint = usagestats.TrendDataPoint
@@ -306,11 +347,18 @@ func (r *usageLogRepository) GetUsageTrendWithFilters(ctx context.Context, start
 
 func (r *usageLogRepository) getUsageTrendWithFiltersSplitMode(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8, parallel bool) (results []TrendDataPoint, err error) {
 	trend := func(taskCtx context.Context, start, end time.Time, ttl time.Duration) ([]TrendDataPoint, error) {
+		startKey := start.UTC().Format(time.RFC3339)
+		endKey := end.UTC().Format(time.RFC3339)
+		if apiKeyID == 0 {
+			bucket := usageStatsCacheTimeBucket(start, end)
+			startKey = formatUsageStatsCacheTime(start, bucket)
+			endKey = formatUsageStatsCacheTime(end, bucket)
+		}
 		return loadUsageStatsCached(r.statsCache, taskCtx, usageStatsCacheKey{
 			Query: "usage_trend_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			// The day labels are cut in the database session's time zone, so it is part of what was asked.
 			Model: model, Timezone: resolveUsageStatsTimezone(),
-			Start: start.UTC().Format(time.RFC3339Nano), End: end.UTC().Format(time.RFC3339Nano),
+			Start: startKey, End: endKey,
 			Extra:   usageGranularityKey(granularity),
 			Filters: &usageFiltersFingerprint{RequestType: requestType, Stream: stream, BillingType: billingType},
 			TTL:     ttl,
@@ -391,10 +439,12 @@ func (r *usageLogRepository) getUsageTrendWithFiltersResolved(ctx context.Contex
 }
 
 func (r *usageLogRepository) GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) (results []TrendDataPoint, err error) {
+	filters = r.resolvePersonalOnlyFilter(ctx, filters)
+	bucket := usageStatsCacheTimeBucket(startTime, endTime)
 	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
 		Query: "usage_trend_usage_filters", Timezone: resolveUsageStatsTimezone(),
-		Start: startTime.UTC().Format(time.RFC3339Nano), End: endTime.UTC().Format(time.RFC3339Nano),
-		Extra: usageGranularityKey(granularity), Filters: usageFiltersFingerprintOf(filters),
+		Start: formatUsageStatsCacheTime(startTime, bucket), End: formatUsageStatsCacheTime(endTime, bucket),
+		Extra: usageGranularityKey(granularity), Filters: usageFiltersFingerprintNormalized(filters, startTime, endTime),
 	}, func(ctx context.Context) ([]TrendDataPoint, error) {
 		if r.rollupReadEnabled.Load() {
 			if trend, covered, rollupErr := r.GetUsageTrendWithRollups(ctx, startTime, endTime, granularity, filters); rollupErr == nil && covered {
@@ -409,17 +459,62 @@ func (r *usageLogRepository) getUsageTrendWithFilters(ctx context.Context, start
 	return r.getUsageTrendWithTeamFilters(ctx, startTime, endTime, granularity, 0, nil, false, userID, apiKeyID, accountID, groupID, model, modelSource, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2)
 }
 
+func (r *usageLogRepository) getGlobalUsageTrendFromHourlyWithRawEdges(ctx context.Context, startTime, endTime time.Time, granularity string) ([]TrendDataPoint, bool, error) {
+	window, ok := r.computeHourlyRollupBounds(ctx, startTime, endTime)
+	if !ok {
+		return nil, false, nil
+	}
+	metrics, err := r.queryGlobalHourlyMetrics(ctx, window.from, window.cutoff)
+	if err != nil || len(metrics) == 0 {
+		return nil, false, err
+	}
+	parts := make([][]TrendDataPoint, 0, 3)
+	rollupPart := make([]TrendDataPoint, 0, len(metrics))
+	for _, m := range metrics {
+		rollupPart = append(rollupPart, TrendDataPoint{
+			Date:                formatRollupDate(m.BucketStart, granularity),
+			Requests:            m.Requests,
+			InputTokens:         m.InputTokens,
+			OutputTokens:        m.OutputTokens,
+			CacheCreationTokens: m.CacheCreation,
+			CacheReadTokens:     m.CacheRead,
+			TotalTokens:         m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead,
+			Cost:                m.Cost,
+			ActualCost:          m.ActualCost,
+		})
+	}
+	parts = append(parts, rollupPart)
+	for _, raw := range window.rawRanges() {
+		part, err := r.getUsageTrendRawWithTeamFilters(ctx, raw.start, raw.end, granularity, 0, nil, false, 0, 0, 0, 0, "", "", nil, nil, nil, "", nil, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		parts = append(parts, part)
+	}
+	return mergeTrendPointsByDate(parts...), true, nil
+}
+
 func (r *usageLogRepository) getUsageTrendWithTeamFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userSubsiteID int64, teamID *int64, personalOnly bool, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
 	// When dimension rollup reads are enabled, a coverage miss must fall back to
-	// the raw query. The legacy hourly aggregate has no watermark/tail contract
-	// and could otherwise return stale data for unsupported filters.
-	if userSubsiteID == 0 && teamID == nil && !personalOnly && !r.rollupReadEnabled.Load() && wholeUsageTrendBuckets(startTime, endTime, granularity) && shouldUsePreaggregatedTrend(granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2) {
-		aggregated, aggregatedErr := r.getUsageTrendFromAggregates(ctx, startTime, endTime, granularity)
-		if aggregatedErr == nil && len(aggregated) > 0 {
-			return aggregated, nil
+	// the raw query. When disabled, use whole-bucket aggregates or closed hourly
+	// buckets + <1h raw head/tail for unaligned multi-hour ranges (e.g. week/month
+	// ending at now) instead of scanning raw usage_logs for the entire range.
+	if userSubsiteID == 0 && teamID == nil && !personalOnly && !r.rollupReadEnabled.Load() && shouldUsePreaggregatedTrend(granularity, userID, apiKeyID, accountID, groupID, model, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2) {
+		if wholeUsageTrendBuckets(startTime, endTime, granularity) {
+			aggregated, aggregatedErr := r.getUsageTrendFromAggregates(ctx, startTime, endTime, granularity)
+			if aggregatedErr == nil && len(aggregated) > 0 {
+				return aggregated, nil
+			}
+		} else if endTime.Sub(startTime) >= 2*time.Hour {
+			if trend, covered, rollupErr := r.getGlobalUsageTrendFromHourlyWithRawEdges(ctx, startTime, endTime, granularity); rollupErr == nil && covered {
+				return trend, nil
+			}
 		}
 	}
+	return r.getUsageTrendRawWithTeamFilters(ctx, startTime, endTime, granularity, userSubsiteID, teamID, personalOnly, userID, apiKeyID, accountID, groupID, model, modelSource, requestType, stream, billingType, billingMode, upstreamModelMismatch, nativeCompactionV2)
+}
 
+func (r *usageLogRepository) getUsageTrendRawWithTeamFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userSubsiteID int64, teamID *int64, personalOnly bool, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string, upstreamModelMismatch *bool, nativeCompactionV2 *bool) (results []TrendDataPoint, err error) {
 	dateFormat := safeDateFormat(granularity)
 
 	query := fmt.Sprintf(`
@@ -439,8 +534,21 @@ func (r *usageLogRepository) getUsageTrendWithTeamFilters(ctx context.Context, s
 
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
-		query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
-		args = append(args, userSubsiteID)
+		if userID == 0 {
+			if subsiteUserIDs, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
+				if isEmpty {
+					return []TrendDataPoint{}, nil
+				}
+				query += fmt.Sprintf(" AND user_id = ANY($%d)", len(args)+1)
+				args = append(args, pq.Array(subsiteUserIDs))
+			} else {
+				query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
+				args = append(args, userSubsiteID)
+			}
+		} else {
+			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
+			args = append(args, userSubsiteID)
+		}
 	}
 	if teamID != nil && *teamID > 0 {
 		query += fmt.Sprintf(" AND team_id = $%d", len(args)+1)
@@ -605,10 +713,17 @@ func (r *usageLogRepository) GetModelStatsWithFilters(ctx context.Context, start
 // cache TTL or quarter hour. The parts are added up by model name (mergeModelStats). Everything else is read whole.
 func (r *usageLogRepository) GetModelStatsWithFiltersBySource(ctx context.Context, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, requestType *int16, stream *bool, billingType *int8, source string) (results []ModelStat, err error) {
 	return readKeyWindow(ctx, r, apiKeyID, startTime, endTime, keyAggregateTTL(apiKeyID, startTime, endTime), func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
+		startKey := p.start.UTC().Format(time.RFC3339)
+		endKey := p.end.UTC().Format(time.RFC3339)
+		if apiKeyID == 0 {
+			bucket := usageStatsCacheTimeBucket(p.start, p.end)
+			startKey = formatUsageStatsCacheTime(p.start, bucket)
+			endKey = formatUsageStatsCacheTime(p.end, bucket)
+		}
 		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_with_filters", UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
 			ModelSource: usagestats.NormalizeModelSource(source),
-			Start:       p.start.UTC().Format(time.RFC3339Nano), End: p.end.UTC().Format(time.RFC3339Nano),
+			Start:       startKey, End: endKey,
 			Filters: &usageFiltersFingerprint{RequestType: requestType, Stream: stream, BillingType: billingType},
 			TTL:     p.ttl,
 		}, func(ctx context.Context) ([]ModelStat, error) {
@@ -631,8 +746,17 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySourceResolved(ctx contex
 // window asked whole keeps the cache's own TTL, as before; only one API key's report that holds today is read in
 // parts (keyWindowParts), whatever the other filters are: each is a condition on the row, so the parts add up.
 func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters, source string) (results []ModelStat, err error) {
+	filters = r.resolvePersonalOnlyFilter(ctx, filters)
 	return readKeyWindow(ctx, r, filters.APIKeyID, startTime, endTime, 0, func(partCtx context.Context, p keyWindowPart) ([]ModelStat, error) {
+		startKey := p.start.UTC().Format(time.RFC3339)
+		endKey := p.end.UTC().Format(time.RFC3339)
 		fingerprint := usageFiltersFingerprintOf(filters)
+		if filters.APIKeyID == 0 {
+			bucket := usageStatsCacheTimeBucket(p.start, p.end)
+			startKey = formatUsageStatsCacheTime(p.start, bucket)
+			endKey = formatUsageStatsCacheTime(p.end, bucket)
+			fingerprint = usageFiltersFingerprintNormalized(filters, p.start, p.end)
+		}
 		if !p.whole {
 			// The key names the part's window in Start and End. The window declared in the filters is the whole one:
 			// left in the identity it would make the entry of every part depend on it (a rolling preset's end moves
@@ -641,7 +765,7 @@ func (r *usageLogRepository) GetModelStatsWithUsageFiltersBySource(ctx context.C
 		}
 		return loadUsageStatsCached(r.statsCache, partCtx, usageStatsCacheKey{
 			Query: "model_stats_usage_filters", ModelSource: usagestats.NormalizeModelSource(source),
-			Start: p.start.UTC().Format(time.RFC3339Nano), End: p.end.UTC().Format(time.RFC3339Nano),
+			Start: startKey, End: endKey,
 			Filters: fingerprint, TTL: p.ttl,
 		}, func(ctx context.Context) ([]ModelStat, error) {
 			return r.getModelStatsWithUsageFiltersBySourceResolved(ctx, p.start, p.end, filters, source)
@@ -696,8 +820,21 @@ func (r *usageLogRepository) getModelStatsWithTeamFilters(ctx context.Context, s
 
 	args := []any{startTime, endTime}
 	if userSubsiteID > 0 {
-		query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
-		args = append(args, userSubsiteID)
+		if userID == 0 {
+			if subsiteUserIDs, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, userSubsiteID); useList {
+				if isEmpty {
+					return []ModelStat{}, nil
+				}
+				query += fmt.Sprintf(" AND user_id = ANY($%d)", len(args)+1)
+				args = append(args, pq.Array(subsiteUserIDs))
+			} else {
+				query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
+				args = append(args, userSubsiteID)
+			}
+		} else {
+			query += fmt.Sprintf(" AND EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1)
+			args = append(args, userSubsiteID)
+		}
 	}
 	if teamID != nil && *teamID > 0 {
 		query += fmt.Sprintf(" AND team_id = $%d", len(args)+1)
@@ -769,12 +906,14 @@ func (r *usageLogRepository) GetGroupStatsWithFilters(ctx context.Context, start
 }
 
 func (r *usageLogRepository) GetGroupStatsWithUsageFilters(ctx context.Context, startTime, endTime time.Time, filters UsageLogFilters) (results []usagestats.GroupStat, err error) {
+	filters = r.resolvePersonalOnlyFilter(ctx, filters)
+	bucket := usageStatsCacheTimeBucket(startTime, endTime)
 	// Cached like the other usage-page aggregates (60 s, one shared load per key): switching a filter back and
 	// forth, or two tabs, must not run the same aggregate again.
 	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
 		Query: "group_stats_usage_filters",
-		Start: startTime.UTC().Format(time.RFC3339Nano), End: endTime.UTC().Format(time.RFC3339Nano),
-		Filters: usageFiltersFingerprintOf(filters),
+		Start: formatUsageStatsCacheTime(startTime, bucket), End: formatUsageStatsCacheTime(endTime, bucket),
+		Filters: usageFiltersFingerprintNormalized(filters, startTime, endTime),
 	}, func(ctx context.Context) ([]usagestats.GroupStat, error) {
 		if r.rollupReadEnabled.Load() {
 			if stats, covered, rollupErr := r.GetGroupStatsWithRollups(ctx, startTime, endTime, filters); rollupErr == nil && covered {

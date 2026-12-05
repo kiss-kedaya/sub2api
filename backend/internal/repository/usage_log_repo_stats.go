@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -440,9 +441,166 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 	return result, nil
 }
 
+const (
+	apiKeysUsage24hCacheTTL           = 90 * time.Second
+	accountWindowStatsByStartCacheTTL = 60 * time.Second
+	batchAPIKeyClosedGraceTTL         = 5 * time.Minute
+)
+
+func mgetUsageStatsByID[T any](cache *usageStatsCache, ctx context.Context, ids []int64, keyForID func(int64) string) (map[int64]T, []int64) {
+	hits := make(map[int64]T, len(ids))
+	if cache == nil || cache.rdb == nil || len(ids) == 0 || cache.paused() || ctx.Err() != nil {
+		return hits, ids
+	}
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = keyForID(id)
+	}
+	opCtx, cancel := context.WithTimeout(ctx, usageStatsCacheOpTimeout)
+	defer cancel()
+	vals, err := cache.rdb.MGet(opCtx, keys...).Result()
+	if err != nil {
+		if ctx.Err() == nil {
+			cache.pause(err)
+		}
+		return hits, ids
+	}
+	missed := make([]int64, 0, len(ids))
+	for i, id := range ids {
+		if i >= len(vals) || vals[i] == nil {
+			missed = append(missed, id)
+			continue
+		}
+		var raw []byte
+		switch v := vals[i].(type) {
+		case string:
+			raw = []byte(v)
+		case []byte:
+			raw = v
+		default:
+			missed = append(missed, id)
+			continue
+		}
+		var parsed T
+		if json.Unmarshal(raw, &parsed) != nil {
+			missed = append(missed, id)
+			continue
+		}
+		hits[id] = parsed
+	}
+	return hits, missed
+}
+
+func msetUsageStatsByID[T any](cache *usageStatsCache, ctx context.Context, ids []int64, values map[int64]T, keyForID func(int64) string, ttl time.Duration) {
+	if cache == nil || cache.rdb == nil || len(ids) == 0 || cache.paused() || ctx.Err() != nil {
+		return
+	}
+	effectiveTTL := max(cache.ttl, ttl)
+	if effectiveTTL <= 0 {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, usageStatsCacheOpTimeout)
+	defer cancel()
+	pipe := cache.rdb.Pipeline()
+	queued := 0
+	for _, id := range ids {
+		raw, err := json.Marshal(values[id])
+		if err != nil {
+			continue
+		}
+		pipe.Set(opCtx, keyForID(id), raw, effectiveTTL)
+		queued++
+	}
+	if queued == 0 {
+		return
+	}
+	if _, err := pipe.Exec(opCtx); err != nil && ctx.Err() == nil {
+		cache.pause(err)
+	}
+}
+
+func loadUsageStatsPerID[T any](
+	cache *usageStatsCache,
+	ctx context.Context,
+	ids []int64,
+	keyForID func(int64) string,
+	sfPrefix string,
+	gateOwner string,
+	ttl time.Duration,
+	loadMissed func(ctx context.Context, missed []int64) (map[int64]T, error),
+) (map[int64]T, error) {
+	if len(ids) == 0 {
+		return map[int64]T{}, nil
+	}
+	if cache == nil {
+		return loadMissed(ctx, ids)
+	}
+	result, missed := mgetUsageStatsByID[T](cache, ctx, ids, keyForID)
+	if len(missed) == 0 {
+		return result, nil
+	}
+	var sfKeyBuf strings.Builder
+	_, _ = sfKeyBuf.WriteString(sfPrefix)
+	for _, id := range missed {
+		_ = sfKeyBuf.WriteByte(',')
+		_, _ = sfKeyBuf.WriteString(strconv.FormatInt(id, 10))
+	}
+	sfKey := sfKeyBuf.String()
+	ch := cache.sf.DoChan(sfKey, func() (any, error) {
+		base := context.WithoutCancel(ctx)
+		reHits, stillMissed := mgetUsageStatsByID[T](cache, base, missed, keyForID)
+		if len(stillMissed) == 0 {
+			return reHits, nil
+		}
+		if gateOwner != "" && cache.gate != nil {
+			release, err := cache.gate.acquire(base, gateOwner)
+			if err != nil {
+				return nil, err
+			}
+			defer release()
+		}
+		loadTimeout := usageStatsCacheLoadTimeout
+		if ttl >= usageStatsKeyWindowTTL {
+			loadTimeout = usageStatsKeyWindowLoadTimeout
+		}
+		loadCtx, cancel := context.WithTimeout(base, loadTimeout)
+		defer cancel()
+		loaded, err := loadMissed(loadCtx, stillMissed)
+		if err != nil {
+			return nil, err
+		}
+		toStore := make(map[int64]T, len(stillMissed))
+		for _, id := range stillMissed {
+			val := loaded[id]
+			toStore[id] = val
+			reHits[id] = val
+		}
+		msetUsageStatsByID(cache, base, stillMissed, toStore, keyForID, ttl)
+		return reHits, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		loaded, ok := res.Val.(map[int64]T)
+		if !ok {
+			return nil, errors.New("usage stats per-id cache: unexpected payload type")
+		}
+		for _, id := range missed {
+			result[id] = loaded[id]
+		}
+		return result, nil
+	}
+}
+
 // GetAccountWindowStatsByStart returns window statistics for accounts whose
 // window starts differ. A single VALUES join replaces one aggregate query per
-// account on the admin account list.
+// account on the admin account list, with per-account Redis MGET/MSET caching
+// keyed on minute-truncated start boundaries so pagination/filtering reuses
+// cached accounts and queries PostgreSQL only for cache misses.
 func (r *usageLogRepository) GetAccountWindowStatsByStart(ctx context.Context, starts map[int64]time.Time) (map[int64]*usagestats.AccountStats, error) {
 	result := make(map[int64]*usagestats.AccountStats, len(starts))
 	if len(starts) == 0 {
@@ -453,6 +611,42 @@ func (r *usageLogRepository) GetAccountWindowStatsByStart(ctx context.Context, s
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	keyForID := func(id int64) string {
+		startKey := starts[id].UTC().Truncate(time.Minute).Format(time.RFC3339)
+		return usageStatsRedisKey(usageStatsCacheKey{
+			Query:     "account_window_stats_by_start_item",
+			AccountID: id,
+			Start:     startKey,
+		})
+	}
+	loaded, err := loadUsageStatsPerID[usagestats.AccountStats](
+		r.statsCache,
+		ctx,
+		ids,
+		keyForID,
+		"account_window_stats_by_start",
+		"",
+		accountWindowStatsByStartCacheTTL,
+		func(loadCtx context.Context, missed []int64) (map[int64]usagestats.AccountStats, error) {
+			return r.queryAccountWindowStatsByStart(loadCtx, missed, starts)
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		val := loaded[id]
+		result[id] = &val
+	}
+	return result, nil
+}
+
+func (r *usageLogRepository) queryAccountWindowStatsByStart(ctx context.Context, ids []int64, starts map[int64]time.Time) (map[int64]usagestats.AccountStats, error) {
+	result := make(map[int64]usagestats.AccountStats, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
 
 	var query strings.Builder
 	_, _ = query.WriteString(`SELECT
@@ -483,7 +677,7 @@ func (r *usageLogRepository) GetAccountWindowStatsByStart(ctx context.Context, s
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var accountID int64
-		stats := &usagestats.AccountStats{}
+		var stats usagestats.AccountStats
 		if err := rows.Scan(&accountID, &stats.Requests, &stats.Tokens, &stats.Cost, &stats.StandardCost, &stats.UserCost); err != nil {
 			return nil, err
 		}
@@ -494,7 +688,7 @@ func (r *usageLogRepository) GetAccountWindowStatsByStart(ctx context.Context, s
 	}
 	for _, id := range ids {
 		if _, ok := result[id]; !ok {
-			result[id] = &usagestats.AccountStats{}
+			result[id] = usagestats.AccountStats{}
 		}
 	}
 	return result, nil
@@ -1047,12 +1241,12 @@ func (r *usageLogRepository) GetBatchAPIKeyUsageStats(ctx context.Context, apiKe
 
 	now := r.dashboardNow()
 	today := timezone.StartOfDay(now)
-	if r.statsCache != nil && now.Sub(today) >= userDashboardClosedGrace {
+	if r.statsCache != nil {
 		var headStart, closedStart time.Time
 		canSplit := false
 		if startTime.IsZero() && endTime.IsZero() {
-			// Preserve the exact rolling 30-day start while still caching the 29
-			// complete closed local days for 26 hours.
+			// Preserve the exact rolling 30-day start while caching the 29
+			// complete closed local days per api_key_id.
 			rollingStart := now.AddDate(0, 0, -30)
 			closedStart = today.AddDate(0, 0, -29)
 			if rollingStart.Before(closedStart) {
@@ -1066,19 +1260,65 @@ func (r *usageLogRepository) GetBatchAPIKeyUsageStats(ctx context.Context, apiKe
 			canSplit = true
 		}
 		if canSplit {
-			return r.getBatchAPIKeyUsageStatsSplit(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime)
+			closedTTL := usageStatsKeyClosedDaysTTL
+			if now.Sub(today) < userDashboardClosedGrace {
+				// During the first hour after midnight, keep split active while using
+				// a shorter closed-days TTL so any late-flushed rows converge quickly.
+				closedTTL = batchAPIKeyClosedGraceTTL
+			}
+			return r.getBatchAPIKeyUsageStatsSplitWithTTL(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime, closedTTL, canParallelizeWave8CachedParts(r, 2))
 		}
 	}
 
-	// Preserve zero (rolling-range) defaults in the identity instead of putting
-	// time.Now() nanoseconds in every key. Explicit ranges remain exact.
-	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-		Query: "batch_api_key_usage", APIKeyIDs: normalizedAPIKeyIDs,
-		Start: startTime.UTC().Format(time.RFC3339Nano), End: endTime.UTC().Format(time.RFC3339Nano),
-		Timezone: resolveUsageStatsTimezone(), Extra: today.UTC().Format(time.RFC3339Nano),
-	}, func(ctx context.Context) (map[int64]*BatchAPIKeyUsageStats, error) {
-		return r.getBatchAPIKeyUsageStatsUncached(ctx, normalizedAPIKeyIDs, startTime, endTime)
-	})
+	tz := resolveUsageStatsTimezone()
+	bucket := usageStatsCacheTimeBucket(startTime, endTime)
+	startKey := formatUsageStatsCacheTime(startTime, bucket)
+	endKey := formatUsageStatsCacheTime(endTime, bucket)
+	todayKey := today.UTC().Format(time.RFC3339)
+	gateOwner := "k" + strconv.FormatInt(normalizedAPIKeyIDs[0], 10)
+	loaded, err := loadUsageStatsPerID[BatchAPIKeyUsageStats](
+		r.statsCache,
+		ctx,
+		normalizedAPIKeyIDs,
+		func(id int64) string {
+			return usageStatsRedisKey(usageStatsCacheKey{
+				Query:    "batch_api_key_usage_item",
+				APIKeyID: id,
+				Start:    startKey,
+				End:      endKey,
+				Timezone: tz,
+				Extra:    todayKey,
+			})
+		},
+		"batch_api_key_usage:"+startKey+"|"+endKey+"|"+todayKey,
+		gateOwner,
+		0,
+		func(loadCtx context.Context, missed []int64) (map[int64]BatchAPIKeyUsageStats, error) {
+			raw, err := r.getBatchAPIKeyUsageStatsUncached(loadCtx, missed, startTime, endTime)
+			if err != nil {
+				return nil, err
+			}
+			out := make(map[int64]BatchAPIKeyUsageStats, len(missed))
+			for _, id := range missed {
+				if item := raw[id]; item != nil {
+					out[id] = *item
+				} else {
+					out[id] = BatchAPIKeyUsageStats{APIKeyID: id}
+				}
+			}
+			return out, nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[int64]*BatchAPIKeyUsageStats, len(normalizedAPIKeyIDs))
+	for _, id := range normalizedAPIKeyIDs {
+		val := loaded[id]
+		val.APIKeyID = id
+		result[id] = &val
+	}
+	return result, nil
 }
 
 type batchAPIKeyLiveCost struct {
@@ -1086,28 +1326,22 @@ type batchAPIKeyLiveCost struct {
 	TodayCost float64 `json:"t"`
 }
 
-// getBatchAPIKeyUsageStatsSplit separates complete closed days (cached for 26 h)
+// getBatchAPIKeyUsageStatsSplitWithTTL separates complete closed days (cached per api_key_id)
 // from the live boundary slices (today, plus any oldest partial rolling day,
-// cached for the default short TTL) so refreshing /keys does not re-scan 30 days
-// of usage_logs every 60 seconds for high-volume API keys.
-func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplit(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time) (map[int64]*BatchAPIKeyUsageStats, error) {
-	return r.getBatchAPIKeyUsageStatsSplitWithMode(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime, canParallelizeWave8CachedParts(r, 2))
-}
-
-func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplitWithMode(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time, parallel bool) (map[int64]*BatchAPIKeyUsageStats, error) {
+// cached per api_key_id for the default short TTL) so pagination/filtering reuses
+// cached keys and queries PostgreSQL only for cache misses.
+func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplitWithTTL(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time, closedTTL time.Duration, parallel bool) (map[int64]*BatchAPIKeyUsageStats, error) {
 	tz := resolveUsageStatsTimezone()
-	liveKey := usageStatsCacheKey{
-		Query:     "batch_api_key_usage_live",
-		APIKeyIDs: normalizedAPIKeyIDs,
-		Start:     today.UTC().Format(time.RFC3339Nano),
-		End:       endTime.UTC().Format(time.RFC3339Nano),
-		Timezone:  tz,
-	}
+	closedStartKey := closedStart.UTC().Format(time.RFC3339)
+	todayKey := today.UTC().Format(time.RFC3339)
+	endKey := formatUsageStatsCacheTime(endTime, time.Minute)
+	liveExtra := ""
 	if !headStart.IsZero() {
 		// Rolling default keeps canonical key per local day (avoiding time.Now()
 		// nanoseconds in Redis keys) while SQL filters from exact rollingStart.
-		liveKey.Extra = "rolling30d:" + closedStart.UTC().Format(time.RFC3339Nano)
+		liveExtra = "rolling30d:" + closedStartKey
 	}
+	gateOwner := "k" + strconv.FormatInt(normalizedAPIKeyIDs[0], 10)
 
 	var (
 		closedCosts map[int64]float64
@@ -1116,23 +1350,51 @@ func (r *usageLogRepository) getBatchAPIKeyUsageStatsSplitWithMode(ctx context.C
 	if err := runWave8Tasks(ctx, parallel,
 		func(taskCtx context.Context) error {
 			var err error
-			closedCosts, err = loadUsageStatsCached(r.statsCache, taskCtx, usageStatsCacheKey{
-				Query:     "batch_api_key_usage_closed",
-				APIKeyIDs: normalizedAPIKeyIDs,
-				Start:     closedStart.UTC().Format(time.RFC3339Nano),
-				End:       today.UTC().Format(time.RFC3339Nano),
-				Timezone:  tz,
-				TTL:       usageStatsKeyClosedDaysTTL,
-			}, func(ctx context.Context) (map[int64]float64, error) {
-				return r.queryBatchAPIKeyActualCostRange(ctx, normalizedAPIKeyIDs, closedStart, today)
-			})
+			closedCosts, err = loadUsageStatsPerID[float64](
+				r.statsCache,
+				taskCtx,
+				normalizedAPIKeyIDs,
+				func(id int64) string {
+					return usageStatsRedisKey(usageStatsCacheKey{
+						Query:    "batch_api_key_usage_closed_item",
+						APIKeyID: id,
+						Start:    closedStartKey,
+						End:      todayKey,
+						Timezone: tz,
+					})
+				},
+				"batch_api_key_usage_closed:"+closedStartKey+"|"+todayKey+"|"+tz,
+				gateOwner,
+				closedTTL,
+				func(loadCtx context.Context, missed []int64) (map[int64]float64, error) {
+					return r.queryBatchAPIKeyActualCostRange(loadCtx, missed, closedStart, today)
+				},
+			)
 			return err
 		},
 		func(taskCtx context.Context) error {
 			var err error
-			liveCosts, err = loadUsageStatsCached(r.statsCache, taskCtx, liveKey, func(ctx context.Context) (map[int64]batchAPIKeyLiveCost, error) {
-				return r.queryBatchAPIKeyLiveActualCost(ctx, normalizedAPIKeyIDs, headStart, closedStart, today, endTime)
-			})
+			liveCosts, err = loadUsageStatsPerID[batchAPIKeyLiveCost](
+				r.statsCache,
+				taskCtx,
+				normalizedAPIKeyIDs,
+				func(id int64) string {
+					return usageStatsRedisKey(usageStatsCacheKey{
+						Query:    "batch_api_key_usage_live_item",
+						APIKeyID: id,
+						Start:    todayKey,
+						End:      endKey,
+						Timezone: tz,
+						Extra:    liveExtra,
+					})
+				},
+				"batch_api_key_usage_live:"+todayKey+"|"+endKey+"|"+liveExtra+"|"+tz,
+				gateOwner,
+				0,
+				func(loadCtx context.Context, missed []int64) (map[int64]batchAPIKeyLiveCost, error) {
+					return r.queryBatchAPIKeyLiveActualCost(loadCtx, missed, headStart, closedStart, today, endTime)
+				},
+			)
 			return err
 		},
 	); err != nil {
@@ -1158,14 +1420,33 @@ func (r *usageLogRepository) queryBatchAPIKeyLiveActualCost(ctx context.Context,
 	)
 	switch {
 	case !headStart.IsZero():
+		// Split the two disjoint windows into a UNION ALL of clean index-only range scans
+		// on (api_key_id, created_at) instead of an OR predicate that defeats tight bounds.
 		query = `
 			SELECT
 				api_key_id,
-				COALESCE(SUM(actual_cost) FILTER (WHERE (created_at >= $2 AND created_at < $3) OR created_at >= $4), 0) AS range_cost,
-				COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $4), 0) AS today_cost
-			FROM usage_logs
-			WHERE api_key_id = ANY($1)
-			  AND ((created_at >= $2 AND created_at < $3) OR created_at >= $4)
+				COALESCE(SUM(range_cost), 0) AS range_cost,
+				COALESCE(SUM(today_cost), 0) AS today_cost
+			FROM (
+				SELECT
+					api_key_id,
+					COALESCE(SUM(actual_cost), 0) AS range_cost,
+					0 AS today_cost
+				FROM usage_logs
+				WHERE api_key_id = ANY($1)
+				  AND created_at >= $2
+				  AND created_at < $3
+				GROUP BY api_key_id
+				UNION ALL
+				SELECT
+					api_key_id,
+					COALESCE(SUM(actual_cost), 0) AS range_cost,
+					COALESCE(SUM(actual_cost), 0) AS today_cost
+				FROM usage_logs
+				WHERE api_key_id = ANY($1)
+				  AND created_at >= $4
+				GROUP BY api_key_id
+			) live_parts
 			GROUP BY api_key_id
 		`
 		args = []any{pq.Array(normalizedAPIKeyIDs), headStart, closedStart, today}
@@ -1357,8 +1638,9 @@ func (r *usageLogRepository) GetGlobalStats(ctx context.Context, startTime, endT
 
 // GetStatsWithFilters gets usage statistics with optional filters.
 func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
+	filters = r.resolvePersonalOnlyFilter(ctx, filters)
 	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-		Query: "stats_with_filters", Filters: usageFiltersFingerprintOf(filters),
+		Query: "stats_with_filters", Filters: usageFiltersFingerprintNormalized(filters, time.Time{}, time.Time{}),
 	}, func(ctx context.Context) (*UsageStats, error) {
 		if r.rollupReadEnabled.Load() {
 			if stats, covered, err := r.GetStatsWithRollups(ctx, filters); err == nil && covered {
@@ -1371,7 +1653,16 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 // getStatsWithFiltersRaw gets usage statistics with optional filters.
 func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters UsageLogFilters) (*UsageStats, error) {
-	conditions, args := usageStatsFilterConditions(filters)
+	var subsiteUserIDs []int64
+	if filters.UserSubsiteID > 0 && filters.UserID == 0 {
+		if ids, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+			if isEmpty {
+				return &UsageStats{TotalAccountCost: ptrFloat64(0)}, nil
+			}
+			subsiteUserIDs = ids
+		}
+	}
+	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs)
 
 	switch filters.StatsScope {
 	case usagestats.StatsScopeSummary:
@@ -1383,10 +1674,10 @@ func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters
 	return r.queryUsageStatsFull(ctx, filters, conditions, args)
 }
 
-// usageStatsFilterConditions builds the unqualified usage_logs WHERE conditions shared by the raw stats
-// queries. Column names are unqualified, so callers must only use them against a FROM clause whose sole
-// relation exposing these names is usage_logs.
-func usageStatsFilterConditions(filters UsageLogFilters) ([]string, []any) {
+// usageStatsFilterConditionsWithSubsiteUsers builds the unqualified usage_logs WHERE conditions shared
+// by the raw stats queries. Column names are unqualified, so callers must only use them against a FROM
+// clause whose sole relation exposing these names is usage_logs.
+func usageStatsFilterConditionsWithSubsiteUsers(filters UsageLogFilters, subsiteUserIDs []int64) ([]string, []any) {
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)
 
@@ -1395,8 +1686,13 @@ func usageStatsFilterConditions(filters UsageLogFilters) ([]string, []any) {
 		args = append(args, filters.UserID)
 	}
 	if filters.UserSubsiteID > 0 {
-		conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
-		args = append(args, filters.UserSubsiteID)
+		if filters.UserID == 0 && len(subsiteUserIDs) > 0 {
+			conditions = append(conditions, fmt.Sprintf("user_id = ANY($%d)", len(args)+1))
+			args = append(args, pq.Array(subsiteUserIDs))
+		} else {
+			conditions = append(conditions, fmt.Sprintf("EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $%d)", len(args)+1))
+			args = append(args, filters.UserSubsiteID)
+		}
 	}
 	if filters.TeamID != nil && *filters.TeamID > 0 {
 		conditions = append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1))
@@ -1762,15 +2058,12 @@ const (
 	// of an account with millions of rows in the window measured 49-60s on
 	// production, so the budget leaves room for the main aggregate on top while
 	// keeping the whole response under the ~100s edge (Cloudflare) request limit.
-	accountUsageStatsDBTimeout = 90 * time.Second
-	// accountUsageStatsStatementTimeoutSQL raises PostgreSQL's per-statement
-	// ceiling for that load. The cluster default is 30s, which aborts the
-	// breakdown scan before it can return; the merged scan measured 49s idle and
-	// 60.5s while a production billing repricing job saturated IO. Keeping this
-	// below the Go budget means the database, not the client, cancels a runaway
-	// statement; when even this is exceeded the handler answers STATS_TIMEOUT so
-	// the admin can narrow the window instead of reading a generic 500.
-	accountUsageStatsStatementTimeoutSQL = "SET LOCAL statement_timeout = '70s'"
+	accountUsageStatsDBTimeout = 5 * time.Second
+	// accountUsageStatsStatementTimeoutSQL bounds PostgreSQL's per-statement
+	// execution for interactive admin account stats loads (<5s guardrail).
+	// Keeping this below the Go budget means PostgreSQL cancels a slow scan and
+	// the handler answers STATS_TIMEOUT so the admin can narrow the window.
+	accountUsageStatsStatementTimeoutSQL = "SET LOCAL statement_timeout = '4500ms'"
 )
 
 // GetAccountUsageStats returns comprehensive usage statistics for an account
@@ -1780,11 +2073,12 @@ const (
 // database and is built from one covering-index scan: duration is summed in the
 // same GROUP BY as tokens and cost instead of running a second AVG pass.
 func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID int64, startTime, endTime time.Time) (*AccountUsageStatsResponse, error) {
+	bucket := usageStatsCacheTimeBucket(startTime, endTime)
 	return loadUsageStatsCachedWithTimeout(r.statsCache, ctx, usageStatsCacheKey{
 		Query:     "account_usage_stats",
 		AccountID: accountID,
-		Start:     startTime.UTC().Format(time.RFC3339Nano),
-		End:       endTime.UTC().Format(time.RFC3339Nano),
+		Start:     formatUsageStatsCacheTime(startTime, bucket),
+		End:       formatUsageStatsCacheTime(endTime, bucket),
 	}, accountUsageStatsDBTimeout, func(loadCtx context.Context) (*AccountUsageStatsResponse, error) {
 		// The cache helper applies the budget only when a cache is configured;
 		// the direct path needs the same database deadline.
@@ -2246,12 +2540,27 @@ func (r *usageLogRepository) GetAPIKeysUsage24h(ctx context.Context, apiKeyIDs [
 		return map[int64]usagestats.APIKeyUsage24h{}, nil
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	since = since.Truncate(time.Minute)
-	return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
-		Query: "api_keys_usage_24h", APIKeyIDs: ids, Start: since.UTC().Format(time.RFC3339Nano),
-	}, func(ctx context.Context) (map[int64]usagestats.APIKeyUsage24h, error) {
-		return r.getAPIKeysUsage24hUncached(ctx, ids, since)
-	})
+	since = since.Truncate(5 * time.Minute)
+	sinceKey := since.UTC().Format(time.RFC3339)
+	gateOwner := "k" + strconv.FormatInt(ids[0], 10)
+	return loadUsageStatsPerID[usagestats.APIKeyUsage24h](
+		r.statsCache,
+		ctx,
+		ids,
+		func(id int64) string {
+			return usageStatsRedisKey(usageStatsCacheKey{
+				Query:    "api_keys_usage_24h_item",
+				APIKeyID: id,
+				Start:    sinceKey,
+			})
+		},
+		"api_keys_usage_24h:"+sinceKey,
+		gateOwner,
+		apiKeysUsage24hCacheTTL,
+		func(loadCtx context.Context, missed []int64) (map[int64]usagestats.APIKeyUsage24h, error) {
+			return r.getAPIKeysUsage24hUncached(loadCtx, missed, since)
+		},
+	)
 }
 
 func (r *usageLogRepository) getAPIKeysUsage24hUncached(ctx context.Context, ids []int64, since time.Time) (map[int64]usagestats.APIKeyUsage24h, error) {

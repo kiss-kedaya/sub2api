@@ -969,7 +969,16 @@ const debounceUserSearch = (value?: string | number | null) => {
         ? await props.searchUsersFn(query)
         : await adminAPI.usage.searchUsers(query)
       if (sequence === userSearchSequence) {
-        userResults.value = [...results].sort((a, b) => Number(isUserDeleted(a)) - Number(isUserDeleted(b)))
+        const exactIDMatch = /^#?([1-9]\d*)$/.exec(query)
+        const exactID = exactIDMatch ? Number(exactIDMatch[1]) : null
+        userResults.value = [...results].sort((a, b) => {
+          if (exactID !== null) {
+            const aExact = a.id === exactID ? 0 : 1
+            const bExact = b.id === exactID ? 0 : 1
+            if (aExact !== bExact) return aExact - bExact
+          }
+          return Number(isUserDeleted(a)) - Number(isUserDeleted(b))
+        })
       }
     } catch {
       if (sequence === userSearchSequence) {
@@ -1056,19 +1065,20 @@ const onClearApiKey = () => {
 const debounceAccountSearch = () => {
   if (props.observer) return
   if (accountSearchTimeout) clearTimeout(accountSearchTimeout)
-  if (accountKeyword.value) showAccountDropdown.value = true
+  const query = accountKeyword.value.trim()
+  if (!query) {
+    accountResults.value = []
+    accountSearching.value = false
+    return
+  }
+  showAccountDropdown.value = true
   accountSearching.value = true
   accountSearchTimeout = setTimeout(async () => {
-    if (!accountKeyword.value) {
-      accountResults.value = []
-      accountSearching.value = false
-      return
-    }
     try {
       if (props.searchAccountsFn) {
-        accountResults.value = await props.searchAccountsFn(accountKeyword.value)
+        accountResults.value = await props.searchAccountsFn(query)
       } else {
-        const res = await adminAPI.accounts.list(1, 20, { search: accountKeyword.value })
+        const res = await adminAPI.accounts.list(1, 20, { search: query })
         accountResults.value = res.items.map((a) => ({ id: a.id, name: a.name }))
       }
     } catch {

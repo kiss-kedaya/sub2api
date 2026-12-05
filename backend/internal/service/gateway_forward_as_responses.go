@@ -784,7 +784,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	// processEvent handles a single parsed Anthropic SSE event.
 	processEvent := func(event *apicompat.AnthropicStreamEvent) bool {
-		if !clientDisconnected && clientWatch.isGone() {
+		if !clientDisconnected && clientWatch.isGoneFast() {
 			markClientGone("request context ended")
 		}
 		if firstChunk {

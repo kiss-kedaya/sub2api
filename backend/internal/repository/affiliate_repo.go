@@ -2755,10 +2755,18 @@ FROM user_affiliates ua
 JOIN users u ON u.id = ua.user_id
 WHERE (ua.aff_code_custom = true OR ua.aff_rebate_rate_percent IS NOT NULL)`
 	var countArgs []any
+	orderBy := "ua.updated_at DESC, ua.user_id DESC"
 	if search != "" {
-		baseFrom += `
+		if parsedID, ok := parsePositiveSearchID(search); ok {
+			baseFrom += `
+  AND (u.id = $2 OR u.email ILIKE $1 OR u.username ILIKE $1)`
+			countArgs = []any{"%" + search + "%", parsedID}
+			orderBy = "(u.id = $2) DESC, ua.updated_at DESC, ua.user_id DESC"
+		} else {
+			baseFrom += `
   AND (u.email ILIKE $1 OR u.username ILIKE $1)`
-		countArgs = []any{"%" + search + "%"}
+			countArgs = []any{"%" + search + "%"}
+		}
 	}
 
 	client := clientFromContext(ctx, r.client)
@@ -2775,8 +2783,8 @@ SELECT ua.user_id,
        ua.aff_code_custom,
        ua.aff_rebate_rate_percent,
        ua.aff_count` + baseFrom + fmt.Sprintf(`
-ORDER BY ua.updated_at DESC, ua.user_id DESC
-LIMIT $%d OFFSET $%d`, len(listArgs)-1, len(listArgs))
+ORDER BY %s
+LIMIT $%d OFFSET $%d`, orderBy, len(listArgs)-1, len(listArgs))
 
 	fetchRows := func(qctx context.Context) ([]service.AffiliateAdminEntry, error) {
 		rows, err := client.QueryContext(qctx, listQuery, listArgs...)

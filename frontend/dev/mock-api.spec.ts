@@ -1911,4 +1911,31 @@ describe('local custom usage fixtures', () => {
       redeem_code_ids: [9105], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
     })).toThrow(expect.objectContaining({ reason: 'INVOICE_DISABLED' }))
   })
+
+  it('supports bare ID and #ID search with exact-ID-first ordering across admin users, usage search-users, and accounts', () => {
+    const api = createMockApi(date)
+    const allUsers = api.handle('GET', '/api/v1/admin/users', query('page=1&page_size=50')) as PaginatedResponse<{ id: number; email: string }>
+    expect(allUsers.items.length).toBeGreaterThan(1)
+    const targetUser = allUsers.items[allUsers.items.length - 1]
+
+    for (const search of [String(targetUser.id), `#${targetUser.id}`, `  #${targetUser.id}  `]) {
+      const usersPage = api.handle('GET', '/api/v1/admin/users', query(`search=${encodeURIComponent(search)}&sort_by=email&sort_order=asc`)) as PaginatedResponse<{ id: number }>
+      expect(usersPage.items.length).toBeGreaterThan(0)
+      expect(usersPage.items[0].id).toBe(targetUser.id)
+
+      const autocomplete = api.handle('GET', '/api/v1/admin/usage/search-users', query(`q=${encodeURIComponent(search)}`)) as Array<{ id: number }>
+      expect(autocomplete.length).toBeGreaterThan(0)
+      expect(autocomplete[0].id).toBe(targetUser.id)
+    }
+
+    const allAccounts = api.handle('GET', '/api/v1/admin/accounts', query('page=1&page_size=50')) as PaginatedResponse<{ id: number; name: string }>
+    expect(allAccounts.items.length).toBeGreaterThan(1)
+    const targetAccount = allAccounts.items[allAccounts.items.length - 1]
+
+    for (const search of [String(targetAccount.id), `#${targetAccount.id}`]) {
+      const accountsPage = api.handle('GET', '/api/v1/admin/accounts', query(`search=${encodeURIComponent(search)}&sort_by=name&sort_order=asc`)) as PaginatedResponse<{ id: number }>
+      expect(accountsPage.items.length).toBeGreaterThan(0)
+      expect(accountsPage.items[0].id).toBe(targetAccount.id)
+    }
+  })
 })

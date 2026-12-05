@@ -517,7 +517,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 	// credential scope error. This avoids requiring env-var tweaks in a fixed deploy.
 	if isClaudeCodeCredentialScopeError(upstreamMsg) && c != nil {
 		if v, ok := c.Get(claudeMimicDebugInfoKey); ok {
-			if line, ok := v.(string); ok && strings.TrimSpace(line) != "" {
+			if line := resolveClaudeMimicDebugInfo(v); strings.TrimSpace(line) != "" {
 				logger.LegacyPrintf("service.gateway", "[ClaudeMimicDebugOnError] status=%d request_id=%s %s",
 					resp.StatusCode,
 					resp.Header.Get("x-request-id"),
@@ -715,7 +715,7 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 
 	if isClaudeCodeCredentialScopeError(upstreamMsg) && c != nil {
 		if v, ok := c.Get(claudeMimicDebugInfoKey); ok {
-			if line, ok := v.(string); ok && strings.TrimSpace(line) != "" {
+			if line := resolveClaudeMimicDebugInfo(v); strings.TrimSpace(line) != "" {
 				logger.LegacyPrintf("service.gateway", "[ClaudeMimicDebugOnError] status=%d request_id=%s %s",
 					resp.StatusCode,
 					resp.Header.Get("x-request-id"),
@@ -1390,7 +1390,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	for {
-		if !clientDisconnected && clientWatch.isGone() {
+		if !clientDisconnected && clientWatch.isGoneFast() {
 			markClientGone("request context ended")
 		}
 		select {
@@ -2053,7 +2053,15 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 
 	// 解析usage
 	var response struct {
-		Usage ClaudeUsage `json:"usage"`
+		StopReason string `json:"stop_reason"`
+		Usage      struct {
+			ClaudeUsage
+			CacheCreation *struct {
+				Ephemeral5mInputTokens *int `json:"ephemeral_5m_input_tokens"`
+				Ephemeral1hInputTokens *int `json:"ephemeral_1h_input_tokens"`
+			} `json:"cache_creation"`
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
@@ -2061,38 +2069,40 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		}
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
+	usage := response.Usage.ClaudeUsage
 	// 违规拒答：只看顶层结构化 stop_reason，不看正文。
-	response.Usage.noteStopReason(gjson.GetBytes(body, "stop_reason").String())
+	usage.noteStopReason(response.StopReason)
 
 	// 解析嵌套的 cache_creation 对象中的 5m/1h 明细
-	cc5m := gjson.GetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens")
-	cc1h := gjson.GetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens")
-	if cc5m.Exists() || cc1h.Exists() {
-		response.Usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
-		response.Usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
-	}
-	clampNonNegativeClaudeUsage(&response.Usage)
-
-	// 兼容 Kimi cached_tokens → cache_read_input_tokens
-	if response.Usage.CacheReadInputTokens == 0 {
-		cachedTokens := gjson.GetBytes(body, "usage.cached_tokens").Int()
-		if cachedTokens > 0 {
-			response.Usage.CacheReadInputTokens = int(cachedTokens)
-			if newBody, err := sjson.SetBytes(body, "usage.cache_read_input_tokens", cachedTokens); err == nil {
-				body = newBody
-			}
+	if cc := response.Usage.CacheCreation; cc != nil && (cc.Ephemeral5mInputTokens != nil || cc.Ephemeral1hInputTokens != nil) {
+		if cc.Ephemeral5mInputTokens != nil {
+			usage.CacheCreation5mTokens = clampNonNegativeInt(*cc.Ephemeral5mInputTokens)
+		}
+		if cc.Ephemeral1hInputTokens != nil {
+			usage.CacheCreation1hTokens = clampNonNegativeInt(*cc.Ephemeral1hInputTokens)
 		}
 	}
+	clampNonNegativeClaudeUsage(&usage)
+
+	// 兼容 Kimi cached_tokens → cache_read_input_tokens
+	if usage.CacheReadInputTokens == 0 && response.Usage.CachedTokens > 0 {
+		cachedTokens := response.Usage.CachedTokens
+		usage.CacheReadInputTokens = cachedTokens
+		if newBody, err := sjson.SetBytes(body, "usage.cache_read_input_tokens", cachedTokens); err == nil {
+			body = newBody
+		}
+	}
+	response.Usage.ClaudeUsage = usage
 
 	// Cache TTL Override: 重写 non-streaming 响应中的 cache_creation 分类。
 	// 优先级：密钥 > 账号 > 全局（见 resolveCacheTTLUsageOverrideTarget）。
 	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, getAPIKeyFromContext(c), account); ok {
-		if applyCacheTTLOverride(&response.Usage, overrideTarget) {
+		if applyCacheTTLOverride(&usage, overrideTarget) {
 			// 同步更新 body JSON 中的嵌套 cache_creation 对象
-			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens", response.Usage.CacheCreation5mTokens); err == nil {
+			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens", usage.CacheCreation5mTokens); err == nil {
 				body = newBody
 			}
-			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens", response.Usage.CacheCreation1hTokens); err == nil {
+			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens", usage.CacheCreation1hTokens); err == nil {
 				body = newBody
 			}
 		}
@@ -2118,7 +2128,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, mappedModel, body)
 
-	return &anthropicNonStreamingResult{ClaudeUsage: &response.Usage, nonBillableUpstreamError: anthropicNonStreamingUpstreamError(body)}, nil
+	return &anthropicNonStreamingResult{ClaudeUsage: &usage, nonBillableUpstreamError: anthropicNonStreamingUpstreamError(body)}, nil
 }
 
 // replaceModelInResponseBody 替换响应体中的model字段

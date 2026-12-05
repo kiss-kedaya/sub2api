@@ -23,7 +23,7 @@ func setOpenAIChatGPTAccountHeaders(headers http.Header, account *Account) {
 // 再调用 setOpenAIChatGPTAccountHeaders 写入 chatgpt-account-id / x-openai-fedramp 头。
 // 普通账号（非影子）为直通，行为与直接调用 setOpenAIChatGPTAccountHeaders 一致。
 func resolveAndSetOpenAIChatGPTAccountHeaders(ctx context.Context, repo AccountRepository, headers http.Header, account *Account) error {
-	credAccount, err := resolveCredentialAccount(ctx, repo, account)
+	credAccount, err := resolveCredentialAccountReadOnly(ctx, repo, account)
 	if err != nil {
 		return err
 	}

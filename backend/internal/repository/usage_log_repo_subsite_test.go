@@ -19,7 +19,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 	start := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	end := start.Add(24 * time.Hour)
 
-	t.Run("ListWithFilters injects EXISTS on users.subsite_id without deleted_at filter and disables fast total", func(t *testing.T) {
+	t.Run("ListWithFilters resolves subsite users without deleted_at filter and uses user_id = ANY (<=2000) or EXISTS fallback (>2000)", func(t *testing.T) {
 		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 
@@ -30,29 +30,63 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		}
 		require.False(t, shouldUseFastUsageLogTotal(filters))
 
-		// boundedCount query + list query
+		// Subsite user lookup (<= 2000 users) + boundedCount query + list query
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 		_, _, err := repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
 		require.NoError(t, err)
 
+		require.GreaterOrEqual(t, len(captured.queries), 2)
+		require.Contains(t, captured.queries[0], "SELECT id FROM users WHERE subsite_id = $1 LIMIT $2")
+		require.NotContains(t, captured.queries[0], "deleted_at IS NULL", "soft-deleted subsite users must remain reconcilable")
 		var sawListQuery bool
 		for _, q := range captured.queries {
 			if strings.Contains(q, "FROM usage_logs") {
 				sawListQuery = true
-				require.Contains(t, q, "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1)")
-				require.NotContains(t, q, "u.deleted_at IS NULL", "soft-deleted subsite users must remain reconcilable")
+				require.Contains(t, q, "user_id = ANY($1)")
 			}
 		}
 		require.True(t, sawListQuery)
 		require.NoError(t, mock.ExpectationsWereMet())
+
+		// Empty subsite short-circuits without touching usage_logs.
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		emptyLogs, emptyPage, err := repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
+		require.NoError(t, err)
+		require.Empty(t, emptyLogs)
+		require.EqualValues(t, 0, emptyPage.Total)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// >2000 users falls back to EXISTS without deleted_at filter.
+		overRows := sqlmock.NewRows([]string{"id"})
+		for i := int64(1); i <= maxSubsiteUsageUserIDs+1; i++ {
+			overRows.AddRow(i)
+		}
+		mock.ExpectQuery("x").WillReturnRows(overRows)
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		beforeIdx := len(captured.queries)
+		_, _, err = repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
+		require.NoError(t, err)
+		var sawExists bool
+		for _, q := range captured.queries[beforeIdx:] {
+			if strings.Contains(q, "FROM usage_logs") {
+				sawExists = true
+				require.Contains(t, q, "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1)")
+				require.NotContains(t, q, "u.deleted_at IS NULL", "soft-deleted subsite users must remain reconcilable")
+			}
+		}
+		require.True(t, sawExists)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("getStatsWithFiltersRaw injects EXISTS on users.subsite_id", func(t *testing.T) {
+	t.Run("getStatsWithFiltersRaw uses user_id = ANY for subsite users (<=2000) and EXISTS fallback on lookup error", func(t *testing.T) {
 		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(21)).AddRow(int64(22)))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"inbound_grouped", "upstream_grouped", "inbound_endpoint", "upstream_endpoint",
 			"requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
@@ -67,7 +101,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		})
 		require.NoError(t, err)
 		require.Equal(t, int64(2), stats.TotalRequests)
-		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $1)")
+		require.Contains(t, captured.last(), "user_id = ANY($1)")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -162,6 +196,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.Equal(t, "s77", trendKey.gateOwner())
 		require.Equal(t, "s77", modelKey.gateOwner())
 
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"date", "requests", "input_tokens", "output_tokens",
 			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost",
@@ -171,9 +206,10 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.NoError(t, err)
 		require.Len(t, points, 1)
 		require.Equal(t, "2026-11-20", points[0].Date)
-		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $3)")
+		require.Contains(t, captured.last(), "user_id = ANY($3)")
 		require.NotContains(t, captured.last(), "usage_dashboard_daily")
 
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(11)))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{
 			"model", "requests", "input_tokens", "output_tokens",
 			"cache_creation_tokens", "cache_read_tokens", "total_tokens", "cost", "actual_cost", "account_cost",
@@ -184,7 +220,7 @@ func TestUsageLogRepo_UserSubsiteIDIsolation_IncludesDeletedUsers(t *testing.T) 
 		require.Len(t, modelStats, 1)
 		require.Equal(t, "claude-sonnet-4-6", modelStats[0].Model)
 		require.Zero(t, modelStats[0].AccountCost)
-		require.Contains(t, captured.last(), "EXISTS (SELECT 1 FROM users u WHERE u.id = usage_logs.user_id AND u.subsite_id = $3)")
+		require.Contains(t, captured.last(), "user_id = ANY($3)")
 		require.Contains(t, captured.last(), "0::double precision as account_cost")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})

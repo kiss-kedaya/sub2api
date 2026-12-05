@@ -100,6 +100,65 @@ func (r *groupQualityCheckRepository) ListRecentResults(ctx context.Context, gro
 	return results, nil
 }
 
+// ListRecentResultsByGroupIDs batch-loads the most recent scheduled test results
+// per active/schedulable account across multiple groups in a single query,
+// replacing the 1+2N per-group lookup in ListGroupStatuses.
+func (r *groupQualityCheckRepository) ListRecentResultsByGroupIDs(ctx context.Context, groupIDs []int64, since time.Time, perGroupLimit int) (map[int64][]*service.GroupQualityCheckResult, error) {
+	out := make(map[int64][]*service.GroupQualityCheckResult, len(groupIDs))
+	if len(groupIDs) == 0 {
+		return out, nil
+	}
+	if perGroupLimit <= 0 {
+		perGroupLimit = 200
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		WITH latest AS (
+			SELECT DISTINCT ON (ag.group_id, p.account_id)
+			       ag.group_id, r.id, p.account_id, r.status, r.error_message, r.latency_ms, r.created_at
+			FROM scheduled_test_results r
+			JOIN scheduled_test_plans p ON p.id = r.plan_id
+			JOIN account_groups ag ON ag.account_id = p.account_id
+			JOIN accounts a ON a.id = p.account_id
+			WHERE ag.group_id = ANY($1)
+			  AND r.created_at >= $2
+			  AND a.deleted_at IS NULL
+			  AND a.status = 'active'
+			  AND (a.schedulable IS TRUE OR (jsonb_typeof(a.extra->'chanshui_quality_pauses')='object' AND a.extra->'chanshui_quality_pauses'<>'{}'::jsonb))
+			  AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until <= NOW())
+			ORDER BY ag.group_id, p.account_id, r.created_at DESC
+		),
+		ranked AS (
+			SELECT group_id, id, account_id, status, error_message, latency_ms, created_at,
+			       ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY created_at DESC, id DESC) AS rn
+			FROM latest
+		)
+		SELECT group_id, id, account_id, status, error_message, latency_ms, created_at
+		FROM ranked
+		WHERE rn <= $3
+		ORDER BY group_id ASC, created_at DESC, id DESC
+	`, pq.Array(groupIDs), since, perGroupLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		item := &service.GroupQualityCheckResult{}
+		var errMsg sql.NullString
+		if err := rows.Scan(
+			&item.GroupID, &item.ID, &item.AccountID, &item.Status, &errMsg, &item.LatencyMs, &item.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		item.ErrorMessage = errMsg.String
+		out[item.GroupID] = append(out[item.GroupID], item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ListGroupBuckets aggregates scheduled test results per group and time bucket.
 // Each account contributes only its newest result in the window so several
 // plans on one account cannot weight the bucket.
@@ -171,6 +230,7 @@ func (r *groupQualityCheckRepository) ListGroupEvents(ctx context.Context, group
 		JOIN account_groups ag ON ag.account_id = p.account_id AND ag.group_id = $1
 		JOIN accounts a ON a.id = p.account_id
 		WHERE r.status IN ('success', 'degraded', 'audit_pass', 'audit_fail')
+		  AND r.created_at >= NOW() - INTERVAL '30 days'
 		  AND a.deleted_at IS NULL
 		  AND a.status = 'active'
 		  AND (a.schedulable IS TRUE OR (jsonb_typeof(a.extra->'chanshui_quality_pauses')='object' AND a.extra->'chanshui_quality_pauses'<>'{}'::jsonb))

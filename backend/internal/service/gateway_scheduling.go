@@ -2023,7 +2023,7 @@ func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Ac
 	if hydrated, ok := schedulerHydratedAccount(ctx, account.ID); ok {
 		return hydrated, nil
 	}
-	hydrated, err := s.schedulerSnapshot.getAccountForRequest(ctx, account.ID)
+	hydrated, err := s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, account.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -2037,8 +2037,8 @@ func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Ac
 		}
 		hydrated = fresh
 	}
-	rememberSchedulerHydratedAccount(ctx, hydrated)
-	return hydrated, nil
+	rememberSchedulerHydratedAccountReadOnly(ctx, hydrated)
+	return isolateSelectedSnapshotAccount(hydrated), nil
 }
 
 func (s *GatewayService) newSelectionResult(ctx context.Context, account *Account, acquired bool, release func(), waitPlan *AccountWaitPlan) (*AccountSelectionResult, error) {

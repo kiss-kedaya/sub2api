@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -27,7 +28,7 @@ WITH src AS (
     AND ($1 = '' OR a.platform = $1)
     AND ($2 = '' OR a.type = $2)
     AND ($3 = '' OR a.status = $3)
-    AND ($4 = '' OR a.name ILIKE '%' || $4 || '%' OR COALESCE(a.notes,'') ILIKE '%' || $4 || '%')
+    AND ($4 = '' OR a.name ILIKE '%' || $4 || '%' OR COALESCE(a.notes,'') ILIKE '%' || $4 || '%' OR ($6::bigint > 0 AND a.id = $6::bigint))
 ), shaped AS (
   SELECT id, name, notes, platform, type, status, rate_sync_text,
     NULLIF(probe->>'upstream_kind','') AS upstream_kind,
@@ -121,7 +122,9 @@ func upstreamMonitorOrder(sort string) string {
 }
 
 func (r *upstreamMonitorRepository) ListAccounts(ctx context.Context, filter service.UpstreamMonitorFilter) ([]service.UpstreamMonitorAccount, int64, error) {
-	args := []any{filter.Platform, filter.AccountType, filter.AccountStatus, filter.Search, filter.BalanceStatus}
+	search := strings.TrimSpace(filter.Search)
+	searchID, _ := parsePositiveSearchID(search)
+	args := []any{filter.Platform, filter.AccountType, filter.AccountStatus, search, filter.BalanceStatus, searchID}
 	var total int64
 	if err := r.db.QueryRowContext(ctx, upstreamMonitorListCTE+`
 SELECT COUNT(*) FROM valued v WHERE TRUE`+upstreamMonitorStatusFilter, args...).Scan(&total); err != nil {
@@ -132,14 +135,18 @@ SELECT COUNT(*) FROM valued v WHERE TRUE`+upstreamMonitorStatusFilter, args...).
 	}
 
 	pageArgs := append(append([]any{}, args...), filter.PageSize, (filter.Page-1)*filter.PageSize)
+	orderClause := upstreamMonitorOrder(filter.Sort)
+	if searchID > 0 {
+		orderClause = "(v.id = $6::bigint) DESC, " + orderClause
+	}
 	query := upstreamMonitorListCTE + `
 SELECT` + upstreamMonitorSelectColumns + `
 FROM valued v
 LEFT JOIN upstream_monitor_state st ON st.account_id = v.id
 LEFT JOIN upstream_monitor_alert_rules ar ON ar.account_id = v.id
 WHERE TRUE` + upstreamMonitorStatusFilter + `
-ORDER BY ` + upstreamMonitorOrder(filter.Sort) + `
-LIMIT $6 OFFSET $7`
+ORDER BY ` + orderClause + `
+LIMIT $7 OFFSET $8`
 	rows, err := r.db.QueryContext(ctx, query, pageArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -743,15 +750,21 @@ UPDATE upstream_monitor_alerts SET acked_at = NOW() WHERE id = $1 AND acked_at I
 }
 
 func (r *upstreamMonitorRepository) ListAccountsForExport(ctx context.Context, filter service.UpstreamMonitorFilter, limit int) ([]service.UpstreamMonitorAccount, error) {
-	args := []any{filter.Platform, filter.AccountType, filter.AccountStatus, filter.Search, filter.BalanceStatus, limit}
+	search := strings.TrimSpace(filter.Search)
+	searchID, _ := parsePositiveSearchID(search)
+	args := []any{filter.Platform, filter.AccountType, filter.AccountStatus, search, filter.BalanceStatus, searchID, limit}
+	orderClause := upstreamMonitorOrder(filter.Sort)
+	if searchID > 0 {
+		orderClause = "(v.id = $6::bigint) DESC, " + orderClause
+	}
 	rows, err := r.db.QueryContext(ctx, upstreamMonitorListCTE+`
 SELECT`+upstreamMonitorSelectColumns+`
 FROM valued v
 LEFT JOIN upstream_monitor_state st ON st.account_id = v.id
 LEFT JOIN upstream_monitor_alert_rules ar ON ar.account_id = v.id
 WHERE TRUE`+upstreamMonitorStatusFilter+`
-ORDER BY `+upstreamMonitorOrder(filter.Sort)+`
-LIMIT $6`, args...)
+ORDER BY `+orderClause+`
+LIMIT $7`, args...)
 	if err != nil {
 		return nil, err
 	}

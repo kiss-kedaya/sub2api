@@ -25,8 +25,8 @@ func TestWave8ParallelGuards(t *testing.T) {
 	require.True(t, canParallelizeWave8StatsGate(nil, 2))
 	require.False(t, canParallelizeWave8StatsGate(&usageStatsCache{gate: newUsageStatsGate(1, time.Second)}, 2))
 	require.False(t, canParallelizeWave8StatsGate(&usageStatsCache{gate: newUsageStatsGate(4, 0)}, 2))
-	require.True(t, canParallelizeWave8StatsGate(&usageStatsCache{gate: newUsageStatsGate(4, time.Second)}, 2))
-	require.False(t, canParallelizeWave8StatsGate(&usageStatsCache{gate: newUsageStatsGate(4, time.Second)}, 3))
+	require.True(t, canParallelizeWave8StatsGate(&usageStatsCache{gate: newUsageStatsGate(8, time.Second)}, 4))
+	require.False(t, canParallelizeWave8StatsGate(&usageStatsCache{gate: newUsageStatsGate(8, time.Second)}, 5))
 
 	var ran int32
 	barrier := make(chan struct{})
@@ -163,7 +163,7 @@ func TestWave8GetBatchAPIKeyUsageStatsSplit_ParallelClosedAndLive(t *testing.T) 
 	mock.ExpectQuery(`(?s)SELECT\s+api_key_id,\s+COALESCE\(SUM\(actual_cost\), 0\) AS range_cost`).
 		WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(int64(11), 2.25, 2.25))
 
-	got, err := repo.getBatchAPIKeyUsageStatsSplitWithMode(context.Background(), []int64{11, 12}, time.Time{}, closedStart, today, time.Time{}, true)
+	got, err := repo.getBatchAPIKeyUsageStatsSplitWithTTL(context.Background(), []int64{11, 12}, time.Time{}, closedStart, today, time.Time{}, usageStatsKeyClosedDaysTTL, true)
 	require.NoError(t, err)
 	require.InDelta(t, 14.75, got[11].TotalActualCost, 1e-9)
 	require.InDelta(t, 2.25, got[11].TodayActualCost, 1e-9)
@@ -181,7 +181,7 @@ func TestWave8LoadAccountUsageStats_ParallelHistoryAndBreakdown(t *testing.T) {
 	end := start.AddDate(0, 0, 30)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '70s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT.*duration_sum.*duration_count.*FROM usage_logs.*GROUP BY created_at::date`).
 		WithArgs(int64(7), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -190,7 +190,7 @@ func TestWave8LoadAccountUsageStats_ParallelHistoryAndBreakdown(t *testing.T) {
 	mock.ExpectRollback()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '70s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)GROUP BY GROUPING SETS`).
 		WithArgs(int64(7), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -222,7 +222,7 @@ func TestWave8LoadAccountUsageStats_ParallelNonTimeoutBreakdownErrorKeepsHistory
 	end := start.AddDate(0, 0, 30)
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '70s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)SELECT.*duration_sum.*duration_count.*FROM usage_logs.*GROUP BY created_at::date`).
 		WithArgs(int64(7), start, end).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -231,7 +231,7 @@ func TestWave8LoadAccountUsageStats_ParallelNonTimeoutBreakdownErrorKeepsHistory
 	mock.ExpectRollback()
 
 	mock.ExpectBegin()
-	mock.ExpectExec(`SET LOCAL statement_timeout = '70s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '4500ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`(?s)GROUP BY GROUPING SETS`).
 		WithArgs(int64(7), start, end).
 		WillReturnError(errors.New("temporary breakdown failure"))

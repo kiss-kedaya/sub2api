@@ -277,7 +277,7 @@ export default {
         ruleName: '规则名称（可选）',
         ruleGroups: '分组',
         ruleAccounts: '账号',
-        searchAccountPlaceholder: '搜索账号...',
+        searchAccountPlaceholder: '搜索账号名称或 ID...',
         ruleAccountsHint: '留空表示匹配所有账号',
         ruleModelPricing: '模型定价',
         noGroupsInChannel: '上方平台标签页中未选择分组',

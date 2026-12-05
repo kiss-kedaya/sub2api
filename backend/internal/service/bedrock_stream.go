@@ -192,7 +192,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 	}
 
 	for {
-		if !clientDisconnected && clientWatch.isGone() {
+		if !clientDisconnected && clientWatch.isGoneFast() {
 			markClientGone("request context ended")
 		}
 		select {

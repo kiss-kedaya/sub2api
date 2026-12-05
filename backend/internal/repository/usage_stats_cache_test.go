@@ -459,10 +459,17 @@ func TestUsageStatsCacheBatchAPIKeysCanonicalDefaultsAndRangeIsolation(t *testin
 	require.InDelta(t, 1.25, refreshed[7].TotalActualCost, 1e-9)
 	require.InDelta(t, 0.5, refreshed[7].TodayActualCost, 1e-9)
 
-	expectSplit(9, 1.5, 0.5, 0.5)
+	// Per-ID MGET/MSET: querying subset [9] reuses key 9's cached closed+live entries with zero DB queries.
 	other, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{9}, time.Time{}, time.Time{})
 	require.NoError(t, err)
-	require.InDelta(t, 2.0, other[9].TotalActualCost, 1e-9)
+	require.InDelta(t, 0.0, other[9].TotalActualCost, 1e-9)
+
+	// Querying [9, 10] hits cache for 9 and queries DB ONLY for missed key 10.
+	expectSplit(10, 1.5, 0.5, 0.5)
+	mixed, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{9, 10}, time.Time{}, time.Time{})
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, mixed[9].TotalActualCost, 1e-9)
+	require.InDelta(t, 2.0, mixed[10].TotalActualCost, 1e-9)
 
 	// Explicit range ending mid-today keeps TodayActualCost independent of endTime.
 	explicitStart := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)

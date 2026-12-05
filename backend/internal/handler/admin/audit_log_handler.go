@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,6 +37,8 @@ func (h *AuditLogHandler) AuditService() *service.AuditLogService {
 	}
 	return h.auditService
 }
+
+const auditLogReadTimeout = 4500 * time.Millisecond
 
 // List 分页查询审计日志。
 // GET /api/v1/admin/audit-logs
@@ -85,7 +88,9 @@ func (h *AuditLogHandler) List(c *gin.Context) {
 		filter.Success = &success
 	}
 
-	result, err := h.auditService.List(c.Request.Context(), filter)
+	listCtx, cancel := context.WithTimeout(c.Request.Context(), auditLogReadTimeout)
+	defer cancel()
+	result, err := h.auditService.List(listCtx, filter)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -158,7 +163,9 @@ func (h *AuditLogHandler) GroupRateChanges(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "Audit log service is unavailable")
 		return
 	}
-	changes, err := h.auditService.GroupRateHistory(c.Request.Context(), groupID, time.Now().AddDate(0, 0, -days), 200)
+	historyCtx, cancel := context.WithTimeout(c.Request.Context(), auditLogReadTimeout)
+	defer cancel()
+	changes, err := h.auditService.GroupRateHistory(historyCtx, groupID, time.Now().AddDate(0, 0, -days), 200)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

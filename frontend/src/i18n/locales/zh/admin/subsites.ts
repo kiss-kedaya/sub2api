@@ -327,7 +327,7 @@ export default {
       },
       filters: {
         subsiteIdPlaceholder: '分站 ID',
-        searchPlaceholder: '搜索名称...',
+        searchPlaceholder: '搜索名称或 ID...',
         allPlatforms: '全部平台',
         allTypes: '全部接入类型',
         allStatuses: '全部状态'

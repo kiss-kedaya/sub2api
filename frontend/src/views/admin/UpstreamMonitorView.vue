@@ -216,7 +216,7 @@
       </section>
       <PageToolbar v-if="activeTab === 'overview'">
         <template #left>
-          <UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称或备注', 'Search name or note')" :aria-label="text('搜索账号', 'Search accounts')" />
+          <UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称、备注或 ID', 'Search name, note, or ID')" :aria-label="text('搜索账号', 'Search accounts')" />
         </template>
         <template #right>
           <USelect v-model="statusFilter" :items="statusItems" class="min-w-36" :aria-label="text('余额状态', 'Balance status')" />

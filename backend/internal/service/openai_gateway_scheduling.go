@@ -1814,7 +1814,7 @@ func (s *OpenAIGatewayService) parentAccountLookup(ctx context.Context) func(int
 			return account
 		}
 		if schedulerSnapshotOnlyFromContext(ctx) && s.schedulerSnapshot != nil {
-			account, err := s.schedulerSnapshot.getAccountForRequest(ctx, id)
+			account, err := s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, id)
 			if err == nil {
 				return account
 			}
@@ -2019,7 +2019,7 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 		}
 		return hydrated, nil
 	}
-	hydrated, err := s.schedulerSnapshot.getAccountForRequest(ctx, account.ID)
+	hydrated, err := s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, account.ID)
 	if err == nil && hydrated != nil {
 		if state := schedulerFreshnessFromContext(ctx); state != nil && state.enabled() {
 			fresh, ok := state.apply(ctx, hydrated)
@@ -2037,7 +2037,7 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 		// request-scoped coordinator has positively marked this ID as a fallback
 		// candidate.  Re-check the durable fields before returning the account.
 		if codexQuotaOverdraftCandidateKnown(ctx, account.ID) {
-			if normalized, ok := normalizeCodexQuotaOverdraftHydratedAccount(ctx, hydrated, time.Now().UTC()); ok {
+			if normalized, ok := normalizeCodexQuotaOverdraftHydratedAccount(ctx, isolateSelectedSnapshotAccount(hydrated), time.Now().UTC()); ok {
 				return normalized, nil
 			}
 			// The snapshot may contain a stale copy from before the explicit
@@ -2045,8 +2045,8 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 			// before rejecting the candidate.
 		}
 		if !codexQuotaOverdraftCandidateKnown(ctx, account.ID) {
-			rememberSchedulerHydratedAccount(ctx, hydrated)
-			return hydrated, nil
+			rememberSchedulerHydratedAccountReadOnly(ctx, hydrated)
+			return isolateSelectedSnapshotAccount(hydrated), nil
 		}
 	}
 

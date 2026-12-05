@@ -12,6 +12,17 @@ import (
 // 设计为包级函数（非任何 service 的方法），以便 OpenAIGatewayService / OpenAIQuotaService /
 // AccountUsageService 等不同接收者共享同一实现。
 func resolveCredentialAccount(ctx context.Context, repo AccountRepository, account *Account) (*Account, error) {
+	return resolveCredentialAccountMode(ctx, repo, account, false)
+}
+
+// resolveCredentialAccountReadOnly resolves a shadow account to its parent
+// without deep-cloning the cached snapshot JSON maps. Callers MUST NOT mutate
+// the returned parent's Credentials or Extra maps.
+func resolveCredentialAccountReadOnly(ctx context.Context, repo AccountRepository, account *Account) (*Account, error) {
+	return resolveCredentialAccountMode(ctx, repo, account, true)
+}
+
+func resolveCredentialAccountMode(ctx context.Context, repo AccountRepository, account *Account, readOnly bool) (*Account, error) {
 	if account == nil || !account.IsShadow() {
 		return account, nil
 	}
@@ -26,7 +37,11 @@ func resolveCredentialAccount(ctx context.Context, repo AccountRepository, accou
 		// snapshot; a missing entry fails closed and is repaired by the background
 		// rebuild instead of synchronously hitting PostgreSQL.
 		if snapshot := schedulerSnapshotServiceFromContext(ctx); snapshot != nil {
-			parent, err = snapshot.GetAccountSnapshot(ctx, *account.ParentAccountID)
+			if readOnly {
+				parent, err = snapshot.getAccountSnapshotReadOnly(ctx, *account.ParentAccountID)
+			} else {
+				parent, err = snapshot.GetAccountSnapshot(ctx, *account.ParentAccountID)
+			}
 		} else {
 			err = ErrSchedulerCacheNotReady
 		}

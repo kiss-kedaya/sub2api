@@ -724,7 +724,7 @@ func parseOpsTimeRange(c *gin.Context, defaultRange string) (time.Time, time.Tim
 	// start/end explicitly provided (even partially)
 	if startStr != "" || endStr != "" {
 		if end.IsZero() {
-			end = time.Now()
+			end = time.Now().UTC().Truncate(time.Minute)
 		}
 		if start.IsZero() {
 			dur, _ := parseOpsDuration(defaultRange)
@@ -749,7 +749,11 @@ func parseOpsTimeRange(c *gin.Context, defaultRange string) (time.Time, time.Tim
 		dur, _ = parseOpsDuration(defaultRange)
 	}
 
-	end = time.Now()
+	step := time.Minute
+	if dur > 24*time.Hour {
+		step = 5 * time.Minute
+	}
+	end = time.Now().UTC().Truncate(step)
 	start = end.Add(-dur)
 	if end.Sub(start) > 30*24*time.Hour {
 		return time.Time{}, time.Time{}, fmt.Errorf("invalid time range: max window is 30 days")
