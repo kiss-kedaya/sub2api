@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -219,7 +220,12 @@ func (c *apiKeyCache) SubscribeAuthCacheInvalidation(ctx context.Context, handle
 				deleteErr := c.DeleteAuthCache(ctx, msg.Payload)
 				handler(msg.Payload)
 				if deleteErr != nil {
-					return fmt.Errorf("evict versioned auth cache: %w", deleteErr)
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					slog.Warn("failed to evict versioned auth cache on pubsub invalidation",
+						"error", deleteErr,
+					)
 				}
 			}
 		}

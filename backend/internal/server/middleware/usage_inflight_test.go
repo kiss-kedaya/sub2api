@@ -485,7 +485,7 @@ func waitForSweeperIdle(t *testing.T, sw *usageInflightSweeper, timeout time.Dur
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		sw.mu.Lock()
-		idle := !sw.running && len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0
+		idle := !sw.running && sw.activeCount == 0 && len(sw.heap) == 0 && sw.pendingDeleteCountLocked() == 0
 		sw.mu.Unlock()
 		if idle {
 			return
@@ -780,26 +780,73 @@ func TestUsageInflightSweeperDeleteQueueBoundedAndDrains(t *testing.T) {
 
 func TestUsageInflightSweeperPrunesClosedStatesWithoutSpin(t *testing.T) {
 	sw := newUsageInflightSweeper()
+	now := time.Now()
+	dueAt := now.Add(time.Minute)
 	s := &usageInflightWriteState{
 		userID:      1,
 		requestID:   "closed-not-unregistered",
 		closed:      true,
-		nextFlushAt: time.Now().Add(time.Minute),
+		nextFlushAt: dueAt,
 	}
 	sw.mu.Lock()
-	sw.active = map[*usageInflightWriteState]struct{}{s: {}}
+	sw.registerLocked(s, s.nextFlushAt)
 	sw.running = true
 	sw.mu.Unlock()
 
-	toSave, nextWake, shouldExit := sw.collectDueAndCheckExit(time.Now())
+	// Before due time, sweeper returns exact future wake time instead of spinning.
+	toSave, nextWake, shouldExit := sw.collectDueAndCheckExit(now)
+	if len(toSave) != 0 || !nextWake.Equal(dueAt) || shouldExit {
+		t.Fatalf("expected sleep until dueAt without spinning, got toSave=%d nextWake=%v shouldExit=%v", len(toSave), nextWake, shouldExit)
+	}
+
+	// Once due, closed-only heap prunes the state and exits cleanly without spinning.
+	toSave, nextWake, shouldExit = sw.collectDueAndCheckExit(dueAt)
 	if len(toSave) != 0 || !nextWake.IsZero() || !shouldExit {
-		t.Fatalf("expected closed-only active map to prune and exit cleanly without spinning, got toSave=%d nextWake=%v shouldExit=%v", len(toSave), nextWake, shouldExit)
+		t.Fatalf("expected closed-only heap to prune and exit cleanly without spinning, got toSave=%d nextWake=%v shouldExit=%v", len(toSave), nextWake, shouldExit)
 	}
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
-	if sw.running || len(sw.active) != 0 {
-		t.Fatalf("expected sweeper stopped with empty active map, running=%v active=%d", sw.running, len(sw.active))
+	if sw.running || sw.activeCount != 0 || len(sw.heap) != 0 {
+		t.Fatalf("expected sweeper stopped with empty heap, running=%v active=%d heap=%d", sw.running, sw.activeCount, len(sw.heap))
 	}
+}
+
+func TestUsageInflightSweeperDeleteQueueOverflowTracksDroppedCount(t *testing.T) {
+	sw := newUsageInflightSweeper()
+	// Pretend a recent drop warning was already emitted so subsequent drops accumulate
+	// in sw.deleteDropped until the next warn window.
+	sw.lastDropWarnAt.Store(time.Now().UnixNano())
+
+	sw.mu.Lock()
+	for i := 0; i < usageInflightDeleteQueueCap; i++ {
+		if sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: fmt.Sprintf("fill-%d", i)}) {
+			t.Fatalf("unexpected drop at %d", i)
+		}
+	}
+	sw.mu.Unlock()
+
+	// Unregistering another persisted state when full must record the drop without panicking.
+	sw.unregister(nil, service.UsageInflightKey{UserID: 2, RequestID: "overflow-1"}, true)
+	sw.enqueueDeletes([]service.UsageInflightKey{
+		{UserID: 2, RequestID: "overflow-2"},
+		{UserID: 2, RequestID: "overflow-3"},
+	})
+	if got := sw.deleteDropped.Load(); got != 3 {
+		t.Fatalf("expected 3 tracked delete drops within warn window, got %d", got)
+	}
+
+	// Once the warn interval passes, the next drop flushes the accumulated counter via warning log.
+	sw.lastDropWarnAt.Store(time.Now().Add(-2 * usageInflightWarnInterval).UnixNano())
+	sw.recordDeleteDrop(1)
+	if got := sw.deleteDropped.Load(); got != 0 {
+		t.Fatalf("expected drop counter reset after throttled warning emit, got %d", got)
+	}
+
+	// Drain and stop background sweeper goroutine started by enqueueDeletes/unregister.
+	for len(sw.popDeleteBatch(time.Now(), usageInflightBatchLimit)) > 0 {
+	}
+	sw.wake()
+	waitForSweeperIdle(t, sw, 2*time.Second)
 }
 
 type flakyDeleteUsageInflightStore struct {
@@ -910,7 +957,7 @@ func TestUsageInflightSweeperRetriesFailedDeletesAndDoesNotStarveSaves(t *testin
 		}
 		// Preload >2 full delete batches plus 1 due save before starting sweeper.
 		sw.mu.Lock()
-		sw.active = map[*usageInflightWriteState]struct{}{dueState: {}}
+		sw.registerLocked(dueState, dueState.nextFlushAt)
 		for i := 0; i < usageInflightBatchLimit*2+10; i++ {
 			sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: fmt.Sprintf("del-%d", i)})
 		}
