@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCryptoSharedOrdersMigration412(t *testing.T) {
-	raw, err := os.ReadFile("412_crypto_shared_orders.sql")
+func TestCryptoSharedOrdersMigration415(t *testing.T) {
+	raw, err := os.ReadFile("415_crypto_shared_orders.sql")
 	require.NoError(t, err)
 
 	sqlText := string(raw)
@@ -19,7 +19,7 @@ func TestCryptoSharedOrdersMigration412(t *testing.T) {
 		"first line must enforce 5s lock_timeout")
 
 	upper := strings.ToUpper(sqlText)
-	require.NotContains(t, upper, "ALTER TABLE", "migration 412 must be purely additive with zero ALTER on existing hot tables")
+	require.NotContains(t, upper, "ALTER TABLE", "migration 415 must be purely additive with zero ALTER on existing hot tables")
 
 	for _, want := range []string{
 		"CREATE TABLE IF NOT EXISTS crypto_shared_orders",

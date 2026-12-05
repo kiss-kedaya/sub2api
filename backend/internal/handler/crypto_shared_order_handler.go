@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
@@ -310,7 +312,9 @@ func (h *CryptoHandler) AdminConfirmSharedOrder(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "共享地址核销服务暂不可用")
 		return
 	}
-	order, err := svc.AdminConfirmSharedOrder(context.WithoutCancel(c.Request.Context()), subject.UserID, id, cryptopay.AdminConfirmSharedOrderRequest{
+	confirmCtx, cancelConfirm := context.WithTimeout(c.Request.Context(), 55*time.Second)
+	defer cancelConfirm()
+	order, err := svc.AdminConfirmSharedOrder(confirmCtx, subject.UserID, id, cryptopay.AdminConfirmSharedOrderRequest{
 		TxHash: req.TxHash, LogIndex: req.LogIndex, Note: note,
 	})
 	if err != nil {
@@ -371,26 +375,36 @@ func (h *CryptoHandler) AdminCancelSharedOrder(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": order})
 }
 
-func sharedReceiveAddressesChanged(before, after *cryptopay.CryptoSharedAddressConfig) bool {
-	extract := func(sa *cryptopay.CryptoSharedAddressConfig) map[string]string {
-		out := make(map[string]string)
-		if sa != nil {
-			for chain, entry := range sa.Chains {
-				if addr := strings.ToLower(strings.TrimSpace(entry.ReceiveAddress)); addr != "" {
-					out[strings.ToLower(strings.TrimSpace(chain))] = addr
-				}
-			}
-		}
-		return out
+func sharedAddressConfigChanged(before, after *cryptopay.CryptoSharedAddressConfig) bool {
+	if before == nil && after == nil {
+		return false
 	}
-	b, a := extract(before), extract(after)
-	if len(b) != len(a) {
+	if before == nil || after == nil {
 		return true
 	}
-	for chain, addr := range a {
-		if b[chain] != addr {
-			return true
+	normalize := func(sa *cryptopay.CryptoSharedAddressConfig) cryptopay.CryptoSharedAddressConfig {
+		cp := *sa
+		cp.AmountStep = strings.TrimSpace(cp.AmountStep)
+		chains := make(map[string]cryptopay.CryptoSharedChainConfig, len(sa.Chains))
+		for rawChain, entry := range sa.Chains {
+			chain := strings.ToLower(strings.TrimSpace(rawChain))
+			tokens := make([]string, 0, len(entry.Tokens))
+			seen := make(map[string]bool, len(entry.Tokens))
+			for _, tok := range entry.Tokens {
+				upper := strings.ToUpper(strings.TrimSpace(tok))
+				if upper != "" && !seen[upper] {
+					seen[upper] = true
+					tokens = append(tokens, upper)
+				}
+			}
+			chains[chain] = cryptopay.CryptoSharedChainConfig{
+				Enabled:        entry.Enabled,
+				ReceiveAddress: strings.ToLower(strings.TrimSpace(entry.ReceiveAddress)),
+				Tokens:         tokens,
+			}
 		}
+		cp.Chains = chains
+		return cp
 	}
-	return false
+	return !reflect.DeepEqual(normalize(before), normalize(after))
 }

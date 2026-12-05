@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -238,4 +240,85 @@ func TestCryptoConfigSharedAddressRequires2FACollisionCheckAndNotify(t *testing.
 			require.Equal(t, tc.wantAction, gotAction)
 		})
 	}
+
+	t.Run("non-address shared_address edits trigger verified alert and abort save on delivery failure", func(t *testing.T) {
+		initial := `{"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":true,"min_amount":10,"max_amount":500,"order_ttl_minutes":15,"amount_step":"0.01","max_active_orders_per_user":1,"user_cooldown_seconds":30,"slot_reuse_cooldown_minutes":10,"chains":{"bsc":{"enabled":true,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["USDT"]}}}}`
+		// Edit amount_step without touching receive_address: must fire shared_address_change and abort when Bark fails.
+		store := &cryptoConfigStore{values: map[string]string{cryptopay.SettingKeyCryptoConfig: initial}}
+		var gotAction, gotPhase string
+		hFail := &CryptoHandler{
+			store: store, security: &cryptoConfigTestSecurity{},
+			sharedAddressChecker: fakeSharedCollisionChecker{},
+			operationNotifier: operationNotificationFunc(func(_ context.Context, action, phase string) error {
+				gotAction, gotPhase = action, phase
+				return errors.New("bark offline")
+			}),
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/crypto/config",
+			strings.NewReader(`{"shared_address":{"enabled":true,"min_amount":10,"max_amount":500,"order_ttl_minutes":15,"amount_step":"0.001","max_active_orders_per_user":1,"user_cooldown_seconds":30,"slot_reuse_cooldown_minutes":10,"chains":{"bsc":{"enabled":true,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["USDT"]}}}}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Request.Header.Set("X-Crypto-TOTP", "123456")
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		hFail.AdminUpdateConfig(c)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+		require.Equal(t, "shared_address_change", gotAction)
+		require.Equal(t, "verified", gotPhase)
+		require.Equal(t, initial, store.values[cryptopay.SettingKeyCryptoConfig], "save must abort when alert delivery fails")
+
+		// Identical normalized shared_address config (case-only difference) must NOT trigger alert.
+		gotAction = ""
+		hSame := &CryptoHandler{
+			store: store, security: &cryptoConfigTestSecurity{},
+			sharedAddressChecker: fakeSharedCollisionChecker{},
+			operationNotifier: operationNotificationFunc(func(_ context.Context, action, _ string) error {
+				gotAction = action
+				return nil
+			}),
+		}
+		w2 := httptest.NewRecorder()
+		c2, _ := gin.CreateTestContext(w2)
+		c2.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/crypto/config",
+			strings.NewReader(`{"shared_address":{"enabled":true,"min_amount":10,"max_amount":500,"order_ttl_minutes":15,"amount_step":"0.01","max_active_orders_per_user":1,"user_cooldown_seconds":30,"slot_reuse_cooldown_minutes":10,"chains":{"BSC":{"enabled":true,"receive_address":"0x9999999999999999999999999999999999999999","tokens":["usdt"]}}}}`))
+		c2.Request.Header.Set("Content-Type", "application/json")
+		c2.Request.Header.Set("X-Crypto-TOTP", "123456")
+		c2.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		hSame.AdminUpdateConfig(c2)
+		require.Equal(t, http.StatusOK, w2.Code, w2.Body.String())
+		require.Empty(t, gotAction)
+	})
+
+	t.Run("AdminConfirmSharedOrder bounds pre-settlement context to 55s and honors cancellation", func(t *testing.T) {
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		defer cancelReq()
+		var gotHasDeadline bool
+		var gotRemaining time.Duration
+		var gotCanceled bool
+		h := &CryptoHandler{sharedOrders: &fakeAdminSharedOrders{
+			confirmFn: func(ctx context.Context, _, _ int64, _ cryptopay.AdminConfirmSharedOrderRequest) (*cryptopay.SharedOrderDTO, error) {
+				dl, ok := ctx.Deadline()
+				gotHasDeadline = ok
+				if ok {
+					gotRemaining = time.Until(dl)
+				}
+				cancelReq()
+				gotCanceled = ctx.Err() != nil
+				return &cryptopay.SharedOrderDTO{ID: 10, OrderNo: "CSU10", Status: "paid"}, nil
+			},
+		}}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/crypto/shared-orders/10/confirm",
+			strings.NewReader(`{"tx_hash":"0x1111111111111111111111111111111111111111111111111111111111111111"}`)).WithContext(reqCtx)
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "id", Value: "10"}}
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		h.AdminConfirmSharedOrder(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		require.True(t, gotHasDeadline)
+		require.Greater(t, gotRemaining, 40*time.Second)
+		require.LessOrEqual(t, gotRemaining, 56*time.Second)
+		require.True(t, gotCanceled)
+	})
 }

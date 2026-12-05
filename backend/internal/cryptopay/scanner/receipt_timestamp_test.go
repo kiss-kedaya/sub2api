@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -38,9 +39,10 @@ func TestVerifyCanonicalBlockTimestampCachesFlushesOnReorgAndRejectsMissing(t *t
 		}
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		require.Equal(t, "eth_getBlockByNumber", req.Method)
+		h, _ := currentHash.Load().(string)
 		blk := map[string]any{
 			"number":     "0x64",
-			"hash":       currentHash.Load().(string),
+			"hash":       h,
 			"parentHash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
 		}
 		if !omitTS.Load() {
@@ -81,6 +83,20 @@ func TestVerifyCanonicalBlockTimestampCachesFlushesOnReorgAndRejectsMissing(t *t
 	require.NoError(t, err)
 	require.Equal(t, time.Unix(1733400012, 0).UTC(), ts3)
 	require.Equal(t, int32(3), calls.Load())
+
+	// Conflicting live header WITHOUT timestamp must invalidate cached block B BEFORE returning error
+	// and must NOT cache incomplete block A, so a subsequent call for B hits RPC live.
+	currentHash.Store(blockHashA)
+	omitTS.Store(true)
+	_, err = verifyCanonicalBlockCachedWithTime(context.Background(), pool, "bsc", receiptA, cache, true)
+	require.Error(t, err)
+	require.Equal(t, int32(4), calls.Load())
+
+	omitTS.Store(false)
+	currentTS.Store(1733400024)
+	_, err = verifyCanonicalBlockCachedWithTime(context.Background(), pool, "bsc", receiptB, cache, true)
+	require.ErrorIs(t, err, ErrNonCanonicalBlock)
+	require.Equal(t, int32(5), calls.Load())
 }
 
 func TestExtractReceiptTransfersSkipsRemovedAndExtractsMultipleLogs(t *testing.T) {
@@ -121,6 +137,7 @@ type fakeSharedHeadObserver struct {
 	revertedCalls  []string
 	reincludedCall [2]int
 	reincludedHit  bool
+	reincludedErr  error
 }
 
 func (f *fakeSharedHeadObserver) ObserveVerifiedUnconfirmed(context.Context, Transfer, int, uint64, uint64) error {
@@ -136,7 +153,7 @@ func (f *fakeSharedHeadObserver) OnPendingReverted(_ context.Context, chain, txH
 func (f *fakeSharedHeadObserver) OnPendingReincluded(_ context.Context, _, _ string, oldIdx, newIdx int, _ uint64, _ string, _ time.Time) error {
 	f.reincludedHit = true
 	f.reincludedCall = [2]int{oldIdx, newIdx}
-	return nil
+	return f.reincludedErr
 }
 func (f *fakeSharedHeadObserver) TracksSharedTransfer(_ context.Context, _, to string) bool {
 	return strings.EqualFold(to, f.sharedTo)
@@ -203,6 +220,16 @@ func TestReconcileSharedReincludedLogIndexAndIdleObserveSkip(t *testing.T) {
 	require.Equal(t, 0, fixture.callCount("eth_getLogs"))
 
 	// Reconcile relocates logIndex 2 -> 5 and notifies OnPendingReincluded before Process.
+	// If OnPendingReincluded fails, deposit_transactions MUST NOT move to log 5 so next pass retries.
+	obs.reincludedErr = errors.New("shared order update failed")
+	expectObservation(mock, tr, "1", "")
+	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM payment_orders`).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	require.Error(t, w.retryPending(t.Context()))
+	require.Empty(t, base.processed)
+
+	// Next pass retries OnPendingReincluded, moves deposit_transactions to log 5, and settles.
+	obs.reincludedErr = nil
 	expectObservation(mock, tr, "1", "")
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM payment_orders`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
@@ -213,4 +240,64 @@ func TestReconcileSharedReincludedLogIndexAndIdleObserveSkip(t *testing.T) {
 	require.Len(t, base.processed, 1)
 	require.Equal(t, 5, base.processed[0].LogIndex)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Regression test for live canonical header re-check after finality before crediting:
+// if a chain reorgs between initial check and finality while a lagging RPC returned
+// the old receipt, processTransfer must defer rather than credit the non-canonical block.
+func TestProcessTransferRechecksCanonicalAfterFinalityBeforeCredit(t *testing.T) {
+	tr := testTransfer()
+	reorgedHash := "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	var blockCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		var result any
+		switch req.Method {
+		case "eth_getTransactionReceipt":
+			blkHex := fmt.Sprintf("0x%x", tr.BlockNumber)
+			result = map[string]any{
+				"status": "0x1", "blockNumber": blkHex, "blockHash": tr.BlockHash, "transactionHash": tr.TxHash,
+				"logs": []any{map[string]any{
+					"address": tr.Token, "topics": []string{transferTopic, padTopic(tr.From), padTopic(tr.To)},
+					"data": fmt.Sprintf("0x%064x", tr.Amount), "blockNumber": blkHex, "blockHash": tr.BlockHash,
+					"transactionHash": tr.TxHash, "logIndex": fmt.Sprintf("0x%x", tr.LogIndex), "removed": false,
+				}},
+			}
+		case "eth_getBlockByNumber":
+			var tag string
+			_ = json.Unmarshal(req.Params[0], &tag)
+			switch tag {
+			case "finalized", "safe":
+				result = map[string]any{"number": "0x6e", "hash": reorgedHash}
+			default:
+				h := tr.BlockHash
+				if blockCalls.Add(1) >= 2 {
+					h = reorgedHash // reorg happened before final credit!
+				}
+				result = map[string]any{
+					"number": fmt.Sprintf("0x%x", tr.BlockNumber), "hash": h,
+					"parentHash": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+					"timestamp":  "0x67518c00",
+				}
+			}
+		case "eth_blockNumber":
+			result = "0x70"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	defer srv.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	h := &recordingHandler{}
+	w := &Worker{handler: h}
+	chain := ChainConfig{Chain: tr.Chain, Tokens: []string{tr.Token}, Decimals: map[string]int{tr.Token: 6}, Confirmations: 3}
+	require.NoError(t, w.processTransfer(t.Context(), pool, chain, tr, 6))
+	require.Empty(t, h.processed, "reorged non-canonical transfer must NEVER be credited")
+	require.Len(t, h.pending, 1, "reorged transfer must be deferred to pending")
+	require.GreaterOrEqual(t, blockCalls.Load(), int32(2))
 }

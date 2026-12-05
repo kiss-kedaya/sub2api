@@ -16,6 +16,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
@@ -127,6 +128,9 @@ func TestNormalizeSharedAddressConfigValidationAndDefaults(t *testing.T) {
 			c.SharedAddress.Chains[ChainBSC] = CryptoSharedChainConfig{Enabled: true, ReceiveAddress: "0x1111111111111111111111111111111111111111"}
 		}},
 		{"missing RPC when enabled", func(c *CryptoConfig) { delete(c.RPC, ChainBSC) }},
+		{"comma-only RPC when enabled", func(c *CryptoConfig) { c.RPC[ChainBSC] = " , " }},
+		{"explicit zero confirmations on enabled shared chain", func(c *CryptoConfig) { c.Confirmations[ChainBSC] = 0 }},
+		{"explicit negative confirmations on enabled shared chain", func(c *CryptoConfig) { c.Confirmations[ChainBSC] = -2 }},
 		{"bad step", func(c *CryptoConfig) { c.SharedAddress.AmountStep = "0.05" }},
 		{"min < 0.1", func(c *CryptoConfig) { c.SharedAddress.MinAmount = 0.05 }},
 		{"max < min", func(c *CryptoConfig) { c.SharedAddress.MinAmount, c.SharedAddress.MaxAmount = 100, 50 }},
@@ -334,7 +338,7 @@ func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
 	})
 
 	t.Run("fails closed when OKX C2C rate unavailable", func(t *testing.T) {
-		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", 502) }))
+		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", http.StatusBadGateway) }))
 		defer bad.Close()
 		c := cfg
 		c.CreditRateMode, c.OKXC2CPriceURL = CreditRateModeOKXC2C, bad.URL
@@ -487,15 +491,17 @@ func TestAdminConfirmSharedOrderLiveRPCVerificationAndC1Override(t *testing.T) {
 		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'reverted', reason = 'superseded_by_manual_confirm'`).
 			WithArgs(int64(699)).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, order_id`).
-			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "to_address", "order_id"}).
-				AddRow(int64(700), "ignored", SharedDepositReasonExpiredLate, receiveAddr, nil))
+		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, order_id, credited_at`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "to_address", "order_id", "credited_at"}).
+				AddRow(int64(700), "ignored", SharedDepositReasonExpiredLate, receiveAddr, nil, nil))
 		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending'`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE crypto_shared_orders[\s\S]+AND lower\(tx_hash\) = lower\(\$12\)\s+AND log_index = \$13`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
+		mock.ExpectBegin()
 		mock.ExpectQuery(`UPDATE deposit_transactions\s+SET status = 'credited'`).
 			WillReturnRows(sqlmock.NewRows([]string{"order_id"}).AddRow(int64(8001)))
 		mock.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
 		mock.ExpectQuery(`SELECT\s+o\.id, o\.order_no`).WithArgs(int64(10)).WillReturnRows(
 			sqlmock.NewRows(testDTOWithEmailAndNowCols).AddRow(
 				int64(10), "CSU001", int64(42), ChainBSC, "USDT", tokenAddr,
@@ -564,4 +570,173 @@ func TestDepositNetworkStatusSupportsSharedAddressOnlyPolicy(t *testing.T) {
 	require.True(t, policy.enabled)
 	require.Equal(t, []string{ChainArbitrum}, policy.chains)
 	require.False(t, errors.Is(ErrSharedOrderNotFound, ErrSharedOrderInvalid))
+}
+
+func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
+	t.Run("HD-only explicit zero confirmations stays allowed while shared accepts trimmed comma RPC", func(t *testing.T) {
+		hdOnly := DefaultCryptoConfig()
+		hdOnly.Enabled = true
+		hdOnly.Confirmations[ChainBSC] = 0
+		out, err := NormalizeConfig(hdOnly)
+		require.NoError(t, err)
+		require.Equal(t, 0, out.Confirmations[ChainBSC])
+
+		shared := makeSharedTestCfg(t, "0x1111111111111111111111111111111111111111")
+		shared.RPC[ChainBSC] = " , https://bsc-dataseed.binance.org , "
+		shared.Confirmations = map[string]int{} // absent key falls back to default >= 3
+		shared.Chains = nil
+		outShared, err := NormalizeConfig(shared)
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, outShared.Confirmations[ChainBSC], 3)
+	})
+
+	t.Run("applyConfigLocked preserves existing worker and fingerprint when activeSharedOrderChains fails", func(t *testing.T) {
+		t.Setenv("CRYPTO_INSTANCE_ENABLED", "true")
+		t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		saDisabled := *cfg.SharedAddress
+		saDisabled.Enabled = false
+		cfgDisabled := cfg
+		cfgDisabled.SharedAddress = &saDisabled
+
+		mock.ExpectQuery(`SELECT DISTINCT chain FROM crypto_shared_orders`).
+			WillReturnError(errors.New("pg transient error"))
+		svc := &Service{
+			db:                db,
+			config:            cfg,
+			configFingerprint: "fp-before",
+			pools:             map[string]*rpc.Pool{},
+		}
+		err = svc.applyConfigLocked(context.Background(), cfgDisabled, "fp-after")
+		require.Error(t, err)
+		require.Equal(t, "fp-before", svc.configFingerprint)
+		require.True(t, svc.reloadFailed)
+		require.True(t, svc.config.SharedAddressEnabled())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("addressLister fails closed when sharedChainState query fails", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		mock.ExpectQuery(`SELECT lower\(receive_address\), lower\(token_contract\), 1`).
+			WillReturnError(errors.New("db unavailable"))
+		cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		svc := &Service{db: db, config: cfg}
+		addrs, err := svc.buildAddressLister(cfg, false, true)(context.Background(), ChainBSC)
+		require.Error(t, err)
+		require.Nil(t, addrs)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("DepositInfo falls back to shared_address when HD assignment fails in dual mode", func(t *testing.T) {
+		cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		cfg.Enabled = true // dual mode; s.addresses is nil so HD assignment fails
+		info, err := (&Service{config: cfg}).DepositInfo(context.Background(), 42)
+		require.NoError(t, err)
+		require.True(t, info.Enabled)
+		require.False(t, info.HDEnabled)
+		require.Empty(t, info.Chains)
+		require.NotNil(t, info.SharedAddress)
+		require.True(t, info.SharedAddress.Enabled)
+
+		// HD-only mode preserves the error.
+		hdOnly := DefaultCryptoConfig()
+		hdOnly.Enabled = true
+		_, err = (&Service{config: hdOnly}).DepositInfo(context.Background(), 42)
+		require.Error(t, err)
+	})
+
+	t.Run("claimSharedManualConfirm reopens uncredited reorg_receipt_missing, rejects superseded/credited, and recovers bound credited", func(t *testing.T) {
+		const (
+			txHash      = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			blockHash   = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			receiveAddr = "0x9999999999999999999999999999999999999999"
+			senderAddr  = "0x7777777777777777777777777777777777777777"
+			tokenAddr   = "0x55d398326f99059ff775485246999027b3197955"
+		)
+		now := time.Date(2026, 12, 5, 12, 5, 0, 0, time.UTC)
+		rawAmt, _ := new(big.Int).SetString("50020000000000000000", 10)
+		baseOrder := sharedOrderSettlementRow{
+			id: 10, orderNo: "CSU10", userID: 42, chain: ChainBSC, tokenSymbol: "USDT",
+			tokenContract: tokenAddr, tokenDecimals: 18, receiveAddress: receiveAddr,
+			status: SharedOrderStatusPending, txHash: "", logIndex: -1, requiredConfirmations: 3,
+		}
+		tr := scanner.Transfer{
+			Chain: ChainBSC, TxHash: txHash, LogIndex: 4, From: senderAddr, To: receiveAddr,
+			Token: tokenAddr, Amount: rawAmt, BlockNumber: 120, BlockHash: blockHash, BlockTimestamp: now,
+		}
+
+		// 1. Reopens uncredited unlinked reorg_receipt_missing with fresh canonical metadata.
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+		mock.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, order_id, credited_at`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "to_address", "order_id", "credited_at"}).
+				AddRow(int64(701), "reverted", "reorg_receipt_missing", receiveAddr, nil, nil))
+		mock.ExpectExec(`UPDATE deposit_transactions\s+SET status = 'pending', reason = 'manual_shared_confirm'`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE crypto_shared_orders`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+		depID, alreadyCredited, err := (&Service{db: db}).claimSharedManualConfirm(context.Background(), baseOrder, tr, 3, 1, "reopen")
+		require.NoError(t, err)
+		require.Equal(t, int64(701), depID)
+		require.False(t, alreadyCredited)
+		require.NoError(t, mock.ExpectationsWereMet())
+		_ = db.Close()
+
+		// 2. Strictly refuses superseded_by_manual_confirm and credited_at != nil rows.
+		for _, tc := range []struct {
+			name       string
+			reason     string
+			orderID    any
+			creditedAt any
+		}{
+			{"superseded_by_manual_confirm", "superseded_by_manual_confirm", nil, nil},
+			{"reorg_receipt_missing with order_id", "reorg_receipt_missing", int64(55), nil},
+			{"reorg_receipt_missing with credited_at", "reorg_receipt_missing", nil, now},
+		} {
+			db2, mock2, err := sqlmock.New()
+			require.NoError(t, err)
+			mock2.ExpectBegin()
+			mock2.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+			mock2.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+			mock2.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, order_id, credited_at`).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "to_address", "order_id", "credited_at"}).
+					AddRow(int64(702), "reverted", tc.reason, receiveAddr, tc.orderID, tc.creditedAt))
+			mock2.ExpectRollback()
+			_, _, err = (&Service{db: db2}).claimSharedManualConfirm(context.Background(), baseOrder, tr, 3, 1, "nope")
+			require.ErrorIs(t, err, ErrSharedConfirmTxAlreadyUsed, tc.name)
+			require.NoError(t, mock2.ExpectationsWereMet())
+			_ = db2.Close()
+		}
+
+		// 3. Finalizes already-bound credited order without issuing a second credit.
+		boundOrder := baseOrder
+		boundOrder.status = SharedOrderStatusConfirming
+		boundOrder.txHash = txHash
+		boundOrder.logIndex = 4
+		db3, mock3, err := sqlmock.New()
+		require.NoError(t, err)
+		mock3.ExpectBegin()
+		mock3.ExpectQuery(`SELECT id FROM crypto_shared_orders`).WillReturnError(sql.ErrNoRows)
+		mock3.ExpectExec(`INSERT INTO deposit_transactions`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock3.ExpectQuery(`SELECT id, status, COALESCE\(reason, ''\), to_address, order_id, credited_at`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status", "reason", "to_address", "order_id", "credited_at"}).
+				AddRow(int64(703), "credited", "", receiveAddr, int64(8888), now))
+		mock3.ExpectExec(`UPDATE crypto_shared_orders\s+SET status = 'paid'`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock3.ExpectCommit()
+		depID, alreadyCredited, err = (&Service{db: db3}).claimSharedManualConfirm(context.Background(), boundOrder, tr, 3, 1, "finish")
+		require.NoError(t, err)
+		require.Equal(t, int64(703), depID)
+		require.True(t, alreadyCredited)
+		require.NoError(t, mock3.ExpectationsWereMet())
+		_ = db3.Close()
+	})
 }

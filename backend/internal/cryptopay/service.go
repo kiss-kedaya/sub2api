@@ -495,8 +495,15 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	var drainChains []string
 	if service.CryptoInstanceEnabled() && cfg.SharedAddress != nil && s.db != nil {
 		drainCtx, cancelDrain := context.WithTimeout(ctx, 5*time.Second)
-		activeChains := s.activeSharedOrderChains(drainCtx, cfg)
+		activeChains, err := s.activeSharedOrderChains(drainCtx, cfg)
 		cancelDrain()
+		if err != nil {
+			s.mu.Lock()
+			s.reloadFailed = true
+			s.mu.Unlock()
+			slog.Warn("[cryptopay] failed to query active shared order chains; preserving existing worker for retry", "error", err)
+			return err
+		}
 		configured := cfg.EffectiveScanChains()
 		for _, c := range activeChains {
 			if !slices.Contains(configured, c) {
@@ -621,7 +628,8 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 			continue
 		}
 		confDepth, okConf := cfg.Confirmations[chain]
-		if !okConf {
+		sharedChain := (cfg.SharedAddressEnabled() && cfg.SharedAddress.Chains[chain].Enabled) || !hdEnabled || !slices.Contains(cfg.Chains, chain)
+		if !okConf || (confDepth <= 0 && sharedChain) {
 			confDepth = DefaultCryptoConfig().Confirmations[chain]
 		}
 		scanSpan, okSpan := cfg.ScanRange[chain]
@@ -917,11 +925,10 @@ func (s *Service) buildAddressLister(cfg CryptoConfig, hdEnabled, sharedEnabled 
 		if cfg.SharedAddress != nil && s.db != nil {
 			state, err := s.sharedChainState(ctx, cfg, chain)
 			if err != nil {
-				slog.Warn("[cryptopay] failed to list active shared order addresses", "chain", chain, "error", err)
-			} else {
-				for addr := range state.addrs {
-					add(addr)
-				}
+				return nil, err
+			}
+			for addr := range state.addrs {
+				add(addr)
 			}
 		}
 		return out, nil
@@ -2171,9 +2178,19 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 	var assigned map[string]string
 	if hdEnabled {
 		var err error
-		assigned, err = s.addresses.GetOrAssign(ctx, userID)
+		if s.addresses == nil {
+			err = errors.New("hd deposit address pool unavailable")
+		} else {
+			assigned, err = s.addresses.GetOrAssign(ctx, userID)
+		}
 		if err != nil {
-			return nil, err
+			if !sharedEnabled {
+				return nil, err
+			}
+			slog.Warn("[cryptopay] HD deposit address assignment failed; returning shared_address checkout only",
+				"user_id", userID, "error", rpc.SanitizeNodeMessage(err.Error()))
+			cfg.Enabled = false
+			assigned = nil
 		}
 	}
 	info := buildDepositInfo(cfg, assigned)

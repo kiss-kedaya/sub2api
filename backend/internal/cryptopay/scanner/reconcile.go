@@ -233,8 +233,13 @@ func findReincludedTransfer(receipt *ReceiptCheck, observation depositObservatio
 	return *match, nil
 }
 
-func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObservation, transfer Transfer) (bool, error) {
+func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObservation, transfer Transfer, beforeMove func() error) (bool, error) {
 	if old.logIndex == transfer.LogIndex {
+		if beforeMove != nil {
+			if err := beforeMove(); err != nil {
+				return false, err
+			}
+		}
 		result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET block_number = $1, block_hash = $2, last_attempt_at = NOW() WHERE chain = $3 AND tx_hash = $4 AND log_index = $5 AND status = 'pending' AND reason = $6 AND order_id IS NULL`,
 			transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason)
 		if err != nil {
@@ -253,6 +258,11 @@ func (w *Worker) updateReincludedObservation(ctx context.Context, old depositObs
 	}
 	if oldOrderExists {
 		return false, fmt.Errorf("pending reinclusion has a prior deterministic order; manual reconciliation required")
+	}
+	if beforeMove != nil {
+		if err := beforeMove(); err != nil {
+			return false, err
+		}
 	}
 	result, err := w.db.ExecContext(ctx, `UPDATE deposit_transactions SET log_index = $1, block_number = $2, block_hash = $3, last_attempt_at = NOW() WHERE chain = $4 AND tx_hash = $5 AND log_index = $6 AND status = 'pending' AND reason = $7 AND order_id IS NULL`, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, old.chain, old.txHash, old.logIndex, old.reason)
 	if err != nil {
@@ -512,7 +522,16 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							cancelObservation()
 							var changed bool
 							if reincluded {
-								changed, err = w.updateReincludedObservation(ctx, p, transfer)
+								// Sync the linked confirming shared order BEFORE moving deposit_transactions
+								// to the new log_index so any callback failure leaves deposit_transactions at
+								// the old log_index and retries cleanly on the next pass.
+								var beforeMove func() error
+								if hasObs {
+									beforeMove = func() error {
+										return obs.OnPendingReincluded(ctx, p.chain, p.txHash, p.logIndex, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp)
+									}
+								}
+								changed, err = w.updateReincludedObservation(ctx, p, transfer, beforeMove)
 							} else {
 								// Persist the attempt before fulfillment. Failure keeps
 								// the deposit retryable and must never be hidden.
@@ -524,12 +543,6 @@ func (w *Worker) reconcile(ctx context.Context, observations []depositObservatio
 							}
 							if !changed {
 								continue
-							}
-							if reincluded && hasObs {
-								if reErr := obs.OnPendingReincluded(ctx, p.chain, p.txHash, p.logIndex, transfer.LogIndex, transfer.BlockNumber, transfer.BlockHash, transfer.BlockTimestamp); reErr != nil {
-									errs = append(errs, reErr)
-									continue
-								}
 							}
 							if !reincluded && status != "pending" {
 								continue

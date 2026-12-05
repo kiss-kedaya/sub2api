@@ -1102,6 +1102,15 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	return cfg, nil
 }
 
+func hasConfiguredRPCEndpoint(raw string) bool {
+	for _, endpoint := range strings.Split(raw, ",") {
+		if strings.TrimSpace(endpoint) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveSharedChainToken(chain, symbol string) (TokenConfig, bool) {
 	want := strings.TrimSpace(symbol)
 	if want == "" {
@@ -1204,10 +1213,14 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
 			if len(tokens) == 0 {
 				return fmt.Errorf("crypto config: shared_address enabled chain %q requires at least one token", chain)
 			}
-			if sa.Enabled && strings.TrimSpace(cfg.RPC[chain]) == "" {
+			if sa.Enabled && !hasConfiguredRPCEndpoint(cfg.RPC[chain]) {
 				return fmt.Errorf("crypto config: shared_address enabled chain %q requires configured RPC endpoints", chain)
 			}
-			if _, ok := cfg.Confirmations[chain]; !ok {
+			if conf, ok := cfg.Confirmations[chain]; ok {
+				if conf <= 0 {
+					return fmt.Errorf("crypto config: shared_address enabled chain %q requires confirmations >= 1", chain)
+				}
+			} else {
 				cfg.Confirmations[chain] = def.Confirmations[chain]
 			}
 			if _, ok := cfg.ScanRange[chain]; !ok {

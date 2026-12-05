@@ -320,7 +320,7 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 		!h.notifyWalletAction(c, "destination_change", "verified") {
 		return
 	}
-	if sharedReceiveAddressesChanged(existing.SharedAddress, merged.SharedAddress) &&
+	if sharedAddressConfigChanged(existing.SharedAddress, merged.SharedAddress) &&
 		!h.notifyWalletAction(c, "shared_address_change", "verified") {
 		return
 	}

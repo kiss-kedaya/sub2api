@@ -1920,7 +1920,6 @@ func (w *Worker) processScanRange(ctx context.Context, scanner *EVMScanner, pool
 		transfers = append(transfers, nativeTransfers...)
 	}
 	own := w.ownAddressSet(ctx, chain.Chain)
-	batchCache := newReconcileBatchCache()
 	for _, transfer := range transfers {
 		// Ignore out-of-range results even if a faulty endpoint returns them.
 		if transfer.BlockNumber < from || transfer.BlockNumber > to {
@@ -1946,7 +1945,7 @@ func (w *Worker) processScanRange(ctx context.Context, scanner *EVMScanner, pool
 			}
 			continue
 		}
-		if err := w.processTransferWithCache(ctx, pool, chain, transfer, decimals, batchCache); err != nil {
+		if err := w.processTransfer(ctx, pool, chain, transfer, decimals); err != nil {
 			return err
 		}
 	}
@@ -1993,15 +1992,10 @@ func (w *Worker) creditProvisional(ctx context.Context, chain ChainConfig, trans
 	return credited, true, err
 }
 
-// verifyAndCreditProvisional is the head-observation path: the transfer was
+// verifyAndCreditProvisionalWithCache is the head-observation path: the transfer was
 // only just discovered, so it must be proven on the canonical chain before any
 // balance moves. A verification failure is not evidence against the deposit;
 // the row stays pending and the confirmation-gated retry path owns it.
-func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) (credited bool, handled bool, err error) {
-	credited, handled, _, err = w.verifyAndCreditProvisionalWithCache(ctx, pool, chain, transfer, decimals, nil)
-	return credited, handled, err
-}
-
 func (w *Worker) verifyAndCreditProvisionalWithCache(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int, cache *reconcileBatchCache) (credited bool, handled bool, observed bool, err error) {
 	_, supportsProvisional := w.handler.(provisionalCreditHandler)
 	obs, supportsConfirming := w.handler.(headConfirmingObserver)
@@ -2073,10 +2067,6 @@ type recordedTransferHandler interface {
 }
 
 func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) error {
-	return w.processTransferWithCache(ctx, pool, chain, transfer, decimals, nil)
-}
-
-func (w *Worker) processTransferWithCache(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int, cache *reconcileBatchCache) error {
 	if transfer.Amount == nil || transfer.Amount.Sign() <= 0 {
 		// ERC20 permits zero-value events. They cannot create a deposit and
 		// must not turn inexpensive dust into repeated receipt/finality RPCs.
@@ -2104,7 +2094,7 @@ func (w *Worker) processTransferWithCache(ctx context.Context, pool *rpc.Pool, c
 	receipt, verifyErr := VerifyTransaction(verifyCtx, pool, transfer.TxHash)
 	var blockTime time.Time
 	if verifyErr == nil {
-		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, cache, requireTS)
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, nil, requireTS)
 	}
 	if verifyErr == nil {
 		transfer.BlockTimestamp = blockTime
@@ -2119,6 +2109,15 @@ func (w *Worker) processTransferWithCache(ctx context.Context, pool *rpc.Pool, c
 	final := false
 	if verifyErr == nil {
 		final, verifyErr = transactionIsFinalForChain(verifyCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations)
+	}
+	if verifyErr == nil && final {
+		// Force a live canonical header check after finality right before crediting
+		// so a mid-batch reorg combined with a lagging RPC can never credit a
+		// non-canonical block.
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, nil, requireTS)
+		if verifyErr == nil {
+			transfer.BlockTimestamp = blockTime
+		}
 	}
 	if verifyErr == nil && !final {
 		if obs, ok := w.handler.(headConfirmingObserver); ok {

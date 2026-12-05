@@ -258,28 +258,31 @@ func (s *Service) sharedChainState(ctx context.Context, cfg CryptoConfig, chain 
 
 // activeSharedOrderChains returns EVM chains that still have in-flight pending/confirming
 // orders and configured RPC so disabling shared_address never strands active orders.
-func (s *Service) activeSharedOrderChains(ctx context.Context, cfg CryptoConfig) []string {
+func (s *Service) activeSharedOrderChains(ctx context.Context, cfg CryptoConfig) ([]string, error) {
 	if s == nil || s.db == nil {
-		return nil
+		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT DISTINCT chain FROM crypto_shared_orders WHERE status IN ('pending', 'confirming')`)
 	if err != nil {
-		slog.Warn("[cryptopay] failed to query active shared order chains", "error", err)
-		return nil
+		return nil, fmt.Errorf("query active shared order chains: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []string
 	for rows.Next() {
 		var chain string
-		if rows.Scan(&chain) == nil {
-			chain = strings.ToLower(strings.TrimSpace(chain))
-			if IsEVMChain(chain) && strings.TrimSpace(cfg.RPC[chain]) != "" {
-				out = append(out, chain)
-			}
+		if err := rows.Scan(&chain); err != nil {
+			return nil, fmt.Errorf("scan active shared order chain: %w", err)
+		}
+		chain = strings.ToLower(strings.TrimSpace(chain))
+		if IsEVMChain(chain) && hasConfiguredRPCEndpoint(cfg.RPC[chain]) {
+			out = append(out, chain)
 		}
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active shared order chains: %w", err)
+	}
+	return out, nil
 }
 
 func parseSharedBaseAmount(raw string) (decimal.Decimal, error) {
@@ -1301,13 +1304,15 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 		return nil, ErrSharedConfirmOwnSender
 	}
 
-	depositTxID, err := s.claimSharedManualConfirm(ctx, order, transfer, requiredConf, adminID, note)
+	depositTxID, alreadyCredited, err := s.claimSharedManualConfirm(ctx, order, transfer, requiredConf, adminID, note)
 	if err != nil {
 		return nil, err
 	}
 	processCtx, cancelProcess := context.WithTimeout(context.WithoutCancel(ctx), depositConfirmProcessTimeout)
 	defer cancelProcess()
-	if err := s.creditBoundSharedOrder(processCtx, order, transfer, depositTxID, requiredConf); err != nil {
+	if alreadyCredited {
+		s.invalidateSharedAddrCache(order.chain)
+	} else if err := s.creditBoundSharedOrder(processCtx, order, transfer, depositTxID, requiredConf); err != nil {
 		return nil, err
 	}
 
@@ -1331,10 +1336,10 @@ func (s *Service) AdminConfirmSharedOrder(ctx context.Context, adminID, orderID 
 func (s *Service) claimSharedManualConfirm(
 	ctx context.Context, order sharedOrderSettlementRow, transfer scanner.Transfer,
 	requiredConf int, adminID int64, note string,
-) (int64, error) {
+) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("begin manual shared claim tx: %w", err)
+		return 0, false, fmt.Errorf("begin manual shared claim tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -1344,10 +1349,10 @@ func (s *Service) claimSharedManualConfirm(
 		 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3 AND id <> $4`,
 		order.chain, transfer.TxHash, transfer.LogIndex, order.id).Scan(&otherOrderID)
 	if err == nil {
-		return 0, ErrSharedConfirmTxAlreadyUsed
+		return 0, false, ErrSharedConfirmTxAlreadyUsed
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("check shared order tx uniqueness: %w", err)
+		return 0, false, fmt.Errorf("check shared order tx uniqueness: %w", err)
 	}
 
 	// If overriding an existing different tx binding (e.g. RBF-dropped 0-conf tx1), lock and
@@ -1363,16 +1368,16 @@ func (s *Service) claimSharedManualConfirm(
 			 FOR UPDATE`, order.chain, order.txHash, order.logIndex).Scan(&oldDepID, &oldDepStatus, &oldDepOrderID)
 		if oldErr == nil {
 			if oldDepStatus == "credited" || oldDepOrderID.Valid {
-				return 0, ErrSharedOrderAlreadyPaid
+				return 0, false, ErrSharedOrderAlreadyPaid
 			}
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE deposit_transactions
 				   SET status = 'reverted', reason = 'superseded_by_manual_confirm', last_attempt_at = NOW()
 				 WHERE id = $1 AND status <> 'credited' AND order_id IS NULL`, oldDepID); err != nil {
-				return 0, fmt.Errorf("supersede prior shared deposit: %w", err)
+				return 0, false, fmt.Errorf("supersede prior shared deposit: %w", err)
 			}
 		} else if !errors.Is(oldErr, sql.ErrNoRows) {
-			return 0, fmt.Errorf("lock prior shared deposit: %w", oldErr)
+			return 0, false, fmt.Errorf("lock prior shared deposit: %w", oldErr)
 		}
 	}
 
@@ -1385,39 +1390,88 @@ func (s *Service) claimSharedManualConfirm(
 		order.chain, transfer.TxHash, transfer.LogIndex,
 		transfer.From, transfer.To, transfer.Token, amountStr,
 		transfer.BlockNumber, transfer.BlockHash); err != nil {
-		return 0, fmt.Errorf("insert deposit_transactions for manual shared confirm: %w", err)
+		return 0, false, fmt.Errorf("insert deposit_transactions for manual shared confirm: %w", err)
 	}
 
 	var depID int64
 	var depStatus, depReason, depTo string
 	var depOrderID sql.NullInt64
+	var depCreditedAt sql.NullTime
 	if err := tx.QueryRowContext(ctx, `
-		SELECT id, status, COALESCE(reason, ''), to_address, order_id
+		SELECT id, status, COALESCE(reason, ''), to_address, order_id, credited_at
 		  FROM deposit_transactions
 		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3
-		 FOR UPDATE`, order.chain, transfer.TxHash, transfer.LogIndex).Scan(&depID, &depStatus, &depReason, &depTo, &depOrderID); err != nil {
-		return 0, fmt.Errorf("lock deposit_transactions for manual shared confirm: %w", err)
+		 FOR UPDATE`, order.chain, transfer.TxHash, transfer.LogIndex).Scan(&depID, &depStatus, &depReason, &depTo, &depOrderID, &depCreditedAt); err != nil {
+		return 0, false, fmt.Errorf("lock deposit_transactions for manual shared confirm: %w", err)
 	}
 	if !strings.EqualFold(depTo, order.receiveAddress) {
-		return 0, ErrSharedConfirmTxAlreadyUsed
+		return 0, false, ErrSharedConfirmTxAlreadyUsed
 	}
 	switch depStatus {
 	case "pending":
 		if depOrderID.Valid && (!strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex) {
-			return 0, ErrSharedConfirmTxAlreadyUsed
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
 		}
 	case "ignored":
-		if depOrderID.Valid || (depReason != SharedDepositReasonUnmatched && depReason != SharedDepositReasonExpiredLate && depReason != SharedDepositReasonCancelled) {
-			return 0, ErrSharedConfirmTxAlreadyUsed
+		if depOrderID.Valid || depCreditedAt.Valid || (depReason != SharedDepositReasonUnmatched && depReason != SharedDepositReasonExpiredLate && depReason != SharedDepositReasonCancelled) {
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE deposit_transactions
-			   SET status = 'pending', reason = 'manual_shared_confirm', last_attempt_at = NOW()
-			 WHERE id = $1 AND status = 'ignored' AND order_id IS NULL`, depID); err != nil {
-			return 0, fmt.Errorf("reopen ignored shared deposit: %w", err)
+			   SET status = 'pending', reason = 'manual_shared_confirm',
+			       from_address = $2, block_number = $3, block_hash = $4, last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'ignored' AND order_id IS NULL AND credited_at IS NULL`,
+			depID, strings.ToLower(transfer.From), transfer.BlockNumber, transfer.BlockHash); err != nil {
+			return 0, false, fmt.Errorf("reopen ignored shared deposit: %w", err)
 		}
+	case "reverted":
+		if depOrderID.Valid || depCreditedAt.Valid || depReason != "reorg_receipt_missing" {
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'pending', reason = 'manual_shared_confirm',
+			       from_address = $2, to_address = $3, token = $4, amount = $5,
+			       block_number = $6, block_hash = $7, last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'reverted' AND reason = 'reorg_receipt_missing'
+			   AND order_id IS NULL AND credited_at IS NULL`,
+			depID, strings.ToLower(transfer.From), strings.ToLower(transfer.To),
+			strings.ToLower(transfer.Token), amountStr, transfer.BlockNumber, transfer.BlockHash); err != nil {
+			return 0, false, fmt.Errorf("reopen missing-receipt shared deposit: %w", err)
+		}
+	case "credited":
+		// If this exact already-bound transfer was credited on the ledger but the
+		// shared order failed to finalize to 'paid', finish the order without a second credit.
+		if !depOrderID.Valid || !strings.EqualFold(order.txHash, transfer.TxHash) || order.logIndex != transfer.LogIndex {
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE crypto_shared_orders
+			   SET status = 'paid',
+			       payment_order_id = COALESCE($2, payment_order_id),
+			       deposit_tx_id = CASE WHEN $3 > 0 THEN $3 ELSE deposit_tx_id END,
+			       confirmations = CASE WHEN $4 > confirmations THEN $4 ELSE confirmations END,
+			       required_confirmations = CASE WHEN $4 > required_confirmations THEN $4 ELSE required_confirmations END,
+			       manual_confirmed_by = $5, manual_confirm_note = $6,
+			       paid_at = COALESCE(paid_at, NOW()),
+			       updated_at = NOW()
+			 WHERE id = $1 AND status <> 'paid'
+			   AND lower(tx_hash) = lower($7) AND log_index = $8`,
+			order.id, depOrderID, depID, requiredConf, adminID, note, order.txHash, order.logIndex)
+		if err != nil {
+			return 0, false, fmt.Errorf("finalize already-credited shared order: %w", err)
+		}
+		if affected, err := res.RowsAffected(); err != nil {
+			return 0, false, err
+		} else if affected != 1 {
+			return 0, false, ErrSharedOrderAlreadyPaid
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, false, fmt.Errorf("commit already-credited shared order finalization: %w", err)
+		}
+		return depID, true, nil
 	default:
-		return 0, ErrSharedConfirmTxAlreadyUsed
+		return 0, false, ErrSharedConfirmTxAlreadyUsed
 	}
 
 	// CAS against the exact prior (tx_hash, log_index) binding we validated/superseded above.
@@ -1439,19 +1493,19 @@ func (s *Service) claimSharedManualConfirm(
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
-			return 0, ErrSharedConfirmTxAlreadyUsed
+			return 0, false, ErrSharedConfirmTxAlreadyUsed
 		}
-		return 0, fmt.Errorf("bind shared order tx: %w", err)
+		return 0, false, fmt.Errorf("bind shared order tx: %w", err)
 	}
 	if affected, err := res.RowsAffected(); err != nil {
-		return 0, err
+		return 0, false, err
 	} else if affected != 1 {
-		return 0, ErrSharedOrderAlreadyPaid
+		return 0, false, ErrSharedOrderAlreadyPaid
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit manual shared claim: %w", err)
+		return 0, false, fmt.Errorf("commit manual shared claim: %w", err)
 	}
-	return depID, nil
+	return depID, false, nil
 }
 
 func (s *Service) creditBoundSharedOrder(
@@ -1482,8 +1536,14 @@ func (s *Service) creditBoundSharedOrder(
 		return fmt.Errorf("credit shared order %d: %w", order.id, err)
 	}
 
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin finalize shared order tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var paymentOrderID sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		UPDATE deposit_transactions
 		   SET status = 'credited', provisional = FALSE, confirmations = $4,
 		       credited_at = COALESCE(credited_at, CURRENT_TIMESTAMP)
@@ -1492,7 +1552,7 @@ func (s *Service) creditBoundSharedOrder(
 		order.chain, strings.ToLower(transfer.TxHash), transfer.LogIndex, requiredConf).Scan(&paymentOrderID); err != nil {
 		return fmt.Errorf("finalize shared deposit_transactions: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE crypto_shared_orders
 		   SET status = 'paid',
 		       payment_order_id = COALESCE($2, payment_order_id),
@@ -1503,6 +1563,9 @@ func (s *Service) creditBoundSharedOrder(
 		 WHERE id = $1 AND status <> 'paid'`,
 		order.id, paymentOrderID, depositTxID, requiredConf); err != nil {
 		return fmt.Errorf("finalize shared order paid: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit finalize shared order: %w", err)
 	}
 	s.invalidateSharedAddrCache(order.chain)
 	return nil

@@ -96,7 +96,7 @@ func (m *SharedOrderMatcher) updateConfirmingCount(ctx context.Context, chain, t
 }
 
 // ObserveVerifiedUnconfirmed marks a matched pending order as "confirming" at 0-conf (NO balance credit).
-func (m *SharedOrderMatcher) ObserveVerifiedUnconfirmed(ctx context.Context, t scanner.Transfer, _ int, confirmations, required uint64) error {
+func (m *SharedOrderMatcher) ObserveVerifiedUnconfirmed(ctx context.Context, t scanner.Transfer, decimals int, confirmations, required uint64) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
@@ -104,6 +104,20 @@ func (m *SharedOrderMatcher) ObserveVerifiedUnconfirmed(ctx context.Context, t s
 		return err
 	}
 	txHash, from, to, token := strings.ToLower(t.TxHash), strings.ToLower(t.From), strings.ToLower(t.To), strings.ToLower(t.Token)
+	// If this transfer was previously marked reverted solely due to missing receipts
+	// (never credited and never linked to a payment_order), reopen it on fresh
+	// canonical verification so retryPending can finalize it once confirmed.
+	amountStr := decimal.NewFromBigInt(t.Amount, -int32(decimals)).String()
+	if _, err := m.db.ExecContext(ctx, `
+		UPDATE deposit_transactions
+		   SET status = 'pending', reason = '', from_address = $4, to_address = $5,
+		       token = $6, amount = $7, block_number = $8, block_hash = $9, last_attempt_at = NOW()
+		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3
+		   AND status = 'reverted' AND reason = 'reorg_receipt_missing'
+		   AND order_id IS NULL AND credited_at IS NULL`,
+		t.Chain, txHash, t.LogIndex, from, to, token, amountStr, t.BlockNumber, t.BlockHash); err != nil {
+		return fmt.Errorf("reopen missing-receipt shared deposit on head observation: %w", err)
+	}
 	if n, err := m.updateConfirmingCount(ctx, t.Chain, txHash, t.LogIndex, confirmations, required); err != nil {
 		return fmt.Errorf("refresh confirming shared order: %w", err)
 	} else if n > 0 {
@@ -185,6 +199,7 @@ func (m *SharedOrderMatcher) OnPendingReincluded(ctx context.Context, chain, txH
 		   AND NOT EXISTS (
 		       SELECT 1 FROM crypto_shared_orders e
 		        WHERE e.chain = $1 AND lower(e.tx_hash) = lower($2) AND e.log_index = $4
+		          AND e.id <> crypto_shared_orders.id
 		   )`,
 		chain, strings.ToLower(txHash), oldLogIndex, newLogIndex, blockNumber, blockHash, nullUTC(blockTS))
 	if err != nil {
@@ -235,11 +250,56 @@ func (m *SharedOrderMatcher) Process(ctx context.Context, t scanner.Transfer, de
 	}
 
 	var depositTxID int64
-	var depStatus string
+	var depStatus, depReason string
+	var depOrderID sql.NullInt64
+	var depCreditedAt sql.NullTime
 	if err := tx.QueryRowContext(ctx, `
-		SELECT id, status FROM deposit_transactions
-		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3 FOR UPDATE`, t.Chain, txHash, t.LogIndex).Scan(&depositTxID, &depStatus); err != nil {
+		SELECT id, status, COALESCE(reason, ''), order_id, credited_at
+		  FROM deposit_transactions
+		 WHERE chain = $1 AND tx_hash = $2 AND log_index = $3 FOR UPDATE`, t.Chain, txHash, t.LogIndex).
+		Scan(&depositTxID, &depStatus, &depReason, &depOrderID, &depCreditedAt); err != nil {
 		return false, fmt.Errorf("lock shared deposit_transactions: %w", err)
+	}
+	// Reopen an uncredited, unlinked shared deposit that only reverted due to
+	// transient missing receipts, refreshing it with freshly verified canonical metadata.
+	if depStatus == "reverted" && depReason == "reorg_receipt_missing" && !depOrderID.Valid && !depCreditedAt.Valid {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE deposit_transactions
+			   SET status = 'pending', reason = '', from_address = $2, to_address = $3,
+			       token = $4, amount = $5, block_number = $6, block_hash = $7,
+			       last_attempt_at = NOW()
+			 WHERE id = $1 AND status = 'reverted' AND reason = 'reorg_receipt_missing'
+			   AND order_id IS NULL AND credited_at IS NULL`,
+			depositTxID, from, to, token, amountStr, t.BlockNumber, t.BlockHash); err != nil {
+			return false, fmt.Errorf("reopen missing-receipt shared deposit: %w", err)
+		}
+		depStatus = "pending"
+	}
+	// Replay recovery: if a prior settlement credited the deposit_transactions row
+	// (with a linked payment_order) but failed before finalizing crypto_shared_orders
+	// to 'paid', finish the linked shared order without issuing a second credit.
+	if depStatus == "credited" && depOrderID.Valid {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE crypto_shared_orders
+			   SET status = 'paid',
+			       payment_order_id = COALESCE($4, payment_order_id),
+			       deposit_tx_id = CASE WHEN $5 > 0 THEN $5 ELSE deposit_tx_id END,
+			       confirmations = CASE WHEN $6 > confirmations THEN $6 ELSE confirmations END,
+			       paid_at = COALESCE(paid_at, NOW()),
+			       updated_at = NOW()
+			 WHERE chain = $1 AND lower(tx_hash) = lower($2) AND log_index = $3
+			   AND status <> 'paid'`,
+			t.Chain, txHash, t.LogIndex, depOrderID, depositTxID, requiredConf)
+		if err != nil {
+			return false, fmt.Errorf("finalize already-credited shared order: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			m.svc.invalidateSharedAddrCache(t.Chain)
+		}
+		return false, nil
 	}
 	if depStatus != "pending" {
 		return false, tx.Commit()
@@ -361,7 +421,7 @@ func findOrderForFinalizedTransferTx(
 		       SELECT 1 FROM crypto_shared_orders e
 		        WHERE e.chain = $1 AND lower(e.tx_hash) = lower($2) AND e.log_index = $6
 		   )
-		 ORDER BY id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
+		 ORDER BY id ASC LIMIT 1 FOR UPDATE`,
 		chain, txHash, to, token, rawAmount.String(), logIndex))
 	if err == nil {
 		return reincluded, true, nil
@@ -378,7 +438,7 @@ func findOrderForFinalizedTransferTx(
 		   AND status IN ('pending', 'confirming', 'expired') AND tx_hash = ''
 		   AND $5 >= date_trunc('second', created_at) AND $5 <= expires_at
 		 ORDER BY CASE status WHEN 'confirming' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, id ASC
-		 LIMIT 1 FOR UPDATE SKIP LOCKED`,
+		 LIMIT 1 FOR UPDATE`,
 		chain, to, token, rawAmount.String(), blockTS))
 	if errors.Is(err, sql.ErrNoRows) {
 		return sharedOrderSettlementRow{}, false, nil
@@ -487,7 +547,60 @@ func (h *compositeDepositHandler) ProcessProvisional(ctx context.Context, t scan
 	return false, nil
 }
 
+// HasRecordedTransfer reports whether a shared transfer is already durably handled.
+// Uncredited, unlinked missing-receipt reverts and credited rows whose linked shared
+// order is still unpaid return false so discovery/replay can re-verify and recover them.
+func (m *SharedOrderMatcher) HasRecordedTransfer(ctx context.Context, transfer scanner.Transfer, decimals int) (bool, error) {
+	if m == nil || m.db == nil || transfer.Amount == nil || transfer.Amount.Sign() <= 0 || decimals < 0 || decimals > 255 || transfer.BlockHash == "" {
+		return false, nil
+	}
+	var from, to, token, amount, blockHash, status, reason string
+	var block uint64
+	var orderID sql.NullInt64
+	var creditedAt sql.NullTime
+	var hasUnpaidSharedOrder bool
+	err := m.db.QueryRowContext(ctx, `
+		SELECT d.from_address, d.to_address, d.token, d.amount, d.block_number, d.block_hash,
+		       d.status, COALESCE(d.reason, ''), d.order_id, d.credited_at,
+		       EXISTS (
+		           SELECT 1 FROM crypto_shared_orders o
+		            WHERE o.chain = d.chain AND lower(o.tx_hash) = lower(d.tx_hash) AND o.log_index = d.log_index
+		              AND o.status <> 'paid'
+		       )
+		  FROM deposit_transactions d
+		 WHERE d.chain = $1 AND d.tx_hash = $2 AND d.log_index = $3`,
+		transfer.Chain, strings.ToLower(transfer.TxHash), transfer.LogIndex).
+		Scan(&from, &to, &token, &amount, &block, &blockHash, &status, &reason, &orderID, &creditedAt, &hasUnpaidSharedOrder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read recorded shared transfer identity: %w", err)
+	}
+	if status == "reverted" && reason == "reorg_receipt_missing" && !orderID.Valid && !creditedAt.Valid {
+		return false, nil
+	}
+	if status == "credited" && orderID.Valid && hasUnpaidSharedOrder {
+		return false, nil
+	}
+	value, err := decimal.NewFromString(amount)
+	if err != nil {
+		return false, fmt.Errorf("invalid recorded shared transfer amount")
+	}
+	known := status == "pending" || status == "credited" || status == "ignored" ||
+		status == "reverted" || status == "dead_letter"
+	return known && block == transfer.BlockNumber && strings.EqualFold(blockHash, transfer.BlockHash) &&
+		strings.EqualFold(from, transfer.From) && strings.EqualFold(to, transfer.To) && strings.EqualFold(token, transfer.Token) &&
+		value.Equal(decimal.NewFromBigInt(transfer.Amount, -int32(decimals))), nil
+}
+
 func (h *compositeDepositHandler) HasRecordedTransfer(ctx context.Context, t scanner.Transfer, decimals int) (bool, error) {
+	if isShared, err := h.isSharedTransfer(ctx, t.Chain, t.To); err != nil || isShared {
+		if err != nil {
+			return false, err
+		}
+		return h.shared.HasRecordedTransfer(ctx, t, decimals)
+	}
 	if h.hd != nil {
 		return h.hd.HasRecordedTransfer(ctx, t, decimals)
 	}

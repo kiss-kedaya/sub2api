@@ -600,9 +600,6 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 		}
 		return time.Time{}, err
 	}
-	if requireTS && header.timestamp.IsZero() {
-		return time.Time{}, fmt.Errorf("canonical block timestamp missing")
-	}
 	if entry != nil {
 		sameHeightConflict := false
 		if prevHash, hadPrev := entry.canonical[receipt.BlockNumber]; hadPrev && !strings.EqualFold(prevHash, header.hash) {
@@ -623,10 +620,15 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 		if sameHeightConflict || parentConflict || childConflict {
 			// A mid-batch reorg replaced a previously cached canonical block or
 			// contradicted a cached adjacent block: drop stale headers and finality
-			// heights for this chain before storing the refreshed header so later
-			// rows do not see pre-reorg state.
+			// heights for this chain before storing the refreshed header (or
+			// rejecting an incomplete header missing its timestamp) so later
+			// rows never see pre-reorg state.
 			entry.resetForReorg()
-		} else if entry.canonical == nil {
+		}
+		if requireTS && header.timestamp.IsZero() {
+			return time.Time{}, fmt.Errorf("canonical block timestamp missing")
+		}
+		if entry.canonical == nil {
 			entry.canonical = make(map[uint64]string)
 		}
 		entry.canonical[receipt.BlockNumber] = header.hash
@@ -642,6 +644,8 @@ func verifyCanonicalBlockCachedWithTime(ctx context.Context, pool *rpc.Pool, cha
 			}
 			entry.canonicalParents[receipt.BlockNumber] = header.parentHash
 		}
+	} else if requireTS && header.timestamp.IsZero() {
+		return time.Time{}, fmt.Errorf("canonical block timestamp missing")
 	}
 	if !strings.EqualFold(header.hash, receipt.BlockHash) {
 		return time.Time{}, ErrNonCanonicalBlock
