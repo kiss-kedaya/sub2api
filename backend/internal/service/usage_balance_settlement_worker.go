@@ -11,14 +11,19 @@ import (
 )
 
 const (
-	usageBalanceSettlementPollInterval = 250 * time.Millisecond
-	usageBalanceSettlementBatchSize    = 2000
-	usageBalanceSettlementRetention    = 15 * time.Minute
+	usageBalanceSettlementPollInterval  = 250 * time.Millisecond
+	usageBalanceSettlementBatchSize     = 2000
+	usageBalanceSettlementFlushMaxBurst = 8
+	usageBalanceSettlementFlushTimeout  = 15 * time.Second
+	usageBalanceSettlementRetention     = 15 * time.Minute
 	// 余额合并结算开启后，队列稳态行数 ≈ 扣费速率 × retention（默认 15 分钟）。
-	// 清理必须能跟上写入速率，否则表会无界增长：这里按 30s 一轮、每轮 5 万行，
-	// 即约 1600 行/秒的清理吞吐，覆盖千级 RPS 的扣费速率。
-	usageBalanceSettlementCleanupEvery = 30 * time.Second
-	usageBalanceSettlementCleanupBatch = 50000
+	// 清理在独立 goroutine 中以小批 ctid 删除执行（每批 5000 行、每 30s 最多 10 批 =
+	// 5 万行，约 1666 行/秒清理吞吐），既能覆盖千级 RPS 的扣费速率，又不会阻塞 flush()
+	// 循环或制造单事务 5 万行 WAL/锁尖刺。
+	usageBalanceSettlementCleanupEvery        = 30 * time.Second
+	usageBalanceSettlementCleanupBatch        = 5000
+	usageBalanceSettlementCleanupMaxBatches   = 10
+	usageBalanceSettlementCleanupBatchTimeout = 10 * time.Second
 )
 
 // usageBalanceSettlementConsumerRunning 表示本进程是否有一个正在排空
@@ -134,8 +139,9 @@ func (w *UsageBalanceSettlementWorker) Start() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel = cancel
-	w.wg.Add(1)
+	w.wg.Add(2)
 	go w.run(ctx)
+	go w.runCleanup(ctx)
 	if w.backlogReader != nil {
 		w.wg.Add(1)
 		go w.runBacklogMonitor(ctx)
@@ -181,9 +187,7 @@ func (w *UsageBalanceSettlementWorker) Stats() UsageBalanceSettlementWorkerStats
 func (w *UsageBalanceSettlementWorker) run(ctx context.Context) {
 	defer w.wg.Done()
 	pollTicker := time.NewTicker(usageBalanceSettlementPollInterval)
-	cleanupTicker := time.NewTicker(usageBalanceSettlementCleanupEvery)
 	defer pollTicker.Stop()
-	defer cleanupTicker.Stop()
 
 	for {
 		select {
@@ -191,6 +195,19 @@ func (w *UsageBalanceSettlementWorker) run(ctx context.Context) {
 			return
 		case <-pollTicker.C:
 			w.flush(ctx)
+		}
+	}
+}
+
+func (w *UsageBalanceSettlementWorker) runCleanup(ctx context.Context) {
+	defer w.wg.Done()
+	cleanupTicker := time.NewTicker(usageBalanceSettlementCleanupEvery)
+	defer cleanupTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
 		case <-cleanupTicker.C:
 			w.cleanup(ctx)
 		}
@@ -198,16 +215,28 @@ func (w *UsageBalanceSettlementWorker) run(ctx context.Context) {
 }
 
 func (w *UsageBalanceSettlementWorker) flush(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	for range usageBalanceSettlementFlushMaxBurst {
+		if parent.Err() != nil {
+			return
+		}
+		events, resultCount, ok := w.flushOnce(parent)
+		if !ok || (events < uint64(usageBalanceSettlementBatchSize) && resultCount < usageBalanceSettlementBatchSize) {
+			return
+		}
+	}
+}
+
+func (w *UsageBalanceSettlementWorker) flushOnce(parent context.Context) (uint64, int, bool) {
+	ctx, cancel := context.WithTimeout(parent, usageBalanceSettlementFlushTimeout)
 	defer cancel()
 	results, err := w.repo.FlushPendingBalanceSettlements(ctx, usageBalanceSettlementBatchSize)
 	if err != nil {
 		w.failures.Add(1)
-		logger.L().Warn("billing.balance_settlement_flush_failed", zap.Error(err))
-		return
+		w.logr().Warn("billing.balance_settlement_flush_failed", zap.Error(err))
+		return 0, 0, false
 	}
 	if len(results) == 0 {
-		return
+		return 0, 0, false
 	}
 	var events uint64
 	for i := range results {
@@ -217,18 +246,38 @@ func (w *UsageBalanceSettlementWorker) flush(parent context.Context) {
 	w.events.Add(events)
 	w.users.Add(uint64(len(results)))
 	w.observe(results)
+	return events, len(results), true
 }
 
 func (w *UsageBalanceSettlementWorker) cleanup(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	_, err := w.repo.DeleteAppliedBalanceSettlements(
-		ctx,
-		time.Now().Add(-usageBalanceSettlementRetention),
-		usageBalanceSettlementCleanupBatch,
-	)
-	if err != nil {
-		logger.L().Warn("billing.balance_settlement_cleanup_failed", zap.Error(err))
+	cutoff := time.Now().Add(-usageBalanceSettlementRetention)
+	var totalDeleted int64
+	for batch := range usageBalanceSettlementCleanupMaxBatches {
+		if parent.Err() != nil {
+			break
+		}
+		ctx, cancel := context.WithTimeout(parent, usageBalanceSettlementCleanupBatchTimeout)
+		deleted, err := w.repo.DeleteAppliedBalanceSettlements(
+			ctx,
+			cutoff,
+			usageBalanceSettlementCleanupBatch,
+		)
+		cancel()
+		if err != nil {
+			if parent.Err() != nil {
+				break
+			}
+			w.logr().Warn("billing.balance_settlement_cleanup_failed",
+				zap.Error(err),
+				zap.Int("batch", batch+1),
+				zap.Int64("deleted_so_far", totalDeleted),
+			)
+			break
+		}
+		totalDeleted += deleted
+		if deleted < int64(usageBalanceSettlementCleanupBatch) {
+			break
+		}
 	}
 	w.logStats()
 }

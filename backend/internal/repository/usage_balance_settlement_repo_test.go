@@ -151,13 +151,29 @@ func TestFlushPendingBalanceSettlementsBacksOffSelectedRows(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnError(errors.New("lock timeout"))
 	mock.ExpectRollback()
-	mock.ExpectExec(`(?s)UPDATE billing_balance_settlements.*available_at.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3`).
-		WithArgs(sqlmock.AnyArg(), "lock timeout").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(`(?s)WITH updated AS \(.*UPDATE billing_balance_settlements.*WHEN attempts \+ 1 >= \$3 THEN 6.*available_at.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3.*RETURNING status.*SELECT COUNT\(\*\) FILTER \(WHERE status = 6\) FROM updated`).
+		WithArgs(sqlmock.AnyArg(), "lock timeout", balanceSettlementMaxAttempts).
+		WillReturnRows(sqlmock.NewRows([]string{"dead_lettered"}).AddRow(int64(0)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
 	_, err = repo.FlushPendingBalanceSettlements(context.Background(), 100)
 	require.EqualError(t, err, "lock timeout")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRecordBalanceSettlementFailureDeadLettersAfterMaxAttempts(t *testing.T) {
+	require.Equal(t, int16(6), service.BalanceSettlementTerminal, "recordBalanceSettlementFailure hardcodes status = 6")
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectQuery(`(?s)WITH updated AS \(.*SET status = CASE\s+WHEN attempts \+ 1 >= \$3 THEN 6.*last_error = \$2.*WHERE id = ANY\(\$1::bigint\[\]\) AND status = 3.*SELECT COUNT\(\*\) FILTER \(WHERE status = 6\) FROM updated`).
+		WithArgs(sqlmock.AnyArg(), "persistent constraint failure", balanceSettlementMaxAttempts).
+		WillReturnRows(sqlmock.NewRows([]string{"dead_lettered"}).AddRow(int64(2)))
+
+	repo := &usageBalanceSettlementRepository{db: db}
+	require.NoError(t, repo.recordBalanceSettlementFailure(context.Background(), []int64{10, 11}, errors.New("persistent constraint failure")))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -196,20 +212,48 @@ func TestFlushPendingBalanceSettlementsCommitsEmptyBatch(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestDeleteAppliedBalanceSettlementsUsesIndexedSkipLockedBatch(t *testing.T) {
+func TestDeleteAppliedBalanceSettlementsUsesAdvisoryLockedCtidBatch(t *testing.T) {
+	require.NotEqual(t, usageBalanceSettlementAdvisoryLock, usageBalanceSettlementCleanupAdvisoryLock,
+		"cleanup must use a distinct advisory lock key from flush")
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
 	before := time.Now().UTC().Add(-15 * time.Minute)
-	mock.ExpectExec(`(?s)WITH doomed AS .*WHERE status IN \(4, 5\) AND applied_at < \$1.*ORDER BY applied_at, id.*LIMIT \$2.*FOR UPDATE SKIP LOCKED.*DELETE FROM billing_balance_settlements`).
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT pg_try_advisory_xact_lock\(\$1\)`).
+		WithArgs(usageBalanceSettlementCleanupAdvisoryLock).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(true))
+	mock.ExpectExec(`SET LOCAL lock_timeout = '2s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL statement_timeout = '8s'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`(?s)DELETE FROM billing_balance_settlements\s+WHERE ctid = ANY\(ARRAY\(\s+SELECT ctid\s+FROM billing_balance_settlements\s+WHERE status IN \(4, 5\) AND applied_at < \$1\s+ORDER BY applied_at, id\s+LIMIT \$2\s+\)\)\s+AND status IN \(4, 5\)`).
 		WithArgs(before, 5000).
 		WillReturnResult(sqlmock.NewResult(0, 321))
+	mock.ExpectCommit()
 
 	repo := &usageBalanceSettlementRepository{db: db}
 	deleted, err := repo.DeleteAppliedBalanceSettlements(context.Background(), before, 0)
 	require.NoError(t, err)
 	require.Equal(t, int64(321), deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestDeleteAppliedBalanceSettlementsSkipsWhenAnotherInstanceLeads(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT pg_try_advisory_xact_lock\(\$1\)`).
+		WithArgs(usageBalanceSettlementCleanupAdvisoryLock).
+		WillReturnRows(sqlmock.NewRows([]string{"locked"}).AddRow(false))
+	mock.ExpectCommit()
+
+	repo := &usageBalanceSettlementRepository{db: db}
+	deleted, err := repo.DeleteAppliedBalanceSettlements(context.Background(), time.Now().UTC(), 5000)
+	require.NoError(t, err)
+	require.Zero(t, deleted)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -274,14 +318,17 @@ func TestFlushPendingBalanceSettlementsReturnsAlertPreferences(t *testing.T) {
 // 没有 FOR UPDATE（不和结算 worker 争锁）。
 func TestBalanceSettlementBacklogQueryIsBoundedAndIndexShaped(t *testing.T) {
 	require.Equal(t, int16(3), service.BalanceSettlementPending, "balanceSettlementBacklogSQL hardcodes status = 3")
+	require.Equal(t, int16(6), service.BalanceSettlementTerminal, "terminal rows have status = 6 and are excluded by status = 3")
 
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 
 	mock.ExpectQuery(`(?s)SELECT 1 FROM billing_balance_settlements WHERE status = 3 LIMIT \$1.*`+
-		`WHERE status = 3\s+ORDER BY available_at, id\s+LIMIT \$2`).
-		WithArgs(int64(40000), 256).
+		`MIN\(head\.created_at\) FILTER \(WHERE head\.attempts = 0\).*`+
+		`MIN\(head\.created_at\) FILTER \(WHERE head\.attempts < \$3\).*`+
+		`WHERE status = 3 AND available_at <= NOW\(\)\s+ORDER BY available_at, id\s+LIMIT \$2`).
+		WithArgs(int64(40000), 256, balanceSettlementMaxAttempts).
 		WillReturnRows(sqlmock.NewRows([]string{"depth", "oldest_ms"}).AddRow(int64(1234), int64(2500)))
 
 	repo := &usageBalanceSettlementRepository{db: db}
@@ -302,7 +349,7 @@ func TestBalanceSettlementBacklogReportsCappedDepthAndDefaultsTheCap(t *testing.
 	t.Cleanup(func() { _ = db.Close() })
 
 	mock.ExpectQuery(`(?s)FROM billing_balance_settlements`).
-		WithArgs(int64(20000), 256).
+		WithArgs(int64(20000), 256, balanceSettlementMaxAttempts).
 		WillReturnRows(sqlmock.NewRows([]string{"depth", "oldest_ms"}).AddRow(int64(20000), int64(0)))
 
 	repo := &usageBalanceSettlementRepository{db: db}

@@ -31,6 +31,8 @@ const (
 	defaultUsageRecordAutoScaleInterval    = 3 * time.Second
 	defaultUsageRecordAutoScaleCooldown    = 10 * time.Second
 	usageRecordDropLogInterval             = 5 * time.Second
+	usageRecordAutoScaleMaxDBPoolPercent   = 40
+	usageRecordAutoScaleMinDBCap           = 32
 )
 
 // UsageRecordTask 是提交到使用量记录池的任务。
@@ -71,6 +73,10 @@ type UsageRecordWorkerPoolOptions struct {
 	AutoScaleDownStep     int
 	AutoScaleInterval     time.Duration
 	AutoScaleCooldown     time.Duration
+	// DBMaxOpenConns 是数据库连接池最大连接数（可选，<=0 表示未知）。
+	// 已知时自动扩容上限会被收敛到不超过 max(32, min(configured, dbMaxOpenConns*40/100))，
+	// 避免异步记账 worker 占满整座 PG 连接池饿死在线鉴权与结算。
+	DBMaxOpenConns int
 }
 
 // UsageRecordWorkerPoolStats 使用量记录池运行时统计。
@@ -122,6 +128,20 @@ type UsageRecordWorkerPool struct {
 // NewUsageRecordWorkerPool 从配置构建使用量记录池。
 func NewUsageRecordWorkerPool(cfg *config.Config) *UsageRecordWorkerPool {
 	opts := usageRecordPoolOptionsFromConfig(cfg)
+	if cfg != nil && cfg.Database.MaxOpenConns > 0 && opts.AutoScaleEnabled {
+		configuredMax := cfg.Gateway.UsageRecord.AutoScaleMaxWorkers
+		if configuredMax <= 0 {
+			configuredMax = defaultUsageRecordAutoScaleMaxWorkers
+		}
+		if opts.AutoScaleMaxWorkers < configuredMax {
+			logger.L().With(
+				zap.String("component", "service.usage_record_worker_pool"),
+				zap.Int("configured_max_workers", configuredMax),
+				zap.Int("effective_max_workers", opts.AutoScaleMaxWorkers),
+				zap.Int("db_max_open_conns", cfg.Database.MaxOpenConns),
+			).Info("usage_record.auto_scale_capped_to_db_pool")
+		}
+	}
 	return NewUsageRecordWorkerPoolWithOptions(opts)
 }
 
@@ -445,6 +465,9 @@ func usageRecordPoolOptionsFromConfig(cfg *config.Config) UsageRecordWorkerPoolO
 	if cfg.Gateway.UsageRecord.AutoScaleCooldownSeconds >= 0 {
 		opts.AutoScaleCooldown = time.Duration(cfg.Gateway.UsageRecord.AutoScaleCooldownSeconds) * time.Second
 	}
+	if cfg.Database.MaxOpenConns > 0 {
+		opts.DBMaxOpenConns = cfg.Database.MaxOpenConns
+	}
 	return normalizeUsageRecordPoolOptions(opts)
 }
 
@@ -485,6 +508,12 @@ func normalizeUsageRecordPoolOptions(opts UsageRecordWorkerPoolOptions) UsageRec
 		if opts.AutoScaleMaxWorkers < opts.AutoScaleMinWorkers {
 			opts.AutoScaleMaxWorkers = opts.AutoScaleMinWorkers
 		}
+		if opts.DBMaxOpenConns > 0 {
+			opts.AutoScaleMaxWorkers = capUsageRecordAutoScaleMaxWorkers(opts.AutoScaleMaxWorkers, opts.DBMaxOpenConns)
+			if opts.AutoScaleMinWorkers > opts.AutoScaleMaxWorkers {
+				opts.AutoScaleMinWorkers = opts.AutoScaleMaxWorkers
+			}
+		}
 		if opts.WorkerCount < opts.AutoScaleMinWorkers {
 			opts.WorkerCount = opts.AutoScaleMinWorkers
 		}
@@ -517,6 +546,17 @@ func normalizeUsageRecordPoolOptions(opts UsageRecordWorkerPoolOptions) UsageRec
 		opts.AutoScaleMaxWorkers = opts.WorkerCount
 	}
 	return opts
+}
+
+func capUsageRecordAutoScaleMaxWorkers(configured, dbMaxOpenConns int) int {
+	if dbMaxOpenConns <= 0 {
+		return configured
+	}
+	dbCap := max(usageRecordAutoScaleMinDBCap, dbMaxOpenConns*usageRecordAutoScaleMaxDBPoolPercent/100)
+	if configured > dbCap {
+		return dbCap
+	}
+	return configured
 }
 
 func (m UsageRecordSubmitMode) String() string {

@@ -491,3 +491,79 @@ func TestUsageRecordWorkerPool_ResizeAndLogDropBranches(t *testing.T) {
 		pool.logDrop("full")
 	})
 }
+
+func TestUsageRecordWorkerPool_DBPoolCapBoundsAutoScaleMaxWorkers(t *testing.T) {
+	t.Run("caps default 512 auto-scale max to 40 percent of 256 db conns", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Database.MaxOpenConns = 256
+		cfg.Gateway.UsageRecord.WorkerCount = 128
+		cfg.Gateway.UsageRecord.AutoScaleEnabled = true
+		cfg.Gateway.UsageRecord.AutoScaleMinWorkers = 128
+		cfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 512
+
+		opts := usageRecordPoolOptionsFromConfig(cfg)
+		require.Equal(t, 102, opts.AutoScaleMaxWorkers)
+		require.Equal(t, 102, opts.AutoScaleMinWorkers)
+		require.Equal(t, 102, opts.WorkerCount)
+
+		pool := NewUsageRecordWorkerPool(cfg)
+		t.Cleanup(pool.Stop)
+		require.Equal(t, 102, pool.Stats().MaxConcurrency)
+	})
+
+	t.Run("preserves lower min and initial workers while capping max", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Database.MaxOpenConns = 256
+		cfg.Gateway.UsageRecord.WorkerCount = 64
+		cfg.Gateway.UsageRecord.AutoScaleEnabled = true
+		cfg.Gateway.UsageRecord.AutoScaleMinWorkers = 64
+		cfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 512
+
+		opts := usageRecordPoolOptionsFromConfig(cfg)
+		require.Equal(t, 64, opts.WorkerCount)
+		require.Equal(t, 64, opts.AutoScaleMinWorkers)
+		require.Equal(t, 102, opts.AutoScaleMaxWorkers)
+	})
+
+	t.Run("respects floor of 32 for small db pools", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Database.MaxOpenConns = 50 // 40% = 20 -> floor 32
+		cfg.Gateway.UsageRecord.WorkerCount = 128
+		cfg.Gateway.UsageRecord.AutoScaleEnabled = true
+		cfg.Gateway.UsageRecord.AutoScaleMinWorkers = 16
+		cfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 512
+
+		opts := usageRecordPoolOptionsFromConfig(cfg)
+		require.Equal(t, 32, opts.AutoScaleMaxWorkers)
+		require.Equal(t, 16, opts.AutoScaleMinWorkers)
+		require.Equal(t, 32, opts.WorkerCount)
+	})
+
+	t.Run("never inflates explicitly smaller max workers", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Database.MaxOpenConns = 256
+		cfg.Gateway.UsageRecord.WorkerCount = 8
+		cfg.Gateway.UsageRecord.AutoScaleEnabled = true
+		cfg.Gateway.UsageRecord.AutoScaleMinWorkers = 8
+		cfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 16
+
+		opts := usageRecordPoolOptionsFromConfig(cfg)
+		require.Equal(t, 8, opts.WorkerCount)
+		require.Equal(t, 8, opts.AutoScaleMinWorkers)
+		require.Equal(t, 16, opts.AutoScaleMaxWorkers)
+	})
+
+	t.Run("allows full configured max when db pool is large", func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.Database.MaxOpenConns = 2000 // 40% = 800 >= 512
+		cfg.Gateway.UsageRecord.WorkerCount = 128
+		cfg.Gateway.UsageRecord.AutoScaleEnabled = true
+		cfg.Gateway.UsageRecord.AutoScaleMinWorkers = 128
+		cfg.Gateway.UsageRecord.AutoScaleMaxWorkers = 512
+
+		opts := usageRecordPoolOptionsFromConfig(cfg)
+		require.Equal(t, 128, opts.WorkerCount)
+		require.Equal(t, 128, opts.AutoScaleMinWorkers)
+		require.Equal(t, 512, opts.AutoScaleMaxWorkers)
+	})
+}
