@@ -1936,16 +1936,16 @@ func detectConflicts(entries []modelEntry, platform, errCode, label string) erro
 
 // CreateChannelInput 创建渠道输入
 type CreateChannelInput struct {
-	SubsiteID                  *int64
-	Name                       string
-	Description                string
-	GroupIDs                   []int64
-	ModelPricing               []ChannelModelPricing
-	ModelMapping               map[string]map[string]string // platform → {src→dst}
-	BillingModelSource         string
-	RestrictModels             bool
-	Features                   string
-	FeaturesConfig             map[string]any
+	SubsiteID                     *int64
+	Name                          string
+	Description                   string
+	GroupIDs                      []int64
+	ModelPricing                  []ChannelModelPricing
+	ModelMapping                  map[string]map[string]string // platform → {src→dst}
+	BillingModelSource            string
+	RestrictModels                bool
+	Features                      string
+	FeaturesConfig                map[string]any
 	ApplyPricingToAccountStats    bool
 	AccountStatsPricingRules      []AccountStatsPricingRule
 	DomesticDefaultPricingEnabled bool

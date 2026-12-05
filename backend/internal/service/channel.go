@@ -93,8 +93,8 @@ type AccountStatsPricingRule struct {
 
 // ChannelModelPricing 渠道模型定价条目
 type ChannelModelPricing struct {
-	ID                           int64               `json:"id,omitempty"`
-	ChannelID                    int64               `json:"channel_id,omitempty"`
+	ID                           int64                `json:"id,omitempty"`
+	ChannelID                    int64                `json:"channel_id,omitempty"`
 	Platform                     string               `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
 	Models                       []string             `json:"models"`
 	BillingMode                  BillingMode          `json:"billing_mode"`

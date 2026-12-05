@@ -777,10 +777,10 @@ func TestChannelHandler_DomesticCNYAndVideoPricingRoundTrip(t *testing.T) {
 	router.GET("/channels/model-pricing", h.GetModelDefaultPricing)
 
 	for _, tc := range []struct {
-		model        string
-		wantVendor   string
-		wantMode     string
-		wantHasPeak  bool
+		model       string
+		wantVendor  string
+		wantMode    string
+		wantHasPeak bool
 	}{
 		{model: "deepseek-v4-pro", wantVendor: "deepseek", wantMode: "token", wantHasPeak: true},
 		{model: "kling-v2", wantVendor: "kling", wantMode: "video", wantHasPeak: false},

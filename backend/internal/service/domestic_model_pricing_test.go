@@ -18,10 +18,12 @@ type domesticPricingChannelRepoStub struct {
 	groupPlatforms map[int64]string
 }
 
-func (r *domesticPricingChannelRepoStub) Create(context.Context, *Channel) error             { return nil }
-func (r *domesticPricingChannelRepoStub) GetByID(context.Context, int64) (*Channel, error)   { return nil, ErrChannelNotFound }
-func (r *domesticPricingChannelRepoStub) Update(context.Context, *Channel) error             { return nil }
-func (r *domesticPricingChannelRepoStub) Delete(context.Context, int64) error                { return nil }
+func (r *domesticPricingChannelRepoStub) Create(context.Context, *Channel) error { return nil }
+func (r *domesticPricingChannelRepoStub) GetByID(context.Context, int64) (*Channel, error) {
+	return nil, ErrChannelNotFound
+}
+func (r *domesticPricingChannelRepoStub) Update(context.Context, *Channel) error { return nil }
+func (r *domesticPricingChannelRepoStub) Delete(context.Context, int64) error    { return nil }
 func (r *domesticPricingChannelRepoStub) List(context.Context, pagination.PaginationParams, string, string) ([]Channel, *pagination.PaginationResult, error) {
 	return r.channels, &pagination.PaginationResult{Total: int64(len(r.channels))}, nil
 }
@@ -32,12 +34,18 @@ func (r *domesticPricingChannelRepoStub) ListAll(context.Context) ([]Channel, er
 	}
 	return out, nil
 }
-func (r *domesticPricingChannelRepoStub) ExistsByName(context.Context, string) (bool, error) { return false, nil }
+func (r *domesticPricingChannelRepoStub) ExistsByName(context.Context, string) (bool, error) {
+	return false, nil
+}
 func (r *domesticPricingChannelRepoStub) ExistsByNameExcluding(context.Context, string, int64) (bool, error) {
 	return false, nil
 }
-func (r *domesticPricingChannelRepoStub) GetGroupIDs(context.Context, int64) ([]int64, error) { return nil, nil }
-func (r *domesticPricingChannelRepoStub) SetGroupIDs(context.Context, int64, []int64) error   { return nil }
+func (r *domesticPricingChannelRepoStub) GetGroupIDs(context.Context, int64) ([]int64, error) {
+	return nil, nil
+}
+func (r *domesticPricingChannelRepoStub) SetGroupIDs(context.Context, int64, []int64) error {
+	return nil
+}
 func (r *domesticPricingChannelRepoStub) GetChannelIDByGroupID(context.Context, int64) (int64, error) {
 	return 0, nil
 }
@@ -181,7 +189,7 @@ func TestDomesticDefaultPricing_OptInIsolationAndOverrides(t *testing.T) {
 
 	t.Run("explicit special-case rule overrides domestic default while inheriting official peak when time_pricing omitted", func(t *testing.T) {
 		rate := 7.14
-		customIn := 7.14e-6  // ¥7.14 / MTok -> $1.00 / MTok
+		customIn := 7.14e-6   // ¥7.14 / MTok -> $1.00 / MTok
 		customOut := 14.28e-6 // ¥14.28 / MTok -> $2.00 / MTok
 		bs, _, resolver, gid := newDomesticPricingTestHarness(t, Channel{
 			ID:                            3,
@@ -251,8 +259,8 @@ func TestDomesticDefaultPricing_OptInIsolationAndOverrides(t *testing.T) {
 func TestChannelVideoPricing_ExactDecimalModesAndAudio(t *testing.T) {
 	ctx := context.Background()
 	rate := 7.14
-	p720 := 0.714  // ¥0.714/s -> $0.10/s
-	p1080 := 1.428 // ¥1.428/s -> $0.20/s
+	p720 := 0.714     // ¥0.714/s -> $0.10/s
+	p1080 := 1.428    // ¥1.428/s -> $0.20/s
 	audioAdd := 0.357 // ¥0.357/s -> $0.05/s
 	audioMult := 2.0
 	noAudio := false
@@ -422,6 +430,10 @@ func TestParseVideoWithAudioFlag(t *testing.T) {
 
 	grokInfo := ParseGrokMediaRequest("application/json", []byte(`{"model":"kling-v2","prompt":"sunset","resolution":"1080p","duration":5,"sound":"on"}`))
 	require.True(t, grokInfo.WithAudio)
+
+	// Grok Imagine Video strips generate_audio before forwarding, so WithAudio stays false.
+	xaiInfo := ParseGrokMediaRequest("application/json", []byte(`{"model":"grok-imagine-video","prompt":"sunset","resolution":"720p","duration":6,"generate_audio":true}`))
+	require.False(t, xaiInfo.WithAudio)
 }
 
 func TestValidatePricingCurrencyAndVideo(t *testing.T) {

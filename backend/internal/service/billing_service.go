@@ -2555,11 +2555,17 @@ func (s *BillingService) CalculateImageCost(model string, imageSize string, imag
 // groupConfig: 分组配置的每秒价格（可能为 nil，表示使用默认值）
 // rateMultiplier: 费率倍数
 func (s *BillingService) CalculateVideoCost(model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
+	return s.CalculateVideoCostForProvider("", model, resolution, videoCount, durationSeconds, groupConfig, rateMultiplier)
+}
+
+// CalculateVideoCostForProvider computes per-second video generation cost honoring
+// the video provider's duration ceiling (e.g. 60s for Seedance vs 15s for Grok).
+func (s *BillingService) CalculateVideoCostForProvider(provider string, model string, resolution string, videoCount int, durationSeconds int, groupConfig *VideoPriceConfig, rateMultiplier float64) *CostBreakdown {
 	if videoCount <= 0 {
 		return &CostBreakdown{}
 	}
 	resolution = NormalizeVideoBillingResolutionForModel(model, resolution)
-	durationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds)
+	durationSeconds = NormalizeVideoBillingDurationSecondsForProvider(provider, durationSeconds)
 
 	perSecondPrice := s.getVideoUnitPrice(model, resolution, groupConfig)
 	totalCost := perSecondPrice * float64(durationSeconds) * float64(videoCount)

@@ -969,14 +969,14 @@ func TestSubsiteHandlerM2_SelfOperatedGroupImageAndVideoPricing(t *testing.T) {
 
 	// 1. Create self-operated group with image & domestic video pricing fields.
 	c, w := makeSubsiteGinCtx(http.MethodPost, "/subsite-admin/self-operated/groups", map[string]any{
-		"name":            "DomesticMediaGroup",
-		"platform":        service.PlatformOpenAI,
-		"rate_multiplier": 1.2,
-		"image_price_1k":  0.03,
-		"image_price_2k":  0.05,
-		"image_price_4k":  0.09,
-		"video_price_480p": 0.04,
-		"video_price_720p": 0.07,
+		"name":              "DomesticMediaGroup",
+		"platform":          service.PlatformOpenAI,
+		"rate_multiplier":   1.2,
+		"image_price_1k":    0.03,
+		"image_price_2k":    0.05,
+		"image_price_4k":    0.09,
+		"video_price_480p":  0.04,
+		"video_price_720p":  0.07,
 		"video_price_1080p": 0.12,
 		"video_model_prices": map[string]map[string]float64{
 			"kling-v2":                {"720p": 0.06, "1080p": 0.10},

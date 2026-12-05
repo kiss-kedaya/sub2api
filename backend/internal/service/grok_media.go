@@ -179,7 +179,11 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 	if n := gjson.GetBytes(body, "n"); n.Exists() && n.Type == gjson.Number {
 		info.N = int(n.Int())
 	}
-	info.WithAudio = parseVideoWithAudioFlag(body)
+	// Grok Imagine Video strips generate_audio before forwarding (applyGrokImagineVideoGeometry),
+	// so only parse audio flags for non-Grok video models whose forwarded body carries the flag.
+	if CanonicalGrokImagineVideoPriceFamily(info.Model) == "" {
+		info.WithAudio = parseVideoWithAudioFlag(body)
+	}
 	appendJSONImageURLs := func(value gjson.Result) {
 		if !value.Exists() {
 			return
