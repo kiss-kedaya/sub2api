@@ -602,7 +602,7 @@
           </template>
 
           <template #cell-last_used_ip="{ value }">
-            <span v-if="value" class="whitespace-nowrap font-mono text-sm tabular-nums text-muted">
+            <span v-if="value" class="font-mono text-sm tabular-nums text-muted md:whitespace-nowrap">
               {{ value }}
             </span>
             <span v-else class="text-sm text-dimmed">-</span>

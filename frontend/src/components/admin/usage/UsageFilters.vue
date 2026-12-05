@@ -689,7 +689,7 @@ const searchInputUi = (hasClear: boolean) => ({
   trailing: 'pe-2'
 })
 const CLEAR_BUTTON_CLASS =
-  'inline-flex size-6 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary'
+  'inline-flex size-6 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus-visible:outline-2 focus-visible:outline-primary'
 const DROPDOWN_PANEL_CLASS =
   'usage-filter-dropdown absolute inset-x-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto overscroll-contain rounded-xl border border-default bg-default p-1 shadow-(--app-shadow-popover) ring-1 ring-black/[0.04] dark:border-accented/80 dark:ring-white/[0.06]'
 const dropdownOptionClass = (selected: boolean) => [
@@ -960,6 +960,7 @@ const debounceUserSearch = (value?: string | number | null) => {
   }
 
   const sequence = userSearchSequence
+  showUserDropdown.value = true
   userSearching.value = true
   userSearchTimeout = setTimeout(async () => {
     userSearchTimeout = null
@@ -983,6 +984,7 @@ const debounceUserSearch = (value?: string | number | null) => {
 const debounceApiKeySearch = () => {
   if (props.observer) return
   if (apiKeySearchTimeout) clearTimeout(apiKeySearchTimeout)
+  showApiKeyDropdown.value = true
   apiKeySearching.value = true
   apiKeySearchTimeout = setTimeout(async () => {
     try {
@@ -1054,6 +1056,7 @@ const onClearApiKey = () => {
 const debounceAccountSearch = () => {
   if (props.observer) return
   if (accountSearchTimeout) clearTimeout(accountSearchTimeout)
+  if (accountKeyword.value) showAccountDropdown.value = true
   accountSearching.value = true
   accountSearchTimeout = setTimeout(async () => {
     if (!accountKeyword.value) {

@@ -140,17 +140,20 @@
                 data-testid="email-blacklist-search"
               >
                 <template v-if="search" #trailing>
-                  <button
+                  <UButton
                     type="button"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    square
+                    icon="i-lucide-x"
                     data-testid="email-blacklist-search-clear"
-                    class="inline-flex size-5 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+                    class="size-5 rounded-md p-0 text-dimmed active:scale-95 focus-visible:outline-2 focus-visible:outline-primary"
                     :aria-label="t('common.clear')"
                     :title="t('common.clear')"
                     @mousedown.prevent
                     @click="search = ''"
-                  >
-                    <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
-                  </button>
+                  />
                 </template>
               </UInput>
               <UButton

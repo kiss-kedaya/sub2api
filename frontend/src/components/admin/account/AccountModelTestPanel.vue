@@ -7,6 +7,7 @@
       <div class="model-test-toolbar-controls">
         <div class="model-test-search-wrap">
           <UInput
+            ref="modelSearchInputRef"
             v-model="modelQuery"
             type="search"
             name="account-model-test-search"
@@ -29,12 +30,12 @@
             <template v-if="modelQuery" #trailing>
               <button
                 type="button"
-                class="model-test-search-clear inline-flex size-5 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+                class="model-test-search-clear inline-flex size-5 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus-visible:outline-2 focus-visible:outline-primary"
                 data-testid="model-test-search-clear"
                 :aria-label="t('common.clear')"
                 :title="t('common.clear')"
                 @mousedown.prevent
-                @click="modelQuery = ''"
+                @click="clearModelQuery"
               >
                 <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
               </button>
@@ -292,7 +293,12 @@ const loadConcurrencyPreference = (): number => {
   return DEFAULT_ACCOUNT_MODEL_TEST_CONCURRENCY
 }
 
+const modelSearchInputRef = ref<{ inputRef?: HTMLInputElement | null } | null>(null)
 const modelQuery = ref('')
+const clearModelQuery = () => {
+  modelQuery.value = ''
+  modelSearchInputRef.value?.inputRef?.focus()
+}
 const searchInputUi = computed(() => ({
   base: [
     'h-9 rounded-lg focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',

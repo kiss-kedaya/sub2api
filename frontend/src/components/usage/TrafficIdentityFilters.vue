@@ -22,7 +22,7 @@
         :placeholder="t('admin.usage.searchUserPlaceholder')"
         @update:model-value="scheduleUsers"
         @focus="userOpen = true"
-        @keydown.esc="userOpen = false"
+        @keydown.esc="dismissUserDropdown"
       >
         <template v-if="modelValue.user_id || userKeyword" #trailing>
           <button
@@ -79,7 +79,7 @@
         :placeholder="t('admin.usage.searchApiKeyPlaceholder')"
         @update:model-value="scheduleKeys"
         @focus="openKeys"
-        @keydown.esc="keyOpen = false"
+        @keydown.esc="dismissKeyDropdown"
       >
         <template v-if="modelValue.api_key_id || keyKeyword" #trailing>
           <button
@@ -149,7 +149,7 @@ const searchInputUi = (hasClear: boolean) => ({
   trailing: 'pe-2'
 })
 const CLEAR_BUTTON_CLASS =
-  'inline-flex size-6 max-sm:min-h-11 max-sm:min-w-11 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary'
+  'inline-flex size-6 max-sm:min-h-11 max-sm:min-w-11 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus-visible:outline-2 focus-visible:outline-primary'
 const DROPDOWN_PANEL_CLASS =
   'absolute inset-x-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto overscroll-contain rounded-xl border border-default bg-default p-1 shadow-(--app-shadow-popover) ring-1 ring-black/[0.04] dark:border-accented/80 dark:ring-white/[0.06]'
 const dropdownOptionClass = (selected: boolean) => [
@@ -189,6 +189,8 @@ function scheduleKeys() {
   keyResults.value = []
   keyTimer = setTimeout(() => { keyOpen.value = true; void lookupKeys(query) }, 300)
 }
+function dismissUserDropdown() { clearTimeout(userTimer); userSequence++; userOpen.value = false }
+function dismissKeyDropdown() { clearTimeout(keyTimer); keySequence++; keyOpen.value = false }
 function openKeys() { keyOpen.value = true; void lookupKeys(props.modelValue.api_key_id ? '' : keyKeyword.value.trim()) }
 function selectUser(user: SimpleUser) {
   clearTimeout(userTimer); userSequence++; clearTimeout(keyTimer); keySequence++

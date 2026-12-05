@@ -1565,6 +1565,7 @@ function closeDownloadParts() {
 }
 
 function restoreBackup(id: string) {
+  if (restoringId.value) return
   const target = backups.value.find(r => r.id === id)
   if (target && isRestoreUnsupported(target)) {
     appStore.showWarning(t('admin.backup.actions.restoreManualOnly'))

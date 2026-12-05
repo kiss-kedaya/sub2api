@@ -43,7 +43,7 @@
               data-testid="docs-search-modal-clear"
               :aria-label="t('docs.searchClear')"
               :title="t('docs.searchClear')"
-              class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+              class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus-visible:outline-2 focus-visible:outline-primary"
               @mousedown.prevent
               @click="clearQuery"
             >
@@ -53,7 +53,7 @@
             <button
               type="button"
               data-testid="docs-search-modal-close"
-              class="rounded-md border border-default bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-muted transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+              class="rounded-md border border-default bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-muted transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted focus-visible:outline-2 focus-visible:outline-primary"
               @click="emit('close')"
             >
               ESC

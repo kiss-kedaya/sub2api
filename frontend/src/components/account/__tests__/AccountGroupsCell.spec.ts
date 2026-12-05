@@ -52,12 +52,12 @@ describe('AccountGroupsCell', () => {
     const trigger = wrapper.get('[data-testid="account-groups-more"]')
     expect(trigger.text().trim()).toBe('+4')
     expect(trigger.attributes('aria-label')).toBe('admin.accounts.groupCountTotal:6')
-    expect(wrapper.findAll('[data-testid="group-badge"]')).toHaveLength(2)
+    expect(wrapper.findAll('[data-testid="account-groups-cell"] > div > [data-testid="group-badge"]')).toHaveLength(2)
   })
 
   it('renders all chips without a +N trigger when within maxDisplay', () => {
     const wrapper = mountCell(makeGroups(3), 3)
     expect(wrapper.find('[data-testid="account-groups-more"]').exists()).toBe(false)
-    expect(wrapper.findAll('[data-testid="group-badge"]')).toHaveLength(3)
+    expect(wrapper.findAll('[data-testid="account-groups-cell"] > div > [data-testid="group-badge"]')).toHaveLength(3)
   })
 })
