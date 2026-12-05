@@ -3,6 +3,7 @@
     <!-- 列表搜索框不是登录表单：显式 off + 非凭据 name + 密码管理器忽略标记 + 交互前 readonly，
          避免浏览器忽略 autocomplete="off" 在密码框弹出时把保存的账号自动填进搜索框。 -->
     <UInput
+      ref="inputRef"
       :model-value="modelValue"
       type="search"
       name="list-search"
@@ -16,6 +17,7 @@
       spellcheck="false"
       icon="i-lucide-search"
       class="w-full"
+      :ui="inputUi"
       :readonly="isLockedReadonly"
       :placeholder="placeholder"
       @pointerdown="unlockInput"
@@ -25,21 +27,38 @@
       @keydown="unlockInput"
       @blur="lockInputIfEmpty"
       @update:model-value="handleInput"
-    />
+    >
+      <template v-if="hasValue" #trailing>
+        <button
+          type="button"
+          data-testid="search-input-clear"
+          class="inline-flex size-6 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+          :aria-label="clearAriaLabel"
+          :title="clearAriaLabel"
+          @mousedown.prevent
+          @click="clearInput"
+        >
+          <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+        </button>
+      </template>
+    </UInput>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
 
 const props = withDefaults(defineProps<{
   modelValue: string
   placeholder?: string
   debounceMs?: number
+  clearLabel?: string
 }>(), {
   placeholder: 'Search...',
-  debounceMs: 300
+  debounceMs: 300,
+  clearLabel: ''
 })
 
 const emit = defineEmits<{
@@ -47,8 +66,28 @@ const emit = defineEmits<{
   (e: 'search', value: string): void
 }>()
 
+let translate: ((key: string) => string) | null = null
+try {
+  translate = useI18n().t
+} catch {
+  translate = null
+}
+
+const inputRef = ref<{ inputRef?: HTMLInputElement | null } | null>(null)
 const inputUnlocked = ref(false)
+const hasValue = computed(() => props.modelValue.length > 0)
 const isLockedReadonly = computed(() => !inputUnlocked.value && !props.modelValue)
+const clearAriaLabel = computed(() => props.clearLabel || translate?.('common.clear') || 'Clear')
+
+const inputUi = computed(() => ({
+  base: [
+    'rounded-lg focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
+    hasValue.value ? 'pe-9' : ''
+  ]
+    .filter(Boolean)
+    .join(' '),
+  trailing: 'pe-1.5'
+}))
 
 const unlockInput = (event?: Event) => {
   if (!inputUnlocked.value) {
@@ -67,13 +106,24 @@ const lockInputIfEmpty = () => {
   }
 }
 
-const debouncedEmitSearch = useDebounceFn((value: string) => {
+let searchSequence = 0
+const debouncedEmitSearch = useDebounceFn((value: string, sequence: number) => {
+  if (sequence !== searchSequence) return
   emit('search', value)
 }, props.debounceMs)
 
 const handleInput = (raw: string | number | null | undefined) => {
   const value = raw == null ? '' : String(raw)
+  const sequence = ++searchSequence
   emit('update:modelValue', value)
-  debouncedEmitSearch(value)
+  debouncedEmitSearch(value, sequence)
+}
+
+const clearInput = () => {
+  searchSequence += 1
+  unlockInput()
+  emit('update:modelValue', '')
+  emit('search', '')
+  inputRef.value?.inputRef?.focus()
 }
 </script>

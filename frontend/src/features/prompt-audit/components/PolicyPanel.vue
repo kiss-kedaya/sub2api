@@ -16,7 +16,38 @@
             @update:model-value="setScope"
           />
           <div v-if="!draft.all_groups" class="mt-3 space-y-2">
-            <UInput v-model="groupSearch" type="search" icon="i-lucide-search" class="w-full" :placeholder="t('admin.promptAudit.policy.searchGroups')" :aria-label="t('admin.promptAudit.policy.searchGroups')" />
+            <UInput
+              v-model="groupSearch"
+              type="search"
+              name="prompt-audit-group-search"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+              icon="i-lucide-search"
+              :ui="groupSearchUi"
+              class="w-full"
+              :placeholder="t('admin.promptAudit.policy.searchGroups')"
+              :aria-label="t('admin.promptAudit.policy.searchGroups')"
+            >
+              <template v-if="groupSearch" #trailing>
+                <button
+                  type="button"
+                  data-testid="prompt-policy-group-search-clear"
+                  class="inline-flex size-6 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+                  :aria-label="t('common.clear')"
+                  :title="t('common.clear')"
+                  @mousedown.prevent
+                  @click="groupSearch = ''"
+                >
+                  <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                </button>
+              </template>
+            </UInput>
             <div class="max-h-52 overflow-y-auto rounded-md border border-default">
               <div v-for="group in filteredGroups" :key="group.id" class="flex items-center justify-between gap-3 px-3 py-2 not-last:border-b not-last:border-default">
                 <UCheckbox :model-value="draft.group_ids.includes(group.id)" :label="group.name" class="min-w-0" @update:model-value="toggleGroup(group.id)" />
@@ -69,6 +100,15 @@ const props = defineProps<{ draft: PromptAuditDraft; groups: PromptAuditGroup[] 
 const emit = defineEmits<{ (event: 'update:draft', value: PromptAuditDraft): void }>()
 const { t } = useI18n()
 const groupSearch = ref('')
+const groupSearchUi = computed(() => ({
+  base: [
+    'rounded-lg focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
+    groupSearch.value ? 'pe-9' : ''
+  ]
+    .filter(Boolean)
+    .join(' '),
+  trailing: 'pe-1.5'
+}))
 
 const filteredGroups = computed(() => {
   const query = groupSearch.value.trim().toLowerCase()

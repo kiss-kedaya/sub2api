@@ -322,6 +322,42 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
     expect(legalNavEntries.map((entry) => entry.cornerShape)).toEqual(['squircle', 'round'])
   })
 
+  it('suppresses native WebKit search cancel/decoration buttons and resets search outline-offset globally', () => {
+    const root = postcss.parse(styleCss)
+    const searchPseudoSelectors = new Set<string>()
+    let suppressesNativeClear = false
+    let resetsSearchOutlineOffset = false
+
+    root.walkRules((rule) => {
+      const decls = new Map<string, string>()
+      rule.walkDecls((decl) => {
+        decls.set(decl.prop, decl.value.trim())
+      })
+      for (const sel of splitTopLevelCommas(rule.selector)) {
+        if (sel.includes('::-webkit-search-')) {
+          searchPseudoSelectors.add(sel)
+          if (
+            decls.get('-webkit-appearance') === 'none' &&
+            decls.get('appearance') === 'none' &&
+            decls.get('display') === 'none'
+          ) {
+            suppressesNativeClear = true
+          }
+        }
+        if (sel === "input[type='search']" && decls.get('outline-offset') === '0') {
+          resetsSearchOutlineOffset = true
+        }
+      }
+    })
+
+    expect(searchPseudoSelectors).toContain("input[type='search']::-webkit-search-cancel-button")
+    expect(searchPseudoSelectors).toContain("input[type='search']::-webkit-search-decoration")
+    expect(searchPseudoSelectors).toContain("input[type='search']::-webkit-search-results-button")
+    expect(searchPseudoSelectors).toContain("input[type='search']::-webkit-search-results-decoration")
+    expect(suppressesNativeClear).toBe(true)
+    expect(resetsSearchOutlineOffset).toBe(true)
+  })
+
   it('removes unused glow keyframes, console-signal hover lift, and converts toast/progress-bar to GPU transitions', () => {
     expect(styleCss).not.toContain('@keyframes glow')
     expect(styleCss).not.toContain('--animate-glow')

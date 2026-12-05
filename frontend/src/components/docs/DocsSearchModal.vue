@@ -17,8 +17,8 @@
           @keydown.escape.prevent="emit('close')"
         >
           <!-- Search input bar -->
-          <div class="flex items-center gap-3 border-b border-slate-200/90 px-4 py-3.5 dark:border-dark-700/90">
-            <Icon name="search" size="sm" class="shrink-0 text-blue-600 dark:text-blue-400" />
+          <div class="flex items-center gap-3 border-b border-default px-4 py-3.5">
+            <Icon name="search" size="sm" class="shrink-0 text-primary" />
             <input
               ref="inputRef"
               v-model="query"
@@ -35,20 +35,25 @@
               data-form-type="other"
               :placeholder="t('docs.searchModalPlaceholder')"
               :aria-label="t('docs.searchModalPlaceholder')"
-              class="min-w-0 flex-1 bg-transparent text-[15px] text-slate-900 outline-hidden placeholder:text-slate-400 dark:text-slate-100 dark:placeholder:text-slate-500"
+              class="min-w-0 flex-1 bg-transparent text-[15px] text-highlighted outline-hidden placeholder:text-dimmed"
             />
             <button
               v-if="query"
               type="button"
-              class="rounded-md px-2 py-1 text-xs text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-dark-800 dark:hover:text-slate-200"
-              @click="query = ''"
+              data-testid="docs-search-modal-clear"
+              :aria-label="t('docs.searchClear')"
+              :title="t('docs.searchClear')"
+              class="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+              @mousedown.prevent
+              @click="clearQuery"
             >
-              {{ t('docs.searchClear') }}
+              <Icon name="x" size="xs" aria-hidden="true" />
+              <span>{{ t('docs.searchClear') }}</span>
             </button>
             <button
               type="button"
               data-testid="docs-search-modal-close"
-              class="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 dark:border-dark-700 dark:bg-dark-800 dark:text-slate-400"
+              class="rounded-md border border-default bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-muted transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
               @click="emit('close')"
             >
               ESC
@@ -306,6 +311,11 @@ function moveSelection(delta: number) {
       el.scrollIntoView({ block: 'nearest' })
     }
   })
+}
+
+function clearQuery() {
+  query.value = ''
+  inputRef.value?.focus()
 }
 
 function selectItem(item: DocsSearchHit) {

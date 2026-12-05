@@ -59,8 +59,8 @@
 
     <button v-if="mobileOpen" class="fixed inset-0 z-40 bg-black/35 dark:bg-black/55 lg:hidden" :aria-label="t('docs.closeNavigation')" @click="mobileOpen = false"></button>
     <aside id="docs-sidebar" class="docs-sidebar fixed bottom-0 left-0 top-[105px] z-50 flex w-[272px] flex-col border-r border-default bg-default px-4 py-6 transition-transform lg:z-30 lg:translate-x-0" :class="mobileOpen ? 'translate-x-0' : '-translate-x-full'" :inert="!mobileOpen && !wideLayout" :aria-label="t('docs.navigation')">
-      <label class="relative block">
-        <Icon name="search" size="sm" class="pointer-events-none absolute left-3.5 top-3 text-dimmed" />
+      <div class="relative block">
+        <Icon name="search" size="sm" class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-dimmed" />
         <input
           v-model="search"
           data-testid="docs-search"
@@ -75,7 +75,7 @@
           data-bwignore="true"
           data-form-type="other"
           :readonly="!sidebarSearchUnlocked"
-          class="w-full rounded-xl border border-default bg-muted/70 py-2.5 pl-10 pr-4 text-[13.5px] text-default placeholder:text-dimmed outline-hidden transition focus:border-primary focus:bg-default focus:ring-2 focus:ring-primary/20"
+          class="w-full rounded-xl border border-default bg-muted/70 py-2.5 pl-10 pr-9 text-[13.5px] text-default placeholder:text-dimmed outline-hidden transition focus:border-primary focus:bg-default focus:ring-2 focus:ring-primary/20"
           :placeholder="t('docs.search')"
           :aria-label="t('docs.search')"
           @pointerdown="unlockSidebarSearch"
@@ -83,7 +83,19 @@
           @keydown="unlockSidebarSearch"
           @blur="lockSidebarSearchIfEmpty"
         />
-      </label>
+        <button
+          v-if="search"
+          type="button"
+          data-testid="docs-search-clear"
+          class="absolute right-2 top-1/2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+          :aria-label="t('docs.searchClear')"
+          :title="t('docs.searchClear')"
+          @mousedown.prevent
+          @click="search = ''"
+        >
+          <Icon name="x" size="xs" aria-hidden="true" />
+        </button>
+      </div>
       <div class="docs-nav-wrap relative mt-5 min-h-0 flex-1" :class="{ 'docs-nav-more': navHasMore }">
       <nav ref="navRef" class="h-full space-y-1.5 overflow-y-auto pr-1" @scroll.passive="updateNavCue">
         <div v-for="group in navigationGroups" :key="group.category" :data-testid="`docs-group-${group.category}`">

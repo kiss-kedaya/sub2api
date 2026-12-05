@@ -566,10 +566,64 @@ describe('UsageFilters — user search dropdown', () => {
     filters.user_id = 1
     filters.api_key_id = 9
     const wrapper = mountFilters(filters)
-    const clear = wrapper.get('[data-testid="usage-filter-clear-user"]')
+    const userField = fieldByLabel(wrapper, 'User')
+    expect(userField.findAll('[data-testid="usage-filter-clear-user"]')).toHaveLength(1)
+    const clear = userField.get('[data-testid="usage-filter-clear-user"]')
     await clear.trigger('click')
     expect(filters.user_id).toBeUndefined()
     expect(filters.api_key_id).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('renders a single clear button with reserved padding and clean focus classes while typing, and highlights selected option in listbox', async () => {
+    mockSearchUsers.mockResolvedValue([
+      { id: 851, email: 'noreply@qq.com', deleted: false },
+      { id: 852, email: 'other@qq.com', deleted: false },
+    ])
+    const filters = defaultFilters()
+    filters.api_key_id = 99
+    const wrapper = mountFiltersExpanded(filters)
+    const userField = fieldByLabel(wrapper, 'User')
+    const userInput = userField.get('input[type="search"]')
+
+    expect(userField.find('[data-testid="usage-filter-clear-user"]').exists()).toBe(false)
+    expect(userInput.classes()).toEqual(expect.arrayContaining(['h-10', 'rounded-xl', 'focus:outline-none', 'focus-visible:outline-offset-0']))
+
+    await userInput.trigger('focus')
+    await userInput.setValue('noreply@qq.com')
+    await userInput.trigger('input')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+
+    // 仅渲染 1 个自定义清除按钮，并预留右侧内边距防止文本与叉号重叠
+    expect(userField.findAll('[data-testid="usage-filter-clear-user"]')).toHaveLength(1)
+    expect(userInput.classes()).toContain('pe-10')
+
+    const listbox = userField.get('[data-testid="usage-filter-user-options"]')
+    expect(listbox.attributes('role')).toBe('listbox')
+    expect(listbox.classes()).toContain('rounded-xl')
+
+    // 尚未选中用户时点清除：只清关键词，不误伤已选的 api_key_id
+    await userField.get('[data-testid="usage-filter-clear-user"]').trigger('click')
+    expect((userInput.element as HTMLInputElement).value).toBe('')
+    expect(filters.api_key_id).toBe(99)
+    expect(userField.find('[data-testid="usage-filter-clear-user"]').exists()).toBe(false)
+
+    // 再次搜索并选中 851，重新聚焦后列表里对应项带 aria-selected="true"
+    await userInput.trigger('focus')
+    await userInput.setValue('noreply@qq.com')
+    await userInput.trigger('input')
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    await userField.findAll('[data-testid="usage-filter-user-options"] [role="option"]')[0].trigger('click')
+    await flushPromises()
+    expect(filters.user_id).toBe(851)
+    expect(userField.findAll('[data-testid="usage-filter-clear-user"]')).toHaveLength(1)
+
+    await userInput.trigger('focus')
+    const options = userField.findAll('[data-testid="usage-filter-user-options"] [role="option"]')
+    expect(options[0].attributes('aria-selected')).toBe('true')
+    expect(options[1].attributes('aria-selected')).toBe('false')
     wrapper.unmount()
   })
 })

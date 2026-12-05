@@ -67,6 +67,7 @@
           <DateRangePicker
             ref="dateRangeRef"
             class="w-full min-w-0"
+            trigger-class="h-10 rounded-xl focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary"
             include-time
             :start-date="startDate"
             :end-date="endDate"
@@ -89,6 +90,7 @@
               type="number"
               min="1"
               step="1"
+              :ui="plainInputUi"
               @keyup.enter="emitQuery"
               class="w-full"
               :placeholder="t('admin.usage.filters.anonymousIdPlaceholder')"
@@ -113,39 +115,45 @@
               spellcheck="false"
               data-lpignore="true"
               data-1p-ignore="true"
+              data-bwignore="true"
               data-form-type="other"
               icon="i-lucide-user"
               :loading="userSearching"
               :placeholder="t('admin.usage.searchUserPlaceholder')"
+              :ui="searchInputUi(Boolean(filters.user_id || userKeyword))"
               class="w-full"
               :aria-label="t('admin.usage.userFilter')"
               @update:model-value="debounceUserSearch"
               @focus="showUserDropdown = true"
               @keydown.esc="showUserDropdown = false"
             >
-              <template v-if="filters.user_id" #trailing>
-                <UButton
-                  icon="i-lucide-x"
-                  color="neutral"
-                  variant="link"
-                  size="xs"
-                  :padded="false"
+              <template v-if="filters.user_id || userKeyword" #trailing>
+                <button
+                  type="button"
+                  :class="CLEAR_BUTTON_CLASS"
                   :aria-label="t('admin.usage.filters.clearUser')"
+                  :title="t('admin.usage.filters.clearUser')"
                   data-testid="usage-filter-clear-user"
+                  @mousedown.prevent
                   @click="clearUser"
-                />
+                >
+                  <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                </button>
               </template>
             </UInput>
             <div
               v-if="showUserDropdown && (userResults.length > 0 || userNoMatch)"
-              class="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-auto rounded-md border border-default bg-default py-1 shadow-lg"
+              role="listbox"
+              :class="DROPDOWN_PANEL_CLASS"
               data-testid="usage-filter-user-options"
             >
               <button
                 v-for="u in userResults"
                 :key="u.id"
                 type="button"
-                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-default hover:bg-elevated"
+                role="option"
+                :aria-selected="filters.user_id === u.id"
+                :class="dropdownOptionClass(filters.user_id === u.id)"
                 @click="selectUser(u)"
               >
                 <span class="min-w-0 truncate" :title="u.email">{{ u.email }}</span>
@@ -156,9 +164,18 @@
                   variant="subtle"
                   size="sm"
                 />
-                <span class="ml-auto text-xs text-dimmed">#{{ u.id }}</span>
+                <span
+                  class="ml-auto shrink-0 font-mono text-xs tabular-nums"
+                  :class="filters.user_id === u.id ? 'text-primary/80' : 'text-dimmed'"
+                >#{{ u.id }}</span>
+                <UIcon
+                  v-if="filters.user_id === u.id"
+                  name="i-lucide-check"
+                  class="size-3.5 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
               </button>
-              <p v-if="userResults.length === 0" class="px-3 py-2 text-sm text-muted" data-testid="usage-filter-user-empty">
+              <p v-if="userResults.length === 0" class="px-3 py-2.5 text-center text-sm text-muted" data-testid="usage-filter-user-empty">
                 {{ t('admin.usage.filters.noUser') }}
               </p>
             </div>
@@ -181,45 +198,60 @@
               spellcheck="false"
               data-lpignore="true"
               data-1p-ignore="true"
+              data-bwignore="true"
               data-form-type="other"
               icon="i-lucide-key-round"
               :loading="apiKeySearching"
               :placeholder="t('admin.usage.searchApiKeyPlaceholder')"
+              :ui="searchInputUi(Boolean(filters.api_key_id || apiKeyKeyword))"
               class="w-full"
               :aria-label="t('usage.apiKeyFilter')"
               @update:model-value="debounceApiKeySearch"
               @focus="onApiKeyFocus"
               @keydown.esc="showApiKeyDropdown = false"
             >
-              <template v-if="filters.api_key_id" #trailing>
-                <UButton
-                  icon="i-lucide-x"
-                  color="neutral"
-                  variant="link"
-                  size="xs"
-                  :padded="false"
+              <template v-if="filters.api_key_id || apiKeyKeyword" #trailing>
+                <button
+                  type="button"
+                  :class="CLEAR_BUTTON_CLASS"
                   :aria-label="t('admin.usage.filters.clearApiKey')"
+                  :title="t('admin.usage.filters.clearApiKey')"
                   data-testid="usage-filter-clear-api-key"
+                  @mousedown.prevent
                   @click="onClearApiKey"
-                />
+                >
+                  <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                </button>
               </template>
             </UInput>
             <div
               v-if="showApiKeyDropdown && (apiKeyResults.length > 0 || apiKeyNoMatch)"
-              class="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-auto rounded-md border border-default bg-default py-1 shadow-lg"
+              role="listbox"
+              :class="DROPDOWN_PANEL_CLASS"
               data-testid="usage-filter-api-key-options"
             >
               <button
                 v-for="k in apiKeyResults"
                 :key="k.id"
                 type="button"
-                class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-default hover:bg-elevated"
+                role="option"
+                :aria-selected="filters.api_key_id === k.id"
+                :class="dropdownOptionClass(filters.api_key_id === k.id)"
                 @click="selectApiKey(k)"
               >
                 <span class="min-w-0 truncate" :title="k.name || `#${k.id}`">{{ k.name || `#${k.id}` }}</span>
-                <span class="ml-auto text-xs text-dimmed">#{{ k.id }}</span>
+                <span
+                  class="ml-auto shrink-0 font-mono text-xs tabular-nums"
+                  :class="filters.api_key_id === k.id ? 'text-primary/80' : 'text-dimmed'"
+                >#{{ k.id }}</span>
+                <UIcon
+                  v-if="filters.api_key_id === k.id"
+                  name="i-lucide-check"
+                  class="size-3.5 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
               </button>
-              <p v-if="apiKeyResults.length === 0" class="px-3 py-2 text-sm text-muted" data-testid="usage-filter-api-key-empty">
+              <p v-if="apiKeyResults.length === 0" class="px-3 py-2.5 text-center text-sm text-muted" data-testid="usage-filter-api-key-empty">
                 {{ t('admin.usage.filters.noApiKey') }}
               </p>
             </div>
@@ -263,12 +295,28 @@
                 spellcheck="false"
                 data-lpignore="true"
                 data-1p-ignore="true"
+                data-bwignore="true"
                 data-form-type="other"
                 icon="i-lucide-hash"
+                :ui="searchInputUi(Boolean(filters.request_id))"
                 class="w-full"
                 :placeholder="t('admin.usage.filters.requestIdPlaceholder')"
                 @keyup.enter="emitQuery"
-              />
+              >
+                <template v-if="filters.request_id" #trailing>
+                  <button
+                    type="button"
+                    :class="CLEAR_BUTTON_CLASS"
+                    :aria-label="t('common.clear')"
+                    :title="t('common.clear')"
+                    data-testid="usage-filter-clear-request-id"
+                    @mousedown.prevent
+                    @click="filters.request_id = ''"
+                  >
+                    <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                  </button>
+                </template>
+              </UInput>
             </UFormField>
 
             <UFormField
@@ -361,45 +409,60 @@
                 spellcheck="false"
                 data-lpignore="true"
                 data-1p-ignore="true"
+                data-bwignore="true"
                 data-form-type="other"
                 icon="i-lucide-server"
                 :loading="accountSearching"
                 :placeholder="t('admin.usage.searchAccountPlaceholder')"
+                :ui="searchInputUi(Boolean(filters.account_id || accountKeyword))"
                 class="w-full"
                 :aria-label="t('admin.usage.account')"
                 @update:model-value="debounceAccountSearch"
                 @focus="showAccountDropdown = true"
                 @keydown.esc="showAccountDropdown = false"
               >
-                <template v-if="filters.account_id" #trailing>
-                  <UButton
-                    icon="i-lucide-x"
-                    color="neutral"
-                    variant="link"
-                    size="xs"
-                    :padded="false"
+                <template v-if="filters.account_id || accountKeyword" #trailing>
+                  <button
+                    type="button"
+                    :class="CLEAR_BUTTON_CLASS"
                     :aria-label="t('admin.usage.filters.clearAccount')"
+                    :title="t('admin.usage.filters.clearAccount')"
                     data-testid="usage-filter-clear-account"
+                    @mousedown.prevent
                     @click="clearAccount"
-                  />
+                  >
+                    <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                  </button>
                 </template>
               </UInput>
               <div
                 v-if="showAccountDropdown && (accountResults.length > 0 || accountNoMatch)"
-                class="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-auto rounded-md border border-default bg-default py-1 shadow-lg"
+                role="listbox"
+                :class="DROPDOWN_PANEL_CLASS"
                 data-testid="usage-filter-account-options"
               >
                 <button
                   v-for="a in accountResults"
                   :key="a.id"
                   type="button"
-                  class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-default hover:bg-elevated"
+                  role="option"
+                  :aria-selected="filters.account_id === a.id"
+                  :class="dropdownOptionClass(filters.account_id === a.id)"
                   @click="selectAccount(a)"
                 >
                   <span class="min-w-0 truncate" :title="a.name">{{ a.name }}</span>
-                  <span class="ml-auto text-xs text-dimmed">#{{ a.id }}</span>
+                  <span
+                    class="ml-auto shrink-0 font-mono text-xs tabular-nums"
+                    :class="filters.account_id === a.id ? 'text-primary/80' : 'text-dimmed'"
+                  >#{{ a.id }}</span>
+                  <UIcon
+                    v-if="filters.account_id === a.id"
+                    name="i-lucide-check"
+                    class="size-3.5 shrink-0 text-primary"
+                    aria-hidden="true"
+                  />
                 </button>
-                <p v-if="accountResults.length === 0" class="px-3 py-2 text-sm text-muted" data-testid="usage-filter-account-empty">
+                <p v-if="accountResults.length === 0" class="px-3 py-2.5 text-center text-sm text-muted" data-testid="usage-filter-account-empty">
                   {{ t('admin.usage.filters.noAccount') }}
                 </p>
               </div>
@@ -616,6 +679,25 @@ const emit = defineEmits([
 const ICON_TRANSITION = 'transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]'
 // 每个筛选项都是一个 UFormField，字段标记用 v-bind 透传到它的根节点（测试与样式都靠它找字段）。
 const FIELD_TESTID = 'usage-filters-field'
+
+// 与 Select（min-h-10 rounded-xl）保持完全一致的高度与圆角，并清掉浏览器原生黑框重影
+const FILTER_INPUT_BASE =
+  'h-10 rounded-xl focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary'
+const plainInputUi = { base: FILTER_INPUT_BASE }
+const searchInputUi = (hasClear: boolean) => ({
+  base: hasClear ? `${FILTER_INPUT_BASE} pe-10` : FILTER_INPUT_BASE,
+  trailing: 'pe-2'
+})
+const CLEAR_BUTTON_CLASS =
+  'inline-flex size-6 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary'
+const DROPDOWN_PANEL_CLASS =
+  'usage-filter-dropdown absolute inset-x-0 top-full z-50 mt-1.5 max-h-60 overflow-y-auto overscroll-contain rounded-xl border border-default bg-default p-1 shadow-(--app-shadow-popover) ring-1 ring-black/[0.04] dark:border-accented/80 dark:ring-white/[0.06]'
+const dropdownOptionClass = (selected: boolean) => [
+  'flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors duration-150 focus:outline-none focus-visible:bg-elevated focus-visible:text-highlighted',
+  selected
+    ? 'bg-primary/10 font-medium text-primary dark:bg-primary/15'
+    : 'text-default [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'
+]
 
 const observerIdFilters = [
   { key: 'user_id', label: 'admin.usage.user' },
@@ -935,12 +1017,15 @@ const selectUser = async (u: UsageFilterUserOption) => {
 }
 
 const clearUser = () => {
+  const hadSelectedUser = filters.value.user_id != null && filters.value.user_id !== ''
   clearPendingUserSearch()
   userKeyword.value = ''
   userResults.value = []
   showUserDropdown.value = false
   filters.value.user_id = undefined
-  clearApiKey()
+  if (hadSelectedUser) {
+    clearApiKey()
+  }
 }
 
 const selectApiKey = (k: SimpleApiKey) => {
@@ -951,6 +1036,11 @@ const selectApiKey = (k: SimpleApiKey) => {
 }
 
 const clearApiKey = () => {
+  if (apiKeySearchTimeout) {
+    clearTimeout(apiKeySearchTimeout)
+    apiKeySearchTimeout = null
+  }
+  apiKeySearching.value = false
   apiKeyKeyword.value = ''
   apiKeyResults.value = []
   showApiKeyDropdown.value = false
@@ -994,6 +1084,11 @@ const selectAccount = (a: SimpleAccount) => {
 }
 
 const clearAccount = () => {
+  if (accountSearchTimeout) {
+    clearTimeout(accountSearchTimeout)
+    accountSearchTimeout = null
+  }
+  accountSearching.value = false
   accountKeyword.value = ''
   accountResults.value = []
   showAccountDropdown.value = false

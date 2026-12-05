@@ -5,18 +5,42 @@
         <p class="model-test-kicker">{{ headline }}</p>
       </div>
       <div class="model-test-toolbar-controls">
-        <label class="model-test-search-wrap">
-          <Icon name="search" size="sm" aria-hidden="true" />
+        <div class="model-test-search-wrap">
           <UInput
             v-model="modelQuery"
             type="search"
+            name="account-model-test-search"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-bwignore="true"
+            data-form-type="other"
             icon="i-lucide-search"
+            size="sm"
             class="model-test-search"
+            :ui="searchInputUi"
             :placeholder="t('admin.accounts.batchTest.filterModels')"
             :aria-label="t('admin.accounts.batchTest.filterModels')"
             :disabled="catalogLoading && rows.length === 0"
-          />
-        </label>
+          >
+            <template v-if="modelQuery" #trailing>
+              <button
+                type="button"
+                class="model-test-search-clear inline-flex size-5 items-center justify-center rounded-md text-dimmed transition-colors duration-150 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted active:scale-95 focus:outline-none focus-visible:outline-2 focus-visible:outline-primary"
+                data-testid="model-test-search-clear"
+                :aria-label="t('common.clear')"
+                :title="t('common.clear')"
+                @mousedown.prevent
+                @click="modelQuery = ''"
+              >
+                <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+              </button>
+            </template>
+          </UInput>
+        </div>
         <UCheckbox v-model="includeMedia" class="model-test-option" :disabled="anyRunning" :label="t('admin.accounts.batchTest.includeMedia')" />
         <div v-if="variant !== 'single'" class="model-test-concurrency">
           <label for="test-concurrency">{{ t('admin.accounts.batchTest.concurrencyLimit') }}</label>
@@ -202,7 +226,6 @@ import { useRouter } from 'vue-router'
 import type { TableColumn } from '@nuxt/ui'
 import { adminAPI } from '@/api/admin'
 import Select from '@/components/common/Select.vue'
-import Icon from '@/components/icons/Icon.vue'
 import type { ClaudeModel } from '@/types'
 import {
   ACCOUNT_MODEL_TEST_CONCURRENCY_OPTIONS,
@@ -270,6 +293,15 @@ const loadConcurrencyPreference = (): number => {
 }
 
 const modelQuery = ref('')
+const searchInputUi = computed(() => ({
+  base: [
+    'h-9 rounded-lg focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary',
+    modelQuery.value ? 'pe-8' : ''
+  ]
+    .filter(Boolean)
+    .join(' '),
+  trailing: 'pe-1.5'
+}))
 const includeMedia = ref(props.variant === 'single')
 const onlyFailed = ref(false)
 const running = ref(false)
@@ -717,9 +749,8 @@ defineExpose({
 .model-test-toolbar { justify-content: space-between; }
 .model-test-kicker { margin: 0; font-size: 13px; font-weight: 650; }
 .model-test-toolbar-controls { gap: 16px; }
-.model-test-search-wrap { display: flex; align-items: center; gap: 8px; padding: 0 11px; border: 1px solid var(--signal-line); border-radius: 9px; background: var(--signal-surface); color: var(--signal-muted); transition: border-color 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
-.model-test-search-wrap:focus-within { border-color: var(--test-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--test-accent) 12%, transparent); }
-.model-test-search { min-height: 36px; width: 170px; min-width: 0; padding: 0; border: 0; outline: none; box-shadow: none; background: transparent; color: var(--signal-text); font-size: 12px; }
+.model-test-search-wrap { display: inline-flex; align-items: center; width: 210px; min-width: 0; }
+.model-test-search { width: 100%; min-width: 0; }
 .model-test-option { display: flex; align-items: center; gap: 7px; color: var(--signal-muted); font-size: 12px; cursor: pointer; white-space: nowrap; }
 .model-test-concurrency { display: flex; align-items: center; gap: 7px; color: var(--signal-muted); font-size: 12px; white-space: nowrap; }
 .model-test input[type=checkbox] { width: 14px; height: 14px; accent-color: var(--test-accent); cursor: pointer; }
@@ -735,8 +766,7 @@ defineExpose({
 .model-test-text-btn:disabled { opacity: .4; cursor: not-allowed; }
 .model-test-filter { margin-left: auto; border: 1px solid transparent; }
 .model-test-filter[aria-pressed=true] { color: var(--test-failed); background: color-mix(in srgb, var(--test-failed) 7%, transparent); border-color: color-mix(in srgb, var(--test-failed) 18%, transparent); }
-.model-test :is(button, input):focus-visible { outline: 2px solid var(--test-accent); outline-offset: 3px; }
-.model-test-search:focus-visible { outline: none; }
+.model-test :is(button, input):not([data-slot='base']):not(.model-test-search-clear):focus-visible { outline: 2px solid var(--test-accent); outline-offset: 3px; }
 .model-test-progress { display: grid; gap: 9px; }
 .model-test-progress-bar { position: relative; height: 3px; overflow: hidden; border-radius: 99px; background: var(--signal-line); }
 .model-test-progress-bar span { position: absolute; inset: 0; transform-origin: left; transition: transform 240ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }

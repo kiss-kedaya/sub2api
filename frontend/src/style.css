@@ -1355,6 +1355,24 @@ html[data-theme-switching]::view-transition-new(root) {
   input[type='number'] {
     -moz-appearance: textfield;
   }
+
+  /* Suppress native WebKit/Chromium search cancel and decoration buttons globally so custom
+     clear buttons never double up, and reset tailwind-v3-compat `outline-offset: -2px` so
+     focus halos never collide with inset input rings. */
+  input[type='search']::-webkit-search-decoration,
+  input[type='search']::-webkit-search-cancel-button,
+  input[type='search']::-webkit-search-results-button,
+  input[type='search']::-webkit-search-results-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
+
+  input[type='search'] {
+    -webkit-appearance: none;
+    appearance: none;
+    outline-offset: 0;
+  }
 }
 
 /* ---------------------------------------------------------------------------

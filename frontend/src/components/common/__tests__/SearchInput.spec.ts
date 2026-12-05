@@ -51,4 +51,26 @@ describe('SearchInput autofill contract', () => {
 
     wrapper.unmount()
   })
+
+  it('renders a single accessible clear button only when non-empty and clears immediately on click', async () => {
+    const wrapper = mount(SearchInput, { props: { modelValue: '' } })
+    expect(wrapper.findAll('button')).toHaveLength(0)
+
+    await wrapper.setProps({ modelValue: 'noreply@example.test' })
+    const clearButtons = wrapper.findAll('button')
+    expect(clearButtons).toHaveLength(1)
+    const clearBtn = wrapper.get('[data-testid="search-input-clear"]')
+    expect(clearBtn.attributes('aria-label')).toBeTruthy()
+
+    const inputClasses = wrapper.get('input').classes()
+    expect(inputClasses).toContain('pe-9')
+    expect(inputClasses).toContain('focus:outline-none')
+    expect(inputClasses).toContain('focus-visible:outline-offset-0')
+
+    await clearBtn.trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([''])
+    expect(wrapper.emitted('search')?.at(-1)).toEqual([''])
+
+    wrapper.unmount()
+  })
 })
