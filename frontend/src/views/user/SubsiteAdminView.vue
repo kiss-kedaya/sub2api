@@ -5605,6 +5605,8 @@ const managingAllowedGroups = ref<number[]>([])
 const managingUserKeys = ref<SubsiteDownstreamUserApiKey[]>([])
 const managingUserKeysLoading = ref(false)
 let manageUserRequestSeq = 0
+let manageUserBalanceMutationSeq = 0
+const managingUserBalanceOverride = { userId: 0, seq: 0, value: false }
 const updatingUserStatus = ref(false)
 const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
@@ -5736,6 +5738,7 @@ function handleUsersPageSizeChange(pageSize: number) {
 
 async function openManageUserModal(user: SubsiteDownstreamUser) {
   const reqSeq = ++manageUserRequestSeq
+  const balanceOverrideAtStart = manageUserBalanceMutationSeq
   managingUser.value = { ...user, group_rates: { ...(user.group_rates || {}) } }
   managingRestrictGroups.value = Array.isArray(user.allowed_groups)
   managingAllowedGroups.value = Array.isArray(user.allowed_groups) ? [...user.allowed_groups] : []
@@ -5773,7 +5776,13 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
       loadAssignableGroups(true),
     ])
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
-    managingUser.value = { ...detail, group_rates: { ...(detail.group_rates || {}) } }
+    const preserveBalanceDisabled =
+      managingUserBalanceOverride.userId === user.id && managingUserBalanceOverride.seq > balanceOverrideAtStart
+    managingUser.value = {
+      ...detail,
+      ...(preserveBalanceDisabled ? { balance_disabled: managingUserBalanceOverride.value } : {}),
+      group_rates: { ...(detail.group_rates || {}) },
+    }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
     managingUserKeys.value = keys
@@ -5982,18 +5991,22 @@ async function handleBalanceFreezeCompleted(payload: { user?: SubsiteDownstreamU
   if (managingUser.value) {
     const uid = managingUser.value.id
     if (payload.user && payload.user.id === uid) {
-      // Bump manageUserRequestSeq so an older in-flight openManageUserModal load
-      // cannot overwrite the freshly committed balance_disabled state.
-      manageUserRequestSeq += 1
-      managingUser.value.balance_disabled = payload.user.balance_disabled
+      const nextVal = Boolean(payload.user.balance_disabled)
+      managingUserBalanceOverride.userId = uid
+      managingUserBalanceOverride.seq = ++manageUserBalanceMutationSeq
+      managingUserBalanceOverride.value = nextVal
+      managingUser.value.balance_disabled = nextVal
     } else if (payload.successIds?.includes(uid)) {
-      const refreshSeq = ++manageUserRequestSeq
+      const mutationSeq = ++manageUserBalanceMutationSeq
       tasks.push(
         subsiteAdminAPI
           .getUser(uid)
           .then((fresh) => {
-            if (refreshSeq === manageUserRequestSeq && managingUser.value?.id === uid) {
-              managingUser.value = { ...fresh, group_rates: { ...(fresh.group_rates || {}) } }
+            if (managingUser.value?.id === uid && mutationSeq >= managingUserBalanceOverride.seq) {
+              managingUserBalanceOverride.userId = uid
+              managingUserBalanceOverride.seq = mutationSeq
+              managingUserBalanceOverride.value = Boolean(fresh.balance_disabled)
+              managingUser.value.balance_disabled = Boolean(fresh.balance_disabled)
             }
           })
           .catch(() => undefined),

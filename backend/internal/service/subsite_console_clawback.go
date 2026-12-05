@@ -128,13 +128,14 @@ type SubsiteDisableAndReclaimInput struct {
 
 // SubsiteDisableAndReclaimAtomicInput is the normalized repository input for atomic disable + reclaim.
 type SubsiteDisableAndReclaimAtomicInput struct {
-	SubsiteID      int64
-	OwnerUserID    int64
-	ActorUserID    int64
-	TargetUserID   int64
-	ReclaimMode    string
-	Reason         string
-	IdempotencyKey string
+	SubsiteID       int64
+	OwnerUserID     int64
+	ActorUserID     int64
+	TargetUserID    int64
+	ReclaimMode     string
+	Reason          string
+	IdempotencyKey  string
+	BonusHeldAmount decimal.Decimal
 }
 
 // SubsiteDisableAndReclaimResult is returned by POST /api/v1/subsite-admin/users/:id/disable-and-reclaim.
@@ -389,10 +390,10 @@ func (s *SubsiteConsoleService) UpdateOwnerUserBalanceDisabled(
 	if err := bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, targetUserID, disabled); err != nil {
 		return nil, err
 	}
-	// Publish live freeze flag to Redis immediately so queued requests waiting for
-	// a user concurrency slot observe the freeze before spending admission.
+	// Evict the Redis balance-freeze bit (DEL instead of unconditional SET) so
+	// delayed out-of-order writes can never overwrite a later unfreeze with "1".
 	if s.billingCache != nil {
-		s.billingCache.SetUserBalanceDisabled(ctx, targetUserID, disabled)
+		s.billingCache.InvalidateUserBalanceDisabled(ctx, targetUserID)
 	}
 	// Do NOT revoke login sessions: user keeps read-only billing/ticket access while
 	// gateway/API auth caches are immediately invalidated so spending stops at once.
@@ -436,8 +437,15 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 	if mode != SubsiteDisableReclaimModeNone && reason == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "reason is required when reclaiming balance")
 	}
-	// Reserve prefix/suffix room ("dr:" + ":bonus") inside VARCHAR(128) idempotency_key column.
-	idempKey := SanitizeSubsitePlainText(input.IdempotencyKey, 110)
+	// Reject overly long keys instead of silently truncating (prevents distinct keys
+	// sharing a 110-char prefix from colliding into an accidental idempotent replay).
+	rawKey := strings.TrimSpace(input.IdempotencyKey)
+	if mode != SubsiteDisableReclaimModeNone {
+		if len(rawKey) > 110 {
+			return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key must be at most 110 characters")
+		}
+	}
+	idempKey := SanitizeSubsitePlainText(rawKey, 110)
 	if mode != SubsiteDisableReclaimModeNone && idempKey == "" {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "idempotency_key is required when reclaiming balance")
 	}
@@ -449,14 +457,26 @@ func (s *SubsiteConsoleService) DisableOwnerUserAndReclaim(
 		return nil, err
 	}
 
+	var bonusHeldDec decimal.Decimal
+	if mode == SubsiteDisableReclaimModeAllAvailable && s.billingCache != nil {
+		held, hErr := s.billingCache.SubsiteBonusHeldTotal(ctx, subsite.ID, targetUserID)
+		if hErr != nil {
+			return nil, ErrServiceUnavailable.WithCause(hErr)
+		}
+		if held > 0 {
+			bonusHeldDec = decimal.NewFromFloat(held).Truncate(8)
+		}
+	}
+
 	res, err := bcRepo.DisableSubsiteUserAndReclaimAtomic(ctx, SubsiteDisableAndReclaimAtomicInput{
-		SubsiteID:      subsite.ID,
-		OwnerUserID:    subsite.OwnerUserID,
-		ActorUserID:    actorUserID,
-		TargetUserID:   targetUserID,
-		ReclaimMode:    mode,
-		Reason:         reason,
-		IdempotencyKey: idempKey,
+		SubsiteID:       subsite.ID,
+		OwnerUserID:     subsite.OwnerUserID,
+		ActorUserID:     actorUserID,
+		TargetUserID:    targetUserID,
+		ReclaimMode:     mode,
+		Reason:          reason,
+		IdempotencyKey:  idempKey,
+		BonusHeldAmount: bonusHeldDec,
 	})
 	if err != nil {
 		return nil, err

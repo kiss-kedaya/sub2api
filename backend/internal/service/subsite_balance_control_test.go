@@ -30,6 +30,11 @@ func (c *stubLiveBalanceDisabledCache) SetUserBalanceDisabled(_ context.Context,
 	return nil
 }
 
+func (c *stubLiveBalanceDisabledCache) DeleteUserBalanceDisabled(_ context.Context, userID int64) error {
+	delete(c.frozen, userID)
+	return nil
+}
+
 type stubSubsiteBalanceControlRepo struct {
 	SubsiteRepository
 	balanceDisabledCalls []struct {

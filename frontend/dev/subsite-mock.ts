@@ -3523,6 +3523,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         const successIds: number[] = []
         const failedIds: number[] = []
         const reclaimMode = String(body.reclaim_mode || 'none')
+        const batchReason = typeof body.reason === 'string' ? body.reason.trim() : ''
+        const batchIdempKey = typeof body.idempotency_key === 'string' ? body.idempotency_key.trim() : ''
         let reclaimedBalance = 0
         let reclaimedBonus = 0
         let ownerRefundedTotal = 0
@@ -3535,8 +3537,24 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           }
           if (action === 'enable') u.status = 'active'
           else if (action === 'disable') {
-            u.status = 'disabled'
             if (reclaimMode === 'owner_funded' || reclaimMode === 'all_available') {
+              const itemKey = batchIdempKey ? `${s.id}:bdr:${batchIdempKey}:u:${id}` : ''
+              const prev = itemKey ? clawbackIdemp.get(itemKey) : undefined
+              if (prev) {
+                const stored = prev.result as unknown as {
+                  balance_deducted: number
+                  bonus_deducted: number
+                  owner_refunded: number
+                  forfeited_amount: number
+                }
+                reclaimedBalance = Number((reclaimedBalance + stored.balance_deducted).toFixed(8))
+                reclaimedBonus = Number((reclaimedBonus + stored.bonus_deducted).toFixed(8))
+                ownerRefundedTotal = Number((ownerRefundedTotal + stored.owner_refunded).toFixed(8))
+                forfeitedTotal = Number((forfeitedTotal + stored.forfeited_amount).toFixed(8))
+                successIds.push(id)
+                continue
+              }
+              u.status = 'disabled'
               const unsettled = Number((userUnsettledBalance.get(id) ?? 0).toFixed(8))
               const avail = Math.max(0, Number((u.balance - unsettled).toFixed(8)))
               const net = Number((userOwnerNetFunded.get(id) ?? 0).toFixed(8))
@@ -3546,14 +3564,32 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
               u.balance = Number(Math.max(0, u.balance - balDed).toFixed(8))
               ownerUser.balance = Number((ownerUser.balance + ref).toFixed(8))
               userOwnerNetFunded.set(id, Number(Math.max(0, net - ref).toFixed(8)))
-              reclaimedBalance = Number((reclaimedBalance + balDed).toFixed(8))
-              ownerRefundedTotal = Number((ownerRefundedTotal + ref).toFixed(8))
-              forfeitedTotal = Number((forfeitedTotal + forf).toFixed(8))
+              let bonusDed = 0
               if (reclaimMode === 'all_available') {
-                const b = Number((userBonusBalances.get(id) ?? 0).toFixed(8))
-                reclaimedBonus = Number((reclaimedBonus + b).toFixed(8))
+                bonusDed = Number((userBonusBalances.get(id) ?? 0).toFixed(8))
                 userBonusBalances.set(id, 0)
               }
+              reclaimedBalance = Number((reclaimedBalance + balDed).toFixed(8))
+              reclaimedBonus = Number((reclaimedBonus + bonusDed).toFixed(8))
+              ownerRefundedTotal = Number((ownerRefundedTotal + ref).toFixed(8))
+              forfeitedTotal = Number((forfeitedTotal + forf).toFixed(8))
+              if (itemKey) {
+                clawbackIdemp.set(itemKey, {
+                  channel: `dr:${reclaimMode}` as 'bonus' | 'balance',
+                  userId: id,
+                  zeroOut: reclaimMode === 'all_available',
+                  requestedAmount: 0,
+                  reason: batchReason,
+                  result: {
+                    balance_deducted: balDed,
+                    bonus_deducted: bonusDed,
+                    owner_refunded: ref,
+                    forfeited_amount: forf,
+                  } as never,
+                })
+              }
+            } else {
+              u.status = 'disabled'
             }
           } else if (action === 'disable_balance') u.balance_disabled = true
           else if (action === 'enable_balance') u.balance_disabled = false

@@ -485,7 +485,7 @@ func (s *SubsiteConsoleService) BatchOwnerUsersWithOptions(
 			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, true)
 			if opErr == nil {
 				if s.billingCache != nil {
-					s.billingCache.SetUserBalanceDisabled(ctx, uid, true)
+					s.billingCache.InvalidateUserBalanceDisabled(ctx, uid)
 				}
 				s.invalidateAuthCache(ctx, uid)
 			}
@@ -493,7 +493,7 @@ func (s *SubsiteConsoleService) BatchOwnerUsersWithOptions(
 			opErr = bcRepo.UpdateSubsiteUserBalanceDisabled(ctx, subsite.ID, uid, false)
 			if opErr == nil {
 				if s.billingCache != nil {
-					s.billingCache.SetUserBalanceDisabled(ctx, uid, false)
+					s.billingCache.InvalidateUserBalanceDisabled(ctx, uid)
 				}
 				s.invalidateAuthCache(ctx, uid)
 			}

@@ -80,6 +80,13 @@ func (c *billingCache) SetUserBalanceDisabled(ctx context.Context, userID int64,
 	return c.rdb.Set(ctx, billingBalanceDisabledKey(userID), val, ttl).Err()
 }
 
+func (c *billingCache) DeleteUserBalanceDisabled(ctx context.Context, userID int64) error {
+	if c == nil || c.rdb == nil || userID <= 0 {
+		return nil
+	}
+	return c.rdb.Del(ctx, billingBalanceDisabledKey(userID)).Err()
+}
+
 // billingSubKey generates the Redis key for subscription cache.
 func billingSubKey(userID, groupID int64) string {
 	return fmt.Sprintf("%s%d:%d", billingSubKeyPrefix, userID, groupID)

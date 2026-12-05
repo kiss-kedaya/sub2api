@@ -21,7 +21,6 @@ const (
 	apiKeyAuthTeamEpochPrefix   = "apikey:auth:team_gen:"
 	apiKeyAuthTeamEpochTTL      = 24 * time.Hour
 	apiKeyAuthUserEpochPrefix   = "apikey:auth:user_gen:"
-	apiKeyAuthUserEpochTTL      = 24 * time.Hour
 	authCacheInvalidateChannel  = "auth:cache:invalidate"
 )
 
@@ -171,12 +170,9 @@ func (c *apiKeyCache) BumpUserAuthEpoch(ctx context.Context, userID int64) (int6
 	if userID <= 0 {
 		return 0, nil
 	}
-	return bumpTeamAuthEpochScript.Run(
-		ctx,
-		c.rdb,
-		[]string{apiKeyAuthUserEpochKey(userID)},
-		int(apiKeyAuthUserEpochTTL.Seconds()),
-	).Int64()
+	// Keep user epoch monotonic without a 24h TTL so live nodes retaining a local
+	// minimum epoch floor never diverge from an expired Redis 0 counter.
+	return c.rdb.Incr(ctx, apiKeyAuthUserEpochKey(userID)).Result()
 }
 
 // PublishAuthCacheInvalidation publishes a cache invalidation message to all instances

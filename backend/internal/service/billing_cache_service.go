@@ -54,6 +54,7 @@ var (
 type UserBalanceDisabledCache interface {
 	GetUserBalanceDisabled(ctx context.Context, userID int64) (disabled bool, found bool, err error)
 	SetUserBalanceDisabled(ctx context.Context, userID int64, disabled bool, ttl time.Duration) error
+	DeleteUserBalanceDisabled(ctx context.Context, userID int64) error
 }
 
 // subscriptionCacheData 订阅缓存数据结构（内部使用）
@@ -1485,9 +1486,10 @@ func (s *BillingCacheService) checkBalanceEligibilityWithPrefetch(
 	return nil
 }
 
-// SetUserBalanceDisabled publishes the authoritative user balance-freeze bit to
-// Redis so queued requests waiting for a concurrency slot observe freezes at once.
-func (s *BillingCacheService) SetUserBalanceDisabled(ctx context.Context, userID int64, disabled bool) {
+// InvalidateUserBalanceDisabled evicts the cached user balance-freeze bit from
+// Redis. Using DEL rather than unconditional SET ensures a delayed freeze
+// invalidation can never overwrite a subsequent unfreeze with a stale "1".
+func (s *BillingCacheService) InvalidateUserBalanceDisabled(ctx context.Context, userID int64) {
 	if s == nil || s.cache == nil || userID <= 0 {
 		return
 	}
@@ -1497,7 +1499,20 @@ func (s *BillingCacheService) SetUserBalanceDisabled(ctx context.Context, userID
 	}
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(nonNilContext(ctx)), cacheWriteTimeout)
 	defer cancel()
-	_ = bdCache.SetUserBalanceDisabled(writeCtx, userID, disabled, 0)
+	_ = bdCache.DeleteUserBalanceDisabled(writeCtx, userID)
+}
+
+// SubsiteBonusHeldTotal returns the sum of active inflight bonus wallet holds
+// for a user on a subsite (0 when no bonus inflight cache is configured).
+func (s *BillingCacheService) SubsiteBonusHeldTotal(ctx context.Context, subsiteID, userID int64) (float64, error) {
+	if s == nil || s.cache == nil || subsiteID <= 0 || userID <= 0 {
+		return 0, nil
+	}
+	hc, ok := s.cache.(SubsiteBonusInflightCache)
+	if !ok {
+		return 0, nil
+	}
+	return hc.SubsiteBonusHeldTotal(nonNilContext(ctx), subsiteID, userID)
 }
 
 func (s *BillingCacheService) checkUserBalanceNotDisabled(ctx context.Context, user *User) error {

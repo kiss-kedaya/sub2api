@@ -657,6 +657,10 @@ func (s *APIKeyService) loadAuthCacheEntry(ctx context.Context, key, cacheKey st
 					if ep2Err != nil || ep2 != userAuthEpoch {
 						canCache = false
 					}
+				} else if localFloor := s.getLocalUserAuthEpoch(uid); ep < localFloor {
+					// If Redis restarted/flushed and lost the counter, stamp the fresh
+					// DB snapshot with the local floor so L1/L2 don't loop on misses.
+					userAuthEpoch = localFloor
 				}
 			}
 		}

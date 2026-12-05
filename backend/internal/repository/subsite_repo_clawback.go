@@ -899,8 +899,8 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		beforeBonus       decimal.Decimal
 		afterBonus        decimal.Decimal
 	)
-	balClawbackKey := "dr:" + input.IdempotencyKey
-	bonusClawbackKey := "dr:" + input.IdempotencyKey + ":bonus"
+	balClawbackKey := "dr:b:" + input.IdempotencyKey
+	bonusClawbackKey := "dr:g:" + input.IdempotencyKey
 
 	// Step 2: Reclaim main balance when requested.
 	if input.ReclaimMode == service.SubsiteDisableReclaimModeOwnerFunded || input.ReclaimMode == service.SubsiteDisableReclaimModeAllAvailable {
@@ -1011,9 +1011,23 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 		}
 		if bErr == nil {
 			beforeBonus = subsiteTrunc8(subsiteParseDecimal(bonusStr))
-			if beforeBonus.GreaterThan(decimal.Zero) {
-				bonusDeducted = beforeBonus
-				afterBonus = decimal.Zero
+			bonusHeld := subsiteTrunc8(input.BonusHeldAmount)
+			if bonusHeld.IsNegative() {
+				bonusHeld = decimal.Zero
+			}
+			reclaimableBonus := subsiteTrunc8(beforeBonus.Sub(bonusHeld))
+			if reclaimableBonus.IsNegative() {
+				reclaimableBonus = decimal.Zero
+			}
+			afterBonus = beforeBonus
+			if reclaimableBonus.GreaterThan(decimal.Zero) {
+				bonusDeducted = reclaimableBonus
+				afterBonus = subsiteTrunc8(beforeBonus.Sub(bonusDeducted))
+				bonusZeroOut := afterBonus.IsZero()
+				bonusReqCol := decimal.Zero
+				if !bonusZeroOut {
+					bonusReqCol = bonusDeducted
+				}
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE subsite_bonus_wallets
 					SET balance = balance - $3,
@@ -1044,13 +1058,15 @@ func (r *subsiteRepository) DisableSubsiteUserAndReclaimAtomic(
 						subsite_id, user_id, owner_user_id, actor_user_id, channel,
 						idempotency_key, zero_out, requested_amount, amount,
 						debt_offset, owner_refunded, forfeited_amount, reason, created_at
-					) VALUES ($1, $2, $3, $4, 'bonus', $5, TRUE, 0, $6, 0, 0, 0, $7, NOW())
+					) VALUES ($1, $2, $3, $4, 'bonus', $5, $6, $7, $8, 0, 0, 0, $9, NOW())
 				`,
 					input.SubsiteID,
 					input.TargetUserID,
 					input.OwnerUserID,
 					input.ActorUserID,
 					bonusClawbackKey,
+					bonusZeroOut,
+					bonusReqCol.StringFixed(8),
 					bonusDeducted.StringFixed(8),
 					input.Reason,
 				); err != nil {

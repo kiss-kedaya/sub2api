@@ -481,40 +481,42 @@ func TestSubsiteRepoClawback_DisableAndReclaimAtomic(t *testing.T) {
 			WithArgs("8.00000000", int64(10)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_offline_clawbacks`)).
-			WithArgs(int64(7), int64(101), int64(10), int64(10), "dr:k-dis-1", true, "0.00000000", "30.00000000", "2.00000000", "8.00000000", "20.00000000", "refund and ban").
+			WithArgs(int64(7), int64(101), int64(10), int64(10), "dr:b:k-dis-1", true, "0.00000000", "30.00000000", "2.00000000", "8.00000000", "20.00000000", "refund and ban").
 			WillReturnResult(sqlmock.NewResult(1, 1))
-		// Step 3: bonus zero-out
+		// Step 3: bonus reclaim excludes active bonus hold ($5 of $12 -> deducts $7, leaves $5)
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM subsite_bonus_wallets`)).
 			WithArgs(int64(7), int64(101)).
 			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("12.00000000"))
 		mock.ExpectExec(`UPDATE subsite_bonus_wallets\s+SET balance = balance - \$3`).
-			WithArgs(int64(7), int64(101), "12.00000000").
+			WithArgs(int64(7), int64(101), "7.00000000").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_bonus_ledger`)).
-			WithArgs(int64(7), int64(101), service.SubsiteBonusActionAdjust, "-12.00000000", "12.00000000", "0.00000000", "clawback:dr:k-dis-1:bonus", "refund and ban").
+			WithArgs(int64(7), int64(101), service.SubsiteBonusActionAdjust, "-7.00000000", "12.00000000", "5.00000000", "clawback:dr:g:k-dis-1", "refund and ban").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_offline_clawbacks`)).
-			WithArgs(int64(7), int64(101), int64(10), int64(10), "dr:k-dis-1:bonus", "12.00000000", "refund and ban").
+			WithArgs(int64(7), int64(101), int64(10), int64(10), "dr:g:k-dis-1", false, "7.00000000", "7.00000000", "refund and ban").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		// Step 4: durable combined completion record
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_disable_reclaims`)).
-			WithArgs(int64(7), int64(101), int64(10), int64(10), "k-dis-1", service.SubsiteDisableReclaimModeAllAvailable, "refund and ban", "30.00000000", "30.00000000", "0.00000000", "12.00000000", "12.00000000", "0.00000000", "2.00000000", "8.00000000", "20.00000000").
+			WithArgs(int64(7), int64(101), int64(10), int64(10), "k-dis-1", service.SubsiteDisableReclaimModeAllAvailable, "refund and ban", "30.00000000", "30.00000000", "0.00000000", "7.00000000", "12.00000000", "5.00000000", "2.00000000", "8.00000000", "20.00000000").
 			WillReturnResult(sqlmock.NewResult(1, 1))
 		mock.ExpectCommit()
 
 		res, err := repo.DisableSubsiteUserAndReclaimAtomic(ctx, service.SubsiteDisableAndReclaimAtomicInput{
-			SubsiteID:      7,
-			OwnerUserID:    10,
-			ActorUserID:    10,
-			TargetUserID:   101,
-			ReclaimMode:    service.SubsiteDisableReclaimModeAllAvailable,
-			Reason:         "refund and ban",
-			IdempotencyKey: "k-dis-1",
+			SubsiteID:       7,
+			OwnerUserID:     10,
+			ActorUserID:     10,
+			TargetUserID:    101,
+			ReclaimMode:     service.SubsiteDisableReclaimModeAllAvailable,
+			Reason:          "refund and ban",
+			IdempotencyKey:  "k-dis-1",
+			BonusHeldAmount: decimal.NewFromInt(5),
 		})
 		require.NoError(t, err)
 		require.Equal(t, service.StatusDisabled, res.Status)
 		require.InDelta(t, 30.0, res.BalanceDeducted, 1e-9)
-		require.InDelta(t, 12.0, res.BonusDeducted, 1e-9)
+		require.InDelta(t, 7.0, res.BonusDeducted, 1e-9)
+		require.InDelta(t, 5.0, res.AfterBonusBalance, 1e-9)
 		require.InDelta(t, 2.0, res.DebtOffset, 1e-9)
 		require.InDelta(t, 8.0, res.OwnerRefunded, 1e-9)
 		require.InDelta(t, 20.0, res.ForfeitedAmount, 1e-9)
