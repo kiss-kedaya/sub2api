@@ -33,6 +33,8 @@ const {
   getBetaPolicySettings,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
+  getModelWhitelistAutoSyncSettings,
+  updateModelWhitelistAutoSyncSettings,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
   getGroups,
@@ -75,6 +77,11 @@ const {
     interval_minutes: 30,
   }),
   updateUpstreamBillingProbeSettings: vi.fn().mockImplementation(async (payload) => payload),
+  getModelWhitelistAutoSyncSettings: vi.fn().mockResolvedValue({
+    enabled: true,
+    default_interval_hours: 1,
+  }),
+  updateModelWhitelistAutoSyncSettings: vi.fn().mockImplementation(async (payload) => payload),
   getOllamaCloudUsageSettings: vi.fn().mockResolvedValue({
     enabled: false,
     interval_minutes: 60,
@@ -123,6 +130,8 @@ vi.mock("@/api", () => ({
     accounts: {
       getUpstreamBillingProbeSettings,
       updateUpstreamBillingProbeSettings,
+      getModelWhitelistAutoSyncSettings,
+      updateModelWhitelistAutoSyncSettings,
       getOllamaCloudUsageSettings,
       updateOllamaCloudUsageSettings,
     },
@@ -264,6 +273,14 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.upstreamBillingProbe.intervalHint": "范围 5–1440 分钟。",
     "admin.settings.upstreamBillingProbe.saved": "上游倍率自动探测设置已保存",
     "admin.settings.upstreamBillingProbe.saveFailed": "保存上游倍率自动探测设置失败",
+    "admin.settings.modelWhitelistAutoSync.title": "上游模型自动同步",
+    "admin.settings.modelWhitelistAutoSync.description": "按全局开关与默认周期定时拉取并更新已开启账号的上游模型白名单。",
+    "admin.settings.modelWhitelistAutoSync.enabled": "启用全局自动同步",
+    "admin.settings.modelWhitelistAutoSync.enabledHint": "关闭后后台定时任务将暂停自动同步；单账号仍可手动点击“立即同步”。",
+    "admin.settings.modelWhitelistAutoSync.defaultIntervalHours": "默认同步周期（小时）",
+    "admin.settings.modelWhitelistAutoSync.defaultIntervalHint": "范围 1–720 小时，作用于未单独指定周期的账号。",
+    "admin.settings.modelWhitelistAutoSync.saved": "上游模型自动同步设置已保存",
+    "admin.settings.modelWhitelistAutoSync.saveFailed": "保存上游模型自动同步设置失败",
     "admin.settings.openaiFastPolicy.summaryTargetModels": "目标模型",
     "admin.settings.openaiFastPolicy.summaryAllModels": "全部模型",
     "admin.settings.openaiFastPolicy.summaryOtherModels": "其他模型",
@@ -776,6 +793,8 @@ describe("admin SettingsView payment visible method controls", () => {
     getBetaPolicySettings.mockReset();
     getUpstreamBillingProbeSettings.mockReset();
     updateUpstreamBillingProbeSettings.mockReset();
+    getModelWhitelistAutoSyncSettings.mockReset();
+    updateModelWhitelistAutoSyncSettings.mockReset();
     getOllamaCloudUsageSettings.mockReset();
     updateOllamaCloudUsageSettings.mockReset();
     getGroups.mockReset();
@@ -841,6 +860,11 @@ describe("admin SettingsView payment visible method controls", () => {
       interval_minutes: 30,
     });
     updateUpstreamBillingProbeSettings.mockImplementation(async (payload) => payload);
+    getModelWhitelistAutoSyncSettings.mockResolvedValue({
+      enabled: true,
+      default_interval_hours: 1,
+    });
+    updateModelWhitelistAutoSyncSettings.mockImplementation(async (payload) => payload);
     getOllamaCloudUsageSettings.mockResolvedValue({
       enabled: false,
       interval_minutes: 60,
@@ -1809,6 +1833,38 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(showSuccess).toHaveBeenCalledWith("上游倍率自动探测设置已保存");
   });
 
+  it("loads and saves model whitelist auto-sync settings from the gateway tab", async () => {
+    getModelWhitelistAutoSyncSettings.mockResolvedValueOnce({
+      enabled: false,
+      default_interval_hours: 6,
+    });
+
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    const card = wrapper.get('[data-testid="model-whitelist-auto-sync-settings"]');
+    expect(card.isVisible()).toBe(true);
+    expect(card.text()).toContain("上游模型自动同步");
+    expect(
+      (card.get('[data-testid="model-whitelist-auto-sync-enabled"]').element as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+    expect(card.find('[data-testid="model-whitelist-auto-sync-interval"]').exists()).toBe(false);
+
+    await card.get('[data-testid="model-whitelist-auto-sync-enabled"]').setValue(true);
+    await card.get('[data-testid="model-whitelist-auto-sync-interval"]').setValue(12);
+    await card.get('[data-testid="model-whitelist-auto-sync-save"]').trigger("click");
+    await flushPromises();
+
+    expect(updateModelWhitelistAutoSyncSettings).toHaveBeenCalledWith({
+      enabled: true,
+      default_interval_hours: 12,
+    });
+    expect(showSuccess).toHaveBeenCalledWith("上游模型自动同步设置已保存");
+  });
+
   it("loads and saves configurable Grok cross-client model mapping", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
@@ -2605,6 +2661,8 @@ describe("admin SettingsView incremental settings save", () => {
     getBetaPolicySettings.mockReset();
     getUpstreamBillingProbeSettings.mockReset();
     updateUpstreamBillingProbeSettings.mockReset();
+    getModelWhitelistAutoSyncSettings.mockReset();
+    updateModelWhitelistAutoSyncSettings.mockReset();
     getOllamaCloudUsageSettings.mockReset();
     updateOllamaCloudUsageSettings.mockReset();
     getGroups.mockReset();
@@ -2640,6 +2698,8 @@ describe("admin SettingsView incremental settings save", () => {
     getBetaPolicySettings.mockResolvedValue({ rules: [] });
     getUpstreamBillingProbeSettings.mockResolvedValue({ enabled: true, interval_minutes: 30 });
     updateUpstreamBillingProbeSettings.mockImplementation(async (payload) => payload);
+    getModelWhitelistAutoSyncSettings.mockResolvedValue({ enabled: true, default_interval_hours: 1 });
+    updateModelWhitelistAutoSyncSettings.mockImplementation(async (payload) => payload);
     getOllamaCloudUsageSettings.mockResolvedValue({ enabled: false, interval_minutes: 60, debounce_minutes: 1 });
     updateOllamaCloudUsageSettings.mockImplementation(async (payload) => payload);
     getGroups.mockResolvedValue([]);
@@ -2781,6 +2841,8 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     getBetaPolicySettings.mockReset();
     getUpstreamBillingProbeSettings.mockReset();
     updateUpstreamBillingProbeSettings.mockReset();
+    getModelWhitelistAutoSyncSettings.mockReset();
+    updateModelWhitelistAutoSyncSettings.mockReset();
     getOllamaCloudUsageSettings.mockReset();
     updateOllamaCloudUsageSettings.mockReset();
     getGroups.mockReset();
@@ -2853,6 +2915,11 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
       interval_minutes: 30,
     });
     updateUpstreamBillingProbeSettings.mockImplementation(async (payload) => payload);
+    getModelWhitelistAutoSyncSettings.mockResolvedValue({
+      enabled: true,
+      default_interval_hours: 1,
+    });
+    updateModelWhitelistAutoSyncSettings.mockImplementation(async (payload) => payload);
     getOllamaCloudUsageSettings.mockResolvedValue({
       enabled: false,
       interval_minutes: 60,

@@ -133,6 +133,9 @@ export default {
       schedulableDisabled: '调度已关闭',
       schedulableManualOff: '手动',
       schedulableManualOffHint: '管理员手动关闭调度：错误恢复、质检恢复等自动流程不会重新打开，需再次手动开启。',
+      schedulableRateGuardPause: '超倍率停用',
+      schedulableRateGuardPauseHintSelling: '上游倍率 {rate}x 超过分组「{group}」售价 {threshold}x，已自动停用调度。',
+      schedulableRateGuardPauseHintCustom: '上游倍率 {rate}x 超过自定义上限 {threshold}x，已自动停用调度。',
       failedToToggleSchedulable: '切换调度状态失败',
       groupCountTotal: '共 {count} 个分组',
       columns: {
@@ -1016,7 +1019,49 @@ export default {
       mapRequestModels: '将请求模型映射到实际模型。左边是请求的模型，右边是发送到 API 的实际模型。',
       modelAutoSync: {
         label: '自动同步上游最新模型',
-        hint: '默认开启；失败自动重试，仍失败则保留原有模型列表不变。'
+        hint: '默认开启；失败自动重试，仍失败则保留原有模型列表不变。',
+        intervalLabel: '同步周期',
+        intervalDefault: '跟随全局默认（{hours} 小时）',
+        runNow: '立即同步',
+        running: '同步中...',
+        globalDisabledHint: '全局上游模型自动同步已关闭，当前仅支持手动同步。',
+        lastSuccess: '最近同步：{time}（{count} 个模型）',
+        nextRun: '下次同步：{time}',
+        lastErrorBadge: '同步失败（连续 {count} 次）',
+        saveBeforeRunHint: '请先保存开启自动同步后再点击立即同步',
+        runSuccess: '已自动同步上游 {count} 个模型并更新白名单',
+        runSkipped: '已跳过本次同步：{reason}',
+        runFailed: '自动同步失败：{message}',
+        statusTitle: '上游模型自动同步',
+        statusEnabled: '已开启（每 {hours} 小时）',
+        statusEnabledDefault: '已开启（跟随全局默认）',
+        statusDisabled: '已关闭',
+        skipReasons: {
+          customMapping: '存在自定义模型映射，已保护未覆盖',
+          emptyCatalog: '上游返回空模型列表',
+          concurrentEdit: '账号配置并发变更，已跳过',
+          locked: '已有同步任务正在运行',
+          disabled: '该账号未开启自动同步或未启用'
+        }
+      },
+      upstreamRateGuard: {
+        title: '上游倍率超限自动停用调度',
+        hint: '当上游计费倍率超过所属分组售价或自定义上限时，自动停止该账号调度，避免倒挂亏损；默认关闭。',
+        modeLabel: '触发条件',
+        maxRateLabel: '自定义倍率上限',
+        maxRateRequired: '请填写有效的自定义倍率上限（≥ 0）',
+        autoResumeLabel: '恢复上限以内时自动恢复调度',
+        autoResumeHint: '倍率回落到上限以内时自动恢复；若账号被管理员手动关闭，则绝不会自动打开。',
+        sellingPreview: '当前所属启用分组最低售价：{rate}x（{group}）',
+        sellingPreviewEmpty: '尚未绑定启用分组；绑定分组后将按分组售价倍率校验。',
+        pausedBannerTitle: '当前因上游倍率超限已自动停用调度',
+        pausedReasonSelling: '检测到上游倍率 {rate}x 超过分组「{group}」售价 {threshold}x',
+        pausedReasonCustom: '检测到上游倍率 {rate}x 超过自定义上限 {threshold}x',
+        modes: {
+          sellingPrice: '超过所属分组售价倍率',
+          custom: '超过自定义倍率上限',
+          both: '超过分组售价或自定义上限（取更严格）'
+        }
       },
       selectedModels: '已选择 {count} 个模型',
       hiddenMappingsHint: '另有 {count} 条模型映射在「映射」模式下生效，切到映射可查看',

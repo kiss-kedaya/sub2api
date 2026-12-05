@@ -290,4 +290,48 @@ describe('admin AccountsView stale auto-refresh responses', () => {
     expect(updatedRow?.extra?.upstream_billing_probe).toEqual({ status: 'ok', synced_rate_multiplier: 1.75 })
     wrapper.unmount()
   })
+
+  it('shows rate-guard pause badge when paused by upstream rate guard and clears it on manual re-enable', async () => {
+    const pausedRow = {
+      ...row,
+      id: 43,
+      name: 'Rate Guarded Key',
+      schedulable: false,
+      extra: {
+        upstream_rate_guard_pause: {
+          reason: 'exceeded_selling_price',
+          upstream_rate: 1.8,
+          threshold: 0.9,
+          group_id: 5,
+          group_name: 'Standard',
+          at: '2026-12-05T08:00:00Z'
+        }
+      }
+    }
+    listAccounts.mockResolvedValue({
+      items: [pausedRow],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    setSchedulable.mockResolvedValue({
+      ...pausedRow,
+      schedulable: true,
+      extra: {}
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="schedulable-rate-guard-pause"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="schedulable-manual-off"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="sched-switch"]').trigger('click')
+    await flushPromises()
+
+    expect(setSchedulable).toHaveBeenCalledWith(43, true)
+    expect(wrapper.find('[data-testid="schedulable-rate-guard-pause"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

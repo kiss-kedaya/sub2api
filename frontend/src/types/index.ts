@@ -1544,6 +1544,68 @@ export interface OllamaCloudUsageSettings {
   debounce_minutes: number
 }
 
+export type UpstreamRateGuardMode = 'selling_price' | 'custom' | 'both'
+
+export interface UpstreamRateGuardConfig {
+  enabled: boolean
+  mode: UpstreamRateGuardMode
+  max_rate_multiplier?: number | null
+  auto_resume?: boolean
+}
+
+export interface UpstreamRateGuardPause {
+  at?: string
+  reason: 'exceeded_selling_price' | 'exceeded_custom_threshold' | string
+  upstream_rate: number
+  rate_source?: 'upstream_probe' | 'account_rate_multiplier' | string
+  threshold: number
+  group_id?: number | null
+  group_name?: string
+}
+
+export interface ModelWhitelistAutoSyncSettings {
+  enabled: boolean
+  default_interval_hours: number
+}
+
+export interface ModelWhitelistAutoSyncConfig {
+  enabled: boolean
+  interval_hours: number
+  mode: 'whitelist'
+}
+
+export interface ModelWhitelistAutoSyncState {
+  last_run_at?: string
+  last_success_at?: string
+  next_run_at?: string
+  last_error?: string
+  last_error_at?: string
+  last_skipped_reason?: string
+  consecutive_failures?: number
+  last_applied_models?: number
+}
+
+export interface ModelWhitelistAutoSyncStatusResponse {
+  account_id: number
+  supported: boolean
+  reason?: string
+  config: ModelWhitelistAutoSyncConfig
+  has_config: boolean
+  state?: ModelWhitelistAutoSyncState | null
+  runner_available: boolean
+  global_settings?: ModelWhitelistAutoSyncSettings | null
+}
+
+export interface ModelWhitelistAutoSyncRunResult {
+  account_id: number
+  applied: boolean
+  skipped_reason?: string
+  models?: string[]
+  model_count: number
+  error?: string
+  state?: ModelWhitelistAutoSyncState | null
+}
+
 export interface Account {
   id: number
   name: string
@@ -1572,6 +1634,11 @@ export interface Account {
     upstream_billing_probe_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    upstream_rate_guard?: UpstreamRateGuardConfig
+    upstream_rate_guard_pause?: UpstreamRateGuardPause
+    model_whitelist_auto_sync?: ModelWhitelistAutoSyncConfig
+    model_whitelist_auto_sync_state?: ModelWhitelistAutoSyncState
+    schedulable_manual_off?: { at?: string; by?: number | null; source?: string }
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]

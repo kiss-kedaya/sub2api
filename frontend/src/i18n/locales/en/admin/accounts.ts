@@ -143,6 +143,9 @@ export default {
       schedulableDisabled: 'Scheduling disabled',
       schedulableManualOff: 'Manual',
       schedulableManualOffHint: 'Scheduling was turned off by an administrator. Automatic recovery (error recovery, quality checks, etc.) will not turn it back on; switch it on manually to resume.',
+      schedulableRateGuardPause: 'Rate guard',
+      schedulableRateGuardPauseHintSelling: 'Upstream rate {rate}x exceeded group "{group}" selling rate {threshold}x; scheduling was automatically paused.',
+      schedulableRateGuardPauseHintCustom: 'Upstream rate {rate}x exceeded custom threshold {threshold}x; scheduling was automatically paused.',
       failedToToggleSchedulable: 'Failed to toggle scheduling status',
       groupCountTotal: '{count} groups total',
       platforms: {
@@ -938,7 +941,49 @@ export default {
         'Map request models to actual models. Left is the requested model, right is the actual model sent to API.',
       modelAutoSync: {
         label: 'Auto-sync the latest upstream models',
-        hint: 'On by default. A failed sync is retried; if it still fails, the existing model list is kept unchanged.'
+        hint: 'On by default. A failed sync is retried; if it still fails, the existing model list is kept unchanged.',
+        intervalLabel: 'Sync interval',
+        intervalDefault: 'Follow global default ({hours}h)',
+        runNow: 'Sync now',
+        running: 'Syncing...',
+        globalDisabledHint: 'Global automatic model sync is disabled; only manual sync is available.',
+        lastSuccess: 'Last synced: {time} ({count} models)',
+        nextRun: 'Next sync: {time}',
+        lastErrorBadge: 'Sync failed ({count} in a row)',
+        saveBeforeRunHint: 'Save to enable auto-sync before running Sync now',
+        runSuccess: 'Synced {count} upstream model(s) into the whitelist',
+        runSkipped: 'Auto-sync skipped: {reason}',
+        runFailed: 'Auto-sync failed: {message}',
+        statusTitle: 'Upstream Model Auto-Sync',
+        statusEnabled: 'Enabled (every {hours}h)',
+        statusEnabledDefault: 'Enabled (global default)',
+        statusDisabled: 'Disabled',
+        skipReasons: {
+          customMapping: 'Custom mapping present; preserved',
+          emptyCatalog: 'Upstream returned no models',
+          concurrentEdit: 'Concurrent account edit; skipped',
+          locked: 'Another sync job is running',
+          disabled: 'Auto-sync or account is disabled'
+        }
+      },
+      upstreamRateGuard: {
+        title: 'Auto-stop scheduling on high upstream rate',
+        hint: 'Automatically stop scheduling this account when its upstream billing multiplier exceeds bound group selling prices or a custom threshold. Disabled by default.',
+        modeLabel: 'Trigger condition',
+        maxRateLabel: 'Custom max multiplier',
+        maxRateRequired: 'Please enter a valid custom max multiplier (>= 0)',
+        autoResumeLabel: 'Auto-resume when rate returns within limit',
+        autoResumeHint: 'Automatically re-enable scheduling once rate drops within threshold; manually disabled accounts are never auto-reopened.',
+        sellingPreview: 'Lowest active bound group selling rate: {rate}x ({group})',
+        sellingPreviewEmpty: 'No active bound groups yet; selling-price check applies once bound to active groups.',
+        pausedBannerTitle: 'Scheduling automatically paused by upstream rate guard',
+        pausedReasonSelling: 'Observed upstream rate {rate}x exceeded group "{group}" selling rate {threshold}x',
+        pausedReasonCustom: 'Observed upstream rate {rate}x exceeded custom threshold {threshold}x',
+        modes: {
+          sellingPrice: 'Exceeds group selling price',
+          custom: 'Exceeds custom threshold',
+          both: 'Exceeds selling price or custom threshold (stricter)'
+        }
       },
       selectedModels: 'Selected {count} model(s)',
       hiddenMappingsHint: '{count} model mapping(s) are active in mapping mode; switch to Mapping to review them',

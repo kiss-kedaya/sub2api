@@ -36,6 +36,7 @@ func (r *accountRepository) ApplyChanshuiQualityState(ctx context.Context, accou
     schedulable=CASE WHEN ` + remaining + `='{}'::jsonb
       AND (extra->'local_reasoning_quality_pauses' IS NULL OR extra->'local_reasoning_quality_pauses'='{}'::jsonb)
       AND NOT (COALESCE(temp_unschedulable_reason,'') LIKE 'scheduled_quality_check:%' AND temp_unschedulable_until IS NULL)
+      AND NOT ` + accountRateGuardPauseSQL + `
       AND NOT ` + accountManualOffSQL + `
       THEN TRUE ELSE schedulable END,
     extra=CASE WHEN ` + remaining + `='{}'::jsonb THEN COALESCE(extra,'{}'::jsonb)-'chanshui_quality_pauses'

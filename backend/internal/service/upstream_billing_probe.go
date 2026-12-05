@@ -49,6 +49,7 @@ const (
 	upstreamBillingProbeAccountRateScale         = 10000.0
 	upstreamBillingProbeLeaderLockKey            = "upstream:billing:probe:leader"
 	upstreamBillingProbeLeaderLockTTL            = 2 * time.Minute
+	upstreamRateGuardLeaderLockKey               = "upstream:rate:guard:leader"
 	// upstreamProbeMaxRedirects bounds the manual hop-following done by
 	// fetchUpstreamProbeBodyFollowingRedirects. new-api answers a trailing-slash
 	// mismatch with one redirect; anything longer is not a usable balance path.
@@ -300,6 +301,7 @@ func normalizeUpstreamBillingProbeSettings(settings *UpstreamBillingProbeSetting
 type UpstreamBillingProbeService struct {
 	accountOps         *AccountOpsService
 	accountRepo        AccountRepository
+	groupRepo          GroupRepository
 	accountTestService *AccountTestService
 	settingService     *SettingService
 
@@ -318,6 +320,9 @@ type UpstreamBillingProbeService struct {
 	lockCache    LeaderLockCache
 	db           *sql.DB
 	instanceID   string
+
+	rateGuardMu       sync.Mutex
+	rateGuardCursorID int64
 }
 
 type upstreamBillingProbeSnapshotWriter interface {
@@ -354,9 +359,19 @@ func (s *UpstreamBillingProbeService) SetLeaderLock(lockCache LeaderLockCache, d
 	s.db = db
 }
 
+// SetGroupRepository wires optional GroupRepository so the rate-guard evaluator
+// can compare upstream multipliers against bound group selling prices.
+func (s *UpstreamBillingProbeService) SetGroupRepository(groupRepo GroupRepository) {
+	if s == nil {
+		return
+	}
+	s.groupRepo = groupRepo
+}
+
 // ProvideUpstreamBillingProbeService starts the process-wide periodic runner.
 func ProvideUpstreamBillingProbeService(
 	accountRepo AccountRepository,
+	groupRepo GroupRepository,
 	accountTestService *AccountTestService,
 	settingService *SettingService,
 	lockCache LeaderLockCache,
@@ -364,6 +379,7 @@ func ProvideUpstreamBillingProbeService(
 	accountOps *AccountOpsService,
 ) *UpstreamBillingProbeService {
 	svc := NewUpstreamBillingProbeService(accountRepo, accountTestService, settingService)
+	svc.SetGroupRepository(groupRepo)
 	svc.SetLeaderLock(lockCache, db)
 	svc.SetAccountOpsService(accountOps)
 	startBackgroundJob(svc.Start)
@@ -406,6 +422,7 @@ func (s *UpstreamBillingProbeService) Stop() {
 func (s *UpstreamBillingProbeService) runLoop() {
 	defer s.wg.Done()
 	_ = s.RunDue(s.parentCtx)
+	_ = s.EvaluateDueRateGuards(s.parentCtx)
 	ticker := time.NewTicker(upstreamBillingProbeCycleInterval)
 	defer ticker.Stop()
 	for {
@@ -416,8 +433,82 @@ func (s *UpstreamBillingProbeService) runLoop() {
 			if err := s.RunDue(s.parentCtx); err != nil {
 				logger.LegacyPrintf("service.upstream_billing_probe", "run_due_failed: err=%v", err)
 			}
+			if err := s.EvaluateDueRateGuards(s.parentCtx); err != nil {
+				logger.LegacyPrintf("service.upstream_billing_probe", "evaluate_rate_guards_failed: err=%v", err)
+			}
 		}
 	}
+}
+
+// EvaluateDueRateGuards re-evaluates bounded opt-in rate-guarded accounts on a
+// periodic cadence so peak/valley transitions (upstream or group selling price)
+// and manual rate adjustments are enforced even between HTTP billing probes.
+func (s *UpstreamBillingProbeService) EvaluateDueRateGuards(ctx context.Context) error {
+	if s == nil || s.accountRepo == nil {
+		return nil
+	}
+	lister, ok := s.accountRepo.(upstreamRateGuardLister)
+	if !ok {
+		return nil
+	}
+	guardRepo, ok := s.accountRepo.(upstreamRateGuardRepository)
+	if !ok {
+		return nil
+	}
+	release, acquired, err := s.tryAcquireLeaderLock(ctx, upstreamRateGuardLeaderLockKey)
+	if err != nil {
+		return fmt.Errorf("acquire upstream rate guard leader lock: %w", err)
+	}
+	if !acquired {
+		return nil
+	}
+	defer release()
+
+	s.rateGuardMu.Lock()
+	afterID := s.rateGuardCursorID
+	s.rateGuardMu.Unlock()
+
+	now := s.currentTime()
+	evaluated := 0
+	for evaluated < upstreamRateGuardMaxPerCycle {
+		if ctx.Err() != nil {
+			s.rateGuardMu.Lock()
+			s.rateGuardCursorID = afterID
+			s.rateGuardMu.Unlock()
+			return ctx.Err()
+		}
+		batchLimit := upstreamRateGuardCycleLimit
+		if remaining := upstreamRateGuardMaxPerCycle - evaluated; remaining < batchLimit {
+			batchLimit = remaining
+		}
+		accounts, err := lister.ListUpstreamRateGuardAccounts(ctx, afterID, batchLimit)
+		if err != nil {
+			return fmt.Errorf("list upstream rate guard accounts: %w", err)
+		}
+		if len(accounts) == 0 {
+			afterID = 0
+			break
+		}
+		for i := range accounts {
+			if ctx.Err() != nil {
+				s.rateGuardMu.Lock()
+				s.rateGuardCursorID = afterID
+				s.rateGuardMu.Unlock()
+				return ctx.Err()
+			}
+			evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, s.accountRepo, guardRepo, s.groupRepo, &accounts[i], now, true)
+			afterID = accounts[i].ID
+			evaluated++
+		}
+		if len(accounts) < batchLimit {
+			afterID = 0
+			break
+		}
+	}
+	s.rateGuardMu.Lock()
+	s.rateGuardCursorID = afterID
+	s.rateGuardMu.Unlock()
+	return nil
 }
 
 // RunDue executes at most one bounded batch of due accounts.
@@ -819,6 +910,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 			"new_rate_multiplier", *syncRate,
 		)
 	}
+	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, now)
 	return snapshot, nil
 }
 

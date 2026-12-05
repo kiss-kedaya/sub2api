@@ -427,13 +427,15 @@ func (s *Store) retry(ctx context.Context, t Task) error {
 }
 
 // timerManualOffExtraSQL toggles the operator-owned pause marker for a timer
-// execution ($1 = open, $2 = execution time).
-var timerManualOffExtraSQL = "CASE WHEN $1 THEN " + ManualOffClearExpr("extra") +
+// execution ($1 = open, $2 = execution time). An executed open also lifts any
+// automatic rate-guard pause marker.
+var timerManualOffExtraSQL = "CASE WHEN $1 THEN " + ManualOffClearExpr("extra") + " - '" + RateGuardPauseExtraKey + "'" +
 	" ELSE " + ManualOffStampExpr("extra", "$2", "NULL", "timer") + " END"
 
 // manualSwitchExtraSQL toggles the marker for an immediate administrator
-// switch ($1 = open, $2 = now, $4 = actor).
-var manualSwitchExtraSQL = "CASE WHEN $1 THEN " + ManualOffClearExpr("extra") +
+// switch ($1 = open, $2 = now, $4 = actor). Explicit open clears both manual
+// and rate-guard pause markers.
+var manualSwitchExtraSQL = "CASE WHEN $1 THEN " + ManualOffClearExpr("extra") + " - '" + RateGuardPauseExtraKey + "'" +
 	" ELSE " + ManualOffStampExpr("extra", "$2", "$4", "manual") + " END"
 
 type manualKey struct{}

@@ -584,6 +584,10 @@ const (
 	// for probing remote Sub2API API-key billing metadata.
 	SettingKeyUpstreamBillingProbeSettings = "upstream_billing_probe_settings"
 
+	// SettingKeyModelWhitelistAutoSyncSettings stores the global enable switch and
+	// default interval (hours) for periodic upstream model whitelist auto-sync.
+	SettingKeyModelWhitelistAutoSyncSettings = "model_whitelist_auto_sync_settings"
+
 	// SettingKeyOllamaCloudUsageSettings stores the opt-in global runner switch and interval.
 	SettingKeyOllamaCloudUsageSettings = "ollama_cloud_usage_settings"
 

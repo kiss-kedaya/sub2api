@@ -90,6 +90,32 @@
                 </div>
                 <UpstreamBalanceCell :account="account" :now="now" align="start" @probe="emit('probe-upstream-billing', account)" />
               </section>
+              <USeparator />
+              <section class="space-y-1.5" data-testid="account-detail-model-auto-sync">
+                <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.modelAutoSync.statusTitle') }}</h4>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <UBadge :color="modelAutoSyncInfo.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">
+                    {{
+                      modelAutoSyncInfo.enabled
+                        ? modelAutoSyncInfo.intervalHours !== null
+                          ? t('admin.accounts.modelAutoSync.statusEnabled', { hours: modelAutoSyncInfo.intervalHours })
+                          : t('admin.accounts.modelAutoSync.statusEnabledDefault')
+                        : t('admin.accounts.modelAutoSync.statusDisabled')
+                    }}
+                  </UBadge>
+                  <span v-if="modelAutoSyncInfo.state?.last_success_at" class="text-muted">
+                    {{
+                      t('admin.accounts.modelAutoSync.lastSuccess', {
+                        time: formatDateTime(modelAutoSyncInfo.state.last_success_at),
+                        count: modelAutoSyncInfo.state.last_applied_models ?? 0
+                      })
+                    }}
+                  </span>
+                  <UBadge v-if="modelAutoSyncInfo.state?.last_error" color="error" variant="subtle" size="sm" :title="modelAutoSyncInfo.state.last_error">
+                    {{ t('admin.accounts.modelAutoSync.lastErrorBadge', { count: modelAutoSyncInfo.state.consecutive_failures ?? 1 }) }}
+                  </UBadge>
+                </div>
+              </section>
             </template>
           </div>
         </template>
@@ -101,6 +127,16 @@
               <div class="flex flex-wrap items-center gap-2">
                 <UBadge :color="account.schedulable ? 'success' : 'neutral'" variant="subtle">
                   {{ account.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled') }}
+                </UBadge>
+                <UBadge
+                  v-if="rateGuardPause"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-shield-alert"
+                  data-testid="account-detail-rate-guard-pause"
+                  :title="rateGuardPauseHint"
+                >
+                  {{ t('admin.accounts.schedulableRateGuardPause') }}
                 </UBadge>
                 <SchedulableTimerControl
                   v-if="showTimer"
@@ -151,7 +187,7 @@ import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { formatMultiplier } from '@/utils/formatters'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   account: Account | null
   groups?: AdminGroup[]
@@ -170,6 +206,37 @@ withDefaults(defineProps<{
   usageRefreshKey: 0,
   globalProbeEnabled: true,
   now: () => Date.now()
+})
+
+const rateGuardPause = computed(() => {
+  if (!props.account || props.account.schedulable) return null
+  const raw = props.account.extra?.upstream_rate_guard_pause
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
+})
+
+const rateGuardPauseHint = computed(() => {
+  const pause = rateGuardPause.value
+  if (!pause) return ''
+  const rate = formatMultiplier(pause.upstream_rate ?? 0)
+  const threshold = formatMultiplier(pause.threshold ?? 0)
+  if (pause.reason === 'exceeded_selling_price') {
+    return t('admin.accounts.schedulableRateGuardPauseHintSelling', {
+      rate,
+      threshold,
+      group: pause.group_name || `#${pause.group_id ?? ''}`
+    })
+  }
+  return t('admin.accounts.schedulableRateGuardPauseHintCustom', { rate, threshold })
+})
+
+const modelAutoSyncInfo = computed(() => {
+  const cfg = props.account?.extra?.model_whitelist_auto_sync
+  const state = props.account?.extra?.model_whitelist_auto_sync_state ?? null
+  return {
+    enabled: cfg ? cfg.enabled !== false : true,
+    intervalHours: typeof cfg?.interval_hours === 'number' && cfg.interval_hours > 0 ? cfg.interval_hours : null,
+    state
+  }
 })
 
 const emit = defineEmits<{

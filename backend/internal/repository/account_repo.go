@@ -873,8 +873,8 @@ func (r *accountRepository) updateLockedAccount(
 		schedulable = false
 	}
 	// Full-row writers (CRS sync, service updates) carry whatever schedulable
-	// they loaded; an operator-owned pause stays authoritative over them.
-	if accounttimer.HasManualOff(extra) {
+	// they loaded; an operator-owned or rate-guard pause stays authoritative over them.
+	if accounttimer.HasManualOff(extra) || accounttimer.HasRateGuardPause(extra) {
 		schedulable = false
 	}
 
@@ -1106,8 +1106,8 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	extra := service.MergeOpenAICodexTicketExtra(copyJSONMap(normalizeJSONMap(account.Extra)), currentExtra)
-	// Runtime quality ownership is not editable through ordinary account forms.
-	for _, key := range []string{"local_reasoning_quality_pauses", service.LocalQualityModelPausesKey, service.OAuthAdmissionPauseKey, accounttimer.ManualOffExtraKey} {
+	// Runtime quality & scheduling-pause ownership is not editable through ordinary account forms.
+	for _, key := range []string{"local_reasoning_quality_pauses", service.LocalQualityModelPausesKey, service.OAuthAdmissionPauseKey, accounttimer.ManualOffExtraKey, accounttimer.RateGuardPauseExtraKey} {
 		delete(extra, key)
 		if owned, exists := currentExtra[key]; exists {
 			extra[key] = owned
@@ -2460,6 +2460,7 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
  schedulable=CASE WHEN jsonb_typeof(extra->'chanshui_quality_pauses')='object'
   AND extra->'chanshui_quality_pauses'<>'{}'::jsonb THEN FALSE
   WHEN jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb THEN FALSE
+  WHEN `+accounttimer.RateGuardPauseSQL+` THEN FALSE
   WHEN `+accounttimer.ManualOffSQL+` THEN FALSE ELSE TRUE END,
  updated_at=NOW() WHERE id=$1 AND status='error' AND deleted_at IS NULL RETURNING id
  ) INSERT INTO scheduler_outbox(event_type,account_id,group_id,payload) SELECT $2,id,NULL,NULL FROM changed`, id, service.SchedulerOutboxEventAccountChanged)
@@ -2470,9 +2471,10 @@ func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
 		r.invalidateModelAvailabilityCacheAfterCommit(ctx)
 		return nil
 	}
-	// An operator-owned pause survives error recovery: only status clears.
+	// An operator-owned or rate-guard pause survives error recovery: only status clears.
 	restoreSchedulable := true
-	if current, getErr := r.client.Account.Query().Where(dbaccount.IDEQ(id)).Only(ctx); getErr == nil && accounttimer.HasManualOff(current.Extra) {
+	if current, getErr := r.client.Account.Query().Where(dbaccount.IDEQ(id)).Only(ctx); getErr == nil &&
+		(accounttimer.HasManualOff(current.Extra) || accounttimer.HasRateGuardPause(current.Extra)) {
 		restoreSchedulable = false
 	}
 	_, err := r.client.Account.Update().
@@ -3454,11 +3456,14 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		return scoped.UpdateExtra(ctx, id, updates)
 	}
 	updates = stripCodexFingerprintSeedFromExtraUpdate(updates)
-	if _, owned := updates[accounttimer.ManualOffExtraKey]; owned {
-		// The operator-owned pause marker is written only by explicit
-		// scheduling intent, never by generic extra patches.
+	if _, hasManualOff := updates[accounttimer.ManualOffExtraKey]; hasManualOff {
+		// Server-owned pause markers are never writable through generic extra patches.
 		updates = copyJSONMap(updates)
 		delete(updates, accounttimer.ManualOffExtraKey)
+	}
+	if _, hasRateGuard := updates[accounttimer.RateGuardPauseExtraKey]; hasRateGuard {
+		updates = copyJSONMap(updates)
+		delete(updates, accounttimer.RateGuardPauseExtraKey)
 	}
 	if len(updates) == 0 {
 		return nil
@@ -4046,10 +4051,10 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		idx++
 	}
 	if updates.Schedulable != nil {
-		// Automatic re-enables must never undo an operator-owned pause.
+		// Automatic re-enables must never undo an operator-owned or rate-guard pause.
 		manualOffGuard := ""
 		if *updates.Schedulable && !manualSchedulingIntent {
-			manualOffGuard = " OR " + accounttimer.ManualOffSQL
+			manualOffGuard = " OR " + accounttimer.RateGuardPauseSQL + " OR " + accounttimer.ManualOffSQL
 		}
 		if *updates.Schedulable && manualScope {
 			setClauses = append(setClauses, "schedulable = CASE WHEN jsonb_typeof(extra->'local_reasoning_quality_pauses')='object' AND extra->'local_reasoning_quality_pauses'<>'{}'::jsonb"+manualOffGuard+" THEN FALSE ELSE $"+itoa(idx)+" END")
@@ -4106,6 +4111,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			delete(patchExtra, service.LocalQualityModelPausesKey)
 			delete(patchExtra, service.OAuthAdmissionPauseKey)
 			delete(patchExtra, accounttimer.ManualOffExtraKey)
+			delete(patchExtra, accounttimer.RateGuardPauseExtraKey)
 			payload, err := json.Marshal(patchExtra)
 			if err != nil {
 				return 0, err
@@ -4154,7 +4160,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if manualSchedulingIntent {
 			if *updates.Schedulable {
-				extraExpression = accounttimer.ManualOffClearExpr(extraExpression)
+				extraExpression = accounttimer.ManualOffClearExpr(extraExpression) + " - '" + accounttimer.RateGuardPauseExtraKey + "'"
 			} else {
 				extraExpression = accounttimer.ManualOffStampExpr(extraExpression, "NOW()", "$"+itoa(idx), "manual")
 				args = append(args, accounttimer.ManualActor(ctx))

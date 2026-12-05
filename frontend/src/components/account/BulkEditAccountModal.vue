@@ -513,6 +513,55 @@
         </template>
       </SettingRow>
 
+      <!-- Upstream rate guard auto-stop (#877) -->
+      <SettingRow
+        :label="t('admin.accounts.upstreamRateGuard.title')"
+        :hint="t('admin.accounts.upstreamRateGuard.hint')"
+        :summary="enableUpstreamRateGuard ? (upstreamRateGuardEnabled ? upstreamRateGuardModeOptions.find((o) => o.value === upstreamRateGuardMode)?.label : t('common.disabled')) : undefined"
+        :on="enableUpstreamRateGuard"
+        test-id="bulk-edit-row-upstream-rate-guard"
+      >
+        <template #leading>
+          <UCheckbox v-model="enableUpstreamRateGuard" id="bulk-edit-upstream-rate-guard-enabled" aria-controls="bulk-edit-upstream-rate-guard-body" aria-labelledby="bulk-edit-upstream-rate-guard-label" />
+        </template>
+        <template #title><span id="bulk-edit-upstream-rate-guard-label" class="setting-row__label-text">{{ t('admin.accounts.upstreamRateGuard.title') }}</span></template>
+        <template #fields>
+        <div
+          id="bulk-edit-upstream-rate-guard-body"
+          :class="!enableUpstreamRateGuard && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-upstream-rate-guard-label"
+          class="space-y-3"
+        >
+          <div class="flex items-center justify-between gap-3 rounded-lg border border-default px-3 py-2">
+            <span class="text-sm text-default">{{ t('admin.accounts.upstreamRateGuard.title') }}</span>
+            <Toggle v-model="upstreamRateGuardEnabled" data-testid="bulk-edit-upstream-rate-guard-switch" />
+          </div>
+          <div v-if="upstreamRateGuardEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select
+              v-model="upstreamRateGuardMode"
+              :options="upstreamRateGuardModeOptions"
+              data-testid="bulk-edit-upstream-rate-guard-mode"
+            />
+            <UInput
+              v-if="upstreamRateGuardMode === 'custom' || upstreamRateGuardMode === 'both'"
+              v-model.number="upstreamRateGuardMaxRate"
+              type="number"
+              min="0"
+              max="1000"
+              step="0.01"
+              :placeholder="t('admin.accounts.upstreamRateGuard.maxRateLabel')"
+              data-testid="bulk-edit-upstream-rate-guard-max-rate"
+            />
+          </div>
+          <div v-if="upstreamRateGuardEnabled" class="flex items-center justify-between gap-3 rounded-lg border border-default px-3 py-2">
+            <span class="text-xs text-muted">{{ t('admin.accounts.upstreamRateGuard.autoResumeLabel') }}</span>
+            <Toggle v-model="upstreamRateGuardAutoResume" data-testid="bulk-edit-upstream-rate-guard-auto-resume" />
+          </div>
+        </div>
+        </template>
+      </SettingRow>
+
       <!-- Upstream billing auto probe (any API-key platform) -->
       <SettingRow
         v-if="allBillingProbeCapable"
@@ -1266,6 +1315,16 @@ const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
 const enableOpenAIAPIKeyWSMode = ref(false)
 const enableUpstreamBillingAutoProbe = ref(false)
+const enableUpstreamRateGuard = ref(false)
+const upstreamRateGuardEnabled = ref(false)
+const upstreamRateGuardMode = ref<'selling_price' | 'custom' | 'both'>('selling_price')
+const upstreamRateGuardMaxRate = ref<number | null>(null)
+const upstreamRateGuardAutoResume = ref(true)
+const upstreamRateGuardModeOptions = computed(() => [
+  { value: 'selling_price', label: t('admin.accounts.upstreamRateGuard.modes.sellingPrice') },
+  { value: 'custom', label: t('admin.accounts.upstreamRateGuard.modes.custom') },
+  { value: 'both', label: t('admin.accounts.upstreamRateGuard.modes.both') }
+])
 const enableCodexCLIOnly = ref(false)
 const enableCodexCLIOnlyAppServer = ref(false)
 const enableOpenAICompactMode = ref(false)
@@ -1325,7 +1384,7 @@ const rpmLimitEnabled = ref(false)
 const modelAutoSyncEnabled = ref(true)
 const modelAutoSyncInterval = ref('24')
 const { state: modelSyncState, start: startSerialModelSync, reset: resetSerialModelSync } = useSerialModelWhitelistSync()
-const autoSyncIntervalOptions = computed(() => [6, 12, 24, 72].map(hours => ({
+const autoSyncIntervalOptions = computed(() => [1, 6, 12, 24, 72].map(hours => ({
   value: String(hours),
   label: t('admin.accounts.bulkEdit.autoSyncIntervalHours', { hours }),
 })))
@@ -1704,6 +1763,23 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.upstream_billing_probe_enabled = upstreamBillingAutoProbeMode.value === 'enabled'
   }
 
+  if (enableUpstreamRateGuard.value) {
+    const extra = ensureExtra()
+    const payloadGuard: Record<string, unknown> = {
+      enabled: upstreamRateGuardEnabled.value,
+      mode: upstreamRateGuardMode.value,
+      auto_resume: upstreamRateGuardAutoResume.value,
+    }
+    if (
+      upstreamRateGuardMaxRate.value != null &&
+      Number.isFinite(upstreamRateGuardMaxRate.value) &&
+      upstreamRateGuardMaxRate.value >= 0
+    ) {
+      payloadGuard.max_rate_multiplier = upstreamRateGuardMaxRate.value
+    }
+    extra.upstream_rate_guard = payloadGuard
+  }
+
   if (enableCodexCLIOnly.value) {
     const extra = ensureExtra()
     extra.codex_cli_only = codexCLIOnlyEnabled.value
@@ -1854,6 +1930,7 @@ const handleSubmit = async () => {
     enableOpenAIWSMode.value ||
     enableOpenAIAPIKeyWSMode.value ||
     enableUpstreamBillingAutoProbe.value ||
+    enableUpstreamRateGuard.value ||
     enableCodexCLIOnly.value ||
     enableCodexCLIOnlyAppServer.value ||
     enableCodexFingerprintMode.value ||
@@ -1891,6 +1968,16 @@ const handleSubmit = async () => {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
       return
     }
+  }
+
+  if (
+    enableUpstreamRateGuard.value &&
+    upstreamRateGuardEnabled.value &&
+    (upstreamRateGuardMode.value === 'custom' || upstreamRateGuardMode.value === 'both') &&
+    (upstreamRateGuardMaxRate.value == null || !Number.isFinite(upstreamRateGuardMaxRate.value) || upstreamRateGuardMaxRate.value < 0)
+  ) {
+    appStore.showError(t('admin.accounts.upstreamRateGuard.maxRateRequired'))
+    return
   }
 
   const built = buildUpdatePayload()
@@ -2024,6 +2111,11 @@ watch(
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false
       enableUpstreamBillingAutoProbe.value = false
+      enableUpstreamRateGuard.value = false
+      upstreamRateGuardEnabled.value = false
+      upstreamRateGuardMode.value = 'selling_price'
+      upstreamRateGuardMaxRate.value = null
+      upstreamRateGuardAutoResume.value = true
       enableCodexCLIOnly.value = false
       enableCodexCLIOnlyAppServer.value = false
       enableCodexFingerprintMode.value = false
