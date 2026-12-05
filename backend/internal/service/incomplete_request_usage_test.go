@@ -275,6 +275,87 @@ func TestEstimateRequestInputTokens_CalibratedAndZeroAlloc(t *testing.T) {
 		}
 	})
 
+	t.Run("transition_and_run_calibration_vs_o200k", func(t *testing.T) {
+		mkResponses := func(text string) []byte {
+			b, err := json.Marshal(map[string]any{
+				"model": "gpt-5.4",
+				"input": []any{
+					map[string]any{
+						"role":    "user",
+						"type":    "message",
+						"content": []any{map[string]any{"type": "input_text", "text": text}},
+					},
+				},
+			})
+			require.NoError(t, err)
+			return b
+		}
+
+		// 1. Git diff with 60-char separator lines (previously overestimated by +87%).
+		var diffSB strings.Builder
+		for i := 0; i < 80; i++ {
+			diffSB.WriteString("@@ -100,7 +100,9 @@ func (c *fastTokenCounter) observeJSONString(b []byte, start, end int) {\n")
+			diffSB.WriteString("     // ------------------------------------------------------------\n")
+			diffSB.WriteString("     // ============================================================\n")
+			diffSB.WriteString("-    weight += fastByteClassWeight[cls]\n")
+			diffSB.WriteString("+    if st >= fastStateJoin && ch == prevByte {\n")
+			diffSB.WriteString("+        weight += int64(fastRepeatWeight[st])\n")
+			diffSB.WriteString("+    }\n")
+		}
+
+		// 2. Vue/Tailwind + TS code with kebab-case classes and camelCase identifiers (previously +21%).
+		vueTS := strings.Repeat(
+			`<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-default bg-elevated/60 px-4 py-3 text-highlighted">`+"\n"+
+				`  const billingLoadGeneration = handleLedgerOrderPageChange(orderPagination.page_size, selectedOrdersMap[item.id])`+"\n"+
+				`</div>`+"\n", 120,
+		)
+
+		// 3. Markdown table with CJK text and prices/numbers (previously underestimated by -26%).
+		var mdTableSB strings.Builder
+		mdTableSB.WriteString("| 模型 | 输入价 | 输出价 | 缓存读 | 备注 |\n| --- | --- | --- | --- | --- |\n")
+		for i := 0; i < 120; i++ {
+			mdTableSB.WriteString("| `gpt-6.2-sol-01` | $2.00 | $10.00 | $0.10 | 流式按量计费，支持长上下文缓存命中率 95% |\n")
+		}
+
+		// 4. Heavily indented nested JSON tool output.
+		nestedItems := make([]map[string]any, 0, 80)
+		for i := 0; i < 80; i++ {
+			nestedItems = append(nestedItems, map[string]any{
+				"id":      544748000 + i,
+				"status":  "COMPLETED",
+				"model":   "gpt-6.2-sol",
+				"path":    "backend/internal/service/incomplete_request_usage.go",
+				"message": "func handleRequest(ctx context.Context, req *Request) (int, error) { return 0, nil }",
+				"metrics": map[string]any{"input_tokens": 128896, "output_tokens": 256, "duration_ms": 1108},
+			})
+		}
+		nestedJSON, err := json.MarshalIndent(nestedItems, "", "  ")
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name   string
+			body   []byte
+			maxRel float64
+		}{
+			{"git_diff_separators", mkResponses(diffSB.String()), 0.12},
+			{"vue_tailwind_ts", mkResponses(vueTS), 0.12},
+			{"md_table_cjk_numbers", mkResponses(mdTableSB.String()), 0.15},
+			{"nested_json_indented", mkResponses(string(nestedJSON)), 0.12},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				exact, err := EstimateOpenAIResponsesInputTokens(tc.body)
+				require.NoError(t, err)
+				got := estimateRequestInputTokens(tc.body)
+				require.InDelta(t, float64(exact), float64(got), float64(exact)*tc.maxRel, "fast=%d exact=%d", got, exact)
+				require.Zero(t, testing.AllocsPerRun(20, func() {
+					if estimateRequestInputTokens(tc.body) != got {
+						t.Fatal("non-deterministic estimate")
+					}
+				}))
+			})
+		}
+	})
+
 	t.Run("invalid_json_or_missing_model_errors", func(t *testing.T) {
 		badJSON := append([]byte(`{"model":"gpt-5.4","input":"`+strings.Repeat("a ", 300_000)), []byte(`"`)...)
 		_, err := estimateIncompleteResponsesInput(badJSON)
@@ -316,13 +397,16 @@ func BenchmarkEstimateRequestInputTokens_256KiB(b *testing.B) {
 	}
 }
 
-// referenceObserveJSONString is a verbatim copy of the original pre-LUT
-// fastTokenCounter.observeJSONString used to prove 100% bit-for-bit parity.
+// referenceObserveJSONString is a straightforward readable implementation of the
+// 2-state transition + repeat-run + inline-blob estimator used to prove 100%
+// bit-for-bit parity with the optimized LUT fast paths.
 func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 	if c.saturated() || end-start <= 2 || b[start] != '"' || b[end-1] != '"' {
 		return
 	}
 	limit := end - 1
+	prevState := fastStateNone
+	var prevByte byte
 	runLen := 0
 	var runWeight int64
 	flushBlob := func() {
@@ -333,6 +417,22 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 		runLen = 0
 		runWeight = 0
 	}
+	stepASCII := func(decoded byte, blobStep int) {
+		st := fastASCIIByteState(decoded)
+		w := fastASCIIByteStepWeight(prevState, prevByte, decoded, st)
+		prevState = st
+		prevByte = decoded
+		if blobStep > 0 && isOpaqueBlobByte(decoded) {
+			c.weight += w
+			runLen += blobStep
+			runWeight += w
+			return
+		}
+		if runLen > 0 {
+			flushBlob()
+		}
+		c.weight += w
+	}
 
 	i := start + 1
 	for i < limit {
@@ -341,20 +441,24 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 			if i+1 < limit {
 				next := b[i+1]
 				if next == '/' {
-					c.weight += fastWeightASCIIPunct
-					runLen += 2
-					runWeight += fastWeightASCIIPunct
+					stepASCII('/', 2)
 					i += 2
 					continue
 				}
 				if next == 'u' && i+6 <= limit {
 					if u, ok := parseFastHex4(b[i+2 : i+6]); ok {
-						if u < 0x80 && isOpaqueBlobByte(byte(u)) {
-							w := fastASCIIByteWeight(byte(u))
-							c.weight += w
-							runLen++
-							runWeight += w
+						if u < 0x80 {
+							decoded := byte(u)
+							if isOpaqueBlobByte(decoded) {
+								stepASCII(decoded, 1)
+								i += 6
+								continue
+							}
+							stepASCII(decoded, 0)
 							i += 6
+							if c.weight >= fastMaxWeightCap && runLen == 0 {
+								return
+							}
 							continue
 						}
 						if runLen > 0 {
@@ -363,35 +467,42 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 						if u >= 0xD800 && u <= 0xDBFF && i+12 <= limit && b[i+6] == '\\' && b[i+7] == 'u' {
 							if u2, ok2 := parseFastHex4(b[i+8 : i+12]); ok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
 								c.weight += fastWeightUTF8_4
+								prevState = fastStateUTF8
+								prevByte = 0
 								i += 12
+								if c.weight >= fastMaxWeightCap && runLen == 0 {
+									return
+								}
 								continue
 							}
 						}
-						switch {
-						case u < 0x80:
-							c.weight += fastASCIIByteWeight(byte(u))
-						case u < 0x800:
+						if u < 0x800 {
 							c.weight += fastWeightUTF8_2
-						default:
+						} else {
 							c.weight += fastWeightUTF8_3
 						}
+						prevState = fastStateUTF8
+						prevByte = 0
 						i += 6
+						if c.weight >= fastMaxWeightCap && runLen == 0 {
+							return
+						}
 						continue
 					}
 				}
-				if runLen > 0 {
-					flushBlob()
-				}
 				switch next {
-				case 'n', 'r':
-					c.weight += fastWeightASCIINewline
-					i += 2
+				case 'n':
+					stepASCII('\n', 0)
+				case 'r':
+					stepASCII('\r', 0)
 				case 't':
-					c.weight += fastWeightASCIISpace
-					i += 2
+					stepASCII('\t', 0)
 				default:
-					c.weight += fastWeightASCIIPunct
-					i += 2
+					stepASCII(next, 0)
+				}
+				i += 2
+				if c.weight >= fastMaxWeightCap && runLen == 0 {
+					return
 				}
 				continue
 			}
@@ -401,31 +512,34 @@ func referenceObserveJSONString(c *fastTokenCounter, b []byte, start, end int) {
 			i++
 			continue
 		}
-		if isOpaqueBlobByte(ch) {
-			w := fastASCIIByteWeight(ch)
-			c.weight += w
-			runLen++
-			runWeight += w
+		if ch < 0x80 {
+			stepASCII(ch, 1)
 			i++
+			if c.weight >= fastMaxWeightCap && runLen == 0 {
+				return
+			}
 			continue
 		}
 		if runLen > 0 {
 			flushBlob()
 		}
 		switch {
-		case ch < 0x80:
-			c.weight += fastASCIIByteWeight(ch)
-			i++
 		case ch < 0xC0:
 			i++
 		case ch < 0xE0:
 			c.weight += fastWeightUTF8_2
+			prevState = fastStateUTF8
+			prevByte = 0
 			i += 2
 		case ch < 0xF0:
 			c.weight += fastWeightUTF8_3
+			prevState = fastStateUTF8
+			prevByte = 0
 			i += 3
 		default:
 			c.weight += fastWeightUTF8_4
+			prevState = fastStateUTF8
+			prevByte = 0
 			i += 4
 		}
 		if c.weight >= fastMaxWeightCap && runLen == 0 {
@@ -441,22 +555,33 @@ func referenceObservePlainBytes(c *fastTokenCounter, p []byte) {
 	if c.saturated() || len(p) == 0 {
 		return
 	}
+	prevState := fastStateNone
+	var prevByte byte
 	for i := 0; i < len(p); {
 		ch := p[i]
 		switch {
 		case ch < 0x80:
-			c.weight += fastASCIIByteWeight(ch)
+			st := fastASCIIByteState(ch)
+			c.weight += fastASCIIByteStepWeight(prevState, prevByte, ch, st)
+			prevState = st
+			prevByte = ch
 			i++
 		case ch < 0xC0:
 			i++
 		case ch < 0xE0:
 			c.weight += fastWeightUTF8_2
+			prevState = fastStateUTF8
+			prevByte = 0
 			i += 2
 		case ch < 0xF0:
 			c.weight += fastWeightUTF8_3
+			prevState = fastStateUTF8
+			prevByte = 0
 			i += 3
 		default:
 			c.weight += fastWeightUTF8_4
+			prevState = fastStateUTF8
+			prevByte = 0
 			i += 4
 		}
 		if c.weight >= fastMaxWeightCap {
