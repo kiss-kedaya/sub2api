@@ -868,11 +868,17 @@ function resolveUpstreamTimePricingForModel(
   }
   if (norm.endsWith('*') && norm.length > 1) {
     const prefix = norm.slice(0, -1)
+    // Treat ambiguity overlap in either direction (narrower model/wildcard under local prefix
+    // OR broader ambiguous wildcard covering local prefix) as ambiguous.
     for (const amb of ambiguousSet) {
-      if (amb.startsWith(prefix)) return null
+      if (amb.endsWith('*') && amb.length > 1) {
+        const ambPrefix = amb.slice(0, -1)
+        if (prefix.startsWith(ambPrefix) || ambPrefix.startsWith(prefix)) return null
+      } else if (amb.startsWith(prefix)) {
+        return null
+      }
     }
-    // Only apply an upstream wildcard rule that actually covers this local wildcard
-    // (never promote a single concrete upstream model to cover an entire local prefix).
+    // Find longest covering upstream wildcard (never promote a single concrete upstream model).
     let bestPrefixLen = -1
     let bestWildcard: ChannelTimePricing | null = null
     for (const [k, tp] of normalizedLookup.entries()) {
@@ -883,9 +889,33 @@ function resolveUpstreamTimePricingForModel(
         bestWildcard = tp
       }
     }
-    if (bestWildcard) return bestWildcard
+    const candidate = bestWildcard ?? defaultTP
+    if (!candidate) return null
+    const candidateSig = canonicalTimePricingSignature(candidate)
+    // Do not let a broader wildcard or group default overwrite narrower upstream schedules
+    // (or narrower explicitly-unscheduled models when applying a covering wildcard).
+    for (const [k, tp] of normalizedLookup.entries()) {
+      const kTarget = k.endsWith('*') && k.length > 1 ? k.slice(0, -1) : k
+      const isNarrower = k.endsWith('*')
+        ? kTarget.startsWith(prefix) && kTarget.length > prefix.length
+        : kTarget.startsWith(prefix)
+      if (isNarrower && canonicalTimePricingSignature(tp) !== candidateSig) {
+        return null
+      }
+    }
+    if (bestWildcard) {
+      for (const unsched of unscheduledSet) {
+        if (unsched.startsWith(prefix)) {
+          if (!defaultTP || canonicalTimePricingSignature(defaultTP) !== candidateSig) {
+            return null
+          }
+        }
+      }
+    }
+    return candidate
   } else {
-    // Match concrete local model name against upstream wildcard keys (longest prefix wins).
+    // Concrete local model: compare longest matching resolved wildcard vs longest
+    // matching ambiguous wildcard so an ambiguous wildcard blocks broader/default fallback.
     let bestPrefixLen = -1
     let bestWildcard: ChannelTimePricing | null = null
     for (const [k, tp] of normalizedLookup.entries()) {
@@ -895,6 +925,17 @@ function resolveUpstreamTimePricingForModel(
         bestPrefixLen = prefix.length
         bestWildcard = tp
       }
+    }
+    let bestAmbPrefixLen = -1
+    for (const amb of ambiguousSet) {
+      if (!amb.endsWith('*') || amb.length <= 1) continue
+      const ambPrefix = amb.slice(0, -1)
+      if (norm.startsWith(ambPrefix) && ambPrefix.length > bestAmbPrefixLen) {
+        bestAmbPrefixLen = ambPrefix.length
+      }
+    }
+    if (bestAmbPrefixLen >= 0 && bestAmbPrefixLen >= bestPrefixLen) {
+      return null
     }
     if (bestWildcard) return bestWildcard
   }

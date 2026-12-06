@@ -201,7 +201,7 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	var allAmbiguous []string
 	addAmbiguous := func(model string) {
 		trimmed := strings.TrimSpace(model)
-		if trimmed == "" || len(allAmbiguous) >= upstreamTimePricingSyncMaxModels {
+		if trimmed == "" {
 			return
 		}
 		norm := normalizeChannelPricingModelName(trimmed)
@@ -420,8 +420,7 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 			}
 		}
 		if len(filteredAmbiguous) > 0 {
-			sort.Strings(filteredAmbiguous)
-			result.AmbiguousModels = filteredAmbiguous
+			result.AmbiguousModels = capModelNamesPreferRequested(filteredAmbiguous, requestedModels, upstreamTimePricingSyncMaxModels)
 		}
 	}
 	return result, nil
@@ -1052,6 +1051,57 @@ func canonicalTimePricingSignatureGo(tp *ChannelTimePricing) string {
 	}
 	sort.Strings(parts)
 	return fmt.Sprintf("%s|%t|%s", tp.Timezone, tp.WeekdaysOnly, strings.Join(parts, ","))
+}
+
+// capModelNamesPreferRequested retains every requested model (and any wildcard
+// that matches a requested model) before filling remaining capacity with other
+// sorted names up to maxEntries.
+func capModelNamesPreferRequested(names []string, requested map[string]struct{}, maxEntries int) []string {
+	sort.Strings(names)
+	if len(names) <= maxEntries {
+		return names
+	}
+	priority := make([]string, 0, len(names))
+	rest := make([]string, 0, len(names))
+	for _, name := range names {
+		norm := normalizeChannelPricingModelName(name)
+		isRequested := false
+		if _, ok := requested[norm]; ok {
+			isRequested = true
+		} else if strings.HasSuffix(norm, "*") && len(norm) > 1 {
+			prefix := strings.TrimSuffix(norm, "*")
+			for req := range requested {
+				reqPrefix := strings.TrimSuffix(req, "*")
+				if strings.HasPrefix(req, prefix) || (strings.HasSuffix(req, "*") && strings.HasPrefix(prefix, reqPrefix)) {
+					isRequested = true
+					break
+				}
+			}
+		} else {
+			for req := range requested {
+				if strings.HasSuffix(req, "*") && len(req) > 1 && strings.HasPrefix(norm, strings.TrimSuffix(req, "*")) {
+					isRequested = true
+					break
+				}
+			}
+		}
+		if isRequested {
+			priority = append(priority, name)
+		} else {
+			rest = append(rest, name)
+		}
+	}
+	if len(priority) >= maxEntries {
+		// Never drop requested conflict markers even if more than maxEntries were requested.
+		return priority
+	}
+	remaining := maxEntries - len(priority)
+	if remaining > len(rest) {
+		remaining = len(rest)
+	}
+	out := append(priority, rest[:remaining]...)
+	sort.Strings(out)
+	return out
 }
 
 func billingCoversRequestedModels(matched map[string]*ChannelTimePricing, requested map[string]struct{}) bool {

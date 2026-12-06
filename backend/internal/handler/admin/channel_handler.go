@@ -954,6 +954,7 @@ type syncUpstreamTimePricingRequest struct {
 type syncUpstreamTimePricingResponse struct {
 	MatchedModels      map[string]*channelTimePricingResponse `json:"matched_models"`
 	UnscheduledModels  []string                               `json:"unscheduled_models,omitempty"`
+	AmbiguousModels    []string                               `json:"ambiguous_models,omitempty"`
 	DefaultTimePricing *channelTimePricingResponse            `json:"default_time_pricing,omitempty"`
 	Source             string                                 `json:"source"`
 	UpstreamHost       string                                 `json:"upstream_host,omitempty"`
@@ -997,6 +998,7 @@ func RespondChannelSyncUpstreamTimePricing(
 	response.Success(c, syncUpstreamTimePricingResponse{
 		MatchedModels:      matched,
 		UnscheduledModels:  res.UnscheduledModels,
+		AmbiguousModels:    res.AmbiguousModels,
 		DefaultTimePricing: timePricingToResponse(res.DefaultTimePricing),
 		Source:             res.Source,
 		UpstreamHost:       res.UpstreamHost,
