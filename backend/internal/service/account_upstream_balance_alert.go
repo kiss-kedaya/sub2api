@@ -805,6 +805,9 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 				return
 			}
 		}
+		if freshSnap := decodeUpstreamBillingProbeSnapshot(fresh.Extra); freshSnap != nil && freshSnap.Balance != nil && freshSnap.Balance.ReceivedAt != nil && freshSnap.Balance.ReceivedAt.After(observedAtTime) {
+			return
+		}
 		trigger = shouldTriggerUpstreamBalanceAlert(cfg, balance)
 		recover = !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
 		if !trigger && !recover {
@@ -845,6 +848,9 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, leaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
 			return
 		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID) {
+			return
+		}
 
 		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, false)
 		if deliveredAny {
@@ -881,12 +887,18 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		}
 
 		recKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID, identityFP)
+		if episode := strings.TrimSpace(state.LastNotifiedAt); episode != "" {
+			recKey += ":" + episode
+		}
 		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
-			if state.Alerting && strings.TrimSpace(state.LastRecoveredAt) != "" {
+			if state.Alerting || state.RecoveryPending {
 				nextState := *state
 				balCopy := roundedBalance
 				nextState.Alerting = false
 				nextState.RecoveryPending = false
+				if strings.TrimSpace(nextState.LastRecoveredAt) == "" {
+					nextState.LastRecoveredAt = now.UTC().Format(time.RFC3339)
+				}
 				nextState.LastBalance = &balCopy
 				nextState.Unit = unit
 				nextState.ObservedAt = observedAt
@@ -900,6 +912,9 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 
 		recLeaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP) + ":rec"
 		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, recLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			return
+		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
 			return
 		}
 
@@ -988,12 +1003,19 @@ func (s *UpstreamBillingProbeService) persistUpstreamBalanceAlertState(
 	if s == nil || s.accountRepo == nil || account == nil || state == nil {
 		return nil
 	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if writer, ok := s.accountRepo.(upstreamBalanceAlertStateWriter); ok {
-		return writer.UpdateUpstreamBalanceAlertState(ctx, account, state)
+		return writer.UpdateUpstreamBalanceAlertState(persistCtx, account, state)
 	}
-	return s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
+	return s.accountRepo.UpdateExtra(persistCtx, account.ID, map[string]any{
 		UpstreamBalanceAlertStateExtraKey: state.toExtraMap(),
 	})
+}
+
+type upstreamBalanceAlertBarkStatusChecker interface {
+	BarkReadyForUser(ctx context.Context, userID int64) bool
+	BarkReadyForAdmins(ctx context.Context) bool
 }
 
 func formatUpstreamBalanceAlertAmount(amount float64, unit string) string {
@@ -1037,19 +1059,29 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 	if cfg.NotifyBark {
 		push := s.getPushNotifier()
 		if push != nil {
-			title, body := buildUpstreamBalanceAlertPushMessage(account, accountName, balanceText, thresholdText, recovered)
-			var pushErr error
-			if audience.isSubsite {
-				pushErr = push.PushToUser(ctx, audience.barkOwnerUserID, title, body, upstreamBalanceAlertPushGroup)
-			} else {
-				pushErr = push.PushToAdmins(ctx, title, body, upstreamBalanceAlertPushGroup)
+			barkReady := true
+			if checker, ok := push.(upstreamBalanceAlertBarkStatusChecker); ok {
+				if audience.isSubsite {
+					barkReady = checker.BarkReadyForUser(ctx, audience.barkOwnerUserID)
+				} else {
+					barkReady = checker.BarkReadyForAdmins(ctx)
+				}
 			}
-			if pushErr != nil {
-				errs = append(errs, "bark: "+pushErr.Error())
-				slog.Warn("upstream_balance_alert_bark_failed",
-					"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recovered", recovered, "error", pushErr)
-			} else {
-				deliveredAny = true
+			if barkReady {
+				title, body := buildUpstreamBalanceAlertPushMessage(account, accountName, balanceText, thresholdText, recovered)
+				var pushErr error
+				if audience.isSubsite {
+					pushErr = push.PushToUser(ctx, audience.barkOwnerUserID, title, body, upstreamBalanceAlertPushGroup)
+				} else {
+					pushErr = push.PushToAdmins(ctx, title, body, upstreamBalanceAlertPushGroup)
+				}
+				if pushErr != nil {
+					errs = append(errs, "bark: "+pushErr.Error())
+					slog.Warn("upstream_balance_alert_bark_failed",
+						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recovered", recovered, "error", pushErr)
+				} else {
+					deliveredAny = true
+				}
 			}
 		}
 	}

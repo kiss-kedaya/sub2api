@@ -1509,3 +1509,81 @@ func TestUpstreamBalanceAlertSkipsStaleObservationAndProjectsSnapshotItem(t *tes
 	require.False(t, items[0].BalanceAlertState.Alerting)
 	require.Equal(t, newerObs.Format(time.RFC3339Nano), items[0].BalanceAlertState.ObservedAt)
 }
+
+type unconfiguredBarkPushStub struct {
+	spyUpstreamBalancePushNotifier
+}
+
+func (*unconfiguredBarkPushStub) BarkReadyForUser(context.Context, int64) bool { return false }
+func (*unconfiguredBarkPushStub) BarkReadyForAdmins(context.Context) bool      { return false }
+
+func TestUpstreamBalanceAlertUnconfiguredBarkDoesNotLockCooldownOnEmailFailure(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	repo := &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{
+			408: {
+				ID:       408,
+				Name:     "Email+UnconfiguredBark Relay",
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Credentials: map[string]any{
+					"api_key":  "test-key-unconfigured-bark",
+					"base_url": "https://unconfigured-bark.example.com",
+				},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBalanceAlertExtraKey: map[string]any{
+						"enabled":          true,
+						"threshold":        15.0,
+						"cooldown_minutes": 10080,
+						"notify_email":     true,
+						"notify_bark":      true,
+						"custom_emails":    []string{"ops@example.com"},
+					},
+				},
+			},
+		},
+	}
+	httpStub := &balanceAlertProbeHTTPStub{remaining: 4.0, unit: "USD"}
+	testSvc := &AccountTestService{
+		httpUpstream: httpStub,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+	}
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.now = func() time.Time { return now }
+
+	pushStub := &unconfiguredBarkPushStub{}
+	emailSpy := &spyUpstreamBalanceEmailSender{err: errors.New("smtp timeout")}
+	cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+	svc.SetPushNotifier(pushStub)
+	svc.emailSender = emailSpy
+	svc.SetCooldownCache(cdCache)
+
+	_, err := svc.ProbeAccount(context.Background(), 408)
+	require.NoError(t, err)
+	require.Empty(t, pushStub.adminCalls, "unconfigured Bark must be skipped")
+	require.Len(t, emailSpy.calls, 1)
+
+	fp := upstreamBalanceAlertIdentityFingerprint(repo.accounts[408])
+	hasCD, err := cdCache.HasCooldown(context.Background(), "upstream_bal_alert:cd:408:"+fp)
+	require.NoError(t, err)
+	require.False(t, hasCD, "skipped Bark + failed Email must not commit 7-day cooldown")
+
+	saved, err := repo.GetByID(context.Background(), 408)
+	require.NoError(t, err)
+	state := UpstreamBalanceAlertStateFromExtra(saved.Extra)
+	require.NotNil(t, state)
+	require.Empty(t, state.LastNotifiedAt)
+	require.Contains(t, state.LastError, "smtp timeout")
+
+	// After 30s lease expires and SMTP recovers, retry delivers email and commits full cooldown.
+	now = now.Add(35 * time.Second)
+	emailSpy.err = nil
+	_, err = svc.ProbeAccount(context.Background(), 408)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 2)
+	hasCD, err = cdCache.HasCooldown(context.Background(), "upstream_bal_alert:cd:408:"+fp)
+	require.NoError(t, err)
+	require.True(t, hasCD)
+}

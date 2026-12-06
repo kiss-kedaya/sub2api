@@ -1471,7 +1471,7 @@ const applyUpstreamBillingRateSnapshots = async (
     else delete nextExtra.upstream_balance_alert_state
     const nextAccount = {
       ...account,
-      ...(typeof nextSnapshot?.synced_rate_multiplier === 'number'
+      ...(snapshotChanged && typeof nextSnapshot?.synced_rate_multiplier === 'number'
         ? { rate_multiplier: nextSnapshot.synced_rate_multiplier }
         : {}),
       extra: nextExtra
