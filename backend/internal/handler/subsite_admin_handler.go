@@ -80,6 +80,7 @@ type subsiteProfileDTO struct {
 	FooterText                string    `json:"footer_text"`
 	ModelPlazaDescription     string    `json:"model_plaza_description"`
 	ShowMainAnnouncements     bool      `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor   bool      `json:"show_self_operated_monitor"`
 	UsageRankingPublicEnabled bool      `json:"usage_ranking_public_enabled"`
 	RebateMode                string    `json:"rebate_mode"`
 	MaxMarkupRatio            float64   `json:"max_markup_ratio"`
@@ -146,6 +147,7 @@ type subsiteBrandDTO struct {
 	FooterText                string `json:"footer_text"`
 	ModelPlazaDescription     string `json:"model_plaza_description"`
 	ShowMainAnnouncements     bool   `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor   bool   `json:"show_self_operated_monitor"`
 	UsageRankingPublicEnabled bool   `json:"usage_ranking_public_enabled"`
 }
 
@@ -411,6 +413,7 @@ func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 		FooterText:                s.FooterText,
 		ModelPlazaDescription:     s.ModelPlazaDescription,
 		ShowMainAnnouncements:     s.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   s.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: s.UsageRankingPublicEnabled,
 		RebateMode:                s.RebateMode,
 		MaxMarkupRatio:            s.MaxMarkupRatio,
@@ -646,6 +649,7 @@ func (h *SubsiteAdminHandler) GetBrand(c *gin.Context) {
 		FooterText:                subsite.FooterText,
 		ModelPlazaDescription:     subsite.ModelPlazaDescription,
 		ShowMainAnnouncements:     subsite.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   subsite.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: subsite.UsageRankingPublicEnabled,
 	})
 }
@@ -664,6 +668,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		FooterText                *string `json:"footer_text"`
 		ModelPlazaDescription     *string `json:"model_plaza_description"`
 		ShowMainAnnouncements     *bool   `json:"show_main_announcements"`
+		ShowSelfOperatedMonitor   *bool   `json:"show_self_operated_monitor"`
 		UsageRankingPublicEnabled *bool   `json:"usage_ranking_public_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -678,6 +683,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		FooterText:                req.FooterText,
 		ModelPlazaDescription:     req.ModelPlazaDescription,
 		ShowMainAnnouncements:     req.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   req.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: req.UsageRankingPublicEnabled,
 	})
 	if err != nil {
@@ -687,6 +693,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.brand.update", "subsite", strconv.FormatInt(subsite.ID, 10), map[string]any{
 		"site_name":                    updated.SiteName,
 		"show_main_announcements":      updated.ShowMainAnnouncements,
+		"show_self_operated_monitor":   updated.ShowSelfOperatedMonitor,
 		"usage_ranking_public_enabled": updated.UsageRankingPublicEnabled,
 		"model_plaza_description_len":  len([]rune(updated.ModelPlazaDescription)),
 	}, ip.GetClientIP(c))
@@ -699,6 +706,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		FooterText:                updated.FooterText,
 		ModelPlazaDescription:     updated.ModelPlazaDescription,
 		ShowMainAnnouncements:     updated.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   updated.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: updated.UsageRankingPublicEnabled,
 	})
 }

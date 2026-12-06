@@ -1601,7 +1601,12 @@ export default {
       description: '实时查看本分站自营分组的可用率、首字延迟、错误分布与用户调用排行。',
       emptyNoGroupsTitle: '暂无自营分组，无法生成通道监控',
       emptyNoGroupsDescription: '请先创建自营分组并绑定上游账号，产生调用流量后即可在此查看实时健康指标与错误明细。',
-      emptyNoGroupsAction: '前往创建自营分组'
+      emptyNoGroupsAction: '前往创建自营分组',
+      customerVisibleLabel: '向客户页面展示自营通道',
+      customerVisibleHint: '开启后，本站客户可在“渠道状态”页面查看已授权自营通道的健康监控。',
+      customerVisibleSavedOn: '已开启：自营通道监控将向客户页面展示',
+      customerVisibleSavedOff: '已关闭：客户监控页将隐藏自营通道',
+      customerVisibleSaveFailed: '保存客户监控展示设置失败'
     }
   },
   usage: {

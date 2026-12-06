@@ -2412,17 +2412,18 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	now := time.Now().UTC()
 	approver := adminUserID
 	sub := &Subsite{
-		OwnerUserID:           owner.ID,
-		Status:                SubsiteStatusActive,
-		SiteName:              cleanName,
-		ShowMainAnnouncements: true,
-		AutoApproveDomains:    autoApproveDomains,
-		RebateMode:            rebateMode,
-		MaxMarkupRatio:        maxMarkup,
-		CommissionFreezeDays:  freezeDays,
-		DailyTransferLimit:    dailyTransferLimit,
-		ApprovedAt:            &now,
-		ApprovedBy:            &approver,
+		OwnerUserID:             owner.ID,
+		Status:                  SubsiteStatusActive,
+		SiteName:                cleanName,
+		ShowMainAnnouncements:   true,
+		ShowSelfOperatedMonitor: true,
+		AutoApproveDomains:      autoApproveDomains,
+		RebateMode:              rebateMode,
+		MaxMarkupRatio:          maxMarkup,
+		CommissionFreezeDays:    freezeDays,
+		DailyTransferLimit:      dailyTransferLimit,
+		ApprovedAt:              &now,
+		ApprovedBy:              &approver,
 	}
 	if err := repo.CreateSubsite(ctx, sub); err != nil {
 		return nil, err

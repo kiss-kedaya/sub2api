@@ -110,15 +110,15 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsites (
 			owner_user_id, status, site_name, site_subtitle, logo_url, contact_url, footer_text,
-			model_plaza_description, show_main_announcements, usage_ranking_public_enabled, auto_approve_domains,
+			model_plaza_description, show_main_announcements, show_self_operated_monitor, usage_ranking_public_enabled, auto_approve_domains,
 			rebate_mode, invite_rebate_enabled, invite_rebate_rate_percent,
 			max_markup_ratio, commission_freeze_days, daily_transfer_limit, admin_note,
 			approved_at, approved_by
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		RETURNING id, created_at, updated_at`,
 		subsite.OwnerUserID, subsite.Status, subsite.SiteName, subsite.SiteSubtitle,
 		subsite.LogoURL, subsite.ContactURL, subsite.FooterText, subsite.ModelPlazaDescription,
-		subsite.ShowMainAnnouncements, subsite.UsageRankingPublicEnabled, subsite.AutoApproveDomains,
+		subsite.ShowMainAnnouncements, subsite.ShowSelfOperatedMonitor, subsite.UsageRankingPublicEnabled, subsite.AutoApproveDomains,
 		subsite.RebateMode, inviteRebateEnabled, subsite.InviteRebateRatePercent,
 		subsite.MaxMarkupRatio, subsite.CommissionFreezeDays,
 		subsite.DailyTransferLimit, subsite.AdminNote, subsite.ApprovedAt, subsite.ApprovedBy,
@@ -519,7 +519,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 	err := scanner.Scan(
 		&s.ID, &s.OwnerUserID, &s.OwnerEmail, &s.OwnerUsername, &s.Status,
 		&s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText,
-		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains,
+		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains,
 		&s.RebateMode, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
 		&s.AdminNote, &approvedAt, &approvedBy, &suspendedAt, &closedAt,
 		&s.CreatedAt, &s.UpdatedAt,
@@ -557,7 +557,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 const subsiteSelectCols = `
 	SELECT s.id, s.owner_user_id, COALESCE(u.email, ''), COALESCE(u.username, ''), s.status,
 	       s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-	       s.model_plaza_description, s.show_main_announcements, s.usage_ranking_public_enabled, s.auto_approve_domains,
+	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
 	       s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 	       s.max_markup_ratio::double precision, s.commission_freeze_days,
 	       s.daily_transfer_limit::double precision, s.admin_note,
@@ -610,6 +610,9 @@ func (r *subsiteRepository) UpdateSubsiteBranding(ctx context.Context, id int64,
 	}
 	if input.ShowMainAnnouncements != nil {
 		add("show_main_announcements", *input.ShowMainAnnouncements)
+	}
+	if input.ShowSelfOperatedMonitor != nil {
+		add("show_self_operated_monitor", *input.ShowSelfOperatedMonitor)
 	}
 	if input.UsageRankingPublicEnabled != nil {
 		add("usage_ranking_public_enabled", *input.UsageRankingPublicEnabled)
@@ -951,12 +954,13 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 	}
 	var t service.SubsiteTenant
 	var showMain bool
+	var showSelfOpMonitor bool
 	var usageRankingPublic bool
 	var inviteRate sql.NullFloat64
 	err := r.db.QueryRowContext(ctx,
 		`SELECT s.id, s.owner_user_id, s.status, d.domain, d.status,
 		        s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-		        s.model_plaza_description, s.show_main_announcements, s.usage_ranking_public_enabled,
+		        s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled,
 		        s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		        s.max_markup_ratio::double precision, s.commission_freeze_days,
 		        s.daily_transfer_limit::double precision
@@ -967,7 +971,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 	).Scan(
 		&t.ID, &t.OwnerUserID, &t.Status, &t.Domain, &t.DomainStatus,
 		&t.SiteName, &t.SiteSubtitle, &t.LogoURL, &t.ContactURL, &t.FooterText,
-		&t.ModelPlazaDescription, &showMain, &usageRankingPublic,
+		&t.ModelPlazaDescription, &showMain, &showSelfOpMonitor, &usageRankingPublic,
 		&t.RebateMode, &t.InviteRebateEnabled, &inviteRate,
 		&t.MaxMarkupRatio, &t.CommissionFreezeDays, &t.DailyTransferLimit,
 	)
@@ -978,6 +982,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 		return nil, err
 	}
 	t.ShowMainAnnouncements = &showMain
+	t.ShowSelfOperatedMonitor = &showSelfOpMonitor
 	t.UsageRankingPublicEnabled = &usageRankingPublic
 	if inviteRate.Valid {
 		v := inviteRate.Float64
@@ -5922,7 +5927,7 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-		            s.model_plaza_description, s.show_main_announcements, s.usage_ranking_public_enabled, s.auto_approve_domains,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
 		            s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, s.admin_note,
@@ -6438,29 +6443,30 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		approvedByPtr = &approver
 	}
 	sub := &service.Subsite{
-		OwnerUserID:           applicantID,
-		Status:                service.SubsiteStatusActive,
-		SiteName:              siteName,
-		ShowMainAnnouncements: true,
-		AutoApproveDomains:    autoApprove,
-		RebateMode:            rebateMode,
-		MaxMarkupRatio:        maxMarkup,
-		CommissionFreezeDays:  freezeDays,
-		DailyTransferLimit:    dailyLimit,
-		ApprovedAt:            &now,
-		ApprovedBy:            approvedByPtr,
+		OwnerUserID:             applicantID,
+		Status:                  service.SubsiteStatusActive,
+		SiteName:                siteName,
+		ShowMainAnnouncements:   true,
+		ShowSelfOperatedMonitor: true,
+		AutoApproveDomains:      autoApprove,
+		RebateMode:              rebateMode,
+		MaxMarkupRatio:          maxMarkup,
+		CommissionFreezeDays:    freezeDays,
+		DailyTransferLimit:      dailyLimit,
+		ApprovedAt:              &now,
+		ApprovedBy:              approvedByPtr,
 	}
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsites (
 			owner_user_id, status, site_name, site_subtitle, logo_url, contact_url, footer_text,
-			show_main_announcements, auto_approve_domains,
+			show_main_announcements, show_self_operated_monitor, auto_approve_domains,
 			rebate_mode, invite_rebate_enabled, invite_rebate_rate_percent,
 			max_markup_ratio, commission_freeze_days, daily_transfer_limit, admin_note,
 			approved_at, approved_by
-		) VALUES ($1, $2, $3, '', '', '', '', $4, $5, $6, $7, $8, $9, $10, $11, '', $12, $13)
+		) VALUES ($1, $2, $3, '', '', '', '', $4, $5, $6, $7, $8, $9, $10, $11, $12, '', $13, $14)
 		RETURNING id, created_at, updated_at`,
 		sub.OwnerUserID, sub.Status, sub.SiteName,
-		sub.ShowMainAnnouncements, sub.AutoApproveDomains,
+		sub.ShowMainAnnouncements, sub.ShowSelfOperatedMonitor, sub.AutoApproveDomains,
 		sub.RebateMode, sub.IsInviteRebateEnabled(), sub.InviteRebateRatePercent,
 		sub.MaxMarkupRatio, sub.CommissionFreezeDays,
 		sub.DailyTransferLimit, sub.ApprovedAt, sub.ApprovedBy,

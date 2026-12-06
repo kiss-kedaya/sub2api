@@ -148,7 +148,11 @@ func channelMonitorV2ScopedConfig(filter service.ChannelMonitorV2Filter, cfg ser
 
 func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) (*service.ChannelMonitorV2Dimensions, error) {
 	cfg = channelMonitorV2ScopedConfig(filter, cfg)
-	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
+	// Evaluate catalog emptiness without the current platform picker so a stale
+	// platform selection never blanks out the catalog options needed to recover.
+	catalogScopeFilter := filter
+	catalogScopeFilter.Platforms = nil
+	if channelMonitorV2RestrictedGroupScopeEmpty(catalogScopeFilter, cfg) {
 		return &service.ChannelMonitorV2Dimensions{
 			Platforms: []service.ChannelMonitorV2Dimension{},
 			Groups:    []service.ChannelMonitorV2GroupDimension{},
@@ -164,6 +168,7 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 	// Time/coverage still come from the request filter; config scope (enabled platforms,
 	// group allow-list, display-model collapse) still applies.
 	catalogFilter := channelMonitorV2CatalogFilter(channelMonitorV2CommonCoverageFilter(filter, *coverage))
+	scope := resolveChannelMonitorV2DualScope(catalogFilter, cfg)
 	where, args, _ := channelMonitorV2WhereWithRollup(catalogFilter, cfg, "m")
 	query := `SELECT m.platform, COALESCE(g.name, ''), lower(COALESCE(NULLIF(TRIM(g.platform), ''), 'unknown')), m.group_id, m.model,
 	                 SUM(m.success_requests + m.error_requests)
@@ -189,15 +194,22 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 		count    int64
 	}
 	groupCounts := map[int64]groupValue{}
-	for _, platform := range channelMonitorV2EnabledPlatforms(cfg) {
-		platformCounts[platform] += 0
-		for _, p := range cfg.Platforms {
-			if p.Platform != platform || len(p.Models) == 0 {
-				continue
+	if !scope.hasExtra || scope.mainActive() {
+		for _, platform := range channelMonitorV2EnabledPlatforms(cfg) {
+			platformCounts[platform] += 0
+			for _, p := range cfg.Platforms {
+				if p.Platform != platform || len(p.Models) == 0 {
+					continue
+				}
+				for _, model := range p.Models {
+					modelCounts[platform+"\x00"+model] = modelValue{platform: platform, count: 0}
+				}
 			}
-			for _, model := range p.Models {
-				modelCounts[platform+"\x00"+model] = modelValue{platform: platform, count: 0}
-			}
+		}
+	}
+	if scope.hasExtra && scope.extraActive() {
+		for _, platform := range scope.extraPlatforms {
+			platformCounts[platform] += 0
 		}
 	}
 	groupInfo, err := r.loadChannelMonitorV2GroupInfo(ctx, configuredChannelMonitorV2GroupIDs(catalogFilter, cfg))
@@ -205,6 +217,17 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 		return nil, err
 	}
 	for groupID, info := range groupInfo {
+		if scope.hasExtra {
+			if scope.isExtraGroup(groupID) {
+				if !scope.extraActive() || (info.platform != "" && !containsString(scope.extraPlatforms, info.platform)) {
+					continue
+				}
+			} else {
+				if !scope.mainActive() || (info.platform != "" && !containsString(scope.mainPlatforms, info.platform)) {
+					continue
+				}
+			}
+		}
 		groupCounts[groupID] = groupValue{name: info.name, platform: info.platform, count: 0}
 	}
 	for rows.Next() {
@@ -214,7 +237,7 @@ func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter s
 			return nil, err
 		}
 		platformCounts[platform] += count
-		displayModel := channelMonitorV2DisplayModel(cfg, platform, model)
+		displayModel := channelMonitorV2DisplayModelForGroup(catalogFilter, cfg, platform, groupID, model)
 		modelKey := platform + "\x00" + displayModel
 		currentModel := modelCounts[modelKey]
 		currentModel.count += count
@@ -286,6 +309,7 @@ func (r *channelMonitorV2Repository) getSnapshotWithMode(ctx context.Context, fi
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
 	needPlatformModel := len(filter.Models) > 0
+	needGroupIDForModel := needPlatformModel && channelMonitorV2HasExtraSelfOp(filter)
 
 	var (
 		facts           []channelMonitorV2Fact
@@ -300,6 +324,7 @@ func (r *channelMonitorV2Repository) getSnapshotWithMode(ctx context.Context, fi
 			facts, taskErr = r.loadFactsWithSpec(taskCtx, effectiveFilter, cfg, channelMonitorV2FactQuery{
 				byBucket:     true,
 				withPlatform: needPlatformModel,
+				withGroupID:  needGroupIDForModel,
 				withModel:    needPlatformModel,
 			})
 			return taskErr
@@ -308,9 +333,10 @@ func (r *channelMonitorV2Repository) getSnapshotWithMode(ctx context.Context, fi
 			return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
 				byBucket:     true,
 				withPlatform: needPlatformModel,
+				withGroupID:  needGroupIDForModel,
 				withModel:    needPlatformModel,
 			}, func(hist channelMonitorV2HistogramRow) {
-				if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, hist.Platform, hist.Model) {
+				if needPlatformModel && !channelMonitorV2ModelSelectedForGroup(filter, cfg, hist.Platform, hist.GroupID, hist.Model) {
 					return
 				}
 				acc := histByBucket[hist.BucketStart]
@@ -338,7 +364,7 @@ func (r *channelMonitorV2Repository) getSnapshotWithMode(ctx context.Context, fi
 	byBucket := map[time.Time]*metricAccumulator{}
 	total := newMetricAccumulator()
 	for _, fact := range facts {
-		if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, fact.Platform, fact.Model) {
+		if needPlatformModel && !channelMonitorV2ModelSelectedForGroup(filter, cfg, fact.Platform, fact.GroupID, fact.Model) {
 			continue
 		}
 		bucket := fact.BucketStart
@@ -391,6 +417,7 @@ func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filt
 		return nil, err
 	}
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
+	scope := resolveChannelMonitorV2DualScope(filter, cfg)
 
 	var (
 		facts       []channelMonitorV2Fact
@@ -403,6 +430,7 @@ func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filt
 			facts, taskErr = r.loadFactsWithSpec(taskCtx, effectiveFilter, cfg, channelMonitorV2FactQuery{
 				byBucket:     false,
 				withPlatform: true,
+				withGroupID:  scope.hasExtra,
 				withModel:    true,
 			})
 			return taskErr
@@ -410,12 +438,13 @@ func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filt
 		func(taskCtx context.Context) error {
 			return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
 				withPlatform: true,
+				withGroupID:  scope.hasExtra,
 				withModel:    true,
 			}, func(h channelMonitorV2HistogramRow) {
-				if !channelMonitorV2ModelSelected(filter, cfg, h.Platform, h.Model) {
+				if !channelMonitorV2ModelSelectedForGroup(filter, cfg, h.Platform, h.GroupID, h.Model) {
 					return
 				}
-				key := h.Platform + "\x00" + channelMonitorV2DisplayModel(cfg, h.Platform, h.Model)
+				key := h.Platform + "\x00" + channelMonitorV2DisplayModelForGroup(filter, cfg, h.Platform, h.GroupID, h.Model)
 				acc := histByKey[key]
 				if acc == nil {
 					acc = newMetricAccumulator()
@@ -438,26 +467,28 @@ func (r *channelMonitorV2Repository) getModelsWithMode(ctx context.Context, filt
 	}
 
 	accs := map[string]*metricAccumulator{}
-	for _, platform := range channelMonitorV2EnabledPlatforms(cfg) {
-		if len(filter.Platforms) > 0 && !containsString(filter.Platforms, platform) {
-			continue
-		}
-		models := configuredChannelMonitorV2Models(cfg, platform, filter)
-		for _, model := range models {
-			if model == "" {
+	if !scope.hasExtra || scope.mainActive() {
+		for _, platform := range channelMonitorV2EnabledPlatforms(cfg) {
+			if len(filter.Platforms) > 0 && !containsString(filter.Platforms, platform) {
 				continue
 			}
-			key := platform + "\x00" + model
-			if accs[key] == nil {
-				accs[key] = newMetricAccumulator()
+			models := configuredChannelMonitorV2Models(cfg, platform, filter)
+			for _, model := range models {
+				if model == "" {
+					continue
+				}
+				key := platform + "\x00" + model
+				if accs[key] == nil {
+					accs[key] = newMetricAccumulator()
+				}
 			}
 		}
 	}
 	for _, fact := range facts {
-		if !channelMonitorV2ModelSelected(filter, cfg, fact.Platform, fact.Model) {
+		if !channelMonitorV2ModelSelectedForGroup(filter, cfg, fact.Platform, fact.GroupID, fact.Model) {
 			continue
 		}
-		model := channelMonitorV2DisplayModel(cfg, fact.Platform, fact.Model)
+		model := channelMonitorV2DisplayModelForGroup(filter, cfg, fact.Platform, fact.GroupID, fact.Model)
 		key := fact.Platform + "\x00" + model
 		if accs[key] == nil {
 			accs[key] = newMetricAccumulator()
@@ -516,6 +547,7 @@ func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filt
 	effectiveFilter := channelMonitorV2CommonCoverageFilter(filter, *coverage)
 	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
 	needsModel := len(filter.Models) > 0 || groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+	needsGroupID := needsGroup || (needsModel && channelMonitorV2HasExtraSelfOp(filter))
 
 	var (
 		facts              []channelMonitorV2Fact
@@ -533,6 +565,7 @@ func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filt
 				byBucket:       true,
 				withPlatform:   true,
 				withGroup:      needsGroup,
+				withGroupID:    needsGroupID,
 				withModel:      needsModel,
 				requireGroupID: needsGroup,
 			})
@@ -557,17 +590,17 @@ func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filt
 			return r.scanHistograms(taskCtx, effectiveFilter, cfg, channelMonitorV2HistogramQuery{
 				byBucket:       true,
 				withPlatform:   true,
-				withGroupID:    needsGroup,
+				withGroupID:    needsGroupID,
 				withModel:      needsModel,
 				requireGroupID: needsGroup,
 			}, func(histogram channelMonitorV2HistogramRow) {
-				if needsModel && !channelMonitorV2ModelSelected(filter, cfg, histogram.Platform, histogram.Model) {
+				if needsModel && !channelMonitorV2ModelSelectedForGroup(filter, cfg, histogram.Platform, histogram.GroupID, histogram.Model) {
 					return
 				}
 				if needsGroup && histogram.GroupID <= 0 {
 					return
 				}
-				key := channelMonitorV2MatrixDimensionKey(groupBy, cfg, histogram.Platform, histogram.GroupID, histogram.Model)
+				key := channelMonitorV2MatrixDimensionKeyForGroup(groupBy, filter, cfg, histogram.Platform, histogram.GroupID, histogram.Model)
 				totalAcc := histTotalByKey[key]
 				if totalAcc == nil {
 					totalAcc = newMetricAccumulator()
@@ -601,14 +634,14 @@ func (r *channelMonitorV2Repository) getMatrixWithMode(ctx context.Context, filt
 
 	accs := seedChannelMonitorV2MatrixAccumulators(filter, cfg, groupBy, groupInfo)
 	for _, fact := range facts {
-		if !channelMonitorV2ModelSelected(filter, cfg, fact.Platform, fact.Model) {
+		if !channelMonitorV2ModelSelectedForGroup(filter, cfg, fact.Platform, fact.GroupID, fact.Model) {
 			continue
 		}
 		// platform_group dimensions require a real group; skip group_id=0 traffic rows.
 		if needsGroup && fact.GroupID <= 0 {
 			continue
 		}
-		key := channelMonitorV2MatrixDimensionKey(groupBy, cfg, fact.Platform, fact.GroupID, fact.Model)
+		key := channelMonitorV2MatrixDimensionKeyForGroup(groupBy, filter, cfg, fact.Platform, fact.GroupID, fact.Model)
 		acc := accs[key]
 		if acc == nil {
 			acc = &channelMonitorV2MatrixAccumulator{total: newMetricAccumulator(), buckets: make(map[time.Time]*metricAccumulator)}
@@ -804,8 +837,97 @@ func channelMonitorV2MatrixDimensionKey(groupBy service.ChannelMonitorV2GroupBy,
 	return key
 }
 
+func channelMonitorV2MatrixDimensionKeyForGroup(groupBy service.ChannelMonitorV2GroupBy, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, platform string, groupID int64, model string) channelMonitorV2MatrixKey {
+	key := channelMonitorV2MatrixKey{platform: platform}
+	if groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel {
+		key.groupID = groupID
+	}
+	if groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel {
+		key.model = channelMonitorV2DisplayModelForGroup(filter, cfg, platform, groupID, model)
+	}
+	return key
+}
+
 func seedChannelMonitorV2MatrixAccumulators(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, groupBy service.ChannelMonitorV2GroupBy, groupInfo map[int64]channelMonitorV2GroupInfo) map[channelMonitorV2MatrixKey]*channelMonitorV2MatrixAccumulator {
 	accs := map[channelMonitorV2MatrixKey]*channelMonitorV2MatrixAccumulator{}
+	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+	scope := resolveChannelMonitorV2DualScope(filter, cfg)
+	if scope.hasExtra {
+		seedRow := func(platform string, groupID int64, groupName string, models []string) {
+			for _, model := range models {
+				key := channelMonitorV2MatrixKey{platform: platform}
+				if needsGroup {
+					key.groupID = groupID
+				}
+				if groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel {
+					key.model = model
+				}
+				if accs[key] == nil {
+					accs[key] = &channelMonitorV2MatrixAccumulator{groupName: groupName, total: newMetricAccumulator(), buckets: make(map[time.Time]*metricAccumulator)}
+				}
+			}
+		}
+		if !needsGroup {
+			if scope.mainActive() {
+				for _, platform := range scope.mainPlatforms {
+					models := []string{""}
+					if groupBy == service.ChannelMonitorV2GroupByPlatformModel {
+						models = configuredChannelMonitorV2Models(cfg, platform, filter)
+						if len(models) == 0 {
+							models = []string{""}
+						}
+					}
+					seedRow(platform, 0, "", models)
+				}
+			}
+			if scope.extraActive() && groupBy == service.ChannelMonitorV2GroupByPlatform {
+				for _, platform := range scope.extraPlatforms {
+					seedRow(platform, 0, "", []string{""})
+				}
+			}
+			return accs
+		}
+		if scope.mainActive() {
+			for _, groupID := range scope.mainGroups {
+				if groupID <= 0 {
+					continue
+				}
+				info := groupInfo[groupID]
+				if info.platform == "" || !containsString(scope.mainPlatforms, info.platform) {
+					continue
+				}
+				models := []string{""}
+				if groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel {
+					models = configuredChannelMonitorV2Models(cfg, info.platform, filter)
+					if len(models) == 0 {
+						models = []string{""}
+					}
+				}
+				seedRow(info.platform, groupID, info.name, models)
+			}
+		}
+		if scope.extraActive() {
+			for _, groupID := range scope.extraGroups {
+				if groupID <= 0 {
+					continue
+				}
+				info := groupInfo[groupID]
+				if info.platform == "" || !containsString(scope.extraPlatforms, info.platform) {
+					continue
+				}
+				models := []string{""}
+				if groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel && len(filter.Models) > 0 {
+					models = channelMonitorV2SelectedModelsForPlatform(filter.Models, info.platform)
+					if len(models) == 0 {
+						continue
+					}
+				}
+				seedRow(info.platform, groupID, info.name, models)
+			}
+		}
+		return accs
+	}
+
 	platforms := channelMonitorV2EnabledPlatforms(cfg)
 	if len(filter.Platforms) > 0 {
 		platforms = intersectStrings(platforms, filter.Platforms)
@@ -813,7 +935,6 @@ func seedChannelMonitorV2MatrixAccumulators(filter service.ChannelMonitorV2Filte
 	// Platform-only groupBy seeds groupID=0. When group is part of the dimension
 	// (platform_group / platform_group_model), never seed a bare platform row —
 	// only real group IDs (from config or discovered groupInfo).
-	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
 	groupIDs := []int64{0}
 	if needsGroup {
 		groupIDs = configuredChannelMonitorV2GroupIDs(filter, cfg)
@@ -874,10 +995,11 @@ func configuredChannelMonitorV2Models(cfg service.ChannelMonitorV2Config, platfo
 		break
 	}
 	if len(filter.Models) > 0 {
+		selectedForPlatform := channelMonitorV2SelectedModelsForPlatform(filter.Models, platform)
 		if len(models) == 0 {
-			models = append(models, filter.Models...)
+			models = append(models, selectedForPlatform...)
 		} else {
-			models = intersectStrings(models, filter.Models)
+			models = intersectStrings(models, selectedForPlatform)
 		}
 	}
 	return models
@@ -917,6 +1039,9 @@ func channelMonitorV2ScopedGroupIDs(filter service.ChannelMonitorV2Filter, cfg s
 		} else {
 			groups = append([]int64(nil), filter.AllowedGroupIDs...)
 		}
+		if filter.SubsiteID != nil && *filter.SubsiteID > 0 && len(filter.ExtraAllowedGroupIDs) > 0 {
+			groups = unionChannelMonitorV2Int64(groups, filter.ExtraAllowedGroupIDs)
+		}
 		if len(groups) == 0 {
 			return nil, true
 		}
@@ -934,12 +1059,158 @@ func channelMonitorV2ScopedGroupIDs(filter service.ChannelMonitorV2Filter, cfg s
 	return groups, false
 }
 
+func unionChannelMonitorV2Int64(a, b []int64) []int64 {
+	seen := make(map[int64]struct{}, len(a)+len(b))
+	out := make([]int64, 0, len(a)+len(b))
+	for _, id := range a {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, id := range b {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
 func channelMonitorV2RestrictedGroupScopeEmpty(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) bool {
 	if !filter.RestrictGroups {
 		return false
 	}
+	scope := resolveChannelMonitorV2DualScope(filter, cfg)
+	if scope.hasExtra {
+		return !scope.mainActive() && !scope.extraActive()
+	}
 	_, empty := channelMonitorV2ScopedGroupIDs(filter, cfg)
 	return empty
+}
+
+type channelMonitorV2DualScope struct {
+	hasExtra       bool
+	mainGroups     []int64
+	mainPlatforms  []string
+	extraGroups    []int64
+	extraPlatforms []string
+	extraGroupSet  map[int64]struct{}
+}
+
+func (s channelMonitorV2DualScope) mainActive() bool {
+	return len(s.mainGroups) > 0 && len(s.mainPlatforms) > 0
+}
+
+func (s channelMonitorV2DualScope) extraActive() bool {
+	return len(s.extraGroups) > 0 && len(s.extraPlatforms) > 0
+}
+
+func (s channelMonitorV2DualScope) isExtraGroup(groupID int64) bool {
+	if !s.hasExtra || groupID <= 0 {
+		return false
+	}
+	_, ok := s.extraGroupSet[groupID]
+	return ok
+}
+
+func channelMonitorV2HasExtraSelfOp(filter service.ChannelMonitorV2Filter) bool {
+	return !filter.BypassGlobalGroupFilter &&
+		filter.RestrictGroups &&
+		filter.SubsiteID != nil && *filter.SubsiteID > 0 &&
+		len(filter.ExtraAllowedGroupIDs) > 0
+}
+
+func channelMonitorV2IsExtraGroup(filter service.ChannelMonitorV2Filter, groupID int64) bool {
+	if groupID <= 0 || !channelMonitorV2HasExtraSelfOp(filter) {
+		return false
+	}
+	for _, id := range filter.ExtraAllowedGroupIDs {
+		if id == groupID {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeExtraMonitorPlatforms(platforms []string) []string {
+	if len(platforms) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(platforms))
+	out := make([]string, 0, len(platforms))
+	for _, p := range platforms {
+		norm := strings.ToLower(strings.TrimSpace(p))
+		if norm == "" || norm == service.PlatformComposite {
+			continue
+		}
+		if _, exists := seen[norm]; exists {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func resolveChannelMonitorV2DualScope(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) channelMonitorV2DualScope {
+	if !channelMonitorV2HasExtraSelfOp(filter) {
+		return channelMonitorV2DualScope{}
+	}
+	extraGroupsAll := unionChannelMonitorV2Int64(nil, filter.ExtraAllowedGroupIDs)
+	extraSet := make(map[int64]struct{}, len(extraGroupsAll))
+	for _, id := range extraGroupsAll {
+		extraSet[id] = struct{}{}
+	}
+	extraGroups := extraGroupsAll
+	if len(filter.GroupIDs) > 0 {
+		extraGroups = intersectInt64(extraGroups, filter.GroupIDs)
+	}
+	extraPlatforms := normalizeExtraMonitorPlatforms(filter.ExtraAllowedPlatforms)
+	if len(filter.Platforms) > 0 {
+		extraPlatforms = intersectStrings(extraPlatforms, filter.Platforms)
+	}
+
+	mainGroups := unionChannelMonitorV2Int64(nil, filter.AllowedGroupIDs)
+	if len(cfg.GroupIDs) > 0 {
+		mainGroups = intersectInt64(cfg.GroupIDs, mainGroups)
+	}
+	if len(mainGroups) > 0 {
+		filteredMain := make([]int64, 0, len(mainGroups))
+		for _, id := range mainGroups {
+			if _, isExtra := extraSet[id]; isExtra {
+				continue
+			}
+			filteredMain = append(filteredMain, id)
+		}
+		mainGroups = filteredMain
+	}
+	if len(filter.GroupIDs) > 0 {
+		mainGroups = intersectInt64(mainGroups, filter.GroupIDs)
+	}
+	mainPlatforms := channelMonitorV2EnabledPlatforms(cfg)
+	if len(filter.Platforms) > 0 {
+		mainPlatforms = intersectStrings(mainPlatforms, filter.Platforms)
+	}
+
+	return channelMonitorV2DualScope{
+		hasExtra:       true,
+		mainGroups:     mainGroups,
+		mainPlatforms:  mainPlatforms,
+		extraGroups:    extraGroups,
+		extraPlatforms: extraPlatforms,
+		extraGroupSet:  extraSet,
+	}
 }
 
 type channelMonitorV2GroupInfo struct {
@@ -1015,18 +1286,29 @@ func (r *channelMonitorV2Repository) getErrorsWithMode(ctx context.Context, filt
 	)
 	tasks := []func(context.Context) error{
 		func(taskCtx context.Context) error {
-			rows, queryErr := r.db.QueryContext(taskCtx, `SELECT e.platform,e.model,e.error_category,SUM(e.error_requests) FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e `+where+` AND e.taxonomy_version = `+fmt.Sprint(service.ChannelMonitorV2TaxonomyVersion)+` GROUP BY e.platform,e.model,e.error_category`, args...)
+			needModelGroupID := len(filter.Models) > 0 && channelMonitorV2HasExtraSelfOp(filter)
+			query := `SELECT e.platform,e.model,e.error_category,SUM(e.error_requests) FROM ` + channelMonitorV2ErrorMetricsTable(filter) + ` e ` + where + ` AND e.taxonomy_version = ` + fmt.Sprint(service.ChannelMonitorV2TaxonomyVersion) + ` GROUP BY e.platform,e.model,e.error_category`
+			if needModelGroupID {
+				query = `SELECT e.platform,e.group_id,e.model,e.error_category,SUM(e.error_requests) FROM ` + channelMonitorV2ErrorMetricsTable(filter) + ` e ` + where + ` AND e.taxonomy_version = ` + fmt.Sprint(service.ChannelMonitorV2TaxonomyVersion) + ` GROUP BY e.platform,e.group_id,e.model,e.error_category`
+			}
+			rows, queryErr := r.db.QueryContext(taskCtx, query, args...)
 			if queryErr != nil {
 				return queryErr
 			}
 			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var platform, model, category string
-				var count int64
-				if scanErr := rows.Scan(&platform, &model, &category, &count); scanErr != nil {
+				var groupID, count int64
+				var scanErr error
+				if needModelGroupID {
+					scanErr = rows.Scan(&platform, &groupID, &model, &category, &count)
+				} else {
+					scanErr = rows.Scan(&platform, &model, &category, &count)
+				}
+				if scanErr != nil {
 					return scanErr
 				}
-				if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+				if !channelMonitorV2ModelSelectedForGroup(filter, cfg, platform, groupID, model) {
 					continue
 				}
 				if category == "" {
@@ -1096,22 +1378,43 @@ func (r *channelMonitorV2Repository) loadErrorDetails(ctx context.Context, filte
 		))`,
 	}
 	args := []any{filter.Start, filter.End}
-	platforms := channelMonitorV2EnabledPlatforms(cfg)
-	if len(filter.Platforms) > 0 {
-		platforms = intersectStrings(platforms, filter.Platforms)
-	}
-	if len(platforms) > 0 {
-		args = append(args, pq.Array(platforms))
-		conditions = append(conditions, fmt.Sprintf("lower(COALESCE(NULLIF(TRIM(current_error.platform), ''), 'unknown')) = ANY($%d)", len(args)))
+	platformExpr := "lower(COALESCE(NULLIF(TRIM(current_error.platform), ''), 'unknown'))"
+	groupExpr := "COALESCE(current_error.group_id, 0)"
+	if scope := resolveChannelMonitorV2DualScope(filter, cfg); scope.hasExtra {
+		var branches []string
+		if scope.mainActive() {
+			args = append(args, pq.Array(scope.mainPlatforms), pq.Array(scope.mainGroups))
+			branches = append(branches, fmt.Sprintf("(%s = ANY($%d) AND %s = ANY($%d))", platformExpr, len(args)-1, groupExpr, len(args)))
+		}
+		if scope.extraActive() {
+			args = append(args, pq.Array(scope.extraPlatforms), pq.Array(scope.extraGroups))
+			branches = append(branches, fmt.Sprintf("(%s = ANY($%d) AND %s = ANY($%d))", platformExpr, len(args)-1, groupExpr, len(args)))
+		}
+		if len(branches) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else if len(branches) == 1 {
+			conditions = append(conditions, branches[0])
+		} else {
+			conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
+		}
 	} else {
-		conditions = append(conditions, "FALSE")
-	}
-	groups, groupScopeEmpty := channelMonitorV2ScopedGroupIDs(filter, cfg)
-	if groupScopeEmpty {
-		conditions = append(conditions, "FALSE")
-	} else if len(groups) > 0 {
-		args = append(args, pq.Array(groups))
-		conditions = append(conditions, fmt.Sprintf("COALESCE(current_error.group_id, 0) = ANY($%d)", len(args)))
+		platforms := channelMonitorV2EnabledPlatforms(cfg)
+		if len(filter.Platforms) > 0 {
+			platforms = intersectStrings(platforms, filter.Platforms)
+		}
+		if len(platforms) > 0 {
+			args = append(args, pq.Array(platforms))
+			conditions = append(conditions, fmt.Sprintf("%s = ANY($%d)", platformExpr, len(args)))
+		} else {
+			conditions = append(conditions, "FALSE")
+		}
+		groups, groupScopeEmpty := channelMonitorV2ScopedGroupIDs(filter, cfg)
+		if groupScopeEmpty {
+			conditions = append(conditions, "FALSE")
+		} else if len(groups) > 0 {
+			args = append(args, pq.Array(groups))
+			conditions = append(conditions, fmt.Sprintf("%s = ANY($%d)", groupExpr, len(args)))
+		}
 	}
 	query := `SELECT
 			lower(COALESCE(NULLIF(TRIM(current_error.platform), ''), 'unknown')) AS platform,
@@ -1147,7 +1450,7 @@ func (r *channelMonitorV2Repository) loadErrorDetails(ctx context.Context, filte
 		if err := rows.Scan(&platform, &groupID, &model, &errorType, &owner, &source, &statusCode, &upstreamStatusCode, &message, &count); err != nil {
 			return nil, err
 		}
-		if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+		if !channelMonitorV2ModelSelectedForGroup(filter, cfg, platform, groupID, model) {
 			continue
 		}
 		category := service.ClassifyChannelMonitorV2Error(service.ChannelMonitorV2ErrorInput{
@@ -1163,7 +1466,7 @@ func (r *channelMonitorV2Repository) loadErrorDetails(ctx context.Context, filte
 		}
 		out[category] = append(out[category], service.ChannelMonitorV2ErrorDetail{
 			Platform:           platform,
-			Model:              channelMonitorV2DisplayModel(cfg, platform, model),
+			Model:              channelMonitorV2DisplayModelForGroup(filter, cfg, platform, groupID, model),
 			ErrorType:          errorType,
 			StatusCode:         statusCode,
 			UpstreamStatusCode: upstreamStatusCode,
@@ -1219,9 +1522,15 @@ func (r *channelMonitorV2Repository) getUsersWithMode(ctx context.Context, filte
 		args = append(args, *filter.SubsiteID)
 		where += fmt.Sprintf(" AND u.subsite_id = $%d", len(args))
 	}
+	needModelGroupID := len(filter.Models) > 0 && channelMonitorV2HasExtraSelfOp(filter)
 	query := `SELECT m.user_id,COALESCE(u.email,''),COALESCE(u.username,''),m.platform,m.model,
 	SUM(m.success_requests),SUM(m.error_requests),SUM(m.input_tokens),SUM(m.output_tokens),SUM(m.cache_creation_tokens),SUM(m.cache_read_tokens),SUM(m.ttft_sum_ms),SUM(m.ttft_count),SUM(m.duration_sum_ms),SUM(m.duration_count)
 	FROM ` + channelMonitorV2UserMetricsTable(filter) + ` m LEFT JOIN users u ON u.id=m.user_id ` + where + ` GROUP BY m.user_id,u.email,u.username,m.platform,m.model`
+	if needModelGroupID {
+		query = `SELECT m.user_id,COALESCE(u.email,''),COALESCE(u.username,''),m.platform,m.group_id,m.model,
+	SUM(m.success_requests),SUM(m.error_requests),SUM(m.input_tokens),SUM(m.output_tokens),SUM(m.cache_creation_tokens),SUM(m.cache_read_tokens),SUM(m.ttft_sum_ms),SUM(m.ttft_count),SUM(m.duration_sum_ms),SUM(m.duration_count)
+	FROM ` + channelMonitorV2UserMetricsTable(filter) + ` m LEFT JOIN users u ON u.id=m.user_id ` + where + ` GROUP BY m.user_id,u.email,u.username,m.platform,m.group_id,m.model`
+	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1234,10 +1543,16 @@ func (r *channelMonitorV2Repository) getUsersWithMode(ctx context.Context, filte
 		var uid int64
 		var email, username string
 		var f channelMonitorV2Fact
-		if err := rows.Scan(&uid, &email, &username, &f.Platform, &f.Model, &f.Success, &f.Errors, &f.Input, &f.Output, &f.CacheCreation, &f.CacheRead, &f.TTFTSum, &f.TTFTCount, &f.DurationSum, &f.DurationCount); err != nil {
-			return nil, err
+		var scanErr error
+		if needModelGroupID {
+			scanErr = rows.Scan(&uid, &email, &username, &f.Platform, &f.GroupID, &f.Model, &f.Success, &f.Errors, &f.Input, &f.Output, &f.CacheCreation, &f.CacheRead, &f.TTFTSum, &f.TTFTCount, &f.DurationSum, &f.DurationCount)
+		} else {
+			scanErr = rows.Scan(&uid, &email, &username, &f.Platform, &f.Model, &f.Success, &f.Errors, &f.Input, &f.Output, &f.CacheCreation, &f.CacheRead, &f.TTFTSum, &f.TTFTCount, &f.DurationSum, &f.DurationCount)
 		}
-		if !channelMonitorV2ModelSelected(filter, cfg, f.Platform, f.Model) {
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if !channelMonitorV2ModelSelectedForGroup(filter, cfg, f.Platform, f.GroupID, f.Model) {
 			continue
 		}
 		if accs[uid] == nil {
@@ -1289,14 +1604,16 @@ func (r *channelMonitorV2Repository) getUsersWithMode(ctx context.Context, filte
 	tasks := make([]func(context.Context) error, 0, 2)
 	if len(targetUserIDs) > 0 {
 		needPlatformModel := len(filter.Models) > 0
+		needHistGroupID := needPlatformModel && channelMonitorV2HasExtraSelfOp(filter)
 		tasks = append(tasks, func(taskCtx context.Context) error {
 			return r.scanHistograms(taskCtx, filter, cfg, channelMonitorV2HistogramQuery{
 				withPlatform: needPlatformModel,
+				withGroupID:  needHistGroupID,
 				withModel:    needPlatformModel,
 				withUserID:   true,
 				userIDs:      targetUserIDs,
 			}, func(histogram channelMonitorV2HistogramRow) {
-				if needPlatformModel && !channelMonitorV2ModelSelected(filter, cfg, histogram.Platform, histogram.Model) {
+				if needPlatformModel && !channelMonitorV2ModelSelectedForGroup(filter, cfg, histogram.Platform, histogram.GroupID, histogram.Model) {
 					return
 				}
 				acc := histByUID[histogram.UserID]
@@ -1363,6 +1680,7 @@ type channelMonitorV2FactQuery struct {
 	byBucket       bool
 	withPlatform   bool
 	withGroup      bool
+	withGroupID    bool
 	withModel      bool
 	requireGroupID bool
 }
@@ -1404,6 +1722,9 @@ func (r *channelMonitorV2Repository) loadFactsWithSpec(ctx context.Context, filt
 		groupNameExpr = "COALESCE(g.name,'')"
 		joinClause = " LEFT JOIN groups g ON g.id=NULLIF(m.group_id,0)"
 		groupCols = append(groupCols, "m.group_id", "g.name")
+	} else if spec.withGroupID {
+		groupIDExpr = "m.group_id"
+		groupCols = append(groupCols, "m.group_id")
 	}
 	modelExpr := "''"
 	if spec.withModel {
@@ -1698,6 +2019,25 @@ func channelMonitorV2WhereWithRollup(filter service.ChannelMonitorV2Filter, cfg 
 func channelMonitorV2Where(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, alias string) (string, []any) {
 	conditions := []string{alias + ".bucket_start >= $1", alias + ".bucket_start < $2"}
 	args := []any{filter.Start, filter.End}
+	if scope := resolveChannelMonitorV2DualScope(filter, cfg); scope.hasExtra {
+		var branches []string
+		if scope.mainActive() {
+			args = append(args, pq.Array(scope.mainPlatforms), pq.Array(scope.mainGroups))
+			branches = append(branches, fmt.Sprintf("(%s.platform = ANY($%d) AND %s.group_id = ANY($%d))", alias, len(args)-1, alias, len(args)))
+		}
+		if scope.extraActive() {
+			args = append(args, pq.Array(scope.extraPlatforms), pq.Array(scope.extraGroups))
+			branches = append(branches, fmt.Sprintf("(%s.platform = ANY($%d) AND %s.group_id = ANY($%d))", alias, len(args)-1, alias, len(args)))
+		}
+		if len(branches) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else if len(branches) == 1 {
+			conditions = append(conditions, branches[0])
+		} else {
+			conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
+		}
+		return "WHERE " + strings.Join(conditions, " AND "), args
+	}
 	platforms := channelMonitorV2EnabledPlatforms(cfg)
 	if len(filter.Platforms) > 0 {
 		platforms = intersectStrings(platforms, filter.Platforms)
@@ -1757,13 +2097,73 @@ func channelMonitorV2DisplayModel(cfg service.ChannelMonitorV2Config, platform, 
 	// Platform not configured: still show the real model so traffic is visible.
 	return model
 }
+func channelMonitorV2DisplayModelForGroup(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, platform string, groupID int64, model string) string {
+	if channelMonitorV2IsExtraGroup(filter, groupID) {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return service.ChannelMonitorV2OtherModel
+		}
+		return model
+	}
+	return channelMonitorV2DisplayModel(cfg, platform, model)
+}
+
+func channelMonitorV2ModelOptionMatches(selected, platform, display string) bool {
+	if selected == display {
+		return true
+	}
+	if p, m, ok := strings.Cut(selected, "\x00"); ok {
+		return p == platform && m == display
+	}
+	return false
+}
+
+func channelMonitorV2SelectedModelsForPlatform(filterModels []string, platform string) []string {
+	if len(filterModels) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(filterModels))
+	out := make([]string, 0, len(filterModels))
+	for _, raw := range filterModels {
+		model := raw
+		if p, m, ok := strings.Cut(raw, "\x00"); ok {
+			if p != platform {
+				continue
+			}
+			model = m
+		}
+		if model == "" {
+			continue
+		}
+		if _, dup := seen[model]; dup {
+			continue
+		}
+		seen[model] = struct{}{}
+		out = append(out, model)
+	}
+	return out
+}
+
 func channelMonitorV2ModelSelected(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, platform, model string) bool {
 	if len(filter.Models) == 0 {
 		return true
 	}
 	display := channelMonitorV2DisplayModel(cfg, platform, model)
 	for _, selected := range filter.Models {
-		if selected == display {
+		if channelMonitorV2ModelOptionMatches(selected, platform, display) {
+			return true
+		}
+	}
+	return false
+}
+
+func channelMonitorV2ModelSelectedForGroup(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, platform string, groupID int64, model string) bool {
+	if len(filter.Models) == 0 {
+		return true
+	}
+	display := channelMonitorV2DisplayModelForGroup(filter, cfg, platform, groupID, model)
+	for _, selected := range filter.Models {
+		if channelMonitorV2ModelOptionMatches(selected, platform, display) {
 			return true
 		}
 	}
@@ -2033,6 +2433,7 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCounts(
 	}
 	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "e")
 	needModel := len(filter.Models) > 0
+	needModelGroupID := needModel && channelMonitorV2HasExtraSelfOp(filter)
 	bucketExpr := "e.bucket_start"
 	if filter.Bucket > 0 && bucketSeconds == 0 {
 		args = append([]any{fmt.Sprintf("%d seconds", int(filter.Bucket.Seconds()))}, args...)
@@ -2043,17 +2444,31 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCounts(
 	if needModel {
 		platformExpr, modelExpr = "e.platform", "e.model"
 		groupBy = bucketExpr + ", e.platform, e.model"
+		if needModelGroupID {
+			groupBy = bucketExpr + ", e.platform, e.group_id, e.model"
+		}
 	}
 	args = append(args, pq.Array(cfg.IgnoredErrorCategories), service.ChannelMonitorV2TaxonomyVersion)
 	catIdx := len(args) - 1
 	taxIdx := len(args)
-	query := fmt.Sprintf(
-		`SELECT %s, %s, %s, SUM(e.error_requests)::bigint
+	var query string
+	if needModelGroupID {
+		query = fmt.Sprintf(
+			`SELECT %s, %s, e.group_id, %s, SUM(e.error_requests)::bigint
 		 FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e %s
 		 AND e.error_category = ANY($%d) AND e.taxonomy_version = $%d
 		 GROUP BY %s`,
-		bucketExpr, platformExpr, modelExpr, where, catIdx, taxIdx, groupBy,
-	)
+			bucketExpr, platformExpr, modelExpr, where, catIdx, taxIdx, groupBy,
+		)
+	} else {
+		query = fmt.Sprintf(
+			`SELECT %s, %s, %s, SUM(e.error_requests)::bigint
+		 FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e %s
+		 AND e.error_category = ANY($%d) AND e.taxonomy_version = $%d
+		 GROUP BY %s`,
+			bucketExpr, platformExpr, modelExpr, where, catIdx, taxIdx, groupBy,
+		)
+	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return byBucket, 0, err
@@ -2062,11 +2477,17 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCounts(
 	for rows.Next() {
 		var bucket time.Time
 		var platform, model string
-		var count int64
-		if err := rows.Scan(&bucket, &platform, &model, &count); err != nil {
-			return byBucket, 0, err
+		var groupID, count int64
+		var scanErr error
+		if needModelGroupID {
+			scanErr = rows.Scan(&bucket, &platform, &groupID, &model, &count)
+		} else {
+			scanErr = rows.Scan(&bucket, &platform, &model, &count)
 		}
-		if needModel && !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+		if scanErr != nil {
+			return byBucket, 0, scanErr
+		}
+		if needModel && !channelMonitorV2ModelSelectedForGroup(filter, cfg, platform, groupID, model) {
 			continue
 		}
 		key := bucket.UTC().Round(0)
@@ -2087,16 +2508,28 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByPlatformModel(
 		return byPM, 0, nil
 	}
 	where, args, _ := channelMonitorV2WhereWithRollup(filter, cfg, "e")
+	needGroupID := channelMonitorV2HasExtraSelfOp(filter)
 	args = append(args, pq.Array(cfg.IgnoredErrorCategories), service.ChannelMonitorV2TaxonomyVersion)
 	catIdx := len(args) - 1
 	taxIdx := len(args)
-	query := fmt.Sprintf(
-		`SELECT e.platform, e.model, SUM(e.error_requests)
+	var query string
+	if needGroupID {
+		query = fmt.Sprintf(
+			`SELECT e.platform, e.group_id, e.model, SUM(e.error_requests)
+		 FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e %s
+		 AND e.error_category = ANY($%d) AND e.taxonomy_version = $%d
+		 GROUP BY e.platform, e.group_id, e.model`,
+			where, catIdx, taxIdx,
+		)
+	} else {
+		query = fmt.Sprintf(
+			`SELECT e.platform, e.model, SUM(e.error_requests)
 		 FROM `+channelMonitorV2ErrorMetricsTable(filter)+` e %s
 		 AND e.error_category = ANY($%d) AND e.taxonomy_version = $%d
 		 GROUP BY e.platform, e.model`,
-		where, catIdx, taxIdx,
-	)
+			where, catIdx, taxIdx,
+		)
+	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return byPM, 0, err
@@ -2104,14 +2537,20 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByPlatformModel(
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var platform, model string
-		var count int64
-		if err := rows.Scan(&platform, &model, &count); err != nil {
-			return byPM, 0, err
+		var groupID, count int64
+		var scanErr error
+		if needGroupID {
+			scanErr = rows.Scan(&platform, &groupID, &model, &count)
+		} else {
+			scanErr = rows.Scan(&platform, &model, &count)
 		}
-		if !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+		if scanErr != nil {
+			return byPM, 0, scanErr
+		}
+		if !channelMonitorV2ModelSelectedForGroup(filter, cfg, platform, groupID, model) {
 			continue
 		}
-		display := channelMonitorV2DisplayModel(cfg, platform, model)
+		display := channelMonitorV2DisplayModelForGroup(filter, cfg, platform, groupID, model)
 		byPM[platform+"\x00"+display] += count
 		total += count
 	}
@@ -2134,6 +2573,7 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "e")
 	needsGroup := groupBy == service.ChannelMonitorV2GroupByPlatformGroup || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
 	needsModel := len(filter.Models) > 0 || groupBy == service.ChannelMonitorV2GroupByPlatformModel || groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel
+	needsGroupID := needsGroup || (needsModel && channelMonitorV2HasExtraSelfOp(filter))
 	if needsGroup {
 		where += " AND e.group_id > 0"
 	}
@@ -2145,7 +2585,7 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 	}
 	groupCols := []string{bucketExpr, "e.platform"}
 	groupIDExpr := "0::bigint"
-	if needsGroup {
+	if needsGroupID {
 		groupIDExpr = "e.group_id"
 		groupCols = append(groupCols, "e.group_id")
 	}
@@ -2177,11 +2617,11 @@ func (r *channelMonitorV2Repository) loadIgnoredErrorCountsByMatrixKey(
 		if err := rows.Scan(&bucket, &platform, &groupID, &model, &count); err != nil {
 			return byDimBucket, byDim, err
 		}
-		if needsModel && !channelMonitorV2ModelSelected(filter, cfg, platform, model) {
+		if needsModel && !channelMonitorV2ModelSelectedForGroup(filter, cfg, platform, groupID, model) {
 			continue
 		}
 		bucketKey := bucket.UTC().Round(0)
-		key := channelMonitorV2MatrixDimensionKey(groupBy, cfg, platform, groupID, model)
+		key := channelMonitorV2MatrixDimensionKeyForGroup(groupBy, filter, cfg, platform, groupID, model)
 		byDim[key] += count
 		if byDimBucket[key] == nil {
 			byDimBucket[key] = map[time.Time]int64{}

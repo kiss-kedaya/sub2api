@@ -212,28 +212,15 @@ func (s *ChannelMonitorV2Aggregator) kick() {
 
 func (s *ChannelMonitorV2Aggregator) loop() {
 	for {
-		interval := time.Minute
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if !s.passiveAggregationAllowed(ctx) {
-			cancel()
+		allowed, interval := s.shouldAggregate(ctx)
+		cancel()
+		if !allowed {
 			if !s.wait(interval) {
 				return
 			}
 			continue
 		}
-		if cfg, err := s.repo.GetConfig(ctx); err == nil {
-			if !cfg.Enabled {
-				cancel()
-				if !s.wait(interval) {
-					return
-				}
-				continue
-			}
-			if cfg.RefreshIntervalSeconds > 0 {
-				interval = time.Duration(cfg.RefreshIntervalSeconds) * time.Second
-			}
-		}
-		cancel()
 		s.runOnce()
 		// Hard gate: never compress bootstrap to multi-Hz ticks. Soft gate: on
 		// repeated failures raise the wait floor (exponential backoff).
@@ -247,6 +234,24 @@ func (s *ChannelMonitorV2Aggregator) loop() {
 			return
 		}
 	}
+}
+
+// shouldAggregate reports whether V2 passive aggregation should execute on this tick
+// and the desired sleep interval. Aggregation stays active whenever runtime monitoring
+// is enabled in v2 mode even if persisted main-site cfg.Enabled is false, because
+// subsite self-operated monitors (owner & customer views) still read aggregated facts
+// on the disabled-main-site path while remaining restricted to self-operated groups.
+func (s *ChannelMonitorV2Aggregator) shouldAggregate(ctx context.Context) (bool, time.Duration) {
+	interval := time.Minute
+	if !s.passiveAggregationAllowed(ctx) {
+		return false, interval
+	}
+	if s.repo != nil {
+		if cfg, err := s.repo.GetConfig(ctx); err == nil && cfg != nil && cfg.RefreshIntervalSeconds > 0 {
+			interval = time.Duration(cfg.RefreshIntervalSeconds) * time.Second
+		}
+	}
+	return true, interval
 }
 
 func (s *ChannelMonitorV2Aggregator) passiveAggregationAllowed(ctx context.Context) bool {

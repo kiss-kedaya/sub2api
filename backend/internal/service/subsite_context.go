@@ -172,6 +172,7 @@ type SubsiteTenant struct {
 	FooterText                string   `json:"footer_text"`
 	ModelPlazaDescription     string   `json:"model_plaza_description"`
 	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
+	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
 	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
 	RebateMode                string   `json:"rebate_mode"`
 	InviteRebateEnabled       bool     `json:"invite_rebate_enabled"`
@@ -188,6 +189,15 @@ func (t *SubsiteTenant) ShouldShowMainAnnouncements() bool {
 		return true
 	}
 	return *t.ShowMainAnnouncements
+}
+
+// ShouldShowSelfOperatedMonitor reports whether this subsite's self-operated
+// channels are displayed on the customer-facing /monitor page (defaults to true when unset).
+func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {
+	if t == nil || t.ShowSelfOperatedMonitor == nil {
+		return true
+	}
+	return *t.ShowSelfOperatedMonitor
 }
 
 // ShouldEnableUsageRankingPublic reports whether this subsite allows customers

@@ -777,6 +777,20 @@ func (s *SubsiteService) ShouldShowMainAnnouncementsForSubsite(ctx context.Conte
 	return snap.subsite.ShowMainAnnouncements
 }
 
+// ShouldShowSelfOperatedMonitorForSubsite returns the cached
+// show_self_operated_monitor preference for subsiteID (fails closed on lookup
+// errors so disabled subsites never expose self-operated monitoring).
+func (s *SubsiteService) ShouldShowSelfOperatedMonitorForSubsite(ctx context.Context, subsiteID int64) bool {
+	if s == nil || subsiteID <= 0 {
+		return false
+	}
+	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status != SubsiteStatusActive {
+		return false
+	}
+	return snap.subsite.ShowSelfOperatedMonitor
+}
+
 // IsUsageRankingPublicEnabledForSubsite returns whether subsiteID enables the
 // privacy-masked customer usage leaderboard (fails closed on errors or inactive subsites).
 func (s *SubsiteService) IsUsageRankingPublicEnabledForSubsite(ctx context.Context, subsiteID int64) bool {

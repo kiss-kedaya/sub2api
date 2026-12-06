@@ -61,6 +61,7 @@ export interface SubsiteProfile {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  show_self_operated_monitor?: boolean
   usage_ranking_public_enabled?: boolean
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
@@ -126,6 +127,7 @@ export interface SubsiteBrandConfig {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  show_self_operated_monitor?: boolean
   usage_ranking_public_enabled?: boolean
 }
 

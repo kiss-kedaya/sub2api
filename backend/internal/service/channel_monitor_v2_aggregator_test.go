@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -67,4 +68,41 @@ func TestChannelMonitorV2AggregatorAdaptiveChunk(t *testing.T) {
 	require.Equal(t, time.Duration(0), s.nextWaitFloor)
 	require.Greater(t, s.backfillChunk, 30*time.Minute)
 	require.LessOrEqual(t, s.backfillChunk, channelMonitorV2MaxChunkForDepth(now, cursor.Add(-30*time.Minute)))
+}
+
+func TestChannelMonitorV2AggregatorShouldAggregateWhenMainSiteConfigDisabled(t *testing.T) {
+	disabledMainRepo := &stubMonitorV2ConfigRepo{
+		cfg: &ChannelMonitorV2Config{
+			Enabled:                false,
+			RefreshIntervalSeconds: 45,
+		},
+	}
+
+	// Runtime v2 enabled + persisted main-site cfg.Enabled=false: aggregation must stay active
+	// so subsite self-operated monitor views keep receiving fresh buckets.
+	aggEnabled := NewChannelMonitorV2Aggregator(
+		disabledMainRepo,
+		nil,
+		channelMonitorRuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV2}},
+	)
+	allowed, interval := aggEnabled.shouldAggregate(context.Background())
+	require.True(t, allowed)
+	require.Equal(t, 45*time.Second, interval)
+
+	// Runtime monitoring disabled or mode != v2: aggregation stays off.
+	aggDisabled := NewChannelMonitorV2Aggregator(
+		disabledMainRepo,
+		nil,
+		channelMonitorRuntimeStub{rt: ChannelMonitorRuntime{Enabled: false, Mode: ChannelMonitorModeV2}},
+	)
+	allowed, _ = aggDisabled.shouldAggregate(context.Background())
+	require.False(t, allowed)
+
+	aggV1 := NewChannelMonitorV2Aggregator(
+		disabledMainRepo,
+		nil,
+		channelMonitorRuntimeStub{rt: ChannelMonitorRuntime{Enabled: true, Mode: ChannelMonitorModeV1}},
+	)
+	allowed, _ = aggV1.shouldAggregate(context.Background())
+	require.False(t, allowed)
 }
