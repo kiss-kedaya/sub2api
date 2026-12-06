@@ -421,7 +421,7 @@ func buildOpenAIImagesResponsesRequest(parsed *OpenAIImagesRequest, toolModel st
 	req, _ = sjson.SetRawBytes(req, "input", input)
 
 	action := "generate"
-	if parsed.IsEdits() {
+	if parsed.IsEdits() || len(inputImages) > 0 {
 		action = "edit"
 	}
 	tool := []byte(`{"type":"image_generation","action":"","model":""}`)

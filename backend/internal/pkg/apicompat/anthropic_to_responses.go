@@ -393,17 +393,41 @@ func fromResponsesCallID(id string) string {
 	return id
 }
 
-// anthropicImageToDataURI converts an AnthropicImageSource to a data URI string.
-// Returns "" if the source is nil or has no data.
+// anthropicImageToDataURI converts an AnthropicImageSource to a data URI or
+// HTTP(S) URL string. Only http(s) URLs and non-empty base64 data URIs are
+// accepted; unsafe schemes (file://, javascript:, etc.) and malformed/empty
+// data URIs return "".
 func anthropicImageToDataURI(src *AnthropicImageSource) string {
-	if src == nil || src.Data == "" {
+	if src == nil {
 		return ""
 	}
-	mediaType := src.MediaType
+	if strings.EqualFold(strings.TrimSpace(src.Type), "url") || (strings.TrimSpace(src.Data) == "" && strings.TrimSpace(src.URL) != "") {
+		return sanitizeAnthropicImageURL(src.URL)
+	}
+	data := strings.TrimSpace(src.Data)
+	if data == "" {
+		return ""
+	}
+	mediaType := strings.TrimSpace(src.MediaType)
 	if mediaType == "" {
 		mediaType = "image/png"
 	}
-	return "data:" + mediaType + ";base64," + src.Data
+	return "data:" + mediaType + ";base64," + data
+}
+
+func sanitizeAnthropicImageURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		return trimmed
+	}
+	if parsed := dataURIToAnthropicImageSource(trimmed); parsed != nil && parsed.Type == "base64" && parsed.MediaType != "" && parsed.Data != "" {
+		return "data:" + parsed.MediaType + ";base64," + parsed.Data
+	}
+	return ""
 }
 
 // convertToolResultOutput extracts text and image content from a tool_result

@@ -167,12 +167,15 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrDuplicateModelField.Error())
 		return
 	}
-	requestInfo := service.ParseGrokMediaRequest(contentType, body)
-	if endpoint == service.SeedanceEndpointCreate {
+	var requestInfo service.GrokMediaRequestInfo
+	switch endpoint {
+	case service.SeedanceEndpointCreate:
 		requestInfo, err = service.ParseSeedanceRequest(body)
-	}
-	if endpoint == service.MiniMaxH3EndpointCreate {
+	case service.MiniMaxH3EndpointCreate:
 		requestInfo, err = service.ParseMiniMaxH3RequestWithContentType(contentType, body)
+	default:
+		requestInfo = service.ParseGrokMediaRequest(contentType, body)
+		err = requestInfo.ParseErr
 	}
 	if err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -358,7 +361,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
-	budget := newFailoverBudget() // 单请求重试硬上限：总尝试次数 + 总耗时
+	budget := newFailoverBudgetForBodySize(len(body)) // 单请求重试硬上限：总尝试次数 + 总耗时（>=1 MiB 收敛尝试次数）
 	var lastFailoverErr *service.UpstreamFailoverError
 	oauth429FailoverState := service.OpenAIOAuth429FailoverState{FillScheduling: true}
 	mediaEligibilityRejected := false

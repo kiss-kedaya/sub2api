@@ -4359,16 +4359,52 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 					})
 				case "image":
 					if src, ok := bm["source"].(map[string]any); ok {
-						if srcType, _ := src["type"].(string); srcType == "base64" {
+						srcType, _ := src["type"].(string)
+						switch strings.ToLower(strings.TrimSpace(srcType)) {
+						case "base64":
 							mediaType, _ := src["media_type"].(string)
 							data, _ := src["data"].(string)
-							if mediaType != "" && data != "" {
+							mediaType = strings.TrimSpace(mediaType)
+							data = strings.TrimSpace(data)
+							if parsedMime, parsedData, ok := parseBase64DataURI(data); ok {
+								if mediaType == "" {
+									mediaType = parsedMime
+								}
+								data = parsedData
+							}
+							if data != "" {
+								if mediaType == "" {
+									mediaType = detectBase64ImageMIMEType(data, "image/png")
+								}
 								parts = append(parts, map[string]any{
 									"inlineData": map[string]any{
 										"mimeType": mediaType,
 										"data":     data,
 									},
 								})
+							}
+						case "url":
+							rawURL, _ := src["url"].(string)
+							rawURL = strings.TrimSpace(rawURL)
+							if rawURL != "" {
+								if parsedMime, parsedData, ok := parseBase64DataURI(rawURL); ok {
+									parts = append(parts, map[string]any{
+										"inlineData": map[string]any{
+											"mimeType": parsedMime,
+											"data":     parsedData,
+										},
+									})
+								} else if lowerURL := strings.ToLower(rawURL); strings.HasPrefix(lowerURL, "https://") || strings.HasPrefix(lowerURL, "http://") {
+									fileData := map[string]any{
+										"fileUri": rawURL,
+									}
+									if inferred := inferImageMIMETypeFromURL(rawURL); inferred != "" {
+										fileData["mimeType"] = inferred
+									}
+									parts = append(parts, map[string]any{
+										"fileData": fileData,
+									})
+								}
 							}
 						}
 					}

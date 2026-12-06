@@ -117,7 +117,8 @@ func buildOpenAIImagesOAuthPayload(parsed *OpenAIImagesRequest, model string) ([
 	}
 
 	endpoint := "/images/generations"
-	if parsed.IsEdits() {
+	hasInputImages := len(parsed.InputImageURLs) > 0 || len(parsed.Uploads) > 0
+	if parsed.IsEdits() || hasInputImages {
 		endpoint = "/images/edits"
 		images := make([]map[string]string, 0, len(parsed.InputImageURLs)+len(parsed.Uploads))
 		for _, imageURL := range parsed.InputImageURLs {

@@ -86,6 +86,7 @@ type GrokMediaRequestInfo struct {
 	MaskImageURL    string
 	Uploads         []OpenAIImagesUpload
 	MaskUpload      *OpenAIImagesUpload
+	ParseErr        error
 }
 
 func (r GrokMediaRequestInfo) ModerationBody() []byte {
@@ -235,11 +236,14 @@ func grokMediaImageObject(imageURL string) map[string]string {
 }
 
 func isGrokMediaImageUploadField(name string) bool {
-	switch strings.TrimSpace(name) {
-	case "image", "input_reference", "first_frame", "last_frame":
+	if isOpenAIImagesMultipartImageField(name) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "input_reference", "first_frame", "last_frame":
 		return true
 	default:
-		return strings.HasPrefix(name, "image[")
+		return false
 	}
 }
 
@@ -269,9 +273,13 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			_ = part.Close()
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize))
+		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize+1))
 		_ = part.Close()
 		if err != nil {
+			return
+		}
+		if int64(len(data)) > openAIImageMaxUploadPartSize {
+			info.ParseErr = fmt.Errorf("multipart field %s exceeds maximum size of %d bytes", name, openAIImageMaxUploadPartSize)
 			return
 		}
 		fileName := strings.TrimSpace(part.FileName())
@@ -283,12 +291,54 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 				ContentType: partContentType,
 				Data:        data,
 			}
-			if name == "mask" {
+			if strings.EqualFold(name, "mask") {
 				info.MaskUpload = &upload
 				continue
 			}
 			if isGrokMediaImageUploadField(name) {
 				info.Uploads = append(info.Uploads, upload)
+			}
+			continue
+		}
+
+		if strings.EqualFold(name, "mask") || strings.EqualFold(name, "mask_image_url") {
+			if upload, ok := multipartUploadFromRawBytes(name, "mask", partContentType, data); ok {
+				info.MaskUpload = &upload
+				continue
+			}
+			value := strings.TrimSpace(string(data))
+			if value != "" {
+				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")) && gjson.Valid(value) {
+					if extracted := extractGrokMediaImageURL(gjson.Parse(value)); extracted != "" {
+						info.MaskImageURL = extracted
+					}
+				} else {
+					info.MaskImageURL = value
+				}
+			}
+			continue
+		}
+		if isGrokMediaImageUploadField(name) || strings.EqualFold(name, "image_url") {
+			if upload, ok := multipartUploadFromRawBytes(name, "image", partContentType, data); ok {
+				info.Uploads = append(info.Uploads, upload)
+				continue
+			}
+			value := strings.TrimSpace(string(data))
+			if value != "" {
+				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{")) && gjson.Valid(value) {
+					parsed := gjson.Parse(value)
+					if parsed.IsArray() {
+						for _, item := range parsed.Array() {
+							if extracted := extractGrokMediaImageURL(item); extracted != "" {
+								info.InputImageURLs = append(info.InputImageURLs, extracted)
+							}
+						}
+					} else if extracted := extractGrokMediaImageURL(parsed); extracted != "" {
+						info.InputImageURLs = append(info.InputImageURLs, extracted)
+					}
+				} else {
+					info.InputImageURLs = append(info.InputImageURLs, value)
+				}
 			}
 			continue
 		}
@@ -315,12 +365,6 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			if n, err := strconv.Atoi(value); err == nil {
 				info.N = n
 			}
-		case "image", "image_url":
-			if value != "" {
-				info.InputImageURLs = append(info.InputImageURLs, value)
-			}
-		case "mask", "mask_image_url":
-			info.MaskImageURL = value
 		}
 	}
 }
@@ -1352,6 +1396,9 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 	}
 
 	info := ParseGrokMediaRequest(contentType, body)
+	if info.ParseErr != nil {
+		return nil, "", info.ParseErr
+	}
 	payload := make(map[string]any)
 	if info.Model != "" {
 		payload["model"] = info.Model
@@ -1431,6 +1478,9 @@ func prepareGrokVideoForwardBody(body []byte, contentType string) ([]byte, strin
 
 	info := GrokMediaRequestInfo{}
 	parseGrokMediaMultipartRequest(contentType, body, &info)
+	if info.ParseErr != nil {
+		return nil, "", info.ParseErr
+	}
 	payload := make(map[string]any)
 	if model := strings.TrimSpace(info.Model); model != "" {
 		payload["model"] = model
@@ -1529,7 +1579,7 @@ func normalizeGrokMediaJSONImageRefs(body []byte) ([]byte, error) {
 	}
 	out := body
 	var err error
-	for _, field := range []string{"image", "images", "mask"} {
+	for _, field := range []string{"image", "images", "reference_images", "mask"} {
 		out, err = rewriteGrokMediaJSONImageField(out, field)
 		if err != nil {
 			return nil, err
@@ -1576,7 +1626,7 @@ func normalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, cont
 	var imageFields []string
 	switch endpoint {
 	case GrokMediaEndpointImagesEdits:
-		imageFields = []string{"image", "images", "mask"}
+		imageFields = []string{"image", "images", "reference_images", "mask"}
 	case GrokMediaEndpointVideosGenerations:
 		imageFields = []string{"image", "images", "reference_images", "first_frame", "last_frame"}
 	}
@@ -1593,6 +1643,9 @@ func normalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, cont
 		return nil, "", err
 	}
 	info := ParseGrokMediaRequest(contentType, body)
+	if info.ParseErr != nil {
+		return nil, "", info.ParseErr
+	}
 	upstreamModel := NormalizeGrokMediaModelForEndpoint(endpoint, info.Model, info.HasInputImage())
 	if upstreamModel == "" || upstreamModel == info.Model {
 		return body, contentType, nil

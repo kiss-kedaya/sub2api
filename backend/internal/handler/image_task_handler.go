@@ -145,6 +145,10 @@ func (h *AsyncImageHandler) checkSecurityAuditBeforeSubmit(c *gin.Context, apiKe
 	moderationBody := body
 	if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
+		if parsed.ParseErr != nil {
+			imageTaskJSONError(c, http.StatusBadRequest, "invalid_request_error", parsed.ParseErr.Error())
+			return false
+		}
 		model, moderationBody = parsed.Model, parsed.ModerationBody()
 	} else if h.openAI.gatewayService != nil {
 		parsed, err := h.openAI.gatewayService.ParseOpenAIImagesRequest(c, body)
@@ -221,6 +225,9 @@ func (h *AsyncImageHandler) validateRequest(c *gin.Context, platform string, bod
 	}
 	if platform == service.PlatformGrok {
 		parsed := service.ParseGrokMediaRequest(c.GetHeader("Content-Type"), body)
+		if parsed.ParseErr != nil {
+			return parsed.ParseErr
+		}
 		if strings.TrimSpace(parsed.Model) == "" {
 			return errors.New("model is required")
 		}

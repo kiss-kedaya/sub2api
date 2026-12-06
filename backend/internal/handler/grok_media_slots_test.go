@@ -3,10 +3,12 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -436,4 +438,108 @@ func TestPrepareVideoCompletionBilling_CopiesPendingVideoWithAudio(t *testing.T)
 	seedanceMerged := prepareVideoProviderCompletionBilling(c.Request.Context(), h, zap.NewNop(), key, subject, "task-audio-seedance", seedanceResult, seedancePending, service.VideoProviderSeedance)
 	require.NotNil(t, seedanceMerged)
 	require.True(t, seedanceMerged.VideoWithAudio)
+}
+
+func TestGrokMediaOversizedMultipartReturns400BeforeSlotsAndUpstream(t *testing.T) {
+	const oversizedPartLen = (20 << 20) + 1
+	oversizedPayload := bytes.Repeat([]byte("a"), oversizedPartLen)
+
+	buildMultipart := func(t *testing.T, imageFirst bool, model string) ([]byte, string) {
+		t.Helper()
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		writeModel := func() {
+			require.NoError(t, w.WriteField("model", model))
+			require.NoError(t, w.WriteField("prompt", "edit oversized sticker"))
+		}
+		writeImage := func() {
+			part, err := w.CreateFormFile("image", "huge.png")
+			require.NoError(t, err)
+			_, err = part.Write(oversizedPayload)
+			require.NoError(t, err)
+		}
+		if imageFirst {
+			writeImage()
+			writeModel()
+		} else {
+			writeModel()
+			writeImage()
+		}
+		require.NoError(t, w.Close())
+		return buf.Bytes(), w.FormDataContentType()
+	}
+
+	cases := []struct {
+		name       string
+		path       string
+		model      string
+		imageFirst bool
+		invoke     func(h *OpenAIGatewayHandler, c *gin.Context)
+	}{
+		{
+			name:       "images edits with image before model",
+			path:       "/v1/images/edits",
+			model:      "grok-imagine-image",
+			imageFirst: true,
+			invoke:     func(h *OpenAIGatewayHandler, c *gin.Context) { h.GrokImages(c) },
+		},
+		{
+			name:       "images edits with model before image",
+			path:       "/v1/images/edits",
+			model:      "grok-imagine-image",
+			imageFirst: false,
+			invoke:     func(h *OpenAIGatewayHandler, c *gin.Context) { h.GrokImages(c) },
+		},
+		{
+			name:       "videos generations with model before image",
+			path:       "/v1/videos/generations",
+			model:      "grok-imagine-video",
+			imageFirst: false,
+			invoke:     func(h *OpenAIGatewayHandler, c *gin.Context) { h.GrokVideoGeneration(c) },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, slots, _, upstream := newGrokMediaSlotHandler(t, false, false)
+			body, ct := buildMultipart(t, tc.imageFirst, tc.model)
+
+			groupID := int64(24)
+			req := httptest.NewRequest(http.MethodPost, tc.path, bytes.NewReader(body))
+			req.Header.Set("Content-Type", ct)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = req
+			c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+				ID:      20,
+				UserID:  10,
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: service.PlatformGrok, Status: service.StatusActive, Hydrated: true, AllowImageGeneration: true},
+				User:    &service.User{ID: 10},
+			})
+			c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10, Concurrency: 5})
+
+			tc.invoke(h, c)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+			require.Contains(t, w.Body.String(), "exceeds maximum size")
+			require.NotContains(t, w.Body.String(), "model is required")
+			require.Zero(t, slots.acquired, "must reject before acquiring account slots")
+			require.Zero(t, slots.userAcquired, "must reject before acquiring user slots")
+			require.Zero(t, upstream.calls, "must reject before forwarding upstream")
+		})
+	}
+
+	t.Run("async image handler rejects oversized grok multipart", func(t *testing.T) {
+		h, _, _, _ := newGrokMediaSlotHandler(t, false, false)
+		asyncH := &AsyncImageHandler{openAI: h}
+		body, ct := buildMultipart(t, true, "grok-imagine-image")
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
+		req.Header.Set("Content-Type", ct)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = req
+
+		err := asyncH.validateRequest(c, service.PlatformGrok, body)
+		require.ErrorContains(t, err, "exceeds maximum size")
+	})
 }
