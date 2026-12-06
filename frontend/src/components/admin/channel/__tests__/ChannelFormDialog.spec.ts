@@ -429,4 +429,67 @@ describe('ChannelFormDialog regressions', () => {
     expect(thirdPayload.features_config?.bedrock_cc_compat).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('syncs upstream peak/valley time pricing into matching model entries and submits them', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
+      matched_models: {
+        'claude-sonnet-4-5': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: true,
+          periods: [
+            { start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 },
+          ],
+        },
+      },
+      source: 'model_plaza',
+      upstream_host: 'relay.example.com',
+      scanned_accounts: 1,
+    })
+    const adapter = createAdapter({ updateChannel, syncUpstreamTimePricing })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['claude-sonnet-4.5'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="sync-upstream-time-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(syncUpstreamTimePricing).toHaveBeenCalledWith({
+      platform: 'anthropic',
+      group_ids: [11],
+      models: ['claude-sonnet-4.5'],
+    })
+    expect(showSuccess).toHaveBeenCalled()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing?.[0].time_pricing).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: true,
+      periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 }],
+    })
+    wrapper.unmount()
+  })
 })

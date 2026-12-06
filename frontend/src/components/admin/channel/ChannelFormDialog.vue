@@ -297,7 +297,19 @@
           <section class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <h4 class="text-sm font-medium text-highlighted">{{ t('admin.channels.form.modelPricing', 'Model Pricing') }}</h4>
-              <div class="flex items-center gap-1">
+              <div class="flex flex-wrap items-center gap-1">
+                <UButton
+                  v-if="adapter.syncUpstreamTimePricing"
+                  icon="i-lucide-clock"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="sync-upstream-time-pricing-btn"
+                  :loading="syncingTimePricingSectionUids.has(section._uid)"
+                  :disabled="syncingTimePricingSectionUids.has(section._uid)"
+                  :label="syncingTimePricingSectionUids.has(section._uid) ? t('admin.channels.form.syncingUpstreamTimePricing') : t('admin.channels.form.syncUpstreamTimePricing')"
+                  @click="syncUpstreamTimePricing(section._uid)"
+                />
                 <UButton
                   icon="i-lucide-refresh-cw"
                   color="neutral"
@@ -526,6 +538,7 @@ import type {
   AccountStatsPricingRule,
   Channel,
   ChannelModelPricing,
+  ChannelTimePricing,
   CreateChannelRequest,
   UpdateChannelRequest,
 } from '@/api/admin/channels'
@@ -798,6 +811,251 @@ function addPricingEntry(sectionIdx: number) {
 }
 
 const syncingSectionUids = reactive(new Set<string>())
+const syncingTimePricingSectionUids = reactive(new Set<string>())
+
+function normalizeTimePricingModelKey(model: string): string {
+  const lower = model.trim().toLowerCase()
+  return lower.startsWith('claude-') ? lower.replace(/\./g, '-') : lower
+}
+
+function canonicalTimePricingSignature(tp: ChannelTimePricing): string {
+  const sortedPeriods = [...(tp.periods || [])]
+    .map(p => `${p.start_time}-${p.end_time}@${Number(p.multiplier).toFixed(2)}`)
+    .sort()
+  return `${tp.timezone}|${tp.weekdays_only ? '1' : '0'}|${sortedPeriods.join(',')}`
+}
+
+function clonePricingEntryWithModels(entry: PricingFormEntry, models: string[], tp?: ChannelTimePricing): PricingFormEntry {
+  return {
+    ...entry,
+    _uid: createDraftUid('pricing'),
+    models: [...models],
+    intervals: (entry.intervals || []).map(iv => ({ ...iv })),
+    time_pricing: tp
+      ? apiTimePricingToForm(tp)
+      : {
+          timezone: entry.time_pricing.timezone,
+          weekdays_only: entry.time_pricing.weekdays_only,
+          periods: (entry.time_pricing.periods || []).map(p => ({ ...p })),
+        },
+    video_pricing: entry.video_pricing
+      ? {
+          ...entry.video_pricing,
+          duration_tiers: (entry.video_pricing.duration_tiers || []).map(tier => ({ ...tier })),
+        }
+      : undefined,
+  }
+}
+
+function resolveUpstreamTimePricingForModel(
+  model: string,
+  normalizedLookup: Map<string, ChannelTimePricing>,
+  defaultTP: ChannelTimePricing | null,
+): ChannelTimePricing | null {
+  const norm = normalizeTimePricingModelKey(model)
+  if (!norm) return null
+  const exact = normalizedLookup.get(norm)
+  if (exact) return exact
+  if (norm.endsWith('*') && norm.length > 1) {
+    const prefix = norm.slice(0, -1)
+    let matched: ChannelTimePricing | null = null
+    let matchedSig = ''
+    for (const [k, tp] of normalizedLookup.entries()) {
+      if (!k.startsWith(prefix)) continue
+      const sig = canonicalTimePricingSignature(tp)
+      if (!matched) {
+        matched = tp
+        matchedSig = sig
+      } else if (sig !== matchedSig) {
+        return defaultTP
+      }
+    }
+    if (matched) return matched
+  }
+  return defaultTP
+}
+
+async function syncUpstreamTimePricing(sectionUid: string) {
+  if (!props.adapter.syncUpstreamTimePricing) return
+  const targetSection = form.platforms.find(s => s._uid === sectionUid)
+  if (!targetSection || !targetSection.enabled || syncingTimePricingSectionUids.has(sectionUid)) return
+  if (targetSection.group_ids.length === 0) {
+    appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNeedGroup'))
+    return
+  }
+
+  const sessionToken = dialogSessionToken.value
+  const platform = targetSection.platform
+  const existingModels: string[] = []
+  for (const entry of targetSection.model_pricing) {
+    for (const m of entry.models) {
+      const trimmed = m.trim()
+      if (trimmed) existingModels.push(trimmed)
+    }
+  }
+
+  syncingTimePricingSectionUids.add(sectionUid)
+  try {
+    const result = await props.adapter.syncUpstreamTimePricing({
+      platform,
+      group_ids: [...targetSection.group_ids],
+      models: existingModels,
+    })
+    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    const currentSection = form.platforms.find(
+      s => s._uid === sectionUid && s.platform === platform && s.enabled,
+    )
+    if (!currentSection) return
+
+    const matchedEntries = Object.entries(result.matched_models || {}).filter(
+      ([, tp]) => tp && Array.isArray(tp.periods) && tp.periods.length > 0,
+    )
+    const defaultTP =
+      result.default_time_pricing &&
+      Array.isArray(result.default_time_pricing.periods) &&
+      result.default_time_pricing.periods.length > 0
+        ? result.default_time_pricing
+        : null
+
+    if (matchedEntries.length === 0 && !defaultTP) {
+      if (result.scanned_accounts === 0) {
+        appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNoUpstream'))
+      } else {
+        appStore.showError(t('admin.channels.form.syncUpstreamTimePricingEmpty'))
+      }
+      return
+    }
+
+    const normalizedLookup = new Map<string, ChannelTimePricing>()
+    for (const [model, tp] of matchedEntries) {
+      const key = normalizeTimePricingModelKey(model)
+      if (key && !normalizedLookup.has(key)) {
+        normalizedLookup.set(key, tp)
+      }
+    }
+
+    let updatedRuleCount = 0
+
+    if (currentSection.model_pricing.length === 0) {
+      if (matchedEntries.length === 0) {
+        appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNeedModels'))
+        return
+      }
+      const groupedBySig = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
+      for (const [model, tp] of matchedEntries) {
+        const sig = canonicalTimePricingSignature(tp)
+        const bucket = groupedBySig.get(sig)
+        if (bucket) {
+          bucket.models.push(model)
+        } else {
+          groupedBySig.set(sig, { tp, models: [model] })
+        }
+      }
+      for (const bucket of groupedBySig.values()) {
+        currentSection.model_pricing.push({
+          _uid: createDraftUid('pricing'),
+          models: bucket.models,
+          billing_mode: 'token',
+          pricing_currency: isDomesticChannelPlatform(currentSection.platform) || form.domestic_default_pricing_enabled ? 'CNY' : 'USD',
+          cny_exchange_rate: null,
+          input_price: null,
+          output_price: null,
+          cache_write_price: null,
+          cache_write_1h_price: null,
+          cache_write_12h_price: null,
+          cache_read_price: null,
+          fast_multiplier: null,
+          flex_multiplier: null,
+          ultrafast_multiplier: null,
+          max_reasoning_effort_multiplier: null,
+          image_input_price: null,
+          image_output_price: null,
+          per_request_price: null,
+          intervals: [],
+          time_pricing: apiTimePricingToForm(bucket.tp),
+          video_pricing: createDefaultVideoPricingForm(),
+        })
+        updatedRuleCount++
+      }
+    } else {
+      const nextEntries: PricingFormEntry[] = []
+      for (const entry of currentSection.model_pricing) {
+        if (entry.models.length === 0) {
+          nextEntries.push(entry)
+          continue
+        }
+        const matchedBuckets = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
+        const unmatchedModels: string[] = []
+        for (const model of entry.models) {
+          const tp = resolveUpstreamTimePricingForModel(model, normalizedLookup, defaultTP)
+          if (!tp) {
+            unmatchedModels.push(model)
+            continue
+          }
+          const sig = canonicalTimePricingSignature(tp)
+          const bucket = matchedBuckets.get(sig)
+          if (bucket) {
+            bucket.models.push(model)
+          } else {
+            matchedBuckets.set(sig, { tp, models: [model] })
+          }
+        }
+        if (matchedBuckets.size === 0) {
+          nextEntries.push(entry)
+          continue
+        }
+        if (matchedBuckets.size === 1 && unmatchedModels.length === 0) {
+          const onlyBucket = [...matchedBuckets.values()][0]
+          nextEntries.push({
+            ...entry,
+            time_pricing: apiTimePricingToForm(onlyBucket.tp),
+          })
+          updatedRuleCount++
+          continue
+        }
+        if (unmatchedModels.length > 0) {
+          nextEntries.push(clonePricingEntryWithModels(entry, unmatchedModels))
+        }
+        for (const bucket of matchedBuckets.values()) {
+          nextEntries.push(clonePricingEntryWithModels(entry, bucket.models, bucket.tp))
+          updatedRuleCount++
+        }
+      }
+      currentSection.model_pricing = nextEntries
+    }
+
+    if (updatedRuleCount === 0) {
+      appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNoModelMatch'))
+      return
+    }
+
+    if (result.upstream_host) {
+      appStore.showSuccess(
+        t('admin.channels.form.syncUpstreamTimePricingSuccessWithHost', {
+          count: updatedRuleCount,
+          host: result.upstream_host,
+        }),
+      )
+    } else {
+      appStore.showSuccess(
+        t('admin.channels.form.syncUpstreamTimePricingSuccess', {
+          count: updatedRuleCount,
+        }),
+      )
+    }
+  } catch (error) {
+    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    const currentSection = form.platforms.find(
+      s => s._uid === sectionUid && s.platform === platform && s.enabled,
+    )
+    if (!currentSection) return
+    appStore.showError(formatAdapterError(error, t('admin.channels.form.syncUpstreamTimePricingError')))
+  } finally {
+    if (sessionToken === dialogSessionToken.value) {
+      syncingTimePricingSectionUids.delete(sectionUid)
+    }
+  }
+}
 
 async function syncLatestModels(sectionUid: string) {
   const targetSection = form.platforms.find(s => s._uid === sectionUid)
@@ -1432,6 +1690,7 @@ async function populateRuleAccountNameCache(sessionToken: number) {
 function resetForm() {
   dialogSessionToken.value++
   syncingSectionUids.clear()
+  syncingTimePricingSectionUids.clear()
   form.name = ''
   form.description = ''
   form.status = 'active'

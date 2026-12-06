@@ -369,6 +369,9 @@ var secretFreeExact = []exactRule{
 	{method: "POST", path: "/api/v1/admin/accounts/upstream-billing-probe/batch", res: Resolved{ClassSecretFree, ReasonUpstreamBillingProbe, ResourceNone, "exact:accounts.upstream-billing-probe"}},
 	// 单行「上游声明倍率」刷新按钮走的是这条；同样只回公开倍率数字。
 	{method: "POST", path: "/api/v1/admin/accounts/:id/upstream-billing-probe", res: Resolved{ClassSecretFree, ReasonUpstreamBillingProbe, ResourceNone, "exact:accounts.upstream-billing-probe-one"}},
+	// 渠道峰谷分时定价上游同步预览：只读查询关联分组绑定账号的上游分时倍率
+	// （/v1/sub2api/billing 与公开 /api/v1/model-plaza），不落库、不回凭据。
+	{method: "POST", path: "/api/v1/admin/channels/pricing/sync-upstream-time-pricing", res: Resolved{ClassSecretFree, ReasonUpstreamBillingProbe, ResourceNone, "exact:channels.sync-upstream-time-pricing"}},
 	// 账号连通性/模型可用性测试：用库内凭据打上游，只返回测试状态与上游响应，
 	// 不回传凭据。管理端「测试设置」按模型逐个点「测试/测试全部」，要求 2FA 会让
 	// 批量测试每点一次弹一次码。凭据回读（GET /:id/credential）与导出（GET /data）

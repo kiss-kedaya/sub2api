@@ -57,6 +57,7 @@
     "PATCH /subsite-admin/self-operated/groups/${id}/funding-mode :: src/api/subsiteAdmin.ts#switchSelfOperatedGroupFundingMode",
     "POST /subsite-admin/self-operated/accounts/models/sync-upstream-preview :: src/api/subsiteAdmin.ts#syncSelfOperatedAccountModelsPreview",
     "POST /subsite-admin/self-operated/accounts/${accountId}/models/sync-upstream :: src/api/subsiteAdmin.ts#syncSelfOperatedAccountModels",
+    "POST /subsite-admin/self-operated/channels/pricing/sync-upstream-time-pricing :: src/api/subsiteAdmin.ts#syncSelfOperatedChannelUpstreamTimePricing",
     "POST /subsite-admin/security/smtp/test :: src/api/subsiteAdmin.ts#testSecuritySMTP",
     "PATCH /subsite-admin/self-operated/accounts/${id}/status :: src/api/subsiteAdmin.ts#toggleSelfOperatedAccountStatus",
     "PATCH /subsite-admin/self-operated/groups/${id}/status :: src/api/subsiteAdmin.ts#toggleSelfOperatedGroupStatus",

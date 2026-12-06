@@ -4,6 +4,8 @@ import type {
   CreateChannelRequest,
   ModelDefaultPricing,
   SyncPricingModelsResult,
+  SyncUpstreamTimePricingRequest,
+  SyncUpstreamTimePricingResult,
   UpdateChannelRequest,
 } from '@/api/admin/channels'
 import type { SubsiteBatchResult } from '@/api/subsiteAdmin'
@@ -45,6 +47,7 @@ export interface ChannelsAdapter {
   deleteChannel: (id: number) => Promise<void>
   getModelDefaultPricing: (model: string) => Promise<ModelDefaultPricing>
   syncPricingModels: (platform: string) => Promise<SyncPricingModelsResult>
+  syncUpstreamTimePricing?: (req: SyncUpstreamTimePricingRequest) => Promise<SyncUpstreamTimePricingResult>
   listGroups: () => Promise<ChannelGroupOption[]>
   searchAccounts?: (
     platform: string,
@@ -72,6 +75,7 @@ export function createAdminChannelsAdapter(): ChannelsAdapter {
     deleteChannel: (id) => adminAPI.channels.remove(id),
     getModelDefaultPricing: (model) => adminAPI.channels.getModelDefaultPricing(model),
     syncPricingModels: (platform) => adminAPI.channels.syncPricingModels(platform),
+    syncUpstreamTimePricing: (req) => adminAPI.channels.syncUpstreamTimePricing(req),
     listGroups: async () => {
       const groups = await adminAPI.groups.getAll()
       return groups.map(g => ({

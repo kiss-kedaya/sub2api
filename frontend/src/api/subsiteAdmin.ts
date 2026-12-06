@@ -16,6 +16,8 @@ import type {
   CreateChannelRequest,
   ModelDefaultPricing,
   SyncPricingModelsResult,
+  SyncUpstreamTimePricingRequest,
+  SyncUpstreamTimePricingResult,
   UpdateChannelRequest
 } from './admin/channels'
 import type { AdminUsageStatsResponse, SimpleApiKey } from './admin/usage'
@@ -1792,6 +1794,16 @@ export async function syncSelfOperatedChannelPricingModels(
   return data
 }
 
+export async function syncSelfOperatedChannelUpstreamTimePricing(
+  payload: SyncUpstreamTimePricingRequest,
+): Promise<SyncUpstreamTimePricingResult> {
+  const { data } = await apiClient.post<SyncUpstreamTimePricingResult>(
+    '/subsite-admin/self-operated/channels/pricing/sync-upstream-time-pricing',
+    payload,
+  )
+  return data
+}
+
 // ==================== R3: Zero-Cost Bonus Redeem Codes ====================
 
 export interface SubsiteBonusRedeemCode {
@@ -2281,6 +2293,7 @@ export const subsiteAdminAPI = {
   deleteSelfOperatedChannel,
   getSelfOperatedChannelModelPricing,
   syncSelfOperatedChannelPricingModels,
+  syncSelfOperatedChannelUpstreamTimePricing,
   listTickets,
   createTicket,
   getTicket,

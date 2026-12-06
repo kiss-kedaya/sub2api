@@ -231,8 +231,9 @@ type upstreamBillingProbeResponse struct {
 	PeakRateMultiplier      *float64 `json:"peak_rate_multiplier"`
 	AppliedPeakMultiplier   *float64 `json:"applied_peak_multiplier"`
 	EffectiveRateMultiplier *float64 `json:"effective_rate_multiplier"`
-	Timezone                *string  `json:"timezone"`
-	ObservedAt              string   `json:"observed_at"`
+	Timezone                *string                        `json:"timezone"`
+	ModelTimePricing        map[string]*ChannelTimePricing `json:"model_time_pricing,omitempty"`
+	ObservedAt              string                         `json:"observed_at"`
 }
 
 // GetUpstreamBillingProbeSettings returns defaults when the setting is absent.
@@ -1885,6 +1886,9 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 	}
 	if !equalBillingMultiplier(*response.EffectiveRateMultiplier, *response.ResolvedRateMultiplier*appliedPeak) {
 		return nil, fmt.Errorf("inconsistent effective billing multiplier")
+	}
+	if sanitizedTP := sanitizeUpstreamModelTimePricing(response.ModelTimePricing); len(sanitizedTP) > 0 {
+		data["model_time_pricing"] = sanitizedTP
 	}
 	return data, nil
 }

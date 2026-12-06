@@ -618,6 +618,56 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	return ch.Clone(), nil
 }
 
+const maxBillingInfoModelTimePricingEntries = 100
+
+// GetGroupModelTimePricing 返回指定分组在活跃渠道下生效的模型级分时倍率映射。
+// 仅返回校验通过且包含非空时段的规则；按模型名小写去重并限制返回条目上限，
+// 供 /v1/sub2api/billing 向已鉴权下游站点同步上游峰谷定价使用。
+func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID int64, platform string) map[string]*ChannelTimePricing {
+	if s == nil || groupID <= 0 {
+		return nil
+	}
+	ch, err := s.GetChannelForGroup(ctx, groupID)
+	if err != nil || ch == nil || !ch.IsActive() {
+		return nil
+	}
+	platformNorm := strings.ToLower(strings.TrimSpace(platform))
+	out := make(map[string]*ChannelTimePricing)
+	for i := range ch.ModelPricing {
+		entry := &ch.ModelPricing[i]
+		entryPlatform := strings.ToLower(strings.TrimSpace(entry.Platform))
+		if platformNorm != "" && platformNorm != PlatformComposite && entryPlatform != "" && entryPlatform != platformNorm {
+			continue
+		}
+		for _, rawModel := range entry.Models {
+			if len(out) >= maxBillingInfoModelTimePricingEntries {
+				return out
+			}
+			model := strings.TrimSpace(rawModel)
+			if model == "" {
+				continue
+			}
+			var tp *ChannelTimePricing
+			if entry.TimePricing != nil && len(entry.TimePricing.Periods) > 0 {
+				tp = entry.TimePricing
+			} else if ch.DomesticOfficialPeakEnabled && (entry.BillingMode == "" || entry.BillingMode == BillingModeToken) {
+				tp = LookupDomesticOfficialTimePricing(model, entry.Platform)
+			}
+			if tp == nil || len(tp.Periods) == 0 || validateChannelTimePricing(tp) != nil {
+				continue
+			}
+			if _, exists := out[model]; exists {
+				continue
+			}
+			out[model] = cloneChannelTimePricing(tp)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ResponseModelExposedChannels 返回给定渠道 ID 中开启了"向用户显示实际响应模型"的集合。
 // 只读取内存缓存（与网关热路径共用），不会产生额外的数据库查询。
 func (s *ChannelService) ResponseModelExposedChannels(ctx context.Context, ids []int64) map[int64]bool {
