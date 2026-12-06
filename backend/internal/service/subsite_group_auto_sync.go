@@ -559,8 +559,6 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 	if err != nil {
 		return nil, err
 	}
-	// Rule has committed to DB; always invalidate caches even if apply_existing fails below.
-	defer s.subsiteService.InvalidateCaches(ctx)
 	if updatedSub != nil {
 		rule = NormalizeSubsiteGroupAutoSyncRule(updatedSub.GroupAutoSyncRule)
 		subsite.GroupAutoSyncRule = rule
@@ -569,9 +567,48 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 	}
 
 	syncedCount := 0
+	var applyErr error
+	// Rule has committed to DB; always invalidate caches and record the audit log
+	// even if optional apply_existing returns an error below.
+	defer func() {
+		s.subsiteService.InvalidateCaches(ctx)
+
+		actorID := input.ActorUserID
+		if actorID <= 0 {
+			actorID = subsite.OwnerUserID
+		}
+		detail := map[string]any{
+			"enabled":        rule.Enabled,
+			"visibility":     rule.Visibility,
+			"pricing_mode":   rule.PricingMode,
+			"pricing_value":  rule.PricingValue,
+			"apply_existing": input.ApplyExisting,
+			"synced_count":   syncedCount,
+		}
+		if rule.Enabled && input.ApplyExisting {
+			if applyErr != nil {
+				detail["apply_status"] = "failed"
+				detail["apply_error"] = SanitizeSubsitePlainText(applyErr.Error(), 240)
+			} else {
+				detail["apply_status"] = "succeeded"
+			}
+		}
+		s.RecordAuditLog(
+			ctx,
+			subsite.ID,
+			actorID,
+			"group_auto_sync_rule.update",
+			"subsite",
+			strconv.FormatInt(subsite.ID, 10),
+			detail,
+			input.ClientIP,
+		)
+	}()
+
 	if rule.Enabled && input.ApplyExisting {
 		distGroups, distErr := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 		if distErr != nil {
+			applyErr = distErr
 			return nil, distErr
 		}
 		enabled := rule.Visibility == SubsiteAutoSyncVisibilityShow
@@ -597,33 +634,12 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 		if len(cfgs) > 0 {
 			inserted, insertErr := autoSyncRepo.InsertGroupConfigsIfAbsent(ctx, cfgs)
 			if insertErr != nil {
+				applyErr = insertErr
 				return nil, insertErr
 			}
 			syncedCount = inserted
 		}
 	}
-
-	actorID := input.ActorUserID
-	if actorID <= 0 {
-		actorID = subsite.OwnerUserID
-	}
-	s.RecordAuditLog(
-		ctx,
-		subsite.ID,
-		actorID,
-		"group_auto_sync_rule.update",
-		"subsite",
-		strconv.FormatInt(subsite.ID, 10),
-		map[string]any{
-			"enabled":        rule.Enabled,
-			"visibility":     rule.Visibility,
-			"pricing_mode":   rule.PricingMode,
-			"pricing_value":  rule.PricingValue,
-			"apply_existing": input.ApplyExisting,
-			"synced_count":   syncedCount,
-		},
-		input.ClientIP,
-	)
 
 	return &SubsiteGroupAutoSyncRuleUpdateResult{
 		Rule:        rule,

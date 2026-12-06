@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"regexp"
 	"testing"
 	"time"
@@ -18,22 +19,19 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	t.Run("UpdateSubsiteGroupAutoSyncRule persists JSONB and reloads normalized rule", func(t *testing.T) {
+	t.Run("UpdateSubsiteGroupAutoSyncRule persists JSONB via UPDATE RETURNING in a single statement", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := NewSubsiteRepository(db).(*subsiteRepository)
 
 		ruleJSON := `{"enabled":true,"visibility":"show","pricing_mode":"percent","pricing_value":20}`
-		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsites SET group_auto_sync_rule = $1::jsonb, updated_at = NOW() WHERE id = $2`)).
+		mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsites s`)).
 			WithArgs(ruleJSON, int64(7)).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsites s`)).
-			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "owner_user_id", "email", "username", "status",
 				"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
-				"model_plaza_description", "show_main_announcements", "usage_ranking_public_enabled", "auto_approve_domains",
+				"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "usage_ranking_public_enabled", "auto_approve_domains",
 				"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 				"max_markup_ratio", "commission_freeze_days",
 				"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
@@ -41,7 +39,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 				"created_at", "updated_at",
 			}).AddRow(
 				int64(7), int64(70), "owner@example.test", "owner70", service.SubsiteStatusActive,
-				"Sub7", "", "", "", "", "", true, false, false,
+				"Sub7", "", "", "", "", "", true, true, false, false,
 				service.SubsiteRebateModeHybrid, true, nil, 3.0, 7,
 				1000.0, []byte(ruleJSON), "",
 				nil, nil, nil, nil, now, now,
@@ -61,6 +59,22 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("UpdateSubsiteGroupAutoSyncRule returns ErrSubsiteNotFound when no row matches", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+		ruleJSON := `{"enabled":false,"visibility":"show","pricing_mode":"percent","pricing_value":0}`
+		mock.ExpectQuery(regexp.QuoteMeta(`UPDATE subsites s`)).
+			WithArgs(ruleJSON, int64(999)).
+			WillReturnError(sql.ErrNoRows)
+
+		_, err = repo.UpdateSubsiteGroupAutoSyncRule(ctx, 999, service.DefaultSubsiteGroupAutoSyncRule())
+		require.ErrorIs(t, err, service.ErrSubsiteNotFound)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
 	t.Run("ListActiveAutoSyncSubsites queries active enabled subsites only", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
@@ -73,7 +87,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "owner_user_id", "email", "username", "status",
 				"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
-				"model_plaza_description", "show_main_announcements", "usage_ranking_public_enabled", "auto_approve_domains",
+				"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "usage_ranking_public_enabled", "auto_approve_domains",
 				"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 				"max_markup_ratio", "commission_freeze_days",
 				"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
@@ -81,7 +95,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 				"created_at", "updated_at",
 			}).AddRow(
 				int64(11), int64(110), "a@example.test", "a", service.SubsiteStatusActive,
-				"Sub11", "", "", "", "", "", true, false, false,
+				"Sub11", "", "", "", "", "", true, true, false, false,
 				service.SubsiteRebateModeHybrid, true, nil, 3.0, 7,
 				1000.0, []byte(ruleJSON), "",
 				nil, nil, nil, nil, now, now,

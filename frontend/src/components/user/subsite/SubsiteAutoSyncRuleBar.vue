@@ -321,18 +321,35 @@ const hasUnsavedChanges = computed(() => {
 
 function handleSave() {
   if (props.disabled || props.saving || validationError.value) return
-  const pricingValue = draft.enabled
-    ? (parsedPricingValue.value ?? 0)
-    : draft.pricingMode === 'floor'
-      ? 0
-      : (parsedPricingValue.value ?? Math.max(0, Number(props.rule.pricing_value ?? 0)))
+  if (!draft.enabled) {
+    // Preserve the persisted pricing_mode + pricing_value pair together when disabling
+    // so an uncommitted mode switch (e.g. percent: 1000000 -> fixed_delta) never submits
+    // a mismatched value that exceeds backend bounds.
+    const savedMode: SubsiteGroupAutoSyncPricingMode =
+      props.rule.pricing_mode === 'fixed_delta' || props.rule.pricing_mode === 'floor'
+        ? props.rule.pricing_mode
+        : 'percent'
+    const savedVisibility: SubsiteGroupAutoSyncVisibility =
+      props.rule.visibility === 'hide' ? 'hide' : 'show'
+    const savedValue =
+      savedMode === 'floor' ? 0 : Math.max(0, Number(props.rule.pricing_value ?? 0))
+
+    emit('save', {
+      enabled: false,
+      visibility: savedVisibility,
+      pricing_mode: savedMode,
+      pricing_value: savedValue,
+      apply_existing: false,
+    })
+    return
+  }
 
   emit('save', {
-    enabled: draft.enabled,
+    enabled: true,
     visibility: draft.visibility,
     pricing_mode: draft.pricingMode,
-    pricing_value: pricingValue,
-    apply_existing: draft.enabled && draft.applyExisting,
+    pricing_value: draft.pricingMode === 'floor' ? 0 : (parsedPricingValue.value ?? 0),
+    apply_existing: draft.applyExisting,
   })
 }
 </script>

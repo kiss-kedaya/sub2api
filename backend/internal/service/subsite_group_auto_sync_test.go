@@ -23,6 +23,7 @@ type autoSyncTestRepo struct {
 	ownerAllowed      map[int64][]int64
 	batchAllowedErr   error
 	singleAllowedErr  map[int64]error
+	insertIfAbsentErr error
 	auditLogs         []SubsiteAuditLog
 	insertIfAbsentOps int
 }
@@ -129,6 +130,9 @@ func (r *autoSyncTestRepo) InsertGroupConfigsIfAbsent(_ context.Context, cfgs []
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.insertIfAbsentOps++
+	if r.insertIfAbsentErr != nil {
+		return 0, r.insertIfAbsentErr
+	}
 	inserted := 0
 	for _, cfg := range cfgs {
 		if cfg == nil || cfg.SubsiteID <= 0 || cfg.GroupID <= 0 {
@@ -564,6 +568,46 @@ func TestUpdateOwnerGroupAutoSyncRule_ApplyExistingAndAuditLog(t *testing.T) {
 	require.Equal(t, "group_auto_sync_rule.update", repo.auditLogs[0].Action)
 	require.Equal(t, int64(700), repo.auditLogs[0].ActorUserID)
 	require.Equal(t, 1, repo.auditLogs[0].DetailJSON["synced_count"])
+	require.Equal(t, "succeeded", repo.auditLogs[0].DetailJSON["apply_status"])
+}
+
+func TestUpdateOwnerGroupAutoSyncRule_RecordsAuditEvenWhenApplyExistingFails(t *testing.T) {
+	ctx := context.Background()
+	repo := newAutoSyncTestRepo()
+	bus := &autoSyncTestCacheBus{}
+
+	sub := &Subsite{
+		ID:          8,
+		OwnerUserID: 800,
+		Status:      SubsiteStatusActive,
+	}
+	repo.subsites[8] = sub
+	repo.distGroups = []SubsiteDistributableGroup{
+		{ID: 101, Name: "Fresh Group", Status: StatusActive, RateMultiplier: 1.0, SubsiteDistributable: true},
+	}
+	repo.insertIfAbsentErr = errors.New("apply insert deadlock")
+
+	subSvc := NewSubsiteService(repo, nil, nil, bus, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	_, err := consoleSvc.UpdateOwnerGroupAutoSyncRule(ctx, sub, SubsiteGroupAutoSyncRuleUpdateInput{
+		Enabled:       true,
+		Visibility:    SubsiteAutoSyncVisibilityShow,
+		PricingMode:   SubsiteAutoSyncPricingModePercent,
+		PricingValue:  15,
+		ApplyExisting: true,
+		ActorUserID:   800,
+		ClientIP:      "203.0.113.10",
+	})
+	require.ErrorContains(t, err, "apply insert deadlock")
+	// Rule commit must still have invalidated caches AND recorded the audit log with apply failure details.
+	require.True(t, repo.subsites[8].GroupAutoSyncRule.Enabled)
+	require.GreaterOrEqual(t, bus.count(), 1)
+	require.Len(t, repo.auditLogs, 1)
+	require.Equal(t, "group_auto_sync_rule.update", repo.auditLogs[0].Action)
+	require.Equal(t, "failed", repo.auditLogs[0].DetailJSON["apply_status"])
+	require.Equal(t, "apply insert deadlock", repo.auditLogs[0].DetailJSON["apply_error"])
+	require.Equal(t, 0, repo.auditLogs[0].DetailJSON["synced_count"])
 }
 
 func TestAutoSyncSubsiteForOwnerExclusiveGrant(t *testing.T) {

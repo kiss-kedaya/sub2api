@@ -3134,4 +3134,178 @@ describe('SubsiteAdminView', () => {
     expect(apiMock.getSecurityConfig).toHaveBeenCalledTimes(2)
     wrapper.unmount()
   })
+
+  it('guards auto-sync rule hydration, reconciles after non-cancel save errors, and ignores stale reads', async () => {
+    let resolveFirstGroups!: (val: {
+      items: unknown[]
+      auto_sync_rule: { enabled: boolean; visibility: 'show' | 'hide'; pricing_mode: 'percent' | 'fixed_delta' | 'floor'; pricing_value: number }
+    }) => void
+    apiMock.listGroups
+      .mockRejectedValueOnce(new Error('initial groups fetch failed'))
+      .mockResolvedValueOnce({
+        items: [
+          {
+            group_id: 10,
+            group_name: 'OpenAI Default',
+            platform: 'openai',
+            floor_rate_multiplier: 1.0,
+            max_rate_multiplier: 0,
+            rate_multiplier: 1.0,
+            enabled: false,
+            configured: false,
+            display_name: 'OpenAI Default',
+            description: '',
+            sort_order: 1,
+          },
+        ],
+        auto_sync_rule: {
+          enabled: false,
+          visibility: 'show',
+          pricing_mode: 'percent',
+          pricing_value: 0,
+        },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstGroups = resolve
+          }),
+      )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    // 1. Initial loadGroups failure keeps auto-sync switch disabled until hydration succeeds.
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+    await flushPromises()
+    const switchEl = () => wrapper.find('[data-testid="auto-sync-enabled-switch"]')
+    expect(switchEl().attributes('disabled')).toBeDefined()
+
+    // Retry loading groups (leave & revisit pricing tab since groupsLoaded is still false) -> succeeds & enables bar.
+    await clickTab(wrapper, 'subsiteAdmin.tabs.overview')
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+    await flushPromises()
+    expect(switchEl().attributes('disabled')).toBeUndefined()
+
+    // 2. Non-cancellation save error triggers getGroupAutoSyncRule reconciliation and syncs committed server state.
+    apiMock.updateGroupAutoSyncRule.mockRejectedValueOnce(new Error('apply_existing partial failure'))
+    apiMock.getGroupAutoSyncRule.mockResolvedValueOnce({
+      enabled: true,
+      visibility: 'show',
+      pricing_mode: 'percent',
+      pricing_value: 20,
+    })
+
+    await switchEl().trigger('click')
+    await wrapper.find('[data-testid="auto-sync-pricing-value"]').setValue('20')
+    await wrapper.find('[data-testid="auto-sync-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.getGroupAutoSyncRule).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="auto-sync-status-badge"]').text()).toContain(
+      'subsiteAdmin.pricing.autoSync.statusOn',
+    )
+    expect(
+      (wrapper.find('[data-testid="auto-sync-pricing-value"]').element as HTMLInputElement).value,
+    ).toBe('20')
+    expect(switchEl().attributes('disabled')).toBeUndefined()
+
+    // 3. When reconciliation itself fails after save error, bar stays disabled instead of showing stale state.
+    apiMock.updateGroupAutoSyncRule.mockRejectedValueOnce(new Error('save failed'))
+    apiMock.getGroupAutoSyncRule.mockRejectedValueOnce(new Error('reconcile failed'))
+
+    await switchEl().trigger('click')
+    await wrapper.find('[data-testid="auto-sync-save-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(apiMock.getGroupAutoSyncRule).toHaveBeenCalledTimes(2)
+    expect(switchEl().attributes('disabled')).toBeDefined()
+
+    // Recover via fresh listGroups and verify stale in-flight read cannot overwrite a newly saved rule.
+    await clickTab(wrapper, 'subsiteAdmin.tabs.overview')
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+    if (resolveFirstGroups) {
+      resolveFirstGroups({
+        items: [],
+        auto_sync_rule: {
+          enabled: false,
+          visibility: 'show',
+          pricing_mode: 'percent',
+          pricing_value: 0,
+        },
+      })
+      await flushPromises()
+    }
+    expect(switchEl().attributes('disabled')).toBeUndefined()
+
+    // 4. Start a save, trigger a stale concurrent listGroups refresh while save is pending,
+    // resolve save first, then resolve stale listGroups -> committed save must NOT be clobbered.
+    let resolveSave!: (val: {
+      rule: { enabled: boolean; visibility: 'show' | 'hide'; pricing_mode: 'percent' | 'fixed_delta' | 'floor'; pricing_value: number }
+      synced_count: number
+    }) => void
+    let resolveStaleRefresh!: (val: {
+      items: unknown[]
+      auto_sync_rule: { enabled: boolean; visibility: 'show' | 'hide'; pricing_mode: 'percent' | 'fixed_delta' | 'floor'; pricing_value: number }
+    }) => void
+    apiMock.updateGroupAutoSyncRule.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve
+        }),
+    )
+    apiMock.listGroups.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleRefresh = resolve
+        }),
+    )
+
+    await switchEl().trigger('click')
+    await wrapper.find('[data-testid="auto-sync-pricing-value"]').setValue('35')
+    await wrapper.find('[data-testid="auto-sync-save-btn"]').trigger('click')
+
+    // Trigger refresh while save is in flight.
+    const refreshBtn = wrapper.findAll('button').find((b) => b.text().includes('common.refresh'))
+    if (refreshBtn) {
+      await refreshBtn.trigger('click')
+    }
+
+    resolveSave({
+      rule: {
+        enabled: true,
+        visibility: 'show',
+        pricing_mode: 'percent',
+        pricing_value: 35,
+      },
+      synced_count: 0,
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auto-sync-status-badge"]').text()).toContain(
+      'subsiteAdmin.pricing.autoSync.statusOn',
+    )
+    expect(
+      (wrapper.find('[data-testid="auto-sync-pricing-value"]').element as HTMLInputElement).value,
+    ).toBe('35')
+
+    if (resolveStaleRefresh) {
+      resolveStaleRefresh({
+        items: [],
+        auto_sync_rule: {
+          enabled: false,
+          visibility: 'show',
+          pricing_mode: 'percent',
+          pricing_value: 0,
+        },
+      })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="auto-sync-status-badge"]').text()).toContain(
+        'subsiteAdmin.pricing.autoSync.statusOn',
+      )
+      expect(
+        (wrapper.find('[data-testid="auto-sync-pricing-value"]').element as HTMLInputElement).value,
+      ).toBe('35')
+    }
+    wrapper.unmount()
+  })
 })

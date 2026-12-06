@@ -156,4 +156,33 @@ describe('SubsiteAutoSyncRuleBar', () => {
       apply_existing: false,
     })
   })
+
+  it('preserves saved pricing_mode and pricing_value pair when disabling after an uncommitted mode switch', async () => {
+    const wrapper = mount(SubsiteAutoSyncRuleBar, {
+      props: {
+        rule: defaultRule({
+          enabled: true,
+          visibility: 'hide',
+          pricing_mode: 'percent',
+          pricing_value: 1000000,
+        }),
+        unconfiguredCount: 0,
+      },
+      global: { stubs },
+    })
+
+    // User switches to fixed_delta and clears input (invalid for fixed_delta), then turns auto-sync OFF.
+    await wrapper.find('[data-testid="auto-sync-pricing-mode"]').setValue('fixed_delta')
+    await wrapper.find('[data-testid="auto-sync-pricing-value"]').setValue('')
+    await wrapper.find('[data-testid="auto-sync-enabled-switch"]').trigger('click')
+    await wrapper.find('[data-testid="auto-sync-save-btn"]').trigger('click')
+
+    expect(wrapper.emitted('save')![0][0]).toEqual<UpdateSubsiteGroupAutoSyncRuleRequest>({
+      enabled: false,
+      visibility: 'hide',
+      pricing_mode: 'percent',
+      pricing_value: 1000000,
+      apply_existing: false,
+    })
+  })
 })

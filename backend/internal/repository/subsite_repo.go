@@ -650,17 +650,31 @@ func (r *subsiteRepository) UpdateSubsiteGroupAutoSyncRule(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("marshal group_auto_sync_rule: %w", err)
 	}
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE subsites SET group_auto_sync_rule = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+	sub, err := scanSubsiteRow(r.db.QueryRowContext(ctx,
+		`UPDATE subsites s
+		    SET group_auto_sync_rule = $1::jsonb, updated_at = NOW()
+		  WHERE s.id = $2
+		  RETURNING s.id, s.owner_user_id,
+		            COALESCE((SELECT u.email FROM users u WHERE u.id = s.owner_user_id), ''),
+		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
+		            s.status,
+		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
+		            s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
+		            s.max_markup_ratio::double precision, s.commission_freeze_days,
+		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
+		            s.admin_note,
+		            s.approved_at, s.approved_by, s.suspended_at, s.closed_at,
+		            s.created_at, s.updated_at`,
 		string(rawJSON), subsiteID,
-	)
+	))
 	if err != nil {
+		if errors.Is(err, service.ErrSubsiteNotFound) {
+			return nil, service.ErrSubsiteNotFound
+		}
 		return nil, fmt.Errorf("update subsite group_auto_sync_rule: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, service.ErrSubsiteNotFound
-	}
-	return r.GetSubsiteByID(ctx, subsiteID)
+	return sub, nil
 }
 
 func (r *subsiteRepository) ListActiveAutoSyncSubsites(ctx context.Context) ([]service.Subsite, error) {
