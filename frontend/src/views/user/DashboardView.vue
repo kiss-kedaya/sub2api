@@ -296,13 +296,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
+import { useSubscriptionStore } from '@/stores/subscriptions'
 import { useTeamsStore } from '@/stores/teams'
 import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
+import { fetchUserDashboardStats } from '@/composables/useTodaySpendSummary'
 import { getMyPlatformQuotas, getSubsiteBonusSummary, type SubsiteBonusWalletSummary } from '@/api/user'
 import { formatDateLocalInput, formatDateTime } from '@/utils/format'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
@@ -326,6 +328,7 @@ import UserDashboardQuickActions from '@/components/user/dashboard/UserDashboard
 const { t } = useI18n()
 const authStore = useAuthStore()
 const appStore = useAppStore()
+const subscriptionStore = getActivePinia() ? useSubscriptionStore() : null
 const teamsStore = getActivePinia() ? useTeamsStore() : null
 const teamsEnabled = computed(() => appStore.cachedPublicSettings?.teams_enabled !== false)
 const pendingInvitesCount = computed(() => teamsStore?.pendingInvitesCount ?? 0)
@@ -413,31 +416,66 @@ const platformsOpen = ref(false)
 let recentLoaded = false
 let quotasLoaded = false
 let statsInFlight = false
+let statsInFlightFresh = false
+let pendingFreshSync = false
+let lastHandledSyncSeq = authStore.userSyncSeq ?? 0
 let disposed = false
 let chartsRequest: AbortController | undefined
 let recentRequest: AbortController | undefined
 
-async function loadStats(silent = false) {
+async function loadStats(silent = false, options?: { skipAuthRefresh?: boolean; fresh?: boolean }) {
   const isSilent = silent === true
   if (statsInFlight) return
   statsInFlight = true
+  statsInFlightFresh = options?.fresh === true
   const cacheGen = getViewCacheGeneration()
   if (!isSilent) {
     loading.value = true
   }
   statsError.value = false
   try {
-    const [, result] = await Promise.all([authStore.refreshUser(), usageAPI.getDashboardStats()])
+    const authTask = options?.skipAuthRefresh
+      ? Promise.resolve(undefined)
+      : authStore.refreshUser(options?.fresh ? { force: true } : undefined)
+    const [, result] = await Promise.all([
+      authTask,
+      fetchUserDashboardStats(authStore.user?.id, { fresh: options?.fresh }),
+    ])
+    lastHandledSyncSeq = authStore.userSyncSeq ?? lastHandledSyncSeq
     if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
     setViewCache(DASHBOARD_STATS_CACHE_KEY, result, { generation: cacheGen })
     stats.value = result
   } catch {
     if (!disposed && isViewCacheGenerationCurrent(cacheGen) && (!isSilent || !stats.value)) statsError.value = true
   } finally {
+    const shouldFollowUpFresh = pendingFreshSync
+    pendingFreshSync = false
     statsInFlight = false
+    statsInFlightFresh = false
     if (!disposed) loading.value = false
+    if (shouldFollowUpFresh && !disposed) {
+      void loadStats(true, { skipAuthRefresh: true, fresh: true })
+    }
   }
 }
+
+watch(
+  () => authStore.userSyncSeq ?? 0,
+  (seq) => {
+    if (seq <= 0 || seq === lastHandledSyncSeq) return
+    lastHandledSyncSeq = seq
+    if (disposed) return
+    const walletChanged = Boolean(authStore.lastUserSyncWalletChanged)
+    const needFresh = walletChanged || Boolean(subscriptionStore?.hasActiveSubscriptions) || myTeamsCount.value > 0
+    if (statsInFlight) {
+      if (needFresh && !statsInFlightFresh) {
+        pendingFreshSync = true
+      }
+      return
+    }
+    void loadStats(true, { skipAuthRefresh: true, fresh: needFresh })
+  },
+)
 
 async function loadCharts(silent = false) {
   const isSilent = silent === true
@@ -558,7 +596,7 @@ function changeChartRange() {
 }
 
 function refreshAll() {
-  void loadStats()
+  void loadStats(false, { fresh: true })
   void loadCharts()
   invalidateRecent()
   quotasLoaded = false

@@ -300,10 +300,13 @@ export async function getById(id: number): Promise<UsageLog> {
 
 /**
  * Get user dashboard statistics
+ * @param options - Pass `{ fresh: true }` to bypass the 60s backend cache for today's slice
  * @returns Dashboard statistics for current user
  */
-export async function getDashboardStats(): Promise<UserDashboardStats> {
-  const { data } = await apiClient.get<UserDashboardStats>('/usage/dashboard/stats')
+export async function getDashboardStats(options?: { fresh?: boolean }): Promise<UserDashboardStats> {
+  const { data } = options?.fresh
+    ? await apiClient.get<UserDashboardStats>('/usage/dashboard/stats', { params: { fresh: '1' } })
+    : await apiClient.get<UserDashboardStats>('/usage/dashboard/stats')
   return data
 }
 

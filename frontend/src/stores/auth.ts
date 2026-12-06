@@ -146,6 +146,10 @@ export const useAuthStore = defineStore('auth', () => {
   // stale), otherwise fresh. Set only where a request is really sent, so a reused answer never flashes.
   const userRefreshing = ref(false)
   const userRefreshFailed = ref(false)
+  // Monotonic tick incremented only when refreshUser() finishes a real server fetch
+  // (not when returning from the 5s reuse window), paired with whether any wallet field changed.
+  const userSyncSeq = ref(0)
+  const lastUserSyncWalletChanged = ref(false)
   let lastRefreshAt = 0
   let inflightRefresh: Promise<User> | null = null
   let inflightRefreshForced = false
@@ -536,9 +540,20 @@ export const useAuthStore = defineStore('auth', () => {
     inflightRefreshForced = false
     userRefreshing.value = false
     userRefreshFailed.value = false
+    lastUserSyncWalletChanged.value = false
     refreshGeneration += 1
     sessionGeneration += 1
     return sessionGeneration
+  }
+
+  function hasUserWalletChanged(prev: User | null, next: User): boolean {
+    if (!prev || prev.id !== next.id) return false
+    return (
+      Number(prev.balance ?? 0) !== Number(next.balance ?? 0) ||
+      Number(prev.frozen_balance ?? 0) !== Number(next.frozen_balance ?? 0) ||
+      Number(prev.bonus_balance ?? 0) !== Number(next.bonus_balance ?? 0) ||
+      Number(prev.subsite_bonus_balance ?? 0) !== Number(next.subsite_bonus_balance ?? 0)
+    )
   }
 
   /**
@@ -814,11 +829,15 @@ export const useAuthStore = defineStore('auth', () => {
         if (response.data.run_mode) {
           runMode.value = response.data.run_mode
         }
+        const prevUser = user.value
         const { run_mode: _run_mode, ...userData } = response.data
+        const walletChanged = hasUserWalletChanged(prevUser, userData)
         user.value = userData
         syncViewCacheScope(userData)
         lastRefreshAt = Date.now()
         userRefreshFailed.value = false
+        lastUserSyncWalletChanged.value = walletChanged
+        userSyncSeq.value += 1
         // The next background refresh is measured from this one, whoever asked for it.
         if (autoRefreshActive) armAutoRefresh()
 
@@ -903,6 +922,8 @@ export const useAuthStore = defineStore('auth', () => {
     isSimpleMode,
     hasPendingAuthSession,
     userSyncState,
+    userSyncSeq: readonly(userSyncSeq),
+    lastUserSyncWalletChanged: readonly(lastUserSyncWalletChanged),
 
     // Actions
     login,

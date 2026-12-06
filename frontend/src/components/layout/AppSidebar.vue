@@ -392,6 +392,11 @@ const isRechargeRouteActive = computed(
 const showSidebarBalanceCard = computed(
   () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
 )
+// Subscription and team-billed calls increase today_actual_cost without changing personal users.balance,
+// so tab-return / auto-refresh ticks for those accounts also pass fresh=1 past the 5s reuse window.
+const hasAlternativeSpendWallet = computed(
+  () => subscriptionStore.hasActiveSubscriptions || (teamsStore?.myTeams?.length ?? 0) > 0,
+)
 
 // Custom menu items filtered by visibility (keep legacy embedded recharge-center slot hidden from sidebar)
 const customMenuItemsForUser = computed(() => {
@@ -1079,7 +1084,7 @@ watch(
     const subsiteTurnedOn = subsiteOn && !prevSubsiteOn
     if (accountChanged) {
       if (showSidebarBalanceCard.value && userId) {
-        void refreshTodaySpend(userId, true)
+        void refreshTodaySpend(userId, { force: true, fresh: true })
       } else {
         resetTodaySpendCache()
       }
@@ -1093,6 +1098,27 @@ watch(
   }
 )
 
+// Keep sidebar "今日已用" in lockstep with every live balance refresh (/auth/me on focus,
+// visibilitychange, background auto-refresh, or post-action forced refresh).
+watch(
+  () => authStore.userSyncSeq ?? 0,
+  (seq, prevSeq) => {
+    if (seq <= 0 || seq === prevSeq) return
+    const userId = authStore.user?.id
+    if (!showSidebarBalanceCard.value || !userId) return
+    const walletChanged = Boolean(authStore.lastUserSyncWalletChanged)
+    const needFresh = walletChanged || hasAlternativeSpendWallet.value
+    void refreshTodaySpend(userId, { force: walletChanged, fresh: needFresh })
+  }
+)
+
+watch(showSidebarBalanceCard, (visible) => {
+  const userId = authStore.user?.id
+  if (visible && userId && todayCostUserId.value !== userId) {
+    void refreshTodaySpend(userId, { fresh: true })
+  }
+})
+
 onMounted(() => {
   void refreshBatchImageAccess()
   if (isFeatureFlagEnabled(FeatureFlags.subsite)) {
@@ -1105,7 +1131,7 @@ onMounted(() => {
     void teamsStore.fetchMyInvitations().catch(() => {})
   }
   if (showSidebarBalanceCard.value && authStore.user?.id) {
-    void refreshTodaySpend(authStore.user.id)
+    void refreshTodaySpend(authStore.user.id, { fresh: true })
   }
   if (isAdmin.value && !authStore.isAdminObserver) {
     adminSettingsStore.fetch()

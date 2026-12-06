@@ -45,6 +45,13 @@ const (
 	// later nearly everything has landed. It also keeps the open hour, which the whole answer cuts on absolute hours,
 	// from starting before the cut: in a half-hour zone it does in the first half hour of the day.
 	userDashboardClosedGrace = time.Hour
+
+	// userDashboardTodayFreshWindow is the reuse floor when a caller explicitly asks for fresh dashboard stats
+	// (?fresh=1), such as the console syncing today's spend right after /auth/me detects a balance change.
+	// Keeping it slightly shorter than /auth/me's 5s cache TTL ensures a fresh balance poll never races against a
+	// nearly-5s-old today-spend cache entry, while still protecting PostgreSQL from rapid bursts and keeping the
+	// 26-hour closed-days cache untouched.
+	userDashboardTodayFreshWindow = 3 * time.Second
 )
 
 // userDashboardPart is what the dashboard adds up over one range of a user's usage. Every figure is a sum or a
@@ -121,17 +128,18 @@ func userDashboardTodayKey(userID int64, cut time.Time) usageStatsCacheKey {
 // userDashboardUsage answers the usage part of the dashboard: in two cached parts when the day can be cut, whole
 // otherwise. Either part failing fails the call: half a dashboard would be taken for the whole of it.
 func (r *usageLogRepository) userDashboardUsage(ctx context.Context, userID int64, now, today time.Time) (*UserDashboardStats, error) {
-	return r.userDashboardUsageWithMode(ctx, userID, now, today, canParallelizeWave7SQLExecutor(r.sql))
+	return r.userDashboardUsageWithMode(ctx, userID, now, today, canParallelizeWave7SQLExecutor(r.sql), 0)
 }
 
-func (r *usageLogRepository) userDashboardUsageWithMode(ctx context.Context, userID int64, now, today time.Time, parallel bool) (*UserDashboardStats, error) {
+func (r *usageLogRepository) userDashboardUsageWithMode(ctx context.Context, userID int64, now, today time.Time, parallel bool, todayFreshMaxAge time.Duration) (*UserDashboardStats, error) {
 	windowStart := dashboardSubjectWindowStart(now, today)
 	cut, split := r.userDashboardCut(now, today, windowStart)
 	if !split {
-		return loadUsageStatsCached(r.statsCache, ctx, usageStatsCacheKey{
+		wholeKey := usageStatsCacheKey{
 			Query: "user_dashboard_usage", UserID: userID,
 			Start: today.UTC().Format(time.RFC3339Nano),
-		}, func(ctx context.Context) (*UserDashboardStats, error) {
+		}
+		return loadUsageStatsCachedWithFreshMaxAge(r.statsCache, ctx, wholeKey, wholeKey.loadTimeout(), todayFreshMaxAge, func(ctx context.Context) (*UserDashboardStats, error) {
 			if !parallel {
 				return r.getUserDashboardUsageUncached(ctx, userID, now, windowStart)
 			}
@@ -160,7 +168,8 @@ func (r *usageLogRepository) userDashboardUsageWithMode(ctx context.Context, use
 		func(taskCtx context.Context) error {
 			var err error
 			// Default TTL, scan budget and memory of a timeout: today holds a fraction of the window's rows.
-			todayPart, err = loadUsageStatsCached(r.statsCache, taskCtx, userDashboardTodayKey(userID, cut),
+			todayKey := userDashboardTodayKey(userID, cut)
+			todayPart, err = loadUsageStatsCachedWithFreshMaxAge(r.statsCache, taskCtx, todayKey, todayKey.loadTimeout(), todayFreshMaxAge,
 				func(loadCtx context.Context) (*userDashboardPart, error) {
 					return r.userDashboardTodayPartWithMode(loadCtx, userID, cut, parallel)
 				})

@@ -251,6 +251,59 @@ func TestUserDashboardReadsClosedDaysOnceAndTodayEveryRefresh(t *testing.T) {
 	require.Len(t, e.server.Keys(), 4, "yesterday's two entries are left to expire on their own, today's two are new")
 }
 
+// GetUserDashboardStatsFresh keeps closed days cached for 26 hours, reuses today's entry inside the short
+// fresh floor, and recomputes only today's part once the floor has elapsed (updating Redis for normal polls too).
+func TestUserDashboardFreshRefreshesTodayPastFloorWhileKeepingClosedDaysCached(t *testing.T) {
+	e := newDashboardSplitEnv(t, "Asia/Shanghai", 2026, time.November, 26, 12, 30)
+
+	// Cold load populates closed (26h) and today (60s).
+	e.expectKeyCounts()
+	e.expectClosed()
+	e.expectToday()
+	initial, err := e.get()
+	require.NoError(t, err)
+	require.NoError(t, e.mock.ExpectationsWereMet())
+	require.InDelta(t, 0.44, initial.TodayActualCost, 1e-9)
+
+	// Inside the 3s fresh floor: fresh request still reuses Redis (only live key counts hit DB).
+	e.server.FastForward(time.Second)
+	e.now = e.now.Add(time.Second)
+	e.expectKeyCounts()
+	withinFloor, err := e.repo.GetUserDashboardStatsFresh(context.Background(), dashUser)
+	require.NoError(t, err)
+	require.NoError(t, e.mock.ExpectationsWereMet())
+	require.InDelta(t, 0.44, withinFloor.TodayActualCost, 1e-9)
+
+	// Past the 3s fresh floor (still well inside the 60s normal TTL):
+	// closed part stays cached; ONLY today's part is re-queried and written back to Redis.
+	e.server.FastForward(userDashboardTodayFreshWindow + time.Second)
+	e.now = e.now.Add(userDashboardTodayFreshWindow + time.Second)
+	updatedOpenHour := dashOpenHour
+	updatedOpenHour.requests += 2
+	updatedOpenHour.cost += 0.20
+	updatedOpenHour.actual += 0.10
+	cut := e.cut()
+	hourStart := e.now.Truncate(time.Hour)
+	e.expectKeyCounts()
+	e.mock.ExpectQuery(dashTodayRollupSQL).WithArgs(dashUser, instant(cut), instant(hourStart)).WillReturnRows(dashTodayRollup.rollupRows())
+	e.mock.ExpectQuery(dashRawFromSQL).WithArgs(dashUser, instant(hourStart)).WillReturnRows(updatedOpenHour.rawRows())
+	e.mock.ExpectQuery(dashPerformanceSQL).WithArgs(sqlmock.AnyArg(), dashUser).WillReturnRows(sqlmock.NewRows(dashPerfCols).AddRow(int64(12), int64(1200)))
+	e.mock.ExpectQuery(dashPlatformFromSQL).WithArgs(dashUser, instant(cut), instant(cut)).WillReturnRows(dashPlatformRows(dashTodayPlatforms...))
+
+	fresh, err := e.repo.GetUserDashboardStatsFresh(context.Background(), dashUser)
+	require.NoError(t, err)
+	require.NoError(t, e.mock.ExpectationsWereMet())
+	require.InDelta(t, 0.54, fresh.TodayActualCost, 1e-9)
+	require.InDelta(t, 8.79, fresh.TotalActualCost, 1e-9, "closed part (8.25) + refreshed today (0.54)")
+
+	// Subsequent normal call sees the refreshed Redis entry without hitting DB for usage.
+	e.expectKeyCounts()
+	normalAfter, err := e.get()
+	require.NoError(t, err)
+	require.NoError(t, e.mock.ExpectationsWereMet())
+	require.InDelta(t, 0.54, normalAfter.TodayActualCost, 1e-9)
+}
+
 // Before the first hour of the local day is over the day before is answered together with today, whole, as it was
 // before the cut; at the hour the cut begins.
 func TestUserDashboardIsAnsweredWholeInTheFirstHourOfTheDay(t *testing.T) {

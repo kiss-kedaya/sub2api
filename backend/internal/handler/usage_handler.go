@@ -814,7 +814,15 @@ func (h *UsageHandler) DashboardStats(c *gin.Context) {
 		return
 	}
 
-	stats, err := h.usageService.GetUserDashboardStats(c.Request.Context(), subject.UserID)
+	var (
+		stats *usagestats.UserDashboardStats
+		err   error
+	)
+	if shouldBypassCurrentUserCache(c) {
+		stats, err = h.usageService.GetUserDashboardStatsFresh(c.Request.Context(), subject.UserID)
+	} else {
+		stats, err = h.usageService.GetUserDashboardStats(c.Request.Context(), subject.UserID)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
