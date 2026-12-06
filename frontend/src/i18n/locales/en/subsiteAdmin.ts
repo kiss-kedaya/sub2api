@@ -1598,7 +1598,7 @@ export default {
         channelRequired: 'Enable at least one channel (Email or Bark) when balance alert is active',
         customEmailsLabel: 'Custom recipient emails (optional)',
         customEmailsHint: 'Leave empty to send to your account email. Up to 5 addresses.',
-        customEmailsPlaceholder: 'Enter email, e.g. ops@example.com',
+        customEmailsPlaceholder: "Enter email, e.g. ops{'@'}example.com",
         addEmailButton: 'Add',
         invalidEmail: 'Please enter a valid email address',
         tooManyEmails: 'Up to {max} custom emails are supported',

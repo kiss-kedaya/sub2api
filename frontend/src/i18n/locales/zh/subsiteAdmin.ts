@@ -1598,7 +1598,7 @@ export default {
         channelRequired: '开启余额提醒时，请至少启用邮件或 Bark 推送中的一项',
         customEmailsLabel: '自定义通知邮箱（可选）',
         customEmailsHint: '留空时默认发送到当前账号所有者邮箱；最多可添加 5 个收件邮箱。',
-        customEmailsPlaceholder: '输入通知邮箱，如 ops@example.com',
+        customEmailsPlaceholder: "输入通知邮箱，如 ops{'@'}example.com",
         addEmailButton: '添加',
         invalidEmail: '请输入有效的邮箱地址',
         tooManyEmails: '最多可配置 {max} 个自定义通知邮箱',

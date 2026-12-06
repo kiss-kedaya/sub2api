@@ -16,8 +16,8 @@
         />
       </template>
 
-      <template v-if="config.enabled" #fields>
-        <div class="space-y-3 pt-1">
+      <template #fields>
+        <div v-if="config.enabled" class="space-y-3 pt-1">
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label class="mb-1 block text-xs font-medium text-muted">
@@ -33,6 +33,7 @@
                 :placeholder="t(`${i18nPrefix}.thresholdPlaceholder`)"
                 data-testid="upstream-balance-alert-threshold"
                 class="w-full"
+                :ui="{ base: 'h-10' }"
               />
               <p class="mt-1 text-[11px] text-muted">
                 {{ t(`${i18nPrefix}.thresholdHint`) }}
@@ -131,6 +132,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
+                class="h-8 shrink-0"
                 :disabled="disabled || !emailDraft.trim() || customEmails.length >= MAX_CUSTOM_EMAILS"
                 :label="t(`${i18nPrefix}.addEmailButton`)"
                 data-testid="upstream-balance-alert-email-add"
