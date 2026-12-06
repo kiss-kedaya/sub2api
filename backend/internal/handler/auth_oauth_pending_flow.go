@@ -780,12 +780,12 @@ func (h *AuthHandler) pendingOAuthCaptchaContext(
 		return pendingCtx
 	}
 	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
-		return pendingCtx
+		return h.captchaContext(c, pendingCtx)
 	}
 	if pendingOAuthSessionIsSameOriginSubsite(session) {
-		return pendingCtx
+		return h.captchaContext(c, pendingCtx)
 	}
-	return c.Request.Context()
+	return h.captchaContext(c, c.Request.Context())
 }
 
 // SendPendingOAuthVerifyCode sends a verification code for a browser-bound

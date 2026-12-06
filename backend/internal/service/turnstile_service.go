@@ -8,7 +8,53 @@ import (
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"golang.org/x/net/publicsuffix"
 )
+
+type turnstileRequestHostContextKey struct{}
+
+// WithTurnstileRequestHost attaches the incoming HTTP request's validated Host
+// hostname to ctx for main-site Turnstile hostname verification when no explicit
+// main-site frontend hostname is configured. X-Forwarded-Host and Origin headers
+// must never be passed here.
+func WithTurnstileRequestHost(ctx context.Context, rawHost string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	normalized := normalizeTurnstileRequestHost(rawHost)
+	if normalized == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, turnstileRequestHostContextKey{}, normalized)
+}
+
+// TurnstileRequestHostFromContext returns the normalized incoming HTTP request
+// hostname attached via WithTurnstileRequestHost, if any.
+func TurnstileRequestHostFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	host, ok := ctx.Value(turnstileRequestHostContextKey{}).(string)
+	if !ok || host == "" {
+		return "", false
+	}
+	return host, true
+}
+
+func normalizeTurnstileRequestHost(raw string) string {
+	if hasUnsafeSubsiteChars(raw) {
+		return ""
+	}
+	bare, ok := StripHostPort(raw)
+	if !ok {
+		return ""
+	}
+	normalized, err := NormalizeSubsiteDomain(bare)
+	if err != nil {
+		return ""
+	}
+	return normalized
+}
 
 var (
 	ErrTurnstileVerificationFailed = infraerrors.BadRequest("TURNSTILE_VERIFICATION_FAILED", "turnstile verification failed")
@@ -100,7 +146,8 @@ func (s *TurnstileService) VerifyTokenWithSecret(ctx context.Context, secretKey,
 	}
 
 	if err := s.validateVerifiedHostname(ctx, result.Hostname); err != nil {
-		logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed: %v", err)
+		reqHost, _ := TurnstileRequestHostFromContext(ctx)
+		logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed (verified_host=%q, request_host=%q): %v", truncateTurnstileLogValue(result.Hostname), truncateTurnstileLogValue(reqHost), err)
 		return ErrTurnstileVerificationFailed
 	}
 
@@ -108,14 +155,41 @@ func (s *TurnstileService) VerifyTokenWithSecret(ctx context.Context, secretKey,
 	return nil
 }
 
-// validateVerifiedHostname enforces strict Turnstile hostname isolation:
-//   - On an active subsite request, the token hostname MUST match that tenant's domain.
-//   - On a main-site request (no subsite tenant in context), active subsite domains
-//     are NEVER accepted; when main-site hosts are configured (frontend_url, api_base_url,
-//     or ReservedDomains), the hostname must match one of them. If no main-site host is
-//     configured at all (fresh/test setups), non-subsite verified tokens remain allowed.
+func truncateTurnstileLogValue(v string) string {
+	const maxLen = 255
+	if len(v) <= maxLen {
+		return v
+	}
+	return v[:maxLen]
+}
+
+// validateVerifiedHostname enforces Turnstile hostname isolation while supporting
+// both single-domain and split-domain (frontend vs. api_base_url) deployments:
+//   - On an active subsite request, the token hostname MUST strictly match that
+//     tenant's domain (and empty hostnames are rejected).
+//   - On a main-site request (no subsite tenant in context):
+//     1. Active subsite domains are NEVER accepted (even if a request Host header
+//     matches a subsite domain).
+//     2. Explicitly configured main-site hosts (DB/config frontend_url,
+//     Subsite.ReservedDomains, and explicit non-wildcard CORS.AllowedOrigins)
+//     are always allowed, along with their apex <-> www. sibling for valid
+//     registrable domains (e.g. example.com <-> www.example.com).
+//     3. api_base_url (SettingKeyAPIBaseURL) is accepted as an additional allowed
+//     host (e.g. single-domain deployments or logins via the API host), but
+//     does NOT act as an exclusive frontend allowlist that locks out the
+//     frontend domain when no explicit main-site host is configured.
+//     4. When no explicit main-site host is configured, the validated incoming
+//     HTTP request Host (attached via WithTurnstileRequestHost from
+//     c.Request.Host, never X-Forwarded-Host or Origin) binds the token
+//     hostname (including its apex <-> www. sibling), rejecting cross-site
+//     replays from unrelated domains. When explicit main-site hosts ARE
+//     configured, incoming Host headers are NOT used as an allowlist.
+//     5. If no explicit host, no api_base_url, and no domain request Host are
+//     present (fresh/non-HTTP setups), non-subsite verified tokens remain
+//     allowed.
 //
-// Empty hostnames are allowed for backward compatibility with minimal unit-test mocks.
+// Empty hostnames are allowed on main-site requests for backward compatibility
+// with minimal unit-test mocks.
 func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHostname string) error {
 	if hasUnsafeSubsiteChars(rawHostname) {
 		return ErrTurnstileVerificationFailed
@@ -149,73 +223,181 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 		return ErrTurnstileVerificationFailed
 	}
 
-	// Main-site request: never accept a token solved on an active subsite domain.
-	matched, hasConfiguredHost := s.matchMainSiteHost(ctx, normalized)
-	if matched {
-		return nil
+	// Main-site request: NEVER accept a token solved on an active subsite domain,
+	// regardless of configured hosts or incoming request Host header.
+	if s.subsiteDomainChecker != nil && s.subsiteDomainChecker.IsActiveDomain(ctx, normalized) {
+		return ErrTurnstileVerificationFailed
 	}
-	if !hasConfiguredHost {
-		if s.subsiteDomainChecker != nil && s.subsiteDomainChecker.IsActiveDomain(ctx, normalized) {
-			return ErrTurnstileVerificationFailed
+
+	explicitHosts, apiBaseHost := s.collectMainSiteHosts(ctx)
+	for _, host := range explicitHosts {
+		if turnstileHostMatches(host, normalized, true) {
+			return nil
 		}
+	}
+	if apiBaseHost != "" && turnstileHostMatches(apiBaseHost, normalized, true) {
 		return nil
 	}
-	return ErrTurnstileVerificationFailed
+
+	// When explicit main-site hosts (frontend_url / ReservedDomains / CORS origins)
+	// are configured, enforce them strictly so spoofed Host headers cannot bypass
+	// the allowlist.
+	if len(explicitHosts) > 0 {
+		return ErrTurnstileVerificationFailed
+	}
+
+	// No explicit main-site frontend host is configured (e.g. fresh install or
+	// split-domain deployment where only api_base_url is set). Bind to the
+	// reverse-proxy-protected incoming request Host if present.
+	if reqHost, hasReqHost := TurnstileRequestHostFromContext(ctx); hasReqHost {
+		if turnstileHostMatches(reqHost, normalized, true) {
+			return nil
+		}
+		return ErrTurnstileVerificationFailed
+	}
+
+	// No valid domain request Host in context (e.g. non-HTTP service call or
+	// loopback/IP Host header): fail closed when api_base_url is configured to
+	// prevent Host: 127.0.0.1 downgrade attacks; allow unconfigured fresh setups.
+	if apiBaseHost != "" {
+		return ErrTurnstileVerificationFailed
+	}
+	return nil
 }
 
-func (s *TurnstileService) matchMainSiteHost(ctx context.Context, normalizedHost string) (matched bool, hasConfiguredHost bool) {
+func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHosts []string, apiBaseHost string) {
 	if s == nil || s.settingService == nil {
-		return false, false
+		return nil, ""
 	}
-	var candidates []string
-	if s.settingService.settingRepo != nil {
-		candidates = append(candidates, s.settingService.GetFrontendURL(ctx))
-	}
-	if s.settingService.cfg != nil {
-		candidates = append(candidates, s.settingService.cfg.Server.FrontendURL)
-	}
-	if s.settingService.settingRepo != nil {
-		if apiBase, err := s.settingService.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL); err == nil && strings.TrimSpace(apiBase) != "" {
-			candidates = append(candidates, apiBase)
-		}
-	}
-	for _, raw := range candidates {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Hostname() == "" {
-			continue
-		}
-		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	addExplicit := func(host string) {
 		if host == "" {
-			continue
+			return
 		}
-		hasConfiguredHost = true
-		if host == normalizedHost {
-			return true, true
+		for _, existing := range explicitHosts {
+			if existing == host {
+				return
+			}
+		}
+		explicitHosts = append(explicitHosts, host)
+	}
+
+	if s.settingService.settingRepo != nil {
+		if frontendURL, err := s.settingService.settingRepo.GetValue(ctx, SettingKeyFrontendURL); err == nil {
+			addExplicit(extractTurnstileURLHost(frontendURL))
+		}
+		if apiBase, err := s.settingService.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL); err == nil {
+			apiBaseHost = extractTurnstileURLHost(apiBase)
 		}
 	}
 	if s.settingService.cfg != nil {
+		addExplicit(extractTurnstileURLHost(s.settingService.cfg.Server.FrontendURL))
 		for _, reserved := range s.settingService.cfg.Subsite.ReservedDomains {
-			host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(reserved), "."))
-			if host == "" || strings.Contains(host, "*") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-				continue
-			}
-			if bare, ok := StripHostPort(host); ok {
-				host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(bare), "."))
-			}
-			if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-				continue
-			}
-			hasConfiguredHost = true
-			if host == normalizedHost {
-				return true, true
-			}
+			addExplicit(extractTurnstileReservedHost(reserved))
+		}
+		for _, origin := range s.settingService.cfg.CORS.AllowedOrigins {
+			addExplicit(extractTurnstileCORSOriginHost(origin))
 		}
 	}
-	return false, hasConfiguredHost
+	return explicitHosts, apiBaseHost
+}
+
+func extractTurnstileURLHost(raw string) string {
+	if hasUnsafeSubsiteChars(raw) {
+		return ""
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || u.Opaque != "" || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" || hasUnsafeSubsiteChars(host) {
+		return ""
+	}
+	return host
+}
+
+func extractTurnstileReservedHost(raw string) string {
+	if hasUnsafeSubsiteChars(raw) {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if host == "" || strings.Contains(host, "*") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return ""
+	}
+	bare, ok := StripHostPort(host)
+	if !ok {
+		return ""
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(bare), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return ""
+	}
+	return host
+}
+
+func extractTurnstileCORSOriginHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "*" {
+		return ""
+	}
+	host := extractTurnstileURLHost(raw)
+	if host == "" || strings.Contains(host, "*") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return ""
+	}
+	if _, err := NormalizeSubsiteDomain(host); err != nil {
+		return ""
+	}
+	return host
+}
+
+// turnstileHostMatches reports whether verifiedHost matches allowedHost directly,
+// or as its apex <-> www. sibling when allowWWWAlias is true and the apex is a
+// valid registrable domain (eTLD+1), e.g. example.com <-> www.example.com.
+func turnstileHostMatches(allowedHost, verifiedHost string, allowWWWAlias bool) bool {
+	if allowedHost == "" || verifiedHost == "" {
+		return false
+	}
+	if allowedHost == verifiedHost {
+		return true
+	}
+	if !allowWWWAlias {
+		return false
+	}
+	allowedApex, ok := registrableApexDomain(allowedHost)
+	if !ok {
+		return false
+	}
+	verifiedApex, ok := registrableApexDomain(verifiedHost)
+	if !ok {
+		return false
+	}
+	return allowedApex == verifiedApex
+}
+
+// registrableApexDomain returns the registrable apex domain (eTLD+1) when host
+// is either the apex itself ("example.com") or its direct "www." sibling
+// ("www.example.com"). Other subdomains ("api.example.com", "evil.example.com")
+// and bare public suffixes ("co.uk", "www.co.uk") return ("", false).
+func registrableApexDomain(host string) (string, bool) {
+	if host == "" {
+		return "", false
+	}
+	eTLDPlusOne, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil || eTLDPlusOne == "" {
+		return "", false
+	}
+	if host == eTLDPlusOne || host == "www."+eTLDPlusOne {
+		return eTLDPlusOne, true
+	}
+	return "", false
 }
 
 // IsEnabled 检查 Turnstile 是否启用
