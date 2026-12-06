@@ -125,6 +125,12 @@ describe('local demo API contracts', () => {
     expect(snapshot.models).toEqual(expect.arrayContaining([expect.objectContaining({ model: 'gpt-5' })]))
     expect(api.handle('GET', '/api/v1/admin/dashboard/users-trend', query('limit=4'))).toMatchObject({ trend: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/admin/dashboard/users-ranking', query('limit=5'))).toMatchObject({ ranking: expect.any(Array) })
+
+    const refreshed = api.handle('GET', '/api/v1/admin/dashboard/snapshot-v2', query('include_stats=true&include_trend=false&refresh=true')) as {
+      stats: DashboardStats; generated_at: string
+    }
+    expect(refreshed.stats.today_requests).toBe(snapshot.stats.today_requests + 1)
+    expect(refreshed.stats.stats_updated_at).not.toBe(snapshot.stats.stats_updated_at)
   })
 
   it('paginates and filters admin accounts, groups, users, keys and usage', () => {

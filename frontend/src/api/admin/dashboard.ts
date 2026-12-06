@@ -20,8 +20,8 @@ import type {
  * Get dashboard statistics
  * @returns Dashboard statistics including users, keys, accounts, and token usage
  */
-export async function getStats(): Promise<DashboardStats> {
-  const { data } = await apiClient.get<DashboardStats>('/admin/dashboard/stats')
+export async function getStats(params?: { refresh?: boolean }): Promise<DashboardStats> {
+  const { data } = await apiClient.get<DashboardStats>('/admin/dashboard/stats', { params })
   return data
 }
 
@@ -58,6 +58,7 @@ export interface TrendParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
 	upstream_model_mismatch?: boolean
+  refresh?: boolean
 }
 
 export interface TrendResponse {
@@ -91,6 +92,7 @@ export interface ModelStatsParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
 	upstream_model_mismatch?: boolean
+  refresh?: boolean
 }
 
 export interface ModelStatsResponse {
@@ -121,6 +123,7 @@ export interface GroupStatsParams {
   native_compaction_v2?: boolean | null
   billing_type?: number | null
 	upstream_model_mismatch?: boolean
+  refresh?: boolean
 }
 
 export interface GroupStatsResponse {
@@ -246,7 +249,7 @@ export interface UserTrendResponse {
 }
 
 export interface UserSpendingRankingParams
-  extends Pick<TrendParams, 'start_date' | 'end_date'> {
+  extends Pick<TrendParams, 'start_date' | 'end_date' | 'refresh'> {
   limit?: number
 }
 

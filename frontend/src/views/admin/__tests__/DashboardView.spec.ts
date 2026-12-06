@@ -337,4 +337,160 @@ describe('admin DashboardView', () => {
       wrapper.unmount()
     }
   })
+
+  it('updates above-the-fold range KPIs and chart loading feedback on date range selection, and passes refresh=true on manual refresh', async () => {
+    getSnapshotV2.mockImplementation((params) => {
+      if (params.include_stats) {
+        return Promise.resolve({
+          stats: {
+            ...createDashboardStats(),
+            today_requests: 12,
+            total_requests: 500,
+            today_tokens: 12000,
+            today_actual_cost: 0.5,
+            today_account_cost: 0.4,
+            today_cost: 0.6
+          }
+        })
+      }
+      if (params.start_date === '2026-12-06' && params.end_date === '2026-12-06') {
+        return Promise.resolve({
+          trend: [
+            {
+              date: '2026-12-06 08:00',
+              requests: 88,
+              input_tokens: 40000,
+              output_tokens: 10000,
+              cache_creation_tokens: 0,
+              cache_read_tokens: 5000,
+              total_tokens: 55000,
+              cost: 4.5,
+              actual_cost: 3.8
+            }
+          ],
+          models: [
+            {
+              model: 'claude-sonnet-4-5',
+              requests: 88,
+              input_tokens: 40000,
+              output_tokens: 10000,
+              cache_creation_tokens: 0,
+              cache_read_tokens: 5000,
+              total_tokens: 55000,
+              cost: 4.5,
+              actual_cost: 3.8,
+              account_cost: 3.2
+            }
+          ]
+        })
+      }
+      return Promise.resolve({ trend: [], models: [] })
+    })
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-testid="admin-dashboard-range-banner"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="admin-stat-requests"]').text()).toContain('12')
+
+      // Select Yesterday from DashboardToolbar
+      const toolbar = wrapper.getComponent({ name: 'DashboardToolbar' })
+      toolbar.vm.$emit('update:startDate', '2026-12-06')
+      toolbar.vm.$emit('update:endDate', '2026-12-06')
+      toolbar.vm.$emit('dateRangeChange', {
+        startDate: '2026-12-06',
+        endDate: '2026-12-06',
+        preset: 'yesterday'
+      })
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="admin-dashboard-range-banner"]').text()).toContain('2026-12-06')
+      expect(wrapper.get('[data-testid="admin-stat-requests"]').text()).toContain('88')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('55.00K')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('$3.80')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('$3.20')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('$4.50')
+
+      // Manual refresh passes refresh: true to all dashboard endpoints
+      getSnapshotV2.mockClear()
+      getUserUsageTrend.mockClear()
+      getUserSpendingRanking.mockClear()
+
+      toolbar.vm.$emit('refresh')
+      await flushPromises()
+
+      expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ include_stats: true, refresh: true }))
+      expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({
+        include_stats: false,
+        start_date: '2026-12-06',
+        end_date: '2026-12-06',
+        refresh: true
+      }))
+      expect(getUserUsageTrend).toHaveBeenCalledWith(expect.objectContaining({
+        start_date: '2026-12-06',
+        end_date: '2026-12-06',
+        refresh: true
+      }))
+      expect(getUserSpendingRanking).toHaveBeenCalledWith(expect.objectContaining({
+        start_date: '2026-12-06',
+        end_date: '2026-12-06',
+        refresh: true
+      }))
+
+      // Reset returns KPI tiles back to default Today stats
+      await wrapper.get('[data-testid="admin-dashboard-range-reset"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="admin-dashboard-range-banner"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="admin-stat-requests"]').text()).toContain('12')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps toolbar refreshing state active while user trend or spending ranking is still loading', async () => {
+    let resolveRanking!: (value: any) => void
+    getUserSpendingRanking.mockImplementationOnce(() => new Promise((resolve) => { resolveRanking = resolve }))
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+
+    try {
+      await flushPromises()
+      const toolbar = wrapper.getComponent({ name: 'DashboardToolbar' })
+      expect(toolbar.props('refreshing')).toBe(true)
+
+      resolveRanking({
+        ranking: [],
+        total_actual_cost: 0,
+        total_requests: 0,
+        total_tokens: 0,
+        start_date: '',
+        end_date: ''
+      })
+      await flushPromises()
+      expect(toolbar.props('refreshing')).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

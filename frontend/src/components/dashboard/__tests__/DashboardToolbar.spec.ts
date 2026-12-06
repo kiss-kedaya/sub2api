@@ -85,6 +85,29 @@ describe('DashboardToolbar', () => {
     expect(wrapper.emitted('refresh')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('slides an active relative preset before emitting refresh', async () => {
+    const RefreshableRangeStub = defineComponent({
+      name: 'DateRangePicker',
+      props: ['startDate', 'endDate'],
+      emits: ['update:startDate', 'update:endDate', 'change'],
+      setup(_, { expose }) {
+        expose({
+          refreshActivePreset: () => ({ startDate: '2026-11-01', endDate: '2026-11-02' }),
+        })
+        return () => h('div', { class: 'range-stub' })
+      },
+    })
+    const wrapper = mount(DashboardToolbar, {
+      props,
+      global: { stubs: { DateRangePicker: RefreshableRangeStub } },
+    })
+    await wrapper.get('button[aria-label="refresh"]').trigger('click')
+    expect(wrapper.emitted('update:startDate')).toEqual([['2026-11-01']])
+    expect(wrapper.emitted('update:endDate')).toEqual([['2026-11-02']])
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+    wrapper.unmount()
+  })
 })
 
 describe('statCorners', () => {

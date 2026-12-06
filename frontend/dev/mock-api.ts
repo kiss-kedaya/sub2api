@@ -828,6 +828,52 @@ export function createMockApi(now = new Date()) {
       return true
     })
   }
+  let dashboardRefreshCount = 0
+  function isDashboardManualRefresh(query: URLSearchParams) {
+    const refresh = query.get('refresh')?.trim().toLowerCase()
+    const nocache = query.get('nocache')?.trim().toLowerCase()
+    return refresh === 'true' || refresh === '1' || nocache === 'true' || nocache === '1'
+  }
+  function currentDashboardTimestamp() {
+    return dashboardRefreshCount > 0
+      ? new Date(now.getTime() + dashboardRefreshCount * 1000).toISOString()
+      : data.now
+  }
+  function maybeRecordManualDashboardRefresh(query: URLSearchParams) {
+    if (!isDashboardManualRefresh(query)) return
+    dashboardRefreshCount += 1
+    const base = data.adminUsage[data.adminUsage.length - 1]
+    if (!base) return
+    const nextId = base.id + dashboardRefreshCount
+    const input = 12_400 + dashboardRefreshCount * 500
+    const output = 3_200 + dashboardRefreshCount * 150
+    const cacheRead = 6_400
+    const cacheCreation = 400
+    const inputCost = input * 3 / 1_000_000
+    const outputCost = output * 12 / 1_000_000
+    const cacheReadCost = cacheRead * 0.3 / 1_000_000
+    const cacheCreationCost = cacheCreation * 3.75 / 1_000_000
+    const totalCost = inputCost + outputCost + cacheReadCost + cacheCreationCost
+    data.adminUsage.push({
+      ...base,
+      id: nextId,
+      request_id: `admin-preview-refresh-${dashboardRefreshCount}`,
+      upstream_request_id: `upstream-refresh-${dashboardRefreshCount}`,
+      input_tokens: input,
+      output_tokens: output,
+      cache_read_tokens: cacheRead,
+      cache_creation_tokens: cacheCreation,
+      cache_creation_5m_tokens: cacheCreation,
+      input_cost: inputCost,
+      output_cost: outputCost,
+      cache_read_cost: cacheReadCost,
+      cache_creation_cost: cacheCreationCost,
+      total_cost: totalCost,
+      actual_cost: totalCost,
+      account_stats_cost: totalCost * (base.account_rate_multiplier ?? 1),
+      created_at: data.now,
+    })
+  }
   function adminCharts(query: URLSearchParams) {
     const rows = filteredAdminUsage(query)
     const timezone = timezoneOf(query)
@@ -847,7 +893,7 @@ export function createMockApi(now = new Date()) {
       account_cost: items.reduce((sum, row) => sum + (row.account_stats_cost ?? row.total_cost), 0),
     }))
     return {
-      generated_at: data.now,
+      generated_at: currentDashboardTimestamp(),
       start_date: query.get('start_date') || dateLabel(data.adminUsage[0].created_at, timezone),
       end_date: query.get('end_date') || dateLabel(data.now, timezone),
       granularity,
@@ -869,7 +915,7 @@ export function createMockApi(now = new Date()) {
       hourly_active_users: new Set(todayRows.filter(row => Date.parse(row.created_at) > now.getTime() - 60 * 60_000).map(row => row.user_id)).size,
       users_with_balance: data.adminUsers.filter(user => (user.balance ?? 0) > 0).length,
       users_with_balance_total: data.adminUsers.reduce((sum, user) => sum + Math.max(user.balance ?? 0, 0), 0),
-      stats_updated_at: data.now,
+      stats_updated_at: currentDashboardTimestamp(),
       stats_stale: false,
       total_api_keys: data.adminKeys.length,
       active_api_keys: data.adminKeys.filter(key => key.status === 'active').length,
@@ -2325,11 +2371,17 @@ export function createMockApi(now = new Date()) {
           return { data: addr }
         }
         if (path === '/api/v1/admin/crypto/hot-wallet') return { data: [] }
-        if (path === '/api/v1/admin/dashboard/stats') return adminDashboardStats()
+        if (path === '/api/v1/admin/dashboard/stats') {
+          maybeRecordManualDashboardRefresh(query)
+          return adminDashboardStats()
+        }
         if (path === '/api/v1/admin/dashboard/realtime') return {
           active_requests: 7, requests_per_minute: 42, average_response_time: 1380, error_rate: 0.018,
         }
         if (path === '/api/v1/admin/dashboard/snapshot-v2') {
+          if (query.get('include_stats') !== 'false') {
+            maybeRecordManualDashboardRefresh(query)
+          }
           const snapshot = adminCharts(query)
           return {
             ...snapshot,

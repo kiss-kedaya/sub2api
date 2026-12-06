@@ -2,17 +2,18 @@
   <AppLayout>
     <div class="signal-admin-dashboard flex min-w-0 flex-col gap-4 sm:gap-6">
       <DashboardToolbar
+        ref="toolbarRef"
         v-model:startDate="startDate"
         v-model:endDate="endDate"
         :granularity="granularity"
         :granularity-items="granularityOptions"
         :granularity-label="t('admin.dashboard.granularity')"
         :refresh-label="t('common.refresh')"
-        :refreshing="loading || chartsLoading"
+        :refreshing="isDashboardRefreshing"
         @update:granularity="setGranularity"
         @dateRangeChange="onDateRangeChange"
-        @granularityChange="loadChartData()"
-        @refresh="loadDashboardStats()"
+        @granularityChange="onGranularityChange"
+        @refresh="onRefresh"
       />
 
       <!-- Loading State -->
@@ -53,13 +54,41 @@
         :title="t('admin.dashboard.failedToLoad')"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" @click="loadDashboardStats()">
+          <UButton color="neutral" variant="outline" size="sm" @click="onRefresh">
             {{ t('common.refresh') }}
           </UButton>
         </template>
       </UAlert>
 
       <template v-else-if="stats">
+        <!-- Active selected range indicator so mobile & desktop immediately reflect range switches above the fold -->
+        <div
+          v-if="rangeSelected"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated/60 px-3 py-2 text-xs text-muted ring-1 ring-inset ring-default"
+          data-testid="admin-dashboard-range-banner"
+        >
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <UIcon
+              :name="chartsLoading ? 'i-lucide-loader-circle' : 'i-lucide-calendar-range'"
+              :class="['size-3.5 shrink-0 text-primary', chartsLoading ? 'animate-spin motion-reduce:animate-none' : '']"
+              aria-hidden="true"
+            />
+            <span class="font-medium text-highlighted">{{ t('admin.dashboard.selectedRange') }}</span>
+            <span class="tabular-nums text-toned">{{ formattedSelectedRange }}</span>
+            <UBadge v-if="selectedPresetLabel" color="primary" variant="subtle" size="xs">{{ selectedPresetLabel }}</UBadge>
+          </div>
+          <UButton
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            icon="i-lucide-rotate-ccw"
+            data-testid="admin-dashboard-range-reset"
+            @click="resetToDefaultRange"
+          >
+            {{ t('admin.dashboard.resetRange') }}
+          </UButton>
+        </div>
+
         <!-- Stats: two rows of four, joined matte-carbon KPI grid -->
         <UPageGrid :class="statGridClass">
           <DashboardStat icon="i-lucide-key-round" :title="t('admin.dashboard.apiKeys')" :value="formatNumber(stats.total_api_keys)" :class="corner(0)">
@@ -96,8 +125,37 @@
             </template>
           </DashboardStat>
 
-          <DashboardStat icon="i-lucide-chart-column" :title="t('admin.dashboard.todayRequests')" :value="formatNumber(stats.today_requests)" :class="corner(2)">
-            <template #sub>{{ t('common.total') }}: <span class="font-medium text-highlighted">{{ formatNumber(stats.total_requests) }}</span></template>
+          <DashboardStat
+            icon="i-lucide-chart-column"
+            :title="rangeSelected ? t('admin.dashboard.rangeRequests') : t('admin.dashboard.todayRequests')"
+            :class="corner(2)"
+            data-testid="admin-stat-requests"
+          >
+            <template #value>
+              <span
+                v-if="rangeSelected && rangeKpiLoading"
+                class="inline-block h-6 w-16 animate-pulse motion-reduce:animate-none rounded bg-elevated align-middle"
+                aria-hidden="true"
+              />
+              <template v-else-if="rangeSelected">
+                {{ chartsError ? '-' : formatNumber(rangeSummary.requests) }}
+              </template>
+              <template v-else>
+                {{ formatNumber(stats.today_requests) }}
+              </template>
+            </template>
+            <template v-if="rangeSelected" #badge>
+              <UBadge color="primary" variant="subtle" size="xs">{{ selectedRangeShortLabel }}</UBadge>
+            </template>
+            <template #sub>
+              <div v-if="rangeSelected" class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                <span>{{ t('admin.dashboard.todayShort') }}: <span class="font-medium text-toned">{{ formatNumber(stats.today_requests) }}</span></span>
+                <span>{{ t('common.total') }}: <span class="font-medium text-highlighted">{{ formatNumber(stats.total_requests) }}</span></span>
+              </div>
+              <template v-else>
+                {{ t('common.total') }}: <span class="font-medium text-highlighted">{{ formatNumber(stats.total_requests) }}</span>
+              </template>
+            </template>
           </DashboardStat>
           <DashboardStat icon="i-lucide-users" :title="t('admin.dashboard.users')" :value="formatNumber(stats.total_users)" :class="corner(3)">
             <template #badge>
@@ -108,9 +166,36 @@
             </template>
           </DashboardStat>
 
-          <DashboardStat icon="i-lucide-box" :title="t('admin.dashboard.todayTokens')" :value="formatTokens(stats.today_tokens)" :class="corner(4)">
+          <DashboardStat
+            icon="i-lucide-box"
+            :title="rangeSelected ? t('admin.dashboard.rangeTokens') : t('admin.dashboard.todayTokens')"
+            :class="corner(4)"
+            data-testid="admin-stat-tokens"
+          >
+            <template #value>
+              <span
+                v-if="rangeSelected && rangeKpiLoading"
+                class="inline-block h-6 w-20 animate-pulse motion-reduce:animate-none rounded bg-elevated align-middle"
+                aria-hidden="true"
+              />
+              <template v-else-if="rangeSelected">
+                {{ chartsError ? '-' : formatTokens(rangeSummary.total_tokens) }}
+              </template>
+              <template v-else>
+                {{ formatTokens(stats.today_tokens) }}
+              </template>
+            </template>
+            <template v-if="rangeSelected" #badge>
+              <UBadge color="primary" variant="subtle" size="xs">{{ selectedRangeShortLabel }}</UBadge>
+            </template>
             <template #sub>
-              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <div v-if="rangeSelected && (rangeKpiLoading || chartsError)" class="text-dimmed">-</div>
+              <div v-else-if="rangeSelected" class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.actual') }} <span class="font-medium text-highlighted">${{ formatCost(rangeSummary.actual_cost) }}</span></span>
+                <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.accountCost') }} <span class="font-medium text-toned">${{ formatCost(rangeSummary.account_cost) }}</span></span>
+                <span class="inline-flex items-baseline gap-1 text-dimmed">{{ t('admin.dashboard.standard') }} ${{ formatCost(rangeSummary.cost) }}</span>
+              </div>
+              <div v-else class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.actual') }} <span class="font-medium text-highlighted">${{ formatCost(stats.today_actual_cost) }}</span></span>
                 <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.accountCost') }} <span class="font-medium text-toned">${{ formatCost(stats.today_account_cost) }}</span></span>
                 <span class="inline-flex items-baseline gap-1 text-dimmed">{{ t('admin.dashboard.standard') }} ${{ formatCost(stats.today_cost) }}</span>
@@ -162,6 +247,9 @@
           :title="t('admin.dashboard.tokenUsageTrend')"
           :value="showChartsLoading || chartsError ? '-' : formatTokens(trendTotalTokens)"
         >
+          <template #subtitle>
+            <span class="tabular-nums">{{ formattedSelectedRange }}</span>
+          </template>
           <div class="admin-chart-body px-2 pb-2 pt-4 sm:px-4">
             <p v-if="chartsError" role="alert" class="py-12 text-center text-sm text-muted">
               {{ t('admin.dashboard.failedToLoad') }}
@@ -192,6 +280,9 @@
           :title="`${t('admin.dashboard.recentUsage')} (Top 12)`"
           :value="showUserTrendLoading || userTrendError ? '-' : formatTokens(userTrendTotalTokens)"
         >
+          <template #subtitle>
+            <span class="tabular-nums">{{ formattedSelectedRange }}</span>
+          </template>
           <div class="h-64 px-2 pb-2 pt-4 sm:px-4">
             <div v-if="showUserTrendLoading" class="h-full w-full animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default" role="status" :aria-label="t('common.loading')"></div>
             <p v-else-if="userTrendError" role="alert" class="flex h-full items-center justify-center text-sm text-muted">
@@ -297,10 +388,13 @@ const getLast24HoursRangeDates = (): { start: string; end: string } => {
 }
 
 // Date range
+const toolbarRef = ref<InstanceType<typeof DashboardToolbar> | null>(null)
 const granularity = ref<'day' | 'hour'>('hour')
 const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
+const rangeSelected = ref(false)
+const selectedPreset = ref<string | null>('last24Hours')
 const defaultRangeKey = `${defaultRange.start}|${defaultRange.end}|hour`
 
 const cachedDashboard = getViewCache<AdminDashboardCache>(DASHBOARD_CACHE_KEY)
@@ -309,6 +403,7 @@ const cachedRangeMatches = Boolean(
 )
 
 const stats = ref<DashboardStats | null>(cachedDashboard?.stats ?? null)
+const manualRefreshing = ref(false)
 const loading = ref(false)
 const dashboardError = ref(false)
 const chartsLoading = ref(false)
@@ -317,6 +412,47 @@ const userTrendLoading = ref(false)
 const userTrendError = ref(false)
 const rankingLoading = ref(false)
 const rankingError = ref(false)
+
+const isDashboardRefreshing = computed(
+  () => manualRefreshing.value || loading.value || chartsLoading.value || userTrendLoading.value || rankingLoading.value
+)
+// Only show pulse placeholders when switching to a new range without data yet;
+// manual refresh keeps the current range numbers visible until fresh values land.
+const rangeKpiLoading = computed(() => chartsLoading.value && !hasChartsData.value)
+
+const PRESET_LABEL_KEYS: Record<string, string> = {
+  today: 'dates.today',
+  yesterday: 'dates.yesterday',
+  last24Hours: 'dates.last24Hours',
+  '7days': 'dates.last7Days',
+  '14days': 'dates.last14Days',
+  '30days': 'dates.last30Days',
+  thisMonth: 'dates.thisMonth',
+  lastMonth: 'dates.lastMonth'
+}
+
+const selectedPresetLabel = computed(() => {
+  const key = selectedPreset.value ? PRESET_LABEL_KEYS[selectedPreset.value] : ''
+  return key ? t(key) : ''
+})
+
+const formattedSelectedRange = computed(() => {
+  if (!startDate.value && !endDate.value) return ''
+  if (startDate.value === endDate.value) return startDate.value
+  return `${startDate.value} ~ ${endDate.value}`
+})
+
+const formatCompactDate = (value: string): string => {
+  const match = /^\d{4}-(\d{2})-(\d{2})/.exec(value || '')
+  return match ? `${match[1]}/${match[2]}` : value
+}
+
+const selectedRangeShortLabel = computed(() => {
+  if (selectedPresetLabel.value) return selectedPresetLabel.value
+  if (!startDate.value && !endDate.value) return ''
+  if (startDate.value === endDate.value) return formatCompactDate(startDate.value)
+  return `${formatCompactDate(startDate.value)}-${formatCompactDate(endDate.value)}`
+})
 
 // Chart data
 const trendData = ref<TrendDataPoint[]>(cachedRangeMatches ? (cachedDashboard?.trend ?? []) : [])
@@ -523,6 +659,19 @@ const userTrendTotalTokens = computed(() =>
   userTrend.value.reduce((sum, point) => sum + toFiniteNumber(point.tokens), 0)
 )
 
+// Selected range KPI totals derived from rollup-backed trend & model stats (zero extra SQL queries)
+const rangeSummary = computed(() => {
+  const useTrend = trendData.value.length > 0
+  const source = useTrend ? trendData.value : modelStats.value
+  return {
+    requests: source.reduce((sum, item) => sum + toFiniteNumber(item.requests), 0),
+    total_tokens: source.reduce((sum, item) => sum + toFiniteNumber(item.total_tokens), 0),
+    cost: source.reduce((sum, item) => sum + toFiniteNumber(item.cost), 0),
+    actual_cost: source.reduce((sum, item) => sum + toFiniteNumber(item.actual_cost), 0),
+    account_cost: modelStats.value.reduce((sum, item) => sum + toFiniteNumber(item.account_cost), 0)
+  }
+})
+
 // Chart palette & tooltip follow the active site theme (light / dark + Appearance)
 const chartTheme = useChartTheme()
 
@@ -701,29 +850,66 @@ const goToUserUsage = (item: UserSpendingRankingItem) => {
   })
 }
 
+const invalidateChartSections = () => {
+  hasChartsData.value = false
+  hasUserTrendData.value = false
+  hasRankingData.value = false
+  chartsError.value = false
+  userTrendError.value = false
+  rankingError.value = false
+}
+
 // Date range change handler
 const onDateRangeChange = (range: {
   startDate: string
   endDate: string
   preset: string | null
 }) => {
+  if (range.startDate) startDate.value = range.startDate
+  if (range.endDate) endDate.value = range.endDate
+  selectedPreset.value = range.preset
+  rangeSelected.value = true
+
   // Auto-select granularity based on date range
-  const start = new Date(range.startDate)
-  const end = new Date(range.endDate)
+  const start = new Date(startDate.value)
+  const end = new Date(endDate.value)
   const daysDiff = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
 
   // If range is 1 day, use hourly granularity
-  if (daysDiff <= 1) {
+  if (Number.isFinite(daysDiff) && daysDiff <= 1) {
     granularity.value = 'hour'
   } else {
     granularity.value = 'day'
   }
 
-  loadChartData()
+  invalidateChartSections()
+  void loadChartData(false)
+}
+
+const onGranularityChange = () => {
+  hasChartsData.value = false
+  hasUserTrendData.value = false
+  chartsError.value = false
+  userTrendError.value = false
+  void loadChartData(false)
+}
+
+const resetToDefaultRange = () => {
+  const resetRange = toolbarRef.value?.resetToPreset?.('last24Hours') ?? null
+  const range = resetRange
+    ? { start: resetRange.startDate, end: resetRange.endDate }
+    : getLast24HoursRangeDates()
+  startDate.value = range.start
+  endDate.value = range.end
+  granularity.value = 'hour'
+  selectedPreset.value = 'last24Hours'
+  rangeSelected.value = false
+  invalidateChartSections()
+  void loadChartData(false)
 }
 
 // Load data
-const loadDashboardOverview = async (silent = false) => {
+const loadDashboardOverview = async (silent = false, forceRefresh = false) => {
   const currentSeq = ++overviewLoadSeq
   const cacheGen = getViewCacheGeneration()
   if (!silent || !stats.value) {
@@ -736,7 +922,8 @@ const loadDashboardOverview = async (silent = false) => {
       include_trend: false,
       include_model_stats: false,
       include_group_stats: false,
-      include_users_trend: false
+      include_users_trend: false,
+      ...(forceRefresh ? { refresh: true } : {})
     })
     if (currentSeq !== overviewLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     if (!response.stats) throw new Error('Missing dashboard overview')
@@ -756,7 +943,7 @@ const loadDashboardOverview = async (silent = false) => {
   }
 }
 
-const loadDashboardCharts = async (silent = false) => {
+const loadDashboardCharts = async (silent = false, forceRefresh = false) => {
   const currentSeq = ++chartLoadSeq
   const cacheGen = getViewCacheGeneration()
   const reqStartDate = startDate.value
@@ -776,7 +963,8 @@ const loadDashboardCharts = async (silent = false) => {
       include_trend: true,
       include_model_stats: true,
       include_group_stats: false,
-      include_users_trend: false
+      include_users_trend: false,
+      ...(forceRefresh ? { refresh: true } : {})
     })
     if (currentSeq !== chartLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     trendData.value = response.trend || []
@@ -800,7 +988,7 @@ const loadDashboardCharts = async (silent = false) => {
   }
 }
 
-const loadUsersTrend = async (silent = false) => {
+const loadUsersTrend = async (silent = false, forceRefresh = false) => {
   const currentSeq = ++usersTrendLoadSeq
   const cacheGen = getViewCacheGeneration()
   const reqStartDate = startDate.value
@@ -816,7 +1004,8 @@ const loadUsersTrend = async (silent = false) => {
       start_date: reqStartDate,
       end_date: reqEndDate,
       granularity: reqGranularity,
-      limit: 12
+      limit: 12,
+      ...(forceRefresh ? { refresh: true } : {})
     })
     if (currentSeq !== usersTrendLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     userTrend.value = response.trend || []
@@ -836,7 +1025,7 @@ const loadUsersTrend = async (silent = false) => {
   }
 }
 
-const loadUserSpendingRanking = async (silent = false) => {
+const loadUserSpendingRanking = async (silent = false, forceRefresh = false) => {
   const currentSeq = ++rankingLoadSeq
   const cacheGen = getViewCacheGeneration()
   const reqStartDate = startDate.value
@@ -850,7 +1039,8 @@ const loadUserSpendingRanking = async (silent = false) => {
     const response = await adminAPI.dashboard.getUserSpendingRanking({
       start_date: reqStartDate,
       end_date: reqEndDate,
-      limit: rankingLimit
+      limit: rankingLimit,
+      ...(forceRefresh ? { refresh: true } : {})
     })
     if (currentSeq !== rankingLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     rankingItems.value = response.ranking || []
@@ -887,19 +1077,31 @@ const loadUserSpendingRanking = async (silent = false) => {
   }
 }
 
-const loadDashboardStats = async (silent = false) => {
+const loadDashboardStats = async (silent = false, forceRefresh = false) => {
   const initialChartSeq = chartLoadSeq
-  if (await loadDashboardOverview(silent) && initialChartSeq === chartLoadSeq) {
-    await loadChartData(silent)
+  if (await loadDashboardOverview(silent, forceRefresh) && initialChartSeq === chartLoadSeq) {
+    await loadChartData(silent, forceRefresh)
   }
 }
 
-const loadChartData = async (silent = false) => {
+const loadChartData = async (silent = false, forceRefresh = false) => {
   await Promise.all([
-    loadDashboardCharts(silent),
-    loadUsersTrend(silent),
-    loadUserSpendingRanking(silent)
+    loadDashboardCharts(silent, forceRefresh),
+    loadUsersTrend(silent, forceRefresh),
+    loadUserSpendingRanking(silent, forceRefresh)
   ])
+}
+
+const onRefresh = async () => {
+  manualRefreshing.value = true
+  try {
+    await Promise.all([
+      loadDashboardOverview(false, true),
+      loadChartData(false, true)
+    ])
+  } finally {
+    manualRefreshing.value = false
+  }
 }
 
 onMounted(() => {

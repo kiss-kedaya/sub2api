@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/gin-gonic/gin"
 )
 
 var (
@@ -65,6 +66,29 @@ func cacheStatusValue(hit bool) string {
 	return "miss"
 }
 
+func isDashboardRefreshRequested(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	return parseBoolQueryWithDefault(c.Query("refresh"), false) ||
+		parseBoolQueryWithDefault(c.Query("nocache"), false)
+}
+
+func dashboardCacheStatusHeader(hit, forceRefresh bool) string {
+	if forceRefresh && !hit {
+		return "refresh"
+	}
+	return cacheStatusValue(hit)
+}
+
+func dashboardReportLoadContext(parent context.Context, forceRefresh bool) (context.Context, context.CancelFunc) {
+	loadCtx, cancel := reportCacheLoadContext(parent)
+	if forceRefresh {
+		loadCtx = usagestats.WithUsageStatsCacheBypass(loadCtx)
+	}
+	return loadCtx, cancel
+}
+
 func mustMarshalDashboardCacheKey(value any) string {
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -101,6 +125,7 @@ func (h *DashboardHandler) getUsageTrendCached(
 	nativeCompactionV2 *bool,
 	billingType *int8,
 	upstreamModelMismatch *bool,
+	forceRefresh bool,
 ) ([]usagestats.TrendDataPoint, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardTrendCacheKey{
 		RollupVersion:         reportCacheVersion(),
@@ -118,8 +143,8 @@ func (h *DashboardHandler) getUsageTrendCached(
 		BillingType:           billingType,
 		UpstreamModelMismatch: upstreamModelMismatch,
 	})
-	entry, hit, err := dashboardTrendCache.GetOrLoadContext(ctx, key, func() (any, error) {
-		loadCtx, cancel := reportCacheLoadContext(ctx)
+	entry, hit, err := dashboardTrendCache.GetOrLoadContextWithRefresh(ctx, key, forceRefresh, func() (any, error) {
+		loadCtx, cancel := dashboardReportLoadContext(ctx, forceRefresh)
 		defer cancel()
 		return h.dashboardService.GetUsageTrendWithUsageFilters(loadCtx, startTime, endTime, granularity, usagestats.UsageLogFilters{
 			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
@@ -144,6 +169,7 @@ func (h *DashboardHandler) getModelStatsCached(
 	nativeCompactionV2 *bool,
 	billingType *int8,
 	upstreamModelMismatch *bool,
+	forceRefresh bool,
 ) ([]usagestats.ModelStat, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardModelGroupCacheKey{
 		RollupVersion:         reportCacheVersion(),
@@ -160,8 +186,8 @@ func (h *DashboardHandler) getModelStatsCached(
 		BillingType:           billingType,
 		UpstreamModelMismatch: upstreamModelMismatch,
 	})
-	entry, hit, err := dashboardModelStatsCache.GetOrLoadContext(ctx, key, func() (any, error) {
-		loadCtx, cancel := reportCacheLoadContext(ctx)
+	entry, hit, err := dashboardModelStatsCache.GetOrLoadContextWithRefresh(ctx, key, forceRefresh, func() (any, error) {
+		loadCtx, cancel := dashboardReportLoadContext(ctx, forceRefresh)
 		defer cancel()
 		return h.dashboardService.GetModelStatsWithUsageFiltersBySource(loadCtx, startTime, endTime, usagestats.UsageLogFilters{
 			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
@@ -185,6 +211,7 @@ func (h *DashboardHandler) getGroupStatsCached(
 	nativeCompactionV2 *bool,
 	billingType *int8,
 	upstreamModelMismatch *bool,
+	forceRefresh bool,
 ) ([]usagestats.GroupStat, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardModelGroupCacheKey{
 		RollupVersion:         reportCacheVersion(),
@@ -200,8 +227,8 @@ func (h *DashboardHandler) getGroupStatsCached(
 		BillingType:           billingType,
 		UpstreamModelMismatch: upstreamModelMismatch,
 	})
-	entry, hit, err := dashboardGroupStatsCache.GetOrLoadContext(ctx, key, func() (any, error) {
-		loadCtx, cancel := reportCacheLoadContext(ctx)
+	entry, hit, err := dashboardGroupStatsCache.GetOrLoadContextWithRefresh(ctx, key, forceRefresh, func() (any, error) {
+		loadCtx, cancel := dashboardReportLoadContext(ctx, forceRefresh)
 		defer cancel()
 		return h.dashboardService.GetGroupStatsWithUsageFilters(loadCtx, startTime, endTime, usagestats.UsageLogFilters{
 			UserID: userID, APIKeyID: apiKeyID, AccountID: accountID, GroupID: groupID,
@@ -216,7 +243,7 @@ func (h *DashboardHandler) getGroupStatsCached(
 	return stats, hit, err
 }
 
-func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) ([]usagestats.APIKeyUsageTrendPoint, bool, error) {
+func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, forceRefresh bool) ([]usagestats.APIKeyUsageTrendPoint, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardEntityTrendCacheKey{
 		RollupVersion: reportCacheVersion(),
 		StartTime:     startTime.UTC().Format(time.RFC3339),
@@ -224,8 +251,10 @@ func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, startT
 		Granularity:   granularity,
 		Limit:         limit,
 	})
-	entry, hit, err := dashboardAPIKeysTrendCache.GetOrLoadContext(ctx, key, func() (any, error) {
-		return h.dashboardService.GetAPIKeyUsageTrend(ctx, startTime, endTime, granularity, limit)
+	entry, hit, err := dashboardAPIKeysTrendCache.GetOrLoadContextWithRefresh(ctx, key, forceRefresh, func() (any, error) {
+		loadCtx, cancel := dashboardReportLoadContext(ctx, forceRefresh)
+		defer cancel()
+		return h.dashboardService.GetAPIKeyUsageTrend(loadCtx, startTime, endTime, granularity, limit)
 	})
 	if err != nil {
 		return nil, hit, err
@@ -234,7 +263,7 @@ func (h *DashboardHandler) getAPIKeyUsageTrendCached(ctx context.Context, startT
 	return trend, hit, err
 }
 
-func (h *DashboardHandler) getUserUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) ([]usagestats.UserUsageTrendPoint, bool, error) {
+func (h *DashboardHandler) getUserUsageTrendCached(ctx context.Context, startTime, endTime time.Time, granularity string, limit int, forceRefresh bool) ([]usagestats.UserUsageTrendPoint, bool, error) {
 	key := mustMarshalDashboardCacheKey(dashboardEntityTrendCacheKey{
 		RollupVersion: reportCacheVersion(),
 		StartTime:     startTime.UTC().Format(time.RFC3339),
@@ -242,8 +271,10 @@ func (h *DashboardHandler) getUserUsageTrendCached(ctx context.Context, startTim
 		Granularity:   granularity,
 		Limit:         limit,
 	})
-	entry, hit, err := dashboardUsersTrendCache.GetOrLoadContext(ctx, key, func() (any, error) {
-		return h.dashboardService.GetUserUsageTrend(ctx, startTime, endTime, granularity, limit)
+	entry, hit, err := dashboardUsersTrendCache.GetOrLoadContextWithRefresh(ctx, key, forceRefresh, func() (any, error) {
+		loadCtx, cancel := dashboardReportLoadContext(ctx, forceRefresh)
+		defer cancel()
+		return h.dashboardService.GetUserUsageTrend(loadCtx, startTime, endTime, granularity, limit)
 	})
 	if err != nil {
 		return nil, hit, err
