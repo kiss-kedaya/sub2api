@@ -802,6 +802,9 @@ func TestOpenAIImages_PreservesMultipartMixedOrderUnquotesJSONStringAndNormalize
 		require.NoError(t, err)
 		res, err = svcEditURL.ForwardImages(context.Background(), cEditURL, accOfficial, urlBuf.Bytes(), parsedEditURL, "")
 		require.Nil(t, res)
+		var editUpErr *OpenAIImagesUpstreamError
+		require.ErrorAs(t, err, &editUpErr)
+		require.Equal(t, http.StatusBadRequest, editUpErr.StatusCode)
 		require.Equal(t, http.StatusBadRequest, recEditURL.Code)
 		require.Nil(t, upstreamEditURL.lastReq)
 
