@@ -511,6 +511,34 @@ func isOpsTraffic1mMissingTableErr(err error) bool {
 	return strings.Contains(s, "does not exist") && strings.Contains(s, "relation")
 }
 
+// withOpsReadOnlySnapshot executes fn against an opsRepository pinned to a
+// single REPEATABLE READ READ ONLY transaction when backed by *sql.DB, ensuring
+// ops_traffic_metrics_1m coverage verification, rollup reads, and raw edge
+// fragments observe one consistent MVCC snapshot. If r is already bound to a
+// snapshot querier (r.q != nil), fn runs directly on r without opening a nested
+// transaction.
+func (r *opsRepository) withOpsReadOnlySnapshot(ctx context.Context, fn func(snap *opsRepository) error) error {
+	if r == nil {
+		return fmt.Errorf("nil ops repository")
+	}
+	if r.q != nil {
+		return fn(r)
+	}
+	if r.db == nil {
+		return fmt.Errorf("nil ops repository")
+	}
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{
+		Isolation: sql.LevelRepeatableRead,
+		ReadOnly:  true,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	return fn(&opsRepository{db: r.db, q: tx})
+}
+
 // resolveOpsTraffic1mCoverage verifies contiguous scope=0 coverage in
 // ops_traffic_metrics_1m for [ceil(start, 1m), coveredEnd) where
 // coveredEnd <= floor(end, 1m).
@@ -522,7 +550,8 @@ func (r *opsRepository) resolveOpsTraffic1mCoverage(
 	start, end time.Time,
 	allowRawTail bool,
 ) (opsTraffic1mWindow, bool, error) {
-	if r == nil || r.db == nil || start.IsZero() || end.IsZero() {
+	q := r.querier()
+	if q == nil || start.IsZero() || end.IsZero() {
 		return opsTraffic1mWindow{}, false, nil
 	}
 
@@ -540,7 +569,7 @@ func (r *opsRepository) resolveOpsTraffic1mCoverage(
 
 	var coveredMinutes int64
 	var maxBucket sql.NullTime
-	err := r.db.QueryRowContext(ctx, opsTraffic1mCoverageSQL, rollupStart, maxRollupEnd).Scan(&coveredMinutes, &maxBucket)
+	err := q.QueryRowContext(ctx, opsTraffic1mCoverageSQL, rollupStart, maxRollupEnd).Scan(&coveredMinutes, &maxBucket)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return opsTraffic1mWindow{}, false, err
@@ -964,7 +993,7 @@ FROM usage_logs ul
 		ttftMax            sql.NullInt64
 		ttftHist           pq.Int64Array
 	)
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(
+	if err := r.querier().QueryRowContext(ctx, q, args...).Scan(
 		&durCount, &durSum, &durMax, &durHist,
 		&ttftCount, &ttftSum, &ttftMax, &ttftHist,
 	); err != nil {

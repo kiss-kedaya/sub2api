@@ -15,13 +15,22 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
 
 type subsiteRepository struct {
-	db *sql.DB
+	db    *sql.DB
+	clock func() time.Time
+}
+
+func (r *subsiteRepository) now() time.Time {
+	if r != nil && r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
 }
 
 // NewSubsiteRepository creates the pure database/sql repository for all subsite M1–M4 tables and scoped helpers.
@@ -133,15 +142,10 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-		subsite.OwnerUserID,
-	)
-	if err != nil {
+	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return fmt.Errorf("clear owner prior subsite_id: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+	} else if cleared {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
 			return fmt.Errorf("invalidate subsite usage rollups on create: %w", err)
 		}
 	}
@@ -152,36 +156,190 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	return nil
 }
 
-// invalidateSubsiteUsageRollupsSQL atomically clears usage_subsite_hourly and
-// subsite_computed_at coverage markers inside the same transaction as any
-// users.subsite_id membership change (CWE-863 defense). Checking to_regclass /
-// pg_attribute avoids aborting the transaction on pre-422/423 databases, and
-// pg_advisory_xact_lock serializes against concurrent dashboard rollup writes.
-const invalidateSubsiteUsageRollupsSQL = `
-DO $$
-BEGIN
-	PERFORM pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership'));
-	IF EXISTS (
-		SELECT 1
-		FROM pg_attribute
-		WHERE attrelid = to_regclass('usage_dashboard_hourly_dimension_coverage')
-		  AND attname = 'subsite_computed_at'
-		  AND NOT attisdropped
-	) THEN
-		UPDATE usage_dashboard_hourly_dimension_coverage
-		   SET subsite_computed_at = NULL
-		 WHERE subsite_computed_at IS NOT NULL;
-	END IF;
-	IF to_regclass('usage_subsite_hourly') IS NOT NULL THEN
-		DELETE FROM usage_subsite_hourly;
-	END IF;
-END $$`
+// clearUserSubsiteIDInTx clears users.subsite_id for userID and returns the
+// prior non-NULL subsite_id so rollup invalidation only touches the affected
+// subsite rather than wiping unrelated subsites' historical rollups.
+func clearUserSubsiteIDInTx(ctx context.Context, tx *sql.Tx, userID int64) (int64, bool, error) {
+	if tx == nil || userID <= 0 {
+		return 0, false, nil
+	}
+	var oldSubsiteID int64
+	err := tx.QueryRowContext(ctx,
+		`UPDATE users u
+		    SET subsite_id = NULL, updated_at = NOW()
+		   FROM (SELECT id, subsite_id FROM users WHERE id = $1 AND subsite_id IS NOT NULL) prev
+		  WHERE u.id = prev.id
+		 RETURNING prev.subsite_id`,
+		userID,
+	).Scan(&oldSubsiteID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return oldSubsiteID, oldSubsiteID > 0, nil
+}
 
-func invalidateSubsiteUsageRollupsTx(ctx context.Context, tx *sql.Tx) error {
-	if tx == nil {
+// invalidateSubsiteUsageRollupsForSubsitesTx atomically removes historical
+// usage_subsite_hourly rows for only the affected subsite IDs and records a
+// per-subsite invalidation sentinel at bucket_start = TIMESTAMPTZ 'epoch'
+// inside the caller's membership-change transaction (CWE-863 defense).
+//
+// Global usage_dashboard_hourly_dimension_coverage.subsite_computed_at and all
+// unrelated subsites' rows remain untouched. Acquiring the shared global lock
+// plus ascending per-subsite advisory locks serializes cleanly against the
+// exclusive aggregator lock in dashboard_aggregation_repo.go without blocking
+// concurrent membership updates across distinct subsites.
+func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx *sql.Tx, subsiteIDs []int64) error {
+	if tx == nil || len(subsiteIDs) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, invalidateSubsiteUsageRollupsSQL)
+	seen := make(map[int64]struct{}, len(subsiteIDs))
+	sids := make([]int64, 0, len(subsiteIDs))
+	for _, sid := range subsiteIDs {
+		if sid <= 0 {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+		sids = append(sids, sid)
+	}
+	if len(sids) == 0 {
+		return nil
+	}
+	sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
+
+	if _, err := tx.ExecContext(ctx, `
+		WITH global_lock AS MATERIALIZED (
+			SELECT pg_advisory_xact_lock_shared(hashtext('usage_subsite_hourly_membership'))
+		), ordered AS MATERIALIZED (
+			SELECT sid
+			FROM unnest($1::bigint[]) AS t(sid)
+			ORDER BY sid ASC
+		)
+		SELECT pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership:' || o.sid::text))
+		FROM global_lock, ordered o
+	`, pq.Array(sids)); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_subsite_hourly_invalidate"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM usage_subsite_hourly
+		WHERE subsite_id = ANY($1::bigint[])
+		  AND bucket_start > TIMESTAMPTZ 'epoch'
+	`, pq.Array(sids)); err != nil {
+		if isMissingRelationError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_invalidate")
+			return err
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO usage_subsite_hourly (subsite_id, bucket_start, computed_at)
+		SELECT sid, TIMESTAMPTZ 'epoch', clock_timestamp()
+		FROM unnest($1::bigint[]) AS t(sid)
+		ON CONFLICT (subsite_id, bucket_start)
+		DO UPDATE SET computed_at = GREATEST(usage_subsite_hourly.computed_at, EXCLUDED.computed_at)
+	`, pq.Array(sids)); err != nil {
+		if isMissingRelationError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_invalidate")
+			return err
+		}
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_invalidate")
+	return err
+}
+
+func isConsumptionLedgerSourceType(sourceType string) bool {
+	switch strings.TrimSpace(sourceType) {
+	case service.SubsiteLedgerSourceUsage,
+		service.SubsiteLedgerSourceMedia,
+		service.SubsiteLedgerSourceBatchImage,
+		service.SubsiteLedgerSourceVideo,
+		service.SubsiteLedgerSourceWS,
+		service.SubsiteLedgerSourceTool:
+		return true
+	default:
+		return false
+	}
+}
+
+// invalidateSubsiteUsageRollupHourTx invalidates only the single closed local
+// hour affected by a late consumption commission-ledger commit so readers
+// immediately fall back to raw (observing the real platform_cost instead of
+// stale actual_cost fallback) until the next aggregation pass rebuilds that
+// hour.
+func invalidateSubsiteUsageRollupHourTx(ctx context.Context, tx *sql.Tx, subsiteID int64, occurredAt time.Time) error {
+	if tx == nil || subsiteID <= 0 || occurredAt.IsZero() {
+		return nil
+	}
+	tsUTC := occurredAt.UTC()
+	hourFloor := floorLocalHour(tsUTC)
+	tzName := timezone.Name()
+
+	if _, err := tx.ExecContext(ctx, `
+		WITH global_lock AS MATERIALIZED (
+			SELECT pg_advisory_xact_lock_shared(hashtext('usage_subsite_hourly_membership'))
+		)
+		SELECT pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership:' || $1::text))
+		FROM global_lock
+	`, subsiteID); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_subsite_hourly_hour_invalidate"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE usage_dashboard_hourly_dimension_coverage
+		   SET subsite_computed_at = NULL
+		 WHERE subsite_computed_at IS NOT NULL
+		   AND bucket_start IN (
+			date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2,
+			$3::timestamptz
+		   )
+	`, tsUTC, tzName, hourFloor); err != nil {
+		if isMissingRelationOrColumnError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_hour_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate")
+			return err
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM usage_subsite_hourly
+		 WHERE subsite_id = $1
+		   AND bucket_start > TIMESTAMPTZ 'epoch'
+		   AND bucket_start IN (
+			date_trunc('hour', $2::timestamptz AT TIME ZONE $3) AT TIME ZONE $3,
+			$4::timestamptz
+		   )
+	`, subsiteID, tsUTC, tzName, hourFloor); err != nil {
+		if isMissingRelationError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_hour_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate")
+			return err
+		}
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate")
 	return err
 }
 
@@ -207,15 +365,10 @@ func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, userID); err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-		userID,
-	)
-	if err != nil {
+	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, userID); err != nil {
 		return fmt.Errorf("clear user subsite_id: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+	} else if cleared {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
 			return fmt.Errorf("invalidate subsite usage rollups on clear: %w", err)
 		}
 	}
@@ -555,15 +708,10 @@ func (r *subsiteRepository) UpdateSubsiteStatus(ctx context.Context, id int64, s
 		if err := detachUserFromSubsiteTeamsTx(ctx, tx, ownerUserID); err != nil {
 			return nil, err
 		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-			ownerUserID,
-		)
-		if err != nil {
+		if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, ownerUserID); err != nil {
 			return nil, fmt.Errorf("clear owner prior subsite_id on activate: %w", err)
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+		} else if cleared {
+			if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
 				return nil, fmt.Errorf("invalidate subsite usage rollups on activate: %w", err)
 			}
 		}
@@ -1325,7 +1473,7 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		return false, err
 	}
 
-	now := time.Now().UTC()
+	now := r.now().UTC()
 	status := service.SubsiteLedgerStatusFrozen
 	var thawAt, thawedAt *time.Time
 	if input.FreezeDays <= 0 {
@@ -1394,6 +1542,12 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 			input.SubsiteID,
 		); err != nil {
 			return false, err
+		}
+	}
+
+	if isConsumptionLedgerSourceType(input.SourceType) && !input.OccurredAt.IsZero() && input.OccurredAt.UTC().Before(floorLocalHour(now)) {
+		if err := invalidateSubsiteUsageRollupHourTx(ctx, tx, input.SubsiteID, input.OccurredAt); err != nil {
+			return false, fmt.Errorf("invalidate subsite usage rollup hour on late commission credit: %w", err)
 		}
 	}
 
@@ -3420,7 +3574,7 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 	}
 	n, _ := res.RowsAffected()
 	if n > 0 {
-		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{subsiteID}); err != nil {
 			return false, fmt.Errorf("invalidate subsite usage rollups on bind: %w", err)
 		}
 	}
@@ -6182,15 +6336,10 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		return nil, nil, err
 	}
 
-	clearRes, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-		applicantID,
-	)
-	if err != nil {
+	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, applicantID); err != nil {
 		return nil, nil, fmt.Errorf("clear owner prior subsite_id on approve: %w", err)
-	}
-	if n, _ := clearRes.RowsAffected(); n > 0 {
-		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+	} else if cleared {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
 			return nil, nil, fmt.Errorf("invalidate subsite usage rollups on approve: %w", err)
 		}
 	}

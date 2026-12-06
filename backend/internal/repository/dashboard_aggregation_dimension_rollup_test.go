@@ -324,3 +324,125 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 	require.NoError(t, repo.AggregateRange(context.Background(), start, end))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing.T) {
+	origTZ := timezone.Name()
+	require.NoError(t, timezone.Init("America/New_York"))
+	t.Cleanup(func() { _ = timezone.Init(origTZ) })
+
+	loc := timezone.Location()
+	// 2026-11-01 America/New_York fall-back:
+	//   04:00Z..05:00Z = 00:00 EDT (unique)
+	//   05:00Z..06:00Z = 01:00 EDT (1st occurrence)
+	//   06:00Z..07:00Z = 01:00 EST (2nd occurrence)
+	//   07:00Z..08:00Z = 02:00 EST (unique)
+	h04 := time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC)
+	h05 := time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC)
+	h06 := time.Date(2026, 11, 1, 6, 0, 0, 0, time.UTC)
+	h07 := time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC)
+
+	require.False(t, isPartialRepeatedLocalHourRange(h04, h05, loc))
+	require.True(t, isPartialRepeatedLocalHourRange(h05, h06, loc))
+	require.True(t, isPartialRepeatedLocalHourRange(h06, h07, loc))
+	require.False(t, isPartialRepeatedLocalHourRange(h05, h07, loc))
+
+	t.Run("partial repeated hour [05:00Z, 06:00Z) writes nothing and does not stamp coverage", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		ctx := context.Background()
+
+		require.NoError(t, repo.upsertDimensionAggregates(ctx, h05, h06))
+		require.NoError(t, repo.upsertHighROIClosedHourRollups(ctx, h05, h06))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("mixed window [04:00Z, 06:00Z) writes and stamps only [04:00Z, 05:00Z)", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		ctx := context.Background()
+
+		mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT EXISTS \(`).
+			WithArgs(h04, h05).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimensions AS target`).
+			WithArgs("America/New_York", h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 5))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, repo.upsertDimensionAggregates(ctx, h04, h06))
+
+		mock.ExpectExec(`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`).
+			WithArgs(`{"2026-11-01"}`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+			WithArgs("America/New_York", h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_daily AS target`).
+			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly AS target`).
+			WithArgs("America/New_York", h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly AS target`).
+			WithArgs("America/New_York", h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).
+			WithArgs(h04, h05).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, repo.upsertHighROIClosedHourRollups(ctx, h04, h06))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("full repeated hour [05:00Z, 07:00Z) merges into one 2h chunk and stamps covered", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		ctx := context.Background()
+
+		mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT EXISTS \(`).
+			WithArgs(h05, h07).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimensions AS target`).
+			WithArgs("America/New_York", h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 8))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		require.NoError(t, repo.upsertDimensionAggregates(ctx, h05, h07))
+
+		mock.ExpectExec(`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`).
+			WithArgs(`{"2026-11-01"}`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_hourly AS target`).
+			WithArgs("America/New_York", h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(`(?s)INSERT INTO usage_api_key_daily AS target`).
+			WithArgs("America/New_York", sqlmock.AnyArg(), sqlmock.AnyArg()).
+			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_account_hourly AS target`).
+			WithArgs("America/New_York", h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 3))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly AS target`).
+			WithArgs("America/New_York", h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).
+			WithArgs(h05, h07).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		require.NoError(t, repo.upsertHighROIClosedHourRollups(ctx, h05, h07))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

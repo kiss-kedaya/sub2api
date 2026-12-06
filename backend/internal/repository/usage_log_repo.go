@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -332,23 +333,23 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 	currentHourStart := floorLocalHour(now)
 
 	var (
-		minuteSeen map[time.Time]struct{}
-		minuteList []time.Time
-		hourSeen   map[time.Time]struct{}
-		hourList   []time.Time
+		minuteSeen    map[time.Time]struct{}
+		minuteBuckets []time.Time
+		hourSeen      map[time.Time]struct{}
+		hourList      []time.Time
 	)
 	for _, ts := range timestamps {
 		if !r.isLateUsageTimestamp(now, ts) {
 			continue
 		}
 		tsUTC := ts.UTC()
-		minBucket := tsUTC.Truncate(time.Minute)
+		minBucket := utcFloorToMinute(tsUTC)
 		if minuteSeen == nil {
 			minuteSeen = make(map[time.Time]struct{}, 2)
 		}
 		if _, ok := minuteSeen[minBucket]; !ok {
 			minuteSeen[minBucket] = struct{}{}
-			minuteList = append(minuteList, tsUTC)
+			minuteBuckets = append(minuteBuckets, minBucket)
 		}
 		if tsUTC.Before(currentHourStart) {
 			hourBucket := floorLocalHour(tsUTC)
@@ -361,7 +362,7 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 			}
 		}
 	}
-	if len(minuteList) == 0 && len(hourList) == 0 {
+	if len(minuteBuckets) == 0 && len(hourList) == 0 {
 		return
 	}
 
@@ -372,12 +373,12 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 	invCtx, cancel := context.WithTimeout(baseCtx, lateUsageRollupInvalidationTimeout)
 	defer cancel()
 
-	for _, tsUTC := range minuteList {
-		if _, err := db.ExecContext(invCtx, `
-			DELETE FROM ops_traffic_metrics_1m
-			WHERE bucket_start = date_trunc('minute', $1::timestamptz)
-		`, tsUTC); err != nil && !isMissingRelationError(err) {
-			logger.LegacyPrintf("repository.usage_log", "late usage ops_traffic_metrics_1m invalidation failed: ts=%s err=%v", tsUTC.Format(time.RFC3339), err)
+	if len(minuteBuckets) > 0 {
+		sort.Slice(minuteBuckets, func(i, j int) bool {
+			return minuteBuckets[i].Before(minuteBuckets[j])
+		})
+		if err := invalidateOpsTraffic1mBuckets(invCtx, db, minuteBuckets); err != nil {
+			logger.LegacyPrintf("repository.usage_log", "late usage ops_traffic_metrics_1m invalidation failed: count=%d first=%s err=%v", len(minuteBuckets), minuteBuckets[0].Format(time.RFC3339), err)
 		}
 	}
 
@@ -392,4 +393,19 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 			}
 		}
 	}
+}
+
+func invalidateOpsTraffic1mBuckets(ctx context.Context, db *sql.DB, buckets []time.Time) error {
+	if db == nil || len(buckets) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := invalidateOpsTraffic1mBucketsInTx(ctx, tx, buckets); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

@@ -67,12 +67,22 @@ func (r *opsRepository) CountErrorLogs5xxBySource(
 	}
 
 	if bucketSeconds%60 == 0 && isMinuteAligned(start) {
-		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if err != nil {
-			return nil, fmt.Errorf("query ops error logs 5xx rollup coverage: %w", err)
+		var rollupBuckets []*service.OpsError5xxBucket
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+			if err != nil {
+				return fmt.Errorf("query ops error logs 5xx rollup coverage: %w", err)
+			}
+			if !ok {
+				return nil
+			}
+			rollupBuckets, err = snap.countErrorLogs5xxFromMinuteRollup(ctx, start, bucketSeconds, bucketCount, platformArg, groupID, groupArg, win)
+			return err
+		}); err != nil {
+			return nil, err
 		}
-		if ok {
-			return r.countErrorLogs5xxFromMinuteRollup(ctx, start, bucketSeconds, bucketCount, platformArg, groupID, groupArg, win)
+		if rollupBuckets != nil {
+			return rollupBuckets, nil
 		}
 	}
 
@@ -155,7 +165,7 @@ ORDER BY bucket_idx`
 	args = append(args, start.UTC(), bucketSeconds)
 	args = append(args, scopeArgs...)
 
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := r.querier().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query ops error logs 5xx rollup counts: %w", err)
 	}
@@ -177,7 +187,7 @@ ORDER BY bucket_idx`
 	}
 
 	if win.hasRawTail() {
-		tailRows, err := r.db.QueryContext(
+		tailRows, err := r.querier().QueryContext(
 			ctx,
 			countErrorLogs5xxBySourceRawTailQuery,
 			start.UTC(),

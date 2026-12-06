@@ -26,15 +26,18 @@ func (r *opsRepository) GetLatencyHistogram(ctx context.Context, filter *service
 
 	var counts map[string]int64
 	if filter.QueryMode != service.OpsQueryModeRaw {
-		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			counts, err = r.queryLatencyHistogramFromMinuteRollup(ctx, filter, win)
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
 			if err != nil {
-				return nil, err
+				return err
 			}
+			if !ok {
+				return nil
+			}
+			counts, err = snap.queryLatencyHistogramFromMinuteRollup(ctx, filter, win)
+			return err
+		}); err != nil {
+			return nil, err
 		}
 	}
 	if counts == nil {
@@ -77,7 +80,7 @@ SELECT duration_hist
 FROM ops_traffic_metrics_1m
 WHERE ` + scopeWhere
 
-	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	rows, err := r.querier().QueryContext(ctx, q, scopeArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +141,7 @@ AND ul.duration_ms IS NOT NULL
 GROUP BY 1, 3
 ORDER BY 3 ASC`
 
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := r.querier().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

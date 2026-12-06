@@ -80,15 +80,21 @@ func (r *opsRepository) GetBillingAnomalySnapshot(
 
 	usedRollup := false
 	if isMinuteAligned(prevStart) && isMinuteAligned(start) {
-		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, prevStart, end, true)
-		if err != nil {
-			return nil, fmt.Errorf("billing anomaly rollup coverage: %w", err)
-		}
-		if ok && !win.rollupEnd.Before(start.UTC()) {
-			if err := r.queryBillingAnomalyRollup(ctx, start.UTC(), prevStart.UTC(), win, snapshot); err != nil {
-				return nil, err
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, prevStart, end, true)
+			if err != nil {
+				return fmt.Errorf("billing anomaly rollup coverage: %w", err)
+			}
+			if !ok || win.rollupEnd.Before(start.UTC()) {
+				return nil
+			}
+			if err := snap.queryBillingAnomalyRollup(ctx, start.UTC(), prevStart.UTC(), win, snapshot); err != nil {
+				return err
 			}
 			usedRollup = true
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -161,7 +167,7 @@ WHERE scope = 0
   AND bucket_start >= $3
   AND bucket_start < $2`
 
-	if err := r.db.QueryRowContext(ctx, rollupQuery, startUTC, win.rollupEnd, prevStartUTC).Scan(
+	if err := r.querier().QueryRowContext(ctx, rollupQuery, startUTC, win.rollupEnd, prevStartUTC).Scan(
 		&snapshot.MeteredRequests,
 		&snapshot.ZeroCostRequests,
 		&snapshot.WindowCostUSD,
@@ -187,7 +193,7 @@ WHERE created_at >= $1 AND created_at < $2`
 
 		var tailMetered, tailZero int64
 		var tailCost float64
-		if err := r.db.QueryRowContext(ctx, rawTailQuery, win.rollupEnd, win.end).Scan(
+		if err := r.querier().QueryRowContext(ctx, rawTailQuery, win.rollupEnd, win.end).Scan(
 			&tailMetered,
 			&tailZero,
 			&tailCost,

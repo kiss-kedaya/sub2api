@@ -177,7 +177,7 @@ func (r *dashboardAggregationRepository) aggregateRangeInTx(ctx context.Context,
 		// ~58/60 wasted scans/hour while preserving XX:00 close, XX:02 lookback,
 		// 3h self-heal, RecomputeRange, and TriggerBackfill.
 		closedEnd := r.closedHourEnd(hourEnd)
-		if closedEnd.After(hourStart) {
+		if closedEnd.After(hourStart) && len(filterCompleteDimensionRollupChunks(hourStart, closedEnd)) > 0 {
 			if err := r.lockSubsiteHourlyMembership(ctx); err != nil {
 				return err
 			}
@@ -281,7 +281,7 @@ func (r *dashboardAggregationRepository) recomputeRangeInTx(ctx context.Context,
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_account_hourly WHERE bucket_start >= $1 AND bucket_start < $2", hourStart, hourEnd); err != nil {
 		return err
 	}
-	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_subsite_hourly WHERE bucket_start >= $1 AND bucket_start < $2", hourStart, hourEnd); err != nil {
+	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_subsite_hourly WHERE bucket_start >= $1 AND bucket_start < $2 AND bucket_start > TIMESTAMPTZ 'epoch'", hourStart, hourEnd); err != nil {
 		return err
 	}
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_dashboard_daily WHERE bucket_date >= $1::date AND bucket_date < $2::date", dayStart, dayEnd); err != nil {
@@ -302,7 +302,7 @@ func (r *dashboardAggregationRepository) recomputeRangeInTx(ctx context.Context,
 	}
 	if r.dimensionRollupsEnabled.Load() {
 		closedEnd := r.closedHourEnd(hourEnd)
-		if closedEnd.After(hourStart) {
+		if closedEnd.After(hourStart) && len(filterCompleteDimensionRollupChunks(hourStart, closedEnd)) > 0 {
 			if err := r.upsertDimensionAggregates(ctx, hourStart, closedEnd); err != nil {
 				return err
 			}
@@ -400,7 +400,11 @@ func (r *dashboardAggregationRepository) cleanupAggregatesInTx(ctx context.Conte
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_account_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
 		return err
 	}
-	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_subsite_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
+	if _, err := r.sql.ExecContext(ctx, `
+		DELETE FROM usage_subsite_hourly
+		WHERE (bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < $1)
+		   OR (bucket_start = TIMESTAMPTZ 'epoch' AND computed_at < $1)
+	`, hourlyCutoffUTC); err != nil {
 		return err
 	}
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_api_key_daily WHERE bucket_date < $1::date", apiKeyDailyCutoffDate); err != nil {
@@ -1134,6 +1138,81 @@ func splitDimensionRollupChunks(start, end time.Time) []timeRange {
 	return chunks
 }
 
+// isPartialRepeatedLocalHourRange reports whether [start, end) contains only a
+// subset of a DST fall-back repeated local wall-clock hour in loc (i.e. some
+// local (year, month, day, hour) key inside [start, end) also appears in the
+// adjacent 3 hours before start or after end). Writing such a partial range
+// would overwrite or truncate PostgreSQL's date_trunc('hour', ts AT TIME ZONE tz)
+// AT TIME ZONE tz bucket that combines both occurrences.
+func isPartialRepeatedLocalHourRange(start, end time.Time, loc *time.Location) bool {
+	if !end.After(start) {
+		return false
+	}
+	if loc == nil {
+		loc = timezone.Location()
+	}
+	inKeys := localHourKeysInRange(timeRange{start: start, end: end}, loc)
+	if len(inKeys) == 0 {
+		return false
+	}
+	const probeWindow = 3 * time.Hour
+	hasOverlap := func(other []localHourBucketKey) bool {
+		for _, ok := range other {
+			for _, ik := range inKeys {
+				if ik == ok {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if hasOverlap(localHourKeysInRange(timeRange{start: start.Add(-probeWindow), end: start}, loc)) {
+		return true
+	}
+	if hasOverlap(localHourKeysInRange(timeRange{start: end, end: end.Add(probeWindow)}, loc)) {
+		return true
+	}
+	return false
+}
+
+// filterCompleteDimensionRollupChunks splits [start, end) along local hour
+// boundaries (merging DST fall-back occurrences that are both inside [start, end))
+// and drops any partial repeated local-hour chunk whose sibling occurrence lies
+// outside [start, end), leaving that hour uncovered so readers fall back to raw.
+func filterCompleteDimensionRollupChunks(start, end time.Time) []timeRange {
+	rawChunks := splitDimensionRollupChunks(start, end)
+	if len(rawChunks) == 0 {
+		return nil
+	}
+	loc := timezone.Location()
+	complete := make([]timeRange, 0, len(rawChunks))
+	for _, chunk := range rawChunks {
+		if isPartialRepeatedLocalHourRange(chunk.start, chunk.end, loc) {
+			continue
+		}
+		complete = append(complete, chunk)
+	}
+	return complete
+}
+
+func coalesceTimeRanges(ranges []timeRange) []timeRange {
+	if len(ranges) <= 1 {
+		return ranges
+	}
+	out := make([]timeRange, 0, len(ranges))
+	cur := ranges[0]
+	for _, next := range ranges[1:] {
+		if next.start.Equal(cur.end) {
+			cur.end = next.end
+			continue
+		}
+		out = append(out, cur)
+		cur = next
+	}
+	out = append(out, cur)
+	return out
+}
+
 const dashboardRollupWorkMemSQL = `SET LOCAL work_mem = '64MB'`
 
 // upsertDimensionAggregates materializes the dimensions used by dashboard and
@@ -1143,7 +1222,7 @@ const dashboardRollupWorkMemSQL = `SET LOCAL work_mem = '64MB'`
 // work_mem to 64MB, and skipping the 6-column LEFT JOIN on freshly closed hours
 // eliminates temp-file spills and no-op row rewrites / WAL bloat.
 func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.Context, start, end time.Time) error {
-	chunks := splitDimensionRollupChunks(start, end)
+	chunks := filterCompleteDimensionRollupChunks(start, end)
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -1170,13 +1249,17 @@ func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.C
 			return err
 		}
 	}
-	_, err := r.sql.ExecContext(ctx, `
-		INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, computed_at)
-		SELECT bucket_start, NOW()
-		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
-		ON CONFLICT (bucket_start) DO NOTHING
-	`, start, end)
-	return err
+	for _, rg := range coalesceTimeRanges(chunks) {
+		if _, err := r.sql.ExecContext(ctx, `
+			INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, computed_at)
+			SELECT bucket_start, NOW()
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			ON CONFLICT (bucket_start) DO NOTHING
+		`, rg.start, rg.end); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // localCalendarDatesInRange returns the strictly ascending local YYYY-MM-DD
@@ -1203,10 +1286,24 @@ func localCalendarDatesInRange(start, end time.Time) []string {
 // usage_api_key_daily writers across replicas for every affected local calendar
 // day in strictly ascending date order until COMMIT.
 func (r *dashboardAggregationRepository) lockAPIKeyDailyDates(ctx context.Context, start, end time.Time) error {
-	dates := localCalendarDatesInRange(start, end)
+	return r.lockAPIKeyDailyDatesForRanges(ctx, []timeRange{{start: start, end: end}})
+}
+
+func (r *dashboardAggregationRepository) lockAPIKeyDailyDatesForRanges(ctx context.Context, ranges []timeRange) error {
+	seen := make(map[string]struct{})
+	dates := make([]string, 0, len(ranges))
+	for _, rg := range ranges {
+		for _, d := range localCalendarDatesInRange(rg.start, rg.end) {
+			if _, ok := seen[d]; !ok {
+				seen[d] = struct{}{}
+				dates = append(dates, d)
+			}
+		}
+	}
 	if len(dates) == 0 {
 		return nil
 	}
+	sort.Strings(dates)
 	_, err := r.sql.ExecContext(ctx, `
 		WITH ordered AS MATERIALIZED (
 			SELECT d
@@ -1228,38 +1325,59 @@ func (r *dashboardAggregationRepository) lockSubsiteHourlyMembership(ctx context
 }
 
 func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollups(ctx context.Context, start, end time.Time) error {
-	if !end.After(start) {
+	chunks := filterCompleteDimensionRollupChunks(start, end)
+	if len(chunks) == 0 {
 		return nil
 	}
-	if err := r.lockAPIKeyDailyDates(ctx, start, end); err != nil {
+	coveredRanges := coalesceTimeRanges(chunks)
+	if err := r.lockAPIKeyDailyDatesForRanges(ctx, coveredRanges); err != nil {
 		return err
 	}
-	return r.upsertHighROIClosedHourRollupsLocked(ctx, start, end)
+	return r.upsertHighROIClosedHourRollupsChunksLocked(ctx, chunks, coveredRanges)
 }
 
 func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollupsLocked(ctx context.Context, start, end time.Time) error {
-	if !end.After(start) {
+	chunks := filterCompleteDimensionRollupChunks(start, end)
+	if len(chunks) == 0 {
 		return nil
 	}
-	if err := r.upsertAPIKeyHourlyAggregates(ctx, start, end); err != nil {
+	return r.upsertHighROIClosedHourRollupsChunksLocked(ctx, chunks, coalesceTimeRanges(chunks))
+}
+
+func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollupsChunksLocked(ctx context.Context, chunks, coveredRanges []timeRange) error {
+	if len(chunks) == 0 || len(coveredRanges) == 0 {
+		return nil
+	}
+	if err := r.upsertAPIKeyHourlyAggregatesChunks(ctx, chunks); err != nil {
 		return err
 	}
-	if err := r.upsertAPIKeyDailyAggregates(ctx, start, end); err != nil {
+	for _, rg := range coveredRanges {
+		if err := r.upsertAPIKeyDailyAggregates(ctx, rg.start, rg.end); err != nil {
+			return err
+		}
+	}
+	for _, rg := range coveredRanges {
+		if err := r.stampRollupCoverageColumn(ctx, rg.start, rg.end, rollupCoverageColAPIKey); err != nil {
+			return err
+		}
+	}
+	if err := r.upsertAccountHourlyAggregatesChunks(ctx, chunks); err != nil {
 		return err
 	}
-	if err := r.stampRollupCoverageColumn(ctx, start, end, rollupCoverageColAPIKey); err != nil {
+	for _, rg := range coveredRanges {
+		if err := r.stampRollupCoverageColumn(ctx, rg.start, rg.end, rollupCoverageColAccount); err != nil {
+			return err
+		}
+	}
+	if err := r.upsertSubsiteHourlyAggregatesChunks(ctx, chunks); err != nil {
 		return err
 	}
-	if err := r.upsertAccountHourlyAggregates(ctx, start, end); err != nil {
-		return err
+	for _, rg := range coveredRanges {
+		if err := r.stampRollupCoverageColumn(ctx, rg.start, rg.end, rollupCoverageColSubsite); err != nil {
+			return err
+		}
 	}
-	if err := r.stampRollupCoverageColumn(ctx, start, end, rollupCoverageColAccount); err != nil {
-		return err
-	}
-	if err := r.upsertSubsiteHourlyAggregates(ctx, start, end); err != nil {
-		return err
-	}
-	return r.stampRollupCoverageColumn(ctx, start, end, rollupCoverageColSubsite)
+	return nil
 }
 
 func (r *dashboardAggregationRepository) stampRollupCoverageColumn(ctx context.Context, start, end time.Time, column string) error {
@@ -1284,13 +1402,15 @@ func (r *dashboardAggregationRepository) stampRollupCoverageColumn(ctx context.C
 			WHERE usage_dashboard_hourly_dimension_coverage.account_computed_at IS NULL
 		`
 	case rollupCoverageColSubsite:
+		// Always advance subsite_computed_at using clock_timestamp() so hours
+		// rebuilt after a per-subsite membership invalidation sentinel surpass
+		// the sentinel's computed_at and recover automatically on readers.
 		query = `
 			INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, subsite_computed_at)
-			SELECT bucket_start, NOW()
+			SELECT bucket_start, clock_timestamp()
 			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
 			ON CONFLICT (bucket_start)
 			DO UPDATE SET subsite_computed_at = EXCLUDED.subsite_computed_at
-			WHERE usage_dashboard_hourly_dimension_coverage.subsite_computed_at IS NULL
 		`
 	default:
 		return fmt.Errorf("unsupported rollup coverage column: %s", column)
@@ -1350,9 +1470,9 @@ const usageAPIKeyHourlyUpsertSQL = `
 		)
 `
 
-func (r *dashboardAggregationRepository) upsertAPIKeyHourlyAggregates(ctx context.Context, start, end time.Time) error {
+func (r *dashboardAggregationRepository) upsertAPIKeyHourlyAggregatesChunks(ctx context.Context, chunks []timeRange) error {
 	tzName := timezone.Name()
-	for _, chunk := range splitDimensionRollupChunks(start, end) {
+	for _, chunk := range chunks {
 		if _, err := r.sql.ExecContext(ctx, usageAPIKeyHourlyUpsertSQL, tzName, chunk.start, chunk.end); err != nil {
 			return err
 		}
@@ -1480,9 +1600,9 @@ const usageAccountHourlyUpsertSQL = `
 		)
 `
 
-func (r *dashboardAggregationRepository) upsertAccountHourlyAggregates(ctx context.Context, start, end time.Time) error {
+func (r *dashboardAggregationRepository) upsertAccountHourlyAggregatesChunks(ctx context.Context, chunks []timeRange) error {
 	tzName := timezone.Name()
-	for _, chunk := range splitDimensionRollupChunks(start, end) {
+	for _, chunk := range chunks {
 		if _, err := r.sql.ExecContext(ctx, usageAccountHourlyUpsertSQL, tzName, chunk.start, chunk.end); err != nil {
 			return err
 		}
@@ -1536,7 +1656,7 @@ const usageSubsiteHourlyUpsertSQL = `
 			SELECT
 				bucket_start, subsite_id,
 				total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-				total_cost, actual_cost, owner_cost, total_duration_ms, duration_count, NOW()
+				total_cost, actual_cost, owner_cost, total_duration_ms, duration_count, clock_timestamp()
 			FROM agg
 			ON CONFLICT (subsite_id, bucket_start)
 			DO UPDATE SET
@@ -1565,6 +1685,7 @@ const usageSubsiteHourlyUpsertSQL = `
 		), cleaned AS (
 			DELETE FROM usage_subsite_hourly t
 			WHERE t.bucket_start >= $2 AND t.bucket_start < $3
+			  AND t.bucket_start > TIMESTAMPTZ 'epoch'
 			  AND NOT EXISTS (
 				SELECT 1 FROM agg a
 				WHERE a.bucket_start = t.bucket_start AND a.subsite_id = t.subsite_id
@@ -1573,9 +1694,9 @@ const usageSubsiteHourlyUpsertSQL = `
 		SELECT 1
 `
 
-func (r *dashboardAggregationRepository) upsertSubsiteHourlyAggregates(ctx context.Context, start, end time.Time) error {
+func (r *dashboardAggregationRepository) upsertSubsiteHourlyAggregatesChunks(ctx context.Context, chunks []timeRange) error {
 	tzName := timezone.Name()
-	for _, chunk := range splitDimensionRollupChunks(start, end) {
+	for _, chunk := range chunks {
 		if _, err := r.sql.ExecContext(ctx, usageSubsiteHourlyUpsertSQL, tzName, chunk.start, chunk.end); err != nil {
 			return err
 		}

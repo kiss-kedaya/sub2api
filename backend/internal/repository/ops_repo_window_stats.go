@@ -35,12 +35,22 @@ func (r *opsRepository) getWindowStatsWithMode(ctx context.Context, filter *serv
 	}
 
 	if filter.QueryMode != service.OpsQueryModeRaw {
-		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if err != nil {
+		var out *service.OpsWindowStats
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+			out, err = snap.getWindowStatsFromMinuteRollup(ctx, filter, win)
+			return err
+		}); err != nil {
 			return nil, err
 		}
-		if ok {
-			return r.getWindowStatsFromMinuteRollup(ctx, filter, win)
+		if out != nil {
+			return out, nil
 		}
 	}
 
@@ -89,7 +99,7 @@ FROM ops_traffic_metrics_1m
 WHERE ` + scopeWhere
 
 	var successCount, errorTotal, tokenConsumed int64
-	if err := r.db.QueryRowContext(ctx, q, scopeArgs...).Scan(&successCount, &errorTotal, &tokenConsumed); err != nil {
+	if err := r.querier().QueryRowContext(ctx, q, scopeArgs...).Scan(&successCount, &errorTotal, &tokenConsumed); err != nil {
 		return nil, err
 	}
 

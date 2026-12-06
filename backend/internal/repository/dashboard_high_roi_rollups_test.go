@@ -235,7 +235,7 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			{`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-			{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`(?s)DELETE FROM usage_subsite_hourly\s+WHERE \(bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < \$1\)\s+OR \(bucket_start = TIMESTAMPTZ 'epoch' AND computed_at < \$1\)`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
 			{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
 			{`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`, dailyCutoff},
@@ -267,7 +267,7 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`,
 			`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`,
-			`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`,
+			`(?s)DELETE FROM usage_subsite_hourly\s+WHERE \(bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < \$1\)\s+OR \(bucket_start = TIMESTAMPTZ 'epoch' AND computed_at < \$1\)`,
 		} {
 			mock.ExpectExec(pattern).WithArgs(hourlyCutoff.UTC()).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
@@ -903,29 +903,51 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("late row inside current open hour invalidates only ops_traffic_metrics_1m", func(t *testing.T) {
+	t.Run("late row inside current open hour invalidates only ops_traffic_metrics_1m under advisory lock", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.clock = func() time.Time { return now }
 
 		lateSameHour := time.Date(2026, 12, 5, 10, 15, 30, 0, time.UTC)
-		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = date_trunc\('minute', \$1::timestamptz\)`).
-			WithArgs(instant(lateSameHour)).
+		wantBucket := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(opsTraffic1mAdvisoryLockKey).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+			WithArgs(pq.Array([]time.Time{wantBucket})).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
 
 		repo.invalidateLateUsageRollups(ctx, lateSameHour)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("late row in closed hour invalidates both minute and local-hour coverage and ignores 42P01", func(t *testing.T) {
+	t.Run("late row in closed hour invalidates both minute and local-hour coverage and ignores 42P01 via savepoint", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.clock = func() time.Time { return now }
 
 		lateClosedHour := time.Date(2026, 12, 5, 8, 12, 45, 0, time.UTC)
-		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = date_trunc\('minute', \$1::timestamptz\)`).
-			WithArgs(instant(lateClosedHour)).
+		wantBucket := time.Date(2026, 12, 5, 8, 12, 0, 0, time.UTC)
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(opsTraffic1mAdvisoryLockKey).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+			WithArgs(pq.Array([]time.Time{wantBucket})).
 			WillReturnError(&pq.Error{Code: "42P01", Message: "relation ops_traffic_metrics_1m does not exist"})
+		mock.ExpectExec(`ROLLBACK TO SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
 		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -945,6 +967,7 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		repo.clock = func() time.Time { return now }
 
 		lateClosedHour := time.Date(2026, 12, 5, 7, 30, 0, 0, time.UTC)
+		wantBucket := time.Date(2026, 12, 5, 7, 30, 0, 0, time.UTC)
 		logRow := &service.UsageLog{
 			UserID:    1,
 			APIKeyID:  2,
@@ -954,9 +977,18 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		}
 		mock.ExpectQuery(`INSERT INTO usage_logs`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(501), lateClosedHour))
-		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m`).
-			WithArgs(instant(lateClosedHour)).
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(opsTraffic1mAdvisoryLockKey).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+			WithArgs(pq.Array([]time.Time{wantBucket})).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
 		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -973,13 +1005,23 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		repo.clock = func() time.Time { return now }
 
 		lateClosedHour := time.Date(2026, 12, 5, 8, 5, 0, 0, time.UTC)
+		wantBucket := time.Date(2026, 12, 5, 8, 5, 0, 0, time.UTC)
 		fresh := now.Add(-15 * time.Second)
 
 		mock.ExpectExec(`(?s)INSERT INTO usage_logs`).
 			WillReturnResult(sqlmock.NewResult(0, 2))
-		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m`).
-			WithArgs(instant(lateClosedHour)).
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(\$1\)`).
+			WithArgs(opsTraffic1mAdvisoryLockKey).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+			WithArgs(pq.Array([]time.Time{wantBucket})).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
 		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
 			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))

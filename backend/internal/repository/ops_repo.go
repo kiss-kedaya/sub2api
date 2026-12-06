@@ -14,8 +14,31 @@ import (
 	"github.com/lib/pq"
 )
 
+type opsSQLQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 type opsRepository struct {
 	db *sql.DB
+	q  opsSQLQuerier
+}
+
+func (r *opsRepository) querier() opsSQLQuerier {
+	if r == nil {
+		return nil
+	}
+	if r.q != nil {
+		return r.q
+	}
+	if r.db != nil {
+		return r.db
+	}
+	return nil
+}
+
+func (r *opsRepository) inSnapshotTx() bool {
+	return r != nil && r.q != nil
 }
 
 const insertOpsErrorLogSQL = `

@@ -1016,6 +1016,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			SpreadAmount: spreadDec,
 			FreezeDays:   res.FreezeDays,
 			Note:         ledgerNote,
+			OccurredAt:   input.OccurredAt,
 		})
 		if err != nil {
 			slog.Warn("subsite spread commission credit failed",

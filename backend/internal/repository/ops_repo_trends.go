@@ -40,18 +40,6 @@ func (r *opsRepository) getThroughputTrendWithMode(ctx context.Context, filter *
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
 
-	var (
-		rollupWin opsTraffic1mWindow
-		useRollup bool
-		covErr    error
-	)
-	if filter.QueryMode != service.OpsQueryModeRaw {
-		rollupWin, useRollup, covErr = r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if covErr != nil {
-			return nil, covErr
-		}
-	}
-
 	platform := strings.TrimSpace(strings.ToLower(filter.Platform))
 	groupID := filter.GroupID
 
@@ -59,55 +47,87 @@ func (r *opsRepository) getThroughputTrendWithMode(ctx context.Context, filter *
 		points     []*service.OpsThroughputTrendPoint
 		byPlatform []*service.OpsThroughputPlatformBreakdownItem
 		topGroups  []*service.OpsThroughputGroupBreakdownItem
+		usedRollup bool
 	)
 
-	tasks := []func(context.Context) error{
-		func(taskCtx context.Context) error {
-			var loaded []*service.OpsThroughputTrendPoint
-			var err error
-			if useRollup {
-				loaded, err = r.queryThroughputTrendPointsFromMinuteRollup(taskCtx, filter, rollupWin, bucketSeconds)
-			} else {
-				loaded, err = r.queryThroughputTrendPointsRaw(taskCtx, filter, start, end, bucketSeconds)
+	if filter.QueryMode != service.OpsQueryModeRaw {
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			rollupWin, ok, covErr := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+			if covErr != nil {
+				return covErr
 			}
+			if !ok {
+				return nil
+			}
+			// Run sequentially inside the single REPEATABLE READ snapshot tx so
+			// main series and platform/group breakdown observe one consistent
+			// MVCC snapshot without concurrent access to the same *sql.Tx.
+			loaded, err := snap.queryThroughputTrendPointsFromMinuteRollup(ctx, filter, rollupWin, bucketSeconds)
 			if err != nil {
 				return err
 			}
-			// Fill missing buckets with zeros so charts render continuous timelines.
 			points = fillOpsThroughputBuckets(start, end, bucketSeconds, loaded)
+
+			winPtr := &rollupWin
+			if platform == "" && (groupID == nil || *groupID <= 0) {
+				items, err := snap.getThroughputBreakdownByPlatform(ctx, start, end, winPtr)
+				if err != nil {
+					return err
+				}
+				byPlatform = items
+			} else if platform != "" && (groupID == nil || *groupID <= 0) {
+				items, err := snap.getThroughputTopGroupsByPlatform(ctx, start, end, platform, 10, winPtr)
+				if err != nil {
+					return err
+				}
+				topGroups = items
+			}
+			usedRollup = true
 			return nil
-		},
+		}); err != nil {
+			return nil, err
+		}
 	}
 
-	// Drilldown helpers:
-	// - No platform/group: totals by platform
-	// - Platform selected but no group: top groups in that platform
-	var winPtr *opsTraffic1mWindow
-	if useRollup {
-		winPtr = &rollupWin
-	}
-	if platform == "" && (groupID == nil || *groupID <= 0) {
-		tasks = append(tasks, func(taskCtx context.Context) error {
-			items, err := r.getThroughputBreakdownByPlatform(taskCtx, start, end, winPtr)
-			if err != nil {
-				return err
-			}
-			byPlatform = items
-			return nil
-		})
-	} else if platform != "" && (groupID == nil || *groupID <= 0) {
-		tasks = append(tasks, func(taskCtx context.Context) error {
-			items, err := r.getThroughputTopGroupsByPlatform(taskCtx, start, end, platform, 10, winPtr)
-			if err != nil {
-				return err
-			}
-			topGroups = items
-			return nil
-		})
-	}
+	if !usedRollup {
+		tasks := []func(context.Context) error{
+			func(taskCtx context.Context) error {
+				loaded, err := r.queryThroughputTrendPointsRaw(taskCtx, filter, start, end, bucketSeconds)
+				if err != nil {
+					return err
+				}
+				// Fill missing buckets with zeros so charts render continuous timelines.
+				points = fillOpsThroughputBuckets(start, end, bucketSeconds, loaded)
+				return nil
+			},
+		}
 
-	if err := runWave7Tasks(ctx, parallel, tasks...); err != nil {
-		return nil, err
+		// Drilldown helpers:
+		// - No platform/group: totals by platform
+		// - Platform selected but no group: top groups in that platform
+		if platform == "" && (groupID == nil || *groupID <= 0) {
+			tasks = append(tasks, func(taskCtx context.Context) error {
+				items, err := r.getThroughputBreakdownByPlatform(taskCtx, start, end, nil)
+				if err != nil {
+					return err
+				}
+				byPlatform = items
+				return nil
+			})
+		} else if platform != "" && (groupID == nil || *groupID <= 0) {
+			tasks = append(tasks, func(taskCtx context.Context) error {
+				items, err := r.getThroughputTopGroupsByPlatform(taskCtx, start, end, platform, 10, nil)
+				if err != nil {
+					return err
+				}
+				topGroups = items
+				return nil
+			})
+		}
+
+		if err := runWave7Tasks(ctx, parallel, tasks...); err != nil {
+			return nil, err
+		}
 	}
 
 	return &service.OpsThroughputTrendResponse{
@@ -139,7 +159,7 @@ WHERE ` + scopeWhere + `
 GROUP BY 1
 ORDER BY 1 ASC`
 
-	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	rows, err := r.querier().QueryContext(ctx, q, scopeArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +301,7 @@ FROM combined
 ORDER BY bucket ASC`
 
 	args := append(usageArgs, errorArgs...)
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := r.querier().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +367,7 @@ WHERE scope = 1
 GROUP BY platform
 ORDER BY request_count DESC`
 
-	rows, err := r.db.QueryContext(ctx, q, win.rollupStart, win.rollupEnd)
+	rows, err := r.querier().QueryContext(ctx, q, win.rollupStart, win.rollupEnd)
 	if err != nil {
 		return nil, err
 	}
@@ -450,7 +470,7 @@ FROM combined
 WHERE platform IS NOT NULL AND platform <> ''
 ORDER BY request_count DESC`
 
-	rows, err := r.db.QueryContext(ctx, q, start, end)
+	rows, err := r.querier().QueryContext(ctx, q, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +549,7 @@ ORDER BY request_count DESC`
 		args = append(args, limit)
 	}
 
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := r.querier().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -657,7 +677,7 @@ WHERE group_id IS NOT NULL
 ORDER BY request_count DESC
 LIMIT $4`
 
-	rows, err := r.db.QueryContext(ctx, q, start, end, platform, limit)
+	rows, err := r.querier().QueryContext(ctx, q, start, end, platform, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -810,15 +830,18 @@ func (r *opsRepository) GetErrorTrend(ctx context.Context, filter *service.OpsDa
 
 	var points []*service.OpsErrorTrendPoint
 	if filter.QueryMode != service.OpsQueryModeRaw {
-		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			points, err = r.queryErrorTrendPointsFromMinuteRollup(ctx, filter, win, bucketSeconds)
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
 			if err != nil {
-				return nil, err
+				return err
 			}
+			if !ok {
+				return nil
+			}
+			points, err = snap.queryErrorTrendPointsFromMinuteRollup(ctx, filter, win, bucketSeconds)
+			return err
+		}); err != nil {
+			return nil, err
 		}
 	}
 	if points == nil {
@@ -860,7 +883,7 @@ WHERE ` + scopeWhere + `
 GROUP BY 1
 ORDER BY 1 ASC`
 
-	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	rows, err := r.querier().QueryContext(ctx, q, scopeArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -950,7 +973,7 @@ FROM ops_error_logs
 GROUP BY 1
 ORDER BY 1 ASC`
 
-	rows, err := r.db.QueryContext(ctx, q, args...)
+	rows, err := r.querier().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

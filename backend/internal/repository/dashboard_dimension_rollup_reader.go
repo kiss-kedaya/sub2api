@@ -1365,6 +1365,57 @@ func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Contex
 	return stats, covered, nil
 }
 
+// getSubsiteCoverageWindow checks global subsite_computed_at coverage and then
+// verifies whether subsiteID has a per-subsite membership invalidation sentinel
+// (bucket_start = TIMESTAMPTZ 'epoch') recorded in usage_subsite_hourly.
+// Unrelated subsites without a sentinel keep using historical rollups; an
+// invalidated subsite only re-enters rollups for windows whose hours were all
+// rebuilt strictly after the sentinel's computed_at timestamp.
+func (r *usageLogRepository) getSubsiteCoverageWindow(ctx context.Context, start, end time.Time, subsiteID int64) (rollupWindow, bool, error) {
+	if subsiteID <= 0 {
+		return rollupWindow{}, false, nil
+	}
+	window, ok, txAborted := r.getDimensionCoverageWindowChecked(ctx, start, end, rollupCoverageColSubsite)
+	if !ok || txAborted {
+		return rollupWindow{}, false, nil
+	}
+	var invalidatedAt time.Time
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = $1 AND bucket_start = TIMESTAMPTZ 'epoch'`,
+		[]any{subsiteID},
+		&invalidatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return window, true, nil
+		}
+		if isMissingRelationOrColumnError(err) {
+			return rollupWindow{}, false, nil
+		}
+		return rollupWindow{}, false, err
+	}
+	var rebuiltAfter bool
+	err = scanSingleRow(
+		ctx,
+		r.sql,
+		`SELECT COALESCE(MIN(subsite_computed_at), TIMESTAMPTZ 'epoch') > $1 FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start >= $2 AND bucket_start < $3`,
+		[]any{invalidatedAt.UTC(), window.from, window.cutoff},
+		&rebuiltAfter,
+	)
+	if err != nil {
+		if isMissingRelationOrColumnError(err) {
+			return rollupWindow{}, false, nil
+		}
+		return rollupWindow{}, false, err
+	}
+	if !rebuiltAfter {
+		return rollupWindow{}, false, nil
+	}
+	return window, true, nil
+}
+
 func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
 	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
@@ -1378,7 +1429,10 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok := snap.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColSubsite)
+		window, ok, err := snap.getSubsiteCoverageWindow(ctx, start, end, filters.UserSubsiteID)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return nil
 		}
@@ -1395,7 +1449,7 @@ func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Conte
 				COALESCE(SUM(total_duration_ms), 0)::bigint,
 				COALESCE(SUM(duration_count), 0)::bigint
 			FROM usage_subsite_hourly
-			WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+			WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3 AND bucket_start > TIMESTAMPTZ 'epoch'
 		`
 		acc := &UsageStats{TotalAccountCost: ptrFloat64(0)}
 		var totalDurationMs, durationCount int64

@@ -71,7 +71,10 @@ func (r *usageLogRepository) sumSubsiteOwnerUsageCostWithRollups(ctx context.Con
 		covered bool
 	)
 	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
-		window, ok := snap.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColSubsite)
+		window, ok, err := snap.getSubsiteCoverageWindow(ctx, start, end, subsiteID)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			return nil
 		}
@@ -79,7 +82,7 @@ func (r *usageLogRepository) sumSubsiteOwnerUsageCostWithRollups(ctx context.Con
 		if err := scanSingleRow(
 			ctx,
 			snap.sql,
-			`SELECT COALESCE(SUM(owner_cost), 0)::double precision FROM usage_subsite_hourly WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3`,
+			`SELECT COALESCE(SUM(owner_cost), 0)::double precision FROM usage_subsite_hourly WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3 AND bucket_start > TIMESTAMPTZ 'epoch'`,
 			[]any{subsiteID, window.from, window.cutoff},
 			&acc,
 		); err != nil {

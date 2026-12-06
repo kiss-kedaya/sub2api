@@ -43,25 +43,42 @@ func (r *opsRepository) GetRealtimeTrafficSummary(ctx context.Context, filter *s
 		qpsCurrent         float64
 		tpsCurrent         float64
 		hasCurrentFrom1m   bool
+		usedRollup         bool
 	)
 
-	win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-	if err != nil {
-		return nil, err
-	}
-	if ok {
+	if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+		win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
 		var lastMinReq, lastMinTok int64
 		successCount, errorTotal, tokenConsumed, peakRequestsPerMin, peakTokensPerMin, lastMinReq, lastMinTok, err =
-			r.queryRealtimeTrafficTotalsFromMinuteRollup(ctx, filter, win)
+			snap.queryRealtimeTrafficTotalsFromMinuteRollup(ctx, filter, win)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !win.hasRawTail() && isMinuteAligned(end) {
 			qpsCurrent = roundTo1DP(float64(lastMinReq) / 60.0)
 			tpsCurrent = roundTo1DP(float64(lastMinTok) / 60.0)
 			hasCurrentFrom1m = true
+		} else {
+			qpsCurrent, tpsCurrent, err = snap.queryCurrentRates(ctx, filter, end)
+			if err != nil {
+				return err
+			}
+			hasCurrentFrom1m = true
 		}
-	} else {
+		usedRollup = true
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if !usedRollup {
+		var err error
 		successCount, errorTotal, tokenConsumed, peakRequestsPerMin, peakTokensPerMin, err =
 			r.queryRealtimeTrafficTotalsRaw(ctx, filter, start, end)
 		if err != nil {
@@ -81,6 +98,7 @@ func (r *opsRepository) GetRealtimeTrafficSummary(ctx context.Context, filter *s
 	// Keep "current" consistent with the dashboard overview semantics: last 1 minute.
 	// This remains "within the selected window" since end=start+window.
 	if !hasCurrentFrom1m {
+		var err error
 		qpsCurrent, tpsCurrent, err = r.queryCurrentRates(ctx, filter, end)
 		if err != nil {
 			return nil, err
@@ -149,7 +167,7 @@ SELECT
   COALESCE(SUM(token_sum) FILTER (WHERE bucket_start = $%d), 0)::bigint AS last_min_tokens
 FROM per_minute`, scopeWhere, nextIdx, nextIdx)
 
-	if err = r.db.QueryRowContext(ctx, q, args...).Scan(
+	if err = r.querier().QueryRowContext(ctx, q, args...).Scan(
 		&successCount,
 		&errorTotal,
 		&tokenConsumed,
@@ -250,7 +268,7 @@ SELECT
 FROM combined`
 
 	args := append(usageArgs, errorArgs...)
-	if err = r.db.QueryRowContext(ctx, q, args...).Scan(
+	if err = r.querier().QueryRowContext(ctx, q, args...).Scan(
 		&successCount,
 		&errorTotal,
 		&tokenConsumed,

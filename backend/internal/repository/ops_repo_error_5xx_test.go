@@ -24,6 +24,11 @@ func TestCountErrorLogs5xxBySource_SplitsSourcesAndFillsBuckets(t *testing.T) {
 		AddRow(int64(0), int64(120), int64(3)).
 		AddRow(int64(6), int64(9506), int64(26))
 
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).AddRow(int64(0), nil))
+	mock.ExpectRollback()
 	mock.ExpectQuery(regexp.QuoteMeta("COALESCE(error_source, '') = 'upstream_http'")).
 		WithArgs(start, int64(300), end, "", int64(0)).
 		WillReturnRows(rows)
@@ -59,6 +64,11 @@ func TestCountErrorLogs5xxBySource_AppliesScopeFilters(t *testing.T) {
 	end := start.Add(5 * time.Minute)
 	groupID := int64(42)
 
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).AddRow(int64(0), nil))
+	mock.ExpectRollback()
 	mock.ExpectQuery(regexp.QuoteMeta("($4 = '' OR platform = $4)")).
 		WithArgs(start, int64(300), end, "openai", groupID).
 		WillReturnRows(sqlmock.NewRows([]string{"bucket_idx", "upstream_5xx", "gateway_5xx"}))
@@ -79,6 +89,11 @@ func TestCountErrorLogs5xxBySource_ExcludesCountTokensAndOldStatuses(t *testing.
 	start := time.Date(2026, time.November, 23, 9, 55, 0, 0, time.UTC)
 	end := start.Add(5 * time.Minute)
 
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).AddRow(int64(0), nil))
+	mock.ExpectRollback()
 	// 查询里必须带 5xx 与 count_tokens 过滤，否则指标会把 4xx/计数请求混进来。
 	mock.ExpectQuery(regexp.QuoteMeta("COALESCE(status_code, 0) >= 500")).
 		WithArgs(start, int64(300), end, "", int64(0)).
@@ -109,6 +124,11 @@ func TestCountErrorLogs5xxBySource_PropagatesQueryError(t *testing.T) {
 
 	start := time.Date(2026, time.November, 23, 9, 55, 0, 0, time.UTC)
 	end := start.Add(5 * time.Minute)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).AddRow(int64(0), nil))
+	mock.ExpectRollback()
 	mock.ExpectQuery(regexp.QuoteMeta("FROM ops_error_logs")).
 		WithArgs(start, int64(300), end, "", int64(0)).
 		WillReturnError(context.DeadlineExceeded)
@@ -127,6 +147,11 @@ func TestCountErrorLogs5xxBySource_MatchesPartialIndexPredicate(t *testing.T) {
 	start := time.Date(2026, time.November, 23, 9, 55, 0, 0, time.UTC)
 	end := start.Add(5 * time.Minute)
 
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
+		WithArgs(start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).AddRow(int64(0), nil))
+	mock.ExpectRollback()
 	mock.ExpectQuery(".*").WithArgs(start, int64(300), end, "", int64(0)).
 		WillReturnRows(sqlmock.NewRows([]string{"bucket_idx", "upstream_5xx", "gateway_5xx"}))
 	repo := &opsRepository{db: db}

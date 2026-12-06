@@ -63,16 +63,21 @@ func (r *opsRepository) tryGetDashboardOverviewFromMinuteRollup(ctx context.Cont
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
 
-	win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-	if err != nil {
-		return nil, false, err
-	}
-	if !ok {
-		return nil, false, nil
-	}
+	var (
+		out *service.OpsDashboardOverview
+		ok  bool
+	)
+	if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+		win, covered, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+		if err != nil {
+			return err
+		}
+		if !covered {
+			return nil
+		}
 
-	scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
-	q := `
+		scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
+		q := `
 SELECT
   bucket_start,
   success_count,
@@ -95,237 +100,269 @@ FROM ops_traffic_metrics_1m
 WHERE ` + scopeWhere + `
 ORDER BY bucket_start ASC`
 
-	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = rows.Close() }()
+		rows, err := snap.querier().QueryContext(ctx, q, scopeArgs...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
 
-	var (
-		successCount, tokenConsumed int64
-		errorTotal, businessLimited int64
-		errorCountSLA, upstreamExcl int64
-		upstream429, upstream529    int64
-	)
-	accum := &opsTraffic1mLatencyAccum{}
-	// Sum per-minute totals keyed by bucket_start before taking MAX so
-	// group_id>0 without platform combines all platforms in the same minute.
-	minuteReq := make(map[int64]int64, 64)
-	minuteTok := make(map[int64]int64, 64)
-
-	for rows.Next() {
 		var (
-			bucketStart                 time.Time
-			rSuccess, rTokens           int64
-			rErrTotal, rBizLim, rErrSLA int64
-			rUpExcl, rUp429, rUp529     int64
-			durCount, durSum            int64
-			durMax                      sql.NullInt64
-			durHist                     pq.Int64Array
-			ttftCount, ttftSum          int64
-			ttftMax                     sql.NullInt64
-			ttftHist                    pq.Int64Array
+			successCount, tokenConsumed int64
+			errorTotal, businessLimited int64
+			errorCountSLA, upstreamExcl int64
+			upstream429, upstream529    int64
 		)
-		if err := rows.Scan(
-			&bucketStart,
-			&rSuccess, &rTokens,
-			&rErrTotal, &rBizLim, &rErrSLA,
-			&rUpExcl, &rUp429, &rUp529,
-			&durCount, &durSum, &durMax, &durHist,
-			&ttftCount, &ttftSum, &ttftMax, &ttftHist,
-		); err != nil {
-			return nil, false, err
-		}
-		successCount += rSuccess
-		tokenConsumed += rTokens
-		errorTotal += rErrTotal
-		businessLimited += rBizLim
-		errorCountSLA += rErrSLA
-		upstreamExcl += rUpExcl
-		upstream429 += rUp429
-		upstream529 += rUp529
-		accum.add(durCount, durSum, durMax, durHist, ttftCount, ttftSum, ttftMax, ttftHist)
+		accum := &opsTraffic1mLatencyAccum{}
+		// Sum per-minute totals keyed by bucket_start before taking MAX so
+		// group_id>0 without platform combines all platforms in the same minute.
+		minuteReq := make(map[int64]int64, 64)
+		minuteTok := make(map[int64]int64, 64)
 
-		ts := bucketStart.UTC().Unix()
-		minuteReq[ts] += rSuccess + rErrTotal
-		minuteTok[ts] += rTokens
-	}
-	if err := rows.Err(); err != nil {
-		return nil, false, err
-	}
-
-	var maxReqPerMin, maxTokPerMin int64
-	for ts, req := range minuteReq {
-		if req > maxReqPerMin {
-			maxReqPerMin = req
-		}
-		if tok := minuteTok[ts]; tok > maxTokPerMin {
-			maxTokPerMin = tok
-		}
-	}
-
-	var degraded bool
-	addRawFragment := func(fragStart, fragEnd time.Time, multiMinute bool) error {
-		fSuccess, fTokens, err := r.queryUsageCounts(ctx, filter, fragStart, fragEnd)
-		if err != nil {
-			return err
-		}
-		fErrTotal, fBizLim, fErrSLA, fUpExcl, fUp429, fUp529, err := r.queryErrorCounts(ctx, filter, fragStart, fragEnd)
-		if err != nil {
-			return err
-		}
-		latCtx, cancelLat := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
-		latErr := r.queryRawLatencyHist(latCtx, filter, fragStart, fragEnd, accum)
-		if latErr != nil {
-			isTimeout := isQueryTimeoutErrForCtx(latCtx, latErr)
-			cancelLat()
-			if isTimeout {
-				degraded = true
-			} else {
-				return latErr
+		for rows.Next() {
+			var (
+				bucketStart                 time.Time
+				rSuccess, rTokens           int64
+				rErrTotal, rBizLim, rErrSLA int64
+				rUpExcl, rUp429, rUp529     int64
+				durCount, durSum            int64
+				durMax                      sql.NullInt64
+				durHist                     pq.Int64Array
+				ttftCount, ttftSum          int64
+				ttftMax                     sql.NullInt64
+				ttftHist                    pq.Int64Array
+			)
+			if err := rows.Scan(
+				&bucketStart,
+				&rSuccess, &rTokens,
+				&rErrTotal, &rBizLim, &rErrSLA,
+				&rUpExcl, &rUp429, &rUp529,
+				&durCount, &durSum, &durMax, &durHist,
+				&ttftCount, &ttftSum, &ttftMax, &ttftHist,
+			); err != nil {
+				return err
 			}
-		} else {
-			cancelLat()
-		}
-		successCount += fSuccess
-		tokenConsumed += fTokens
-		errorTotal += fErrTotal
-		businessLimited += fBizLim
-		errorCountSLA += fErrSLA
-		upstreamExcl += fUpExcl
-		upstream429 += fUp429
-		upstream529 += fUp529
+			successCount += rSuccess
+			tokenConsumed += rTokens
+			errorTotal += rErrTotal
+			businessLimited += rBizLim
+			errorCountSLA += rErrSLA
+			upstreamExcl += rUpExcl
+			upstream429 += rUp429
+			upstream529 += rUp529
+			accum.add(durCount, durSum, durMax, durHist, ttftCount, ttftSum, ttftMax, ttftHist)
 
-		if !multiMinute {
-			if req := fSuccess + fErrTotal; req > maxReqPerMin {
+			ts := bucketStart.UTC().Unix()
+			minuteReq[ts] += rSuccess + rErrTotal
+			minuteTok[ts] += rTokens
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		var maxReqPerMin, maxTokPerMin int64
+		for ts, req := range minuteReq {
+			if req > maxReqPerMin {
 				maxReqPerMin = req
 			}
-			if fTokens > maxTokPerMin {
-				maxTokPerMin = fTokens
+			if tok := minuteTok[ts]; tok > maxTokPerMin {
+				maxTokPerMin = tok
 			}
-			return nil
 		}
-		peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
-		defer cancelPeak()
-		pReq, pTok, peakErr := r.queryPeakRatesRawCounts(peakCtx, filter, fragStart, fragEnd)
-		if peakErr != nil {
-			if isQueryTimeoutErrForCtx(peakCtx, peakErr) {
-				degraded = true
-				return nil
-			}
-			return peakErr
-		}
-		if pReq > maxReqPerMin {
-			maxReqPerMin = pReq
-		}
-		if pTok > maxTokPerMin {
-			maxTokPerMin = pTok
-		}
-		return nil
-	}
 
-	if win.hasRawHead() {
-		if err := addRawFragment(win.start, win.rollupStart, false); err != nil {
-			return nil, false, err
+		type rawFrag struct {
+			start       time.Time
+			end         time.Time
+			multiMinute bool
 		}
-	}
-	if win.hasRawTail() {
-		multiMin := win.end.Sub(win.rollupEnd) > time.Minute ||
-			!utcFloorToMinute(win.rollupEnd).Equal(utcFloorToMinute(win.end.Add(-time.Nanosecond)))
-		if err := addRawFragment(win.rollupEnd, win.end, multiMin); err != nil {
-			return nil, false, err
+		frags := make([]rawFrag, 0, 2)
+		if win.hasRawHead() {
+			frags = append(frags, rawFrag{start: win.start, end: win.rollupStart, multiMinute: false})
 		}
-	}
+		if win.hasRawTail() {
+			multiMin := win.end.Sub(win.rollupEnd) > time.Minute ||
+				!utcFloorToMinute(win.rollupEnd).Equal(utcFloorToMinute(win.end.Add(-time.Nanosecond)))
+			frags = append(frags, rawFrag{start: win.rollupEnd, end: win.end, multiMinute: multiMin})
+		}
 
-	var qpsCurrent, tpsCurrent float64
-	if !win.hasRawTail() && isMinuteAligned(end) {
-		lastTs := end.Add(-time.Minute).Unix()
-		qpsCurrent = roundTo1DP(float64(minuteReq[lastTs]) / 60.0)
-		tpsCurrent = roundTo1DP(float64(minuteTok[lastTs]) / 60.0)
-	} else {
-		q, t, currErr := r.queryCurrentRates(ctx, filter, end)
-		if currErr != nil {
-			if isQueryTimeoutErr(currErr) {
-				degraded = true
-			} else {
-				return nil, false, currErr
+		var degraded bool
+		// Run required counts and current-rate queries before optional
+		// timeout-degradable latency/peak queries so a child-context statement
+		// cancellation inside PostgreSQL's REPEATABLE READ transaction cannot
+		// abort subsequent required queries with SQLSTATE 25P02.
+		for _, frag := range frags {
+			fSuccess, fTokens, err := snap.queryUsageCounts(ctx, filter, frag.start, frag.end)
+			if err != nil {
+				return err
 			}
+			fErrTotal, fBizLim, fErrSLA, fUpExcl, fUp429, fUp529, err := snap.queryErrorCounts(ctx, filter, frag.start, frag.end)
+			if err != nil {
+				return err
+			}
+			successCount += fSuccess
+			tokenConsumed += fTokens
+			errorTotal += fErrTotal
+			businessLimited += fBizLim
+			errorCountSLA += fErrSLA
+			upstreamExcl += fUpExcl
+			upstream429 += fUp429
+			upstream529 += fUp529
+			if !frag.multiMinute {
+				if req := fSuccess + fErrTotal; req > maxReqPerMin {
+					maxReqPerMin = req
+				}
+				if fTokens > maxTokPerMin {
+					maxTokPerMin = fTokens
+				}
+			}
+		}
+
+		var qpsCurrent, tpsCurrent float64
+		var txAbortedByTimeout bool
+		if !win.hasRawTail() && isMinuteAligned(end) {
+			lastTs := end.Add(-time.Minute).Unix()
+			qpsCurrent = roundTo1DP(float64(minuteReq[lastTs]) / 60.0)
+			tpsCurrent = roundTo1DP(float64(minuteTok[lastTs]) / 60.0)
 		} else {
-			qpsCurrent = q
-			tpsCurrent = t
+			q, t, currErr := snap.queryCurrentRates(ctx, filter, end)
+			if currErr != nil {
+				if isQueryTimeoutErr(currErr) {
+					degraded = true
+					if snap.inSnapshotTx() {
+						txAbortedByTimeout = true
+					}
+				} else {
+					return currErr
+				}
+			} else {
+				qpsCurrent = q
+				tpsCurrent = t
+			}
 		}
+
+		for _, frag := range frags {
+			if txAbortedByTimeout {
+				break
+			}
+			latCtx, cancelLat := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
+			latErr := snap.queryRawLatencyHist(latCtx, filter, frag.start, frag.end, accum)
+			if latErr != nil {
+				isTimeout := isQueryTimeoutErrForCtx(latCtx, latErr)
+				cancelLat()
+				if isTimeout {
+					degraded = true
+					if snap.inSnapshotTx() {
+						txAbortedByTimeout = true
+						break
+					}
+				} else {
+					return latErr
+				}
+			} else {
+				cancelLat()
+			}
+			if !frag.multiMinute {
+				continue
+			}
+			peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
+			pReq, pTok, peakErr := snap.queryPeakRatesRawCounts(peakCtx, filter, frag.start, frag.end)
+			if peakErr != nil {
+				isTimeout := isQueryTimeoutErrForCtx(peakCtx, peakErr)
+				cancelPeak()
+				if isTimeout {
+					degraded = true
+					if snap.inSnapshotTx() {
+						txAbortedByTimeout = true
+						break
+					}
+					continue
+				}
+				return peakErr
+			}
+			cancelPeak()
+			if pReq > maxReqPerMin {
+				maxReqPerMin = pReq
+			}
+			if pTok > maxTokPerMin {
+				maxTokPerMin = pTok
+			}
+		}
+
+		qpsPeak := roundTo1DP(float64(maxReqPerMin) / 60.0)
+		tpsPeak := roundTo1DP(float64(maxTokPerMin) / 60.0)
+
+		windowSeconds := end.Sub(start).Seconds()
+		if windowSeconds <= 0 {
+			windowSeconds = 1
+		}
+
+		requestCountTotal := successCount + errorTotal
+		requestCountSLA := successCount + errorCountSLA
+
+		sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
+		errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
+		upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
+
+		qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
+		tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
+		if degraded {
+			if qpsCurrent <= 0 {
+				qpsCurrent = qpsAvg
+			}
+			if tpsCurrent <= 0 {
+				tpsCurrent = tpsAvg
+			}
+			if qpsPeak <= 0 {
+				qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
+			}
+			if tpsPeak <= 0 {
+				tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
+			}
+		}
+
+		duration := opsTraffic1mHistToPercentiles(accum.durCount, accum.durSumMs, accum.durMax, accum.durHist)
+		ttft := opsTraffic1mHistToPercentiles(accum.ttftCount, accum.ttftSumMs, accum.ttftMax, accum.ttftHist)
+
+		out = &service.OpsDashboardOverview{
+			StartTime: start,
+			EndTime:   end,
+			Platform:  strings.TrimSpace(filter.Platform),
+			GroupID:   filter.GroupID,
+
+			SuccessCount:         successCount,
+			ErrorCountTotal:      errorTotal,
+			BusinessLimitedCount: businessLimited,
+			ErrorCountSLA:        errorCountSLA,
+			RequestCountTotal:    requestCountTotal,
+			RequestCountSLA:      requestCountSLA,
+			TokenConsumed:        tokenConsumed,
+
+			SLA:                          roundTo4DP(sla),
+			ErrorRate:                    roundTo4DP(errorRate),
+			UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
+			UpstreamErrorCountExcl429529: upstreamExcl,
+			Upstream429Count:             upstream429,
+			Upstream529Count:             upstream529,
+
+			QPS: service.OpsRateSummary{
+				Current: qpsCurrent,
+				Peak:    qpsPeak,
+				Avg:     qpsAvg,
+			},
+			TPS: service.OpsRateSummary{
+				Current: tpsCurrent,
+				Peak:    tpsPeak,
+				Avg:     tpsAvg,
+			},
+
+			Duration: duration,
+			TTFT:     ttft,
+		}
+		ok = true
+		return nil
+	}); err != nil {
+		return nil, false, err
 	}
-
-	qpsPeak := roundTo1DP(float64(maxReqPerMin) / 60.0)
-	tpsPeak := roundTo1DP(float64(maxTokPerMin) / 60.0)
-
-	windowSeconds := end.Sub(start).Seconds()
-	if windowSeconds <= 0 {
-		windowSeconds = 1
-	}
-
-	requestCountTotal := successCount + errorTotal
-	requestCountSLA := successCount + errorCountSLA
-
-	sla := safeDivideFloat64(float64(successCount), float64(requestCountSLA))
-	errorRate := safeDivideFloat64(float64(errorCountSLA), float64(requestCountSLA))
-	upstreamErrorRate := safeDivideFloat64(float64(upstreamExcl), float64(requestCountSLA))
-
-	qpsAvg := roundTo1DP(float64(requestCountTotal) / windowSeconds)
-	tpsAvg := roundTo1DP(float64(tokenConsumed) / windowSeconds)
-	if degraded {
-		if qpsCurrent <= 0 {
-			qpsCurrent = qpsAvg
-		}
-		if tpsCurrent <= 0 {
-			tpsCurrent = tpsAvg
-		}
-		if qpsPeak <= 0 {
-			qpsPeak = roundTo1DP(math.Max(qpsCurrent, qpsAvg))
-		}
-		if tpsPeak <= 0 {
-			tpsPeak = roundTo1DP(math.Max(tpsCurrent, tpsAvg))
-		}
-	}
-
-	duration := opsTraffic1mHistToPercentiles(accum.durCount, accum.durSumMs, accum.durMax, accum.durHist)
-	ttft := opsTraffic1mHistToPercentiles(accum.ttftCount, accum.ttftSumMs, accum.ttftMax, accum.ttftHist)
-
-	return &service.OpsDashboardOverview{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  strings.TrimSpace(filter.Platform),
-		GroupID:   filter.GroupID,
-
-		SuccessCount:         successCount,
-		ErrorCountTotal:      errorTotal,
-		BusinessLimitedCount: businessLimited,
-		ErrorCountSLA:        errorCountSLA,
-		RequestCountTotal:    requestCountTotal,
-		RequestCountSLA:      requestCountSLA,
-		TokenConsumed:        tokenConsumed,
-
-		SLA:                          roundTo4DP(sla),
-		ErrorRate:                    roundTo4DP(errorRate),
-		UpstreamErrorRate:            roundTo4DP(upstreamErrorRate),
-		UpstreamErrorCountExcl429529: upstreamExcl,
-		Upstream429Count:             upstream429,
-		Upstream529Count:             upstream529,
-
-		QPS: service.OpsRateSummary{
-			Current: qpsCurrent,
-			Peak:    qpsPeak,
-			Avg:     qpsAvg,
-		},
-		TPS: service.OpsRateSummary{
-			Current: tpsCurrent,
-			Peak:    tpsPeak,
-			Avg:     tpsAvg,
-		},
-
-		Duration: duration,
-		TTFT:     ttft,
-	}, true, nil
+	return out, ok, nil
 }
 
 func (r *opsRepository) getDashboardOverviewRaw(ctx context.Context, filter *service.OpsDashboardFilter) (*service.OpsDashboardOverview, error) {
@@ -1155,7 +1192,7 @@ FROM usage_logs ul
 ` + where
 
 	var tokens sql.NullInt64
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(&successCount, &tokens); err != nil {
+	if err := r.querier().QueryRowContext(ctx, q, args...).Scan(&successCount, &tokens); err != nil {
 		return 0, 0, err
 	}
 	if tokens.Valid {
@@ -1244,7 +1281,7 @@ SELECT
 FROM ops_error_logs
 ` + where
 
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(
+	if err := r.querier().QueryRowContext(ctx, q, args...).Scan(
 		&errorTotal,
 		&businessLimited,
 		&errorCountSLA,
@@ -1276,12 +1313,26 @@ func (r *opsRepository) queryCurrentRates(ctx context.Context, filter *service.O
 
 func (r *opsRepository) queryPeakRates(ctx context.Context, filter *service.OpsDashboardFilter, start, end time.Time) (qpsPeak float64, tpsPeak float64, err error) {
 	if filter == nil || filter.QueryMode != service.OpsQueryModeRaw {
-		win, ok, covErr := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if covErr != nil {
-			return 0, 0, covErr
+		var usedRollup bool
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, covErr := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+			if covErr != nil {
+				return covErr
+			}
+			if !ok {
+				return nil
+			}
+			qpsPeak, tpsPeak, err = snap.queryPeakRatesFromMinuteRollup(ctx, filter, win)
+			if err != nil {
+				return err
+			}
+			usedRollup = true
+			return nil
+		}); err != nil {
+			return 0, 0, err
 		}
-		if ok {
-			return r.queryPeakRatesFromMinuteRollup(ctx, filter, win)
+		if usedRollup {
+			return qpsPeak, tpsPeak, nil
 		}
 	}
 	return r.queryPeakRatesRaw(ctx, filter, start, end)
@@ -1318,7 +1369,7 @@ SELECT
 FROM per_minute`
 
 	var maxReqPerMinute, maxTokensPerMinute int64
-	if err := r.db.QueryRowContext(ctx, q, scopeArgs...).Scan(&maxReqPerMinute, &maxTokensPerMinute); err != nil {
+	if err := r.querier().QueryRowContext(ctx, q, scopeArgs...).Scan(&maxReqPerMinute, &maxTokensPerMinute); err != nil {
 		return 0, 0, err
 	}
 
@@ -1407,7 +1458,7 @@ FROM combined`
 	args := append(usageArgs, errorArgs...)
 
 	var maxReqNull, maxTokensNull sql.NullInt64
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(&maxReqNull, &maxTokensNull); err != nil {
+	if err := r.querier().QueryRowContext(ctx, q, args...).Scan(&maxReqNull, &maxTokensNull); err != nil {
 		return 0, 0, err
 	}
 	if maxReqNull.Valid {

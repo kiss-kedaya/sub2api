@@ -344,6 +344,7 @@ func TestOpsTraffic1mGroupWithoutPlatformPeakAggregation(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -352,6 +353,7 @@ func TestOpsTraffic1mGroupWithoutPlatformPeakAggregation(t *testing.T) {
 			WithArgs(gid, start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"max_req_per_min", "max_tokens_per_min"}).
 				AddRow(int64(180), int64(12000)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		qpsPeak, tpsPeak, err := repo.queryPeakRates(context.Background(), &service.OpsDashboardFilter{
@@ -371,6 +373,7 @@ func TestOpsTraffic1mGroupWithoutPlatformPeakAggregation(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -382,6 +385,7 @@ func TestOpsTraffic1mGroupWithoutPlatformPeakAggregation(t *testing.T) {
 				"peak_requests_per_min", "peak_tokens_per_min",
 				"last_min_requests", "last_min_tokens",
 			}).AddRow(int64(210), int64(30), int64(18000), int64(180), int64(12000), int64(180), int64(12000)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		summary, err := repo.GetRealtimeTrafficSummary(context.Background(), &service.OpsDashboardFilter{
@@ -410,6 +414,7 @@ func TestOpsTraffic1mGroupWithoutPlatformPeakAggregation(t *testing.T) {
 		histB := make([]int64, opsTraffic1mHistBucketCount)
 		histB[3] = 120 // [150, 200)
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -434,6 +439,7 @@ func TestOpsTraffic1mGroupWithoutPlatformPeakAggregation(t *testing.T) {
 				AddRow(start.Add(time.Minute), int64(120), int64(12000), int64(0), int64(0), int64(0), int64(0), int64(0), int64(0),
 					int64(120), int64(21600), int64(195), pq.Array(histB),
 					int64(120), int64(10800), int64(100), pq.Array(histB)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		overview, err := repo.GetDashboardOverview(context.Background(), &service.OpsDashboardFilter{
@@ -472,6 +478,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		prevStart := start.Add(-5 * time.Minute)
 		coveredEnd := end.Add(-time.Minute)
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(prevStart, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -487,6 +494,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{
 				"metered_requests", "zero_cost_requests", "window_cost",
 			}).AddRow(int64(50), int64(1), 2.25))
+		mock.ExpectRollback()
 		mock.ExpectQuery(`FROM users`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(4)))
 		mock.ExpectQuery(`FROM billing_balance_settlements`).
@@ -516,6 +524,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		tailHist := make([]int64, opsTraffic1mHistBucketCount)
 		tailHist[3] = 20 // [150, 200)
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -538,6 +547,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 				int64(20), int64(3600), int64(200), pq.Array(tailHist),
 				int64(20), int64(3600), int64(200), pq.Array(tailHist),
 			))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		out, err := repo.GetLatencyPercentiles(context.Background(), &service.OpsDashboardFilter{
@@ -593,6 +603,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		t.Cleanup(func() { _ = db.Close() })
 
 		end10 := start.Add(10 * time.Minute)
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end10).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -602,6 +613,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"bucket_idx", "upstream_5xx", "gateway_5xx"}).
 				AddRow(int64(0), int64(42), int64(3)).
 				AddRow(int64(1), int64(100), int64(7)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		buckets, err := repo.CountErrorLogs5xxBySource(context.Background(), start, end10, 300, "", nil)
@@ -646,6 +658,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		h[9] = 2            // 1000-2000ms = 2
 		h[10], h[27] = 8, 5 // 2000ms+ = 13
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -653,6 +666,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		mock.ExpectQuery(`(?s)SELECT duration_hist\s+FROM ops_traffic_metrics_1m`).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"duration_hist"}).AddRow(pq.Array(h)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		resp, err := repo.GetLatencyHistogram(context.Background(), &service.OpsDashboardFilter{
@@ -677,6 +691,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = db.Close() })
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -684,6 +699,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		mock.ExpectQuery(`(?s)SUM\(success_count\).*FROM ops_traffic_metrics_1m`).
 			WithArgs(start, end).
 			WillReturnRows(sqlmock.NewRows([]string{"s", "e", "t"}).AddRow(int64(100), int64(5), int64(50000)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		stats, err := repo.GetWindowStats(context.Background(), &service.OpsDashboardFilter{
@@ -703,7 +719,8 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		t.Cleanup(func() { _ = db.Close() })
 
 		end2 := start.Add(2 * time.Minute)
-		// Throughput trend (global -> main + platform breakdown)
+		// Throughput trend (global -> main + platform breakdown inside one snapshot tx)
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end2).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -717,6 +734,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"platform", "request_count", "token_consumed"}).
 				AddRow("anthropic", int64(40), int64(4000)).
 				AddRow("openai", int64(20), int64(2000)))
+		mock.ExpectRollback()
 
 		repo := &opsRepository{db: db}
 		tResp, err := repo.GetThroughputTrend(context.Background(), &service.OpsDashboardFilter{
@@ -732,6 +750,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		require.Equal(t, "anthropic", tResp.ByPlatform[0].Platform)
 
 		// Top groups by platform
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end2).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -744,6 +763,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 			WithArgs("openai", start, end2, 10).
 			WillReturnRows(sqlmock.NewRows([]string{"group_id", "group_name", "request_count", "token_consumed"}).
 				AddRow(int64(7), "gpt-prod", int64(20), int64(2000)))
+		mock.ExpectRollback()
 
 		tgResp, err := repo.GetThroughputTrend(context.Background(), &service.OpsDashboardFilter{
 			StartTime: start,
@@ -757,6 +777,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		require.Equal(t, "gpt-prod", tgResp.TopGroups[0].GroupName)
 
 		// Error trend
+		mock.ExpectBegin()
 		mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 			WithArgs(start, end2).
 			WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
@@ -767,6 +788,7 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 				"bucket", "error_total", "business_limited", "error_sla",
 				"upstream_excl", "upstream_429", "upstream_529",
 			}).AddRow(start, int64(12), int64(2), int64(10), int64(5), int64(3), int64(1)))
+		mock.ExpectRollback()
 
 		eResp, err := repo.GetErrorTrend(context.Background(), &service.OpsDashboardFilter{
 			StartTime: start,
@@ -885,13 +907,17 @@ func TestOpsTraffic1mHistPercentileWithBounds(t *testing.T) {
 }
 
 type rawLatencyTimeoutTestConnector struct {
-	mu          sync.Mutex
-	latencyHook func(ctx context.Context) error
-	sawDeadline bool
-	remaining   time.Duration
-	start       time.Time
-	end         time.Time
-	coveredEnd  time.Time
+	mu            sync.Mutex
+	latencyHook   func(ctx context.Context) error
+	sawDeadline   bool
+	remaining     time.Duration
+	start         time.Time
+	end           time.Time
+	coveredEnd    time.Time
+	txBeginCount  int
+	txRollbackCnt int
+	lastTxOpts    driver.TxOptions
+	queryInTx     []bool
 }
 
 func (c *rawLatencyTimeoutTestConnector) Connect(context.Context) (driver.Conn, error) {
@@ -902,6 +928,24 @@ func (c *rawLatencyTimeoutTestConnector) Driver() driver.Driver { return nil }
 
 type rawLatencyTimeoutTestConn struct {
 	parent *rawLatencyTimeoutTestConnector
+	inTx   bool
+}
+
+type rawLatencyTimeoutTestTx struct {
+	conn *rawLatencyTimeoutTestConn
+}
+
+func (tx *rawLatencyTimeoutTestTx) Commit() error {
+	tx.conn.inTx = false
+	return nil
+}
+
+func (tx *rawLatencyTimeoutTestTx) Rollback() error {
+	tx.conn.inTx = false
+	tx.conn.parent.mu.Lock()
+	tx.conn.parent.txRollbackCnt++
+	tx.conn.parent.mu.Unlock()
+	return nil
 }
 
 func (c *rawLatencyTimeoutTestConn) Prepare(string) (driver.Stmt, error) {
@@ -909,10 +953,21 @@ func (c *rawLatencyTimeoutTestConn) Prepare(string) (driver.Stmt, error) {
 }
 func (c *rawLatencyTimeoutTestConn) Close() error { return nil }
 func (c *rawLatencyTimeoutTestConn) Begin() (driver.Tx, error) {
-	return nil, errors.New("not implemented")
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+func (c *rawLatencyTimeoutTestConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	c.inTx = true
+	c.parent.mu.Lock()
+	c.parent.txBeginCount++
+	c.parent.lastTxOpts = opts
+	c.parent.mu.Unlock()
+	return &rawLatencyTimeoutTestTx{conn: c}, nil
 }
 
 func (c *rawLatencyTimeoutTestConn) QueryContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	c.parent.mu.Lock()
+	c.parent.queryInTx = append(c.parent.queryInTx, c.inTx)
+	c.parent.mu.Unlock()
 	switch {
 	case strings.Contains(query, "covered_minutes"):
 		return &staticDriverRows{
@@ -1031,6 +1086,14 @@ func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
 		// Rollup latency percentiles are preserved.
 		require.NotNil(t, overview.Duration.Max)
 		require.Equal(t, 95, *overview.Duration.Max)
+		require.Equal(t, 1, conn.txBeginCount)
+		require.Equal(t, 1, conn.txRollbackCnt)
+		require.Equal(t, driver.IsolationLevel(sql.LevelRepeatableRead), conn.lastTxOpts.Isolation)
+		require.True(t, conn.lastTxOpts.ReadOnly)
+		require.NotEmpty(t, conn.queryInTx)
+		for _, inTx := range conn.queryInTx {
+			require.True(t, inTx, "coverage, rollup, and raw edge queries must share one REPEATABLE READ snapshot tx")
+		}
 	})
 
 	t.Run("returns non-timeout DB errors instead of silently degrading", func(t *testing.T) {
@@ -1126,10 +1189,12 @@ func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *tes
 	// across [prevStart=10:00, end=10:10), sees 9 covered minutes (10:02 missing,
 	// max_bucket=10:09 -> expected=10), and cleanly falls back to raw usage_logs.
 	opsRepo := &opsRepository{db: db}
+	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
 		WithArgs(prevStart, end).
 		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
 			AddRow(int64(9), end.Add(-time.Minute)))
+	mock.ExpectRollback()
 	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
 		WithArgs(start, end, prevStart).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -1148,4 +1213,228 @@ func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *tes
 	require.InDelta(t, 6.0, snap.WindowCostUSD, 1e-9)
 	require.InDelta(t, 4.5, snap.PreviousWindowCostUSD, 1e-9)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type opsSnapshotProbeConnector struct {
+	mu        sync.Mutex
+	txOpts    []driver.TxOptions
+	rollbacks int
+	queriesIn []bool
+	handler   func(query string) (driver.Rows, error)
+}
+
+func (c *opsSnapshotProbeConnector) Connect(context.Context) (driver.Conn, error) {
+	return &opsSnapshotProbeConn{parent: c}, nil
+}
+
+func (c *opsSnapshotProbeConnector) Driver() driver.Driver { return nil }
+
+type opsSnapshotProbeConn struct {
+	parent *opsSnapshotProbeConnector
+	inTx   bool
+}
+
+type opsSnapshotProbeTx struct{ conn *opsSnapshotProbeConn }
+
+func (tx *opsSnapshotProbeTx) Commit() error {
+	tx.conn.inTx = false
+	return nil
+}
+
+func (tx *opsSnapshotProbeTx) Rollback() error {
+	tx.conn.inTx = false
+	tx.conn.parent.mu.Lock()
+	tx.conn.parent.rollbacks++
+	tx.conn.parent.mu.Unlock()
+	return nil
+}
+
+func (c *opsSnapshotProbeConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("not implemented")
+}
+func (c *opsSnapshotProbeConn) Close() error { return nil }
+func (c *opsSnapshotProbeConn) Begin() (driver.Tx, error) {
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+func (c *opsSnapshotProbeConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	c.inTx = true
+	c.parent.mu.Lock()
+	c.parent.txOpts = append(c.parent.txOpts, opts)
+	c.parent.mu.Unlock()
+	return &opsSnapshotProbeTx{conn: c}, nil
+}
+func (c *opsSnapshotProbeConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	c.parent.mu.Lock()
+	c.parent.queriesIn = append(c.parent.queriesIn, c.inTx)
+	c.parent.mu.Unlock()
+	return c.parent.handler(query)
+}
+
+func TestOpsTraffic1mReadPathsEnforceRepeatableReadReadOnlySnapshot(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	end := start.Add(5 * time.Minute)
+	hist := make([]int64, opsTraffic1mHistBucketCount)
+	hist[1] = 10
+	histVal, err := pq.Array(hist).Value()
+	require.NoError(t, err)
+
+	newRepo := func(t *testing.T, handler func(query string) (driver.Rows, error)) (*opsRepository, *opsSnapshotProbeConnector) {
+		t.Helper()
+		conn := &opsSnapshotProbeConnector{handler: handler}
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+		return &opsRepository{db: db}, conn
+	}
+
+	assertSingleRepeatableReadTx := func(t *testing.T, conn *opsSnapshotProbeConnector, minQueries int, allowOutsideTail int) {
+		t.Helper()
+		require.Len(t, conn.txOpts, 1, "must open exactly one snapshot tx")
+		require.Equal(t, driver.IsolationLevel(sql.LevelRepeatableRead), conn.txOpts[0].Isolation)
+		require.True(t, conn.txOpts[0].ReadOnly)
+		require.Equal(t, 1, conn.rollbacks)
+		require.GreaterOrEqual(t, len(conn.queriesIn), minQueries)
+		inTxCount := 0
+		for _, v := range conn.queriesIn {
+			if v {
+				inTxCount++
+			}
+		}
+		require.Equal(t, len(conn.queriesIn)-allowOutsideTail, inTxCount)
+	}
+
+	t.Run("GetBillingAnomalySnapshot reads coverage + rollup + raw tail in one REPEATABLE READ tx", func(t *testing.T) {
+		repo, conn := newRepo(t, func(q string) (driver.Rows, error) {
+			switch {
+			case strings.Contains(q, "covered_minutes"):
+				return &staticDriverRows{cols: []string{"c", "m"}, data: [][]driver.Value{{int64(9), end.Add(-2 * time.Minute)}}}, nil
+			case strings.Contains(q, "FROM ops_traffic_metrics_1m"):
+				return &staticDriverRows{cols: []string{"m", "z", "wc", "pwc", "pwz"}, data: [][]driver.Value{{int64(10), int64(0), 1.5, 1.0, int64(0)}}}, nil
+			case strings.Contains(q, "FROM usage_logs"):
+				return &staticDriverRows{cols: []string{"m", "z", "wc"}, data: [][]driver.Value{{int64(2), int64(0), 0.5}}}, nil
+			default:
+				return &staticDriverRows{cols: []string{"cnt"}, data: [][]driver.Value{{int64(0)}}}, nil
+			}
+		})
+		snap, err := repo.GetBillingAnomalySnapshot(context.Background(), start, end)
+		require.NoError(t, err)
+		require.Equal(t, int64(12), snap.MeteredRequests)
+		// 3 queries inside snapshot tx + 2 stock queries (users, billing_balance_settlements) outside tx.
+		assertSingleRepeatableReadTx(t, conn, 5, 2)
+	})
+
+	t.Run("GetLatencyPercentiles, GetLatencyHistogram, GetWindowStats, CountErrorLogs5xxBySource, GetRealtimeTrafficSummary, GetThroughputTrend, GetErrorTrend", func(t *testing.T) {
+		coveredEnd := end.Add(-time.Minute)
+		cases := []struct {
+			name string
+			run  func(r *opsRepository) error
+		}{
+			{
+				name: "GetLatencyPercentiles",
+				run: func(r *opsRepository) error {
+					_, err := r.GetLatencyPercentiles(context.Background(), &service.OpsDashboardFilter{QueryMode: service.OpsQueryModeAuto}, start, end)
+					return err
+				},
+			},
+			{
+				name: "GetLatencyHistogram",
+				run: func(r *opsRepository) error {
+					_, err := r.GetLatencyHistogram(context.Background(), &service.OpsDashboardFilter{StartTime: start, EndTime: end, QueryMode: service.OpsQueryModeAuto})
+					return err
+				},
+			},
+			{
+				name: "GetWindowStats",
+				run: func(r *opsRepository) error {
+					_, err := r.GetWindowStats(context.Background(), &service.OpsDashboardFilter{StartTime: start, EndTime: end, QueryMode: service.OpsQueryModeAuto})
+					return err
+				},
+			},
+			{
+				name: "CountErrorLogs5xxBySource",
+				run: func(r *opsRepository) error {
+					_, err := r.CountErrorLogs5xxBySource(context.Background(), start, end, 300, "", nil)
+					return err
+				},
+			},
+			{
+				name: "GetRealtimeTrafficSummary",
+				run: func(r *opsRepository) error {
+					_, err := r.GetRealtimeTrafficSummary(context.Background(), &service.OpsDashboardFilter{StartTime: start, EndTime: end, QueryMode: service.OpsQueryModeAuto})
+					return err
+				},
+			},
+			{
+				name: "GetThroughputTrend",
+				run: func(r *opsRepository) error {
+					_, err := r.GetThroughputTrend(context.Background(), &service.OpsDashboardFilter{StartTime: start, EndTime: end, QueryMode: service.OpsQueryModeAuto}, 60)
+					return err
+				},
+			},
+			{
+				name: "GetErrorTrend",
+				run: func(r *opsRepository) error {
+					_, err := r.GetErrorTrend(context.Background(), &service.OpsDashboardFilter{StartTime: start, EndTime: end, QueryMode: service.OpsQueryModeAuto}, 60)
+					return err
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				repo, conn := newRepo(t, func(q string) (driver.Rows, error) {
+					switch {
+					case strings.Contains(q, "covered_minutes"):
+						return &staticDriverRows{cols: []string{"c", "m"}, data: [][]driver.Value{{int64(4), coveredEnd.Add(-time.Minute)}}}, nil
+					case strings.Contains(q, "SELECT duration_hist"):
+						return &staticDriverRows{cols: []string{"duration_hist"}, data: [][]driver.Value{{histVal}}}, nil
+					case strings.Contains(q, "duration_sample_count"):
+						return &staticDriverRows{
+							cols: []string{"dc", "ds", "dm", "dh", "tc", "ts", "tm", "th"},
+							data: [][]driver.Value{{int64(10), int64(800), int64(90), histVal, int64(10), int64(400), int64(50), histVal}},
+						}, nil
+					case strings.Contains(q, "upstream_5xx"):
+						return &staticDriverRows{cols: []string{"idx", "u", "g"}, data: [][]driver.Value{{int64(0), int64(1), int64(0)}}}, nil
+					case strings.Contains(q, "last_min_requests"):
+						return &staticDriverRows{cols: []string{"s", "e", "t", "pr", "pt", "lr", "lt"}, data: [][]driver.Value{{int64(10), int64(0), int64(100), int64(5), int64(50), int64(5), int64(50)}}}, nil
+					case strings.Contains(q, "account_switch_count") || strings.Contains(q, "switch_count"):
+						return &staticDriverRows{cols: []string{"b", "r", "t", "sw"}, data: [][]driver.Value{{start, int64(10), int64(100), int64(0)}}}, nil
+					case strings.Contains(q, "WHERE scope = 1") || strings.Contains(q, "WITH usage_totals"):
+						return &staticDriverRows{cols: []string{"p", "r", "t"}, data: [][]driver.Value{{"openai", int64(10), int64(100)}}}, nil
+					case strings.Contains(q, "upstream_excl") && strings.Contains(q, "bucket"):
+						return &staticDriverRows{cols: []string{"b", "et", "bl", "es", "ue", "u4", "u5"}, data: [][]driver.Value{{start, int64(1), int64(0), int64(1), int64(1), int64(0), int64(0)}}}, nil
+					case strings.Contains(q, "upstream_excl"):
+						return &staticDriverRows{cols: []string{"et", "bl", "es", "ue", "u4", "u5"}, data: [][]driver.Value{{int64(1), int64(0), int64(1), int64(1), int64(0), int64(0)}}}, nil
+					case strings.Contains(q, "COALESCE(SUM(success_count), 0)::bigint") && strings.Contains(q, "error_count_total"):
+						return &staticDriverRows{cols: []string{"s", "e", "t"}, data: [][]driver.Value{{int64(10), int64(1), int64(100)}}}, nil
+					case strings.Contains(q, "peak_requests_per_min"):
+						return &staticDriverRows{cols: []string{"s", "e", "t", "pr", "pt"}, data: [][]driver.Value{{int64(2), int64(0), int64(20), int64(2), int64(20)}}}, nil
+					case strings.Contains(q, "AS ord"):
+						return &staticDriverRows{cols: []string{"r", "c", "o"}, data: [][]driver.Value{{"0-100ms", int64(2), int64(1)}}}, nil
+					default:
+						return &staticDriverRows{cols: []string{"s", "t"}, data: [][]driver.Value{{int64(2), int64(20)}}}, nil
+					}
+				})
+				require.NoError(t, tc.run(repo))
+				assertSingleRepeatableReadTx(t, conn, 3, 0)
+			})
+		}
+	})
+
+	t.Run("OpsQueryModeRaw skips snapshot transaction", func(t *testing.T) {
+		repo, conn := newRepo(t, func(q string) (driver.Rows, error) {
+			return &staticDriverRows{cols: []string{"r", "c", "o"}, data: [][]driver.Value{{"0-100ms", int64(5), int64(1)}}}, nil
+		})
+		resp, err := repo.GetLatencyHistogram(context.Background(), &service.OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			QueryMode: service.OpsQueryModeRaw,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(5), resp.TotalRequests)
+		require.Empty(t, conn.txOpts)
+		require.Zero(t, conn.rollbacks)
+		require.Equal(t, []bool{false}, conn.queriesIn)
+	})
 }

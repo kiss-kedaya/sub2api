@@ -452,6 +452,7 @@ type SubsiteCommissionCreditInput struct {
 	SpreadAmount decimal.Decimal
 	FreezeDays   int
 	Note         string
+	OccurredAt   time.Time
 }
 
 type SubsiteUsageDeltaInput struct {

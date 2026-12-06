@@ -29,12 +29,22 @@ func (r *opsRepository) GetLatencyPercentiles(
 	}
 
 	if filter == nil || filter.QueryMode != service.OpsQueryModeRaw {
-		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
-		if err != nil {
-			return nil, fmt.Errorf("latency percentiles rollup coverage: %w", err)
+		var out *service.OpsLatencyPercentiles
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+			if err != nil {
+				return fmt.Errorf("latency percentiles rollup coverage: %w", err)
+			}
+			if !ok {
+				return nil
+			}
+			out, err = snap.getLatencyPercentilesFromMinuteRollup(ctx, filter, win)
+			return err
+		}); err != nil {
+			return nil, err
 		}
-		if ok {
-			return r.getLatencyPercentilesFromMinuteRollup(ctx, filter, win)
+		if out != nil {
+			return out, nil
 		}
 	}
 
@@ -67,7 +77,7 @@ SELECT
 FROM ops_traffic_metrics_1m
 WHERE ` + scopeWhere
 
-	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	rows, err := r.querier().QueryContext(ctx, q, scopeArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("latency percentiles rollup: %w", err)
 	}
@@ -163,7 +173,7 @@ FROM usage_logs ul
 ` + where
 
 	out := &service.OpsLatencyPercentiles{}
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(
+	if err := r.querier().QueryRowContext(ctx, q, args...).Scan(
 		&out.P95Ms, &out.P99Ms, &out.SampleCount,
 		&out.FirstTokenP95Ms, &out.FirstTokenP99Ms, &out.FirstTokenSampleCount,
 	); err != nil {

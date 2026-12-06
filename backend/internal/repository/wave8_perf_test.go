@@ -96,6 +96,7 @@ func TestWave8OpsGetWindowStats_ParallelUsageAndErrors(t *testing.T) {
 	got, err := repo.getWindowStatsWithMode(context.Background(), &service.OpsDashboardFilter{
 		StartTime: start,
 		EndTime:   end,
+		QueryMode: service.OpsQueryModeRaw,
 	}, true)
 	require.NoError(t, err)
 	require.Equal(t, int64(42), got.SuccessCount)
