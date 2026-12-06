@@ -95,6 +95,7 @@
     "POST /admin/channels :: src/api/admin/channels.ts#create",
     "POST /admin/channels/${id}/duplicate :: src/api/admin/channels.ts#duplicate",
     "DELETE /admin/channels/${id} :: src/api/admin/channels.ts#remove",
+    "POST /admin/channels/pricing/sync-upstream-time-pricing :: src/api/admin/channels.ts#syncUpstreamTimePricing",
     "PUT /admin/channels/${id} :: src/api/admin/channels.ts#update",
     "POST /admin/accounts/${id}/claude/reset-credits/redeem :: src/api/admin/claudeResetCredits.ts#redeemClaudeResetCredit",
     "POST /admin/compliance/accept :: src/api/admin/compliance.ts#<module>",

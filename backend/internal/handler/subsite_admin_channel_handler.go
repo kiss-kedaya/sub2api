@@ -303,6 +303,20 @@ func (h *SubsiteAdminHandler) SyncSelfOperatedChannelPricingModels(c *gin.Contex
 	admin.RespondChannelSyncPricingModels(c, h.pricingSvc)
 }
 
+// SyncSelfOperatedChannelUpstreamTimePricing POST /api/v1/subsite-admin/self-operated/channels/pricing/sync-upstream-time-pricing
+func (h *SubsiteAdminHandler) SyncSelfOperatedChannelUpstreamTimePricing(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var probeSvc *service.UpstreamBillingProbeService
+	if h.consoleSvc != nil {
+		probeSvc = h.consoleSvc.UpstreamBillingProbeService()
+	}
+	subID := subsite.ID
+	admin.RespondChannelSyncUpstreamTimePricing(c, probeSvc, &subID)
+}
+
 func parseSubsiteChannelStatsRules(c *gin.Context, reqs []admin.AccountStatsPricingRuleRequest) ([]service.AccountStatsPricingRule, bool) {
 	rules, err := admin.ParseAccountStatsPricingRules(reqs, func(name string) string {
 		return service.SanitizeSubsitePlainText(name, 100)

@@ -221,6 +221,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	selfChannels.GET("", h.SubsiteAdmin.ListSelfOperatedChannels)
 	selfChannels.GET("/model-pricing", h.SubsiteAdmin.GetSelfOperatedChannelModelDefaultPricing)
 	selfChannels.GET("/pricing/sync-models", h.SubsiteAdmin.SyncSelfOperatedChannelPricingModels)
+	selfChannels.POST("/pricing/sync-upstream-time-pricing", heavy, h.SubsiteAdmin.SyncSelfOperatedChannelUpstreamTimePricing)
 	selfChannels.GET("/:id", h.SubsiteAdmin.GetSelfOperatedChannel)
 	selfChannels.POST("", stepUp, h.SubsiteAdmin.CreateSelfOperatedChannel)
 	selfChannels.POST("/batch", stepUp, h.SubsiteAdmin.BatchSelfOperatedChannels)

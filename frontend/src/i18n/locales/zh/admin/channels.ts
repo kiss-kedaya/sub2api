@@ -286,7 +286,17 @@ export default {
         syncingModels: '同步中...',
         syncModelsSuccess: '已同步 {count} 个新模型',
         syncModelsAlreadyUpToDate: '模型列表已是最新',
-        syncModelsError: '同步模型失败'
+        syncModelsError: '同步模型失败',
+        syncUpstreamTimePricing: '同步上游峰谷定价',
+        syncingUpstreamTimePricing: '同步峰谷中...',
+        syncUpstreamTimePricingNeedGroup: '请先选择至少一个关联分组后再同步上游峰谷定价',
+        syncUpstreamTimePricingNeedModels: '已检测到上游分组峰谷规则，请先添加模型定价条目后再同步',
+        syncUpstreamTimePricingNoUpstream: '所选分组下未找到可同步的自定义中转上游账号',
+        syncUpstreamTimePricingEmpty: '上游节点未配置峰谷分时定价规则',
+        syncUpstreamTimePricingNoModelMatch: '上游峰谷规则未匹配到当前已添加的模型',
+        syncUpstreamTimePricingSuccess: '已同步 {count} 条峰谷定价规则（保存后生效）',
+        syncUpstreamTimePricingSuccessWithHost: '已从 {host} 同步 {count} 条峰谷定价规则（保存后生效）',
+        syncUpstreamTimePricingError: '同步上游峰谷定价失败'
       }
     },
 

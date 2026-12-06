@@ -219,20 +219,22 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 }
 
 type upstreamBillingProbeResponse struct {
-	Object                  string   `json:"object"`
-	SchemaVersion           int      `json:"schema_version"`
-	BillingScope            string   `json:"billing_scope"`
-	GroupRateMultiplier     *float64 `json:"group_rate_multiplier"`
-	UserRateMultiplier      *float64 `json:"user_rate_multiplier"`
-	ResolvedRateMultiplier  *float64 `json:"resolved_rate_multiplier"`
-	PeakRateEnabled         *bool    `json:"peak_rate_enabled"`
-	PeakStart               *string  `json:"peak_start"`
-	PeakEnd                 *string  `json:"peak_end"`
-	PeakRateMultiplier      *float64 `json:"peak_rate_multiplier"`
-	AppliedPeakMultiplier   *float64 `json:"applied_peak_multiplier"`
-	EffectiveRateMultiplier *float64 `json:"effective_rate_multiplier"`
-	Timezone                *string  `json:"timezone"`
-	ObservedAt              string   `json:"observed_at"`
+	Object                  string          `json:"object"`
+	SchemaVersion           int             `json:"schema_version"`
+	BillingScope            string          `json:"billing_scope"`
+	GroupRateMultiplier     *float64        `json:"group_rate_multiplier"`
+	UserRateMultiplier      *float64        `json:"user_rate_multiplier"`
+	ResolvedRateMultiplier  *float64        `json:"resolved_rate_multiplier"`
+	PeakRateEnabled         *bool           `json:"peak_rate_enabled"`
+	PeakStart               *string         `json:"peak_start"`
+	PeakEnd                 *string         `json:"peak_end"`
+	PeakRateMultiplier      *float64        `json:"peak_rate_multiplier"`
+	AppliedPeakMultiplier   *float64        `json:"applied_peak_multiplier"`
+	EffectiveRateMultiplier *float64        `json:"effective_rate_multiplier"`
+	Timezone                *string         `json:"timezone"`
+	ModelTimePricing        json.RawMessage `json:"model_time_pricing,omitempty"`
+	UnscheduledModels       json.RawMessage `json:"unscheduled_time_pricing_models,omitempty"`
+	ObservedAt              string          `json:"observed_at"`
 }
 
 // GetUpstreamBillingProbeSettings returns defaults when the setting is absent.
@@ -1457,8 +1459,9 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 // upstreamBillingProbeTarget is the credential and route one probe uses for
 // both of its upstream requests.
 type upstreamBillingProbeTarget struct {
-	apiKey   string
-	proxyURL string
+	apiKey              string
+	proxyURL            string
+	skipHeaderOverrides bool
 }
 
 // upstreamBillingProbeHTTPResult is one upstream GET. failure is set when no
@@ -1496,7 +1499,9 @@ func (s *UpstreamBillingProbeService) fetchUpstreamProbeBody(
 	if target.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+target.apiKey)
 	}
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	if !target.skipHeaderOverrides {
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+	}
 	if target.apiKey == "" {
 		req.Header.Del("Authorization")
 	}
@@ -1885,6 +1890,12 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 	}
 	if !equalBillingMultiplier(*response.EffectiveRateMultiplier, *response.ResolvedRateMultiplier*appliedPeak) {
 		return nil, fmt.Errorf("inconsistent effective billing multiplier")
+	}
+	if sanitizedTP := sanitizeUpstreamModelTimePricingRaw(response.ModelTimePricing); len(sanitizedTP) > 0 {
+		data["model_time_pricing"] = sanitizedTP
+	}
+	if unscheduled := sanitizeUpstreamUnscheduledModelsRaw(response.UnscheduledModels); len(unscheduled) > 0 {
+		data["unscheduled_time_pricing_models"] = unscheduled
 	}
 	return data, nil
 }

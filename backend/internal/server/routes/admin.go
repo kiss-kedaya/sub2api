@@ -1036,6 +1036,7 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		channels.GET("/:id/operations", h.Admin.Channel.OperationsCatalog)
 		channels.POST("/:id/operations", h.Admin.Channel.MutateOperations)
 		channels.GET("/pricing/sync-models", h.Admin.Channel.SyncPricingModels)
+		channels.POST("/pricing/sync-upstream-time-pricing", h.Admin.Channel.SyncUpstreamTimePricing)
 		channels.GET("/:id", h.Admin.Channel.GetByID)
 		channels.POST("", h.Admin.Channel.Create)
 		channels.POST("/:id/duplicate", h.Admin.Channel.Duplicate)

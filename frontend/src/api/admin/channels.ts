@@ -265,5 +265,45 @@ export async function syncPricingModels(platform: string): Promise<SyncPricingMo
   return data
 }
 
-const channelsAPI = { list, getById, create, update, duplicate, remove, getModelDefaultPricing, syncPricingModels }
+export interface SyncUpstreamTimePricingRequest {
+  platform?: string
+  group_ids: number[]
+  models?: string[]
+}
+
+export interface SyncUpstreamTimePricingResult {
+  matched_models: Record<string, ChannelTimePricing>
+  unscheduled_models?: string[]
+  ambiguous_models?: string[]
+  default_time_pricing?: ChannelTimePricing | null
+  source: 'billing_probe' | 'model_plaza' | 'group_peak_rate' | 'none' | string
+  upstream_host?: string
+  scanned_accounts: number
+  warnings?: string[]
+}
+
+/**
+ * Probe bound upstream relays for peak/valley time pricing schedules (read-only preview)
+ */
+export async function syncUpstreamTimePricing(
+  req: SyncUpstreamTimePricingRequest
+): Promise<SyncUpstreamTimePricingResult> {
+  const { data } = await apiClient.post<SyncUpstreamTimePricingResult>(
+    '/admin/channels/pricing/sync-upstream-time-pricing',
+    req
+  )
+  return data
+}
+
+const channelsAPI = {
+  list,
+  getById,
+  create,
+  update,
+  duplicate,
+  remove,
+  getModelDefaultPricing,
+  syncPricingModels,
+  syncUpstreamTimePricing
+}
 export default channelsAPI

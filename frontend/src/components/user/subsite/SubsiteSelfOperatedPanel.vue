@@ -1607,6 +1607,7 @@ const subsiteChannelsAdapter: ChannelsAdapter = {
   deleteChannel: (id) => subsiteAdminAPI.deleteSelfOperatedChannel(id),
   getModelDefaultPricing: (model) => subsiteAdminAPI.getSelfOperatedChannelModelPricing(model),
   syncPricingModels: (platform) => subsiteAdminAPI.syncSelfOperatedChannelPricingModels(platform),
+  syncUpstreamTimePricing: (req) => subsiteAdminAPI.syncSelfOperatedChannelUpstreamTimePricing(req),
   listGroups: async () => {
     const items = await fetchPaginatedItems(
       (page, pageSize) => subsiteAdminAPI.listSelfOperatedGroups({ page, page_size: pageSize }),

@@ -11,6 +11,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -18,14 +19,23 @@ import (
 
 // ChannelHandler handles admin channel management
 type ChannelHandler struct {
-	channelService *service.ChannelService
-	billingService *service.BillingService
-	pricingService *service.PricingService
+	channelService              *service.ChannelService
+	billingService              *service.BillingService
+	pricingService              *service.PricingService
+	upstreamBillingProbeService *service.UpstreamBillingProbeService
 }
 
 // NewChannelHandler creates a new admin channel handler
 func NewChannelHandler(channelService *service.ChannelService, billingService *service.BillingService, pricingService *service.PricingService) *ChannelHandler {
 	return &ChannelHandler{channelService: channelService, billingService: billingService, pricingService: pricingService}
+}
+
+// SetUpstreamBillingProbeService wires UpstreamBillingProbeService for read-only
+// upstream peak/valley time pricing synchronization.
+func (h *ChannelHandler) SetUpstreamBillingProbeService(svc *service.UpstreamBillingProbeService) {
+	if h != nil {
+		h.upstreamBillingProbeService = svc
+	}
 }
 
 // --- Request / Response types ---
@@ -933,4 +943,72 @@ var platformToLiteLLMProvider = map[string]string{
 // GET /api/v1/admin/channels/pricing/sync-models?platform=anthropic
 func (h *ChannelHandler) SyncPricingModels(c *gin.Context) {
 	RespondChannelSyncPricingModels(c, h.pricingService)
+}
+
+type syncUpstreamTimePricingRequest struct {
+	Platform string   `json:"platform" binding:"omitempty,max=50"`
+	GroupIDs []int64  `json:"group_ids" binding:"required,min=1,max=50"`
+	Models   []string `json:"models" binding:"omitempty,max=500"`
+}
+
+type syncUpstreamTimePricingResponse struct {
+	MatchedModels      map[string]*channelTimePricingResponse `json:"matched_models"`
+	UnscheduledModels  []string                               `json:"unscheduled_models,omitempty"`
+	AmbiguousModels    []string                               `json:"ambiguous_models,omitempty"`
+	DefaultTimePricing *channelTimePricingResponse            `json:"default_time_pricing,omitempty"`
+	Source             string                                 `json:"source"`
+	UpstreamHost       string                                 `json:"upstream_host,omitempty"`
+	ScannedAccounts    int                                    `json:"scanned_accounts"`
+	Warnings           []string                               `json:"warnings,omitempty"`
+}
+
+// RespondChannelSyncUpstreamTimePricing handles read-only upstream peak/valley
+// time pricing sync for both main-site admin and subsite self-operated channels.
+func RespondChannelSyncUpstreamTimePricing(
+	c *gin.Context,
+	probeService *service.UpstreamBillingProbeService,
+	subsiteID *int64,
+) {
+	middleware.SkipAudit(c)
+	if probeService == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	var req syncUpstreamTimePricingRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorFrom(c, infraerrors.BadRequest("INVALID_REQUEST", "group_ids is required (1-50)"))
+		return
+	}
+	res, err := probeService.SyncChannelUpstreamTimePricing(c.Request.Context(), service.SyncChannelUpstreamTimePricingInput{
+		SubsiteID: subsiteID,
+		Platform:  req.Platform,
+		GroupIDs:  req.GroupIDs,
+		Models:    req.Models,
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	matched := make(map[string]*channelTimePricingResponse, len(res.MatchedModels))
+	for model, tp := range res.MatchedModels {
+		if dto := timePricingToResponse(tp); dto != nil {
+			matched[model] = dto
+		}
+	}
+	response.Success(c, syncUpstreamTimePricingResponse{
+		MatchedModels:      matched,
+		UnscheduledModels:  res.UnscheduledModels,
+		AmbiguousModels:    res.AmbiguousModels,
+		DefaultTimePricing: timePricingToResponse(res.DefaultTimePricing),
+		Source:             res.Source,
+		UpstreamHost:       res.UpstreamHost,
+		ScannedAccounts:    res.ScannedAccounts,
+		Warnings:           res.Warnings,
+	})
+}
+
+// SyncUpstreamTimePricing 从关联分组的上游节点同步峰谷分时定价预览（只读不落库）
+// POST /api/v1/admin/channels/pricing/sync-upstream-time-pricing
+func (h *ChannelHandler) SyncUpstreamTimePricing(c *gin.Context) {
+	RespondChannelSyncUpstreamTimePricing(c, h.upstreamBillingProbeService, nil)
 }

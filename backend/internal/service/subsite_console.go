@@ -92,6 +92,15 @@ func (s *SubsiteConsoleService) SetSelfOperatedR4Deps(
 	s.rateLimitSvc = rateLimitSvc
 }
 
+// UpstreamBillingProbeService exposes the attached UpstreamBillingProbeService
+// for read-only self-operated channel upstream pricing sync.
+func (s *SubsiteConsoleService) UpstreamBillingProbeService() *UpstreamBillingProbeService {
+	if s == nil {
+		return nil
+	}
+	return s.upstreamBillingProbeSvc
+}
+
 func NewSubsiteConsoleService(
 	subsiteService *SubsiteService,
 	userRepo UserRepository,

@@ -286,7 +286,17 @@ export default {
          syncingModels: 'Syncing...',
          syncModelsSuccess: 'Synced {count} new model(s)',
          syncModelsAlreadyUpToDate: 'Models already up to date',
-         syncModelsError: 'Failed to sync models'
+         syncModelsError: 'Failed to sync models',
+         syncUpstreamTimePricing: 'Sync Upstream Peak Pricing',
+         syncingUpstreamTimePricing: 'Syncing peak pricing...',
+         syncUpstreamTimePricingNeedGroup: 'Select at least one group before syncing upstream peak pricing',
+         syncUpstreamTimePricingNeedModels: 'Upstream group peak schedule detected; add at least one model pricing entry first',
+         syncUpstreamTimePricingNoUpstream: 'No eligible custom upstream relay accounts found in selected groups',
+         syncUpstreamTimePricingEmpty: 'No peak/valley time pricing configured on upstream relay',
+         syncUpstreamTimePricingNoModelMatch: 'Upstream peak schedules did not match any configured models',
+         syncUpstreamTimePricingSuccess: 'Synced {count} peak/valley schedule(s) (save to apply)',
+         syncUpstreamTimePricingSuccessWithHost: 'Synced {count} peak/valley schedule(s) from {host} (save to apply)',
+         syncUpstreamTimePricingError: 'Failed to sync upstream peak pricing'
        }
      },
 

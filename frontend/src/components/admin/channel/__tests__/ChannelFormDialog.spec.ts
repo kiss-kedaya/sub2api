@@ -429,4 +429,243 @@ describe('ChannelFormDialog regressions', () => {
     expect(thirdPayload.features_config?.bedrock_cc_compat).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('syncs upstream peak/valley time pricing, splits mixed entries, and preserves base prices', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
+      matched_models: {
+        'claude-sonnet-4-5': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: true,
+          periods: [
+            { start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 },
+          ],
+        },
+      },
+      source: 'model_plaza',
+      upstream_host: 'relay.example.com',
+      scanned_accounts: 1,
+    })
+    const adapter = createAdapter({ updateChannel, syncUpstreamTimePricing })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['claude-sonnet-4.5', 'claude-haiku-4.5'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="sync-upstream-time-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(syncUpstreamTimePricing).toHaveBeenCalledWith({
+      platform: 'anthropic',
+      group_ids: [11],
+      models: ['claude-sonnet-4.5', 'claude-haiku-4.5'],
+    })
+    expect(showSuccess).toHaveBeenCalled()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.model_pricing).toHaveLength(2)
+    expect(payload.model_pricing?.[0].models).toEqual(['claude-haiku-4.5'])
+    expect(payload.model_pricing?.[0].input_price).toBe(3e-6)
+    expect(payload.model_pricing?.[0].output_price).toBe(15e-6)
+    expect(payload.model_pricing?.[0].time_pricing).toBeNull()
+    expect(payload.model_pricing?.[1].models).toEqual(['claude-sonnet-4.5'])
+    expect(payload.model_pricing?.[1].input_price).toBe(3e-6)
+    expect(payload.model_pricing?.[1].output_price).toBe(15e-6)
+    expect(payload.model_pricing?.[1].time_pricing).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: true,
+      periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 }],
+    })
+    wrapper.unmount()
+  })
+
+  it('leaves ambiguous models untouched during default fallback and refuses concrete-to-wildcard promotion', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
+      matched_models: {
+        'claude-opus-4-1': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '01:00:00', end_time: '07:00:00', multiplier: 0.6 }],
+        },
+      },
+      ambiguous_models: ['claude-sonnet-4-5'],
+      default_time_pricing: {
+        timezone: 'Asia/Shanghai',
+        weekdays_only: false,
+        periods: [{ start_time: '09:00:00', end_time: '18:00:00', multiplier: 1.2 }],
+      },
+      source: 'model_plaza',
+      upstream_host: 'relay.example.com',
+      scanned_accounts: 1,
+      warnings: ['ambiguous_upstream_schedule'],
+    })
+    const adapter = createAdapter({ updateChannel, syncUpstreamTimePricing })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['claude-sonnet-4.5', 'claude-haiku-4.5'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+          {
+            platform: 'anthropic',
+            models: ['claude-opus-*'],
+            billing_mode: 'token',
+            input_price: 15e-6,
+            output_price: 75e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="sync-upstream-time-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    // Entry 1 split: ambiguous claude-sonnet-4.5 stays null; unspecified claude-haiku-4.5 gets defaultTP.
+    // Entry 2: claude-opus-* has narrower upstream claude-opus-4-1 (0.6x) differing from defaultTP (1.2x),
+    // so it stays unchanged (null) instead of overwriting the narrower upstream schedule.
+    const byModel = new Map<string, unknown>()
+    for (const row of payload.model_pricing || []) {
+      for (const m of row.models) {
+        byModel.set(m, row.time_pricing)
+      }
+    }
+    expect(byModel.get('claude-sonnet-4.5')).toBeNull()
+    expect(byModel.get('claude-haiku-4.5')).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '09:00:00', end_time: '18:00:00', multiplier: 1.2 }],
+    })
+    expect(byModel.get('claude-opus-*')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('blocks concrete/wildcard default fallback on ambiguous wildcards and protects narrower upstream schedules', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
+      matched_models: {
+        'gpt-*': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '01:00:00', end_time: '08:00:00', multiplier: 0.5 }],
+        },
+        'gpt-5-mini': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '02:00:00', end_time: '06:00:00', multiplier: 0.4 }],
+        },
+        'deepseek-*': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 }],
+        },
+      },
+      ambiguous_models: ['claude-*'],
+      default_time_pricing: {
+        timezone: 'Asia/Shanghai',
+        weekdays_only: false,
+        periods: [{ start_time: '09:00:00', end_time: '18:00:00', multiplier: 1.2 }],
+      },
+      source: 'model_plaza',
+      upstream_host: 'relay.example.com',
+      scanned_accounts: 1,
+    })
+    const adapter = createAdapter({ updateChannel, syncUpstreamTimePricing })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['claude-haiku-4-5', 'claude-sonnet-*', 'gpt-5-*', 'deepseek-chat-*'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="sync-upstream-time-pricing-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    const byModel = new Map<string, unknown>()
+    for (const row of payload.model_pricing || []) {
+      for (const m of row.models) {
+        byModel.set(m, row.time_pricing)
+      }
+    }
+    // Concrete model & narrower wildcard under ambiguous 'claude-*' stay untouched.
+    expect(byModel.get('claude-haiku-4-5')).toBeNull()
+    expect(byModel.get('claude-sonnet-*')).toBeNull()
+    // 'gpt-5-*' covered by 'gpt-*' (0.5x) but narrower 'gpt-5-mini' (0.4x) differs -> stays null.
+    expect(byModel.get('gpt-5-*')).toBeNull()
+    // 'deepseek-chat-*' covered by 'deepseek-*' with no conflicting narrower rule -> inherits 0.5x.
+    expect(byModel.get('deepseek-chat-*')).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 }],
+    })
+    wrapper.unmount()
+  })
 })

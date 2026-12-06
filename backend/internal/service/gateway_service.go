@@ -1069,6 +1069,14 @@ func NewGatewayService(
 	return svc
 }
 
+// ChannelService returns the attached ChannelService (may be nil in unit tests).
+func (s *GatewayService) ChannelService() *ChannelService {
+	if s == nil {
+		return nil
+	}
+	return s.channelService
+}
+
 // GenerateSessionHash 从预解析请求计算粘性会话 hash
 func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 	if parsed == nil {
