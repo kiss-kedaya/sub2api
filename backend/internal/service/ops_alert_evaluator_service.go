@@ -710,7 +710,7 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 		EndTime:   end,
 		Platform:  platform,
 		GroupID:   groupID,
-		QueryMode: OpsQueryModeRaw,
+		QueryMode: OpsQueryModeAuto,
 	})
 	if err != nil {
 		return 0, false
@@ -1049,7 +1049,7 @@ func (s *OpsAlertEvaluatorService) computeLatencyPercentileMetric(
 		EndTime:   end,
 		Platform:  platform,
 		GroupID:   groupID,
-		QueryMode: OpsQueryModeRaw,
+		QueryMode: OpsQueryModeAuto,
 	}, start, end)
 	if err != nil {
 		logger.LegacyPrintf("service.ops_alert_evaluator",

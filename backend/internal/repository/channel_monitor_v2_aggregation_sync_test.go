@@ -126,8 +126,16 @@ func TestChannelMonitorV2SyncStatementsWriteOnlyChangedRows(t *testing.T) {
 	}
 	statements := map[string]string{"facts": channelMonitorV2FactSyncSQL, "histograms": channelMonitorV2HistogramSyncSQL}
 	for _, rollup := range channelMonitorV2RollupSyncs {
-		assembled[rollup.table] = 1
-		statements[rollup.table] = rollup.sql
+		assembled["legacy:"+rollup.table] = 1
+		statements["legacy:"+rollup.table] = rollup.sql
+	}
+	for _, rollup := range channelMonitorV2RollupFrom1mSyncs {
+		assembled["from1m:"+rollup.table] = 1
+		statements["from1m:"+rollup.table] = rollup.sql
+	}
+	for _, rollup := range channelMonitorV2RollupCascadeSyncs {
+		assembled["cascade:"+rollup.table] = 1
+		statements["cascade:"+rollup.table] = rollup.sql
 	}
 	for name, tables := range assembled {
 		statement := statements[name]
@@ -204,10 +212,33 @@ var channelMonitorV2RollupTables = []string{
 	"channel_monitor_v2_error_metrics_rollup",
 }
 
+var channelMonitorV2RollupWriteOrder = []string{
+	"channel_monitor_v2_user_metrics_rollup",
+	"channel_monitor_v2_metrics_rollup",
+	"channel_monitor_v2_latency_histograms_rollup",
+	"channel_monitor_v2_error_metrics_rollup",
+}
+
+func channelMonitorV2ExpectedParentSeconds(seconds int) int {
+	for _, tier := range channelMonitorV2FixedRollupTiers {
+		if tier.seconds == seconds {
+			return tier.parentSeconds
+		}
+	}
+	return 0
+}
+
 func expectChannelMonitorV2RollupSync(mock sqlmock.Sqlmock, seconds int, start, end time.Time) {
-	for _, table := range channelMonitorV2RollupTables {
+	parentSeconds := channelMonitorV2ExpectedParentSeconds(seconds)
+	for _, table := range channelMonitorV2RollupWriteOrder {
+		if parentSeconds == 0 {
+			mock.ExpectExec("INSERT INTO "+table+" AS cur").
+				WithArgs(fmt.Sprintf("%d seconds", seconds), seconds, start, end).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			continue
+		}
 		mock.ExpectExec("INSERT INTO "+table+" AS cur").
-			WithArgs(fmt.Sprintf("%d seconds", seconds), seconds, start, end).
+			WithArgs(fmt.Sprintf("%d seconds", seconds), seconds, start, end, parentSeconds).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 }

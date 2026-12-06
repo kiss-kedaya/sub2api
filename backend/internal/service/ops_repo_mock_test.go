@@ -17,6 +17,9 @@ type opsRepoMock struct {
 	GetBillingAnomalySnapshotFn   func(ctx context.Context, start, end time.Time) (*BillingAnomalySnapshot, error)
 	GetLatencyPercentilesFn       func(ctx context.Context, filter *OpsDashboardFilter, start, end time.Time) (*OpsLatencyPercentiles, error)
 	CountErrorLogs5xxBySourceFn   func(ctx context.Context, start, end time.Time, bucketSeconds int, platform string, groupID *int64) ([]*OpsError5xxBucket, error)
+	UpsertMinuteTrafficMetricsFn  func(ctx context.Context, startTime, endTime time.Time) error
+	GetLatestMinuteBucketStartFn  func(ctx context.Context) (time.Time, bool, error)
+	UpsertJobHeartbeatFn          func(ctx context.Context, input *OpsUpsertJobHeartbeatInput) error
 }
 
 func (m *opsRepoMock) InsertErrorLog(ctx context.Context, input *OpsInsertErrorLogInput) (int64, error) {
@@ -121,6 +124,9 @@ func (m *opsRepoMock) GetLatestSystemMetrics(ctx context.Context, windowMinutes 
 }
 
 func (m *opsRepoMock) UpsertJobHeartbeat(ctx context.Context, input *OpsUpsertJobHeartbeatInput) error {
+	if m.UpsertJobHeartbeatFn != nil {
+		return m.UpsertJobHeartbeatFn(ctx, input)
+	}
 	return nil
 }
 
@@ -178,6 +184,20 @@ func (m *opsRepoMock) CreateAlertSilence(ctx context.Context, input *OpsAlertSil
 
 func (m *opsRepoMock) IsAlertSilenced(ctx context.Context, ruleID int64, platform string, groupID *int64, region *string, now time.Time) (bool, error) {
 	return false, nil
+}
+
+func (m *opsRepoMock) UpsertMinuteTrafficMetrics(ctx context.Context, startTime, endTime time.Time) error {
+	if m.UpsertMinuteTrafficMetricsFn != nil {
+		return m.UpsertMinuteTrafficMetricsFn(ctx, startTime, endTime)
+	}
+	return nil
+}
+
+func (m *opsRepoMock) GetLatestMinuteBucketStart(ctx context.Context) (time.Time, bool, error) {
+	if m.GetLatestMinuteBucketStartFn != nil {
+		return m.GetLatestMinuteBucketStartFn(ctx)
+	}
+	return time.Time{}, false, nil
 }
 
 func (m *opsRepoMock) UpsertHourlyMetrics(ctx context.Context, startTime, endTime time.Time) error {

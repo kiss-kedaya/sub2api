@@ -2,22 +2,19 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
-// GetLatencyPercentiles 计算窗口内请求耗时的精确分位数。
+// GetLatencyPercentiles 计算窗口内请求耗时的分位数。
 //
-// 只读，且不在请求热路径上（只由 OpsAlertEvaluatorService 周期调用）。
-//
-// 为什么不用 GetLatencyHistogram：那套桶最大一档是无上界的 `2000ms+`，
-// 推不出 p99 是否超过 3000ms。分位数必须精确算，否则规则形同虚设。
-//
-// 性能：`percentile_cont ... WITHIN GROUP` 需要对窗口内的行排序，所以
-// 时间范围必须走 ul.created_at 索引、且窗口由调用方封顶
-// （service.opsLatencyPercentileMaxWindow）。
+// 优先从 ops_traffic_metrics_1m 的 28 桶对数直方图聚合（并折入不足 1 分钟的尾部
+// 原始样本）；当表未迁移或覆盖不完整、或调用方显式要求 OpsQueryModeRaw 时回退到
+// usage_logs 原始 percentile_cont 查询。
 func (r *opsRepository) GetLatencyPercentiles(
 	ctx context.Context,
 	filter *service.OpsDashboardFilter,
@@ -30,6 +27,104 @@ func (r *opsRepository) GetLatencyPercentiles(
 		return nil, fmt.Errorf("invalid latency percentile window")
 	}
 
+	if filter == nil || filter.QueryMode != service.OpsQueryModeRaw {
+		win, ok, err := r.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+		if err != nil {
+			return nil, fmt.Errorf("latency percentiles rollup coverage: %w", err)
+		}
+		if ok {
+			return r.getLatencyPercentilesFromMinuteRollup(ctx, filter, win)
+		}
+	}
+
+	return r.getLatencyPercentilesRaw(ctx, filter, start, end)
+}
+
+func (r *opsRepository) getLatencyPercentilesFromMinuteRollup(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	win opsTraffic1mWindow,
+) (*service.OpsLatencyPercentiles, error) {
+	platform := ""
+	var groupID *int64
+	if filter != nil {
+		platform = filter.Platform
+		groupID = filter.GroupID
+	}
+
+	scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(platform, groupID, win.rollupStart, win.rollupEnd, 1)
+	q := `
+SELECT
+  duration_sample_count,
+  duration_sum_ms,
+  duration_max_ms,
+  duration_hist,
+  ttft_sample_count,
+  ttft_sum_ms,
+  ttft_max_ms,
+  ttft_hist
+FROM ops_traffic_metrics_1m
+WHERE ` + scopeWhere
+
+	rows, err := r.db.QueryContext(ctx, q, scopeArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("latency percentiles rollup: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	accum := &opsTraffic1mLatencyAccum{}
+	for rows.Next() {
+		var (
+			durCount, durSum   int64
+			durMax             sql.NullInt64
+			durHist            pq.Int64Array
+			ttftCount, ttftSum int64
+			ttftMax            sql.NullInt64
+			ttftHist           pq.Int64Array
+		)
+		if err := rows.Scan(
+			&durCount, &durSum, &durMax, &durHist,
+			&ttftCount, &ttftSum, &ttftMax, &ttftHist,
+		); err != nil {
+			return nil, fmt.Errorf("latency percentiles rollup scan: %w", err)
+		}
+		accum.add(durCount, durSum, durMax, durHist, ttftCount, ttftSum, ttftMax, ttftHist)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("latency percentiles rollup iterate: %w", err)
+	}
+
+	if win.hasRawHead() {
+		if err := r.queryRawLatencyHist(ctx, filter, win.start, win.rollupStart, accum); err != nil {
+			return nil, fmt.Errorf("latency percentiles raw head: %w", err)
+		}
+	}
+	if win.hasRawTail() {
+		if err := r.queryRawLatencyHist(ctx, filter, win.rollupEnd, win.end, accum); err != nil {
+			return nil, fmt.Errorf("latency percentiles raw tail: %w", err)
+		}
+	}
+
+	out := &service.OpsLatencyPercentiles{
+		SampleCount:           accum.durCount,
+		FirstTokenSampleCount: accum.ttftCount,
+	}
+	if accum.durCount > 0 {
+		out.P95Ms, _ = opsTraffic1mHistPercentile(accum.durHist, accum.durMax, 0.95)
+		out.P99Ms, _ = opsTraffic1mHistPercentile(accum.durHist, accum.durMax, 0.99)
+	}
+	if accum.ttftCount > 0 {
+		out.FirstTokenP95Ms, _ = opsTraffic1mHistPercentile(accum.ttftHist, accum.ttftMax, 0.95)
+		out.FirstTokenP99Ms, _ = opsTraffic1mHistPercentile(accum.ttftHist, accum.ttftMax, 0.99)
+	}
+	return out, nil
+}
+
+func (r *opsRepository) getLatencyPercentilesRaw(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	start, end time.Time,
+) (*service.OpsLatencyPercentiles, error) {
 	join, where, args, _ := buildUsageWhere(filter, start.UTC(), end.UTC(), 1)
 
 	// duration_ms 为 NULL 的行（例如上游没回报耗时）不参与统计，

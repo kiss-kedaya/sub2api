@@ -89,6 +89,11 @@ type APIKeyUsageTrendPoint = usagestats.APIKeyUsageTrendPoint
 
 // GetAPIKeyUsageTrend returns usage trend data grouped by API key and date
 func (r *usageLogRepository) GetAPIKeyUsageTrend(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) (results []APIKeyUsageTrendPoint, err error) {
+	if r.rollupReadEnabled.Load() {
+		if trend, covered, rollupErr := r.GetAPIKeyUsageTrendWithRollups(ctx, startTime, endTime, granularity, limit); rollupErr == nil && covered {
+			return trend, nil
+		}
+	}
 	dateFormat := safeDateFormat(granularity)
 
 	query := fmt.Sprintf(`

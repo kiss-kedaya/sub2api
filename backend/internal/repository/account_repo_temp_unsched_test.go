@@ -353,7 +353,7 @@ type captureQuerySQL struct {
 }
 
 func (c captureQuerySQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return c.db.ExecContext(ctx, query, args...)
+	return c.db.ExecContext(ctx, query, args...) //nolint:gosec // G701: 测试用透传包装，query 由被测代码构造、这里只记录并转发，不拼接任何输入
 }
 
 func (c captureQuerySQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {

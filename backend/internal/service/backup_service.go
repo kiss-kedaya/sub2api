@@ -211,6 +211,10 @@ var DefaultCriticalExcludeTableData = []string{
 	"public.usage_dashboard_hourly_users",
 	"public.usage_dashboard_hourly_dimensions",
 	"public.usage_dashboard_hourly_dimension_coverage",
+	"public.usage_api_key_hourly",
+	"public.usage_api_key_daily",
+	"public.usage_account_hourly",
+	"public.usage_subsite_hourly",
 	"public.usage_group_daily_rollups",
 
 	// Request capture, connection traces, small-request retention, traffic & prompt/moderation logs
@@ -255,6 +259,7 @@ var DefaultCriticalExcludeTableData = []string{
 	"public.ops_system_logs",
 	"public.ops_system_log_cleanup_audits",
 	"public.ops_system_metrics",
+	"public.ops_traffic_metrics_1m",
 	"public.ops_metrics_hourly",
 	"public.ops_metrics_daily",
 	"public.ops_alert_events",

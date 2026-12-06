@@ -520,24 +520,74 @@ ON CONFLICT (id) DO UPDATE SET
   backfill_cursor = LEAST(COALESCE(channel_monitor_v2_watermarks.backfill_cursor, EXCLUDED.backfill_cursor), EXCLUDED.backfill_cursor),
   updated_at = NOW()`
 
-var channelMonitorV2FixedRollupSeconds = []int{300, 3600, 43200, 86400}
+// channelMonitorV2FixedRollupTier describes one precomputed fixed-size rollup tier
+// and its direct aggregation source in the cascade chain:
+//
+//	1m -> 300s -> 3600s -> (43200s, 86400s)
+//
+// Mathematical & operational invariants:
+//   - All tiers share the UTC epoch date_bin origin (1970-01-01 00:00:00+00) and
+//     nest cleanly (60 | 300 | 3600 | 43200 and 3600 | 86400), so every target
+//     bucket is an exact disjoint union of parent buckets.
+//   - 86400s MUST cascade from 3600s (never 43200s): dropCoarseRollupsStartingIn
+//     drops in-progress 43200s buckets when a window starts at 00:00/12:00 inside
+//     one 12h bucket, whereas 3600s is always maintained on every tick.
+//   - For each tier, user_metrics_rollup is synced BEFORE metrics_rollup. When
+//     cascading metrics_rollup, raw_m reads parent metrics_rollup (12 additive
+//     columns only — never parent cache_filtered_*) and u_model reads parent
+//     user_metrics_rollup, then re-runs the exact quantile outlier filter for
+//     the target bucket size so cache_filtered_{read,total}_tokens remain
+//     bit-for-bit identical to flat 1m aggregation.
+//   - Cold-start / partial-backfill / retention safety:
+//   - Every RecomputeRange / RecomputeLiveRange transaction writes 1m -> 300s
+//     -> 3600s atomically, so all existing deployments already have 300s and
+//     3600s covering every committed 1m bucket.
+//   - During initial historical backfill (backfill_cursor > now-90d), retention
+//     pruning is disabled, so 300s and 3600s stay complete across all chunks
+//     (including >7d and >30d) before 43200s/86400s read them.
+//   - After backfill completes, retention is monotonically non-decreasing along
+//     the cascade (1m 3d/7d <= 300s 7d <= 3600s 30d <= 43200s 45d <= 86400s 90d),
+//     while live catch-up is bounded to 6h and RecomputeRange always populates
+//     1m -> 300s -> 3600s -> 43200s/86400s before pruneChannelMonitorV2Retention.
+type channelMonitorV2FixedRollupTier struct {
+	seconds       int
+	parentSeconds int // 0 = aggregate from *_1m facts; >0 = cascade from *_rollup WHERE bucket_seconds = parentSeconds
+}
+
+var channelMonitorV2FixedRollupTiers = []channelMonitorV2FixedRollupTier{
+	{seconds: 300, parentSeconds: 0},
+	{seconds: 3600, parentSeconds: 300},
+	{seconds: 43200, parentSeconds: 3600},
+	{seconds: 86400, parentSeconds: 3600},
+}
 
 func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, tx *sql.Tx, start, end time.Time) error {
-	for _, seconds := range channelMonitorV2FixedRollupSeconds {
+	if !start.Before(end) {
+		return nil
+	}
+	for _, tier := range channelMonitorV2FixedRollupTiers {
 		// Coarse buckets are immutable between boundaries during the normal
 		// trailing refresh. Historical backfills and boundary-crossing windows
 		// still rebuild them; this avoids repeatedly regrouping the full current
 		// day/user table every few minutes.
-		if seconds >= 43200 && sameFixedRollupBucket(start, end, seconds) {
-			if err := dropCoarseRollupsStartingIn(ctx, tx, seconds, start, end); err != nil {
+		if tier.seconds >= 43200 && sameFixedRollupBucket(start, end, tier.seconds) {
+			if err := dropCoarseRollupsStartingIn(ctx, tx, tier.seconds, start, end); err != nil {
 				return err
 			}
 			continue
 		}
-		interval := fmt.Sprintf("%d seconds", seconds)
-		for _, rollup := range channelMonitorV2RollupSyncs {
-			if _, err := tx.ExecContext(ctx, rollup.sql, interval, seconds, start, end); err != nil {
-				return fmt.Errorf("roll up %s %ds: %w", rollup.table, seconds, err)
+		interval := fmt.Sprintf("%d seconds", tier.seconds)
+		if tier.parentSeconds == 0 {
+			for _, rollup := range channelMonitorV2RollupFrom1mSyncs {
+				if _, err := tx.ExecContext(ctx, rollup.sql, interval, tier.seconds, start, end); err != nil {
+					return fmt.Errorf("roll up %s %ds: %w", rollup.table, tier.seconds, err)
+				}
+			}
+			continue
+		}
+		for _, rollup := range channelMonitorV2RollupCascadeSyncs {
+			if _, err := tx.ExecContext(ctx, rollup.sql, interval, tier.seconds, start, end, tier.parentSeconds); err != nil {
+				return fmt.Errorf("roll up %s %ds from %ds: %w", rollup.table, tier.seconds, tier.parentSeconds, err)
 			}
 		}
 	}
@@ -609,37 +659,11 @@ const channelMonitorV2FixedRollupBoundsCTE = `bounds AS (
 // so 1–2 abnormal low-cache users do not drag down a healthy group's cache rate
 // while genuine channel-wide cache drops remain unmasked. Raw token columns stay
 // untouched for exact TPM/TokenCount accounting.
-const channelMonitorV2MetricsRollupSQL = `
-WITH raw_m AS (
-  SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
-         $2::integer AS bucket_seconds,
-         m.platform, m.group_id, m.model,
-         SUM(m.success_requests)::bigint AS success_requests,
-         SUM(m.error_requests)::bigint AS error_requests,
-         SUM(m.upstream_affected_requests)::bigint AS upstream_affected_requests,
-         SUM(m.upstream_attempt_count)::bigint AS upstream_attempt_count,
-         SUM(m.input_tokens)::bigint AS input_tokens,
-         SUM(m.output_tokens)::bigint AS output_tokens,
-         SUM(m.cache_creation_tokens)::bigint AS cache_creation_tokens,
-         SUM(m.cache_read_tokens)::bigint AS cache_read_tokens,
-         SUM(m.ttft_sum_ms)::bigint AS ttft_sum_ms,
-         SUM(m.ttft_count)::bigint AS ttft_count,
-         SUM(m.duration_sum_ms)::bigint AS duration_sum_ms,
-         SUM(m.duration_count)::bigint AS duration_count
-  FROM channel_monitor_v2_metrics_1m m, bounds
-  WHERE m.bucket_start >= bounds.start_at AND m.bucket_start < bounds.end_at
-  GROUP BY 1, 2, 3, 4, 5
-), u_model AS MATERIALIZED (
-  SELECT date_bin($1::interval, u.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
-         u.platform, u.group_id, u.model, u.user_id,
-         SUM(u.cache_read_tokens)::bigint AS cr,
-         SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens)::bigint AS denom
-  FROM channel_monitor_v2_user_metrics_1m u, bounds
-  WHERE u.bucket_start >= bounds.start_at AND u.bucket_start < bounds.end_at
-    AND u.group_id > 0
-  GROUP BY 1, 2, 3, 4, 5
-  HAVING SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens) > 0
-), u_group AS (
+// channelMonitorV2MetricsRollupOutlierTailSQL computes per-bucket group cache
+// outlier exclusion from raw_m and u_model, shared verbatim by both the 1m->300s
+// base rollup and the cascaded parent->target rollups so filter thresholds and
+// clamping can never diverge across tiers.
+const channelMonitorV2MetricsRollupOutlierTailSQL = `), u_group AS (
   SELECT bucket_start, platform, group_id, user_id,
          SUM(denom)::double precision AS denom,
          SUM(cr)::double precision / NULLIF(SUM(denom)::double precision, 0) AS rate
@@ -696,6 +720,38 @@ LEFT JOIN outliers_m om
  AND om.group_id = rm.group_id
  AND om.model = rm.model`
 
+const channelMonitorV2MetricsRollupSQL = `
+WITH raw_m AS (
+  SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
+         $2::integer AS bucket_seconds,
+         m.platform, m.group_id, m.model,
+         SUM(m.success_requests)::bigint AS success_requests,
+         SUM(m.error_requests)::bigint AS error_requests,
+         SUM(m.upstream_affected_requests)::bigint AS upstream_affected_requests,
+         SUM(m.upstream_attempt_count)::bigint AS upstream_attempt_count,
+         SUM(m.input_tokens)::bigint AS input_tokens,
+         SUM(m.output_tokens)::bigint AS output_tokens,
+         SUM(m.cache_creation_tokens)::bigint AS cache_creation_tokens,
+         SUM(m.cache_read_tokens)::bigint AS cache_read_tokens,
+         SUM(m.ttft_sum_ms)::bigint AS ttft_sum_ms,
+         SUM(m.ttft_count)::bigint AS ttft_count,
+         SUM(m.duration_sum_ms)::bigint AS duration_sum_ms,
+         SUM(m.duration_count)::bigint AS duration_count
+  FROM channel_monitor_v2_metrics_1m m, bounds
+  WHERE m.bucket_start >= bounds.start_at AND m.bucket_start < bounds.end_at
+  GROUP BY 1, 2, 3, 4, 5
+), u_model AS MATERIALIZED (
+  SELECT date_bin($1::interval, u.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
+         u.platform, u.group_id, u.model, u.user_id,
+         SUM(u.cache_read_tokens)::bigint AS cr,
+         SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens)::bigint AS denom
+  FROM channel_monitor_v2_user_metrics_1m u, bounds
+  WHERE u.bucket_start >= bounds.start_at AND u.bucket_start < bounds.end_at
+    AND u.group_id > 0
+  GROUP BY 1, 2, 3, 4, 5
+  HAVING SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens) > 0
+` + channelMonitorV2MetricsRollupOutlierTailSQL
+
 const channelMonitorV2UserMetricsRollupSQL = `
 SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start, $2::integer AS bucket_seconds,
        platform, group_id, model, user_id,
@@ -721,3 +777,92 @@ SELECT date_bin($1::interval, e.bucket_start, ` + channelMonitorV2DateBinOrigin 
 FROM channel_monitor_v2_error_metrics_1m e, bounds
 WHERE e.bucket_start >= bounds.start_at AND e.bucket_start < bounds.end_at
 GROUP BY 1, 2, 3, 4, 5, 6, 7`
+
+// Cascaded rollup queries read the direct parent tier ($5::integer = parent
+// bucket_seconds) using scalar InitPlan subqueries against `bounds` so
+// PostgreSQL performs a direct PK range scan on (bucket_seconds, bucket_start)
+// even with enable_nestloop = off in the recompute transaction.
+const channelMonitorV2MetricsRollupCascadeSQL = `
+WITH raw_m AS (
+  SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
+         $2::integer AS bucket_seconds,
+         m.platform, m.group_id, m.model,
+         SUM(m.success_requests)::bigint AS success_requests,
+         SUM(m.error_requests)::bigint AS error_requests,
+         SUM(m.upstream_affected_requests)::bigint AS upstream_affected_requests,
+         SUM(m.upstream_attempt_count)::bigint AS upstream_attempt_count,
+         SUM(m.input_tokens)::bigint AS input_tokens,
+         SUM(m.output_tokens)::bigint AS output_tokens,
+         SUM(m.cache_creation_tokens)::bigint AS cache_creation_tokens,
+         SUM(m.cache_read_tokens)::bigint AS cache_read_tokens,
+         SUM(m.ttft_sum_ms)::bigint AS ttft_sum_ms,
+         SUM(m.ttft_count)::bigint AS ttft_count,
+         SUM(m.duration_sum_ms)::bigint AS duration_sum_ms,
+         SUM(m.duration_count)::bigint AS duration_count
+  FROM channel_monitor_v2_metrics_rollup m
+  WHERE m.bucket_seconds = $5::integer
+    AND m.bucket_start >= (SELECT start_at FROM bounds)
+    AND m.bucket_start < (SELECT end_at FROM bounds)
+  GROUP BY 1, 2, 3, 4, 5
+), u_model AS MATERIALIZED (
+  SELECT date_bin($1::interval, u.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start,
+         u.platform, u.group_id, u.model, u.user_id,
+         SUM(u.cache_read_tokens)::bigint AS cr,
+         SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens)::bigint AS denom
+  FROM channel_monitor_v2_user_metrics_rollup u
+  WHERE u.bucket_seconds = $5::integer
+    AND u.bucket_start >= (SELECT start_at FROM bounds)
+    AND u.bucket_start < (SELECT end_at FROM bounds)
+    AND u.group_id > 0
+  GROUP BY 1, 2, 3, 4, 5
+  HAVING SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens) > 0
+` + channelMonitorV2MetricsRollupOutlierTailSQL
+
+const channelMonitorV2UserMetricsRollupCascadeSQL = `
+SELECT date_bin($1::interval, m.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start, $2::integer AS bucket_seconds,
+       m.platform, m.group_id, m.model, m.user_id,
+       SUM(m.success_requests)::bigint AS success_requests, SUM(m.error_requests)::bigint AS error_requests,
+       SUM(m.input_tokens)::bigint AS input_tokens, SUM(m.output_tokens)::bigint AS output_tokens,
+       SUM(m.cache_creation_tokens)::bigint AS cache_creation_tokens, SUM(m.cache_read_tokens)::bigint AS cache_read_tokens,
+       SUM(m.ttft_sum_ms)::bigint AS ttft_sum_ms, SUM(m.ttft_count)::bigint AS ttft_count,
+       SUM(m.duration_sum_ms)::bigint AS duration_sum_ms, SUM(m.duration_count)::bigint AS duration_count
+FROM channel_monitor_v2_user_metrics_rollup m
+WHERE m.bucket_seconds = $5::integer
+  AND m.bucket_start >= (SELECT start_at FROM bounds)
+  AND m.bucket_start < (SELECT end_at FROM bounds)
+GROUP BY 1, 2, 3, 4, 5, 6`
+
+const channelMonitorV2HistogramRollupCascadeSQL = `
+SELECT date_bin($1::interval, h.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start, $2::integer AS bucket_seconds,
+       h.platform, h.group_id, h.model, h.user_id, h.metric, h.upper_bound_ms, SUM(h.sample_count)::bigint AS sample_count
+FROM channel_monitor_v2_latency_histograms_rollup h
+WHERE h.bucket_seconds = $5::integer
+  AND h.bucket_start >= (SELECT start_at FROM bounds)
+  AND h.bucket_start < (SELECT end_at FROM bounds)
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`
+
+const channelMonitorV2ErrorRollupCascadeSQL = `
+SELECT date_bin($1::interval, e.bucket_start, ` + channelMonitorV2DateBinOrigin + `) AS bucket_start, $2::integer AS bucket_seconds,
+       e.platform, e.group_id, e.model, e.error_category, e.taxonomy_version, SUM(e.error_requests)::bigint AS error_requests
+FROM channel_monitor_v2_error_metrics_rollup e
+WHERE e.bucket_seconds = $5::integer
+  AND e.bucket_start >= (SELECT start_at FROM bounds)
+  AND e.bucket_start < (SELECT end_at FROM bounds)
+GROUP BY 1, 2, 3, 4, 5, 6, 7`
+
+// Per-tier sync order writes user_metrics_rollup BEFORE metrics_rollup so the
+// per-user cache denominator rows are always committed in-tier before any
+// subsequent tier computes outlier-filtered cache metrics from them.
+var channelMonitorV2RollupFrom1mSyncs = []channelMonitorV2RollupSync{
+	{table: channelMonitorV2UserMetricsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2UserMetricsRollupTable, channelMonitorV2UserMetricsRollupSQL)},
+	{table: channelMonitorV2MetricsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2MetricsRollupTable, channelMonitorV2MetricsRollupSQL)},
+	{table: channelMonitorV2HistogramsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2HistogramsRollupTable, channelMonitorV2HistogramRollupSQL)},
+	{table: channelMonitorV2ErrorMetricsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2ErrorMetricsRollupTable, channelMonitorV2ErrorRollupSQL)},
+}
+
+var channelMonitorV2RollupCascadeSyncs = []channelMonitorV2RollupSync{
+	{table: channelMonitorV2UserMetricsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2UserMetricsRollupTable, channelMonitorV2UserMetricsRollupCascadeSQL)},
+	{table: channelMonitorV2MetricsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2MetricsRollupTable, channelMonitorV2MetricsRollupCascadeSQL)},
+	{table: channelMonitorV2HistogramsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2HistogramsRollupTable, channelMonitorV2HistogramRollupCascadeSQL)},
+	{table: channelMonitorV2ErrorMetricsRollupTable.name, sql: buildChannelMonitorV2RollupSyncSQL(channelMonitorV2ErrorMetricsRollupTable, channelMonitorV2ErrorRollupCascadeSQL)},
+}

@@ -124,7 +124,7 @@ type channelMonitorV2HistogramQuery struct {
 	withGroupID    bool
 	withModel      bool
 	withUserID     bool
-	userIDs        []int64 // 空表示全局聚合（字面量 AND h.user_id = 0 命中迁移 355 部分索引）；非空表示 AND h.user_id = ANY($n)
+	userIDs        []int64 // 空表示全局聚合（字面量 AND h.user_id = 0 命中迁移 355 部分索引）；非空表示 AND h.user_id > 0 AND h.user_id = ANY($n)（命中迁移 424 部分覆盖索引）
 	requireGroupID bool    // true 时下推 AND h.group_id > 0
 	metricFilter   string  // 空查全部；"ttft" 或 "duration" 时下推字面量 AND h.metric = '<metric>'
 }
@@ -1445,7 +1445,10 @@ func (r *channelMonitorV2Repository) buildHistogramQuery(
 	where, args, bucketSeconds := channelMonitorV2WhereWithRollup(filter, cfg, "h")
 	if len(spec.userIDs) > 0 {
 		args = append(args, pq.Array(spec.userIDs))
-		where += fmt.Sprintf(" AND h.user_id = ANY($%d)", len(args))
+		// 显式附加字面量 h.user_id > 0，使 PostgreSQL 规划器能够证明查询条件蕴含迁移 424
+		// 部分覆盖索引 idx_cmv2_hist_rollup_user_bucket 的 WHERE user_id > 0 谓词；
+		// 仅写 h.user_id = ANY($N) 时规划期无法推断参数数组元素均为正数，会错过该部分索引。
+		where += fmt.Sprintf(" AND h.user_id > 0 AND h.user_id = ANY($%d)", len(args))
 	} else {
 		// 使用字面量 user_id = 0，保证 PostgreSQL 泛型执行计划必然命中迁移 355 部分覆盖索引。
 		where += " AND h.user_id = 0"

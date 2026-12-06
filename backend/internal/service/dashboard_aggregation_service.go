@@ -404,6 +404,8 @@ func (s *DashboardAggregationService) acquireAggregationRun(ctx context.Context)
 
 // aggregateInBatches 按 backfill_batch_hours 把 [start, end) 切成整点对齐的批次逐批聚合，
 // 每批一个有界语句，批间检查维度汇总的存储预算。启动重算、回填与迟到行自愈共用。
+// 仓储层的 closed-hour gate 会确保维度与高 ROI 预聚合表（api_key/account/subsite）
+// 仅在已关闭整点上写入与自愈，绝不扫描尚未关闭的当前小时。
 func (s *DashboardAggregationService) aggregateInBatches(ctx context.Context, start, end time.Time) error {
 	cursor := start.Truncate(time.Hour)
 	batchHours := s.cfg.BackfillBatchHours

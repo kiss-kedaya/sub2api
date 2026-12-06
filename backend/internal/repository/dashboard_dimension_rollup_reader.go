@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -10,7 +12,45 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/lib/pq"
 )
+
+const (
+	rollupCoverageColDimension = "computed_at"
+	rollupCoverageColAPIKey    = "api_key_computed_at"
+	rollupCoverageColAccount   = "account_computed_at"
+	rollupCoverageColSubsite   = "subsite_computed_at"
+)
+
+func validRollupCoverageColumn(col string) (string, bool) {
+	switch col {
+	case rollupCoverageColDimension:
+		return rollupCoverageColDimension, true
+	case rollupCoverageColAPIKey:
+		return rollupCoverageColAPIKey, true
+	case rollupCoverageColAccount:
+		return rollupCoverageColAccount, true
+	case rollupCoverageColSubsite:
+		return rollupCoverageColSubsite, true
+	default:
+		return "", false
+	}
+}
+
+func isMissingRelationOrColumnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && (pqErr.Code == "42P01" || pqErr.Code == "42703") {
+		return true
+	}
+	if isMissingRelationError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "undefined column") || strings.Contains(msg, "no such column")
+}
 
 // The reader is intentionally optional. Services type-assert these methods so
 // existing repository test doubles and alternate storage implementations keep
@@ -71,6 +111,87 @@ func (w rollupWindow) rawRanges() []timeRange {
 		ranges = append(ranges, timeRange{w.cutoff, w.to})
 	}
 	return ranges
+}
+
+// rawRangesForEnd returns the raw usage_logs ranges needed to complement
+// [w.from, w.cutoff) for a caller query covering [w.start, queryEnd).
+// A zero queryEnd represents an open-ended tail (created_at >= w.cutoff) so
+// live writes are never clipped.
+func (w rollupWindow) rawRangesForEnd(queryEnd time.Time) []timeRange {
+	ranges := make([]timeRange, 0, 2)
+	if w.from.After(w.start) {
+		ranges = append(ranges, timeRange{start: w.start, end: w.from})
+	}
+	if queryEnd.IsZero() {
+		ranges = append(ranges, timeRange{start: w.cutoff})
+	} else if queryEnd.UTC().After(w.cutoff) {
+		ranges = append(ranges, timeRange{start: w.cutoff, end: queryEnd.UTC()})
+	}
+	return ranges
+}
+
+type coveredDailyHourlySplit struct {
+	hasDaily       bool
+	dailyStartDate string
+	dailyEndDate   string
+	hourlyRanges   []timeRange
+}
+
+// splitCoveredDailyAndHourly partitions a proven-covered closed-hour window
+// [from, cutoff) into complete local calendar days (eligible for daily rollups)
+// and edge hourly slices (eligible for hourly rollups). A local day is only
+// promoted to daily when every single hour of that local day (including 23h/25h
+// DST days) falls inside [from, cutoff) and has no sub-hour DST transition.
+func splitCoveredDailyAndHourly(from, cutoff time.Time) coveredDailyHourlySplit {
+	if !cutoff.After(from) {
+		return coveredDailyHourlySplit{}
+	}
+	loc := timezone.Location()
+	fromLocal := from.In(loc)
+	cutoffLocal := cutoff.In(loc)
+
+	dailyStart := time.Date(fromLocal.Year(), fromLocal.Month(), fromLocal.Day(), 0, 0, 0, 0, loc)
+	if dailyStart.Before(from) {
+		dailyStart = time.Date(fromLocal.Year(), fromLocal.Month(), fromLocal.Day()+1, 0, 0, 0, 0, loc)
+	}
+	dailyEnd := time.Date(cutoffLocal.Year(), cutoffLocal.Month(), cutoffLocal.Day(), 0, 0, 0, 0, loc)
+	if dailyEnd.After(cutoff) {
+		dailyEnd = time.Date(cutoffLocal.Year(), cutoffLocal.Month(), cutoffLocal.Day()-1, 0, 0, 0, 0, loc)
+	}
+
+	if !dailyEnd.After(dailyStart) {
+		return coveredDailyHourlySplit{
+			hourlyRanges: []timeRange{{start: from, end: cutoff}},
+		}
+	}
+
+	// Guard against sub-hour DST transitions (e.g. Australia/Lord_Howe 30m shift)
+	// where fixed 1-hour coverage series may not align with post-transition midnight.
+	for d := dailyStart; d.Before(dailyEnd); {
+		next := time.Date(d.Year(), d.Month(), d.Day()+1, 0, 0, 0, 0, loc)
+		_, offA := d.Zone()
+		_, offB := next.Zone()
+		if (offA-offB)%3600 != 0 {
+			return coveredDailyHourlySplit{
+				hourlyRanges: []timeRange{{start: from, end: cutoff}},
+			}
+		}
+		d = next
+	}
+
+	hourly := make([]timeRange, 0, 2)
+	if dailyStart.After(from) {
+		hourly = append(hourly, timeRange{start: from, end: dailyStart.UTC()})
+	}
+	if cutoff.After(dailyEnd) {
+		hourly = append(hourly, timeRange{start: dailyEnd.UTC(), end: cutoff})
+	}
+	return coveredDailyHourlySplit{
+		hasDaily:       true,
+		dailyStartDate: dailyStart.Format("2006-01-02"),
+		dailyEndDate:   dailyEnd.Format("2006-01-02"),
+		hourlyRanges:   hourly,
+	}
 }
 
 // floorLocalHour rounds t down to the start of its hour in the aggregation
@@ -168,6 +289,82 @@ func (r *usageLogRepository) computeHourlyRollupBounds(ctx context.Context, star
 		cutoff = rollupEnd
 	}
 	if !cutoff.After(from) {
+		return rollupWindow{}, false
+	}
+	return rollupWindow{start: start.UTC(), from: from, cutoff: cutoff, to: effectiveEnd}, true
+}
+
+// getDimensionCoverageWindow validates watermark freshness and proves that every
+// closed local hour in [window.from, window.cutoff) has a non-NULL timestamp in
+// usage_dashboard_hourly_dimension_coverage.<coverageColumn>. It returns false
+// (cleanly falling back to raw usage_logs) when rollups are disabled, the table
+// or coverage column does not yet exist (42P01/42703), coverage is empty, or any
+// hour in the range is missing.
+func (r *usageLogRepository) getDimensionCoverageWindow(ctx context.Context, start, end time.Time, coverageColumn string) (rollupWindow, bool) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !end.After(start) {
+		return rollupWindow{}, false
+	}
+	col, ok := validRollupCoverageColumn(coverageColumn)
+	if !ok {
+		return rollupWindow{}, false
+	}
+	now := r.dashboardNow().UTC()
+	effectiveEnd := end.UTC()
+	if effectiveEnd.After(now) {
+		effectiveEnd = now
+	}
+	from := ceilLocalHour(start)
+	rollupEnd := floorLocalHour(effectiveEnd)
+	if !rollupEnd.After(from) {
+		return rollupWindow{}, false
+	}
+	var watermark time.Time
+	if err := scanSingleRow(ctx, r.sql, "SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark WHERE id = 1", nil, &watermark); err != nil {
+		return rollupWindow{}, false
+	}
+	watermark = watermark.UTC()
+	staleness := time.Duration(r.rollupStalenessNanos.Load())
+	if staleness <= 0 {
+		staleness = time.Minute
+	}
+	watermarkHour := floorLocalHour(watermark)
+	if now.Sub(watermark) > staleness && !watermarkHour.Equal(floorLocalHour(now)) {
+		return rollupWindow{}, false
+	}
+	cutoff := watermarkHour
+	if cutoff.After(rollupEnd) {
+		cutoff = rollupEnd
+	}
+	if !cutoff.After(from) {
+		return rollupWindow{}, false
+	}
+
+	var coverageStart time.Time
+	minQuery := fmt.Sprintf("SELECT COALESCE(MIN(bucket_start), TIMESTAMPTZ 'epoch') FROM usage_dashboard_hourly_dimension_coverage WHERE %s IS NOT NULL", col)
+	if err := scanSingleRow(ctx, r.sql, minQuery, nil, &coverageStart); err != nil || coverageStart.Equal(time.Unix(0, 0).UTC()) {
+		return rollupWindow{}, false
+	}
+	coverageHour := ceilLocalHour(coverageStart.UTC())
+	if from.Before(coverageHour) {
+		from = coverageHour
+	}
+	if !cutoff.After(from) || isRepeatedLocalHour(from) || isRepeatedLocalHour(cutoff) {
+		return rollupWindow{}, false
+	}
+
+	completeQuery := fmt.Sprintf(`
+		SELECT NOT EXISTS (
+			SELECT 1
+			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+			WHERE NOT EXISTS (
+				SELECT 1
+				FROM usage_dashboard_hourly_dimension_coverage c
+				WHERE c.bucket_start = hours.bucket_start
+				  AND c.%s IS NOT NULL
+			)
+		)`, col)
+	var complete bool
+	if err := scanSingleRow(ctx, r.sql, completeQuery, []any{from, cutoff}, &complete); err != nil || !complete {
 		return rollupWindow{}, false
 	}
 	return rollupWindow{start: start.UTC(), from: from, cutoff: cutoff, to: effectiveEnd}, true
@@ -743,7 +940,18 @@ func (r *usageLogRepository) populateGroupNames(ctx context.Context, values []us
 }
 
 func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
-	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil || filters.StartTime == nil || filters.EndTime == nil {
+	if filters.StartTime == nil || filters.EndTime == nil {
+		return nil, false, nil
+	}
+	if filters.StatsScope == usagestats.StatsScopeSummary {
+		if isAPIKeySummaryRollupEligible(filters) {
+			return r.getAPIKeySummaryStatsWithRollups(ctx, filters)
+		}
+		if isSubsiteSummaryRollupEligible(filters) {
+			return r.getSubsiteSummaryStatsWithRollups(ctx, filters)
+		}
+	}
+	if filters.UserSubsiteID != 0 || filters.TeamID != nil || filters.PersonalOnly || filters.APIKeyID != 0 || filters.AccountID != 0 || filters.GroupID != 0 || filters.Model != "" || unsupportedRollupModelSource(filters.ModelFilterSource) || filters.RequestType != nil || filters.Stream != nil || filters.BillingType != nil || filters.BillingMode != "" || filters.UpstreamModelMismatch != nil || filters.NativeCompactionV2 != nil {
 		return nil, false, nil
 	}
 	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
@@ -943,4 +1151,418 @@ func (r *usageLogRepository) queryGlobalHourlyMetrics(ctx context.Context, start
 		result = append(result, m)
 	}
 	return result, rows.Err()
+}
+
+func hasNoExtraUsageRollupFilters(filters UsageLogFilters) bool {
+	return filters.TeamID == nil &&
+		!filters.PersonalOnly &&
+		filters.AccountID == 0 &&
+		filters.GroupID == 0 &&
+		strings.TrimSpace(filters.Model) == "" &&
+		!unsupportedRollupModelSource(filters.ModelFilterSource) &&
+		filters.RequestType == nil &&
+		filters.Stream == nil &&
+		filters.NativeCompactionV2 == nil &&
+		filters.BillingType == nil &&
+		strings.TrimSpace(filters.BillingMode) == "" &&
+		filters.UpstreamModelMismatch == nil
+}
+
+func isAPIKeySummaryRollupEligible(filters UsageLogFilters) bool {
+	return filters.APIKeyID > 0 &&
+		filters.UserSubsiteID == 0 &&
+		filters.StartTime != nil &&
+		filters.EndTime != nil &&
+		hasNoExtraUsageRollupFilters(filters)
+}
+
+func isSubsiteSummaryRollupEligible(filters UsageLogFilters) bool {
+	return filters.UserSubsiteID > 0 &&
+		filters.UserID == 0 &&
+		filters.APIKeyID == 0 &&
+		filters.OmitAccountCost &&
+		filters.StartTime != nil &&
+		filters.EndTime != nil &&
+		hasNoExtraUsageRollupFilters(filters)
+}
+
+func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
+	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
+	window, ok := r.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColAPIKey)
+	if !ok {
+		return nil, false, nil
+	}
+
+	accountCostExpr := "COALESCE(SUM(account_cost), 0)"
+	if filters.OmitAccountCost {
+		accountCostExpr = "0::double precision"
+	}
+	query := fmt.Sprintf(`
+		SELECT
+			COALESCE(SUM(total_requests), 0)::bigint,
+			COALESCE(SUM(input_tokens), 0)::bigint,
+			COALESCE(SUM(output_tokens), 0)::bigint,
+			COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+			COALESCE(SUM(cache_read_tokens), 0)::bigint,
+			COALESCE(SUM(total_cost), 0),
+			COALESCE(SUM(actual_cost), 0),
+			%s,
+			COALESCE(SUM(total_duration_ms), 0)::bigint,
+			COALESCE(SUM(duration_count), 0)::bigint
+		FROM usage_api_key_hourly
+		WHERE api_key_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+	`, accountCostExpr)
+	args := []any{filters.APIKeyID, window.from, window.cutoff}
+	if filters.UserID > 0 {
+		query += " AND user_id = $4"
+		args = append(args, filters.UserID)
+	}
+
+	stats := &UsageStats{}
+	var accountCost float64
+	var totalDurationMs, durationCount int64
+	if err := scanSingleRow(
+		ctx, r.sql, query, args,
+		&stats.TotalRequests,
+		&stats.TotalInputTokens,
+		&stats.TotalOutputTokens,
+		&stats.TotalCacheCreationTokens,
+		&stats.TotalCacheReadTokens,
+		&stats.TotalCost,
+		&stats.TotalActualCost,
+		&accountCost,
+		&totalDurationMs,
+		&durationCount,
+	); err != nil {
+		if isMissingRelationOrColumnError(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	stats.TotalAccountCost = &accountCost
+
+	for _, raw := range window.rawRangesForEnd(end) {
+		rawFilters := filters
+		rawStart, rawEnd := raw.start, raw.end
+		rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
+		part, partDurMs, partDurCnt, err := r.queryUsageStatsSummaryWithDuration(ctx, rawFilters)
+		if err != nil {
+			return nil, false, err
+		}
+		mergeUsageStats(stats, part)
+		totalDurationMs += partDurMs
+		durationCount += partDurCnt
+	}
+
+	stats.TotalCacheTokens = stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
+	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
+	if durationCount > 0 {
+		stats.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
+	}
+	return stats, true, nil
+}
+
+func (r *usageLogRepository) getSubsiteSummaryStatsWithRollups(ctx context.Context, filters UsageLogFilters) (*UsageStats, bool, error) {
+	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
+	window, ok := r.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColSubsite)
+	if !ok {
+		return nil, false, nil
+	}
+
+	const query = `
+		SELECT
+			COALESCE(SUM(total_requests), 0)::bigint,
+			COALESCE(SUM(input_tokens), 0)::bigint,
+			COALESCE(SUM(output_tokens), 0)::bigint,
+			COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+			COALESCE(SUM(cache_read_tokens), 0)::bigint,
+			COALESCE(SUM(total_cost), 0),
+			COALESCE(SUM(actual_cost), 0),
+			COALESCE(SUM(total_duration_ms), 0)::bigint,
+			COALESCE(SUM(duration_count), 0)::bigint
+		FROM usage_subsite_hourly
+		WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+	`
+	stats := &UsageStats{TotalAccountCost: ptrFloat64(0)}
+	var totalDurationMs, durationCount int64
+	if err := scanSingleRow(
+		ctx, r.sql, query, []any{filters.UserSubsiteID, window.from, window.cutoff},
+		&stats.TotalRequests,
+		&stats.TotalInputTokens,
+		&stats.TotalOutputTokens,
+		&stats.TotalCacheCreationTokens,
+		&stats.TotalCacheReadTokens,
+		&stats.TotalCost,
+		&stats.TotalActualCost,
+		&totalDurationMs,
+		&durationCount,
+	); err != nil {
+		if isMissingRelationOrColumnError(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+
+	for _, raw := range window.rawRangesForEnd(end) {
+		rawFilters := filters
+		rawStart, rawEnd := raw.start, raw.end
+		rawFilters.StartTime, rawFilters.EndTime = &rawStart, &rawEnd
+		part, partDurMs, partDurCnt, err := r.queryUsageStatsSummaryWithDuration(ctx, rawFilters)
+		if err != nil {
+			return nil, false, err
+		}
+		mergeUsageStats(stats, part)
+		totalDurationMs += partDurMs
+		durationCount += partDurCnt
+	}
+
+	stats.TotalCacheTokens = stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
+	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
+	if durationCount > 0 {
+		stats.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
+	}
+	return stats, true, nil
+}
+
+func (r *usageLogRepository) queryUsageStatsSummaryWithDuration(ctx context.Context, filters UsageLogFilters) (*UsageStats, int64, int64, error) {
+	var subsiteUserIDs []int64
+	if filters.UserSubsiteID > 0 && filters.UserID == 0 {
+		if ids, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+			if isEmpty {
+				return &UsageStats{TotalAccountCost: ptrFloat64(0)}, 0, 0, nil
+			}
+			subsiteUserIDs = ids
+		}
+	}
+	conditions, args := usageStatsFilterConditionsWithSubsiteUsers(filters, subsiteUserIDs)
+	accountCostExpr := "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)"
+	if filters.OmitAccountCost {
+		accountCostExpr = "0::double precision"
+	}
+	query := fmt.Sprintf(`
+		SELECT
+			COUNT(*),
+			COALESCE(SUM(input_tokens), 0),
+			COALESCE(SUM(output_tokens), 0),
+			COALESCE(SUM(cache_creation_tokens), 0),
+			COALESCE(SUM(cache_read_tokens), 0),
+			COALESCE(SUM(total_cost), 0),
+			COALESCE(SUM(actual_cost), 0),
+			%s,
+			COALESCE(SUM(COALESCE(duration_ms, 0)), 0),
+			COUNT(duration_ms)
+		FROM usage_logs
+		%s
+	`, accountCostExpr, buildWhere(conditions))
+
+	var requests, inputTokens, outputTokens, cacheCreationTokens, cacheReadTokens, durationMs, durationCount int64
+	var cost, actualCost, accountCost float64
+	if err := scanSingleRow(
+		ctx, r.sql, query, args,
+		&requests, &inputTokens, &outputTokens, &cacheCreationTokens, &cacheReadTokens,
+		&cost, &actualCost, &accountCost, &durationMs, &durationCount,
+	); err != nil {
+		return nil, 0, 0, err
+	}
+	stats := &UsageStats{
+		TotalRequests:            requests,
+		TotalInputTokens:         inputTokens,
+		TotalOutputTokens:        outputTokens,
+		TotalCacheCreationTokens: cacheCreationTokens,
+		TotalCacheReadTokens:     cacheReadTokens,
+		TotalCacheTokens:         cacheCreationTokens + cacheReadTokens,
+		TotalCost:                cost,
+		TotalActualCost:          actualCost,
+		TotalAccountCost:         &accountCost,
+	}
+	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
+	return stats, durationMs, durationCount, nil
+}
+
+func (r *usageLogRepository) GetAPIKeyUsageTrendWithRollups(ctx context.Context, startTime, endTime time.Time, granularity string, limit int) ([]APIKeyUsageTrendPoint, bool, error) {
+	if (granularity != "hour" && granularity != "day") || limit <= 0 {
+		return nil, false, nil
+	}
+	window, ok := r.getDimensionCoverageWindow(ctx, startTime, endTime, rollupCoverageColAPIKey)
+	if !ok {
+		return nil, false, nil
+	}
+	tzName := timezone.Name()
+	points := make(map[string]APIKeyUsageTrendPoint)
+	addPoint := func(date string, apiKeyID, requests, tokens int64) {
+		key := strconv.FormatInt(apiKeyID, 10) + "\x00" + date
+		p := points[key]
+		p.Date = date
+		p.APIKeyID = apiKeyID
+		p.Requests += requests
+		p.Tokens += tokens
+		points[key] = p
+	}
+	scanTrendPart := func(rows *sql.Rows) error {
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var date string
+			var apiKeyID, requests, tokens int64
+			if err := rows.Scan(&date, &apiKeyID, &requests, &tokens); err != nil {
+				return err
+			}
+			addPoint(date, apiKeyID, requests, tokens)
+		}
+		return rows.Err()
+	}
+
+	if granularity == "day" {
+		split := splitCoveredDailyAndHourly(window.from, window.cutoff)
+		if split.hasDaily {
+			rows, err := r.sql.QueryContext(ctx, `
+				SELECT
+					TO_CHAR(bucket_date::timestamp, 'YYYY-MM-DD') AS date,
+					api_key_id,
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint
+				FROM usage_api_key_daily
+				WHERE bucket_date >= $1::date AND bucket_date < $2::date
+				GROUP BY 1, 2
+			`, split.dailyStartDate, split.dailyEndDate)
+			if err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil, false, nil
+				}
+				return nil, false, err
+			}
+			if err := scanTrendPart(rows); err != nil {
+				return nil, false, err
+			}
+		}
+		for _, hr := range split.hourlyRanges {
+			rows, err := r.sql.QueryContext(ctx, `
+				SELECT
+					TO_CHAR(bucket_start AT TIME ZONE $3, 'YYYY-MM-DD') AS date,
+					api_key_id,
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint
+				FROM usage_api_key_hourly
+				WHERE bucket_start >= $1 AND bucket_start < $2
+				GROUP BY 1, 2
+			`, hr.start, hr.end, tzName)
+			if err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil, false, nil
+				}
+				return nil, false, err
+			}
+			if err := scanTrendPart(rows); err != nil {
+				return nil, false, err
+			}
+		}
+	} else {
+		rows, err := r.sql.QueryContext(ctx, `
+			SELECT
+				TO_CHAR(bucket_start AT TIME ZONE $3, 'YYYY-MM-DD HH24:00') AS date,
+				api_key_id,
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint
+			FROM usage_api_key_hourly
+			WHERE bucket_start >= $1 AND bucket_start < $2
+			GROUP BY 1, 2
+		`, window.from, window.cutoff, tzName)
+		if err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if err := scanTrendPart(rows); err != nil {
+			return nil, false, err
+		}
+	}
+
+	dateFormat := safeDateFormat(granularity)
+	for _, raw := range window.rawRangesForEnd(endTime) {
+		rawQuery := fmt.Sprintf(`
+			SELECT
+				TO_CHAR(created_at AT TIME ZONE $3, '%s') AS date,
+				api_key_id,
+				COUNT(*)::bigint,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint
+			FROM usage_logs
+			WHERE created_at >= $1 AND created_at < $2
+			GROUP BY 1, 2
+		`, dateFormat)
+		rows, err := r.sql.QueryContext(ctx, rawQuery, raw.start, raw.end, tzName)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := scanTrendPart(rows); err != nil {
+			return nil, false, err
+		}
+	}
+
+	totals := make(map[int64]int64)
+	for _, p := range points {
+		totals[p.APIKeyID] += p.Tokens
+	}
+	ids := make([]int64, 0, len(totals))
+	for id := range totals {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if totals[ids[i]] != totals[ids[j]] {
+			return totals[ids[i]] > totals[ids[j]]
+		}
+		return ids[i] < ids[j]
+	})
+	if len(ids) > limit {
+		ids = ids[:limit]
+	}
+	allowed := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		allowed[id] = struct{}{}
+	}
+	result := make([]APIKeyUsageTrendPoint, 0, len(points))
+	for _, p := range points {
+		if _, ok := allowed[p.APIKeyID]; ok {
+			result = append(result, p)
+		}
+	}
+	if err := r.populateAPIKeyNames(ctx, result, ids); err != nil {
+		return nil, false, err
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Date != result[j].Date {
+			return result[i].Date < result[j].Date
+		}
+		if result[i].Tokens != result[j].Tokens {
+			return result[i].Tokens > result[j].Tokens
+		}
+		return result[i].APIKeyID < result[j].APIKeyID
+	})
+	return result, true, nil
+}
+
+func (r *usageLogRepository) populateAPIKeyNames(ctx context.Context, values []APIKeyUsageTrendPoint, ids []int64) error {
+	if len(values) == 0 || len(ids) == 0 {
+		return nil
+	}
+	rows, err := r.sql.QueryContext(ctx, "SELECT id, COALESCE(name, '') FROM api_keys WHERE id = ANY($1)", pq.Array(ids))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	names := make(map[int64]string, len(ids))
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		names[id] = name
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range values {
+		values[i].KeyName = names[values[i].APIKeyID]
+	}
+	return nil
 }
