@@ -175,3 +175,45 @@ func TestAnthropicImageToDataURI_RejectsUnsafeSchemesAndEmptyDataURIs(t *testing
 		})
 	}
 }
+
+func TestChatCompletionsToAnthropic_ToolMessagePreservesStringAndObjectImages(t *testing.T) {
+	raw := []byte(`{
+		"model": "gemini-2.5-flash-image",
+		"messages": [
+			{"role": "user", "content": "fetch the sticker"},
+			{"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "load_img", "arguments": "{}"}}]},
+			{
+				"role": "tool",
+				"tool_call_id": "call_1",
+				"content": [
+					{"type": "text", "text": "loaded"},
+					{"type": "image_url", "image_url": "https://example.com/tool-string.png"}
+				]
+			}
+		]
+	}`)
+
+	var ccReq ChatCompletionsRequest
+	require.NoError(t, json.Unmarshal(raw, &ccReq))
+
+	anthropicReq, err := ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &ChatCompletionsToResponsesOptions{
+		TargetModel: "gemini-2.5-flash-image",
+	})
+	require.NoError(t, err)
+	require.Len(t, anthropicReq.Messages, 3)
+
+	var toolMsgBlocks []AnthropicContentBlock
+	require.NoError(t, json.Unmarshal(anthropicReq.Messages[2].Content, &toolMsgBlocks))
+	require.Len(t, toolMsgBlocks, 1)
+	require.Equal(t, "tool_result", toolMsgBlocks[0].Type)
+
+	var innerBlocks []AnthropicContentBlock
+	require.NoError(t, json.Unmarshal(toolMsgBlocks[0].Content, &innerBlocks))
+	require.Len(t, innerBlocks, 2)
+	require.Equal(t, "text", innerBlocks[0].Type)
+	require.Equal(t, "loaded", innerBlocks[0].Text)
+	require.Equal(t, "image", innerBlocks[1].Type)
+	require.NotNil(t, innerBlocks[1].Source)
+	require.Equal(t, "url", innerBlocks[1].Source.Type)
+	require.Equal(t, "https://example.com/tool-string.png", innerBlocks[1].Source.URL)
+}

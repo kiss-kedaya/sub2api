@@ -409,17 +409,18 @@ func geminiNativeRequestToChatCompletionsWithOptions(model string, body []byte, 
 						hasMedia = true
 						continue
 					}
-					if mimeType == "" && (strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://")) {
-						mimeType = inferImageMIMETypeFromURL(fileURI)
-					}
-					if strings.HasPrefix(strings.ToLower(mimeType), "image/") &&
-						(strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://")) {
-						orderedParts = append(orderedParts, map[string]any{
-							"type":      "image_url",
-							"image_url": map[string]any{"url": fileURI},
-						})
-						hasMedia = true
-						continue
+					if strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://") {
+						if mimeType == "" {
+							mimeType = inferImageMIMETypeFromURL(fileURI)
+						}
+						if mimeType == "" || strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+							orderedParts = append(orderedParts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": fileURI},
+							})
+							hasMedia = true
+							continue
+						}
 					}
 					return nil, fmt.Errorf("unsupported Gemini fileData reference (mimeType=%q) on OpenAI-compatible upstream; use inlineData or a native Gemini upstream", mimeType)
 				}

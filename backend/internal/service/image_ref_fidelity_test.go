@@ -327,6 +327,39 @@ func TestConvertClaudeMessagesToGeminiGenerateContent_PreservesURLAndBase64Image
 	require.NoError(t, err)
 	require.Equal(t, int64(1), gjson.GetBytes(unsafeOut, "contents.0.parts.#").Int())
 	require.Equal(t, "only text survives", gjson.GetBytes(unsafeOut, "contents.0.parts.0.text").String())
+
+	// tool_result containing an image block preserves both functionResponse text and the image part.
+	toolReq := map[string]any{
+		"model": "gemini-2.5-flash-image",
+		"messages": []any{
+			map[string]any{
+				"role": "assistant",
+				"content": []any{
+					map[string]any{"type": "tool_use", "id": "call_1", "name": "load_img", "input": map[string]any{}},
+				},
+			},
+			map[string]any{
+				"role": "user",
+				"content": []any{
+					map[string]any{
+						"type":        "tool_result",
+						"tool_use_id": "call_1",
+						"content": []any{
+							map[string]any{"type": "text", "text": "loaded"},
+							map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": "https://example.com/tool-ref.png"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	toolRaw, err := json.Marshal(toolReq)
+	require.NoError(t, err)
+	toolOut, err := convertClaudeMessagesToGeminiGenerateContent(toolRaw)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), gjson.GetBytes(toolOut, "contents.1.parts.#").Int())
+	require.Equal(t, "loaded", gjson.GetBytes(toolOut, "contents.1.parts.0.functionResponse.response.content").String())
+	require.Equal(t, "https://example.com/tool-ref.png", gjson.GetBytes(toolOut, "contents.1.parts.1.fileData.fileUri").String())
 }
 
 func TestGeminiNativeOpenAICompat_PreservesMissingMimeInlineDataAndResponseImages(t *testing.T) {
@@ -376,6 +409,43 @@ func TestGeminiNativeOpenAICompat_PreservesMissingMimeInlineDataAndResponseImage
 		require.Equal(t, "image/png", gjson.GetBytes(got, "candidates.0.content.parts.3.inlineData.mimeType").String())
 	})
 
+	t.Run("extensionless HTTPS image URL round-trips through response fileData back to request", func(t *testing.T) {
+		respRaw := []byte(`{
+			"choices":[{
+				"message":{
+					"role":"assistant",
+					"images":["https://example.com/render?id=123"]
+				},
+				"finish_reason":"stop"
+			}]
+		}`)
+		geminiResp, _ := chatCompletionsToGeminiNative(respRaw, "gemini-2.5-flash-image")
+		fileURI := gjson.GetBytes(geminiResp, "candidates.0.content.parts.0.fileData.fileUri").String()
+		require.Equal(t, "https://example.com/render?id=123", fileURI)
+
+		// Client replays that exact model part back in next request without mimeType.
+		nextReq := []byte(`{
+			"contents": [{
+				"role": "model",
+				"parts": [{"fileData": {"fileUri": "` + fileURI + `"}}]
+			}]
+		}`)
+		chatReq, err := geminiNativeRequestToChatCompletions("gemini-2.5-flash-image", nextReq, false)
+		require.NoError(t, err)
+		require.Equal(t, "image_url", gjson.GetBytes(chatReq, "messages.0.content.0.type").String())
+		require.Equal(t, "https://example.com/render?id=123", gjson.GetBytes(chatReq, "messages.0.content.0.image_url.url").String())
+
+		// Explicitly non-image MIME type on an HTTP(S) URL remains rejected.
+		pdfReq := []byte(`{
+			"contents": [{
+				"role": "user",
+				"parts": [{"fileData": {"mimeType": "application/pdf", "fileUri": "https://example.com/doc?id=1"}}]
+			}]
+		}`)
+		_, err = geminiNativeRequestToChatCompletions("gemini-2.5-flash-image", pdfReq, false)
+		require.ErrorContains(t, err, "unsupported Gemini fileData reference")
+	})
+
 	t.Run("request rejects empty or malformed data URI in fileData even when mimeType is image", func(t *testing.T) {
 		for _, badURI := range []string{
 			"data:image/png;base64,",
@@ -398,7 +468,7 @@ func TestGeminiNativeOpenAICompat_PreservesMissingMimeInlineDataAndResponseImage
 }
 
 func TestGrokMedia_MultipartAliasesOversizeAndReferenceImages(t *testing.T) {
-	t.Run("multipart image edit preserves images[] reference_images[] and filename-less URL", func(t *testing.T) {
+	t.Run("multipart image edit keeps uploaded source ahead of reference_images URL", func(t *testing.T) {
 		var buf bytes.Buffer
 		w := multipart.NewWriter(&buf)
 		require.NoError(t, w.WriteField("model", "grok-imagine-image"))
@@ -419,8 +489,45 @@ func TestGrokMedia_MultipartAliasesOversizeAndReferenceImages(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "application/json", ct)
 		require.Equal(t, int64(2), gjson.GetBytes(out, "images.#").Int())
-		require.Equal(t, "https://example.com/ref.png", gjson.GetBytes(out, "images.0.url").String())
-		require.True(t, strings.HasPrefix(gjson.GetBytes(out, "images.1.url").String(), "data:image/png;base64,"))
+		require.True(t, strings.HasPrefix(gjson.GetBytes(out, "image.url").String(), "data:image/png;base64,"))
+		require.True(t, strings.HasPrefix(gjson.GetBytes(out, "images.0.url").String(), "data:image/png;base64,"))
+		require.Equal(t, "https://example.com/ref.png", gjson.GetBytes(out, "images.1.url").String())
+	})
+
+	t.Run("multipart video keeps primary upload ahead of reference_images URL even when URL arrives first", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		require.NoError(t, w.WriteField("model", "grok-imagine-video"))
+		require.NoError(t, w.WriteField("prompt", "animate primary frame"))
+		// Send reference_images BEFORE primary image upload to verify role precedence.
+		require.NoError(t, w.WriteField("reference_images", `"https://example.com/ref-b.png"`))
+		h1 := make(textproto.MIMEHeader)
+		h1.Set("Content-Disposition", `form-data; name="image"; filename="primary-a.png"`)
+		h1.Set("Content-Type", "image/png")
+		p1, err := w.CreatePart(h1)
+		require.NoError(t, err)
+		_, err = p1.Write(testTinyPNGBytes)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		out, ct, err := prepareGrokVideoForwardBody(buf.Bytes(), w.FormDataContentType())
+		require.NoError(t, err)
+		require.Equal(t, "application/json", ct)
+		require.True(t, strings.HasPrefix(gjson.GetBytes(out, "image.url").String(), "data:image/png;base64,"))
+		require.Equal(t, "https://example.com/ref-b.png", gjson.GetBytes(out, "reference_images.0.url").String())
+	})
+
+	t.Run("multipart video supports URL-only reference_images", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		require.NoError(t, w.WriteField("model", "grok-imagine-video"))
+		require.NoError(t, w.WriteField("reference_images", "https://example.com/only-ref.png"))
+		require.NoError(t, w.Close())
+
+		out, ct, err := prepareGrokVideoForwardBody(buf.Bytes(), w.FormDataContentType())
+		require.NoError(t, err)
+		require.Equal(t, "application/json", ct)
+		require.Equal(t, "https://example.com/only-ref.png", gjson.GetBytes(out, "image.url").String())
 	})
 
 	t.Run("json image edit normalizes reference_images", func(t *testing.T) {
@@ -446,5 +553,90 @@ func TestGrokMedia_MultipartAliasesOversizeAndReferenceImages(t *testing.T) {
 
 		_, _, err = prepareGrokMediaForwardBody(GrokMediaEndpointImagesEdits, buf.Bytes(), w.FormDataContentType())
 		require.ErrorContains(t, err, "exceeds maximum size")
+	})
+}
+
+func TestOpenAIImages_PreservesMultipartMixedOrderUnquotesJSONStringAndNormalizesAPIKeyAliases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{}
+
+	t.Run("mixed multipart upload A followed by quoted URL B preserves [A, B] in OAuth direct and Responses bridge", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		require.NoError(t, w.WriteField("model", "gpt-image-2.6-sunburst"))
+		require.NoError(t, w.WriteField("prompt", "first image is A, second is B"))
+		h1 := make(textproto.MIMEHeader)
+		h1.Set("Content-Disposition", `form-data; name="image[]"; filename="first-a.png"`)
+		h1.Set("Content-Type", "image/png")
+		p1, err := w.CreatePart(h1)
+		require.NoError(t, err)
+		_, err = p1.Write(testTinyPNGBytes)
+		require.NoError(t, err)
+		// Quoted JSON string in filename-less image[] and mask parts must be unquoted cleanly.
+		require.NoError(t, w.WriteField("image[]", `"https://example.com/second-b.png"`))
+		require.NoError(t, w.WriteField("mask", `"https://example.com/mask-quoted.png"`))
+		require.NoError(t, w.Close())
+
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(buf.Bytes()))
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = req
+
+		parsed, err := svc.ParseOpenAIImagesRequest(c, buf.Bytes())
+		require.NoError(t, err)
+		require.Equal(t, "https://example.com/mask-quoted.png", parsed.MaskImageURL)
+
+		directBody, targetURL, err := buildOpenAIImagesOAuthPayload(parsed, "gpt-image-2.6-sunburst")
+		require.NoError(t, err)
+		require.Equal(t, "https://chatgpt.com/backend-api/codex/images/edits", targetURL)
+		require.True(t, strings.HasPrefix(gjson.GetBytes(directBody, "images.0.image_url").String(), "data:image/png;base64,"))
+		require.Equal(t, "https://example.com/second-b.png", gjson.GetBytes(directBody, "images.1.image_url").String())
+		require.Equal(t, "https://example.com/mask-quoted.png", gjson.GetBytes(directBody, "mask.image_url").String())
+
+		bridgeBody, err := buildOpenAIImagesResponsesRequest(parsed, "gpt-image-2.6-sunburst")
+		require.NoError(t, err)
+		require.True(t, strings.HasPrefix(gjson.GetBytes(bridgeBody, "input.0.content.1.image_url").String(), "data:image/png;base64,"))
+		require.Equal(t, "https://example.com/second-b.png", gjson.GetBytes(bridgeBody, "input.0.content.2.image_url").String())
+		require.Equal(t, "https://example.com/mask-quoted.png", gjson.GetBytes(bridgeBody, "tools.0.input_image_mask.image_url").String())
+	})
+
+	t.Run("API-key JSON edit normalizes reference_images and string mask even when model is unchanged", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-image-2.6","prompt":"edit sticker","reference_images":["https://example.com/ref.png"],"mask":"https://example.com/mask.png"}`)
+		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = req
+		c.Set("api_key", &APIKey{ID: 9})
+
+		recorder := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		apiSvc := newOpenAIImagesTestService(recorder)
+		account := &Account{
+			ID:          29,
+			Name:        "relay-image",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key", "base_url": "https://api.openai.com/v1"},
+		}
+		parsed, err := apiSvc.ParseOpenAIImagesRequest(c, body)
+		require.NoError(t, err)
+		_, err = apiSvc.ForwardImages(context.Background(), c, account, body, parsed, "")
+		require.NoError(t, err)
+		require.NotNil(t, recorder.lastReq)
+		require.Equal(t, "https://example.com/ref.png", gjson.GetBytes(recorder.lastBody, "images.0.image_url").String())
+		require.Equal(t, "https://example.com/mask.png", gjson.GetBytes(recorder.lastBody, "mask.image_url").String())
+		require.False(t, gjson.GetBytes(recorder.lastBody, "reference_images").Exists())
+	})
+
+	t.Run("API-key canonical JSON edit passes through byte for byte", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-image-2.6",  "prompt":"keep raw", "images":[{"image_url":"https://example.com/a.png"}]}`)
+		parsed := &OpenAIImagesRequest{
+			Endpoint:       openAIImagesEditsEndpoint,
+			Model:          "gpt-image-2.6",
+			ExplicitModel:  true,
+			InputImageURLs: []string{"https://example.com/a.png"},
+		}
+		out, err := normalizeOpenAIImagesAPIKeyJSONImageRefs(body, parsed)
+		require.NoError(t, err)
+		require.Equal(t, string(body), string(out))
 	})
 }

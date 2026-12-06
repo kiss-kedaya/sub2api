@@ -75,6 +75,11 @@ type OpenAIImagesUpload struct {
 	Height      int
 }
 
+type openAIImagesInputRef struct {
+	URL    string
+	Upload *OpenAIImagesUpload
+}
+
 type OpenAIImagesRequest struct {
 	Endpoint           string
 	ContentType        string
@@ -106,11 +111,53 @@ type OpenAIImagesRequest struct {
 	MaskImageURL       string
 	Uploads            []OpenAIImagesUpload
 	MaskUpload         *OpenAIImagesUpload
+	orderedInputs      []openAIImagesInputRef
 	Body               []byte
 	bodyHash           string
 	// extraModelPrefixes 记录解析时的 gateway.openai_images_extra_model_prefixes，
 	// 供 RequiredCapabilityForModel 在渠道映射后继续识别厂商生图模型。
 	extraModelPrefixes []string
+}
+
+// orderedInputImageURLs returns all input images as URLs/data-URIs in the exact
+// order they appeared in the inbound request (preserving mixed multipart upload
+// and URL ordering). For struct literals constructed directly in tests without
+// going through the parser, it falls back to InputImageURLs followed by Uploads.
+func (r *OpenAIImagesRequest) orderedInputImageURLs() ([]string, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if len(r.orderedInputs) > 0 {
+		out := make([]string, 0, len(r.orderedInputs))
+		for _, item := range r.orderedInputs {
+			if item.Upload != nil {
+				dataURL, err := openAIImageUploadToDataURL(*item.Upload)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, dataURL)
+				continue
+			}
+			if trimmed := strings.TrimSpace(item.URL); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out, nil
+	}
+	out := make([]string, 0, len(r.InputImageURLs)+len(r.Uploads))
+	for _, imageURL := range r.InputImageURLs {
+		if trimmed := strings.TrimSpace(imageURL); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	for _, upload := range r.Uploads {
+		dataURL, err := openAIImageUploadToDataURL(upload)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, dataURL)
+	}
+	return out, nil
 }
 
 func (r *OpenAIImagesRequest) ModerationBody() []byte {
@@ -337,8 +384,12 @@ func parseOpenAIImagesJSONImageRefs(body []byte, req *OpenAIImagesRequest) error
 		if !val.Exists() || val.Type == gjson.Null {
 			continue
 		}
+		before := len(req.InputImageURLs)
 		if err := appendOpenAIImagesJSONRefValue(val, field == "images", &req.InputImageURLs); err != nil {
 			return err
+		}
+		for _, u := range req.InputImageURLs[before:] {
+			req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{URL: u})
 		}
 	}
 	if maskVal := gjson.GetBytes(body, "mask"); maskVal.Exists() && maskVal.Type != gjson.Null {
@@ -351,6 +402,80 @@ func parseOpenAIImagesJSONImageRefs(body []byte, req *OpenAIImagesRequest) error
 		}
 	}
 	return nil
+}
+
+var openAIImagesJSONAliasFields = []string{"image", "reference_images", "input_images", "input_image"}
+
+// normalizeOpenAIImagesAPIKeyJSONImageRefs canonicalizes non-standard JSON
+// reference-image aliases (e.g. reference_images, image, string images[],
+// nested image_url.url, b64_json) into OpenAI's documented images[].image_url
+// and mask.image_url shape before forwarding to an API-key upstream. Canonical
+// bodies are returned byte-for-byte untouched.
+func normalizeOpenAIImagesAPIKeyJSONImageRefs(body []byte, parsed *OpenAIImagesRequest) ([]byte, error) {
+	if parsed == nil || parsed.Multipart || !gjson.ValidBytes(body) {
+		return body, nil
+	}
+	needsImagesNorm := false
+	if len(parsed.InputImageURLs) > 0 {
+		for _, alias := range openAIImagesJSONAliasFields {
+			if v := gjson.GetBytes(body, alias); v.Exists() && v.Type != gjson.Null {
+				needsImagesNorm = true
+				break
+			}
+		}
+		if !needsImagesNorm {
+			imagesVal := gjson.GetBytes(body, "images")
+			if !imagesVal.Exists() || !imagesVal.IsArray() {
+				needsImagesNorm = true
+			} else {
+				for _, item := range imagesVal.Array() {
+					if !item.IsObject() || item.Get("image_url").Type != gjson.String || strings.TrimSpace(item.Get("image_url").String()) == "" {
+						needsImagesNorm = true
+						break
+					}
+				}
+			}
+		}
+	}
+	needsMaskNorm := false
+	if strings.TrimSpace(parsed.MaskImageURL) != "" {
+		maskVal := gjson.GetBytes(body, "mask")
+		if !maskVal.IsObject() || maskVal.Get("image_url").Type != gjson.String || strings.TrimSpace(maskVal.Get("image_url").String()) == "" {
+			needsMaskNorm = true
+		}
+	}
+	if !needsImagesNorm && !needsMaskNorm {
+		return body, nil
+	}
+	out := body
+	var err error
+	if needsImagesNorm {
+		canonical := make([]map[string]string, 0, len(parsed.InputImageURLs))
+		for _, u := range parsed.InputImageURLs {
+			if trimmed := strings.TrimSpace(u); trimmed != "" {
+				canonical = append(canonical, map[string]string{"image_url": trimmed})
+			}
+		}
+		out, err = sjson.SetBytes(out, "images", canonical)
+		if err != nil {
+			return nil, fmt.Errorf("normalize image request images: %w", err)
+		}
+		for _, alias := range openAIImagesJSONAliasFields {
+			if gjson.GetBytes(out, alias).Exists() {
+				out, err = sjson.DeleteBytes(out, alias)
+				if err != nil {
+					return nil, fmt.Errorf("remove image request %s alias: %w", alias, err)
+				}
+			}
+		}
+	}
+	if needsMaskNorm {
+		out, err = sjson.SetBytes(out, "mask", map[string]string{"image_url": strings.TrimSpace(parsed.MaskImageURL)})
+		if err != nil {
+			return nil, fmt.Errorf("normalize image request mask: %w", err)
+		}
+	}
+	return out, nil
 }
 
 func appendOpenAIImagesJSONRefValue(val gjson.Result, strictArrayOrRef bool, dst *[]string) error {
@@ -624,14 +749,17 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			}
 			if isOpenAIImagesMultipartImageField(name) {
 				width, height := parseOpenAIImageDimensions(part.Header)
-				req.Uploads = append(req.Uploads, OpenAIImagesUpload{
+				upload := OpenAIImagesUpload{
 					FieldName:   name,
 					FileName:    fileName,
 					ContentType: partContentType,
 					Data:        data,
 					Width:       width,
 					Height:      height,
-				})
+				}
+				req.Uploads = append(req.Uploads, upload)
+				uploadCopy := upload
+				req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{Upload: &uploadCopy})
 			}
 			continue
 		}
@@ -644,7 +772,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			}
 			value := strings.TrimSpace(string(data))
 			if value != "" {
-				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[")) && gjson.Valid(value) {
+				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
 					maskURL, hasFileID := extractOpenAIImagesJSONImageRef(gjson.Parse(value))
 					if maskURL != "" {
 						req.MaskImageURL = maskURL
@@ -662,16 +790,23 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		if isOpenAIImagesMultipartImageField(name) || strings.EqualFold(name, "image_url") {
 			if upload, ok := multipartUploadFromRawBytes(name, "image", partContentType, data); ok {
 				req.Uploads = append(req.Uploads, upload)
+				uploadCopy := upload
+				req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{Upload: &uploadCopy})
 				continue
 			}
 			value := strings.TrimSpace(string(data))
 			if value != "" {
-				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{")) && gjson.Valid(value) {
+				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+					before := len(req.InputImageURLs)
 					if err := appendOpenAIImagesJSONRefValue(gjson.Parse(value), false, &req.InputImageURLs); err != nil {
 						return err
 					}
+					for _, u := range req.InputImageURLs[before:] {
+						req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{URL: u})
+					}
 				} else {
 					req.InputImageURLs = append(req.InputImageURLs, value)
+					req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{URL: value})
 				}
 			}
 			continue
@@ -1032,6 +1167,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 	}
 	forwardBody, err := normalizeOpenAIImagesAnimationFields(forwardBody, forwardContentType)
+	if err != nil {
+		return nil, err
+	}
+	forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
 	if err != nil {
 		return nil, err
 	}

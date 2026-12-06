@@ -77,7 +77,6 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 	shapes := map[string][]byte{
 		"function_call_output string": mk([]any{map[string]any{"type": "function_call_output", "call_id": "c1", "output": image}}),
 		"function_call_output array":  mk([]any{map[string]any{"type": "function_call_output", "call_id": "c1", "output": []any{map[string]any{"type": "input_image", "image_url": image}}}}),
-		"image_url object":            mk([]any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "image_url": map[string]any{"url": image}}}}}),
 	}
 	for name, body := range shapes {
 		t.Run(name, func(t *testing.T) {
@@ -90,6 +89,18 @@ func TestEstimateRequestInputTokens_BlobsAreNotText(t *testing.T) {
 			require.Equal(t, got, n)
 		})
 	}
+	t.Run("image_url object", func(t *testing.T) {
+		body := mk([]any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_image", "image_url": map[string]any{"url": image}}}}})
+		// ResponsesContentPart natively unmarshals {"url": ...}, so neither the exact
+		// raw estimator nor the folded fast estimator counts base64 payload as text.
+		require.Less(t, estimateRequestInputTokensRaw(body), 200)
+		got := estimateRequestInputTokens(body)
+		require.Greater(t, got, 0)
+		require.Less(t, got, 200, "a folded screenshot costs a few tokens, not hundreds of thousands")
+		n, err := estimateResponsesInputTokensForBilling(body)
+		require.NoError(t, err)
+		require.Equal(t, got, n)
+	})
 	t.Run("a body without blobs stays calibrated to exact tiktoken", func(t *testing.T) {
 		raw := estimateRequestInputTokensRaw(control)
 		got := estimateRequestInputTokens(control)

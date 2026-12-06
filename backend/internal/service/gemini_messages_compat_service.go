@@ -4357,56 +4357,20 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							},
 						},
 					})
-				case "image":
-					if src, ok := bm["source"].(map[string]any); ok {
-						srcType, _ := src["type"].(string)
-						switch strings.ToLower(strings.TrimSpace(srcType)) {
-						case "base64":
-							mediaType, _ := src["media_type"].(string)
-							data, _ := src["data"].(string)
-							mediaType = strings.TrimSpace(mediaType)
-							data = strings.TrimSpace(data)
-							if parsedMime, parsedData, ok := parseBase64DataURI(data); ok {
-								if mediaType == "" {
-									mediaType = parsedMime
-								}
-								data = parsedData
+					if innerBlocks, ok := bm["content"].([]any); ok {
+						for _, inner := range innerBlocks {
+							innerMap, ok := inner.(map[string]any)
+							if !ok || innerMap["type"] != "image" {
+								continue
 							}
-							if data != "" {
-								if mediaType == "" {
-									mediaType = detectBase64ImageMIMEType(data, "image/png")
-								}
-								parts = append(parts, map[string]any{
-									"inlineData": map[string]any{
-										"mimeType": mediaType,
-										"data":     data,
-									},
-								})
-							}
-						case "url":
-							rawURL, _ := src["url"].(string)
-							rawURL = strings.TrimSpace(rawURL)
-							if rawURL != "" {
-								if parsedMime, parsedData, ok := parseBase64DataURI(rawURL); ok {
-									parts = append(parts, map[string]any{
-										"inlineData": map[string]any{
-											"mimeType": parsedMime,
-											"data":     parsedData,
-										},
-									})
-								} else if lowerURL := strings.ToLower(rawURL); strings.HasPrefix(lowerURL, "https://") || strings.HasPrefix(lowerURL, "http://") {
-									fileData := map[string]any{
-										"fileUri": rawURL,
-									}
-									if inferred := inferImageMIMETypeFromURL(rawURL); inferred != "" {
-										fileData["mimeType"] = inferred
-									}
-									parts = append(parts, map[string]any{
-										"fileData": fileData,
-									})
-								}
+							if part := claudeImageBlockToGeminiPart(innerMap); part != nil {
+								parts = append(parts, part)
 							}
 						}
+					}
+				case "image":
+					if part := claudeImageBlockToGeminiPart(bm); part != nil {
+						parts = append(parts, part)
 					}
 				default:
 					// best-effort: preserve unknown blocks as text
@@ -4425,6 +4389,66 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 		})
 	}
 	return out, nil
+}
+
+func claudeImageBlockToGeminiPart(bm map[string]any) map[string]any {
+	src, ok := bm["source"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	srcType, _ := src["type"].(string)
+	switch strings.ToLower(strings.TrimSpace(srcType)) {
+	case "base64":
+		mediaType, _ := src["media_type"].(string)
+		data, _ := src["data"].(string)
+		mediaType = strings.TrimSpace(mediaType)
+		data = strings.TrimSpace(data)
+		if parsedMime, parsedData, ok := parseBase64DataURI(data); ok {
+			if mediaType == "" {
+				mediaType = parsedMime
+			}
+			data = parsedData
+		}
+		if data == "" {
+			return nil
+		}
+		if mediaType == "" {
+			mediaType = detectBase64ImageMIMEType(data, "image/png")
+		}
+		return map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mediaType,
+				"data":     data,
+			},
+		}
+	case "url":
+		rawURL, _ := src["url"].(string)
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return nil
+		}
+		if parsedMime, parsedData, ok := parseBase64DataURI(rawURL); ok {
+			return map[string]any{
+				"inlineData": map[string]any{
+					"mimeType": parsedMime,
+					"data":     parsedData,
+				},
+			}
+		}
+		lowerURL := strings.ToLower(rawURL)
+		if strings.HasPrefix(lowerURL, "https://") || strings.HasPrefix(lowerURL, "http://") {
+			fileData := map[string]any{
+				"fileUri": rawURL,
+			}
+			if inferred := inferImageMIMETypeFromURL(rawURL); inferred != "" {
+				fileData["mimeType"] = inferred
+			}
+			return map[string]any{
+				"fileData": fileData,
+			}
+		}
+	}
+	return nil
 }
 
 func extractClaudeContentText(v any) string {

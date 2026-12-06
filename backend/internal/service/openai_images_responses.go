@@ -390,18 +390,9 @@ func buildOpenAIImagesResponsesRequest(parsed *OpenAIImagesRequest, toolModel st
 		return nil, fmt.Errorf("prompt is required")
 	}
 
-	inputImages := make([]string, 0, len(parsed.InputImageURLs)+len(parsed.Uploads))
-	for _, imageURL := range parsed.InputImageURLs {
-		if trimmed := strings.TrimSpace(imageURL); trimmed != "" {
-			inputImages = append(inputImages, trimmed)
-		}
-	}
-	for _, upload := range parsed.Uploads {
-		dataURL, err := openAIImageUploadToDataURL(upload)
-		if err != nil {
-			return nil, err
-		}
-		inputImages = append(inputImages, dataURL)
+	inputImages, err := parsed.orderedInputImageURLs()
+	if err != nil {
+		return nil, err
 	}
 	if parsed.IsEdits() && len(inputImages) == 0 {
 		return nil, fmt.Errorf("image input is required")
