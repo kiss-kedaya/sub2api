@@ -2,23 +2,79 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
+type upstreamProbeSettingsTestRepo struct {
+	values map[string]string
+}
+
+func (r *upstreamProbeSettingsTestRepo) Get(_ context.Context, key string) (*service.Setting, error) {
+	v, ok := r.values[key]
+	if !ok {
+		return nil, service.ErrSettingNotFound
+	}
+	return &service.Setting{Key: key, Value: v}, nil
+}
+func (r *upstreamProbeSettingsTestRepo) GetValue(_ context.Context, key string) (string, error) {
+	v, ok := r.values[key]
+	if !ok {
+		return "", service.ErrSettingNotFound
+	}
+	return v, nil
+}
+func (r *upstreamProbeSettingsTestRepo) Set(_ context.Context, key, value string) error {
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	r.values[key] = value
+	return nil
+}
+func (r *upstreamProbeSettingsTestRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+func (r *upstreamProbeSettingsTestRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	for k, v := range settings {
+		_ = r.Set(context.Background(), k, v)
+	}
+	return nil
+}
+func (r *upstreamProbeSettingsTestRepo) GetAll(_ context.Context) (map[string]string, error) {
+	out := make(map[string]string, len(r.values))
+	for k, v := range r.values {
+		out[k] = v
+	}
+	return out, nil
+}
+func (r *upstreamProbeSettingsTestRepo) Delete(_ context.Context, key string) error {
+	delete(r.values, key)
+	return nil
+}
+
 func setupUpstreamBillingProbeRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	handler := NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	handler.SetUpstreamBillingProbeService(service.NewUpstreamBillingProbeService(nil, nil, nil))
+	settingSvc := service.NewSettingService(&upstreamProbeSettingsTestRepo{}, &config.Config{})
+	handler.SetUpstreamBillingProbeService(service.NewUpstreamBillingProbeService(nil, nil, settingSvc))
 
 	router := gin.New()
 	router.GET("/admin/accounts/upstream-billing-probe/settings", handler.GetUpstreamBillingProbeSettings)
+	router.PUT("/admin/accounts/upstream-billing-probe/settings", handler.UpdateUpstreamBillingProbeSettings)
 	router.POST("/admin/accounts/upstream-billing-probe/batch", handler.ProbeUpstreamBillingBatch)
 	router.PUT("/admin/accounts/:id/upstream-billing-probe", handler.SetUpstreamBillingProbeEnabled)
 	return router
@@ -36,6 +92,73 @@ func TestAccountHandlerGetUpstreamBillingProbeSettingsReturnsDefaults(t *testing
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
 	require.True(t, response.Data.Enabled)
 	require.Equal(t, 30, response.Data.IntervalMinutes)
+	require.Equal(t, 30, response.Data.BalanceIntervalMinutes)
+}
+
+func TestAccountHandlerUpdateUpstreamBillingProbeSettingsIndependentIntervals(t *testing.T) {
+	router := setupUpstreamBillingProbeRouter()
+
+	putReq := httptest.NewRequest(
+		http.MethodPut,
+		"/admin/accounts/upstream-billing-probe/settings",
+		bytes.NewBufferString(`{"enabled":true,"interval_minutes":60,"balance_interval_minutes":15}`),
+	)
+	putReq.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, putReq)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var updated struct {
+		Data service.UpstreamBillingProbeSettings `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &updated))
+	require.True(t, updated.Data.Enabled)
+	require.Equal(t, 60, updated.Data.IntervalMinutes)
+	require.Equal(t, 15, updated.Data.BalanceIntervalMinutes)
+
+	// Invalid balance interval is rejected cleanly.
+	badReq := httptest.NewRequest(
+		http.MethodPut,
+		"/admin/accounts/upstream-billing-probe/settings",
+		bytes.NewBufferString(`{"enabled":true,"interval_minutes":30,"balance_interval_minutes":4}`),
+	)
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, badReq)
+	require.Equal(t, http.StatusBadRequest, badRec.Code)
+
+	// Legacy payload omitting balance_interval_minutes falls back to interval_minutes.
+	legacyReq := httptest.NewRequest(
+		http.MethodPut,
+		"/admin/accounts/upstream-billing-probe/settings",
+		bytes.NewBufferString(`{"enabled":true,"interval_minutes":45}`),
+	)
+	legacyReq.Header.Set("Content-Type", "application/json")
+	legacyRec := httptest.NewRecorder()
+	router.ServeHTTP(legacyRec, legacyReq)
+	require.Equal(t, http.StatusOK, legacyRec.Code)
+	require.NoError(t, json.Unmarshal(legacyRec.Body.Bytes(), &updated))
+	require.Equal(t, 45, updated.Data.IntervalMinutes)
+	require.Equal(t, 45, updated.Data.BalanceIntervalMinutes)
+}
+
+func TestAccountHandlerListAndRatesPropagateUpstreamHostContext(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	adminSvc := newStubAdminService()
+	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router.GET("/api/v1/admin/accounts", handler.List)
+	router.GET("/api/v1/admin/accounts/upstream-billing-rates", handler.GetUpstreamBillingRates)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts?upstream_host=https://API.Relay.Example.COM:443/v1", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "api.relay.example.com", adminSvc.lastListAccounts.upstreamHost)
+
+	recRates := httptest.NewRecorder()
+	router.ServeHTTP(recRates, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/upstream-billing-rates?upstream_host=__default__", nil))
+	require.Equal(t, http.StatusOK, recRates.Code)
+	require.Equal(t, service.AccountListUpstreamHostDefaultFilter, adminSvc.lastListAccounts.upstreamHost)
 }
 
 func TestAccountHandlerProbeUpstreamBillingBatchValidatesIDs(t *testing.T) {

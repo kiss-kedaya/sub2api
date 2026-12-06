@@ -384,6 +384,41 @@ func (r *accountRepository) applyAccountOwnerScope(ctx context.Context, q *dbent
 	}))
 }
 
+func accountUpstreamHostNormalizedSQLExpr(credCol, extraCol string) string {
+	rawURL := "COALESCE(" +
+		"NULLIF(BTRIM(" + credCol + " ->> 'base_url'), ''), " +
+		"NULLIF(BTRIM(" + credCol + " -> 'api_base_urls' ->> 'chat_completions'), ''), " +
+		"NULLIF(BTRIM(" + credCol + " -> 'api_base_urls' ->> 'responses'), ''), " +
+		"NULLIF(BTRIM(" + extraCol + " ->> 'upstream_billing_site'), '')" +
+		")"
+	authority := "LOWER(regexp_replace(regexp_replace(" + rawURL + ", '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', ''))"
+	trimmedDot := "regexp_replace(" + authority + ", '\\.(:[0-9]+)?$', '\\1')"
+	return "CASE " +
+		"WHEN " + rawURL + " ~* '^https://' THEN regexp_replace(" + trimmedDot + ", ':443$', '') " +
+		"WHEN " + rawURL + " ~* '^http://' THEN regexp_replace(" + trimmedDot + ", ':80$', '') " +
+		"ELSE '' END"
+}
+
+func (r *accountRepository) applyAccountUpstreamHostFilter(ctx context.Context, q *dbent.AccountQuery) *dbent.AccountQuery {
+	upstreamHost := service.AccountListUpstreamHostFromContext(ctx)
+	if upstreamHost == "" || q == nil {
+		return q
+	}
+	return q.Where(dbpredicate.Account(func(s *entsql.Selector) {
+		expr := accountUpstreamHostNormalizedSQLExpr(s.C(dbaccount.FieldCredentials), s.C(dbaccount.FieldExtra))
+		if upstreamHost == service.AccountListUpstreamHostDefaultFilter {
+			s.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteString("(" + expr + ") = ''")
+			}))
+			return
+		}
+		s.Where(entsql.P(func(b *entsql.Builder) {
+			b.WriteString("(" + expr + ") = ")
+			b.Arg(upstreamHost)
+		}))
+	}))
+}
+
 func (r *accountRepository) stampAccountOwner(ctx context.Context, account *service.Account) error {
 	if r == nil || r.sql == nil || account == nil || account.CreatedBy == nil || *account.CreatedBy <= 0 || account.ID <= 0 {
 		return nil
@@ -1685,7 +1720,7 @@ func (r *accountRepository) accountListFilteredBaseQuery(platform, accountType, 
 }
 
 func (r *accountRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, *pagination.PaginationResult, error) {
-	q := r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode))
+	q := r.applyAccountUpstreamHostFilter(ctx, r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)))
 	// Clone before Count so interceptor-appended predicates (SoftDeleteMixin's
 	// deleted_at IS NULL) don't accumulate on the shared builder and pollute the
 	// subsequent list query. Same pattern used in group_repo/promo_code_repo/user_repo
@@ -1718,7 +1753,7 @@ func (r *accountRepository) ListWithFilters(ctx context.Context, params paginati
 }
 
 func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error) {
-	accounts, err := r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode)).All(ctx)
+	accounts, err := r.applyAccountUpstreamHostFilter(ctx, r.applyAccountOwnerScope(ctx, r.accountListFilteredQuery(platform, accountType, status, search, groupID, privacyMode))).All(ctx)
 	if err != nil {
 		return nil, err
 	}

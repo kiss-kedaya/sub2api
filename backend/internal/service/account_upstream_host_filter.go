@@ -1,0 +1,92 @@
+package service
+
+import (
+	"context"
+	"net"
+	"net/url"
+	"strings"
+)
+
+// AccountListUpstreamHostDefaultFilter selects accounts that have no custom
+// upstream base URL (for example OAuth/Bedrock accounts or unset API-key URLs).
+const AccountListUpstreamHostDefaultFilter = "__default__"
+
+type accountListUpstreamHostContextKey struct{}
+
+// NormalizeAccountUpstreamHostFilter canonicalizes an admin account-list
+// upstream_host filter into a lowercase host (with non-default port if any),
+// AccountListUpstreamHostDefaultFilter, or empty string when blank/invalid.
+func NormalizeAccountUpstreamHostFilter(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 255 {
+		return ""
+	}
+	if strings.EqualFold(trimmed, AccountListUpstreamHostDefaultFilter) {
+		return AccountListUpstreamHostDefaultFilter
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return ""
+	}
+
+	if strings.Contains(trimmed, "://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Hostname() == "" {
+			return ""
+		}
+		scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+		if scheme != "http" && scheme != "https" {
+			return ""
+		}
+		return formatCanonicalUpstreamHost(parsed.Hostname(), parsed.Port(), scheme)
+	}
+
+	// Accept bare host or host:port (strip any trailing slash/dot).
+	if strings.ContainsAny(trimmed, "/?#\\@") {
+		return ""
+	}
+	parsed, err := url.Parse("https://" + trimmed)
+	if err != nil || parsed.Hostname() == "" {
+		return ""
+	}
+	return formatCanonicalUpstreamHost(parsed.Hostname(), parsed.Port(), "")
+}
+
+func formatCanonicalUpstreamHost(hostname, port, scheme string) string {
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+	if host == "" {
+		return ""
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+// WithAccountListUpstreamHost attaches a normalized upstream_host filter to ctx
+// for account list, rate-polling, and filtered bulk-update queries.
+func WithAccountListUpstreamHost(ctx context.Context, host string) context.Context {
+	normalized := NormalizeAccountUpstreamHostFilter(host)
+	if normalized == "" {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, accountListUpstreamHostContextKey{}, normalized)
+}
+
+// AccountListUpstreamHostFromContext returns the normalized upstream_host
+// filter attached to ctx, or empty string if none is set.
+func AccountListUpstreamHostFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	host, _ := ctx.Value(accountListUpstreamHostContextKey{}).(string)
+	return host
+}

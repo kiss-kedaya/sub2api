@@ -1477,6 +1477,7 @@ export interface UpstreamBalanceSnapshot {
 export interface UpstreamBillingProbeSettings {
   enabled: boolean
   interval_minutes: number
+  balance_interval_minutes?: number
 }
 
 export interface UpstreamBillingProbeResult {

@@ -265,14 +265,16 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.openaiExperimentalScheduler.upstreamCostWeight": "计费倍率",
     "admin.settings.openaiExperimentalScheduler.previousResponseWeight": "previous_response 粘性",
     "admin.settings.openaiExperimentalScheduler.sessionStickyWeight": "session_hash 粘性",
-    "admin.settings.upstreamBillingProbe.title": "上游倍率自动探测",
-    "admin.settings.upstreamBillingProbe.description": "定期获取 OpenAI API Key 所连接上游 Sub2API 站点声明的计费倍率。",
+    "admin.settings.upstreamBillingProbe.title": "上游倍率与余额自动探测",
+    "admin.settings.upstreamBillingProbe.description": "定期获取 API Key 账号所连接上游站点的计费倍率与余额。",
     "admin.settings.upstreamBillingProbe.enabled": "启用全局自动探测",
-    "admin.settings.upstreamBillingProbe.enabledHint": "开启后，仅对账号自身已启用自动检测的账号执行定时探测。",
-    "admin.settings.upstreamBillingProbe.intervalMinutes": "探测周期（分钟）",
+    "admin.settings.upstreamBillingProbe.enabledHint": "开启后，对已启用或未关闭自动检测的 API Key 账号执行定时探测。",
+    "admin.settings.upstreamBillingProbe.intervalMinutes": "倍率探测间隔（分钟）",
     "admin.settings.upstreamBillingProbe.intervalHint": "范围 5–1440 分钟。",
-    "admin.settings.upstreamBillingProbe.saved": "上游倍率自动探测设置已保存",
-    "admin.settings.upstreamBillingProbe.saveFailed": "保存上游倍率自动探测设置失败",
+    "admin.settings.upstreamBillingProbe.balanceIntervalMinutes": "余额读取间隔（分钟）",
+    "admin.settings.upstreamBillingProbe.balanceIntervalHint": "范围 5–1440 分钟。",
+    "admin.settings.upstreamBillingProbe.saved": "上游倍率与余额自动探测设置已保存",
+    "admin.settings.upstreamBillingProbe.saveFailed": "保存上游倍率与余额自动探测设置失败",
     "admin.settings.modelWhitelistAutoSync.title": "上游模型自动同步",
     "admin.settings.modelWhitelistAutoSync.description": "按全局开关与默认周期定时拉取并更新已开启账号的上游模型白名单。",
     "admin.settings.modelWhitelistAutoSync.enabled": "启用全局自动同步",
@@ -1807,6 +1809,7 @@ describe("admin SettingsView payment visible method controls", () => {
     getUpstreamBillingProbeSettings.mockResolvedValueOnce({
       enabled: false,
       interval_minutes: 45,
+      balance_interval_minutes: 15,
     });
 
     const wrapper = mountView();
@@ -1816,23 +1819,26 @@ describe("admin SettingsView payment visible method controls", () => {
 
     const card = wrapper.get('[data-testid="upstream-billing-probe-settings"]');
     expect(card.isVisible()).toBe(true);
-    expect(card.text()).toContain("上游倍率自动探测");
+    expect(card.text()).toContain("上游倍率与余额自动探测");
     expect(
       (card.get('[data-testid="upstream-billing-probe-enabled"]').element as HTMLInputElement)
         .checked,
     ).toBe(false);
     expect(card.find('[data-testid="upstream-billing-probe-interval"]').exists()).toBe(false);
+    expect(card.find('[data-testid="upstream-billing-probe-balance-interval"]').exists()).toBe(false);
 
     await card.get('[data-testid="upstream-billing-probe-enabled"]').setValue(true);
     await card.get('[data-testid="upstream-billing-probe-interval"]').setValue(60);
+    await card.get('[data-testid="upstream-billing-probe-balance-interval"]').setValue(20);
     await card.get('[data-testid="upstream-billing-probe-save"]').trigger("click");
     await flushPromises();
 
     expect(updateUpstreamBillingProbeSettings).toHaveBeenCalledWith({
       enabled: true,
       interval_minutes: 60,
+      balance_interval_minutes: 20,
     });
-    expect(showSuccess).toHaveBeenCalledWith("上游倍率自动探测设置已保存");
+    expect(showSuccess).toHaveBeenCalledWith("上游倍率与余额自动探测设置已保存");
   });
 
   it("loads and saves model whitelist auto-sync settings from the gateway tab", async () => {

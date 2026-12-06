@@ -602,14 +602,16 @@ export default {
         accountSchedulingThresholdsRangeHint: 'Integer 1–100 (percent). OpenAI/Anthropic/Grok only.'
       },
       upstreamBillingProbe: {
-        title: 'Upstream Rate Auto Detection',
-        description: 'Periodically retrieve rates declared by upstream Sub2API sites. Account rates change only when the separate sync switch is enabled.',
+        title: 'Upstream Rate & Balance Auto Detection',
+        description: 'Periodically fetch declared billing rates and balances from upstream relays for API-key accounts. Shared wallets on the same upstream are read once per interval and keys on the same host are serialized. Account rates change only when the separate sync switch is enabled.',
         enabled: 'Enable global auto detection',
-        enabledHint: 'When enabled, scheduled detection runs only for accounts that also enable automatic detection. Disabling stops all scheduled detection; manual detection remains available.',
-        intervalMinutes: 'Detection interval (minutes)',
-        intervalHint: 'Range: 5–1440 minutes. A successful result remains valid for two detection intervals.',
-        saved: 'Upstream rate auto detection settings saved',
-        saveFailed: 'Failed to save upstream rate auto detection settings'
+        enabledHint: 'When enabled, scheduled detection runs for API-key accounts unless explicitly disabled. Disabling stops all scheduled detection; manual detection remains available.',
+        intervalMinutes: 'Rate detection interval (minutes)',
+        intervalHint: 'Range: 5–1440 minutes. Controls how often upstream declared rates are polled; a successful result remains valid for two intervals.',
+        balanceIntervalMinutes: 'Balance refresh interval (minutes)',
+        balanceIntervalHint: 'Range: 5–1440 minutes. Controls how often upstream balances are read; shared wallets on the same upstream are read once per interval and reused safely.',
+        saved: 'Upstream rate & balance auto detection settings saved',
+        saveFailed: 'Failed to save upstream rate & balance auto detection settings'
       },
       modelWhitelistAutoSync: {
         title: 'Upstream Model Auto-Sync',

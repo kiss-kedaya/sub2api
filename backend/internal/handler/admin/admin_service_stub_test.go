@@ -52,15 +52,16 @@ type stubAdminService struct {
 		groupIDs  []int64
 	}
 	lastListAccounts struct {
-		platform    string
-		accountType string
-		status      string
-		search      string
-		groupID     int64
-		privacyMode string
-		sortBy      string
-		sortOrder   string
-		calls       int
+		platform     string
+		accountType  string
+		status       string
+		search       string
+		groupID      int64
+		privacyMode  string
+		upstreamHost string
+		sortBy       string
+		sortOrder    string
+		calls        int
 	}
 	lastListUsers struct {
 		page      int
@@ -445,6 +446,7 @@ func (s *stubAdminService) ListAccounts(ctx context.Context, page, pageSize int,
 	s.lastListAccounts.search = search
 	s.lastListAccounts.groupID = groupID
 	s.lastListAccounts.privacyMode = privacyMode
+	s.lastListAccounts.upstreamHost = service.AccountListUpstreamHostFromContext(ctx)
 	s.lastListAccounts.sortBy = sortBy
 	s.lastListAccounts.sortOrder = sortOrder
 	s.lastListAccounts.calls++

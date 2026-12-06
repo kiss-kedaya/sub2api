@@ -36,6 +36,7 @@ type UpstreamBalanceSnapshot struct {
 	ReceivedAt    *time.Time     `json:"received_at,omitempty"`
 	FreshUntil    *time.Time     `json:"fresh_until,omitempty"`
 	LastAttemptAt time.Time      `json:"last_attempt_at"`
+	NextProbeAt   *time.Time     `json:"next_probe_at,omitempty"`
 	HTTPStatus    int            `json:"http_status,omitempty"`
 	LastError     string         `json:"last_error,omitempty"`
 	// RetryCount counts consecutive failed reads of an upstream that was
@@ -46,6 +47,16 @@ type UpstreamBalanceSnapshot struct {
 	// UpstreamBalanceSource* constants), so a reader knows how far to trust the
 	// unit: new-api amounts are converted with an assumed ratio.
 	Source string `json:"source,omitempty"`
+}
+
+func upstreamBalanceSnapshotNotDueYet(balance *UpstreamBalanceSnapshot, now time.Time) bool {
+	if balance == nil || balance.NextProbeAt == nil || balance.NextProbeAt.IsZero() {
+		return false
+	}
+	if balance.NextProbeAt.Year() >= 9999 {
+		return false
+	}
+	return now.Before(*balance.NextProbeAt)
 }
 
 type upstreamUsageBalanceResponse struct {
