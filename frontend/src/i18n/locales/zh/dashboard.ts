@@ -862,6 +862,22 @@ export default {
       detailCoordinates: '坐标',
     },
     tabs: { usage: '用量明细', errors: '错误请求', ranking: '用户排行' },
+    ranking: {
+      subtitle: '按当前时间范围与筛选统计的脱敏用量排行（已隐藏他人完整账号信息）',
+      selfBadge: '我',
+      selfRankSummary: '当前我的排名：第 {rank} 名',
+      userCount: '共 {count} 位上榜',
+      empty: '当前时间范围内暂无排行数据',
+      columns: {
+        user: '用户（脱敏）',
+        requests: '请求数',
+        inputTokens: '输入 Token',
+        outputTokens: '输出 Token',
+        cacheTokens: '缓存 Token',
+        totalTokens: '总 Token',
+        cost: '实付费用'
+      }
+    },
     errors: {
       time: '时间', model: '模型', endpoint: '端点', status: '状态码',
       category: '分类', platform: '平台', message: '错误信息',

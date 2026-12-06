@@ -332,6 +332,7 @@ export interface PublicSettings {
   service_quota_enabled?: boolean
   affiliate_enabled: boolean
   allow_user_view_error_requests?: boolean
+  usage_user_ranking_enabled?: boolean
   theme_primary?: string
   theme_neutral?: string
   theme_radius?: number

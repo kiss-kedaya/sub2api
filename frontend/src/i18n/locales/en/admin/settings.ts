@@ -1547,6 +1547,10 @@ export default {
         label: 'Allow users to view their own error requests',
         description: 'When enabled, users can see a redacted view of their failed requests on the usage page (no internal/upstream details). Requires ops monitoring enabled to have data.',
       },
+      usage_user_ranking: {
+        label: 'Show masked usage leaderboard to users',
+        description: 'When enabled, users can view a privacy-masked usage ranking on their usage page (peer emails, IDs, and internal costs remain hidden).',
+      },
       saveSettings: 'Save Settings',
       saving: 'Saving...',
       settingsSaved: 'Settings saved successfully',

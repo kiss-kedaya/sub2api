@@ -791,6 +791,19 @@ func (s *SubsiteService) ShouldShowSelfOperatedMonitorForSubsite(ctx context.Con
 	return snap.subsite.ShowSelfOperatedMonitor
 }
 
+// IsUsageRankingPublicEnabledForSubsite returns whether subsiteID enables the
+// privacy-masked customer usage leaderboard (fails closed on errors or inactive subsites).
+func (s *SubsiteService) IsUsageRankingPublicEnabledForSubsite(ctx context.Context, subsiteID int64) bool {
+	if s == nil || subsiteID <= 0 {
+		return false
+	}
+	snap, err := s.loadPricingSnapshot(ctx, subsiteID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil || snap.subsite.Status != SubsiteStatusActive {
+		return false
+	}
+	return snap.subsite.UsageRankingPublicEnabled
+}
+
 // GetModelPlazaDescriptionForSubsite returns the cached custom Model Plaza
 // Markdown pricing description for an active subsite. Returns ("", false) when
 // the subsite is inactive, unavailable, or left empty so callers fall back to

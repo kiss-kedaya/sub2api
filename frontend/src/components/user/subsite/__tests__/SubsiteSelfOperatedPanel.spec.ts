@@ -187,7 +187,7 @@ function mountPanel() {
         },
         ModelWhitelistSelector: {
           name: 'ModelWhitelistSelector',
-          props: ['modelValue', 'platform', 'accountId', 'syncCredentials', 'syncOnly', 'syncUpstreamModelsFn', 'syncUpstreamPreviewFn'],
+          props: ['modelValue', 'platform', 'accountId', 'syncCredentials', 'syncBlockedReason', 'syncOnly', 'syncUpstreamModelsFn', 'syncUpstreamPreviewFn'],
           emits: ['update:modelValue', 'upstream-models'],
           template: '<div data-testid="model-whitelist-selector-stub" :data-sync-only="String(Boolean(syncOnly))" :data-has-preview-fn="String(Boolean(syncUpstreamPreviewFn))" :data-has-account-fn="String(Boolean(syncUpstreamModelsFn))"><button type="button" data-testid="select-demo-models" @click="$emit(\'update:modelValue\', [\'claude-sonnet-4-5\', \'claude-opus-4-6\'])">pick</button></div>',
         },
@@ -1423,6 +1423,68 @@ describe('SubsiteSelfOperatedPanel', () => {
         video_price_1080p: null,
       }),
     )
+
+    wrapper.unmount()
+  })
+
+  it('uses preview sync credentials when editing a self-operated Grok account with an unsaved new API key', async () => {
+    const grokAccount = {
+      id: 9301,
+      name: 'Grok Self-Op',
+      platform: 'grok',
+      type: 'apikey',
+      credentials: {
+        base_url: 'https://relay.example.test',
+        model_mapping: { 'glm-5.3-flash': 'glm-5.3-flash' },
+      },
+      concurrency: 10,
+      priority: 50,
+      rate_multiplier: 1,
+      status: 'active',
+      schedulable: true,
+      group_ids: [],
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    }
+    apiMock.listSelfOperatedAccounts.mockResolvedValue({
+      items: [grokAccount],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.syncSelfOperatedAccountModelsPreview.mockResolvedValue({
+      models: ['grok-4.7', 'grok-4.7-build-fast'],
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="edit-self-operated-account-9301"]').trigger('click')
+    await flushPromises()
+
+    // Enter a new unsaved API key and click sync -> must hit preview endpoint with new key, not saved DB account 9301
+    await wrapper.get('[data-testid="self-operated-account-apikey-input"]').setValue('test-new-grok-key-001')
+    await flushPromises()
+
+    const selector = wrapper.findComponent({ name: 'ModelWhitelistSelector' })
+    expect(selector.exists()).toBe(true)
+    expect(selector.props('accountId')).toBeUndefined()
+    expect(selector.props('syncCredentials')).toEqual({
+      platform: 'grok',
+      type: 'apikey',
+      api_key: 'test-new-grok-key-001',
+      base_url: 'https://relay.example.test',
+    })
+
+    // Clearing the new key and changing Base URL blocks stale sync until key is re-entered
+    await wrapper.get('[data-testid="self-operated-account-apikey-input"]').setValue('')
+    await wrapper.get('[data-testid="self-operated-account-baseurl-input"]').setValue('https://other.example.test')
+    await flushPromises()
+    expect(selector.props('syncBlockedReason')).toBe('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
 
     wrapper.unmount()
   })

@@ -117,6 +117,7 @@ const props = defineProps<{
   platforms?: string[]
   accountId?: number
   syncOnly?: boolean
+  syncBlockedReason?: string
   syncUpstreamModelsFn?: (accountId: number) => Promise<SyncUpstreamModelsResult>
   syncUpstreamPreviewFn?: (params: SyncUpstreamPreviewParams) => Promise<SyncUpstreamModelsResult>
   syncCredentials?: {
@@ -254,22 +255,75 @@ const fillRelated = () => {
   emit('update:modelValue', newModels)
 }
 
+const KNOWN_VENDOR_PATTERNS: Array<{ platform: string; pattern: RegExp }> = [
+  { platform: 'grok', pattern: /(^|\/)(grok|imagine|composer)/i },
+  { platform: 'anthropic', pattern: /(^|\/)claude/i },
+  { platform: 'openai', pattern: /(^|\/)(gpt-|o[134](-|$)|chatgpt-|codex-)/i },
+  { platform: 'gemini', pattern: /(^|\/)gemini/i },
+  { platform: 'deepseek', pattern: /(^|\/)deepseek/i },
+  { platform: 'zhipu', pattern: /(^|\/)(glm|chatglm)/i },
+  { platform: 'kimi', pattern: /(^|\/)(kimi|moonshot)/i },
+  { platform: 'minimax', pattern: /(^|\/)(minimax|abab)/i },
+]
+
+function detectUpstreamPlatformMismatch(expectedPlatforms: string[], models: string[]): string | null {
+  if (expectedPlatforms.length !== 1 || models.length === 0) return null
+  const expected = expectedPlatforms[0].toLowerCase()
+  const expectedEntry = KNOWN_VENDOR_PATTERNS.find((entry) => entry.platform === expected)
+  if (!expectedEntry) return null
+  if (models.some((id) => expectedEntry.pattern.test(id))) return null
+  const foreignMatch = models.find((id) =>
+    KNOWN_VENDOR_PATTERNS.some((entry) => entry.platform !== expected && entry.pattern.test(id))
+  )
+  return foreignMatch ?? null
+}
+
+let syncRequestSeq = 0
+
+function currentSyncDraftSignature(): string {
+  const creds = props.syncCredentials
+  return JSON.stringify({
+    accountId: props.accountId ?? null,
+    platform: creds?.platform ?? null,
+    type: creds?.type ?? null,
+    apiKey: creds?.api_key?.trim() ?? '',
+    baseUrl: creds?.base_url?.trim() ?? '',
+    accountID: creds?.account_id?.trim() ?? '',
+    apiProtocol: creds?.api_protocol?.trim() ?? '',
+    apiBaseUrls: creds?.api_base_urls ?? null,
+    proxyId: (creds as SyncUpstreamPreviewParams | undefined)?.proxy_id ?? null,
+  })
+}
+
 const syncUpstreamModels = async () => {
   if (isSyncingUpstream.value) return
-  if (!props.accountId && !props.syncCredentials) return
+  if (props.syncBlockedReason) {
+    appStore.showWarning(props.syncBlockedReason)
+    return
+  }
+  const hasPreviewKey = Boolean(props.syncCredentials?.api_key?.trim())
+  if (!hasPreviewKey && !props.accountId && !props.syncCredentials) return
 
+  const reqSeq = ++syncRequestSeq
+  const draftSignatureAtStart = currentSyncDraftSignature()
   isSyncingUpstream.value = true
   try {
     let result
-    if (props.accountId) {
-      result = await (props.syncUpstreamModelsFn
-        ? props.syncUpstreamModelsFn(props.accountId)
-        : accountsAPI.syncUpstreamModels(props.accountId))
-    } else if (props.syncCredentials) {
+    const usePreview = hasPreviewKey || (!props.accountId && Boolean(props.syncCredentials))
+    if (usePreview && props.syncCredentials) {
       result = await (props.syncUpstreamPreviewFn
         ? props.syncUpstreamPreviewFn(props.syncCredentials as SyncUpstreamPreviewParams)
         : accountsAPI.syncUpstreamModelsPreview(props.syncCredentials as SyncUpstreamPreviewParams))
+    } else if (props.accountId) {
+      result = await (props.syncUpstreamModelsFn
+        ? props.syncUpstreamModelsFn(props.accountId)
+        : accountsAPI.syncUpstreamModels(props.accountId))
     } else {
+      return
+    }
+
+    // Discard stale response if user edited credentials/endpoint while preview was in flight.
+    if (reqSeq !== syncRequestSeq || currentSyncDraftSignature() !== draftSignatureAtStart) {
       return
     }
 
@@ -279,7 +333,7 @@ const syncUpstreamModels = async () => {
       return
     }
 
-    if (!props.accountId) {
+    if (!props.accountId || hasPreviewKey) {
       emit('upstream-synced')
     }
 
@@ -301,8 +355,15 @@ const syncUpstreamModels = async () => {
     const hasIncompleteMetadata = warnings.some(
       warning => warning.code === 'upstream_model_metadata_incomplete'
     )
+    const mismatchSample = detectUpstreamPlatformMismatch(normalizedPlatforms.value, upstreamModels)
     if (hasIncompleteMetadata) {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataIncomplete'))
+      if (mismatchSample) {
+        appStore.showWarning(t('admin.accounts.syncUpstreamModelsPlatformMismatch', {
+          sample: mismatchSample,
+          platform: normalizedPlatforms.value[0]
+        }))
+      }
       return
     }
     if (addedCount > 0) {
@@ -312,6 +373,12 @@ const syncUpstreamModels = async () => {
     }
     if (hasPartialMetadata) {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsMetadataPartial'))
+    }
+    if (mismatchSample) {
+      appStore.showWarning(t('admin.accounts.syncUpstreamModelsPlatformMismatch', {
+        sample: mismatchSample,
+        platform: normalizedPlatforms.value[0]
+      }))
     }
   } catch (error) {
     if (isStepUpCancelled(error)) return

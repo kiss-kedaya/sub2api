@@ -160,25 +160,26 @@ func EnsureSubsiteAllowsUser(ctx context.Context, user *User) error {
 
 // SubsiteTenant represents the immutable resolved tenant context attached to a request.
 type SubsiteTenant struct {
-	ID                      int64    `json:"id"`
-	OwnerUserID             int64    `json:"owner_user_id"`
-	Status                  string   `json:"status"`
-	Domain                  string   `json:"domain"`
-	DomainStatus            string   `json:"domain_status"`
-	SiteName                string   `json:"site_name"`
-	SiteSubtitle            string   `json:"site_subtitle"`
-	LogoURL                 string   `json:"logo_url"`
-	ContactURL              string   `json:"contact_url"`
-	FooterText              string   `json:"footer_text"`
-	ModelPlazaDescription   string   `json:"model_plaza_description"`
-	ShowMainAnnouncements   *bool    `json:"show_main_announcements,omitempty"`
-	ShowSelfOperatedMonitor *bool    `json:"show_self_operated_monitor,omitempty"`
-	RebateMode              string   `json:"rebate_mode"`
-	InviteRebateEnabled     bool     `json:"invite_rebate_enabled"`
-	InviteRebateRatePercent *float64 `json:"invite_rebate_rate_percent,omitempty"`
-	MaxMarkupRatio          float64  `json:"max_markup_ratio"`
-	CommissionFreezeDays    int      `json:"commission_freeze_days"`
-	DailyTransferLimit      float64  `json:"daily_transfer_limit"`
+	ID                        int64    `json:"id"`
+	OwnerUserID               int64    `json:"owner_user_id"`
+	Status                    string   `json:"status"`
+	Domain                    string   `json:"domain"`
+	DomainStatus              string   `json:"domain_status"`
+	SiteName                  string   `json:"site_name"`
+	SiteSubtitle              string   `json:"site_subtitle"`
+	LogoURL                   string   `json:"logo_url"`
+	ContactURL                string   `json:"contact_url"`
+	FooterText                string   `json:"footer_text"`
+	ModelPlazaDescription     string   `json:"model_plaza_description"`
+	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
+	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
+	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
+	RebateMode                string   `json:"rebate_mode"`
+	InviteRebateEnabled       bool     `json:"invite_rebate_enabled"`
+	InviteRebateRatePercent   *float64 `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio            float64  `json:"max_markup_ratio"`
+	CommissionFreezeDays      int      `json:"commission_freeze_days"`
+	DailyTransferLimit        float64  `json:"daily_transfer_limit"`
 }
 
 // ShouldShowMainAnnouncements reports whether main-site announcements marked
@@ -197,6 +198,15 @@ func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {
 		return true
 	}
 	return *t.ShowSelfOperatedMonitor
+}
+
+// ShouldEnableUsageRankingPublic reports whether this subsite allows customers
+// to view the privacy-masked usage leaderboard (defaults to false when unset).
+func (t *SubsiteTenant) ShouldEnableUsageRankingPublic() bool {
+	if t == nil || t.UsageRankingPublicEnabled == nil {
+		return false
+	}
+	return *t.UsageRankingPublicEnabled
 }
 
 // IsActive reports whether both the subsite and its matched domain are active.

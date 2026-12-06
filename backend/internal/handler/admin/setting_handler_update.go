@@ -406,6 +406,7 @@ type UpdateSettingsRequest struct {
 	AuthSourceDingTalkPlatformQuotas map[string]*service.DefaultPlatformQuotaSetting `json:"auth_source_default_dingtalk_platform_quotas"`
 
 	AllowUserViewErrorRequests *bool `json:"allow_user_view_error_requests"`
+	UsageUserRankingEnabled    *bool `json:"usage_user_ranking_enabled"`
 	TeamsEnabled               *bool `json:"teams_enabled"`
 	SubsiteEnabled             *bool `json:"subsite_enabled"`
 }
@@ -1994,6 +1995,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.AllowUserViewErrorRequests
 		}(),
+		UsageUserRankingEnabled: func() bool {
+			if req.UsageUserRankingEnabled != nil {
+				return *req.UsageUserRankingEnabled
+			}
+			return previousSettings.UsageUserRankingEnabled
+		}(),
 		TeamsEnabled: func() bool {
 			if req.TeamsEnabled != nil {
 				return *req.TeamsEnabled
@@ -2866,6 +2873,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CyberSessionBlockTTLSeconds: updatedSettings.CyberSessionBlockTTLSeconds,
 		AccountSchedulingThresholds: updatedSettings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  updatedSettings.AllowUserViewErrorRequests,
+		UsageUserRankingEnabled:     updatedSettings.UsageUserRankingEnabled,
 		TeamsEnabled:                updatedSettings.TeamsEnabled,
 		SubsiteEnabled:              updatedSettings.SubsiteEnabled,
 	}

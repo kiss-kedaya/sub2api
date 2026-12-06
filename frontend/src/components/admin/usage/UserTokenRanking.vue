@@ -3,10 +3,22 @@
   <div>
     <!-- Toolbar -->
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-4 py-3 sm:px-6">
-      <p class="text-xs text-dimmed">{{ t('admin.usage.tokenRanking.subtitle') }}</p>
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <p class="text-xs text-dimmed">{{ resolvedSubtitle }}</p>
+        <UBadge
+          v-if="masked && selfRank != null"
+          color="primary"
+          variant="subtle"
+          size="xs"
+          data-testid="usage-ranking-self-rank"
+        >
+          {{ t('usage.ranking.selfRankSummary', { rank: selfRank }) }}
+        </UBadge>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <slot name="toolbar-right" />
         <span v-if="!loading && items.length > 0" class="text-xs tabular-nums text-dimmed">
-          {{ t('admin.usage.tokenRanking.userCount', { count: items.length }) }}
+          {{ masked ? t('usage.ranking.userCount', { count: items.length }) : t('admin.usage.tokenRanking.userCount', { count: items.length }) }}
         </span>
         <div class="w-28">
           <Select v-model="limit" :options="limitOptions" @change="load" />
@@ -21,7 +33,7 @@
           <tr>
             <th class="w-16 px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted sm:px-6">#</th>
             <th class="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted">
-              {{ t('admin.usage.tokenRanking.columns.user') }}
+              {{ masked ? t('usage.ranking.columns.user') : t('admin.usage.tokenRanking.columns.user') }}
             </th>
             <th
               v-for="col in sortableColumns"
@@ -30,7 +42,7 @@
               :class="sortBy === col.key ? 'text-primary-600 dark:text-primary-400' : 'text-muted'"
               @click="setSort(col.key)"
             >
-              {{ t(col.label) }}
+              {{ t(masked ? col.userLabel : col.adminLabel) }}
               <span v-if="sortBy === col.key" aria-hidden="true">↓</span>
             </th>
           </tr>
@@ -43,28 +55,52 @@
           </tr>
           <tr v-else-if="items.length === 0">
             <td :colspan="sortableColumns.length + 2" class="py-12 text-center text-sm text-dimmed">
-              {{ t('admin.dashboard.noDataAvailable') }}
+              {{ masked ? t('usage.ranking.empty') : t('admin.dashboard.noDataAvailable') }}
             </td>
           </tr>
           <tr
             v-for="(item, index) in items"
             v-else
-            :key="item.user_id"
-            class="cursor-pointer transition-colors [@media(hover:hover)]:hover:bg-elevated/60"
-            :title="t('admin.usage.tokenRanking.rowHint')"
-            @click="$emit('select-user', item.user_id, item.email)"
+            :key="masked ? `rank-${item.rank ?? index + 1}` : `user-${item.user_id}`"
+            :class="[
+              'transition-colors',
+              masked
+                ? (item.is_self ? 'bg-primary-50/50 dark:bg-primary-950/25' : '')
+                : 'cursor-pointer [@media(hover:hover)]:hover:bg-elevated/60',
+            ]"
+            :title="masked ? undefined : t('admin.usage.tokenRanking.rowHint')"
+            @click="!masked && item.user_id != null && $emit('select-user', item.user_id, item.email || '')"
           >
             <td class="px-4 py-3 sm:px-6">
               <span
-                v-if="index < 3"
+                v-if="(item.rank ?? index + 1) <= 3"
                 class="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums"
-                :class="RANK_BADGE_CLASSES[index]"
-              >{{ index + 1 }}</span>
-              <span v-else class="inline-block w-6 text-center text-sm tabular-nums text-dimmed">{{ index + 1 }}</span>
+                :class="RANK_BADGE_CLASSES[(item.rank ?? index + 1) - 1]"
+              >{{ item.rank ?? index + 1 }}</span>
+              <span v-else class="inline-block w-6 text-center text-sm tabular-nums text-dimmed">{{ item.rank ?? index + 1 }}</span>
             </td>
-            <td class="max-w-[260px] truncate px-4 py-3 text-sm font-medium text-default" :title="item.email">
-              {{ item.email || `User #${item.user_id}` }}
-              <span class="ml-1 font-normal tabular-nums text-dimmed">#{{ item.user_id }}</span>
+            <td
+              class="max-w-[260px] truncate px-4 py-3 text-sm font-medium text-default"
+              :title="masked ? item.display_label : item.email"
+            >
+              <template v-if="masked">
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="truncate">{{ item.display_label }}</span>
+                  <UBadge
+                    v-if="item.is_self"
+                    color="primary"
+                    variant="subtle"
+                    size="xs"
+                    data-testid="usage-ranking-self-badge"
+                  >
+                    {{ t('usage.ranking.selfBadge') }}
+                  </UBadge>
+                </span>
+              </template>
+              <template v-else>
+                {{ item.email || `User #${item.user_id}` }}
+                <span class="ml-1 font-normal tabular-nums text-dimmed">#{{ item.user_id }}</span>
+              </template>
             </td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-muted">{{ item.requests.toLocaleString() }}</td>
             <td class="whitespace-nowrap px-4 py-3 text-right text-sm tabular-nums text-muted">{{ fmtTokens(item.input_tokens) }}</td>
@@ -80,7 +116,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getUserBreakdown, type UserBreakdownParams } from '@/api/admin/dashboard'
 import { formatCompactNumber, formatCostFixed } from '@/utils/format'
@@ -88,33 +124,69 @@ import type { UserBreakdownItem } from '@/types'
 import Select from '@/components/common/Select.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 
-const props = defineProps<{
+export interface RankingRowItem {
+  rank?: number
+  display_label?: string
+  is_self?: boolean
+  user_id?: number
+  email?: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  actual_cost: number
+}
+
+export interface RankingFetchResponse {
+  users: RankingRowItem[]
+  self_rank?: number | null
+}
+
+const props = withDefaults(defineProps<{
   startDate: string
   endDate: string
   filters: Record<string, unknown>
   model?: string
-}>()
+  masked?: boolean
+  subtitle?: string
+  fetchFn?: (params: UserBreakdownParams) => Promise<RankingFetchResponse | { users: UserBreakdownItem[] }>
+}>(), {
+  masked: false,
+  subtitle: undefined,
+  fetchFn: undefined,
+})
 
 defineEmits<{ (e: 'select-user', userId: number, email: string): void }>()
 
 const { t } = useI18n()
 
 type SortKey = NonNullable<UserBreakdownParams['sort_by']>
-const sortableColumns: { key: SortKey; label: string }[] = [
-  { key: 'requests', label: 'admin.usage.tokenRanking.columns.requests' },
-  { key: 'input_tokens', label: 'admin.usage.tokenRanking.columns.inputTokens' },
-  { key: 'output_tokens', label: 'admin.usage.tokenRanking.columns.outputTokens' },
-  { key: 'cache_tokens', label: 'admin.usage.tokenRanking.columns.cacheTokens' },
-  { key: 'total_tokens', label: 'admin.usage.tokenRanking.columns.totalTokens' },
-  { key: 'actual_cost', label: 'admin.usage.tokenRanking.columns.cost' },
+const sortableColumns: { key: SortKey; adminLabel: string; userLabel: string }[] = [
+  { key: 'requests', adminLabel: 'admin.usage.tokenRanking.columns.requests', userLabel: 'usage.ranking.columns.requests' },
+  { key: 'input_tokens', adminLabel: 'admin.usage.tokenRanking.columns.inputTokens', userLabel: 'usage.ranking.columns.inputTokens' },
+  { key: 'output_tokens', adminLabel: 'admin.usage.tokenRanking.columns.outputTokens', userLabel: 'usage.ranking.columns.outputTokens' },
+  { key: 'cache_tokens', adminLabel: 'admin.usage.tokenRanking.columns.cacheTokens', userLabel: 'usage.ranking.columns.cacheTokens' },
+  { key: 'total_tokens', adminLabel: 'admin.usage.tokenRanking.columns.totalTokens', userLabel: 'usage.ranking.columns.totalTokens' },
+  { key: 'actual_cost', adminLabel: 'admin.usage.tokenRanking.columns.cost', userLabel: 'usage.ranking.columns.cost' },
 ]
 
-const limitOptions = [
-  { value: 20, label: 'Top 20' },
-  { value: 50, label: 'Top 50' },
-  { value: 100, label: 'Top 100' },
-  { value: 200, label: 'Top 200' },
-]
+const limitOptions = computed(() => {
+  const base = [
+    { value: 20, label: 'Top 20' },
+    { value: 50, label: 'Top 50' },
+    { value: 100, label: 'Top 100' },
+  ]
+  if (!props.masked) {
+    base.push({ value: 200, label: 'Top 200' })
+  }
+  return base
+})
+
+const resolvedSubtitle = computed(() => {
+  if (props.subtitle) return props.subtitle
+  return props.masked ? t('usage.ranking.subtitle') : t('admin.usage.tokenRanking.subtitle')
+})
 
 // 前三名金/银/铜徽章
 const RANK_BADGE_CLASSES = [
@@ -123,7 +195,8 @@ const RANK_BADGE_CLASSES = [
   'bg-orange-100 text-orange-700 dark:bg-orange-500/20 dark:text-orange-400',
 ]
 
-const items = ref<UserBreakdownItem[]>([])
+const items = ref<RankingRowItem[]>([])
+const selfRank = ref<number | null>(null)
 const loading = ref(false)
 const sortBy = ref<SortKey>('total_tokens')
 const limit = ref(50)
@@ -135,7 +208,7 @@ const fmtCost = (v: number) => formatCostFixed(v, 4)
 const setSort = (key: SortKey) => {
   if (sortBy.value === key) return
   sortBy.value = key
-  load()
+  void load()
 }
 
 const load = async () => {
@@ -150,12 +223,14 @@ const load = async () => {
       limit: limit.value,
     }
     if (props.model) params.model = props.model
-    const res = await getUserBreakdown(params)
+    const res = props.fetchFn ? await props.fetchFn(params) : await getUserBreakdown(params)
     if (seq !== reqSeq) return
-    items.value = res.users || []
+    items.value = (res.users || []) as RankingRowItem[]
+    selfRank.value = 'self_rank' in res ? (res.self_rank ?? null) : null
   } catch {
     if (seq !== reqSeq) return
     items.value = []
+    selfRank.value = null
   } finally {
     if (seq === reqSeq) loading.value = false
   }
@@ -164,7 +239,7 @@ const load = async () => {
 // Reload when the shared filters / date range / model change.
 watch(
   [() => props.startDate, () => props.endDate, () => props.model, () => JSON.stringify(props.filters)],
-  () => load(),
+  () => void load(),
   { immediate: true }
 )
 

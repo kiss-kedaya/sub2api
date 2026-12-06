@@ -771,6 +771,8 @@ export interface SystemSettings {
 
   // Allow user view error requests
   allow_user_view_error_requests: boolean;
+  // Allow user view masked usage ranking
+  usage_user_ranking_enabled: boolean;
 }
 
 export interface UpdateSettingsRequest {
@@ -1095,6 +1097,7 @@ export interface UpdateSettingsRequest {
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
   allow_user_view_error_requests?: boolean;
+  usage_user_ranking_enabled?: boolean;
 }
 
 /**

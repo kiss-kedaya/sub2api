@@ -497,6 +497,7 @@ export const useAppStore = defineStore('app', () => {
         teams_enabled: true,
         subsite_enabled: true,
         allow_user_view_error_requests: false,
+        usage_user_ranking_enabled: false,
         theme_primary: 'blue',
         theme_neutral: 'neutral',
         theme_radius: 0.375,

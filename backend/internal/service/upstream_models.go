@@ -1859,7 +1859,7 @@ func (s *AccountTestService) buildGrokUpstreamModelsRequest(ctx context.Context,
 		isOAuth           = account.IsGrokOAuth()
 	)
 	switch account.Type {
-	case AccountTypeAPIKey:
+	case AccountTypeAPIKey, AccountTypeUpstream:
 		authToken = strings.TrimSpace(account.GetCredential("api_key"))
 		if authToken == "" {
 			return nil, newUpstreamModelSyncConfigError("No Grok API key is available", nil)
@@ -1872,6 +1872,10 @@ func (s *AccountTestService) buildGrokUpstreamModelsRequest(ctx context.Context,
 		validatedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, baseURL)
 		if err != nil {
 			return nil, newUpstreamModelSyncConfigError("Invalid Grok base URL", err)
+		}
+		allowInsecureHTTP := s.cfg != nil && s.cfg.Security.URLAllowlist.AllowPrivateHosts
+		if parsedURL, parseErr := url.Parse(validatedBaseURL); parseErr != nil || (!allowInsecureHTTP && !strings.EqualFold(parsedURL.Scheme, "https")) {
+			return nil, newUpstreamModelSyncConfigError("Grok base URL must use HTTPS", nil)
 		}
 		normalizedBaseURL = validatedBaseURL
 	case AccountTypeOAuth:

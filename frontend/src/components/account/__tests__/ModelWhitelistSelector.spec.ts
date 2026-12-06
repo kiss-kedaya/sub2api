@@ -219,4 +219,47 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.emitted('upstream-synced')).toEqual([[]])
     expect(wrapper.emitted('update:modelValue')).toEqual([[['x-preview-f-free']]])
   })
+
+  it('prefers unsaved syncCredentials over saved accountId and warns on platform mismatch', async () => {
+    syncUpstreamModelsPreview.mockResolvedValue({
+      models: ['glm-5.3-flash'],
+    })
+    const wrapper = mountSelector({
+      platform: 'grok',
+      accountId: 34807,
+      syncCredentials: {
+        platform: 'grok',
+        type: 'apikey',
+        base_url: 'https://relay.example.test',
+        api_key: 'test-new-unsaved-key',
+      },
+    })
+
+    await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+    await flushPromises()
+
+    expect(syncUpstreamModelsPreview).toHaveBeenCalledWith({
+      platform: 'grok',
+      type: 'apikey',
+      base_url: 'https://relay.example.test',
+      api_key: 'test-new-unsaved-key',
+    })
+    expect(syncUpstreamModels).not.toHaveBeenCalled()
+    expect(showWarning).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsPlatformMismatch')
+  })
+
+  it('blocks sync with a warning when syncBlockedReason is set', async () => {
+    const wrapper = mountSelector({
+      platform: 'grok',
+      accountId: 34807,
+      syncBlockedReason: 'admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl',
+    })
+
+    await wrapper.get('[data-testid="sync-upstream-models"]').trigger('click')
+    await flushPromises()
+
+    expect(syncUpstreamModels).not.toHaveBeenCalled()
+    expect(syncUpstreamModelsPreview).not.toHaveBeenCalled()
+    expect(showWarning).toHaveBeenCalledWith('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
+  })
 })

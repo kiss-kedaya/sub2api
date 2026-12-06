@@ -341,6 +341,24 @@ func (s *UsageService) GetUsageTrendWithFilters(ctx context.Context, startTime, 
 	return trend, nil
 }
 
+// GetUserBreakdownStats returns per-user usage breakdown for the given dimension
+// and tenant scope.
+func (s *UsageService) GetUserBreakdownStats(
+	ctx context.Context,
+	startTime, endTime time.Time,
+	dim usagestats.UserBreakdownDimension,
+	limit int,
+) ([]usagestats.UserBreakdownItem, error) {
+	if s == nil || s.usageRepo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	stats, err := s.usageRepo.GetUserBreakdownStats(ctx, startTime, endTime, dim, limit)
+	if err != nil {
+		return nil, fmt.Errorf("get user breakdown stats: %w", err)
+	}
+	return stats, nil
+}
+
 // GetUserModelStats returns per-user model usage stats.
 func (s *UsageService) GetUserModelStats(ctx context.Context, userID int64, startTime, endTime time.Time) ([]usagestats.ModelStat, error) {
 	stats, err := s.usageRepo.GetUserModelStats(ctx, userID, startTime, endTime)

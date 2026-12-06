@@ -10,6 +10,9 @@ const {
   getUsageStatsMock,
   getUsageTrendMock,
   getUsageModelsMock,
+  getUsageUserBreakdownMock,
+  getBrandMock,
+  updateBrandMock,
   exportUsageCsvMock,
   searchUsageUsersMock,
   searchUsageApiKeysMock,
@@ -22,6 +25,9 @@ const {
   getUsageStatsMock: vi.fn(),
   getUsageTrendMock: vi.fn(),
   getUsageModelsMock: vi.fn(),
+  getUsageUserBreakdownMock: vi.fn(),
+  getBrandMock: vi.fn(),
+  updateBrandMock: vi.fn(),
   exportUsageCsvMock: vi.fn(),
   searchUsageUsersMock: vi.fn(),
   searchUsageApiKeysMock: vi.fn(),
@@ -57,6 +63,9 @@ vi.mock('@/api/subsiteAdmin', () => ({
     getUsageStats: (...args: unknown[]) => getUsageStatsMock(...args),
     getUsageTrend: (...args: unknown[]) => getUsageTrendMock(...args),
     getUsageModels: (...args: unknown[]) => getUsageModelsMock(...args),
+    getUsageUserBreakdown: (...args: unknown[]) => getUsageUserBreakdownMock(...args),
+    getBrand: (...args: unknown[]) => getBrandMock(...args),
+    updateBrand: (...args: unknown[]) => updateBrandMock(...args),
     exportUsageCsv: (...args: unknown[]) => exportUsageCsvMock(...args),
     searchUsageUsers: (...args: unknown[]) => searchUsageUsersMock(...args),
     searchUsageApiKeys: (...args: unknown[]) => searchUsageApiKeysMock(...args),
@@ -209,6 +218,37 @@ describe('SubsiteUsagePanel', () => {
     searchUsageUsersMock.mockResolvedValue([])
     searchUsageApiKeysMock.mockResolvedValue([])
     listUsageGroupsMock.mockResolvedValue([])
+    getUsageUserBreakdownMock.mockResolvedValue({
+      users: [
+        {
+          user_id: 910001,
+          email: 'sub-user@example.test',
+          requests: 10,
+          input_tokens: 1000,
+          output_tokens: 500,
+          cache_tokens: 0,
+          total_tokens: 1500,
+          cost: 0.15,
+          actual_cost: 0.2,
+        },
+      ],
+      start_date: '2026-10-01',
+      end_date: '2026-10-01',
+    })
+    getBrandMock.mockResolvedValue({
+      site_name: 'Sub72',
+      logo_url: '',
+      contact_url: '',
+      footer_text: '',
+      usage_ranking_public_enabled: false,
+    })
+    updateBrandMock.mockResolvedValue({
+      site_name: 'Sub72',
+      logo_url: '',
+      contact_url: '',
+      footer_text: '',
+      usage_ranking_public_enabled: true,
+    })
   })
 
   it('loads usage & stats on mount with isolated props and redacted columns', async () => {
@@ -374,5 +414,23 @@ describe('SubsiteUsagePanel', () => {
     expect(wrapper3.findComponent({ name: 'ModelDistributionChart' }).props('modelStatsError')).toBe(false)
     expect(showErrorMock).not.toHaveBeenCalled()
     wrapper3.unmount()
+  })
+
+  it('switches to user ranking tab, loads tenant breakdown, and persists customer masked ranking toggle', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    expect(getBrandMock).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="subsite-usage-tab-ranking"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="subsite-usage-ranking-panel"]').exists()).toBe(true)
+    expect(getUsageUserBreakdownMock).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-testid="subsite-usage-ranking-public-switch"]').trigger('click')
+    await flushPromises()
+    expect(updateBrandMock).toHaveBeenCalledWith({ usage_ranking_public_enabled: true })
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.usage.rankingPublicSavedOn')
+    wrapper.unmount()
   })
 })

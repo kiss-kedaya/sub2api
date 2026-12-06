@@ -117,6 +117,9 @@ func (r *rtSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, input
 	if input.ShowSelfOperatedMonitor != nil {
 		s.ShowSelfOperatedMonitor = *input.ShowSelfOperatedMonitor
 	}
+	if input.UsageRankingPublicEnabled != nil {
+		s.UsageRankingPublicEnabled = *input.UsageRankingPublicEnabled
+	}
 	cp := *s
 	return &cp, nil
 }
