@@ -282,8 +282,16 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			applyPreauthFinalizedCollection(result, cmd.BalanceCost, live, hasLive)
 		}
 	}
-	if !spreadSettled && result != nil && (result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending)) {
-		settleCachedSpread(false)
+	if !spreadSettled && result != nil {
+		if result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending) {
+			settleCachedSpread(false)
+		} else if !cmd.BalancePreauthorized {
+			// Retry of a non-preauthorized charge whose balance deduction already committed
+			// (Applied=false), e.g., after a transient spread credit failure on Attempt 1:
+			// idempotently settle any uncredited spread commission before CompleteCharge
+			// without duplicating zero-spread usage rollups.
+			settleCachedSpread(true)
+		}
 	}
 	if s.billingCacheService != nil && !isBonusOnly {
 		if !cmd.BalancePreauthorized {

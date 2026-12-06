@@ -797,6 +797,7 @@ func (s *SubsiteService) GetModelPlazaDescriptionForSubsite(ctx context.Context,
 
 const (
 	subsiteSpreadCreditAttemptTimeout = 5 * time.Second
+	subsiteSpreadCreditSyncBudget     = 3 * time.Second
 	subsiteSpreadCreditMaxAttempts    = 3
 	subsiteSpreadCreditBaseBackoff    = 100 * time.Millisecond
 	subsiteSpreadAsyncMaxAttempts     = 5
@@ -809,6 +810,18 @@ type pendingSubsiteSpreadCredit struct {
 	usageDelta  SubsiteUsageDeltaInput
 	attempts    int
 	nextAttempt time.Time
+}
+
+func (s *SubsiteService) spreadSyncBudget() time.Duration {
+	if s != nil {
+		s.spreadRetryMu.Lock()
+		override := s.spreadCreditSyncBudget
+		s.spreadRetryMu.Unlock()
+		if override > 0 {
+			return override
+		}
+	}
+	return subsiteSpreadCreditSyncBudget
 }
 
 func (s *SubsiteService) spreadRetryBackoff(attempt int, defaultBase time.Duration) time.Duration {
@@ -909,15 +922,21 @@ func (s *SubsiteService) startSpreadRetryWorker() {
 						continue
 					}
 					attemptCtx, cancelAttempt := context.WithTimeout(ctx, subsiteSpreadCreditAttemptTimeout)
+					if snap, snapErr := s.loadPricingSnapshot(attemptCtx, item.creditInput.SubsiteID); snapErr == nil && snap != nil && snap.found && snap.subsite != nil {
+						if snap.subsite.Status != SubsiteStatusActive {
+							cancelAttempt()
+							continue
+						}
+					}
 					inserted, err := s.repo.CreditFrozenCommissionAtomic(attemptCtx, item.creditInput)
 					cancelAttempt()
+					if err == nil && inserted {
+						s.recordSubsiteUsageRollupDeltas(ctx, item.usageDelta)
+					}
 					if ctx.Err() != nil {
 						return
 					}
 					if err == nil {
-						if inserted {
-							s.recordSubsiteUsageRollupDeltas(ctx, item.usageDelta)
-						}
 						continue
 					}
 					item.attempts++
@@ -1229,15 +1248,35 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			inserted  bool
 			creditErr error
 		)
+		syncCtx, cancelSync := context.WithTimeout(baseCtx, s.spreadSyncBudget())
+		defer cancelSync()
+	syncRetryLoop:
 		for attempt := 0; attempt < subsiteSpreadCreditMaxAttempts; attempt++ {
 			if attempt > 0 {
 				delay := s.spreadRetryBackoff(attempt-1, subsiteSpreadCreditBaseBackoff)
 				timer := time.NewTimer(delay)
-				<-timer.C
+				select {
+				case <-syncCtx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					if creditErr == nil {
+						creditErr = syncCtx.Err()
+					}
+					break syncRetryLoop
+				case <-timer.C:
+				}
 			}
-			attemptCtx, cancelAttempt := context.WithTimeout(baseCtx, subsiteSpreadCreditAttemptTimeout)
-			inserted, creditErr = s.repo.CreditFrozenCommissionAtomic(attemptCtx, creditInput)
-			cancelAttempt()
+			if syncCtx.Err() != nil {
+				if creditErr == nil {
+					creditErr = syncCtx.Err()
+				}
+				break
+			}
+			inserted, creditErr = s.repo.CreditFrozenCommissionAtomic(syncCtx, creditInput)
 			if creditErr == nil {
 				break
 			}

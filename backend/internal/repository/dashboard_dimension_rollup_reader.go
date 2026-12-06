@@ -84,6 +84,14 @@ func isMissingRelationOrColumnError(err error) bool {
 	return strings.Contains(msg, "undefined column") || strings.Contains(msg, "no such column")
 }
 
+func isInsufficientPrivilegeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "42501"
+}
+
 // The reader is intentionally optional. Services type-assert these methods so
 // existing repository test doubles and alternate storage implementations keep
 // compiling without adopting the rollup schema.
@@ -1388,27 +1396,41 @@ func (r *usageLogRepository) getSubsiteCoverageWindow(ctx context.Context, start
 	err := scanSingleRow(
 		ctx,
 		r.sql,
-		`SELECT COALESCE(
+		`WITH current_cluster AS (
+			SELECT
+				(SELECT system_identifier::text FROM pg_control_system()) AS sys_id,
+				pg_snapshot_xmax(pg_current_snapshot()) AS cur_xmax
+		)
+		SELECT COALESCE(
 			BOOL_AND(
-				c.subsite_snapshot IS NOT NULL
-				AND pg_snapshot_xmax(c.subsite_snapshot::pg_snapshot) <= pg_snapshot_xmax(pg_current_snapshot())
-				AND NOT EXISTS (
-					SELECT 1
-					FROM usage_subsite_hourly_invalidations inv
-					WHERE inv.subsite_id = $1
-					  AND (inv.bucket_start = TIMESTAMPTZ 'epoch' OR inv.bucket_start = c.bucket_start)
-					  AND NOT pg_visible_in_snapshot(inv.tx_xid, c.subsite_snapshot::pg_snapshot)
-				)
+				CASE
+					WHEN c.subsite_snapshot IS NOT NULL
+					 AND position('|' IN c.subsite_snapshot) > 1
+					 AND split_part(c.subsite_snapshot, '|', 1) = cur.sys_id
+					 AND split_part(c.subsite_snapshot, '|', 2) <> ''
+					THEN (
+						pg_snapshot_xmax(split_part(c.subsite_snapshot, '|', 2)::pg_snapshot) <= cur.cur_xmax
+						AND NOT EXISTS (
+							SELECT 1
+							FROM usage_subsite_hourly_invalidations inv
+							WHERE inv.subsite_id = $1
+							  AND (inv.bucket_start = TIMESTAMPTZ 'epoch' OR inv.bucket_start = c.bucket_start)
+							  AND NOT pg_visible_in_snapshot(inv.tx_xid, split_part(c.subsite_snapshot, '|', 2)::pg_snapshot)
+						)
+					)
+					ELSE FALSE
+				END
 			),
 			FALSE
 		)
 		FROM usage_dashboard_hourly_dimension_coverage c
+		CROSS JOIN current_cluster cur
 		WHERE c.bucket_start >= $2 AND c.bucket_start < $3`,
 		[]any{subsiteID, window.from, window.cutoff},
 		&valid,
 	)
 	if err != nil {
-		if isMissingRelationOrColumnError(err) {
+		if isMissingRelationOrColumnError(err) || isInsufficientPrivilegeError(err) {
 			return rollupWindow{}, false, nil
 		}
 		return rollupWindow{}, false, err

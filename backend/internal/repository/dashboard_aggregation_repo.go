@@ -347,7 +347,10 @@ func (r *dashboardAggregationRepository) UpdateAggregationWatermark(ctx context.
 	return err
 }
 
+const subsiteInvalidationCleanupBatchSize = 1000
+
 func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
+	hourlyCutoffUTC := hourlyCutoff.UTC()
 	if db, ok := r.sql.(*sql.DB); ok {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
@@ -358,9 +361,25 @@ func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, 
 			_ = tx.Rollback()
 			return err
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if err := r.pruneExpiredSubsiteHourlyInvalidations(ctx, hourlyCutoffUTC); err != nil {
+			return err
+		}
+		return r.pruneObsoleteSubsiteEpochInvalidations(ctx, db)
 	}
-	return r.cleanupAggregatesInTx(ctx, hourlyCutoff, dailyCutoff)
+	if err := r.cleanupAggregatesInTx(ctx, hourlyCutoff, dailyCutoff); err != nil {
+		return err
+	}
+	if err := r.pruneExpiredSubsiteHourlyInvalidations(ctx, hourlyCutoffUTC); err != nil {
+		return err
+	}
+	if err := r.lockSubsiteHourlyMembership(ctx); err != nil {
+		return err
+	}
+	_, err := r.pruneObsoleteSubsiteEpochInvalidationsBatch(ctx)
+	return err
 }
 
 func (r *dashboardAggregationRepository) cleanupAggregatesInTx(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
@@ -403,24 +422,6 @@ func (r *dashboardAggregationRepository) cleanupAggregatesInTx(ctx context.Conte
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_subsite_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
 		return err
 	}
-	if _, err := r.sql.ExecContext(ctx, `
-		DELETE FROM usage_subsite_hourly_invalidations inv
-		WHERE (inv.bucket_start > TIMESTAMPTZ 'epoch' AND inv.bucket_start < $1)
-		   OR (
-				inv.bucket_start = TIMESTAMPTZ 'epoch'
-				AND NOT EXISTS (
-					SELECT 1
-					FROM usage_dashboard_hourly_dimension_coverage c
-					WHERE c.subsite_computed_at IS NOT NULL
-					  AND (
-							c.subsite_snapshot IS NULL
-							OR NOT pg_visible_in_snapshot(inv.tx_xid, c.subsite_snapshot::pg_snapshot)
-					  )
-				)
-		   )
-	`, hourlyCutoffUTC); err != nil {
-		return err
-	}
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_api_key_daily WHERE bucket_date < $1::date", apiKeyDailyCutoffDate); err != nil {
 		return err
 	}
@@ -431,6 +432,116 @@ func (r *dashboardAggregationRepository) cleanupAggregatesInTx(ctx context.Conte
 		return err
 	}
 	return nil
+}
+
+// pruneExpiredSubsiteHourlyInvalidations deletes expired per-hour invalidation
+// markers in small bounded batches so retention cleanup never holds long row
+// locks on usage_subsite_hourly_invalidations.
+func (r *dashboardAggregationRepository) pruneExpiredSubsiteHourlyInvalidations(ctx context.Context, hourlyCutoffUTC time.Time) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res, err := r.sql.ExecContext(ctx, `
+			WITH victims AS (
+				SELECT ctid
+				FROM usage_subsite_hourly_invalidations
+				WHERE bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < $1
+				LIMIT $2
+			)
+			DELETE FROM usage_subsite_hourly_invalidations
+			WHERE ctid IN (SELECT ctid FROM victims)
+		`, hourlyCutoffUTC, subsiteInvalidationCleanupBatchSize)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil || affected < subsiteInvalidationCleanupBatchSize {
+			return nil
+		}
+	}
+}
+
+// pruneObsoleteSubsiteEpochInvalidations prunes membership epoch markers
+// (bucket_start = TIMESTAMPTZ 'epoch') in a dedicated transaction that acquires
+// the same advisory lock used by subsite rollup rebuilds without holding any
+// earlier retention row locks. Serializing with rebuilds guarantees cleanup
+// observes committed coverage (or a rolled-back build) so an in-flight rebuild
+// can never publish stale coverage after its epoch marker was pruned.
+func (r *dashboardAggregationRepository) pruneObsoleteSubsiteEpochInvalidations(ctx context.Context, db *sql.DB) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		txRepo := newDashboardAggregationRepositoryWithSQL(tx)
+		if err := txRepo.lockSubsiteHourlyMembership(ctx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		affected, err := txRepo.pruneObsoleteSubsiteEpochInvalidationsBatch(ctx)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		if affected < subsiteInvalidationCleanupBatchSize {
+			return nil
+		}
+	}
+}
+
+func (r *dashboardAggregationRepository) pruneObsoleteSubsiteEpochInvalidationsBatch(ctx context.Context) (int64, error) {
+	res, err := r.sql.ExecContext(ctx, `
+		WITH current_cluster AS (
+			SELECT
+				(SELECT system_identifier::text FROM pg_control_system()) AS sys_id,
+				pg_snapshot_xmax(pg_current_snapshot()) AS cur_xmax
+		),
+		victims AS (
+			SELECT inv.ctid
+			FROM usage_subsite_hourly_invalidations inv
+			CROSS JOIN current_cluster cur
+			WHERE inv.bucket_start = TIMESTAMPTZ 'epoch'
+			  AND NOT EXISTS (
+				SELECT 1
+				FROM usage_dashboard_hourly_dimension_coverage c
+				WHERE c.subsite_computed_at IS NOT NULL
+				  AND NOT (
+					CASE
+						WHEN c.subsite_snapshot IS NOT NULL
+						 AND position('|' IN c.subsite_snapshot) > 1
+						 AND split_part(c.subsite_snapshot, '|', 1) = cur.sys_id
+						 AND split_part(c.subsite_snapshot, '|', 2) <> ''
+						THEN (
+							pg_snapshot_xmax(split_part(c.subsite_snapshot, '|', 2)::pg_snapshot) <= cur.cur_xmax
+							AND pg_visible_in_snapshot(inv.tx_xid, split_part(c.subsite_snapshot, '|', 2)::pg_snapshot)
+						)
+						ELSE FALSE
+					END
+				  )
+			  )
+			LIMIT $1
+		)
+		DELETE FROM usage_subsite_hourly_invalidations
+		WHERE ctid IN (SELECT ctid FROM victims)
+	`, subsiteInvalidationCleanupBatchSize)
+	if err != nil {
+		if isInsufficientPrivilegeError(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, nil
+	}
+	return affected, nil
 }
 
 func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, cutoff time.Time) error {
@@ -1400,15 +1511,21 @@ func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollupsChunksLoc
 	return nil
 }
 
-// captureSubsiteRollupSnapshot captures PostgreSQL's current MVCC snapshot
+// captureSubsiteRollupSnapshot captures PostgreSQL's cluster system_identifier
+// alongside the current MVCC snapshot ("<system_identifier>|<pg_snapshot>")
 // strictly before upsertSubsiteHourlyAggregatesChunks reads usage_logs, users,
-// and subsite_commission_ledger. Any transaction visible in this snapshot is
-// guaranteed committed before every chunk query begins, allowing readers to
-// validate usage_subsite_hourly_invalidations.tx_xid via pg_visible_in_snapshot
-// without wall-clock assumptions or reporting-lock contention.
+// and subsite_commission_ledger. Binding the cluster identity prevents a
+// snapshot restored from another PostgreSQL transaction-ID timeline from ever
+// certifying local membership invalidations.
 func (r *dashboardAggregationRepository) captureSubsiteRollupSnapshot(ctx context.Context) (string, error) {
 	var snap string
-	if err := scanSingleRow(ctx, r.sql, `SELECT pg_current_snapshot()::text`, nil, &snap); err != nil {
+	if err := scanSingleRow(
+		ctx,
+		r.sql,
+		`SELECT (SELECT system_identifier::text FROM pg_control_system()) || '|' || pg_current_snapshot()::text`,
+		nil,
+		&snap,
+	); err != nil {
 		return "", err
 	}
 	return snap, nil
@@ -1417,7 +1534,7 @@ func (r *dashboardAggregationRepository) captureSubsiteRollupSnapshot(ctx contex
 func (r *dashboardAggregationRepository) stampSubsiteRollupCoverage(ctx context.Context, start, end time.Time, subsiteSnapshot string) error {
 	const query = `
 		INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, subsite_computed_at, subsite_snapshot)
-		SELECT bucket_start, clock_timestamp(), $3
+		SELECT bucket_start, clock_timestamp(), NULLIF($3, '')
 		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
 		ON CONFLICT (bucket_start)
 		DO UPDATE SET

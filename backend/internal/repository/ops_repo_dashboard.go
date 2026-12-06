@@ -1468,9 +1468,13 @@ FROM combined`
 }
 
 // execOptionalInSnapshot runs an optional timeout-degradable query inside a
-// savepoint when executing within a REPEATABLE READ snapshot transaction. If a
-// child-context or statement timeout aborts the statement (SQLSTATE 57014),
-// rolling back to the savepoint clears PostgreSQL's aborted-tx state (25P02) so
+// savepoint when executing within a REPEATABLE READ snapshot transaction.
+// Inside a snapshot transaction, optional per-query timeouts are enforced via
+// transaction-local `SET LOCAL statement_timeout` instead of child
+// context.WithTimeout so Go's database/sql never cancels/closes the underlying
+// connection and poisons the snapshot tx. If statement_timeout aborts the
+// statement (SQLSTATE 57014), rolling back to the savepoint clears PostgreSQL's
+// aborted-tx state (25P02) and reverts the local statement_timeout so
 // subsequent optional queries (latency histograms, peak rates, remaining raw
 // fragments) can still execute on the exact same snapshot.
 func (r *opsRepository) execOptionalInSnapshot(
@@ -1483,18 +1487,29 @@ func (r *opsRepository) execOptionalInSnapshot(
 		if _, spErr := tx.ExecContext(parentCtx, "SAVEPOINT ops_overview_optional"); spErr != nil {
 			return false, false, spErr
 		}
+		if timeout > 0 {
+			ms := timeout.Milliseconds()
+			if ms < 1 {
+				ms = 1
+			}
+			if _, stErr := tx.ExecContext(parentCtx, fmt.Sprintf("SET LOCAL statement_timeout = '%dms'", ms)); stErr != nil {
+				return false, false, stErr
+			}
+		}
 	}
 
 	queryCtx := parentCtx
 	var cancel context.CancelFunc
-	if timeout > 0 {
+	if !inTx && timeout > 0 {
 		queryCtx, cancel = context.WithTimeout(parentCtx, timeout)
 	}
 
 	qErr := fn(queryCtx)
 	isTimeout := false
 	if qErr != nil {
-		if timeout > 0 {
+		if inTx {
+			isTimeout = isQueryTimeoutErr(qErr) || (timeout > 0 && isStatementTimeoutErr(qErr))
+		} else if timeout > 0 {
 			isTimeout = isQueryTimeoutErrForCtx(queryCtx, qErr)
 		} else {
 			isTimeout = isQueryTimeoutErr(qErr)
@@ -1506,6 +1521,11 @@ func (r *opsRepository) execOptionalInSnapshot(
 
 	if qErr == nil {
 		if inTx {
+			if timeout > 0 {
+				if _, rstErr := tx.ExecContext(parentCtx, "SET LOCAL statement_timeout = DEFAULT"); rstErr != nil {
+					return false, false, rstErr
+				}
+			}
 			if _, relErr := tx.ExecContext(parentCtx, "RELEASE SAVEPOINT ops_overview_optional"); relErr != nil {
 				return false, false, relErr
 			}
@@ -1534,6 +1554,14 @@ func (r *opsRepository) execOptionalInSnapshot(
 
 func isQueryTimeoutErr(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
+}
+
+func isStatementTimeoutErr(err error) bool {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "57014" {
+		return strings.Contains(strings.ToLower(pqErr.Message), "statement timeout")
+	}
+	return false
 }
 
 // isQueryTimeoutErrForCtx also recognizes PostgreSQL SQLSTATE 57014

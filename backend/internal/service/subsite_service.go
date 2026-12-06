@@ -808,11 +808,12 @@ type SubsiteService struct {
 	subCancel context.CancelFunc
 	subDone   chan struct{}
 
-	spreadRetryMu         sync.Mutex
-	spreadRetryCancel     context.CancelFunc
-	spreadRetryDone       chan struct{}
-	spreadRetryCh         chan pendingSubsiteSpreadCredit
-	spreadCreditRetryWait time.Duration
+	spreadRetryMu          sync.Mutex
+	spreadRetryCancel      context.CancelFunc
+	spreadRetryDone        chan struct{}
+	spreadRetryCh          chan pendingSubsiteSpreadCredit
+	spreadCreditRetryWait  time.Duration
+	spreadCreditSyncBudget time.Duration
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.

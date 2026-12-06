@@ -1459,6 +1459,9 @@ func TestSubsiteRepo_FundingScopeIsolatesTeamCreditsFromPersonalRefunds(t *testi
 	uid := int64(50)
 	gid := int64(10)
 	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+		WithArgs(int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteStatusActive))
 	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 		WithArgs(int64(7)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1473,6 +1476,8 @@ func TestSubsiteRepo_FundingScopeIsolatesTeamCreditsFromPersonalRefunds(t *testi
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"frozen", "avail", "earned", "debt"}).AddRow("0", "0", "0", "0"))
+	mock.ExpectQuery(`(?s)SELECT EXISTS \(.*subsite_commission_ledger.*payment_orders`).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
 		WithArgs("1.00000000", "0.00000000", "1.00000000", "0.00000000", int64(7)).
 		WillReturnResult(sqlmock.NewResult(0, 1))

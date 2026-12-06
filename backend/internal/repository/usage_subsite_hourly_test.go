@@ -93,7 +93,7 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, from.Add(-time.Hour), from, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+		mock.ExpectQuery(`(?s)pg_control_system\(\).*split_part\(c\.subsite_snapshot, '\|', 1\) = cur\.sys_id.*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\)`).
 			WithArgs(int64(7), instant(from), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
@@ -173,6 +173,34 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 		require.InDelta(t, 3.45678901, total, 1e-12)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("insufficient privilege on pg_control_system (42501) fails closed to raw", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+
+		start := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
+		end := cutoff
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
+		mock.ExpectQuery(`(?s)pg_control_system\(\)`).
+			WillReturnError(&pq.Error{Code: "42501", Message: "permission denied for function pg_control_system"})
+		mock.ExpectRollback()
+		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(101)))
+		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
+			WithArgs("{101}", instant(start), instant(end), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(4.56789012))
+
+		total, err := repo.SumSubsiteOwnerUsageCost(ctx, 7, UsageLogFilters{
+			UserSubsiteID: 7, StartTime: &start, EndTime: &end,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 4.56789012, total, 1e-12)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestGetStatsWithFilters_SubsiteSummaryUsesUsageSubsiteHourly(t *testing.T) {
@@ -202,7 +230,7 @@ func TestGetStatsWithFilters_SubsiteSummaryUsesUsageSubsiteHourly(t *testing.T) 
 	// Eligible subsite summary merges usage_subsite_hourly + <1h raw tail inside a snapshot tx.
 	mock.ExpectBegin()
 	expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-	mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+	mock.ExpectQuery(`(?s)pg_control_system\(\).*split_part\(c\.subsite_snapshot, '\|', 1\) = cur\.sys_id.*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\)`).
 		WithArgs(int64(7), instant(start), instant(cutoff)).
 		WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 	mock.ExpectQuery(`FROM usage_subsite_hourly\s+WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
@@ -318,7 +346,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		// Step 2a: Subsite 7 owner-summary read sees pg_visible_in_snapshot=false -> falls back to live members (remaining member 102 preserved, departed 101 excluded).
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`(?s)pg_snapshot_xmax\(c\.subsite_snapshot::pg_snapshot\) <= pg_snapshot_xmax\(pg_current_snapshot\(\)\).*pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+		mock.ExpectQuery(`(?s)pg_control_system\(\).*split_part\(c\.subsite_snapshot, '\|', 1\) = cur\.sys_id.*pg_snapshot_xmax\(split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\) <= cur\.cur_xmax.*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\)`).
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
 		mock.ExpectRollback()
@@ -344,7 +372,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		// Step 2b: Subsite 7 owner-cost read ALSO falls back to raw and preserves remaining member 102's cost.
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+		mock.ExpectQuery(`(?s)pg_control_system\(\).*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\)`).
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
 		mock.ExpectRollback()
@@ -366,7 +394,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		// Step 3: Unrelated subsite 8 has NO unvisible marker -> keeps 100% of its historical usage_subsite_hourly rollups!
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+		mock.ExpectQuery(`(?s)pg_control_system\(\).*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\)`).
 			WithArgs(int64(8), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
@@ -388,7 +416,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		// Step 4: Subsite 7 owner-cost read for a rebuilt window (subsite_snapshot observes tx_xid) immediately re-enters rollups.
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+		mock.ExpectQuery(`(?s)pg_control_system\(\).*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\)`).
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
@@ -427,6 +455,9 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		wantFloor := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteStatusActive))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -435,6 +466,8 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
+		mock.ExpectQuery(`(?s)SELECT EXISTS \(.*subsite_commission_ledger.*payment_orders`).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_hour_invalidate`).
@@ -474,6 +507,9 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		wantFloor := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteStatusActive))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -482,6 +518,8 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
+		mock.ExpectQuery(`(?s)SELECT EXISTS \(.*subsite_commission_ledger.*payment_orders`).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_hour_invalidate`).
@@ -521,6 +559,9 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		wantFloor := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteStatusActive))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -529,6 +570,8 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
+		mock.ExpectQuery(`(?s)SELECT EXISTS \(.*subsite_commission_ledger.*payment_orders`).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_hour_invalidate`).
@@ -567,6 +610,9 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		repo.clock = func() time.Time { return now }
 
 		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteStatusActive))
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -592,6 +638,93 @@ func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLoc
 		})
 		require.NoError(t, err)
 		require.True(t, inserted)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("closed or suspended subsite is rejected atomically inside CreditFrozenCommissionAtomic without wallet or invalidation writes", func(t *testing.T) {
+		for _, blockedStatus := range []string{service.SubsiteStatusClosed, service.SubsiteStatusSuspended} {
+			db, mock := newSQLMock(t)
+			repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+			require.True(t, ok)
+			repo.clock = func() time.Time { return now }
+
+			mock.ExpectBegin()
+			mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+				WithArgs(int64(7)).
+				WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(blockedStatus))
+			mock.ExpectRollback()
+
+			inserted, err := repo.CreditFrozenCommissionAtomic(ctx, service.SubsiteCommissionCreditInput{
+				SubsiteID:    7,
+				SourceType:   service.SubsiteLedgerSourceUsage,
+				SourceRefID:  "req-closed-" + blockedStatus,
+				UserID:       &uid,
+				GroupID:      &gid,
+				FundingScope: service.SubsiteCommissionFundingScopePersonal,
+				BilledAmount: decimal.NewFromInt(2),
+				PlatformCost: decimal.NewFromInt(1),
+				SpreadAmount: decimal.NewFromInt(1),
+				FreezeDays:   7,
+				OccurredAt:   now.Add(-time.Minute),
+			})
+			require.NoError(t, err)
+			require.False(t, inserted, "status %s must skip credit atomically", blockedStatus)
+			require.NoError(t, mock.ExpectationsWereMet())
+		}
+	})
+
+	t.Run("late consumption credit after completed refund reversal rolls back without crediting wallet or writing invalidation", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
+		repo.clock = func() time.Time { return now }
+
+		occurredAt := now.Add(-5 * time.Minute)
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.SubsiteStatusActive))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(905)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
+		mock.ExpectQuery(`(?s)SELECT EXISTS \(.*subsite_commission_ledger.*payment_orders`).
+			WithArgs(
+				service.SubsiteLedgerSourceRefundReversal,
+				"req-late-after-refund-1",
+				uid,
+				int64(7),
+				service.SubsiteLedgerStatusReversed,
+				service.SubsiteCommissionFundingScopePersonal,
+				instant(occurredAt),
+				service.SubsiteCommissionFundingScopePersonal,
+				service.OrderStatusRefunded,
+				service.OrderStatusPartiallyRefunded,
+				nil,
+				nil,
+			).
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+		mock.ExpectRollback()
+
+		inserted, err := repo.CreditFrozenCommissionAtomic(ctx, service.SubsiteCommissionCreditInput{
+			SubsiteID:    7,
+			SourceType:   service.SubsiteLedgerSourceUsage,
+			SourceRefID:  "req-late-after-refund-1",
+			UserID:       &uid,
+			GroupID:      &gid,
+			FundingScope: service.SubsiteCommissionFundingScopePersonal,
+			BilledAmount: decimal.NewFromInt(2),
+			PlatformCost: decimal.NewFromInt(1),
+			SpreadAmount: decimal.NewFromInt(1),
+			FreezeDays:   7,
+			OccurredAt:   occurredAt,
+		})
+		require.NoError(t, err)
+		require.False(t, inserted, "late credit superseded by refund reversal must roll back and return inserted=false")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

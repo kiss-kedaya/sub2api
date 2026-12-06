@@ -280,6 +280,10 @@ func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 		}
 		scanErr, readErr := streamSafeRestoreSQL(data, stdinPipe, onReject, true)
 		if scanErr == nil && readErr == nil {
+			// Clear restored subsite_snapshot certificates inside the same
+			// --single-transaction so snapshots from another cluster or an
+			// earlier transaction-ID timeline can never certify subsite rollups.
+			_, _ = io.WriteString(stdinPipe, pgRestoreClearSubsiteSnapshotSQL)
 			// Only signal EOF when the entire stream validated cleanly.
 			_ = stdinPipe.Close()
 		}
@@ -305,6 +309,27 @@ func (d *PgDumper) Restore(ctx context.Context, data io.Reader) error {
 	}
 	return nil
 }
+
+const pgRestoreClearSubsiteSnapshotSQL = `
+DO $$
+BEGIN
+	IF EXISTS (
+		SELECT 1
+		FROM pg_catalog.pg_attribute a
+		JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public'
+		  AND c.relname = 'usage_dashboard_hourly_dimension_coverage'
+		  AND a.attname = 'subsite_snapshot'
+		  AND NOT a.attisdropped
+	) THEN
+		UPDATE public.usage_dashboard_hourly_dimension_coverage
+		SET subsite_snapshot = NULL
+		WHERE subsite_snapshot IS NOT NULL;
+	END IF;
+END
+$$;
+`
 
 // safeRestoreSQLReader rejects psql client meta-commands (fail-closed outside
 // strings, comments, COPY stdin data, and pg_dump's standalone \restrict /

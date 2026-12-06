@@ -1089,13 +1089,13 @@ func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
 	end := start.Add(5 * time.Minute)
 	coveredEnd := end.Add(-time.Minute)
 
-	t.Run("attaches 2s deadline and degrades on local timeout while preserving counts and rates", func(t *testing.T) {
+	t.Run("enforces SET LOCAL statement_timeout inside savepoint without child context deadline and degrades on 57014 statement timeout", func(t *testing.T) {
 		conn := &rawLatencyTimeoutTestConnector{
 			start:      start,
 			end:        end,
 			coveredEnd: coveredEnd,
 			latencyHook: func(ctx context.Context) error {
-				return context.DeadlineExceeded
+				return &pq.Error{Code: "57014", Message: "canceling statement due to statement timeout"}
 			},
 		}
 		db := sql.OpenDB(conn)
@@ -1108,9 +1108,11 @@ func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
 			QueryMode: service.OpsQueryModeAuto,
 		})
 		require.NoError(t, err)
-		require.True(t, conn.sawDeadline, "raw latency query must carry opsRawLatencyQueryTimeout deadline")
-		require.Greater(t, conn.remaining, time.Duration(0))
-		require.LessOrEqual(t, conn.remaining, opsRawLatencyQueryTimeout+100*time.Millisecond)
+		require.False(t, conn.sawDeadline, "snapshot tx must use SET LOCAL statement_timeout rather than child context.WithTimeout to avoid poisoning the connection")
+		require.Contains(t, conn.execStmts, "SAVEPOINT ops_overview_optional")
+		require.Contains(t, conn.execStmts, "SET LOCAL statement_timeout = '2000ms'")
+		require.Contains(t, conn.execStmts, "ROLLBACK TO SAVEPOINT ops_overview_optional")
+		require.Contains(t, conn.execStmts, "RELEASE SAVEPOINT ops_overview_optional")
 		// Rollup (60) + raw tail (30) counts and tokens are preserved despite tail latency timeout.
 		require.Equal(t, int64(90), overview.SuccessCount)
 		require.Equal(t, int64(2), overview.ErrorCountTotal)
@@ -1172,13 +1174,13 @@ func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
 		require.ErrorContains(t, err, "canceling statement")
 	})
 
-	t.Run("savepoint rollback on multi-minute raw latency timeout lets peak query succeed in same snapshot tx", func(t *testing.T) {
+	t.Run("savepoint rollback on multi-minute raw latency 57014 statement timeout lets peak query succeed in same snapshot tx", func(t *testing.T) {
 		conn := &rawLatencyTimeoutTestConnector{
 			start:      start,
 			end:        end,
 			coveredEnd: end.Add(-2 * time.Minute), // 2-minute raw tail => multiMinute=true
 			latencyHook: func(ctx context.Context) error {
-				return context.DeadlineExceeded
+				return &pq.Error{Code: "57014", Message: "canceling statement due to statement timeout"}
 			},
 		}
 		db := sql.OpenDB(conn)
@@ -1191,11 +1193,15 @@ func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
 			QueryMode: service.OpsQueryModeAuto,
 		})
 		require.NoError(t, err)
+		require.False(t, conn.sawDeadline, "must not attach child context.WithTimeout inside snapshot tx")
 		require.Equal(t, 1, conn.peakQueries, "peak query must still run after savepoint rollback of timed-out latency query")
 		require.InDelta(t, 4.0, overview.QPS.Peak, 1e-6)
 		require.InDelta(t, 400.0, overview.TPS.Peak, 1e-6)
 		require.Contains(t, conn.execStmts, "SAVEPOINT ops_overview_optional")
+		require.Contains(t, conn.execStmts, "SET LOCAL statement_timeout = '2000ms'")
 		require.Contains(t, conn.execStmts, "ROLLBACK TO SAVEPOINT ops_overview_optional")
+		require.Contains(t, conn.execStmts, "SET LOCAL statement_timeout = '1500ms'")
+		require.Contains(t, conn.execStmts, "SET LOCAL statement_timeout = DEFAULT")
 		require.Contains(t, conn.execStmts, "RELEASE SAVEPOINT ops_overview_optional")
 		require.Equal(t, 1, conn.txBeginCount)
 		require.Equal(t, 1, conn.txRollbackCnt)

@@ -1428,6 +1428,25 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Enforce subsite closure / active-status policy atomically inside the
+	// credit transaction so neither initial credits nor delayed async retries
+	// can write ledger/wallet/invalidation rows for a closed or inactive subsite.
+	var subsiteStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status FROM subsites WHERE id = $1 FOR SHARE`,
+		input.SubsiteID,
+	).Scan(&subsiteStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("load subsite status for commission credit: %w", err)
+	}
+	isConsumption := isConsumptionLedgerSourceType(input.SourceType)
+	if subsiteStatus == service.SubsiteStatusClosed ||
+		(isConsumption && subsiteStatus != service.SubsiteStatusActive) {
+		return false, nil
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
 		input.SubsiteID,
@@ -1436,6 +1455,10 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 	}
 
 	now := r.now().UTC()
+	occurredAt := input.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = now
+	}
 	status := service.SubsiteLedgerStatusFrozen
 	var thawAt, thawedAt *time.Time
 	if input.FreezeDays <= 0 {
@@ -1480,6 +1503,17 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		).Scan(&frozenRaw, &availRaw, &earnedRaw, &debtRaw); err != nil {
 			return false, err
 		}
+		if isConsumption {
+			reversed, revErr := hasPriorSubsiteRefundReversalTx(
+				ctx, tx, input.SubsiteID, input.UserID, input.OrderID, fundingScope, input.SourceRefID, input.Note, occurredAt,
+			)
+			if revErr != nil {
+				return false, fmt.Errorf("check prior refund reversal: %w", revErr)
+			}
+			if reversed {
+				return false, nil
+			}
+		}
 		frozen := subsiteParseDecimal(frozenRaw)
 		avail := subsiteParseDecimal(availRaw)
 		earned := subsiteParseDecimal(earnedRaw).Add(spread)
@@ -1505,13 +1539,19 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		); err != nil {
 			return false, err
 		}
+	} else if isConsumption {
+		reversed, revErr := hasPriorSubsiteRefundReversalTx(
+			ctx, tx, input.SubsiteID, input.UserID, input.OrderID, fundingScope, input.SourceRefID, input.Note, occurredAt,
+		)
+		if revErr != nil {
+			return false, fmt.Errorf("check prior refund reversal: %w", revErr)
+		}
+		if reversed {
+			return false, nil
+		}
 	}
 
-	if isConsumptionLedgerSourceType(input.SourceType) {
-		occurredAt := input.OccurredAt
-		if occurredAt.IsZero() {
-			occurredAt = now
-		}
+	if isConsumption {
 		if err := recordSubsiteUsageRollupHourInvalidationTx(ctx, tx, input.SubsiteID, occurredAt); err != nil {
 			return false, fmt.Errorf("record subsite usage rollup hour invalidation on commission credit: %w", err)
 		}
@@ -1521,6 +1561,142 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		return false, err
 	}
 	return true, nil
+}
+
+func extractSubsiteTeamIDFromNote(note string) int64 {
+	trimmed := strings.TrimSpace(note)
+	if !strings.HasPrefix(trimmed, "team:") {
+		return 0
+	}
+	rest := strings.TrimPrefix(trimmed, "team:")
+	if idx := strings.IndexByte(rest, ';'); idx >= 0 {
+		rest = rest[:idx]
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+// hasPriorSubsiteRefundReversalTx reports whether a completed refund or
+// commission reversal already supersedes a delayed consumption spread credit
+// (direct ref/order reversal, user refund_reversal created at/after occurredAt,
+// refunded personal order covering occurredAt even when prior spread was zero,
+// or refunded team-funder order/reversal for team-scoped credits).
+func hasPriorSubsiteRefundReversalTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	subsiteID int64,
+	userID *int64,
+	orderID *int64,
+	fundingScope string,
+	sourceRefID string,
+	note string,
+	occurredAt time.Time,
+) (bool, error) {
+	var userIDArg any
+	if userID != nil && *userID > 0 {
+		userIDArg = *userID
+	}
+	var orderIDArg any
+	if orderID != nil && *orderID > 0 {
+		orderIDArg = *orderID
+	}
+	var teamIDArg any
+	if fundingScope == service.SubsiteCommissionFundingScopeTeam {
+		if teamID := extractSubsiteTeamIDFromNote(note); teamID > 0 {
+			teamIDArg = teamID
+		}
+	}
+	var exists bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			  FROM subsite_commission_ledger
+			 WHERE source_type = $1
+			   AND source_ref_id = $2
+		) OR (
+			$11::bigint IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				  FROM subsite_commission_ledger
+				 WHERE subsite_id = $4
+				   AND order_id = $11
+				   AND status = $5
+				   AND source_type = $1
+			)
+		) OR (
+			$3::bigint IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				  FROM subsite_commission_ledger
+				 WHERE subsite_id = $4
+				   AND user_id = $3
+				   AND status = $5
+				   AND source_type = $1
+				   AND funding_scope = $6
+				   AND created_at >= $7
+			)
+		) OR (
+			$3::bigint IS NOT NULL
+			AND $6 = $8
+			AND EXISTS (
+				SELECT 1
+				  FROM payment_orders po
+				 WHERE po.user_id = $3
+				   AND po.status IN ($9, $10)
+				   AND COALESCE(po.refund_at, po.updated_at) >= $7
+				   AND po.created_at <= $7
+			)
+		) OR (
+			$12::bigint IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				  FROM team_wallet_ledger twl
+				 WHERE twl.team_id = $12
+				   AND twl.action = 'deposit'
+				   AND twl.created_at <= $7
+				   AND (
+					EXISTS (
+						SELECT 1
+						  FROM subsite_commission_ledger rl
+						 WHERE rl.subsite_id = $4
+						   AND rl.user_id = twl.actor_user_id
+						   AND rl.status = $5
+						   AND rl.source_type = $1
+						   AND rl.funding_scope = $6
+						   AND rl.created_at >= $7
+					)
+					OR EXISTS (
+						SELECT 1
+						  FROM payment_orders po
+						 WHERE po.user_id = twl.actor_user_id
+						   AND po.status IN ($9, $10)
+						   AND COALESCE(po.refund_at, po.updated_at) >= $7
+						   AND po.created_at <= $7
+					)
+				   )
+			)
+		)
+	`,
+		service.SubsiteLedgerSourceRefundReversal,
+		sourceRefID,
+		userIDArg,
+		subsiteID,
+		service.SubsiteLedgerStatusReversed,
+		fundingScope,
+		occurredAt.UTC(),
+		service.SubsiteCommissionFundingScopePersonal,
+		service.OrderStatusRefunded,
+		service.OrderStatusPartiallyRefunded,
+		orderIDArg,
+		teamIDArg,
+	).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 func (r *subsiteRepository) ThawDueCommissionsAtomic(ctx context.Context, now time.Time, batchLimit int) (*service.SubsiteThawResult, error) {

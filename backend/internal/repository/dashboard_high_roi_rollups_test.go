@@ -226,13 +226,19 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 }
 
 func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
-	t.Run("normal retention deletes inside single transaction with local daily date string", func(t *testing.T) {
+	const (
+		expiredSubsiteInvPattern = `(?s)WITH victims AS \(\s*SELECT ctid\s+FROM usage_subsite_hourly_invalidations\s+WHERE bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < \$1\s+LIMIT \$2\s*\)\s*DELETE FROM usage_subsite_hourly_invalidations`
+		epochSubsiteInvPattern   = `(?s)WITH current_cluster AS \(.*pg_control_system\(\).*victims AS \(.*WHERE inv\.bucket_start = TIMESTAMPTZ 'epoch'.*split_part\(c\.subsite_snapshot, '\|', 1\) = cur\.sys_id.*pg_visible_in_snapshot\(inv\.tx_xid, split_part\(c\.subsite_snapshot, '\|', 2\)::pg_snapshot\).*LIMIT \$1.*DELETE FROM usage_subsite_hourly_invalidations`
+	)
+
+	t.Run("normal retention deletes rollup tables first, then prunes invalidations in bounded batches and advisory-locked epoch tx", func(t *testing.T) {
 		useRollupTestTimezone(t, "UTC")
 		db, mock := newSQLMock(t)
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		hourlyCutoff := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 		dailyCutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
+		// Tx 1: rollup table retention deletes (no usage_subsite_hourly_invalidations row locks held across Tx 1).
 		mock.ExpectBegin()
 		for _, tc := range []struct {
 			pattern string
@@ -245,13 +251,26 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-			{`(?s)DELETE FROM usage_subsite_hourly_invalidations inv\s+WHERE \(inv\.bucket_start > TIMESTAMPTZ 'epoch' AND inv\.bucket_start < \$1\).*pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
 			{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
 			{`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`, dailyCutoff},
 		} {
 			mock.ExpectExec(tc.pattern).WithArgs(tc.arg).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
+		mock.ExpectCommit()
+
+		// Step 2: bounded batch delete of expired per-hour invalidations outside Tx 1.
+		mock.ExpectExec(expiredSubsiteInvPattern).
+			WithArgs(hourlyCutoff, subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		// Tx 2: separate transaction acquires subsite rebuild advisory lock without holding earlier cleanup row locks.
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(epochSubsiteInvPattern).
+			WithArgs(subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectCommit()
 
 		require.NoError(t, repo.CleanupAggregates(context.Background(), hourlyCutoff, dailyCutoff))
@@ -278,7 +297,6 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`,
-			`(?s)DELETE FROM usage_subsite_hourly_invalidations inv\s+WHERE \(inv\.bucket_start > TIMESTAMPTZ 'epoch' AND inv\.bucket_start < \$1\).*pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`,
 		} {
 			mock.ExpectExec(pattern).WithArgs(hourlyCutoff.UTC()).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
@@ -291,6 +309,60 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 		mock.ExpectExec(`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`).
 			WithArgs(dailyCutoff.UTC()).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		mock.ExpectExec(expiredSubsiteInvPattern).
+			WithArgs(hourlyCutoff.UTC(), subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(epochSubsiteInvPattern).
+			WithArgs(subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.CleanupAggregates(context.Background(), hourlyCutoff, dailyCutoff))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("paginates expired hourly invalidations and epoch markers across bounded batches", func(t *testing.T) {
+		useRollupTestTimezone(t, "UTC")
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		hourlyCutoff := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+		dailyCutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		for range 10 {
+			mock.ExpectExec(`DELETE FROM `).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectCommit()
+
+		// Two bounded batches for expired per-hour markers.
+		mock.ExpectExec(expiredSubsiteInvPattern).
+			WithArgs(hourlyCutoff, subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, subsiteInvalidationCleanupBatchSize))
+		mock.ExpectExec(expiredSubsiteInvPattern).
+			WithArgs(hourlyCutoff, subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 42))
+
+		// Two separate advisory-locked transactions for epoch markers.
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(epochSubsiteInvPattern).
+			WithArgs(subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, subsiteInvalidationCleanupBatchSize))
+		mock.ExpectCommit()
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(epochSubsiteInvPattern).
+			WithArgs(subsiteInvalidationCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 3))
 		mock.ExpectCommit()
 
 		require.NoError(t, repo.CleanupAggregates(context.Background(), hourlyCutoff, dailyCutoff))
@@ -1186,12 +1258,12 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 			mock.ExpectExec(`INSERT INTO usage_account_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
-		mock.ExpectQuery(`SELECT pg_current_snapshot\(\)::text`).WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("200:200:"))
+		mock.ExpectQuery(`SELECT \(SELECT system_identifier::text FROM pg_control_system\(\)\) \|\| '\|' \|\| pg_current_snapshot\(\)::text`).WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("731234567890|200:200:"))
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_subsite_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at, subsite_snapshot\)`).
-			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "200:200:").
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "731234567890|200:200:").
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_daily\b`).WillReturnResult(sqlmock.NewResult(0, 2))
 		// syncGroupUsageRollupsInTx
