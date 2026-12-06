@@ -851,10 +851,14 @@ function resolveUpstreamTimePricingForModel(
   model: string,
   normalizedLookup: Map<string, ChannelTimePricing>,
   unscheduledSet: Set<string>,
+  ambiguousSet: Set<string>,
   defaultTP: ChannelTimePricing | null,
 ): ChannelTimePricing | null {
   const norm = normalizeTimePricingModelKey(model)
   if (!norm) return null
+  // Conflicting schedules across upstream groups must be left unchanged (never
+  // silently overwritten by wildcard or group-default fallback).
+  if (ambiguousSet.has(norm)) return null
   const exact = normalizedLookup.get(norm)
   if (exact) return exact
   // If upstream explicitly defines an exact unscheduled rule for this model,
@@ -864,19 +868,22 @@ function resolveUpstreamTimePricingForModel(
   }
   if (norm.endsWith('*') && norm.length > 1) {
     const prefix = norm.slice(0, -1)
-    let matched: ChannelTimePricing | null = null
-    let matchedSig = ''
+    for (const amb of ambiguousSet) {
+      if (amb.startsWith(prefix)) return null
+    }
+    // Only apply an upstream wildcard rule that actually covers this local wildcard
+    // (never promote a single concrete upstream model to cover an entire local prefix).
+    let bestPrefixLen = -1
+    let bestWildcard: ChannelTimePricing | null = null
     for (const [k, tp] of normalizedLookup.entries()) {
-      if (!k.startsWith(prefix)) continue
-      const sig = canonicalTimePricingSignature(tp)
-      if (!matched) {
-        matched = tp
-        matchedSig = sig
-      } else if (sig !== matchedSig) {
-        return defaultTP
+      if (!k.endsWith('*') || k.length <= 1) continue
+      const upstreamPrefix = k.slice(0, -1)
+      if (prefix.startsWith(upstreamPrefix) && upstreamPrefix.length > bestPrefixLen) {
+        bestPrefixLen = upstreamPrefix.length
+        bestWildcard = tp
       }
     }
-    if (matched) return matched
+    if (bestWildcard) return bestWildcard
   } else {
     // Match concrete local model name against upstream wildcard keys (longest prefix wins).
     let bestPrefixLen = -1
@@ -981,6 +988,9 @@ async function syncUpstreamTimePricing(sectionUid: string) {
     const unscheduledSet = new Set<string>(
       (result.unscheduled_models || []).map(m => normalizeTimePricingModelKey(m)).filter(Boolean),
     )
+    const ambiguousSet = new Set<string>(
+      (result.ambiguous_models || []).map(m => normalizeTimePricingModelKey(m)).filter(Boolean),
+    )
 
     let updatedRuleCount = 0
     const nextEntries: PricingFormEntry[] = []
@@ -992,7 +1002,13 @@ async function syncUpstreamTimePricing(sectionUid: string) {
       const matchedBuckets = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
       const unmatchedModels: string[] = []
       for (const model of entry.models) {
-        const tp = resolveUpstreamTimePricingForModel(model, normalizedLookup, unscheduledSet, defaultTP)
+        const tp = resolveUpstreamTimePricingForModel(
+          model,
+          normalizedLookup,
+          unscheduledSet,
+          ambiguousSet,
+          defaultTP,
+        )
         if (!tp) {
           unmatchedModels.push(model)
           continue

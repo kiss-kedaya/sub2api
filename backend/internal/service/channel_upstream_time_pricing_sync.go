@@ -40,6 +40,7 @@ type SyncChannelUpstreamTimePricingInput struct {
 type SyncChannelUpstreamTimePricingResult struct {
 	MatchedModels      map[string]*ChannelTimePricing `json:"matched_models"`
 	UnscheduledModels  []string                       `json:"unscheduled_models,omitempty"`
+	AmbiguousModels    []string                       `json:"ambiguous_models,omitempty"`
 	DefaultTimePricing *ChannelTimePricing            `json:"default_time_pricing,omitempty"`
 	Source             string                         `json:"source"`
 	UpstreamHost       string                         `json:"upstream_host,omitempty"`
@@ -196,7 +197,20 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 		unscheduledSet[norm] = struct{}{}
 		allUnscheduled = append(allUnscheduled, trimmed)
 	}
-	allowInsecureHTTP := s.accountTestService.cfg != nil && s.accountTestService.cfg.Security.URLAllowlist.AllowPrivateHosts
+	ambiguousSet := make(map[string]struct{})
+	var allAmbiguous []string
+	addAmbiguous := func(model string) {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" || len(allAmbiguous) >= upstreamTimePricingSyncMaxModels {
+			return
+		}
+		norm := normalizeChannelPricingModelName(trimmed)
+		if _, ok := ambiguousSet[norm]; ok {
+			return
+		}
+		ambiguousSet[norm] = struct{}{}
+		allAmbiguous = append(allAmbiguous, trimmed)
+	}
 
 	for i := range candidates {
 		if syncCtx.Err() != nil {
@@ -235,11 +249,11 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 			accSource         string
 		)
 
-		// 1. Live /v1/sub2api/billing?include_time_pricing=1 probe (HTTPS-only when sending key).
+		// 1. Live /v1/sub2api/billing?include_time_pricing=1 probe (strictly HTTPS-only when sending API key).
 		if apiKey != "" {
 			billingBaseURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
 			billingParsed, parseErr := url.Parse(billingBaseURL)
-			if parseErr != nil || (!allowInsecureHTTP && !strings.EqualFold(billingParsed.Scheme, "https")) {
+			if parseErr != nil || !strings.EqualFold(billingParsed.Scheme, "https") {
 				addWarning("insecure_upstream_scheme")
 			} else {
 				q := billingParsed.Query()
@@ -318,7 +332,7 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 				}
 			}
 			if groups := plazaCache[plazaKey]; len(groups) > 0 {
-				plazaModels, plazaUnscheduled, plazaDefault, missingTZ, ambiguous := extractTimePricingFromPlazaGroups(
+				plazaModels, plazaUnscheduled, plazaAmbiguous, plazaDefault, missingTZ, ambiguous := extractTimePricingFromPlazaGroups(
 					groups, platform, declaredGroupRate, hasDeclaredRate, requestedModels,
 				)
 				if missingTZ {
@@ -329,6 +343,21 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 				}
 				for _, m := range plazaUnscheduled {
 					addUnscheduled(m)
+				}
+				for _, m := range plazaAmbiguous {
+					norm := normalizeChannelPricingModelName(m)
+					if _, alreadyMatched := accMatchedModels[m]; !alreadyMatched {
+						alreadyMatchedNorm := false
+						for k := range accMatchedModels {
+							if normalizeChannelPricingModelName(k) == norm {
+								alreadyMatchedNorm = true
+								break
+							}
+						}
+						if !alreadyMatchedNorm {
+							addAmbiguous(m)
+						}
+					}
 				}
 				if len(plazaModels) > 0 {
 					for model, tp := range plazaModels {
@@ -377,6 +406,23 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	result.MatchedModels = capMatchedTimePricingModels(allMatchedModels, requestedModels, upstreamTimePricingSyncMaxModels)
 	if len(allUnscheduled) > 0 {
 		result.UnscheduledModels = allUnscheduled
+	}
+	if len(allAmbiguous) > 0 {
+		// Drop any ambiguous entry that was authoritatively resolved in MatchedModels.
+		resolvedNorm := make(map[string]struct{}, len(result.MatchedModels))
+		for k := range result.MatchedModels {
+			resolvedNorm[normalizeChannelPricingModelName(k)] = struct{}{}
+		}
+		filteredAmbiguous := make([]string, 0, len(allAmbiguous))
+		for _, m := range allAmbiguous {
+			if _, resolved := resolvedNorm[normalizeChannelPricingModelName(m)]; !resolved {
+				filteredAmbiguous = append(filteredAmbiguous, m)
+			}
+		}
+		if len(filteredAmbiguous) > 0 {
+			sort.Strings(filteredAmbiguous)
+			result.AmbiguousModels = filteredAmbiguous
+		}
 	}
 	return result, nil
 }
@@ -837,7 +883,7 @@ func extractTimePricingFromPlazaGroups(
 	declaredGroupRate float64,
 	hasDeclaredRate bool,
 	requestedModels map[string]struct{},
-) (map[string]*ChannelTimePricing, []string, *ChannelTimePricing, bool, bool) {
+) (map[string]*ChannelTimePricing, []string, []string, *ChannelTimePricing, bool, bool) {
 	type scoredGroup struct {
 		group       upstreamModelPlazaGroup
 		modelTP     map[string]*ChannelTimePricing
@@ -913,7 +959,7 @@ func extractTimePricingFromPlazaGroups(
 	}
 
 	if len(scored) == 0 {
-		return nil, nil, nil, missingTZ, false
+		return nil, nil, nil, nil, missingTZ, false
 	}
 
 	// Filter by declared group rate BEFORE heuristic ranking so non-matching
@@ -988,7 +1034,12 @@ func extractTimePricingFromPlazaGroups(
 			}
 		}
 	}
-	return matchedModels, allUnscheduled, defaultTP, missingTZ, ambiguous
+	ambiguousModelNames := make([]string, 0, len(ambiguousModels))
+	for norm := range ambiguousModels {
+		ambiguousModelNames = append(ambiguousModelNames, norm)
+	}
+	sort.Strings(ambiguousModelNames)
+	return matchedModels, allUnscheduled, ambiguousModelNames, defaultTP, missingTZ, ambiguous
 }
 
 func canonicalTimePricingSignatureGo(tp *ChannelTimePricing) string {

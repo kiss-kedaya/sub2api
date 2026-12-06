@@ -500,4 +500,93 @@ describe('ChannelFormDialog regressions', () => {
     })
     wrapper.unmount()
   })
+
+  it('leaves ambiguous models untouched during default fallback and refuses concrete-to-wildcard promotion', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel())
+    const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
+      matched_models: {
+        'claude-opus-4-1': {
+          timezone: 'Asia/Shanghai',
+          weekdays_only: false,
+          periods: [{ start_time: '01:00:00', end_time: '07:00:00', multiplier: 0.6 }],
+        },
+      },
+      ambiguous_models: ['claude-sonnet-4-5'],
+      default_time_pricing: {
+        timezone: 'Asia/Shanghai',
+        weekdays_only: false,
+        periods: [{ start_time: '09:00:00', end_time: '18:00:00', multiplier: 1.2 }],
+      },
+      source: 'model_plaza',
+      upstream_host: 'relay.example.com',
+      scanned_accounts: 1,
+      warnings: ['ambiguous_upstream_schedule'],
+    })
+    const adapter = createAdapter({ updateChannel, syncUpstreamTimePricing })
+
+    const { wrapper } = mountDialog({
+      channel: makeChannel({
+        group_ids: [11],
+        model_pricing: [
+          {
+            platform: 'anthropic',
+            models: ['claude-sonnet-4.5', 'claude-haiku-4.5'],
+            billing_mode: 'token',
+            input_price: 3e-6,
+            output_price: 15e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+          {
+            platform: 'anthropic',
+            models: ['claude-opus-*'],
+            billing_mode: 'token',
+            input_price: 15e-6,
+            output_price: 75e-6,
+            cache_write_price: null,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: [],
+            time_pricing: null,
+          },
+        ],
+      }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="sync-upstream-time-pricing-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    // Entry 1 split: ambiguous claude-sonnet-4.5 stays null; unspecified claude-haiku-4.5 gets defaultTP.
+    // Entry 2: claude-opus-* does NOT inherit concrete claude-opus-4-1 (0.6x), only defaultTP (1.2x).
+    const byModel = new Map<string, unknown>()
+    for (const row of payload.model_pricing || []) {
+      for (const m of row.models) {
+        byModel.set(m, row.time_pricing)
+      }
+    }
+    expect(byModel.get('claude-sonnet-4.5')).toBeNull()
+    expect(byModel.get('claude-haiku-4.5')).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '09:00:00', end_time: '18:00:00', multiplier: 1.2 }],
+    })
+    expect(byModel.get('claude-opus-*')).toEqual({
+      timezone: 'Asia/Shanghai',
+      weekdays_only: false,
+      periods: [{ start_time: '09:00:00', end_time: '18:00:00', multiplier: 1.2 }],
+    })
+    wrapper.unmount()
+  })
 })

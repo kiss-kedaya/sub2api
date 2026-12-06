@@ -274,6 +274,7 @@ export interface SyncUpstreamTimePricingRequest {
 export interface SyncUpstreamTimePricingResult {
   matched_models: Record<string, ChannelTimePricing>
   unscheduled_models?: string[]
+  ambiguous_models?: string[]
   default_time_pricing?: ChannelTimePricing | null
   source: 'billing_probe' | 'model_plaza' | 'group_peak_rate' | 'none' | string
   upstream_host?: string

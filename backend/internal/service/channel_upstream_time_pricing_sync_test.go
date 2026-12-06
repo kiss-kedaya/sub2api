@@ -346,3 +346,149 @@ func TestChannelTimePricingFromPeakRate_OvernightSplit(t *testing.T) {
 	require.Equal(t, "00:00:00", tp.Periods[1].EndTime)
 	require.NoError(t, validateChannelTimePricing(tp))
 }
+
+func TestSyncChannelUpstreamTimePricing_RejectsCleartextHTTPBillingEvenWhenPrivateHostsAllowed(t *testing.T) {
+	groupRepo := &syncTimePricingGroupRepo{
+		groups: map[int64]*Group{
+			10: {ID: 10, Platform: PlatformAnthropic},
+		},
+	}
+	acc := Account{
+		ID:       701,
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"base_url": "http://relay.example.com/v1",
+			"api_key":  "test-key-must-not-leak",
+		},
+	}
+	accountRepo := &syncTimePricingAccountRepo{
+		accountsByGroup: map[int64][]Account{10: {acc}},
+		accountsByID:    map[int64]*Account{701: &acc},
+	}
+
+	var billingAttempted bool
+	upstream := &syncTimePricingHTTPUpstream{
+		onRequest: func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, "/v1/sub2api/billing") {
+				billingAttempted = true
+			}
+			// Public model-plaza probe must never carry Authorization header.
+			require.Empty(t, req.Header.Get("Authorization"))
+			return jsonHTTPResponse(http.StatusNotFound, map[string]any{}), nil
+		},
+	}
+	testSvc := &AccountTestService{
+		httpUpstream: upstream,
+		cfg: &config.Config{
+			Security: config.SecurityConfig{
+				URLAllowlist: config.URLAllowlistConfig{
+					Enabled:           false,
+					AllowPrivateHosts: true,
+					AllowInsecureHTTP: true,
+				},
+			},
+		},
+	}
+	svc := NewUpstreamBillingProbeService(accountRepo, testSvc, nil)
+	svc.SetGroupRepository(groupRepo)
+
+	res, err := svc.SyncChannelUpstreamTimePricing(context.Background(), SyncChannelUpstreamTimePricingInput{
+		Platform: PlatformAnthropic,
+		GroupIDs: []int64{10},
+		Models:   []string{"claude-sonnet-4-5"},
+	})
+	require.NoError(t, err)
+	require.False(t, billingAttempted, "stored API key must never be sent over cleartext HTTP")
+	require.Contains(t, res.Warnings, "insecure_upstream_scheme")
+}
+
+func TestSyncChannelUpstreamTimePricing_ExposesAmbiguousModelsThroughDefaultFallback(t *testing.T) {
+	groupRepo := &syncTimePricingGroupRepo{
+		groups: map[int64]*Group{
+			11: {ID: 11, Platform: PlatformAnthropic},
+		},
+	}
+	acc := Account{
+		ID:       702,
+		Platform: PlatformAnthropic,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"base_url": "https://relay.example.com/v1",
+			"api_key":  "test-key-must-not-leak",
+		},
+	}
+	accountRepo := &syncTimePricingAccountRepo{
+		accountsByGroup: map[int64][]Account{11: {acc}},
+		accountsByID:    map[int64]*Account{702: &acc},
+	}
+
+	upstream := &syncTimePricingHTTPUpstream{
+		onRequest: func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, "/v1/sub2api/billing") {
+				return jsonHTTPResponse(http.StatusNotFound, map[string]any{}), nil
+			}
+			return jsonHTTPResponse(http.StatusOK, map[string]any{
+				"data": map[string]any{
+					"groups": []map[string]any{
+						{
+							"name":                 "Group A",
+							"platform":             "anthropic",
+							"rate_multiplier":      1.0,
+							"peak_rate_enabled":    true,
+							"peak_start":           "09:00",
+							"peak_end":             "18:00",
+							"peak_rate_multiplier": 1.2,
+							"timezone":             "Asia/Shanghai",
+							"models": []map[string]any{
+								{
+									"name": "claude-sonnet-4-5",
+									"time_pricing": map[string]any{
+										"timezone": "Asia/Shanghai",
+										"periods": []map[string]any{
+											{"start_time": "01:00:00", "end_time": "08:00:00", "multiplier": 0.5},
+										},
+									},
+								},
+							},
+						},
+						{
+							"name":                 "Group B",
+							"platform":             "anthropic",
+							"rate_multiplier":      1.0,
+							"peak_rate_enabled":    true,
+							"peak_start":           "09:00",
+							"peak_end":             "18:00",
+							"peak_rate_multiplier": 1.2,
+							"timezone":             "Asia/Shanghai",
+							"models": []map[string]any{
+								{
+									"name": "claude-sonnet-4-5",
+									"time_pricing": map[string]any{
+										"timezone": "Asia/Shanghai",
+										"periods": []map[string]any{
+											{"start_time": "00:00:00", "end_time": "06:00:00", "multiplier": 0.7},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			}), nil
+		},
+	}
+	svc := newSyncTimePricingTestService(accountRepo, groupRepo, upstream)
+	res, err := svc.SyncChannelUpstreamTimePricing(context.Background(), SyncChannelUpstreamTimePricingInput{
+		Platform: PlatformAnthropic,
+		GroupIDs: []int64{11},
+		Models:   []string{"claude-sonnet-4-5", "claude-haiku-4-5"},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, res.MatchedModels, "claude-sonnet-4-5")
+	require.Equal(t, []string{"claude-sonnet-4-5"}, res.AmbiguousModels)
+	require.NotNil(t, res.DefaultTimePricing)
+	require.Contains(t, res.Warnings, "ambiguous_upstream_schedule")
+}
