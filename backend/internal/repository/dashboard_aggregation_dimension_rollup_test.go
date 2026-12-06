@@ -307,6 +307,8 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
 		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectQuery(`SELECT pg_current_snapshot\(\)::text`).
+		WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))
 	for i := 0; i < 3; i++ {
 		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
 		chunkEnd := chunkStart.Add(time.Hour)
@@ -314,8 +316,8 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 			WithArgs("Asia/Kolkata", chunkStart, chunkEnd).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 	}
-	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).
-		WithArgs(wantHourStart, wantHourEnd).
+	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at, subsite_snapshot\)`).
+		WithArgs(wantHourStart, wantHourEnd, "100:100:").
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_daily\b`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -391,11 +393,13 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
 			WithArgs(h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT pg_current_snapshot\(\)::text`).
+			WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("101:101:"))
 		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly AS target`).
 			WithArgs("America/New_York", h04, h05).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).
-			WithArgs(h04, h05).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at, subsite_snapshot\)`).
+			WithArgs(h04, h05, "101:101:").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		require.NoError(t, repo.upsertHighROIClosedHourRollups(ctx, h04, h06))
 		require.NoError(t, mock.ExpectationsWereMet())
@@ -436,11 +440,13 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).
 			WithArgs(h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectQuery(`SELECT pg_current_snapshot\(\)::text`).
+			WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("102:102:"))
 		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly AS target`).
 			WithArgs("America/New_York", h05, h07).
 			WillReturnResult(sqlmock.NewResult(0, 2))
-		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).
-			WithArgs(h05, h07).
+		mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at, subsite_snapshot\)`).
+			WithArgs(h05, h07, "102:102:").
 			WillReturnResult(sqlmock.NewResult(0, 2))
 		require.NoError(t, repo.upsertHighROIClosedHourRollups(ctx, h05, h07))
 		require.NoError(t, mock.ExpectationsWereMet())

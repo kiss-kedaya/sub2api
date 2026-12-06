@@ -400,10 +400,24 @@ func (r *dashboardAggregationRepository) cleanupAggregatesInTx(ctx context.Conte
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_account_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
 		return err
 	}
+	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_subsite_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
+		return err
+	}
 	if _, err := r.sql.ExecContext(ctx, `
-		DELETE FROM usage_subsite_hourly
-		WHERE (bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < $1)
-		   OR (bucket_start = TIMESTAMPTZ 'epoch' AND computed_at < $1)
+		DELETE FROM usage_subsite_hourly_invalidations inv
+		WHERE (inv.bucket_start > TIMESTAMPTZ 'epoch' AND inv.bucket_start < $1)
+		   OR (
+				inv.bucket_start = TIMESTAMPTZ 'epoch'
+				AND NOT EXISTS (
+					SELECT 1
+					FROM usage_dashboard_hourly_dimension_coverage c
+					WHERE c.subsite_computed_at IS NOT NULL
+					  AND (
+							c.subsite_snapshot IS NULL
+							OR NOT pg_visible_in_snapshot(inv.tx_xid, c.subsite_snapshot::pg_snapshot)
+					  )
+				)
+		   )
 	`, hourlyCutoffUTC); err != nil {
 		return err
 	}
@@ -1316,9 +1330,11 @@ func (r *dashboardAggregationRepository) lockAPIKeyDailyDatesForRanges(ctx conte
 	return err
 }
 
-// lockSubsiteHourlyMembership serializes usage_subsite_hourly writers against
-// users.subsite_id membership mutations in subsite_repo.go so an in-flight
-// rollup build can never re-stamp stale subsite coverage after a member leaves.
+// lockSubsiteHourlyMembership serializes concurrent AggregateRange and
+// RecomputeRange writers of usage_subsite_hourly so an older rebuild cannot
+// overwrite a newer rebuild's rows or subsite_snapshot. Financial commission
+// credits and membership mutations never acquire this lock; they record MVCC
+// tx_xid markers in usage_subsite_hourly_invalidations instead.
 func (r *dashboardAggregationRepository) lockSubsiteHourlyMembership(ctx context.Context) error {
 	_, err := r.sql.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership'))`)
 	return err
@@ -1369,15 +1385,47 @@ func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollupsChunksLoc
 			return err
 		}
 	}
+	subsiteSnapshot, err := r.captureSubsiteRollupSnapshot(ctx)
+	if err != nil {
+		return err
+	}
 	if err := r.upsertSubsiteHourlyAggregatesChunks(ctx, chunks); err != nil {
 		return err
 	}
 	for _, rg := range coveredRanges {
-		if err := r.stampRollupCoverageColumn(ctx, rg.start, rg.end, rollupCoverageColSubsite); err != nil {
+		if err := r.stampSubsiteRollupCoverage(ctx, rg.start, rg.end, subsiteSnapshot); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// captureSubsiteRollupSnapshot captures PostgreSQL's current MVCC snapshot
+// strictly before upsertSubsiteHourlyAggregatesChunks reads usage_logs, users,
+// and subsite_commission_ledger. Any transaction visible in this snapshot is
+// guaranteed committed before every chunk query begins, allowing readers to
+// validate usage_subsite_hourly_invalidations.tx_xid via pg_visible_in_snapshot
+// without wall-clock assumptions or reporting-lock contention.
+func (r *dashboardAggregationRepository) captureSubsiteRollupSnapshot(ctx context.Context) (string, error) {
+	var snap string
+	if err := scanSingleRow(ctx, r.sql, `SELECT pg_current_snapshot()::text`, nil, &snap); err != nil {
+		return "", err
+	}
+	return snap, nil
+}
+
+func (r *dashboardAggregationRepository) stampSubsiteRollupCoverage(ctx context.Context, start, end time.Time, subsiteSnapshot string) error {
+	const query = `
+		INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, subsite_computed_at, subsite_snapshot)
+		SELECT bucket_start, clock_timestamp(), $3
+		FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
+		ON CONFLICT (bucket_start)
+		DO UPDATE SET
+			subsite_computed_at = EXCLUDED.subsite_computed_at,
+			subsite_snapshot = EXCLUDED.subsite_snapshot
+	`
+	_, err := r.sql.ExecContext(ctx, query, start, end, subsiteSnapshot)
+	return err
 }
 
 func (r *dashboardAggregationRepository) stampRollupCoverageColumn(ctx context.Context, start, end time.Time, column string) error {
@@ -1400,17 +1448,6 @@ func (r *dashboardAggregationRepository) stampRollupCoverageColumn(ctx context.C
 			ON CONFLICT (bucket_start)
 			DO UPDATE SET account_computed_at = EXCLUDED.account_computed_at
 			WHERE usage_dashboard_hourly_dimension_coverage.account_computed_at IS NULL
-		`
-	case rollupCoverageColSubsite:
-		// Always advance subsite_computed_at using clock_timestamp() so hours
-		// rebuilt after a per-subsite membership invalidation sentinel surpass
-		// the sentinel's computed_at and recover automatically on readers.
-		query = `
-			INSERT INTO usage_dashboard_hourly_dimension_coverage (bucket_start, subsite_computed_at)
-			SELECT bucket_start, clock_timestamp()
-			FROM generate_series($1::timestamptz, ($2::timestamptz - interval '1 microsecond'), interval '1 hour') AS hours(bucket_start)
-			ON CONFLICT (bucket_start)
-			DO UPDATE SET subsite_computed_at = EXCLUDED.subsite_computed_at
 		`
 	default:
 		return fmt.Errorf("unsupported rollup coverage column: %s", column)

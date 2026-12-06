@@ -215,6 +215,7 @@ var DefaultCriticalExcludeTableData = []string{
 	"public.usage_api_key_daily",
 	"public.usage_account_hourly",
 	"public.usage_subsite_hourly",
+	"public.usage_subsite_hourly_invalidations",
 	"public.usage_group_daily_rollups",
 
 	// Request capture, connection traces, small-request retention, traffic & prompt/moderation logs

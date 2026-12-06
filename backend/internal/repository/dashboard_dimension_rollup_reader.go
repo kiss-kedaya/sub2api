@@ -1366,11 +1366,16 @@ func (r *usageLogRepository) getAPIKeySummaryStatsWithRollups(ctx context.Contex
 }
 
 // getSubsiteCoverageWindow checks global subsite_computed_at coverage and then
-// verifies whether subsiteID has a per-subsite membership invalidation sentinel
-// (bucket_start = TIMESTAMPTZ 'epoch') recorded in usage_subsite_hourly.
-// Unrelated subsites without a sentinel keep using historical rollups; an
-// invalidated subsite only re-enters rollups for windows whose hours were all
-// rebuilt strictly after the sentinel's computed_at timestamp.
+// verifies causal MVCC visibility of every per-subsite invalidation marker in
+// usage_subsite_hourly_invalidations (both membership epoch sentinels and
+// per-hour consumption-ledger commits) against each covered hour's
+// subsite_snapshot via pg_visible_in_snapshot.
+//
+// Because visibility is evaluated purely on PostgreSQL 64-bit xid8/pg_snapshot
+// causal ordering (never wall-clock timestamps), membership changes and late
+// consumption credits always force raw fallback for both owner-summary and
+// owner-cost reads even after a backward database clock step, while unrelated
+// subsites keep hitting historical rollups.
 func (r *usageLogRepository) getSubsiteCoverageWindow(ctx context.Context, start, end time.Time, subsiteID int64) (rollupWindow, bool, error) {
 	if subsiteID <= 0 {
 		return rollupWindow{}, false, nil
@@ -1379,38 +1384,36 @@ func (r *usageLogRepository) getSubsiteCoverageWindow(ctx context.Context, start
 	if !ok || txAborted {
 		return rollupWindow{}, false, nil
 	}
-	var invalidatedAt time.Time
+	var valid bool
 	err := scanSingleRow(
 		ctx,
 		r.sql,
-		`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = $1 AND bucket_start = TIMESTAMPTZ 'epoch'`,
-		[]any{subsiteID},
-		&invalidatedAt,
+		`SELECT COALESCE(
+			BOOL_AND(
+				c.subsite_snapshot IS NOT NULL
+				AND pg_snapshot_xmax(c.subsite_snapshot::pg_snapshot) <= pg_snapshot_xmax(pg_current_snapshot())
+				AND NOT EXISTS (
+					SELECT 1
+					FROM usage_subsite_hourly_invalidations inv
+					WHERE inv.subsite_id = $1
+					  AND (inv.bucket_start = TIMESTAMPTZ 'epoch' OR inv.bucket_start = c.bucket_start)
+					  AND NOT pg_visible_in_snapshot(inv.tx_xid, c.subsite_snapshot::pg_snapshot)
+				)
+			),
+			FALSE
+		)
+		FROM usage_dashboard_hourly_dimension_coverage c
+		WHERE c.bucket_start >= $2 AND c.bucket_start < $3`,
+		[]any{subsiteID, window.from, window.cutoff},
+		&valid,
 	)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return window, true, nil
-		}
 		if isMissingRelationOrColumnError(err) {
 			return rollupWindow{}, false, nil
 		}
 		return rollupWindow{}, false, err
 	}
-	var rebuiltAfter bool
-	err = scanSingleRow(
-		ctx,
-		r.sql,
-		`SELECT COALESCE(MIN(subsite_computed_at), TIMESTAMPTZ 'epoch') > $1 FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start >= $2 AND bucket_start < $3`,
-		[]any{invalidatedAt.UTC(), window.from, window.cutoff},
-		&rebuiltAfter,
-	)
-	if err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return rollupWindow{}, false, nil
-		}
-		return rollupWindow{}, false, err
-	}
-	if !rebuiltAfter {
+	if !valid {
 		return rollupWindow{}, false, nil
 	}
 	return window, true, nil

@@ -199,12 +199,14 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	}
 	isSubBill := cmd.SubscriptionID != nil && cmd.BalanceCost <= 0
 	spreadSettled := false
+	var spreadErr error
 	settleCachedSpread := func(skipRollupWhenNoSpread bool) {
 		if result == nil || s.subsiteService == nil || isBonusOnly {
 			return
 		}
 		collectedUSD := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, isSubBill)
-		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		spreadSettled = true
+		if err := s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:                  cmd.UserID,
 			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
 			TeamID:                  cloneInt64Pointer(cmd.TeamID),
@@ -225,8 +227,9 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			SelfOperated:            intent.SubsiteSelfOperated,
 			SelfOperatedFundingMode: intent.SubsiteFundingMode,
 			SkipRollupWhenNoSpread:  skipRollupWhenNoSpread,
-		})
-		spreadSettled = true
+		}); err != nil {
+			spreadErr = err
+		}
 	}
 	if isBonusOnly {
 		if guard, ok := BalancePreauthorizationGuardFromContext(ctx); ok {
@@ -320,6 +323,9 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	usage := intent.Usage
 	if _, err := s.usageLogRepo.Create(ctx, &usage); err != nil {
 		return err
+	}
+	if spreadErr != nil {
+		return spreadErr
 	}
 	return nil
 }

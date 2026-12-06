@@ -180,6 +180,8 @@ type usageLogRepository struct {
 	statsCache *usageStatsCache
 	// clock tells keyWindowSplit what day it is. Nil means time.Now; only tests set it.
 	clock func() time.Time
+	// lateInvalidationTimeout overrides lateUsageRollupInvalidationTimeout in tests.
+	lateInvalidationTimeout time.Duration
 }
 
 // NewUsageLogRepository builds the usage log repository. rdb and cfg feed the
@@ -370,22 +372,29 @@ func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context
 	if ctx != nil {
 		baseCtx = context.WithoutCancel(ctx)
 	}
-	invCtx, cancel := context.WithTimeout(baseCtx, lateUsageRollupInvalidationTimeout)
-	defer cancel()
+	invTimeout := r.lateInvalidationTimeout
+	if invTimeout <= 0 {
+		invTimeout = lateUsageRollupInvalidationTimeout
+	}
 
 	if len(minuteBuckets) > 0 {
 		sort.Slice(minuteBuckets, func(i, j int) bool {
 			return minuteBuckets[i].Before(minuteBuckets[j])
 		})
-		if err := invalidateOpsTraffic1mBuckets(invCtx, db, minuteBuckets); err != nil {
+		opsCtx, cancelOps := context.WithTimeout(baseCtx, invTimeout)
+		err := invalidateOpsTraffic1mBuckets(opsCtx, db, minuteBuckets)
+		cancelOps()
+		if err != nil {
 			logger.LegacyPrintf("repository.usage_log", "late usage ops_traffic_metrics_1m invalidation failed: count=%d first=%s err=%v", len(minuteBuckets), minuteBuckets[0].Format(time.RFC3339), err)
 		}
 	}
 
 	if len(hourList) > 0 {
+		dashCtx, cancelDash := context.WithTimeout(baseCtx, invTimeout)
+		defer cancelDash()
 		tzName := timezone.Name()
 		for _, tsUTC := range hourList {
-			if _, err := db.ExecContext(invCtx, `
+			if _, err := db.ExecContext(dashCtx, `
 				DELETE FROM usage_dashboard_hourly_dimension_coverage
 				WHERE bucket_start = date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2
 			`, tsUTC, tzName); err != nil && !isMissingRelationError(err) {

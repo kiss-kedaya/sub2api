@@ -150,15 +150,9 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 		mock.ExpectQuery(`(?s)UPDATE users u\s+SET subsite_id = NULL, updated_at = NOW\(\).*RETURNING prev\.subsite_id`).
 			WithArgs(int64(12)).
 			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(9)))
-		mock.ExpectExec(`(?s)pg_advisory_xact_lock_shared\(hashtext\('usage_subsite_hourly_membership'\)\).*pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership:' \|\| o\.sid::text\)\)`).
-			WithArgs("{9}").
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`(?s)DELETE FROM usage_subsite_hourly\s+WHERE subsite_id = ANY\(\$1::bigint\[\]\)\s+AND bucket_start > TIMESTAMPTZ 'epoch'`).
-			WithArgs("{9}").
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly \(subsite_id, bucket_start, computed_at\).*TIMESTAMPTZ 'epoch', clock_timestamp\(\)`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly_invalidations \(subsite_id, bucket_start, tx_xid, updated_at\).*TIMESTAMPTZ 'epoch', pg_current_xact_id\(\), NOW\(\)`).
 			WithArgs("{9}").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_invalidate`).
@@ -237,15 +231,9 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		mock.ExpectQuery(`(?s)UPDATE users u\s+SET subsite_id = NULL, updated_at = NOW\(\).*RETURNING prev\.subsite_id`).
 			WithArgs(int64(22)).
 			WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(7)))
-		mock.ExpectExec(`(?s)pg_advisory_xact_lock_shared\(hashtext\('usage_subsite_hourly_membership'\)\).*pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership:' \|\| o\.sid::text\)\)`).
-			WithArgs("{7}").
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`(?s)DELETE FROM usage_subsite_hourly\s+WHERE subsite_id = ANY\(\$1::bigint\[\]\)\s+AND bucket_start > TIMESTAMPTZ 'epoch'`).
-			WithArgs("{7}").
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly \(subsite_id, bucket_start, computed_at\).*TIMESTAMPTZ 'epoch', clock_timestamp\(\)`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly_invalidations \(subsite_id, bucket_start, tx_xid, updated_at\).*TIMESTAMPTZ 'epoch', pg_current_xact_id\(\), NOW\(\)`).
 			WithArgs("{7}").
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_invalidate`).

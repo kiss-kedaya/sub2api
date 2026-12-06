@@ -223,16 +223,18 @@ ORDER BY bucket_start ASC`
 			qpsCurrent = roundTo1DP(float64(minuteReq[lastTs]) / 60.0)
 			tpsCurrent = roundTo1DP(float64(minuteTok[lastTs]) / 60.0)
 		} else {
-			q, t, currErr := snap.queryCurrentRates(ctx, filter, end)
+			var q, t float64
+			currTimedOut, currAborted, currErr := snap.execOptionalInSnapshot(ctx, 0, func(qCtx context.Context) error {
+				var err error
+				q, t, err = snap.queryCurrentRates(qCtx, filter, end)
+				return err
+			})
 			if currErr != nil {
-				if isQueryTimeoutErr(currErr) {
-					degraded = true
-					if snap.inSnapshotTx() {
-						txAbortedByTimeout = true
-					}
-				} else {
-					return currErr
-				}
+				return currErr
+			}
+			if currTimedOut {
+				degraded = true
+				txAbortedByTimeout = currAborted
 			} else {
 				qpsCurrent = q
 				tpsCurrent = t
@@ -243,42 +245,37 @@ ORDER BY bucket_start ASC`
 			if txAbortedByTimeout {
 				break
 			}
-			latCtx, cancelLat := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
-			latErr := snap.queryRawLatencyHist(latCtx, filter, frag.start, frag.end, accum)
+			latTimedOut, latAborted, latErr := snap.execOptionalInSnapshot(ctx, opsRawLatencyQueryTimeout, func(latCtx context.Context) error {
+				return snap.queryRawLatencyHist(latCtx, filter, frag.start, frag.end, accum)
+			})
 			if latErr != nil {
-				isTimeout := isQueryTimeoutErrForCtx(latCtx, latErr)
-				cancelLat()
-				if isTimeout {
-					degraded = true
-					if snap.inSnapshotTx() {
-						txAbortedByTimeout = true
-						break
-					}
-				} else {
-					return latErr
+				return latErr
+			}
+			if latTimedOut {
+				degraded = true
+				if latAborted {
+					break
 				}
-			} else {
-				cancelLat()
 			}
 			if !frag.multiMinute {
 				continue
 			}
-			peakCtx, cancelPeak := context.WithTimeout(ctx, opsRawPeakQueryTimeout)
-			pReq, pTok, peakErr := snap.queryPeakRatesRawCounts(peakCtx, filter, frag.start, frag.end)
+			var pReq, pTok int64
+			peakTimedOut, peakAborted, peakErr := snap.execOptionalInSnapshot(ctx, opsRawPeakQueryTimeout, func(peakCtx context.Context) error {
+				var err error
+				pReq, pTok, err = snap.queryPeakRatesRawCounts(peakCtx, filter, frag.start, frag.end)
+				return err
+			})
 			if peakErr != nil {
-				isTimeout := isQueryTimeoutErrForCtx(peakCtx, peakErr)
-				cancelPeak()
-				if isTimeout {
-					degraded = true
-					if snap.inSnapshotTx() {
-						txAbortedByTimeout = true
-						break
-					}
-					continue
-				}
 				return peakErr
 			}
-			cancelPeak()
+			if peakTimedOut {
+				degraded = true
+				if peakAborted {
+					break
+				}
+				continue
+			}
 			if pReq > maxReqPerMin {
 				maxReqPerMin = pReq
 			}
@@ -1468,6 +1465,71 @@ FROM combined`
 		maxTokensPerMinute = maxTokensNull.Int64
 	}
 	return maxReqPerMinute, maxTokensPerMinute, nil
+}
+
+// execOptionalInSnapshot runs an optional timeout-degradable query inside a
+// savepoint when executing within a REPEATABLE READ snapshot transaction. If a
+// child-context or statement timeout aborts the statement (SQLSTATE 57014),
+// rolling back to the savepoint clears PostgreSQL's aborted-tx state (25P02) so
+// subsequent optional queries (latency histograms, peak rates, remaining raw
+// fragments) can still execute on the exact same snapshot.
+func (r *opsRepository) execOptionalInSnapshot(
+	parentCtx context.Context,
+	timeout time.Duration,
+	fn func(queryCtx context.Context) error,
+) (timedOut bool, txAborted bool, err error) {
+	tx, inTx := r.snapshotTx()
+	if inTx {
+		if _, spErr := tx.ExecContext(parentCtx, "SAVEPOINT ops_overview_optional"); spErr != nil {
+			return false, false, spErr
+		}
+	}
+
+	queryCtx := parentCtx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		queryCtx, cancel = context.WithTimeout(parentCtx, timeout)
+	}
+
+	qErr := fn(queryCtx)
+	isTimeout := false
+	if qErr != nil {
+		if timeout > 0 {
+			isTimeout = isQueryTimeoutErrForCtx(queryCtx, qErr)
+		} else {
+			isTimeout = isQueryTimeoutErr(qErr)
+		}
+	}
+	if cancel != nil {
+		cancel()
+	}
+
+	if qErr == nil {
+		if inTx {
+			if _, relErr := tx.ExecContext(parentCtx, "RELEASE SAVEPOINT ops_overview_optional"); relErr != nil {
+				return false, false, relErr
+			}
+		}
+		return false, false, nil
+	}
+
+	if !isTimeout {
+		return false, false, qErr
+	}
+
+	if !inTx {
+		return true, false, nil
+	}
+	if parentCtx != nil && parentCtx.Err() != nil {
+		return true, true, nil
+	}
+	if _, rbErr := tx.ExecContext(parentCtx, "ROLLBACK TO SAVEPOINT ops_overview_optional"); rbErr != nil {
+		return true, true, nil
+	}
+	if _, relErr := tx.ExecContext(parentCtx, "RELEASE SAVEPOINT ops_overview_optional"); relErr != nil {
+		return true, true, nil
+	}
+	return true, false, nil
 }
 
 func isQueryTimeoutErr(err error) bool {

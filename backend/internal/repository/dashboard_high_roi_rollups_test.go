@@ -2,9 +2,13 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,9 +155,10 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // api_key_computed_at
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 2)) // account_hourly
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // account_computed_at
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))                               // pg_current_snapshot
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1)) // subsite_hourly
-		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // subsite_computed_at
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1))                                                           // daily
+		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd), "100:100:").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // daily
 		mock.ExpectCommit()
 
 		require.NoError(t, repo.AggregateRange(ctx, now.Add(-3*time.Minute), now))
@@ -198,7 +203,11 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		for range 11 {
+		for range 8 {
+			mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("100:100:"))
+		for range 3 {
 			mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectCommit()
@@ -235,7 +244,8 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			{`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
 			{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-			{`(?s)DELETE FROM usage_subsite_hourly\s+WHERE \(bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < \$1\)\s+OR \(bucket_start = TIMESTAMPTZ 'epoch' AND computed_at < \$1\)`, hourlyCutoff},
+			{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`(?s)DELETE FROM usage_subsite_hourly_invalidations inv\s+WHERE \(inv\.bucket_start > TIMESTAMPTZ 'epoch' AND inv\.bucket_start < \$1\).*pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`, hourlyCutoff},
 			{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
 			{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
 			{`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`, dailyCutoff},
@@ -267,7 +277,8 @@ func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
 			`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`,
 			`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`,
 			`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`,
-			`(?s)DELETE FROM usage_subsite_hourly\s+WHERE \(bucket_start > TIMESTAMPTZ 'epoch' AND bucket_start < \$1\)\s+OR \(bucket_start = TIMESTAMPTZ 'epoch' AND computed_at < \$1\)`,
+			`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`,
+			`(?s)DELETE FROM usage_subsite_hourly_invalidations inv\s+WHERE \(inv\.bucket_start > TIMESTAMPTZ 'epoch' AND inv\.bucket_start < \$1\).*pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`,
 		} {
 			mock.ExpectExec(pattern).WithArgs(hourlyCutoff.UTC()).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
@@ -1044,6 +1055,25 @@ func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
 		require.NoError(t, <-ch2)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("Ops invalidation timeout does not expire dashboard dimension coverage delete context", func(t *testing.T) {
+		conn := &lateInvalidationTimeoutConnector{}
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.clock = func() time.Time { return now }
+		repo.lateInvalidationTimeout = 30 * time.Millisecond
+
+		lateClosedHour := time.Date(2026, 12, 5, 8, 12, 45, 0, time.UTC)
+		repo.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{lateClosedHour})
+
+		require.True(t, conn.sawOpsLockWait, "Ops invalidation must attempt advisory lock")
+		require.True(t, conn.opsTimedOut, "Ops invalidation must time out on its own bounded context")
+		require.True(t, conn.sawDashboardDelete, "dashboard coverage invalidation must still run after Ops timeout")
+		require.NoError(t, conn.dashboardCtxErr, "dashboard coverage delete must receive a fresh non-expired context")
+		require.Greater(t, conn.dashboardRemaining, time.Duration(0), "dashboard coverage delete must carry its own positive deadline")
+	})
 }
 
 func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
@@ -1156,10 +1186,13 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 			mock.ExpectExec(`INSERT INTO usage_account_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectQuery(`SELECT pg_current_snapshot\(\)::text`).WillReturnRows(sqlmock.NewRows([]string{"snap"}).AddRow("200:200:"))
 		for range 2 {
 			mock.ExpectExec(`INSERT INTO usage_subsite_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
 		}
-		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at, subsite_snapshot\)`).
+			WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "200:200:").
+			WillReturnResult(sqlmock.NewResult(0, 2))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_daily\b`).WillReturnResult(sqlmock.NewResult(0, 2))
 		// syncGroupUsageRollupsInTx
 		mock.ExpectExec(`SET LOCAL statement_timeout = '5min'`).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -1175,4 +1208,68 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 		require.NoError(t, repo.RecomputeRange(ctx, start, end))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+type lateInvalidationTimeoutConnector struct {
+	mu                 sync.Mutex
+	sawOpsLockWait     bool
+	opsTimedOut        bool
+	sawDashboardDelete bool
+	dashboardCtxErr    error
+	dashboardRemaining time.Duration
+}
+
+func (c *lateInvalidationTimeoutConnector) Connect(context.Context) (driver.Conn, error) {
+	return &lateInvalidationTimeoutConn{parent: c}, nil
+}
+
+func (c *lateInvalidationTimeoutConnector) Driver() driver.Driver { return nil }
+
+type lateInvalidationTimeoutConn struct {
+	parent *lateInvalidationTimeoutConnector
+}
+
+type lateInvalidationTimeoutTx struct{}
+
+func (lateInvalidationTimeoutTx) Commit() error   { return nil }
+func (lateInvalidationTimeoutTx) Rollback() error { return nil }
+
+func (c *lateInvalidationTimeoutConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("not implemented")
+}
+func (c *lateInvalidationTimeoutConn) Close() error { return nil }
+func (c *lateInvalidationTimeoutConn) Begin() (driver.Tx, error) {
+	return lateInvalidationTimeoutTx{}, nil
+}
+func (c *lateInvalidationTimeoutConn) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error) {
+	return lateInvalidationTimeoutTx{}, nil
+}
+
+func (c *lateInvalidationTimeoutConn) ExecContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	switch {
+	case strings.Contains(query, "pg_advisory_xact_lock"):
+		c.parent.mu.Lock()
+		c.parent.sawOpsLockWait = true
+		c.parent.mu.Unlock()
+		<-ctx.Done()
+		c.parent.mu.Lock()
+		c.parent.opsTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		c.parent.mu.Unlock()
+		return nil, ctx.Err()
+	case strings.Contains(query, "DELETE FROM usage_dashboard_hourly_dimension_coverage"):
+		dl, ok := ctx.Deadline()
+		c.parent.mu.Lock()
+		c.parent.sawDashboardDelete = true
+		c.parent.dashboardCtxErr = ctx.Err()
+		if ok {
+			c.parent.dashboardRemaining = time.Until(dl)
+		}
+		c.parent.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return driver.RowsAffected(1), nil
+	default:
+		return driver.RowsAffected(0), nil
+	}
 }

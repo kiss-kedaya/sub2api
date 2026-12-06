@@ -39,6 +39,20 @@ func TestSubsiteHourlyAndCommissionLedgerMigrations(t *testing.T) {
 	require.NotContains(t, upper425, "SET LOCAL")
 	require.NotContains(t, upper425, "BEGIN")
 	require.NotContains(t, upper425, "COMMIT")
+
+	raw426, err := os.ReadFile(filepath.Join("..", "..", "migrations", "426_usage_subsite_hourly_invalidations.sql"))
+	require.NoError(t, err)
+	sql426 := string(raw426)
+	require.Contains(t, sql426, "SET LOCAL lock_timeout = '5s';")
+	require.Contains(t, sql426, "CREATE TABLE IF NOT EXISTS usage_subsite_hourly_invalidations")
+	require.Contains(t, sql426, "tx_xid XID8 NOT NULL DEFAULT pg_current_xact_id()")
+	require.Contains(t, sql426, "PRIMARY KEY (subsite_id, bucket_start)")
+
+	raw427, err := os.ReadFile(filepath.Join("..", "..", "migrations", "427_dashboard_rollup_subsite_snapshot.sql"))
+	require.NoError(t, err)
+	sql427 := string(raw427)
+	require.Contains(t, sql427, "SET LOCAL lock_timeout = '5s';")
+	require.Contains(t, sql427, "ADD COLUMN IF NOT EXISTS subsite_snapshot TEXT")
 }
 
 func TestUsageSubsiteHourlyWriter_ExactOwnerCostFormulaParity(t *testing.T) {
@@ -79,9 +93,9 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, from.Add(-time.Hour), from, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start = TIMESTAMPTZ 'epoch'`).
-			WithArgs(int64(7)).
-			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+			WithArgs(int64(7), instant(from), instant(cutoff)).
+			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
 			WithArgs(int64(7), instant(from), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(12.12345678))
@@ -142,8 +156,8 @@ func TestSumSubsiteOwnerUsageCost_UsesRollupAndRawEdgesAndGuardsFilters(t *testi
 		end := cutoff
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`FROM usage_subsite_hourly`).
-			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_subsite_hourly does not exist"})
+		mock.ExpectQuery(`(?s)FROM usage_dashboard_hourly_dimension_coverage c`).
+			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_subsite_hourly_invalidations does not exist"})
 		mock.ExpectRollback()
 		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
@@ -188,9 +202,9 @@ func TestGetStatsWithFilters_SubsiteSummaryUsesUsageSubsiteHourly(t *testing.T) 
 	// Eligible subsite summary merges usage_subsite_hourly + <1h raw tail inside a snapshot tx.
 	mock.ExpectBegin()
 	expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-	mock.ExpectQuery(`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start = TIMESTAMPTZ 'epoch'`).
-		WithArgs(int64(7)).
-		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+		WithArgs(int64(7), instant(start), instant(cutoff)).
+		WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 	mock.ExpectQuery(`FROM usage_subsite_hourly\s+WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
 		WithArgs(int64(7), instant(start), instant(cutoff)).
 		WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}).
@@ -222,24 +236,19 @@ func TestGetStatsWithFilters_SubsiteSummaryUsesUsageSubsiteHourly(t *testing.T) 
 }
 
 // TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure verifies
-// CWE-863 defense with per-subsite isolation: mutating users.subsite_id deletes
-// only the affected subsite's usage_subsite_hourly rows and writes an epoch
-// sentinel for that subsite, leaving unrelated subsites' rollups and global
-// subsite_computed_at intact.
+// CWE-863 defense with per-subsite MVCC isolation: mutating users.subsite_id
+// records an epoch tx_xid marker in usage_subsite_hourly_invalidations without
+// relying on wall-clock order or acquiring reporting locks, forcing raw fallback
+// for both owner-summary and owner-cost reads even after a backward clock step,
+// while leaving unrelated subsites' rollups intact.
 func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *testing.T) {
 	useRollupTestTimezone(t, "UTC")
 	ctx := context.Background()
 
 	expectPerSubsiteInvalidation := func(mock sqlmock.Sqlmock, sidsArg string) {
-		mock.ExpectExec(`(?s)pg_advisory_xact_lock_shared\(hashtext\('usage_subsite_hourly_membership'\)\).*pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership:' \|\| o\.sid::text\)\)`).
-			WithArgs(sidsArg).
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`(?s)DELETE FROM usage_subsite_hourly\s+WHERE subsite_id = ANY\(\$1::bigint\[\]\)\s+AND bucket_start > TIMESTAMPTZ 'epoch'`).
-			WithArgs(sidsArg).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly \(subsite_id, bucket_start, computed_at\).*TIMESTAMPTZ 'epoch', clock_timestamp\(\)`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly_invalidations \(subsite_id, bucket_start, tx_xid, updated_at\).*TIMESTAMPTZ 'epoch', pg_current_xact_id\(\), NOW\(\)`).
 			WithArgs(sidsArg).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_invalidate`).
@@ -251,7 +260,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		subRepo, ok := NewSubsiteRepository(db).(*subsiteRepository)
 		require.True(t, ok)
 
-		// Row updated -> must invalidate only subsite 7 inside same tx.
+		// Row updated -> must record per-subsite epoch tx_xid marker inside same tx.
 		mock.ExpectBegin()
 		mock.ExpectExec(`(?s)UPDATE users SET subsite_id = \$2, updated_at = NOW\(\)\s+WHERE id = \$1 AND subsite_id IS NULL AND deleted_at IS NULL`).
 			WithArgs(int64(42), int64(7)).
@@ -276,7 +285,7 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("membership removal isolates invalidation to subsite 7 while preserving subsite 8 rollups and allowing post-rebuild recovery", func(t *testing.T) {
+	t.Run("membership removal forces raw fallback for both summary and owner-cost via pg_visible_in_snapshot while preserving unrelated subsites", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		subRepo, ok := NewSubsiteRepository(db).(*subsiteRepository)
 		require.True(t, ok)
@@ -288,9 +297,8 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		start := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
 		cutoff := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 		end := now
-		invalidatedAt := time.Date(2026, 12, 5, 10, 10, 0, 0, time.UTC)
 
-		// Step 1: Member 101 leaves subsite 7 -> ClearUserSubsiteID captures prior subsite_id=7 and invalidates ONLY subsite 7.
+		// Step 1: Member 101 leaves subsite 7 -> ClearUserSubsiteID records epoch tx_xid marker for ONLY subsite 7 (no reporting lock, no clock comparison).
 		mock.ExpectBegin()
 		mock.ExpectQuery(`(?s)SELECT t\.id\s+FROM teams t.*FOR UPDATE`).WithArgs(int64(101)).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectQuery(`(?s)SELECT tm\.id\s+FROM team_members tm.*FOR UPDATE`).WithArgs(int64(101)).WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -307,19 +315,20 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 
 		require.NoError(t, subRepo.ClearUserSubsiteID(ctx, 101))
 
-		// Step 2: Subsite 7 summary read sees sentinel invalidatedAt >= MIN(subsite_computed_at) -> falls back to live members (empty -> zero usage).
+		// Step 2a: Subsite 7 owner-summary read sees pg_visible_in_snapshot=false -> falls back to live members (remaining member 102 preserved, departed 101 excluded).
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start = TIMESTAMPTZ 'epoch'`).
-			WithArgs(int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"computed_at"}).AddRow(invalidatedAt))
-		mock.ExpectQuery(`SELECT COALESCE\(MIN\(subsite_computed_at\), TIMESTAMPTZ 'epoch'\) > \$1 FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start >= \$2 AND bucket_start < \$3`).
-			WithArgs(instant(invalidatedAt), instant(start), instant(cutoff)).
-			WillReturnRows(sqlmock.NewRows([]string{"rebuilt"}).AddRow(false))
+		mock.ExpectQuery(`(?s)pg_snapshot_xmax\(c\.subsite_snapshot::pg_snapshot\) <= pg_snapshot_xmax\(pg_current_snapshot\(\)\).*pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+			WithArgs(int64(7), instant(start), instant(cutoff)).
+			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
 		mock.ExpectRollback()
 		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
 			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(102)))
+		mock.ExpectQuery(`FROM usage_logs`).
+			WithArgs("{102}", instant(start), instant(end)).
+			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "acc", "avg_dur"}).
+				AddRow(int64(4), int64(40), int64(60), int64(0), int64(0), 1.2, 1.0, 0.0, 100.0))
 
 		stats, err := usageRepo.GetStatsWithFilters(ctx, UsageLogFilters{
 			UserSubsiteID:   7,
@@ -329,15 +338,37 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 			OmitAccountCost: true,
 		})
 		require.NoError(t, err)
-		require.Zero(t, stats.TotalRequests)
-		require.Zero(t, stats.TotalActualCost)
+		require.Equal(t, int64(4), stats.TotalRequests)
+		require.InDelta(t, 1.0, stats.TotalActualCost, 1e-9)
 
-		// Step 3: Unrelated subsite 8 has NO sentinel row -> keeps 100% of its historical usage_subsite_hourly rollups!
+		// Step 2b: Subsite 7 owner-cost read ALSO falls back to raw and preserves remaining member 102's cost.
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start = TIMESTAMPTZ 'epoch'`).
-			WithArgs(int64(8)).
-			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+			WithArgs(int64(7), instant(start), instant(cutoff)).
+			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(false))
+		mock.ExpectRollback()
+		mock.ExpectQuery(`SELECT id FROM users WHERE subsite_id = \$1 LIMIT \$2`).
+			WithArgs(int64(7), maxSubsiteUsageUserIDs+1).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(102)))
+		mock.ExpectQuery(`FROM usage_logs.*LEFT JOIN LATERAL`).
+			WithArgs("{102}", instant(start), instant(end), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(0.85))
+
+		sub7FallbackCost, err := usageRepo.SumSubsiteOwnerUsageCost(ctx, 7, UsageLogFilters{
+			UserSubsiteID: 7,
+			StartTime:     &start,
+			EndTime:       &end,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 0.85, sub7FallbackCost, 1e-12)
+
+		// Step 3: Unrelated subsite 8 has NO unvisible marker -> keeps 100% of its historical usage_subsite_hourly rollups!
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
+		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+			WithArgs(int64(8), instant(start), instant(cutoff)).
+			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
 			WithArgs(int64(8), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(42.5))
@@ -354,15 +385,12 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 		require.NoError(t, err)
 		require.InDelta(t, 42.5, sub8Cost, 1e-12)
 
-		// Step 4: Subsite 7 owner-cost read for a rebuilt window (MIN(subsite_computed_at) > invalidatedAt) immediately re-enters rollups.
+		// Step 4: Subsite 7 owner-cost read for a rebuilt window (subsite_snapshot observes tx_xid) immediately re-enters rollups.
 		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColSubsite, true)
-		mock.ExpectQuery(`SELECT computed_at FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start = TIMESTAMPTZ 'epoch'`).
-			WithArgs(int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"computed_at"}).AddRow(invalidatedAt))
-		mock.ExpectQuery(`SELECT COALESCE\(MIN\(subsite_computed_at\), TIMESTAMPTZ 'epoch'\) > \$1 FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start >= \$2 AND bucket_start < \$3`).
-			WithArgs(instant(invalidatedAt), instant(start), instant(cutoff)).
-			WillReturnRows(sqlmock.NewRows([]string{"rebuilt"}).AddRow(true))
+		mock.ExpectQuery(`(?s)pg_visible_in_snapshot\(inv\.tx_xid, c\.subsite_snapshot::pg_snapshot\)`).
+			WithArgs(int64(7), instant(start), instant(cutoff)).
+			WillReturnRows(sqlmock.NewRows([]string{"valid"}).AddRow(true))
 		mock.ExpectQuery(`SELECT COALESCE\(SUM\(owner_cost\), 0\)::double precision FROM usage_subsite_hourly WHERE subsite_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND bucket_start > TIMESTAMPTZ 'epoch'`).
 			WithArgs(int64(7), instant(start), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow(11.25))
@@ -382,14 +410,14 @@ func TestSubsiteMembershipChangeInvalidatesSubsiteRollupsAndStopsDisclosure(t *t
 	})
 }
 
-func TestLateSubsiteCommissionLedgerCommitInvalidatesClosedHour(t *testing.T) {
+func TestSubsiteCommissionLedgerCommitRecordsMVCCInvalidationWithoutReportingLocks(t *testing.T) {
 	useRollupTestTimezone(t, "Asia/Shanghai")
 	ctx := context.Background()
 	now := time.Date(2026, 12, 5, 10, 0, 1, 0, time.UTC)
 	uid := int64(50)
 	gid := int64(10)
 
-	t.Run("late consumption ledger commit in closed hour invalidates only that hour atomically", func(t *testing.T) {
+	t.Run("closed-hour consumption ledger commit records tx_xid without reporting advisory locks", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
 		require.True(t, ok)
@@ -409,15 +437,9 @@ func TestLateSubsiteCommissionLedgerCommitInvalidatesClosedHour(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)pg_advisory_xact_lock_shared\(hashtext\('usage_subsite_hourly_membership'\)\).*pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership:' \|\| \$1::text\)\)`).
-			WithArgs(int64(7)).
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_hour_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`(?s)UPDATE usage_dashboard_hourly_dimension_coverage\s+SET subsite_computed_at = NULL`).
-			WithArgs(instant(occurredAt), "Asia/Shanghai", instant(wantFloor)).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)DELETE FROM usage_subsite_hourly\s+WHERE subsite_id = \$1\s+AND bucket_start > TIMESTAMPTZ 'epoch'`).
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly_invalidations \(subsite_id, bucket_start, tx_xid, updated_at\).*pg_current_xact_id\(\).*ON CONFLICT \(subsite_id, bucket_start\)`).
 			WithArgs(int64(7), instant(occurredAt), "Asia/Shanghai", instant(wantFloor)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate`).
@@ -442,7 +464,54 @@ func TestLateSubsiteCommissionLedgerCommitInvalidatesClosedHour(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("late consumption ledger ignores missing table/column (42703) cleanly via savepoint", func(t *testing.T) {
+	t.Run("open-hour consumption commit also records tx_xid unconditionally to close open-to-closed boundary race", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
+		require.True(t, ok)
+		repo.clock = func() time.Time { return now }
+
+		openHourOccurredAt := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+		wantFloor := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(903)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_hour_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly_invalidations \(subsite_id, bucket_start, tx_xid, updated_at\).*pg_current_xact_id\(\)`).
+			WithArgs(int64(7), instant(openHourOccurredAt), "Asia/Shanghai", instant(wantFloor)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectCommit()
+
+		inserted, err := repo.CreditFrozenCommissionAtomic(ctx, service.SubsiteCommissionCreditInput{
+			SubsiteID:    7,
+			SourceType:   service.SubsiteLedgerSourceUsage,
+			SourceRefID:  "req-live-open-1",
+			UserID:       &uid,
+			GroupID:      &gid,
+			FundingScope: service.SubsiteCommissionFundingScopePersonal,
+			BilledAmount: decimal.NewFromInt(2),
+			PlatformCost: decimal.NewFromInt(1),
+			SpreadAmount: decimal.NewFromInt(1),
+			FreezeDays:   7,
+			OccurredAt:   openHourOccurredAt,
+		})
+		require.NoError(t, err)
+		require.True(t, inserted)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("missing invalidations table (42P01) rolls back only savepoint and commits financial credit", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
 		require.True(t, ok)
@@ -462,14 +531,11 @@ func TestLateSubsiteCommissionLedgerCommitInvalidatesClosedHour(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets`)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`(?s)pg_advisory_xact_lock_shared\(hashtext\('usage_subsite_hourly_membership'\)\)`).
-			WithArgs(int64(7)).
-			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`SAVEPOINT usage_subsite_hourly_hour_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
-		mock.ExpectExec(`(?s)UPDATE usage_dashboard_hourly_dimension_coverage\s+SET subsite_computed_at = NULL`).
-			WithArgs(instant(occurredAt), "Asia/Shanghai", instant(wantFloor)).
-			WillReturnError(&pq.Error{Code: "42703", Message: "column subsite_computed_at does not exist"})
+		mock.ExpectExec(`(?s)INSERT INTO usage_subsite_hourly_invalidations`).
+			WithArgs(int64(7), instant(occurredAt), "Asia/Shanghai", instant(wantFloor)).
+			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_subsite_hourly_invalidations does not exist"})
 		mock.ExpectExec(`ROLLBACK TO SAVEPOINT usage_subsite_hourly_hour_invalidate`).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate`).
@@ -494,20 +560,18 @@ func TestLateSubsiteCommissionLedgerCommitInvalidatesClosedHour(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("live open-hour consumption commit issues zero extra invalidation queries", func(t *testing.T) {
+	t.Run("non-consumption source type does not write usage_subsite_hourly_invalidations", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo, ok := NewSubsiteRepository(db).(*subsiteRepository)
 		require.True(t, ok)
 		repo.clock = func() time.Time { return now }
-
-		openHourOccurredAt := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
 			WithArgs(int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
-			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(903)))
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(904)))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT frozen_commission::text, available_commission::text, total_earned::text, debt_balance::text`)).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"f", "a", "e", "d"}).AddRow("0", "0", "0", "0"))
@@ -517,16 +581,14 @@ func TestLateSubsiteCommissionLedgerCommitInvalidatesClosedHour(t *testing.T) {
 
 		inserted, err := repo.CreditFrozenCommissionAtomic(ctx, service.SubsiteCommissionCreditInput{
 			SubsiteID:    7,
-			SourceType:   service.SubsiteLedgerSourceUsage,
-			SourceRefID:  "req-live-open-1",
+			SourceType:   service.SubsiteLedgerSourceAdminAdjust,
+			SourceRefID:  "adj-1",
 			UserID:       &uid,
-			GroupID:      &gid,
 			FundingScope: service.SubsiteCommissionFundingScopePersonal,
 			BilledAmount: decimal.NewFromInt(2),
 			PlatformCost: decimal.NewFromInt(1),
 			SpreadAmount: decimal.NewFromInt(1),
 			FreezeDays:   7,
-			OccurredAt:   openHourOccurredAt,
 		})
 		require.NoError(t, err)
 		require.True(t, inserted)

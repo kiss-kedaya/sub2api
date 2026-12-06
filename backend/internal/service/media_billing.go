@@ -235,6 +235,7 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 	}
 	isSubBill := cmd.SubscriptionID != nil && cmd.BalanceCost <= 0
 	spreadSettled := false
+	var spreadErr error
 	settleMediaSpread := func(skipRollupWhenNoSpread bool) {
 		if result == nil || s.subsiteService == nil || isBonusOnly {
 			return
@@ -251,7 +252,8 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			g := job.GroupID
 			gidPtr = &g
 		}
-		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		spreadSettled = true
+		if err := s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:                  cmd.UserID,
 			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
 			TeamID:                  cloneInt64Pointer(cmd.TeamID),
@@ -272,8 +274,9 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 			SelfOperated:            intent.SubsiteSelfOperated,
 			SelfOperatedFundingMode: intent.SubsiteFundingMode,
 			SkipRollupWhenNoSpread:  skipRollupWhenNoSpread,
-		})
-		spreadSettled = true
+		}); err != nil {
+			spreadErr = err
+		}
 	}
 	if isBonusOnly && guard != nil {
 		if finErr := guard.Finalize(ctx, cmd.SubsiteBonusCost, cmd.RequestFingerprint); finErr != nil {
@@ -364,6 +367,9 @@ func (s *OpenAIGatewayService) settleMediaBillingJob(ctx context.Context, job *M
 	usage := intent.Usage
 	if _, err := s.usageLogRepo.Create(ctx, &usage); err != nil {
 		return err
+	}
+	if spreadErr != nil {
+		return spreadErr
 	}
 	return s.mediaBillingJobs.CompleteMediaBillingJob(ctx, job.ID)
 }

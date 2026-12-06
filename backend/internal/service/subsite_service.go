@@ -807,6 +807,12 @@ type SubsiteService struct {
 	subMu     sync.Mutex
 	subCancel context.CancelFunc
 	subDone   chan struct{}
+
+	spreadRetryMu         sync.Mutex
+	spreadRetryCancel     context.CancelFunc
+	spreadRetryDone       chan struct{}
+	spreadRetryCh         chan pendingSubsiteSpreadCredit
+	spreadCreditRetryWait time.Duration
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
@@ -1367,9 +1373,14 @@ func (s *SubsiteService) InvalidateCaches(ctx context.Context) {
 }
 
 // StartInvalidationSubscriber starts the background Redis Pub/Sub subscriber so
-// domain/brand/status mutations propagate to every replica within milliseconds.
+// domain/brand/status mutations propagate to every replica within milliseconds,
+// and starts the bounded async retry worker for transient spread credit failures.
 func (s *SubsiteService) StartInvalidationSubscriber() {
-	if s == nil || s.cacheBus == nil {
+	if s == nil {
+		return
+	}
+	s.startSpreadRetryWorker()
+	if s.cacheBus == nil {
 		return
 	}
 	s.subMu.Lock()
@@ -1412,7 +1423,7 @@ func (s *SubsiteService) StartInvalidationSubscriber() {
 	}()
 }
 
-// Stop stops the background cache invalidation subscriber.
+// Stop stops the background cache invalidation subscriber and spread retry worker.
 func (s *SubsiteService) Stop() {
 	if s == nil {
 		return
@@ -1429,6 +1440,23 @@ func (s *SubsiteService) Stop() {
 	if done != nil {
 		select {
 		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+	}
+
+	s.spreadRetryMu.Lock()
+	retryCancel := s.spreadRetryCancel
+	retryDone := s.spreadRetryDone
+	s.spreadRetryCancel = nil
+	s.spreadRetryDone = nil
+	s.spreadRetryCh = nil
+	s.spreadRetryMu.Unlock()
+	if retryCancel != nil {
+		retryCancel()
+	}
+	if retryDone != nil {
+		select {
+		case <-retryDone:
 		case <-time.After(3 * time.Second):
 		}
 	}

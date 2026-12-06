@@ -611,10 +611,10 @@ func TestAdversarialBilling_PricingFloorCeilingAndMainSiteBypassPrevention(t *te
 	require.InDelta(t, 1.5, floorSusp, 1e-9)
 	require.False(t, eligSusp)
 	gid := int64(7)
-	svc.SettleConsumptionSpread(mainCtx, SubsiteSpreadSettlementInput{
+	require.NoError(t, svc.SettleConsumptionSpread(mainCtx, SubsiteSpreadSettlementInput{
 		User: &User{ID: 1007, SubsiteID: &subSusp}, Group: group, GroupID: &gid,
 		SourceRefID: "susp-req-1", BaseCostUSD: 1.0, BilledAmountUSD: 1.5, Tokens: 100,
-	})
+	}))
 	require.Empty(t, repo.creditCalls, "suspended subsite MUST NOT accrue spread commission")
 
 	// 5. Closed subsite falls back to main standard rate (1.0) with spread = 0 and skips rollups
@@ -622,10 +622,10 @@ func TestAdversarialBilling_PricingFloorCeilingAndMainSiteBypassPrevention(t *te
 	require.InDelta(t, 1.0, effClosed, 1e-9)
 	require.False(t, eligClosed)
 	hourlyBefore := len(repo.hourlyCalls)
-	svc.SettleConsumptionSpread(mainCtx, SubsiteSpreadSettlementInput{
+	require.NoError(t, svc.SettleConsumptionSpread(mainCtx, SubsiteSpreadSettlementInput{
 		User: &User{ID: 1008, SubsiteID: &subClosed}, Group: group, GroupID: &gid,
 		SourceRefID: "closed-req-1", BaseCostUSD: 1.0, BilledAmountUSD: 1.0, Tokens: 100,
-	})
+	}))
 	require.Empty(t, repo.creditCalls)
 	require.Equal(t, hourlyBefore, len(repo.hourlyCalls), "closed subsite MUST NOT write usage rollups")
 
@@ -1113,7 +1113,7 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 		subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
 
 		// Legacy async settlement with Group=nil, HasFrozenRates=false MUST use dg.RateMultiplier=2.0 as floor -> 0 spread!
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:          userID,
 			Group:           nil,
 			GroupID:         &groupID,
@@ -1121,13 +1121,13 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 			SourceRefID:     "async-nil-group-zero-markup",
 			BaseCostUSD:     1.0,
 			BilledAmountUSD: 2.0,
-		})
+		}))
 		require.Empty(t, subRepo.creditCalls, "Group==nil with rate==dg.RateMultiplier(2.0) MUST NOT invent spread against hardcoded 1.0")
 
 		// Now subsite sets 2.5x over platform group rate 2.0 -> spread = 2.50 - 2.00 = 0.50 (NOT 1.50!)
 		subRepo.groupConfigs[subID] = []SubsiteGroupConfig{{SubsiteID: subID, GroupID: groupID, Enabled: true, RateMultiplier: 2.5}}
 		subSvc.InvalidateCaches(ctx)
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:          userID,
 			Group:           nil,
 			GroupID:         &groupID,
@@ -1135,7 +1135,7 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 			SourceRefID:     "async-nil-group-real-markup",
 			BaseCostUSD:     1.0,
 			BilledAmountUSD: 2.5,
-		})
+		}))
 		require.Len(t, subRepo.creditCalls, 1)
 		require.Equal(t, "2.00000000", subRepo.creditCalls[0].PlatformCost.StringFixed(8))
 		require.Equal(t, "0.50000000", subRepo.creditCalls[0].SpreadAmount.StringFixed(8))
@@ -1161,7 +1161,7 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 		subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
 
 		// Case C1: Request was priced at 1.2x over 1.0x floor ($1.20 billed). Frozen rates MUST win over live 3.0x!
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:               userID,
 			GroupID:              &groupID,
 			SourceType:           SubsiteLedgerSourceVideo,
@@ -1172,13 +1172,13 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 			AppliedEffectiveRate: 1.2,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
+		}))
 		require.Len(t, subRepo.creditCalls, 1)
 		require.Equal(t, "1.00000000", subRepo.creditCalls[0].PlatformCost.StringFixed(8))
 		require.Equal(t, "0.20000000", subRepo.creditCalls[0].SpreadAmount.StringFixed(8))
 
 		// Case C2: Request was priced at floor (1.0x, SpreadEligible=false) and bumped to 3.0x mid-flight -> 0 spread!
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:               userID,
 			GroupID:              &groupID,
 			SourceType:           SubsiteLedgerSourceVideo,
@@ -1189,7 +1189,7 @@ func TestAdversarialBilling_P0_1_TripleSpreadVulnerabilityRegressions(t *testing
 			AppliedEffectiveRate: 1.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       false,
-		})
+		}))
 		require.Len(t, subRepo.creditCalls, 1, "frozen ineligible settlement MUST NOT credit spread even if live markup was bumped")
 	})
 }
@@ -1443,7 +1443,7 @@ func TestSubsiteTeamSpreadFundingScopeAndZeroSpreadFreeze(t *testing.T) {
 		}
 		subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
 
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:               userID,
 			IsTeamScope:          true,
 			TeamSubsiteID:        &subID,
@@ -1456,8 +1456,8 @@ func TestSubsiteTeamSpreadFundingScopeAndZeroSpreadFreeze(t *testing.T) {
 			AppliedEffectiveRate: 2.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		}))
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:               userID,
 			IsTeamScope:          false,
 			GroupID:              &groupID,
@@ -1469,7 +1469,7 @@ func TestSubsiteTeamSpreadFundingScopeAndZeroSpreadFreeze(t *testing.T) {
 			AppliedEffectiveRate: 2.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
+		}))
 		require.Len(t, repo.creditCalls, 2)
 		require.Equal(t, SubsiteCommissionFundingScopeTeam, repo.creditCalls[0].FundingScope)
 		require.Equal(t, SubsiteCommissionFundingScopePersonal, repo.creditCalls[1].FundingScope)
@@ -1514,7 +1514,7 @@ func TestSubsiteTeamSpreadFundingScopeAndZeroSpreadFreeze(t *testing.T) {
 			userSubsite: map[int64]*int64{userID: &subID},
 		}
 		liveSubSvc := NewSubsiteService(liveRepo, nil, nil, nil, nil, nil)
-		liveSubSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, liveSubSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:          userID,
 			IsTeamScope:     true,
 			TeamSubsiteID:   &subID,
@@ -1524,7 +1524,7 @@ func TestSubsiteTeamSpreadFundingScopeAndZeroSpreadFreeze(t *testing.T) {
 			BaseCostUSD:     1.0,
 			BilledAmountUSD: 1.0,
 			HasFrozenRates:  false,
-		})
+		}))
 		require.Empty(t, liveRepo.creditCalls, "unfrozen team settlement must never accrue spread from settlement-time markup")
 	})
 }

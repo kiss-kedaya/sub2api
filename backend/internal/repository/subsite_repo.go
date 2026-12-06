@@ -181,16 +181,17 @@ func clearUserSubsiteIDInTx(ctx context.Context, tx *sql.Tx, userID int64) (int6
 	return oldSubsiteID, oldSubsiteID > 0, nil
 }
 
-// invalidateSubsiteUsageRollupsForSubsitesTx atomically removes historical
-// usage_subsite_hourly rows for only the affected subsite IDs and records a
-// per-subsite invalidation sentinel at bucket_start = TIMESTAMPTZ 'epoch'
-// inside the caller's membership-change transaction (CWE-863 defense).
+// invalidateSubsiteUsageRollupsForSubsitesTx atomically records a per-subsite
+// membership invalidation marker (bucket_start = TIMESTAMPTZ 'epoch', tx_xid =
+// pg_current_xact_id()) in usage_subsite_hourly_invalidations inside the
+// caller's membership-change transaction (CWE-863 defense).
 //
-// Global usage_dashboard_hourly_dimension_coverage.subsite_computed_at and all
-// unrelated subsites' rows remain untouched. Acquiring the shared global lock
-// plus ascending per-subsite advisory locks serializes cleanly against the
-// exclusive aggregator lock in dashboard_aggregation_repo.go without blocking
-// concurrent membership updates across distinct subsites.
+// Ordering relies strictly on PostgreSQL MVCC transaction visibility
+// (pg_visible_in_snapshot) rather than wall-clock timestamps, so membership
+// changes always force raw fallback for hours covered before the change even
+// after a backward database clock step. Unrelated subsites keep using their
+// historical rollups, and membership transactions never block on long-running
+// reporting rebuilds.
 func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx *sql.Tx, subsiteIDs []int64) error {
 	if tx == nil || len(subsiteIDs) == 0 {
 		return nil
@@ -212,45 +213,20 @@ func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx *sql.Tx,
 	}
 	sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
 
-	if _, err := tx.ExecContext(ctx, `
-		WITH global_lock AS MATERIALIZED (
-			SELECT pg_advisory_xact_lock_shared(hashtext('usage_subsite_hourly_membership'))
-		), ordered AS MATERIALIZED (
-			SELECT sid
-			FROM unnest($1::bigint[]) AS t(sid)
-			ORDER BY sid ASC
-		)
-		SELECT pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership:' || o.sid::text))
-		FROM global_lock, ordered o
-	`, pq.Array(sids)); err != nil {
-		return err
-	}
-
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_subsite_hourly_invalidate"); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM usage_subsite_hourly
-		WHERE subsite_id = ANY($1::bigint[])
-		  AND bucket_start > TIMESTAMPTZ 'epoch'
-	`, pq.Array(sids)); err != nil {
-		if isMissingRelationError(err) {
-			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_invalidate"); rbErr != nil {
-				return rbErr
-			}
-			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_invalidate")
-			return err
-		}
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO usage_subsite_hourly (subsite_id, bucket_start, computed_at)
-		SELECT sid, TIMESTAMPTZ 'epoch', clock_timestamp()
-		FROM unnest($1::bigint[]) AS t(sid)
+		INSERT INTO usage_subsite_hourly_invalidations (subsite_id, bucket_start, tx_xid, updated_at)
+		SELECT sid, TIMESTAMPTZ 'epoch', pg_current_xact_id(), NOW()
+		FROM unnest($1::bigint[]) WITH ORDINALITY AS t(sid, ord)
+		ORDER BY ord ASC
 		ON CONFLICT (subsite_id, bucket_start)
-		DO UPDATE SET computed_at = GREATEST(usage_subsite_hourly.computed_at, EXCLUDED.computed_at)
+		DO UPDATE SET
+			tx_xid = EXCLUDED.tx_xid,
+			updated_at = EXCLUDED.updated_at
 	`, pq.Array(sids)); err != nil {
-		if isMissingRelationError(err) {
+		if isMissingRelationOrColumnError(err) {
 			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_invalidate"); rbErr != nil {
 				return rbErr
 			}
@@ -277,12 +253,18 @@ func isConsumptionLedgerSourceType(sourceType string) bool {
 	}
 }
 
-// invalidateSubsiteUsageRollupHourTx invalidates only the single closed local
-// hour affected by a late consumption commission-ledger commit so readers
-// immediately fall back to raw (observing the real platform_cost instead of
-// stale actual_cost fallback) until the next aggregation pass rebuilds that
-// hour.
-func invalidateSubsiteUsageRollupHourTx(ctx context.Context, tx *sql.Tx, subsiteID int64, occurredAt time.Time) error {
+// recordSubsiteUsageRollupHourInvalidationTx records the committing
+// transaction's xid8 for the consumption credit's local hour bucket(s) in
+// usage_subsite_hourly_invalidations without acquiring any reporting advisory
+// locks or touching coverage/rollup tables.
+//
+// Because the row-level ON CONFLICT DO UPDATE serializes writers of the same
+// (subsite_id, bucket_start) in commit order and records pg_current_xact_id(),
+// ANY subsite rollup snapshot captured before this transaction commits will
+// evaluate pg_visible_in_snapshot(tx_xid, subsite_snapshot) = false — closing
+// both the open-to-closed hour boundary race and late-credit staleness without
+// letting reporting rebuilds block or veto financial commission credits.
+func recordSubsiteUsageRollupHourInvalidationTx(ctx context.Context, tx *sql.Tx, subsiteID int64, occurredAt time.Time) error {
 	if tx == nil || subsiteID <= 0 || occurredAt.IsZero() {
 		return nil
 	}
@@ -290,47 +272,27 @@ func invalidateSubsiteUsageRollupHourTx(ctx context.Context, tx *sql.Tx, subsite
 	hourFloor := floorLocalHour(tsUTC)
 	tzName := timezone.Name()
 
-	if _, err := tx.ExecContext(ctx, `
-		WITH global_lock AS MATERIALIZED (
-			SELECT pg_advisory_xact_lock_shared(hashtext('usage_subsite_hourly_membership'))
-		)
-		SELECT pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership:' || $1::text))
-		FROM global_lock
-	`, subsiteID); err != nil {
-		return err
-	}
-
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_subsite_hourly_hour_invalidate"); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE usage_dashboard_hourly_dimension_coverage
-		   SET subsite_computed_at = NULL
-		 WHERE subsite_computed_at IS NOT NULL
-		   AND bucket_start IN (
-			date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2,
-			$3::timestamptz
-		   )
-	`, tsUTC, tzName, hourFloor); err != nil {
-		if isMissingRelationOrColumnError(err) {
-			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_hour_invalidate"); rbErr != nil {
-				return rbErr
-			}
-			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate")
-			return err
-		}
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM usage_subsite_hourly
-		 WHERE subsite_id = $1
-		   AND bucket_start > TIMESTAMPTZ 'epoch'
-		   AND bucket_start IN (
-			date_trunc('hour', $2::timestamptz AT TIME ZONE $3) AT TIME ZONE $3,
-			$4::timestamptz
-		   )
+		INSERT INTO usage_subsite_hourly_invalidations (subsite_id, bucket_start, tx_xid, updated_at)
+		SELECT $1, b, pg_current_xact_id(), NOW()
+		FROM (
+			SELECT DISTINCT b
+			FROM (
+				VALUES
+					(date_trunc('hour', $2::timestamptz AT TIME ZONE $3) AT TIME ZONE $3),
+					($4::timestamptz)
+			) AS v(b)
+			ORDER BY b ASC
+		) buckets
+		ON CONFLICT (subsite_id, bucket_start)
+		DO UPDATE SET
+			tx_xid = EXCLUDED.tx_xid,
+			updated_at = EXCLUDED.updated_at
 	`, subsiteID, tsUTC, tzName, hourFloor); err != nil {
-		if isMissingRelationError(err) {
+		if isMissingRelationOrColumnError(err) {
 			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_hour_invalidate"); rbErr != nil {
 				return rbErr
 			}
@@ -1545,9 +1507,13 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		}
 	}
 
-	if isConsumptionLedgerSourceType(input.SourceType) && !input.OccurredAt.IsZero() && input.OccurredAt.UTC().Before(floorLocalHour(now)) {
-		if err := invalidateSubsiteUsageRollupHourTx(ctx, tx, input.SubsiteID, input.OccurredAt); err != nil {
-			return false, fmt.Errorf("invalidate subsite usage rollup hour on late commission credit: %w", err)
+	if isConsumptionLedgerSourceType(input.SourceType) {
+		occurredAt := input.OccurredAt
+		if occurredAt.IsZero() {
+			occurredAt = now
+		}
+		if err := recordSubsiteUsageRollupHourInvalidationTx(ctx, tx, input.SubsiteID, occurredAt); err != nil {
+			return false, fmt.Errorf("record subsite usage rollup hour invalidation on commission credit: %w", err)
 		}
 	}
 

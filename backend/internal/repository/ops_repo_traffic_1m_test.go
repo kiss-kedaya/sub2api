@@ -918,6 +918,8 @@ type rawLatencyTimeoutTestConnector struct {
 	txRollbackCnt int
 	lastTxOpts    driver.TxOptions
 	queryInTx     []bool
+	execStmts     []string
+	peakQueries   int
 }
 
 func (c *rawLatencyTimeoutTestConnector) Connect(context.Context) (driver.Conn, error) {
@@ -927,8 +929,9 @@ func (c *rawLatencyTimeoutTestConnector) Connect(context.Context) (driver.Conn, 
 func (c *rawLatencyTimeoutTestConnector) Driver() driver.Driver { return nil }
 
 type rawLatencyTimeoutTestConn struct {
-	parent *rawLatencyTimeoutTestConnector
-	inTx   bool
+	parent  *rawLatencyTimeoutTestConnector
+	inTx    bool
+	aborted bool
 }
 
 type rawLatencyTimeoutTestTx struct {
@@ -937,11 +940,13 @@ type rawLatencyTimeoutTestTx struct {
 
 func (tx *rawLatencyTimeoutTestTx) Commit() error {
 	tx.conn.inTx = false
+	tx.conn.aborted = false
 	return nil
 }
 
 func (tx *rawLatencyTimeoutTestTx) Rollback() error {
 	tx.conn.inTx = false
+	tx.conn.aborted = false
 	tx.conn.parent.mu.Lock()
 	tx.conn.parent.txRollbackCnt++
 	tx.conn.parent.mu.Unlock()
@@ -957,6 +962,7 @@ func (c *rawLatencyTimeoutTestConn) Begin() (driver.Tx, error) {
 }
 func (c *rawLatencyTimeoutTestConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	c.inTx = true
+	c.aborted = false
 	c.parent.mu.Lock()
 	c.parent.txBeginCount++
 	c.parent.lastTxOpts = opts
@@ -964,15 +970,32 @@ func (c *rawLatencyTimeoutTestConn) BeginTx(_ context.Context, opts driver.TxOpt
 	return &rawLatencyTimeoutTestTx{conn: c}, nil
 }
 
+func (c *rawLatencyTimeoutTestConn) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	c.parent.mu.Lock()
+	c.parent.execStmts = append(c.parent.execStmts, query)
+	c.parent.mu.Unlock()
+	switch {
+	case strings.HasPrefix(query, "ROLLBACK TO SAVEPOINT "):
+		c.aborted = false
+	case c.aborted:
+		return nil, &pq.Error{Code: "25P02", Message: "current transaction is aborted"}
+	}
+	return driver.RowsAffected(0), nil
+}
+
 func (c *rawLatencyTimeoutTestConn) QueryContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.aborted {
+		return nil, &pq.Error{Code: "25P02", Message: "current transaction is aborted"}
+	}
 	c.parent.mu.Lock()
 	c.parent.queryInTx = append(c.parent.queryInTx, c.inTx)
 	c.parent.mu.Unlock()
 	switch {
 	case strings.Contains(query, "covered_minutes"):
+		coveredMins := int64(c.parent.coveredEnd.Sub(c.parent.start) / time.Minute)
 		return &staticDriverRows{
 			cols: []string{"covered_minutes", "max_bucket_start"},
-			data: [][]driver.Value{{int64(4), c.parent.coveredEnd.Add(-time.Minute)}},
+			data: [][]driver.Value{{coveredMins, c.parent.coveredEnd.Add(-time.Minute)}},
 		}, nil
 	case strings.Contains(query, "FROM ops_traffic_metrics_1m"):
 		hist := make([]int64, opsTraffic1mHistBucketCount)
@@ -1008,10 +1031,19 @@ func (c *rawLatencyTimeoutTestConn) QueryContext(ctx context.Context, query stri
 		c.parent.mu.Unlock()
 		if hook != nil {
 			if err := hook(ctx); err != nil {
+				c.aborted = true
 				return nil, err
 			}
 		}
 		return nil, errors.New("unexpected success")
+	case strings.Contains(query, "WITH usage_buckets AS"):
+		c.parent.mu.Lock()
+		c.parent.peakQueries++
+		c.parent.mu.Unlock()
+		return &staticDriverRows{
+			cols: []string{"max_req_per_min", "max_tokens_per_min"},
+			data: [][]driver.Value{{int64(240), int64(24000)}},
+		}, nil
 	case strings.Contains(query, "FROM ops_error_logs"):
 		if strings.Contains(query, "is_business_limited") {
 			return &staticDriverRows{
@@ -1138,6 +1170,38 @@ func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
 			QueryMode: service.OpsQueryModeAuto,
 		})
 		require.ErrorContains(t, err, "canceling statement")
+	})
+
+	t.Run("savepoint rollback on multi-minute raw latency timeout lets peak query succeed in same snapshot tx", func(t *testing.T) {
+		conn := &rawLatencyTimeoutTestConnector{
+			start:      start,
+			end:        end,
+			coveredEnd: end.Add(-2 * time.Minute), // 2-minute raw tail => multiMinute=true
+			latencyHook: func(ctx context.Context) error {
+				return context.DeadlineExceeded
+			},
+		}
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+
+		repo := &opsRepository{db: db}
+		overview, err := repo.GetDashboardOverview(context.Background(), &service.OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			QueryMode: service.OpsQueryModeAuto,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, conn.peakQueries, "peak query must still run after savepoint rollback of timed-out latency query")
+		require.InDelta(t, 4.0, overview.QPS.Peak, 1e-6)
+		require.InDelta(t, 400.0, overview.TPS.Peak, 1e-6)
+		require.Contains(t, conn.execStmts, "SAVEPOINT ops_overview_optional")
+		require.Contains(t, conn.execStmts, "ROLLBACK TO SAVEPOINT ops_overview_optional")
+		require.Contains(t, conn.execStmts, "RELEASE SAVEPOINT ops_overview_optional")
+		require.Equal(t, 1, conn.txBeginCount)
+		require.Equal(t, 1, conn.txRollbackCnt)
+		for _, inTx := range conn.queryInTx {
+			require.True(t, inTx)
+		}
 	})
 }
 

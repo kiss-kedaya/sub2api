@@ -37,8 +37,12 @@ func (r *opsRepository) querier() opsSQLQuerier {
 	return nil
 }
 
-func (r *opsRepository) inSnapshotTx() bool {
-	return r != nil && r.q != nil
+func (r *opsRepository) snapshotTx() (*sql.Tx, bool) {
+	if r == nil || r.q == nil {
+		return nil, false
+	}
+	tx, ok := r.q.(*sql.Tx)
+	return tx, ok && tx != nil
 }
 
 const insertOpsErrorLogSQL = `
