@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +15,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/http2"
 )
+
+func rawHeaderValues(h http.Header, key string) []string {
+	return h[key]
+}
 
 func countHeaderKeysFold(h http.Header, target string) int {
 	n := 0
@@ -65,7 +69,7 @@ func TestHeaderUtil_AnthropicSigSelfWireCasingAndSanitize(t *testing.T) {
 				src := http.Header{tc.key: tc.vals}
 				dst := http.Header{"X-Anthropic-Sig-Self": []string{"stale"}}
 				copyAnthropicSigSelfHeader(dst, src)
-				require.Equal(t, []string{tc.want}, dst["X-Anthropic-sig-self"])
+				require.Equal(t, []string{tc.want}, rawHeaderValues(dst, "X-Anthropic-sig-self"))
 				require.Equal(t, 1, countHeaderKeysFold(dst, "x-anthropic-sig-self"))
 				require.Equal(t, tc.want, getHeaderRaw(dst, "x-anthropic-sig-self"))
 				require.Equal(t, tc.want, getHeaderRaw(dst, "X-Anthropic-Sig-Self"))
@@ -129,7 +133,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 			c := newSigSelfTestContext("/v1/messages", key, "1")
 			req, _, err := svc.buildUpstreamRequest(context.Background(), c, acc, msgBody, "upstream-key", "apikey", "claude-sonnet-4-6", false, false)
 			require.NoError(t, err)
-			require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"], "key=%s", key)
+			require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"), "key=%s", key)
 			require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 		}
 		// Absent: never injected by default.
@@ -152,7 +156,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 			c := newSigSelfTestContext("/v1/messages", "x-anthropic-sig-self", "1")
 			req, _, err := svc.buildUpstreamRequest(context.Background(), c, acc, msgBody, "oauth-tok", "oauth", "claude-sonnet-4-6", false, mimic)
 			require.NoError(t, err)
-			require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"], "mimic=%v", mimic)
+			require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"), "mimic=%v", mimic)
 			require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 
 			// Absent: never injected by default.
@@ -177,7 +181,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 			c := newSigSelfTestContext("/v1/messages", key, "1")
 			req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, msgBody, "upstream-key")
 			require.NoError(t, err)
-			require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"], "key=%s", key)
+			require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"), "key=%s", key)
 			require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 		}
 		reqAbsent, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), newSigSelfTestContext("/v1/messages", ""), acc, msgBody, "upstream-key")
@@ -215,7 +219,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 			c := newSigSelfTestContext("/v1/messages/count_tokens", "X-Anthropic-Sig-Self", "1")
 			req, _, err := svc.buildCountTokensRequest(context.Background(), c, tc.acc, countBody, "tok", tc.tokenType, "claude-sonnet-4-6", tc.mimic)
 			require.NoError(t, err, tc.name)
-			require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"], tc.name)
+			require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"), tc.name)
 			require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 
 			reqAbsent, _, err := svc.buildCountTokensRequest(context.Background(), newSigSelfTestContext("/v1/messages/count_tokens", ""), tc.acc, countBody, "tok", tc.tokenType, "claude-sonnet-4-6", tc.mimic)
@@ -228,7 +232,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 			c := newSigSelfTestContext("/v1/messages/count_tokens", key, "1")
 			req, err := svc.buildCountTokensRequestAnthropicAPIKeyPassthrough(context.Background(), c, apiAcc, countBody, "upstream-key")
 			require.NoError(t, err)
-			require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"], "key=%s", key)
+			require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"), "key=%s", key)
 			require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 		}
 		reqAbsent, err := svc.buildCountTokensRequestAnthropicAPIKeyPassthrough(context.Background(), newSigSelfTestContext("/v1/messages/count_tokens", ""), apiAcc, countBody, "upstream-key")
@@ -253,7 +257,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 			c := newSigSelfTestContext("/v1/messages", key, "1")
 			req, _, err := openaiSvc.buildNativeAnthropicUpstreamRequest(context.Background(), c, acc, msgBody, "upstream-key", "https://cn-relay.example.com/v1/messages")
 			require.NoError(t, err)
-			require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"], "key=%s", key)
+			require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"), "key=%s", key)
 			require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 		}
 		reqAbsent, _, err := openaiSvc.buildNativeAnthropicUpstreamRequest(context.Background(), newSigSelfTestContext("/v1/messages", ""), acc, msgBody, "upstream-key", "https://cn-relay.example.com/v1/messages")
@@ -291,7 +295,7 @@ func TestAnthropicSigSelfHeader_AllForwardPaths(t *testing.T) {
 		_, err := agSvc.ForwardUpstream(context.Background(), c, acc, msgBody)
 		require.NoError(t, err)
 		require.NotNil(t, up.lastReq)
-		require.Equal(t, []string{"1"}, up.lastReq.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"1"}, rawHeaderValues(up.lastReq.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(up.lastReq.Header, "x-anthropic-sig-self"))
 
 		// Absent
@@ -362,23 +366,23 @@ func TestAnthropicSigSelfHeader_HeaderOverridesPrecedence(t *testing.T) {
 		cMsg := newSigSelfTestContext("/v1/messages", "X-Anthropic-Sig-Self", "1")
 		reqNormal, _, err := svc.buildUpstreamRequest(context.Background(), cMsg, acc, msgBody, "upstream-key", "apikey", "claude-sonnet-4-6", false, false)
 		require.NoError(t, err)
-		require.Equal(t, []string{"0"}, reqNormal.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"0"}, rawHeaderValues(reqNormal.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(reqNormal.Header, "x-anthropic-sig-self"))
 
 		reqPass, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), cMsg, acc, msgBody, "upstream-key")
 		require.NoError(t, err)
-		require.Equal(t, []string{"0"}, reqPass.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"0"}, rawHeaderValues(reqPass.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(reqPass.Header, "x-anthropic-sig-self"))
 
 		cCT := newSigSelfTestContext("/v1/messages/count_tokens", "x-anthropic-sig-self", "1")
 		reqCT, _, err := svc.buildCountTokensRequest(context.Background(), cCT, acc, countBody, "upstream-key", "apikey", "claude-sonnet-4-6", false)
 		require.NoError(t, err)
-		require.Equal(t, []string{"0"}, reqCT.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"0"}, rawHeaderValues(reqCT.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(reqCT.Header, "x-anthropic-sig-self"))
 
 		reqCTPass, err := svc.buildCountTokensRequestAnthropicAPIKeyPassthrough(context.Background(), cCT, acc, countBody, "upstream-key")
 		require.NoError(t, err)
-		require.Equal(t, []string{"0"}, reqCTPass.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"0"}, rawHeaderValues(reqCTPass.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(reqCTPass.Header, "x-anthropic-sig-self"))
 
 		cnAcc := &Account{
@@ -397,7 +401,7 @@ func TestAnthropicSigSelfHeader_HeaderOverridesPrecedence(t *testing.T) {
 		}
 		reqNative, _, err := openaiSvc.buildNativeAnthropicUpstreamRequest(context.Background(), cMsg, cnAcc, msgBody, "upstream-key", "https://cn-relay.example.com/v1/messages")
 		require.NoError(t, err)
-		require.Equal(t, []string{"0"}, reqNative.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"0"}, rawHeaderValues(reqNative.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(reqNative.Header, "x-anthropic-sig-self"))
 	})
 
@@ -418,7 +422,7 @@ func TestAnthropicSigSelfHeader_HeaderOverridesPrecedence(t *testing.T) {
 		c := newSigSelfTestContext("/v1/messages", "X-Anthropic-sig-self", "1")
 		req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, msgBody, "upstream-key")
 		require.NoError(t, err)
-		require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, []string{"custom-relay-agent/1.0"}, req.Header["User-Agent"])
 	})
 
@@ -437,7 +441,7 @@ func TestAnthropicSigSelfHeader_HeaderOverridesPrecedence(t *testing.T) {
 		}
 		req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), newSigSelfTestContext("/v1/messages", ""), acc, msgBody, "upstream-key")
 		require.NoError(t, err)
-		require.Equal(t, []string{"1"}, req.Header["X-Anthropic-sig-self"])
+		require.Equal(t, []string{"1"}, rawHeaderValues(req.Header, "X-Anthropic-sig-self"))
 		require.Equal(t, 1, countHeaderKeysFold(req.Header, "x-anthropic-sig-self"))
 	})
 }
@@ -474,6 +478,9 @@ func TestAnthropicSigSelfHeader_ThinkingSignatureNotDisturbedAndWireRoundTrip(t 
 		{name: "HTTP2", major: 2},
 	} {
 		t.Run(proto.name, func(t *testing.T) {
+			if proto.major == 2 && strings.Contains(os.Getenv("GODEBUG"), "http2client=0") {
+				t.Skip("skipping HTTP/2 wire check: GODEBUG disables http2client")
+			}
 			type captured struct {
 				values []string
 				proto  int
@@ -491,18 +498,6 @@ func TestAnthropicSigSelfHeader_ThinkingSignatureNotDisturbedAndWireRoundTrip(t 
 			require.NoError(t, err)
 			client := srv.Client()
 			client.Timeout = 5 * time.Second
-			if proto.major == 2 {
-				baseTransport, ok := client.Transport.(*http.Transport)
-				require.True(t, ok)
-				tlsCfg := baseTransport.TLSClientConfig.Clone()
-				tlsCfg.NextProtos = []string{"h2"}
-				client = &http.Client{
-					Timeout: 5 * time.Second,
-					Transport: &http2.Transport{
-						TLSClientConfig: tlsCfg,
-					},
-				}
-			}
 
 			c := newSigSelfTestContext("/v1/messages", "X-Anthropic-Sig-Self", "1")
 			req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, acc, bodyWithSig, "upstream-key")
