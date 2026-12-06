@@ -877,12 +877,6 @@ func (s *UpstreamBillingProbeService) probeAccountWithModeAndIntervals(ctx conte
 		key = fmt.Sprintf("%d:confirm:%.6f", accountID, *expectedRate)
 	}
 	value, err, _ := s.probeGroup.Do(key, func() (any, error) {
-		select {
-		case s.probeSlots <- struct{}{}:
-			defer func() { <-s.probeSlots }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
 		if loadErr != nil {
 			return nil, loadErr
@@ -896,6 +890,48 @@ func (s *UpstreamBillingProbeService) probeAccountWithModeAndIntervals(ctx conte
 			}
 			if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); upstreamBillingProbeNotDueYet(snapshot, s.currentTime()) {
 				return nil, nil
+			}
+		}
+		// Acquire the per-site gate BEFORE waiting for a global probe slot so
+		// multiple concurrent single-account probes for the same upstream host
+		// cannot consume all global slots and starve probes for other hosts.
+		releaseSiteGate, waitedSiteGate, acquiredSiteGate := s.acquireSiteGate(ctx, upstreamProbeSiteKey(account))
+		if !acquiredSiteGate {
+			return nil, ctx.Err()
+		}
+		defer releaseSiteGate()
+		waitedSlot := false
+		select {
+		case s.probeSlots <- struct{}{}:
+			defer func() { <-s.probeSlots }()
+		default:
+			waitedSlot = true
+			select {
+			case s.probeSlots <- struct{}{}:
+				defer func() { <-s.probeSlots }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		// Re-load and re-check only when we actually queued on the site gate or
+		// global slot so a scheduled probe never runs if the account was
+		// disabled or refreshed while waiting, without issuing an extra DB read
+		// on the uncontended path.
+		if waitedSiteGate || waitedSlot {
+			account, loadErr = s.accountRepo.GetByID(ctx, accountID)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if !isUpstreamBillingProbeAccount(account) {
+				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+			if requireEnabled {
+				if !account.IsActive() || !upstreamBillingProbeScheduled(account) {
+					return nil, nil
+				}
+				if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); upstreamBillingProbeNotDueYet(snapshot, s.currentTime()) {
+					return nil, nil
+				}
 			}
 		}
 		return s.probeLoadedAccountWithIntervals(ctx, account, rateIntervalMinutes, balanceIntervalMinutes)
@@ -1097,15 +1133,6 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		proxyURL = account.Proxy.URL()
 	}
 
-	// Serialize concurrent probes aimed at the same upstream host so multiple
-	// keys never hit one relay simultaneously and so a sibling's fresh wallet
-	// observation is visible before the next key probes.
-	releaseSiteGate, acquiredSiteGate := s.acquireSiteGate(ctx, upstreamProbeSiteKeyFromURL(normalizedBaseURL, account.ID))
-	if !acquiredSiteGate {
-		return nil, ctx.Err()
-	}
-	defer releaseSiteGate()
-
 	target := upstreamBillingProbeTarget{apiKey: apiKey, proxyURL: proxyURL}
 	rateResult := upstreamBillingProbeHTTPResult{statusCode: http.StatusNotFound}
 	previous := decodeUpstreamBillingProbeSnapshot(account.Extra)
@@ -1113,29 +1140,38 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 	previousRate := account.BillingRateMultiplier()
 
 	skipRateAsNewAPI := previous != nil && previous.UpstreamKind == UpstreamKindNewAPI
-	skipRateFresh := automated &&
+	rateDeadlineNotDue := automated &&
 		!skipRateAsNewAPI &&
 		previous != nil &&
-		previous.Status == UpstreamBillingProbeStatusOK &&
-		previous.Data != nil &&
 		previous.RateNextProbeAt != nil &&
 		now.Before(*previous.RateNextProbeAt)
+	skipRateFresh := rateDeadlineNotDue &&
+		previous.Status == UpstreamBillingProbeStatusOK &&
+		previous.Data != nil
+	skipRateBackoff := rateDeadlineNotDue && !skipRateFresh
+	skipRate := skipRateFresh || skipRateBackoff
 
 	var (
 		snapshot     *UpstreamBillingProbeSnapshot
 		syncRate     *float64
 		rateProbedOK bool
 	)
-	if skipRateFresh {
+	if skipRate {
+		lastAttemptAt := now
+		if skipRateBackoff && !previous.LastAttemptAt.IsZero() {
+			lastAttemptAt = previous.LastAttemptAt
+		}
 		snapshot = &UpstreamBillingProbeSnapshot{
 			Status:                 previous.Status,
 			Data:                   cloneBalanceData(previous.Data),
 			ReceivedAt:             previous.ReceivedAt,
 			FreshUntil:             previous.FreshUntil,
-			LastAttemptAt:          now,
+			LastAttemptAt:          lastAttemptAt,
 			NextProbeAt:            *previous.RateNextProbeAt,
 			RateNextProbeAt:        probeTimePtr(*previous.RateNextProbeAt),
+			FailureCount:           previous.FailureCount,
 			HTTPStatus:             previous.HTTPStatus,
+			LastError:              previous.LastError,
 			SyncedRateMultiplier:   previous.SyncedRateMultiplier,
 			RateSyncRejectedReason: previous.RateSyncRejectedReason,
 			RateSyncRejectedValue:  previous.RateSyncRejectedValue,
@@ -1166,15 +1202,24 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		}
 	}
 
-	rateAuthRejected := !skipRateFresh && !skipRateAsNewAPI &&
+	rateAuthRejected := !skipRate && !skipRateAsNewAPI &&
 		(rateResult.statusCode == http.StatusUnauthorized || rateResult.statusCode == http.StatusForbidden)
 	if rateAuthRejected {
 		s.evictSharedBalanceOnAuthFailure(account, target, normalizedBaseURL)
 	}
 
 	balanceAllowed := upstreamBalanceProbeAllowedForSnapshot(normalizedBaseURL, rateResult, previous)
-	if skipRateFresh {
-		balanceAllowed = !upstreamBillingProbeTargetIsOfficialAPI(normalizedBaseURL)
+	if skipRate {
+		// Honor an active upstream rejection backoff (401/403/429) on a known
+		// Sub2API account across both rate and balance reads until the backoff
+		// deadline elapses; otherwise allow the balance-only wake to proceed.
+		priorRateBlockedBoth := skipRateBackoff &&
+			previous != nil &&
+			upstreamSnapshotIsKnownSub2API(previous) &&
+			(previous.HTTPStatus == http.StatusUnauthorized ||
+				previous.HTTPStatus == http.StatusForbidden ||
+				previous.HTTPStatus == http.StatusTooManyRequests)
+		balanceAllowed = !priorRateBlockedBoth && !upstreamBillingProbeTargetIsOfficialAPI(normalizedBaseURL)
 	}
 	skipBalanceFresh := automated &&
 		previous != nil &&
@@ -1184,12 +1229,10 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		previous.Balance.RetryCount == 0 &&
 		upstreamBalanceSnapshotNotDueYet(previous.Balance, now)
 
-	balanceProbedLive := false
-	balanceReused := false
+	observedNewBalance := false
 	if balanceAllowed && !skipBalanceFresh {
 		if !rateAuthRejected && s.tryReuseSharedBalance(ctx, account, target, normalizedBaseURL, balanceIntervalMinutes, now, previous, snapshot) {
-			balanceReused = true
-			if snapshot.Status != UpstreamBillingProbeStatusOK {
+			if snapshot.Status != UpstreamBillingProbeStatusOK && !skipRateBackoff {
 				snapshot.Status = UpstreamBillingProbeStatusOK
 				snapshot.LastError = ""
 				snapshot.FailureCount = 0
@@ -1198,19 +1241,23 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 				snapshot.NextProbeAt = *snapshot.Balance.NextProbeAt
 			}
 		} else {
-			s.identifyUpstreamAndReadBalance(ctx, account, target, normalizedBaseURL, balanceIntervalMinutes, now, rateResult, previous, snapshot)
-			balanceProbedLive = true
-			if snapshot.Balance != nil && snapshot.Balance.Status == UpstreamBillingProbeStatusOK && snapshot.Balance.LastError == "" && snapshot.Balance.RetryCount == 0 {
+			observedNewBalance = s.identifyUpstreamAndReadBalance(ctx, account, target, normalizedBaseURL, balanceIntervalMinutes, now, rateResult, previous, snapshot)
+			if observedNewBalance && snapshot.Balance != nil && snapshot.Balance.Status == UpstreamBillingProbeStatusOK && snapshot.Balance.LastError == "" && snapshot.Balance.RetryCount == 0 {
 				s.recordSharedBalanceObservation(ctx, account, target, normalizedBaseURL, snapshot)
 			} else if snapshot.Balance != nil && (snapshot.Balance.LastError == "invalid_key" || snapshot.Balance.LastError == "ip_forbidden") {
 				s.evictSharedBalanceOnAuthFailure(account, target, normalizedBaseURL)
 			}
 		}
-	} else if !balanceAllowed && !skipRateFresh && upstreamProbeRejectedKey(rateResult) {
+	} else if !balanceAllowed && !skipRate && upstreamProbeRejectedKey(rateResult) {
 		snapshot.Balance = upstreamBalanceSnapshotFromResult(rateResult, snapshot.Balance, balanceIntervalMinutes, now)
+		if !snapshot.NextProbeAt.IsZero() {
+			snapshot.Balance.NextProbeAt = probeTimePtr(snapshot.NextProbeAt)
+		}
 	}
 
-	balanceReadSucceeded := (balanceProbedLive || balanceReused) &&
+	// Only align balance & rate deadlines when THIS probe performed a live
+	// balance read; reused observations keep their donor-based deadline.
+	balanceLiveOK := observedNewBalance &&
 		snapshot.Balance != nil &&
 		snapshot.Balance.Status == UpstreamBillingProbeStatusOK &&
 		snapshot.Balance.LastError == "" &&
@@ -1222,7 +1269,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		rateIntervalMinutes,
 		balanceIntervalMinutes,
 		rateProbedOK,
-		balanceReadSucceeded,
+		balanceLiveOK,
 		retryAfter(rateResult.header, now),
 	)
 
@@ -1338,7 +1385,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	rateResult upstreamBillingProbeHTTPResult,
 	previous *UpstreamBillingProbeSnapshot,
 	snapshot *UpstreamBillingProbeSnapshot,
-) {
+) (observedNewBalance bool) {
 	previousBalance := snapshot.Balance
 	manualProbe := !upstreamProbeIsAutomated(ctx)
 	// Status of the first balance endpoint asked, kept for the "custom" verdict.
@@ -1361,12 +1408,17 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	// "unsupported" delay is for upstreams that return nothing useful; applying
 	// it to one with a readable balance would leave that balance stale.
 	readable := func() {
+		observedNewBalance = true
 		// Reading a balance is proof the upstream answers balance queries, so the
 		// snapshot must not stay "unsupported". Status comes from
 		// /v1/sub2api/billing, which every new-api site answers with 404: without
 		// this the account page showed "unsupported" and hid a balance that had
 		// just been read successfully from /api/usage/token/.
-		if snapshot.Status != UpstreamBillingProbeStatusOK {
+		// When rate is currently in backoff (Status == Failed with a future
+		// RateNextProbeAt), preserve the failed rate status so balance-only wakes
+		// do not mask a real rate-probe error.
+		if snapshot.Status != UpstreamBillingProbeStatusOK &&
+			!(snapshot.UpstreamKind != UpstreamKindNewAPI && snapshot.Status == UpstreamBillingProbeStatusFailed && snapshot.RateNextProbeAt != nil && now.Before(*snapshot.RateNextProbeAt)) {
 			snapshot.Status = UpstreamBillingProbeStatusOK
 			snapshot.LastError = ""
 			snapshot.FailureCount = 0
@@ -1844,6 +1896,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		HTTPStatus:    lastStatusCode,
 		LastError:     "unsupported",
 	}
+	return false
 }
 
 // upstreamBillingProbeTarget is the credential and route one probe uses for

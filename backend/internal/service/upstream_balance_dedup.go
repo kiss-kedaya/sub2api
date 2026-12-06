@@ -138,17 +138,54 @@ func upstreamWalletRouteProof(account *Account, target upstreamBillingProbeTarge
 	return fmt.Sprintf("v2:%x", id)
 }
 
+// canonicalExactBalanceRoute normalizes the resolved Sub2API balance endpoint
+// URL (preserving non-root versioned path prefixes such as /tenant/v2 vs
+// /tenant/v2/v1) so exact-key balance reuse only shares observations between
+// accounts that hit the exact same upstream route.
+func canonicalExactBalanceRoute(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	endpoint := buildOpenAIEndpointURL(trimmed, upstreamBalanceProbePath)
+	u, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.Opaque != "" {
+		return ""
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return ""
+		}
+		if (u.Scheme == "https" && n == 443) || (u.Scheme == "http" && n == 80) {
+			port = ""
+		}
+	}
+	if port != "" {
+		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
+	} else {
+		u.Host = host
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	return strings.TrimRight(u.String(), "/")
+}
+
 // upstreamExactKeyBalanceCacheKey uniquely identifies one upstream balance
-// request credential & route (subsite, canonical site root, API key, effective
-// headers, and proxy URL) independent of local platform label. Two accounts
-// using the exact same API key on the same relay/route (e.g. OpenAI +
-// Anthropic accounts backed by one relay token) safely share one balance read.
+// request credential & resolved route (subsite, resolved endpoint route, API
+// key, effective headers, and proxy URL) independent of local platform label.
+// Two accounts using the exact same API key on the same effective route (e.g.
+// https://relay.example and https://relay.example/v1) safely share one balance
+// read, while distinct path routes (/tenant/v2 vs /tenant/v2/v1) stay isolated.
 func upstreamExactKeyBalanceCacheKey(account *Account, target upstreamBillingProbeTarget, baseURL string) string {
 	if account == nil || target.apiKey == "" {
 		return ""
 	}
-	siteRoot := canonicalAccountOpsSite(baseURL)
-	if siteRoot == "" {
+	route := canonicalExactBalanceRoute(baseURL)
+	if route == "" {
 		return ""
 	}
 	headers := make(http.Header)
@@ -157,7 +194,7 @@ func upstreamExactKeyBalanceCacheKey(account *Account, target upstreamBillingPro
 	account.ApplyHeaderOverrides(context.Background(), headers)
 	identity := map[string]any{
 		"subsite":           upstreamProbeSubsiteScope(account),
-		"site_root":         siteRoot,
+		"route":             route,
 		"api_key":           target.apiKey,
 		"effective_headers": headers,
 		"effective_proxy":   target.proxyURL,
@@ -193,16 +230,21 @@ func (s *UpstreamBillingProbeService) siteGateFor(siteKey string) chan struct{} 
 	return gate
 }
 
-func (s *UpstreamBillingProbeService) acquireSiteGate(ctx context.Context, siteKey string) (func(), bool) {
+func (s *UpstreamBillingProbeService) acquireSiteGate(ctx context.Context, siteKey string) (func(), bool, bool) {
 	gate := s.siteGateFor(siteKey)
 	if gate == nil {
-		return func() {}, true
+		return func() {}, false, true
 	}
 	select {
 	case gate <- struct{}{}:
-		return func() { <-gate }, true
+		return func() { <-gate }, false, true
+	default:
+	}
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, true, true
 	case <-ctx.Done():
-		return nil, false
+		return nil, true, false
 	}
 }
 
@@ -363,17 +405,24 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 		return false
 	}
 
-	// 1. Exact same API key + site + route + subsite: full balance payload is identical.
+	// 1. Exact same API key + resolved route + subsite: full balance payload is identical,
+	// unless the current probe already proved a conflicting upstream kind (e.g. relay
+	// migrated from New API to Sub2API and /v1/sub2api/billing just succeeded).
+	provedKind := ""
+	if snapshot.Status == UpstreamBillingProbeStatusOK {
+		provedKind = normalizeUpstreamKind(snapshot.UpstreamKind)
+	}
 	if exactKey := upstreamExactKeyBalanceCacheKey(account, target, baseURL); exactKey != "" {
 		if raw, ok := s.sameKeyBalanceCache.Load(exactKey); ok {
 			if entry, ok := raw.(upstreamBalanceSharedEntry); ok &&
 				entry.donorAccountID != account.ID &&
 				entry.source != UpstreamBalanceSourceCustomUsage &&
+				(provedKind == "" || entry.upstreamKind == "" || entry.upstreamKind == provedKind) &&
 				upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
 				cloned := cloneBalanceData(entry.data)
 				// Stamp THIS account's own route proof (includes local platform).
 				cloned["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
-				if entry.upstreamKind != "" {
+				if provedKind == "" && entry.upstreamKind != "" {
 					snapshot.UpstreamKind = entry.upstreamKind
 				}
 				nextAt := entry.observedAt.Add(nextProbeDelay(balanceIntervalMinutes, 0))

@@ -962,3 +962,285 @@ func TestUpstreamBillingProbeFailureRetriesNotPostponedByOtherSideInterval(t *te
 		require.True(t, snap.NextProbeAt.Before(now.Add(time.Minute)), "NextProbeAt must keep short balance retry delay instead of aligning to 30m rate interval")
 	})
 }
+
+func TestUpstreamBalanceExactKeyRouteAndKindIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 6, 16, 0, 0, 0, time.UTC)
+	target := upstreamBillingProbeTarget{apiKey: "synthetic-route-v2-key"}
+
+	t.Run("versioned route paths stay distinct while root and /v1 share", func(t *testing.T) {
+		accRoot := &Account{ID: 51001, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+		accV1 := &Account{ID: 51002, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		accV2 := &Account{ID: 51003, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		accV2V1 := &Account{ID: 51004, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		kRoot := upstreamExactKeyBalanceCacheKey(accRoot, target, "https://route-iso.example.invalid")
+		kV1 := upstreamExactKeyBalanceCacheKey(accV1, target, "https://route-iso.example.invalid/v1")
+		kV2 := upstreamExactKeyBalanceCacheKey(accV2, target, "https://route-iso.example.invalid/tenant/v2")
+		kV2V1 := upstreamExactKeyBalanceCacheKey(accV2V1, target, "https://route-iso.example.invalid/tenant/v2/v1")
+
+		require.Equal(t, kRoot, kV1, "root and /v1 resolve to the same /v1/usage endpoint")
+		require.NotEmpty(t, kV2)
+		require.NotEmpty(t, kV2V1)
+		require.NotEqual(t, kV2, kV2V1, "/tenant/v2 and /tenant/v2/v1 resolve to different endpoints and must not collide")
+	})
+
+	t.Run("exact-key cache entry with conflicting upstream kind never overwrites proved kind", func(t *testing.T) {
+		svc := newUpstreamBillingProbeTestService(&upstreamBillingProbeAccountRepo{}, &dedupProbeHTTPTransport{}, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+		baseURL := "https://kind-switch.example.invalid/v1"
+
+		accDonor := &Account{
+			ID: 51011, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": target.apiKey, "base_url": baseURL},
+		}
+		accPeer := &Account{
+			ID: 51012, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": target.apiKey, "base_url": baseURL},
+		}
+
+		// Donor cached a New API observation before the relay switched to Sub2API.
+		svc.recordSharedBalanceObservation(context.Background(), accDonor, target, baseURL, &UpstreamBillingProbeSnapshot{
+			Status:       UpstreamBillingProbeStatusOK,
+			UpstreamKind: UpstreamKindNewAPI,
+			Balance: &UpstreamBalanceSnapshot{
+				Status:     UpstreamBillingProbeStatusOK,
+				ReceivedAt: probeTimePtr(now),
+				FreshUntil: probeTimePtr(now.Add(60 * time.Minute)),
+				Source:     UpstreamBalanceSourceNewAPITokenUsage,
+				Data:       map[string]any{"is_valid": true, "wallet_balance": 50.0, "unit": "USD"},
+			},
+		})
+
+		// Peer just proved Sub2API via /v1/sub2api/billing (Status OK + UpstreamKindSub2API).
+		peerSnap := &UpstreamBillingProbeSnapshot{
+			Status:       UpstreamBillingProbeStatusOK,
+			UpstreamKind: UpstreamKindSub2API,
+		}
+		reused := svc.tryReuseSharedBalance(withUpstreamProbeAutomated(context.Background()), accPeer, target, baseURL, 30, now, nil, peerSnap)
+		require.False(t, reused, "conflicting New API cached entry must be rejected when Sub2API is proved")
+		require.Equal(t, UpstreamKindSub2API, peerSnap.UpstreamKind, "proved Sub2API classification must not be overwritten")
+	})
+}
+
+func TestUpstreamBillingProbeRateBackoffHonoredOnBalanceWake(t *testing.T) {
+	now := time.Date(2026, 12, 6, 16, 30, 0, 0, time.UTC)
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":42.0,"balance":42.0,"unit":"USD"}`
+
+	t.Run("non-blocking rate backoff skips early rate request during balance wake", func(t *testing.T) {
+		var rateCalls, usageCalls atomic.Int32
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			if req.URL.Path == "/v1/sub2api/billing" {
+				rateCalls.Add(1)
+				return http.StatusInternalServerError, nil, `{"error":"rate down"}`
+			}
+			if req.URL.Path == upstreamBalanceProbePath {
+				usageCalls.Add(1)
+				return http.StatusOK, nil, usageBody
+			}
+			return 404, nil, `{}`
+		}}
+		rateBackoffUntil := now.Add(17 * time.Minute)
+		acc := &Account{
+			ID: 51101, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-backoff-1", "base_url": "https://rate-backoff.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:          UpstreamBillingProbeStatusFailed,
+					HTTPStatus:      http.StatusInternalServerError,
+					LastError:       "http_error",
+					FailureCount:    1,
+					UpstreamKind:    UpstreamKindSub2API,
+					NextProbeAt:     now.Add(-time.Second),
+					RateNextProbeAt: probeTimePtr(rateBackoffUntil),
+					Balance: &UpstreamBalanceSnapshot{
+						Status:      UpstreamBillingProbeStatusOK,
+						ReceivedAt:  probeTimePtr(now.Add(-30 * time.Minute)),
+						FreshUntil:  probeTimePtr(now.Add(30 * time.Minute)),
+						NextProbeAt: probeTimePtr(now.Add(-time.Second)),
+						Source:      UpstreamBalanceSourceSub2APIUsage,
+						Data:        map[string]any{"is_valid": true, "remaining": 40.0, "unit": "USD"},
+					},
+				},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{acc.ID: acc}}
+		svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		snap, err := svc.probeScheduledAccountWithIntervals(context.Background(), acc.ID, 30, 30)
+		require.NoError(t, err)
+		require.Equal(t, int32(0), rateCalls.Load(), "rate endpoint must not be retried before RateNextProbeAt")
+		require.Equal(t, int32(1), usageCalls.Load(), "due balance read must still run on balance wake")
+		require.NotNil(t, snap.RateNextProbeAt)
+		require.Equal(t, rateBackoffUntil, *snap.RateNextProbeAt)
+		require.Equal(t, UpstreamBillingProbeStatusFailed, snap.Status, "balance wake must not mask failed rate backoff status")
+	})
+
+	t.Run("429 Retry-After on known Sub2API defers both rate and balance reads", func(t *testing.T) {
+		var rateCalls, usageCalls atomic.Int32
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			if req.URL.Path == "/v1/sub2api/billing" {
+				rateCalls.Add(1)
+				h := http.Header{"Retry-After": []string{"1200"}}
+				return http.StatusTooManyRequests, h, `{"error":"rate limited"}`
+			}
+			if req.URL.Path == upstreamBalanceProbePath {
+				usageCalls.Add(1)
+				return http.StatusOK, nil, usageBody
+			}
+			return 404, nil, `{}`
+		}}
+		acc := &Account{
+			ID: 51102, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-backoff-2", "base_url": "https://rate-429.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:       UpstreamBillingProbeStatusOK,
+					UpstreamKind: UpstreamKindSub2API,
+					Balance: &UpstreamBalanceSnapshot{
+						Status:      UpstreamBillingProbeStatusOK,
+						ReceivedAt:  probeTimePtr(now.Add(-27 * time.Minute)),
+						FreshUntil:  probeTimePtr(now.Add(33 * time.Minute)),
+						NextProbeAt: probeTimePtr(now.Add(3 * time.Minute)),
+						Source:      UpstreamBalanceSourceSub2APIUsage,
+						Data:        map[string]any{"is_valid": true, "remaining": 40.0, "unit": "USD"},
+					},
+				},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{acc.ID: acc}}
+		svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		snap, err := svc.probeScheduledAccountWithIntervals(context.Background(), acc.ID, 30, 30)
+		require.NoError(t, err)
+		require.Equal(t, int32(1), rateCalls.Load())
+		require.Equal(t, int32(0), usageCalls.Load())
+		require.True(t, !snap.NextProbeAt.Before(now.Add(1200*time.Second)), "429 Retry-After must defer NextProbeAt past 1200s")
+		require.NotNil(t, snap.Balance)
+		require.NotNil(t, snap.Balance.NextProbeAt)
+		require.True(t, !snap.Balance.NextProbeAt.Before(now.Add(1200*time.Second)), "429 Retry-After must defer Balance.NextProbeAt too")
+
+		// Even if an automated wake runs 3 minutes later, neither rate nor balance fires early.
+		svc.now = func() time.Time { return now.Add(3 * time.Minute) }
+		_, err = svc.probeAutomatedAccount(context.Background(), acc.ID)
+		require.NoError(t, err)
+		require.Equal(t, int32(1), rateCalls.Load(), "rate must not fire early during 429 backoff")
+		require.Equal(t, int32(0), usageCalls.Load(), "balance must also stay deferred during 429 backoff")
+	})
+}
+
+func TestUpstreamBalanceBorrowedObservationNotAlignedToNewRateDeadline(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 17, 0, 0, 0, time.UTC)
+	t1 := t0.Add(25 * time.Minute)
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-06T00:00:00Z"}`
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":55.0,"balance":55.0,"unit":"USD"}`
+
+	var usageCalls atomic.Int32
+	transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+		if req.URL.Path == "/v1/sub2api/billing" {
+			return http.StatusOK, nil, billingBody
+		}
+		if req.URL.Path == upstreamBalanceProbePath {
+			usageCalls.Add(1)
+			return http.StatusOK, nil, usageBody
+		}
+		return 404, nil, `{}`
+	}}
+
+	baseURL := "https://borrow-deadline.example.invalid/v1"
+	accA := &Account{
+		ID: 51201, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-borrow-key", "base_url": baseURL},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	accB := &Account{
+		ID: 51202, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-borrow-key", "base_url": baseURL},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{accA.ID: accA, accB.ID: accB}}
+	svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return t0 }
+
+	_, err := svc.probeScheduledAccountWithIntervals(context.Background(), accA.ID, 30, 30)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), usageCalls.Load())
+
+	// 25 minutes later (within 30m TTL), accB runs: rate is live (RateNextProbeAt ~ t1+30m),
+	// balance is borrowed from t0 (Balance.NextProbeAt ~ t0+30m = t1+5m, NOT aligned to t1+30m).
+	svc.now = func() time.Time { return t1 }
+	snapB, err := svc.probeScheduledAccountWithIntervals(context.Background(), accB.ID, 30, 30)
+	require.NoError(t, err)
+	require.Equal(t, int32(1), usageCalls.Load(), "accB should reuse accA's exact-key observation")
+	require.NotNil(t, snapB.Balance)
+	require.NotNil(t, snapB.Balance.NextProbeAt)
+	require.NotNil(t, snapB.RateNextProbeAt)
+	require.True(t, snapB.Balance.NextProbeAt.Before(t1.Add(15*time.Minute)), "borrowed balance deadline must stay anchored to donor observedAt rather than aligning to new 30m rate deadline")
+	require.Equal(t, *snapB.Balance.NextProbeAt, snapB.NextProbeAt, "NextProbeAt must wake when the borrowed balance expires")
+}
+
+func TestUpstreamBillingProbeSiteGateDoesNotStarveOtherHosts(t *testing.T) {
+	now := time.Date(2026, 12, 6, 17, 30, 0, 0, time.UTC)
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-06T00:00:00Z"}`
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":10.0,"balance":10.0,"unit":"USD"}`
+
+	hostAStarted := make(chan struct{}, 1)
+	releaseHostA := make(chan struct{})
+	transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+		if req.URL.Hostname() == "slow-host-a.example.invalid" {
+			select {
+			case hostAStarted <- struct{}{}:
+			default:
+			}
+			<-releaseHostA
+		}
+		if req.URL.Path == "/v1/sub2api/billing" {
+			return http.StatusOK, nil, billingBody
+		}
+		if req.URL.Path == upstreamBalanceProbePath {
+			return http.StatusOK, nil, usageBody
+		}
+		return 404, nil, `{}`
+	}}
+
+	accounts := map[int64]*Account{
+		51301: {ID: 51301, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"api_key": "synthetic-gate-a1", "base_url": "https://slow-host-a.example.invalid/v1"}},
+		51302: {ID: 51302, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"api_key": "synthetic-gate-a2", "base_url": "https://slow-host-a.example.invalid/v1"}},
+		51303: {ID: 51303, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"api_key": "synthetic-gate-a3", "base_url": "https://slow-host-a.example.invalid/v1"}},
+		51304: {ID: 51304, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"api_key": "synthetic-gate-a4", "base_url": "https://slow-host-a.example.invalid/v1"}},
+		51305: {ID: 51305, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1, Credentials: map[string]any{"api_key": "synthetic-gate-b1", "base_url": "https://fast-host-b.example.invalid/v1"}},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: accounts}
+	svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return now }
+
+	// Start 4 concurrent probes for host A (matching global probeSlots=4).
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	doneA := make(chan struct{}, 4)
+	for _, id := range []int64{51301, 51302, 51303, 51304} {
+		id := id
+		go func() {
+			_, _ = svc.ProbeAccount(ctx, id)
+			doneA <- struct{}{}
+		}()
+	}
+	<-hostAStarted
+	time.Sleep(25 * time.Millisecond)
+
+	// Host B must complete immediately without waiting for host A's queued probes.
+	ctxB, cancelB := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelB()
+	snapB, err := svc.ProbeAccount(ctxB, 51305)
+	require.NoError(t, err, "host B probe must not be starved by probes queued on host A's site gate")
+	require.NotNil(t, snapB)
+	require.Equal(t, UpstreamBillingProbeStatusOK, snapB.Status)
+
+	close(releaseHostA)
+	for range 4 {
+		<-doneA
+	}
+}
