@@ -606,3 +606,39 @@ func TestUsageStatsCacheBypassReloadsUpdatesCacheAndCoalesces(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 77, recovered)
 }
+
+func TestUsageStatsCacheStaleNormalMissDoesNotOverwriteConcurrentBypassRefresh(t *testing.T) {
+	cache, _ := newUsageStatsTestCache(t)
+	key := usageStatsCacheKey{Query: "usage_trend_usage_filters", Extra: "race-gen"}
+
+	normalStarted := make(chan struct{})
+	releaseNormal := make(chan struct{})
+	normalDone := make(chan error, 1)
+
+	go func() {
+		_, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+			close(normalStarted)
+			<-releaseNormal
+			return 1, nil
+		})
+		normalDone <- err
+	}()
+
+	<-normalStarted
+
+	fresh, err := loadUsageStatsCached(cache, usagestats.WithUsageStatsCacheBypass(context.Background()), key, func(context.Context) (int, error) {
+		return 2, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, fresh)
+
+	close(releaseNormal)
+	require.NoError(t, <-normalDone)
+
+	// Redis must keep version 2 rather than being overwritten by stale version 1.
+	got, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		return 999, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, got)
+}

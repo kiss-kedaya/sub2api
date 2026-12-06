@@ -338,3 +338,37 @@ func TestSnapshotCache_GetOrLoadContextWithRefresh_ConcurrentSingleflight(t *tes
 	}
 	require.Equal(t, int32(1), loads.Load())
 }
+
+func TestSnapshotCache_StaleNormalLoadDoesNotOverwriteConcurrentRefresh(t *testing.T) {
+	c := newSnapshotCache(time.Minute)
+	c.refreshCooldown = 0
+
+	normalStarted := make(chan struct{})
+	releaseNormal := make(chan struct{})
+	normalDone := make(chan snapshotCacheEntry, 1)
+
+	go func() {
+		entry, _, err := c.GetOrLoadContext(context.Background(), "k1", func() (any, error) {
+			close(normalStarted)
+			<-releaseNormal
+			return map[string]string{"v": "stale"}, nil
+		})
+		require.NoError(t, err)
+		normalDone <- entry
+	}()
+
+	<-normalStarted
+
+	freshEntry, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", true, func() (any, error) {
+		return map[string]string{"v": "fresh"}, nil
+	})
+	require.NoError(t, err)
+	require.False(t, hit)
+
+	close(releaseNormal)
+	<-normalDone
+
+	got, ok := c.Get("k1")
+	require.True(t, ok)
+	require.Equal(t, freshEntry.ETag, got.ETag, "stale normal load must not overwrite fresher refresh entry")
+}

@@ -86,11 +86,18 @@ type snapshotCacheEntry struct {
 	ExpiresAt time.Time
 }
 
+type snapshotRefreshGenEntry struct {
+	gen uint64
+	at  time.Time
+}
+
 type snapshotCache struct {
 	mu              sync.RWMutex
 	ttl             time.Duration
 	items           map[string]snapshotCacheEntry
 	lastRefreshAt   map[string]time.Time
+	refreshGen      map[string]snapshotRefreshGenEntry
+	nextRefreshGen  atomic.Uint64
 	refreshCooldown time.Duration
 	sf              singleflight.Group
 	sweepEvery      time.Duration
@@ -123,6 +130,7 @@ func newNamedSnapshotCacheWithLoadSlots(namespace string, ttl time.Duration, loa
 		ttl:             ttl,
 		items:           make(map[string]snapshotCacheEntry),
 		lastRefreshAt:   make(map[string]time.Time),
+		refreshGen:      make(map[string]snapshotRefreshGenEntry),
 		refreshCooldown: reportCacheRefreshCooldown,
 		sweepEvery:      reportCacheSweepEvery,
 		lastSweepAt:     time.Now(),
@@ -236,6 +244,11 @@ func (c *snapshotCache) sweepLocked(now time.Time) {
 			}
 		}
 	}
+	for key, genEntry := range c.refreshGen {
+		if now.Sub(genEntry.at) >= 2*time.Minute {
+			delete(c.refreshGen, key)
+		}
+	}
 	c.lastSweepAt = now
 }
 
@@ -265,22 +278,10 @@ func (c *snapshotCache) Get(key string) (snapshotCacheEntry, bool) {
 	return entry, true
 }
 
-func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
-	if c == nil {
-		return snapshotCacheEntry{}
-	}
-	entry := snapshotCacheEntry{
-		ETag:      buildETagFromAny(payload),
-		Payload:   payload,
-		ExpiresAt: time.Now().Add(c.ttl),
-	}
-	if key == "" {
-		return entry
-	}
-	c.mu.Lock()
-	c.sweepLocked(time.Now())
+func (c *snapshotCache) setLocked(key string, entry snapshotCacheEntry) {
+	now := time.Now()
+	c.sweepLocked(now)
 	if len(c.items) >= reportCacheMaxEntries {
-		now := time.Now()
 		for existingKey, existing := range c.items {
 			if now.After(existing.ExpiresAt) {
 				delete(c.items, existingKey)
@@ -304,8 +305,75 @@ func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
 		}
 	}
 	c.items[key] = entry
+}
+
+func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
+	if c == nil {
+		return snapshotCacheEntry{}
+	}
+	entry := snapshotCacheEntry{
+		ETag:      buildETagFromAny(payload),
+		Payload:   payload,
+		ExpiresAt: time.Now().Add(c.ttl),
+	}
+	if key == "" {
+		return entry
+	}
+	c.mu.Lock()
+	c.setLocked(key, entry)
 	c.mu.Unlock()
 	return entry
+}
+
+func (c *snapshotCache) currentRefreshGen(key string) uint64 {
+	if c == nil || key == "" {
+		return 0
+	}
+	c.mu.RLock()
+	gen := c.refreshGen[key].gen
+	c.mu.RUnlock()
+	return gen
+}
+
+func (c *snapshotCache) bumpRefreshGen(key string) uint64 {
+	if c == nil || key == "" {
+		return 0
+	}
+	gen := c.nextRefreshGen.Add(1)
+	now := time.Now()
+	c.mu.Lock()
+	if c.refreshGen == nil {
+		c.refreshGen = make(map[string]snapshotRefreshGenEntry)
+	}
+	c.refreshGen[key] = snapshotRefreshGenEntry{gen: gen, at: now}
+	c.mu.Unlock()
+	return gen
+}
+
+func (c *snapshotCache) setIfGenerationCurrent(key string, expectedGen uint64, payload any) (snapshotCacheEntry, bool) {
+	if c == nil {
+		return snapshotCacheEntry{}, false
+	}
+	entry := snapshotCacheEntry{
+		ETag:      buildETagFromAny(payload),
+		Payload:   payload,
+		ExpiresAt: time.Now().Add(c.ttl),
+	}
+	if key == "" {
+		return entry, true
+	}
+	c.mu.Lock()
+	if c.refreshGen[key].gen != expectedGen {
+		current, exists := c.items[key]
+		c.mu.Unlock()
+		if exists && !time.Now().After(current.ExpiresAt) {
+			return current, false
+		}
+		return entry, false
+	}
+	c.setLocked(key, entry)
+	c.mu.Unlock()
+	return entry, true
 }
 
 func (c *snapshotCache) GetOrLoad(key string, load func() (any, error)) (snapshotCacheEntry, bool, error) {
@@ -378,9 +446,13 @@ func (c *snapshotCache) GetOrLoadContextWithRefresh(ctx context.Context, key str
 		if err != nil {
 			return nil, err
 		}
-		c.sharedSet(key, payload)
+		// Advance generation and publish to L1 before shared Redis so any
+		// concurrent stale normal load sees the newer generation and skips
+		// overwriting either cache layer.
+		c.bumpRefreshGen(key)
 		entry := c.Set(key, payload)
 		c.markRefreshed(key)
+		c.sharedSet(key, payload)
 		return snapshotCacheLoadResult{Entry: entry, Hit: false}, nil
 	})
 	if err != nil {
@@ -409,26 +481,27 @@ func (c *snapshotCache) GetOrLoadContext(ctx context.Context, key string, load f
 	}
 
 	value, err, _ := c.sf.Do(key, func() (any, error) {
+		startGen := c.currentRefreshGen(key)
 		if entry, ok := c.Get(key); ok {
 			return snapshotCacheLoadResult{Entry: entry, Hit: true}, nil
 		}
 		if entry, ok := c.sharedGet(key); ok {
-			c.Set(key, entry.Payload)
-			return snapshotCacheLoadResult{Entry: entry, Hit: true}, nil
+			stored, _ := c.setIfGenerationCurrent(key, startGen, entry.Payload)
+			return snapshotCacheLoadResult{Entry: stored, Hit: true}, nil
 		}
 		lockCtx, lockCancel := context.WithTimeout(context.Background(), reportCacheLoadTimeout)
 		defer lockCancel()
 		lockKey, lockToken, acquired := c.sharedLock(lockCtx, key)
 		if !acquired {
 			if entry, ok := c.waitForShared(lockCtx, key, lockKey); ok {
-				c.Set(key, entry.Payload)
-				return snapshotCacheLoadResult{Entry: entry, Hit: true}, nil
+				stored, _ := c.setIfGenerationCurrent(key, startGen, entry.Payload)
+				return snapshotCacheLoadResult{Entry: stored, Hit: true}, nil
 			}
 			// The other replica may have failed. Re-check/acquire after its lock
 			// expires rather than returning an empty report.
 			if entry, ok := c.sharedGet(key); ok {
-				c.Set(key, entry.Payload)
-				return snapshotCacheLoadResult{Entry: entry, Hit: true}, nil
+				stored, _ := c.setIfGenerationCurrent(key, startGen, entry.Payload)
+				return snapshotCacheLoadResult{Entry: stored, Hit: true}, nil
 			}
 		}
 		if lockKey != "" && lockToken != "" {
@@ -450,8 +523,11 @@ func (c *snapshotCache) GetOrLoadContext(ctx context.Context, key string, load f
 		if err != nil {
 			return nil, err
 		}
-		c.sharedSet(key, payload)
-		return snapshotCacheLoadResult{Entry: c.Set(key, payload), Hit: false}, nil
+		entry, published := c.setIfGenerationCurrent(key, startGen, payload)
+		if published && c.currentRefreshGen(key) == startGen {
+			c.sharedSet(key, payload)
+		}
+		return snapshotCacheLoadResult{Entry: entry, Hit: false}, nil
 	})
 	if err != nil {
 		return snapshotCacheEntry{}, false, err

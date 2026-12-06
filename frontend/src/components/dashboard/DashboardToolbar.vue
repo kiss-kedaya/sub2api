@@ -70,6 +70,10 @@ function refreshActivePreset() {
   return dateRangeRef.value?.refreshActivePreset?.() ?? null
 }
 
+function resetToPreset(presetValue: string) {
+  return dateRangeRef.value?.resetToPreset?.(presetValue) ?? null
+}
+
 function onRefresh() {
   const refreshed = refreshActivePreset()
   if (refreshed) {
@@ -84,7 +88,7 @@ function onGranularity(value: unknown) {
   emit('granularityChange', String(value))
 }
 
-defineExpose({ refreshActivePreset })
+defineExpose({ refreshActivePreset, resetToPreset })
 </script>
 
 <style scoped>

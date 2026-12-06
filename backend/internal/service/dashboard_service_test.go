@@ -458,3 +458,44 @@ func TestDashboardService_RefreshDashboardStats_BypassesFreshCacheAndDebounces(t
 	require.Equal(t, int64(120), gotAgain.TotalUsers)
 	require.Equal(t, int32(2), atomic.LoadInt32(&repo.calls))
 }
+
+func TestDashboardService_RefreshDashboardStats_CooldownReusesInMemoryResultWhenRedisSetFails(t *testing.T) {
+	staleEntry := dashboardStatsCacheEntry{
+		Stats:     &usagestats.DashboardStats{TotalUsers: 10, TodayRequests: 1},
+		UpdatedAt: time.Now().Unix(),
+	}
+	raw, err := json.Marshal(staleEntry)
+	require.NoError(t, err)
+
+	cache := &dashboardCacheStub{
+		get: func(ctx context.Context) (string, error) {
+			return string(raw), nil
+		},
+		set: func(ctx context.Context, data string, ttl time.Duration) error {
+			return errors.New("redis write failed")
+		},
+	}
+	repo := &usageRepoStub{
+		stats: &usagestats.DashboardStats{TotalUsers: 88, TodayRequests: 25},
+	}
+	aggRepo := &dashboardAggregationRepoStub{watermark: time.Now().UTC()}
+	cfg := &config.Config{
+		Dashboard: config.DashboardCacheConfig{Enabled: true},
+		DashboardAgg: config.DashboardAggregationConfig{
+			Enabled: true,
+		},
+	}
+	svc := NewDashboardService(repo, aggRepo, cache, cfg)
+	svc.manualRefreshCooldown = time.Second
+
+	first, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(88), first.TotalUsers)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+
+	// Even though Redis SET failed and still holds stale 10, cooldown returns fresh 88.
+	second, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(88), second.TotalUsers)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+}

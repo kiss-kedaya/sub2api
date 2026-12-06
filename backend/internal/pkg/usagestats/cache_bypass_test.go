@@ -8,11 +8,12 @@ import (
 )
 
 func TestUsageStatsCacheBypassContext(t *testing.T) {
-	require.False(t, ShouldBypassUsageStatsCache(nil))
+	var nilCtx context.Context
+	require.False(t, ShouldBypassUsageStatsCache(nilCtx))
 	require.False(t, ShouldBypassUsageStatsCache(context.Background()))
 
 	bypassCtx := WithUsageStatsCacheBypass(context.Background())
 	require.True(t, ShouldBypassUsageStatsCache(bypassCtx))
 	require.True(t, ShouldBypassUsageStatsCache(context.WithoutCancel(bypassCtx)))
-	require.True(t, ShouldBypassUsageStatsCache(WithUsageStatsCacheBypass(nil)))
+	require.True(t, ShouldBypassUsageStatsCache(WithUsageStatsCacheBypass(nilCtx)))
 }

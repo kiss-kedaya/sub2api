@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,20 +46,22 @@ type dashboardStatsCacheEntry struct {
 
 // DashboardService 提供管理员仪表盘统计服务。
 type DashboardService struct {
-	usageRepo             UsageLogRepository
-	aggRepo               DashboardAggregationRepository
-	cache                 DashboardStatsCache
-	cacheFreshTTL         time.Duration
-	cacheTTL              time.Duration
-	refreshTimeout        time.Duration
-	manualRefreshCooldown time.Duration
-	lastManualRefreshNano atomic.Int64
-	refreshing            int32
-	statsSF               singleflight.Group
-	aggEnabled            bool
-	aggInterval           time.Duration
-	aggLookback           time.Duration
-	aggUsageDays          int
+	usageRepo              UsageLogRepository
+	aggRepo                DashboardAggregationRepository
+	cache                  DashboardStatsCache
+	cacheFreshTTL          time.Duration
+	cacheTTL               time.Duration
+	refreshTimeout         time.Duration
+	manualRefreshCooldown  time.Duration
+	lastManualRefreshMu    sync.RWMutex
+	lastManualRefreshAt    time.Time
+	lastManualRefreshStats *usagestats.DashboardStats
+	refreshing             int32
+	statsSF                singleflight.Group
+	aggEnabled             bool
+	aggInterval            time.Duration
+	aggLookback            time.Duration
+	aggUsageDays           int
 }
 
 func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config) *DashboardService {
@@ -144,6 +147,22 @@ func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.D
 	return stats, nil
 }
 
+func (s *DashboardService) recentManualRefreshStats() (*usagestats.DashboardStats, bool) {
+	if s.manualRefreshCooldown <= 0 {
+		return nil, false
+	}
+	s.lastManualRefreshMu.RLock()
+	refreshedAt := s.lastManualRefreshAt
+	lastStats := s.lastManualRefreshStats
+	s.lastManualRefreshMu.RUnlock()
+	if lastStats == nil || time.Since(refreshedAt) >= s.manualRefreshCooldown {
+		return nil, false
+	}
+	copied := *lastStats
+	s.refreshAggregationStaleness(&copied)
+	return &copied, true
+}
+
 // RefreshDashboardStats bypasses the dashboard stats cache and loads fresh
 // statistics while coalescing concurrent refreshes via singleflight and a
 // short manual-refresh cooldown to protect PostgreSQL from rapid clicks.
@@ -153,15 +172,13 @@ func (s *DashboardService) RefreshDashboardStats(ctx context.Context) (*usagesta
 			return nil, fmt.Errorf("get dashboard stats: %w", err)
 		}
 	}
-	if s.cache != nil && s.manualRefreshCooldown > 0 {
-		if last := s.lastManualRefreshNano.Load(); last > 0 && time.Since(time.Unix(0, last)) < s.manualRefreshCooldown {
-			if cached, _, err := s.getCachedDashboardStats(ctx); err == nil && cached != nil {
-				s.refreshAggregationStaleness(cached)
-				return cached, nil
-			}
-		}
+	if cached, ok := s.recentManualRefreshStats(); ok {
+		return cached, nil
 	}
 	res, err, _ := s.statsSF.Do("dashboard-stats-refresh", func() (any, error) {
+		if cached, ok := s.recentManualRefreshStats(); ok {
+			return cached, nil
+		}
 		base := context.Background()
 		if ctx != nil {
 			base = context.WithoutCancel(ctx)
@@ -176,7 +193,13 @@ func (s *DashboardService) RefreshDashboardStats(ctx context.Context) (*usagesta
 		if loadErr != nil {
 			return nil, fmt.Errorf("get dashboard stats: %w", loadErr)
 		}
-		s.lastManualRefreshNano.Store(time.Now().UnixNano())
+		if stats != nil {
+			copied := *stats
+			s.lastManualRefreshMu.Lock()
+			s.lastManualRefreshStats = &copied
+			s.lastManualRefreshAt = time.Now()
+			s.lastManualRefreshMu.Unlock()
+		}
 		return stats, nil
 	})
 	if err != nil {
@@ -186,7 +209,11 @@ func (s *DashboardService) RefreshDashboardStats(ctx context.Context) (*usagesta
 	if !ok {
 		return nil, errors.New("get dashboard stats: unexpected response type")
 	}
-	return stats, nil
+	if stats == nil {
+		return nil, nil
+	}
+	copied := *stats
+	return &copied, nil
 }
 
 func (s *DashboardService) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]usagestats.TrendDataPoint, error) {

@@ -895,7 +895,10 @@ const onGranularityChange = () => {
 }
 
 const resetToDefaultRange = () => {
-  const range = getLast24HoursRangeDates()
+  const resetRange = toolbarRef.value?.resetToPreset?.('last24Hours') ?? null
+  const range = resetRange
+    ? { start: resetRange.startDate, end: resetRange.endDate }
+    : getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
   granularity.value = 'hour'

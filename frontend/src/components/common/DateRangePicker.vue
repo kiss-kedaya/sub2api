@@ -403,7 +403,23 @@ const refreshActivePreset = (): { startDate: string; endDate: string } | null =>
   return { startDate: nextStart, endDate: nextEnd }
 }
 
-defineExpose({ refreshActivePreset })
+const resetToPreset = (presetValue: string): { startDate: string; endDate: string } | null => {
+  nowTick.value = Date.now()
+  const preset = presets.find((p) => p.value === presetValue)
+  if (!preset) return null
+  const range = preset.getRange()
+  const nextStart = normalizeInput(range.start)
+  const nextEnd = normalizeInput(range.end, true)
+  committedStartDate.value = nextStart
+  committedEndDate.value = nextEnd
+  committedPreset.value = preset.value
+  localStartDate.value = nextStart
+  localEndDate.value = nextEnd
+  activePreset.value = preset.value
+  return { startDate: nextStart, endDate: nextEnd }
+}
+
+defineExpose({ refreshActivePreset, resetToPreset })
 
 // Sync committed state when parent props change externally (without discarding
 // an explicit preset like thisMonth that shares dates with 7days on the 7th).

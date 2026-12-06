@@ -274,4 +274,24 @@ describe('DateRangePicker refreshActivePreset', () => {
     })
     wrapper.unmount()
   })
+
+  it('resets preset label explicitly even when dates collide (e.g. thisMonth vs last24Hours on the 2nd)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 2, 10, 0, 0))
+    const wrapper = mount(DateRangePicker, {
+      attachTo: document.body,
+      props: { startDate: '2026-12-01', endDate: '2026-12-02' },
+      global: { stubs: { Icon: true } },
+    })
+    await openPicker(wrapper)
+    await presetButton('This Month')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="date-range-trigger"]').text()).toContain('This Month')
+
+    const reset = (wrapper.vm as any).resetToPreset('last24Hours')
+    await flushPromises()
+    expect(reset).toEqual({ startDate: '2026-12-01', endDate: '2026-12-02' })
+    expect(wrapper.get('[data-test="date-range-trigger"]').text()).toContain('Last 24 Hours')
+    wrapper.unmount()
+  })
 })
