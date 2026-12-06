@@ -169,7 +169,12 @@ import VendorPlatformBadge from '@/components/user/monitor/VendorPlatformBadge.v
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useVendorStatus } from '@/composables/useVendorStatus'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
 import { buildChannelStatusLayout, channelStatusLayoutBlockKey } from '@/features/channel-monitor-v2/channelStatusLayout'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
@@ -300,17 +305,19 @@ function resolveGroupName(groupId: number): string {
 
 async function loadWatchSubscriptions() {
   const seq = ++watchLoadSeq
+  const cacheGen = getViewCacheGeneration()
   if (watchSubscriptionsState.value !== 'ready') {
     watchSubscriptionsState.value = 'loading'
   }
   try {
     const ids = await groupWatchAPI.listSubscriptions()
-    setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, ids)
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, ids, { generation: cacheGen })
     if (seq !== watchLoadSeq) return
     subscribedGroupIds.value = new Set(ids)
     watchSubscriptionsState.value = 'ready'
   } catch (error) {
-    if (seq !== watchLoadSeq) return
+    if (seq !== watchLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (watchSubscriptionsState.value !== 'ready') {
       watchSubscriptionsState.value = 'error'
     }
@@ -320,6 +327,7 @@ async function loadWatchSubscriptions() {
 
 async function toggleGroupWatch(groupId: number) {
   if (!groupId || watchSubscriptionsState.value !== 'ready' || watchPendingIds.value.has(groupId)) return
+  const cacheGen = getViewCacheGeneration()
   const wasSubscribed = subscribedGroupIds.value.has(groupId)
   const nextSubscribed = !wasSubscribed
 
@@ -341,7 +349,9 @@ async function toggleGroupWatch(groupId: number) {
       await groupWatchAPI.unsubscribe(groupId)
       appStore.showSuccess(t('channelMonitorV3.watchUnsubscribedToast', { name: resolveGroupName(groupId) }))
     }
-    setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value])
+    if (isViewCacheGenerationCurrent(cacheGen)) {
+      setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value], { generation: cacheGen })
+    }
   } catch (error) {
     const reverted = new Set(subscribedGroupIds.value)
     if (wasSubscribed) reverted.add(groupId)
@@ -356,14 +366,16 @@ async function toggleGroupWatch(groupId: number) {
 }
 
 async function loadUserGroupRates() {
+  const cacheGen = getViewCacheGeneration()
   try {
     const [groups, customRates] = await Promise.all([
       userGroupsAPI.getAvailable(),
       userGroupsAPI.getUserGroupRates(),
     ])
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const typedGroups = groups as Group[]
-    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, typedGroups)
-    setViewCache(GROUPS_RATES_CACHE_KEY, customRates)
+    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, typedGroups, { generation: cacheGen })
+    setViewCache(GROUPS_RATES_CACHE_KEY, customRates, { generation: cacheGen })
     userGroupRates.value = Object.fromEntries(
       typedGroups.map(group => [group.id, customRates[group.id] ?? group.rate_multiplier]),
     )
@@ -382,6 +394,7 @@ async function reload(silent = true) {
   controller?.abort()
   const request = new AbortController()
   controller = request
+  const cacheGen = getViewCacheGeneration()
   refreshing.value = true
   if (!silent) loading.value = true
   try {
@@ -389,12 +402,16 @@ async function reload(silent = true) {
       api.getSnapshot(filter.value, false, request.signal),
       api.getMatrix(filter.value, 'platform_group', false, request.signal),
     ])
-    if (request.signal.aborted || controller !== request) return
+    if (request.signal.aborted || controller !== request || !isViewCacheGenerationCurrent(cacheGen)) return
     snapshot.value = nextSnapshot
     matrix.value = nextMatrix
     hasLoadedOnce.value = true
     if (filter.value.range === '90m') {
-      setViewCache(MONITOR_V3_CACHE_KEY, { snapshot: nextSnapshot, matrix: nextMatrix })
+      setViewCache(
+        MONITOR_V3_CACHE_KEY,
+        { snapshot: nextSnapshot, matrix: nextMatrix },
+        { generation: cacheGen },
+      )
     }
     scheduleRefresh(nextSnapshot.coverage.bootstrap?.active ? 10 : nextSnapshot.config.refresh_interval_seconds)
   } catch (error) {

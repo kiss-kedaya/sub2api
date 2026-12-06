@@ -331,7 +331,13 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { formatCurrency, formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -388,15 +394,18 @@ function formatCount(value: number): string {
 
 async function loadAffiliateDetail(silent = false): Promise<void> {
   const isSilent = silent === true
+  const cacheGen = getViewCacheGeneration()
   if (!isSilent) {
     loading.value = true
   }
   loadError.value = false
   try {
     const next = await userAPI.getAffiliateDetail()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     detail.value = next
-    setViewCache(AFFILIATE_CACHE_KEY, next)
+    setViewCache(AFFILIATE_CACHE_KEY, next, { generation: cacheGen })
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     if (!detail.value) {
       loadError.value = true
     }

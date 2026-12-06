@@ -1885,7 +1885,13 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useAppUpdate } from '@/composables/useAppUpdate'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 
 const { t } = useI18n()
 const router = inject(routerKey, null)
@@ -2866,6 +2872,7 @@ const loadApiKeys = async (silent = false) => {
   const controller = new AbortController()
   abortController = controller
   const { signal } = controller
+  const cacheGen = getViewCacheGeneration()
   if (!isSilent) {
     loading.value = true
   }
@@ -2876,7 +2883,7 @@ const loadApiKeys = async (silent = false) => {
         page_size: pagination.value.page_size,
         ...activeListFilters(),
       })
-      if (signal.aborted) return
+      if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
       apiKeys.value = response.items
       hasLoadedKeysOnce.value = true
       pruneSelection()
@@ -2891,7 +2898,7 @@ const loadApiKeys = async (silent = false) => {
     const response = await keysAPI.list(pagination.value.page, pagination.value.page_size, activeListFilters(), {
       signal
     })
-    if (signal.aborted) return
+    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     apiKeys.value = response.items
     hasLoadedKeysOnce.value = true
     pruneSelection()
@@ -2906,12 +2913,16 @@ const loadApiKeys = async (silent = false) => {
       sortState.value.sort_by === 'created_at' &&
       sortState.value.sort_order === 'desc'
     ) {
-      setViewCache(KEYS_LIST_CACHE_KEY, {
-        page_size: pagination.value.page_size,
-        items: response.items,
-        total: response.total,
-        pages: response.pages,
-      })
+      setViewCache(
+        KEYS_LIST_CACHE_KEY,
+        {
+          page_size: pagination.value.page_size,
+          items: response.items,
+          total: response.total,
+          pages: response.pages,
+        },
+        { generation: cacheGen },
+      )
     }
     loading.value = false
 
@@ -2960,21 +2971,25 @@ const loadApiKeys = async (silent = false) => {
 }
 
 const loadGroups = async () => {
+  const cacheGen = getViewCacheGeneration()
   try {
     const next = await userGroupsAPI.getAvailable()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     groups.value = next
     groupsLoaded.value = true
-    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, next)
+    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, next, { generation: cacheGen })
   } catch (error) {
     console.error('Failed to load groups:', error)
   }
 }
 
 const loadUserGroupRates = async () => {
+  const cacheGen = getViewCacheGeneration()
   try {
     const next = await userGroupsAPI.getUserGroupRates()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     userGroupRates.value = next
-    setViewCache(GROUPS_RATES_CACHE_KEY, next)
+    setViewCache(GROUPS_RATES_CACHE_KEY, next, { generation: cacheGen })
   } catch (error) {
     console.error('Failed to load user group rates:', error)
   }

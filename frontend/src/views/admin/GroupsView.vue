@@ -3792,7 +3792,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
 import { adminAPI } from "@/api/admin";
 import type { GroupUsageSummary } from "@/api/admin/groups";
-import { getViewCache, invalidateViewCache, setViewCache } from "@/utils/viewCache";
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from "@/utils/viewCache";
 import { useDelayedLoading } from "@/composables/useDelayedLoading";
 import type {
   AdminGroup,
@@ -5531,6 +5531,7 @@ const fetchGroups = async (silent = false) => {
   const currentController = new AbortController();
   abortController = currentController;
   const { signal } = currentController;
+  const cacheGen = getViewCacheGeneration();
   const isSilent = silent === true && hasLoadedOnce.value;
   if (!isSilent) {
     loading.value = true;
@@ -5554,7 +5555,7 @@ const fetchGroups = async (silent = false) => {
       },
       { signal },
     );
-    if (signal.aborted) return;
+    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return;
     if (response.pages > 0 && pagination.page > response.pages) {
       pagination.page = response.pages;
       void fetchGroups(false);
@@ -5573,7 +5574,7 @@ const fetchGroups = async (silent = false) => {
         pageSize: pagination.page_size,
         sortBy: sortState.sort_by,
         sortOrder: sortState.sort_order,
-      });
+      }, { generation: cacheGen });
     }
     void loadUsageSummary();
     if (hasVisibleCapacityColumn.value) {

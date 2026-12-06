@@ -401,7 +401,13 @@ import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import { extractApiErrorCode, localizeStepUpErrorCode } from '@/utils/apiError'
 
@@ -571,13 +577,14 @@ const refreshAccountAfterRedeem = async (type: RedeemCode['type']) => {
 const fetchHistory = async (page = 1, silent = false) => {
   const isSilent = silent === true
   const request = ++historyRequest
+  const cacheGen = getViewCacheGeneration()
   const pageSize = historyPageSize.value
   if (!isSilent) {
     loadingHistory.value = true
   }
   try {
     const result = await redeemAPI.getHistory(page, pageSize)
-    if (request !== historyRequest) return
+    if (request !== historyRequest || !isViewCacheGenerationCurrent(cacheGen)) return
     history.value = result.items
     historyTotal.value = result.total
     historyPage.value = page
@@ -585,11 +592,15 @@ const fetchHistory = async (page = 1, silent = false) => {
     loadedHistoryPageSize = pageSize
     hasLoadedHistoryOnce.value = true
     if (page === 1 && pageSize === 20) {
-      setViewCache(REDEEM_HISTORY_CACHE_KEY, {
-        page_size: pageSize,
-        items: result.items,
-        total: result.total,
-      })
+      setViewCache(
+        REDEEM_HISTORY_CACHE_KEY,
+        {
+          page_size: pageSize,
+          items: result.items,
+          total: result.total,
+        },
+        { generation: cacheGen },
+      )
     }
   } catch (error) {
     if (request !== historyRequest) return

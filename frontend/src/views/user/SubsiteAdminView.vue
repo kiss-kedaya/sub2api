@@ -3875,7 +3875,13 @@ import { useAppStore, useAuthStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useTableSelection } from '@/composables/useTableSelection'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
@@ -6471,14 +6477,17 @@ async function handleUsageViewUser(userId: number) {
 async function loadOverview() {
   loadError.value = ''
   notOwnerError.value = false
+  const cacheGen = getViewCacheGeneration()
   try {
     const data = await subsiteAdminAPI.getOverview()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     overview.value = data
-    setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data)
+    setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
     erroredCountSource.value = 'overview'
     if (data.cname_target) domainCnameTarget.value = data.cname_target
     if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const code = extractApiErrorCode(error)
     if (code === 'SUBSITE_NOT_OWNER') {
       overview.value = null

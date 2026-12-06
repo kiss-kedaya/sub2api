@@ -60,7 +60,12 @@ import MonitorDetailDialog from '@/components/user/MonitorDetailDialog.vue'
 import { DEFAULT_INTERVAL_SECONDS, STATUS_OPERATIONAL } from '@/constants/channelMonitor'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import './channel-signal.css'
 
 const { t } = useI18n()
@@ -111,14 +116,15 @@ async function reload(silent = false) {
   if (abortController) abortController.abort()
   const ctrl = new AbortController()
   abortController = ctrl
+  const cacheGen = getViewCacheGeneration()
   if (!silent) loading.value = true
   try {
     const res = await listChannelMonitorViews({ signal: ctrl.signal })
-    if (ctrl.signal.aborted || abortController !== ctrl) return
+    if (ctrl.signal.aborted || abortController !== ctrl || !isViewCacheGenerationCurrent(cacheGen)) return
     const nextItems = res.items || []
     items.value = nextItems
     hasLoadedOnce.value = true
-    setViewCache(MONITOR_V1_CACHE_KEY, nextItems)
+    setViewCache(MONITOR_V1_CACHE_KEY, nextItems, { generation: cacheGen })
   } catch (err: unknown) {
     const e = err as { name?: string; code?: string }
     if (e?.name === 'AbortError' || e?.code === 'ERR_CANCELED') return

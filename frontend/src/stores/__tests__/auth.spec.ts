@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { useTeamsStore } from '@/stores/teams'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { clearViewCache, getViewCache, setViewCache } from '@/utils/viewCache'
 
@@ -1182,6 +1183,57 @@ describe('useAuthStore', () => {
       setViewCache('user:keys:init', ['active'])
       store.clearAuth()
       expect(getViewCache('user:keys:init')).toBeUndefined()
+    })
+
+    it('clears loaded teamsStore and persisted active team id on logout, clearAuth, and session switches', async () => {
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      const teamsStore = useTeamsStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      const seedTeams = () => {
+        teamsStore.myTeams = [{ id: 42, name: 'Account A Secret Team' } as never]
+        teamsStore.pendingInvites = [{ id: 7, status: 'pending' } as never]
+        teamsStore.loaded = true
+        teamsStore.setActiveTeamId(42)
+      }
+
+      // 1. Logout clears teamsStore and persisted active team id.
+      seedTeams()
+      expect(localStorage.getItem('app.active_team_id')).toBe('42')
+      await store.logout()
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.pendingInvites).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+      expect(localStorage.getItem('app.active_team_id')).toBeNull()
+
+      // 2. Direct session switch via setAuthFromResponse wipes prior teams state.
+      seedTeams()
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 88, username: 'account-b' },
+      })
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+
+      // 3. setToken wipes prior teams state before loading the next user.
+      seedTeams()
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, id: 89 } })
+      await store.setToken('oauth-account-c')
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+
+      // 4. clearAuth wipes teams state immediately.
+      seedTeams()
+      store.clearAuth()
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
     })
   })
 })

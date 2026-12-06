@@ -71,7 +71,12 @@ import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'
 import { useAppStore } from '@/stores/app'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
@@ -128,6 +133,7 @@ const filteredChannels = computed(() => {
 
 async function loadChannels(silent = false) {
   const isSilent = silent === true
+  const cacheGen = getViewCacheGeneration()
   if (!isSilent) {
     loading.value = true
   }
@@ -141,12 +147,14 @@ async function loadChannels(silent = false) {
         return {} as Record<number, number>
       }),
     ])
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     channels.value = list
     userGroupRates.value = rates
     hasLoadedOnce.value = true
-    setViewCache(AVAILABLE_CHANNELS_CACHE_KEY, list)
-    setViewCache(GROUPS_RATES_CACHE_KEY, rates)
+    setViewCache(AVAILABLE_CHANNELS_CACHE_KEY, list, { generation: cacheGen })
+    setViewCache(GROUPS_RATES_CACHE_KEY, rates, { generation: cacheGen })
   } catch (err: unknown) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     if (!isSilent || !hasLoadedOnce.value) {
       appStore.showError(extractApiErrorMessage(err, t('common.error')))
     }

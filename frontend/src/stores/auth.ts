@@ -3,7 +3,7 @@
  * Manages user authentication state, login/logout, token refresh, and token persistence
  */
 
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed, readonly, onScopeDispose, watch } from 'vue'
 import { getAppRuntimeContext } from '@runtime/context'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
@@ -164,6 +164,26 @@ export const useAuthStore = defineStore('auth', () => {
     return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}`
   }
 
+  function clearLoadedTeamsStore(): void {
+    // Clear any already-instantiated `teams` Pinia store without statically importing
+    // `@/stores/teams` (which would drag `@/api/teams` into public boot / create cycles).
+    const pinia = getActivePinia() as unknown as
+      | { _s?: Map<string, { clear?: () => void }> }
+      | undefined
+    const teamsStore = pinia?._s?.get('teams')
+    if (typeof teamsStore?.clear === 'function') {
+      teamsStore.clear()
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem('app.active_team_id')
+        localStorage.removeItem('sub2api.active_team_id')
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+    }
+  }
+
   function syncViewCacheScope(currentUser: User | null): void {
     const scope = computeViewCacheScope(currentUser)
     setViewCacheScope(scope)
@@ -172,11 +192,14 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  // Keep viewCache strictly isolated per user/role/origin even if `user` changes reactively.
+  // Keep viewCache and loaded teams state strictly isolated per user/role/origin even if `user` changes reactively.
   watch(
     () => computeViewCacheScope(user.value),
-    (nextScope) => {
+    (nextScope, prevScope) => {
       setViewCacheScope(nextScope)
+      if (!nextScope || (prevScope && nextScope !== prevScope)) {
+        clearLoadedTeamsStore()
+      }
       if (!nextScope) {
         clearViewCache()
       }
@@ -527,6 +550,7 @@ export const useAuthStore = defineStore('auth', () => {
     // adopting a fresh session payload (including the cookieSession early return below).
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    clearLoadedTeamsStore()
     clearViewCache()
     resetRouteDataPrefetchCooldowns()
     // A fresh login payload is authoritative; never answer from a window that
@@ -605,6 +629,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function setToken(newToken: string): Promise<User> {
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    clearLoadedTeamsStore()
     setViewCacheScope('')
     clearViewCache()
     resetRouteDataPrefetchCooldowns()
@@ -659,6 +684,7 @@ export const useAuthStore = defineStore('auth', () => {
   async function adoptCookieSession(): Promise<User> {
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    clearLoadedTeamsStore()
     setViewCacheScope('')
     clearViewCache()
     resetRouteDataPrefetchCooldowns()
@@ -724,8 +750,9 @@ export const useAuthStore = defineStore('auth', () => {
    * called afterwards to clear server-side OAuth / crypto-grant state.
    */
   async function logout(options?: { revokeAllDevices?: boolean }): Promise<void> {
-    // Signing out drops this account's dialog drafts and view SWR cache immediately so
-    // a shared browser never shows the previous account's data even while logout API calls run.
+    // Signing out drops this account's dialog drafts, teams state, and view SWR cache
+    // immediately so a shared browser never leaks data while logout API calls run.
+    clearLoadedTeamsStore()
     clearViewCache()
     resetRouteDataPrefetchCooldowns()
     const signingOutUserId = user.value?.id ?? null
@@ -833,6 +860,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Created / rotated key plaintexts live in memory only; signing out drops them.
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    clearLoadedTeamsStore()
     setViewCacheScope('')
     clearViewCache()
     resetRouteDataPrefetchCooldowns()

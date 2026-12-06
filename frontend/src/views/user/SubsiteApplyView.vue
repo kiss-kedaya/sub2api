@@ -515,7 +515,13 @@ import {
 import { setSubsiteApplicationStatusCache } from '@/composables/useSubsiteApplicationAccess'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import {
   extractSubsiteErrorMessage,
   formatSubsiteDateTime,
@@ -595,18 +601,19 @@ async function loadStatus(silent = false) {
     return
   }
   const requestId = ++statusRequestId
+  const cacheGen = getViewCacheGeneration()
   if (!isSilent) {
     loading.value = true
   }
   loadError.value = ''
   try {
     const view = await getMySubsiteApplication()
-    if (requestId !== statusRequestId) return
+    if (requestId !== statusRequestId || !isViewCacheGenerationCurrent(cacheGen)) return
     status.value = view
-    setViewCache(SUBSITE_APPLY_CACHE_KEY, view)
+    setViewCache(SUBSITE_APPLY_CACHE_KEY, view, { generation: cacheGen })
     setSubsiteApplicationStatusCache(authStore.user?.id ?? null, view)
   } catch (error) {
-    if (requestId === statusRequestId && (!isSilent || !status.value)) {
+    if (requestId === statusRequestId && isViewCacheGenerationCurrent(cacheGen) && (!isSilent || !status.value)) {
       loadError.value = extractSubsiteErrorMessage(error, t('subsiteApply.alerts.loadFailed'), t)
     }
   } finally {
@@ -619,6 +626,7 @@ async function loadStatus(silent = false) {
 async function handleSubmit() {
   if (!canSubmit.value || !status.value) return
   submitting.value = true
+  const cacheGen = getViewCacheGeneration()
   const maxFeeAmount =
     status.value.qualification_mode === 'cumulative_recharge'
       ? 0
@@ -629,10 +637,11 @@ async function handleSubmit() {
       apply_reason: form.apply_reason.trim(),
       max_fee_amount: maxFeeAmount,
     })
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     statusRequestId += 1
     loading.value = false
     status.value = nextView
-    setViewCache(SUBSITE_APPLY_CACHE_KEY, nextView)
+    setViewCache(SUBSITE_APPLY_CACHE_KEY, nextView, { generation: cacheGen })
     invalidateViewCache('user:subsite-admin')
     invalidateViewCache('user:dashboard')
     invalidateViewCache('user:billing')

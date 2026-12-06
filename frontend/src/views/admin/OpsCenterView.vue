@@ -223,7 +223,7 @@ import type { DashboardStats } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { buildAttentionItems, maxUsedPercent, summarizeBalances } from '@/utils/opsCenter'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 const { t } = useI18n()
@@ -362,39 +362,41 @@ function assignIfChanged<T>(target: { value: T }, next: T) {
 async function load(silent = false) {
   if (loading.value || (silent && polling)) return
   const current = ++sequence
+  const cacheGen = getViewCacheGeneration()
+  const isObserverSnapshot = observer.value
   if (silent) polling = true
   else loading.value = true
   const problems: string[] = []
   const jobs: Promise<void>[] = []
   jobs.push(getStats()
-    .then(value => { if (alive && current === sequence) assignIfChanged(stats, value) })
+    .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(stats, value) })
     .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadOverviewFailed'))) }))
-  if (!observer.value) {
+  if (!isObserverSnapshot) {
     jobs.push(getAccountOpsThresholdAccounts()
-      .then(value => { if (alive && current === sequence) assignIfChanged(accounts, value) })
+      .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(accounts, value) })
       .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadAssetsFailed'))) }))
     jobs.push(getAccountOpsEvents()
-      .then(value => { if (alive && current === sequence) assignIfChanged(events, value.items) })
+      .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(events, value.items) })
       .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadAlertsFailed'))) }))
     jobs.push(getAccountOpsSettings()
-      .then(value => { if (alive && current === sequence) assignIfChanged(settings, value) })
+      .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(settings, value) })
       .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadSettingsFailed'))) }))
   }
   try {
     await Promise.allSettled(jobs)
-    if (!alive || current !== sequence) return
+    if (!alive || current !== sequence || !isViewCacheGenerationCurrent(cacheGen)) return
     hasLoadedOnce.value = true
     const nextError = problems.join(' · ')
     if (error.value !== nextError) error.value = nextError
-    if (stats.value || (!observer.value && (accounts.value.length > 0 || events.value.length > 0 || settings.value))) {
-      setViewCache<OpsCenterCache>(OPS_CENTER_CACHE_KEY, observer.value
+    if (stats.value || (!isObserverSnapshot && (accounts.value.length > 0 || events.value.length > 0 || settings.value))) {
+      setViewCache<OpsCenterCache>(OPS_CENTER_CACHE_KEY, isObserverSnapshot
         ? { stats: stats.value }
         : {
             stats: stats.value,
             accounts: accounts.value,
             events: events.value,
             settings: settings.value,
-          })
+          }, { generation: cacheGen })
     }
   } finally {
     if (silent) polling = false

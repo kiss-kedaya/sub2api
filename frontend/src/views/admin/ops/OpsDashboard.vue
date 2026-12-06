@@ -157,7 +157,7 @@ import {
   type OpsMetricThresholds
 } from '@/api/admin/ops'
 import { useAdminSettingsStore, useAppStore } from '@/stores'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import OpsDashboardHeader from './components/OpsDashboardHeader.vue'
 import OpsDashboardSkeleton from './components/OpsDashboardSkeleton.vue'
@@ -456,8 +456,8 @@ const showErrorTrendLoading = useDelayedLoading(loadingErrorTrend, {
   hasData: () => errorTrend.value !== null
 })
 
-function persistOpsCache() {
-  if (!opsEnabled.value || !isDefaultOpsScope() || !overview.value) return
+function persistOpsCache(cacheGen: number) {
+  if (!opsEnabled.value || !isDefaultOpsScope() || !overview.value || !isViewCacheGenerationCurrent(cacheGen)) return
   setViewCache<OpsDashboardCache>(OPS_CACHE_KEY, {
     overview: overview.value,
     throughputTrend: throughputTrend.value,
@@ -468,7 +468,7 @@ function persistOpsCache() {
     thresholds: metricThresholds.value,
     timeRange: timeRange.value,
     queryMode: queryMode.value
-  })
+  }, { generation: cacheGen })
 }
 
 // Auto refresh settings
@@ -661,15 +661,15 @@ function buildSwitchTrendParams() {
   return params
 }
 
-async function refreshOverviewWithCancel(fetchSeq: number, signal: AbortSignal, silent = false): Promise<boolean> {
+async function refreshOverviewWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false): Promise<boolean> {
   if (!opsEnabled.value) return true
   try {
     const data = await opsAPI.getDashboardOverview(buildApiParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return false
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     overview.value = data
     return true
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return false
     if (!silent || overview.value === null) {
       overview.value = null
       appStore.showError(err?.message || t('admin.ops.failedToLoadOverview'))
@@ -678,19 +678,19 @@ async function refreshOverviewWithCancel(fetchSeq: number, signal: AbortSignal, 
   }
 }
 
-async function refreshSwitchTrendWithCancel(fetchSeq: number, signal: AbortSignal, silent = false): Promise<boolean> {
+async function refreshSwitchTrendWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false): Promise<boolean> {
   if (!opsEnabled.value) return true
   if (!silent || switchTrend.value === null) {
     loadingSwitchTrend.value = true
   }
   try {
     const data = await opsAPI.getThroughputTrend(buildSwitchTrendParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return false
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     switchTrend.value = data
-    persistOpsCache()
+    persistOpsCache(cacheGen)
     return true
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return false
     if (!silent || switchTrend.value === null) {
       switchTrend.value = null
       appStore.showError(err?.message || t('admin.ops.failedToLoadSwitchTrend'))
@@ -703,18 +703,18 @@ async function refreshSwitchTrendWithCancel(fetchSeq: number, signal: AbortSigna
   }
 }
 
-async function refreshThroughputTrendWithCancel(fetchSeq: number, signal: AbortSignal, silent = false): Promise<boolean> {
+async function refreshThroughputTrendWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false): Promise<boolean> {
   if (!opsEnabled.value) return true
   if (!silent || throughputTrend.value === null) {
     loadingTrend.value = true
   }
   try {
     const data = await opsAPI.getThroughputTrend(buildApiParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return false
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     throughputTrend.value = data
     return true
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return false
     if (!silent || throughputTrend.value === null) {
       throughputTrend.value = null
       appStore.showError(err?.message || t('admin.ops.failedToLoadThroughputTrend'))
@@ -727,7 +727,7 @@ async function refreshThroughputTrendWithCancel(fetchSeq: number, signal: AbortS
   }
 }
 
-async function refreshCoreSnapshotWithCancel(fetchSeq: number, signal: AbortSignal, silent = false): Promise<boolean> {
+async function refreshCoreSnapshotWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false): Promise<boolean> {
   if (!opsEnabled.value) return true
   if (!silent || throughputTrend.value === null) {
     loadingTrend.value = true
@@ -737,19 +737,19 @@ async function refreshCoreSnapshotWithCancel(fetchSeq: number, signal: AbortSign
   }
   try {
     const data = await opsAPI.getDashboardSnapshotV2(buildApiParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return false
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     overview.value = data.overview
     throughputTrend.value = data.throughput_trend
     errorTrend.value = data.error_trend
-    persistOpsCache()
+    persistOpsCache(cacheGen)
     return true
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return false
     // Fallback to legacy split endpoints when snapshot endpoint is unavailable.
     const results = await Promise.all([
-      refreshOverviewWithCancel(fetchSeq, signal, silent),
-      refreshThroughputTrendWithCancel(fetchSeq, signal, silent),
-      refreshErrorTrendWithCancel(fetchSeq, signal, silent)
+      refreshOverviewWithCancel(fetchSeq, signal, cacheGen, silent),
+      refreshThroughputTrendWithCancel(fetchSeq, signal, cacheGen, silent),
+      refreshErrorTrendWithCancel(fetchSeq, signal, cacheGen, silent)
     ])
     return results.every(Boolean)
   } finally {
@@ -760,18 +760,18 @@ async function refreshCoreSnapshotWithCancel(fetchSeq: number, signal: AbortSign
   }
 }
 
-async function refreshLatencyHistogramWithCancel(fetchSeq: number, signal: AbortSignal, silent = false) {
+async function refreshLatencyHistogramWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false) {
   if (!opsEnabled.value) return
   if (!silent || latencyHistogram.value === null) {
     loadingLatency.value = true
   }
   try {
     const data = await opsAPI.getLatencyHistogram(buildApiParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     latencyHistogram.value = data
-    persistOpsCache()
+    persistOpsCache(cacheGen)
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!silent || latencyHistogram.value === null) {
       latencyHistogram.value = null
       appStore.showError(err?.message || t('admin.ops.failedToLoadLatencyHistogram'))
@@ -783,18 +783,18 @@ async function refreshLatencyHistogramWithCancel(fetchSeq: number, signal: Abort
   }
 }
 
-async function refreshErrorTrendWithCancel(fetchSeq: number, signal: AbortSignal, silent = false): Promise<boolean> {
+async function refreshErrorTrendWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false): Promise<boolean> {
   if (!opsEnabled.value) return true
   if (!silent || errorTrend.value === null) {
     loadingErrorTrend.value = true
   }
   try {
     const data = await opsAPI.getErrorTrend(buildApiParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return false
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     errorTrend.value = data
     return true
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return false
     if (!silent || errorTrend.value === null) {
       errorTrend.value = null
       appStore.showError(err?.message || t('admin.ops.failedToLoadErrorTrend'))
@@ -807,18 +807,18 @@ async function refreshErrorTrendWithCancel(fetchSeq: number, signal: AbortSignal
   }
 }
 
-async function refreshErrorDistributionWithCancel(fetchSeq: number, signal: AbortSignal, silent = false) {
+async function refreshErrorDistributionWithCancel(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false) {
   if (!opsEnabled.value) return
   if (!silent || errorDistribution.value === null) {
     loadingErrorDistribution.value = true
   }
   try {
     const data = await opsAPI.getErrorDistribution(buildApiParams(), { signal })
-    if (fetchSeq !== dashboardFetchSeq) return
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     errorDistribution.value = data
-    persistOpsCache()
+    persistOpsCache(cacheGen)
   } catch (err: any) {
-    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return
+    if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err) || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!silent || errorDistribution.value === null) {
       errorDistribution.value = null
       appStore.showError(err?.message || t('admin.ops.failedToLoadErrorDistribution'))
@@ -830,11 +830,11 @@ async function refreshErrorDistributionWithCancel(fetchSeq: number, signal: Abor
   }
 }
 
-async function refreshDeferredPanels(fetchSeq: number, signal: AbortSignal, silent = false) {
+async function refreshDeferredPanels(fetchSeq: number, signal: AbortSignal, cacheGen: number, silent = false) {
   if (!opsEnabled.value) return
   await Promise.all([
-    refreshLatencyHistogramWithCancel(fetchSeq, signal, silent),
-    refreshErrorDistributionWithCancel(fetchSeq, signal, silent)
+    refreshLatencyHistogramWithCancel(fetchSeq, signal, cacheGen, silent),
+    refreshErrorDistributionWithCancel(fetchSeq, signal, cacheGen, silent)
   ])
 }
 
@@ -856,6 +856,7 @@ async function fetchData(silent = false) {
   abortDashboardFetch()
   dashboardFetchSeq += 1
   const fetchSeq = dashboardFetchSeq
+  const cacheGen = getViewCacheGeneration()
   dashboardFetchController = new AbortController()
 
   isRefreshing.value = true
@@ -865,10 +866,10 @@ async function fetchData(silent = false) {
   }
   try {
     const [coreRefreshed, switchTrendRefreshed] = await Promise.all([
-      refreshCoreSnapshotWithCancel(fetchSeq, dashboardFetchController.signal, isSilent),
-      refreshSwitchTrendWithCancel(fetchSeq, dashboardFetchController.signal, isSilent),
+      refreshCoreSnapshotWithCancel(fetchSeq, dashboardFetchController.signal, cacheGen, isSilent),
+      refreshSwitchTrendWithCancel(fetchSeq, dashboardFetchController.signal, cacheGen, isSilent),
     ])
-    if (fetchSeq !== dashboardFetchSeq) return
+    if (fetchSeq !== dashboardFetchSeq || !isViewCacheGenerationCurrent(cacheGen)) return
 
     if (coreRefreshed && switchTrendRefreshed) {
       lastUpdated.value = new Date()
@@ -886,7 +887,7 @@ async function fetchData(silent = false) {
     }
 
     // Defer non-core visual panels to reduce initial blocking.
-    void refreshDeferredPanels(fetchSeq, dashboardFetchController.signal, isSilent)
+    void refreshDeferredPanels(fetchSeq, dashboardFetchController.signal, cacheGen, isSilent)
   } catch (err) {
     if (!isOpsDisabledError(err)) {
       console.error('[ops] failed to fetch dashboard data', err)
@@ -964,11 +965,14 @@ onMounted(async () => {
 })
 
 async function loadThresholds() {
+  const cacheGen = getViewCacheGeneration()
   try {
     const thresholds = await opsAPI.getMetricThresholds()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     metricThresholds.value = thresholds || null
-    persistOpsCache()
+    persistOpsCache(cacheGen)
   } catch (err) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     console.warn('[OpsDashboard] Failed to load thresholds', err)
     metricThresholds.value = null
   }

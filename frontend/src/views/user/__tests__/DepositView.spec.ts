@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import QRCode from 'qrcode'
 import DepositView from '../DepositView.vue'
+import { getViewCache, setViewCacheScope } from '@/utils/viewCache'
 
 const mocks = vi.hoisted(() => ({
   getDepositInfo: vi.fn(), getDepositHistory: vi.fn(), getDepositNetworkStatus: vi.fn(),
@@ -1660,5 +1661,58 @@ describe('user deposit OKX C2C exchange rate display', () => {
 
     expect(wrapper.get('.deposit-view__terms').text()).toContain('6.123456')
     expect(wrapper.find('[data-testid="deposit-rate-bonus-badge"]').exists()).toBe(false)
+  })
+})
+
+describe('user deposit viewCache cross-session isolation', () => {
+  it('blocks delayed info and history responses started under account A from writing into account B cache after scope switch', async () => {
+    setViewCacheScope('userA:user:https://example.test')
+    let resolveInfoA!: (value: unknown) => void
+    mocks.getDepositInfo.mockImplementationOnce(() => new Promise(resolve => { resolveInfoA = resolve }))
+
+    const wrapperInfoA = render()
+    await flushPromises()
+
+    // Account A logs out and Account B logs in while A's deposit-info read is still in flight.
+    setViewCacheScope('userB:user:https://example.test')
+    resolveInfoA({
+      enabled: true,
+      chains: [{ chain: 'bsc', address: '0x' + 'aa'.repeat(20), tokens: ['USDT'] }],
+      min_amount: 1,
+      max_amount: 0,
+    })
+    await flushPromises()
+    expect(getViewCache('user:deposit:info')).toBeUndefined()
+    wrapperInfoA.unmount()
+
+    // Same isolation check for a delayed deposit-history read.
+    setViewCacheScope('userA2:user:https://example.test')
+    let resolveHistoryA!: (value: unknown) => void
+    mocks.getDepositInfo.mockResolvedValueOnce({
+      enabled: true,
+      chains: [{ chain: 'bsc', address: '0x' + 'bb'.repeat(20), tokens: ['USDT'] }],
+      min_amount: 1,
+      max_amount: 0,
+    })
+    mocks.getDepositHistory.mockImplementationOnce(() => new Promise(resolve => { resolveHistoryA = resolve }))
+
+    const wrapperHistA = render()
+    await flushPromises()
+
+    setViewCacheScope('userB2:user:https://example.test')
+    resolveHistoryA([
+      {
+        chain: 'bsc',
+        tx_hash: '0x' + 'aa'.repeat(32),
+        token: 'USDT',
+        amount: '99',
+        status: 'credited',
+        credited: 99,
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+    await flushPromises()
+    expect(getViewCache('user:deposit:history')).toBeUndefined()
+    wrapperHistA.unmount()
   })
 })

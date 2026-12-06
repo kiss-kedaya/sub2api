@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import TeamsView from '@/views/user/TeamsView.vue'
 import TeamWorkspaceView from '@/views/user/TeamWorkspaceView.vue'
+import { setViewCache } from '@/utils/viewCache'
 import type {
   Team,
   TeamAPIKey,
@@ -1208,5 +1209,37 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     expect(sentPayload).not.toHaveProperty('max_api_keys')
     expect(sentPayload).not.toHaveProperty('daily_limit_usd')
     expect(sentPayload).not.toHaveProperty('monthly_limit_usd')
+  })
+
+  it('preserves user-edited settings fields when warm-mount silent detail refresh resolves', async () => {
+    setViewCache('user:teams:detail:1', sampleDetail)
+    let resolveFresh!: (detail: TeamDetail) => void
+    mockGetTeamDetail.mockImplementationOnce(
+      () => new Promise<TeamDetail>((resolve) => { resolveFresh = resolve }),
+    )
+
+    const wrapper = mountWorkspace()
+    await nextTick()
+    await wrapper.find('[data-testid="tab-settings"]').trigger('click')
+    await nextTick()
+
+    const form = wrapper.get('[data-testid="team-settings-form"]')
+    const nameInput = form.get('input')
+    await nameInput.setValue('User Renamed Team')
+    await nextTick()
+
+    resolveFresh({
+      ...sampleDetail,
+      name: 'Stale Server Name',
+      description: 'Updated Server Description',
+      balance: 250,
+    })
+    await flushPromises()
+
+    // Untouched field and team summary update from fresh server detail, while dirty name stays intact.
+    expect((form.get('input').element as HTMLInputElement).value).toBe('User Renamed Team')
+    expect((form.get('textarea').element as HTMLTextAreaElement).value).toBe('Updated Server Description')
+    expect(wrapper.get('[data-testid="kpi-team-balance"]').text()).toContain('250.0000')
+    expect(wrapper.get('h1').text()).toBe('Stale Server Name')
   })
 })

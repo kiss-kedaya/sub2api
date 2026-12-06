@@ -235,7 +235,7 @@ import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme
 import { useAuthStore } from '@/stores/auth'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useTicketNotificationStore } from '@/stores/ticketNotifications'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 import {
@@ -302,7 +302,6 @@ const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
 const defaultRangeKey = `${defaultRange.start}|${defaultRange.end}|hour`
-const currentRangeKey = () => `${startDate.value}|${endDate.value}|${granularity.value}`
 
 const cachedDashboard = getViewCache<AdminDashboardCache>(DASHBOARD_CACHE_KEY)
 const cachedRangeMatches = Boolean(
@@ -354,32 +353,33 @@ let usersTrendLoadSeq = 0
 let rankingLoadSeq = 0
 const rankingLimit = 12
 
-const persistDashboardCache = () => {
-  if (!stats.value) return
+const persistDashboardCache = (
+  cacheGen: number,
+  patch: Partial<AdminDashboardCache>,
+  sectionRangeKey?: string
+) => {
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
   const existing = getViewCache<AdminDashboardCache>(DASHBOARD_CACHE_KEY)
-  const next: AdminDashboardCache = {
-    ...(existing ?? {}),
-    stats: stats.value
-  }
-  if (currentRangeKey() === defaultRangeKey) {
+  const nextStats = patch.stats ?? stats.value ?? existing?.stats
+  if (!nextStats) return
+
+  const existingMatchesDefault = Boolean(
+    existing && (!existing.rangeKey || existing.rangeKey === defaultRangeKey)
+  )
+  const next: AdminDashboardCache = existingMatchesDefault
+    ? { ...existing!, stats: nextStats }
+    : { stats: nextStats }
+
+  if (sectionRangeKey !== undefined) {
+    if (sectionRangeKey !== defaultRangeKey) return
     next.rangeKey = defaultRangeKey
-    if (hasChartsData.value) {
-      next.trend = trendData.value
-      next.models = modelStats.value
-    }
-    if (hasUserTrendData.value) {
-      next.userTrend = userTrend.value
-    }
-    if (hasRankingData.value) {
-      next.ranking = {
-        items: rankingItems.value,
-        total_actual_cost: rankingTotalActualCost.value,
-        total_requests: rankingTotalRequests.value,
-        total_tokens: rankingTotalTokens.value
-      }
-    }
+    if (patch.trend !== undefined) next.trend = patch.trend
+    if (patch.models !== undefined) next.models = patch.models
+    if (patch.userTrend !== undefined) next.userTrend = patch.userTrend
+    if (patch.ranking !== undefined) next.ranking = patch.ranking
   }
-  setViewCache(DASHBOARD_CACHE_KEY, next)
+
+  setViewCache(DASHBOARD_CACHE_KEY, next, { generation: cacheGen })
 }
 
 // Granularity options for the toolbar select
@@ -725,6 +725,7 @@ const onDateRangeChange = (range: {
 // Load data
 const loadDashboardOverview = async (silent = false) => {
   const currentSeq = ++overviewLoadSeq
+  const cacheGen = getViewCacheGeneration()
   if (!silent || !stats.value) {
     loading.value = true
   }
@@ -737,13 +738,13 @@ const loadDashboardOverview = async (silent = false) => {
       include_group_stats: false,
       include_users_trend: false
     })
-    if (currentSeq !== overviewLoadSeq) return false
+    if (currentSeq !== overviewLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return false
     if (!response.stats) throw new Error('Missing dashboard overview')
     stats.value = response.stats
-    persistDashboardCache()
+    persistDashboardCache(cacheGen, { stats: response.stats })
     return true
   } catch (error) {
-    if (currentSeq === overviewLoadSeq) {
+    if (currentSeq === overviewLoadSeq && isViewCacheGenerationCurrent(cacheGen)) {
       if (!stats.value) {
         dashboardError.value = true
       }
@@ -757,28 +758,37 @@ const loadDashboardOverview = async (silent = false) => {
 
 const loadDashboardCharts = async (silent = false) => {
   const currentSeq = ++chartLoadSeq
+  const cacheGen = getViewCacheGeneration()
+  const reqStartDate = startDate.value
+  const reqEndDate = endDate.value
+  const reqGranularity = granularity.value
+  const requestRangeKey = `${reqStartDate}|${reqEndDate}|${reqGranularity}`
   if (!silent || !hasChartsData.value) {
     chartsLoading.value = true
   }
   chartsError.value = false
   try {
     const response = await adminAPI.dashboard.getSnapshotV2({
-      start_date: startDate.value,
-      end_date: endDate.value,
-      granularity: granularity.value,
+      start_date: reqStartDate,
+      end_date: reqEndDate,
+      granularity: reqGranularity,
       include_stats: false,
       include_trend: true,
       include_model_stats: true,
       include_group_stats: false,
       include_users_trend: false
     })
-    if (currentSeq !== chartLoadSeq) return
+    if (currentSeq !== chartLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     trendData.value = response.trend || []
     modelStats.value = response.models || []
     hasChartsData.value = true
-    persistDashboardCache()
+    persistDashboardCache(
+      cacheGen,
+      { trend: trendData.value, models: modelStats.value },
+      requestRangeKey
+    )
   } catch (error) {
-    if (currentSeq !== chartLoadSeq) return
+    if (currentSeq !== chartLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!silent || !hasChartsData.value) {
       chartsError.value = true
       trendData.value = []
@@ -792,23 +802,28 @@ const loadDashboardCharts = async (silent = false) => {
 
 const loadUsersTrend = async (silent = false) => {
   const currentSeq = ++usersTrendLoadSeq
+  const cacheGen = getViewCacheGeneration()
+  const reqStartDate = startDate.value
+  const reqEndDate = endDate.value
+  const reqGranularity = granularity.value
+  const requestRangeKey = `${reqStartDate}|${reqEndDate}|${reqGranularity}`
   if (!silent || !hasUserTrendData.value) {
     userTrendLoading.value = true
   }
   userTrendError.value = false
   try {
     const response = await adminAPI.dashboard.getUserUsageTrend({
-      start_date: startDate.value,
-      end_date: endDate.value,
-      granularity: granularity.value,
+      start_date: reqStartDate,
+      end_date: reqEndDate,
+      granularity: reqGranularity,
       limit: 12
     })
-    if (currentSeq !== usersTrendLoadSeq) return
+    if (currentSeq !== usersTrendLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     userTrend.value = response.trend || []
     hasUserTrendData.value = true
-    persistDashboardCache()
+    persistDashboardCache(cacheGen, { userTrend: userTrend.value }, requestRangeKey)
   } catch (error) {
-    if (currentSeq !== usersTrendLoadSeq) return
+    if (currentSeq !== usersTrendLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Error loading users trend:', error)
     if (!silent || !hasUserTrendData.value) {
       userTrendError.value = true
@@ -823,25 +838,40 @@ const loadUsersTrend = async (silent = false) => {
 
 const loadUserSpendingRanking = async (silent = false) => {
   const currentSeq = ++rankingLoadSeq
+  const cacheGen = getViewCacheGeneration()
+  const reqStartDate = startDate.value
+  const reqEndDate = endDate.value
+  const requestRangeKey = `${reqStartDate}|${reqEndDate}|${granularity.value}`
   if (!silent || !hasRankingData.value) {
     rankingLoading.value = true
   }
   rankingError.value = false
   try {
     const response = await adminAPI.dashboard.getUserSpendingRanking({
-      start_date: startDate.value,
-      end_date: endDate.value,
+      start_date: reqStartDate,
+      end_date: reqEndDate,
       limit: rankingLimit
     })
-    if (currentSeq !== rankingLoadSeq) return
+    if (currentSeq !== rankingLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     rankingItems.value = response.ranking || []
     rankingTotalActualCost.value = response.total_actual_cost || 0
     rankingTotalRequests.value = response.total_requests || 0
     rankingTotalTokens.value = response.total_tokens || 0
     hasRankingData.value = true
-    persistDashboardCache()
+    persistDashboardCache(
+      cacheGen,
+      {
+        ranking: {
+          items: rankingItems.value,
+          total_actual_cost: rankingTotalActualCost.value,
+          total_requests: rankingTotalRequests.value,
+          total_tokens: rankingTotalTokens.value
+        }
+      },
+      requestRangeKey
+    )
   } catch (error) {
-    if (currentSeq !== rankingLoadSeq) return
+    if (currentSeq !== rankingLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Error loading user spending ranking:', error)
     if (!silent || !hasRankingData.value) {
       rankingItems.value = []

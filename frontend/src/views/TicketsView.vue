@@ -310,7 +310,13 @@ import {
 } from '@/components/tickets/ticketImages'
 import { useTicketWorkspace } from '@/composables/useTicketWorkspace'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketStats } from '@/api/tickets'
 import { usersAPI } from '@/api/admin/users'
 import type { AdminUser } from '@/types'
@@ -366,9 +372,13 @@ const showDetailLoading = useDelayedLoading(detailLoading, {
   hasData: () => detail.value !== null && detail.value.ticket.id === selectedID.value,
 })
 
+let listCacheGen = getViewCacheGeneration()
 watch(loading, (next) => {
-  if (next) return
-  if (!listError.value) {
+  if (next) {
+    listCacheGen = getViewCacheGeneration()
+    return
+  }
+  if (!listError.value && isViewCacheGenerationCurrent(listCacheGen)) {
     hasLoadedTicketsOnce.value = true
     if (
       !props.admin &&
@@ -377,15 +387,19 @@ watch(loading, (next) => {
       !filters.status &&
       !filters.category
     ) {
-      setViewCache(USER_TICKETS_CACHE_KEY, {
-        items: items.value,
-        total: total.value,
-        page_size: filters.page_size,
-        stats: stats.value,
-      })
+      setViewCache(
+        USER_TICKETS_CACHE_KEY,
+        {
+          items: items.value,
+          total: total.value,
+          page_size: filters.page_size,
+          stats: stats.value,
+        },
+        { generation: listCacheGen },
+      )
     }
   }
-})
+}, { flush: 'sync' })
 
 const minCreateBalance = computed(() => {
   const raw = stats.value.min_create_balance

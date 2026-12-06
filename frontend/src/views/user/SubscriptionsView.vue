@@ -287,7 +287,12 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { platformBorderClass, platformBadgeClass, platformButtonClass, platformLabel } from '@/utils/platformColors'
 import {
@@ -333,16 +338,19 @@ function subscriptionPeakRateLabel(subscription: UserSubscription): string {
 
 async function loadSubscriptions(silent = false) {
   const isSilent = silent === true
+  const cacheGen = getViewCacheGeneration()
   try {
     if (!isSilent) {
       loading.value = true
     }
     loadError.value = false
     const next = await subscriptionsAPI.getMySubscriptions()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     subscriptions.value = next
     hasLoadedOnce.value = true
-    setViewCache(SUBSCRIPTIONS_CACHE_KEY, next)
+    setViewCache(SUBSCRIPTIONS_CACHE_KEY, next, { generation: cacheGen })
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Failed to load subscriptions:', error)
     if (!isSilent || !hasLoadedOnce.value) {
       loadError.value = true

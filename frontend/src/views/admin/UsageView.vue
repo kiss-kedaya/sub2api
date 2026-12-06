@@ -219,7 +219,7 @@ import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admi
 import { useAuthStore } from '@/stores/auth'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatReasoningEffort } from '@/utils/format'
 import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
@@ -315,7 +315,11 @@ const showEndpointStatsLoading = useDelayedLoading(endpointStatsLoading, {
   delayMs: 180,
   hasData: () => usageStats.value !== null,
 })
-let abortController: AbortController | null = null; let exportAbortController: AbortController | null = null
+let abortController: AbortController | null = null
+let silentAbortController: AbortController | null = null
+let exportAbortController: AbortController | null = null
+let chartInitTimer: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
 let chartReqSeq = 0
 let statsReqSeq = 0
 let modelStatsReqSeq = 0
@@ -569,8 +573,8 @@ const isDefaultUsageQuery = () => (
   filters.value.upstream_model_mismatch == null
 )
 
-const persistUsageCache = () => {
-  if (!isDefaultUsageQuery() || !hasLoadedLogsOnce.value) return
+const persistUsageCache = (cacheGen: number, wasDefaultQuery: boolean) => {
+  if (unmounted || !wasDefaultQuery || !isDefaultUsageQuery() || !hasLoadedLogsOnce.value || !isViewCacheGenerationCurrent(cacheGen)) return
   setViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY, {
     logs: usageLogs.value,
     total: pagination.total,
@@ -579,40 +583,55 @@ const persistUsageCache = () => {
     requestedModels: requestedModelStats.value,
     trendData: trendData.value,
     groupStats: groupStats.value,
-  })
+  }, { generation: cacheGen })
 }
 
 const loadLogs = async (silent = false) => {
   if (silent && loading.value) return
   const generation = silent ? logsGeneration : ++logsGeneration
-  if (!silent) {
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
+  let c: AbortController
+  if (silent) {
+    silentAbortController?.abort()
+    silentAbortController = new AbortController()
+    c = silentAbortController
+  } else {
+    silentAbortController?.abort()
+    silentAbortController = null
     abortController?.abort()
     abortController = new AbortController()
+    c = abortController
     loading.value = true
   }
-  const c = silent ? new AbortController() : abortController!
   try {
     const res = await adminAPI.usage.list(
       buildUsageListParams(pagination.page, pagination.page_size, false),
       { signal: c.signal }
     )
-    if (generation !== logsGeneration || c.signal.aborted) return
+    if (unmounted || generation !== logsGeneration || c.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     usageLogs.value = res.items
     pagination.total = res.total
     hasLoadedLogsOnce.value = true
-    persistUsageCache()
+    persistUsageCache(cacheGen, wasDefaultQuery)
     if (inflightOpen.value) void loadInflight(false)
   } catch (error: any) {
-    if (!silent && !c.signal.aborted) {
+    if (!unmounted && !silent && !c.signal.aborted && isViewCacheGenerationCurrent(cacheGen)) {
       console.error('Failed to load usage logs:', error)
       appStore.showError(error?.message || t('common.error'))
     }
   } finally {
-    if (!silent && abortController === c) loading.value = false
+    if (silent) {
+      if (silentAbortController === c) silentAbortController = null
+    } else if (abortController === c) {
+      loading.value = false
+    }
   }
 }
 const loadStats = async (force = false) => {
   const seq = ++statsReqSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
   endpointStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -622,14 +641,14 @@ const loadStats = async (force = false) => {
       stream: legacyStream === null ? undefined : legacyStream,
       ...(force ? { nocache: 1 } : {}),
     })
-    if (seq !== statsReqSeq) return
+    if (unmounted || seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     usageStats.value = s
     inboundEndpointStats.value = s.endpoints || []
     upstreamEndpointStats.value = s.upstream_endpoints || []
     endpointPathStats.value = s.endpoint_paths || []
-    persistUsageCache()
+    persistUsageCache(cacheGen, wasDefaultQuery)
   } catch (error) {
-    if (seq !== statsReqSeq) return
+    if (unmounted || seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Failed to load usage stats:', error)
     inboundEndpointStats.value = []
     upstreamEndpointStats.value = []
@@ -652,6 +671,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
   }
 
   const seq = ++modelStatsReqSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
   modelStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -673,12 +694,12 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
 
-    if (seq !== modelStatsReqSeq) return
+    if (unmounted || seq !== modelStatsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
 
     const models = response.models || []
     if (source === 'requested') {
       requestedModelStats.value = models
-      persistUsageCache()
+      persistUsageCache(cacheGen, wasDefaultQuery)
     } else if (source === 'upstream') {
       upstreamModelStats.value = models
     } else {
@@ -686,7 +707,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     }
     loadedModelSources[source] = true
   } catch (error) {
-    if (seq !== modelStatsReqSeq) return
+    if (unmounted || seq !== modelStatsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Failed to load model stats:', error)
     if (source === 'requested') {
       requestedModelStats.value = []
@@ -703,6 +724,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 
 const loadChartData = async () => {
   const seq = ++chartReqSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
   chartsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -727,11 +750,11 @@ const loadChartData = async () => {
       include_group_stats: true,
       include_users_trend: false
     })
-    if (seq !== chartReqSeq) return
+    if (unmounted || seq !== chartReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
     hasLoadedChartsOnce.value = true
-    persistUsageCache()
+    persistUsageCache(cacheGen, wasDefaultQuery)
   } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
 }
 // 「查询」按钮 / 筛选输入框回车：把草稿整份复制为生效条件（新对象，之后再改草稿不会污染已生效值），
@@ -1172,13 +1195,23 @@ onMounted(() => {
   loadLogs(hydratedUsageLogs)
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
-  window.setTimeout(() => {
-    void loadChartData()
+  chartInitTimer = setTimeout(() => {
+    chartInitTimer = null
+    if (!unmounted) void loadChartData()
   }, 120)
   loadSavedColumns()
   loadSavedErrColumns()
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort() })
+onUnmounted(() => {
+  unmounted = true
+  if (chartInitTimer !== null) {
+    clearTimeout(chartInitTimer)
+    chartInitTimer = null
+  }
+  abortController?.abort()
+  silentAbortController?.abort()
+  exportAbortController?.abort()
+})
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

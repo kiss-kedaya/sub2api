@@ -240,7 +240,7 @@ import { currencySymbol } from '@/components/payment/currency'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 
 interface AuditLog {
   id: number
@@ -316,7 +316,12 @@ const isDefaultOrdersQuery = () => (
   !orderFilters.order_type
 )
 
+let ordersRequestSeq = 0
+
 async function fetchOrders(silent = false) {
+  const seq = ++ordersRequestSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultOrdersQuery()
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     ordersLoading.value = true
@@ -327,23 +332,27 @@ async function fetchOrders(silent = false) {
       keyword: orderSearch.value || undefined, status: orderFilters.status || undefined,
       payment_type: orderFilters.payment_type || undefined, order_type: orderFilters.order_type || undefined,
     })
+    if (seq !== ordersRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     orders.value = res.data.items || []
     orderPagination.total = res.data.total || 0
     if (res.data.page_size > 0) orderPagination.page_size = res.data.page_size
     hasLoadedOnce.value = true
-    if (isDefaultOrdersQuery()) {
+    if (wasDefaultQuery && isDefaultOrdersQuery()) {
       setViewCache<AdminOrdersInitCache>(ORDERS_CACHE_KEY, {
         items: orders.value,
         total: orderPagination.total,
         pageSize: orderPagination.page_size,
-      })
+      }, { generation: cacheGen })
     }
   } catch (err: unknown) {
+    if (seq !== ordersRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!isSilent) {
       appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
     }
   } finally {
-    ordersLoading.value = false
+    if (seq === ordersRequestSeq) {
+      ordersLoading.value = false
+    }
   }
 }
 

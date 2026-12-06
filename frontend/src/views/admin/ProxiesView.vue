@@ -728,7 +728,7 @@ import { useTableSelection } from '@/composables/useTableSelection'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 
@@ -988,6 +988,7 @@ const fetchProxies = async (silent = false) => {
   }
   const currentAbortController = new AbortController()
   abortController = currentAbortController
+  const cacheGen = getViewCacheGeneration()
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     loading.value = true
@@ -1001,7 +1002,7 @@ const fetchProxies = async (silent = false) => {
         { signal: currentAbortController.signal }
       )
     )
-    if (!response || currentAbortController.signal.aborted || abortController !== currentAbortController) {
+    if (!response || currentAbortController.signal.aborted || abortController !== currentAbortController || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     proxies.value = response.items
@@ -1016,7 +1017,7 @@ const fetchProxies = async (silent = false) => {
         pageSize: pagination.page_size,
         sortBy: sortState.sort_by,
         sortOrder: sortState.sort_order
-      })
+      }, { generation: cacheGen })
     }
   } catch (error) {
     if (isAbortError(error)) {

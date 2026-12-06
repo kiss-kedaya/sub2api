@@ -430,7 +430,7 @@ import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from
 import { useTableSelection } from '@/composables/useTableSelection'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { adminAPI } from '@/api/admin'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import {
@@ -776,6 +776,7 @@ const fetchCodes = async (silent = false) => {
   }
   const currentController = new AbortController()
   abortController = currentController
+  const cacheGen = getViewCacheGeneration()
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     loading.value = true
@@ -792,7 +793,7 @@ const fetchCodes = async (silent = false) => {
         }
       )
     )
-    if (!response || currentController.signal.aborted) {
+    if (!response || currentController.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     codes.value = response.items
@@ -807,7 +808,7 @@ const fetchCodes = async (silent = false) => {
         pageSize: pagination.page_size,
         sortBy: sortState.sort_by,
         sortOrder: sortState.sort_order
-      })
+      }, { generation: cacheGen })
     }
   } catch (error: any) {
     if (

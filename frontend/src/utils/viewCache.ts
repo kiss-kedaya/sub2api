@@ -14,6 +14,7 @@
 export interface ViewCacheOptions {
   maxAgeMs?: number
   staleTimeMs?: number
+  generation?: number
 }
 
 export interface ViewCacheEntry<T> {
@@ -99,6 +100,14 @@ function readValidEntry<T>(fullKey: string): { entry: InternalCacheEntry<T>; age
   return { entry, ageMs }
 }
 
+export function getViewCacheGeneration(): number {
+  return cacheGeneration
+}
+
+export function isViewCacheGenerationCurrent(generation: number): boolean {
+  return generation === cacheGeneration
+}
+
 export function getViewCacheEntry<T>(key: string): { data: T; updatedAt: number; isStale: boolean } | undefined {
   if (!key) return undefined
   const hit = readValidEntry<T>(toScopedKey(key))
@@ -118,6 +127,9 @@ export function getViewCache<T>(key: string): T | undefined {
 
 export function setViewCache<T>(key: string, data: T, options?: ViewCacheOptions): void {
   if (!key) return
+  if (options?.generation !== undefined && options.generation !== cacheGeneration) {
+    return
+  }
   const fullKey = toScopedKey(key)
   // Any older in-flight prefetch for this key must not overwrite this newer explicit write.
   invalidateInflightRecord(fullKey)
@@ -164,6 +176,9 @@ export function prefetchViewCache<T>(
   options?: ViewCacheOptions
 ): Promise<T | undefined> {
   if (!key) return Promise.resolve(undefined)
+  if (options?.generation !== undefined && options.generation !== cacheGeneration) {
+    return Promise.resolve(undefined)
+  }
 
   const fullKey = toScopedKey(key)
   const hit = readValidEntry<T>(fullKey)

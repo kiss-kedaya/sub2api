@@ -499,7 +499,13 @@ import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { hasWechatResumeQuery, parseWechatResumeRoute, stripWechatResumeQuery } from './paymentWechatResume'
 
 const i18n = useI18n()
@@ -1618,10 +1624,11 @@ if (cachedCheckout) {
 onMounted(async () => {
   document.addEventListener('fullscreenchange', handleRechargeCenterFullscreenChange)
   const hadCached = hasLoadedOnce.value
+  const cacheGen = getViewCacheGeneration()
   try {
     const res = await paymentAPI.getCheckoutInfo()
-    setViewCache(PURCHASE_CACHE_KEY, res.data)
-    if (disposed) return
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(PURCHASE_CACHE_KEY, res.data, { generation: cacheGen })
     checkout.value = res.data
     hasLoadedOnce.value = true
     selectPreferredMethod()

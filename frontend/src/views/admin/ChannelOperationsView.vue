@@ -210,7 +210,7 @@ import ChannelOperationsMetrics from '@/components/admin/operations/ChannelOpera
 import * as channelsAPI from '@/api/admin/channels'
 import * as ops from '@/api/admin/channelOperations'
 import type { Channel } from '@/api/admin/channels'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 interface ChannelOpsInitCache {
@@ -279,19 +279,21 @@ function message(e: unknown) { return (e as { status?: number } | null)?.status 
 function upstreamLabel(id: number) { return id <= 0 ? t('channelOps.unassigned') : catalog.value?.upstreams.find(u => u.id === id)?.name || `#${id}` }
 async function refresh(silent = false) {
   const current = ++request; controller?.abort(); controller = new AbortController(); const signal = controller.signal
+  const cacheGen = getViewCacheGeneration()
   if (!silent) loading.value = true
   error.value = channelsError.value = catalogError.value = ''
   if (!channelId.value) upstreamId.value = 0
   const start = new Date(from.value), end = new Date(until.value)
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start || end.getTime() - start.getTime() > 31 * 86400_000) { error.value = t('channelOps.invalidWindow'); loading.value = false; return }
   const requestedChannel = channelId.value
+  const wasDefaultScope = isDefaultOverviewScope()
   const results = await Promise.allSettled([
     channelsAPI.list(channelPage.value, pageSize, { search: channelSearch.value }, { signal }),
     channelId.value ? channelsAPI.getById(channelId.value) : Promise.resolve(null),
     channelId.value ? ops.catalog(channelId.value, { page: memberPage.value, page_size: pageSize, search: memberSearch.value, upstream_page: upstreamPage.value, upstream_search: upstreamSearch.value, upstream_id: 0, membership: membership.value }, signal) : Promise.resolve(null),
     ops.snapshot({ channel_id: channelId.value, upstream_id: upstreamId.value, account_id: accountId.value, group_id: groupId.value || 0, from: start.toISOString(), until: end.toISOString(), model: model.value, model_scope: modelScope.value, dimension: dimension.value, page: statsPage.value, page_size: pageSize, quality_before: qualityBefore.value }, signal)
   ])
-  if (!alive || request !== current) return
+  if (!alive || request !== current || !isViewCacheGenerationCurrent(cacheGen)) return
   const [list, selected, members, stats] = results
   if (list.status === 'fulfilled') { channels.value = list.value.items; channelTotal.value = list.value.total } else channelsError.value = message(list.reason)
   if (selected.status === 'fulfilled') selectedChannel.value = selected.value; else catalogError.value = message(selected.reason)
@@ -301,12 +303,12 @@ async function refresh(silent = false) {
     snapshot.value = next
     snapshotStale.value = (['usage', 'quality', 'errors', 'capacity'] as const).some(key => !!next[key].stale_error)
   } else { error.value = message(stats.reason); snapshotStale.value = !!snapshot.value }
-  if (isDefaultOverviewScope() && list.status === 'fulfilled' && stats.status === 'fulfilled') {
+  if (wasDefaultScope && isDefaultOverviewScope() && list.status === 'fulfilled' && stats.status === 'fulfilled') {
     setViewCache<ChannelOpsInitCache>(CHANNEL_OPS_CACHE_KEY, {
       channels: channels.value,
       channelTotal: channelTotal.value,
       snapshot: snapshot.value,
-    })
+    }, { generation: cacheGen })
   }
   loading.value = false
   void router.replace({ query: { ...route.query, channel_id: channelId.value || undefined, upstream_id: upstreamId.value || undefined, account_id: accountId.value || undefined } })

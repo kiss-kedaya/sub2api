@@ -409,7 +409,13 @@ import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { explorerTxURL } from '@/utils/cryptoExplorer'
@@ -1070,10 +1076,11 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
   stopPolling()
   historyInFlight = true
   if (options.manual) manualRefreshingHistory.value = true
+  const cacheGen = getViewCacheGeneration()
   try {
     const next = await getDepositHistory()
-    setViewCache(DEPOSIT_HISTORY_CACHE_KEY, next)
-    if (disposed || depositBlocked.value) return
+    if (disposed || depositBlocked.value || !isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(DEPOSIT_HISTORY_CACHE_KEY, next, { generation: cacheGen })
     const hadLoaded = historyLoadedOnce.value
     historyLoadedOnce.value = true
     if (historyError.value) historyError.value = false
@@ -1084,6 +1091,7 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
     history.value = next
     if (addedKeys.length) markFreshRecords(addedKeys)
   } catch (error) {
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
     if (isKeyRotationRequiredError(error)) {
       keyRotationDenied.value = true
       invalidateViewCache('user:deposit')
@@ -1127,12 +1135,14 @@ async function refreshNetworkStatuses() {
   if (disposed || depositBlocked.value || networkStatusRequest.value) return
   const request = new AbortController()
   networkStatusRequest.value = request
+  const cacheGen = getViewCacheGeneration()
   try {
     const next = await getDepositNetworkStatus(request.signal)
-    if (next.length) setViewCache(DEPOSIT_NETWORK_CACHE_KEY, next)
-    if (!disposed && !depositBlocked.value && !request.signal.aborted) acceptNetworkStatuses(next)
+    if (disposed || depositBlocked.value || request.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (next.length) setViewCache(DEPOSIT_NETWORK_CACHE_KEY, next, { generation: cacheGen })
+    acceptNetworkStatuses(next)
   } catch (error) {
-    if (disposed || request.signal.aborted) return
+    if (disposed || request.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     if (isKeyRotationRequiredError(error)) keyRotationDenied.value = true
     // A background refresh that fails is silent: the existing observations keep
     // running until their expiry, and the user is never told a working network
@@ -1175,16 +1185,19 @@ async function refreshDepositRate() {
   if (disposed || depositBlocked.value || loading.value || !isOkxC2CRate.value || rateRefreshInFlight) return
   stopRateRefresh()
   rateRefreshInFlight = true
+  const cacheGen = getViewCacheGeneration()
   try {
     const next = await getDepositInfo()
-    setViewCache(DEPOSIT_INFO_CACHE_KEY, next)
-    if (disposed || depositBlocked.value) return
+    if (disposed || depositBlocked.value || !isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(DEPOSIT_INFO_CACHE_KEY, next, { generation: cacheGen })
     info.value = next
     if (!next.chains.some(c => c.chain === selectedChain.value)) {
       selectedChain.value = next.chains[0]?.chain ?? ''
     }
   } catch (error) {
-    if (isKeyRotationRequiredError(error)) keyRotationDenied.value = true
+    if (!disposed && isViewCacheGenerationCurrent(cacheGen) && isKeyRotationRequiredError(error)) {
+      keyRotationDenied.value = true
+    }
   } finally {
     rateRefreshInFlight = false
     scheduleRateRefresh()
@@ -1213,16 +1226,17 @@ async function load(silent = false) {
   }
   loadError.value = false
   void refreshNetworkStatuses()
+  const cacheGen = getViewCacheGeneration()
   try {
     const next = await getDepositInfo()
-    setViewCache(DEPOSIT_INFO_CACHE_KEY, next)
-    if (disposed) return
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(DEPOSIT_INFO_CACHE_KEY, next, { generation: cacheGen })
     info.value = next
     if (!info.value.chains.some(c => c.chain === selectedChain.value)) {
       selectedChain.value = info.value.chains[0]?.chain ?? ''
     }
   } catch (error) {
-    if (disposed) return
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
     if (isKeyRotationRequiredError(error)) {
       info.value = null
       keyRotationDenied.value = true

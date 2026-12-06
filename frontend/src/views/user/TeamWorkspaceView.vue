@@ -1860,7 +1860,13 @@ import { userGroupsAPI } from '@/api/groups'
 import { teamsAPI } from '@/api/teams'
 import { useClipboard } from '@/composables/useClipboard'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import type {
   ApiKey,
@@ -3024,7 +3030,7 @@ async function handleWithdraw(): Promise<void> {
 
 // ==================== Settings & Lifecycle ====================
 const savingSettings = ref(false)
-const settingsForm = reactive<{
+interface SettingsFormState {
   name: string
   description: string
   max_members: string | number
@@ -3033,7 +3039,19 @@ const settingsForm = reactive<{
   monthly_limit_usd: string | number
   allow_member_key_creation: boolean
   status: TeamStatus
-}>({
+}
+type SettingsFormKey = keyof SettingsFormState
+const SETTINGS_FORM_KEYS: readonly SettingsFormKey[] = [
+  'name',
+  'description',
+  'max_members',
+  'max_api_keys',
+  'daily_limit_usd',
+  'monthly_limit_usd',
+  'allow_member_key_creation',
+  'status',
+]
+const settingsForm = reactive<SettingsFormState>({
   name: '',
   description: '',
   max_members: '20',
@@ -3043,21 +3061,56 @@ const settingsForm = reactive<{
   allow_member_key_creation: true,
   status: 'active',
 })
+let settingsBaseline: SettingsFormState | null = null
+const dirtySettingsFields = new Set<SettingsFormKey>()
 
 const teamStatusOptions = computed<SelectOption[]>(() => [
   { value: 'active', label: t('teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
   { value: 'disabled', label: t('teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
 ])
 
-function syncSettingsForm(detail: TeamDetail): void {
-  settingsForm.name = detail.name
-  settingsForm.description = detail.description || ''
-  settingsForm.max_members = String(detail.max_members)
-  settingsForm.max_api_keys = String(detail.max_api_keys)
-  settingsForm.daily_limit_usd = detail.daily_limit_usd != null ? String(detail.daily_limit_usd) : ''
-  settingsForm.monthly_limit_usd = detail.monthly_limit_usd != null ? String(detail.monthly_limit_usd) : ''
-  settingsForm.allow_member_key_creation = detail.allow_member_key_creation
-  settingsForm.status = detail.status
+function buildSettingsSnapshot(detail: TeamDetail): SettingsFormState {
+  return {
+    name: detail.name,
+    description: detail.description || '',
+    max_members: String(detail.max_members),
+    max_api_keys: String(detail.max_api_keys),
+    daily_limit_usd: detail.daily_limit_usd != null ? String(detail.daily_limit_usd) : '',
+    monthly_limit_usd: detail.monthly_limit_usd != null ? String(detail.monthly_limit_usd) : '',
+    allow_member_key_creation: detail.allow_member_key_creation,
+    status: detail.status,
+  }
+}
+
+function isSettingsFieldEqual(a: string | number | boolean, b: string | number | boolean): boolean {
+  if (typeof a === 'boolean' || typeof b === 'boolean') return Boolean(a) === Boolean(b)
+  return String(a ?? '') === String(b ?? '')
+}
+
+function assignSettingsField<K extends SettingsFormKey>(target: SettingsFormState, key: K, value: SettingsFormState[K]): void {
+  target[key] = value
+}
+
+function syncSettingsForm(detail: TeamDetail, preserveDirty = false): void {
+  const next = buildSettingsSnapshot(detail)
+  if (!preserveDirty || !settingsBaseline) {
+    for (const key of SETTINGS_FORM_KEYS) {
+      assignSettingsField(settingsForm, key, next[key])
+    }
+    settingsBaseline = { ...next }
+    dirtySettingsFields.clear()
+    return
+  }
+
+  for (const key of SETTINGS_FORM_KEYS) {
+    if (!isSettingsFieldEqual(settingsForm[key], settingsBaseline[key])) {
+      dirtySettingsFields.add(key)
+    }
+    if (!dirtySettingsFields.has(key)) {
+      assignSettingsField(settingsForm, key, next[key])
+      assignSettingsField(settingsBaseline, key, next[key])
+    }
+  }
 }
 
 let settingsSaveReqSeq = 0
@@ -3100,11 +3153,13 @@ async function handleSaveSettings(): Promise<void> {
     }
 
     await teamsAPI.updateTeam(targetTeamId, payload)
+    dirtySettingsFields.clear()
+    settingsBaseline = null
     invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.settings.saved'))
     const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
     if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
-      followUps.push(loadTeamDetailOnly(targetTeamId, visit))
+      followUps.push(loadTeamDetailOnly(targetTeamId, visit, false))
     }
     await Promise.allSettled(followUps)
   } catch (err) {
@@ -3254,14 +3309,17 @@ let isUnmounted = false
 async function loadTeamDetailOnly(
   targetTeamId = teamId.value,
   expectedVisit = workspaceVisitSeq,
+  preserveDirtySettings = true,
 ): Promise<void> {
   if (!targetTeamId || targetTeamId !== teamId.value || expectedVisit !== workspaceVisitSeq) return
   const seq = ++detailReqSeq
+  const cacheGen = getViewCacheGeneration()
   const detail = await teamsAPI.getTeamDetail(targetTeamId)
-  setViewCache(teamDetailCacheKey(targetTeamId), detail)
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
+  setViewCache(teamDetailCacheKey(targetTeamId), detail, { generation: cacheGen })
   if (isUnmounted || seq !== detailReqSeq || expectedVisit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
   team.value = detail
-  syncSettingsForm(detail)
+  syncSettingsForm(detail, preserveDirtySettings)
   teamsStore.setActiveTeamId(detail.id)
 }
 
@@ -3359,6 +3417,8 @@ function resetWorkspaceStateForTeamSwitch(): void {
   ledgerReqSeq += 1
 
   team.value = null
+  settingsBaseline = null
+  dirtySettingsFields.clear()
   loadError.value = ''
   refreshing.value = false
   creatingInvite.value = false

@@ -314,7 +314,12 @@ import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { formatReasoningEffort } from '@/utils/format'
 import { collectUsageForExport, isUsageExportRateLimited, UsageExportChangedError } from '@/utils/usageExport'
 import { isUsageStatsBusyError, usageStatsBusyRetryDelayMs } from '@/utils/usageStatsBusy'
@@ -685,6 +690,7 @@ const buildUsageListParams = (page: number, pageSize: number): UsageQueryParams 
 })
 
 let logsGeneration = 0
+let silentLogsAbortController: AbortController | null = null
 const inflightOpen = ref(false)
 const inflightRows = ref<UsageLog[]>([])
 const inflightLoading = ref(false)
@@ -731,33 +737,42 @@ const toggleInflight = () => {
 const loadLogs = async (silent = false) => {
   if (silent && loading.value) return
   const generation = silent ? logsGeneration : ++logsGeneration
+  const cacheGen = getViewCacheGeneration()
   if (!silent) {
     abortController?.abort()
     abortController = new AbortController()
     loading.value = true
+  } else {
+    silentLogsAbortController?.abort()
+    silentLogsAbortController = new AbortController()
   }
-  const controller = silent ? new AbortController() : abortController!
+  const controller = silent ? silentLogsAbortController! : abortController!
   try {
     const res = await usageAPI.query(buildUsageListParams(pagination.page, pagination.page_size), {
       signal: controller.signal,
     })
-    if (generation !== logsGeneration) return
+    if (generation !== logsGeneration || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!controller.signal.aborted) {
       usageLogs.value = res.items
       pagination.total = res.total
       hasLoadedLogsOnce.value = true
       if (pagination.page === 1 && isDefaultUsageQuery() && sortState.sort_by === 'created_at' && sortState.sort_order === 'desc') {
-        setViewCache(USAGE_LOGS_CACHE_KEY, {
-          start_date: startDate.value,
-          end_date: endDate.value,
-          page_size: pagination.page_size,
-          items: res.items,
-          total: res.total,
-        })
+        setViewCache(
+          USAGE_LOGS_CACHE_KEY,
+          {
+            start_date: startDate.value,
+            end_date: endDate.value,
+            page_size: pagination.page_size,
+            items: res.items,
+            total: res.total,
+          },
+          { generation: cacheGen },
+        )
       }
       if (inflightOpen.value) void loadInflight(false)
     }
   } catch (error: any) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     // 列表总数（COUNT）也走后端并发闸：繁忙时保留当前这页、不弹错误，稍后自动重试一次。
     if (generation === logsGeneration && deferWhenStatsBusy(error, 'logs', () => loadLogs(silent))) return
     if (!silent && error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
@@ -765,6 +780,7 @@ const loadLogs = async (silent = false) => {
     }
   } finally {
     if (!silent && abortController === controller) loading.value = false
+    if (silent && silentLogsAbortController === controller) silentLogsAbortController = null
   }
 }
 // The cards only need the totals, the endpoint chart needs the endpoint text of every row. Asking for them
@@ -772,19 +788,24 @@ const loadLogs = async (silent = false) => {
 const loadSummary = async (silent = false) => {
   const isSilent = silent === true
   const seq = ++summaryReqSeq
+  const cacheGen = getViewCacheGeneration()
   const requestedStart = startDate.value
   const requestedEnd = endDate.value
   const cacheable = isDefaultUsageQuery()
   if (!isSilent) statsLoading.value = true
   try {
     const stats = await usageAPI.getStats({ ...normalizedFilters.value, scope: 'summary' })
-    if (seq !== summaryReqSeq) return
+    if (seq !== summaryReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     usageStats.value = stats
     if (cacheable) {
-      setViewCache(USAGE_SUMMARY_CACHE_KEY, { start_date: requestedStart, end_date: requestedEnd, stats })
+      setViewCache(
+        USAGE_SUMMARY_CACHE_KEY,
+        { start_date: requestedStart, end_date: requestedEnd, stats },
+        { generation: cacheGen },
+      )
     }
   } catch (error) {
-    if (seq !== summaryReqSeq) return
+    if (seq !== summaryReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (deferWhenStatsBusy(error, 'summary', () => loadSummary(isSilent))) return
     console.error('Failed to load usage summary:', error)
   } finally {
@@ -795,23 +816,28 @@ const loadSummary = async (silent = false) => {
 const loadEndpointStats = async (silent = false) => {
   const isSilent = silent === true
   const seq = ++statsReqSeq
+  const cacheGen = getViewCacheGeneration()
   const requestedStart = startDate.value
   const requestedEnd = endDate.value
   const cacheable = isDefaultUsageQuery()
   if (!isSilent) endpointStatsLoading.value = true
   try {
     const stats = await usageAPI.getStats({ ...normalizedFilters.value, scope: 'endpoints' })
-    if (seq !== statsReqSeq) return
+    if (seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     const nextEndpoints = stats.endpoints || []
     inboundEndpointStats.value = nextEndpoints
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
     hasLoadedEndpointsOnce.value = true
     if (cacheable) {
-      setViewCache(USAGE_ENDPOINTS_CACHE_KEY, { start_date: requestedStart, end_date: requestedEnd, endpoints: nextEndpoints })
+      setViewCache(
+        USAGE_ENDPOINTS_CACHE_KEY,
+        { start_date: requestedStart, end_date: requestedEnd, endpoints: nextEndpoints },
+        { generation: cacheGen },
+      )
     }
   } catch (error) {
-    if (seq !== statsReqSeq) return
+    if (seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (deferWhenStatsBusy(error, 'endpoints', () => loadEndpointStats(isSilent))) return
     console.error('Failed to load endpoint stats:', error)
     if (!isSilent || !hasLoadedEndpointsOnce.value) {
@@ -832,6 +858,7 @@ const loadStats = (silentSummary = false, silentEndpoints = false) => {
 const loadModelStats = async (silent = false) => {
   const isSilent = silent === true
   const seq = ++modelStatsReqSeq
+  const cacheGen = getViewCacheGeneration()
   const requestedStart = startDate.value
   const requestedEnd = endDate.value
   const cacheable = isDefaultUsageQuery()
@@ -841,16 +868,20 @@ const loadModelStats = async (silent = false) => {
       ...normalizedFilters.value,
       model_source: 'requested',
     })
-    if (seq !== modelStatsReqSeq) return
+    if (seq !== modelStatsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     const nextModels = response.models || []
     requestedModelStats.value = nextModels
     hasLoadedModelsOnce.value = true
     refreshModelOptions(nextModels)
     if (cacheable) {
-      setViewCache(USAGE_MODELS_CACHE_KEY, { start_date: requestedStart, end_date: requestedEnd, models: nextModels })
+      setViewCache(
+        USAGE_MODELS_CACHE_KEY,
+        { start_date: requestedStart, end_date: requestedEnd, models: nextModels },
+        { generation: cacheGen },
+      )
     }
   } catch (error) {
-    if (seq !== modelStatsReqSeq) return
+    if (seq !== modelStatsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (deferWhenStatsBusy(error, 'models', () => loadModelStats(isSilent))) return
     console.error('Failed to load model stats:', error)
     if (!isSilent || !hasLoadedModelsOnce.value) {
@@ -864,6 +895,7 @@ const loadModelStats = async (silent = false) => {
 const loadChartData = async (silent = false) => {
   const isSilent = silent === true
   const seq = ++chartReqSeq
+  const cacheGen = getViewCacheGeneration()
   const requestedStart = startDate.value
   const requestedEnd = endDate.value
   const requestedGranularity = granularity.value
@@ -877,23 +909,27 @@ const loadChartData = async (silent = false) => {
       include_model_stats: false,
       include_group_stats: true,
     })
-    if (seq !== chartReqSeq) return
+    if (seq !== chartReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     const nextTrend = snapshot.trend || []
     const nextGroups = snapshot.groups || []
     trendData.value = nextTrend
     groupStats.value = nextGroups
     hasLoadedChartsOnce.value = true
     if (cacheable) {
-      setViewCache(USAGE_CHARTS_CACHE_KEY, {
-        start_date: requestedStart,
-        end_date: requestedEnd,
-        granularity: requestedGranularity,
-        trend: nextTrend,
-        groups: nextGroups,
-      })
+      setViewCache(
+        USAGE_CHARTS_CACHE_KEY,
+        {
+          start_date: requestedStart,
+          end_date: requestedEnd,
+          granularity: requestedGranularity,
+          trend: nextTrend,
+          groups: nextGroups,
+        },
+        { generation: cacheGen },
+      )
     }
   } catch (error) {
-    if (seq !== chartReqSeq) return
+    if (seq !== chartReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (deferWhenStatsBusy(error, 'charts', () => loadChartData(isSilent))) return
     console.error('Failed to load chart data:', error)
     if (!isSilent || !hasLoadedChartsOnce.value) {
@@ -1404,14 +1440,16 @@ const loadApiKeys = async () => {
 }
 
 const loadFilterOptions = async () => {
+  const cacheGen = getViewCacheGeneration()
   try {
     const [keys, availableGroups] = await Promise.all([
       loadApiKeys(),
       userGroupsAPI.getAvailable(),
     ])
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     apiKeys.value = keys
     groups.value = availableGroups
-    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, availableGroups)
+    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, availableGroups, { generation: cacheGen })
   } catch (error) {
     console.error('Failed to load usage filter options:', error)
   }
@@ -1496,6 +1534,7 @@ onUnmounted(() => {
   clearStatsBusy()
   exportController?.abort()
   abortController?.abort()
+  silentLogsAbortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
   window.removeEventListener('resize', handleColumnDropdownReposition)
   window.removeEventListener('scroll', handleColumnDropdownReposition, true)

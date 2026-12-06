@@ -17,7 +17,6 @@ import { prefetchViewCache } from '@/utils/viewCache'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useSubscriptionStore } from '@/stores/subscriptions'
-import { useTeamsStore } from '@/stores/teams'
 import { paymentAPI } from '@/api/payment'
 import {
   getDepositHistory,
@@ -36,6 +35,7 @@ import { groupWatchAPI } from '@/api/groupWatch'
 import subscriptionsAPI from '@/api/subscriptions'
 import userAPI from '@/api/user'
 import { ticketsAPI } from '@/api/tickets'
+import { teamsAPI } from '@/api/teams'
 import subsiteAdminAPI from '@/api/subsiteAdmin'
 import { getMySubsiteApplication } from '@/api/subsiteApplication'
 import {
@@ -394,19 +394,21 @@ export function registerUserRoutePrefetchers(): void {
     })
   })
 
-  // /teams — TeamsView
+  // /teams — TeamsView (read-only into scoped viewCache; never mutate unscoped teamsStore on hover)
   registerRouteDataPrefetcher('/teams', async () => {
     const stores = getStores()
     if (!stores) return
     if (!isFeatureFlagEnabled(FeatureFlags.teams)) return
 
-    const teamsStore = useTeamsStore()
-    await prefetchViewCache('user:teams:loaded', async () => {
-      await Promise.all([
-        teamsStore.fetchMyTeams(false),
-        teamsStore.fetchMyInvitations(),
+    await prefetchViewCache('user:teams:list', async () => {
+      const [teams, invitations] = await Promise.all([
+        teamsAPI.listMyTeams(),
+        teamsAPI.listMyInvitations(),
       ])
-      return true
+      return {
+        teams: Array.isArray(teams) ? teams : [],
+        invitations: Array.isArray(invitations) ? invitations : [],
+      }
     })
   })
 

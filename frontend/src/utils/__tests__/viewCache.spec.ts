@@ -3,7 +3,9 @@ import {
   clearViewCache,
   getViewCache,
   getViewCacheEntry,
+  getViewCacheGeneration,
   invalidateViewCache,
+  isViewCacheGenerationCurrent,
   prefetchViewCache,
   setViewCache,
   setViewCacheScope,
@@ -224,5 +226,49 @@ describe('viewCache', () => {
     resolveOld('older-prefetch-data')
     expect(await pending).toBeUndefined()
     expect(getViewCache('user:deposit:init')).toBe('newer-live-data')
+  })
+
+  it('ignores late direct setViewCache writes whose generation predates clearViewCache or scope switch', async () => {
+    setViewCacheScope('userA:user:https://example.test')
+    const genA = getViewCacheGeneration()
+    expect(isViewCacheGenerationCurrent(genA)).toBe(true)
+
+    // Same-scope no-op keeps generation unchanged.
+    setViewCacheScope('userA:user:https://example.test')
+    expect(getViewCacheGeneration()).toBe(genA)
+    expect(isViewCacheGenerationCurrent(genA)).toBe(true)
+
+    // Switch to user B -> generation advances and user A's late direct write is ignored.
+    setViewCacheScope('userB:user:https://example.test')
+    const genB = getViewCacheGeneration()
+    expect(genB).toBeGreaterThan(genA)
+    expect(isViewCacheGenerationCurrent(genA)).toBe(false)
+    expect(isViewCacheGenerationCurrent(genB)).toBe(true)
+
+    // Even if user B has an in-flight prefetch on the same key, user A's stale direct write
+    // must neither pollute user B's cache nor cancel user B's fresh in-flight prefetch.
+    let resolveUserB!: (value: string) => void
+    const userBPrefetch = prefetchViewCache(
+      'user:deposit:info',
+      () => new Promise<string>((resolve) => { resolveUserB = resolve })
+    )
+
+    setViewCache('user:deposit:info', 'userA-secret', { generation: genA })
+    expect(getViewCache('user:deposit:info')).toBeUndefined()
+
+    resolveUserB('userB-fresh')
+    expect(await userBPrefetch).toBe('userB-fresh')
+    expect(getViewCache('user:deposit:info')).toBe('userB-fresh')
+
+    // After clearViewCache(), genB is also stale and ignored.
+    clearViewCache()
+    expect(isViewCacheGenerationCurrent(genB)).toBe(false)
+    setViewCache('user:deposit:info', 'stale-after-clear', { generation: genB })
+    expect(getViewCache('user:deposit:info')).toBeUndefined()
+
+    // Current generation write succeeds normally.
+    const genC = getViewCacheGeneration()
+    setViewCache('user:deposit:info', 'fresh-after-clear', { generation: genC })
+    expect(getViewCache('user:deposit:info')).toBe('fresh-after-clear')
   })
 })

@@ -487,7 +487,7 @@ import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
@@ -1337,6 +1337,7 @@ const fetchUsers = async (silent = false) => {
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
+  const cacheGen = getViewCacheGeneration()
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     loading.value = true
@@ -1373,7 +1374,7 @@ const fetchUsers = async (silent = false) => {
       },
       { signal }
     )
-    if (signal.aborted) {
+    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     users.value = response.items
@@ -1388,7 +1389,7 @@ const fetchUsers = async (silent = false) => {
         pageSize: pagination.page_size,
         sortBy: sortState.sort_by,
         sortOrder: sortState.sort_order
-      })
+      }, { generation: cacheGen })
     }
     // 清空上一页二级数据，避免同 ID 更新或请求失败时短暂展示过期数字。
     if (!isSilent) {

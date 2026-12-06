@@ -575,7 +575,7 @@ import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { shouldConfirmImmediateSchedulableToggle } from '@/utils/schedulableTimerState'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 // 弹窗只在点开时才需要：异步组件 + 模板里的 v-if 一起用，才能既拆出
@@ -1229,8 +1229,8 @@ const isDefaultAccountsQuery = () => (
   !params.search
 )
 
-const persistAccountsCache = () => {
-  if (!isDefaultAccountsQuery()) return
+const persistAccountsCache = (cacheGen: number) => {
+  if (!isDefaultAccountsQuery() || !isViewCacheGenerationCurrent(cacheGen)) return
   setViewCache<AdminAccountsInitCache>(ACCOUNTS_CACHE_KEY, {
     items: accounts.value,
     total: pagination.total,
@@ -1239,7 +1239,7 @@ const persistAccountsCache = () => {
     sortBy: sortState.sort_by,
     sortOrder: sortState.sort_order,
     includeSchedulerScore: shouldIncludeSchedulerScore() ? '1' : '0'
-  })
+  }, { generation: cacheGen })
 }
 
 const customUsageAccount = ref<AccountListItem | null>(null)
@@ -1379,6 +1379,7 @@ const refreshTimerSummariesBatch = async () => {
 
 const load = async (options: AccountLoadOptions = {}) => {
   const requestParams = params as any
+  const cacheGen = getViewCacheGeneration()
   bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
@@ -1386,8 +1387,9 @@ const load = async (options: AccountLoadOptions = {}) => {
   pendingTodayStatsRefresh.value = false
   requestParams.lite = '1'
   await baseLoad()
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
   hasLoadedOnce.value = true
-  persistAccountsCache()
+  persistAccountsCache(cacheGen)
   await Promise.all([
     options.refreshTodayStats !== false ? refreshTodayStatsBatch() : Promise.resolve(),
     refreshTimerSummariesBatch()
@@ -1396,14 +1398,16 @@ const load = async (options: AccountLoadOptions = {}) => {
 
 const reload = async () => {
   invalidateViewCache('admin:accounts')
+  const cacheGen = getViewCacheGeneration()
   bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   await baseReload()
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
   hasLoadedOnce.value = true
-  persistAccountsCache()
+  persistAccountsCache(cacheGen)
   await Promise.all([refreshTodayStatsBatch(), refreshTimerSummariesBatch()])
 }
 

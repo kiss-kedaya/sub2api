@@ -86,7 +86,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import OrderStatsCards from '@/components/admin/payment/OrderStatsCards.vue'
 import DailyRevenueChart from '@/components/admin/payment/DailyRevenueChart.vue'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 
 interface AdminPaymentDashboardCache {
   days: number
@@ -139,26 +139,35 @@ function formatMoney(currency: string, amount: number): string {
   return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
 }
 
+let dashboardRequestSeq = 0
+
 async function loadDashboard(silent = false) {
+  const seq = ++dashboardRequestSeq
+  const cacheGen = getViewCacheGeneration()
+  const requestedDays = days.value
   const isSilent = silent === true && Boolean(stats.value)
   if (!isSilent) {
     loading.value = true
   }
   try {
-    const res = await adminPaymentAPI.getDashboard(days.value)
+    const res = await adminPaymentAPI.getDashboard(requestedDays)
+    if (seq !== dashboardRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     stats.value = res.data
-    if (days.value === 30) {
+    if (requestedDays === 30) {
       setViewCache<AdminPaymentDashboardCache>(PAYMENT_DASHBOARD_CACHE_KEY, {
-        days: days.value,
+        days: requestedDays,
         stats: res.data,
-      })
+      }, { generation: cacheGen })
     }
   } catch (err: unknown) {
+    if (seq !== dashboardRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!isSilent) {
       appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
     }
   } finally {
-    loading.value = false
+    if (seq === dashboardRequestSeq) {
+      loading.value = false
+    }
   }
 }
 

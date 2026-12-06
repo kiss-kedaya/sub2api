@@ -306,7 +306,12 @@ import { usageAPI, type UserDashboardStats as UserStatsType } from '@/api/usage'
 import { getMyPlatformQuotas, getSubsiteBonusSummary, type SubsiteBonusWalletSummary } from '@/api/user'
 import { formatDateLocalInput, formatDateTime } from '@/utils/format'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -416,16 +421,18 @@ async function loadStats(silent = false) {
   const isSilent = silent === true
   if (statsInFlight) return
   statsInFlight = true
+  const cacheGen = getViewCacheGeneration()
   if (!isSilent) {
     loading.value = true
   }
   statsError.value = false
   try {
     const [, result] = await Promise.all([authStore.refreshUser(), usageAPI.getDashboardStats()])
-    setViewCache(DASHBOARD_STATS_CACHE_KEY, result)
-    if (!disposed) stats.value = result
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(DASHBOARD_STATS_CACHE_KEY, result, { generation: cacheGen })
+    stats.value = result
   } catch {
-    if (!disposed && (!isSilent || !stats.value)) statsError.value = true
+    if (!disposed && isViewCacheGenerationCurrent(cacheGen) && (!isSilent || !stats.value)) statsError.value = true
   } finally {
     statsInFlight = false
     if (!disposed) loading.value = false
@@ -437,6 +444,7 @@ async function loadCharts(silent = false) {
   chartsRequest?.abort()
   const request = new AbortController()
   chartsRequest = request
+  const cacheGen = getViewCacheGeneration()
   const requestedStart = startDate.value
   const requestedEnd = endDate.value
   const requestedGranularity: 'hour' | 'day' = granularity.value === 'hour' ? 'hour' : 'day'
@@ -453,21 +461,25 @@ async function loadCharts(silent = false) {
       granularity: requestedGranularity,
       include_trend: true, include_model_stats: true, include_group_stats: false,
     }, { signal: request.signal })
-    if (disposed || request !== chartsRequest) return
+    if (disposed || request !== chartsRequest || !isViewCacheGenerationCurrent(cacheGen)) return
     const nextTrend = result.trend ?? []
     const nextModels = result.models ?? []
     trendData.value = nextTrend
     modelStats.value = nextModels
     hasChartsData.value = true
-    setViewCache(DASHBOARD_CHARTS_CACHE_KEY, {
-      start_date: requestedStart,
-      end_date: requestedEnd,
-      granularity: requestedGranularity,
-      trend: nextTrend,
-      models: nextModels,
-    })
+    setViewCache(
+      DASHBOARD_CHARTS_CACHE_KEY,
+      {
+        start_date: requestedStart,
+        end_date: requestedEnd,
+        granularity: requestedGranularity,
+        trend: nextTrend,
+        models: nextModels,
+      },
+      { generation: cacheGen },
+    )
   } catch {
-    if (!disposed && request === chartsRequest && !request.signal.aborted && (!isSilent || !hasChartsData.value)) {
+    if (!disposed && request === chartsRequest && !request.signal.aborted && isViewCacheGenerationCurrent(cacheGen) && (!isSilent || !hasChartsData.value)) {
       chartsError.value = true
     }
   } finally {

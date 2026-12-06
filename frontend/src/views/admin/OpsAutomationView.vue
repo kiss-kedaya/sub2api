@@ -143,7 +143,7 @@ import type { AdminGroup } from '@/types'
 import * as api from '@/api/admin/opsAutomation'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { opsAutomationMessages } from '@/components/admin/operations/opsAutomationMessages'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 const { t } = useI18n({ useScope: 'local', messages: opsAutomationMessages })
 interface OpsAutomationCache {
@@ -164,6 +164,8 @@ const planColumns = computed<TableColumn<api.LocalReasoningPlan>[]>(() => [
   { id: 'id', header: 'ID' }, { id: 'account', header: t('opsAutomation.account') }, { accessorKey: 'model', header: t('opsAutomation.model') },
   { id: 'enabled', header: t('opsAutomation.enabled') }, { id: 'outcome', header: t('opsAutomation.outcome') }, { id: 'actions', header: t('opsAutomation.actions') },
 ])
+const serverConfigSnapshot = ref<api.OpsAutomationConfig | null>(cachedAutomation?.config ? cloneValue(cachedAutomation.config) : null)
+const loadedDraftBaseline = ref<string | null>(cachedAutomation?.config ? JSON.stringify(cachedAutomation.config) : null)
 const draft = ref<api.OpsAutomationConfig | null>(cachedAutomation?.config ? cloneValue(cachedAutomation.config) : null)
 const plans = ref<api.LocalReasoningPlan[]>(cachedAutomation?.plans ? cloneValue(cachedAutomation.plans) : [])
 const editPlan = ref<api.LocalReasoningPlan | null>(null), ownership = ref<api.LocalOwnership | null>(null)
@@ -176,31 +178,45 @@ const accountNames = computed(() => new Map(accountRows.value.map(a => [a.id, a.
 const accountOptions = computed(() => { const values = accountRows.value.map(a => ({ value: a.id, label: a.name + ' (#' + a.id + ')' })); const selected = editPlan.value?.account_id; if (selected && !values.some(v => v.value === selected)) values.unshift({ value: selected, label: '#' + selected }); return values })
 const groupSelectOptions = computed(() => groupOptions.value.map(g => ({ value: g.id, label: g.name + ' (#' + g.id + ')' })))
 let accountSequence = 0
-function persistAutomationCache(configOverride?: api.OpsAutomationConfig | null) {
-  const configSnapshot = configOverride !== undefined ? configOverride : draft.value
+const hasUnsavedDraftEdits = (): boolean => (
+  draft.value !== null &&
+  loadedDraftBaseline.value !== null &&
+  JSON.stringify(draft.value) !== loadedDraftBaseline.value
+)
+function persistAutomationCache(cacheGen: number, configOverride?: api.OpsAutomationConfig | null) {
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
+  const configSnapshot = configOverride !== undefined ? configOverride : serverConfigSnapshot.value
   if (!configSnapshot) return
   setViewCache<OpsAutomationCache>(OPS_AUTOMATION_CACHE_KEY, {
     config: cloneValue(configSnapshot),
     plans: cloneValue(plans.value),
     groups: groupOptions.value,
     accountRows: accountRows.value,
-  })
+  }, { generation: cacheGen })
 }
-async function searchAccounts(query = '') { const current = ++accountSequence; accountsLoading.value = true; try { const value = await accountsApi.list(1, 30, { search: query, status: 'active', lite: 'true' }); if (alive && current === accountSequence) { accountRows.value = value.items.map(a => ({ id: a.id, name: a.name })); if (!query) persistAutomationCache() } } catch (e) { if (alive && current === accountSequence) error.value = message(e) } finally { if (alive && current === accountSequence) accountsLoading.value = false } }
-async function loadGroups() { try { const value = await groupsApi.getAll(); if (alive) { groupOptions.value = value; persistAutomationCache() } } catch (e) { if (alive) error.value = message(e) } }
+async function searchAccounts(query = '') { const current = ++accountSequence; const cacheGen = getViewCacheGeneration(); accountsLoading.value = true; try { const value = await accountsApi.list(1, 30, { search: query, status: 'active', lite: 'true' }); if (alive && current === accountSequence && isViewCacheGenerationCurrent(cacheGen)) { accountRows.value = value.items.map(a => ({ id: a.id, name: a.name })); if (!query) persistAutomationCache(cacheGen) } } catch (e) { if (alive && current === accountSequence && isViewCacheGenerationCurrent(cacheGen)) error.value = message(e) } finally { if (alive && current === accountSequence) accountsLoading.value = false } }
+async function loadGroups() { const cacheGen = getViewCacheGeneration(); try { const value = await groupsApi.getAll(); if (alive && isViewCacheGenerationCurrent(cacheGen)) { groupOptions.value = value; persistAutomationCache(cacheGen) } } catch (e) { if (alive && isViewCacheGenerationCurrent(cacheGen)) error.value = message(e) } }
 const message = (e: unknown) => extractApiErrorMessage(e, t('opsAutomation.failedMessage'))
 async function load(silent = false) {
   const current = ++sequence
+  const cacheGen = getViewCacheGeneration()
   if (!silent && !draft.value) loading.value = true
   try {
     const [config, list] = await Promise.allSettled([api.getAutomation(), api.getReasoningPlans()])
-    if (!alive || current !== sequence) return
+    if (!alive || current !== sequence || !isViewCacheGenerationCurrent(cacheGen)) return
     error.value = ''
-    if (config.status === 'fulfilled') draft.value = config.value
-    else error.value = message(config.reason)
+    if (config.status === 'fulfilled') {
+      const freshConfig = cloneValue(config.value)
+      const shouldApplyDraft = !silent || !hasUnsavedDraftEdits()
+      serverConfigSnapshot.value = cloneValue(freshConfig)
+      loadedDraftBaseline.value = JSON.stringify(freshConfig)
+      if (shouldApplyDraft) draft.value = freshConfig
+    } else if (!silent || !draft.value) {
+      error.value = message(config.reason)
+    }
     if (list.status === 'fulfilled') plans.value = list.value
-    else error.value = message(list.reason)
-    if (config.status === 'fulfilled') persistAutomationCache(config.value)
+    else if (!silent || plans.value.length === 0) error.value = message(list.reason)
+    if (config.status === 'fulfilled') persistAutomationCache(cacheGen, serverConfigSnapshot.value)
   } finally {
     if (alive && current === sequence) loading.value = false
   }

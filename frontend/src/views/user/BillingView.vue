@@ -979,7 +979,13 @@ import { getDepositHistory, type DepositRecord } from '@/api/crypto'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
@@ -1873,10 +1879,12 @@ function canRequestRefund(order: PaymentOrder): boolean {
 
 async function loadRefundEligibility() {
   if (!paymentEnabled.value || typeof paymentAPI.getRefundEligibleProviders !== 'function') return
+  const cacheGen = getViewCacheGeneration()
   try {
     const res = await paymentAPI.getRefundEligibleProviders()
+    if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
     const ids = res.data?.provider_instance_ids || []
-    setViewCache(BILLING_REFUND_PROVIDERS_CACHE_KEY, ids)
+    setViewCache(BILLING_REFUND_PROVIDERS_CACHE_KEY, ids, { generation: cacheGen })
     refundEligibleProviders.value = new Set(ids)
   } catch {
     // Ignore — default to hiding refund button.
@@ -2041,12 +2049,14 @@ async function fetchOrdersPage(manageLoading = true) {
     return
   }
   const gen = billingLoadGeneration
+  const cacheGen = getViewCacheGeneration()
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
     disposed ||
     gen !== billingLoadGeneration ||
     reqSeq !== ordersRequestSeq ||
-    (authStore.user?.id ?? null) !== accountId
+    (authStore.user?.id ?? null) !== accountId ||
+    !isViewCacheGenerationCurrent(cacheGen)
   const loadToken = manageLoading ? beginRechargesLoad() : null
   ordersError.value = ''
   try {
@@ -2064,11 +2074,15 @@ async function fetchOrdersPage(manageLoading = true) {
       orderPagination.page_size = res.data.page_size
     }
     if (orderPagination.page === 1 && !orderStatusFilter.value) {
-      setViewCache(BILLING_ORDERS_CACHE_KEY, {
-        items: nextOrders,
-        total: orderPagination.total,
-        page_size: orderPagination.page_size,
-      })
+      setViewCache(
+        BILLING_ORDERS_CACHE_KEY,
+        {
+          items: nextOrders,
+          total: orderPagination.total,
+          page_size: orderPagination.page_size,
+        },
+        { generation: cacheGen },
+      )
     }
     for (const o of orders.value) {
       if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {
@@ -2098,19 +2112,21 @@ async function fetchCryptoDeposits() {
     return
   }
   const gen = billingLoadGeneration
+  const cacheGen = getViewCacheGeneration()
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
     disposed ||
     gen !== billingLoadGeneration ||
     reqSeq !== cryptoDepositsRequestSeq ||
-    (authStore.user?.id ?? null) !== accountId
+    (authStore.user?.id ?? null) !== accountId ||
+    !isViewCacheGenerationCurrent(cacheGen)
   cryptoDepositsError.value = ''
   try {
     const list = await getDepositHistory()
     if (isStale()) return
     const nextDeposits = Array.isArray(list) ? list : []
     cryptoDeposits.value = nextDeposits
-    setViewCache(DEPOSIT_HISTORY_CACHE_KEY, nextDeposits)
+    setViewCache(DEPOSIT_HISTORY_CACHE_KEY, nextDeposits, { generation: cacheGen })
   } catch (err: unknown) {
     if (!isStale()) {
       cryptoDeposits.value = []
@@ -2129,12 +2145,14 @@ async function fetchRedeemPage(manageLoading = true) {
     return
   }
   const gen = billingLoadGeneration
+  const cacheGen = getViewCacheGeneration()
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
     disposed ||
     gen !== billingLoadGeneration ||
     reqSeq !== redeemRequestSeq ||
-    (authStore.user?.id ?? null) !== accountId
+    (authStore.user?.id ?? null) !== accountId ||
+    !isViewCacheGenerationCurrent(cacheGen)
   const loadToken = manageLoading ? beginLedgerLoad() : null
   redeemError.value = ''
   try {
@@ -2144,10 +2162,14 @@ async function fetchRedeemPage(manageLoading = true) {
     redeemItems.value = nextRedeemItems
     redeemPagination.total = Number(res?.total ?? 0)
     if (redeemPagination.page === 1 && redeemPagination.page_size === 20) {
-      setViewCache(BILLING_REDEEM_CACHE_KEY, {
-        items: nextRedeemItems,
-        total: redeemPagination.total,
-      })
+      setViewCache(
+        BILLING_REDEEM_CACHE_KEY,
+        {
+          items: nextRedeemItems,
+          total: redeemPagination.total,
+        },
+        { generation: cacheGen },
+      )
     }
     for (const r of redeemItems.value) {
       if (selectedRedeemMap[r.id] && !canSelectRedeemForInvoice(r)) {
@@ -2178,12 +2200,14 @@ async function fetchMyInvoices(silent = false) {
     return
   }
   const gen = billingLoadGeneration
+  const cacheGen = getViewCacheGeneration()
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
     disposed ||
     gen !== billingLoadGeneration ||
     reqSeq !== invoiceRequestSeq ||
-    (authStore.user?.id ?? null) !== accountId
+    (authStore.user?.id ?? null) !== accountId ||
+    !isViewCacheGenerationCurrent(cacheGen)
   if (!isSilent) {
     loadingInvoices.value = true
   }
@@ -2205,11 +2229,15 @@ async function fetchMyInvoices(silent = false) {
       invoicePagination.page_size = res.data.page_size
     }
     if (invoicePagination.page === 1 && !invoiceStatusFilter.value) {
-      setViewCache(BILLING_INVOICES_CACHE_KEY, {
-        items: nextInvoices,
-        total: invoicePagination.total,
-        page_size: invoicePagination.page_size,
-      })
+      setViewCache(
+        BILLING_INVOICES_CACHE_KEY,
+        {
+          items: nextInvoices,
+          total: invoicePagination.total,
+          page_size: invoicePagination.page_size,
+        },
+        { generation: cacheGen },
+      )
     }
   } catch (err: unknown) {
     if (!isStale()) {
@@ -2312,12 +2340,14 @@ async function fetchLedgerOrders() {
     return
   }
   const gen = billingLoadGeneration
+  const cacheGen = getViewCacheGeneration()
   const accountId = authStore.user?.id ?? null
   const isStale = () =>
     disposed ||
     gen !== billingLoadGeneration ||
     reqSeq !== ledgerOrdersRequestSeq ||
-    (authStore.user?.id ?? null) !== accountId
+    (authStore.user?.id ?? null) !== accountId ||
+    !isViewCacheGenerationCurrent(cacheGen)
   ledgerOrdersError.value = ''
   try {
     const res = await paymentAPI.getMyOrders({
@@ -2335,11 +2365,15 @@ async function fetchLedgerOrders() {
       ledgerOrderPagination.page_size = res.data.page_size
     }
     if (ledgerOrderPagination.page === 1) {
-      setViewCache(BILLING_LEDGER_ORDERS_CACHE_KEY, {
-        items: completed,
-        total: ledgerOrderPagination.total,
-        page_size: ledgerOrderPagination.page_size,
-      })
+      setViewCache(
+        BILLING_LEDGER_ORDERS_CACHE_KEY,
+        {
+          items: completed,
+          total: ledgerOrderPagination.total,
+          page_size: ledgerOrderPagination.page_size,
+        },
+        { generation: cacheGen },
+      )
     }
     for (const o of ledgerOrders.value) {
       if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {

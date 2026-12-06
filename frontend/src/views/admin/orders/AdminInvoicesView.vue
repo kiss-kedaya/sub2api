@@ -422,7 +422,7 @@ import Select from '@/components/common/Select.vue'
 import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
 import OpsCopyableId from '@/views/admin/ops/components/OpsCopyableId.vue'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 
 interface AdminInvoicesInitCache {
   items: InvoiceRequest[]
@@ -526,18 +526,20 @@ const isDefaultInvoicesQuery = () => (
   !searchQuery.value.trim()
 )
 
-function persistInvoicesCache() {
-  if (!isDefaultInvoicesQuery() || !hasLoadedOnce.value) return
+function persistInvoicesCache(cacheGen: number) {
+  if (!isDefaultInvoicesQuery() || !hasLoadedOnce.value || !isViewCacheGenerationCurrent(cacheGen)) return
   setViewCache<AdminInvoicesInitCache>(INVOICES_CACHE_KEY, {
     items: items.value,
     total: pagination.total,
     pageSize: pagination.page_size,
     upstreamStatus: upstreamStatus.value,
-  })
+  }, { generation: cacheGen })
 }
 
 async function fetchList(silent = false) {
   const seq = ++listRequestSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultInvoicesQuery()
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     loading.value = true
@@ -549,14 +551,14 @@ async function fetchList(silent = false) {
       status: statusFilter.value || undefined,
       search: searchQuery.value.trim() || undefined,
     })
-    if (seq !== listRequestSeq) return
+    if (seq !== listRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     items.value = res.data.items || []
     pagination.total = res.data.total || 0
     if (res.data.page_size > 0) pagination.page_size = res.data.page_size
     hasLoadedOnce.value = true
-    persistInvoicesCache()
+    if (wasDefaultQuery) persistInvoicesCache(cacheGen)
   } catch (err: unknown) {
-    if (seq !== listRequestSeq) return
+    if (seq !== listRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     if (!isSilent) {
       appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
     }
@@ -568,10 +570,12 @@ async function fetchList(silent = false) {
 }
 
 async function fetchUpstreamStatus() {
+  const cacheGen = getViewCacheGeneration()
   try {
     const res = await adminInvoicesAPI.getUpstreamStatus()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     upstreamStatus.value = res.data
-    persistInvoicesCache()
+    persistInvoicesCache(cacheGen)
   } catch {
     // Non-blocking badge.
   }

@@ -7325,7 +7325,7 @@ import type {
   AdminUserAffiliateCodeQuota,
 } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
-import { getViewCache, invalidateViewCache, setViewCache } from "@/utils/viewCache";
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from "@/utils/viewCache";
 import { useDelayedLoading } from "@/composables/useDelayedLoading";
 import { formatCurrency } from "@/utils/format";
 import { parseTableDefaultPageSizeInput, parseTablePageSizeOptionsInput } from "@/utils/tablePreferences";
@@ -8739,6 +8739,7 @@ const webSearchConfig = reactive<WebSearchEmulationConfig>({
   providers: [],
 });
 const loadedWebSearchSnapshot = ref('');
+const webSearchHydrated = ref(false);
 
 function stableSettingsValue(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableSettingsValue).join(',')}]`;
@@ -8876,29 +8877,41 @@ async function testWebSearchProvider() {
   }
 }
 
-async function loadWebSearchConfig() {
-  loadedWebSearchSnapshot.value = JSON.stringify({ enabled: false, providers: [] });
+async function loadWebSearchConfig(cacheGen = getViewCacheGeneration()) {
   try {
     const [resp, proxiesResp] = await Promise.all([
       adminAPI.settings.getWebSearchEmulationConfig(),
       adminAPI.proxies.list().catch(() => ({ items: [] as Proxy[] })),
     ]);
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
     if (resp) {
       webSearchConfig.enabled = resp.enabled || false;
       webSearchConfig.providers = resp.providers || [];
-      loadedWebSearchSnapshot.value = JSON.stringify({ enabled: webSearchConfig.enabled, providers: webSearchConfig.providers });
+    } else {
+      webSearchConfig.enabled = false;
+      webSearchConfig.providers = [];
     }
+    loadedWebSearchSnapshot.value = JSON.stringify({
+      enabled: webSearchConfig.enabled,
+      providers: webSearchConfig.providers,
+    });
+    webSearchHydrated.value = true;
     webSearchProxies.value = proxiesResp.items || [];
   } catch (err: unknown) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
     // 404 is expected when config hasn't been created yet; show error for other failures
     const status = (err as { status?: number })?.status;
-    if (status !== 404 && status !== undefined) {
+    if (status === 404) {
+      loadedWebSearchSnapshot.value = JSON.stringify({ enabled: false, providers: [] });
+      webSearchHydrated.value = true;
+    } else if (status !== undefined) {
       appStore.showError(extractApiErrorMessage(err, t("common.error")));
     }
   }
 }
 
 async function saveWebSearchConfig(): Promise<"saved" | "unchanged" | "failed"> {
+  if (!webSearchHydrated.value) return "unchanged";
   try {
     for (const p of webSearchConfig.providers) {
       const raw = p.quota_limit;
@@ -9746,27 +9759,35 @@ function hasUnsavedSettingsEdits(): boolean {
 
 async function loadSettings(silent = false) {
   const isSilent = silent === true && hasHydratedSettings.value;
+  const cacheGen = getViewCacheGeneration();
   if (!isSilent) {
     loading.value = true;
   }
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
-    setViewCache(SETTINGS_CACHE_KEY, JSON.parse(JSON.stringify(settings)) as SystemSettings);
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
+    setViewCache(
+      SETTINGS_CACHE_KEY,
+      JSON.parse(JSON.stringify(settings)) as SystemSettings,
+      { generation: cacheGen },
+    );
     if (isSilent && hasUnsavedSettingsEdits()) {
-      await loadWebSearchConfig();
+      await loadWebSearchConfig(cacheGen);
       return;
     }
     applySettingsToForm(settings);
-
-    // Load web search emulation config separately
-    await loadWebSearchConfig();
-    // Build the incremental baseline from the same normalisation the save path uses;
-    // otherwise a save without edits would still look dirty (e.g. login documents).
+    // Build the incremental baseline synchronously right after applying settings
+    // (before awaiting loadWebSearchConfig), so edits made while loadWebSearchConfig
+    // is pending are never absorbed into loadedSettingsPayload or dropped on save.
     form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
     loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
     hasHydratedSettings.value = true;
+
+    // Load web search emulation config separately
+    await loadWebSearchConfig(cacheGen);
   } catch (error: unknown) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
     if (!isSilent) {
       loadFailed.value = true;
       appStore.showError(

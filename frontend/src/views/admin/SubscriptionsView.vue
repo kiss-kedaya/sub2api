@@ -556,7 +556,7 @@ import type { Column } from '@/components/common/types'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
-import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -1026,6 +1026,7 @@ const fetchSubscriptions = async (silent = false) => {
   const requestController = new AbortController()
   abortController = requestController
   const { signal } = requestController
+  const cacheGen = getViewCacheGeneration()
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     loading.value = true
@@ -1046,7 +1047,7 @@ const fetchSubscriptions = async (silent = false) => {
         signal
       }
     )
-    if (signal.aborted || abortController !== requestController) return
+    if (signal.aborted || abortController !== requestController || !isViewCacheGenerationCurrent(cacheGen)) return
     subscriptions.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
@@ -1060,7 +1061,7 @@ const fetchSubscriptions = async (silent = false) => {
         status: filters.status,
         sortBy: sortState.sort_by,
         sortOrder: sortState.sort_order
-      })
+      }, { generation: cacheGen })
     }
   } catch (error: any) {
     if (signal.aborted || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') {
