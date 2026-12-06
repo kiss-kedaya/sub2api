@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -106,16 +107,33 @@ WHERE ` + scopeWhere
 	}
 
 	out := &service.OpsLatencyPercentiles{
+		Approximate:           true,
 		SampleCount:           accum.durCount,
 		FirstTokenSampleCount: accum.ttftCount,
 	}
 	if accum.durCount > 0 {
-		out.P95Ms, _ = opsTraffic1mHistPercentile(accum.durHist, accum.durMax, 0.95)
-		out.P99Ms, _ = opsTraffic1mHistPercentile(accum.durHist, accum.durMax, 0.99)
+		if est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(accum.durHist, accum.durMax, 0.95); ok {
+			out.P95Ms, out.P95LowerMs, out.P95UpperMs = est, lo, hi
+		} else {
+			out.P95UpperMs = math.Inf(1)
+		}
+		if est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(accum.durHist, accum.durMax, 0.99); ok {
+			out.P99Ms, out.P99LowerMs, out.P99UpperMs = est, lo, hi
+		} else {
+			out.P99UpperMs = math.Inf(1)
+		}
 	}
 	if accum.ttftCount > 0 {
-		out.FirstTokenP95Ms, _ = opsTraffic1mHistPercentile(accum.ttftHist, accum.ttftMax, 0.95)
-		out.FirstTokenP99Ms, _ = opsTraffic1mHistPercentile(accum.ttftHist, accum.ttftMax, 0.99)
+		if est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(accum.ttftHist, accum.ttftMax, 0.95); ok {
+			out.FirstTokenP95Ms, out.FirstTokenP95LowerMs, out.FirstTokenP95UpperMs = est, lo, hi
+		} else {
+			out.FirstTokenP95UpperMs = math.Inf(1)
+		}
+		if est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(accum.ttftHist, accum.ttftMax, 0.99); ok {
+			out.FirstTokenP99Ms, out.FirstTokenP99LowerMs, out.FirstTokenP99UpperMs = est, lo, hi
+		} else {
+			out.FirstTokenP99UpperMs = math.Inf(1)
+		}
 	}
 	return out, nil
 }

@@ -2,8 +2,15 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
+	"math"
 	"regexp"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,6 +179,9 @@ func TestOpsTraffic1mUpsertSQLAndTransaction(t *testing.T) {
 	wantEnd := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops_traffic_metrics_1m")).
 		WithArgs(wantStart, wantEnd).
 		WillReturnResult(sqlmock.NewResult(0, 45))
@@ -184,8 +194,21 @@ func TestOpsTraffic1mUpsertSQLAndTransaction(t *testing.T) {
 	require.NoError(t, repo.UpsertMinuteTrafficMetrics(context.Background(), start, end))
 	require.NoError(t, mock.ExpectationsWereMet())
 
+	// Advisory lock failure rolls back before running upsert or orphan delete.
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnError(errors.New("advisory lock failed"))
+	mock.ExpectRollback()
+
+	require.ErrorContains(t, repo.UpsertMinuteTrafficMetrics(context.Background(), start, end), "advisory lock failed")
+	require.NoError(t, mock.ExpectationsWereMet())
+
 	// Delete failure rolls back the transaction.
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO ops_traffic_metrics_1m")).
 		WithArgs(wantStart, wantEnd).
 		WillReturnResult(sqlmock.NewResult(0, 15))
@@ -524,10 +547,43 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int64(100), out.SampleCount)
 		require.Equal(t, int64(100), out.FirstTokenSampleCount)
+		require.True(t, out.Approximate)
 		// Total 100: 80 in [50,100), 20 in [150,200) -> P95 = 150 + 50*(15/20) = 187.5
 		require.InDelta(t, 187.5, out.P95Ms, 1e-6)
+		require.InDelta(t, 150.0, out.P95LowerMs, 1e-6)
+		require.InDelta(t, 200.0, out.P95UpperMs, 1e-6)
 		// P99 = 150 + 50*(19/20) = 197.5
 		require.InDelta(t, 197.5, out.P99Ms, 1e-6)
+		require.InDelta(t, 150.0, out.P99LowerMs, 1e-6)
+		require.InDelta(t, 200.0, out.P99UpperMs, 1e-6)
+		require.InDelta(t, 150.0, out.FirstTokenP95LowerMs, 1e-6)
+		require.InDelta(t, 200.0, out.FirstTokenP95UpperMs, 1e-6)
+		require.InDelta(t, 150.0, out.FirstTokenP99LowerMs, 1e-6)
+		require.InDelta(t, 200.0, out.FirstTokenP99UpperMs, 1e-6)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("GetLatencyPercentiles OpsQueryModeRaw returns exact non-approximate percentiles", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+
+		mock.ExpectQuery(`(?s)PERCENTILE_CONT\(0\.95\).*FROM usage_logs ul`).
+			WithArgs(start, end, "openai").
+			WillReturnRows(sqlmock.NewRows([]string{
+				"p95_ms", "p99_ms", "sample_count",
+				"ttfb_p95_ms", "ttfb_p99_ms", "ttfb_sample_count",
+			}).AddRow(2000.0, 2999.0, int64(1001), 350.0, 800.0, int64(1001)))
+
+		repo := &opsRepository{db: db}
+		out, err := repo.GetLatencyPercentiles(context.Background(), &service.OpsDashboardFilter{
+			Platform:  "openai",
+			QueryMode: service.OpsQueryModeRaw,
+		}, start, end)
+		require.NoError(t, err)
+		require.False(t, out.Approximate)
+		require.InDelta(t, 2000.0, out.P95Ms, 1e-6)
+		require.Equal(t, int64(1001), out.SampleCount)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -724,4 +780,372 @@ func TestOpsTraffic1mReadPathsEndToEndWithSQLMock(t *testing.T) {
 		require.Equal(t, int64(5), eResp.Points[0].UpstreamErrorCountExcl429529)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+func TestOpsTraffic1mHistPercentileWithBounds(t *testing.T) {
+	t.Parallel()
+
+	exactPercentileCont := func(samples []int64, q float64) float64 {
+		cp := append([]int64(nil), samples...)
+		sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
+		r := q * float64(len(cp)-1)
+		k0 := int(math.Floor(r))
+		k1 := int(math.Ceil(r))
+		alpha := r - float64(k0)
+		return (1-alpha)*float64(cp[k0]) + alpha*float64(cp[k1])
+	}
+
+	buildHist := func(samples []int64) ([opsTraffic1mHistBucketCount]int64, int64) {
+		var h [opsTraffic1mHistBucketCount]int64
+		var maxMs int64
+		for idx, v := range samples {
+			if idx == 0 || v > maxMs {
+				maxMs = v
+			}
+			placed := false
+			for i, upper := range opsTraffic1mHistUpperBoundsMs {
+				if v < upper {
+					h[i]++
+					placed = true
+					break
+				}
+			}
+			if !placed {
+				h[opsTraffic1mHistBucketCount-1]++
+			}
+		}
+		return h, maxMs
+	}
+
+	t.Run("adversarial 1000x2000ms + 1x2999ms straddles 2000ms threshold", func(t *testing.T) {
+		var h [opsTraffic1mHistBucketCount]int64
+		h[10] = 1001 // [2000, 3000)
+		maxMs := int64(2999)
+
+		est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(h, &maxMs, 0.95)
+		require.True(t, ok)
+		require.InDelta(t, 2000.0, lo, 1e-6)
+		require.InDelta(t, 2999.0, hi, 1e-6)
+		require.GreaterOrEqual(t, est, lo)
+		require.LessOrEqual(t, est, hi)
+	})
+
+	t.Run("cross-bucket PERCENTILE_CONT interpolation contains exact value", func(t *testing.T) {
+		// 19 samples at 1999ms ([1500, 2000)) + 1 sample at 4500ms ([4000, 5000)).
+		// Exact PERCENTILE_CONT(0.95) = 0.95*1999 + 0.05*4500 = 2124.05 > 2000.
+		samples := make([]int64, 0, 20)
+		for i := 0; i < 19; i++ {
+			samples = append(samples, 1999)
+		}
+		samples = append(samples, 4500)
+
+		h, maxMs := buildHist(samples)
+		exact := exactPercentileCont(samples, 0.95)
+		est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(h, &maxMs, 0.95)
+		require.True(t, ok)
+		require.InDelta(t, 1625.0, lo, 1e-6)
+		require.InDelta(t, 2125.0, hi, 1e-6)
+		require.GreaterOrEqual(t, exact, lo)
+		require.LessOrEqual(t, exact, hi)
+		require.GreaterOrEqual(t, est, lo)
+		require.LessOrEqual(t, est, hi)
+	})
+
+	t.Run("exact containment across diverse sample distributions", func(t *testing.T) {
+		cases := [][]int64{
+			{0},
+			{2000, 2000, 2000},
+			{10, 60},
+			{10, 49, 50, 99, 100, 1999, 2000, 2999, 4500, 650000},
+			{1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 1500, 5000},
+		}
+		for _, samples := range cases {
+			h, maxMs := buildHist(samples)
+			for _, q := range []float64{0.50, 0.90, 0.95, 0.99} {
+				exact := exactPercentileCont(samples, q)
+				est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(h, &maxMs, q)
+				require.True(t, ok)
+				require.LessOrEqual(t, lo, exact+1e-9)
+				require.GreaterOrEqual(t, hi, exact-1e-9)
+				require.LessOrEqual(t, lo, est+1e-9)
+				require.GreaterOrEqual(t, hi, est-1e-9)
+			}
+		}
+	})
+
+	t.Run("top +Inf bucket upper bound is +Inf when maxMs is nil", func(t *testing.T) {
+		var h [opsTraffic1mHistBucketCount]int64
+		h[opsTraffic1mHistBucketCount-1] = 10
+		est, lo, hi, ok := opsTraffic1mHistPercentileWithBounds(h, nil, 0.95)
+		require.True(t, ok)
+		require.InDelta(t, 600000.0, lo, 1e-6)
+		require.True(t, math.IsInf(hi, 1))
+		require.InDelta(t, 600000.0, est, 1e-6)
+	})
+}
+
+type rawLatencyTimeoutTestConnector struct {
+	mu          sync.Mutex
+	latencyHook func(ctx context.Context) error
+	sawDeadline bool
+	remaining   time.Duration
+	start       time.Time
+	end         time.Time
+	coveredEnd  time.Time
+}
+
+func (c *rawLatencyTimeoutTestConnector) Connect(context.Context) (driver.Conn, error) {
+	return &rawLatencyTimeoutTestConn{parent: c}, nil
+}
+
+func (c *rawLatencyTimeoutTestConnector) Driver() driver.Driver { return nil }
+
+type rawLatencyTimeoutTestConn struct {
+	parent *rawLatencyTimeoutTestConnector
+}
+
+func (c *rawLatencyTimeoutTestConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("not implemented")
+}
+func (c *rawLatencyTimeoutTestConn) Close() error { return nil }
+func (c *rawLatencyTimeoutTestConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (c *rawLatencyTimeoutTestConn) QueryContext(ctx context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	switch {
+	case strings.Contains(query, "covered_minutes"):
+		return &staticDriverRows{
+			cols: []string{"covered_minutes", "max_bucket_start"},
+			data: [][]driver.Value{{int64(4), c.parent.coveredEnd.Add(-time.Minute)}},
+		}, nil
+	case strings.Contains(query, "FROM ops_traffic_metrics_1m"):
+		hist := make([]int64, opsTraffic1mHistBucketCount)
+		hist[1] = 60
+		histVal, err := pq.Array(hist).Value()
+		if err != nil {
+			return nil, err
+		}
+		return &staticDriverRows{
+			cols: []string{
+				"bucket_start", "success_count", "token_consumed",
+				"error_count_total", "business_limited_count", "error_count_sla",
+				"upstream_error_count_excl_429_529", "upstream_429_count", "upstream_529_count",
+				"duration_sample_count", "duration_sum_ms", "duration_max_ms", "duration_hist",
+				"ttft_sample_count", "ttft_sum_ms", "ttft_max_ms", "ttft_hist",
+			},
+			data: [][]driver.Value{{
+				c.parent.start, int64(60), int64(6000),
+				int64(0), int64(0), int64(0),
+				int64(0), int64(0), int64(0),
+				int64(60), int64(4800), int64(95), histVal,
+				int64(60), int64(2400), int64(50), histVal,
+			}},
+		}, nil
+	case strings.Contains(query, "duration_sample_count"):
+		dl, ok := ctx.Deadline()
+		c.parent.mu.Lock()
+		c.parent.sawDeadline = ok
+		if ok {
+			c.parent.remaining = time.Until(dl)
+		}
+		hook := c.parent.latencyHook
+		c.parent.mu.Unlock()
+		if hook != nil {
+			if err := hook(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return nil, errors.New("unexpected success")
+	case strings.Contains(query, "FROM ops_error_logs"):
+		if strings.Contains(query, "is_business_limited") {
+			return &staticDriverRows{
+				cols: []string{"error_total", "business_limited", "error_sla", "upstream_excl", "upstream_429", "upstream_529"},
+				data: [][]driver.Value{{int64(2), int64(0), int64(2), int64(1), int64(0), int64(0)}},
+			}, nil
+		}
+		return &staticDriverRows{
+			cols: []string{"cnt"},
+			data: [][]driver.Value{{int64(0)}},
+		}, nil
+	case strings.Contains(query, "FROM usage_logs"):
+		return &staticDriverRows{
+			cols: []string{"success_count", "token_consumed"},
+			data: [][]driver.Value{{int64(30), int64(3000)}},
+		}, nil
+	default:
+		return nil, errors.New("unexpected query: " + query)
+	}
+}
+
+type staticDriverRows struct {
+	cols []string
+	data [][]driver.Value
+	idx  int
+}
+
+func (r *staticDriverRows) Columns() []string { return r.cols }
+func (r *staticDriverRows) Close() error      { return nil }
+func (r *staticDriverRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.data) {
+		return io.EOF
+	}
+	copy(dest, r.data[r.idx])
+	r.idx++
+	return nil
+}
+
+func TestOpsTraffic1mDashboardOverviewRawLatencyTimeoutDegrades(t *testing.T) {
+	t.Parallel()
+
+	start := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	end := start.Add(5 * time.Minute)
+	coveredEnd := end.Add(-time.Minute)
+
+	t.Run("attaches 2s deadline and degrades on local timeout while preserving counts and rates", func(t *testing.T) {
+		conn := &rawLatencyTimeoutTestConnector{
+			start:      start,
+			end:        end,
+			coveredEnd: coveredEnd,
+			latencyHook: func(ctx context.Context) error {
+				return context.DeadlineExceeded
+			},
+		}
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+
+		repo := &opsRepository{db: db}
+		overview, err := repo.GetDashboardOverview(context.Background(), &service.OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			QueryMode: service.OpsQueryModeAuto,
+		})
+		require.NoError(t, err)
+		require.True(t, conn.sawDeadline, "raw latency query must carry opsRawLatencyQueryTimeout deadline")
+		require.Greater(t, conn.remaining, time.Duration(0))
+		require.LessOrEqual(t, conn.remaining, opsRawLatencyQueryTimeout+100*time.Millisecond)
+		// Rollup (60) + raw tail (30) counts and tokens are preserved despite tail latency timeout.
+		require.Equal(t, int64(90), overview.SuccessCount)
+		require.Equal(t, int64(2), overview.ErrorCountTotal)
+		require.Equal(t, int64(9000), overview.TokenConsumed)
+		// Rollup latency percentiles are preserved.
+		require.NotNil(t, overview.Duration.Max)
+		require.Equal(t, 95, *overview.Duration.Max)
+	})
+
+	t.Run("returns non-timeout DB errors instead of silently degrading", func(t *testing.T) {
+		dbErr := errors.New("relation usage_logs corrupted")
+		conn := &rawLatencyTimeoutTestConnector{
+			start:      start,
+			end:        end,
+			coveredEnd: coveredEnd,
+			latencyHook: func(ctx context.Context) error {
+				return dbErr
+			},
+		}
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+
+		repo := &opsRepository{db: db}
+		_, err := repo.GetDashboardOverview(context.Background(), &service.OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			QueryMode: service.OpsQueryModeAuto,
+		})
+		require.ErrorIs(t, err, dbErr)
+	})
+
+	t.Run("returns parent cancellation and non-timeout SQLSTATE 57014 errors", func(t *testing.T) {
+		pq57014 := &pq.Error{Code: "57014", Message: "canceling statement due to user request"}
+		conn := &rawLatencyTimeoutTestConnector{
+			start:      start,
+			end:        end,
+			coveredEnd: coveredEnd,
+			latencyHook: func(ctx context.Context) error {
+				return pq57014
+			},
+		}
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+
+		repo := &opsRepository{db: db}
+		_, err := repo.GetDashboardOverview(context.Background(), &service.OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			QueryMode: service.OpsQueryModeAuto,
+		})
+		require.ErrorContains(t, err, "canceling statement")
+	})
+}
+
+func TestOpsTraffic1mCleanupInvalidationTriggersBillingAnomalyRawFallback(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	start := time.Date(2026, 12, 5, 10, 5, 0, 0, time.UTC)
+	end := start.Add(5 * time.Minute)
+	prevStart := start.Add(-5 * time.Minute)
+	deletedAt := time.Date(2026, 12, 5, 10, 2, 30, 0, time.UTC)
+	affectedBucket := time.Date(2026, 12, 5, 10, 2, 0, 0, time.UTC)
+
+	// Step 1: usage cleanup deletes a row at 10:02:30Z and atomically deletes
+	// ops_traffic_metrics_1m bucket 10:02:00Z inside the same transaction.
+	cleanupRepo := &usageCleanupRepository{sql: db}
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id\s+FROM usage_group_rollup_state\s+WHERE id = 1\s+FOR UPDATE`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(prevStart, end, 100).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(deletedAt))
+	mock.ExpectExec(`UPDATE usage_group_rollup_state`).
+		WithArgs(deletedAt, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array([]time.Time{affectedBucket})).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	deleted, err := cleanupRepo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: prevStart,
+		EndTime:   end,
+	}, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), deleted)
+
+	// Step 2: GetBillingAnomalySnapshot checks ops_traffic_metrics_1m coverage
+	// across [prevStart=10:00, end=10:10), sees 9 covered minutes (10:02 missing,
+	// max_bucket=10:09 -> expected=10), and cleanly falls back to raw usage_logs.
+	opsRepo := &opsRepository{db: db}
+	mock.ExpectQuery(regexp.QuoteMeta("FROM ops_traffic_metrics_1m")).
+		WithArgs(prevStart, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).
+			AddRow(int64(9), end.Add(-time.Minute)))
+	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
+		WithArgs(start, end, prevStart).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"metered_requests", "zero_cost_requests", "window_cost",
+			"previous_window_cost", "previous_zero_cost_requests",
+		}).AddRow(int64(120), int64(1), 6.0, 4.5, int64(0)))
+	mock.ExpectQuery(`FROM users`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+	mock.ExpectQuery(`FROM billing_balance_settlements`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+
+	snap, err := opsRepo.GetBillingAnomalySnapshot(context.Background(), start, end)
+	require.NoError(t, err)
+	require.Equal(t, int64(120), snap.MeteredRequests)
+	require.Equal(t, int64(1), snap.ZeroCostRequests)
+	require.InDelta(t, 6.0, snap.WindowCostUSD, 1e-9)
+	require.InDelta(t, 4.5, snap.PreviousWindowCostUSD, 1e-9)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -150,6 +150,8 @@ func TestSubsiteRepo_CreateSubsite_BlocksOwnedSubsiteTeamAndDetachesMember(t *te
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`)).
 			WithArgs(int64(12)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)DO \$\$.*usage_subsite_hourly_membership.*subsite_computed_at = NULL.*DELETE FROM usage_subsite_hourly`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
 
 		sub := &service.Subsite{
@@ -224,6 +226,8 @@ func TestSubsiteRepo_ClearUserSubsiteID_BlocksOwnedSubsiteTeamAndDetachesMember(
 		mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`)).
 			WithArgs(int64(22)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)DO \$\$.*usage_subsite_hourly_membership.*subsite_computed_at = NULL.*DELETE FROM usage_subsite_hourly`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
 
 		err = repo.ClearUserSubsiteID(context.Background(), 22)

@@ -171,3 +171,178 @@ func TestComputeLatencyPercentileMetric_FirstToken(t *testing.T) {
 		require.False(t, ok)
 	})
 }
+
+type twoPhaseLatencyStubOpsRepo struct {
+	OpsRepository
+
+	autoResult *OpsLatencyPercentiles
+	autoErr    error
+	rawResult  *OpsLatencyPercentiles
+	rawErr     error
+
+	modes []OpsQueryMode
+}
+
+func (s *twoPhaseLatencyStubOpsRepo) GetLatencyPercentiles(
+	_ context.Context, filter *OpsDashboardFilter, _, _ time.Time,
+) (*OpsLatencyPercentiles, error) {
+	mode := OpsQueryModeRaw
+	if filter != nil {
+		mode = filter.QueryMode
+	}
+	s.modes = append(s.modes, mode)
+	if mode == OpsQueryModeRaw {
+		if s.rawErr != nil {
+			return nil, s.rawErr
+		}
+		return s.rawResult, nil
+	}
+	if s.autoErr != nil {
+		return nil, s.autoErr
+	}
+	return s.autoResult, nil
+}
+
+func TestComputeLatencyPercentileMetric_TwoPhaseExactFilter(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	ctx := context.Background()
+
+	t.Run("adversarial bucket straddling falls back to raw and avoids false positive", func(t *testing.T) {
+		t.Parallel()
+		// 1,000 samples at 2000ms + 1 sample at 2999ms:
+		// Histogram interpolates P95 = 2950ms in [2000, 2999], while exact PERCENTILE_CONT(0.95) = 2000ms.
+		// Against rule > 2000ms, [2000, 2999] straddles 2000 -> must query OpsQueryModeRaw -> 2000ms -> does NOT fire.
+		repo := &twoPhaseLatencyStubOpsRepo{
+			autoResult: &OpsLatencyPercentiles{
+				Approximate: true,
+				SampleCount: 1001,
+				P95Ms:       2950,
+				P95LowerMs:  2000,
+				P95UpperMs:  2999,
+			},
+			rawResult: &OpsLatencyPercentiles{
+				Approximate: false,
+				SampleCount: 1001,
+				P95Ms:       2000,
+			},
+		}
+		svc := &OpsAlertEvaluatorService{opsRepo: repo}
+		rule := &OpsAlertRule{
+			MetricType: OpsMetricP95LatencyMs,
+			Operator:   ">",
+			Threshold:  2000,
+		}
+
+		val, ok := svc.computeRuleMetric(ctx, rule, nil, now.Add(-5*time.Minute), now, "", nil)
+		require.True(t, ok)
+		require.Equal(t, []OpsQueryMode{OpsQueryModeAuto, OpsQueryModeRaw}, repo.modes)
+		require.InDelta(t, 2000.0, val, 1e-6)
+		require.False(t, compareMetric(val, rule.Operator, rule.Threshold))
+	})
+
+	t.Run("non-straddling clear-below stays on rollup with zero raw query", func(t *testing.T) {
+		t.Parallel()
+		repo := &twoPhaseLatencyStubOpsRepo{
+			autoResult: &OpsLatencyPercentiles{
+				Approximate: true,
+				SampleCount: 500,
+				P95Ms:       700,
+				P95LowerMs:  500,
+				P95UpperMs:  750,
+			},
+			rawErr: errors.New("raw query must not be called"),
+		}
+		svc := &OpsAlertEvaluatorService{opsRepo: repo}
+		rule := &OpsAlertRule{
+			MetricType: OpsMetricP95LatencyMs,
+			Operator:   ">",
+			Threshold:  2000,
+		}
+
+		val, ok := svc.computeRuleMetric(ctx, rule, nil, now.Add(-5*time.Minute), now, "", nil)
+		require.True(t, ok)
+		require.Equal(t, []OpsQueryMode{OpsQueryModeAuto}, repo.modes)
+		require.InDelta(t, 700.0, val, 1e-6)
+		require.False(t, compareMetric(val, rule.Operator, rule.Threshold))
+	})
+
+	t.Run("non-straddling clear-above stays on rollup with zero raw query", func(t *testing.T) {
+		t.Parallel()
+		repo := &twoPhaseLatencyStubOpsRepo{
+			autoResult: &OpsLatencyPercentiles{
+				Approximate: true,
+				SampleCount: 500,
+				P95Ms:       3800,
+				P95LowerMs:  3000,
+				P95UpperMs:  4000,
+			},
+			rawErr: errors.New("raw query must not be called"),
+		}
+		svc := &OpsAlertEvaluatorService{opsRepo: repo}
+		rule := &OpsAlertRule{
+			MetricType: OpsMetricP95LatencyMs,
+			Operator:   ">",
+			Threshold:  2000,
+		}
+
+		val, ok := svc.computeRuleMetric(ctx, rule, nil, now.Add(-5*time.Minute), now, "", nil)
+		require.True(t, ok)
+		require.Equal(t, []OpsQueryMode{OpsQueryModeAuto}, repo.modes)
+		require.InDelta(t, 3800.0, val, 1e-6)
+		require.True(t, compareMetric(val, rule.Operator, rule.Threshold))
+	})
+
+	t.Run("equality operators straddling interior point fall back to raw", func(t *testing.T) {
+		t.Parallel()
+		for _, op := range []string{"==", "!="} {
+			repo := &twoPhaseLatencyStubOpsRepo{
+				autoResult: &OpsLatencyPercentiles{
+					Approximate: true,
+					SampleCount: 200,
+					P99Ms:       2400,
+					P99LowerMs:  2000,
+					P99UpperMs:  3000,
+				},
+				rawResult: &OpsLatencyPercentiles{
+					Approximate: false,
+					SampleCount: 200,
+					P99Ms:       2500,
+				},
+			}
+			svc := &OpsAlertEvaluatorService{opsRepo: repo}
+			val, ok := svc.computeRuleMetric(ctx, &OpsAlertRule{
+				MetricType: OpsMetricP99LatencyMs,
+				Operator:   op,
+				Threshold:  2500,
+			}, nil, now.Add(-5*time.Minute), now, "", nil)
+			require.True(t, ok)
+			require.Equal(t, []OpsQueryMode{OpsQueryModeAuto, OpsQueryModeRaw}, repo.modes)
+			require.InDelta(t, 2500.0, val, 1e-6)
+		}
+	})
+
+	t.Run("first token percentile straddling falls back to raw and fails closed on raw error", func(t *testing.T) {
+		t.Parallel()
+		repo := &twoPhaseLatencyStubOpsRepo{
+			autoResult: &OpsLatencyPercentiles{
+				Approximate:           true,
+				SampleCount:           300,
+				FirstTokenSampleCount: 300,
+				FirstTokenP99Ms:       1900,
+				FirstTokenP99LowerMs:  1500,
+				FirstTokenP99UpperMs:  2000,
+			},
+			rawErr: errors.New("raw timeout"),
+		}
+		svc := &OpsAlertEvaluatorService{opsRepo: repo}
+		_, ok := svc.computeRuleMetric(ctx, &OpsAlertRule{
+			MetricType: OpsMetricP99FirstTokenMs,
+			Operator:   ">=",
+			Threshold:  1800,
+		}, nil, now.Add(-5*time.Minute), now, "", nil)
+		require.False(t, ok, "must fail closed instead of returning approximate value when exact fallback fails")
+		require.Equal(t, []OpsQueryMode{OpsQueryModeAuto, OpsQueryModeRaw}, repo.modes)
+	})
+}

@@ -59,42 +59,63 @@ func (r *usageLogRepository) SumSubsiteOwnerUsageCost(ctx context.Context, subsi
 }
 
 func (r *usageLogRepository) sumSubsiteOwnerUsageCostWithRollups(ctx context.Context, subsiteID int64, filters UsageLogFilters) (float64, bool, error) {
-	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
-	window, ok := r.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColSubsite)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return 0, false, nil
 	}
-	var total float64
-	if err := scanSingleRow(
-		ctx,
-		r.sql,
-		`SELECT COALESCE(SUM(owner_cost), 0)::double precision FROM usage_subsite_hourly WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3`,
-		[]any{subsiteID, window.from, window.cutoff},
-		&total,
-	); err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return 0, false, nil
+	start, end := filters.StartTime.UTC(), filters.EndTime.UTC()
+	if !end.After(start) {
+		return 0, false, nil
+	}
+	var (
+		total   float64
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		window, ok := snap.getDimensionCoverageWindow(ctx, start, end, rollupCoverageColSubsite)
+		if !ok {
+			return nil
 		}
+		var acc float64
+		if err := scanSingleRow(
+			ctx,
+			snap.sql,
+			`SELECT COALESCE(SUM(owner_cost), 0)::double precision FROM usage_subsite_hourly WHERE subsite_id = $1 AND bucket_start >= $2 AND bucket_start < $3`,
+			[]any{subsiteID, window.from, window.cutoff},
+			&acc,
+		); err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
+		}
+		for _, raw := range window.rawRangesForEnd(end) {
+			rawFilters := filters
+			rawStart, rawEnd := raw.start, raw.end
+			rawFilters.StartTime = &rawStart
+			rawFilters.EndTime = &rawEnd
+			part, err := snap.sumSubsiteOwnerUsageCostRaw(ctx, subsiteID, rawFilters)
+			if err != nil {
+				return err
+			}
+			acc += part
+		}
+		total = acc
+		covered = true
+		return nil
+	}); err != nil {
 		return 0, false, err
 	}
-	for _, raw := range window.rawRangesForEnd(end) {
-		rawFilters := filters
-		rawStart, rawEnd := raw.start, raw.end
-		rawFilters.StartTime = &rawStart
-		rawFilters.EndTime = &rawEnd
-		part, err := r.sumSubsiteOwnerUsageCostRaw(ctx, subsiteID, rawFilters)
-		if err != nil {
-			return 0, false, err
-		}
-		total += part
-	}
-	return total, true, nil
+	return total, covered, nil
 }
 
 func (r *usageLogRepository) sumSubsiteOwnerUsageCostRaw(ctx context.Context, subsiteID int64, filters UsageLogFilters) (float64, error) {
 	var subsiteUserIDs []int64
 	if filters.UserID == 0 {
-		if ids, isEmpty, useList := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+		ids, isEmpty, useList, err := r.resolveSubsiteUsageUserIDsForRollupEdge(ctx, filters.UserSubsiteID)
+		if err != nil {
+			return 0, err
+		}
+		if useList {
 			if isEmpty {
 				return 0, nil
 			}

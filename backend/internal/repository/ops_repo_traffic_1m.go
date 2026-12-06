@@ -16,6 +16,15 @@ import (
 const (
 	opsTraffic1mHistBucketCount = 28
 	opsTraffic1mMaxRawTail      = 5 * time.Minute
+
+	// opsTraffic1mAdvisoryLockKey is a dedicated transaction-scoped PostgreSQL
+	// advisory lock ID ("ops1magg") used to strictly serialize all writes and
+	// invalidations to ops_traffic_metrics_1m across both Redis-leader and
+	// PG-fallback replicas. It MUST remain distinct from
+	// hashAdvisoryLockID(opsAggMinuteLeaderLockKey) so a replica holding the
+	// session-scoped fallback lock on one pooled connection never self-deadlocks
+	// when UpsertMinuteTrafficMetrics checks out another connection.
+	opsTraffic1mAdvisoryLockKey = int64(0x6f7073316d616767)
 )
 
 // opsTraffic1mHistUpperBoundsMs holds the 27 finite exclusive upper bounds (ms)
@@ -29,6 +38,12 @@ var opsTraffic1mHistUpperBoundsMs = [opsTraffic1mHistBucketCount - 1]int64{
 
 var (
 	opsTraffic1mUpsertSQL = buildOpsTraffic1mUpsertSQL()
+
+	opsTraffic1mAdvisoryLockSQL = `SELECT pg_advisory_xact_lock($1)`
+
+	opsTraffic1mDeleteBucketsSQL = `
+DELETE FROM ops_traffic_metrics_1m
+WHERE bucket_start = ANY($1::timestamptz[])`
 
 	opsTraffic1mDeleteOrphansSQL = `
 DELETE FROM ops_traffic_metrics_1m
@@ -393,6 +408,9 @@ func (r *opsRepository) UpsertMinuteTrafficMetrics(ctx context.Context, startTim
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, opsTraffic1mAdvisoryLockSQL, opsTraffic1mAdvisoryLockKey); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, opsTraffic1mUpsertSQL, start, end); err != nil {
 		return err
 	}
@@ -400,6 +418,36 @@ func (r *opsRepository) UpsertMinuteTrafficMetrics(ctx context.Context, startTim
 		return err
 	}
 	return tx.Commit()
+}
+
+// invalidateOpsTraffic1mBucketsInTx atomically removes ops_traffic_metrics_1m
+// rollup buckets affected by usage_logs deletion inside the caller's transaction.
+// It acquires opsTraffic1mAdvisoryLockKey so concurrent minute aggregation cannot
+// overwrite the invalidation with a pre-deletion snapshot, and uses a savepoint
+// so missing-table (42P01) environments ignore invalidation without aborting the
+// surrounding PostgreSQL transaction.
+func invalidateOpsTraffic1mBucketsInTx(ctx context.Context, tx *sql.Tx, buckets []time.Time) error {
+	if tx == nil || len(buckets) == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, opsTraffic1mAdvisoryLockSQL, opsTraffic1mAdvisoryLockKey); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT ops_traffic_1m_invalidate"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, opsTraffic1mDeleteBucketsSQL, pq.Array(buckets)); err != nil {
+		if isOpsTraffic1mMissingTableErr(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT ops_traffic_1m_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT ops_traffic_1m_invalidate")
+			return err
+		}
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT ops_traffic_1m_invalidate")
+	return err
 }
 
 // GetLatestMinuteBucketStart returns the latest materialized scope=0 minute bucket.
@@ -605,6 +653,120 @@ func mergeNullableMax(dst **int64, val sql.NullInt64) {
 	if *dst == nil || v > **dst {
 		*dst = &v
 	}
+}
+
+// opsTraffic1mHistBucketBounds returns the conservative [lo, hi] interval (ms)
+// guaranteed to contain every non-negative sample recorded in histogram bucket i.
+func opsTraffic1mHistBucketBounds(i int, maxMs *int64) (lo, hi float64) {
+	if i > 0 {
+		lo = float64(opsTraffic1mHistUpperBoundsMs[i-1])
+	}
+	if i < opsTraffic1mHistBucketCount-1 {
+		hi = float64(opsTraffic1mHistUpperBoundsMs[i])
+		if maxMs != nil && *maxMs >= 0 && float64(*maxMs) < hi {
+			hi = float64(*maxMs)
+			if hi < lo {
+				hi = lo
+			}
+		}
+		return lo, hi
+	}
+	// Top +Inf bucket [600000, +Inf): bounded above by observed maxMs when known.
+	if maxMs == nil {
+		return lo, math.Inf(1)
+	}
+	hi = float64(opsTraffic1mHistUpperBoundsMs[opsTraffic1mHistBucketCount-2])
+	if float64(*maxMs) > hi {
+		hi = float64(*maxMs)
+	}
+	return lo, hi
+}
+
+// opsTraffic1mHistPercentileWithBounds returns the linearly interpolated
+// percentile estimate together with the mathematically guaranteed [lower, upper]
+// interval containing PostgreSQL's exact PERCENTILE_CONT(p) over the underlying
+// samples.
+//
+// PostgreSQL computes PERCENTILE_CONT(p) on sorted samples x[0..N-1] via:
+//
+//	r = p * (N - 1), k0 = floor(r), k1 = ceil(r), alpha = r - k0
+//	exact = (1 - alpha) * x[k0] + alpha * x[k1]
+//
+// Bounding x[k0] and x[k1] by their respective histogram bucket intervals
+// [lo(b0), hi(b0)] and [lo(b1), hi(b1)] (tightened with observed maxMs) yields
+// exact containment lower <= exact <= upper even when k0 and k1 straddle two
+// distinct buckets.
+func opsTraffic1mHistPercentileWithBounds(
+	hist [opsTraffic1mHistBucketCount]int64,
+	maxMs *int64,
+	p float64,
+) (estimate, lower, upper float64, ok bool) {
+	var total int64
+	for _, c := range hist {
+		if c > 0 {
+			total += c
+		}
+	}
+	if total <= 0 {
+		return 0, 0, 0, false
+	}
+	if p < 0 {
+		p = 0
+	} else if p > 1 {
+		p = 1
+	}
+
+	est, estOK := opsTraffic1mHistPercentile(hist, maxMs, p)
+	if !estOK {
+		return 0, 0, 0, false
+	}
+
+	bucketForOrderStat := func(k int64) int {
+		var cum int64
+		for i, c := range hist {
+			if c <= 0 {
+				continue
+			}
+			cum += c
+			if cum > k {
+				return i
+			}
+		}
+		return opsTraffic1mHistBucketCount - 1
+	}
+
+	r := p * float64(total-1)
+	k0 := int64(math.Floor(r))
+	k1 := int64(math.Ceil(r))
+	if k0 < 0 {
+		k0 = 0
+	}
+	if k1 >= total {
+		k1 = total - 1
+	}
+	alpha := r - float64(k0)
+	if alpha < 0 {
+		alpha = 0
+	} else if alpha > 1 {
+		alpha = 1
+	}
+
+	b0 := bucketForOrderStat(k0)
+	b1 := bucketForOrderStat(k1)
+	lo0, hi0 := opsTraffic1mHistBucketBounds(b0, maxMs)
+	lo1, hi1 := opsTraffic1mHistBucketBounds(b1, maxMs)
+
+	lower = (1-alpha)*lo0 + alpha*lo1
+	upper = (1-alpha)*hi0 + alpha*hi1
+	if upper < lower {
+		upper = lower
+	}
+	if est < lower {
+		est = lower
+	} else if est > upper {
+		est = upper
+	}
+	return est, lower, upper, true
 }
 
 // opsTraffic1mHistPercentile computes a linearly interpolated percentile p in [0, 1]

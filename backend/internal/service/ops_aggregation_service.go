@@ -181,6 +181,9 @@ func (s *OpsAggregationService) aggregateMinute() {
 		return
 	}
 
+	// Fast distributed throttle (Redis SetNX with PG session advisory lock fallback).
+	// Strict mutual exclusion across both lock paths is enforced inside each
+	// UpsertMinuteTrafficMetrics transaction via pg_advisory_xact_lock.
 	release, ok := s.tryAcquireLeaderLock(ctx, opsAggMinuteLeaderLockKey, opsAggMinuteLeaderLockTTL, "[OpsAggregation][minute]")
 	if !ok {
 		return

@@ -264,6 +264,8 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
@@ -279,6 +281,9 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_dimension_coverage`).
 		WithArgs(wantHourStart, wantHourEnd).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`).
+		WithArgs(`{"2026-12-05"}`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	for i := 0; i < 3; i++ {
 		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
 		chunkEnd := chunkStart.Add(time.Hour)

@@ -174,12 +174,18 @@ ORDER BY bucket_start ASC`
 		if err != nil {
 			return err
 		}
-		if err := r.queryRawLatencyHist(ctx, filter, fragStart, fragEnd, accum); err != nil {
-			if isQueryTimeoutErr(err) {
+		latCtx, cancelLat := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
+		latErr := r.queryRawLatencyHist(latCtx, filter, fragStart, fragEnd, accum)
+		if latErr != nil {
+			isTimeout := isQueryTimeoutErrForCtx(latCtx, latErr)
+			cancelLat()
+			if isTimeout {
 				degraded = true
 			} else {
-				return err
+				return latErr
 			}
+		} else {
+			cancelLat()
 		}
 		successCount += fSuccess
 		tokenConsumed += fTokens

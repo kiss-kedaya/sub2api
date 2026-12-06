@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -10,6 +11,8 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/redis/go-redis/v9"
@@ -275,5 +278,118 @@ func buildRequestTypeFilterConditionWithAlias(startArgIndex int, requestType int
 		return fmt.Sprintf("(%srequest_type = $%d OR (%srequest_type = %d AND %sopenai_ws_mode = TRUE))", prefix, startArgIndex, prefix, int16(service.RequestTypeUnknown), prefix), []any{requestTypeArg}
 	default:
 		return fmt.Sprintf("%srequest_type = $%d", prefix, startArgIndex), []any{requestTypeArg}
+	}
+}
+
+const (
+	lateUsageRollupInvalidationThreshold = 2 * time.Minute
+	lateUsageRollupInvalidationTimeout   = 3 * time.Second
+)
+
+func (r *usageLogRepository) isLateUsageTimestamp(now, createdAt time.Time) bool {
+	if createdAt.IsZero() {
+		return false
+	}
+	return now.Sub(createdAt) > lateUsageRollupInvalidationThreshold
+}
+
+func (r *usageLogRepository) invalidateLateUsageRollups(ctx context.Context, createdAt time.Time) {
+	if r == nil || r.db == nil || createdAt.IsZero() {
+		return
+	}
+	r.invalidateLateUsageRollupsBatch(ctx, r.db, []time.Time{createdAt})
+}
+
+// scheduleLateUsageInvalidationAfterTx defers late-row rollup invalidation until
+// after the enclosing ent.Tx commits, executing on r.db so missing rollup tables
+// (42P01) can never abort a billing transaction and concurrent aggregators always
+// see the committed late row when rebuilding.
+func (r *usageLogRepository) scheduleLateUsageInvalidationAfterTx(tx *dbent.Tx, createdAt time.Time) {
+	if r == nil || r.db == nil || tx == nil || createdAt.IsZero() {
+		return
+	}
+	now := r.dashboardNow().UTC()
+	if !r.isLateUsageTimestamp(now, createdAt) {
+		return
+	}
+	ts := createdAt
+	tx.OnCommit(func(next dbent.Committer) dbent.Committer {
+		return dbent.CommitFunc(func(commitCtx context.Context, committedTx *dbent.Tx) error {
+			if err := next.Commit(commitCtx, committedTx); err != nil {
+				return err
+			}
+			r.invalidateLateUsageRollupsBatch(commitCtx, r.db, []time.Time{ts})
+			return nil
+		})
+	})
+}
+
+func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context, db *sql.DB, timestamps []time.Time) {
+	if r == nil || db == nil || len(timestamps) == 0 {
+		return
+	}
+	now := r.dashboardNow().UTC()
+	currentHourStart := floorLocalHour(now)
+
+	var (
+		minuteSeen map[time.Time]struct{}
+		minuteList []time.Time
+		hourSeen   map[time.Time]struct{}
+		hourList   []time.Time
+	)
+	for _, ts := range timestamps {
+		if !r.isLateUsageTimestamp(now, ts) {
+			continue
+		}
+		tsUTC := ts.UTC()
+		minBucket := tsUTC.Truncate(time.Minute)
+		if minuteSeen == nil {
+			minuteSeen = make(map[time.Time]struct{}, 2)
+		}
+		if _, ok := minuteSeen[minBucket]; !ok {
+			minuteSeen[minBucket] = struct{}{}
+			minuteList = append(minuteList, tsUTC)
+		}
+		if tsUTC.Before(currentHourStart) {
+			hourBucket := floorLocalHour(tsUTC)
+			if hourSeen == nil {
+				hourSeen = make(map[time.Time]struct{}, 2)
+			}
+			if _, ok := hourSeen[hourBucket]; !ok {
+				hourSeen[hourBucket] = struct{}{}
+				hourList = append(hourList, tsUTC)
+			}
+		}
+	}
+	if len(minuteList) == 0 && len(hourList) == 0 {
+		return
+	}
+
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	invCtx, cancel := context.WithTimeout(baseCtx, lateUsageRollupInvalidationTimeout)
+	defer cancel()
+
+	for _, tsUTC := range minuteList {
+		if _, err := db.ExecContext(invCtx, `
+			DELETE FROM ops_traffic_metrics_1m
+			WHERE bucket_start = date_trunc('minute', $1::timestamptz)
+		`, tsUTC); err != nil && !isMissingRelationError(err) {
+			logger.LegacyPrintf("repository.usage_log", "late usage ops_traffic_metrics_1m invalidation failed: ts=%s err=%v", tsUTC.Format(time.RFC3339), err)
+		}
+	}
+
+	if len(hourList) > 0 {
+		tzName := timezone.Name()
+		for _, tsUTC := range hourList {
+			if _, err := db.ExecContext(invCtx, `
+				DELETE FROM usage_dashboard_hourly_dimension_coverage
+				WHERE bucket_start = date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2
+			`, tsUTC, tzName); err != nil && !isMissingRelationError(err) {
+				logger.LegacyPrintf("repository.usage_log", "late usage dimension coverage invalidation failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, err)
+			}
+		}
 	}
 }

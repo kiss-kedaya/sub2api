@@ -11,6 +11,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
@@ -114,9 +115,14 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		require.NotContains(t, joined, "usage_api_key_daily")
 		require.NotContains(t, joined, "usage_account_hourly")
 		require.NotContains(t, joined, "usage_subsite_hourly")
-		// upsertHourlyAggregates must read from usage_dashboard_hourly_users (zero second scan of usage_logs).
+		// insertHourlyActiveUsers must prune deleted users in [start, end) in a single CTE.
+		require.Contains(t, captured.queries[0], "WITH agg AS MATERIALIZED (")
+		require.Contains(t, captured.queries[0], "DELETE FROM usage_dashboard_hourly_users u")
+		require.Contains(t, captured.queries[0], "WHERE a.bucket_start = u.bucket_start AND a.user_id = u.user_id")
+		// upsertHourlyAggregates must read from usage_dashboard_hourly_users (zero second scan of usage_logs) and prune vanished hours.
 		require.Contains(t, captured.queries[2], "FROM usage_dashboard_hourly_users")
 		require.NotContains(t, captured.queries[2], "FROM usage_logs")
+		require.Contains(t, captured.queries[2], "DELETE FROM usage_dashboard_hourly h")
 	})
 
 	t.Run("hour close XX:00 runs fresh insert without LEFT JOIN cur and skips new open hour", func(t *testing.T) {
@@ -133,11 +139,13 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // hourly_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // daily_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 2)) // hourly
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // lockSubsiteHourlyMembership
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 15))
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // computed_at
+		mock.ExpectExec("x").WithArgs(`{"2026-12-05"}`).WillReturnResult(sqlmock.NewResult(0, 1))                                // lockAPIKeyDailyDates
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 3)) // api_key_hourly
 		mock.ExpectExec("x").WithArgs("UTC", instant(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)), instant(time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))).WillReturnResult(sqlmock.NewResult(0, 3))
 		mock.ExpectExec("x").WithArgs(instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 1))        // api_key_computed_at
@@ -151,7 +159,7 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		require.NoError(t, repo.AggregateRange(ctx, now.Add(-3*time.Minute), now))
 		require.NoError(t, mock.ExpectationsWereMet())
 
-		var dimSQL, dailyKeySQL string
+		var dimSQL, dailyKeySQL, apiKeyLockSQL string
 		for _, q := range captured.queries {
 			if strings.Contains(q, "INSERT INTO usage_dashboard_hourly_dimensions") {
 				dimSQL = q
@@ -159,12 +167,17 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 			if strings.Contains(q, "INSERT INTO usage_api_key_daily") {
 				dailyKeySQL = q
 			}
+			if strings.Contains(q, "usage_api_key_daily:") {
+				apiKeyLockSQL = q
+			}
 		}
 		require.NotEmpty(t, dimSQL)
 		require.NotContains(t, dimSQL, "LEFT JOIN usage_dashboard_hourly_dimensions cur", "fresh closed hour must skip 6-col LEFT JOIN cur")
 		require.NotEmpty(t, dailyKeySQL)
 		require.Contains(t, dailyKeySQL, "FROM usage_api_key_hourly", "usage_api_key_daily must aggregate strictly from usage_api_key_hourly")
 		require.NotContains(t, dailyKeySQL, "FROM usage_logs")
+		require.Contains(t, apiKeyLockSQL, "pg_advisory_xact_lock(hashtext('usage_api_key_daily:' || d))")
+		require.Contains(t, apiKeyLockSQL, "ORDER BY d ASC")
 	})
 
 	t.Run("XX:02 lookback on existing closed hour keeps LEFT JOIN cur", func(t *testing.T) {
@@ -178,13 +191,14 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		closedEnd := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5))
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5))
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 2))
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // hourly_users
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // daily_users
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 2)) // hourly
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // lockSubsiteHourlyMembership
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-		for range 10 {
+		for range 11 {
 			mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1))
 		}
 		mock.ExpectCommit()
@@ -203,31 +217,74 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 }
 
 func TestCleanupAggregatesPrunesAllHighROIRollupTables(t *testing.T) {
-	db, mock := newSQLMock(t)
-	repo := newDashboardAggregationRepositoryWithSQL(db)
-	hourlyCutoff := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	dailyCutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	t.Run("normal retention deletes inside single transaction with local daily date string", func(t *testing.T) {
+		useRollupTestTimezone(t, "UTC")
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		hourlyCutoff := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+		dailyCutoff := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 
-	for _, tc := range []struct {
-		pattern string
-		arg     time.Time
-	}{
-		{`DELETE FROM usage_dashboard_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_dashboard_hourly_users WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
-		{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, dailyCutoff},
-		{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
-		{`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`, dailyCutoff},
-	} {
-		mock.ExpectExec(tc.pattern).WithArgs(tc.arg).WillReturnResult(sqlmock.NewResult(0, 1))
-	}
+		mock.ExpectBegin()
+		for _, tc := range []struct {
+			pattern string
+			arg     any
+		}{
+			{`DELETE FROM usage_dashboard_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_dashboard_hourly_users WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`, hourlyCutoff},
+			{`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`, "2026-09-01"},
+			{`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`, dailyCutoff},
+			{`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`, dailyCutoff},
+		} {
+			mock.ExpectExec(tc.pattern).WithArgs(tc.arg).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectCommit()
 
-	require.NoError(t, repo.CleanupAggregates(context.Background(), hourlyCutoff, dailyCutoff))
-	require.NoError(t, mock.ExpectationsWereMet())
+		require.NoError(t, repo.CleanupAggregates(context.Background(), hourlyCutoff, dailyCutoff))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("clamps usage_api_key_daily cutoff so daily never prunes days still covered by hourly", func(t *testing.T) {
+		useRollupTestTimezone(t, "Asia/Shanghai")
+		loc := timezone.Location()
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+
+		// Hourly retains back to 2026-11-10 06:00 +08 while dailyCutoff asks for 2026-11-20 00:00 +08.
+		// usage_api_key_daily must clamp to "2026-11-10" so hourly coverage never outlives daily rows.
+		hourlyCutoff := time.Date(2026, 11, 10, 6, 0, 0, 0, loc)
+		dailyCutoff := time.Date(2026, 11, 20, 0, 0, 0, 0, loc)
+
+		mock.ExpectBegin()
+		for _, pattern := range []string{
+			`DELETE FROM usage_dashboard_hourly WHERE bucket_start < \$1`,
+			`DELETE FROM usage_dashboard_hourly_users WHERE bucket_start < \$1`,
+			`DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start < \$1`,
+			`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start < \$1`,
+			`DELETE FROM usage_api_key_hourly WHERE bucket_start < \$1`,
+			`DELETE FROM usage_account_hourly WHERE bucket_start < \$1`,
+			`DELETE FROM usage_subsite_hourly WHERE bucket_start < \$1`,
+		} {
+			mock.ExpectExec(pattern).WithArgs(hourlyCutoff.UTC()).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectExec(`DELETE FROM usage_api_key_daily WHERE bucket_date < \$1::date`).
+			WithArgs("2026-11-10").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_daily WHERE bucket_date < \$1::date`).
+			WithArgs(dailyCutoff.UTC()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_daily_users WHERE bucket_date < \$1::date`).
+			WithArgs(dailyCutoff.UTC()).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.CleanupAggregates(context.Background(), hourlyCutoff, dailyCutoff))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestSplitCoveredDailyAndHourly_DSTAndPartialDays(t *testing.T) {
@@ -311,6 +368,45 @@ func TestSplitCoveredDailyAndHourly_DSTAndPartialDays(t *testing.T) {
 		require.Equal(t, "2026-12-06", got.dailyEndDate)
 		require.Empty(t, got.hourlyRanges)
 	})
+
+	t.Run("America/Santiago midnight spring-forward falls back to hourly with zero skipped hours", func(t *testing.T) {
+		useRollupTestTimezone(t, "America/Santiago")
+		loc := timezone.Location()
+		// 2025-09-07 00:00 does not exist in America/Santiago (clocks jump 00:00 -04 -> 01:00 -03).
+		from := time.Date(2025, 9, 6, 0, 0, 0, 0, loc).UTC()
+		cutoff := time.Date(2025, 9, 7, 1, 0, 0, 0, loc).UTC()
+		got := splitCoveredDailyAndHourly(from, cutoff)
+		require.False(t, got.hasDaily)
+		require.Equal(t, []timeRange{{start: from, end: cutoff}}, got.hourlyRanges)
+	})
+
+	t.Run("America/Sao_Paulo midnight spring-forward terminates immediately without infinite loop", func(t *testing.T) {
+		useRollupTestTimezone(t, "America/Sao_Paulo")
+		loc := timezone.Location()
+		// 2018-11-04 00:00 does not exist in America/Sao_Paulo (clocks jump 00:00 -03 -> 01:00 -02).
+		from := time.Date(2018, 11, 3, 0, 0, 0, 0, loc).UTC()
+		cutoff := time.Date(2018, 11, 5, 1, 0, 0, 0, loc).UTC()
+		got := splitCoveredDailyAndHourly(from, cutoff)
+		require.False(t, got.hasDaily)
+		require.Equal(t, []timeRange{{start: from, end: cutoff}}, got.hourlyRanges)
+		// Also verify localCalendarDatesInRange terminates and returns ascending civil dates.
+		require.Equal(t, []string{"2018-11-03", "2018-11-04", "2018-11-05"}, localCalendarDatesInRange(from, cutoff))
+	})
+
+	t.Run("month boundary normalizes civil date addition cleanly", func(t *testing.T) {
+		useRollupTestTimezone(t, "Asia/Shanghai")
+		loc := timezone.Location()
+		from := time.Date(2026, 11, 30, 3, 0, 0, 0, loc).UTC()
+		cutoff := time.Date(2026, 12, 2, 5, 0, 0, 0, loc).UTC()
+		got := splitCoveredDailyAndHourly(from, cutoff)
+		require.True(t, got.hasDaily)
+		require.Equal(t, "2026-12-01", got.dailyStartDate)
+		require.Equal(t, "2026-12-02", got.dailyEndDate)
+		require.Equal(t, []timeRange{
+			{start: from, end: time.Date(2026, 12, 1, 0, 0, 0, 0, loc).UTC()},
+			{start: time.Date(2026, 12, 2, 0, 0, 0, 0, loc).UTC(), end: cutoff},
+		}, got.hourlyRanges)
+	})
 }
 
 func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
@@ -332,8 +428,9 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 		dayStart := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 		todayCutoff := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
-		// Closed range [2026-12-03 02:15, 2026-12-05 00:00):
+		// Closed range [2026-12-03 02:15, 2026-12-05 00:00) inside REPEATABLE READ snapshot:
 		//   raw head: [02:15, 03:00), hourly edge: [03:00, Dec 4 00:00), daily: [Dec 4, Dec 5)
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, closedFrom, closedFrom, today, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_daily`).
 			WithArgs("{7}", "2026-12-04", "2026-12-05").
@@ -344,8 +441,10 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs("{7}", instant(closedStart), instant(closedFrom)).
 			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "cost"}).AddRow(int64(7), 0.5))
+		mock.ExpectRollback()
 
-		// Live range [Dec 5 00:00, open): hourly [00:00, 10:00) + raw tail [10:00, open)
+		// Live range [Dec 5 00:00, open) inside REPEATABLE READ snapshot: hourly [00:00, 10:00) + raw tail [10:00, open)
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, closedFrom, today, todayCutoff, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_hourly`).
 			WithArgs("{7}", instant(today), instant(todayCutoff)).
@@ -353,6 +452,7 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs("{7}", instant(todayCutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(int64(7), 0.25, 0.25))
+		mock.ExpectRollback()
 
 		got, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{7}, closedStart, time.Time{})
 		require.NoError(t, err)
@@ -366,7 +466,7 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("missing coverage column (42703) or rollup table (42P01) falls back cleanly to raw usage_logs", func(t *testing.T) {
+	t.Run("missing coverage column (42703) or rollup table (42P01) rolls back snapshot and falls back cleanly to raw usage_logs", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
@@ -375,11 +475,13 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 		start := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 		end := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 
-		// Case 1: 42703 on api_key_computed_at coverage lookup -> falls back to raw.
+		// Case 1: 42703 on api_key_computed_at coverage lookup -> rolls back snapshot -> falls back to raw.
+		mock.ExpectBegin()
 		mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
 			WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now))
 		mock.ExpectQuery(`FROM usage_dashboard_hourly_dimension_coverage`).
 			WillReturnError(&pq.Error{Code: "42703", Message: "column api_key_computed_at does not exist"})
+		mock.ExpectRollback()
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs("{7}", instant(start), instant(end)).
 			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "cost"}).AddRow(int64(7), 4.2))
@@ -388,10 +490,12 @@ func TestGetBatchAPIKeyUsageStats_DailyHourlyRawMergeAndFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.InDelta(t, 4.2, got[7], 1e-9)
 
-		// Case 2: 42P01 on usage_api_key_daily -> falls back to raw.
+		// Case 2: 42P01 on usage_api_key_daily -> rolls back snapshot -> falls back to raw.
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, end, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_daily`).
 			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_api_key_daily does not exist"})
+		mock.ExpectRollback()
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs("{7}", instant(start), instant(end)).
 			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "cost"}).AddRow(int64(7), 8.4))
@@ -409,7 +513,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 	now := time.Date(2026, 12, 5, 10, 20, 0, 0, time.UTC)
 	cutoff := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
-	t.Run("GetAPIKeysUsage24h reads hourly rollup plus <1h head and tail", func(t *testing.T) {
+	t.Run("GetAPIKeysUsage24h reads hourly rollup plus <1h head and tail inside snapshot", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
@@ -417,6 +521,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 
 		since := time.Date(2026, 12, 4, 10, 20, 0, 0, time.UTC)
 		from := time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC)
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, from.Add(-time.Hour), from, cutoff, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_hourly`).
 			WithArgs("{5,9}", instant(from), instant(cutoff)).
@@ -427,6 +532,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs("{5,9}", instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "requests", "actual_cost"}).AddRow(int64(5), int64(3), 0.3).AddRow(int64(9), int64(1), 0.1))
+		mock.ExpectRollback()
 
 		got, err := repo.GetAPIKeysUsage24h(ctx, []int64{9, 5}, since)
 		require.NoError(t, err)
@@ -436,7 +542,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("GetAPIKeyDashboardStats mirrors hourly users with daily + hourly + tail", func(t *testing.T) {
+	t.Run("GetAPIKeyDashboardStats mirrors hourly users with daily + hourly + tail inside snapshot", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
@@ -447,6 +553,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		from := ceilLocalHour(windowStart)
 		firstFullDay := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
 
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, from, from, cutoff, rollupCoverageColAPIKey, true)
 		// Daily: 2026-11-06..2026-12-05
 		mock.ExpectQuery(`FROM usage_api_key_daily`).
@@ -473,6 +580,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 			WithArgs(int64(7), instant(cutoff), instant(today)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n", "tr", "tin", "tout", "tcc", "tcr", "tcost", "tactual"}).
 				AddRow(int64(4), int64(40), int64(40), int64(0), int64(0), 0.4, 0.3, int64(400), int64(4), int64(4), int64(40), int64(40), int64(0), int64(0), 0.4, 0.3))
+		mock.ExpectRollback()
 		// RPM/TPM
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE created_at >= \$1 AND api_key_id = \$2`).
 			WithArgs(sqlmock.AnyArg(), int64(7)).
@@ -488,7 +596,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("GetAPIKeyStatsAggregated merges daily + hourly + raw tail", func(t *testing.T) {
+	t.Run("GetAPIKeyStatsAggregated merges daily + hourly + raw tail inside snapshot", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
@@ -496,6 +604,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 
 		start := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 		end := now
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`FROM usage_api_key_daily`).
 			WithArgs(int64(7), "2026-12-04", "2026-12-05").
@@ -509,6 +618,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 			WithArgs(int64(7), instant(cutoff), instant(end)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur"}).
 				AddRow(int64(5), int64(50), int64(50), int64(0), int64(0), 0.5, 0.4, int64(1500)))
+		mock.ExpectRollback()
 
 		got, err := repo.GetAPIKeyStatsAggregated(ctx, 7, start, end)
 		require.NoError(t, err)
@@ -519,31 +629,28 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("GetAPIKeyUsageTrend merges daily + hourly + raw tail and ranks top limit", func(t *testing.T) {
-		db, mock := newSQLMock(t)
+	t.Run("GetAPIKeyUsageTrend ranks top_keys in a single SQL CTE inside snapshot", func(t *testing.T) {
+		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
 		repo.clock = func() time.Time { return now }
 
 		start := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 		end := now
-		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColAPIKey, true)
-		mock.ExpectQuery(`FROM usage_api_key_daily`).
-			WithArgs("2026-12-04", "2026-12-05").
-			WillReturnRows(sqlmock.NewRows([]string{"date", "api_key_id", "requests", "tokens"}).
-				AddRow("2026-12-04", int64(1), int64(10), int64(500)).
-				AddRow("2026-12-04", int64(2), int64(5), int64(100)))
-		mock.ExpectQuery(`FROM usage_api_key_hourly`).
-			WithArgs(instant(time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)), instant(cutoff), "UTC").
-			WillReturnRows(sqlmock.NewRows([]string{"date", "api_key_id", "requests", "tokens"}).
-				AddRow("2026-12-05", int64(1), int64(3), int64(300)))
-		mock.ExpectQuery(`FROM usage_logs`).
-			WithArgs(instant(cutoff), instant(end), "UTC").
-			WillReturnRows(sqlmock.NewRows([]string{"date", "api_key_id", "requests", "tokens"}).
-				AddRow("2026-12-05", int64(1), int64(2), int64(200)))
-		mock.ExpectQuery(`SELECT id, COALESCE\(name, ''\) FROM api_keys`).
-			WithArgs("{1}").
-			WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(int64(1), "primary-key"))
+		today := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now))
+		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
+		mock.ExpectQuery("x").WithArgs(instant(start), instant(cutoff)).
+			WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
+		// Single CTE combining usage_api_key_daily + usage_api_key_hourly + usage_logs, ranking top_keys and joining api_keys in SQL.
+		mock.ExpectQuery("x").
+			WithArgs("2026-12-04", "2026-12-05", "UTC", instant(today), instant(cutoff), instant(cutoff), instant(end), 1).
+			WillReturnRows(sqlmock.NewRows([]string{"date", "api_key_id", "key_name", "requests", "tokens"}).
+				AddRow("2026-12-04", int64(1), "primary-key", int64(10), int64(500)).
+				AddRow("2026-12-05", int64(1), "primary-key", int64(5), int64(500)))
+		mock.ExpectRollback()
 
 		got, err := repo.GetAPIKeyUsageTrend(ctx, start, end, "day", 1)
 		require.NoError(t, err)
@@ -555,9 +662,29 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		require.Equal(t, int64(5), got[1].Requests)
 		require.Equal(t, int64(500), got[1].Tokens)
 		require.NoError(t, mock.ExpectationsWereMet())
+
+		trendSQL := captured.queries[3]
+		require.Contains(t, trendSQL, "WITH parts AS (")
+		require.Contains(t, trendSQL, "FROM usage_api_key_daily")
+		require.Contains(t, trendSQL, "FROM usage_api_key_hourly")
+		require.Contains(t, trendSQL, "FROM usage_logs")
+		require.Contains(t, trendSQL, "combined AS MATERIALIZED (")
+		require.Contains(t, trendSQL, "top_keys AS (")
+		require.Contains(t, trendSQL, "ORDER BY SUM(tokens) DESC, api_key_id ASC")
+		require.Contains(t, trendSQL, "LIMIT $8")
+		require.Contains(t, trendSQL, "LEFT JOIN api_keys k ON k.id = c.api_key_id")
+
+		// Verify daily-only range omits unused timezone bind parameter.
+		dailyOnlySQL, dailyOnlyArgs := buildAPIKeyUsageTrendRollupQuery(
+			rollupWindow{start: start, from: start, cutoff: today, to: today},
+			today, "day", "UTC", 5,
+		)
+		require.Equal(t, []any{"2026-12-04", "2026-12-05", 5}, dailyOnlyArgs)
+		require.NotContains(t, dailyOnlySQL, "AT TIME ZONE")
+		require.Contains(t, dailyOnlySQL, "LIMIT $3")
 	})
 
-	t.Run("GetStatsWithFilters routes APIKeyID summary to usage_api_key_hourly and guards unsupported filters", func(t *testing.T) {
+	t.Run("GetStatsWithFilters routes APIKeyID summary to usage_api_key_hourly inside snapshot and guards unsupported filters", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
@@ -579,6 +706,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 		require.False(t, covered)
 
 		// Supported summary scope with UserID + APIKeyID enforces user_id predicate on usage_api_key_hourly.
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColAPIKey, true)
 		mock.ExpectQuery(`(?s)FROM usage_api_key_hourly\s+WHERE api_key_id = \$1 AND bucket_start >= \$2 AND bucket_start < \$3 AND user_id = \$4`).
 			WithArgs(int64(7), instant(start), instant(cutoff), int64(42)).
@@ -588,6 +716,7 @@ func TestAPIKeyRollupReaders_24hDashboardAggregatedTrendAndStats(t *testing.T) {
 			WithArgs(int64(42), int64(7), instant(cutoff), instant(end)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "acc", "dur", "dur_n"}).
 				AddRow(int64(2), int64(20), int64(30), int64(0), int64(0), 0.5, 0.4, 0.0, int64(400), int64(2)))
+		mock.ExpectRollback()
 
 		got, err := repo.GetStatsWithFilters(ctx, UsageLogFilters{
 			UserID: 42, APIKeyID: 7, StartTime: &start, EndTime: &end,
@@ -608,7 +737,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 	now := time.Date(2026, 12, 5, 10, 25, 0, 0, time.UTC)
 	cutoff := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 
-	t.Run("GetAccountWindowStatsByStart uses single VALUES closed SQL + single UNION ALL raw SQL and preserves Redis MGET/MSET", func(t *testing.T) {
+	t.Run("GetAccountWindowStatsByStart uses single VALUES closed SQL + single UNION ALL raw SQL inside snapshot and preserves Redis MGET/MSET", func(t *testing.T) {
 		cache, _ := newUsageStatsTestCache(t)
 		db, mock, captured := newCapturingSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
@@ -624,6 +753,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		start30 := time.Date(2026, 12, 5, 10, 10, 0, 0, time.UTC)
 		minFrom := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
 
+		mock.ExpectBegin()
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(minFrom))
 		mock.ExpectQuery("x").WillReturnRows(sqlmock.NewRows([]string{"complete"}).AddRow(true))
@@ -640,6 +770,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 				AddRow(int64(10), int64(5), int64(500), 1.0, 0.5, 0.75).
 				AddRow(int64(20), int64(1), int64(100), 0.2, 0.1, 0.15).
 				AddRow(int64(30), int64(3), int64(300), 0.6, 0.3, 0.45))
+		mock.ExpectRollback()
 
 		got, err := repo.GetAccountWindowStatsByStart(ctx, map[int64]time.Time{10: start10, 20: start20, 30: start30})
 		require.NoError(t, err)
@@ -661,7 +792,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("GetAccountWindowStatsBatch, Today, Window, CostsBatch, and Aggregated merge hourly + raw edges", func(t *testing.T) {
+	t.Run("GetAccountWindowStatsBatch, Today, Window, CostsBatch, and Aggregated merge hourly + raw edges inside snapshots", func(t *testing.T) {
 		db, mock := newSQLMock(t)
 		repo := newUsageLogRepositoryWithSQL(nil, db)
 		repo.SetDashboardRollupReadEnabled(true)
@@ -672,6 +803,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		winFrom := time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC)
 
 		// 1. GetAccountWindowStatsBatch
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, today, winFrom, cutoff, rollupCoverageColAccount, true)
 		mock.ExpectQuery(`FROM usage_account_hourly`).
 			WithArgs("{10,20}", instant(winFrom), instant(cutoff)).
@@ -685,6 +817,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 			WithArgs("{10,20}", instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"account_id", "r", "tok", "cost", "std", "usr"}).
 				AddRow(int64(10), int64(2), int64(200), 0.4, 0.2, 0.3))
+		mock.ExpectRollback()
 		batchStats, err := repo.GetAccountWindowStatsBatch(ctx, []int64{10, 20}, winStart)
 		require.NoError(t, err)
 		require.Equal(t, int64(13), batchStats[10].Requests)
@@ -692,6 +825,7 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		require.Equal(t, int64(0), batchStats[20].Requests)
 
 		// 2. GetAccountTodayStats
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, today, today, cutoff, rollupCoverageColAccount, true)
 		mock.ExpectQuery(`FROM usage_account_hourly`).
 			WithArgs(int64(10), instant(today), instant(cutoff)).
@@ -699,12 +833,14 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs(int64(10), instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "tok", "cost", "std", "usr"}).AddRow(int64(4), int64(400), 0.8, 0.4, 0.6))
+		mock.ExpectRollback()
 		todayStats, err := repo.GetAccountTodayStats(ctx, 10)
 		require.NoError(t, err)
 		require.Equal(t, int64(54), todayStats.Requests)
 		require.InDelta(t, 10.8, todayStats.Cost, 1e-9)
 
 		// 3. GetAccountWindowCostsBatch (standard total_cost)
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, today, today, cutoff, rollupCoverageColAccount, true)
 		mock.ExpectQuery(`SELECT account_id, COALESCE\(SUM\(total_cost\), 0\)\s+FROM usage_account_hourly`).
 			WithArgs("{10,20}", instant(today), instant(cutoff)).
@@ -712,12 +848,14 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		mock.ExpectQuery(`SELECT account_id, COALESCE\(SUM\(total_cost\), 0\)\s+FROM usage_logs`).
 			WithArgs("{10,20}", instant(cutoff)).
 			WillReturnRows(sqlmock.NewRows([]string{"account_id", "cost"}).AddRow(int64(10), 0.75))
+		mock.ExpectRollback()
 		costs, err := repo.GetAccountWindowCostsBatch(ctx, []int64{10, 20}, today)
 		require.NoError(t, err)
 		require.InDelta(t, 5.75, costs[10], 1e-9)
 		require.Zero(t, costs[20])
 
 		// 4. GetAccountStatsAggregated
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, today, today, cutoff, rollupCoverageColAccount, true)
 		mock.ExpectQuery(`FROM usage_account_hourly`).
 			WithArgs(int64(10), instant(today), instant(cutoff)).
@@ -727,15 +865,18 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 			WithArgs(int64(10), instant(cutoff), instant(now)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur"}).
 				AddRow(int64(2), int64(20), int64(30), int64(0), int64(0), 0.5, 0.4, int64(200)))
+		mock.ExpectRollback()
 		aggStats, err := repo.GetAccountStatsAggregated(ctx, 10, today, now)
 		require.NoError(t, err)
 		require.Equal(t, int64(10), aggStats.TotalRequests)
 		require.InDelta(t, 100.0, aggStats.AverageDurationMs, 1e-9)
 
-		// 5. Fallback on missing usage_account_hourly table (42P01)
+		// 5. Fallback on missing usage_account_hourly table (42P01) rolls back snapshot first
+		mock.ExpectBegin()
 		expectCoverageWindowSQL(mock, now, today, today, cutoff, rollupCoverageColAccount, true)
 		mock.ExpectQuery(`FROM usage_account_hourly`).
 			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_account_hourly does not exist"})
+		mock.ExpectRollback()
 		mock.ExpectQuery(`FROM usage_logs`).
 			WithArgs(int64(10), instant(today)).
 			WillReturnRows(sqlmock.NewRows([]string{"r", "tok", "cost", "std", "usr"}).AddRow(int64(9), int64(900), 1.8, 0.9, 1.35))
@@ -743,6 +884,253 @@ func TestAccountRollupReaders_BatchByStartTodayWindowCostsAndAggregated(t *testi
 		require.NoError(t, err)
 		require.Equal(t, int64(9), fbStats.Requests)
 
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestLateUsageRowInvalidatesMinuteAndClosedHourRollups(t *testing.T) {
+	useRollupTestTimezone(t, "Asia/Shanghai")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 5, 10, 25, 0, 0, time.UTC)
+
+	t.Run("fresh live row within 2m issues zero invalidation queries", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.clock = func() time.Time { return now }
+
+		fresh := now.Add(-30 * time.Second)
+		repo.invalidateLateUsageRollups(ctx, fresh)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("late row inside current open hour invalidates only ops_traffic_metrics_1m", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.clock = func() time.Time { return now }
+
+		lateSameHour := time.Date(2026, 12, 5, 10, 15, 30, 0, time.UTC)
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = date_trunc\('minute', \$1::timestamptz\)`).
+			WithArgs(instant(lateSameHour)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		repo.invalidateLateUsageRollups(ctx, lateSameHour)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("late row in closed hour invalidates both minute and local-hour coverage and ignores 42P01", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.clock = func() time.Time { return now }
+
+		lateClosedHour := time.Date(2026, 12, 5, 8, 12, 45, 0, time.UTC)
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = date_trunc\('minute', \$1::timestamptz\)`).
+			WithArgs(instant(lateClosedHour)).
+			WillReturnError(&pq.Error{Code: "42P01", Message: "relation ops_traffic_metrics_1m does not exist"})
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = date_trunc\('hour', \$1::timestamptz AT TIME ZONE \$2\) AT TIME ZONE \$2`).
+			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		// Duplicate timestamps in the same minute/hour deduplicate to a single delete each.
+		repo.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{
+			lateClosedHour,
+			lateClosedHour.Add(5 * time.Second),
+			now.Add(-10 * time.Second), // fresh row ignored
+		})
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Create with empty RequestID and late CreatedAt triggers post-insert invalidation", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.clock = func() time.Time { return now }
+
+		lateClosedHour := time.Date(2026, 12, 5, 7, 30, 0, 0, time.UTC)
+		logRow := &service.UsageLog{
+			UserID:    1,
+			APIKeyID:  2,
+			AccountID: 3,
+			Model:     "gemini-2.5-pro",
+			CreatedAt: lateClosedHour,
+		}
+		mock.ExpectQuery(`INSERT INTO usage_logs`).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(501), lateClosedHour))
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m`).
+			WithArgs(instant(lateClosedHour)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		inserted, err := repo.Create(ctx, logRow)
+		require.NoError(t, err)
+		require.True(t, inserted)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("flushBestEffortBatch invalidates late usage rows and skips fresh ones", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.clock = func() time.Time { return now }
+
+		lateClosedHour := time.Date(2026, 12, 5, 8, 5, 0, 0, time.UTC)
+		fresh := now.Add(-15 * time.Second)
+
+		mock.ExpectExec(`(?s)INSERT INTO usage_logs`).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`(?s)DELETE FROM ops_traffic_metrics_1m`).
+			WithArgs(instant(lateClosedHour)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)DELETE FROM usage_dashboard_hourly_dimension_coverage`).
+			WithArgs(instant(lateClosedHour), "Asia/Shanghai").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		ch1 := make(chan error, 1)
+		ch2 := make(chan error, 1)
+		repo.flushBestEffortBatch(db, []usageLogBestEffortRequest{
+			{
+				prepared: prepareUsageLogInsert(&service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "live-late", Model: "gpt-5", CreatedAt: lateClosedHour}),
+				apiKeyID: 2,
+				resultCh: ch1,
+			},
+			{
+				prepared: prepareUsageLogInsert(&service.UsageLog{UserID: 1, APIKeyID: 2, AccountID: 3, RequestID: "live-fresh", Model: "gpt-5", CreatedAt: fresh}),
+				apiKeyID: 2,
+				resultCh: ch2,
+			},
+		})
+		require.NoError(t, <-ch1)
+		require.NoError(t, <-ch2)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
+	useRollupTestTimezone(t, "UTC")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 5, 10, 25, 0, 0, time.UTC)
+	cutoff := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+
+	t.Run("GetAPIKeyUsageTrend hour granularity single CTE and 42P01 snapshot rollback fallback", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+
+		start := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+		end := now
+
+		// 42P01 on usage_api_key_hourly inside snapshot -> rolls back and answers via raw query.
+		mock.ExpectBegin()
+		expectCoverageWindowSQL(mock, now, start, start, cutoff, rollupCoverageColAPIKey, true)
+		mock.ExpectQuery(`(?s)WITH parts AS .*FROM usage_api_key_hourly.*top_keys AS`).
+			WithArgs("UTC", instant(start), instant(cutoff), instant(cutoff), instant(end), 3).
+			WillReturnError(&pq.Error{Code: "42P01", Message: "relation usage_api_key_hourly does not exist"})
+		mock.ExpectRollback()
+		mock.ExpectQuery(`(?s)WITH top_keys AS .*FROM usage_logs u`).
+			WithArgs(instant(start), instant(end), 3, instant(start), instant(end)).
+			WillReturnRows(sqlmock.NewRows([]string{"date", "api_key_id", "key_name", "requests", "tokens"}).
+				AddRow("2026-12-05 08:00", int64(9), "fallback-key", int64(4), int64(400)))
+
+		got, err := repo.GetAPIKeyUsageTrend(ctx, start, end, "hour", 3)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, "fallback-key", got[0].KeyName)
+		require.Equal(t, int64(400), got[0].Tokens)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("queryBatchAPIKeyLiveActualCost rolls back immediately on 42703 without touching aborted tx", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newUsageLogRepositoryWithSQL(nil, db)
+		repo.SetDashboardRollupReadEnabled(true)
+		repo.clock = func() time.Time { return now }
+
+		headStart := time.Date(2026, 11, 5, 10, 25, 0, 0, time.UTC)
+		closedStart := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+		today := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT last_aggregated_at FROM usage_dashboard_aggregation_watermark`).
+			WillReturnRows(sqlmock.NewRows([]string{"last_aggregated_at"}).AddRow(now))
+		mock.ExpectQuery(`FROM usage_dashboard_hourly_dimension_coverage`).
+			WillReturnError(&pq.Error{Code: "42703", Message: "column api_key_computed_at does not exist"})
+		// Must roll back immediately instead of calling getDimensionCoverageWindow again for headStart on the aborted tx!
+		mock.ExpectRollback()
+		mock.ExpectQuery(`(?s)FROM usage_logs.*UNION ALL.*FROM usage_logs`).
+			WithArgs("{7}", instant(headStart), instant(closedStart), instant(today)).
+			WillReturnRows(sqlmock.NewRows([]string{"api_key_id", "range_cost", "today_cost"}).AddRow(int64(7), 9.5, 1.5))
+
+		got, err := repo.queryBatchAPIKeyLiveActualCost(ctx, []int64{7}, headStart, closedStart, today, time.Time{})
+		require.NoError(t, err)
+		require.InDelta(t, 9.5, got[7].RangeCost, 1e-9)
+		require.InDelta(t, 1.5, got[7].TodayCost, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("RecomputeRange locks multi-day API key dates in ascending order before delete without double-locking", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		repo.SetDashboardDimensionRollupsEnabled(true)
+		repo.clock = func() time.Time { return now }
+
+		start := time.Date(2026, 12, 3, 23, 0, 0, 0, time.UTC)
+		end := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT id FROM usage_group_rollup_state.*FOR UPDATE`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+		mock.ExpectExec(`UPDATE usage_group_rollup_state`).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_users WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_dimensions WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`).
+			WithArgs(`{"2026-12-03","2026-12-04"}`).
+			WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`DELETE FROM usage_api_key_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_api_key_daily WHERE`).WithArgs("2026-12-03", "2026-12-05").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_account_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_subsite_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_daily WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM usage_dashboard_daily_users WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_users`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_daily_users`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly\b`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SET LOCAL work_mem = '64MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		for range 2 {
+			mock.ExpectQuery(`SELECT EXISTS \(`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		// No second advisory lock query before usage_api_key_hourly!
+		for range 2 {
+			mock.ExpectExec(`INSERT INTO usage_api_key_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectExec(`INSERT INTO usage_api_key_daily AS target`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, api_key_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		for range 2 {
+			mock.ExpectExec(`INSERT INTO usage_account_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, account_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		for range 2 {
+			mock.ExpectExec(`INSERT INTO usage_subsite_hourly AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
+		}
+		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimension_coverage \(bucket_start, subsite_computed_at\)`).WillReturnResult(sqlmock.NewResult(0, 2))
+		mock.ExpectExec(`INSERT INTO usage_dashboard_daily\b`).WillReturnResult(sqlmock.NewResult(0, 2))
+		// syncGroupUsageRollupsInTx
+		mock.ExpectExec(`SET LOCAL statement_timeout = '5min'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT closed_before::text, retained_from.*FOR UPDATE`).
+			WillReturnRows(sqlmock.NewRows([]string{"closed_before", "retained_from", "timezone_name"}).AddRow("2026-12-03", time.Unix(0, 0).UTC(), "UTC"))
+		mock.ExpectQuery(`SELECT MIN\(created_at\) FROM usage_logs`).
+			WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(start))
+		mock.ExpectExec(`DELETE FROM usage_group_daily_rollups`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`INSERT INTO usage_group_daily_rollups`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE usage_group_rollup_state`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		require.NoError(t, repo.RecomputeRange(ctx, start, end))
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

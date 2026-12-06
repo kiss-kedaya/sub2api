@@ -129,103 +129,117 @@ func (r *usageLogRepository) getAPIKeyStatsAggregatedUncached(ctx context.Contex
 }
 
 func (r *usageLogRepository) getAPIKeyStatsAggregatedWithRollups(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) (*usagestats.UsageStats, bool, error) {
-	window, ok := r.getDimensionCoverageWindow(ctx, startTime, endTime, rollupCoverageColAPIKey)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
 		return nil, false, nil
 	}
-	var stats usagestats.UsageStats
-	var totalDurationMs int64
-	addScan := func(reqs, inTok, outTok, ccTok, crTok, durMs int64, cost, actual float64) {
-		stats.TotalRequests += reqs
-		stats.TotalInputTokens += inTok
-		stats.TotalOutputTokens += outTok
-		stats.TotalCacheCreationTokens += ccTok
-		stats.TotalCacheReadTokens += crTok
-		stats.TotalCost += cost
-		stats.TotalActualCost += actual
-		totalDurationMs += durMs
-	}
+	var (
+		out     *usagestats.UsageStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		window, ok := snap.getDimensionCoverageWindow(ctx, startTime, endTime, rollupCoverageColAPIKey)
+		if !ok {
+			return nil
+		}
+		var stats usagestats.UsageStats
+		var totalDurationMs int64
+		addScan := func(reqs, inTok, outTok, ccTok, crTok, durMs int64, cost, actual float64) {
+			stats.TotalRequests += reqs
+			stats.TotalInputTokens += inTok
+			stats.TotalOutputTokens += outTok
+			stats.TotalCacheCreationTokens += ccTok
+			stats.TotalCacheReadTokens += crTok
+			stats.TotalCost += cost
+			stats.TotalActualCost += actual
+			totalDurationMs += durMs
+		}
 
-	split := splitCoveredDailyAndHourly(window.from, window.cutoff)
-	if split.hasDaily {
-		var reqs, inTok, outTok, ccTok, crTok, durMs int64
-		var cost, actual float64
-		if err := scanSingleRow(ctx, r.sql, `
-			SELECT
-				COALESCE(SUM(total_requests), 0)::bigint,
-				COALESCE(SUM(input_tokens), 0)::bigint,
-				COALESCE(SUM(output_tokens), 0)::bigint,
-				COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-				COALESCE(SUM(cache_read_tokens), 0)::bigint,
-				COALESCE(SUM(total_cost), 0),
-				COALESCE(SUM(actual_cost), 0),
-				COALESCE(SUM(total_duration_ms), 0)::bigint
-			FROM usage_api_key_daily
-			WHERE api_key_id = $1 AND bucket_date >= $2::date AND bucket_date < $3::date
-		`, []any{apiKeyID, split.dailyStartDate, split.dailyEndDate},
-			&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
-		); err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil, false, nil
+		split := splitCoveredDailyAndHourly(window.from, window.cutoff)
+		if split.hasDaily {
+			var reqs, inTok, outTok, ccTok, crTok, durMs int64
+			var cost, actual float64
+			if err := scanSingleRow(ctx, snap.sql, `
+				SELECT
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(total_duration_ms), 0)::bigint
+				FROM usage_api_key_daily
+				WHERE api_key_id = $1 AND bucket_date >= $2::date AND bucket_date < $3::date
+			`, []any{apiKeyID, split.dailyStartDate, split.dailyEndDate},
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
+			); err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
 			}
-			return nil, false, err
+			addScan(reqs, inTok, outTok, ccTok, crTok, durMs, cost, actual)
 		}
-		addScan(reqs, inTok, outTok, ccTok, crTok, durMs, cost, actual)
-	}
-	for _, hr := range split.hourlyRanges {
-		var reqs, inTok, outTok, ccTok, crTok, durMs int64
-		var cost, actual float64
-		if err := scanSingleRow(ctx, r.sql, `
-			SELECT
-				COALESCE(SUM(total_requests), 0)::bigint,
-				COALESCE(SUM(input_tokens), 0)::bigint,
-				COALESCE(SUM(output_tokens), 0)::bigint,
-				COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-				COALESCE(SUM(cache_read_tokens), 0)::bigint,
-				COALESCE(SUM(total_cost), 0),
-				COALESCE(SUM(actual_cost), 0),
-				COALESCE(SUM(total_duration_ms), 0)::bigint
-			FROM usage_api_key_hourly
-			WHERE api_key_id = $1 AND bucket_start >= $2 AND bucket_start < $3
-		`, []any{apiKeyID, hr.start, hr.end},
-			&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
-		); err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil, false, nil
+		for _, hr := range split.hourlyRanges {
+			var reqs, inTok, outTok, ccTok, crTok, durMs int64
+			var cost, actual float64
+			if err := scanSingleRow(ctx, snap.sql, `
+				SELECT
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(total_duration_ms), 0)::bigint
+				FROM usage_api_key_hourly
+				WHERE api_key_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+			`, []any{apiKeyID, hr.start, hr.end},
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
+			); err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
 			}
-			return nil, false, err
+			addScan(reqs, inTok, outTok, ccTok, crTok, durMs, cost, actual)
 		}
-		addScan(reqs, inTok, outTok, ccTok, crTok, durMs, cost, actual)
-	}
-	for _, raw := range window.rawRangesForEnd(endTime) {
-		var reqs, inTok, outTok, ccTok, crTok, durMs int64
-		var cost, actual float64
-		if err := scanSingleRow(ctx, r.sql, `
-			SELECT
-				COUNT(*),
-				COALESCE(SUM(input_tokens), 0),
-				COALESCE(SUM(output_tokens), 0),
-				COALESCE(SUM(cache_creation_tokens), 0),
-				COALESCE(SUM(cache_read_tokens), 0),
-				COALESCE(SUM(total_cost), 0),
-				COALESCE(SUM(actual_cost), 0),
-				COALESCE(SUM(COALESCE(duration_ms, 0)), 0)
-			FROM usage_logs
-			WHERE api_key_id = $1 AND created_at >= $2 AND created_at < $3
-		`, []any{apiKeyID, raw.start, raw.end},
-			&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
-		); err != nil {
-			return nil, false, err
+		for _, raw := range window.rawRangesForEnd(endTime) {
+			var reqs, inTok, outTok, ccTok, crTok, durMs int64
+			var cost, actual float64
+			if err := scanSingleRow(ctx, snap.sql, `
+				SELECT
+					COUNT(*),
+					COALESCE(SUM(input_tokens), 0),
+					COALESCE(SUM(output_tokens), 0),
+					COALESCE(SUM(cache_creation_tokens), 0),
+					COALESCE(SUM(cache_read_tokens), 0),
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(COALESCE(duration_ms, 0)), 0)
+				FROM usage_logs
+				WHERE api_key_id = $1 AND created_at >= $2 AND created_at < $3
+			`, []any{apiKeyID, raw.start, raw.end},
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
+			); err != nil {
+				return err
+			}
+			addScan(reqs, inTok, outTok, ccTok, crTok, durMs, cost, actual)
 		}
-		addScan(reqs, inTok, outTok, ccTok, crTok, durMs, cost, actual)
-	}
 
-	stats.TotalCacheTokens = stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
-	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
-	if stats.TotalRequests > 0 {
-		stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
+		stats.TotalCacheTokens = stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
+		stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
+		if stats.TotalRequests > 0 {
+			stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
+		}
+		out = &stats
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
 	}
-	return &stats, true, nil
+	return out, covered, nil
 }
 
 // GetAccountStatsAggregated 使用 SQL 聚合统计账号使用数据
@@ -294,74 +308,88 @@ func (r *usageLogRepository) getAccountStatsAggregatedUncached(ctx context.Conte
 }
 
 func (r *usageLogRepository) getAccountStatsAggregatedWithRollups(ctx context.Context, accountID int64, startTime, endTime time.Time) (*usagestats.UsageStats, bool, error) {
-	window, ok := r.getDimensionCoverageWindow(ctx, startTime, endTime, rollupCoverageColAccount)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
 		return nil, false, nil
 	}
-	var stats usagestats.UsageStats
-	var totalDurationMs int64
-	if err := scanSingleRow(ctx, r.sql, `
-		SELECT
-			COALESCE(SUM(total_requests), 0)::bigint,
-			COALESCE(SUM(input_tokens), 0)::bigint,
-			COALESCE(SUM(output_tokens), 0)::bigint,
-			COALESCE(SUM(cache_creation_tokens), 0)::bigint,
-			COALESCE(SUM(cache_read_tokens), 0)::bigint,
-			COALESCE(SUM(total_cost), 0),
-			COALESCE(SUM(actual_cost), 0),
-			COALESCE(SUM(total_duration_ms), 0)::bigint
-		FROM usage_account_hourly
-		WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
-	`, []any{accountID, window.from, window.cutoff},
-		&stats.TotalRequests,
-		&stats.TotalInputTokens,
-		&stats.TotalOutputTokens,
-		&stats.TotalCacheCreationTokens,
-		&stats.TotalCacheReadTokens,
-		&stats.TotalCost,
-		&stats.TotalActualCost,
-		&totalDurationMs,
-	); err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return nil, false, nil
+	var (
+		out     *usagestats.UsageStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		window, ok := snap.getDimensionCoverageWindow(ctx, startTime, endTime, rollupCoverageColAccount)
+		if !ok {
+			return nil
 		}
-		return nil, false, err
-	}
-	for _, raw := range window.rawRangesForEnd(endTime) {
-		var reqs, inTok, outTok, ccTok, crTok, durMs int64
-		var cost, actual float64
-		if err := scanSingleRow(ctx, r.sql, `
+		var stats usagestats.UsageStats
+		var totalDurationMs int64
+		if err := scanSingleRow(ctx, snap.sql, `
 			SELECT
-				COUNT(*),
-				COALESCE(SUM(input_tokens), 0),
-				COALESCE(SUM(output_tokens), 0),
-				COALESCE(SUM(cache_creation_tokens), 0),
-				COALESCE(SUM(cache_read_tokens), 0),
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens), 0)::bigint,
+				COALESCE(SUM(output_tokens), 0)::bigint,
+				COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+				COALESCE(SUM(cache_read_tokens), 0)::bigint,
 				COALESCE(SUM(total_cost), 0),
 				COALESCE(SUM(actual_cost), 0),
-				COALESCE(SUM(COALESCE(duration_ms, 0)), 0)
-			FROM usage_logs
-			WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
-		`, []any{accountID, raw.start, raw.end},
-			&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
+				COALESCE(SUM(total_duration_ms), 0)::bigint
+			FROM usage_account_hourly
+			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+		`, []any{accountID, window.from, window.cutoff},
+			&stats.TotalRequests,
+			&stats.TotalInputTokens,
+			&stats.TotalOutputTokens,
+			&stats.TotalCacheCreationTokens,
+			&stats.TotalCacheReadTokens,
+			&stats.TotalCost,
+			&stats.TotalActualCost,
+			&totalDurationMs,
 		); err != nil {
-			return nil, false, err
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
 		}
-		stats.TotalRequests += reqs
-		stats.TotalInputTokens += inTok
-		stats.TotalOutputTokens += outTok
-		stats.TotalCacheCreationTokens += ccTok
-		stats.TotalCacheReadTokens += crTok
-		stats.TotalCost += cost
-		stats.TotalActualCost += actual
-		totalDurationMs += durMs
+		for _, raw := range window.rawRangesForEnd(endTime) {
+			var reqs, inTok, outTok, ccTok, crTok, durMs int64
+			var cost, actual float64
+			if err := scanSingleRow(ctx, snap.sql, `
+				SELECT
+					COUNT(*),
+					COALESCE(SUM(input_tokens), 0),
+					COALESCE(SUM(output_tokens), 0),
+					COALESCE(SUM(cache_creation_tokens), 0),
+					COALESCE(SUM(cache_read_tokens), 0),
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(COALESCE(duration_ms, 0)), 0)
+				FROM usage_logs
+				WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
+			`, []any{accountID, raw.start, raw.end},
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs,
+			); err != nil {
+				return err
+			}
+			stats.TotalRequests += reqs
+			stats.TotalInputTokens += inTok
+			stats.TotalOutputTokens += outTok
+			stats.TotalCacheCreationTokens += ccTok
+			stats.TotalCacheReadTokens += crTok
+			stats.TotalCost += cost
+			stats.TotalActualCost += actual
+			totalDurationMs += durMs
+		}
+		stats.TotalCacheTokens = stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
+		stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
+		if stats.TotalRequests > 0 {
+			stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
+		}
+		out = &stats
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
 	}
-	stats.TotalCacheTokens = stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
-	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheTokens
-	if stats.TotalRequests > 0 {
-		stats.AverageDurationMs = float64(totalDurationMs) / float64(stats.TotalRequests)
-	}
-	return &stats, true, nil
+	return out, covered, nil
 }
 
 // GetModelStatsAggregated 使用 SQL 聚合统计模型使用数据
@@ -589,61 +617,75 @@ func (r *usageLogRepository) GetAccountWindowStats(ctx context.Context, accountI
 }
 
 func (r *usageLogRepository) getAccountWindowStatsWithRollups(ctx context.Context, accountID int64, startTime time.Time) (*usagestats.AccountStats, bool, error) {
-	now := r.dashboardNow().UTC()
-	window, ok := r.getDimensionCoverageWindow(ctx, startTime, now, rollupCoverageColAccount)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
 	}
-
-	stats := &usagestats.AccountStats{}
-	if err := scanSingleRow(ctx, r.sql, `
-		SELECT
-			COALESCE(SUM(total_requests), 0)::bigint,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
-			COALESCE(SUM(account_cost), 0),
-			COALESCE(SUM(total_cost), 0),
-			COALESCE(SUM(actual_cost), 0)
-		FROM usage_account_hourly
-		WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
-	`, []any{accountID, window.from, window.cutoff},
-		&stats.Requests,
-		&stats.Tokens,
-		&stats.Cost,
-		&stats.StandardCost,
-		&stats.UserCost,
-	); err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return nil, false, nil
+	var (
+		out     *usagestats.AccountStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		window, ok := snap.getDimensionCoverageWindow(ctx, startTime, now, rollupCoverageColAccount)
+		if !ok {
+			return nil
 		}
+
+		stats := &usagestats.AccountStats{}
+		if err := scanSingleRow(ctx, snap.sql, `
+			SELECT
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
+				COALESCE(SUM(account_cost), 0),
+				COALESCE(SUM(total_cost), 0),
+				COALESCE(SUM(actual_cost), 0)
+			FROM usage_account_hourly
+			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+		`, []any{accountID, window.from, window.cutoff},
+			&stats.Requests,
+			&stats.Tokens,
+			&stats.Cost,
+			&stats.StandardCost,
+			&stats.UserCost,
+		); err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
+		}
+
+		for _, raw := range window.rawRangesForEnd(time.Time{}) {
+			rawQuery := `
+				SELECT
+					COUNT(*) as requests,
+					COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
+					COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
+					COALESCE(SUM(total_cost), 0) as standard_cost,
+					COALESCE(SUM(actual_cost), 0) as user_cost
+				FROM usage_logs
+				WHERE account_id = $1 AND created_at >= $2`
+			args := []any{accountID, raw.start}
+			if !raw.end.IsZero() {
+				rawQuery += " AND created_at < $3"
+				args = append(args, raw.end)
+			}
+			var part usagestats.AccountStats
+			if err := scanSingleRow(ctx, snap.sql, rawQuery, args, &part.Requests, &part.Tokens, &part.Cost, &part.StandardCost, &part.UserCost); err != nil {
+				return err
+			}
+			stats.Requests += part.Requests
+			stats.Tokens += part.Tokens
+			stats.Cost += part.Cost
+			stats.StandardCost += part.StandardCost
+			stats.UserCost += part.UserCost
+		}
+		out = stats
+		covered = true
+		return nil
+	}); err != nil {
 		return nil, false, err
 	}
-
-	for _, raw := range window.rawRangesForEnd(time.Time{}) {
-		rawQuery := `
-			SELECT
-				COUNT(*) as requests,
-				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
-				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
-				COALESCE(SUM(total_cost), 0) as standard_cost,
-				COALESCE(SUM(actual_cost), 0) as user_cost
-			FROM usage_logs
-			WHERE account_id = $1 AND created_at >= $2`
-		args := []any{accountID, raw.start}
-		if !raw.end.IsZero() {
-			rawQuery += " AND created_at < $3"
-			args = append(args, raw.end)
-		}
-		var part usagestats.AccountStats
-		if err := scanSingleRow(ctx, r.sql, rawQuery, args, &part.Requests, &part.Tokens, &part.Cost, &part.StandardCost, &part.UserCost); err != nil {
-			return nil, false, err
-		}
-		stats.Requests += part.Requests
-		stats.Tokens += part.Tokens
-		stats.Cost += part.Cost
-		stats.StandardCost += part.StandardCost
-		stats.UserCost += part.UserCost
-	}
-	return stats, true, nil
+	return out, covered, nil
 }
 
 // GetAccountWindowStatsBatch 批量获取同一窗口起点下多个账号的统计数据。
@@ -707,86 +749,100 @@ func (r *usageLogRepository) GetAccountWindowStatsBatch(ctx context.Context, acc
 }
 
 func (r *usageLogRepository) getAccountWindowStatsBatchWithRollups(ctx context.Context, accountIDs []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, bool, error) {
-	now := r.dashboardNow().UTC()
-	window, ok := r.getDimensionCoverageWindow(ctx, startTime, now, rollupCoverageColAccount)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
 	}
-
-	result := make(map[int64]*usagestats.AccountStats, len(accountIDs))
-	for _, accountID := range accountIDs {
-		result[accountID] = &usagestats.AccountStats{}
-	}
-	scanAndAdd := func(rows *sql.Rows) error {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var accountID int64
-			var part usagestats.AccountStats
-			if err := rows.Scan(&accountID, &part.Requests, &part.Tokens, &part.Cost, &part.StandardCost, &part.UserCost); err != nil {
-				return err
-			}
-			dst, exists := result[accountID]
-			if !exists {
-				dst = &usagestats.AccountStats{}
-				result[accountID] = dst
-			}
-			dst.Requests += part.Requests
-			dst.Tokens += part.Tokens
-			dst.Cost += part.Cost
-			dst.StandardCost += part.StandardCost
-			dst.UserCost += part.UserCost
+	var (
+		out     map[int64]*usagestats.AccountStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		window, ok := snap.getDimensionCoverageWindow(ctx, startTime, now, rollupCoverageColAccount)
+		if !ok {
+			return nil
 		}
-		return rows.Err()
-	}
 
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT
-			account_id,
-			COALESCE(SUM(total_requests), 0)::bigint,
-			COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
-			COALESCE(SUM(account_cost), 0),
-			COALESCE(SUM(total_cost), 0),
-			COALESCE(SUM(actual_cost), 0)
-		FROM usage_account_hourly
-		WHERE account_id = ANY($1) AND bucket_start >= $2 AND bucket_start < $3
-		GROUP BY account_id
-	`, pq.Array(accountIDs), window.from, window.cutoff)
-	if err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return nil, false, nil
+		result := make(map[int64]*usagestats.AccountStats, len(accountIDs))
+		for _, accountID := range accountIDs {
+			result[accountID] = &usagestats.AccountStats{}
 		}
-		return nil, false, err
-	}
-	if err := scanAndAdd(rows); err != nil {
-		return nil, false, err
-	}
+		scanAndAdd := func(rows *sql.Rows) error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var accountID int64
+				var part usagestats.AccountStats
+				if err := rows.Scan(&accountID, &part.Requests, &part.Tokens, &part.Cost, &part.StandardCost, &part.UserCost); err != nil {
+					return err
+				}
+				dst, exists := result[accountID]
+				if !exists {
+					dst = &usagestats.AccountStats{}
+					result[accountID] = dst
+				}
+				dst.Requests += part.Requests
+				dst.Tokens += part.Tokens
+				dst.Cost += part.Cost
+				dst.StandardCost += part.StandardCost
+				dst.UserCost += part.UserCost
+			}
+			return rows.Err()
+		}
 
-	for _, raw := range window.rawRangesForEnd(time.Time{}) {
-		rawQuery := `
+		rows, err := snap.sql.QueryContext(ctx, `
 			SELECT
 				account_id,
-				COUNT(*) as requests,
-				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
-				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
-				COALESCE(SUM(total_cost), 0) as standard_cost,
-				COALESCE(SUM(actual_cost), 0) as user_cost
-			FROM usage_logs
-			WHERE account_id = ANY($1) AND created_at >= $2`
-		args := []any{pq.Array(accountIDs), raw.start}
-		if !raw.end.IsZero() {
-			rawQuery += " AND created_at < $3"
-			args = append(args, raw.end)
-		}
-		rawQuery += " GROUP BY account_id"
-		rawRows, err := r.sql.QueryContext(ctx, rawQuery, args...)
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint,
+				COALESCE(SUM(account_cost), 0),
+				COALESCE(SUM(total_cost), 0),
+				COALESCE(SUM(actual_cost), 0)
+			FROM usage_account_hourly
+			WHERE account_id = ANY($1) AND bucket_start >= $2 AND bucket_start < $3
+			GROUP BY account_id
+		`, pq.Array(accountIDs), window.from, window.cutoff)
 		if err != nil {
-			return nil, false, err
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
 		}
-		if err := scanAndAdd(rawRows); err != nil {
-			return nil, false, err
+		if err := scanAndAdd(rows); err != nil {
+			return err
 		}
+
+		for _, raw := range window.rawRangesForEnd(time.Time{}) {
+			rawQuery := `
+				SELECT
+					account_id,
+					COUNT(*) as requests,
+					COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) as tokens,
+					COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as cost,
+					COALESCE(SUM(total_cost), 0) as standard_cost,
+					COALESCE(SUM(actual_cost), 0) as user_cost
+				FROM usage_logs
+				WHERE account_id = ANY($1) AND created_at >= $2`
+			args := []any{pq.Array(accountIDs), raw.start}
+			if !raw.end.IsZero() {
+				rawQuery += " AND created_at < $3"
+				args = append(args, raw.end)
+			}
+			rawQuery += " GROUP BY account_id"
+			rawRows, err := snap.sql.QueryContext(ctx, rawQuery, args...)
+			if err != nil {
+				return err
+			}
+			if err := scanAndAdd(rawRows); err != nil {
+				return err
+			}
+		}
+		out = result
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
 	}
-	return result, true, nil
+	return out, covered, nil
 }
 
 const (
@@ -1006,77 +1062,85 @@ func (r *usageLogRepository) queryAccountWindowStatsByStart(ctx context.Context,
 }
 
 func (r *usageLogRepository) queryAccountWindowStatsByStartWithRollups(ctx context.Context, ids []int64, starts map[int64]time.Time) (map[int64]usagestats.AccountStats, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() || len(ids) == 0 {
+		return nil, false, nil
+	}
 	minStart := starts[ids[0]]
 	for _, id := range ids[1:] {
 		if starts[id].Before(minStart) {
 			minStart = starts[id]
 		}
 	}
-	now := r.dashboardNow().UTC()
-	window, ok := r.getDimensionCoverageWindow(ctx, minStart, now, rollupCoverageColAccount)
-	if !ok {
-		return nil, false, nil
-	}
-
-	type accountStartPair struct {
-		id    int64
-		start time.Time
-	}
-	type accountHeadSlice struct {
-		id    int64
-		start time.Time
-		end   time.Time
-	}
-	rollupPairs := make([]accountStartPair, 0, len(ids))
-	rawHeads := make([]accountHeadSlice, 0, len(ids))
-	rawTails := make([]accountStartPair, 0, len(ids))
-
-	for _, id := range ids {
-		s := starts[id].UTC()
-		closedStart := ceilLocalHour(s)
-		if closedStart.Before(window.from) {
-			closedStart = window.from
+	var (
+		out     map[int64]usagestats.AccountStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		window, ok := snap.getDimensionCoverageWindow(ctx, minStart, now, rollupCoverageColAccount)
+		if !ok {
+			return nil
 		}
-		if window.cutoff.After(closedStart) && !isRepeatedLocalHour(closedStart) {
-			rollupPairs = append(rollupPairs, accountStartPair{id: id, start: closedStart})
-			if closedStart.After(s) {
-				rawHeads = append(rawHeads, accountHeadSlice{id: id, start: s, end: closedStart})
+
+		type accountStartPair struct {
+			id    int64
+			start time.Time
+		}
+		type accountHeadSlice struct {
+			id    int64
+			start time.Time
+			end   time.Time
+		}
+		rollupPairs := make([]accountStartPair, 0, len(ids))
+		rawHeads := make([]accountHeadSlice, 0, len(ids))
+		rawTails := make([]accountStartPair, 0, len(ids))
+
+		for _, id := range ids {
+			s := starts[id].UTC()
+			closedStart := ceilLocalHour(s)
+			if closedStart.Before(window.from) {
+				closedStart = window.from
 			}
-			rawTails = append(rawTails, accountStartPair{id: id, start: window.cutoff})
-		} else {
-			rawTails = append(rawTails, accountStartPair{id: id, start: s})
-		}
-	}
-	if len(rollupPairs) == 0 {
-		return nil, false, nil
-	}
-
-	result := make(map[int64]usagestats.AccountStats, len(ids))
-	for _, id := range ids {
-		result[id] = usagestats.AccountStats{}
-	}
-	scanAndAdd := func(rows *sql.Rows) error {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var accountID int64
-			var stats usagestats.AccountStats
-			if err := rows.Scan(&accountID, &stats.Requests, &stats.Tokens, &stats.Cost, &stats.StandardCost, &stats.UserCost); err != nil {
-				return err
+			if window.cutoff.After(closedStart) && !isRepeatedLocalHour(closedStart) {
+				rollupPairs = append(rollupPairs, accountStartPair{id: id, start: closedStart})
+				if closedStart.After(s) {
+					rawHeads = append(rawHeads, accountHeadSlice{id: id, start: s, end: closedStart})
+				}
+				rawTails = append(rawTails, accountStartPair{id: id, start: window.cutoff})
+			} else {
+				rawTails = append(rawTails, accountStartPair{id: id, start: s})
 			}
-			cur := result[accountID]
-			cur.Requests += stats.Requests
-			cur.Tokens += stats.Tokens
-			cur.Cost += stats.Cost
-			cur.StandardCost += stats.StandardCost
-			cur.UserCost += stats.UserCost
-			result[accountID] = cur
 		}
-		return rows.Err()
-	}
+		if len(rollupPairs) == 0 {
+			return nil
+		}
 
-	// Single SQL for closed hours via VALUES (account_id, closed_start).
-	var rollupSQL strings.Builder
-	_, _ = rollupSQL.WriteString(`SELECT
+		result := make(map[int64]usagestats.AccountStats, len(ids))
+		for _, id := range ids {
+			result[id] = usagestats.AccountStats{}
+		}
+		scanAndAdd := func(rows *sql.Rows) error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var accountID int64
+				var stats usagestats.AccountStats
+				if err := rows.Scan(&accountID, &stats.Requests, &stats.Tokens, &stats.Cost, &stats.StandardCost, &stats.UserCost); err != nil {
+					return err
+				}
+				cur := result[accountID]
+				cur.Requests += stats.Requests
+				cur.Tokens += stats.Tokens
+				cur.Cost += stats.Cost
+				cur.StandardCost += stats.StandardCost
+				cur.UserCost += stats.UserCost
+				result[accountID] = cur
+			}
+			return rows.Err()
+		}
+
+		// Single SQL for closed hours via VALUES (account_id, closed_start).
+		var rollupSQL strings.Builder
+		_, _ = rollupSQL.WriteString(`SELECT
 			u.account_id,
 			COALESCE(SUM(u.total_requests), 0)::bigint AS requests,
 			COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0)::bigint AS tokens,
@@ -1085,36 +1149,36 @@ func (r *usageLogRepository) queryAccountWindowStatsByStartWithRollups(ctx conte
 			COALESCE(SUM(u.actual_cost), 0) AS user_cost
 		FROM usage_account_hourly u
 		JOIN (VALUES `)
-	rollupArgs := make([]any, 0, len(rollupPairs)*2+1)
-	for i, p := range rollupPairs {
-		if i > 0 {
-			_, _ = rollupSQL.WriteString(",")
+		rollupArgs := make([]any, 0, len(rollupPairs)*2+1)
+		for i, p := range rollupPairs {
+			if i > 0 {
+				_, _ = rollupSQL.WriteString(",")
+			}
+			_, _ = fmt.Fprintf(&rollupSQL, "($%d::bigint, $%d::timestamptz)", i*2+1, i*2+2)
+			rollupArgs = append(rollupArgs, p.id, p.start)
 		}
-		_, _ = fmt.Fprintf(&rollupSQL, "($%d::bigint, $%d::timestamptz)", i*2+1, i*2+2)
-		rollupArgs = append(rollupArgs, p.id, p.start)
-	}
-	rollupArgs = append(rollupArgs, window.cutoff)
-	_, _ = fmt.Fprintf(&rollupSQL, `) AS w(account_id, closed_start) ON u.account_id = w.account_id
+		rollupArgs = append(rollupArgs, window.cutoff)
+		_, _ = fmt.Fprintf(&rollupSQL, `) AS w(account_id, closed_start) ON u.account_id = w.account_id
 		WHERE u.bucket_start >= w.closed_start
 		  AND u.bucket_start < $%d::timestamptz
 		GROUP BY u.account_id`, len(rollupArgs))
 
-	rollupRows, err := r.sql.QueryContext(ctx, rollupSQL.String(), rollupArgs...)
-	if err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return nil, false, nil
+		rollupRows, err := snap.sql.QueryContext(ctx, rollupSQL.String(), rollupArgs...)
+		if err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
 		}
-		return nil, false, err
-	}
-	if err := scanAndAdd(rollupRows); err != nil {
-		return nil, false, err
-	}
+		if err := scanAndAdd(rollupRows); err != nil {
+			return err
+		}
 
-	// Single SQL for <1h raw head + live tail edges.
-	var rawSQL strings.Builder
-	rawArgs := make([]any, 0, len(rawHeads)*3+len(rawTails)*2)
-	if len(rawHeads) == 0 {
-		_, _ = rawSQL.WriteString(`SELECT
+		// Single SQL for <1h raw head + live tail edges.
+		var rawSQL strings.Builder
+		rawArgs := make([]any, 0, len(rawHeads)*3+len(rawTails)*2)
+		if len(rawHeads) == 0 {
+			_, _ = rawSQL.WriteString(`SELECT
 			u.account_id,
 			COUNT(*) AS requests,
 			COALESCE(SUM(u.input_tokens + u.output_tokens + u.cache_creation_tokens + u.cache_read_tokens), 0) AS tokens,
@@ -1123,18 +1187,18 @@ func (r *usageLogRepository) queryAccountWindowStatsByStartWithRollups(ctx conte
 			COALESCE(SUM(u.actual_cost), 0) AS user_cost
 		FROM usage_logs u
 		JOIN (VALUES `)
-		for i, t := range rawTails {
-			if i > 0 {
-				_, _ = rawSQL.WriteString(",")
+			for i, t := range rawTails {
+				if i > 0 {
+					_, _ = rawSQL.WriteString(",")
+				}
+				_, _ = fmt.Fprintf(&rawSQL, "($%d::bigint, $%d::timestamptz)", len(rawArgs)+1, len(rawArgs)+2)
+				rawArgs = append(rawArgs, t.id, t.start)
 			}
-			_, _ = fmt.Fprintf(&rawSQL, "($%d::bigint, $%d::timestamptz)", len(rawArgs)+1, len(rawArgs)+2)
-			rawArgs = append(rawArgs, t.id, t.start)
-		}
-		_, _ = rawSQL.WriteString(`) AS w(account_id, start_at) ON u.account_id = w.account_id
+			_, _ = rawSQL.WriteString(`) AS w(account_id, start_at) ON u.account_id = w.account_id
 		WHERE u.created_at >= w.start_at
 		GROUP BY u.account_id`)
-	} else {
-		_, _ = rawSQL.WriteString(`SELECT
+		} else {
+			_, _ = rawSQL.WriteString(`SELECT
 			account_id,
 			COALESCE(SUM(requests), 0)::bigint AS requests,
 			COALESCE(SUM(tokens), 0)::bigint AS tokens,
@@ -1151,14 +1215,14 @@ func (r *usageLogRepository) queryAccountWindowStatsByStartWithRollups(ctx conte
 				COALESCE(SUM(u.actual_cost), 0) AS user_cost
 			FROM usage_logs u
 			JOIN (VALUES `)
-		for i, h := range rawHeads {
-			if i > 0 {
-				_, _ = rawSQL.WriteString(",")
+			for i, h := range rawHeads {
+				if i > 0 {
+					_, _ = rawSQL.WriteString(",")
+				}
+				_, _ = fmt.Fprintf(&rawSQL, "($%d::bigint, $%d::timestamptz, $%d::timestamptz)", len(rawArgs)+1, len(rawArgs)+2, len(rawArgs)+3)
+				rawArgs = append(rawArgs, h.id, h.start, h.end)
 			}
-			_, _ = fmt.Fprintf(&rawSQL, "($%d::bigint, $%d::timestamptz, $%d::timestamptz)", len(rawArgs)+1, len(rawArgs)+2, len(rawArgs)+3)
-			rawArgs = append(rawArgs, h.id, h.start, h.end)
-		}
-		_, _ = rawSQL.WriteString(`) AS h(account_id, start_at, end_at) ON u.account_id = h.account_id
+			_, _ = rawSQL.WriteString(`) AS h(account_id, start_at, end_at) ON u.account_id = h.account_id
 			WHERE u.created_at >= h.start_at AND u.created_at < h.end_at
 			GROUP BY u.account_id
 			UNION ALL
@@ -1171,28 +1235,34 @@ func (r *usageLogRepository) queryAccountWindowStatsByStartWithRollups(ctx conte
 				COALESCE(SUM(u.actual_cost), 0) AS user_cost
 			FROM usage_logs u
 			JOIN (VALUES `)
-		for i, t := range rawTails {
-			if i > 0 {
-				_, _ = rawSQL.WriteString(",")
+			for i, t := range rawTails {
+				if i > 0 {
+					_, _ = rawSQL.WriteString(",")
+				}
+				_, _ = fmt.Fprintf(&rawSQL, "($%d::bigint, $%d::timestamptz)", len(rawArgs)+1, len(rawArgs)+2)
+				rawArgs = append(rawArgs, t.id, t.start)
 			}
-			_, _ = fmt.Fprintf(&rawSQL, "($%d::bigint, $%d::timestamptz)", len(rawArgs)+1, len(rawArgs)+2)
-			rawArgs = append(rawArgs, t.id, t.start)
-		}
-		_, _ = rawSQL.WriteString(`) AS t(account_id, start_at) ON u.account_id = t.account_id
+			_, _ = rawSQL.WriteString(`) AS t(account_id, start_at) ON u.account_id = t.account_id
 			WHERE u.created_at >= t.start_at
 			GROUP BY u.account_id
 		) raw_edges
 		GROUP BY account_id`)
-	}
+		}
 
-	rawRows, err := r.sql.QueryContext(ctx, rawSQL.String(), rawArgs...)
-	if err != nil {
+		rawRows, err := snap.sql.QueryContext(ctx, rawSQL.String(), rawArgs...)
+		if err != nil {
+			return err
+		}
+		if err := scanAndAdd(rawRows); err != nil {
+			return err
+		}
+		out = result
+		covered = true
+		return nil
+	}); err != nil {
 		return nil, false, err
 	}
-	if err := scanAndAdd(rawRows); err != nil {
-		return nil, false, err
-	}
-	return result, true, nil
+	return out, covered, nil
 }
 
 func (r *usageLogRepository) queryAccountWindowStatsByStartRaw(ctx context.Context, ids []int64, starts map[int64]time.Time) (map[int64]usagestats.AccountStats, error) {
@@ -1308,64 +1378,78 @@ func (r *usageLogRepository) GetAccountWindowCostsBatch(ctx context.Context, acc
 }
 
 func (r *usageLogRepository) getAccountWindowCostsBatchWithRollups(ctx context.Context, uniqueIDs []int64, startTime time.Time) (map[int64]float64, bool, error) {
-	now := r.dashboardNow().UTC()
-	window, ok := r.getDimensionCoverageWindow(ctx, startTime, now, rollupCoverageColAccount)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
 	}
-	result := make(map[int64]float64, len(uniqueIDs))
-	for _, accountID := range uniqueIDs {
-		result[accountID] = 0
-	}
-	scanAndAdd := func(rows *sql.Rows) error {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var accountID int64
-			var cost float64
-			if err := rows.Scan(&accountID, &cost); err != nil {
+	var (
+		out     map[int64]float64
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		window, ok := snap.getDimensionCoverageWindow(ctx, startTime, now, rollupCoverageColAccount)
+		if !ok {
+			return nil
+		}
+		result := make(map[int64]float64, len(uniqueIDs))
+		for _, accountID := range uniqueIDs {
+			result[accountID] = 0
+		}
+		scanAndAdd := func(rows *sql.Rows) error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var accountID int64
+				var cost float64
+				if err := rows.Scan(&accountID, &cost); err != nil {
+					return err
+				}
+				result[accountID] += cost
+			}
+			return rows.Err()
+		}
+
+		rows, err := snap.sql.QueryContext(ctx, `
+			SELECT account_id, COALESCE(SUM(total_cost), 0)
+			FROM usage_account_hourly
+			WHERE account_id = ANY($1) AND bucket_start >= $2 AND bucket_start < $3
+			GROUP BY account_id
+		`, pq.Array(uniqueIDs), window.from, window.cutoff)
+		if err != nil {
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
+		}
+		if err := scanAndAdd(rows); err != nil {
+			return err
+		}
+
+		for _, raw := range window.rawRangesForEnd(time.Time{}) {
+			rawQuery := `
+				SELECT account_id, COALESCE(SUM(total_cost), 0)
+				FROM usage_logs
+				WHERE account_id = ANY($1) AND created_at >= $2`
+			args := []any{pq.Array(uniqueIDs), raw.start}
+			if !raw.end.IsZero() {
+				rawQuery += " AND created_at < $3"
+				args = append(args, raw.end)
+			}
+			rawQuery += " GROUP BY account_id"
+			rawRows, err := snap.sql.QueryContext(ctx, rawQuery, args...)
+			if err != nil {
 				return err
 			}
-			result[accountID] += cost
+			if err := scanAndAdd(rawRows); err != nil {
+				return err
+			}
 		}
-		return rows.Err()
-	}
-
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT account_id, COALESCE(SUM(total_cost), 0)
-		FROM usage_account_hourly
-		WHERE account_id = ANY($1) AND bucket_start >= $2 AND bucket_start < $3
-		GROUP BY account_id
-	`, pq.Array(uniqueIDs), window.from, window.cutoff)
-	if err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return nil, false, nil
-		}
+		out = result
+		covered = true
+		return nil
+	}); err != nil {
 		return nil, false, err
 	}
-	if err := scanAndAdd(rows); err != nil {
-		return nil, false, err
-	}
-
-	for _, raw := range window.rawRangesForEnd(time.Time{}) {
-		rawQuery := `
-			SELECT account_id, COALESCE(SUM(total_cost), 0)
-			FROM usage_logs
-			WHERE account_id = ANY($1) AND created_at >= $2`
-		args := []any{pq.Array(uniqueIDs), raw.start}
-		if !raw.end.IsZero() {
-			rawQuery += " AND created_at < $3"
-			args = append(args, raw.end)
-		}
-		rawQuery += " GROUP BY account_id"
-		rawRows, err := r.sql.QueryContext(ctx, rawQuery, args...)
-		if err != nil {
-			return nil, false, err
-		}
-		if err := scanAndAdd(rawRows); err != nil {
-			return nil, false, err
-		}
-	}
-	return result, true, nil
+	return out, covered, nil
 }
 
 // GetGeminiUsageTotalsBatch 批量聚合 Gemini 账号在窗口内的 Pro/Flash 请求与用量。
@@ -2046,176 +2130,194 @@ func (r *usageLogRepository) queryBatchAPIKeyLiveActualCost(ctx context.Context,
 }
 
 func (r *usageLogRepository) queryBatchAPIKeyLiveActualCostWithRollups(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time) (map[int64]batchAPIKeyLiveCost, bool, error) {
-	now := r.dashboardNow().UTC()
-	todayWin, todayOK := r.getDimensionCoverageWindow(ctx, today, now, rollupCoverageColAPIKey)
-	if todayOK && !endTime.IsZero() && endTime.After(todayWin.from) && endTime.Before(todayWin.cutoff) && !endTime.Equal(floorLocalHour(endTime)) {
-		// endTime cuts mid-hour inside a closed today bucket; fall back to raw for today.
-		todayOK = false
-	}
-
-	var (
-		headWin rollupWindow
-		headOK  bool
-	)
-	if !headStart.IsZero() {
-		headWin, headOK = r.getDimensionCoverageWindow(ctx, headStart, closedStart, rollupCoverageColAPIKey)
-	}
-	if !todayOK && !headOK {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
 	}
+	var (
+		result  map[int64]batchAPIKeyLiveCost
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		todayWin, todayOK, todayAborted := snap.getDimensionCoverageWindowChecked(ctx, today, now, rollupCoverageColAPIKey)
+		if todayAborted {
+			return nil
+		}
+		if todayOK && !endTime.IsZero() && endTime.After(todayWin.from) && endTime.Before(todayWin.cutoff) && !endTime.Equal(floorLocalHour(endTime)) {
+			// endTime cuts mid-hour inside a closed today bucket; fall back to raw for today.
+			todayOK = false
+		}
 
-	out := make(map[int64]batchAPIKeyLiveCost, len(normalizedAPIKeyIDs))
-	if !headStart.IsZero() {
 		var (
-			headCosts map[int64]float64
-			err       error
+			headWin     rollupWindow
+			headOK      bool
+			headAborted bool
 		)
-		if headOK {
-			var covered bool
-			headCosts, covered, err = r.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, headWin, closedStart)
-			if err != nil {
-				return nil, false, err
-			}
-			if !covered {
-				if !todayOK {
-					return nil, false, nil
-				}
-				headCosts, err = r.queryBatchAPIKeyActualCostRangeRaw(ctx, normalizedAPIKeyIDs, headStart, closedStart)
-				if err != nil {
-					return nil, false, err
-				}
-			}
-		} else {
-			headCosts, err = r.queryBatchAPIKeyActualCostRangeRaw(ctx, normalizedAPIKeyIDs, headStart, closedStart)
-			if err != nil {
-				return nil, false, err
+		if !headStart.IsZero() {
+			headWin, headOK, headAborted = snap.getDimensionCoverageWindowChecked(ctx, headStart, closedStart, rollupCoverageColAPIKey)
+			if headAborted {
+				return nil
 			}
 		}
-		for id, c := range headCosts {
-			item := out[id]
-			item.RangeCost += c
-			out[id] = item
-		}
-	}
-
-	scanTodayRows := func(rows *sql.Rows) error {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id int64
-			var rangeCost, todayCost float64
-			if err := rows.Scan(&id, &rangeCost, &todayCost); err != nil {
-				return err
-			}
-			item := out[id]
-			item.RangeCost += rangeCost
-			item.TodayCost += todayCost
-			out[id] = item
-		}
-		return rows.Err()
-	}
-
-	if todayOK {
-		var (
-			hourlyQuery string
-			hourlyArgs  []any
-		)
-		if !endTime.IsZero() {
-			hourlyQuery = `
-				SELECT
-					api_key_id,
-					COALESCE(SUM(actual_cost) FILTER (WHERE bucket_start < $4), 0) AS range_cost,
-					COALESCE(SUM(actual_cost), 0) AS today_cost
-				FROM usage_api_key_hourly
-				WHERE api_key_id = ANY($1)
-				  AND bucket_start >= $2
-				  AND bucket_start < $3
-				GROUP BY api_key_id
-			`
-			hourlyArgs = []any{pq.Array(normalizedAPIKeyIDs), todayWin.from, todayWin.cutoff, endTime}
-		} else {
-			hourlyQuery = `
-				SELECT
-					api_key_id,
-					COALESCE(SUM(actual_cost), 0) AS range_cost,
-					COALESCE(SUM(actual_cost), 0) AS today_cost
-				FROM usage_api_key_hourly
-				WHERE api_key_id = ANY($1)
-				  AND bucket_start >= $2
-				  AND bucket_start < $3
-				GROUP BY api_key_id
-			`
-			hourlyArgs = []any{pq.Array(normalizedAPIKeyIDs), todayWin.from, todayWin.cutoff}
-		}
-		rows, err := r.sql.QueryContext(ctx, hourlyQuery, hourlyArgs...)
-		if err != nil {
-			if isMissingRelationOrColumnError(err) {
-				return nil, false, nil
-			}
-			return nil, false, err
-		}
-		if err := scanTodayRows(rows); err != nil {
-			return nil, false, err
+		if !todayOK && !headOK {
+			return nil
 		}
 
-		for _, raw := range todayWin.rawRangesForEnd(time.Time{}) {
+		out := make(map[int64]batchAPIKeyLiveCost, len(normalizedAPIKeyIDs))
+		if !headStart.IsZero() {
 			var (
-				rawQuery string
-				rawArgs  []any
+				headCosts map[int64]float64
+				err       error
+			)
+			if headOK {
+				var headCovered bool
+				headCosts, headCovered, err = snap.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, headWin, closedStart)
+				if err != nil {
+					return err
+				}
+				if !headCovered {
+					// Missing rollup relation/column aborted this snapshot tx; roll back cleanly.
+					return nil
+				}
+			} else {
+				headCosts, err = snap.queryBatchAPIKeyActualCostRangeRaw(ctx, normalizedAPIKeyIDs, headStart, closedStart)
+				if err != nil {
+					return err
+				}
+			}
+			for id, c := range headCosts {
+				item := out[id]
+				item.RangeCost += c
+				out[id] = item
+			}
+		}
+
+		scanTodayRows := func(rows *sql.Rows) error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var id int64
+				var rangeCost, todayCost float64
+				if err := rows.Scan(&id, &rangeCost, &todayCost); err != nil {
+					return err
+				}
+				item := out[id]
+				item.RangeCost += rangeCost
+				item.TodayCost += todayCost
+				out[id] = item
+			}
+			return rows.Err()
+		}
+
+		if todayOK {
+			var (
+				hourlyQuery string
+				hourlyArgs  []any
 			)
 			if !endTime.IsZero() {
-				rawQuery = `
+				hourlyQuery = `
 					SELECT
 						api_key_id,
-						COALESCE(SUM(actual_cost) FILTER (WHERE created_at < $3), 0) AS range_cost,
+						COALESCE(SUM(actual_cost) FILTER (WHERE bucket_start < $4), 0) AS range_cost,
 						COALESCE(SUM(actual_cost), 0) AS today_cost
-					FROM usage_logs
+					FROM usage_api_key_hourly
 					WHERE api_key_id = ANY($1)
-					  AND created_at >= $2`
-				rawArgs = []any{pq.Array(normalizedAPIKeyIDs), raw.start, endTime}
-				if !raw.end.IsZero() {
-					rawQuery += " AND created_at < $4"
-					rawArgs = append(rawArgs, raw.end)
-				}
-				rawQuery += " GROUP BY api_key_id"
+					  AND bucket_start >= $2
+					  AND bucket_start < $3
+					GROUP BY api_key_id
+				`
+				hourlyArgs = []any{pq.Array(normalizedAPIKeyIDs), todayWin.from, todayWin.cutoff, endTime}
 			} else {
-				rawQuery = `
+				hourlyQuery = `
 					SELECT
 						api_key_id,
 						COALESCE(SUM(actual_cost), 0) AS range_cost,
 						COALESCE(SUM(actual_cost), 0) AS today_cost
-					FROM usage_logs
+					FROM usage_api_key_hourly
 					WHERE api_key_id = ANY($1)
-					  AND created_at >= $2`
-				rawArgs = []any{pq.Array(normalizedAPIKeyIDs), raw.start}
-				if !raw.end.IsZero() {
-					rawQuery += " AND created_at < $3"
-					rawArgs = append(rawArgs, raw.end)
-				}
-				rawQuery += " GROUP BY api_key_id"
+					  AND bucket_start >= $2
+					  AND bucket_start < $3
+					GROUP BY api_key_id
+				`
+				hourlyArgs = []any{pq.Array(normalizedAPIKeyIDs), todayWin.from, todayWin.cutoff}
 			}
-			rawRows, err := r.sql.QueryContext(ctx, rawQuery, rawArgs...)
+			rows, err := snap.sql.QueryContext(ctx, hourlyQuery, hourlyArgs...)
 			if err != nil {
-				return nil, false, err
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
 			}
-			if err := scanTodayRows(rawRows); err != nil {
-				return nil, false, err
+			if err := scanTodayRows(rows); err != nil {
+				return err
 			}
-		}
-		return out, true, nil
-	}
 
-	// Head used rollups while today is still inside its first (<1h) hour.
-	todayRaw, err := r.queryBatchAPIKeyLiveActualCostRaw(ctx, normalizedAPIKeyIDs, time.Time{}, time.Time{}, today, endTime)
-	if err != nil {
+			for _, raw := range todayWin.rawRangesForEnd(time.Time{}) {
+				var (
+					rawQuery string
+					rawArgs  []any
+				)
+				if !endTime.IsZero() {
+					rawQuery = `
+						SELECT
+							api_key_id,
+							COALESCE(SUM(actual_cost) FILTER (WHERE created_at < $3), 0) AS range_cost,
+							COALESCE(SUM(actual_cost), 0) AS today_cost
+						FROM usage_logs
+						WHERE api_key_id = ANY($1)
+						  AND created_at >= $2`
+					rawArgs = []any{pq.Array(normalizedAPIKeyIDs), raw.start, endTime}
+					if !raw.end.IsZero() {
+						rawQuery += " AND created_at < $4"
+						rawArgs = append(rawArgs, raw.end)
+					}
+					rawQuery += " GROUP BY api_key_id"
+				} else {
+					rawQuery = `
+						SELECT
+							api_key_id,
+							COALESCE(SUM(actual_cost), 0) AS range_cost,
+							COALESCE(SUM(actual_cost), 0) AS today_cost
+						FROM usage_logs
+						WHERE api_key_id = ANY($1)
+						  AND created_at >= $2`
+					rawArgs = []any{pq.Array(normalizedAPIKeyIDs), raw.start}
+					if !raw.end.IsZero() {
+						rawQuery += " AND created_at < $3"
+						rawArgs = append(rawArgs, raw.end)
+					}
+					rawQuery += " GROUP BY api_key_id"
+				}
+				rawRows, err := snap.sql.QueryContext(ctx, rawQuery, rawArgs...)
+				if err != nil {
+					return err
+				}
+				if err := scanTodayRows(rawRows); err != nil {
+					return err
+				}
+			}
+			result = out
+			covered = true
+			return nil
+		}
+
+		// Head used rollups while today is still inside its first (<1h) hour.
+		todayRaw, err := snap.queryBatchAPIKeyLiveActualCostRaw(ctx, normalizedAPIKeyIDs, time.Time{}, time.Time{}, today, endTime)
+		if err != nil {
+			return err
+		}
+		for id, t := range todayRaw {
+			item := out[id]
+			item.RangeCost += t.RangeCost
+			item.TodayCost += t.TodayCost
+			out[id] = item
+		}
+		result = out
+		covered = true
+		return nil
+	}); err != nil {
 		return nil, false, err
 	}
-	for id, t := range todayRaw {
-		item := out[id]
-		item.RangeCost += t.RangeCost
-		item.TodayCost += t.TodayCost
-		out[id] = item
-	}
-	return out, true, nil
+	return result, covered, nil
 }
 
 func (r *usageLogRepository) queryBatchAPIKeyLiveActualCostRaw(ctx context.Context, normalizedAPIKeyIDs []int64, headStart, closedStart, today, endTime time.Time) (map[int64]batchAPIKeyLiveCost, error) {
@@ -2306,19 +2408,46 @@ func (r *usageLogRepository) queryBatchAPIKeyLiveActualCostRaw(ctx context.Conte
 
 func (r *usageLogRepository) queryBatchAPIKeyActualCostRange(ctx context.Context, normalizedAPIKeyIDs []int64, start, end time.Time) (map[int64]float64, error) {
 	if r.rollupReadEnabled.Load() {
-		coverageEnd := end
-		if coverageEnd.IsZero() {
-			coverageEnd = r.dashboardNow().UTC()
-		}
-		if window, ok := r.getDimensionCoverageWindow(ctx, start, coverageEnd, rollupCoverageColAPIKey); ok {
-			if out, covered, err := r.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, window, end); err != nil {
-				return nil, err
-			} else if covered {
-				return out, nil
-			}
+		if out, covered, err := r.queryBatchAPIKeyActualCostRangeWithRollups(ctx, normalizedAPIKeyIDs, start, end); err != nil {
+			return nil, err
+		} else if covered {
+			return out, nil
 		}
 	}
 	return r.queryBatchAPIKeyActualCostRangeRaw(ctx, normalizedAPIKeyIDs, start, end)
+}
+
+func (r *usageLogRepository) queryBatchAPIKeyActualCostRangeWithRollups(ctx context.Context, normalizedAPIKeyIDs []int64, start, end time.Time) (map[int64]float64, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
+		return nil, false, nil
+	}
+	var (
+		out     map[int64]float64
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		coverageEnd := end
+		if coverageEnd.IsZero() {
+			coverageEnd = snap.dashboardNow().UTC()
+		}
+		window, ok := snap.getDimensionCoverageWindow(ctx, start, coverageEnd, rollupCoverageColAPIKey)
+		if !ok {
+			return nil
+		}
+		part, partCovered, err := snap.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, window, end)
+		if err != nil {
+			return err
+		}
+		if !partCovered {
+			return nil
+		}
+		out = part
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return out, covered, nil
 }
 
 func (r *usageLogRepository) queryBatchAPIKeyActualCostRangeFromWindow(ctx context.Context, normalizedAPIKeyIDs []int64, window rollupWindow, queryEnd time.Time) (map[int64]float64, bool, error) {
@@ -2449,22 +2578,10 @@ func (r *usageLogRepository) getBatchAPIKeyUsageStatsUncached(ctx context.Contex
 		if endUnbounded {
 			queryEnd = time.Time{}
 		}
-		if totalWin, ok := r.getDimensionCoverageWindow(ctx, startTime, endTime, rollupCoverageColAPIKey); ok {
-			totalMap, covered, err := r.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, totalWin, queryEnd)
-			if err != nil {
-				return nil, err
-			}
-			if covered {
-				todayMap, err := r.queryBatchAPIKeyActualCostRange(ctx, normalizedAPIKeyIDs, today, time.Time{})
-				if err != nil {
-					return nil, err
-				}
-				for _, id := range normalizedAPIKeyIDs {
-					result[id].TotalActualCost = totalMap[id]
-					result[id].TodayActualCost = todayMap[id]
-				}
-				return result, nil
-			}
+		if rollupResult, covered, err := r.getBatchAPIKeyUsageStatsWithRollups(ctx, normalizedAPIKeyIDs, startTime, endTime, queryEnd, today); err != nil {
+			return nil, err
+		} else if covered {
+			return rollupResult, nil
 		}
 	}
 
@@ -2503,6 +2620,64 @@ func (r *usageLogRepository) getBatchAPIKeyUsageStatsUncached(ctx context.Contex
 	}
 
 	return result, nil
+}
+
+func (r *usageLogRepository) getBatchAPIKeyUsageStatsWithRollups(ctx context.Context, normalizedAPIKeyIDs []int64, startTime, endTime, queryEnd, today time.Time) (map[int64]*BatchAPIKeyUsageStats, bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
+		return nil, false, nil
+	}
+	var (
+		out     map[int64]*BatchAPIKeyUsageStats
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		totalWin, ok, aborted := snap.getDimensionCoverageWindowChecked(ctx, startTime, endTime, rollupCoverageColAPIKey)
+		if aborted || !ok {
+			return nil
+		}
+		totalMap, totalCovered, err := snap.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, totalWin, queryEnd)
+		if err != nil {
+			return err
+		}
+		if !totalCovered {
+			return nil
+		}
+		now := snap.dashboardNow().UTC()
+		todayWin, todayOK, todayAborted := snap.getDimensionCoverageWindowChecked(ctx, today, now, rollupCoverageColAPIKey)
+		if todayAborted {
+			return nil
+		}
+		var todayMap map[int64]float64
+		if todayOK {
+			var todayCovered bool
+			todayMap, todayCovered, err = snap.queryBatchAPIKeyActualCostRangeFromWindow(ctx, normalizedAPIKeyIDs, todayWin, time.Time{})
+			if err != nil {
+				return err
+			}
+			if !todayCovered {
+				return nil
+			}
+		} else {
+			todayMap, err = snap.queryBatchAPIKeyActualCostRangeRaw(ctx, normalizedAPIKeyIDs, today, time.Time{})
+			if err != nil {
+				return err
+			}
+		}
+		res := make(map[int64]*BatchAPIKeyUsageStats, len(normalizedAPIKeyIDs))
+		for _, id := range normalizedAPIKeyIDs {
+			res[id] = &BatchAPIKeyUsageStats{
+				APIKeyID:        id,
+				TotalActualCost: totalMap[id],
+				TodayActualCost: todayMap[id],
+			}
+		}
+		out = res
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
+	}
+	return out, covered, nil
 }
 
 // resolveEndpointColumn maps endpoint type to the corresponding DB column name.
@@ -3523,75 +3698,89 @@ func (r *usageLogRepository) getAPIKeysUsage24hUncached(ctx context.Context, ids
 }
 
 func (r *usageLogRepository) getAPIKeysUsage24hWithRollups(ctx context.Context, ids []int64, since time.Time) (map[int64]usagestats.APIKeyUsage24h, bool, error) {
-	now := r.dashboardNow().UTC()
-	window, ok := r.getDimensionCoverageWindow(ctx, since, now, rollupCoverageColAPIKey)
-	if !ok {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
 		return nil, false, nil
 	}
-	out := make(map[int64]usagestats.APIKeyUsage24h, len(ids))
-	for _, id := range ids {
-		out[id] = usagestats.APIKeyUsage24h{}
-	}
-	scanAndAdd := func(rows *sql.Rows) error {
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var apiKeyID int64
-			var item usagestats.APIKeyUsage24h
-			if err := rows.Scan(&apiKeyID, &item.Requests, &item.Cost); err != nil {
-				return err
-			}
-			if cur, exists := out[apiKeyID]; exists {
-				cur.Requests += item.Requests
-				cur.Cost += item.Cost
-				out[apiKeyID] = cur
-			}
+	var (
+		result  map[int64]usagestats.APIKeyUsage24h
+		covered bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		window, ok := snap.getDimensionCoverageWindow(ctx, since, now, rollupCoverageColAPIKey)
+		if !ok {
+			return nil
 		}
-		return rows.Err()
-	}
-
-	rows, err := r.sql.QueryContext(ctx, `
-		SELECT
-			api_key_id,
-			COALESCE(SUM(total_requests), 0)::bigint,
-			COALESCE(SUM(actual_cost), 0)
-		FROM usage_api_key_hourly
-		WHERE api_key_id = ANY($1)
-		  AND bucket_start >= $2
-		  AND bucket_start < $3
-		GROUP BY api_key_id
-	`, pq.Array(ids), window.from, window.cutoff)
-	if err != nil {
-		if isMissingRelationOrColumnError(err) {
-			return nil, false, nil
+		out := make(map[int64]usagestats.APIKeyUsage24h, len(ids))
+		for _, id := range ids {
+			out[id] = usagestats.APIKeyUsage24h{}
 		}
-		return nil, false, err
-	}
-	if err := scanAndAdd(rows); err != nil {
-		return nil, false, err
-	}
+		scanAndAdd := func(rows *sql.Rows) error {
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var apiKeyID int64
+				var item usagestats.APIKeyUsage24h
+				if err := rows.Scan(&apiKeyID, &item.Requests, &item.Cost); err != nil {
+					return err
+				}
+				if cur, exists := out[apiKeyID]; exists {
+					cur.Requests += item.Requests
+					cur.Cost += item.Cost
+					out[apiKeyID] = cur
+				}
+			}
+			return rows.Err()
+		}
 
-	for _, raw := range window.rawRangesForEnd(time.Time{}) {
-		rawQuery := `
+		rows, err := snap.sql.QueryContext(ctx, `
 			SELECT
 				api_key_id,
-				COUNT(*) as requests,
-				COALESCE(SUM(actual_cost), 0) as actual_cost
-			FROM usage_logs
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(actual_cost), 0)
+			FROM usage_api_key_hourly
 			WHERE api_key_id = ANY($1)
-			  AND created_at >= $2`
-		args := []any{pq.Array(ids), raw.start}
-		if !raw.end.IsZero() {
-			rawQuery += " AND created_at < $3"
-			args = append(args, raw.end)
-		}
-		rawQuery += " GROUP BY api_key_id"
-		rawRows, err := r.sql.QueryContext(ctx, rawQuery, args...)
+			  AND bucket_start >= $2
+			  AND bucket_start < $3
+			GROUP BY api_key_id
+		`, pq.Array(ids), window.from, window.cutoff)
 		if err != nil {
-			return nil, false, err
+			if isMissingRelationOrColumnError(err) {
+				return nil
+			}
+			return err
 		}
-		if err := scanAndAdd(rawRows); err != nil {
-			return nil, false, err
+		if err := scanAndAdd(rows); err != nil {
+			return err
 		}
+
+		for _, raw := range window.rawRangesForEnd(time.Time{}) {
+			rawQuery := `
+				SELECT
+					api_key_id,
+					COUNT(*) as requests,
+					COALESCE(SUM(actual_cost), 0) as actual_cost
+				FROM usage_logs
+				WHERE api_key_id = ANY($1)
+				  AND created_at >= $2`
+			args := []any{pq.Array(ids), raw.start}
+			if !raw.end.IsZero() {
+				rawQuery += " AND created_at < $3"
+				args = append(args, raw.end)
+			}
+			rawQuery += " GROUP BY api_key_id"
+			rawRows, err := snap.sql.QueryContext(ctx, rawQuery, args...)
+			if err != nil {
+				return err
+			}
+			if err := scanAndAdd(rawRows); err != nil {
+				return err
+			}
+		}
+		result = out
+		covered = true
+		return nil
+	}); err != nil {
+		return nil, false, err
 	}
-	return out, true, nil
+	return result, covered, nil
 }

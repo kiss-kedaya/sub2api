@@ -133,17 +133,56 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
 		subsite.OwnerUserID,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("clear owner prior subsite_id: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+			return fmt.Errorf("invalidate subsite usage rollups on create: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit create subsite: %w", err)
 	}
 	return nil
+}
+
+// invalidateSubsiteUsageRollupsSQL atomically clears usage_subsite_hourly and
+// subsite_computed_at coverage markers inside the same transaction as any
+// users.subsite_id membership change (CWE-863 defense). Checking to_regclass /
+// pg_attribute avoids aborting the transaction on pre-422/423 databases, and
+// pg_advisory_xact_lock serializes against concurrent dashboard rollup writes.
+const invalidateSubsiteUsageRollupsSQL = `
+DO $$
+BEGIN
+	PERFORM pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership'));
+	IF EXISTS (
+		SELECT 1
+		FROM pg_attribute
+		WHERE attrelid = to_regclass('usage_dashboard_hourly_dimension_coverage')
+		  AND attname = 'subsite_computed_at'
+		  AND NOT attisdropped
+	) THEN
+		UPDATE usage_dashboard_hourly_dimension_coverage
+		   SET subsite_computed_at = NULL
+		 WHERE subsite_computed_at IS NOT NULL;
+	END IF;
+	IF to_regclass('usage_subsite_hourly') IS NOT NULL THEN
+		DELETE FROM usage_subsite_hourly;
+	END IF;
+END $$`
+
+func invalidateSubsiteUsageRollupsTx(ctx context.Context, tx *sql.Tx) error {
+	if tx == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, invalidateSubsiteUsageRollupsSQL)
+	return err
 }
 
 func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64) error {
@@ -168,11 +207,17 @@ func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, userID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
 		userID,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("clear user subsite_id: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+			return fmt.Errorf("invalidate subsite usage rollups on clear: %w", err)
+		}
 	}
 	return tx.Commit()
 }
@@ -510,11 +555,17 @@ func (r *subsiteRepository) UpdateSubsiteStatus(ctx context.Context, id int64, s
 		if err := detachUserFromSubsiteTeamsTx(ctx, tx, ownerUserID); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
 			ownerUserID,
-		); err != nil {
+		)
+		if err != nil {
 			return nil, fmt.Errorf("clear owner prior subsite_id on activate: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+				return nil, fmt.Errorf("invalidate subsite usage rollups on activate: %w", err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, updateQuery, args...); err != nil {
 			return nil, fmt.Errorf("update subsite status: %w", err)
@@ -3353,7 +3404,13 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 	if r == nil || r.db == nil || userID <= 0 || subsiteID <= 0 {
 		return false, nil
 	}
-	res, err := r.db.ExecContext(ctx,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin bind user subsite tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = $2, updated_at = NOW()
 		  WHERE id = $1 AND subsite_id IS NULL AND deleted_at IS NULL`,
 		userID, subsiteID,
@@ -3362,6 +3419,14 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+			return false, fmt.Errorf("invalidate subsite usage rollups on bind: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit bind user subsite tx: %w", err)
+	}
 	return n > 0, nil
 }
 
@@ -6117,11 +6182,17 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		return nil, nil, err
 	}
 
-	if _, err := tx.ExecContext(ctx,
+	clearRes, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
 		applicantID,
-	); err != nil {
+	)
+	if err != nil {
 		return nil, nil, fmt.Errorf("clear owner prior subsite_id on approve: %w", err)
+	}
+	if n, _ := clearRes.RowsAffected(); n > 0 {
+		if err := invalidateSubsiteUsageRollupsTx(ctx, tx); err != nil {
+			return nil, nil, fmt.Errorf("invalidate subsite usage rollups on approve: %w", err)
+		}
 	}
 
 	res, err := tx.ExecContext(ctx,

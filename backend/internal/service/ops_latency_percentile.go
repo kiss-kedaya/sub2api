@@ -45,4 +45,18 @@ type OpsLatencyPercentiles struct {
 	// FirstTokenSampleCount 是窗口内 first_token_ms 非空的样本数。
 	// 非流式请求没有首字延迟，所以它通常小于 SampleCount。
 	FirstTokenSampleCount int64
+
+	// Approximate marks histogram-interpolated results computed from ops_traffic_metrics_1m.
+	// When true, each [LowerMs, UpperMs] interval is guaranteed to contain the exact
+	// PostgreSQL PERCENTILE_CONT value, allowing alert evaluators to keep the rollup
+	// fast path unless the interval straddles the rule threshold.
+	Approximate          bool    `json:"-"`
+	P95LowerMs           float64 `json:"-"`
+	P95UpperMs           float64 `json:"-"`
+	P99LowerMs           float64 `json:"-"`
+	P99UpperMs           float64 `json:"-"`
+	FirstTokenP95LowerMs float64 `json:"-"`
+	FirstTokenP95UpperMs float64 `json:"-"`
+	FirstTokenP99LowerMs float64 `json:"-"`
+	FirstTokenP99UpperMs float64 `json:"-"`
 }

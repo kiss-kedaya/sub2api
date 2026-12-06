@@ -178,6 +178,9 @@ func (r *dashboardAggregationRepository) aggregateRangeInTx(ctx context.Context,
 		// 3h self-heal, RecomputeRange, and TriggerBackfill.
 		closedEnd := r.closedHourEnd(hourEnd)
 		if closedEnd.After(hourStart) {
+			if err := r.lockSubsiteHourlyMembership(ctx); err != nil {
+				return err
+			}
 			if err := r.upsertDimensionAggregates(ctx, hourStart, closedEnd); err != nil {
 				return err
 			}
@@ -260,7 +263,13 @@ func (r *dashboardAggregationRepository) recomputeRangeInTx(ctx context.Context,
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_dashboard_hourly_dimensions WHERE bucket_start >= $1 AND bucket_start < $2", hourStart, hourEnd); err != nil {
 		return err
 	}
+	if err := r.lockSubsiteHourlyMembership(ctx); err != nil {
+		return err
+	}
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE bucket_start >= $1 AND bucket_start < $2", hourStart, hourEnd); err != nil {
+		return err
+	}
+	if err := r.lockAPIKeyDailyDates(ctx, dayStart, dayEnd); err != nil {
 		return err
 	}
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_api_key_hourly WHERE bucket_start >= $1 AND bucket_start < $2", hourStart, hourEnd); err != nil {
@@ -297,7 +306,7 @@ func (r *dashboardAggregationRepository) recomputeRangeInTx(ctx context.Context,
 			if err := r.upsertDimensionAggregates(ctx, hourStart, closedEnd); err != nil {
 				return err
 			}
-			if err := r.upsertHighROIClosedHourRollups(ctx, hourStart, closedEnd); err != nil {
+			if err := r.upsertHighROIClosedHourRollupsLocked(ctx, hourStart, closedEnd); err != nil {
 				return err
 			}
 		} else {
@@ -339,8 +348,36 @@ func (r *dashboardAggregationRepository) UpdateAggregationWatermark(ctx context.
 }
 
 func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
+	if db, ok := r.sql.(*sql.DB); ok {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		txRepo := newDashboardAggregationRepositoryWithSQL(tx)
+		if err := txRepo.cleanupAggregatesInTx(ctx, hourlyCutoff, dailyCutoff); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		return tx.Commit()
+	}
+	return r.cleanupAggregatesInTx(ctx, hourlyCutoff, dailyCutoff)
+}
+
+func (r *dashboardAggregationRepository) cleanupAggregatesInTx(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
+	loc := timezone.Location()
 	hourlyCutoffUTC := hourlyCutoff.UTC()
 	dailyCutoffUTC := dailyCutoff.UTC()
+
+	// Never prune a usage_api_key_daily calendar day whose hours are still retained
+	// in usage_api_key_hourly / usage_dashboard_hourly_dimension_coverage, so
+	// hourly coverage can never outlive the corresponding daily rollup row.
+	hourlyDayLocal := truncateToDay(hourlyCutoffUTC.In(loc))
+	effectiveAPIKeyDailyCutoff := truncateToDay(dailyCutoffUTC.In(loc))
+	if hourlyDayLocal.Before(effectiveAPIKeyDailyCutoff) {
+		effectiveAPIKeyDailyCutoff = hourlyDayLocal
+	}
+	apiKeyDailyCutoffDate := effectiveAPIKeyDailyCutoff.In(loc).Format("2006-01-02")
+
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_dashboard_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
 		return err
 	}
@@ -366,7 +403,7 @@ func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, 
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_subsite_hourly WHERE bucket_start < $1", hourlyCutoffUTC); err != nil {
 		return err
 	}
-	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_api_key_daily WHERE bucket_date < $1::date", dailyCutoffUTC); err != nil {
+	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_api_key_daily WHERE bucket_date < $1::date", apiKeyDailyCutoffDate); err != nil {
 		return err
 	}
 	if _, err := r.sql.ExecContext(ctx, "DELETE FROM usage_dashboard_daily WHERE bucket_date < $1::date", dailyCutoffUTC); err != nil {
@@ -635,35 +672,56 @@ func (r *dashboardAggregationRepository) EnsureUsageLogsPartitions(ctx context.C
 func (r *dashboardAggregationRepository) insertHourlyActiveUsers(ctx context.Context, start, end time.Time) error {
 	tzName := timezone.Name()
 	query := `
-		INSERT INTO usage_dashboard_hourly_users (
-			bucket_start, user_id, total_requests, input_tokens, output_tokens,
-			cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
-			account_cost, total_duration_ms, duration_count, computed_at
+		WITH agg AS MATERIALIZED (
+			SELECT
+				date_trunc('hour', created_at AT TIME ZONE $3) AT TIME ZONE $3 AS bucket_start,
+				user_id,
+				COUNT(*)::bigint AS total_requests,
+				COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
+				COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens,
+				COALESCE(SUM(cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
+				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
+				COALESCE(SUM(total_cost), 0) AS total_cost,
+				COALESCE(SUM(actual_cost), 0) AS actual_cost,
+				COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS account_cost,
+				COALESCE(SUM(COALESCE(duration_ms, 0)), 0)::bigint AS total_duration_ms,
+				COUNT(duration_ms)::bigint AS duration_count
+			FROM usage_logs
+			WHERE created_at >= $1 AND created_at < $2
+			GROUP BY 1, 2
+		), upserted AS (
+			INSERT INTO usage_dashboard_hourly_users (
+				bucket_start, user_id, total_requests, input_tokens, output_tokens,
+				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
+				account_cost, total_duration_ms, duration_count, computed_at
+			)
+			SELECT
+				bucket_start, user_id, total_requests, input_tokens, output_tokens,
+				cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
+				account_cost, total_duration_ms, duration_count, NOW()
+			FROM agg
+			ON CONFLICT (bucket_start, user_id)
+			DO UPDATE SET
+				total_requests = EXCLUDED.total_requests,
+				input_tokens = EXCLUDED.input_tokens,
+				output_tokens = EXCLUDED.output_tokens,
+				cache_creation_tokens = EXCLUDED.cache_creation_tokens,
+				cache_read_tokens = EXCLUDED.cache_read_tokens,
+				total_cost = EXCLUDED.total_cost,
+				actual_cost = EXCLUDED.actual_cost,
+				account_cost = EXCLUDED.account_cost,
+				total_duration_ms = EXCLUDED.total_duration_ms,
+				duration_count = EXCLUDED.duration_count,
+				computed_at = EXCLUDED.computed_at
+		), cleaned AS (
+			DELETE FROM usage_dashboard_hourly_users u
+			WHERE u.bucket_start >= $1 AND u.bucket_start < $2
+			  AND NOT EXISTS (
+				SELECT 1 FROM agg a
+				WHERE a.bucket_start = u.bucket_start AND a.user_id = u.user_id
+			  )
 		)
-		SELECT
-			date_trunc('hour', created_at AT TIME ZONE $3) AT TIME ZONE $3 AS bucket_start,
-			user_id,
-			COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-			COALESCE(SUM(cache_creation_tokens), 0), COALESCE(SUM(cache_read_tokens), 0),
-			COALESCE(SUM(total_cost), 0), COALESCE(SUM(actual_cost), 0),
-			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0),
-			COALESCE(SUM(COALESCE(duration_ms, 0)), 0), COUNT(duration_ms), NOW()
-		FROM usage_logs
-		WHERE created_at >= $1 AND created_at < $2
-		GROUP BY 1, 2
-		ON CONFLICT (bucket_start, user_id)
-		DO UPDATE SET
-			total_requests = EXCLUDED.total_requests,
-			input_tokens = EXCLUDED.input_tokens,
-			output_tokens = EXCLUDED.output_tokens,
-			cache_creation_tokens = EXCLUDED.cache_creation_tokens,
-			cache_read_tokens = EXCLUDED.cache_read_tokens,
-			total_cost = EXCLUDED.total_cost,
-			actual_cost = EXCLUDED.actual_cost,
-			account_cost = EXCLUDED.account_cost,
-			total_duration_ms = EXCLUDED.total_duration_ms,
-			duration_count = EXCLUDED.duration_count,
-			computed_at = EXCLUDED.computed_at
+		SELECT 1
 	`
 	_, err := r.sql.ExecContext(ctx, query, start, end, tzName)
 	return err
@@ -692,52 +750,77 @@ func (r *dashboardAggregationRepository) insertDailyActiveUsers(ctx context.Cont
 // is losslessly derivable without scanning usage_logs a second time.
 func (r *dashboardAggregationRepository) upsertHourlyAggregates(ctx context.Context, start, end time.Time) error {
 	query := `
-		INSERT INTO usage_dashboard_hourly (
-			bucket_start,
-			total_requests,
-			input_tokens,
-			output_tokens,
-			cache_creation_tokens,
-			cache_read_tokens,
-			total_cost,
-			actual_cost,
-			account_cost,
-			total_duration_ms,
-			duration_count,
-			active_users,
-			computed_at
+		WITH agg AS MATERIALIZED (
+			SELECT
+				bucket_start,
+				COALESCE(SUM(total_requests), 0)::bigint AS total_requests,
+				COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
+				COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens,
+				COALESCE(SUM(cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
+				COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
+				COALESCE(SUM(total_cost), 0) AS total_cost,
+				COALESCE(SUM(actual_cost), 0) AS actual_cost,
+				COALESCE(SUM(account_cost), 0) AS account_cost,
+				COALESCE(SUM(total_duration_ms), 0)::bigint AS total_duration_ms,
+				COALESCE(SUM(duration_count), 0)::bigint AS duration_count,
+				COUNT(*)::bigint AS active_users
+			FROM usage_dashboard_hourly_users
+			WHERE bucket_start >= $1 AND bucket_start < $2
+			GROUP BY bucket_start
+		), upserted AS (
+			INSERT INTO usage_dashboard_hourly (
+				bucket_start,
+				total_requests,
+				input_tokens,
+				output_tokens,
+				cache_creation_tokens,
+				cache_read_tokens,
+				total_cost,
+				actual_cost,
+				account_cost,
+				total_duration_ms,
+				duration_count,
+				active_users,
+				computed_at
+			)
+			SELECT
+				bucket_start,
+				total_requests,
+				input_tokens,
+				output_tokens,
+				cache_creation_tokens,
+				cache_read_tokens,
+				total_cost,
+				actual_cost,
+				account_cost,
+				total_duration_ms,
+				duration_count,
+				active_users,
+				NOW()
+			FROM agg
+			ON CONFLICT (bucket_start)
+			DO UPDATE SET
+				total_requests = EXCLUDED.total_requests,
+				input_tokens = EXCLUDED.input_tokens,
+				output_tokens = EXCLUDED.output_tokens,
+				cache_creation_tokens = EXCLUDED.cache_creation_tokens,
+				cache_read_tokens = EXCLUDED.cache_read_tokens,
+				total_cost = EXCLUDED.total_cost,
+				actual_cost = EXCLUDED.actual_cost,
+				account_cost = EXCLUDED.account_cost,
+				total_duration_ms = EXCLUDED.total_duration_ms,
+				duration_count = EXCLUDED.duration_count,
+				active_users = EXCLUDED.active_users,
+				computed_at = EXCLUDED.computed_at
+		), cleaned AS (
+			DELETE FROM usage_dashboard_hourly h
+			WHERE h.bucket_start >= $1 AND h.bucket_start < $2
+			  AND NOT EXISTS (
+				SELECT 1 FROM agg a
+				WHERE a.bucket_start = h.bucket_start
+			  )
 		)
-		SELECT
-			bucket_start,
-			COALESCE(SUM(total_requests), 0)::bigint AS total_requests,
-			COALESCE(SUM(input_tokens), 0)::bigint AS input_tokens,
-			COALESCE(SUM(output_tokens), 0)::bigint AS output_tokens,
-			COALESCE(SUM(cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
-			COALESCE(SUM(cache_read_tokens), 0)::bigint AS cache_read_tokens,
-			COALESCE(SUM(total_cost), 0) AS total_cost,
-			COALESCE(SUM(actual_cost), 0) AS actual_cost,
-			COALESCE(SUM(account_cost), 0) AS account_cost,
-			COALESCE(SUM(total_duration_ms), 0)::bigint AS total_duration_ms,
-			COALESCE(SUM(duration_count), 0)::bigint AS duration_count,
-			COUNT(*)::bigint AS active_users,
-			NOW()
-		FROM usage_dashboard_hourly_users
-		WHERE bucket_start >= $1 AND bucket_start < $2
-		GROUP BY bucket_start
-		ON CONFLICT (bucket_start)
-		DO UPDATE SET
-			total_requests = EXCLUDED.total_requests,
-			input_tokens = EXCLUDED.input_tokens,
-			output_tokens = EXCLUDED.output_tokens,
-			cache_creation_tokens = EXCLUDED.cache_creation_tokens,
-			cache_read_tokens = EXCLUDED.cache_read_tokens,
-			total_cost = EXCLUDED.total_cost,
-			actual_cost = EXCLUDED.actual_cost,
-			account_cost = EXCLUDED.account_cost,
-			total_duration_ms = EXCLUDED.total_duration_ms,
-			duration_count = EXCLUDED.duration_count,
-			active_users = EXCLUDED.active_users,
-			computed_at = EXCLUDED.computed_at
+		SELECT 1
 	`
 	_, err := r.sql.ExecContext(ctx, query, start, end)
 	return err
@@ -1096,7 +1179,65 @@ func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.C
 	return err
 }
 
+// localCalendarDatesInRange returns the strictly ascending local YYYY-MM-DD
+// calendar dates touched by [start, end) without relying on local midnight
+// arithmetic (safe across midnight DST transitions such as America/Sao_Paulo).
+func localCalendarDatesInRange(start, end time.Time) []string {
+	if !end.After(start) {
+		return nil
+	}
+	loc := timezone.Location()
+	firstLocal := start.In(loc)
+	lastLocal := end.Add(-time.Nanosecond).In(loc)
+	cur := time.Date(firstLocal.Year(), firstLocal.Month(), firstLocal.Day(), 0, 0, 0, 0, time.UTC)
+	last := time.Date(lastLocal.Year(), lastLocal.Month(), lastLocal.Day(), 0, 0, 0, 0, time.UTC)
+	dates := make([]string, 0, int(last.Sub(cur)/(24*time.Hour))+1)
+	for !cur.After(last) {
+		dates = append(dates, cur.Format("2006-01-02"))
+		cur = cur.AddDate(0, 0, 1)
+	}
+	return dates
+}
+
+// lockAPIKeyDailyDates serializes concurrent usage_api_key_hourly /
+// usage_api_key_daily writers across replicas for every affected local calendar
+// day in strictly ascending date order until COMMIT.
+func (r *dashboardAggregationRepository) lockAPIKeyDailyDates(ctx context.Context, start, end time.Time) error {
+	dates := localCalendarDatesInRange(start, end)
+	if len(dates) == 0 {
+		return nil
+	}
+	_, err := r.sql.ExecContext(ctx, `
+		WITH ordered AS MATERIALIZED (
+			SELECT d
+			FROM unnest($1::text[]) AS t(d)
+			ORDER BY d ASC
+		)
+		SELECT pg_advisory_xact_lock(hashtext('usage_api_key_daily:' || d))
+		FROM ordered
+	`, pq.Array(dates))
+	return err
+}
+
+// lockSubsiteHourlyMembership serializes usage_subsite_hourly writers against
+// users.subsite_id membership mutations in subsite_repo.go so an in-flight
+// rollup build can never re-stamp stale subsite coverage after a member leaves.
+func (r *dashboardAggregationRepository) lockSubsiteHourlyMembership(ctx context.Context) error {
+	_, err := r.sql.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('usage_subsite_hourly_membership'))`)
+	return err
+}
+
 func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollups(ctx context.Context, start, end time.Time) error {
+	if !end.After(start) {
+		return nil
+	}
+	if err := r.lockAPIKeyDailyDates(ctx, start, end); err != nil {
+		return err
+	}
+	return r.upsertHighROIClosedHourRollupsLocked(ctx, start, end)
+}
+
+func (r *dashboardAggregationRepository) upsertHighROIClosedHourRollupsLocked(ctx context.Context, start, end time.Time) error {
 	if !end.After(start) {
 		return nil
 	}
@@ -1281,6 +1422,11 @@ func (r *dashboardAggregationRepository) upsertAPIKeyDailyAggregates(ctx context
 	firstDay := truncateToDay(start.In(loc))
 	lastLocal := end.Add(-time.Nanosecond).In(loc)
 	nextDay := time.Date(lastLocal.Year(), lastLocal.Month(), lastLocal.Day()+1, 0, 0, 0, 0, loc)
+	if nextDay.In(loc).Day() == lastLocal.Day() {
+		// Midnight spring-forward DST (e.g. America/Sao_Paulo) rolls 00:00 back
+		// to 23:00 of the previous day; step forward to the first valid hour of next day.
+		nextDay = nextDay.Add(time.Hour)
+	}
 	_, err := r.sql.ExecContext(ctx, usageAPIKeyDailyUpsertSQL, tzName, firstDay, nextDay)
 	return err
 }
@@ -1346,69 +1492,85 @@ func (r *dashboardAggregationRepository) upsertAccountHourlyAggregates(ctx conte
 
 // usageSubsiteHourlyUpsertSQL matches usage_log_repo_subsite_owner_cost.go's
 // subsiteOwnerCostRowExpr + LEFT JOIN LATERAL subsite_commission_ledger to the
-// exact 8th decimal place (NUMERIC half-away-from-zero) and includes soft-deleted
-// subsite users for full financial reconciliation.
+// exact 8th decimal place (NUMERIC half-away-from-zero), includes soft-deleted
+// subsite users for full financial reconciliation, and prunes stale subsite
+// rows in [start, end) whose members have since left or had their usage deleted.
 const usageSubsiteHourlyUpsertSQL = `
-		INSERT INTO usage_subsite_hourly AS target (
-			bucket_start, subsite_id,
-			total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
-			total_cost, actual_cost, owner_cost, total_duration_ms, duration_count, computed_at
+		WITH agg AS MATERIALIZED (
+			SELECT
+				date_trunc('hour', ul.created_at AT TIME ZONE $1) AT TIME ZONE $1 AS bucket_start,
+				u.subsite_id AS subsite_id,
+				COUNT(*)::bigint AS total_requests,
+				COALESCE(SUM(ul.input_tokens), 0)::bigint AS input_tokens,
+				COALESCE(SUM(ul.output_tokens), 0)::bigint AS output_tokens,
+				COALESCE(SUM(ul.cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
+				COALESCE(SUM(ul.cache_read_tokens), 0)::bigint AS cache_read_tokens,
+				COALESCE(SUM(ul.total_cost), 0)::numeric(20, 10) AS total_cost,
+				COALESCE(SUM(ul.actual_cost), 0)::numeric(20, 10) AS actual_cost,
+				COALESCE(SUM(ROUND(CASE
+					WHEN ul.subsite_id = u.subsite_id THEN
+						COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)
+					ELSE COALESCE(scl.platform_cost, ul.actual_cost)
+				END, 8)), 0)::numeric(20, 8) AS owner_cost,
+				COALESCE(SUM(COALESCE(ul.duration_ms, 0)), 0)::bigint AS total_duration_ms,
+				COUNT(ul.duration_ms)::bigint AS duration_count
+			FROM usage_logs ul
+			INNER JOIN users u ON u.id = ul.user_id AND u.subsite_id IS NOT NULL AND u.subsite_id > 0
+			LEFT JOIN LATERAL (
+				SELECT scl.platform_cost
+				FROM subsite_commission_ledger scl
+				WHERE scl.subsite_id = u.subsite_id
+				  AND scl.source_type IN ` + subsiteOwnerCostLedgerSourceTypes + `
+				  AND scl.source_ref_id = ul.request_id
+				ORDER BY scl.id ASC
+				LIMIT 1
+			) scl ON ul.subsite_id IS DISTINCT FROM u.subsite_id AND ul.request_id <> ''
+			WHERE ul.created_at >= $2 AND ul.created_at < $3
+			GROUP BY 1, 2
+		), upserted AS (
+			INSERT INTO usage_subsite_hourly AS target (
+				bucket_start, subsite_id,
+				total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+				total_cost, actual_cost, owner_cost, total_duration_ms, duration_count, computed_at
+			)
+			SELECT
+				bucket_start, subsite_id,
+				total_requests, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+				total_cost, actual_cost, owner_cost, total_duration_ms, duration_count, NOW()
+			FROM agg
+			ON CONFLICT (subsite_id, bucket_start)
+			DO UPDATE SET
+				total_requests = EXCLUDED.total_requests,
+				input_tokens = EXCLUDED.input_tokens,
+				output_tokens = EXCLUDED.output_tokens,
+				cache_creation_tokens = EXCLUDED.cache_creation_tokens,
+				cache_read_tokens = EXCLUDED.cache_read_tokens,
+				total_cost = EXCLUDED.total_cost,
+				actual_cost = EXCLUDED.actual_cost,
+				owner_cost = EXCLUDED.owner_cost,
+				total_duration_ms = EXCLUDED.total_duration_ms,
+				duration_count = EXCLUDED.duration_count,
+				computed_at = EXCLUDED.computed_at
+			WHERE (
+				target.total_requests, target.input_tokens, target.output_tokens,
+				target.cache_creation_tokens, target.cache_read_tokens,
+				target.total_cost, target.actual_cost, target.owner_cost,
+				target.total_duration_ms, target.duration_count
+			) IS DISTINCT FROM (
+				EXCLUDED.total_requests, EXCLUDED.input_tokens, EXCLUDED.output_tokens,
+				EXCLUDED.cache_creation_tokens, EXCLUDED.cache_read_tokens,
+				EXCLUDED.total_cost, EXCLUDED.actual_cost, EXCLUDED.owner_cost,
+				EXCLUDED.total_duration_ms, EXCLUDED.duration_count
+			)
+		), cleaned AS (
+			DELETE FROM usage_subsite_hourly t
+			WHERE t.bucket_start >= $2 AND t.bucket_start < $3
+			  AND NOT EXISTS (
+				SELECT 1 FROM agg a
+				WHERE a.bucket_start = t.bucket_start AND a.subsite_id = t.subsite_id
+			  )
 		)
-		SELECT
-			date_trunc('hour', ul.created_at AT TIME ZONE $1) AT TIME ZONE $1 AS bucket_start,
-			u.subsite_id AS subsite_id,
-			COUNT(*)::bigint AS total_requests,
-			COALESCE(SUM(ul.input_tokens), 0)::bigint AS input_tokens,
-			COALESCE(SUM(ul.output_tokens), 0)::bigint AS output_tokens,
-			COALESCE(SUM(ul.cache_creation_tokens), 0)::bigint AS cache_creation_tokens,
-			COALESCE(SUM(ul.cache_read_tokens), 0)::bigint AS cache_read_tokens,
-			COALESCE(SUM(ul.total_cost), 0)::numeric(20, 10) AS total_cost,
-			COALESCE(SUM(ul.actual_cost), 0)::numeric(20, 10) AS actual_cost,
-			COALESCE(SUM(ROUND(CASE
-				WHEN ul.subsite_id = u.subsite_id THEN
-					COALESCE(ul.account_stats_cost, ul.total_cost) * COALESCE(ul.account_rate_multiplier, 1)
-				ELSE COALESCE(scl.platform_cost, ul.actual_cost)
-			END, 8)), 0)::numeric(20, 8) AS owner_cost,
-			COALESCE(SUM(COALESCE(ul.duration_ms, 0)), 0)::bigint AS total_duration_ms,
-			COUNT(ul.duration_ms)::bigint AS duration_count,
-			NOW()
-		FROM usage_logs ul
-		INNER JOIN users u ON u.id = ul.user_id AND u.subsite_id IS NOT NULL AND u.subsite_id > 0
-		LEFT JOIN LATERAL (
-			SELECT scl.platform_cost
-			FROM subsite_commission_ledger scl
-			WHERE scl.subsite_id = u.subsite_id
-			  AND scl.source_type IN ` + subsiteOwnerCostLedgerSourceTypes + `
-			  AND scl.source_ref_id = ul.request_id
-			ORDER BY scl.id ASC
-			LIMIT 1
-		) scl ON ul.subsite_id IS DISTINCT FROM u.subsite_id AND ul.request_id <> ''
-		WHERE ul.created_at >= $2 AND ul.created_at < $3
-		GROUP BY 1, 2
-		ON CONFLICT (subsite_id, bucket_start)
-		DO UPDATE SET
-			total_requests = EXCLUDED.total_requests,
-			input_tokens = EXCLUDED.input_tokens,
-			output_tokens = EXCLUDED.output_tokens,
-			cache_creation_tokens = EXCLUDED.cache_creation_tokens,
-			cache_read_tokens = EXCLUDED.cache_read_tokens,
-			total_cost = EXCLUDED.total_cost,
-			actual_cost = EXCLUDED.actual_cost,
-			owner_cost = EXCLUDED.owner_cost,
-			total_duration_ms = EXCLUDED.total_duration_ms,
-			duration_count = EXCLUDED.duration_count,
-			computed_at = EXCLUDED.computed_at
-		WHERE (
-			target.total_requests, target.input_tokens, target.output_tokens,
-			target.cache_creation_tokens, target.cache_read_tokens,
-			target.total_cost, target.actual_cost, target.owner_cost,
-			target.total_duration_ms, target.duration_count
-		) IS DISTINCT FROM (
-			EXCLUDED.total_requests, EXCLUDED.input_tokens, EXCLUDED.output_tokens,
-			EXCLUDED.cache_creation_tokens, EXCLUDED.cache_read_tokens,
-			EXCLUDED.total_cost, EXCLUDED.actual_cost, EXCLUDED.owner_cost,
-			EXCLUDED.total_duration_ms, EXCLUDED.duration_count
-		)
+		SELECT 1
 `
 
 func (r *dashboardAggregationRepository) upsertSubsiteHourlyAggregates(ctx context.Context, start, end time.Time) error {
