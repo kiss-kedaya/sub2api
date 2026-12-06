@@ -1417,8 +1417,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		// When rate is currently in backoff (Status == Failed with a future
 		// RateNextProbeAt), preserve the failed rate status so balance-only wakes
 		// do not mask a real rate-probe error.
-		if snapshot.Status != UpstreamBillingProbeStatusOK &&
-			!(snapshot.UpstreamKind != UpstreamKindNewAPI && snapshot.Status == UpstreamBillingProbeStatusFailed && snapshot.RateNextProbeAt != nil && now.Before(*snapshot.RateNextProbeAt)) {
+		rateInBackoff := snapshot.UpstreamKind != UpstreamKindNewAPI &&
+			snapshot.Status == UpstreamBillingProbeStatusFailed &&
+			snapshot.RateNextProbeAt != nil &&
+			now.Before(*snapshot.RateNextProbeAt)
+		if snapshot.Status != UpstreamBillingProbeStatusOK && !rateInBackoff {
 			snapshot.Status = UpstreamBillingProbeStatusOK
 			snapshot.LastError = ""
 			snapshot.FailureCount = 0
