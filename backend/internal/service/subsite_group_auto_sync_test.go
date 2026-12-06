@@ -725,6 +725,69 @@ func TestTriggerAutoSyncDistributableGroups_RetriesTransientFailureInBackground(
 	}, time.Second, 5*time.Millisecond)
 }
 
+func TestTriggerAutoSyncDistributableGroups_RetryDoesNotSyncLaterOptedInSubsite(t *testing.T) {
+	ctx := context.Background()
+	repo := newAutoSyncTestRepo()
+	repo.subsites[1] = &Subsite{
+		ID:          1,
+		OwnerUserID: 601,
+		Status:      SubsiteStatusActive,
+		UpdatedAt:   time.Now().UTC().Add(-time.Minute),
+		GroupAutoSyncRule: SubsiteGroupAutoSyncRule{
+			Enabled:      true,
+			Visibility:   SubsiteAutoSyncVisibilityShow,
+			PricingMode:  SubsiteAutoSyncPricingModePercent,
+			PricingValue: 10,
+		},
+	}
+	// Subsite 2 had auto-sync disabled when group 20 opened.
+	repo.subsites[2] = &Subsite{
+		ID:          2,
+		OwnerUserID: 602,
+		Status:      SubsiteStatusActive,
+		UpdatedAt:   time.Now().UTC().Add(-time.Minute),
+		GroupAutoSyncRule: SubsiteGroupAutoSyncRule{
+			Enabled: false,
+		},
+	}
+	repo.ownerAllowed[601] = []int64{20}
+	repo.ownerAllowed[602] = []int64{20}
+	repo.distGroups = []SubsiteDistributableGroup{
+		{ID: 20, Name: "Exclusive Retry Scoped", Status: StatusActive, RateMultiplier: 2.0, IsExclusive: true, SubsiteDistributable: true},
+	}
+	repo.batchAllowedErr = errors.New("transient db blip")
+
+	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	subSvc.autoSyncRetryBackoffs = []time.Duration{25 * time.Millisecond, 50 * time.Millisecond}
+	t.Cleanup(subSvc.Stop)
+
+	subSvc.TriggerAutoSyncDistributableGroups(ctx, []int64{20}, "test-retry-scope")
+
+	// Before the background retry fires, subsite 2 enables auto-sync without apply_existing.
+	repo.mu.Lock()
+	repo.subsites[2].GroupAutoSyncRule = SubsiteGroupAutoSyncRule{
+		Enabled:      true,
+		Visibility:   SubsiteAutoSyncVisibilityShow,
+		PricingMode:  SubsiteAutoSyncPricingModePercent,
+		PricingValue: 20,
+	}
+	repo.subsites[2].UpdatedAt = time.Now().UTC().Add(time.Second)
+	repo.batchAllowedErr = nil
+	repo.mu.Unlock()
+
+	require.Eventually(t, func() bool {
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+		cfg, ok := repo.configs[1][20]
+		return ok && cfg.Enabled && math.Abs(cfg.RateMultiplier-2.2) < 1e-9
+	}, time.Second, 5*time.Millisecond)
+
+	repo.mu.Lock()
+	_, sub2Synced := repo.configs[2][20]
+	repo.mu.Unlock()
+	require.False(t, sub2Synced, "subsite opting in after group opened must not be backfilled by retry")
+}
+
 func TestSubsiteToTenant_ZeroTraceOmitsGroupAutoSyncRule(t *testing.T) {
 	sub := &Subsite{
 		ID:          9,

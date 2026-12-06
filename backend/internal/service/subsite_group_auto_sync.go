@@ -380,19 +380,34 @@ func (s *SubsiteService) scheduleAutoSyncRetry(trigger string, fn func(ctx conte
 
 // TriggerAutoSyncDistributableGroups executes auto-sync synchronously and schedules
 // a bounded background retry (1s/3s/7s, max 3 attempts) if the initial attempt
-// encounters a transient failure. Safe because InsertGroupConfigsIfAbsent rechecks
-// live eligibility atomically and uses ON CONFLICT DO NOTHING.
+// encounters a transient failure. Safe because retries are scoped to subsites
+// that were already opted in when the group opened, and InsertGroupConfigsIfAbsent
+// rechecks live eligibility atomically with ON CONFLICT DO NOTHING.
 func (s *SubsiteService) TriggerAutoSyncDistributableGroups(ctx context.Context, groupIDs []int64, trigger string) {
 	cleaned := cleanPositiveUniqueIDs(groupIDs)
 	if s == nil || len(cleaned) == 0 {
 		return
 	}
-	if _, err := s.AutoSyncDistributableGroupsForEligibleSubsites(ctx, cleaned); err != nil {
+	openedAt := time.Now().UTC()
+	_, initialSubsiteIDs, err := s.autoSyncDistributableGroupsForSubsiteScope(ctx, cleaned, nil, nil)
+	if err != nil {
 		slog.Warn("subsite auto-sync failed; scheduling bounded background retry",
 			"trigger", trigger, "group_ids", cleaned, "error", err)
 		copied := append([]int64(nil), cleaned...)
+		var allowedSubsiteIDs map[int64]struct{}
+		var retryOpenedAt *time.Time
+		if len(initialSubsiteIDs) > 0 {
+			allowedSubsiteIDs = make(map[int64]struct{}, len(initialSubsiteIDs))
+			for _, id := range initialSubsiteIDs {
+				allowedSubsiteIDs[id] = struct{}{}
+			}
+		} else {
+			ts := openedAt
+			retryOpenedAt = &ts
+		}
 		s.scheduleAutoSyncRetry(trigger, func(retryCtx context.Context) (int, error) {
-			return s.AutoSyncDistributableGroupsForEligibleSubsites(retryCtx, copied)
+			inserted, _, retryErr := s.autoSyncDistributableGroupsForSubsiteScope(retryCtx, copied, allowedSubsiteIDs, retryOpenedAt)
+			return inserted, retryErr
 		})
 	}
 }
@@ -421,22 +436,40 @@ func (s *SubsiteService) TriggerAutoSyncForOwnerExclusiveGrant(ctx context.Conte
 // exclusive groups are strictly gated by verified owner user_allowed_groups
 // (fail-closed on lookup errors).
 func (s *SubsiteService) AutoSyncDistributableGroupsForEligibleSubsites(ctx context.Context, groupIDs []int64) (int, error) {
+	inserted, _, err := s.autoSyncDistributableGroupsForSubsiteScope(ctx, groupIDs, nil, nil)
+	return inserted, err
+}
+
+func (s *SubsiteService) autoSyncDistributableGroupsForSubsiteScope(
+	ctx context.Context,
+	groupIDs []int64,
+	allowedSubsiteIDs map[int64]struct{},
+	openedAt *time.Time,
+) (int, []int64, error) {
 	cleanedGroupIDs := cleanPositiveUniqueIDs(groupIDs)
 	if s == nil || s.repo == nil || len(cleanedGroupIDs) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	autoSyncRepo, ok := s.repo.(SubsiteGroupAutoSyncRepository)
 	if !ok {
-		return 0, nil
+		return 0, nil, nil
 	}
 
 	subsites, err := autoSyncRepo.ListActiveAutoSyncSubsites(ctx)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	eligibleSubsites := make([]Subsite, 0, len(subsites))
+	eligibleSubsiteIDs := make([]int64, 0, len(subsites))
 	for _, sub := range subsites {
 		if sub.ID <= 0 || sub.Status != SubsiteStatusActive {
+			continue
+		}
+		if allowedSubsiteIDs != nil {
+			if _, ok := allowedSubsiteIDs[sub.ID]; !ok {
+				continue
+			}
+		} else if openedAt != nil && sub.UpdatedAt.After(*openedAt) {
 			continue
 		}
 		sub.GroupAutoSyncRule = NormalizeSubsiteGroupAutoSyncRule(sub.GroupAutoSyncRule)
@@ -444,14 +477,15 @@ func (s *SubsiteService) AutoSyncDistributableGroupsForEligibleSubsites(ctx cont
 			continue
 		}
 		eligibleSubsites = append(eligibleSubsites, sub)
+		eligibleSubsiteIDs = append(eligibleSubsiteIDs, sub.ID)
 	}
 	if len(eligibleSubsites) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 
 	distGroups, err := s.repo.ListDistributableGroups(ctx)
 	if err != nil {
-		return 0, err
+		return 0, eligibleSubsiteIDs, err
 	}
 	targetIDSet := make(map[int64]struct{}, len(cleanedGroupIDs))
 	for _, gid := range cleanedGroupIDs {
@@ -475,7 +509,7 @@ func (s *SubsiteService) AutoSyncDistributableGroupsForEligibleSubsites(ctx cont
 		targetGroups = append(targetGroups, g)
 	}
 	if len(targetGroups) == 0 {
-		return 0, nil
+		return 0, eligibleSubsiteIDs, nil
 	}
 
 	var (
@@ -517,17 +551,17 @@ func (s *SubsiteService) AutoSyncDistributableGroupsForEligibleSubsites(ctx cont
 		}
 	}
 	if len(cfgs) == 0 {
-		return 0, allowedLookupErr
+		return 0, eligibleSubsiteIDs, allowedLookupErr
 	}
 
 	inserted, err := autoSyncRepo.InsertGroupConfigsIfAbsent(ctx, cfgs)
 	if err != nil {
-		return 0, errors.Join(err, allowedLookupErr)
+		return 0, eligibleSubsiteIDs, errors.Join(err, allowedLookupErr)
 	}
 	if inserted > 0 {
 		s.InvalidateCaches(ctx)
 	}
-	return inserted, allowedLookupErr
+	return inserted, eligibleSubsiteIDs, allowedLookupErr
 }
 
 // AutoSyncSubsiteForOwnerExclusiveGrant syncs newly granted distributable
