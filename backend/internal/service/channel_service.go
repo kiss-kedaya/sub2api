@@ -627,15 +627,24 @@ const (
 // 仅返回校验通过且包含非空时段的规则；按模型名小写去重并限制返回条目与序列化字节上限，
 // 供 /v1/sub2api/billing?include_time_pricing=1 向已鉴权下游站点同步上游峰谷定价使用。
 func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID int64, platform string) map[string]*ChannelTimePricing {
+	matched, _ := s.GetGroupModelTimePricingWithExemptions(ctx, groupID, platform)
+	return matched
+}
+
+// GetGroupModelTimePricingWithExemptions 同时返回有分时倍率的模型映射，以及渠道中
+// 显式配置了精确规则但未配置分时倍率的模型列表（用于避免下游通配符规则误覆盖精确豁免模型）。
+func (s *ChannelService) GetGroupModelTimePricingWithExemptions(ctx context.Context, groupID int64, platform string) (map[string]*ChannelTimePricing, []string) {
 	if s == nil || groupID <= 0 {
-		return nil
+		return nil, nil
 	}
 	ch, err := s.GetChannelForGroup(ctx, groupID)
 	if err != nil || ch == nil || !ch.IsActive() {
-		return nil
+		return nil, nil
 	}
 	platformNorm := strings.ToLower(strings.TrimSpace(platform))
 	out := make(map[string]*ChannelTimePricing)
+	unscheduledSeen := make(map[string]struct{})
+	var unscheduled []string
 	estimatedBytes := 2
 	for i := range ch.ModelPricing {
 		entry := &ch.ModelPricing[i]
@@ -644,9 +653,6 @@ func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID i
 			continue
 		}
 		for _, rawModel := range entry.Models {
-			if len(out) >= maxBillingInfoModelTimePricingEntries {
-				return out
-			}
 			model := strings.TrimSpace(rawModel)
 			if model == "" {
 				continue
@@ -658,6 +664,16 @@ func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID i
 				tp = LookupDomesticOfficialTimePricing(model, entry.Platform)
 			}
 			if tp == nil || len(tp.Periods) == 0 || validateChannelTimePricing(tp) != nil {
+				if !strings.HasSuffix(model, "*") && len(unscheduled) < maxBillingInfoModelTimePricingEntries {
+					norm := normalizeChannelPricingModelName(model)
+					if _, exists := unscheduledSeen[norm]; !exists {
+						unscheduledSeen[norm] = struct{}{}
+						unscheduled = append(unscheduled, model)
+					}
+				}
+				continue
+			}
+			if len(out) >= maxBillingInfoModelTimePricingEntries {
 				continue
 			}
 			if _, exists := out[model]; exists {
@@ -665,16 +681,16 @@ func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID i
 			}
 			entryBytes := len(model) + len(tp.Timezone) + len(tp.Periods)*64 + 48
 			if estimatedBytes+entryBytes > maxBillingInfoModelTimePricingBytes {
-				return out
+				continue
 			}
 			estimatedBytes += entryBytes
 			out[model] = cloneChannelTimePricing(tp)
 		}
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, unscheduled
 }
 
 // ResponseModelExposedChannels 返回给定渠道 ID 中开启了"向用户显示实际响应模型"的集合。

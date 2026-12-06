@@ -29,6 +29,7 @@ type keyBillingInfoResponse struct {
 	EffectiveRateMultiplier float64                                `json:"effective_rate_multiplier"`
 	Timezone                *string                                `json:"timezone,omitempty"`
 	ModelTimePricing        map[string]*service.ChannelTimePricing `json:"model_time_pricing,omitempty"`
+	UnscheduledModels       []string                               `json:"unscheduled_time_pricing_models,omitempty"`
 	ObservedAt              time.Time                              `json:"observed_at"`
 }
 
@@ -93,12 +94,16 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 			lookupPlatform = ""
 		}
 		if lookupPlatform != "" {
-			if modelTP := h.gatewayService.ChannelService().GetGroupModelTimePricing(
+			modelTP, unscheduled := h.gatewayService.ChannelService().GetGroupModelTimePricingWithExemptions(
 				c.Request.Context(),
 				*apiKey.GroupID,
 				lookupPlatform,
-			); len(modelTP) > 0 {
+			)
+			if len(modelTP) > 0 {
 				resp.ModelTimePricing = modelTP
+				if len(unscheduled) > 0 {
+					resp.UnscheduledModels = unscheduled
+				}
 			}
 		}
 	}

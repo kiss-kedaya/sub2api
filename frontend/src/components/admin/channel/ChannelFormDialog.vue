@@ -850,12 +850,18 @@ function clonePricingEntryWithModels(entry: PricingFormEntry, models: string[], 
 function resolveUpstreamTimePricingForModel(
   model: string,
   normalizedLookup: Map<string, ChannelTimePricing>,
+  unscheduledSet: Set<string>,
   defaultTP: ChannelTimePricing | null,
 ): ChannelTimePricing | null {
   const norm = normalizeTimePricingModelKey(model)
   if (!norm) return null
   const exact = normalizedLookup.get(norm)
   if (exact) return exact
+  // If upstream explicitly defines an exact unscheduled rule for this model,
+  // do not override it with an upstream wildcard rule.
+  if (unscheduledSet.has(norm)) {
+    return defaultTP
+  }
   if (norm.endsWith('*') && norm.length > 1) {
     const prefix = norm.slice(0, -1)
     let matched: ChannelTimePricing | null = null
@@ -892,6 +898,16 @@ function canonicalGroupSelectionKey(groupIds: number[]): string {
   return [...new Set(groupIds)].sort((a, b) => a - b).join(',')
 }
 
+function pricingRowsDraftFingerprint(entries: PricingFormEntry[]): string {
+  return JSON.stringify(
+    entries.map(e => ({
+      uid: e._uid,
+      models: e.models,
+      tp: e.time_pricing,
+    })),
+  )
+}
+
 async function syncUpstreamTimePricing(sectionUid: string) {
   if (!props.adapter.syncUpstreamTimePricing || submitting.value) return
   const targetSection = form.platforms.find(s => s._uid === sectionUid)
@@ -904,6 +920,7 @@ async function syncUpstreamTimePricing(sectionUid: string) {
   const sessionToken = dialogSessionToken.value
   const platform = targetSection.platform
   const requestedGroupsKey = canonicalGroupSelectionKey(targetSection.group_ids)
+  const requestedPricingFingerprint = pricingRowsDraftFingerprint(targetSection.model_pricing)
   const existingModels: string[] = []
   for (const entry of targetSection.model_pricing) {
     for (const m of entry.models) {
@@ -924,8 +941,9 @@ async function syncUpstreamTimePricing(sectionUid: string) {
       s => s._uid === sectionUid && s.platform === platform && s.enabled,
     )
     if (!currentSection) return
-    // Discard stale sync result if the selected group set changed while in flight.
+    // Discard stale sync result if selected groups or pricing rows changed while in flight.
     if (canonicalGroupSelectionKey(currentSection.group_ids) !== requestedGroupsKey) return
+    if (pricingRowsDraftFingerprint(currentSection.model_pricing) !== requestedPricingFingerprint) return
 
     const matchedEntries = Object.entries(result.matched_models || {}).filter(
       ([, tp]) => tp && Array.isArray(tp.periods) && tp.periods.length > 0,
@@ -960,6 +978,9 @@ async function syncUpstreamTimePricing(sectionUid: string) {
         normalizedLookup.set(key, tp)
       }
     }
+    const unscheduledSet = new Set<string>(
+      (result.unscheduled_models || []).map(m => normalizeTimePricingModelKey(m)).filter(Boolean),
+    )
 
     let updatedRuleCount = 0
     const nextEntries: PricingFormEntry[] = []
@@ -971,7 +992,7 @@ async function syncUpstreamTimePricing(sectionUid: string) {
       const matchedBuckets = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
       const unmatchedModels: string[] = []
       for (const model of entry.models) {
-        const tp = resolveUpstreamTimePricingForModel(model, normalizedLookup, defaultTP)
+        const tp = resolveUpstreamTimePricingForModel(model, normalizedLookup, unscheduledSet, defaultTP)
         if (!tp) {
           unmatchedModels.push(model)
           continue

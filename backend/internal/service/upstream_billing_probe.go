@@ -233,6 +233,7 @@ type upstreamBillingProbeResponse struct {
 	EffectiveRateMultiplier *float64        `json:"effective_rate_multiplier"`
 	Timezone                *string         `json:"timezone"`
 	ModelTimePricing        json.RawMessage `json:"model_time_pricing,omitempty"`
+	UnscheduledModels       json.RawMessage `json:"unscheduled_time_pricing_models,omitempty"`
 	ObservedAt              string          `json:"observed_at"`
 }
 
@@ -1892,6 +1893,9 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 	}
 	if sanitizedTP := sanitizeUpstreamModelTimePricingRaw(response.ModelTimePricing); len(sanitizedTP) > 0 {
 		data["model_time_pricing"] = sanitizedTP
+	}
+	if unscheduled := sanitizeUpstreamUnscheduledModelsRaw(response.UnscheduledModels); len(unscheduled) > 0 {
+		data["unscheduled_time_pricing_models"] = unscheduled
 	}
 	return data, nil
 }

@@ -39,6 +39,7 @@ type SyncChannelUpstreamTimePricingInput struct {
 // time-pricing schedules without mutating local database state.
 type SyncChannelUpstreamTimePricingResult struct {
 	MatchedModels      map[string]*ChannelTimePricing `json:"matched_models"`
+	UnscheduledModels  []string                       `json:"unscheduled_models,omitempty"`
 	DefaultTimePricing *ChannelTimePricing            `json:"default_time_pricing,omitempty"`
 	Source             string                         `json:"source"`
 	UpstreamHost       string                         `json:"upstream_host,omitempty"`
@@ -181,6 +182,20 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	}
 
 	allMatchedModels := make(map[string]*ChannelTimePricing)
+	unscheduledSet := make(map[string]struct{})
+	var allUnscheduled []string
+	addUnscheduled := func(model string) {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" || len(allUnscheduled) >= upstreamTimePricingSyncMaxModels {
+			return
+		}
+		norm := normalizeChannelPricingModelName(trimmed)
+		if _, ok := unscheduledSet[norm]; ok {
+			return
+		}
+		unscheduledSet[norm] = struct{}{}
+		allUnscheduled = append(allUnscheduled, trimmed)
+	}
 	allowInsecureHTTP := s.accountTestService.cfg != nil && s.accountTestService.cfg.Security.URLAllowlist.AllowPrivateHosts
 
 	for i := range candidates {
@@ -246,14 +261,19 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 							parsedData = data
 						}
 					}
-					// Graceful fallback to last persisted OK probe snapshot when live call fails.
+					// Graceful fallback to last persisted OK probe snapshot only when still fresh.
 					if parsedData == nil {
-						if prev := decodeUpstreamBillingProbeSnapshot(acc.Extra); prev != nil && prev.Status == UpstreamBillingProbeStatusOK && prev.Data != nil {
+						if prev := decodeUpstreamBillingProbeSnapshot(acc.Extra); prev != nil &&
+							prev.Status == UpstreamBillingProbeStatusOK &&
+							prev.Data != nil &&
+							prev.FreshUntil != nil &&
+							s.currentTime().Before(*prev.FreshUntil) {
 							parsedData = prev.Data
+							addWarning("used_cached_billing_snapshot")
 						}
 					}
 					if parsedData != nil {
-						if rate, ok := resolveAccountExtraNumber(parsedData, "group_rate_multiplier"); ok && rate > 0 {
+						if rate, ok := resolveAccountExtraNumber(parsedData, "group_rate_multiplier"); ok && rate >= 0 {
 							declaredGroupRate = rate
 							hasDeclaredRate = true
 						}
@@ -262,6 +282,9 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 								accMatchedModels[model] = tp
 							}
 							accSource = "billing_probe"
+						}
+						for _, m := range decodeUnscheduledModelsFromAny(parsedData["unscheduled_time_pricing_models"]) {
+							addUnscheduled(m)
 						}
 						if peakTP := extractPeakRateFromBillingData(parsedData); peakTP != nil {
 							accDefaultTP = peakTP
@@ -295,11 +318,17 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 				}
 			}
 			if groups := plazaCache[plazaKey]; len(groups) > 0 {
-				plazaModels, plazaDefault, missingTZ := extractTimePricingFromPlazaGroups(
+				plazaModels, plazaUnscheduled, plazaDefault, missingTZ, ambiguous := extractTimePricingFromPlazaGroups(
 					groups, platform, declaredGroupRate, hasDeclaredRate, requestedModels,
 				)
 				if missingTZ {
 					addWarning("missing_upstream_timezone")
+				}
+				if ambiguous {
+					addWarning("ambiguous_upstream_schedule")
+				}
+				for _, m := range plazaUnscheduled {
+					addUnscheduled(m)
 				}
 				if len(plazaModels) > 0 {
 					for model, tp := range plazaModels {
@@ -346,6 +375,9 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	}
 
 	result.MatchedModels = capMatchedTimePricingModels(allMatchedModels, requestedModels, upstreamTimePricingSyncMaxModels)
+	if len(allUnscheduled) > 0 {
+		result.UnscheduledModels = allUnscheduled
+	}
 	return result, nil
 }
 
@@ -534,7 +566,53 @@ func parseUpstreamBillingSyncResponse(body []byte) (map[string]any, error) {
 	if sanitizedTP := sanitizeUpstreamModelTimePricingRaw(response.ModelTimePricing); len(sanitizedTP) > 0 {
 		data["model_time_pricing"] = sanitizedTP
 	}
+	if unscheduled := sanitizeUpstreamUnscheduledModelsRaw(response.UnscheduledModels); len(unscheduled) > 0 {
+		data["unscheduled_time_pricing_models"] = unscheduled
+	}
 	return data, nil
+}
+
+func sanitizeUpstreamUnscheduledModelsRaw(raw json.RawMessage) []string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(list))
+	out := make([]string, 0, len(list))
+	for _, m := range list {
+		if len(out) >= maxBillingInfoModelTimePricingEntries {
+			break
+		}
+		v := strings.TrimSpace(m)
+		if v == "" || len(v) > 128 || strings.HasSuffix(v, "*") {
+			continue
+		}
+		norm := normalizeChannelPricingModelName(v)
+		if _, ok := seen[norm]; ok {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func decodeUnscheduledModelsFromAny(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	if direct, ok := raw.([]string); ok {
+		return direct
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	return sanitizeUpstreamUnscheduledModelsRaw(encoded)
 }
 
 func upstreamBillingPeakMultiplierWithOvernightAt(start, end, timezoneName string, peakMultiplier float64, now time.Time) (float64, bool) {
@@ -759,10 +837,11 @@ func extractTimePricingFromPlazaGroups(
 	declaredGroupRate float64,
 	hasDeclaredRate bool,
 	requestedModels map[string]struct{},
-) (map[string]*ChannelTimePricing, *ChannelTimePricing, bool) {
+) (map[string]*ChannelTimePricing, []string, *ChannelTimePricing, bool, bool) {
 	type scoredGroup struct {
 		group       upstreamModelPlazaGroup
 		modelTP     map[string]*ChannelTimePricing
+		unscheduled []string
 		groupPeakTP *ChannelTimePricing
 		rateMatch   bool
 		score       int
@@ -779,6 +858,7 @@ func extractTimePricingFromPlazaGroups(
 		}
 
 		modelTP := make(map[string]*ChannelTimePricing)
+		var unscheduled []string
 		overlap := 0
 		for _, m := range g.Models {
 			mPlatform := strings.ToLower(strings.TrimSpace(m.Platform))
@@ -794,6 +874,8 @@ func extractTimePricingFromPlazaGroups(
 			}
 			if tp := normalizeAndValidateChannelTimePricing(m.TimePricing); tp != nil {
 				modelTP[name] = tp
+			} else if !strings.HasSuffix(name, "*") {
+				unscheduled = append(unscheduled, name)
 			}
 		}
 
@@ -817,11 +899,12 @@ func extractTimePricingFromPlazaGroups(
 			score += 5
 		}
 		score += overlap * 10
-		rateMatch := hasDeclaredRate && declaredGroupRate > 0 && math.Abs(g.RateMultiplier-declaredGroupRate) <= 1e-4
+		rateMatch := hasDeclaredRate && declaredGroupRate >= 0 && math.Abs(g.RateMultiplier-declaredGroupRate) <= 1e-4
 
 		scored = append(scored, scoredGroup{
 			group:       g,
 			modelTP:     modelTP,
+			unscheduled: unscheduled,
 			groupPeakTP: groupPeakTP,
 			rateMatch:   rateMatch,
 			score:       score,
@@ -830,7 +913,7 @@ func extractTimePricingFromPlazaGroups(
 	}
 
 	if len(scored) == 0 {
-		return nil, nil, missingTZ
+		return nil, nil, nil, missingTZ, false
 	}
 
 	// Filter by declared group rate BEFORE heuristic ranking so non-matching
@@ -852,19 +935,72 @@ func extractTimePricingFromPlazaGroups(
 		return scored[i].index < scored[j].index
 	})
 
+	// Detect conflicting schedules across matched groups for the same model:
+	// omit ambiguous models and emit a warning instead of picking arbitrarily.
 	matchedModels := make(map[string]*ChannelTimePricing)
+	matchedSigs := make(map[string]string)
+	ambiguousModels := make(map[string]struct{})
+	unscheduledSeen := make(map[string]struct{})
+	var allUnscheduled []string
 	var defaultTP *ChannelTimePricing
+	defaultSig := ""
+	defaultAmbiguous := false
+	ambiguous := false
+
 	for _, sg := range scored {
 		for model, tp := range sg.modelTP {
-			if _, exists := matchedModels[model]; !exists {
-				matchedModels[model] = cloneChannelTimePricing(tp)
+			norm := normalizeChannelPricingModelName(model)
+			if _, isAmb := ambiguousModels[norm]; isAmb {
+				continue
+			}
+			sig := canonicalTimePricingSignatureGo(tp)
+			if prevSig, exists := matchedSigs[norm]; exists {
+				if prevSig != sig {
+					ambiguousModels[norm] = struct{}{}
+					ambiguous = true
+					for k := range matchedModels {
+						if normalizeChannelPricingModelName(k) == norm {
+							delete(matchedModels, k)
+						}
+					}
+				}
+				continue
+			}
+			matchedSigs[norm] = sig
+			matchedModels[model] = cloneChannelTimePricing(tp)
+		}
+		for _, m := range sg.unscheduled {
+			norm := normalizeChannelPricingModelName(m)
+			if _, ok := unscheduledSeen[norm]; !ok {
+				unscheduledSeen[norm] = struct{}{}
+				allUnscheduled = append(allUnscheduled, m)
 			}
 		}
-		if defaultTP == nil && sg.groupPeakTP != nil {
-			defaultTP = cloneChannelTimePricing(sg.groupPeakTP)
+		if sg.groupPeakTP != nil && !defaultAmbiguous {
+			sig := canonicalTimePricingSignatureGo(sg.groupPeakTP)
+			if defaultTP == nil {
+				defaultTP = cloneChannelTimePricing(sg.groupPeakTP)
+				defaultSig = sig
+			} else if defaultSig != sig {
+				defaultTP = nil
+				defaultAmbiguous = true
+				ambiguous = true
+			}
 		}
 	}
-	return matchedModels, defaultTP, missingTZ
+	return matchedModels, allUnscheduled, defaultTP, missingTZ, ambiguous
+}
+
+func canonicalTimePricingSignatureGo(tp *ChannelTimePricing) string {
+	if tp == nil {
+		return ""
+	}
+	parts := make([]string, len(tp.Periods))
+	for i, p := range tp.Periods {
+		parts[i] = fmt.Sprintf("%s-%s@%.2f", p.StartTime, p.EndTime, p.Multiplier)
+	}
+	sort.Strings(parts)
+	return fmt.Sprintf("%s|%t|%s", tp.Timezone, tp.WeekdaysOnly, strings.Join(parts, ","))
 }
 
 func billingCoversRequestedModels(matched map[string]*ChannelTimePricing, requested map[string]struct{}) bool {
@@ -890,9 +1026,12 @@ func billingCoversRequestedModels(matched map[string]*ChannelTimePricing, reques
 		}
 		covered := false
 		if strings.HasSuffix(req, "*") && len(req) > 1 {
-			prefix := strings.TrimSuffix(req, "*")
+			// A wildcard request is only covered by an equal or broader upstream wildcard,
+			// never by a single concrete model sharing its prefix.
+			reqPrefix := strings.TrimSuffix(req, "*")
 			for _, candidate := range normMatched {
-				if strings.HasPrefix(candidate, prefix) {
+				if strings.HasSuffix(candidate, "*") && len(candidate) > 1 &&
+					strings.HasPrefix(reqPrefix, strings.TrimSuffix(candidate, "*")) {
 					covered = true
 					break
 				}
@@ -972,11 +1111,16 @@ func normalizeClockToHHMMSS(raw string, isEnd bool) (string, bool) {
 		return "", false
 	}
 	parts := strings.Split(v, ":")
-	if len(parts) == 2 {
-		v = v + ":00"
-	} else if len(parts) != 3 {
+	if len(parts) < 2 || len(parts) > 3 {
 		return "", false
 	}
+	if len(parts[0]) == 1 && parts[0][0] >= '0' && parts[0][0] <= '9' {
+		parts[0] = "0" + parts[0]
+	}
+	if len(parts) == 2 {
+		parts = append(parts, "00")
+	}
+	v = strings.Join(parts, ":")
 	if _, err := timewindow.ParseClock(v, isEnd); err != nil {
 		return "", false
 	}
