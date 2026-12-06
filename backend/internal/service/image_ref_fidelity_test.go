@@ -360,6 +360,53 @@ func TestConvertClaudeMessagesToGeminiGenerateContent_PreservesURLAndBase64Image
 	require.Equal(t, int64(2), gjson.GetBytes(toolOut, "contents.1.parts.#").Int())
 	require.Equal(t, "loaded", gjson.GetBytes(toolOut, "contents.1.parts.0.functionResponse.response.content").String())
 	require.Equal(t, "https://example.com/tool-ref.png", gjson.GetBytes(toolOut, "contents.1.parts.1.fileData.fileUri").String())
+
+	// Extensionless HTTP(S) URLs always get a valid mimeType (explicit media_type first, then image/jpeg default for Vertex),
+	// and empty-MIME data:;base64,<payload> URIs strip the prefix and sniff real MIME in both base64 and url sources.
+	edgeReq := map[string]any{
+		"model": "gemini-2.5-flash-image",
+		"messages": []any{
+			map[string]any{
+				"role": "user",
+				"content": []any{
+					map[string]any{"type": "image", "source": map[string]any{
+						"type": "url",
+						"url":  "https://example.com/render?id=123",
+					}},
+					map[string]any{"type": "image", "source": map[string]any{
+						"type":       "url",
+						"url":        "https://example.com/render?id=456",
+						"media_type": "image/webp",
+					}},
+					map[string]any{"type": "image", "source": map[string]any{
+						"type": "base64",
+						"data": "data:;base64," + tinyPNGB64,
+					}},
+					map[string]any{"type": "image", "source": map[string]any{
+						"type": "url",
+						"url":  "data:;base64," + tinyPNGB64,
+					}},
+					map[string]any{"type": "image", "source": map[string]any{
+						"type": "base64",
+						"data": "data:;base64,",
+					}},
+				},
+			},
+		},
+	}
+	edgeRaw, err := json.Marshal(edgeReq)
+	require.NoError(t, err)
+	edgeOut, err := convertClaudeMessagesToGeminiGenerateContent(edgeRaw)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), gjson.GetBytes(edgeOut, "contents.0.parts.#").Int())
+	require.Equal(t, "https://example.com/render?id=123", gjson.GetBytes(edgeOut, "contents.0.parts.0.fileData.fileUri").String())
+	require.Equal(t, "image/jpeg", gjson.GetBytes(edgeOut, "contents.0.parts.0.fileData.mimeType").String())
+	require.Equal(t, "https://example.com/render?id=456", gjson.GetBytes(edgeOut, "contents.0.parts.1.fileData.fileUri").String())
+	require.Equal(t, "image/webp", gjson.GetBytes(edgeOut, "contents.0.parts.1.fileData.mimeType").String())
+	require.Equal(t, "image/png", gjson.GetBytes(edgeOut, "contents.0.parts.2.inlineData.mimeType").String())
+	require.Equal(t, tinyPNGB64, gjson.GetBytes(edgeOut, "contents.0.parts.2.inlineData.data").String())
+	require.Equal(t, "image/png", gjson.GetBytes(edgeOut, "contents.0.parts.3.inlineData.mimeType").String())
+	require.Equal(t, tinyPNGB64, gjson.GetBytes(edgeOut, "contents.0.parts.3.inlineData.data").String())
 }
 
 func TestGeminiNativeOpenAICompat_PreservesMissingMimeInlineDataAndResponseImages(t *testing.T) {
@@ -600,31 +647,96 @@ func TestOpenAIImages_PreservesMultipartMixedOrderUnquotesJSONStringAndNormalize
 		require.Equal(t, "https://example.com/mask-quoted.png", gjson.GetBytes(bridgeBody, "tools.0.input_image_mask.image_url").String())
 	})
 
-	t.Run("API-key JSON edit normalizes reference_images and string mask even when model is unchanged", func(t *testing.T) {
-		body := []byte(`{"model":"gpt-image-2.6","prompt":"edit sticker","reference_images":["https://example.com/ref.png"],"mask":"https://example.com/mask.png"}`)
-		req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = req
-		c.Set("api_key", &APIKey{ID: 9})
+	t.Run("API-key JSON edit normalizes reference_images and string mask on both official and custom relay", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			baseURL string
+			wantURL string
+		}{
+			{name: "official openai", baseURL: "https://api.openai.com/v1", wantURL: "https://api.openai.com/v1/images/edits"},
+			{name: "custom relay", baseURL: "https://relay.example.test/v1", wantURL: "https://relay.example.test/v1/images/edits"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := []byte(`{"model":"gpt-image-2.6","prompt":"edit sticker","reference_images":["https://example.com/ref.png"],"mask":"https://example.com/mask.png"}`)
+				req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = req
+				c.Set("api_key", &APIKey{ID: 9})
 
-		recorder := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
-		apiSvc := newOpenAIImagesTestService(recorder)
-		account := &Account{
-			ID:          29,
-			Name:        "relay-image",
+				recorder := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+				apiSvc := newOpenAIImagesTestService(recorder)
+				account := &Account{
+					ID:          29,
+					Name:        "relay-image",
+					Platform:    PlatformOpenAI,
+					Type:        AccountTypeAPIKey,
+					Credentials: map[string]any{"api_key": "test-key", "base_url": tc.baseURL},
+				}
+				parsed, err := apiSvc.ParseOpenAIImagesRequest(c, body)
+				require.NoError(t, err)
+				_, err = apiSvc.ForwardImages(context.Background(), c, account, body, parsed, "")
+				require.NoError(t, err)
+				require.NotNil(t, recorder.lastReq)
+				require.Equal(t, tc.wantURL, recorder.lastReq.URL.String())
+				require.Equal(t, "https://example.com/ref.png", gjson.GetBytes(recorder.lastBody, "images.0.image_url").String())
+				require.Equal(t, "https://example.com/mask.png", gjson.GetBytes(recorder.lastBody, "mask.image_url").String())
+				require.False(t, gjson.GetBytes(recorder.lastBody, "reference_images").Exists())
+			})
+		}
+	})
+
+	t.Run("API-key generations with reference images routes to edits on official OpenAI and preserves verbatim body on custom relay", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-image-2.6","prompt":"keep sticker","reference_images":["https://example.com/ref.png"]}`)
+
+		// 1. Official OpenAI: switch to /v1/images/edits and normalize reference_images -> images[].image_url.
+		reqOfficial := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+		reqOfficial.Header.Set("Content-Type", "application/json")
+		cOfficial, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cOfficial.Request = reqOfficial
+		cOfficial.Set("api_key", &APIKey{ID: 10})
+
+		recOfficial := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svcOfficial := newOpenAIImagesTestService(recOfficial)
+		accOfficial := &Account{
+			ID:          30,
+			Name:        "official-openai",
 			Platform:    PlatformOpenAI,
 			Type:        AccountTypeAPIKey,
 			Credentials: map[string]any{"api_key": "test-key", "base_url": "https://api.openai.com/v1"},
 		}
-		parsed, err := apiSvc.ParseOpenAIImagesRequest(c, body)
+		parsedOfficial, err := svcOfficial.ParseOpenAIImagesRequest(cOfficial, body)
 		require.NoError(t, err)
-		_, err = apiSvc.ForwardImages(context.Background(), c, account, body, parsed, "")
+		_, err = svcOfficial.ForwardImages(context.Background(), cOfficial, accOfficial, body, parsedOfficial, "")
 		require.NoError(t, err)
-		require.NotNil(t, recorder.lastReq)
-		require.Equal(t, "https://example.com/ref.png", gjson.GetBytes(recorder.lastBody, "images.0.image_url").String())
-		require.Equal(t, "https://example.com/mask.png", gjson.GetBytes(recorder.lastBody, "mask.image_url").String())
-		require.False(t, gjson.GetBytes(recorder.lastBody, "reference_images").Exists())
+		require.NotNil(t, recOfficial.lastReq)
+		require.Equal(t, "https://api.openai.com/v1/images/edits", recOfficial.lastReq.URL.String())
+		require.Equal(t, "https://example.com/ref.png", gjson.GetBytes(recOfficial.lastBody, "images.0.image_url").String())
+		require.False(t, gjson.GetBytes(recOfficial.lastBody, "reference_images").Exists())
+
+		// 2. Custom relay: keep /v1/images/generations and forward client's JSON body untouched.
+		reqRelay := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
+		reqRelay.Header.Set("Content-Type", "application/json")
+		cRelay, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cRelay.Request = reqRelay
+		cRelay.Set("api_key", &APIKey{ID: 11})
+
+		recRelay := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svcRelay := newOpenAIImagesTestService(recRelay)
+		accRelay := &Account{
+			ID:          31,
+			Name:        "custom-relay",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+		}
+		parsedRelay, err := svcRelay.ParseOpenAIImagesRequest(cRelay, body)
+		require.NoError(t, err)
+		_, err = svcRelay.ForwardImages(context.Background(), cRelay, accRelay, body, parsedRelay, "")
+		require.NoError(t, err)
+		require.NotNil(t, recRelay.lastReq)
+		require.Equal(t, "https://relay.example.test/v1/images/generations", recRelay.lastReq.URL.String())
+		require.Equal(t, string(body), string(recRelay.lastBody))
 	})
 
 	t.Run("API-key canonical JSON edit passes through byte for byte", func(t *testing.T) {

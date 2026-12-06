@@ -227,6 +227,22 @@ func (r *OpenAIImagesRequest) IsEdits() bool {
 	return r != nil && r.Endpoint == openAIImagesEditsEndpoint
 }
 
+func (r *OpenAIImagesRequest) HasInputImages() bool {
+	return r != nil && (len(r.InputImageURLs) > 0 || len(r.Uploads) > 0)
+}
+
+func isOfficialOpenAIImagesBaseURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "api.openai.com")
+}
+
 func (r *OpenAIImagesRequest) StickySessionSeed() string {
 	if r == nil {
 		return ""
@@ -1170,9 +1186,19 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err != nil {
 		return nil, err
 	}
-	forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
-	if err != nil {
-		return nil, err
+	upstreamEndpoint := parsed.Endpoint
+	switch {
+	case parsed.IsEdits():
+		forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
+		if err != nil {
+			return nil, err
+		}
+	case parsed.Endpoint == openAIImagesGenerationsEndpoint && parsed.HasInputImages() && isOfficialOpenAIImagesBaseURL(account.GetOpenAIBaseURL()):
+		forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
+		if err != nil {
+			return nil, err
+		}
+		upstreamEndpoint = openAIImagesEditsEndpoint
 	}
 	// 上游请求与客户端脱钩（取 token、建请求、账号侧副作用、计费都要在客户端走后继续），
 	// 但「等响应头」和「读响应体」仍跟着客户端：客户端一走就立刻关上游（老板 2026-11-06
@@ -1187,7 +1213,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err != nil {
 		return nil, err
 	}
-	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
+	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, upstreamEndpoint)
 	if err != nil {
 		return nil, err
 	}

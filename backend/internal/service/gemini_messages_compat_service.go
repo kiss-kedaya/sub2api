@@ -4391,6 +4391,30 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 	return out, nil
 }
 
+// parseBase64DataURILenient parses both canonical data:<mime>;base64,<payload>
+// and empty-MIME data:;base64,<payload> URIs, sniffing the MIME type from the
+// decoded prefix when omitted.
+func parseBase64DataURILenient(raw string) (mimeType string, data string, ok bool) {
+	if m, d, parsed := parseBase64DataURI(raw); parsed {
+		return m, d, true
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:") || !strings.EqualFold(trimmed[:len("data:")], "data:") {
+		return "", "", false
+	}
+	rest := trimmed[len("data:"):]
+	lowerRest := strings.ToLower(rest)
+	semi := strings.Index(lowerRest, ";base64,")
+	if semi < 0 || strings.TrimSpace(rest[:semi]) != "" {
+		return "", "", false
+	}
+	payload := strings.TrimSpace(rest[semi+len(";base64,"):])
+	if payload == "" {
+		return "", "", false
+	}
+	return detectBase64ImageMIMEType(payload, "image/png"), payload, true
+}
+
 func claudeImageBlockToGeminiPart(bm map[string]any) map[string]any {
 	src, ok := bm["source"].(map[string]any)
 	if !ok {
@@ -4403,11 +4427,13 @@ func claudeImageBlockToGeminiPart(bm map[string]any) map[string]any {
 		data, _ := src["data"].(string)
 		mediaType = strings.TrimSpace(mediaType)
 		data = strings.TrimSpace(data)
-		if parsedMime, parsedData, ok := parseBase64DataURI(data); ok {
+		if parsedMime, parsedData, ok := parseBase64DataURILenient(data); ok {
 			if mediaType == "" {
 				mediaType = parsedMime
 			}
 			data = parsedData
+		} else if len(data) >= len("data:") && strings.EqualFold(data[:len("data:")], "data:") {
+			return nil
 		}
 		if data == "" {
 			return nil
@@ -4427,7 +4453,7 @@ func claudeImageBlockToGeminiPart(bm map[string]any) map[string]any {
 		if rawURL == "" {
 			return nil
 		}
-		if parsedMime, parsedData, ok := parseBase64DataURI(rawURL); ok {
+		if parsedMime, parsedData, ok := parseBase64DataURILenient(rawURL); ok {
 			return map[string]any{
 				"inlineData": map[string]any{
 					"mimeType": parsedMime,
@@ -4437,14 +4463,20 @@ func claudeImageBlockToGeminiPart(bm map[string]any) map[string]any {
 		}
 		lowerURL := strings.ToLower(rawURL)
 		if strings.HasPrefix(lowerURL, "https://") || strings.HasPrefix(lowerURL, "http://") {
-			fileData := map[string]any{
-				"fileUri": rawURL,
+			mimeType, _ := src["media_type"].(string)
+			mimeType = strings.TrimSpace(mimeType)
+			if mimeType == "" {
+				mimeType = inferImageMIMETypeFromURL(rawURL)
 			}
-			if inferred := inferImageMIMETypeFromURL(rawURL); inferred != "" {
-				fileData["mimeType"] = inferred
+			if mimeType == "" {
+				// Vertex AI requires FileData.mimeType; default safely without outbound probing.
+				mimeType = "image/jpeg"
 			}
 			return map[string]any{
-				"fileData": fileData,
+				"fileData": map[string]any{
+					"mimeType": mimeType,
+					"fileUri":  rawURL,
+				},
 			}
 		}
 	}
