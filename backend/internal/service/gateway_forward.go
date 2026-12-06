@@ -1061,10 +1061,36 @@ func (s *GatewayService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	return s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
 }
 
+type channelPricingRequestedModelCtxKey struct{}
+
+// WithChannelPricingRequestedModel attaches the original client-requested model
+// for channel pricing restriction checks when account selection uses a mapped
+// routing model (such as count_tokens / input_tokens with channel aliases).
+func WithChannelPricingRequestedModel(ctx context.Context, model string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, channelPricingRequestedModelCtxKey{}, model)
+}
+
+func channelPricingRequestedModelFromContext(ctx context.Context, fallback string) string {
+	if ctx != nil {
+		if v, ok := ctx.Value(channelPricingRequestedModelCtxKey{}).(string); ok && v != "" {
+			return v
+		}
+	}
+	return fallback
+}
+
 // checkChannelPricingRestriction 根据渠道计费基准检查模型是否受定价列表限制。
 // 供调度阶段预检查（requested / channel_mapped）。
 // upstream 需逐账号检查，此处返回 false。
 func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, groupID *int64, requestedModel string) bool {
+	requestedModel = channelPricingRequestedModelFromContext(ctx, requestedModel)
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}

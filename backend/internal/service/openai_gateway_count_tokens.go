@@ -77,7 +77,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	}
 
 	upstreamBody := ReplaceModelInBody(body, prepared.UpstreamModel)
-	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
+	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
+	defer cancelExchange()
+	upstreamReq, err := s.buildInputTokensUpstreamRequest(exchangeCtx, c, account, upstreamBody, token)
 	if err != nil {
 		writeOpenAIResponsesInputTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("responses input_tokens: build upstream request: %w", err)
@@ -350,7 +352,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("get access token: %w", err)
 	}
 
-	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
+	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
+	defer cancelExchange()
+	upstreamReq, err := s.buildInputTokensUpstreamRequest(exchangeCtx, c, account, upstreamBody, token)
 	if err != nil {
 		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("build input_tokens request: %w", err)
@@ -382,13 +386,13 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 			return nil
 		}
 
-		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
-		}
-
 		if isOpenAIInputTokensUnsupported(resp.StatusCode, respBody) {
 			writeAnthropicCountTokensError(c, http.StatusNotFound, "not_found_error", "Token counting is not supported by upstream")
 			return nil
+		}
+
+		if s.rateLimitService != nil {
+			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 		}
 
 		upstreamDetail := ""

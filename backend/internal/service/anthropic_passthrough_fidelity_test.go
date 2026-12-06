@@ -565,4 +565,45 @@ func TestAnthropicPassthrough_FailoverStampsAnthropicPassthroughAndCountTokensEr
 		require.Contains(t, recFin.Body.String(), UpstreamUnavailableMessage)
 		require.NotContains(t, recFin.Body.String(), "credit balance")
 	})
+
+	t.Run("count_tokens passthrough unsupported 404 skips HandleUpstreamError and sets exchange deadline", func(t *testing.T) {
+		c, rec := newAnthropicPassthroughTestContext(http.MethodPost, "/v1/messages/count_tokens", false)
+		raw := `{"type":"error","error":{"type":"not_found_error","message":"count_tokens endpoint not found"}}`
+		upstream := &anthropicHTTPUpstreamRecorder{
+			resp: &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(raw)),
+			},
+		}
+		repo := &epAccountRepo{}
+		account := newAnthropicAPIKeyAccountForTest()
+		account.Credentials["temp_unschedulable_enabled"] = true
+		account.Credentials["temp_unschedulable_rules"] = []any{
+			map[string]any{
+				"error_code":       float64(http.StatusNotFound),
+				"keywords":         []any{"not found"},
+				"duration_minutes": float64(10),
+			},
+		}
+		cfg := &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}
+		svc := &GatewayService{
+			cfg:              cfg,
+			httpUpstream:     upstream,
+			rateLimitService: &RateLimitService{accountRepo: repo, cfg: cfg},
+		}
+		parsed := &ParsedRequest{
+			Body:  NewRequestBodyRef([]byte(`{"model":"claude-sonnet-4-6","messages":[]}`)),
+			Model: "claude-sonnet-4-6",
+		}
+		err := svc.ForwardCountTokens(context.Background(), c, account, parsed)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.Contains(t, rec.Body.String(), "count_tokens endpoint is not supported by upstream")
+		require.Equal(t, 0, repo.tempCalls, "unsupported count_tokens 404 must not trigger temp-unschedulable")
+		require.Equal(t, 0, repo.setErrCalls, "unsupported count_tokens 404 must not mark account error")
+		require.NotNil(t, upstream.lastReq)
+		_, hasDeadline := upstream.lastReq.Context().Deadline()
+		require.True(t, hasDeadline, "passthrough count_tokens request must carry a total exchange deadline")
+	})
 }
