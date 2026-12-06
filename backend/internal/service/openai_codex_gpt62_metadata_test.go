@@ -344,4 +344,75 @@ func TestBuildGroupConfiguredCodexModelsManifest_GPT62DisablesResponsesLiteForRe
 		_, hasDefault := env.Models[0]["default_reasoning_level"]
 		require.False(t, hasDefault)
 	})
+
+	t.Run("repairs_degraded_none_only_snapshot_in_group_manifest", func(t *testing.T) {
+		group := &Group{
+			ID:       903,
+			Platform: PlatformOpenAI,
+		}
+		reasoningTrue := true
+		degradedAcc := Account{
+			ID:          12,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":       "test-key-must-not-leak-c",
+				"base_url":      "https://relay-c.example.com/v1",
+				"model_mapping": map[string]any{"gpt-6.2-sol": "gpt-6.2-sol"},
+			},
+			Extra: map[string]any{},
+		}
+		degradedAcc.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+			Models: map[string]UpstreamModelMetadata{
+				"gpt-6.2-sol": {
+					ID:                       "gpt-6.2-sol",
+					Reasoning:                &reasoningTrue,
+					DefaultReasoningLevel:    "none",
+					SupportedReasoningLevels: []string{"none"},
+				},
+			},
+		})
+		svc := &OpenAIGatewayService{
+			accountRepo: &gpt62CodexModelsAccountRepoStub{accounts: []Account{degradedAcc}},
+		}
+		manifest, ok, err := svc.BuildGroupConfiguredCodexModelsManifest(context.Background(), group, "")
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		var env struct {
+			Models []map[string]any `json:"models"`
+		}
+		require.NoError(t, json.Unmarshal(manifest.Body, &env))
+		require.Len(t, env.Models, 1)
+		require.Equal(t, "gpt-6.2-sol", env.Models[0]["slug"])
+		require.Equal(t, "low", env.Models[0]["default_reasoning_level"])
+		require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, extractCodexModelEfforts(t, env.Models[0]))
+		require.Equal(t, false, env.Models[0]["use_responses_lite"])
+	})
+
+	t.Run("completeAll_true_matches_false_when_gpt62_reasoning_levels_absent", func(t *testing.T) {
+		raw := []byte(`{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"high"}]}`)
+		acc := &Account{
+			ID:          13,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key-must-not-leak-d", "base_url": "https://relay-d.example.com/v1"},
+		}
+		completedAll, err := completeAPIKeyCodexModelsManifestMetadata(raw, true, acc)
+		require.NoError(t, err)
+		completedPartial, err := completeAPIKeyCodexModelsManifestMetadata(raw, false, acc)
+		require.NoError(t, err)
+
+		for label, body := range map[string][]byte{"completeAll=true": completedAll, "completeAll=false": completedPartial} {
+			var env struct {
+				Models []map[string]any `json:"models"`
+			}
+			require.NoError(t, json.Unmarshal(body, &env), label)
+			require.Len(t, env.Models, 1, label)
+			require.Equal(t, "low", env.Models[0]["default_reasoning_level"], "%s must reset default_reasoning_level to official low when levels were absent", label)
+			require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, extractCodexModelEfforts(t, env.Models[0]), label)
+		}
+	})
 }

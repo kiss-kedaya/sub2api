@@ -960,7 +960,8 @@ func buildCodexModelsManifest(
 		descriptor := newConfiguredCodexModelDescriptor(metadataModelID)
 		descriptor.Slug = modelID
 		descriptor.SupportsSearchTool = searchToolModels[modelID]
-		if metadata, ok := modelMetadata[modelID]; ok {
+		metadata, hasMetadata := modelMetadata[modelID]
+		if hasMetadata {
 			applyUpstreamModelMetadataToCodexDescriptor(&descriptor, metadata)
 		}
 		if imageInputModels[modelID] {
@@ -976,7 +977,22 @@ func buildCodexModelsManifest(
 		if err != nil {
 			return nil, err
 		}
-		if capabilities := modelMetadata[modelID].CodexToolCapabilities; len(capabilities) > 0 {
+		if !metadata.reasoningConflict {
+			gpt62Slug := openai.GPT62ModelID(metadataModelID)
+			if gpt62Slug == "" {
+				gpt62Slug = openai.GPT62ModelID(modelID)
+			}
+			if gpt62Slug != "" {
+				repaired, wasRepaired, err := repairDegradedGPT62CodexModelRaw(gpt62Slug, encoded)
+				if err != nil {
+					return nil, err
+				}
+				if wasRepaired {
+					encoded = repaired
+				}
+			}
+		}
+		if capabilities := metadata.CodexToolCapabilities; len(capabilities) > 0 {
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				return nil, err
@@ -2478,19 +2494,23 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		}
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
 		modelChanged := applyCodexToolCapabilities(model, capabilities, false)
+		if repairGPT62 {
+			// Repair degraded or absent GPT-6.2 reasoning fields BEFORE filling
+			// missing defaults so completeAll=true and completeAll=false both
+			// reset a stale default_reasoning_level to the official "low" when
+			// supported_reasoning_levels was missing upstream.
+			repaired, err := repairDegradedGPT62CodexModelFields(model, defaults)
+			if err != nil {
+				return nil, fmt.Errorf("repair gpt-6.2 model %q: %w", slug, err)
+			}
+			modelChanged = repaired || modelChanged
+		}
 		if completeDescriptor {
 			merged, err := mergeMissingCodexModelFields(model, defaults)
 			if err != nil {
 				return nil, fmt.Errorf("complete model %q: %w", slug, err)
 			}
 			modelChanged = merged || modelChanged
-		}
-		if repairGPT62 {
-			repaired, err := repairDegradedGPT62CodexModelFields(model, defaults)
-			if err != nil {
-				return nil, fmt.Errorf("repair gpt-6.2 model %q: %w", slug, err)
-			}
-			modelChanged = repaired || modelChanged
 		}
 		if forceOfficialImage {
 			modalities, err := json.Marshal([]string{"text", "image"})
