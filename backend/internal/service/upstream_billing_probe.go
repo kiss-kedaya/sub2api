@@ -193,8 +193,9 @@ type UpstreamBillingProbeResult struct {
 // account table's background refresh. It intentionally excludes credentials,
 // runtime counters, and usage data from the response.
 type UpstreamBillingRateSnapshotItem struct {
-	AccountID int64                         `json:"account_id"`
-	Snapshot  *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	AccountID         int64                         `json:"account_id"`
+	Snapshot          *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	BalanceAlertState *UpstreamBalanceAlertState    `json:"balance_alert_state,omitempty"`
 }
 
 // BuildUpstreamBillingRateSnapshotItems projects account rows into the
@@ -204,15 +205,18 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 	items := make([]UpstreamBillingRateSnapshotItem, 0, len(accounts))
 	for _, account := range accounts {
 		var snapshot *UpstreamBillingProbeSnapshot
+		var alertState *UpstreamBalanceAlertState
 		// The billing endpoint is supported by every API-key platform; limiting
 		// this projection to OpenAI would make the background refresh erase the
 		// other platforms' persisted snapshots from the table.
 		if account.Type == AccountTypeAPIKey {
 			snapshot = decodeUpstreamBillingProbeSnapshot(account.Extra)
+			alertState = UpstreamBalanceAlertStateFromExtra(account.Extra)
 		}
 		items = append(items, UpstreamBillingRateSnapshotItem{
-			AccountID: account.ID,
-			Snapshot:  snapshot,
+			AccountID:         account.ID,
+			Snapshot:          snapshot,
+			BalanceAlertState: alertState,
 		})
 	}
 	return items
@@ -325,6 +329,16 @@ type UpstreamBillingProbeService struct {
 
 	rateGuardMu       sync.Mutex
 	rateGuardCursorID int64
+
+	pushNotifierMu sync.RWMutex
+	pushNotifier   PushNotifier
+	cooldownMu     sync.RWMutex
+	cooldownCache  BalanceNotifyCooldownCache
+	emailSenderMu  sync.RWMutex
+	emailSender    upstreamBalanceAlertEmailSender
+	subsiteRepo    SubsiteRepository
+	subsiteService *SubsiteService
+	userRepo       UserRepository
 }
 
 type upstreamBillingProbeSnapshotWriter interface {
@@ -370,6 +384,94 @@ func (s *UpstreamBillingProbeService) SetGroupRepository(groupRepo GroupReposito
 	s.groupRepo = groupRepo
 }
 
+// SetPushNotifier wires the optional Bark push channel for per-account upstream balance alerts.
+func (s *UpstreamBillingProbeService) SetPushNotifier(n PushNotifier) {
+	if s == nil {
+		return
+	}
+	s.pushNotifierMu.Lock()
+	s.pushNotifier = n
+	s.pushNotifierMu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) getPushNotifier() PushNotifier {
+	if s == nil {
+		return nil
+	}
+	s.pushNotifierMu.RLock()
+	n := s.pushNotifier
+	s.pushNotifierMu.RUnlock()
+	return n
+}
+
+// SetCooldownCache wires the cluster Redis cooldown cache used to deduplicate upstream balance alerts.
+func (s *UpstreamBillingProbeService) SetCooldownCache(cache BalanceNotifyCooldownCache) {
+	if s == nil {
+		return
+	}
+	s.cooldownMu.Lock()
+	s.cooldownCache = cache
+	s.cooldownMu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) getCooldownCache() BalanceNotifyCooldownCache {
+	if s == nil {
+		return nil
+	}
+	s.cooldownMu.RLock()
+	cache := s.cooldownCache
+	s.cooldownMu.RUnlock()
+	return cache
+}
+
+// SetEmailService wires the outbound email transport for upstream balance alerts.
+func (s *UpstreamBillingProbeService) SetEmailService(emailService *EmailService) {
+	if s == nil {
+		return
+	}
+	s.emailSenderMu.Lock()
+	if emailService == nil {
+		s.emailSender = nil
+	} else {
+		s.emailSender = emailService
+	}
+	s.emailSenderMu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) getEmailSender() upstreamBalanceAlertEmailSender {
+	if s == nil {
+		return nil
+	}
+	s.emailSenderMu.RLock()
+	sender := s.emailSender
+	s.emailSenderMu.RUnlock()
+	return sender
+}
+
+// SetSubsiteRepository wires optional SubsiteRepository for strict tenant resolution on subsite accounts.
+func (s *UpstreamBillingProbeService) SetSubsiteRepository(repo SubsiteRepository) {
+	if s == nil {
+		return
+	}
+	s.subsiteRepo = repo
+}
+
+// SetSubsiteService wires optional SubsiteService for active subsite tenant branding lookup.
+func (s *UpstreamBillingProbeService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+}
+
+// SetUserRepository wires optional UserRepository for resolving subsite owner / primary admin emails.
+func (s *UpstreamBillingProbeService) SetUserRepository(userRepo UserRepository) {
+	if s == nil {
+		return
+	}
+	s.userRepo = userRepo
+}
+
 // ProvideUpstreamBillingProbeService starts the process-wide periodic runner.
 func ProvideUpstreamBillingProbeService(
 	accountRepo AccountRepository,
@@ -379,11 +481,20 @@ func ProvideUpstreamBillingProbeService(
 	lockCache LeaderLockCache,
 	db *sql.DB,
 	accountOps *AccountOpsService,
+	emailService *EmailService,
+	subsiteService *SubsiteService,
+	userRepo UserRepository,
 ) *UpstreamBillingProbeService {
 	svc := NewUpstreamBillingProbeService(accountRepo, accountTestService, settingService)
 	svc.SetGroupRepository(groupRepo)
 	svc.SetLeaderLock(lockCache, db)
 	svc.SetAccountOpsService(accountOps)
+	svc.SetEmailService(emailService)
+	svc.SetSubsiteService(subsiteService)
+	if subsiteService != nil {
+		svc.SetSubsiteRepository(subsiteService.Repository())
+	}
+	svc.SetUserRepository(userRepo)
 	startBackgroundJob(svc.Start)
 	return svc
 }
@@ -913,6 +1024,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		)
 	}
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, now)
+	s.evaluateUpstreamBalanceAlert(ctx, account, snapshot, s.currentTime().UTC())
 	return snapshot, nil
 }
 

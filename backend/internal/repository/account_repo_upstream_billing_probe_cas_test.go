@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -243,4 +244,77 @@ func TestUpdateUpstreamBillingProbeSnapshotRejectsChangedBaselineRateMultiplier(
 
 	require.ErrorIs(t, err, service.ErrUpstreamBillingProbeIdentityChanged)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUpdateUpstreamBalanceAlertStateMonotonicObservedAtFence(t *testing.T) {
+	obsTime := time.Date(2026, 12, 6, 12, 5, 0, 123456000, time.UTC)
+
+	t.Run("binds parsed observed_at timestamp with regex-guarded timestamptz fence", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+
+		mock.ExpectExec(
+			`(?s)`+regexp.QuoteMeta("UPDATE accounts")+
+				`.*`+regexp.QuoteMeta("extra #>> '{upstream_balance_alert,enabled}' = 'true'")+
+				`.*`+regexp.QuoteMeta("$6::timestamptz IS NULL")+
+				`.*`+regexp.QuoteMeta("COALESCE(extra #>> '{upstream_balance_alert_state,observed_at}', '') ~")+
+				`.*`+regexp.QuoteMeta("(extra #>> '{upstream_balance_alert_state,observed_at}')::timestamptz <= $6::timestamptz"),
+		).WithArgs(
+			sqlmock.AnyArg(),
+			int64(71),
+			service.PlatformOpenAI,
+			service.AccountTypeAPIKey,
+			mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-must-not-leak"}),
+			obsTime,
+		).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+		bal := 4.5
+		err = repo.UpdateUpstreamBalanceAlertState(context.Background(), &service.Account{
+			ID:          71,
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+		}, &service.UpstreamBalanceAlertState{
+			Alerting:    true,
+			LastBalance: &bal,
+			Unit:        "USD",
+			ObservedAt:  obsTime.Format(time.RFC3339Nano),
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("passes nil observed_at parameter when state has no observed_at", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+
+		mock.ExpectExec(`(?s)`+regexp.QuoteMeta("UPDATE accounts")+`.*`+regexp.QuoteMeta("$6::timestamptz IS NULL")).
+			WithArgs(
+				sqlmock.AnyArg(),
+				int64(72),
+				service.PlatformOpenAI,
+				service.AccountTypeAPIKey,
+				mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-must-not-leak"}),
+				nil,
+			).WillReturnResult(sqlmock.NewResult(0, 1))
+
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+		err = repo.UpdateUpstreamBalanceAlertState(context.Background(), &service.Account{
+			ID:          72,
+			Platform:    service.PlatformOpenAI,
+			Type:        service.AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+		}, &service.UpstreamBalanceAlertState{
+			Alerting: false,
+		})
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

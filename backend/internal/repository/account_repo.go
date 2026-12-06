@@ -93,6 +93,7 @@ var schedulerNeutralExtraKeyPrefixes = []string{
 	"passive_usage_",
 	"upstream_billing_probe",
 	"upstream_billing_rate_sync",
+	"upstream_balance_alert",
 	"ollama_cloud_usage",
 }
 
@@ -1016,10 +1017,10 @@ func lockAndMergeAccountProbeExtra(
 	paramBaseURL := "(CASE WHEN credentials ? '_sealed' THEN " + paramSealed + " ->> 'base_url' ELSE " + paramPlain + " ->> 'base_url' END)"
 	rows, err := client.QueryContext(ctx, `
 		SELECT
-			(CASE WHEN credentials ? '_sealed'
+			(platform = $2 AND type = $3 AND (CASE WHEN credentials ? '_sealed'
 				THEN credentials = `+paramSealed+`
 				ELSE credentials = `+paramPlain+`
-			END),
+			END)),
 			COALESCE(
 				platform IN (`+ollamaCloudUsagePlatformsSQL+`)
 				AND $2 IN (`+ollamaCloudUsagePlatformsSQL+`)
@@ -1198,11 +1199,20 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	probeExplicitlyDisabled := probeEnabledPresent && !probeEnabled
-	if identityUnchanged && !probeExplicitlyDisabled {
+	extraOriginsUnchanged := !service.UpstreamExtraOriginsChanged(currentExtra, extra)
+	if identityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
 			return nil, err
 		} else if ok {
 			extra[service.UpstreamBillingProbeExtraKey] = snapshot
+		}
+	}
+	delete(extra, service.UpstreamBalanceAlertStateExtraKey)
+	if identityUnchanged && ollamaProxyIdentityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
+		if cfg, ok := service.UpstreamBalanceAlertConfigFromExtra(extra); ok && cfg.Enabled {
+			if existingState, exists := currentExtra[service.UpstreamBalanceAlertStateExtraKey]; exists && existingState != nil {
+				extra[service.UpstreamBalanceAlertStateExtraKey] = existingState
+			}
 		}
 	}
 	if !identityUnchanged {
@@ -3472,6 +3482,10 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 		updates = copyJSONMap(updates)
 		delete(updates, accounttimer.RateGuardPauseExtraKey)
 	}
+	if _, hasAlertState := updates[service.UpstreamBalanceAlertStateExtraKey]; hasAlertState {
+		updates = copyJSONMap(updates)
+		delete(updates, service.UpstreamBalanceAlertStateExtraKey)
+	}
 	if len(updates) == 0 {
 		return nil
 	}
@@ -3483,6 +3497,7 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	}
 
 	clearProbeSnapshot := upstreamBillingProbeExplicitlyDisabled(updates) || upstreamBillingProbeSnapshotClearRequested(updates)
+	clearBalanceAlertState := clearProbeSnapshot || service.UpstreamBalanceAlertExplicitlyDisabled(updates)
 	durableSchedulerChange := shouldEnqueueSchedulerOutboxForExtraUpdates(updates) || clearProbeSnapshot
 	baseCtx := ctx
 	contextTx := dbent.TxFromContext(ctx)
@@ -3503,6 +3518,9 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 	extraExpression := "COALESCE(extra, '{}'::jsonb) || $1::jsonb"
 	if clearProbeSnapshot {
 		extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
+	}
+	if clearBalanceAlertState {
+		extraExpression = "(" + extraExpression + ") - 'upstream_balance_alert_state'"
 	}
 	if service.ShouldEnsureCodexFingerprintSeedForExtraUpdates(updates) {
 		extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -3673,6 +3691,69 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 		return service.ErrUpstreamBillingProbeIdentityChanged
 	}
 	return enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil)
+}
+
+// UpdateUpstreamBalanceAlertState atomically updates only accounts.extra.upstream_balance_alert_state
+// while fencing on the account's credentials and enabled alert configuration, without overwriting
+// concurrent probe snapshots or unrelated extra keys.
+func (r *accountRepository) UpdateUpstreamBalanceAlertState(
+	ctx context.Context,
+	account *service.Account,
+	state *service.UpstreamBalanceAlertState,
+) error {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.UpdateUpstreamBalanceAlertState(ctx, account, state)
+	}
+	if account == nil || state == nil {
+		return service.ErrAccountNilInput
+	}
+	payload, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	credentials, err := credentialsCASParam(account.Credentials)
+	if err != nil {
+		return err
+	}
+	var observedAt any
+	if rawObs := strings.TrimSpace(state.ObservedAt); rawObs != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, rawObs); parseErr == nil {
+			observedAt = parsed.UTC()
+		} else if parsed, parseErr := time.Parse(time.RFC3339, rawObs); parseErr == nil {
+			observedAt = parsed.UTC()
+		}
+	}
+	client := clientFromContext(ctx, r.client)
+	result, err := client.ExecContext(ctx, `
+		UPDATE accounts
+		SET extra = jsonb_set(COALESCE(extra, '{}'::jsonb), '{`+service.UpstreamBalanceAlertStateExtraKey+`}', $1::jsonb, true),
+			updated_at = NOW()
+		WHERE id = $2
+			AND platform = $3
+			AND type = $4
+			AND credentials = `+credentialsCASMatchSQL("credentials", "$5")+`
+			AND extra #>> '{`+service.UpstreamBalanceAlertExtraKey+`,enabled}' = 'true'
+			AND (
+				$6::timestamptz IS NULL
+				OR CASE
+					WHEN COALESCE(extra #>> '{`+service.UpstreamBalanceAlertStateExtraKey+`,observed_at}', '') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$'
+						THEN (extra #>> '{`+service.UpstreamBalanceAlertStateExtraKey+`,observed_at}')::timestamptz <= $6::timestamptz
+					ELSE TRUE
+				END
+			)
+			AND deleted_at IS NULL
+	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), observedAt)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected > 0 && dbent.TxFromContext(ctx) == nil {
+		r.syncSchedulerAccountSnapshot(ctx, account.ID)
+	}
+	return nil
 }
 
 func lockAndMatchProbeProxyIdentity(ctx context.Context, client *dbent.Client, account *service.Account) (bool, error) {
@@ -4119,6 +4200,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			delete(patchExtra, service.OAuthAdmissionPauseKey)
 			delete(patchExtra, accounttimer.ManualOffExtraKey)
 			delete(patchExtra, accounttimer.RateGuardPauseExtraKey)
+			delete(patchExtra, service.UpstreamBalanceAlertStateExtraKey)
 			payload, err := json.Marshal(patchExtra)
 			if err != nil {
 				return 0, err
@@ -4127,7 +4209,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			args = append(args, payload)
 			idx++
 			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
-				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe'"
+				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_balance_alert_state'"
+			} else if service.UpstreamBalanceAlertExplicitlyDisabled(updates.Extra) {
+				extraExpression = "(" + extraExpression + ") - 'upstream_balance_alert_state'"
 			}
 			if ollamaCloudUsageSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'ollama_cloud_usage_snapshot'"
@@ -4135,7 +4219,7 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(apiKeyCredentialIdentityChanges) > 0 {
 			cond := "(type = 'apikey' AND (" + joinClauses(apiKeyCredentialIdentityChanges, " OR ") + "))"
-			extraExpression = "CASE WHEN " + cond + " THEN (" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' ELSE " + extraExpression + " END"
+			extraExpression = "CASE WHEN " + cond + " THEN (" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_billing_user_id' - 'upstream_balance_alert_state' ELSE " + extraExpression + " END"
 		}
 		eligibleAccount := "platform IN (" + ollamaCloudUsagePlatformsSQL + ") AND type = 'apikey'"
 		groupIdentityChanged := ""

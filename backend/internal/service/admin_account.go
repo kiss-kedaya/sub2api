@@ -105,6 +105,8 @@ var duplicateAccountDiscardedExtraKeys = map[string]struct{}{
 	accounttimer.ManualOffExtraKey: {},
 	// Rate-guard pause state belongs to live rate observations on the source account.
 	accounttimer.RateGuardPauseExtraKey: {},
+	// Balance-alert runtime state belongs to live balance observations on the source account.
+	UpstreamBalanceAlertStateExtraKey: {},
 	// A retry identity belongs to the operation that created one copy, not to later copies.
 	duplicateAccountOperationIDExtraKey: {},
 	// External sync identity belongs to one local account only.
@@ -534,6 +536,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateUpstreamRateGuardExtra(accountExtra); err != nil {
 		return nil, err
 	}
+	delete(accountExtra, UpstreamBalanceAlertStateExtraKey)
+	if err := ValidateUpstreamBalanceAlertExtra(accountExtra); err != nil {
+		return nil, err
+	}
 	accountExtra = applyDefaultModelWhitelistAutoSyncOnCreate(input.Type, input.Credentials, accountExtra)
 
 	// 绑定分组
@@ -681,8 +687,13 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		if err := ValidateUpstreamRateGuardExtra(normalizedExtra); err != nil {
 			return nil, err
 		}
+		delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
+		if err := ValidateUpstreamBalanceAlertExtra(normalizedExtra); err != nil {
+			return nil, err
+		}
 	}
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
+	previousExtraOrigins := extractExtraURLOrigins(account.Extra)
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
 	// 安全/身份不变量(影子账号):通用更新路径被 edit/re-auth/refresh/batch 共用,
 	// 必须在此守住,否则仅在创建时的保证可被这些路径绕过。
@@ -766,6 +777,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		delete(normalizedExtra, OllamaCloudUsageAutoRefreshExtraKey)
 		delete(normalizedExtra, OllamaCloudUsageSnapshotExtraKey)
 		delete(normalizedExtra, UpstreamRateGuardPauseExtraKey)
+		delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
 		// 保留配额用量和专用服务受管字段，防止普通账号编辑意外覆盖。
 		preserveManagedAccountExtra(account, normalizedExtra)
 		if explicitClearModelWhitelistAutoSync {
@@ -837,10 +849,14 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	}
 	if !reflect.DeepEqual(previousProbeIdentity, upstreamBillingProbeIdentity(account)) && account.Extra != nil {
 		delete(account.Extra, UpstreamBillingProbeExtraKey)
+		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 		if !isUpstreamBillingProbeAccount(account) {
 			delete(account.Extra, UpstreamBillingProbeEnabledExtraKey)
 			delete(account.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 		}
+	}
+	if account.Extra != nil && (originsMapsDiffer(previousExtraOrigins, extractExtraURLOrigins(account.Extra)) || (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account)) {
+		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 	}
 	if account.Extra != nil {
 		if !IsOllamaCloudUsageAccount(account) {
@@ -996,6 +1012,7 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, UpstreamRateGuardPauseExtraKey)
+	delete(updates, UpstreamBalanceAlertStateExtraKey)
 	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
 		account, err := s.accountRepo.GetByID(ctx, id)
 		if err != nil {
@@ -1009,6 +1026,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 		return err
 	}
 	if err := ValidateUpstreamRateGuardExtra(updates); err != nil {
+		return err
+	}
+	if err := ValidateUpstreamBalanceAlertExtra(updates); err != nil {
 		return err
 	}
 	if len(updates) == 0 {
@@ -1042,10 +1062,14 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 	delete(input.Extra, OllamaCloudUsageAutoRefreshExtraKey)
 	delete(input.Extra, OllamaCloudUsageSnapshotExtraKey)
 	delete(input.Extra, UpstreamRateGuardPauseExtraKey)
+	delete(input.Extra, UpstreamBalanceAlertStateExtraKey)
 	if err := ValidateModelWhitelistAutoSyncExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := ValidateUpstreamRateGuardExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateUpstreamBalanceAlertExtra(input.Extra); err != nil {
 		return nil, err
 	}
 

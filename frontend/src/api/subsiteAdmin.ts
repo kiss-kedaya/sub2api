@@ -28,6 +28,8 @@ import type {
   ModelStat,
   PaginatedResponse,
   TrendDataPoint,
+  UpstreamBalanceAlertConfig,
+  UpstreamBalanceAlertState,
   UpstreamBillingProbeResult,
   UpstreamBillingProbeSnapshot,
   UpstreamBillingRatesResponse,
@@ -1309,6 +1311,8 @@ export interface SubsiteSelfOperatedAccount {
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    upstream_balance_alert?: UpstreamBalanceAlertConfig
+    upstream_balance_alert_state?: UpstreamBalanceAlertState
   } & Record<string, unknown>)
   concurrency: number
   current_concurrency?: number | null

@@ -1,0 +1,1250 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"log/slog"
+	"math"
+	"net/mail"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+)
+
+const (
+	// UpstreamBalanceAlertExtraKey stores the opt-in per-account custom low-balance
+	// alert config in accounts.extra (default OFF so existing accounts are unchanged).
+	UpstreamBalanceAlertExtraKey = "upstream_balance_alert"
+
+	// UpstreamBalanceAlertStateExtraKey stores the server-owned runtime alerting state
+	// in accounts.extra and is never writable directly by clients.
+	UpstreamBalanceAlertStateExtraKey = "upstream_balance_alert_state"
+
+	upstreamBalanceAlertDefaultCooldownMinutes = 60
+	upstreamBalanceAlertMinCooldownMinutes     = 5
+	upstreamBalanceAlertMaxCooldownMinutes     = 10080
+	upstreamBalanceAlertMaxThreshold           = 10000000.0
+	upstreamBalanceAlertPrecision              = 10000.0
+	upstreamBalanceAlertMaxCustomEmails        = 5
+	upstreamBalanceAlertMaxEmailLen            = 254
+	upstreamBalanceAlertMaxLastErrorRunes      = 200
+	upstreamBalanceAlertCooldownKeyPrefix      = "upstream_bal_alert:cd:"
+	upstreamBalanceAlertLeaseKeyPrefix         = "upstream_bal_alert:lease:"
+	upstreamBalanceAlertRecoveryKeyPrefix      = "upstream_bal_alert:rec:"
+	upstreamBalanceAlertDeliveryLeaseTTL       = 30 * time.Second
+	upstreamBalanceAlertRecoveryDedupeTTL      = 5 * time.Minute
+	upstreamBalanceAlertCooldownTimeout        = 2 * time.Second
+	upstreamBalanceAlertDeliveryTimeout        = 15 * time.Second
+	upstreamBalanceAlertPushGroup              = "upstream-balance"
+)
+
+var (
+	errUpstreamBalanceAlertInvalid = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_ALERT_INVALID",
+		"upstream_balance_alert must be an object {enabled: bool, threshold?: 0-10000000, cooldown_minutes?: 5-10080, notify_email?: bool, notify_bark?: bool, custom_emails?: string[]}",
+	)
+	errUpstreamBalanceAlertThresholdRequired = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_ALERT_THRESHOLD_REQUIRED",
+		"threshold is required when upstream_balance_alert is enabled",
+	)
+	errUpstreamBalanceAlertChannelRequired = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_ALERT_CHANNEL_REQUIRED",
+		"at least one notification channel (notify_email or notify_bark) must be enabled",
+	)
+	errUpstreamBalanceAlertTooManyEmails = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_ALERT_TOO_MANY_EMAILS",
+		"custom_emails supports at most 5 email addresses",
+	)
+	errUpstreamBalanceAlertInvalidEmail = infraerrors.BadRequest(
+		"UPSTREAM_BALANCE_ALERT_INVALID_EMAIL",
+		"custom_emails contains an invalid email address",
+	)
+)
+
+// UpstreamBalanceAlertConfig is the operator/subsite-owner per-account low-balance
+// alert configuration persisted in accounts.extra.upstream_balance_alert.
+type UpstreamBalanceAlertConfig struct {
+	Enabled         bool     `json:"enabled"`
+	Threshold       *float64 `json:"threshold,omitempty"`
+	CooldownMinutes int      `json:"cooldown_minutes"`
+	NotifyEmail     bool     `json:"notify_email"`
+	NotifyBark      bool     `json:"notify_bark"`
+	CustomEmails    []string `json:"custom_emails,omitempty"`
+}
+
+// UpstreamBalanceAlertState is the server-owned runtime alert state persisted in
+// accounts.extra.upstream_balance_alert_state.
+type UpstreamBalanceAlertState struct {
+	Alerting        bool     `json:"alerting"`
+	RecoveryPending bool     `json:"recovery_pending,omitempty"`
+	LastNotifiedAt  string   `json:"last_notified_at,omitempty"`
+	LastBalance     *float64 `json:"last_balance,omitempty"`
+	Unit            string   `json:"unit,omitempty"`
+	ObservedAt      string   `json:"observed_at,omitempty"`
+	LastRecoveredAt string   `json:"last_recovered_at,omitempty"`
+	LastError       string   `json:"last_error,omitempty"`
+}
+
+// balanceNotifyCooldownChecker optionally inspects whether a cooldown key is already
+// active without acquiring or extending it (implemented by redisBalanceNotifyCooldownCache).
+type balanceNotifyCooldownChecker interface {
+	HasCooldown(ctx context.Context, key string) (bool, error)
+}
+
+// upstreamBalanceAlertStateWriter atomically updates only upstream_balance_alert_state
+// under credential + enabled CAS fencing without clobbering concurrent probe snapshots.
+type upstreamBalanceAlertStateWriter interface {
+	UpdateUpstreamBalanceAlertState(ctx context.Context, account *Account, state *UpstreamBalanceAlertState) error
+}
+
+// upstreamBalanceAlertEmailSender narrows EmailService for outbound alert delivery.
+type upstreamBalanceAlertEmailSender interface {
+	SendEmail(ctx context.Context, to, subject, body string) error
+}
+
+func roundUpstreamBalanceAlertValue(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	rounded := math.Round(v*upstreamBalanceAlertPrecision) / upstreamBalanceAlertPrecision
+	if rounded == 0 {
+		return 0
+	}
+	return rounded
+}
+
+func clampUpstreamBalanceAlertCooldown(minutes int) int {
+	if minutes == 0 {
+		return upstreamBalanceAlertDefaultCooldownMinutes
+	}
+	if minutes < upstreamBalanceAlertMinCooldownMinutes {
+		return upstreamBalanceAlertMinCooldownMinutes
+	}
+	if minutes > upstreamBalanceAlertMaxCooldownMinutes {
+		return upstreamBalanceAlertMaxCooldownMinutes
+	}
+	return minutes
+}
+
+func sanitizeUpstreamBalanceAlertError(raw string) string {
+	cleaned := strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(raw))
+	if cleaned == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		_, _ = b.WriteRune(r)
+	}
+	cleaned = strings.TrimSpace(b.String())
+	if utf8.RuneCountInString(cleaned) <= upstreamBalanceAlertMaxLastErrorRunes {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	return string(runes[:upstreamBalanceAlertMaxLastErrorRunes])
+}
+
+func (s *UpstreamBalanceAlertState) toExtraMap() map[string]any {
+	if s == nil {
+		return nil
+	}
+	out := map[string]any{
+		"alerting": s.Alerting,
+	}
+	if s.RecoveryPending {
+		out["recovery_pending"] = true
+	}
+	if strings.TrimSpace(s.LastNotifiedAt) != "" {
+		out["last_notified_at"] = strings.TrimSpace(s.LastNotifiedAt)
+	}
+	if s.LastBalance != nil && !math.IsNaN(*s.LastBalance) && !math.IsInf(*s.LastBalance, 0) {
+		out["last_balance"] = roundUpstreamBalanceAlertValue(*s.LastBalance)
+	}
+	if strings.TrimSpace(s.Unit) != "" {
+		out["unit"] = strings.TrimSpace(s.Unit)
+	}
+	if strings.TrimSpace(s.ObservedAt) != "" {
+		out["observed_at"] = strings.TrimSpace(s.ObservedAt)
+	}
+	if strings.TrimSpace(s.LastRecoveredAt) != "" {
+		out["last_recovered_at"] = strings.TrimSpace(s.LastRecoveredAt)
+	}
+	if errMsg := sanitizeUpstreamBalanceAlertError(s.LastError); errMsg != "" {
+		out["last_error"] = errMsg
+	}
+	return out
+}
+
+func parseUpstreamBalanceAlertEmail(raw string) (string, error) {
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", errUpstreamBalanceAlertInvalidEmail
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "", errUpstreamBalanceAlertInvalidEmail
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > upstreamBalanceAlertMaxEmailLen || strings.ContainsAny(trimmed, " \t\\") {
+		return "", errUpstreamBalanceAlertInvalidEmail
+	}
+	parsed, err := mail.ParseAddress(trimmed)
+	if err != nil || parsed == nil || parsed.Address != trimmed {
+		return "", errUpstreamBalanceAlertInvalidEmail
+	}
+	at := strings.LastIndex(parsed.Address, "@")
+	if at <= 0 || at >= len(parsed.Address)-1 {
+		return "", errUpstreamBalanceAlertInvalidEmail
+	}
+	domain := parsed.Address[at+1:]
+	if !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "", errUpstreamBalanceAlertInvalidEmail
+	}
+	return strings.ToLower(parsed.Address), nil
+}
+
+func balanceAlertFloat(value any) (float64, bool) {
+	if v, ok := rateGuardFloat(value); ok {
+		return v, true
+	}
+	if num, ok := value.(json.Number); ok {
+		parsed, err := num.Float64()
+		if err == nil {
+			return parsed, true
+		}
+	}
+	return 0, false
+}
+
+func balanceAlertInt(value any) (int, bool) {
+	if v, ok := rateGuardInt64(value); ok {
+		if v < math.MinInt32 || v > math.MaxInt32 {
+			return 0, false
+		}
+		return int(v), true
+	}
+	if num, ok := value.(json.Number); ok {
+		if i, err := num.Int64(); err == nil {
+			if i < math.MinInt32 || i > math.MaxInt32 {
+				return 0, false
+			}
+			return int(i), true
+		}
+		if f, err := num.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && f >= math.MinInt32 && f <= math.MaxInt32 {
+			return int(f), true
+		}
+	}
+	return 0, false
+}
+
+// ValidateUpstreamBalanceAlertExtra validates and normalizes accounts.extra.upstream_balance_alert
+// in place. A nil value normalizes to an explicit disabled object so UpdateAccount,
+// UpdateAccountExtra, BulkUpdateAccounts, and subsite self-operated edits all persist
+// disablement and clear alerting state instead of being silently ignored; an absent key is a no-op.
+func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
+	if extra == nil {
+		return nil
+	}
+	raw, exists := extra[UpstreamBalanceAlertExtraKey]
+	if !exists {
+		return nil
+	}
+	if raw == nil {
+		extra[UpstreamBalanceAlertExtraKey] = map[string]any{
+			"enabled":          false,
+			"cooldown_minutes": upstreamBalanceAlertDefaultCooldownMinutes,
+			"notify_email":     true,
+			"notify_bark":      true,
+		}
+		return nil
+	}
+	config, ok := raw.(map[string]any)
+	if !ok {
+		return errUpstreamBalanceAlertInvalid
+	}
+
+	enabled := false
+	if value, present := config["enabled"]; present && value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return errUpstreamBalanceAlertInvalid
+		}
+		enabled = flag
+	}
+
+	var threshold *float64
+	if value, present := config["threshold"]; present && value != nil {
+		parsed, valid := balanceAlertFloat(value)
+		if !valid || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > upstreamBalanceAlertMaxThreshold {
+			return errUpstreamBalanceAlertInvalid
+		}
+		rounded := roundUpstreamBalanceAlertValue(parsed)
+		threshold = &rounded
+	}
+
+	cooldownMinutes := upstreamBalanceAlertDefaultCooldownMinutes
+	if value, present := config["cooldown_minutes"]; present && value != nil {
+		parsed, valid := balanceAlertInt(value)
+		if !valid || parsed < 0 {
+			return errUpstreamBalanceAlertInvalid
+		}
+		cooldownMinutes = clampUpstreamBalanceAlertCooldown(parsed)
+	}
+
+	notifyEmail := true
+	if value, present := config["notify_email"]; present && value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return errUpstreamBalanceAlertInvalid
+		}
+		notifyEmail = flag
+	}
+
+	notifyBark := true
+	if value, present := config["notify_bark"]; present && value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return errUpstreamBalanceAlertInvalid
+		}
+		notifyBark = flag
+	}
+
+	var customEmails []string
+	if value, present := config["custom_emails"]; present && value != nil {
+		var rawList []string
+		switch typed := value.(type) {
+		case []string:
+			rawList = typed
+		case []any:
+			rawList = make([]string, 0, len(typed))
+			for _, item := range typed {
+				str, isStr := item.(string)
+				if !isStr {
+					return errUpstreamBalanceAlertInvalidEmail
+				}
+				rawList = append(rawList, str)
+			}
+		default:
+			return errUpstreamBalanceAlertInvalid
+		}
+		seen := make(map[string]struct{}, len(rawList))
+		for _, entry := range rawList {
+			parsed, err := parseUpstreamBalanceAlertEmail(entry)
+			if err != nil {
+				return err
+			}
+			if _, dup := seen[parsed]; dup {
+				continue
+			}
+			seen[parsed] = struct{}{}
+			customEmails = append(customEmails, parsed)
+			if len(customEmails) > upstreamBalanceAlertMaxCustomEmails {
+				return errUpstreamBalanceAlertTooManyEmails
+			}
+		}
+	}
+
+	if enabled {
+		if threshold == nil {
+			return errUpstreamBalanceAlertThresholdRequired
+		}
+		if !notifyEmail && !notifyBark {
+			return errUpstreamBalanceAlertChannelRequired
+		}
+	}
+
+	normalized := map[string]any{
+		"enabled":          enabled,
+		"cooldown_minutes": cooldownMinutes,
+		"notify_email":     notifyEmail,
+		"notify_bark":      notifyBark,
+	}
+	if threshold != nil {
+		normalized["threshold"] = *threshold
+	}
+	if len(customEmails) > 0 {
+		normalized["custom_emails"] = customEmails
+	}
+	extra[UpstreamBalanceAlertExtraKey] = normalized
+	return nil
+}
+
+// UpstreamBalanceAlertConfigFromExtra decodes the stored config with safe defaults.
+// ok=false means the account has no valid alert config (treated as disabled).
+func UpstreamBalanceAlertConfigFromExtra(extra map[string]any) (UpstreamBalanceAlertConfig, bool) {
+	cfg := UpstreamBalanceAlertConfig{
+		CooldownMinutes: upstreamBalanceAlertDefaultCooldownMinutes,
+		NotifyEmail:     true,
+		NotifyBark:      true,
+	}
+	if extra == nil {
+		return cfg, false
+	}
+	raw, exists := extra[UpstreamBalanceAlertExtraKey]
+	if !exists || raw == nil {
+		return cfg, false
+	}
+	config, ok := raw.(map[string]any)
+	if !ok {
+		return cfg, false
+	}
+	if value, isBool := config["enabled"].(bool); isBool {
+		cfg.Enabled = value
+	}
+	if value, present := config["threshold"]; present && value != nil {
+		if parsed, valid := balanceAlertFloat(value); valid && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed >= 0 && parsed <= upstreamBalanceAlertMaxThreshold {
+			rounded := roundUpstreamBalanceAlertValue(parsed)
+			cfg.Threshold = &rounded
+		}
+	}
+	if value, present := config["cooldown_minutes"]; present && value != nil {
+		if parsed, valid := balanceAlertInt(value); valid && parsed >= 0 {
+			cfg.CooldownMinutes = clampUpstreamBalanceAlertCooldown(parsed)
+		}
+	}
+	if value, isBool := config["notify_email"].(bool); isBool {
+		cfg.NotifyEmail = value
+	}
+	if value, isBool := config["notify_bark"].(bool); isBool {
+		cfg.NotifyBark = value
+	}
+	if value, present := config["custom_emails"]; present && value != nil {
+		var rawList []string
+		switch typed := value.(type) {
+		case []string:
+			rawList = typed
+		case []any:
+			for _, item := range typed {
+				if s, ok := item.(string); ok {
+					rawList = append(rawList, s)
+				}
+			}
+		}
+		seen := make(map[string]struct{}, len(rawList))
+		for _, entry := range rawList {
+			parsed, err := parseUpstreamBalanceAlertEmail(entry)
+			if err != nil {
+				continue
+			}
+			if _, dup := seen[parsed]; dup {
+				continue
+			}
+			seen[parsed] = struct{}{}
+			cfg.CustomEmails = append(cfg.CustomEmails, parsed)
+			if len(cfg.CustomEmails) >= upstreamBalanceAlertMaxCustomEmails {
+				break
+			}
+		}
+	}
+	return cfg, true
+}
+
+// UpstreamBalanceAlertExplicitlyDisabled reports whether an extra patch explicitly
+// disables or clears upstream_balance_alert.
+func UpstreamBalanceAlertExplicitlyDisabled(extra map[string]any) bool {
+	if extra == nil {
+		return false
+	}
+	raw, exists := extra[UpstreamBalanceAlertExtraKey]
+	if !exists {
+		return false
+	}
+	if raw == nil {
+		return true
+	}
+	cfg, ok := UpstreamBalanceAlertConfigFromExtra(extra)
+	return ok && !cfg.Enabled
+}
+
+// UpstreamBalanceAlertStateFromExtra decodes the server-owned alert runtime state if present.
+func UpstreamBalanceAlertStateFromExtra(extra map[string]any) *UpstreamBalanceAlertState {
+	if extra == nil {
+		return nil
+	}
+	raw, ok := extra[UpstreamBalanceAlertStateExtraKey].(map[string]any)
+	if !ok {
+		return nil
+	}
+	state := &UpstreamBalanceAlertState{}
+	state.Alerting, _ = raw["alerting"].(bool)
+	state.RecoveryPending, _ = raw["recovery_pending"].(bool)
+	state.LastNotifiedAt, _ = raw["last_notified_at"].(string)
+	state.Unit, _ = raw["unit"].(string)
+	state.ObservedAt, _ = raw["observed_at"].(string)
+	state.LastRecoveredAt, _ = raw["last_recovered_at"].(string)
+	state.LastError, _ = raw["last_error"].(string)
+	if value, present := raw["last_balance"]; present && value != nil {
+		if parsed, valid := balanceAlertFloat(value); valid && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+			rounded := roundUpstreamBalanceAlertValue(parsed)
+			state.LastBalance = &rounded
+		}
+	}
+	return state
+}
+
+// extractUpstreamBalanceAlertSample extracts the effective numeric balance and unit
+// from a fresh probe snapshot identically to opsBalanceAccount:
+//   - only API-key accounts with balance.status == "ok" and fresh timestamps
+//   - for New API upstreams, prefer finite wallet_balance even when key is unlimited
+//   - ignore failed/unsupported/pending/stale/forbidden/unlimited-without-wallet
+func extractUpstreamBalanceAlertSample(account *Account, snapshot *UpstreamBillingProbeSnapshot, now time.Time) (float64, string, bool) {
+	if account == nil || account.Type != AccountTypeAPIKey || snapshot == nil || snapshot.Balance == nil {
+		return 0, "", false
+	}
+	b := snapshot.Balance
+	if b.Status != UpstreamBillingProbeStatusOK {
+		return 0, "", false
+	}
+	if !opsFresh(b.ReceivedAt, b.FreshUntil, now) {
+		return 0, "", false
+	}
+	unit := "USD"
+	if u, ok := b.Data["unit"].(string); ok && strings.TrimSpace(u) != "" {
+		unit = strings.TrimSpace(u)
+	}
+	keyUnlimited, _ := b.Data["unlimited"].(bool)
+	if snapshot.UpstreamKind == UpstreamKindNewAPI {
+		if walletBalance, ok := opsNumber(b.Data["wallet_balance"]); ok {
+			return walletBalance, unit, true
+		}
+		if walletStatus, _ := b.Data["wallet_status"].(string); walletStatus == "forbidden" {
+			return 0, "", false
+		}
+		if keyUnlimited {
+			return 0, "", false
+		}
+	}
+	if keyUnlimited {
+		return 0, "", false
+	}
+	remaining, ok := opsNumber(b.Data["remaining"])
+	if !ok {
+		return 0, "", false
+	}
+	return remaining, unit, true
+}
+
+func shouldTriggerUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, balance float64) bool {
+	if !cfg.Enabled || cfg.Threshold == nil || math.IsNaN(balance) || math.IsInf(balance, 0) {
+		return false
+	}
+	return balance <= 0 || (*cfg.Threshold > 0 && balance < *cfg.Threshold)
+}
+
+func shouldRecoverUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, state *UpstreamBalanceAlertState, balance float64) bool {
+	if state == nil || (!state.Alerting && !state.RecoveryPending) || math.IsNaN(balance) || math.IsInf(balance, 0) {
+		return false
+	}
+	if balance <= 0 {
+		return false
+	}
+	return cfg.Threshold == nil || balance >= *cfg.Threshold
+}
+
+type upstreamBalanceAlertAudience struct {
+	isSubsite       bool
+	subsiteID       int64
+	subsiteTenant   *SubsiteTenant
+	barkOwnerUserID int64
+	brandName       string
+	emailRecipients []string
+}
+
+func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertSubsiteRepo() SubsiteRepository {
+	if s == nil {
+		return nil
+	}
+	if s.subsiteRepo != nil {
+		return s.subsiteRepo
+	}
+	if s.subsiteService != nil {
+		return s.subsiteService.Repository()
+	}
+	return nil
+}
+
+func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertAudience(
+	ctx context.Context,
+	account *Account,
+	cfg UpstreamBalanceAlertConfig,
+) (*upstreamBalanceAlertAudience, bool) {
+	if account == nil {
+		return nil, false
+	}
+	// Subsite self-operated account: strict tenant isolation, fail-closed if subsite inactive/missing.
+	if account.SubsiteID != nil && *account.SubsiteID > 0 {
+		subsiteID := *account.SubsiteID
+		repo := s.resolveUpstreamBalanceAlertSubsiteRepo()
+		if repo == nil {
+			slog.Warn("upstream_balance_alert_subsite_repo_unavailable",
+				"account_id", account.ID, "subsite_id", subsiteID)
+			return nil, false
+		}
+		sub, err := repo.GetSubsiteByID(ctx, subsiteID)
+		if err != nil || sub == nil || sub.Status != SubsiteStatusActive || sub.OwnerUserID <= 0 {
+			slog.Info("upstream_balance_alert_subsite_skipped",
+				"account_id", account.ID, "subsite_id", subsiteID, "err", err)
+			return nil, false
+		}
+
+		var tenant *SubsiteTenant
+		if s.subsiteService != nil {
+			if activeTenant, ok := s.subsiteService.GetActiveTenantByID(ctx, sub.ID); ok && activeTenant != nil && activeTenant.IsActive() {
+				tenant = activeTenant
+			}
+		}
+		if tenant == nil {
+			primaryDomain := ""
+			if dom, domErr := repo.GetPrimaryActiveDomain(ctx, sub.ID); domErr == nil {
+				primaryDomain = strings.TrimSpace(dom)
+			}
+			domainStatus := ""
+			if primaryDomain != "" {
+				domainStatus = SubsiteDomainStatusActive
+			}
+			tenant = sub.ToTenant(primaryDomain, domainStatus)
+		}
+
+		brandName := ""
+		if tenant != nil {
+			brandName = strings.TrimSpace(tenant.DisplayName())
+		}
+		if brandName == "" {
+			brandName = strings.TrimSpace(sub.SiteName)
+		}
+		if brandName == "" {
+			brandName = defaultSiteName
+		}
+
+		var recipients []string
+		if cfg.NotifyEmail {
+			if len(cfg.CustomEmails) > 0 {
+				recipients = append([]string(nil), cfg.CustomEmails...)
+			} else if s.userRepo != nil {
+				owner, uErr := s.userRepo.GetByID(ctx, sub.OwnerUserID)
+				if uErr == nil && owner != nil && owner.IsActive() && owner.DeletedAt == nil {
+					if parsed, pErr := parseUpstreamBalanceAlertEmail(owner.Email); pErr == nil {
+						recipients = []string{parsed}
+					}
+				}
+			} else if parsed, pErr := parseUpstreamBalanceAlertEmail(sub.OwnerEmail); pErr == nil {
+				recipients = []string{parsed}
+			}
+		}
+
+		return &upstreamBalanceAlertAudience{
+			isSubsite:       true,
+			subsiteID:       sub.ID,
+			subsiteTenant:   tenant,
+			barkOwnerUserID: sub.OwnerUserID,
+			brandName:       brandName,
+			emailRecipients: recipients,
+		}, true
+	}
+
+	// Platform account: notify platform admins only.
+	brandName := defaultSiteName
+	if s.settingService != nil {
+		if siteName := strings.TrimSpace(s.settingService.GetSiteName(WithoutSubsiteTenant(ctx))); siteName != "" {
+			brandName = siteName
+		}
+	}
+	var recipients []string
+	if cfg.NotifyEmail {
+		if len(cfg.CustomEmails) > 0 {
+			recipients = append([]string(nil), cfg.CustomEmails...)
+		} else if s.userRepo != nil {
+			admin, uErr := s.userRepo.GetByID(ctx, 1)
+			if uErr == nil && admin != nil && admin.ID == 1 && admin.IsAdmin() && admin.IsActive() && admin.DeletedAt == nil {
+				if parsed, pErr := parseUpstreamBalanceAlertEmail(admin.Email); pErr == nil {
+					recipients = []string{parsed}
+				}
+			}
+		}
+	}
+	return &upstreamBalanceAlertAudience{
+		isSubsite:       false,
+		brandName:       brandName,
+		emailRecipients: recipients,
+	}, true
+}
+
+func isWithinUpstreamBalanceAlertCooldown(state *UpstreamBalanceAlertState, now time.Time, cooldown time.Duration) bool {
+	if state == nil || strings.TrimSpace(state.LastNotifiedAt) == "" {
+		return false
+	}
+	lastAt, err := parseUpstreamBalanceAlertTime(state.LastNotifiedAt)
+	if err != nil {
+		return false
+	}
+	elapsed := now.Sub(lastAt)
+	return elapsed >= 0 && elapsed < cooldown
+}
+
+func upstreamBalanceAlertObservedAt(snapshot *UpstreamBillingProbeSnapshot, now time.Time) time.Time {
+	if snapshot != nil && snapshot.Balance != nil && snapshot.Balance.ReceivedAt != nil && !snapshot.Balance.ReceivedAt.IsZero() {
+		return snapshot.Balance.ReceivedAt.UTC()
+	}
+	return now.UTC()
+}
+
+func upstreamBalanceAlertIdentityFingerprint(account *Account) string {
+	identity := upstreamBillingProbeIdentity(account)
+	if identity == nil {
+		identity = map[string]any{}
+	}
+	if account != nil {
+		if extraOrigins := extractExtraURLOrigins(account.Extra); len(extraOrigins) > 0 {
+			identity["extra_origins"] = extraOrigins
+		}
+		if rawCustom, ok := account.Credentials["custom_base_url"].(string); ok {
+			if orig := normalizedCredOrigin(rawCustom); orig != "" {
+				identity["cred_custom_base_url"] = orig
+			}
+		}
+		if rawURLs, ok := account.Credentials["api_base_urls"]; ok && rawURLs != nil {
+			identity["api_base_urls"] = rawURLs
+		}
+	}
+	raw, err := json.Marshal(identity)
+	if err != nil {
+		return "unknown"
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+func upstreamBalanceAlertRedisKey(prefix string, accountID int64, identityFP string) string {
+	return prefix + strconv.FormatInt(accountID, 10) + ":" + identityFP
+}
+
+func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
+	ctx context.Context,
+	account *Account,
+	snapshot *UpstreamBillingProbeSnapshot,
+	now time.Time,
+) {
+	if s == nil || account == nil || !account.IsActive() {
+		return
+	}
+	cfg, hasConfig := UpstreamBalanceAlertConfigFromExtra(account.Extra)
+	if !hasConfig || !cfg.Enabled {
+		return
+	}
+	balance, unit, ok := extractUpstreamBalanceAlertSample(account, snapshot, now)
+	if !ok {
+		return
+	}
+
+	roundedBalance := roundUpstreamBalanceAlertValue(balance)
+	observedAtTime := upstreamBalanceAlertObservedAt(snapshot, now)
+	observedAt := observedAtTime.Format(time.RFC3339Nano)
+	state := UpstreamBalanceAlertStateFromExtra(account.Extra)
+	if state == nil {
+		state = &UpstreamBalanceAlertState{}
+	}
+
+	trigger := shouldTriggerUpstreamBalanceAlert(cfg, balance)
+	recover := !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
+	if !trigger && !recover {
+		return
+	}
+
+	cooldown := time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
+	// Fast-path skip only when already alerting (with no pending recovery) inside persisted cooldown.
+	if trigger && state.Alerting && !state.RecoveryPending && isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) {
+		return
+	}
+
+	// Reload fresh account state right before delivery so a concurrent config disable
+	// or credential/origin swap cannot send a stale alert or clobber newer state.
+	evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertDeliveryTimeout)
+	defer cancel()
+
+	currentAccount := account
+	if s.accountRepo != nil {
+		fresh, err := s.accountRepo.GetByID(evalCtx, account.ID)
+		if err != nil || fresh == nil {
+			slog.Warn("upstream_balance_alert_reload_failed",
+				"account_id", account.ID, "error", err)
+			return
+		}
+		if !fresh.IsActive() {
+			return
+		}
+		// Guard against evaluating a probe snapshot captured before credentials/origin changed.
+		if !reflect.DeepEqual(upstreamBillingProbeIdentity(fresh), upstreamBillingProbeIdentity(account)) ||
+			UpstreamExtraOriginsChanged(account.Extra, fresh.Extra) {
+			return
+		}
+		freshCfg, freshHasCfg := UpstreamBalanceAlertConfigFromExtra(fresh.Extra)
+		if !freshHasCfg || !freshCfg.Enabled {
+			return
+		}
+		cfg = freshCfg
+		currentAccount = fresh
+		freshState := UpstreamBalanceAlertStateFromExtra(fresh.Extra)
+		if freshState == nil {
+			freshState = &UpstreamBalanceAlertState{}
+		}
+		state = freshState
+		if state.ObservedAt != "" {
+			if existingObs, err := parseUpstreamBalanceAlertTime(state.ObservedAt); err == nil && existingObs.After(observedAtTime) {
+				return
+			}
+		}
+		if freshSnap := decodeUpstreamBillingProbeSnapshot(fresh.Extra); freshSnap != nil && freshSnap.Balance != nil && freshSnap.Balance.ReceivedAt != nil && freshSnap.Balance.ReceivedAt.After(observedAtTime) {
+			return
+		}
+		trigger = shouldTriggerUpstreamBalanceAlert(cfg, balance)
+		recover = !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
+		if !trigger && !recover {
+			return
+		}
+		cooldown = time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
+	}
+
+	identityFP := upstreamBalanceAlertIdentityFingerprint(currentAccount)
+
+	if trigger {
+		cdKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID, identityFP)
+		suppressed := isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) ||
+			s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID)
+		if suppressed {
+			if !state.Alerting || state.RecoveryPending {
+				nextState := *state
+				balCopy := roundedBalance
+				nextState.Alerting = true
+				nextState.RecoveryPending = false
+				nextState.LastBalance = &balCopy
+				nextState.Unit = unit
+				nextState.ObservedAt = observedAt
+				if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+					slog.Warn("upstream_balance_alert_state_persist_failed",
+						"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+				}
+			}
+			return
+		}
+
+		audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
+		if !allowed || audience == nil {
+			return
+		}
+
+		leaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP)
+		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, leaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			return
+		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID) {
+			return
+		}
+
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, false)
+		if deliveredAny {
+			s.acquireUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID, cooldown)
+		}
+
+		nextState := *state
+		balCopy := roundedBalance
+		nextState.LastBalance = &balCopy
+		nextState.Unit = unit
+		nextState.ObservedAt = observedAt
+		nextState.Alerting = true
+		nextState.RecoveryPending = false
+		if deliveredAny {
+			nextState.LastNotifiedAt = now.UTC().Format(time.RFC3339)
+		}
+		if deliveryErr != nil {
+			nextState.LastError = sanitizeUpstreamBalanceAlertError(deliveryErr.Error())
+		} else {
+			nextState.LastError = ""
+		}
+
+		if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+			slog.Warn("upstream_balance_alert_state_persist_failed",
+				"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+		}
+		return
+	}
+
+	if recover {
+		audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
+		if !allowed || audience == nil {
+			return
+		}
+
+		recKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID, identityFP)
+		if episode := strings.TrimSpace(state.LastNotifiedAt); episode != "" {
+			recKey += ":" + episode
+		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
+			if state.Alerting || state.RecoveryPending {
+				nextState := *state
+				balCopy := roundedBalance
+				nextState.Alerting = false
+				nextState.RecoveryPending = false
+				if strings.TrimSpace(nextState.LastRecoveredAt) == "" {
+					nextState.LastRecoveredAt = now.UTC().Format(time.RFC3339)
+				}
+				nextState.LastBalance = &balCopy
+				nextState.Unit = unit
+				nextState.ObservedAt = observedAt
+				if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+					slog.Warn("upstream_balance_alert_state_persist_failed",
+						"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+				}
+			}
+			return
+		}
+
+		recLeaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP) + ":rec"
+		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, recLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			return
+		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
+			return
+		}
+
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, true)
+		if deliveredAny {
+			s.acquireUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL)
+		}
+
+		nextState := *state
+		balCopy := roundedBalance
+		nextState.LastBalance = &balCopy
+		nextState.Unit = unit
+		nextState.ObservedAt = observedAt
+		nextState.Alerting = false
+		if deliveredAny {
+			nextState.RecoveryPending = false
+			nextState.LastRecoveredAt = now.UTC().Format(time.RFC3339)
+		} else {
+			nextState.RecoveryPending = true
+		}
+		if deliveryErr != nil {
+			nextState.LastError = sanitizeUpstreamBalanceAlertError(deliveryErr.Error())
+		} else {
+			nextState.LastError = ""
+		}
+
+		if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+			slog.Warn("upstream_balance_alert_state_persist_failed",
+				"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+		}
+	}
+}
+
+func parseUpstreamBalanceAlertTime(raw string) (time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, errors.New("empty timestamp")
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, trimmed)
+}
+
+func (s *UpstreamBillingProbeService) hasUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64) bool {
+	cache := s.getCooldownCache()
+	if cache == nil {
+		return false
+	}
+	checker, ok := cache.(balanceNotifyCooldownChecker)
+	if !ok {
+		return false
+	}
+	cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
+	defer cancel()
+	active, err := checker.HasCooldown(cdCtx, key)
+	if err != nil {
+		slog.Warn("upstream_balance_alert_cooldown_check_failed",
+			"account_id", accountID, "error", err)
+		return false
+	}
+	return active
+}
+
+func (s *UpstreamBillingProbeService) acquireUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64, cooldown time.Duration) bool {
+	cache := s.getCooldownCache()
+	if cache == nil {
+		return true
+	}
+	cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
+	defer cancel()
+	acquired, _, err := cache.AcquireCooldown(cdCtx, key, cooldown)
+	if err != nil {
+		slog.Warn("upstream_balance_alert_cooldown_cache_unavailable",
+			"account_id", accountID, "error", err)
+		return true
+	}
+	return acquired
+}
+
+func (s *UpstreamBillingProbeService) persistUpstreamBalanceAlertState(
+	ctx context.Context,
+	account *Account,
+	state *UpstreamBalanceAlertState,
+) error {
+	if s == nil || s.accountRepo == nil || account == nil || state == nil {
+		return nil
+	}
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if writer, ok := s.accountRepo.(upstreamBalanceAlertStateWriter); ok {
+		return writer.UpdateUpstreamBalanceAlertState(persistCtx, account, state)
+	}
+	return s.accountRepo.UpdateExtra(persistCtx, account.ID, map[string]any{
+		UpstreamBalanceAlertStateExtraKey: state.toExtraMap(),
+	})
+}
+
+type upstreamBalanceAlertBarkStatusChecker interface {
+	BarkReadyForUser(ctx context.Context, userID int64) bool
+	BarkReadyForAdmins(ctx context.Context) bool
+}
+
+func formatUpstreamBalanceAlertAmount(amount float64, unit string) string {
+	formatted := strconv.FormatFloat(roundUpstreamBalanceAlertValue(amount), 'f', -1, 64)
+	trimmedUnit := strings.TrimSpace(unit)
+	switch strings.ToUpper(trimmedUnit) {
+	case "", "USD":
+		return "$" + formatted
+	case "CNY", "RMB":
+		return "¥" + formatted
+	default:
+		return formatted + " " + trimmedUnit
+	}
+}
+
+func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
+	ctx context.Context,
+	account *Account,
+	cfg UpstreamBalanceAlertConfig,
+	audience *upstreamBalanceAlertAudience,
+	balance float64,
+	unit string,
+	recovered bool,
+) (bool, error) {
+	thresholdVal := 0.0
+	if cfg.Threshold != nil {
+		thresholdVal = *cfg.Threshold
+	}
+	balanceText := formatUpstreamBalanceAlertAmount(balance, unit)
+	thresholdText := formatUpstreamBalanceAlertAmount(thresholdVal, unit)
+	accountName := strings.TrimSpace(account.Name)
+	if accountName == "" {
+		accountName = fmt.Sprintf("#%d", account.ID)
+	}
+
+	var (
+		deliveredAny bool
+		errs         []string
+	)
+
+	if cfg.NotifyBark {
+		push := s.getPushNotifier()
+		if push != nil {
+			barkReady := true
+			if checker, ok := push.(upstreamBalanceAlertBarkStatusChecker); ok {
+				if audience.isSubsite {
+					barkReady = checker.BarkReadyForUser(ctx, audience.barkOwnerUserID)
+				} else {
+					barkReady = checker.BarkReadyForAdmins(ctx)
+				}
+			}
+			if barkReady {
+				title, body := buildUpstreamBalanceAlertPushMessage(account, accountName, balanceText, thresholdText, recovered)
+				var pushErr error
+				if audience.isSubsite {
+					pushErr = push.PushToUser(ctx, audience.barkOwnerUserID, title, body, upstreamBalanceAlertPushGroup)
+				} else {
+					pushErr = push.PushToAdmins(ctx, title, body, upstreamBalanceAlertPushGroup)
+				}
+				if pushErr != nil {
+					errs = append(errs, "bark: "+pushErr.Error())
+					slog.Warn("upstream_balance_alert_bark_failed",
+						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recovered", recovered, "error", pushErr)
+				} else {
+					deliveredAny = true
+				}
+			}
+		}
+	}
+
+	if cfg.NotifyEmail {
+		sender := s.getEmailSender()
+		if sender != nil && len(audience.emailRecipients) > 0 {
+			subject, htmlBody := buildUpstreamBalanceAlertEmail(audience.brandName, account, accountName, balanceText, thresholdText, recovered)
+			sendCtx := WithoutSubsiteTenant(ctx)
+			if audience.isSubsite && audience.subsiteTenant != nil {
+				sendCtx = WithSubsiteTenant(ctx, audience.subsiteTenant)
+			}
+			for _, to := range audience.emailRecipients {
+				if err := sender.SendEmail(sendCtx, to, subject, htmlBody); err != nil {
+					errs = append(errs, "email: "+err.Error())
+					slog.Warn("upstream_balance_alert_email_failed",
+						"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID, "recipient_hash", notificationEmailHash(to), "recovered", recovered, "error", err)
+				} else {
+					deliveredAny = true
+				}
+			}
+		} else if len(audience.emailRecipients) == 0 {
+			slog.Info("upstream_balance_alert_no_email_recipients",
+				"account_id", account.ID, "is_subsite", audience.isSubsite, "subsite_id", audience.subsiteID)
+		}
+	}
+
+	if len(errs) > 0 {
+		return deliveredAny, errors.New(strings.Join(errs, "; "))
+	}
+	return deliveredAny, nil
+}
+
+func buildUpstreamBalanceAlertPushMessage(
+	account *Account,
+	accountName, balanceText, thresholdText string,
+	recovered bool,
+) (string, string) {
+	if recovered {
+		return "上游余额已恢复", fmt.Sprintf(
+			"账号「%s」(#%d · %s) 当前余额 %s，已恢复至提醒阈值 %s 以上",
+			accountName, account.ID, account.Platform, balanceText, thresholdText,
+		)
+	}
+	return "上游余额不足提醒", fmt.Sprintf(
+		"账号「%s」(#%d · %s) 当前余额 %s，低于提醒阈值 %s，请及时充值",
+		accountName, account.ID, account.Platform, balanceText, thresholdText,
+	)
+}
+
+func buildUpstreamBalanceAlertEmail(
+	brandName string,
+	account *Account,
+	accountName, balanceText, thresholdText string,
+	recovered bool,
+) (string, string) {
+	safeBrandHeader := sanitizeEmailHeader(brandName)
+	safeAccountHeader := sanitizeEmailHeader(accountName)
+	escapedBrand := html.EscapeString(brandName)
+	escapedAccount := html.EscapeString(accountName)
+	escapedPlatform := html.EscapeString(account.Platform)
+	escapedBalance := html.EscapeString(balanceText)
+	escapedThreshold := html.EscapeString(thresholdText)
+
+	if recovered {
+		subject := fmt.Sprintf("[%s] 上游账号余额已恢复 / Upstream Balance Recovered - %s", safeBrandHeader, safeAccountHeader)
+		body := fmt.Sprintf(upstreamBalanceRecoveredEmailTemplate,
+			escapedBrand,
+			account.ID,
+			escapedAccount,
+			escapedPlatform,
+			escapedBalance,
+			escapedThreshold,
+		)
+		return subject, body
+	}
+
+	subject := fmt.Sprintf("[%s] 上游账号余额不足提醒 / Upstream Low Balance Alert - %s", safeBrandHeader, safeAccountHeader)
+	body := fmt.Sprintf(upstreamBalanceLowEmailTemplate,
+		escapedBrand,
+		account.ID,
+		escapedAccount,
+		escapedPlatform,
+		escapedBalance,
+		escapedThreshold,
+	)
+	return subject, body
+}
+
+const upstreamBalanceLowEmailTemplate = `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f5f5f5; margin: 0; padding: 20px; }
+        .container { max-width: 600px; margin: 0 auto; background-color: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        .header { background: linear-gradient(135deg, #f59e0b 0%%, #d97706 100%%); color: white; padding: 28px; text-align: center; }
+        .header h1 { margin: 0; font-size: 22px; }
+        .content { padding: 32px 28px; }
+        .title { font-size: 18px; color: #1f2937; text-align: center; margin: 0 0 20px; font-weight: 600; }
+        .metric { display: flex; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid #eee; font-size: 14px; }
+        .metric-label { color: #6b7280; }
+        .metric-value { font-weight: 600; color: #111827; }
+        .metric-value.danger { color: #dc2626; }
+        .info { color: #4b5563; font-size: 14px; line-height: 1.6; margin-top: 20px; text-align: center; }
+        .footer { background-color: #f9fafb; padding: 16px; text-align: center; color: #9ca3af; font-size: 12px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header"><h1>%s</h1></div>
+        <div class="content">
+            <p class="title">上游账号余额不足提醒 / Upstream Low Balance Alert</p>
+            <div class="metric"><span class="metric-label">账号 ID / Account ID</span><span class="metric-value">#%d</span></div>
+            <div class="metric"><span class="metric-label">账号名称 / Account</span><span class="metric-value">%s</span></div>
+            <div class="metric"><span class="metric-label">平台 / Platform</span><span class="metric-value">%s</span></div>
+            <div class="metric"><span class="metric-label">当前余额 / Current Balance</span><span class="metric-value danger">%s</span></div>
+            <div class="metric"><span class="metric-label">提醒阈值 / Alert Threshold</span><span class="metric-value">%s</span></div>
+            <div class="info">
+                <p>检测到该上游账号余额已低于自定义提醒阈值，请及时充值以免影响服务。</p>
+                <p>The upstream account balance has dropped below your configured alert threshold. Please top up in time.</p>
+            </div>
+        </div>
+        <div class="footer"><p>此邮件由系统自动发送，请勿回复。</p></div>
+    </div>
+</body>
+</html>`
+
+const upstreamBalanceRecoveredEmailTemplate = `<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f5f5f5; margin: 0; padding: 20px; }
+        .container { max-width: 600px; margin: 0 auto; background-color: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+        .header { background: linear-gradient(135deg, #10b981 0%%, #059669 100%%); color: white; padding: 28px; text-align: center; }
+        .header h1 { margin: 0; font-size: 22px; }
+        .content { padding: 32px 28px; }
+        .title { font-size: 18px; color: #1f2937; text-align: center; margin: 0 0 20px; font-weight: 600; }
+        .metric { display: flex; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid #eee; font-size: 14px; }
+        .metric-label { color: #6b7280; }
+        .metric-value { font-weight: 600; color: #111827; }
+        .metric-value.ok { color: #059669; }
+        .info { color: #4b5563; font-size: 14px; line-height: 1.6; margin-top: 20px; text-align: center; }
+        .footer { background-color: #f9fafb; padding: 16px; text-align: center; color: #9ca3af; font-size: 12px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header"><h1>%s</h1></div>
+        <div class="content">
+            <p class="title">上游账号余额已恢复 / Upstream Balance Recovered</p>
+            <div class="metric"><span class="metric-label">账号 ID / Account ID</span><span class="metric-value">#%d</span></div>
+            <div class="metric"><span class="metric-label">账号名称 / Account</span><span class="metric-value">%s</span></div>
+            <div class="metric"><span class="metric-label">平台 / Platform</span><span class="metric-value">%s</span></div>
+            <div class="metric"><span class="metric-label">当前余额 / Current Balance</span><span class="metric-value ok">%s</span></div>
+            <div class="metric"><span class="metric-label">提醒阈值 / Alert Threshold</span><span class="metric-value">%s</span></div>
+            <div class="info">
+                <p>该上游账号余额已恢复至提醒阈值以上，告警状态已自动解除。</p>
+                <p>The upstream account balance has recovered above your alert threshold.</p>
+            </div>
+        </div>
+        <div class="footer"><p>此邮件由系统自动发送，请勿回复。</p></div>
+    </div>
+</body>
+</html>`

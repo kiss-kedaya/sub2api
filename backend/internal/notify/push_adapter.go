@@ -32,6 +32,24 @@ func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group strin
 	return a.publish(ctx, service.NotificationTargetAdmins, title, body, group)
 }
 
+// BarkReadyForUser reports whether the target user has an active, configured Bark device key.
+func (a *PushAdapter) BarkReadyForUser(ctx context.Context, userID int64) bool {
+	if a == nil || a.svc == nil || userID <= 0 {
+		return false
+	}
+	configured, enabled, err := a.svc.Status(ctx, userID)
+	return err == nil && configured && enabled
+}
+
+// BarkReadyForAdmins reports whether the primary administrator has an active, configured Bark device key.
+func (a *PushAdapter) BarkReadyForAdmins(ctx context.Context) bool {
+	if a == nil || a.svc == nil {
+		return false
+	}
+	configured, enabled, err := a.svc.Status(ctx, 1)
+	return err == nil && configured && enabled
+}
+
 // publish keeps the historical contract: no dedupe key, so every call is
 // delivered exactly like before. Errors from any channel are folded into one
 // error so callers still log a failed delivery.

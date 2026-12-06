@@ -698,6 +698,13 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       extra: {
         upstream_billing_probe_enabled: true,
         upstream_billing_rate_sync_enabled: true,
+        upstream_balance_alert: {
+          enabled: true,
+          threshold: 50,
+          cooldown_minutes: 60,
+          notify_email: true,
+          notify_bark: true,
+        },
         upstream_billing_probe: {
           status: 'ok',
           received_at: at(-300_000),
@@ -763,6 +770,20 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
       extra: {
         upstream_billing_probe_enabled: true,
         upstream_billing_rate_sync_enabled: true,
+        upstream_balance_alert: {
+          enabled: true,
+          threshold: 20,
+          cooldown_minutes: 30,
+          notify_email: true,
+          notify_bark: true,
+          custom_emails: ['alerts@partner.example.test'],
+        },
+        upstream_balance_alert_state: {
+          alerting: true,
+          last_notified_at: at(-600_000),
+          last_balance: 8.5,
+          unit: 'USD',
+        },
         upstream_billing_probe: {
           status: 'ok',
           received_at: at(-1800_000),
@@ -3854,6 +3875,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           if (rateSyncEnabled !== undefined) {
             persistedExtra.upstream_billing_rate_sync_enabled = rateSyncEnabled
           }
+          if (rawExtra?.upstream_balance_alert && typeof rawExtra.upstream_balance_alert === 'object' && !Array.isArray(rawExtra.upstream_balance_alert)) {
+            persistedExtra.upstream_balance_alert = clone(rawExtra.upstream_balance_alert) as NonNullable<SubsiteSelfOperatedAccount['extra']>['upstream_balance_alert']
+          }
 
           const createdAt = new Date().toISOString()
           const item: SubsiteSelfOperatedAccount = {
@@ -3932,6 +3956,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           created_at: nowIso,
           updated_at: nowIso,
         }
+        if (copyItem.extra) {
+          delete copyItem.extra.upstream_balance_alert_state
+        }
         selfOperatedAccounts.unshift(copyItem)
         syncSelfOperatedGroupCounts()
         if (cacheKey) {
@@ -4002,6 +4029,27 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
             }
             if (requestedRateSyncEnabled !== undefined) {
               mergedExtra.upstream_billing_rate_sync_enabled = requestedRateSyncEnabled
+            }
+            if (nextExtraInput && 'upstream_balance_alert' in nextExtraInput) {
+              const incomingAlert = nextExtraInput.upstream_balance_alert
+              if (incomingAlert === null) {
+                mergedExtra.upstream_balance_alert = {
+                  enabled: false,
+                  cooldown_minutes: 60,
+                  notify_email: true,
+                  notify_bark: true,
+                }
+                delete mergedExtra.upstream_balance_alert_state
+              } else if (incomingAlert && typeof incomingAlert === 'object' && !Array.isArray(incomingAlert)) {
+                const clonedAlert = clone(incomingAlert) as NonNullable<SubsiteSelfOperatedAccount['extra']>['upstream_balance_alert']
+                mergedExtra.upstream_balance_alert = clonedAlert
+                if (!clonedAlert?.enabled) {
+                  delete mergedExtra.upstream_balance_alert_state
+                }
+              }
+            }
+            if (requestedProbeEnabled === false || nextType !== 'apikey') {
+              delete mergedExtra.upstream_balance_alert_state
             }
             acc.extra = mergedExtra
           }
@@ -4104,6 +4152,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           items: paged.items.map((acc) => ({
             account_id: acc.id,
             snapshot: acc.extra?.upstream_billing_probe ? clone(acc.extra.upstream_billing_probe) : null,
+            ...(acc.extra?.upstream_balance_alert_state
+              ? { balance_alert_state: clone(acc.extra.upstream_balance_alert_state) }
+              : {}),
           })),
           total: paged.total,
           page: paged.page,
