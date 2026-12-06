@@ -21,12 +21,13 @@ const (
 	reportCacheTTL = 5 * time.Minute
 	// Keep cold report loads bounded so a slow query cannot pin connections or
 	// starve other admin panels.
-	reportCacheLoadTimeout    = 15 * time.Second
-	reportCacheMaxEntries     = 256
-	reportCacheMaxLoads       = 2
-	reportCacheFamilyMaxLoads = 3
-	reportCacheSweepEvery     = 30 * time.Second
-	reportCacheMaxPayload     = 4 << 20
+	reportCacheLoadTimeout     = 15 * time.Second
+	reportCacheMaxEntries      = 256
+	reportCacheMaxLoads        = 2
+	reportCacheFamilyMaxLoads  = 3
+	reportCacheSweepEvery      = 30 * time.Second
+	reportCacheMaxPayload      = 4 << 20
+	reportCacheRefreshCooldown = 2 * time.Second
 )
 
 // reportCacheLoadSlots is the default shared budget; named report families each
@@ -86,14 +87,16 @@ type snapshotCacheEntry struct {
 }
 
 type snapshotCache struct {
-	mu          sync.RWMutex
-	ttl         time.Duration
-	items       map[string]snapshotCacheEntry
-	sf          singleflight.Group
-	sweepEvery  time.Duration
-	lastSweepAt time.Time
-	namespace   string
-	loadSlots   chan struct{}
+	mu              sync.RWMutex
+	ttl             time.Duration
+	items           map[string]snapshotCacheEntry
+	lastRefreshAt   map[string]time.Time
+	refreshCooldown time.Duration
+	sf              singleflight.Group
+	sweepEvery      time.Duration
+	lastSweepAt     time.Time
+	namespace       string
+	loadSlots       chan struct{}
 }
 
 type snapshotCacheLoadResult struct {
@@ -117,12 +120,14 @@ func newNamedSnapshotCacheWithLoadSlots(namespace string, ttl time.Duration, loa
 		namespace = "default"
 	}
 	return &snapshotCache{
-		ttl:         ttl,
-		items:       make(map[string]snapshotCacheEntry),
-		sweepEvery:  reportCacheSweepEvery,
-		lastSweepAt: time.Now(),
-		namespace:   namespace,
-		loadSlots:   loadSlots,
+		ttl:             ttl,
+		items:           make(map[string]snapshotCacheEntry),
+		lastRefreshAt:   make(map[string]time.Time),
+		refreshCooldown: reportCacheRefreshCooldown,
+		sweepEvery:      reportCacheSweepEvery,
+		lastSweepAt:     time.Now(),
+		namespace:       namespace,
+		loadSlots:       loadSlots,
 	}
 }
 
@@ -224,6 +229,13 @@ func (c *snapshotCache) sweepLocked(now time.Time) {
 			delete(c.items, key)
 		}
 	}
+	if c.refreshCooldown > 0 {
+		for key, refreshedAt := range c.lastRefreshAt {
+			if now.Sub(refreshedAt) >= c.refreshCooldown {
+				delete(c.lastRefreshAt, key)
+			}
+		}
+	}
 	c.lastSweepAt = now
 }
 
@@ -298,6 +310,87 @@ func (c *snapshotCache) Set(key string, payload any) snapshotCacheEntry {
 
 func (c *snapshotCache) GetOrLoad(key string, load func() (any, error)) (snapshotCacheEntry, bool, error) {
 	return c.GetOrLoadContext(context.Background(), key, load)
+}
+
+func (c *snapshotCache) recentlyRefreshed(key string) (snapshotCacheEntry, bool) {
+	if c == nil || key == "" || c.refreshCooldown <= 0 {
+		return snapshotCacheEntry{}, false
+	}
+	now := time.Now()
+	c.mu.RLock()
+	refreshedAt, ok := c.lastRefreshAt[key]
+	entry, hasEntry := c.items[key]
+	c.mu.RUnlock()
+	if !ok || !hasEntry || now.Sub(refreshedAt) >= c.refreshCooldown || now.After(entry.ExpiresAt) {
+		return snapshotCacheEntry{}, false
+	}
+	return entry, true
+}
+
+func (c *snapshotCache) markRefreshed(key string) {
+	if c == nil || key == "" || c.refreshCooldown <= 0 {
+		return
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if c.lastRefreshAt == nil {
+		c.lastRefreshAt = make(map[string]time.Time)
+	}
+	c.lastRefreshAt[key] = now
+	c.mu.Unlock()
+}
+
+func (c *snapshotCache) GetOrLoadContextWithRefresh(ctx context.Context, key string, forceRefresh bool, load func() (any, error)) (snapshotCacheEntry, bool, error) {
+	if !forceRefresh {
+		return c.GetOrLoadContext(ctx, key, load)
+	}
+	if load == nil {
+		return snapshotCacheEntry{}, false, nil
+	}
+	if c == nil || key == "" {
+		payload, err := load()
+		if err != nil {
+			return snapshotCacheEntry{}, false, err
+		}
+		return c.Set(key, payload), false, nil
+	}
+	if entry, ok := c.recentlyRefreshed(key); ok {
+		return entry, true, nil
+	}
+
+	value, err, _ := c.sf.Do("refresh:"+key, func() (any, error) {
+		if entry, ok := c.recentlyRefreshed(key); ok {
+			return snapshotCacheLoadResult{Entry: entry, Hit: true}, nil
+		}
+		slots := c.loadSlots
+		if slots == nil {
+			slots = reportCacheLoadSlots
+		}
+		slotCtx, cancel := context.WithTimeout(context.Background(), reportCacheLoadTimeout)
+		defer cancel()
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-slotCtx.Done():
+			return nil, slotCtx.Err()
+		}
+		payload, err := load()
+		if err != nil {
+			return nil, err
+		}
+		c.sharedSet(key, payload)
+		entry := c.Set(key, payload)
+		c.markRefreshed(key)
+		return snapshotCacheLoadResult{Entry: entry, Hit: false}, nil
+	})
+	if err != nil {
+		return snapshotCacheEntry{}, false, err
+	}
+	result, ok := value.(snapshotCacheLoadResult)
+	if !ok {
+		return snapshotCacheEntry{}, false, nil
+	}
+	return result.Entry, result.Hit, nil
 }
 
 func (c *snapshotCache) GetOrLoadContext(ctx context.Context, key string, load func() (any, error)) (snapshotCacheEntry, bool, error) {

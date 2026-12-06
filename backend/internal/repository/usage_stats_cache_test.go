@@ -11,6 +11,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -516,4 +517,92 @@ func TestUsageStatsCacheAPIKeyDashboardSeparatesKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 7, stats.TotalRequests)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageStatsCacheBypassReloadsUpdatesCacheAndCoalesces(t *testing.T) {
+	cache, _ := newUsageStatsTestCache(t)
+	key := usageStatsCacheKey{Query: "usage_trend_usage_filters", Start: "2026-12-06T00:00:00Z", End: "2026-12-07T00:00:00Z"}
+
+	var calls atomic.Int32
+	var version atomic.Int32
+	version.Store(1)
+
+	// 1. Cold load populates L2 Redis cache with version 1.
+	first, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		calls.Add(1)
+		return int(version.Load()), nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, first)
+	require.EqualValues(t, 1, calls.Load())
+
+	// 2. Normal read hits L2 Redis cache even after underlying value changes.
+	version.Store(2)
+	cached, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		calls.Add(1)
+		return int(version.Load()), nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, cached)
+	require.EqualValues(t, 1, calls.Load())
+
+	// 3. Concurrent bypass calls skip Redis, coalesce via refresh singleflight, and write version 2 back to Redis.
+	const callers = 6
+	start := make(chan struct{})
+	results := make(chan int, callers)
+	errCh := make(chan error, callers)
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			<-start
+			v, loadErr := loadUsageStatsCached(cache, usagestats.WithUsageStatsCacheBypass(context.Background()), key, func(context.Context) (int, error) {
+				calls.Add(1)
+				time.Sleep(25 * time.Millisecond)
+				return int(version.Load()), nil
+			})
+			results <- v
+			errCh <- loadErr
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errCh)
+
+	for loadErr := range errCh {
+		require.NoError(t, loadErr)
+	}
+	for v := range results {
+		require.Equal(t, 2, v)
+	}
+	require.EqualValues(t, 2, calls.Load(), "concurrent bypass refreshes must coalesce via singleflight")
+
+	// 4. Subsequent normal read gets the freshly written version 2 from L2 Redis cache.
+	after, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		calls.Add(1)
+		return 999, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, after)
+	require.EqualValues(t, 2, calls.Load())
+
+	// 5. Bypass also skips remembered failure backoff and clears it on success.
+	failKey := usageStatsCacheKey{Query: "usage_trend_usage_filters", Extra: "fail"}
+	boom := errors.New("transient timeout")
+	_, err = loadUsageStatsCached(cache, context.Background(), failKey, func(context.Context) (int, error) {
+		return 0, boom
+	})
+	require.ErrorIs(t, err, boom)
+	_, err = loadUsageStatsCached(cache, context.Background(), failKey, func(context.Context) (int, error) {
+		return 77, nil
+	})
+	require.ErrorIs(t, err, boom, "normal call should still see remembered failure backoff")
+
+	recovered, err := loadUsageStatsCached(cache, usagestats.WithUsageStatsCacheBypass(context.Background()), failKey, func(context.Context) (int, error) {
+		return 77, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 77, recovered)
 }

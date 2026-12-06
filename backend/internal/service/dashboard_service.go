@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -19,7 +20,8 @@ const (
 	defaultDashboardStatsCacheTTL = 30 * time.Second
 	// Keep cold dashboard refreshes bounded under the interactive report load
 	// budget so a slow scan cannot pin DB connections or stall refreshes.
-	defaultDashboardStatsRefreshTimeout = 15 * time.Second
+	defaultDashboardStatsRefreshTimeout   = 15 * time.Second
+	defaultDashboardManualRefreshCooldown = 2 * time.Second
 )
 
 // ErrDashboardStatsCacheMiss 标记仪表盘缓存未命中。
@@ -43,17 +45,20 @@ type dashboardStatsCacheEntry struct {
 
 // DashboardService 提供管理员仪表盘统计服务。
 type DashboardService struct {
-	usageRepo      UsageLogRepository
-	aggRepo        DashboardAggregationRepository
-	cache          DashboardStatsCache
-	cacheFreshTTL  time.Duration
-	cacheTTL       time.Duration
-	refreshTimeout time.Duration
-	refreshing     int32
-	aggEnabled     bool
-	aggInterval    time.Duration
-	aggLookback    time.Duration
-	aggUsageDays   int
+	usageRepo             UsageLogRepository
+	aggRepo               DashboardAggregationRepository
+	cache                 DashboardStatsCache
+	cacheFreshTTL         time.Duration
+	cacheTTL              time.Duration
+	refreshTimeout        time.Duration
+	manualRefreshCooldown time.Duration
+	lastManualRefreshNano atomic.Int64
+	refreshing            int32
+	statsSF               singleflight.Group
+	aggEnabled            bool
+	aggInterval           time.Duration
+	aggLookback           time.Duration
+	aggUsageDays          int
 }
 
 func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config) *DashboardService {
@@ -103,16 +108,17 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 		}
 	}
 	return &DashboardService{
-		usageRepo:      usageRepo,
-		aggRepo:        aggRepo,
-		cache:          cache,
-		cacheFreshTTL:  freshTTL,
-		cacheTTL:       cacheTTL,
-		refreshTimeout: refreshTimeout,
-		aggEnabled:     aggEnabled,
-		aggInterval:    aggInterval,
-		aggLookback:    aggLookback,
-		aggUsageDays:   aggUsageDays,
+		usageRepo:             usageRepo,
+		aggRepo:               aggRepo,
+		cache:                 cache,
+		cacheFreshTTL:         freshTTL,
+		cacheTTL:              cacheTTL,
+		refreshTimeout:        refreshTimeout,
+		manualRefreshCooldown: defaultDashboardManualRefreshCooldown,
+		aggEnabled:            aggEnabled,
+		aggInterval:           aggInterval,
+		aggLookback:           aggLookback,
+		aggUsageDays:          aggUsageDays,
 	}
 }
 
@@ -134,6 +140,51 @@ func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.D
 	stats, err := s.refreshDashboardStats(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get dashboard stats: %w", err)
+	}
+	return stats, nil
+}
+
+// RefreshDashboardStats bypasses the dashboard stats cache and loads fresh
+// statistics while coalescing concurrent refreshes via singleflight and a
+// short manual-refresh cooldown to protect PostgreSQL from rapid clicks.
+func (s *DashboardService) RefreshDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("get dashboard stats: %w", err)
+		}
+	}
+	if s.cache != nil && s.manualRefreshCooldown > 0 {
+		if last := s.lastManualRefreshNano.Load(); last > 0 && time.Since(time.Unix(0, last)) < s.manualRefreshCooldown {
+			if cached, _, err := s.getCachedDashboardStats(ctx); err == nil && cached != nil {
+				s.refreshAggregationStaleness(cached)
+				return cached, nil
+			}
+		}
+	}
+	res, err, _ := s.statsSF.Do("dashboard-stats-refresh", func() (any, error) {
+		base := context.Background()
+		if ctx != nil {
+			base = context.WithoutCancel(ctx)
+		}
+		timeout := s.refreshTimeout
+		if timeout <= 0 {
+			timeout = defaultDashboardStatsRefreshTimeout
+		}
+		loadCtx, cancel := context.WithTimeout(base, timeout)
+		defer cancel()
+		stats, loadErr := s.refreshDashboardStats(loadCtx)
+		if loadErr != nil {
+			return nil, fmt.Errorf("get dashboard stats: %w", loadErr)
+		}
+		s.lastManualRefreshNano.Store(time.Now().UnixNano())
+		return stats, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	stats, ok := res.(*usagestats.DashboardStats)
+	if !ok {
+		return nil, errors.New("get dashboard stats: unexpected response type")
 	}
 	return stats, nil
 }

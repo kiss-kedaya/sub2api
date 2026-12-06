@@ -307,20 +307,27 @@ func loadUsageStatsCachedWithTimeout[T any](
 	if redisKey == "" {
 		return load(ctx)
 	}
+	bypass := usagestats.ShouldBypassUsageStatsCache(ctx)
+	sfKey := redisKey
+	if bypass {
+		sfKey = "refresh:" + redisKey
+	}
 	// Only the waiter uses the request deadline. Disconnecting one caller must
 	// neither cancel the shared database query nor prevent populating Redis.
-	ch := cache.sf.DoChan(redisKey, func() (any, error) {
+	ch := cache.sf.DoChan(sfKey, func() (any, error) {
 		base := context.WithoutCancel(ctx)
-		if raw, ok := cache.get(base, redisKey); ok {
-			var value T
-			if json.Unmarshal(raw, &value) == nil {
-				return usageStatsCacheResult[T]{raw: raw}, nil
+		if !bypass {
+			if raw, ok := cache.get(base, redisKey); ok {
+				var value T
+				if json.Unmarshal(raw, &value) == nil {
+					return usageStatsCacheResult[T]{raw: raw}, nil
+				}
+				// A corrupt or older payload is treated as a miss, never as an error.
 			}
-			// A corrupt or older payload is treated as a miss, never as an error.
-		}
-		if failure, ok := cache.failures.Get(redisKey); ok {
-			if err, valid := failure.(error); valid {
-				return nil, err
+			if failure, ok := cache.failures.Get(redisKey); ok {
+				if err, valid := failure.(error); valid {
+					return nil, err
+				}
 			}
 		}
 		// Past this point the aggregate really runs on the database, so this is where the cap applies (a hit
@@ -340,6 +347,9 @@ func loadUsageStatsCachedWithTimeout[T any](
 		if loadErr != nil {
 			cache.rememberFailure(redisKey, loadErr, loadCtx.Err(), key.timeoutMemory())
 			return nil, loadErr
+		}
+		if bypass && cache.failures != nil {
+			cache.failures.Delete(redisKey)
 		}
 		// Publish bytes, not shared pointers: user handlers redact admin-only
 		// fields in place, and each waiter must own its result.

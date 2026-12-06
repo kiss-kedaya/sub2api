@@ -252,3 +252,89 @@ func TestSnapshotCache_SharedLockUnlockUsesHoistedScript(t *testing.T) {
 	c.sharedUnlock(lockKey, token)
 	require.False(t, mr.Exists(lockKey))
 }
+
+func TestSnapshotCache_GetOrLoadContextWithRefresh_BypassesUpdatesAndDebounces(t *testing.T) {
+	c := newSnapshotCache(time.Minute)
+	c.refreshCooldown = 40 * time.Millisecond
+
+	var loads atomic.Int32
+	loadValue := func() (any, error) {
+		n := loads.Add(1)
+		return map[string]int{"version": int(n)}, nil
+	}
+
+	// 1. Initial normal load populates cache.
+	e1, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", false, loadValue)
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.Equal(t, int32(1), loads.Load())
+
+	// 2. Normal read hits cache.
+	e2, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", false, loadValue)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, e1.ETag, e2.ETag)
+	require.Equal(t, int32(1), loads.Load())
+
+	// 3. Explicit refresh right after initial load bypasses cache and updates it.
+	e3, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", true, loadValue)
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.NotEqual(t, e1.ETag, e3.ETag)
+	require.Equal(t, int32(2), loads.Load())
+
+	// 4. Rapid repeat refresh inside cooldown reuses the freshly loaded entry.
+	e4, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", true, loadValue)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, e3.ETag, e4.ETag)
+	require.Equal(t, int32(2), loads.Load())
+
+	// 5. After cooldown expires, refresh reloads again and updates normal reads.
+	time.Sleep(50 * time.Millisecond)
+	e5, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", true, loadValue)
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.NotEqual(t, e3.ETag, e5.ETag)
+	require.Equal(t, int32(3), loads.Load())
+
+	e6, hit, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", false, loadValue)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, e5.ETag, e6.ETag)
+	require.Equal(t, int32(3), loads.Load())
+}
+
+func TestSnapshotCache_GetOrLoadContextWithRefresh_ConcurrentSingleflight(t *testing.T) {
+	c := newSnapshotCache(time.Minute)
+	c.refreshCooldown = 0
+	c.Set("k1", map[string]int{"version": 0})
+
+	var loads atomic.Int32
+	start := make(chan struct{})
+	const callers = 6
+	errCh := make(chan error, callers)
+
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, err := c.GetOrLoadContextWithRefresh(context.Background(), "k1", true, func() (any, error) {
+				loads.Add(1)
+				time.Sleep(25 * time.Millisecond)
+				return map[string]int{"version": 1}, nil
+			})
+			errCh <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+	require.Equal(t, int32(1), loads.Load())
+}
