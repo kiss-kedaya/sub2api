@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -10,51 +11,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"golang.org/x/net/publicsuffix"
 )
-
-type turnstileRequestHostContextKey struct{}
-
-// WithTurnstileRequestHost attaches the incoming HTTP request's validated Host
-// hostname to ctx for main-site Turnstile hostname verification when no explicit
-// main-site frontend hostname is configured. X-Forwarded-Host and Origin headers
-// must never be passed here.
-func WithTurnstileRequestHost(ctx context.Context, rawHost string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	normalized := normalizeTurnstileRequestHost(rawHost)
-	if normalized == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, turnstileRequestHostContextKey{}, normalized)
-}
-
-// TurnstileRequestHostFromContext returns the normalized incoming HTTP request
-// hostname attached via WithTurnstileRequestHost, if any.
-func TurnstileRequestHostFromContext(ctx context.Context) (string, bool) {
-	if ctx == nil {
-		return "", false
-	}
-	host, ok := ctx.Value(turnstileRequestHostContextKey{}).(string)
-	if !ok || host == "" {
-		return "", false
-	}
-	return host, true
-}
-
-func normalizeTurnstileRequestHost(raw string) string {
-	if hasUnsafeSubsiteChars(raw) {
-		return ""
-	}
-	bare, ok := StripHostPort(raw)
-	if !ok {
-		return ""
-	}
-	normalized, err := NormalizeSubsiteDomain(bare)
-	if err != nil {
-		return ""
-	}
-	return normalized
-}
 
 var (
 	ErrTurnstileVerificationFailed = infraerrors.BadRequest("TURNSTILE_VERIFICATION_FAILED", "turnstile verification failed")
@@ -146,8 +102,11 @@ func (s *TurnstileService) VerifyTokenWithSecret(ctx context.Context, secretKey,
 	}
 
 	if err := s.validateVerifiedHostname(ctx, result.Hostname); err != nil {
-		reqHost, _ := TurnstileRequestHostFromContext(ctx)
-		logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed (verified_host=%q, request_host=%q): %v", truncateTurnstileLogValue(result.Hostname), truncateTurnstileLogValue(reqHost), err)
+		if _, isSubsite := SubsiteTenantFromContext(ctx); isSubsite {
+			logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed for subsite (verified_host=%q): %v", truncateTurnstileLogValue(result.Hostname), err)
+		} else {
+			logger.LegacyPrintf("service.turnstile", "[Turnstile] Hostname validation failed (verified_host=%q; for cross-root-domain deployments configure frontend_url / server.frontend_url or subsite.reserved_domains): %v", truncateTurnstileLogValue(result.Hostname), err)
+		}
 		return ErrTurnstileVerificationFailed
 	}
 
@@ -163,30 +122,29 @@ func truncateTurnstileLogValue(v string) string {
 	return v[:maxLen]
 }
 
-// validateVerifiedHostname enforces Turnstile hostname isolation while supporting
-// both single-domain and split-domain (frontend vs. api_base_url) deployments:
+// validateVerifiedHostname enforces strict Turnstile hostname isolation while
+// supporting both single-domain and split-domain (frontend vs. api_base_url)
+// deployments without ever trusting client-supplied Host/Origin headers:
 //   - On an active subsite request, the token hostname MUST strictly match that
 //     tenant's domain (and empty hostnames are rejected).
 //   - On a main-site request (no subsite tenant in context):
-//     1. Active subsite domains are NEVER accepted (even if a request Host header
-//     matches a subsite domain).
-//     2. Explicitly configured main-site hosts (DB/config frontend_url,
+//     1. Active subsite domains are NEVER accepted.
+//     2. Storage errors while loading main-site host settings fail closed so a
+//     transient DB error cannot relax strict allowlist enforcement.
+//     3. Explicitly configured main-site hosts (DB/config frontend_url,
 //     Subsite.ReservedDomains, and explicit non-wildcard CORS.AllowedOrigins)
-//     are always allowed, along with their apex <-> www. sibling for valid
-//     registrable domains (e.g. example.com <-> www.example.com).
-//     3. api_base_url (SettingKeyAPIBaseURL) is accepted as an additional allowed
-//     host (e.g. single-domain deployments or logins via the API host), but
-//     does NOT act as an exclusive frontend allowlist that locks out the
-//     frontend domain when no explicit main-site host is configured.
-//     4. When no explicit main-site host is configured, the validated incoming
-//     HTTP request Host (attached via WithTurnstileRequestHost from
-//     c.Request.Host, never X-Forwarded-Host or Origin) binds the token
-//     hostname (including its apex <-> www. sibling), rejecting cross-site
-//     replays from unrelated domains. When explicit main-site hosts ARE
-//     configured, incoming Host headers are NOT used as an allowlist.
-//     5. If no explicit host, no api_base_url, and no domain request Host are
-//     present (fresh/non-HTTP setups), non-subsite verified tokens remain
-//     allowed.
+//     are strictly enforced, along with their apex <-> www. sibling for valid
+//     registrable domains (e.g. example.com <-> www.example.com) and
+//     api_base_url itself.
+//     4. When no explicit main-site host is configured and only api_base_url is
+//     set (e.g. https://api.example.com), api_base_url itself plus strictly
+//     its registrable root apex and www. sibling (example.com and
+//     www.example.com via publicsuffix.EffectiveTLDPlusOne) are allowed.
+//     Other sibling subdomains (e.g. evil.example.com) and unrelated root
+//     domains are strictly rejected (cross-root-domain deployments must set
+//     frontend_url / server.frontend_url or subsite.reserved_domains).
+//     5. If no main-site host and no api_base_url are configured at all
+//     (fresh/test setups), non-subsite verified tokens remain allowed.
 //
 // Empty hostnames are allowed on main-site requests for backward compatibility
 // with minimal unit-test mocks.
@@ -223,13 +181,15 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 		return ErrTurnstileVerificationFailed
 	}
 
-	// Main-site request: NEVER accept a token solved on an active subsite domain,
-	// regardless of configured hosts or incoming request Host header.
+	// Main-site request: NEVER accept a token solved on an active subsite domain.
 	if s.subsiteDomainChecker != nil && s.subsiteDomainChecker.IsActiveDomain(ctx, normalized) {
 		return ErrTurnstileVerificationFailed
 	}
 
-	explicitHosts, apiBaseHost := s.collectMainSiteHosts(ctx)
+	explicitHosts, apiBaseHost, err := s.collectMainSiteHosts(ctx)
+	if err != nil {
+		return ErrTurnstileVerificationFailed
+	}
 	for _, host := range explicitHosts {
 		if turnstileHostMatches(host, normalized, true) {
 			return nil
@@ -240,34 +200,29 @@ func (s *TurnstileService) validateVerifiedHostname(ctx context.Context, rawHost
 	}
 
 	// When explicit main-site hosts (frontend_url / ReservedDomains / CORS origins)
-	// are configured, enforce them strictly so spoofed Host headers cannot bypass
-	// the allowlist.
+	// are configured, enforce them strictly.
 	if len(explicitHosts) > 0 {
 		return ErrTurnstileVerificationFailed
 	}
 
-	// No explicit main-site frontend host is configured (e.g. fresh install or
-	// split-domain deployment where only api_base_url is set). Bind to the
-	// reverse-proxy-protected incoming request Host if present.
-	if reqHost, hasReqHost := TurnstileRequestHostFromContext(ctx); hasReqHost {
-		if turnstileHostMatches(reqHost, normalized, true) {
+	// Only api_base_url is configured (no explicit frontend host): allow strictly
+	// the registrable root apex and its www. sibling derived from api_base_url
+	// (e.g. api.example.com -> example.com / www.example.com), never arbitrary
+	// sibling subdomains (evil.example.com) or unrelated root domains.
+	if apiBaseHost != "" {
+		if apex, ok := registrableApexFromHost(apiBaseHost); ok && turnstileHostMatches(apex, normalized, true) {
 			return nil
 		}
 		return ErrTurnstileVerificationFailed
 	}
 
-	// No valid domain request Host in context (e.g. non-HTTP service call or
-	// loopback/IP Host header): fail closed when api_base_url is configured to
-	// prevent Host: 127.0.0.1 downgrade attacks; allow unconfigured fresh setups.
-	if apiBaseHost != "" {
-		return ErrTurnstileVerificationFailed
-	}
+	// Completely unconfigured main site (fresh/test setups): non-subsite tokens allowed.
 	return nil
 }
 
-func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHosts []string, apiBaseHost string) {
+func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHosts []string, apiBaseHost string, err error) {
 	if s == nil || s.settingService == nil {
-		return nil, ""
+		return nil, "", nil
 	}
 	addExplicit := func(host string) {
 		if host == "" {
@@ -282,10 +237,20 @@ func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHo
 	}
 
 	if s.settingService.settingRepo != nil {
-		if frontendURL, err := s.settingService.settingRepo.GetValue(ctx, SettingKeyFrontendURL); err == nil {
+		frontendURL, readErr := s.settingService.settingRepo.GetValue(ctx, SettingKeyFrontendURL)
+		if readErr != nil {
+			if !errors.Is(readErr, ErrSettingNotFound) {
+				return nil, "", readErr
+			}
+		} else {
 			addExplicit(extractTurnstileURLHost(frontendURL))
 		}
-		if apiBase, err := s.settingService.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL); err == nil {
+		apiBase, readErr := s.settingService.settingRepo.GetValue(ctx, SettingKeyAPIBaseURL)
+		if readErr != nil {
+			if !errors.Is(readErr, ErrSettingNotFound) {
+				return nil, "", readErr
+			}
+		} else {
 			apiBaseHost = extractTurnstileURLHost(apiBase)
 		}
 	}
@@ -298,7 +263,7 @@ func (s *TurnstileService) collectMainSiteHosts(ctx context.Context) (explicitHo
 			addExplicit(extractTurnstileCORSOriginHost(origin))
 		}
 	}
-	return explicitHosts, apiBaseHost
+	return explicitHosts, apiBaseHost, nil
 }
 
 func extractTurnstileURLHost(raw string) string {
@@ -398,6 +363,22 @@ func registrableApexDomain(host string) (string, bool) {
 		return eTLDPlusOne, true
 	}
 	return "", false
+}
+
+// registrableApexFromHost returns the registrable root domain (eTLD+1) for any
+// valid public domain host (e.g. "api.example.com" -> "example.com",
+// "api.example.co.uk" -> "example.co.uk"). IP literals, localhost/internal
+// domains, and bare public suffixes return ("", false).
+func registrableApexFromHost(host string) (string, bool) {
+	normalized, err := NormalizeSubsiteDomain(host)
+	if err != nil {
+		return "", false
+	}
+	eTLDPlusOne, err := publicsuffix.EffectiveTLDPlusOne(normalized)
+	if err != nil || eTLDPlusOne == "" {
+		return "", false
+	}
+	return eTLDPlusOne, true
 }
 
 // IsEnabled 检查 Turnstile 是否启用

@@ -88,14 +88,16 @@ func TestAuthHandler_TurnstileSplitDomainHostnameValidation(t *testing.T) {
 		return m
 	}
 
-	t.Run("send_verify_code_split_domain_example_and_www_succeed", func(t *testing.T) {
+	t.Run("send_verify_code_split_domain_allows_apex_www_and_api_across_proxy_and_direct_calls", func(t *testing.T) {
 		for _, tc := range []struct {
 			name         string
 			reqHost      string
 			verifiedHost string
 		}{
-			{name: "apex_frontend_with_api_base_url", reqHost: "example.com", verifiedHost: "example.com"},
-			{name: "www_frontend_with_api_base_url", reqHost: "www.example.com", verifiedHost: "www.example.com"},
+			{name: "same_origin_proxy_apex", reqHost: "example.com", verifiedHost: "example.com"},
+			{name: "same_origin_proxy_www", reqHost: "www.example.com", verifiedHost: "www.example.com"},
+			{name: "cross_origin_direct_to_api_from_apex", reqHost: "api.example.com", verifiedHost: "example.com"},
+			{name: "cross_origin_direct_to_api_from_www", reqHost: "api.example.com", verifiedHost: "www.example.com"},
 			{name: "api_domain_direct", reqHost: "api.example.com", verifiedHost: "api.example.com"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -117,29 +119,34 @@ func TestAuthHandler_TurnstileSplitDomainHostnameValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("send_verify_code_rejects_cross_site_replay_and_ignores_forwarded_host_and_origin", func(t *testing.T) {
-		verifier := &turnstileFixedHostnameVerifier{hostname: "evil.attacker.com"}
-		h := newTurnstileTestAuthHandler(baseSettings(nil), nil, verifier, map[string]bool{"sub.example.com": true})
+	t.Run("send_verify_code_rejects_sibling_subdomain_even_with_matching_client_host_headers", func(t *testing.T) {
+		for _, badHost := range []string{"evil.example.com", "site.org", "sub.example.com"} {
+			t.Run(badHost, func(t *testing.T) {
+				verifier := &turnstileFixedHostnameVerifier{hostname: badHost}
+				h := newTurnstileTestAuthHandler(baseSettings(nil), nil, verifier, map[string]bool{"sub.example.com": true})
 
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/send-verify-code",
-			strings.NewReader(`{"email":"newuser@example.org","turnstile_token":"replayed-token"}`))
-		req.Host = "example.com"
-		// Attacker attempts header spoofing via X-Forwarded-Host and Origin; both MUST be ignored.
-		req.Header.Set("X-Forwarded-Host", "evil.attacker.com")
-		req.Header.Set("Origin", "https://evil.attacker.com")
-		req.Header.Set("Content-Type", "application/json")
-		c.Request = req
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/send-verify-code",
+					strings.NewReader(`{"email":"newuser@example.org","turnstile_token":"replayed-token"}`))
+				// Even if attacker supplies matching Host / X-Forwarded-Host / Origin directly to backend, MUST reject.
+				req.Host = badHost
+				req.Header.Set("X-Forwarded-Host", badHost)
+				req.Header.Set("Origin", "https://"+badHost)
+				req.Header.Set("Content-Type", "application/json")
+				c.Request = req
 
-		h.SendVerifyCode(c)
-		require.Equal(t, http.StatusBadRequest, w.Code)
-		require.Contains(t, w.Body.String(), "TURNSTILE_VERIFICATION_FAILED")
+				h.SendVerifyCode(c)
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				require.Contains(t, w.Body.String(), "TURNSTILE_VERIFICATION_FAILED")
+			})
+		}
 	})
 
-	t.Run("explicit_frontend_url_blocks_spoofed_host_across_register_login_forgot_password", func(t *testing.T) {
+	t.Run("cross_root_domain_passes_when_frontend_url_configured_and_blocks_spoofed_hosts", func(t *testing.T) {
 		settings := baseSettings(map[string]string{
-			service.SettingKeyFrontendURL:        "https://example.com",
+			service.SettingKeyFrontendURL:        "https://site.org",
+			service.SettingKeyAPIBaseURL:         "https://api.other.com",
 			service.SettingKeyEmailVerifyEnabled: "false",
 		})
 
@@ -171,13 +178,13 @@ func TestAuthHandler_TurnstileSplitDomainHostnameValidation(t *testing.T) {
 
 		for _, ep := range endpoints {
 			t.Run(ep.name+"_rejects_spoofed_host", func(t *testing.T) {
-				verifier := &turnstileFixedHostnameVerifier{hostname: "evil.attacker.com"}
+				verifier := &turnstileFixedHostnameVerifier{hostname: "evil.site.org"}
 				h := newTurnstileTestAuthHandler(settings, nil, verifier, nil)
 
 				w := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(w)
 				req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
-				req.Host = "evil.attacker.com"
+				req.Host = "evil.site.org"
 				req.Header.Set("Content-Type", "application/json")
 				c.Request = req
 
@@ -186,37 +193,22 @@ func TestAuthHandler_TurnstileSplitDomainHostnameValidation(t *testing.T) {
 				require.Contains(t, w.Body.String(), "TURNSTILE_VERIFICATION_FAILED")
 			})
 
-			t.Run(ep.name+"_accepts_www_sibling_of_frontend_url", func(t *testing.T) {
-				verifier := &turnstileFixedHostnameVerifier{hostname: "www.example.com"}
-				h := newTurnstileTestAuthHandler(settings, nil, verifier, nil)
+			t.Run(ep.name+"_accepts_configured_frontend_and_www", func(t *testing.T) {
+				for _, okHost := range []string{"site.org", "www.site.org"} {
+					verifier := &turnstileFixedHostnameVerifier{hostname: okHost}
+					h := newTurnstileTestAuthHandler(settings, nil, verifier, nil)
 
-				w := httptest.NewRecorder()
-				c, _ := gin.CreateTestContext(w)
-				req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
-				req.Host = "www.example.com"
-				req.Header.Set("Content-Type", "application/json")
-				c.Request = req
+					w := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(w)
+					req := httptest.NewRequest(http.MethodPost, ep.path, strings.NewReader(ep.body))
+					req.Host = okHost
+					req.Header.Set("Content-Type", "application/json")
+					c.Request = req
 
-				ep.call(h, c)
-				require.NotContains(t, w.Body.String(), "TURNSTILE_VERIFICATION_FAILED")
+					ep.call(h, c)
+					require.NotContains(t, w.Body.String(), "TURNSTILE_VERIFICATION_FAILED")
+				}
 			})
 		}
-	})
-
-	t.Run("main_site_rejects_active_subsite_token_even_with_spoofed_subsite_host", func(t *testing.T) {
-		verifier := &turnstileFixedHostnameVerifier{hostname: "sub.example.com"}
-		h := newTurnstileTestAuthHandler(baseSettings(nil), nil, verifier, map[string]bool{"sub.example.com": true})
-
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/send-verify-code",
-			strings.NewReader(`{"email":"newuser@example.org","turnstile_token":"sub-token"}`))
-		req.Host = "sub.example.com"
-		req.Header.Set("Content-Type", "application/json")
-		c.Request = req
-
-		h.SendVerifyCode(c)
-		require.Equal(t, http.StatusBadRequest, w.Code)
-		require.Contains(t, w.Body.String(), "TURNSTILE_VERIFICATION_FAILED")
 	})
 }
