@@ -151,12 +151,20 @@ func TestChannelMonitorV2CacheKeys_IsolateExtraSelfOperatedScope(t *testing.T) {
 		buildChannelMonitorV2DimensionsCacheKey(withoutSelfOp, cfg),
 	)
 
-	// Same total union [10, 901] but different main-vs-extra split must produce distinct cache keys.
+	// Same effective group union [10, 901] but different main-vs-extra split must produce distinct cache keys.
+	cfgBoth := ChannelMonitorV2Config{Enabled: true, Version: 1, GroupIDs: []int64{10, 901}}
 	swappedSplit := withSelfOp
 	swappedSplit.AllowedGroupIDs = []int64{10, 901}
 	swappedSplit.ExtraAllowedGroupIDs = nil
+	swappedSplit.ExtraAllowedPlatforms = nil
+	scopedA, emptyA := channelMonitorV2CanonicalScopedGroups(withSelfOp, cfgBoth)
+	scopedB, emptyB := channelMonitorV2CanonicalScopedGroups(swappedSplit, cfgBoth)
+	require.False(t, emptyA)
+	require.False(t, emptyB)
+	require.Equal(t, []int64{10, 901}, scopedA)
+	require.Equal(t, []int64{10, 901}, scopedB)
 	require.NotEqual(t,
-		buildChannelMonitorV2CacheKey("models", false, withSelfOp, cfg, "", 0),
-		buildChannelMonitorV2CacheKey("models", false, swappedSplit, cfg, "", 0),
+		buildChannelMonitorV2CacheKey("models", false, withSelfOp, cfgBoth, "", 0),
+		buildChannelMonitorV2CacheKey("models", false, swappedSplit, cfgBoth, "", 0),
 	)
 }

@@ -148,7 +148,11 @@ func channelMonitorV2ScopedConfig(filter service.ChannelMonitorV2Filter, cfg ser
 
 func (r *channelMonitorV2Repository) GetDimensions(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) (*service.ChannelMonitorV2Dimensions, error) {
 	cfg = channelMonitorV2ScopedConfig(filter, cfg)
-	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
+	// Evaluate catalog emptiness without the current platform picker so a stale
+	// platform selection never blanks out the catalog options needed to recover.
+	catalogScopeFilter := filter
+	catalogScopeFilter.Platforms = nil
+	if channelMonitorV2RestrictedGroupScopeEmpty(catalogScopeFilter, cfg) {
 		return &service.ChannelMonitorV2Dimensions{
 			Platforms: []service.ChannelMonitorV2Dimension{},
 			Groups:    []service.ChannelMonitorV2GroupDimension{},
@@ -913,7 +917,10 @@ func seedChannelMonitorV2MatrixAccumulators(filter service.ChannelMonitorV2Filte
 				}
 				models := []string{""}
 				if groupBy == service.ChannelMonitorV2GroupByPlatformGroupModel && len(filter.Models) > 0 {
-					models = append([]string(nil), filter.Models...)
+					models = channelMonitorV2SelectedModelsForPlatform(filter.Models, info.platform)
+					if len(models) == 0 {
+						continue
+					}
 				}
 				seedRow(info.platform, groupID, info.name, models)
 			}
@@ -988,10 +995,11 @@ func configuredChannelMonitorV2Models(cfg service.ChannelMonitorV2Config, platfo
 		break
 	}
 	if len(filter.Models) > 0 {
+		selectedForPlatform := channelMonitorV2SelectedModelsForPlatform(filter.Models, platform)
 		if len(models) == 0 {
-			models = append(models, filter.Models...)
+			models = append(models, selectedForPlatform...)
 		} else {
-			models = intersectStrings(models, filter.Models)
+			models = intersectStrings(models, selectedForPlatform)
 		}
 	}
 	return models
@@ -2100,13 +2108,49 @@ func channelMonitorV2DisplayModelForGroup(filter service.ChannelMonitorV2Filter,
 	return channelMonitorV2DisplayModel(cfg, platform, model)
 }
 
+func channelMonitorV2ModelOptionMatches(selected, platform, display string) bool {
+	if selected == display {
+		return true
+	}
+	if p, m, ok := strings.Cut(selected, "\x00"); ok {
+		return p == platform && m == display
+	}
+	return false
+}
+
+func channelMonitorV2SelectedModelsForPlatform(filterModels []string, platform string) []string {
+	if len(filterModels) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(filterModels))
+	out := make([]string, 0, len(filterModels))
+	for _, raw := range filterModels {
+		model := raw
+		if p, m, ok := strings.Cut(raw, "\x00"); ok {
+			if p != platform {
+				continue
+			}
+			model = m
+		}
+		if model == "" {
+			continue
+		}
+		if _, dup := seen[model]; dup {
+			continue
+		}
+		seen[model] = struct{}{}
+		out = append(out, model)
+	}
+	return out
+}
+
 func channelMonitorV2ModelSelected(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, platform, model string) bool {
 	if len(filter.Models) == 0 {
 		return true
 	}
 	display := channelMonitorV2DisplayModel(cfg, platform, model)
 	for _, selected := range filter.Models {
-		if selected == display {
+		if channelMonitorV2ModelOptionMatches(selected, platform, display) {
 			return true
 		}
 	}
@@ -2119,7 +2163,7 @@ func channelMonitorV2ModelSelectedForGroup(filter service.ChannelMonitorV2Filter
 	}
 	display := channelMonitorV2DisplayModelForGroup(filter, cfg, platform, groupID, model)
 	for _, selected := range filter.Models {
-		if selected == display {
+		if channelMonitorV2ModelOptionMatches(selected, platform, display) {
 			return true
 		}
 	}

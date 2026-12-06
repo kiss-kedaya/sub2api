@@ -1176,4 +1176,29 @@ func TestChannelMonitorV2DualScopeIsolatesDistributedFromSelfOperatedPolicies(t 
 	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: "anthropic", groupID: 11})
 	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: "grok", groupID: 901})
 	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: "anthropic", groupID: 902})
+
+	// Platform-qualified model picker values (platform + "\x00" + model) emitted by GetDimensions
+	// must match both row selection and platform_group_model matrix seeding cleanly.
+	qualifiedFilter := filter
+	qualifiedFilter.Models = []string{"grok\x00grok-3"}
+	require.True(t, channelMonitorV2ModelSelectedForGroup(qualifiedFilter, cfg, "grok", 901, "grok-3"))
+	require.False(t, channelMonitorV2ModelSelectedForGroup(qualifiedFilter, cfg, "anthropic", 902, "grok-3"))
+	require.False(t, channelMonitorV2ModelSelectedForGroup(qualifiedFilter, cfg, "grok", 901, "grok-4"))
+
+	seededModels := seedChannelMonitorV2MatrixAccumulators(qualifiedFilter, cfg, service.ChannelMonitorV2GroupByPlatformGroupModel, map[int64]channelMonitorV2GroupInfo{
+		11:  {name: "Dist Anthropic", platform: "anthropic"},
+		901: {name: "Self Grok", platform: "grok"},
+		902: {name: "Self Anthropic", platform: "anthropic"},
+	})
+	require.Contains(t, seededModels, channelMonitorV2MatrixKey{platform: "grok", groupID: 901, model: "grok-3"})
+	require.NotContains(t, seededModels, channelMonitorV2MatrixKey{platform: "grok", groupID: 901, model: "grok\x00grok-3"})
+	require.NotContains(t, seededModels, channelMonitorV2MatrixKey{platform: "anthropic", groupID: 902, model: "grok-3"})
+
+	// Stale platform selection must not mark catalog scope empty when clearing filter.Platforms.
+	stalePlatformFilter := filter
+	stalePlatformFilter.Platforms = []string{"openai"}
+	require.True(t, channelMonitorV2RestrictedGroupScopeEmpty(stalePlatformFilter, cfg))
+	catalogScope := stalePlatformFilter
+	catalogScope.Platforms = nil
+	require.False(t, channelMonitorV2RestrictedGroupScopeEmpty(catalogScope, cfg))
 }

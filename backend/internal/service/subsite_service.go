@@ -798,6 +798,7 @@ type SubsiteService struct {
 	distGroupsCache     *gocache.Cache
 	ownerSubsiteCache   *gocache.Cache
 	cnameTargetCache    *gocache.Cache
+	tenantCacheGen      atomic.Uint64
 	cnameCacheGen       atomic.Uint64
 	sf                  singleflight.Group
 
@@ -1323,6 +1324,7 @@ func (s *SubsiteService) InvalidateLocalCaches() {
 	if s == nil {
 		return
 	}
+	s.tenantCacheGen.Add(1)
 	if s.tenantByDomainCache != nil {
 		s.tenantByDomainCache.Flush()
 	}
@@ -1495,21 +1497,26 @@ func (s *SubsiteService) ResolveTenantForMiddleware(ctx context.Context, rawHost
 		}
 	}
 
-	val, sfErr, _ := s.sf.Do("domain:"+domain, func() (any, error) {
+	gen := s.tenantCacheGen.Load()
+	val, sfErr, _ := s.sf.Do(fmt.Sprintf("domain:%s:g%d", domain, gen), func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		tenant, lookupErr := s.repo.GetTenantByDomain(sfCtx, domain)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, ErrSubsiteDomainNotFound) || errors.Is(lookupErr, ErrSubsiteNotFound) {
 				entry := &cachedSubsiteTenantEntry{found: false}
-				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+				if s.tenantCacheGen.Load() == gen {
+					s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+				}
 				return entry, nil
 			}
 			return nil, lookupErr
 		}
 		if tenant == nil {
 			entry := &cachedSubsiteTenantEntry{found: false}
-			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			}
 			return entry, nil
 		}
 		// Suspended/closed subsites on any previously verified/active domain MUST return
@@ -1519,18 +1526,24 @@ func (s *SubsiteService) ResolveTenantForMiddleware(ctx context.Context, rawHost
 		if tenant.IsBlocked() && tenant.DomainStatus != SubsiteDomainStatusPendingDNS {
 			cp := *tenant
 			entry := &cachedSubsiteTenantEntry{found: true, tenant: &cp}
-			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+			}
 			return entry, nil
 		}
 		// Revoked/disabled/unverified domains on non-blocked subsites are treated as unregistered.
 		if tenant.DomainStatus == SubsiteDomainStatusRevoked || tenant.DomainStatus == SubsiteDomainStatusDisabled || tenant.DomainStatus == SubsiteDomainStatusPendingDNS {
 			entry := &cachedSubsiteTenantEntry{found: false}
-			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			}
 			return entry, nil
 		}
 		cp := *tenant
 		entry := &cachedSubsiteTenantEntry{found: true, tenant: &cp}
-		s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+		if s.tenantCacheGen.Load() == gen {
+			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+		}
 		return entry, nil
 	})
 	if sfErr != nil {
@@ -1578,14 +1591,17 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 		}
 	}
 
-	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
+	gen := s.tenantCacheGen.Load()
+	val, err, _ := s.sf.Do(fmt.Sprintf("%s:g%d", cacheKey, gen), func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		sub, subErr := s.repo.GetSubsiteByID(sfCtx, subsiteID)
 		if subErr != nil {
 			if errors.Is(subErr, ErrSubsiteNotFound) {
 				entry := &cachedSubsiteTenantEntry{found: false}
-				s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+				if s.tenantCacheGen.Load() == gen {
+					s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+				}
 				return entry, nil
 			}
 			// Never negative-cache transient DB failures.
@@ -1593,7 +1609,9 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 		}
 		if sub == nil || sub.Status != SubsiteStatusActive {
 			entry := &cachedSubsiteTenantEntry{found: false}
-			s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+			}
 			return entry, nil
 		}
 		primaryDomain, domErr := s.repo.GetPrimaryActiveDomain(sfCtx, subsiteID)
@@ -1609,7 +1627,9 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 		}
 		tenant := sub.ToTenant(primaryDomain, domainStatus)
 		entry := &cachedSubsiteTenantEntry{found: true, tenant: tenant}
-		s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCachePositiveTTL)
+		if s.tenantCacheGen.Load() == gen {
+			s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCachePositiveTTL)
+		}
 		return entry, nil
 	})
 	if err != nil {

@@ -2535,8 +2535,9 @@ async function refreshUpstreamBillingRates() {
   }
 }
 
-async function loadMonitorCustomerVisibility() {
-  if (monitorCustomerVisibilityLoaded.value || typeof subsiteAdminAPI.getBrand !== 'function') return
+async function loadMonitorCustomerVisibility(force = false) {
+  if (savingMonitorCustomerVisibility.value || typeof subsiteAdminAPI.getBrand !== 'function') return
+  if (!force && monitorCustomerVisibilityLoaded.value) return
   const seq = ++monitorCustomerVisibilitySeq
   try {
     const brand = await subsiteAdminAPI.getBrand()
@@ -2546,7 +2547,7 @@ async function loadMonitorCustomerVisibility() {
     }
     monitorCustomerVisibilityLoaded.value = true
   } catch {
-    // Non-blocking: monitor panel still loads with default true state.
+    // Non-blocking: monitor panel still loads with default/previous state.
   }
 }
 
@@ -2557,6 +2558,7 @@ async function toggleMonitorCustomerVisibility(next: boolean) {
   const prev = showSelfOperatedMonitorToCustomers.value
   showSelfOperatedMonitorToCustomers.value = next
   savingMonitorCustomerVisibility.value = true
+  let saveFailed = false
   try {
     const updated = await subsiteAdminAPI.updateBrand({ show_self_operated_monitor: next })
     if (saveSeq !== monitorCustomerVisibilitySeq) return
@@ -2568,6 +2570,7 @@ async function toggleMonitorCustomerVisibility(next: boolean) {
         : t('subsiteAdmin.selfOperated.monitor.customerVisibleSavedOff'),
     )
   } catch (err) {
+    saveFailed = true
     if (saveSeq === monitorCustomerVisibilitySeq) {
       showSelfOperatedMonitorToCustomers.value = prev
     }
@@ -2576,6 +2579,12 @@ async function toggleMonitorCustomerVisibility(next: boolean) {
     )
   } finally {
     savingMonitorCustomerVisibility.value = false
+  }
+  // Reconcile persisted state after a failed PUT (handles committed write + failed read-back
+  // or a failure while the initial GET had been superseded).
+  if (saveFailed) {
+    monitorCustomerVisibilityLoaded.value = false
+    void loadMonitorCustomerVisibility(true)
   }
 }
 
