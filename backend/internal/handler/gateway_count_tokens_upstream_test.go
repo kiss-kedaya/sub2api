@@ -26,17 +26,19 @@ func init() {
 }
 
 type countTokensTestUpstream struct {
-	calls      atomic.Int64
-	lastMethod string
-	lastURL    string
-	status     int
-	respBody   string
+	calls           atomic.Int64
+	lastMethod      string
+	lastURL         string
+	lastHasDeadline bool
+	status          int
+	respBody        string
 }
 
 func (u *countTokensTestUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	u.calls.Add(1)
 	u.lastMethod = req.Method
 	u.lastURL = req.URL.String()
+	_, u.lastHasDeadline = req.Context().Deadline()
 	status := u.status
 	if status == 0 {
 		status = http.StatusOK
@@ -108,6 +110,7 @@ func TestGatewayHandler_CountTokens_ForwardsToUpstream(t *testing.T) {
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.EqualValues(t, 1, upstream.calls.Load())
+		require.True(t, upstream.lastHasDeadline, "count_tokens upstream request must carry a total exchange deadline")
 		require.Contains(t, upstream.lastURL, "/v1/messages/count_tokens")
 		require.JSONEq(t, `{"input_tokens":4242}`, rec.Body.String())
 	})
@@ -238,6 +241,7 @@ func TestOpenAIGatewayHandler_CountTokensAndResponsesInputTokens_ForwardToUpstre
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.EqualValues(t, 1, upstream.calls.Load())
+		require.True(t, upstream.lastHasDeadline, "openai count_tokens bridge request must carry a total exchange deadline")
 		require.Contains(t, upstream.lastURL, "/v1/responses/input_tokens")
 		require.JSONEq(t, `{"input_tokens":31337}`, rec.Body.String())
 	})
@@ -273,6 +277,7 @@ func TestOpenAIGatewayHandler_CountTokensAndResponsesInputTokens_ForwardToUpstre
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.EqualValues(t, 1, upstream.calls.Load())
+		require.True(t, upstream.lastHasDeadline, "openai responses input_tokens request must carry a total exchange deadline")
 		require.Contains(t, upstream.lastURL, "/v1/responses/input_tokens")
 		require.JSONEq(t, `{"object":"response.input_tokens","input_tokens":24680}`, rec.Body.String())
 	})

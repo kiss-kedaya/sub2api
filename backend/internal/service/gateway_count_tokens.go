@@ -7,13 +7,36 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
 
 	"github.com/gin-gonic/gin"
 )
+
+const (
+	defaultCountTokensExchangeTimeout = 60 * time.Second
+	maxCountTokensExchangeTimeout     = 5 * time.Minute
+)
+
+// withCountTokensExchangeTimeout bounds the full upstream exchange (headers + body read)
+// for non-streaming token-counting requests so a stalled upstream body cannot pin an
+// API-key concurrency slot indefinitely.
+func withCountTokensExchangeTimeout(ctx context.Context, cfg *config.Config) (context.Context, context.CancelFunc) {
+	timeout := defaultCountTokensExchangeTimeout
+	if cfg != nil && cfg.Gateway.ResponseHeaderTimeout > 0 {
+		configured := time.Duration(cfg.Gateway.ResponseHeaderTimeout) * time.Second
+		if configured < maxCountTokensExchangeTimeout {
+			timeout = configured
+		} else {
+			timeout = maxCountTokensExchangeTimeout
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
 
 // ForwardCountTokens 转发 count_tokens 请求到上游 API
 // 特点：不记录使用量、仅支持非流式响应
@@ -133,8 +156,10 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return err
 	}
 
-	// 构建上游请求
-	upstreamReq, wireBody, err := s.buildCountTokensRequest(ctx, c, account, body, token, tokenType, reqModel, shouldMimicClaudeCode)
+	// 构建上游请求（为整次非流式 count_tokens 交互绑定总超时，覆盖响应体读取）
+	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
+	defer cancelExchange()
+	upstreamReq, wireBody, err := s.buildCountTokensRequest(exchangeCtx, c, account, body, token, tokenType, reqModel, shouldMimicClaudeCode)
 	if err != nil {
 		s.countTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return err
@@ -177,7 +202,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		logger.LegacyPrintf("service.gateway", "Account %d: detected thinking block signature error on count_tokens, retrying with filtered thinking blocks", account.ID)
 
 		filteredBody := FilterThinkingBlocksForRetry(body, reqModel)
-		retryReq, retryWireBody, buildErr := s.buildCountTokensRequest(ctx, c, account, filteredBody, token, tokenType, reqModel, shouldMimicClaudeCode)
+		retryReq, retryWireBody, buildErr := s.buildCountTokensRequest(exchangeCtx, c, account, filteredBody, token, tokenType, reqModel, shouldMimicClaudeCode)
 		if buildErr == nil {
 			retryReq = applySelfOperatedAccountOutboundGuard(retryReq, account)
 			retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
@@ -278,7 +303,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		return fmt.Errorf("anthropic api key passthrough requires apikey token, got: %s", tokenType)
 	}
 
-	upstreamReq, err := s.buildCountTokensRequestAnthropicAPIKeyPassthrough(ctx, c, account, body, token)
+	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
+	defer cancelExchange()
+	upstreamReq, err := s.buildCountTokensRequestAnthropicAPIKeyPassthrough(exchangeCtx, c, account, body, token)
 	if err != nil {
 		s.countTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return err
@@ -324,14 +351,11 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 
 	if resp.StatusCode >= 400 {
 		defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
-		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
-		}
-
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
-		// 中转站不支持 count_tokens 端点时（404），返回 404 让客户端 fallback 到本地估算。
+		// 中转站不支持 count_tokens 端点时（404），先返回 404 让客户端 fallback 到本地估算，
+		// 不调用 HandleUpstreamError 以避免触发 404 临时不可调度规则误伤账号。
 		// 仅在错误消息明确指向 count_tokens endpoint 不存在时生效，避免误吞其他 404（如错误 base_url）。
 		// 返回 nil 避免 handler 层记录为错误，也不设置 ops 上游错误上下文。
 		if isCountTokensUnsupported404(resp.StatusCode, respBody) {
@@ -340,6 +364,10 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 				account.ID, account.Name, truncateString(upstreamMsg, 512))
 			s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported by upstream")
 			return nil
+		}
+
+		if s.rateLimitService != nil {
+			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
 		}
 
 		upstreamDetail := ""
