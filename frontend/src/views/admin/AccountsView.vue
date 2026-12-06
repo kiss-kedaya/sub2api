@@ -2756,6 +2756,7 @@ const toggleUpstreamHostFilter = (hostKey: string) => {
     mutableParams.upstream_host = hostKey
     collapsedUpstreamGroups.delete(hostKey)
   }
+  clearSelection()
   void reload()
 }
 
@@ -2763,6 +2764,7 @@ const clearUpstreamHostFilter = () => {
   const mutableParams = params as Record<string, unknown>
   if (!mutableParams.upstream_host) return
   delete mutableParams.upstream_host
+  clearSelection()
   void reload()
 }
 

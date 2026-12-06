@@ -325,6 +325,18 @@ func (r *m2HandlerAccountRepo) GetByID(ctx context.Context, id int64) (*service.
 	return cloneM2HandlerAccount(acc), nil
 }
 
+func (r *m2HandlerAccountRepo) GetByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*service.Account, 0, len(ids))
+	for _, id := range ids {
+		if acc, ok := r.accounts[id]; ok && acc != nil {
+			out = append(out, cloneM2HandlerAccount(acc))
+		}
+	}
+	return out, nil
+}
+
 func (r *m2HandlerAccountRepo) GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*service.Account, error) {
 	acc, err := r.r1r2HandlerAccountRepo.GetByIDForSubsite(ctx, id, subsiteID)
 	if err != nil {

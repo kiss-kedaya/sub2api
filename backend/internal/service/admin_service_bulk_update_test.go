@@ -43,12 +43,13 @@ type accountRepoStubForBulkUpdate struct {
 	listCalled          bool
 	lastListParams      pagination.PaginationParams
 	lastListFilters     struct {
-		platform    string
-		accountType string
-		status      string
-		search      string
-		groupID     int64
-		privacyMode string
+		platform     string
+		accountType  string
+		status       string
+		search       string
+		groupID      int64
+		privacyMode  string
+		upstreamHost string
 	}
 }
 
@@ -128,7 +129,7 @@ func (s *accountRepoStubForBulkUpdate) ListAllWithFilters(context.Context, strin
 	return nil, nil
 }
 
-func (s *accountRepoStubForBulkUpdate) ListWithFilters(_ context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]Account, *pagination.PaginationResult, error) {
+func (s *accountRepoStubForBulkUpdate) ListWithFilters(ctx context.Context, params pagination.PaginationParams, platform, accountType, status, search string, groupID int64, privacyMode string) ([]Account, *pagination.PaginationResult, error) {
 	s.listCalled = true
 	s.lastListParams = params
 	s.lastListFilters.platform = platform
@@ -137,6 +138,7 @@ func (s *accountRepoStubForBulkUpdate) ListWithFilters(_ context.Context, params
 	s.lastListFilters.search = search
 	s.lastListFilters.groupID = groupID
 	s.lastListFilters.privacyMode = privacyMode
+	s.lastListFilters.upstreamHost = AccountListUpstreamHostFromContext(ctx)
 	if s.listErr != nil {
 		return nil, nil, s.listErr
 	}
@@ -594,4 +596,49 @@ func TestAdminServiceBulkUpdateAccounts_ValidatesFilterResolvedOpenAITargets(t *
 	requireApplicationErrorReason(t, err, "OPENAI_BULK_TARGET_INVALID")
 	require.Equal(t, []int64{7}, repo.getByIDsIDs)
 	require.Zero(t, repo.bulkUpdateCalls)
+}
+
+func TestAdminServiceBulkUpdateAccounts_RejectsInvalidUpstreamHostFilter(t *testing.T) {
+	for _, rawHost := range []string{"relay.example.com/v1", "bad host", "ftp://relay.example.com"} {
+		t.Run(rawHost, func(t *testing.T) {
+			repo := &accountRepoStubForBulkUpdate{
+				listData:   []Account{{ID: 1}, {ID: 2}},
+				listResult: &pagination.PaginationResult{Total: 2},
+			}
+			svc := &adminServiceImpl{accountRepo: repo}
+
+			result, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+				Filters: &BulkUpdateAccountFilters{UpstreamHost: rawHost},
+				Status:  StatusDisabled,
+			})
+
+			require.Nil(t, result)
+			requireApplicationErrorReason(t, err, "INVALID_UPSTREAM_HOST_FILTER")
+			var appErr *infraerrors.ApplicationError
+			require.ErrorAs(t, err, &appErr)
+			require.Equal(t, int32(http.StatusBadRequest), appErr.Code)
+			require.False(t, repo.listCalled, "invalid upstream_host filter must fail before listing accounts")
+			require.Zero(t, repo.bulkUpdateCalls, "invalid upstream_host filter must never mutate accounts")
+		})
+	}
+}
+
+func TestAdminServiceBulkUpdateAccounts_ForwardsNormalizedUpstreamHostFilter(t *testing.T) {
+	repo := &accountRepoStubForBulkUpdate{
+		listData:   []Account{{ID: 11}},
+		listResult: &pagination.PaginationResult{Total: 1},
+	}
+	svc := &adminServiceImpl{accountRepo: repo}
+
+	result, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
+		Filters: &BulkUpdateAccountFilters{UpstreamHost: "  RELAY.Example.COM:8443  "},
+		Status:  StatusDisabled,
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.True(t, repo.listCalled)
+	require.Equal(t, "relay.example.com:8443", repo.lastListFilters.upstreamHost)
+	require.Equal(t, 1, repo.bulkUpdateCalls)
+	require.Equal(t, []int64{11}, repo.bulkUpdateIDs)
 }

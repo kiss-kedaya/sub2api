@@ -236,15 +236,15 @@ func TestUpstreamBalanceSharedWalletSingleReadPreservesPerKeyStats(t *testing.T)
 		if req.URL.Path == upstreamNewAPIUsagePath {
 			auth := req.Header.Get("Authorization")
 			if auth == "Bearer synthetic-wallet-key-a" {
-				// keyA: remaining $3.80, used $1.20, granted $5.00
+				// keyA: unlimited token backed purely by shared user wallet
 				return 200, nil, fmt.Sprintf(
-					`{"code":true,"data":{"object":"token_usage","name":"token-a","total_available":1900000,"total_used":600000,"total_granted":2500000,"unlimited_quota":false,"user_quota":{"total_available":%.0f,"total_used":1000000}}}`,
+					`{"code":true,"data":{"object":"token_usage","name":"token-a","total_available":0,"total_used":600000,"total_granted":0,"unlimited_quota":true,"user_quota":{"total_available":%.0f,"total_used":1000000}}}`,
 					walletQuotaUnits,
 				)
 			}
-			// keyB: remaining $0.50, used $4.50, granted $5.00
+			// keyB: unlimited token backed purely by shared user wallet
 			return 200, nil, fmt.Sprintf(
-				`{"code":true,"data":{"object":"token_usage","name":"token-b","total_available":250000,"total_used":2250000,"total_granted":2500000,"unlimited_quota":false,"user_quota":{"total_available":%.0f,"total_used":1000000}}}`,
+				`{"code":true,"data":{"object":"token_usage","name":"token-b","total_available":0,"total_used":2250000,"total_granted":0,"unlimited_quota":true,"user_quota":{"total_available":%.0f,"total_used":1000000}}}`,
 				walletQuotaUnits,
 			)
 		}
@@ -291,8 +291,9 @@ func TestUpstreamBalanceSharedWalletSingleReadPreservesPerKeyStats(t *testing.T)
 
 	require.NoError(t, svc.RunDue(context.Background()))
 
-	// Shared wallet must be queried ONLY ONCE across both proven keys!
-	require.Equal(t, int32(3), transport.newAPICalls.Load(), "second proven key in the same wallet must reuse donor wallet_balance without hitting upstream")
+	// Pure shared-wallet keys (unlimited_quota=true) reuse donor wallet_balance
+	// in a single upstream read without hitting the relay a second time.
+	require.Equal(t, int32(3), transport.newAPICalls.Load(), "second proven pure-wallet key must reuse donor wallet_balance without hitting upstream")
 
 	snapA := decodeUpstreamBillingProbeSnapshot(repo.accounts[keyA.ID].Extra)
 	snapB := decodeUpstreamBillingProbeSnapshot(repo.accounts[keyB.ID].Extra)
@@ -300,19 +301,185 @@ func TestUpstreamBalanceSharedWalletSingleReadPreservesPerKeyStats(t *testing.T)
 	require.NotNil(t, snapB.Balance)
 	require.Equal(t, 18.0, snapA.Balance.Data["wallet_balance"])
 	require.Equal(t, 18.0, snapB.Balance.Data["wallet_balance"])
-
-	// Per-key stats MUST NOT be mixed!
-	require.Equal(t, 1.2, snapA.Balance.Data["quota_used"])
-	require.Equal(t, 3.8, snapA.Balance.Data["remaining"])
 	require.Equal(t, "token-a", snapA.Balance.Data["plan_name"])
-
-	require.Equal(t, 4.5, snapB.Balance.Data["quota_used"], "keyB must keep its own token quota_used")
-	require.Equal(t, 0.5, snapB.Balance.Data["remaining"], "keyB must keep its own token remaining")
 	require.Equal(t, "token-b", snapB.Balance.Data["plan_name"], "keyB must keep its own token name")
+	require.Equal(t, true, snapB.Balance.Data["unlimited"])
 
 	// keyB MUST keep its own wallet_route_identity proof so future checks still pass!
 	require.NotEqual(t, snapA.Balance.Data["wallet_route_identity"], snapB.Balance.Data["wallet_route_identity"])
 	require.Equal(t, opsBalanceWalletIdentity(repo.accounts[keyA.ID]), opsBalanceWalletIdentity(repo.accounts[keyB.ID]))
+}
+
+func TestUpstreamBalanceSharedWalletDoesNotSkipLiveProbeForPerKeyQuotaLimitedKeys(t *testing.T) {
+	prevStagger := upstreamSameHostProbeStaggerDelay
+	upstreamSameHostProbeStaggerDelay = 0
+	t.Cleanup(func() { upstreamSameHostProbeStaggerDelay = prevStagger })
+
+	now := time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC)
+	walletQuotaUnits := 10_000_000.0 // $20.00
+	keyBAvailableUnits := 250_000.0  // $0.50 initially -> drops to $0.10 later
+
+	transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+		if req.URL.Path == upstreamNewAPIStatusPath {
+			return 200, nil, `{"data":{"quota_per_unit":500000}}`
+		}
+		if req.URL.Path == upstreamNewAPIUsagePath {
+			if req.Header.Get("Authorization") == "Bearer synthetic-limited-key-a" {
+				return 200, nil, fmt.Sprintf(
+					`{"code":true,"data":{"object":"token_usage","name":"limited-a","total_available":1900000,"total_used":600000,"total_granted":2500000,"unlimited_quota":false,"user_quota":{"total_available":%.0f,"total_used":1000000}}}`,
+					walletQuotaUnits,
+				)
+			}
+			return 200, nil, fmt.Sprintf(
+				`{"code":true,"data":{"object":"token_usage","name":"limited-b","total_available":%.0f,"total_used":%.0f,"total_granted":2500000,"unlimited_quota":false,"user_quota":{"total_available":%.0f,"total_used":1000000}}}`,
+				keyBAvailableUnits,
+				2_500_000.0-keyBAvailableUnits,
+				walletQuotaUnits,
+			)
+		}
+		return 404, nil, `{}`
+	}}
+
+	makeNewAPIAcc := func(id int64, key string) *Account {
+		return &Account{
+			ID: id, Name: fmt.Sprintf("newapi-limited-%d", id), Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+			Status: StatusActive, Schedulable: true, Concurrency: 1,
+			Credentials: map[string]any{"api_key": key, "base_url": "https://limited-newapi.example.invalid/v1"},
+			Extra: map[string]any{
+				accountOpsProviderExtraKey:          "new_api",
+				UpstreamBillingUserIDExtraKey:       int64(7),
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey:        &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK, UpstreamKind: UpstreamKindNewAPI},
+			},
+		}
+	}
+
+	keyA := makeNewAPIAcc(50211, "synthetic-limited-key-a")
+	keyB := makeNewAPIAcc(50212, "synthetic-limited-key-b")
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{keyA.ID: keyA, keyB.ID: keyB}}
+	settingsRepo := &upstreamBillingProbeSettingRepo{values: map[string]string{
+		SettingKeyUpstreamBillingProbeSettings: `{"enabled":true,"interval_minutes":30,"balance_interval_minutes":30}`,
+	}}
+	svc := newUpstreamBillingProbeTestService(repo, transport, settingsRepo)
+	svc.now = func() time.Time { return now }
+
+	// Prove both keys initially.
+	_, err := svc.ProbeAccount(context.Background(), keyA.ID)
+	require.NoError(t, err)
+	now = now.Add(upstreamNewAPIMinInterval)
+	_, err = svc.ProbeAccount(context.Background(), keyB.ID)
+	require.NoError(t, err)
+	initialBReceivedAt := *decodeUpstreamBillingProbeSnapshot(repo.accounts[keyB.ID].Extra).Balance.ReceivedAt
+
+	// Advance past balance_interval_minutes; wallet changes to $18, keyB remaining drops to $0.10.
+	// Pin NextProbeAt deterministically so keyA always runs first in RunDue and populates sharedWalletCache
+	// before keyB is evaluated in the same cycle.
+	walletQuotaUnits = 9_000_000.0
+	keyBAvailableUnits = 50_000.0
+	now = now.Add(45 * time.Minute)
+	snapAPre := decodeUpstreamBillingProbeSnapshot(repo.accounts[keyA.ID].Extra)
+	snapAPre.NextProbeAt = now.Add(-2 * time.Minute)
+	snapAPre.Balance.NextProbeAt = probeTimePtr(now.Add(-2 * time.Minute))
+	repo.accounts[keyA.ID].Extra[UpstreamBillingProbeExtraKey] = snapAPre
+	snapBPre := decodeUpstreamBillingProbeSnapshot(repo.accounts[keyB.ID].Extra)
+	snapBPre.NextProbeAt = now.Add(-1 * time.Minute)
+	snapBPre.Balance.NextProbeAt = probeTimePtr(now.Add(-1 * time.Minute))
+	repo.accounts[keyB.ID].Extra[UpstreamBillingProbeExtraKey] = snapBPre
+
+	// First RunDue probes keyA live; keyB MUST NOT reuse shared wallet to stamp fresh
+	// timestamps onto its stale per-key remaining ($0.50). Instead New API pacing defers keyB.
+	require.NoError(t, svc.RunDue(context.Background()))
+	require.Equal(t, int32(3), transport.newAPICalls.Load(), "keyA probes live while keyB hits local pacing deferral instead of faking fresh per-key balance")
+	snapBAfterFirst := decodeUpstreamBillingProbeSnapshot(repo.accounts[keyB.ID].Extra)
+	require.Equal(t, initialBReceivedAt, *snapBAfterFirst.Balance.ReceivedAt, "stale per-key remaining must never receive donor's fresh ReceivedAt")
+	require.Equal(t, 0.5, snapBAfterFirst.Balance.Data["remaining"])
+
+	// After the 65s local site pacing deferral elapses, keyB runs its own live probe and sees $0.10!
+	now = now.Add(upstreamNewAPILocalDeferralDelay + time.Second)
+	require.NoError(t, svc.RunDue(context.Background()))
+	snapBAfterLive := decodeUpstreamBillingProbeSnapshot(repo.accounts[keyB.ID].Extra)
+	require.Equal(t, int32(4), transport.newAPICalls.Load(), "per-key limited account must run its own live probe")
+	require.InDelta(t, 0.1, snapBAfterLive.Balance.Data["remaining"], 1e-9)
+	require.Equal(t, 18.0, snapBAfterLive.Balance.Data["wallet_balance"])
+	require.True(t, snapBAfterLive.Balance.ReceivedAt.After(initialBReceivedAt))
+}
+
+func TestUpstreamBalanceSharedWalletSub2APIUnrestrictedVsQuotaLimited(t *testing.T) {
+	now := time.Date(2026, 12, 6, 9, 45, 0, 0, time.UTC)
+	svc := newUpstreamBillingProbeTestService(&upstreamBillingProbeAccountRepo{}, &dedupProbeHTTPTransport{}, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return now }
+
+	makeSub2Acc := func(id int64, key string, data map[string]any) *Account {
+		acc := &Account{
+			ID: id, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": key, "base_url": "https://sub2-wallet.example.invalid/v1"},
+			Extra: map[string]any{
+				accountOpsProviderExtraKey:    "sub2api",
+				UpstreamBillingUserIDExtraKey: int64(42),
+			},
+		}
+		target := upstreamBillingProbeTarget{apiKey: key}
+		cloned := cloneBalanceData(data)
+		cloned["wallet_route_identity"] = upstreamWalletRouteProof(acc, target, acc.GetCredential("base_url"))
+		past := now.Add(-40 * time.Minute)
+		acc.Extra[UpstreamBillingProbeExtraKey] = &UpstreamBillingProbeSnapshot{
+			Status:       UpstreamBillingProbeStatusOK,
+			UpstreamKind: UpstreamKindSub2API,
+			Balance: &UpstreamBalanceSnapshot{
+				Status:     UpstreamBillingProbeStatusOK,
+				ReceivedAt: probeTimePtr(past),
+				FreshUntil: probeTimePtr(past.Add(60 * time.Minute)),
+				Source:     UpstreamBalanceSourceSub2APIUsage,
+				Data:       cloned,
+			},
+		}
+		return acc
+	}
+
+	donor := makeSub2Acc(50221, "synthetic-sub2-donor", map[string]any{
+		"is_valid": true, "mode": "unrestricted", "remaining": 99.5, "wallet_balance": 99.5, "unit": "USD",
+	})
+	donorSnap := decodeUpstreamBillingProbeSnapshot(donor.Extra)
+	donorSnap.Balance.ReceivedAt = probeTimePtr(now)
+	donorSnap.Balance.FreshUntil = probeTimePtr(now.Add(60 * time.Minute))
+	svc.recordSharedBalanceObservation(context.Background(), donor, upstreamBillingProbeTarget{apiKey: "synthetic-sub2-donor"}, donor.GetCredential("base_url"), donorSnap)
+
+	unrestrictedPeer := makeSub2Acc(50222, "synthetic-sub2-unrestricted", map[string]any{
+		"is_valid": true, "mode": "unrestricted", "remaining": 50.0, "wallet_balance": 50.0, "unit": "USD",
+	})
+	quotaLimitedPeer := makeSub2Acc(50223, "synthetic-sub2-limited", map[string]any{
+		"is_valid": true, "mode": "quota_limited", "remaining": 2.0, "quota_limit": 10.0, "quota_used": 8.0, "wallet_balance": 50.0, "unit": "USD",
+	})
+
+	autoCtx := withUpstreamProbeAutomated(context.Background())
+
+	snapUnrestricted := &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK, UpstreamKind: UpstreamKindSub2API}
+	reused := svc.tryReuseSharedBalance(
+		autoCtx,
+		unrestrictedPeer,
+		upstreamBillingProbeTarget{apiKey: unrestrictedPeer.GetCredential("api_key")},
+		unrestrictedPeer.GetCredential("base_url"),
+		30,
+		now,
+		decodeUpstreamBillingProbeSnapshot(unrestrictedPeer.Extra),
+		snapUnrestricted,
+	)
+	require.True(t, reused, "Sub2API unrestricted wallet peer must reuse donor wallet_balance")
+	require.Equal(t, 99.5, snapUnrestricted.Balance.Data["wallet_balance"])
+	require.Equal(t, 99.5, snapUnrestricted.Balance.Data["remaining"])
+
+	snapLimited := &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK, UpstreamKind: UpstreamKindSub2API}
+	reusedLimited := svc.tryReuseSharedBalance(
+		autoCtx,
+		quotaLimitedPeer,
+		upstreamBillingProbeTarget{apiKey: quotaLimitedPeer.GetCredential("api_key")},
+		quotaLimitedPeer.GetCredential("base_url"),
+		30,
+		now,
+		decodeUpstreamBillingProbeSnapshot(quotaLimitedPeer.Extra),
+		snapLimited,
+	)
+	require.False(t, reusedLimited, "Sub2API quota_limited peer must not skip live probe via shared wallet cache")
 }
 
 func TestUpstreamBalanceSharedWalletIsolatesDifferentUsersTenantsAndSubsites(t *testing.T) {
@@ -527,4 +694,271 @@ func TestUpstreamBillingProbeSameHostSerializedInRunDueAndBatch(t *testing.T) {
 		require.NotNil(t, res.Snapshot)
 	}
 	require.Equal(t, 1, transport.maxConcurrentForHost("same-host-serial.example.invalid"), "ProbeAccounts must serialize keys on the same host")
+}
+
+func TestUpstreamBalanceExactKeyIsolatesPathRoutedTenants(t *testing.T) {
+	now := time.Date(2026, 12, 6, 13, 0, 0, 0, time.UTC)
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-06T00:00:00Z"}`
+
+	var tenantACalls, tenantBCalls atomic.Int32
+	transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+		switch req.URL.Path {
+		case "/tenant-a/v1/sub2api/billing", "/tenant-b/v1/sub2api/billing":
+			return 200, nil, billingBody
+		case "/tenant-a/v1/usage":
+			tenantACalls.Add(1)
+			return 200, nil, `{"isValid":true,"mode":"unrestricted","remaining":11.5,"balance":11.5,"unit":"USD"}`
+		case "/tenant-b/v1/usage":
+			tenantBCalls.Add(1)
+			return 200, nil, `{"isValid":true,"mode":"unrestricted","remaining":77.5,"balance":77.5,"unit":"USD"}`
+		default:
+			return 404, nil, `{}`
+		}
+	}}
+
+	accTenantA := &Account{
+		ID: 50601, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-shared-path-key", "base_url": "https://relay.example.invalid/tenant-a/v1"},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	accTenantB := &Account{
+		ID: 50602, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-shared-path-key", "base_url": "https://relay.example.invalid/tenant-b/v1"},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+
+	keyA := upstreamExactKeyBalanceCacheKey(accTenantA, upstreamBillingProbeTarget{apiKey: "synthetic-shared-path-key"}, accTenantA.GetCredential("base_url"))
+	keyB := upstreamExactKeyBalanceCacheKey(accTenantB, upstreamBillingProbeTarget{apiKey: "synthetic-shared-path-key"}, accTenantB.GetCredential("base_url"))
+	require.NotEmpty(t, keyA)
+	require.NotEmpty(t, keyB)
+	require.NotEqual(t, keyA, keyB, "different path-routed tenants must produce distinct exact-key cache keys")
+
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{accTenantA.ID: accTenantA, accTenantB.ID: accTenantB}}
+	svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return now }
+
+	results := svc.ProbeAccounts(context.Background(), []int64{accTenantA.ID, accTenantB.ID})
+	require.Len(t, results, 2)
+	require.Empty(t, results[0].Error)
+	require.Empty(t, results[1].Error)
+	require.Equal(t, int32(1), tenantACalls.Load())
+	require.Equal(t, int32(1), tenantBCalls.Load(), "tenant-b must not reuse tenant-a's cached balance")
+	require.Equal(t, 11.5, results[0].Snapshot.Balance.Data["wallet_balance"])
+	require.Equal(t, 77.5, results[1].Snapshot.Balance.Data["wallet_balance"])
+}
+
+func TestUpstreamBalanceCustomUsageExcludedFromSharedCache(t *testing.T) {
+	now := time.Date(2026, 12, 6, 13, 30, 0, 0, time.UTC)
+	svc := newUpstreamBillingProbeTestService(&upstreamBillingProbeAccountRepo{}, &dedupProbeHTTPTransport{}, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return now }
+
+	baseURL := "https://custom-usage-dedup.example.invalid/v1"
+	target := upstreamBillingProbeTarget{apiKey: "synthetic-custom-usage-key"}
+	accNormal := &Account{
+		ID: 50701, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": target.apiKey, "base_url": baseURL},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	accCustom := &Account{
+		ID: 50702, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": target.apiKey, "base_url": baseURL},
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey: true,
+			CustomUsageExtraKey:                 map[string]any{"enabled": true, "template": "custom"},
+		},
+	}
+
+	// 1. Custom usage result must never be published into sameKeyBalanceCache.
+	customSnap := &UpstreamBillingProbeSnapshot{
+		Status:       UpstreamBillingProbeStatusOK,
+		UpstreamKind: UpstreamKindNewAPI,
+		Balance: &UpstreamBalanceSnapshot{
+			Status:     UpstreamBillingProbeStatusOK,
+			ReceivedAt: probeTimePtr(now),
+			FreshUntil: probeTimePtr(now.Add(60 * time.Minute)),
+			Source:     UpstreamBalanceSourceCustomUsage,
+			Data:       map[string]any{"is_valid": true, "remaining": 12.5, "wallet_balance": 12.5, "unit": "USD"},
+		},
+	}
+	svc.recordSharedBalanceObservation(context.Background(), accCustom, target, baseURL, customSnap)
+
+	autoCtx := withUpstreamProbeAutomated(context.Background())
+	normalSnap := &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK}
+	require.False(
+		t,
+		svc.tryReuseSharedBalance(autoCtx, accNormal, target, baseURL, 30, now, nil, normalSnap),
+		"custom_usage balance must never enter or be reused by normal credential cache",
+	)
+
+	// 2. Normal probe observation must not be reused by an account with custom usage enabled.
+	normalOKSnap := &UpstreamBillingProbeSnapshot{
+		Status:       UpstreamBillingProbeStatusOK,
+		UpstreamKind: UpstreamKindSub2API,
+		Balance: &UpstreamBalanceSnapshot{
+			Status:     UpstreamBillingProbeStatusOK,
+			ReceivedAt: probeTimePtr(now),
+			FreshUntil: probeTimePtr(now.Add(60 * time.Minute)),
+			Source:     UpstreamBalanceSourceSub2APIUsage,
+			Data:       map[string]any{"is_valid": true, "mode": "unrestricted", "remaining": 88.0, "wallet_balance": 88.0, "unit": "USD"},
+		},
+	}
+	svc.recordSharedBalanceObservation(context.Background(), accNormal, target, baseURL, normalOKSnap)
+
+	customAttempt := &UpstreamBillingProbeSnapshot{Status: UpstreamBillingProbeStatusOK}
+	require.False(
+		t,
+		svc.tryReuseSharedBalance(autoCtx, accCustom, target, baseURL, 30, now, nil, customAttempt),
+		"account with active custom usage extractor must not reuse normal credential cache",
+	)
+}
+
+func TestUpstreamBillingProbeRateAuthRejectionEvictsAndNeverReusesSameKeyCache(t *testing.T) {
+	now := time.Date(2026, 12, 6, 14, 0, 0, 0, time.UTC)
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-06T00:00:00Z"}`
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":64.0,"balance":64.0,"unit":"USD"}`
+
+	var revoked atomic.Bool
+	transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+		if revoked.Load() {
+			if req.URL.Path == "/v1/sub2api/billing" || req.URL.Path == upstreamBalanceProbePath || req.URL.Path == upstreamNewAPIUsagePath {
+				return http.StatusUnauthorized, nil, `{"error":"invalid api key"}`
+			}
+			return http.StatusNotFound, nil, `{}`
+		}
+		if req.URL.Path == "/v1/sub2api/billing" {
+			return 200, nil, billingBody
+		}
+		if req.URL.Path == upstreamBalanceProbePath {
+			return 200, nil, usageBody
+		}
+		return 404, nil, `{}`
+	}}
+
+	accA := &Account{
+		ID: 50801, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-revoke-key", "base_url": "https://revoke-test.example.invalid/v1"},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	accB := &Account{
+		ID: 50802, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+		Credentials: map[string]any{"api_key": "synthetic-revoke-key", "base_url": "https://revoke-test.example.invalid/v1"},
+		Extra:       map[string]any{UpstreamBillingProbeEnabledExtraKey: true},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{accA.ID: accA, accB.ID: accB}}
+	svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+	svc.now = func() time.Time { return now }
+
+	// Warm sameKeyBalanceCache via accA while key is valid.
+	snapA, err := svc.ProbeAccount(context.Background(), accA.ID)
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBillingProbeStatusOK, snapA.Balance.Status)
+
+	// Revoke the key; accB probes in an automated cycle and gets 401 on /v1/sub2api/billing.
+	revoked.Store(true)
+	snapB, err := svc.probeScheduledAccountWithIntervals(context.Background(), accB.ID, 30, 30)
+	require.NoError(t, err)
+	require.NotNil(t, snapB.Balance)
+	require.NotEqual(t, UpstreamBillingProbeStatusOK, snapB.Balance.Status, "401 on billing probe must never be masked by cached OK balance")
+	require.Equal(t, "invalid_key", snapB.Balance.LastError)
+
+	// Cache entry must also have been evicted so subsequent peers cannot reuse it.
+	exactKey := upstreamExactKeyBalanceCacheKey(accA, upstreamBillingProbeTarget{apiKey: "synthetic-revoke-key"}, accA.GetCredential("base_url"))
+	_, stillCached := svc.sameKeyBalanceCache.Load(exactKey)
+	require.False(t, stillCached, "401 on billing probe must evict sameKeyBalanceCache immediately")
+}
+
+func TestUpstreamBillingProbeFailureRetriesNotPostponedByOtherSideInterval(t *testing.T) {
+	prevBase := upstreamBalanceRetryBaseDelay
+	prevMax := upstreamBalanceRetryMaxDelay
+	upstreamBalanceRetryBaseDelay = 2 * time.Second
+	upstreamBalanceRetryMaxDelay = 10 * time.Second
+	t.Cleanup(func() {
+		upstreamBalanceRetryBaseDelay = prevBase
+		upstreamBalanceRetryMaxDelay = prevMax
+	})
+
+	billingBody := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":1.0,"resolved_rate_multiplier":1.0,"peak_rate_enabled":false,"effective_rate_multiplier":1.0,"observed_at":"2026-12-06T00:00:00Z"}`
+	usageBody := `{"isValid":true,"mode":"unrestricted","remaining":25.0,"balance":25.0,"unit":"USD"}`
+
+	t.Run("rate failure is not postponed by longer balance interval", func(t *testing.T) {
+		now := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			if req.URL.Path == "/v1/sub2api/billing" {
+				return http.StatusInternalServerError, nil, `{"error":"temporary failure"}`
+			}
+			if req.URL.Path == upstreamBalanceProbePath {
+				return http.StatusOK, nil, usageBody
+			}
+			return 404, nil, `{}`
+		}}
+		acc := &Account{
+			ID: 50901, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-sched-1", "base_url": "https://sched-rate-fail.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:       UpstreamBillingProbeStatusOK,
+					UpstreamKind: UpstreamKindSub2API,
+				},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{acc.ID: acc}}
+		svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		snap, err := svc.probeAccountWithModeAndIntervals(context.Background(), acc.ID, 10, 60, false)
+		require.NoError(t, err)
+		require.NotNil(t, snap.RateNextProbeAt)
+		require.NotNil(t, snap.Balance)
+		require.NotNil(t, snap.Balance.NextProbeAt)
+		require.True(t, snap.RateNextProbeAt.Before(*snap.Balance.NextProbeAt), "failed rate retry must be scheduled on rate interval (~10m), before balance interval (~60m)")
+		require.Equal(t, *snap.RateNextProbeAt, snap.NextProbeAt, "NextProbeAt must wake for the failed rate retry rather than waiting for the 60m balance interval")
+	})
+
+	t.Run("balance retry preserving OK status is not aligned to rate interval", func(t *testing.T) {
+		now := time.Date(2026, 12, 6, 15, 30, 0, 0, time.UTC)
+		transport := &dedupProbeHTTPTransport{handler: func(req *http.Request) (int, http.Header, string) {
+			if req.URL.Path == "/v1/sub2api/billing" {
+				return http.StatusOK, nil, billingBody
+			}
+			if req.URL.Path == upstreamBalanceProbePath {
+				return http.StatusInternalServerError, nil, `{"error":"usage backend down"}`
+			}
+			return 404, nil, `{}`
+		}}
+		prevReceived := now.Add(-30 * time.Minute)
+		acc := &Account{
+			ID: 50902, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Concurrency: 1,
+			Credentials: map[string]any{"api_key": "synthetic-sched-2", "base_url": "https://sched-bal-fail.example.invalid/v1"},
+			Extra: map[string]any{
+				UpstreamBillingProbeEnabledExtraKey: true,
+				UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+					Status:       UpstreamBillingProbeStatusOK,
+					UpstreamKind: UpstreamKindSub2API,
+					Balance: &UpstreamBalanceSnapshot{
+						Status:     UpstreamBillingProbeStatusOK,
+						ReceivedAt: probeTimePtr(prevReceived),
+						FreshUntil: probeTimePtr(prevReceived.Add(60 * time.Minute)),
+						Source:     UpstreamBalanceSourceSub2APIUsage,
+						Data:       map[string]any{"is_valid": true, "remaining": 25.0, "unit": "USD"},
+					},
+				},
+			},
+		}
+		repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{acc.ID: acc}}
+		svc := newUpstreamBillingProbeTestService(repo, transport, &upstreamBillingProbeSettingRepo{})
+		svc.now = func() time.Time { return now }
+
+		// Equal intervals (30m == 30m): rate succeeds while balance fails and keeps
+		// Status=="ok" with LastError="http_error" and RetryCount==1.
+		snap, err := svc.probeAccountWithModeAndIntervals(context.Background(), acc.ID, 30, 30, false)
+		require.NoError(t, err)
+		require.NotNil(t, snap.Balance)
+		require.Equal(t, UpstreamBillingProbeStatusOK, snap.Balance.Status)
+		require.Equal(t, "http_error", snap.Balance.LastError)
+		require.Equal(t, 1, snap.Balance.RetryCount)
+		require.Nil(t, snap.Balance.NextProbeAt, "failed balance retry must not be marked fresh for 30m")
+		require.NotNil(t, snap.RateNextProbeAt)
+		require.True(t, snap.NextProbeAt.Before(now.Add(time.Minute)), "NextProbeAt must keep short balance retry delay instead of aligning to 30m rate interval")
+	})
 }

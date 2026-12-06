@@ -151,7 +151,8 @@ const mountView = () => mount(AccountsView, {
       },
       AccountBulkActionsBar: {
         props: ['selectedIds', 'totalResults'],
-        template: '<div data-test="bulk-selected-count">{{ selectedIds.length }}</div>'
+        emits: ['select-all-results'],
+        template: '<div><span data-test="bulk-selected-count">{{ selectedIds.length }}</span><button type="button" data-test="trigger-select-all-results" @click="$emit(\'select-all-results\')" /></div>'
       },
       UButton: {
         props: ['label', 'icon', 'title'],
@@ -259,7 +260,7 @@ describe('AccountsView upstream grouping (#942)', () => {
     await cards[0].get('[data-test="upstream-group-header-toggle"]').trigger('click')
     expect(cards[0].find('[data-test="data-table"]').exists()).toBe(false)
 
-    // Clicking "Only this upstream" triggers backend reload with upstream_host
+    // Clicking "Only this upstream" clears prior selection and triggers backend reload with upstream_host
     listAccounts.mockResolvedValueOnce({
       items: sampleAccounts.slice(0, 2),
       total: 2,
@@ -270,13 +271,25 @@ describe('AccountsView upstream grouping (#942)', () => {
     await cards[0].get('[data-test="upstream-group-filter"]').trigger('click')
     await flushPromises()
 
+    expect(wrapper.get('[data-test="bulk-selected-count"]').text()).toBe('0')
     const lastCallParams = listAccounts.mock.calls.at(-1)?.[2]
     expect(lastCallParams).toMatchObject({ upstream_host: 'relay-a.example.com' })
     expect(wrapper.get('[data-test="upstream-group-toolbar"]').text()).toContain(
       'admin.accounts.upstreamGrouping.filteredScopeSummary'
     )
 
-    // Clicking clear upstream filter removes upstream_host cleanly
+    // Re-select rows inside the filtered group, then clear upstream filter -> selection clears too
+    const filteredCards = wrapper.findAll('[data-test="upstream-group-card"]')
+    const filteredCheckbox = filteredCards[0].get('[data-test="upstream-group-select"]')
+    if (filteredCheckbox.element.tagName === 'INPUT') {
+      await filteredCheckbox.trigger('change')
+    } else {
+      await filteredCheckbox.trigger('click')
+    }
+    await flushPromises()
+    expect(wrapper.get('[data-test="bulk-selected-count"]').text()).toBe('2')
+
+    // Clicking clear upstream filter removes upstream_host cleanly and clears selection
     listAccounts.mockResolvedValueOnce({
       items: sampleAccounts,
       total: 40,
@@ -287,8 +300,51 @@ describe('AccountsView upstream grouping (#942)', () => {
     await wrapper.get('[data-test="upstream-group-clear-filter"]').trigger('click')
     await flushPromises()
 
+    expect(wrapper.get('[data-test="bulk-selected-count"]').text()).toBe('0')
     const clearedParams = listAccounts.mock.calls.at(-1)?.[2]
     expect(clearedParams.upstream_host).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('invalidates in-flight select-all-results when toggling or clearing upstream_host filter', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-test="account-upstream-group-toggle"]').trigger('click')
+    await flushPromises()
+
+    // Start an in-flight select-all-results fetch that resolves AFTER upstream filter toggles
+    let resolveSelectAll!: (value: unknown) => void
+    const pendingSelectAll = new Promise((resolve) => {
+      resolveSelectAll = resolve
+    })
+    listAccounts.mockImplementationOnce(() => pendingSelectAll)
+
+    await wrapper.get('[data-test="trigger-select-all-results"]').trigger('click')
+
+    // Toggle upstream filter while select-all-results is still in flight
+    listAccounts.mockResolvedValueOnce({
+      items: sampleAccounts.slice(0, 2),
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    const cards = wrapper.findAll('[data-test="upstream-group-card"]')
+    await cards[0].get('[data-test="upstream-group-filter"]').trigger('click')
+    await flushPromises()
+
+    // Resolve the stale select-all-results request -> must be ignored because clearSelection bumped requestVersion
+    resolveSelectAll({
+      items: sampleAccounts,
+      total: 4,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="bulk-selected-count"]').text()).toBe('0')
     wrapper.unmount()
   })
 })

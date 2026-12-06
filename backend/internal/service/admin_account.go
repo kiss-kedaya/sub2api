@@ -1385,7 +1385,11 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 	}
 
 	listCtx := ctx
-	if upstreamHost := NormalizeAccountUpstreamHostFilter(filters.UpstreamHost); upstreamHost != "" {
+	if rawHost := strings.TrimSpace(filters.UpstreamHost); rawHost != "" {
+		upstreamHost := NormalizeAccountUpstreamHostFilter(rawHost)
+		if upstreamHost == "" {
+			return nil, infraerrors.BadRequest("INVALID_UPSTREAM_HOST_FILTER", "invalid upstream_host filter")
+		}
 		listCtx = WithAccountListUpstreamHost(listCtx, upstreamHost)
 	}
 

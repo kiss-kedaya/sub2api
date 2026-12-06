@@ -147,10 +147,7 @@ func upstreamExactKeyBalanceCacheKey(account *Account, target upstreamBillingPro
 	if account == nil || target.apiKey == "" {
 		return ""
 	}
-	siteRoot := upstreamSiteRootURL(baseURL, "/")
-	if canonical := canonicalAccountOpsSite(siteRoot); canonical != "" {
-		siteRoot = canonical
-	}
+	siteRoot := canonicalAccountOpsSite(baseURL)
 	if siteRoot == "" {
 		return ""
 	}
@@ -258,6 +255,11 @@ func (s *UpstreamBillingProbeService) recordSharedBalanceObservation(
 	if bal.Status != UpstreamBillingProbeStatusOK || bal.Data == nil || bal.ReceivedAt == nil || bal.ReceivedAt.IsZero() {
 		return
 	}
+	// Custom usage extractors are configured per account with arbitrary endpoints
+	// and extraction rules; never publish them into shared credential/wallet caches.
+	if bal.Source == UpstreamBalanceSourceCustomUsage || opsConfiguredCustomUsage(account) {
+		return
+	}
 	entry := upstreamBalanceSharedEntry{
 		donorAccountID: account.ID,
 		observedAt:     bal.ReceivedAt.UTC(),
@@ -348,6 +350,11 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	if !upstreamProbeIsAutomated(ctx) && upstreamProbeBatchID(ctx) == "" {
 		return false
 	}
+	// Accounts with an active custom usage extractor have account-specific
+	// endpoints/extractors and must never bypass them via shared probe caches.
+	if opsConfiguredCustomUsage(account) {
+		return false
+	}
 	// Never mask a previous auth/IP rejection (401/403) with a cached peer
 	// reading: a rejected account must prove recovery directly against the
 	// upstream once its backoff elapses.
@@ -361,6 +368,7 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 		if raw, ok := s.sameKeyBalanceCache.Load(exactKey); ok {
 			if entry, ok := raw.(upstreamBalanceSharedEntry); ok &&
 				entry.donorAccountID != account.ID &&
+				entry.source != UpstreamBalanceSourceCustomUsage &&
 				upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
 				cloned := cloneBalanceData(entry.data)
 				// Stamp THIS account's own route proof (includes local platform).
@@ -400,6 +408,9 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	if previous.Balance.LastError == "invalid_key" || previous.Balance.LastError == "ip_forbidden" {
 		return false
 	}
+	if previous.Balance.Source == UpstreamBalanceSourceCustomUsage {
+		return false
+	}
 	walletKey := upstreamSharedWalletCacheKey(account)
 	if walletKey == "" {
 		return false
@@ -409,7 +420,27 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 		return false
 	}
 	entry, ok := raw.(upstreamBalanceSharedEntry)
-	if !ok || entry.donorAccountID == account.ID || !upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
+	if !ok ||
+		entry.donorAccountID == account.ID ||
+		entry.source == UpstreamBalanceSourceCustomUsage ||
+		!upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
+		return false
+	}
+	effectiveKind := normalizeUpstreamKind(snapshot.UpstreamKind)
+	if effectiveKind == "" {
+		effectiveKind = normalizeUpstreamKind(previous.UpstreamKind)
+	}
+	if effectiveKind != "" && entry.upstreamKind != "" && effectiveKind != entry.upstreamKind {
+		return false
+	}
+	if effectiveKind == "" {
+		effectiveKind = entry.upstreamKind
+	}
+	// Only skip live probing via shared-wallet reuse when this key is purely
+	// backed by the shared wallet (no independent per-key quota cap/remaining/
+	// subscription windows). Keys with per-key limits must run their own live
+	// probe so stale per-key balances are never stamped with fresh timestamps.
+	if !canReuseSharedWalletWithoutLiveProbe(effectiveKind, previous.Balance.Data) {
 		return false
 	}
 	donorWalletBalance, hasWallet := opsNumber(entry.data["wallet_balance"])
@@ -418,8 +449,7 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	}
 
 	// Start strictly from THIS account's own previous balance data so per-key
-	// quota_used, quota_limit, remaining, unlimited, plan_name, expires_at,
-	// windows, and wallet_route_identity stay isolated.
+	// metadata (plan_name, expires_at, wallet_route_identity) stays isolated.
 	merged := cloneBalanceData(previous.Balance.Data)
 	merged["wallet_balance"] = donorWalletBalance
 	merged["wallet_status"] = "available"
@@ -435,7 +465,7 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	}
 	// On Sub2API unrestricted wallet-mode keys (no per-key quota_limit or
 	// windows), `remaining` mirrors the shared user wallet balance.
-	if entry.upstreamKind == UpstreamKindSub2API && isSub2APIWalletModeBalanceData(merged) {
+	if effectiveKind == UpstreamKindSub2API && isSub2APIWalletModeBalanceData(merged) {
 		merged["remaining"] = donorWalletBalance
 	}
 	// Re-assert THIS account's own authenticated route proof.
@@ -482,4 +512,49 @@ func isSub2APIWalletModeBalanceData(data map[string]any) bool {
 		return false
 	}
 	return true
+}
+
+// canReuseSharedWalletWithoutLiveProbe reports whether an account's spendable
+// balance depends solely on the shared wallet rather than independent per-key
+// quotas or windows, making it safe to reuse a sibling's wallet observation and
+// advance ReceivedAt/FreshUntil/NextProbeAt without masking stale per-key stats.
+func canReuseSharedWalletWithoutLiveProbe(upstreamKind string, data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	if mode, _ := data["mode"].(string); mode == "quota_limited" {
+		return false
+	}
+	if _, hasQuotaLimit := data["quota_limit"]; hasQuotaLimit {
+		return false
+	}
+	if _, hasWindows := data["windows"]; hasWindows {
+		return false
+	}
+	if unlimited, _ := data["unlimited"].(bool); unlimited {
+		// On Sub2API, unlimited=true comes from a subscription (-1 remaining),
+		// not a shared wallet. On New API, unlimited_quota=true has no per-key
+		// remaining cap and is bounded solely by the shared user wallet.
+		if upstreamKind == UpstreamKindSub2API {
+			return false
+		}
+		if _, hasRemaining := data["remaining"]; hasRemaining {
+			return false
+		}
+		return true
+	}
+	if upstreamKind == UpstreamKindSub2API {
+		if _, hasQuotaUsed := data["quota_used"]; hasQuotaUsed {
+			return false
+		}
+		return isSub2APIWalletModeBalanceData(data)
+	}
+	if _, hasRemaining := data["remaining"]; hasRemaining {
+		return false
+	}
+	if _, hasQuotaUsed := data["quota_used"]; hasQuotaUsed {
+		return false
+	}
+	_, hasWallet := opsNumber(data["wallet_balance"])
+	return hasWallet
 }

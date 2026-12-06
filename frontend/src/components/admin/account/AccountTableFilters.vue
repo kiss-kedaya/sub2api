@@ -129,7 +129,8 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 
 import { UPSTREAM_DEFAULT_GROUP_KEY } from '@/utils/accountUpstreamGroup'
 
-const FILTER_KEYS = ['platform', 'type', 'status', 'privacy_mode', 'group', 'upstream_host'] as const
+const MANAGED_FILTER_KEYS = ['platform', 'type', 'status', 'privacy_mode', 'group'] as const
+const FILTER_KEYS = [...MANAGED_FILTER_KEYS, 'upstream_host'] as const
 type FilterKey = (typeof FILTER_KEYS)[number]
 // Filters that live in the collapsible row (platform and status sit in the toolbar).
 const PANEL_FILTER_KEYS: readonly FilterKey[] = ['type', 'privacy_mode', 'group']
@@ -233,10 +234,14 @@ const clearFilter = (key: FilterKey) => {
 }
 
 const resetFilters = () => {
-  emit('update:filters', {
+  const nextFilters: Record<string, any> = {
     ...props.filters,
-    ...Object.fromEntries(FILTER_KEYS.map((key) => [key, '']))
-  })
+    ...Object.fromEntries(MANAGED_FILTER_KEYS.map((key) => [key, '']))
+  }
+  if ('upstream_host' in props.filters) {
+    nextFilters.upstream_host = ''
+  }
+  emit('update:filters', nextFilters)
   emit('change')
   nextTick(focusToggle)
 }
