@@ -90,7 +90,7 @@
             size="sm"
             :label="t('common.tryAgain')"
             data-testid="workspace-retry-btn"
-            @click="loadTeamData"
+            @click="() => loadTeamData()"
           />
         </template>
       </UAlert>

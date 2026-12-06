@@ -477,7 +477,7 @@
             icon="i-lucide-refresh-cw"
             class="rounded-lg"
             data-testid="billing-invoices-retry"
-            @click="fetchMyInvoices"
+            @click="() => fetchMyInvoices()"
           >
             {{ t('billing.retry') }}
           </UButton>

@@ -17,7 +17,7 @@
             :title="t('common.refresh')"
             :aria-label="t('common.refresh')"
             data-testid="subsite-apply-refresh"
-            @click="loadStatus"
+            @click="() => loadStatus()"
           />
         </template>
       </UserPageHeader>
@@ -35,7 +35,7 @@
           :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
           :label="t('common.refresh')"
           data-testid="subsite-apply-refresh"
-          @click="loadStatus"
+          @click="() => loadStatus()"
         />
       </div>
 
@@ -83,7 +83,7 @@
         data-testid="subsite-apply-load-error"
       >
         <template #actions>
-          <UButton color="error" variant="soft" size="sm" :label="t('common.tryAgain')" @click="loadStatus" />
+          <UButton color="error" variant="soft" size="sm" :label="t('common.tryAgain')" @click="() => loadStatus()" />
         </template>
       </UAlert>
 

@@ -155,7 +155,7 @@
               :disabled="loading"
               :title="t('common.refresh')"
               :aria-label="t('common.refresh')"
-              @click="loadApiKeys"
+              @click="() => loadApiKeys()"
             />
             <div class="relative" ref="columnDropdownRef">
               <UButton

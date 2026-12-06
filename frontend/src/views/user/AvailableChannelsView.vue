@@ -35,7 +35,7 @@
                 :disabled="loading"
                 :title="t('common.refresh', 'Refresh')"
                 :aria-label="t('common.refresh', 'Refresh')"
-                @click="loadChannels"
+                @click="() => loadChannels()"
               />
             </div>
           </div>
