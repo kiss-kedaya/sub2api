@@ -9,7 +9,7 @@ import { ref, readonly, computed } from 'vue'
  *
  * 功能：
  * 1. 在路由切换时显示加载状态
- * 2. 快速导航（< 100ms）不显示加载指示器（防闪烁）
+ * 2. 快速导航（< 180ms）不显示加载指示器（防闪烁）
  * 3. 导航取消时正确重置状态
  */
 export function useNavigationLoading() {
@@ -25,8 +25,8 @@ export function useNavigationLoading() {
   // 是否应该显示加载指示器（考虑防闪烁逻辑）
   const shouldShowLoading = ref(false)
 
-  // 防闪烁延迟时间（毫秒）
-  const ANTI_FLICKER_DELAY = 100
+  // 防闪烁延迟时间（毫秒）：避免 <180ms 的瞬时路由切换闪烁顶部进度条
+  const ANTI_FLICKER_DELAY = 180
 
   /**
    * 清理计时器

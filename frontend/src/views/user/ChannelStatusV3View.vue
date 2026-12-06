@@ -75,9 +75,10 @@
         />
       </div>
 
-      <div v-if="loading && rows.length === 0" class="signal-channel-loading-grid grid grid-cols-1 gap-5 rounded-lg md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+      <div v-if="showLoadingGrid" class="signal-channel-loading-grid grid grid-cols-1 gap-5 rounded-lg md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <div v-for="i in 8" :key="i" class="h-72 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none" />
       </div>
+      <div v-else-if="loading && !hasLoadedOnce" class="min-h-72" aria-busy="true" />
       <EmptyState v-else-if="rows.length === 0" :title="t('channelMonitorV3.emptyTitle')" :description="t('channelMonitorV3.emptyDescription')" />
       <div v-else class="channel-status-board space-y-8" data-testid="channel-status-board">
         <section
@@ -166,7 +167,14 @@ import VendorStatusBanner from '@/components/user/monitor/VendorStatusBanner.vue
 import VendorStatusDrawer from '@/components/user/monitor/VendorStatusDrawer.vue'
 import VendorPlatformBadge from '@/components/user/monitor/VendorPlatformBadge.vue'
 import { useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useVendorStatus } from '@/composables/useVendorStatus'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
 import { buildChannelStatusLayout, channelStatusLayoutBlockKey } from '@/features/channel-monitor-v2/channelStatusLayout'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
@@ -186,17 +194,39 @@ const ranges = computed(() => [
   { value: '7d' as MonitorRange, label: t('channelMonitorV3.ranges.7d') },
   { value: '30d' as MonitorRange, label: t('channelMonitorV3.ranges.30d') },
 ])
+const MONITOR_V3_CACHE_KEY = 'user:monitor:v3:90m'
+const GROUPS_AVAILABLE_CACHE_KEY = 'user:groups:available'
+const GROUPS_RATES_CACHE_KEY = 'user:groups:rates'
+const MONITOR_WATCH_SUBS_CACHE_KEY = 'user:monitor:watchSubs'
+
+interface CachedMonitorV3 {
+  snapshot: MonitorSnapshot
+  matrix: MonitorMatrixResponse
+}
+
+const cachedMonitor = getViewCache<CachedMonitorV3>(MONITOR_V3_CACHE_KEY)
+const cachedGroups = getViewCache<Group[]>(GROUPS_AVAILABLE_CACHE_KEY)
+const cachedRates = getViewCache<Record<number, number>>(GROUPS_RATES_CACHE_KEY)
+const cachedWatchSubs = getViewCache<number[]>(MONITOR_WATCH_SUBS_CACHE_KEY)
+
 const filter = ref<MonitorFilter>({ range: '90m', platforms: [], groupIds: [], models: [] })
-const snapshot = ref<MonitorSnapshot | null>(null)
-const matrix = ref<MonitorMatrixResponse | null>(null)
+const snapshot = ref<MonitorSnapshot | null>(cachedMonitor?.snapshot ?? null)
+const matrix = ref<MonitorMatrixResponse | null>(cachedMonitor?.matrix ?? null)
+const hasLoadedOnce = ref(Boolean(cachedMonitor))
 const loading = ref(false)
 const refreshing = ref(false)
-const userGroupRates = ref<Record<number, number>>({})
+const userGroupRates = ref<Record<number, number>>(
+  cachedGroups
+    ? Object.fromEntries(cachedGroups.map(group => [group.id, cachedRates?.[group.id] ?? group.rate_multiplier]))
+    : {},
+)
 // Backend-computed display hints per group (recent base rate change, new group).
-const groupSignals = ref<Record<number, GroupSignalSource>>({})
-const subscribedGroupIds = ref<Set<number>>(new Set())
+const groupSignals = ref<Record<number, GroupSignalSource>>(
+  cachedGroups ? Object.fromEntries(cachedGroups.map(group => [group.id, group])) : {},
+)
+const subscribedGroupIds = ref<Set<number>>(new Set(cachedWatchSubs ?? []))
 const watchPendingIds = ref<Set<number>>(new Set())
-const watchSubscriptionsState = ref<'loading' | 'ready' | 'error'>('loading')
+const watchSubscriptionsState = ref<'loading' | 'ready' | 'error'>(cachedWatchSubs ? 'ready' : 'loading')
 let watchLoadSeq = 0
 const countdownSeconds = ref(0)
 let lastRefreshInterval = 60
@@ -209,6 +239,10 @@ let countdownTimer: number | null = null
 const rows = computed(() => [...(matrix.value?.items ?? [])]
   .filter(row => row.group_id != null && row.group_id > 0)
   .sort((a, b) => (a.group_id ?? 0) - (b.group_id ?? 0)))
+const showLoadingGrid = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => rows.value.length > 0 || hasLoadedOnce.value,
+})
 const platformSections = computed(() => {
   const grouped = new Map<string, typeof rows.value>()
   for (const row of rows.value) {
@@ -271,21 +305,29 @@ function resolveGroupName(groupId: number): string {
 
 async function loadWatchSubscriptions() {
   const seq = ++watchLoadSeq
-  watchSubscriptionsState.value = 'loading'
+  const cacheGen = getViewCacheGeneration()
+  if (watchSubscriptionsState.value !== 'ready') {
+    watchSubscriptionsState.value = 'loading'
+  }
   try {
     const ids = await groupWatchAPI.listSubscriptions()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, ids, { generation: cacheGen })
     if (seq !== watchLoadSeq) return
     subscribedGroupIds.value = new Set(ids)
     watchSubscriptionsState.value = 'ready'
   } catch (error) {
-    if (seq !== watchLoadSeq) return
-    watchSubscriptionsState.value = 'error'
+    if (seq !== watchLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (watchSubscriptionsState.value !== 'ready') {
+      watchSubscriptionsState.value = 'error'
+    }
     console.warn('Failed to load group watch subscriptions', error)
   }
 }
 
 async function toggleGroupWatch(groupId: number) {
   if (!groupId || watchSubscriptionsState.value !== 'ready' || watchPendingIds.value.has(groupId)) return
+  const cacheGen = getViewCacheGeneration()
   const wasSubscribed = subscribedGroupIds.value.has(groupId)
   const nextSubscribed = !wasSubscribed
 
@@ -307,6 +349,9 @@ async function toggleGroupWatch(groupId: number) {
       await groupWatchAPI.unsubscribe(groupId)
       appStore.showSuccess(t('channelMonitorV3.watchUnsubscribedToast', { name: resolveGroupName(groupId) }))
     }
+    if (isViewCacheGenerationCurrent(cacheGen)) {
+      setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value], { generation: cacheGen })
+    }
   } catch (error) {
     const reverted = new Set(subscribedGroupIds.value)
     if (wasSubscribed) reverted.add(groupId)
@@ -321,12 +366,16 @@ async function toggleGroupWatch(groupId: number) {
 }
 
 async function loadUserGroupRates() {
+  const cacheGen = getViewCacheGeneration()
   try {
     const [groups, customRates] = await Promise.all([
       userGroupsAPI.getAvailable(),
       userGroupsAPI.getUserGroupRates(),
     ])
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const typedGroups = groups as Group[]
+    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, typedGroups, { generation: cacheGen })
+    setViewCache(GROUPS_RATES_CACHE_KEY, customRates, { generation: cacheGen })
     userGroupRates.value = Object.fromEntries(
       typedGroups.map(group => [group.id, customRates[group.id] ?? group.rate_multiplier]),
     )
@@ -345,6 +394,7 @@ async function reload(silent = true) {
   controller?.abort()
   const request = new AbortController()
   controller = request
+  const cacheGen = getViewCacheGeneration()
   refreshing.value = true
   if (!silent) loading.value = true
   try {
@@ -352,9 +402,17 @@ async function reload(silent = true) {
       api.getSnapshot(filter.value, false, request.signal),
       api.getMatrix(filter.value, 'platform_group', false, request.signal),
     ])
-    if (request.signal.aborted || controller !== request) return
+    if (request.signal.aborted || controller !== request || !isViewCacheGenerationCurrent(cacheGen)) return
     snapshot.value = nextSnapshot
     matrix.value = nextMatrix
+    hasLoadedOnce.value = true
+    if (filter.value.range === '90m') {
+      setViewCache(
+        MONITOR_V3_CACHE_KEY,
+        { snapshot: nextSnapshot, matrix: nextMatrix },
+        { generation: cacheGen },
+      )
+    }
     scheduleRefresh(nextSnapshot.coverage.bootstrap?.active ? 10 : nextSnapshot.config.refresh_interval_seconds)
   } catch (error) {
     const e = error as { name?: string; code?: string }
@@ -392,7 +450,7 @@ onMounted(() => {
   void loadVendorStatus()
   void loadUserGroupRates()
   void loadWatchSubscriptions()
-  void reload(false)
+  void reload(Boolean(cachedMonitor))
 })
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', handleVisibilityChange)

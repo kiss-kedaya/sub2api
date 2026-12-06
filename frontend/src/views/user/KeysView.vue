@@ -155,7 +155,7 @@
               :disabled="loading"
               :title="t('common.refresh')"
               :aria-label="t('common.refresh')"
-              @click="loadApiKeys"
+              @click="() => loadApiKeys()"
             />
             <div class="relative" ref="columnDropdownRef">
               <UButton
@@ -213,7 +213,7 @@
         <DataTable
           :columns="columns"
           :data="tableRows"
-          :loading="loading || rotationOnlyLoading"
+          :loading="showTableLoading"
           :server-side-sort="true"
           :sticky-actions-column="false"
           :selectable="!isTeamScope"
@@ -1883,7 +1883,15 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 import IpWhitelistAssist from '@/components/keys/IpWhitelistAssist.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useAppUpdate } from '@/composables/useAppUpdate'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 
 const { t } = useI18n()
 const router = inject(routerKey, null)
@@ -1980,6 +1988,7 @@ const keyScopeOptions = computed(() => [
 ])
 const onKeyScopeChange = () => {
   keyScopeGeneration += 1
+  hasLoadedKeysOnce.value = false
   showRotationOnly.value = false
   rotationOnlyRows.value = []
   rotationOnlyLoading.value = false
@@ -2099,7 +2108,24 @@ const columns = computed<Column[]>(() =>
   allColumns.value.filter((col) => ALWAYS_VISIBLE_COLUMNS.has(col.key) || !hiddenColumns.has(col.key))
 )
 
-const apiKeys = ref<ApiKey[]>([])
+const KEYS_LIST_CACHE_KEY = 'user:keys:list'
+const GROUPS_AVAILABLE_CACHE_KEY = 'user:groups:available'
+const GROUPS_RATES_CACHE_KEY = 'user:groups:rates'
+
+interface CachedKeysList {
+  page_size: number
+  items: ApiKey[]
+  total: number
+  pages: number
+}
+
+const persistedPageSize = getPersistedPageSize()
+const cachedKeysList = getViewCache<CachedKeysList>(KEYS_LIST_CACHE_KEY)
+const keysListMatched = cachedKeysList && cachedKeysList.page_size === persistedPageSize
+const cachedGroups = getViewCache<Group[]>(GROUPS_AVAILABLE_CACHE_KEY)
+const cachedGroupRates = getViewCache<Record<number, number>>(GROUPS_RATES_CACHE_KEY)
+
+const apiKeys = ref<ApiKey[]>(keysListMatched ? cachedKeysList.items : [])
 // Selection is scoped to the rows on screen: it is pruned on every reload and
 // every local removal, so a bulk delete can never touch a row the user cannot see.
 const selectedKeyIds = ref<Array<string | number>>([])
@@ -2132,6 +2158,13 @@ const batchRotateSealing = ref(false)
 const batchRotateSealError = ref('')
 const batchRotateSealStatus = ref<Record<number, 'sealed' | 'failed' | 'skipped'>>({})
 
+let keysMutationVersion = 0
+const markKeysMutated = (invalidateDashboard = false) => {
+  keysMutationVersion += 1
+  invalidateViewCache('user:keys')
+  if (invalidateDashboard) invalidateViewCache('user:dashboard')
+}
+
 // A bulk edit never touches a row we cannot see: reload the current page after
 // the modal reports back, so group moves and status flips are visible at once.
 const handleBulkEditApplied = async (result: { updated: number; failed: number }) => {
@@ -2141,17 +2174,19 @@ const handleBulkEditApplied = async (result: { updated: number; failed: number }
   } else {
     appStore.showError(t('keys.bulkEdit.appliedPartial', { updated: result.updated, failed: result.failed }))
   }
+  markKeysMutated()
   await loadApiKeys()
   void syncRotationRemediation()
 }
 const keyRowId = (row: ApiKey) => row.id
-const groups = ref<Group[]>([])
+const groups = ref<Group[]>(cachedGroups ?? [])
 // 分组列表是否成功加载过：为空数组和"还没加载/加载失败"必须区分，
 // 只有确认「一个可绑定分组都没有」时才允许建无分组 key。
-const groupsLoaded = ref(false)
+const groupsLoaded = ref(cachedGroups !== undefined)
 const hasAvailableGroups = computed(() => groups.value.length > 0)
 const availableGroupsById = computed(() => new Map(groups.value.map((group) => [group.id, group])))
 const loading = ref(false)
+const hasLoadedKeysOnce = ref(Boolean(keysListMatched))
 const submitting = ref(false)
 const now = ref(new Date())
 let resetTimer: ReturnType<typeof setInterval> | null = null
@@ -2170,13 +2205,13 @@ const closeUsageDialog = () => {
   showUsageDialog.value = false
   usageDialogKey.value = null
 }
-const userGroupRates = ref<Record<number, number>>({})
+const userGroupRates = ref<Record<number, number>>(cachedGroupRates ?? {})
 
 const pagination = ref({
   page: 1,
-  page_size: getPersistedPageSize(),
-  total: 0,
-  pages: 0
+  page_size: persistedPageSize,
+  total: keysListMatched ? cachedKeysList.total : 0,
+  pages: keysListMatched ? cachedKeysList.pages : 0
 })
 const sortState = ref({
   sort_by: 'created_at',
@@ -2203,6 +2238,10 @@ const pendingRotationCount = computed(() => {
 const showRotationOnly = ref(false)
 const rotationOnlyRows = ref<ApiKey[]>([])
 const rotationOnlyLoading = ref(false)
+const showTableLoading = useDelayedLoading(
+  () => loading.value || rotationOnlyLoading.value,
+  { delayMs: 180, hasData: () => hasLoadedKeysOnce.value && !rotationOnlyLoading.value }
+)
 
 const tableRows = computed(() => (showRotationOnly.value && !isTeamScope.value ? rotationOnlyRows.value : apiKeys.value))
 
@@ -2834,12 +2873,17 @@ const loadQueueSnapshot = async (ids: number[], signal: AbortSignal) => {
     if (!signal.aborted) queueWaiting.value = Object.fromEntries(snapshot.items.map(item => [item.id, item.current_waiting]))
   } catch { /* A failed snapshot stays unknown; the key table remains usable. */ }
 }
-const loadApiKeys = async () => {
+const loadApiKeys = async (silent = false) => {
+  const isSilent = silent === true
   abortController?.abort()
   const controller = new AbortController()
   abortController = controller
   const { signal } = controller
-  loading.value = true
+  const cacheGen = getViewCacheGeneration()
+  const startMutationVersion = keysMutationVersion
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     if (keyScopeTeamId.value !== null) {
       const response = await teamsAPI.listTeamAPIKeys(keyScopeTeamId.value, {
@@ -2847,8 +2891,9 @@ const loadApiKeys = async () => {
         page_size: pagination.value.page_size,
         ...activeListFilters(),
       })
-      if (signal.aborted) return
+      if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
       apiKeys.value = response.items
+      hasLoadedKeysOnce.value = true
       pruneSelection()
       pagination.value.total = response.total
       pagination.value.pages = response.pages
@@ -2861,12 +2906,32 @@ const loadApiKeys = async () => {
     const response = await keysAPI.list(pagination.value.page, pagination.value.page_size, activeListFilters(), {
       signal
     })
-    if (signal.aborted) return
+    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
     apiKeys.value = response.items
+    hasLoadedKeysOnce.value = true
     pruneSelection()
     void loadQueueSnapshot(response.items.filter(key => (key.concurrency_limit ?? 0) > 0).map(key => key.id), signal)
     pagination.value.total = response.total
     pagination.value.pages = response.pages
+    if (
+      pagination.value.page === 1 &&
+      !filterSearch.value &&
+      !filterStatus.value &&
+      filterGroupId.value === '' &&
+      sortState.value.sort_by === 'created_at' &&
+      sortState.value.sort_order === 'desc'
+    ) {
+      setViewCache(
+        KEYS_LIST_CACHE_KEY,
+        {
+          page_size: pagination.value.page_size,
+          items: response.items,
+          total: response.total,
+          pages: response.pages,
+        },
+        { generation: cacheGen },
+      )
+    }
     loading.value = false
 
     // Usage numbers are secondary; don't keep the key table spinning while
@@ -2875,7 +2940,7 @@ const loadApiKeys = async () => {
       const keyIds = response.items.map((k) => k.id)
       try {
         const usageResponse = await usageAPI.getDashboardApiKeysUsage(keyIds, { signal })
-        if (signal.aborted) return
+        if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
         usageStats.value = usageResponse.stats
       } catch (e) {
         if (!isAbortError(e)) {
@@ -2885,7 +2950,7 @@ const loadApiKeys = async () => {
       // 一屏概览的近 24h 调用/消耗：一次批量查询，按 id 合并回列表行。
       try {
         const overviewResponse = await keysAPI.getOverview(keyIds)
-        if (signal.aborted) return
+        if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
         const next: Record<number, ApiKeyOverview24h> = {}
         overviewResponse.items.forEach((item) => {
           next[item.id] = item
@@ -2903,7 +2968,9 @@ const loadApiKeys = async () => {
     if (isAbortError(error) || signal.aborted) {
       return
     }
-    appStore.showError(t('keys.failedToLoad'))
+    if (!isSilent || !hasLoadedKeysOnce.value) {
+      appStore.showError(t('keys.failedToLoad'))
+    }
   } finally {
     if (abortController === controller) {
       loading.value = false
@@ -2912,17 +2979,25 @@ const loadApiKeys = async () => {
 }
 
 const loadGroups = async () => {
+  const cacheGen = getViewCacheGeneration()
   try {
-    groups.value = await userGroupsAPI.getAvailable()
+    const next = await userGroupsAPI.getAvailable()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    groups.value = next
     groupsLoaded.value = true
+    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, next, { generation: cacheGen })
   } catch (error) {
     console.error('Failed to load groups:', error)
   }
 }
 
 const loadUserGroupRates = async () => {
+  const cacheGen = getViewCacheGeneration()
   try {
-    userGroupRates.value = await userGroupsAPI.getUserGroupRates()
+    const next = await userGroupsAPI.getUserGroupRates()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    userGroupRates.value = next
+    setViewCache(GROUPS_RATES_CACHE_KEY, next, { generation: cacheGen })
   } catch (error) {
     console.error('Failed to load user group rates:', error)
   }
@@ -3208,6 +3283,7 @@ const rotateKeyValue = async (key: ApiKey) => {
     }
     const payload = verification === ROTATE_VERIFY_NO_FACTOR ? undefined : verification
     const updated = await keysAPI.rotateKey(key.id, payload)
+    markKeysMutated()
     const { key: rotatedSecret, ...rotatedMasked } = updated
     const merged = mergeKeyLocally(rotatedMasked as ApiKey)
     // 轮换后旧明文立即作废：先删掉内存里的旧条目，再用新明文覆盖同一 id。
@@ -3276,6 +3352,7 @@ const toggleKeyStatus = async (key: ApiKey) => {
   const newStatus = key.status === 'active' ? 'inactive' : 'active'
   try {
     const updated = await keysAPI.toggleStatus(key.id, newStatus)
+    markKeysMutated(true)
     const merged = mergeKeyLocally(updated)
     if (merged && !matchesActiveFilters(merged)) {
       // The row no longer belongs under the active status filter; drop it locally.
@@ -3378,6 +3455,7 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
     key.group_id = newGroupId
     key.group_ids = newGroupId == null ? [] : [newGroupId]
     const updated = await keysAPI.update(key.id, { group_id: newGroupId })
+    markKeysMutated()
     // Merge the response so the row and its group badge update in place.
     mergeKeyLocally(updated)
     appStore.showSuccess(t('keys.groupChangedSuccess'))
@@ -3731,6 +3809,7 @@ const handleSubmit = async () => {
         updates.status = formData.value.status
       }
       const updated = await keysAPI.update(selectedKey.value.id, updates)
+      markKeysMutated()
       if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
         mergeKeyLocally(updated)
       }
@@ -3758,6 +3837,7 @@ const handleSubmit = async () => {
         }
       )
       // 明文只在当次响应里：列表行只放脱敏视图，明文交给回执弹窗。
+      markKeysMutated(true)
       const { key: createdSecret, ...createdMasked } = created
       const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
       if (createdSecret) {
@@ -3827,11 +3907,13 @@ const handleDelete = async () => {
   // Optimistic: drop the row immediately and keep a snapshot for rollback.
   showDeleteDialog.value = false
   selectedKey.value = null
+  keysMutationVersion += 1
   const removed = removeKeysLocally([key.id])
   applyTotalDelta(-removed.length)
 
   try {
     await keysAPI.delete(key.id)
+    markKeysMutated(true)
     ephemeralKeys.forget(key.id)
     appStore.showSuccess(t('keys.keyDeletedSuccess'))
     if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
@@ -3922,6 +4004,7 @@ const handleBatchRotate = async () => {
     // batchRotateFactors 为空，服务端会显式放行并记 skipped_no_factor。
     const verification = batchRotateVerificationPayload.value ?? verificationPayload.value
     const result = await keysAPI.batchRotateKeys(ids, verification ?? undefined)
+    markKeysMutated()
     batchRotateResult.value = result
     // 成功条目的新明文只进内存 store（与单条轮换一致），刷新/登出即失效。
     result.results.forEach((item) => {
@@ -4057,11 +4140,13 @@ const handleBulkDelete = async () => {
   if (ids.length === 0) return
   const scopeGen = keyScopeGeneration
 
+  keysMutationVersion += 1
   const removed = removeKeysLocally(ids)
   applyTotalDelta(-removed.length)
 
   try {
     const result = await keysAPI.deleteMany(ids)
+    markKeysMutated(true)
     const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
     if (result.failed.length === 0) {
       result.succeeded.forEach((id) => ephemeralKeys.forget(id))
@@ -4150,6 +4235,7 @@ const resetQuotaUsed = async () => {
   showResetQuotaDialog.value = false
   try {
     const updatedKey = await keysAPI.update(key.id, { reset_quota: true })
+    markKeysMutated()
     appStore.showSuccess(t('keys.quotaResetSuccess'))
     key.quota_used = updatedKey.quota_used
     if (key.status !== updatedKey.status) {
@@ -4182,6 +4268,7 @@ const resetRateLimitUsage = async () => {
   try {
     const target = selectedKey.value
     const updated = await keysAPI.update(target.id, { reset_rate_limit_usage: true })
+    markKeysMutated()
     appStore.showSuccess(t('keys.rateLimitResetSuccess'))
     // Patch only this key instead of reloading the whole page.
     if (mergeKeyLocally(updated)) return
@@ -4267,7 +4354,7 @@ const handleFloatingDropdownReposition = () => {
 
 onMounted(() => {
   loadSavedColumns()
-  loadApiKeys()
+  loadApiKeys(Boolean(keysListMatched))
   void loadRotationSummary()
   loadGroups()
   loadUserGroupRates()

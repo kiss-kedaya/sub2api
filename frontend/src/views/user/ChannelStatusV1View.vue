@@ -18,12 +18,18 @@
         @refresh="manualReload"
       />
 
+      <div
+        v-if="loading && !hasLoadedOnce && !showGridLoading"
+        class="min-h-64"
+        aria-busy="true"
+      />
       <MonitorCardGrid
+        v-else
         class="signal-channel-card-grid"
         :items="items"
         :window="currentWindow"
         :countdown-seconds="countdown"
-        :loading="loading"
+        :loading="showGridLoading"
         :detail-cache="detailCache"
         @card-click="openDetail"
       />
@@ -59,14 +65,28 @@ import MonitorCardGrid from '@/components/user/monitor/MonitorCardGrid.vue'
 import MonitorDetailDialog from '@/components/user/MonitorDetailDialog.vue'
 import { DEFAULT_INTERVAL_SECONDS, STATUS_OPERATIONAL } from '@/constants/channelMonitor'
 import { useAutoRefresh } from '@/composables/useAutoRefresh'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import './channel-signal.css'
 
 const { t } = useI18n()
 const appStore = useAppStore()
 
 // ── State ──
-const items = ref<UserMonitorView[]>([])
+const MONITOR_V1_CACHE_KEY = 'user:monitor:v1:list'
+const cachedItems = getViewCache<UserMonitorView[]>(MONITOR_V1_CACHE_KEY)
+const items = ref<UserMonitorView[]>(cachedItems ?? [])
+const hasLoadedOnce = ref(Boolean(cachedItems))
 const loading = ref(false)
+const showGridLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value,
+})
 const currentWindow = ref<MonitorWindow>('7d')
 const detailCache = reactive<Record<number, UserMonitorDetail>>({})
 const showDetail = ref(false)
@@ -102,11 +122,15 @@ async function reload(silent = false) {
   if (abortController) abortController.abort()
   const ctrl = new AbortController()
   abortController = ctrl
+  const cacheGen = getViewCacheGeneration()
   if (!silent) loading.value = true
   try {
     const res = await listChannelMonitorViews({ signal: ctrl.signal })
-    if (ctrl.signal.aborted || abortController !== ctrl) return
-    items.value = res.items || []
+    if (ctrl.signal.aborted || abortController !== ctrl || !isViewCacheGenerationCurrent(cacheGen)) return
+    const nextItems = res.items || []
+    items.value = nextItems
+    hasLoadedOnce.value = true
+    setViewCache(MONITOR_V1_CACHE_KEY, nextItems, { generation: cacheGen })
   } catch (err: unknown) {
     const e = err as { name?: string; code?: string }
     if (e?.name === 'AbortError' || e?.code === 'ERR_CANCELED') return
@@ -172,7 +196,7 @@ watch(
 )
 
 onMounted(() => {
-  void reload(false)
+  void reload(Boolean(cachedItems))
   if (appStore.cachedPublicSettings?.channel_monitor_enabled !== false) {
     autoRefresh.setEnabled(true)
   }

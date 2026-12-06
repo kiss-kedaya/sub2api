@@ -72,7 +72,7 @@
         <DataTable
           :columns="visibleColumns"
           :data="codes"
-          :loading="loading"
+          :loading="tableLoading"
           :server-side-sort="true"
           default-sort-key="id"
           default-sort-order="desc"
@@ -429,6 +429,8 @@ import { useDialogDraft } from '@/composables/useDialogDraft'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { adminAPI } from '@/api/admin'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import {
@@ -636,8 +638,20 @@ const batchExpiryModeOptions = computed(() => [
   { value: 'custom', label: t('admin.redeem.customExpiry'), icon: 'i-lucide-calendar-clock' }
 ])
 
+interface AdminRedeemInitCache {
+  items: RedeemCode[]
+  total: number
+  pages: number
+  pageSize: number
+  sortBy: string
+  sortOrder: 'asc' | 'desc'
+}
+
+const REDEEM_CACHE_KEY = 'admin:redeem:init'
+
 const codes = ref<RedeemCode[]>([])
 const loading = ref(false)
+const hasLoadedOnce = ref(false)
 const generating = ref(false)
 const batchUpdating = ref(false)
 const searchQuery = ref('')
@@ -654,6 +668,10 @@ const pagination = reactive({
 const sortState = reactive({
   sort_by: 'id',
   sort_order: 'desc' as 'asc' | 'desc'
+})
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || codes.value.length > 0
 })
 
 let abortController: AbortController | null = null
@@ -745,13 +763,24 @@ const buildRedeemQueryFilters = () => ({
   sort_order: sortState.sort_order
 })
 
-const loadCodes = async () => {
+const isDefaultRedeemQuery = () => (
+  pagination.page === 1 &&
+  !searchQuery.value &&
+  !filters.type &&
+  !filters.status
+)
+
+const fetchCodes = async (silent = false) => {
   if (abortController) {
     abortController.abort()
   }
   const currentController = new AbortController()
   abortController = currentController
-  loading.value = true
+  const cacheGen = getViewCacheGeneration()
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     // 卡密列表返回明文 code，属于敏感读：命中 403 STEP_UP_REQUIRED 时弹码并自动重试。
     const response = await withStepUp(() =>
@@ -764,12 +793,23 @@ const loadCodes = async () => {
         }
       )
     )
-    if (!response || currentController.signal.aborted) {
+    if (!response || currentController.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     codes.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
+    hasLoadedOnce.value = true
+    if (isDefaultRedeemQuery()) {
+      setViewCache<AdminRedeemInitCache>(REDEEM_CACHE_KEY, {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        pageSize: pagination.page_size,
+        sortBy: sortState.sort_by,
+        sortOrder: sortState.sort_order
+      }, { generation: cacheGen })
+    }
   } catch (error: any) {
     if (
       currentController.signal.aborted ||
@@ -778,7 +818,9 @@ const loadCodes = async () => {
     ) {
       return
     }
-    appStore.showError(t('admin.redeem.failedToLoad'))
+    if (!isSilent) {
+      appStore.showError(t('admin.redeem.failedToLoad'))
+    }
     console.error('Error loading redeem codes:', error)
   } finally {
     if (abortController === currentController && !currentController.signal.aborted) {
@@ -787,6 +829,8 @@ const loadCodes = async () => {
     }
   }
 }
+
+const loadCodes = () => fetchCodes(false)
 
 let searchTimeout: ReturnType<typeof setTimeout>
 const handleSearch = () => {
@@ -976,6 +1020,7 @@ const handleGenerateCodes = async () => {
       )
     )
     if (!result) return
+    invalidateViewCache('admin:redeem')
     showGenerateDialog.value = false
     // Submitted, not abandoned: the draft must not come back on the next open.
     generateDraft.markSubmitted()
@@ -1029,6 +1074,7 @@ const confirmDelete = async () => {
   try {
     const deleted = await withStepUp(() => adminAPI.redeem.delete(code.id))
     if (!deleted) return
+    invalidateViewCache('admin:redeem')
     appStore.showSuccess(t('admin.redeem.codeDeleted'))
     showDeleteDialog.value = false
     deletingCode.value = null
@@ -1055,6 +1101,7 @@ const confirmDeleteUnused = async () => {
 
     const result = await withStepUp(() => adminAPI.redeem.batchDelete(unusedCodeIds))
     if (!result) return
+    invalidateViewCache('admin:redeem')
     appStore.showSuccess(t('admin.redeem.codesDeleted', { count: result.deleted }))
     showDeleteUnusedDialog.value = false
     loadCodes()
@@ -1090,6 +1137,7 @@ const handleBatchUpdate = async () => {
   try {
     const result = await withStepUp(() => adminAPI.redeem.batchUpdate(ids, fields))
     if (!result) return
+    invalidateViewCache('admin:redeem')
     appStore.showSuccess(t('admin.redeem.batchUpdateSuccess', { count: result.updated }))
     // Submitted successfully: clear the draft instead of keeping it for the next open.
     batchUpdateDraft.markSubmitted()
@@ -1114,8 +1162,21 @@ const loadSubscriptionGroups = async () => {
   }
 }
 
+const cachedInitialCodes = getViewCache<AdminRedeemInitCache>(REDEEM_CACHE_KEY)
+if (
+  cachedInitialCodes &&
+  cachedInitialCodes.pageSize === pagination.page_size &&
+  cachedInitialCodes.sortBy === sortState.sort_by &&
+  cachedInitialCodes.sortOrder === sortState.sort_order
+) {
+  codes.value = cachedInitialCodes.items
+  pagination.total = cachedInitialCodes.total
+  pagination.pages = cachedInitialCodes.pages
+  hasLoadedOnce.value = true
+}
+
 onMounted(() => {
-  loadCodes()
+  void fetchCodes(hasLoadedOnce.value)
   loadSubscriptionGroups()
 })
 

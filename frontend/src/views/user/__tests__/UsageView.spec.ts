@@ -308,55 +308,75 @@ describe('user UsageView', () => {
   })
 
   it('shows the totals as soon as they arrive, while the endpoint chart is still loading', async () => {
-    let finishEndpoints: (value: unknown) => void = () => {}
-    getStats.mockImplementation((params: { scope?: string }) => params.scope === 'endpoints'
-      ? new Promise((resolve) => { finishEndpoints = resolve })
-      : Promise.resolve({ total_requests: 7, total_tokens: 70, total_cost: 1, total_actual_cost: 1, average_duration_ms: 5 }))
-    const wrapper = mountUsageView()
-    await flushPromises()
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mountUsageView> | null = null
+    try {
+      let finishEndpoints: (value: unknown) => void = () => {}
+      getStats.mockImplementation((params: { scope?: string }) => params.scope === 'endpoints'
+        ? new Promise((resolve) => { finishEndpoints = resolve })
+        : Promise.resolve({ total_requests: 7, total_tokens: 70, total_cost: 1, total_actual_cost: 1, average_duration_ms: 5 }))
+      wrapper = mountUsageView()
+      await flushPromises()
 
-    const cards = wrapper.getComponent('[data-testid="stats-cards"]')
-    const chart = wrapper.getComponent('[data-testid="endpoint-chart"]')
-    expect(cards.props('loading')).toBe(false)
-    expect(cards.props('stats')).toMatchObject({ total_requests: 7 })
-    expect(chart.props('loading')).toBe(true)
+      const cards = wrapper.getComponent('[data-testid="stats-cards"]')
+      const chart = wrapper.getComponent('[data-testid="endpoint-chart"]')
+      expect(cards.props('loading')).toBe(false)
+      expect(cards.props('stats')).toMatchObject({ total_requests: 7 })
+      expect(chart.props('loading')).toBe(false)
 
-    finishEndpoints({ endpoints: [{ endpoint: '/v1/messages', requests: 7, total_tokens: 70, cost: 1, actual_cost: 1 }] })
-    await flushPromises()
+      await vi.advanceTimersByTimeAsync(180)
+      await nextTick()
+      expect(chart.props('loading')).toBe(true)
 
-    expect(chart.props('loading')).toBe(false)
-    expect(chart.props('endpointStats')).toEqual([expect.objectContaining({ endpoint: '/v1/messages' })])
-    expect(cards.props('stats')).toMatchObject({ total_requests: 7 })
-    wrapper.unmount()
+      finishEndpoints({ endpoints: [{ endpoint: '/v1/messages', requests: 7, total_tokens: 70, cost: 1, actual_cost: 1 }] })
+      await flushPromises()
+
+      expect(chart.props('loading')).toBe(false)
+      expect(chart.props('endpointStats')).toEqual([expect.objectContaining({ endpoint: '/v1/messages' })])
+      expect(cards.props('stats')).toMatchObject({ total_requests: 7 })
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('marks the cards as loading until the totals arrive, and ignores a slower answer for older filters', async () => {
-    const pending: Array<(value: unknown) => void> = []
-    getStats.mockImplementation((params: { scope?: string }) => params.scope === 'summary'
-      ? new Promise((resolve) => { pending.push(resolve) })
-      : Promise.resolve({ endpoints: [] }))
-    const wrapper = mountUsageView()
-    await flushPromises()
-    const cards = wrapper.getComponent('[data-testid="stats-cards"]')
-    expect(cards.props('loading')).toBe(true)
-    expect(cards.props('stats')).toBeNull()
-    // The endpoint chart does not wait for the totals either.
-    expect(wrapper.getComponent('[data-testid="endpoint-chart"]').props('loading')).toBe(false)
+    vi.useFakeTimers()
+    let wrapper: ReturnType<typeof mountUsageView> | null = null
+    try {
+      const pending: Array<(value: unknown) => void> = []
+      getStats.mockImplementation((params: { scope?: string }) => params.scope === 'summary'
+        ? new Promise((resolve) => { pending.push(resolve) })
+        : Promise.resolve({ endpoints: [] }))
+      wrapper = mountUsageView()
+      await flushPromises()
+      const cards = wrapper.getComponent('[data-testid="stats-cards"]')
+      expect(cards.props('loading')).toBe(false)
 
-    ;(wrapper.vm as any).applyFilters()
-    await flushPromises()
-    expect(pending).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(180)
+      await nextTick()
+      expect(cards.props('loading')).toBe(true)
+      expect(cards.props('stats')).toBeNull()
+      // The endpoint chart does not wait for the totals either.
+      expect(wrapper.getComponent('[data-testid="endpoint-chart"]').props('loading')).toBe(false)
 
-    pending[1]({ total_requests: 2 }) // the newer request answers first
-    await flushPromises()
-    expect(cards.props('loading')).toBe(false)
-    expect(cards.props('stats')).toMatchObject({ total_requests: 2 })
+      ;(wrapper.vm as any).applyFilters()
+      await flushPromises()
+      expect(pending).toHaveLength(2)
 
-    pending[0]({ total_requests: 1 }) // the older one arrives late and must not win
-    await flushPromises()
-    expect(cards.props('stats')).toMatchObject({ total_requests: 2 })
-    expect(cards.props('loading')).toBe(false)
-    wrapper.unmount()
+      pending[1]({ total_requests: 2 }) // the newer request answers first
+      await flushPromises()
+      expect(cards.props('loading')).toBe(false)
+      expect(cards.props('stats')).toMatchObject({ total_requests: 2 })
+
+      pending[0]({ total_requests: 1 }) // the older one arrives late and must not win
+      await flushPromises()
+      expect(cards.props('stats')).toMatchObject({ total_requests: 2 })
+      expect(cards.props('loading')).toBe(false)
+    } finally {
+      wrapper?.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('stops showing the loading placeholders when the totals request fails', async () => {

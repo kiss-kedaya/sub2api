@@ -3,8 +3,8 @@
     <div class="mx-auto max-w-6xl space-y-6">
       <AdminPageHeader :title="t('admin.settings.title')" :description="t('admin.settings.description')" />
       <!-- Loading State -->
-      <div v-if="loading" class="flex items-center justify-center py-12">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-muted" />
+      <div v-if="loading" class="flex min-h-48 items-center justify-center py-12">
+        <UIcon v-if="showInitialLoading" name="i-lucide-loader-circle" class="size-8 animate-spin text-muted" />
       </div>
 
       <!-- Settings Form -->
@@ -7333,6 +7333,8 @@ import type {
   AdminUserAffiliateCodeQuota,
 } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from "@/utils/viewCache";
+import { useDelayedLoading } from "@/composables/useDelayedLoading";
 import { formatCurrency } from "@/utils/format";
 import { parseTableDefaultPageSizeInput, parseTablePageSizeOptionsInput } from "@/utils/tablePreferences";
 import { useAppStore } from "@/stores";
@@ -7477,8 +7479,14 @@ const platformQuotaColumns = computed<TableColumn<(typeof platformQuotaRows)[num
 
 const { copyToClipboard } = useClipboard();
 
+const SETTINGS_CACHE_KEY = "admin:settings:init";
 const loading = ref(true);
 const loadFailed = ref(false);
+const hasHydratedSettings = ref(false);
+const showInitialLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasHydratedSettings.value,
+});
 
 // The section DOM is behind the initial settings request. Retry once the form
 // becomes visible so a Ctrl+K deep link never loses its highlight on first load.
@@ -7593,6 +7601,7 @@ const registrationEmailSuffixWhitelistTags = ref<string[]>([]);
 const registrationEmailSuffixWhitelistDraft = ref("");
 const forwardedClientIpHeaderDraft = ref("");
 const tablePageSizeOptionsInput = ref("10, 20, 50, 100");
+const loadedTablePageSizeOptionsInput = ref("10, 20, 50, 100");
 
 // Admin API Key 状态
 const adminApiKeyLoading = ref(true);
@@ -8741,6 +8750,7 @@ const webSearchConfig = reactive<WebSearchEmulationConfig>({
   providers: [],
 });
 const loadedWebSearchSnapshot = ref('');
+const webSearchHydrated = ref(false);
 
 function stableSettingsValue(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableSettingsValue).join(',')}]`;
@@ -8878,29 +8888,41 @@ async function testWebSearchProvider() {
   }
 }
 
-async function loadWebSearchConfig() {
-  loadedWebSearchSnapshot.value = JSON.stringify({ enabled: false, providers: [] });
+async function loadWebSearchConfig(cacheGen = getViewCacheGeneration()) {
   try {
     const [resp, proxiesResp] = await Promise.all([
       adminAPI.settings.getWebSearchEmulationConfig(),
       adminAPI.proxies.list().catch(() => ({ items: [] as Proxy[] })),
     ]);
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
     if (resp) {
       webSearchConfig.enabled = resp.enabled || false;
       webSearchConfig.providers = resp.providers || [];
-      loadedWebSearchSnapshot.value = JSON.stringify({ enabled: webSearchConfig.enabled, providers: webSearchConfig.providers });
+    } else {
+      webSearchConfig.enabled = false;
+      webSearchConfig.providers = [];
     }
+    loadedWebSearchSnapshot.value = JSON.stringify({
+      enabled: webSearchConfig.enabled,
+      providers: webSearchConfig.providers,
+    });
+    webSearchHydrated.value = true;
     webSearchProxies.value = proxiesResp.items || [];
   } catch (err: unknown) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
     // 404 is expected when config hasn't been created yet; show error for other failures
     const status = (err as { status?: number })?.status;
-    if (status !== 404 && status !== undefined) {
+    if (status === 404) {
+      loadedWebSearchSnapshot.value = JSON.stringify({ enabled: false, providers: [] });
+      webSearchHydrated.value = true;
+    } else if (status !== undefined) {
       appStore.showError(extractApiErrorMessage(err, t("common.error")));
     }
   }
 }
 
 async function saveWebSearchConfig(): Promise<"saved" | "unchanged" | "failed"> {
+  if (!webSearchHydrated.value) return "unchanged";
   try {
     for (const p of webSearchConfig.providers) {
       const raw = p.quota_limit;
@@ -8923,6 +8945,7 @@ async function saveWebSearchConfig(): Promise<"saved" | "unchanged" | "failed"> 
       enabled: webSearchConfig.enabled,
       providers,
     });
+    invalidateViewCache("admin:settings");
     loadedWebSearchSnapshot.value = nextSnapshot;
     return "saved";
   } catch (err: unknown) {
@@ -9547,210 +9570,249 @@ const codexSyncedVersionLabel = computed(() => {
   });
 });
 
-async function loadSettings() {
-  loading.value = true;
+function applySettingsToForm(rawSettings: SystemSettings) {
+  const settings = JSON.parse(JSON.stringify(rawSettings)) as SystemSettings;
+  loadedSettingsSnapshot.value = JSON.parse(JSON.stringify(settings)) as Record<string, unknown>;
+  settings.payment_load_balance_strategy =
+    settings.payment_load_balance_strategy || "round-robin";
+  // Only assign non-null values from backend (null means unconfigured, keep defaults)
+  for (const [key, value] of Object.entries(settings)) {
+    if (value !== null && value !== undefined) {
+      (form as Record<string, unknown>)[key] = value;
+    }
+  }
+  form.custom_endpoints = (form.custom_endpoints || []).map((ep) => ({
+    name: ep.name || "",
+    endpoint: ep.endpoint || "",
+    description: ep.description || "",
+    min_recharge:
+      typeof ep.min_recharge === "number" ? ep.min_recharge : 1000,
+  }));
+  syncCaptchaProviderSelection();
+  if (!form.claude_oauth_system_prompt_blocks?.trim()) {
+    form.claude_oauth_system_prompt_blocks =
+      defaultClaudeOAuthSystemPromptBlocks;
+  }
+  claudeOAuthSystemPromptBlocks.value = parseClaudeOAuthSystemPromptBlocks(
+    form.claude_oauth_system_prompt_blocks,
+    form.claude_oauth_system_prompt,
+  );
+  syncClaudeOAuthSystemPromptBlocksFormField();
+  codexBlacklistRows.value = parseCodexEntriesToRows(
+    form.codex_cli_only_blacklist,
+  );
+  codexWhitelistRows.value = parseCodexEntriesToRows(
+    form.codex_cli_only_whitelist,
+  );
+  codexFingerprintRows.value = form.codex_cli_only_engine_fingerprint_signals
+    ? parseFingerprintSignalsToRows(form.codex_cli_only_engine_fingerprint_signals)
+    : defaultFingerprintSignalRows();
+  form.login_agreement_mode =
+    settings.login_agreement_mode === "checkbox" ? "checkbox" : "modal";
+  form.channel_monitor_mode =
+    settings.channel_monitor_mode === "v2" ? "v2" : "v1";
+  form.channel_monitor_hide_throughput = Boolean(
+    settings.channel_monitor_hide_throughput
+  );
+  form.channel_monitor_show_quota = Boolean(
+    settings.channel_monitor_show_quota
+  );
+  form.channel_monitor_hide_user_ranking = Boolean(
+    settings.channel_monitor_hide_user_ranking
+  );
+  form.login_agreement_updated_at =
+    settings.login_agreement_updated_at || "2026-03-31";
+  form.login_agreement_documents = ensureBundledLoginAgreementDocuments(
+    Array.isArray(settings.login_agreement_documents) &&
+      settings.login_agreement_documents.length > 0
+      ? settings.login_agreement_documents.map((doc) => ({
+          id: doc.id || "",
+          title: doc.title || "",
+          content_md: doc.content_md || "",
+        }))
+      : defaultLoginAgreementDocuments(),
+  );
+  Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(settings));
+  form.default_platform_quotas = normalizePlatformQuotasMap(settings.default_platform_quotas);
+  form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
+    settings.account_scheduling_thresholds,
+  );
+  form.backend_mode_enabled = settings.backend_mode_enabled;
+  form.default_subscriptions = normalizeDefaultSubscriptionSettings(
+    settings.default_subscriptions,
+  );
+  registrationEmailSuffixWhitelistTags.value =
+    normalizeRegistrationEmailSuffixDomains(
+      settings.registration_email_suffix_whitelist,
+    );
+  form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
+    settings.forwarded_client_ip_headers,
+  );
+  forwardedClientIpHeaderDraft.value = "";
+  tablePageSizeOptionsInput.value = formatTablePageSizeOptions(
+    Array.isArray(settings.table_page_size_options)
+      ? settings.table_page_size_options
+      : [10, 20, 50, 100],
+  );
+  loadedTablePageSizeOptionsInput.value = tablePageSizeOptionsInput.value;
+  registrationEmailSuffixWhitelistDraft.value = "";
+  form.smtp_password = "";
+  smtpPasswordManuallyEdited.value = false;
+  form.smtp_dispatch_strategy =
+    settings.smtp_dispatch_strategy === "weighted_round_robin"
+      ? "weighted_round_robin"
+      : "failover";
+  smtpRelayItems.value = mapSmtpRelaysToFormItems(settings.smtp_relays);
+  smtpRelayStatuses.value = Array.isArray(settings.smtp_relay_statuses)
+    ? settings.smtp_relay_statuses
+    : [];
+  if (!form.smtp_host.trim() && smtpRelayItems.value.length > 0) {
+    const preferred =
+      smtpRelayItems.value.find((r) => r.enabled) || smtpRelayItems.value[0];
+    testEmailChannel.value = preferred.id;
+  } else {
+    testEmailChannel.value = "primary";
+  }
+  form.turnstile_secret_key = "";
+  form.tencent_captcha_app_secret_key = "";
+  form.tencent_captcha_cloud_secret_id = "";
+  form.tencent_captcha_cloud_secret_key = "";
+  form.aliyun_captcha_access_key_secret = "";
+  form.linuxdo_connect_client_secret = "";
+  form.dingtalk_connect_client_secret = "";
+  form.github_oauth_client_secret = "";
+  form.google_oauth_client_secret = "";
+  form.wechat_connect_app_secret = "";
+  form.wechat_connect_open_app_secret = "";
+  form.wechat_connect_mp_app_secret = "";
+  form.wechat_connect_mobile_app_secret = "";
+  const wechatCapabilities = resolveWeChatConnectModeCapabilities(
+    settings.wechat_connect_open_enabled,
+    settings.wechat_connect_mp_enabled,
+    settings.wechat_connect_mobile_enabled,
+    settings.wechat_connect_mode,
+  );
+  form.wechat_connect_open_enabled = wechatCapabilities.openEnabled;
+  form.wechat_connect_mp_enabled = wechatCapabilities.mpEnabled;
+  form.wechat_connect_mobile_enabled = wechatCapabilities.mobileEnabled;
+  form.wechat_connect_mode = deriveWeChatConnectStoredMode(
+    wechatCapabilities.openEnabled,
+    wechatCapabilities.mpEnabled,
+    wechatCapabilities.mobileEnabled,
+    settings.wechat_connect_mode,
+  );
+  const legacyWeChatAppID = String(settings.wechat_connect_app_id || "").trim();
+  const legacyWeChatSecretConfigured = Boolean(
+    settings.wechat_connect_app_secret_configured,
+  );
+  if (!form.wechat_connect_open_app_id && wechatCapabilities.openEnabled) {
+    form.wechat_connect_open_app_id = legacyWeChatAppID;
+  }
+  if (!form.wechat_connect_mp_app_id && wechatCapabilities.mpEnabled) {
+    form.wechat_connect_mp_app_id = legacyWeChatAppID;
+  }
+  if (!form.wechat_connect_mobile_app_id && wechatCapabilities.mobileEnabled) {
+    form.wechat_connect_mobile_app_id = legacyWeChatAppID;
+  }
+  if (
+    !form.wechat_connect_open_app_secret_configured &&
+    wechatCapabilities.openEnabled
+  ) {
+    form.wechat_connect_open_app_secret_configured =
+      legacyWeChatSecretConfigured;
+  }
+  if (
+    !form.wechat_connect_mp_app_secret_configured &&
+    wechatCapabilities.mpEnabled
+  ) {
+    form.wechat_connect_mp_app_secret_configured = legacyWeChatSecretConfigured;
+  }
+  if (
+    !form.wechat_connect_mobile_app_secret_configured &&
+    wechatCapabilities.mobileEnabled
+  ) {
+    form.wechat_connect_mobile_app_secret_configured =
+      legacyWeChatSecretConfigured;
+  }
+  form.wechat_connect_scopes = defaultWeChatConnectScopesForMode(
+    form.wechat_connect_mode,
+  );
+  form.oidc_connect_client_secret = "";
+  form.invoice_api_key = "";
+  form.invoice_clear_api_key = false;
+
+  // Load OpenAI fast/flex policy rules from bulk settings.
+  // 仅当 payload 真的包含该字段时填充并标记为已加载；否则保持表单空值，
+  // 让 saveSettings 在未加载时跳过该字段，防止覆盖后端默认规则。
+  if (
+    settings.openai_fast_policy_settings &&
+    Array.isArray(settings.openai_fast_policy_settings.rules)
+  ) {
+    openaiFastPolicyForm.rules =
+      settings.openai_fast_policy_settings.rules.map((rule) => ({
+        ...rule,
+        user_ids: rule.user_ids ? [...rule.user_ids] : [],
+        model_whitelist: rule.model_whitelist
+          ? [...rule.model_whitelist]
+          : [],
+      }));
+    openaiFastPolicyLoaded.value = true;
+  }
+}
+
+function hasUnsavedSettingsEdits(): boolean {
+  if (tablePageSizeOptionsInput.value !== loadedTablePageSizeOptionsInput.value) {
+    return true;
+  }
+  const currentPayload = buildSettingsPayload();
+  return Object.entries(currentPayload).some(
+    ([key, value]) =>
+      stableSettingsValue(value) !==
+      stableSettingsValue(loadedSettingsPayload.value[key]),
+  );
+}
+
+async function loadSettings(silent = false) {
+  const isSilent = silent === true && hasHydratedSettings.value;
+  const cacheGen = getViewCacheGeneration();
+  if (!isSilent) {
+    loading.value = true;
+  }
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
-    loadedSettingsSnapshot.value = JSON.parse(JSON.stringify(settings)) as Record<string, unknown>;
-    settings.payment_load_balance_strategy =
-      settings.payment_load_balance_strategy || "round-robin";
-    // Only assign non-null values from backend (null means unconfigured, keep defaults)
-    for (const [key, value] of Object.entries(settings)) {
-      if (value !== null && value !== undefined) {
-        (form as Record<string, unknown>)[key] = value;
-      }
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
+    setViewCache(
+      SETTINGS_CACHE_KEY,
+      JSON.parse(JSON.stringify(settings)) as SystemSettings,
+      { generation: cacheGen },
+    );
+    if (isSilent && hasUnsavedSettingsEdits()) {
+      await loadWebSearchConfig(cacheGen);
+      return;
     }
-    form.custom_endpoints = (form.custom_endpoints || []).map((ep) => ({
-      name: ep.name || "",
-      endpoint: ep.endpoint || "",
-      description: ep.description || "",
-      min_recharge:
-        typeof ep.min_recharge === "number" ? ep.min_recharge : 1000,
-    }));
-    syncCaptchaProviderSelection();
-    if (!form.claude_oauth_system_prompt_blocks?.trim()) {
-      form.claude_oauth_system_prompt_blocks =
-        defaultClaudeOAuthSystemPromptBlocks;
-    }
-    claudeOAuthSystemPromptBlocks.value = parseClaudeOAuthSystemPromptBlocks(
-      form.claude_oauth_system_prompt_blocks,
-      form.claude_oauth_system_prompt,
-    );
-    syncClaudeOAuthSystemPromptBlocksFormField();
-    codexBlacklistRows.value = parseCodexEntriesToRows(
-      form.codex_cli_only_blacklist,
-    );
-    codexWhitelistRows.value = parseCodexEntriesToRows(
-      form.codex_cli_only_whitelist,
-    );
-    codexFingerprintRows.value = form.codex_cli_only_engine_fingerprint_signals
-      ? parseFingerprintSignalsToRows(form.codex_cli_only_engine_fingerprint_signals)
-      : defaultFingerprintSignalRows();
-    form.login_agreement_mode =
-      settings.login_agreement_mode === "checkbox" ? "checkbox" : "modal";
-    form.channel_monitor_mode =
-      settings.channel_monitor_mode === "v2" ? "v2" : "v1";
-    form.channel_monitor_hide_throughput = Boolean(
-      settings.channel_monitor_hide_throughput
-    );
-    form.channel_monitor_show_quota = Boolean(
-      settings.channel_monitor_show_quota
-    );
-    form.channel_monitor_hide_user_ranking = Boolean(
-      settings.channel_monitor_hide_user_ranking
-    );
-    form.login_agreement_updated_at =
-      settings.login_agreement_updated_at || "2026-03-31";
-    form.login_agreement_documents = ensureBundledLoginAgreementDocuments(
-      Array.isArray(settings.login_agreement_documents) &&
-        settings.login_agreement_documents.length > 0
-        ? settings.login_agreement_documents.map((doc) => ({
-            id: doc.id || "",
-            title: doc.title || "",
-            content_md: doc.content_md || "",
-          }))
-        : defaultLoginAgreementDocuments(),
-    );
-    Object.assign(authSourceDefaults, buildAuthSourceDefaultsState(settings));
-    form.default_platform_quotas = normalizePlatformQuotasMap(settings.default_platform_quotas);
-    form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
-      settings.account_scheduling_thresholds,
-    );
-    form.backend_mode_enabled = settings.backend_mode_enabled;
-    form.default_subscriptions = normalizeDefaultSubscriptionSettings(
-      settings.default_subscriptions,
-    );
-    registrationEmailSuffixWhitelistTags.value =
-      normalizeRegistrationEmailSuffixDomains(
-        settings.registration_email_suffix_whitelist,
-      );
-    form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
-      settings.forwarded_client_ip_headers,
-    );
-    forwardedClientIpHeaderDraft.value = "";
-    tablePageSizeOptionsInput.value = formatTablePageSizeOptions(
-      Array.isArray(settings.table_page_size_options)
-        ? settings.table_page_size_options
-        : [10, 20, 50, 100],
-    );
-    registrationEmailSuffixWhitelistDraft.value = "";
-    form.smtp_password = "";
-    smtpPasswordManuallyEdited.value = false;
-    form.smtp_dispatch_strategy =
-      settings.smtp_dispatch_strategy === "weighted_round_robin"
-        ? "weighted_round_robin"
-        : "failover";
-    smtpRelayItems.value = mapSmtpRelaysToFormItems(settings.smtp_relays);
-    smtpRelayStatuses.value = Array.isArray(settings.smtp_relay_statuses)
-      ? settings.smtp_relay_statuses
-      : [];
-    if (!form.smtp_host.trim() && smtpRelayItems.value.length > 0) {
-      const preferred =
-        smtpRelayItems.value.find((r) => r.enabled) || smtpRelayItems.value[0];
-      testEmailChannel.value = preferred.id;
-    } else {
-      testEmailChannel.value = "primary";
-    }
-    form.turnstile_secret_key = "";
-    form.tencent_captcha_app_secret_key = "";
-    form.tencent_captcha_cloud_secret_id = "";
-    form.tencent_captcha_cloud_secret_key = "";
-    form.aliyun_captcha_access_key_secret = "";
-    form.linuxdo_connect_client_secret = "";
-    form.dingtalk_connect_client_secret = "";
-    form.github_oauth_client_secret = "";
-    form.google_oauth_client_secret = "";
-    form.wechat_connect_app_secret = "";
-    form.wechat_connect_open_app_secret = "";
-    form.wechat_connect_mp_app_secret = "";
-    form.wechat_connect_mobile_app_secret = "";
-    const wechatCapabilities = resolveWeChatConnectModeCapabilities(
-      settings.wechat_connect_open_enabled,
-      settings.wechat_connect_mp_enabled,
-      settings.wechat_connect_mobile_enabled,
-      settings.wechat_connect_mode,
-    );
-    form.wechat_connect_open_enabled = wechatCapabilities.openEnabled;
-    form.wechat_connect_mp_enabled = wechatCapabilities.mpEnabled;
-    form.wechat_connect_mobile_enabled = wechatCapabilities.mobileEnabled;
-    form.wechat_connect_mode = deriveWeChatConnectStoredMode(
-      wechatCapabilities.openEnabled,
-      wechatCapabilities.mpEnabled,
-      wechatCapabilities.mobileEnabled,
-      settings.wechat_connect_mode,
-    );
-    const legacyWeChatAppID = String(settings.wechat_connect_app_id || "").trim();
-    const legacyWeChatSecretConfigured = Boolean(
-      settings.wechat_connect_app_secret_configured,
-    );
-    if (!form.wechat_connect_open_app_id && wechatCapabilities.openEnabled) {
-      form.wechat_connect_open_app_id = legacyWeChatAppID;
-    }
-    if (!form.wechat_connect_mp_app_id && wechatCapabilities.mpEnabled) {
-      form.wechat_connect_mp_app_id = legacyWeChatAppID;
-    }
-    if (!form.wechat_connect_mobile_app_id && wechatCapabilities.mobileEnabled) {
-      form.wechat_connect_mobile_app_id = legacyWeChatAppID;
-    }
-    if (
-      !form.wechat_connect_open_app_secret_configured &&
-      wechatCapabilities.openEnabled
-    ) {
-      form.wechat_connect_open_app_secret_configured =
-        legacyWeChatSecretConfigured;
-    }
-    if (
-      !form.wechat_connect_mp_app_secret_configured &&
-      wechatCapabilities.mpEnabled
-    ) {
-      form.wechat_connect_mp_app_secret_configured = legacyWeChatSecretConfigured;
-    }
-    if (
-      !form.wechat_connect_mobile_app_secret_configured &&
-      wechatCapabilities.mobileEnabled
-    ) {
-      form.wechat_connect_mobile_app_secret_configured =
-        legacyWeChatSecretConfigured;
-    }
-    form.wechat_connect_scopes = defaultWeChatConnectScopesForMode(
-      form.wechat_connect_mode,
-    );
-    form.oidc_connect_client_secret = "";
-    form.invoice_api_key = "";
-    form.invoice_clear_api_key = false;
-
-    // Load OpenAI fast/flex policy rules from bulk settings.
-    // 仅当 payload 真的包含该字段时填充并标记为已加载；否则保持表单空值，
-    // 让 saveSettings 在未加载时跳过该字段，防止覆盖后端默认规则。
-    if (
-      settings.openai_fast_policy_settings &&
-      Array.isArray(settings.openai_fast_policy_settings.rules)
-    ) {
-      openaiFastPolicyForm.rules =
-        settings.openai_fast_policy_settings.rules.map((rule) => ({
-          ...rule,
-          user_ids: rule.user_ids ? [...rule.user_ids] : [],
-          model_whitelist: rule.model_whitelist
-            ? [...rule.model_whitelist]
-            : [],
-        }));
-      openaiFastPolicyLoaded.value = true;
-    }
-
-    // Load web search emulation config separately
-    await loadWebSearchConfig();
-    // Build the incremental baseline from the same normalisation the save path uses;
-    // otherwise a save without edits would still look dirty (e.g. login documents).
+    applySettingsToForm(settings);
+    // Build the incremental baseline synchronously right after applying settings
+    // (before awaiting loadWebSearchConfig), so edits made while loadWebSearchConfig
+    // is pending are never absorbed into loadedSettingsPayload or dropped on save.
     form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
     loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+    hasHydratedSettings.value = true;
+
+    // Load web search emulation config separately
+    await loadWebSearchConfig(cacheGen);
   } catch (error: unknown) {
-    loadFailed.value = true;
-    appStore.showError(
-      extractApiErrorMessage(error, t("admin.settings.failedToLoad")),
-    );
+    if (!isViewCacheGenerationCurrent(cacheGen)) return;
+    if (!isSilent) {
+      loadFailed.value = true;
+      appStore.showError(
+        extractApiErrorMessage(error, t("admin.settings.failedToLoad")),
+      );
+    }
   } finally {
-    loading.value = false;
+    if (!isSilent) {
+      loading.value = false;
+    }
   }
 }
 
@@ -10407,6 +10469,7 @@ async function saveSettings() {
         ? updated.table_page_size_options
         : [10, 20, 50, 100],
     );
+    loadedTablePageSizeOptionsInput.value = tablePageSizeOptionsInput.value;
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
@@ -10473,6 +10536,7 @@ async function saveSettings() {
     if (hasSettingsChanges) {
       loadedSettingsSnapshot.value = { ...loadedSettingsSnapshot.value, ...updated };
       loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+      invalidateViewCache("admin:settings");
     }
 
     // Save web search emulation config separately (errors handled internally)
@@ -10641,6 +10705,7 @@ async function deleteAdminApiKey() {
   adminApiKeyOperating.value = true;
   try {
     await settingsStepUp.run(() => adminAPI.settings.deleteAdminApiKey());
+    invalidateViewCache("admin:settings");
     adminApiKeyExists.value = false;
     adminApiKeyMasked.value = "";
     newAdminApiKey.value = "";
@@ -11621,8 +11686,20 @@ async function handleDeleteProvider() {
   }
 }
 
+const cachedInitialSettings = getViewCache<SystemSettings>(SETTINGS_CACHE_KEY);
+if (cachedInitialSettings) {
+  applySettingsToForm(cachedInitialSettings);
+  form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
+  loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+  hasHydratedSettings.value = true;
+  loading.value = false;
+}
+
 onMounted(() => {
-  loadSettings();
+  loadSettings(hasHydratedSettings.value);
+  if (hasHydratedSettings.value && form.affiliate_enabled) {
+    void loadAffiliateUsers();
+  }
   loadSubscriptionGroups();
   loadAdminApiKey();
   loadUpstreamBillingProbeSettings();

@@ -2,7 +2,7 @@
   <AppLayout>
     <div class="mx-auto max-w-6xl min-w-0 space-y-5">
       <AdminPageHeader :title="t('opsAutomation.title')" :description="t('opsAutomation.description')">
-        <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="busy" :label="t('opsAutomation.refresh')" @click="load" /></template>
+        <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="busy" :label="t('opsAutomation.refresh')" @click="load()" /></template>
       </AdminPageHeader>
       <UAlert v-if="error" role="alert" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="error" />
       <UAlert v-if="notice" role="status" color="success" variant="subtle" :title="notice" />
@@ -75,7 +75,7 @@
         </UPageCard>
         <div class="flex justify-end"><UButton type="submit" :disabled="busy" :loading="busy" :label="t('opsAutomation.save')" /></div>
       </form>
-      <USkeleton v-else-if="!error" class="h-48 w-full" />
+      <USkeleton v-else-if="showInitialSkeleton && !error" class="h-48 w-full" />
       <UPageCard :title="t('opsAutomation.reasoning')" :description="t('opsAutomation.reasoningHint')" variant="outline" :ui="{ root: 'min-w-0 overflow-hidden', container: 'min-w-0', wrapper: 'min-w-0 w-full items-stretch', body: 'w-full min-w-0', description: 'whitespace-normal break-words' }">
         <UButton type="button" icon="i-lucide-plus" color="neutral" variant="outline" class="w-fit" :disabled="busy" :label="t('opsAutomation.newPlan')" @click="newPlan" />
         <UTable :data="plans" :columns="planColumns" :ui="{ root: 'max-w-full overflow-x-auto', base: 'min-w-[720px]' }">
@@ -143,7 +143,18 @@ import type { AdminGroup } from '@/types'
 import * as api from '@/api/admin/opsAutomation'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { opsAutomationMessages } from '@/components/admin/operations/opsAutomationMessages'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 const { t } = useI18n({ useScope: 'local', messages: opsAutomationMessages })
+interface OpsAutomationCache {
+  config: api.OpsAutomationConfig | null
+  plans: api.LocalReasoningPlan[]
+  groups?: AdminGroup[]
+  accountRows?: Array<{ id: number; name: string }>
+}
+const OPS_AUTOMATION_CACHE_KEY = 'admin:ops-automation:init'
+const cloneValue = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+const cachedAutomation = getViewCache<OpsAutomationCache>(OPS_AUTOMATION_CACHE_KEY)
 const oauthColumns = computed<TableColumn<api.OAuthDefaults>[]>(() => [
   { id: 'enabled', header: t('opsAutomation.enabled') }, { accessorKey: 'platform', header: t('opsAutomation.platform') },
   { id: 'concurrency', header: t('opsAutomation.concurrency') }, { id: 'priority', header: t('opsAutomation.priority') },
@@ -153,26 +164,70 @@ const planColumns = computed<TableColumn<api.LocalReasoningPlan>[]>(() => [
   { id: 'id', header: 'ID' }, { id: 'account', header: t('opsAutomation.account') }, { accessorKey: 'model', header: t('opsAutomation.model') },
   { id: 'enabled', header: t('opsAutomation.enabled') }, { id: 'outcome', header: t('opsAutomation.outcome') }, { id: 'actions', header: t('opsAutomation.actions') },
 ])
-const draft = ref<api.OpsAutomationConfig | null>(null), plans = ref<api.LocalReasoningPlan[]>([]), editPlan = ref<api.LocalReasoningPlan | null>(null), ownership = ref<api.LocalOwnership | null>(null)
-const busy = ref(false), error = ref(''), notice = ref('')
+const serverConfigSnapshot = ref<api.OpsAutomationConfig | null>(cachedAutomation?.config ? cloneValue(cachedAutomation.config) : null)
+const loadedDraftBaseline = ref<string | null>(cachedAutomation?.config ? JSON.stringify(cachedAutomation.config) : null)
+const draft = ref<api.OpsAutomationConfig | null>(cachedAutomation?.config ? cloneValue(cachedAutomation.config) : null)
+const plans = ref<api.LocalReasoningPlan[]>(cachedAutomation?.plans ? cloneValue(cachedAutomation.plans) : [])
+const editPlan = ref<api.LocalReasoningPlan | null>(null), ownership = ref<api.LocalOwnership | null>(null)
+const loading = ref(!draft.value), busy = ref(false), error = ref(''), notice = ref('')
+const showInitialSkeleton = useDelayedLoading(loading, { delayMs: 180, hasData: () => Boolean(draft.value) })
 let alive = true, sequence = 0
-const groupOptions = ref<AdminGroup[]>([])
-const accountRows = ref<Array<{ id: number; name: string }>>([]), accountsLoading = ref(false)
+const groupOptions = ref<AdminGroup[]>(cachedAutomation?.groups ?? [])
+const accountRows = ref<Array<{ id: number; name: string }>>(cachedAutomation?.accountRows ?? []), accountsLoading = ref(false)
 const accountNames = computed(() => new Map(accountRows.value.map(a => [a.id, a.name])))
 const accountOptions = computed(() => { const values = accountRows.value.map(a => ({ value: a.id, label: a.name + ' (#' + a.id + ')' })); const selected = editPlan.value?.account_id; if (selected && !values.some(v => v.value === selected)) values.unshift({ value: selected, label: '#' + selected }); return values })
 const groupSelectOptions = computed(() => groupOptions.value.map(g => ({ value: g.id, label: g.name + ' (#' + g.id + ')' })))
 let accountSequence = 0
-async function searchAccounts(query = '') { const current = ++accountSequence; accountsLoading.value = true; try { const value = await accountsApi.list(1, 30, { search: query, status: 'active', lite: 'true' }); if (alive && current === accountSequence) accountRows.value = value.items.map(a => ({ id: a.id, name: a.name })) } catch (e) { if (alive && current === accountSequence) error.value = message(e) } finally { if (alive && current === accountSequence) accountsLoading.value = false } }
-async function loadGroups() { try { const value = await groupsApi.getAll(); if (alive) groupOptions.value = value } catch (e) { if (alive) error.value = message(e) } }
+const hasUnsavedDraftEdits = (): boolean => (
+  draft.value !== null &&
+  loadedDraftBaseline.value !== null &&
+  JSON.stringify(draft.value) !== loadedDraftBaseline.value
+)
+function persistAutomationCache(cacheGen: number, configOverride?: api.OpsAutomationConfig | null) {
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
+  const configSnapshot = configOverride !== undefined ? configOverride : serverConfigSnapshot.value
+  if (!configSnapshot) return
+  setViewCache<OpsAutomationCache>(OPS_AUTOMATION_CACHE_KEY, {
+    config: cloneValue(configSnapshot),
+    plans: cloneValue(plans.value),
+    groups: groupOptions.value,
+    accountRows: accountRows.value,
+  }, { generation: cacheGen })
+}
+async function searchAccounts(query = '') { const current = ++accountSequence; const cacheGen = getViewCacheGeneration(); accountsLoading.value = true; try { const value = await accountsApi.list(1, 30, { search: query, status: 'active', lite: 'true' }); if (alive && current === accountSequence && isViewCacheGenerationCurrent(cacheGen)) { accountRows.value = value.items.map(a => ({ id: a.id, name: a.name })); if (!query) persistAutomationCache(cacheGen) } } catch (e) { if (alive && current === accountSequence && isViewCacheGenerationCurrent(cacheGen)) error.value = message(e) } finally { if (alive && current === accountSequence) accountsLoading.value = false } }
+async function loadGroups() { const cacheGen = getViewCacheGeneration(); try { const value = await groupsApi.getAll(); if (alive && isViewCacheGenerationCurrent(cacheGen)) { groupOptions.value = value; persistAutomationCache(cacheGen) } } catch (e) { if (alive && isViewCacheGenerationCurrent(cacheGen)) error.value = message(e) } }
 const message = (e: unknown) => extractApiErrorMessage(e, t('opsAutomation.failedMessage'))
-async function load() { const current = ++sequence; const [config, list] = await Promise.allSettled([api.getAutomation(), api.getReasoningPlans()]); if (!alive || current !== sequence) return; error.value = ''; if (config.status === 'fulfilled') draft.value = config.value; else error.value = message(config.reason); if (list.status === 'fulfilled') plans.value = list.value; else error.value = message(list.reason) }
-async function action(fn: () => Promise<unknown>) { if (busy.value) return; busy.value = true; error.value = notice.value = ''; try { await fn(); if (alive) { notice.value = t('opsAutomation.saved'); await load() } } catch (e) { if (alive) error.value = message(e) } finally { if (alive) busy.value = false } }
+async function load(silent = false) {
+  const current = ++sequence
+  const cacheGen = getViewCacheGeneration()
+  if (!silent && !draft.value) loading.value = true
+  try {
+    const [config, list] = await Promise.allSettled([api.getAutomation(), api.getReasoningPlans()])
+    if (!alive || current !== sequence || !isViewCacheGenerationCurrent(cacheGen)) return
+    error.value = ''
+    if (config.status === 'fulfilled') {
+      const freshConfig = cloneValue(config.value)
+      const shouldApplyDraft = !silent || !hasUnsavedDraftEdits()
+      serverConfigSnapshot.value = cloneValue(freshConfig)
+      loadedDraftBaseline.value = JSON.stringify(freshConfig)
+      if (shouldApplyDraft) draft.value = freshConfig
+    } else if (!silent || !draft.value) {
+      error.value = message(config.reason)
+    }
+    if (list.status === 'fulfilled') plans.value = list.value
+    else if (!silent || plans.value.length === 0) error.value = message(list.reason)
+    if (config.status === 'fulfilled') persistAutomationCache(cacheGen, serverConfigSnapshot.value)
+  } finally {
+    if (alive && current === sequence) loading.value = false
+  }
+}
+async function action(fn: () => Promise<unknown>) { if (busy.value) return; busy.value = true; error.value = notice.value = ''; try { await fn(); invalidateViewCache('admin:ops-automation'); if (alive) { notice.value = t('opsAutomation.saved'); await load() } } catch (e) { if (alive) error.value = message(e) } finally { if (alive) busy.value = false } }
 async function save() { if (draft.value) await action(() => api.saveAutomation(draft.value!)) }
 function newPlan() { editPlan.value = { id: 0, account_id: 0, model: '', enabled: false, interval_minutes: 60, action: 'observe', auto_restore: false, revision: 0, last_outcome: '', next_run_at: '', judge_kind: 'local', judge_group_id: 0, judge_model: '', pause_scope: 'model', target_group_id: 0 } }
 async function savePlan() { if (editPlan.value) await action(async () => { await api.saveReasoningPlan(editPlan.value!); editPlan.value = null }) }
 async function run(plan: api.LocalReasoningPlan) { await action(() => api.runReasoningPlan(plan.id)) }
 async function review(plan: api.LocalReasoningPlan) { await action(async () => { ownership.value = await api.getReasoningOwnership(plan.id) }) }
 async function reconcile(remove: boolean) { if (ownership.value) await action(async () => { const v = ownership.value!; await api.updateReasoningOwnership(v.plan_id, v.fence, v.owned && v.can_restore, remove); ownership.value = null }) }
-onMounted(() => { void load(); void loadGroups(); void searchAccounts() })
+onMounted(() => { void load(Boolean(draft.value)); void loadGroups(); void searchAccounts() })
 onBeforeUnmount(() => { alive = false; sequence++ })
 </script>

@@ -2,7 +2,7 @@
   <AppLayout>
     <div class="mx-auto min-w-0 max-w-7xl space-y-5">
       <AdminPageHeader :title="t('channelOps.title')" :description="t('channelOps.description')">
-        <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="loading || busy" :label="t('channelOps.refresh')" @click="refresh" /></template>
+        <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="loading || busy" :label="t('channelOps.refresh')" @click="refresh()" /></template>
       </AdminPageHeader>
       <UCollapsible :unmount-on-hide="false" class="rounded-lg bg-muted/50 px-3 py-2">
         <UButton color="neutral" variant="link" size="sm" icon="i-lucide-info" trailing-icon="i-lucide-chevron-down" :label="t('channelOps.scopeTitle')" />
@@ -10,7 +10,7 @@
       </UCollapsible>
       <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
       <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-lucide-circle-check" :title="notice" />
-      <UAlert v-if="loading" role="status" color="neutral" variant="subtle" icon="i-lucide-loader-circle" :title="t('channelOps.loading')" />
+      <UAlert v-if="showLoadingAlert" role="status" color="neutral" variant="subtle" icon="i-lucide-loader-circle" :title="t('channelOps.loading')" />
       <UAlert v-if="snapshotStale" role="status" color="warning" variant="subtle" icon="i-lucide-history" :title="t('channelOps.previousData')" />
       <fieldset :disabled="busy || loading" class="min-w-0 space-y-5">
         <UPageCard :title="t('channelOps.channels')" variant="outline" :ui="cardUi">
@@ -85,7 +85,7 @@
             <ChannelOperationsMetrics :metrics="snapshot.usage.data.summary" />
             <p class="text-xs leading-5 tabular-nums text-muted">{{ t('channelOps.queried') }} {{ date(snapshot.usage.queried_at) }} · {{ t('channelOps.latest') }} {{ date(snapshot.usage.data.summary.latest_sample_at) }}</p>
             <p v-if="!snapshot.usage.data.summary.requests" data-testid="no-usage" class="text-sm text-muted">{{ t('channelOps.noUsage') }}</p>
-            <UTable :data="snapshot.usage.data.rows" :loading="loading" :columns="[{ accessorKey: 'name', header: t('channelOps.dimension') }, { accessorKey: 'requests', header: t('channelOps.requests') }, { id: 'samples', header: `${t('channelOps.known')} / ${t('channelOps.unknown')}` }, { id: 'latency', header: t('channelOps.latencyPercentiles') }]" :ui="tableUi">
+            <UTable :data="snapshot.usage.data.rows" :loading="tableLoading" :columns="[{ accessorKey: 'name', header: t('channelOps.dimension') }, { accessorKey: 'requests', header: t('channelOps.requests') }, { id: 'samples', header: `${t('channelOps.known')} / ${t('channelOps.unknown')}` }, { id: 'latency', header: t('channelOps.latencyPercentiles') }]" :ui="tableUi">
               <template #name-cell="{ row }"><UButton v-if="!accountId && (row.original.dimension_id || dimension === 'upstream')" color="neutral" variant="link" class="px-0" :label="row.original.name" @click="drill(row.original.dimension_id)" /><span v-else>{{ row.original.name }}</span></template>
               <template #samples-cell="{ row }"><span class="tabular-nums">{{ row.original.samples }} / {{ row.original.unknown_samples }}</span></template>
               <template #latency-cell="{ row }"><span class="tabular-nums">{{ ms(row.original.p50_ms) }} / {{ ms(row.original.p90_ms) }} / {{ ms(row.original.p95_ms) }}</span></template>
@@ -99,7 +99,7 @@
               <UButton color="neutral" variant="link" size="sm" trailing-icon="i-lucide-chevron-down" :label="`${t('channelOps.lineage')} (${snapshot.usage.data.lineage.length} / ${snapshot.usage.data.lineage_total})`" />
               <template #content>
                 <p class="my-3 text-xs leading-5 text-muted">{{ t('channelOps.lineageNote') }}</p>
-                <UTable :data="snapshot.usage.data.lineage" :loading="loading" :columns="[{ accessorKey: 'public_model', header: t('channelOps.public') }, { accessorKey: 'recorded_model', header: t('channelOps.recorded') }, { accessorKey: 'upstream_model', header: t('channelOps.upstreamModel') }, { accessorKey: 'model_mapping_chain', header: t('channelOps.chain') }, { accessorKey: 'samples', header: t('channelOps.requests') }]" :ui="tableUi"><template #upstream_model-cell="{ row }">{{ row.original.upstream_model || '—' }}</template><template #model_mapping_chain-cell="{ row }">{{ row.original.model_mapping_chain || '—' }}</template><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
+                <UTable :data="snapshot.usage.data.lineage" :loading="tableLoading" :columns="[{ accessorKey: 'public_model', header: t('channelOps.public') }, { accessorKey: 'recorded_model', header: t('channelOps.recorded') }, { accessorKey: 'upstream_model', header: t('channelOps.upstreamModel') }, { accessorKey: 'model_mapping_chain', header: t('channelOps.chain') }, { accessorKey: 'samples', header: t('channelOps.requests') }]" :ui="tableUi"><template #upstream_model-cell="{ row }">{{ row.original.upstream_model || '—' }}</template><template #model_mapping_chain-cell="{ row }">{{ row.original.model_mapping_chain || '—' }}</template><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
               </template>
             </UCollapsible>
           </template>
@@ -111,7 +111,7 @@
           <template v-else-if="snapshot.quality.data">
             <div class="flex flex-wrap gap-2"><UBadge color="neutral" variant="subtle">{{ t('channelOps.rounds') }} {{ snapshot.quality.data.summary.rounds }}</UBadge><UBadge color="success" variant="subtle" icon="i-lucide-circle-check">{{ t('channelOps.passed') }} {{ snapshot.quality.data.summary.passed }}</UBadge><UBadge color="error" variant="subtle" icon="i-lucide-circle-x">{{ t('channelOps.degraded') }} {{ snapshot.quality.data.summary.degraded }}</UBadge><UBadge color="neutral" variant="subtle" icon="i-lucide-circle-help">{{ t('channelOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</UBadge></div>
             <p class="text-xs leading-5 text-muted">{{ t('channelOps.queried') }} {{ date(snapshot.quality.queried_at) }} · {{ t('channelOps.latest') }} {{ date(snapshot.quality.data.summary.latest_sample_at) }}</p>
-            <UTable :data="snapshot.quality.data.rows" :loading="loading" :columns="[{ accessorKey: 'observed_at', header: t('channelOps.time') }, { accessorKey: 'account_id', header: t('channelOps.account') }, { accessorKey: 'measured_model', header: t('channelOps.modelLabel') }, { accessorKey: 'outcome', header: t('channelOps.outcome') }, { id: 'probes', header: t('channelOps.probes') }, { id: 'actions', header: t('channelOps.actions') }, { accessorKey: 'plan_id', header: t('channelOps.plan') }]" :ui="tableUi">
+            <UTable :data="snapshot.quality.data.rows" :loading="tableLoading" :columns="[{ accessorKey: 'observed_at', header: t('channelOps.time') }, { accessorKey: 'account_id', header: t('channelOps.account') }, { accessorKey: 'measured_model', header: t('channelOps.modelLabel') }, { accessorKey: 'outcome', header: t('channelOps.outcome') }, { id: 'probes', header: t('channelOps.probes') }, { id: 'actions', header: t('channelOps.actions') }, { accessorKey: 'plan_id', header: t('channelOps.plan') }]" :ui="tableUi">
               <template #observed_at-cell="{ row }"><span class="tabular-nums">{{ date(row.original.observed_at) }}</span></template>
               <template #account_id-cell="{ row }"><UButton color="neutral" variant="link" size="sm" class="px-0 tabular-nums" :label="`#${row.original.account_id}`" @click="accountId = row.original.account_id; statsPage = 1; qualityBefore = 0; refresh()" /></template>
               <template #measured_model-cell="{ row }">{{ row.original.measured_model || '—' }}</template>
@@ -130,7 +130,7 @@
           <template v-else-if="snapshot.errors.data">
             <div class="flex flex-wrap gap-2"><UBadge color="neutral" variant="subtle">{{ t('channelOps.errorRecords') }} {{ snapshot.errors.data.records }}</UBadge><UBadge color="warning" variant="subtle">{{ t('channelOps.upstream5xx') }} {{ snapshot.errors.data.upstream_5xx }}</UBadge></div>
             <p class="text-xs leading-5 text-muted">{{ t('channelOps.errorSource') }} · {{ t('channelOps.queried') }} {{ date(snapshot.errors.queried_at) }} · {{ t('channelOps.latest') }} {{ date(snapshot.errors.data.latest_sample_at) }}</p>
-            <UTable :data="snapshot.errors.data.rows" :loading="loading" :columns="[{ accessorKey: 'error_type', header: t('channelOps.errorType') }, { accessorKey: 'error_phase', header: t('channelOps.errorPhase') }, { accessorKey: 'status_code', header: t('channelOps.httpStatus') }, { accessorKey: 'records', header: t('channelOps.errorRecords') }]" :ui="tableUi">
+            <UTable :data="snapshot.errors.data.rows" :loading="tableLoading" :columns="[{ accessorKey: 'error_type', header: t('channelOps.errorType') }, { accessorKey: 'error_phase', header: t('channelOps.errorPhase') }, { accessorKey: 'status_code', header: t('channelOps.httpStatus') }, { accessorKey: 'records', header: t('channelOps.errorRecords') }]" :ui="tableUi">
               <template #error_type-cell="{ row }">{{ diagnosticLabel(row.original.error_type) }}</template><template #error_phase-cell="{ row }">{{ diagnosticLabel(row.original.error_phase) }}</template><template #status_code-cell="{ row }"><UBadge color="neutral" variant="subtle">{{ row.original.status_code || '—' }}</UBadge></template><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.noErrors') }}</div></template>
             </UTable>
             <p class="text-xs text-muted">{{ snapshot.errors.data.rows.length }} / {{ snapshot.errors.data.bucket_total }} · {{ t('channelOps.topErrors') }}</p>
@@ -140,7 +140,7 @@
           <p class="text-sm leading-6 text-muted">{{ t('channelOps.capacityNote') }}</p>
           <UAlert v-if="snapshot.capacity.status !== 'ready'" role="alert" color="error" variant="subtle" :title="snapshot.capacity.error" />
           <template v-else-if="snapshot.capacity.data">
-            <UTable :data="[snapshot.capacity.data]" :loading="loading" :columns="[{ accessorKey: 'accounts', header: t('channelOps.accounts') }, { accessorKey: 'schedulable', header: t('channelOps.schedulable') }, { accessorKey: 'configured_concurrency', header: t('channelOps.concurrency') }]" :ui="tableUi"><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
+            <UTable :data="[snapshot.capacity.data]" :loading="tableLoading" :columns="[{ accessorKey: 'accounts', header: t('channelOps.accounts') }, { accessorKey: 'schedulable', header: t('channelOps.schedulable') }, { accessorKey: 'configured_concurrency', header: t('channelOps.concurrency') }]" :ui="tableUi"><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
             <p class="text-xs text-muted">{{ t('channelOps.queried') }} {{ date(snapshot.capacity.queried_at) }}</p>
           </template>
         </UPageCard>
@@ -149,14 +149,14 @@
           <UAlert v-if="catalogError" role="alert" color="error" variant="subtle" :title="catalogError" />
           <fieldset v-if="catalog" :disabled="catalogStale || catalogChannelId !== channelId" class="min-w-0 space-y-4">
             <form class="flex flex-wrap items-center gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-lucide-search" class="w-full sm:w-64" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /><UButton icon="i-lucide-plus" :label="t('channelOps.createUpstream')" @click="dialogError = ''; upstreamEdit = { id: 0, name: '' }" /></form>
-            <UTable :data="catalog.upstreams" :loading="loading" :columns="[{ accessorKey: 'name', header: t('channelOps.upstream') }, { id: 'actions', header: t('channelOps.actions') }]" :ui="tableUi">
+            <UTable :data="catalog.upstreams" :loading="tableLoading" :columns="[{ accessorKey: 'name', header: t('channelOps.upstream') }, { id: 'actions', header: t('channelOps.actions') }]" :ui="tableUi">
               <template #name-cell="{ row }"><UButton color="neutral" variant="link" class="px-0 tabular-nums" :label="`${row.original.name} (#${row.original.id}) · ${row.original.members}`" @click="upstreamId = row.original.id; accountId = 0; statsPage = 1; qualityBefore = 0; refresh()" /></template>
               <template #actions-cell="{ row }"><div class="flex justify-end gap-2"><UButton color="neutral" variant="ghost" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('channelOps.rename')" @click="dialogError = ''; upstreamEdit = { id: row.original.id, name: row.original.name }" /><UButton color="error" variant="ghost" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('channelOps.deleteUpstream')" @click="queueMutation({ action: 'delete_upstream', upstream_id: row.original.id, confirm: true })" /></div></template>
               <template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.noUpstream') }}</div></template>
             </UTable>
             <div class="flex flex-wrap items-center justify-between gap-3"><span class="text-sm tabular-nums text-muted">{{ t('channelOps.pageSummary', { page: upstreamPage, total: catalog.upstream_total }) }}</span><div class="flex gap-2"><UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :disabled="upstreamPage <= 1" :label="t('channelOps.previous')" @click="upstreamPage--; refresh()" /><UButton data-testid="upstream-next" color="neutral" variant="outline" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :disabled="upstreamPage * pageSize >= catalog.upstream_total" :label="t('channelOps.next')" @click="upstreamPage++; refresh()" /></div></div>
             <form class="flex flex-wrap items-end gap-3 border-t border-default pt-4" @submit.prevent="memberPage = 1; refresh()"><UFormField :label="t('channelOps.searchAccount')" class="w-full sm:w-64"><UInput v-model="memberSearch" icon="i-lucide-search" maxlength="100" class="w-full" /></UFormField><UFormField :label="t('channelOps.members')" class="w-full sm:w-40"><USelect v-model="membership" class="w-full" :items="[{ value: 'all', label: t('channelOps.all') }, { value: 'assigned', label: t('channelOps.assigned') }, { value: 'unassigned', label: t('channelOps.unassigned') }]" /></UFormField><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /></form>
-            <UTable :data="catalog.accounts" :loading="loading" :columns="[{ accessorKey: 'name', header: t('channelOps.account') }, { id: 'state', header: t('channelOps.state') }, { accessorKey: 'upstream_id', header: t('channelOps.upstream') }, { id: 'actions', header: t('channelOps.actions') }]" :ui="tableUi">
+            <UTable :data="catalog.accounts" :loading="tableLoading" :columns="[{ accessorKey: 'name', header: t('channelOps.account') }, { id: 'state', header: t('channelOps.state') }, { accessorKey: 'upstream_id', header: t('channelOps.upstream') }, { id: 'actions', header: t('channelOps.actions') }]" :ui="tableUi">
               <template #name-cell="{ row }"><UButton color="neutral" variant="link" class="px-0 tabular-nums" :label="`${row.original.name} #${row.original.id}`" @click="accountId = row.original.id; upstreamId = 0; statsPage = 1; qualityBefore = 0; refresh()" /><p class="text-xs text-muted">{{ row.original.platform }}</p></template>
               <template #state-cell="{ row }"><div class="flex items-center gap-2"><UBadge :color="row.original.status === 'active' ? 'success' : 'neutral'" variant="subtle">{{ t(row.original.status === 'active' ? 'channelOps.channelActive' : row.original.status === 'disabled' ? 'channelOps.channelDisabled' : row.original.status === 'error' ? 'channelOps.accountError' : 'channelOps.otherState') }}</UBadge><span class="tabular-nums">{{ row.original.concurrency }}</span></div><p v-if="!row.original.eligible" class="mt-1 text-xs text-warning">{{ t('channelOps.ineligible') }}</p></template>
               <template #upstream_id-cell="{ row }">{{ upstreamLabel(row.original.upstream_id) }}</template>
@@ -210,15 +210,41 @@ import ChannelOperationsMetrics from '@/components/admin/operations/ChannelOpera
 import * as channelsAPI from '@/api/admin/channels'
 import * as ops from '@/api/admin/channelOperations'
 import type { Channel } from '@/api/admin/channels'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+
+interface ChannelOpsInitCache {
+  channels: Channel[]
+  channelTotal: number
+  snapshot: ops.Snapshot | null
+}
+const CHANNEL_OPS_CACHE_KEY = 'admin:channel-operations:init'
 
 const { t } = useI18n({ useScope: 'local', messages: channelOpsMessages }), route = useRoute(), router = useRouter(), pageSize = 20
 const channelId = ref(positiveId(route.query.channel_id)), upstreamId = ref(route.query.upstream_id === '-1' ? -1 : positiveId(route.query.upstream_id)), accountId = ref(positiveId(route.query.account_id))
-const channels = ref<Channel[]>([]), selectedChannel = ref<Channel | null>(null), channelTotal = ref(0), channelPage = ref(1), channelSearch = ref('')
-const catalog = ref<ops.Catalog | null>(null), snapshot = ref<ops.Snapshot | null>(null)
+const isDefaultOverviewScope = () =>
+  channelId.value === 0 &&
+  upstreamId.value === 0 &&
+  accountId.value === 0 &&
+  !channelSearch.value &&
+  channelPage.value === 1 &&
+  !groupId.value &&
+  !model.value &&
+  modelScope.value === 'public' &&
+  statsPage.value === 1 &&
+  qualityBefore.value === 0 &&
+  !accountMode.value
+const cachedChannelOps = channelId.value === 0 && upstreamId.value === 0 && accountId.value === 0
+  ? getViewCache<ChannelOpsInitCache>(CHANNEL_OPS_CACHE_KEY)
+  : undefined
+const channels = ref<Channel[]>(cachedChannelOps?.channels ?? []), selectedChannel = ref<Channel | null>(null), channelTotal = ref(cachedChannelOps?.channelTotal ?? 0), channelPage = ref(1), channelSearch = ref('')
+const catalog = ref<ops.Catalog | null>(null), snapshot = ref<ops.Snapshot | null>(cachedChannelOps?.snapshot ?? null)
 const catalogChannelId = ref(0), catalogStale = ref(false), snapshotStale = ref(false)
 const memberPage = ref(1), memberSearch = ref(''), upstreamPage = ref(1), upstreamSearch = ref(''), membership = ref('all'), statsPage = ref(1), qualityBefore = ref(0), accountMode = ref(false)
 const from = ref(localDate(new Date(Date.now() - 24 * 3600_000))), until = ref(localDate(new Date())), groupId = ref(0), model = ref(''), modelScope = ref('public')
 const loading = ref(false), busy = ref(false), error = ref(''), notice = ref(''), channelsError = ref(''), catalogError = ref(''), dialogError = ref('')
+const showLoadingAlert = useDelayedLoading(loading, { delayMs: 180, hasData: () => Boolean(snapshot.value || channels.value.length > 0) })
+const tableLoading = useDelayedLoading(loading, { delayMs: 180, hasData: () => Boolean(snapshot.value) })
 const channelEdit = ref<{ id: number; name: string; description: string; status: string } | null>(null), upstreamEdit = ref<{ id: number; name: string } | null>(null), assigning = ref<ops.Member | null>(null), targetUpstream = ref(0)
 type Pending = { kind: 'channel'; channel: Channel } | { kind: 'mutation'; body: ops.Mutation; channelId: number }
 const pending = ref<Pending | null>(null)
@@ -251,20 +277,23 @@ function date(value: string | null) {
 function ms(value: number | null) { return value == null ? '—' : Math.round(value).toLocaleString() }
 function message(e: unknown) { return (e as { status?: number } | null)?.status === 409 ? t('channelOps.conflict') : t('channelOps.failed') }
 function upstreamLabel(id: number) { return id <= 0 ? t('channelOps.unassigned') : catalog.value?.upstreams.find(u => u.id === id)?.name || `#${id}` }
-async function refresh() {
+async function refresh(silent = false) {
   const current = ++request; controller?.abort(); controller = new AbortController(); const signal = controller.signal
-  loading.value = true; error.value = channelsError.value = catalogError.value = ''
+  const cacheGen = getViewCacheGeneration()
+  if (!silent) loading.value = true
+  error.value = channelsError.value = catalogError.value = ''
   if (!channelId.value) upstreamId.value = 0
   const start = new Date(from.value), end = new Date(until.value)
   if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start || end.getTime() - start.getTime() > 31 * 86400_000) { error.value = t('channelOps.invalidWindow'); loading.value = false; return }
   const requestedChannel = channelId.value
+  const wasDefaultScope = isDefaultOverviewScope()
   const results = await Promise.allSettled([
     channelsAPI.list(channelPage.value, pageSize, { search: channelSearch.value }, { signal }),
     channelId.value ? channelsAPI.getById(channelId.value) : Promise.resolve(null),
     channelId.value ? ops.catalog(channelId.value, { page: memberPage.value, page_size: pageSize, search: memberSearch.value, upstream_page: upstreamPage.value, upstream_search: upstreamSearch.value, upstream_id: 0, membership: membership.value }, signal) : Promise.resolve(null),
     ops.snapshot({ channel_id: channelId.value, upstream_id: upstreamId.value, account_id: accountId.value, group_id: groupId.value || 0, from: start.toISOString(), until: end.toISOString(), model: model.value, model_scope: modelScope.value, dimension: dimension.value, page: statsPage.value, page_size: pageSize, quality_before: qualityBefore.value }, signal)
   ])
-  if (!alive || request !== current) return
+  if (!alive || request !== current || !isViewCacheGenerationCurrent(cacheGen)) return
   const [list, selected, members, stats] = results
   if (list.status === 'fulfilled') { channels.value = list.value.items; channelTotal.value = list.value.total } else channelsError.value = message(list.reason)
   if (selected.status === 'fulfilled') selectedChannel.value = selected.value; else catalogError.value = message(selected.reason)
@@ -274,6 +303,13 @@ async function refresh() {
     snapshot.value = next
     snapshotStale.value = (['usage', 'quality', 'errors', 'capacity'] as const).some(key => !!next[key].stale_error)
   } else { error.value = message(stats.reason); snapshotStale.value = !!snapshot.value }
+  if (wasDefaultScope && isDefaultOverviewScope() && list.status === 'fulfilled' && stats.status === 'fulfilled') {
+    setViewCache<ChannelOpsInitCache>(CHANNEL_OPS_CACHE_KEY, {
+      channels: channels.value,
+      channelTotal: channelTotal.value,
+      snapshot: snapshot.value,
+    }, { generation: cacheGen })
+  }
   loading.value = false
   void router.replace({ query: { ...route.query, channel_id: channelId.value || undefined, upstream_id: upstreamId.value || undefined, account_id: accountId.value || undefined } })
 }
@@ -290,12 +326,12 @@ function olderQuality() { const rows = snapshot.value?.quality.data?.rows; if (!
 function editChannel(channel: Channel | null) { dialogError.value = ''; channelEdit.value = { id: channel?.id || 0, name: channel?.name || '', description: channel?.description || '', status: channel?.status || 'active' } }
 async function saveChannel() {
   if (!channelEdit.value || busy.value) return; const draft = { ...channelEdit.value }; busy.value = true; dialogError.value = ''; notice.value = ''
-  try { const body = { name: draft.name.trim(), description: draft.description }; const channel = draft.id ? await channelsAPI.update(draft.id, { ...body, status: draft.status }) : await channelsAPI.create(body); if (!channel || !positiveId(channel.id)) throw new Error('Invalid channel response'); channelEdit.value = null; if (channel.id !== channelId.value) await selectChannel(channel.id); else await refresh(); notice.value = t('channelOps.saved') } catch (e) { dialogError.value = message(e) } finally { busy.value = false }
+  try { const body = { name: draft.name.trim(), description: draft.description }; const channel = draft.id ? await channelsAPI.update(draft.id, { ...body, status: draft.status }) : await channelsAPI.create(body); if (!channel || !positiveId(channel.id)) throw new Error('Invalid channel response'); invalidateViewCache('admin:channel-operations'); channelEdit.value = null; if (channel.id !== channelId.value) await selectChannel(channel.id); else await refresh(); notice.value = t('channelOps.saved') } catch (e) { dialogError.value = message(e) } finally { busy.value = false }
 }
 function queueMutation(body: Omit<ops.Mutation, 'revision'>) { if (!catalog.value || catalogStale.value || catalogChannelId.value !== channelId.value) return; error.value = ''; pending.value = { kind: 'mutation', body: { ...body, revision: catalog.value.revision }, channelId: channelId.value } }
 async function performMutation(body: ops.Mutation, id = channelId.value) {
   if (busy.value || catalogStale.value || catalogChannelId.value !== id) return; busy.value = true; dialogError.value = ''; error.value = ''; notice.value = ''
-  try { await ops.mutate(id, body); pending.value = null; upstreamEdit.value = null; assigning.value = null; notice.value = t('channelOps.saved'); await refresh() } catch (e) { const failure = message(e); pending.value = null; await refresh(); dialogError.value = error.value = failure } finally { busy.value = false }
+  try { await ops.mutate(id, body); invalidateViewCache('admin:channel-operations'); pending.value = null; upstreamEdit.value = null; assigning.value = null; notice.value = t('channelOps.saved'); await refresh() } catch (e) { const failure = message(e); pending.value = null; await refresh(); dialogError.value = error.value = failure } finally { busy.value = false }
 }
 async function saveUpstream() { if (!upstreamEdit.value || !catalog.value) return; await performMutation({ action: upstreamEdit.value.id ? 'update_upstream' : 'create_upstream', upstream_id: upstreamEdit.value.id, name: upstreamEdit.value.name.trim(), revision: catalog.value.revision }) }
 async function assignMember() { if (!assigning.value || !catalog.value) return; const body: ops.Mutation = { action: 'assign', revision: catalog.value.revision, upstream_id: targetUpstream.value, account_id: assigning.value.id, expected_upstream_id: assigning.value.upstream_id, confirm: !!assigning.value.upstream_id }; if (assigning.value.upstream_id) queueMutation(body); else await performMutation(body) }
@@ -303,8 +339,8 @@ async function confirmPending() {
   const action = pending.value; if (!action || busy.value) return
   if (action.kind === 'mutation') { await performMutation(action.body, action.channelId); return }
   busy.value = true; error.value = ''; notice.value = ''
-  try { await channelsAPI.remove(action.channel.id); pending.value = null; await selectChannel(0); notice.value = t('channelOps.saved') } catch (e) { pending.value = null; error.value = message(e) } finally { busy.value = false }
+  try { await channelsAPI.remove(action.channel.id); invalidateViewCache('admin:channel-operations'); pending.value = null; await selectChannel(0); notice.value = t('channelOps.saved') } catch (e) { pending.value = null; error.value = message(e) } finally { busy.value = false }
 }
-onMounted(refresh)
+onMounted(() => void refresh(Boolean(cachedChannelOps)))
 onBeforeUnmount(() => { alive = false; request++; controller?.abort() })
 </script>

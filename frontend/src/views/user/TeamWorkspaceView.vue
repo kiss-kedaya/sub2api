@@ -53,7 +53,7 @@
 
       <!-- Structural Skeleton -->
       <div
-        v-if="loading && !team"
+        v-if="showSkeleton"
         class="space-y-4"
         role="status"
         aria-busy="true"
@@ -70,6 +70,8 @@
         </div>
         <div class="h-64 animate-pulse rounded-xl bg-elevated/60 ring ring-default motion-reduce:animate-none"></div>
       </div>
+
+      <div v-else-if="loading && !team" class="min-h-64" aria-busy="true" />
 
       <!-- Load Error Retry State -->
       <UAlert
@@ -88,7 +90,7 @@
             size="sm"
             :label="t('common.tryAgain')"
             data-testid="workspace-retry-btn"
-            @click="loadTeamData"
+            @click="() => loadTeamData()"
           />
         </template>
       </UAlert>
@@ -1857,6 +1859,14 @@ import { keysAPI } from '@/api/keys'
 import { userGroupsAPI } from '@/api/groups'
 import { teamsAPI } from '@/api/teams'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import type {
   ApiKey,
@@ -1909,10 +1919,17 @@ const teamId = computed(() => {
 const currentUserId = computed(() => authStore.user?.id ?? 0)
 const apiBaseUrl = computed(() => appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url || '')
 
-const loading = ref(true)
+const teamDetailCacheKey = (id: number) => `user:teams:detail:${id}`
+const initialCachedTeam = teamId.value > 0 ? getViewCache<TeamDetail>(teamDetailCacheKey(teamId.value)) : undefined
+
+const loading = ref(!initialCachedTeam)
 const refreshing = ref(false)
 const loadError = ref('')
-const team = ref<TeamDetail | null>(null)
+const team = ref<TeamDetail | null>(initialCachedTeam ?? null)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => team.value !== null,
+})
 
 const isOwner = computed(() => team.value?.my_role === 'owner')
 const isAdminOrOwner = computed(() => team.value?.my_role === 'owner' || team.value?.my_role === 'admin')
@@ -2925,6 +2942,9 @@ async function handleDeposit(): Promise<void> {
       password: !verification && depositForm.password ? depositForm.password : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (session === depositDialogSession) {
       depositDialogOpen.value = false
       depositDialogTeamId.value = null
@@ -2981,6 +3001,9 @@ async function handleWithdraw(): Promise<void> {
       password: !verification && withdrawForm.password ? withdrawForm.password : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (session === withdrawDialogSession) {
       withdrawDialogOpen.value = false
       withdrawDialogTeamId.value = null
@@ -3007,7 +3030,7 @@ async function handleWithdraw(): Promise<void> {
 
 // ==================== Settings & Lifecycle ====================
 const savingSettings = ref(false)
-const settingsForm = reactive<{
+interface SettingsFormState {
   name: string
   description: string
   max_members: string | number
@@ -3016,7 +3039,19 @@ const settingsForm = reactive<{
   monthly_limit_usd: string | number
   allow_member_key_creation: boolean
   status: TeamStatus
-}>({
+}
+type SettingsFormKey = keyof SettingsFormState
+const SETTINGS_FORM_KEYS: readonly SettingsFormKey[] = [
+  'name',
+  'description',
+  'max_members',
+  'max_api_keys',
+  'daily_limit_usd',
+  'monthly_limit_usd',
+  'allow_member_key_creation',
+  'status',
+]
+const settingsForm = reactive<SettingsFormState>({
   name: '',
   description: '',
   max_members: '20',
@@ -3026,21 +3061,56 @@ const settingsForm = reactive<{
   allow_member_key_creation: true,
   status: 'active',
 })
+let settingsBaseline: SettingsFormState | null = null
+const dirtySettingsFields = new Set<SettingsFormKey>()
 
 const teamStatusOptions = computed<SelectOption[]>(() => [
   { value: 'active', label: t('teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
   { value: 'disabled', label: t('teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
 ])
 
-function syncSettingsForm(detail: TeamDetail): void {
-  settingsForm.name = detail.name
-  settingsForm.description = detail.description || ''
-  settingsForm.max_members = String(detail.max_members)
-  settingsForm.max_api_keys = String(detail.max_api_keys)
-  settingsForm.daily_limit_usd = detail.daily_limit_usd != null ? String(detail.daily_limit_usd) : ''
-  settingsForm.monthly_limit_usd = detail.monthly_limit_usd != null ? String(detail.monthly_limit_usd) : ''
-  settingsForm.allow_member_key_creation = detail.allow_member_key_creation
-  settingsForm.status = detail.status
+function buildSettingsSnapshot(detail: TeamDetail): SettingsFormState {
+  return {
+    name: detail.name,
+    description: detail.description || '',
+    max_members: String(detail.max_members),
+    max_api_keys: String(detail.max_api_keys),
+    daily_limit_usd: detail.daily_limit_usd != null ? String(detail.daily_limit_usd) : '',
+    monthly_limit_usd: detail.monthly_limit_usd != null ? String(detail.monthly_limit_usd) : '',
+    allow_member_key_creation: detail.allow_member_key_creation,
+    status: detail.status,
+  }
+}
+
+function isSettingsFieldEqual(a: string | number | boolean, b: string | number | boolean): boolean {
+  if (typeof a === 'boolean' || typeof b === 'boolean') return Boolean(a) === Boolean(b)
+  return String(a ?? '') === String(b ?? '')
+}
+
+function assignSettingsField<K extends SettingsFormKey>(target: SettingsFormState, key: K, value: SettingsFormState[K]): void {
+  target[key] = value
+}
+
+function syncSettingsForm(detail: TeamDetail, preserveDirty = false): void {
+  const next = buildSettingsSnapshot(detail)
+  if (!preserveDirty || !settingsBaseline) {
+    for (const key of SETTINGS_FORM_KEYS) {
+      assignSettingsField(settingsForm, key, next[key])
+    }
+    settingsBaseline = { ...next }
+    dirtySettingsFields.clear()
+    return
+  }
+
+  for (const key of SETTINGS_FORM_KEYS) {
+    if (!isSettingsFieldEqual(settingsForm[key], settingsBaseline[key])) {
+      dirtySettingsFields.add(key)
+    }
+    if (!dirtySettingsFields.has(key)) {
+      assignSettingsField(settingsForm, key, next[key])
+      assignSettingsField(settingsBaseline, key, next[key])
+    }
+  }
 }
 
 let settingsSaveReqSeq = 0
@@ -3083,10 +3153,16 @@ async function handleSaveSettings(): Promise<void> {
     }
 
     await teamsAPI.updateTeam(targetTeamId, payload)
+    invalidateViewCache('user:teams')
+    const isStillActiveVisit = !isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId
+    if (isStillActiveVisit) {
+      dirtySettingsFields.clear()
+      settingsBaseline = null
+    }
     appStore.showSuccess(t('teams.settings.saved'))
     const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
-    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
-      followUps.push(loadTeamDetailOnly(targetTeamId, visit))
+    if (isStillActiveVisit) {
+      followUps.push(loadTeamDetailOnly(targetTeamId, visit, false))
     }
     await Promise.allSettled(followUps)
   } catch (err) {
@@ -3104,6 +3180,7 @@ async function handleLeaveTeam(): Promise<void> {
   const visit = workspaceVisitSeq
   try {
     await teamsAPI.leaveTeam(targetTeamId)
+    invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.settings.leftSuccess'))
     if (!isUnmounted && visit === workspaceVisitSeq) {
       confirmLeaveOpen.value = false
@@ -3159,6 +3236,7 @@ async function handleTransferOwnership(): Promise<void> {
       password: !verification && transferForm.password ? transferForm.password : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.settings.transferSuccess'))
     const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
     if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
@@ -3201,6 +3279,9 @@ async function handleDissolveTeam(): Promise<void> {
       password: !verification && dissolvePassword.value ? dissolvePassword.value : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (!isUnmounted && visit === workspaceVisitSeq) {
       dissolveDialogOpen.value = false
     }
@@ -3231,13 +3312,17 @@ let isUnmounted = false
 async function loadTeamDetailOnly(
   targetTeamId = teamId.value,
   expectedVisit = workspaceVisitSeq,
+  preserveDirtySettings = true,
 ): Promise<void> {
   if (!targetTeamId || targetTeamId !== teamId.value || expectedVisit !== workspaceVisitSeq) return
   const seq = ++detailReqSeq
+  const cacheGen = getViewCacheGeneration()
   const detail = await teamsAPI.getTeamDetail(targetTeamId)
+  if (!isViewCacheGenerationCurrent(cacheGen)) return
+  setViewCache(teamDetailCacheKey(targetTeamId), detail, { generation: cacheGen })
   if (isUnmounted || seq !== detailReqSeq || expectedVisit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
   team.value = detail
-  syncSettingsForm(detail)
+  syncSettingsForm(detail, preserveDirtySettings)
   teamsStore.setActiveTeamId(detail.id)
 }
 
@@ -3258,7 +3343,8 @@ async function ensureTabLoaded(tab: WorkspaceTab): Promise<void> {
   }
 }
 
-async function loadTeamData(): Promise<void> {
+async function loadTeamData(silent = false): Promise<void> {
+  const isSilent = silent === true
   const targetTeamId = teamId.value
   const seq = ++loadTeamDataReqSeq
   const visit = workspaceVisitSeq
@@ -3267,7 +3353,9 @@ async function loadTeamData(): Promise<void> {
     loadError.value = t('teams.workspace.invalidId')
     return
   }
-  loading.value = true
+  if (!isSilent) {
+    loading.value = true
+  }
   loadError.value = ''
   try {
     await Promise.all([
@@ -3280,7 +3368,9 @@ async function loadTeamData(): Promise<void> {
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
     if (seq !== loadTeamDataReqSeq || visit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
-    loadError.value = extractTeamErrorMessage(err, t('teams.workspace.loadFailed'))
+    if (!isSilent || !team.value) {
+      loadError.value = extractTeamErrorMessage(err, t('teams.workspace.loadFailed'))
+    }
   } finally {
     if (seq === loadTeamDataReqSeq) {
       loading.value = false
@@ -3330,6 +3420,8 @@ function resetWorkspaceStateForTeamSwitch(): void {
   ledgerReqSeq += 1
 
   team.value = null
+  settingsBaseline = null
+  dirtySettingsFields.clear()
   loadError.value = ''
   refreshing.value = false
   creatingInvite.value = false
@@ -3410,7 +3502,15 @@ watch(
   (nextId, prevId) => {
     if (nextId !== prevId) {
       resetWorkspaceStateForTeamSwitch()
-      void loadTeamData()
+      const cachedNext = teamId.value > 0 ? getViewCache<TeamDetail>(teamDetailCacheKey(teamId.value)) : undefined
+      if (cachedNext) {
+        team.value = cachedNext
+        syncSettingsForm(cachedNext)
+        loading.value = false
+        void loadTeamData(true)
+      } else {
+        void loadTeamData()
+      }
     }
   },
 )
@@ -3428,7 +3528,10 @@ watch(
 )
 
 onMounted(() => {
-  void loadTeamData()
+  if (initialCachedTeam) {
+    syncSettingsForm(initialCachedTeam)
+  }
+  void loadTeamData(Boolean(initialCachedTeam))
 })
 
 onUnmounted(() => {

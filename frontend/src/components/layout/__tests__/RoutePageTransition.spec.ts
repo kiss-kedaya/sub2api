@@ -24,7 +24,7 @@ import RoutePageTransition from '../RoutePageTransition.vue'
  * above and pass on the slot + keyed <component :is> shape used by the component.
  */
 
-const PAGE_TRANSITION_MS = 220
+const PAGE_TRANSITION_MS = 105
 const RAF_FAKES = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame']
 
 function page(name: string, mounted?: () => void): Component {
@@ -103,7 +103,7 @@ describe('RoutePageTransition', () => {
     document.body.innerHTML = ''
   })
 
-  it('plays out-in: the outgoing page leaves before the next one mounts', async () => {
+  it('hands off immediately without an out-in blank gap and never stacks two roots', async () => {
     vi.useFakeTimers({ toFake: RAF_FAKES })
     const router = createTestRouter()
     const wrapper = await mountAt(router, '/a')
@@ -112,15 +112,14 @@ describe('RoutePageTransition', () => {
 
     await router.push('/b')
     await flushPromises()
-    await tick(40)
 
-    // Half-way through the fade the old page is still the only page on screen and the
-    // new one must not exist yet. The pre-fix markup mounted page-b here immediately,
-    // so this assertion is the red/green line between the two shapes.
+    // Outgoing page-a unmounts synchronously (0ms leave) and page-b mounts immediately
+    // with the crisp micro-settle enter class — never blank and never two stacked roots.
     expect(classes(wrapper)).toHaveLength(1)
-    expect(classes(wrapper)[0]).toMatch(/^page-a\b/)
-    expect(classes(wrapper)[0]).toContain('page-leave-active')
-    expect(wrapper.find('.page-b').exists()).toBe(false)
+    expect(wrapper.find('.page-a').exists()).toBe(false)
+    expect(wrapper.find('.page-b').exists()).toBe(true)
+    expect(classes(wrapper)[0]).toMatch(/^page-b\b/)
+    expect(classes(wrapper)[0]).toContain('page-enter-active')
 
     await settle()
     expect(classes(wrapper)).toEqual(['page-b'])
@@ -133,14 +132,11 @@ describe('RoutePageTransition', () => {
     const wrapper = await mountAt(router, '/a')
     await settle()
 
-    // The fade the product shipped must still run: every switch has to mount a page
-    // with the leave classes. The pre-fix shape swapped pages without ever leaving.
-    const seen = { enter: 0, leave: 0 }
+    const seen = { enter: 0 }
     const observer = new MutationObserver((records) => {
       for (const record of records) {
         const el = record.target as Element
         if (el.classList?.contains('page-enter-active')) seen.enter += 1
-        if (el.classList?.contains('page-leave-active')) seen.leave += 1
       }
     })
     observer.observe(wrapper.find('.signal-main').element, { attributes: true, attributeFilter: ['class'], subtree: true })
@@ -148,12 +144,13 @@ describe('RoutePageTransition', () => {
     for (const path of ['/b', '/c', '/b', '/d']) {
       await router.push(path)
       await flushPromises()
+      expect(roots(wrapper)).toHaveLength(1)
       await tick(30)
+      expect(roots(wrapper)).toHaveLength(1)
     }
     await settle()
     observer.disconnect()
 
-    expect(seen.leave).toBeGreaterThan(0)
     expect(seen.enter).toBeGreaterThan(0)
     expect(classes(wrapper)).toEqual(['page-d'])
     expect(wrapper.find('.page-d').text()).toBe('D')
@@ -183,22 +180,21 @@ describe('RoutePageTransition', () => {
     wrapper.unmount()
   })
 
-  it('finishes the leave on a timer when transitionend never fires', async () => {
+  it('finishes the enter on a timer when transitionend never fires', async () => {
     vi.useFakeTimers({ toFake: RAF_FAKES })
     const router = createTestRouter()
     const wrapper = await mountAt(router, '/a')
     await settle()
 
-    // jsdom never emits transitionend, and the explicit duration on <Transition>
-    // gives Vue its own timer, so out-in still hands over instead of holding the
-    // empty placeholder forever.
+    // jsdom never emits transitionend, and the explicit enter duration on <Transition>
+    // gives Vue its own timer, so enter classes always clear deterministically.
     await router.push('/b')
     await flushPromises()
     await tick(PAGE_TRANSITION_MS + 80)
-    await settle()
 
     expect(classes(wrapper)).toEqual(['page-b'])
     expect(wrapper.findAll('.page-enter-from')).toHaveLength(0)
+    expect(wrapper.findAll('.page-enter-active')).toHaveLength(0)
     wrapper.unmount()
   })
 

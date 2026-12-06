@@ -105,7 +105,7 @@
         <DataTable
           :columns="visibleColumns"
           :data="proxies"
-          :loading="loading"
+          :loading="tableLoading"
           :server-side-sort="true"
           default-sort-key="id"
           default-sort-order="desc"
@@ -727,6 +727,8 @@ import { useSwipeSelect } from '@/composables/useSwipeSelect'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 
@@ -822,9 +824,21 @@ const editStatusOptions = computed(() => [
   { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' }
 ])
 
+interface AdminProxiesInitCache {
+  items: Proxy[]
+  total: number
+  pages: number
+  pageSize: number
+  sortBy: string
+  sortOrder: 'asc' | 'desc'
+}
+
+const PROXIES_CACHE_KEY = 'admin:proxies:init'
+
 const proxies = ref<Proxy[]>([])
 const visiblePasswordIds = reactive(new Set<number>())
 const loading = ref(false)
+const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
 const filters = reactive({
   protocol: '',
@@ -839,6 +853,10 @@ const pagination = reactive({
 const sortState = reactive({
   sort_by: 'id',
   sort_order: 'desc' as 'asc' | 'desc'
+})
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || proxies.value.length > 0
 })
 
 const showCreateModal = ref(false)
@@ -957,13 +975,24 @@ const buildProxyQueryFilters = () => ({
   sort_order: sortState.sort_order
 })
 
-const loadProxies = async () => {
+const isDefaultProxiesQuery = () => (
+  pagination.page === 1 &&
+  !searchQuery.value &&
+  !filters.protocol &&
+  !filters.status
+)
+
+const fetchProxies = async (silent = false) => {
   if (abortController) {
     abortController.abort()
   }
   const currentAbortController = new AbortController()
   abortController = currentAbortController
-  loading.value = true
+  const cacheGen = getViewCacheGeneration()
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     const response = await withStepUp(() =>
       adminAPI.proxies.list(
@@ -973,17 +1002,30 @@ const loadProxies = async () => {
         { signal: currentAbortController.signal }
       )
     )
-    if (!response || currentAbortController.signal.aborted || abortController !== currentAbortController) {
+    if (!response || currentAbortController.signal.aborted || abortController !== currentAbortController || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     proxies.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
+    hasLoadedOnce.value = true
+    if (isDefaultProxiesQuery()) {
+      setViewCache<AdminProxiesInitCache>(PROXIES_CACHE_KEY, {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        pageSize: pagination.page_size,
+        sortBy: sortState.sort_by,
+        sortOrder: sortState.sort_order
+      }, { generation: cacheGen })
+    }
   } catch (error) {
     if (isAbortError(error)) {
       return
     }
-    appStore.showError(t('admin.proxies.failedToLoad'))
+    if (!isSilent) {
+      appStore.showError(t('admin.proxies.failedToLoad'))
+    }
     console.error('Error loading proxies:', error)
   } finally {
     if (abortController === currentAbortController) {
@@ -992,6 +1034,8 @@ const loadProxies = async () => {
     }
   }
 }
+
+const loadProxies = () => fetchProxies(false)
 
 const handleFilterChange = () => {
   pagination.page = 1
@@ -1048,6 +1092,7 @@ const closeCreateModal = () => {
 }
 
 const handleDataImported = () => {
+  invalidateViewCache('admin:proxies')
   showImportData.value = false
   loadProxies()
 }
@@ -1129,6 +1174,7 @@ const handleBatchCreate = async () => {
   submitting.value = true
   try {
     const result = await adminAPI.proxies.batchCreate(batchParseResult.proxies)
+    invalidateViewCache('admin:proxies')
     const created = result.created || 0
     const skipped = result.skipped || 0
 
@@ -1175,6 +1221,7 @@ const handleCreateProxy = async () => {
       backup_proxy_id: createForm.fallback_mode === 'proxy' ? createForm.backup_proxy_id : null,
       expiry_warn_days: createForm.expiry_warn_days,
     })
+    invalidateViewCache('admin:proxies')
     appStore.showSuccess(t('admin.proxies.proxyCreated'))
     closeCreateModal()
     loadProxies()
@@ -1247,6 +1294,7 @@ const handleUpdateProxy = async () => {
     }
 
     await adminAPI.proxies.update(editingProxy.value.id, updateData)
+    invalidateViewCache('admin:proxies')
     appStore.showSuccess(t('admin.proxies.proxyUpdated'))
     closeEditModal()
     loadProxies()
@@ -1737,6 +1785,7 @@ const confirmDelete = async () => {
 
   try {
     await adminAPI.proxies.delete(deletingProxy.value.id)
+    invalidateViewCache('admin:proxies')
     appStore.showSuccess(t('admin.proxies.proxyDeleted'))
     showDeleteDialog.value = false
     removeSelectedProxies([deletingProxy.value.id])
@@ -1757,6 +1806,7 @@ const confirmBatchDelete = async () => {
 
   try {
     const result = await adminAPI.proxies.batchDelete(ids)
+    invalidateViewCache('admin:proxies')
     const deleted = result.deleted_ids?.length || 0
     const skipped = result.skipped?.length || 0
 
@@ -1888,8 +1938,21 @@ const accountColumns = computed<TableColumn<ProxyAccountSummary>[]>(() => [
   { accessorKey: 'notes', header: t('admin.proxies.accountNotes') }
 ])
 
+const cachedInitialProxies = getViewCache<AdminProxiesInitCache>(PROXIES_CACHE_KEY)
+if (
+  cachedInitialProxies &&
+  cachedInitialProxies.pageSize === pagination.page_size &&
+  cachedInitialProxies.sortBy === sortState.sort_by &&
+  cachedInitialProxies.sortOrder === sortState.sort_order
+) {
+  proxies.value = cachedInitialProxies.items
+  pagination.total = cachedInitialProxies.total
+  pagination.pages = cachedInitialProxies.pages
+  hasLoadedOnce.value = true
+}
+
 onMounted(() => {
-  loadProxies()
+  void fetchProxies(hasLoadedOnce.value)
   loadBackupProxyOptions()
 })
 

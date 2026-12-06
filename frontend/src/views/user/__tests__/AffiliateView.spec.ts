@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AffiliateView from '../AffiliateView.vue'
@@ -155,24 +156,35 @@ describe('AffiliateView', () => {
   })
 
   it('renders a structural reduced-motion skeleton while loading and an error-retry alert on failure', async () => {
-    getAffiliateDetail.mockImplementationOnce(() => new Promise(() => {}))
-    const loadingWrapper = mount(AffiliateView, {
-      global: {
-        stubs: {
-          AppLayout: { template: '<main><slot /></main>' },
-          Icon: true,
+    vi.useFakeTimers()
+    let loadingWrapper: ReturnType<typeof mount> | null = null
+    try {
+      getAffiliateDetail.mockImplementationOnce(() => new Promise(() => {}))
+      loadingWrapper = mount(AffiliateView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<main><slot /></main>' },
+            Icon: true,
+          },
         },
-      },
-    })
+      })
 
-    const skeleton = loadingWrapper.get('[data-testid="affiliate-skeleton"]')
-    expect(skeleton.attributes('role')).toBe('status')
-    const pulses = skeleton.findAll('.animate-pulse')
-    expect(pulses.length).toBeGreaterThanOrEqual(3)
-    pulses.forEach((node) => {
-      expect(node.classes()).toContain('motion-reduce:animate-none')
-    })
-    loadingWrapper.unmount()
+      // Anti-flash delay: fast loads (<180ms) must not flash a full-page skeleton.
+      expect(loadingWrapper.find('[data-testid="affiliate-skeleton"]').exists()).toBe(false)
+      await vi.advanceTimersByTimeAsync(180)
+      await nextTick()
+
+      const skeleton = loadingWrapper.get('[data-testid="affiliate-skeleton"]')
+      expect(skeleton.attributes('role')).toBe('status')
+      const pulses = skeleton.findAll('.animate-pulse')
+      expect(pulses.length).toBeGreaterThanOrEqual(3)
+      pulses.forEach((node) => {
+        expect(node.classes()).toContain('motion-reduce:animate-none')
+      })
+    } finally {
+      loadingWrapper?.unmount()
+      vi.useRealTimers()
+    }
 
     getAffiliateDetail.mockClear()
     getAffiliateDetail.mockRejectedValueOnce(new Error('network error'))

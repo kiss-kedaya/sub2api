@@ -38,7 +38,7 @@
 
       <!-- Structural Skeleton -->
       <div
-        v-if="loading && !loaded"
+        v-if="showSkeleton"
         class="space-y-4"
         role="status"
         aria-busy="true"
@@ -61,6 +61,8 @@
           </div>
         </div>
       </div>
+
+      <div v-else-if="loading && !loaded" class="min-h-48" aria-busy="true" />
 
       <!-- Load Failure Retry Banner -->
       <UAlert
@@ -422,8 +424,16 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { useAppStore } from '@/stores/app'
 import { useTeamsStore } from '@/stores/teams'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { teamsAPI } from '@/api/teams'
-import type { CreateTeamRequest, TeamInvitation } from '@/types/teams'
+import type { CreateTeamRequest, TeamInvitation, TeamSummary } from '@/types/teams'
 import {
   extractTeamErrorMessage,
   formatTeamDateTime,
@@ -437,8 +447,24 @@ const router = useRouter()
 const appStore = useAppStore()
 const teamsStore = useTeamsStore()
 
-const loading = ref(false)
-const loaded = ref(false)
+interface CachedTeamsList {
+  teams: TeamSummary[]
+  invitations: TeamInvitation[]
+}
+
+const TEAMS_LIST_CACHE_KEY = 'user:teams:list'
+const cachedTeamsList = getViewCache<CachedTeamsList>(TEAMS_LIST_CACHE_KEY)
+const warmTeamsSnapshot = ref<CachedTeamsList | null>(cachedTeamsList ?? null)
+const storeTeamsSynced = ref(false)
+const storeInvitesSynced = ref(false)
+const hasWarmTeams = cachedTeamsList !== undefined || teamsStore.myTeams.length > 0
+
+const loading = ref(!hasWarmTeams)
+const loaded = ref(hasWarmTeams)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => loaded.value,
+})
 const teamsLoadError = ref('')
 const invitesLoadError = ref('')
 
@@ -466,9 +492,16 @@ const createForm = reactive<{
   allow_member_key_creation: true,
 })
 
-const myTeams = computed(() => teamsStore.myTeams)
+const myTeams = computed(() =>
+  storeTeamsSynced.value || teamsStore.myTeams.length > 0
+    ? teamsStore.myTeams
+    : (warmTeamsSnapshot.value?.teams ?? []),
+)
 const pendingInvitations = computed(() =>
-  teamsStore.pendingInvites.filter((inv) => inv.status === 'pending'),
+  (storeInvitesSynced.value || teamsStore.pendingInvites.length > 0
+    ? teamsStore.pendingInvites
+    : (warmTeamsSnapshot.value?.invitations ?? [])
+  ).filter((inv) => inv.status === 'pending'),
 )
 
 const createNameError = computed(() => {
@@ -477,8 +510,12 @@ const createNameError = computed(() => {
   return undefined
 })
 
-async function loadAll(force = false): Promise<void> {
-  loading.value = true
+async function loadAll(force = false, silent = false): Promise<void> {
+  const isSilent = silent === true
+  const cacheGen = getViewCacheGeneration()
+  if (!isSilent) {
+    loading.value = true
+  }
   teamsLoadError.value = ''
   invitesLoadError.value = ''
   try {
@@ -486,13 +523,31 @@ async function loadAll(force = false): Promise<void> {
       teamsStore.fetchMyTeams(force),
       teamsStore.fetchMyInvitations(),
     ])
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     if (teamsRes.status === 'rejected') {
       teamsLoadError.value = extractTeamErrorMessage(teamsRes.reason, t('teams.states.loadFailed'))
     } else {
+      storeTeamsSynced.value = true
       loaded.value = true
     }
     if (invitesRes.status === 'rejected') {
       invitesLoadError.value = extractTeamErrorMessage(invitesRes.reason, t('teams.invitations.loadFailed'))
+    } else {
+      storeInvitesSynced.value = true
+    }
+    if (teamsRes.status === 'fulfilled') {
+      const nextTeams = Array.isArray(teamsRes.value) ? teamsRes.value : teamsStore.myTeams
+      const nextInvites = invitesRes.status === 'fulfilled'
+        ? (Array.isArray(invitesRes.value) ? invitesRes.value : teamsStore.pendingInvites)
+        : (warmTeamsSnapshot.value?.invitations ?? teamsStore.pendingInvites)
+      setViewCache(
+        TEAMS_LIST_CACHE_KEY,
+        { teams: [...nextTeams], invitations: [...nextInvites] },
+        { generation: cacheGen },
+      )
+      if (invitesRes.status === 'fulfilled') {
+        warmTeamsSnapshot.value = null
+      }
     }
   } finally {
     loading.value = false
@@ -556,6 +611,8 @@ async function handleCreateTeam(): Promise<void> {
       allow_member_key_creation: createForm.allow_member_key_creation,
     }
     const created = await teamsAPI.createTeam(payload)
+    warmTeamsSnapshot.value = null
+    invalidateViewCache('user:teams')
     createDialogOpen.value = false
     appStore.showSuccess(t('teams.messages.created'))
     teamsStore.setActiveTeamId(created.id)
@@ -578,6 +635,8 @@ async function handleAcceptInvitation(inv: TeamInvitation): Promise<void> {
   inviteBusyAction.value = 'accept'
   try {
     const member = await teamsAPI.acceptInvitationById(inv.id)
+    warmTeamsSnapshot.value = null
+    invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.invitationsInbox.accepted'))
     teamsStore.setActiveTeamId(member.team_id)
     await Promise.allSettled([
@@ -601,6 +660,8 @@ async function handleDeclineInvitation(inv: TeamInvitation): Promise<void> {
   inviteBusyAction.value = 'decline'
   try {
     await teamsAPI.declineInvitation(inv.id)
+    warmTeamsSnapshot.value = null
+    invalidateViewCache('user:teams')
     if (typeof teamsStore.removeInvitation === 'function') {
       teamsStore.removeInvitation(inv.id)
     } else {
@@ -625,6 +686,6 @@ async function handleDeclineInvitation(inv: TeamInvitation): Promise<void> {
 }
 
 onMounted(() => {
-  void loadAll(true)
+  void loadAll(true, hasWarmTeams)
 })
 </script>

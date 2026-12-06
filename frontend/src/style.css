@@ -183,17 +183,17 @@ html[data-theme-switching]::view-transition-new(root) {
 
 .page-enter-active {
   transition:
-    opacity 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+    opacity 95ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform 105ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
 .page-leave-active {
-  transition: opacity 90ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transition: none;
 }
 
 .page-enter-from {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(3px);
 }
 
 .page-leave-to {
@@ -215,8 +215,14 @@ html[data-theme-switching]::view-transition-new(root) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .page-enter-active,
-  .page-leave-active,
+  .page-enter-active {
+    transition: opacity 60ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+
+  .page-leave-active {
+    transition: none;
+  }
+
   .shell-fade-enter-active,
   .shell-fade-leave-active {
     transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));

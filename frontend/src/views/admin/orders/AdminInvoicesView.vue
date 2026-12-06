@@ -37,7 +37,7 @@
             icon="i-lucide-refresh-cw"
             class="h-10 rounded-xl px-3.5"
             :loading="loading"
-            @click="refreshAll"
+            @click="refreshAll()"
           >
             {{ t('common.refresh') }}
           </UButton>
@@ -46,7 +46,7 @@
 
       <!-- Table -->
       <div class="card overflow-hidden">
-        <DataTable :columns="columns" :data="items" :loading="loading" :sticky-actions-column="false">
+        <DataTable :columns="columns" :data="items" :loading="tableLoading" :sticky-actions-column="false">
           <template #cell-invoice_no="{ row }">
             <div class="flex min-w-0 max-w-[200px] flex-col items-start gap-1 overflow-hidden">
               <OpsCopyableId
@@ -421,20 +421,41 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'
 import OpsCopyableId from '@/views/admin/ops/components/OpsCopyableId.vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
+
+interface AdminInvoicesInitCache {
+  items: InvoiceRequest[]
+  total: number
+  pageSize: number
+  upstreamStatus?: InvoiceUpstreamStatusResponse | null
+}
+
+const INVOICES_CACHE_KEY = 'admin:invoices:init'
+const cachedInvoices = getViewCache<AdminInvoicesInitCache>(INVOICES_CACHE_KEY)
 
 const { t } = useI18n()
 const appStore = useAppStore()
 
 const loading = ref(false)
+const hasLoadedOnce = ref(Boolean(cachedInvoices))
 const actionLoading = ref(false)
 const syncingId = ref<number | null>(null)
 const downloadingKey = ref<string | null>(null)
 
-const items = ref<InvoiceRequest[]>([])
+const items = ref<InvoiceRequest[]>(cachedInvoices?.items ?? [])
 const statusFilter = ref('')
 const searchQuery = ref('')
-const pagination = reactive({ page: 1, page_size: 20, total: 0 })
-const upstreamStatus = ref<InvoiceUpstreamStatusResponse | null>(null)
+const pagination = reactive({
+  page: 1,
+  page_size: cachedInvoices?.pageSize ?? 20,
+  total: cachedInvoices?.total ?? 0,
+})
+const upstreamStatus = ref<InvoiceUpstreamStatusResponse | null>(cachedInvoices?.upstreamStatus ?? null)
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || items.value.length > 0,
+})
 
 const approveTarget = ref<InvoiceRequest | null>(null)
 const rejectTarget = ref<InvoiceRequest | null>(null)
@@ -499,9 +520,30 @@ function canDownload(row: InvoiceRequest): boolean {
 let listRequestSeq = 0
 let detailRequestSeq = 0
 
-async function fetchList() {
+const isDefaultInvoicesQuery = () => (
+  pagination.page === 1 &&
+  !statusFilter.value &&
+  !searchQuery.value.trim()
+)
+
+function persistInvoicesCache(cacheGen: number) {
+  if (!isDefaultInvoicesQuery() || !hasLoadedOnce.value || !isViewCacheGenerationCurrent(cacheGen)) return
+  setViewCache<AdminInvoicesInitCache>(INVOICES_CACHE_KEY, {
+    items: items.value,
+    total: pagination.total,
+    pageSize: pagination.page_size,
+    upstreamStatus: upstreamStatus.value,
+  }, { generation: cacheGen })
+}
+
+async function fetchList(silent = false) {
   const seq = ++listRequestSeq
-  loading.value = true
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultInvoicesQuery()
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     const res = await adminInvoicesAPI.list({
       page: pagination.page,
@@ -509,13 +551,17 @@ async function fetchList() {
       status: statusFilter.value || undefined,
       search: searchQuery.value.trim() || undefined,
     })
-    if (seq !== listRequestSeq) return
+    if (seq !== listRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     items.value = res.data.items || []
     pagination.total = res.data.total || 0
     if (res.data.page_size > 0) pagination.page_size = res.data.page_size
+    hasLoadedOnce.value = true
+    if (wasDefaultQuery) persistInvoicesCache(cacheGen)
   } catch (err: unknown) {
-    if (seq !== listRequestSeq) return
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    if (seq !== listRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (!isSilent) {
+      appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    }
   } finally {
     if (seq === listRequestSeq) {
       loading.value = false
@@ -524,16 +570,19 @@ async function fetchList() {
 }
 
 async function fetchUpstreamStatus() {
+  const cacheGen = getViewCacheGeneration()
   try {
     const res = await adminInvoicesAPI.getUpstreamStatus()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     upstreamStatus.value = res.data
+    persistInvoicesCache(cacheGen)
   } catch {
     // Non-blocking badge.
   }
 }
 
-function refreshAll() {
-  void fetchList()
+function refreshAll(silent = false) {
+  void fetchList(silent)
   void fetchUpstreamStatus()
 }
 
@@ -580,6 +629,7 @@ async function confirmApprove() {
   actionLoading.value = true
   try {
     await adminInvoicesAPI.approve(approveTarget.value.id)
+    invalidateViewCache('admin:invoices')
     appStore.showSuccess(t('invoice.admin.approveSuccess'))
     approveTarget.value = null
     refreshAll()
@@ -596,6 +646,7 @@ async function confirmReject() {
   actionLoading.value = true
   try {
     await adminInvoicesAPI.reject(rejectTarget.value.id, { reason: reasonInput.value.trim() })
+    invalidateViewCache('admin:invoices')
     appStore.showSuccess(t('invoice.admin.rejectSuccess'))
     rejectTarget.value = null
     reasonInput.value = ''
@@ -612,6 +663,7 @@ async function confirmCancel() {
   actionLoading.value = true
   try {
     await adminInvoicesAPI.cancel(cancelTarget.value.id, { reason: reasonInput.value.trim() || undefined })
+    invalidateViewCache('admin:invoices')
     appStore.showSuccess(t('invoice.admin.cancelSuccess'))
     cancelTarget.value = null
     reasonInput.value = ''
@@ -627,6 +679,7 @@ async function handleSync(id: number) {
   syncingId.value = id
   try {
     const res = await adminInvoicesAPI.sync(id)
+    invalidateViewCache('admin:invoices')
     const idx = items.value.findIndex((i) => i.id === id)
     if (idx >= 0) items.value[idx] = res.data
     if (detailTarget.value?.id === id) detailTarget.value = res.data
@@ -659,6 +712,6 @@ async function handleDownload(id: number, format: 'pdf' | 'original') {
 }
 
 onMounted(() => {
-  refreshAll()
+  refreshAll(hasLoadedOnce.value)
 })
 </script>

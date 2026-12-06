@@ -33,13 +33,15 @@
       </UserPageHeader>
 
       <!-- Initial Loading Skeleton -->
-      <div v-if="initialLoading" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="subsite-loading">
+      <div v-if="showInitialSkeleton" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="subsite-loading">
         <div v-for="n in 4" :key="n" class="surface-card space-y-3 p-5">
           <Skeleton variant="text" width="48%" height="14px" />
           <Skeleton variant="text" width="64%" height="28px" />
           <Skeleton variant="text" width="76%" height="12px" />
         </div>
       </div>
+
+      <div v-else-if="initialLoading && !overview" class="min-h-36" aria-busy="true" />
 
       <!-- Not a Subsite Owner / Access Denied State -->
       <div
@@ -3871,7 +3873,15 @@ import Icon from '@/components/icons/Icon.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useTableSelection } from '@/composables/useTableSelection'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
@@ -3985,11 +3995,18 @@ const isDesktopViewport = useMediaQuery('(min-width: 768px)')
 const isWideNavbar = useMediaQuery(NAVBAR_ACTIONS_QUERY)
 const tabsScrollRef = ref<HTMLElement | null>(null)
 const mobileNavOpen = ref(false)
-const initialLoading = ref(true)
+const SUBSITE_ADMIN_OVERVIEW_CACHE_KEY = 'user:subsite-admin:overview'
+const cachedOverview = getViewCache<SubsiteOverview>(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY)
+
+const initialLoading = ref(!cachedOverview)
 const refreshingCurrentTab = ref(false)
 const notOwnerError = ref(false)
 const loadError = ref('')
-const overview = ref<SubsiteOverview | null>(null)
+const overview = ref<SubsiteOverview | null>(cachedOverview ?? null)
+const showInitialSkeleton = useDelayedLoading(initialLoading, {
+  delayMs: 180,
+  hasData: () => overview.value !== null,
+})
 const isSubsiteReadOnly = computed(() => {
   const st = overview.value?.subsite?.status
   return st === 'suspended' || st === 'closed'
@@ -6460,16 +6477,22 @@ async function handleUsageViewUser(userId: number) {
 async function loadOverview() {
   loadError.value = ''
   notOwnerError.value = false
+  const cacheGen = getViewCacheGeneration()
   try {
     const data = await subsiteAdminAPI.getOverview()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     overview.value = data
+    setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
     erroredCountSource.value = 'overview'
     if (data.cname_target) domainCnameTarget.value = data.cname_target
     if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const code = extractApiErrorCode(error)
     if (code === 'SUBSITE_NOT_OWNER') {
+      overview.value = null
       notOwnerError.value = true
+      invalidateViewCache('user:subsite-admin')
     } else {
       loadError.value = extractSubsiteErrorMessage(error, t('subsiteAdmin.states.loadFailed'), t)
     }
@@ -6527,6 +6550,10 @@ watch(activeTab, (tab) => {
 })
 
 onMounted(() => {
+  if (cachedOverview) {
+    if (cachedOverview.cname_target) domainCnameTarget.value = cachedOverview.cname_target
+    if (cachedOverview.subsite?.id) hydrateOnboardingFlags(cachedOverview.subsite.id)
+  }
   void loadOverview()
 })
 

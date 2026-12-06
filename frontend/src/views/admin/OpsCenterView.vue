@@ -101,7 +101,7 @@
             :label="t('opsCenter.openNotifications')"
           />
         </div>
-        <div v-if="loading && !attention.length" class="divide-y divide-default" role="status" :aria-label="t('common.loading')">
+        <div v-if="showAttentionSkeleton" class="divide-y divide-default" role="status" :aria-label="t('common.loading')">
           <div v-for="i in 3" :key="i" class="flex items-center gap-3 px-4 py-3.5 sm:px-5">
             <div class="h-5 w-14 animate-pulse motion-reduce:animate-none rounded-full bg-elevated/80" />
             <div class="min-w-0 flex-1 space-y-1.5">
@@ -223,6 +223,8 @@ import type { DashboardStats } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { buildAttentionItems, maxUsedPercent, summarizeBalances } from '@/utils/opsCenter'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -242,22 +244,37 @@ const workspaceCardUi = {
   container: 'gap-y-3.5 h-full p-4 sm:p-5',
   body: 'flex h-full flex-col gap-3',
 }
+interface OpsCenterCache {
+  stats: DashboardStats | null
+  accounts?: AccountOpsThresholdAccount[]
+  events?: AccountOpsEvent[]
+  settings?: AccountOpsSettings | null
+}
+
+const OPS_CENTER_CACHE_KEY = 'admin:ops-center:init'
+const observer = computed(() => auth.isAdminObserver)
+const cachedOpsCenter = getViewCache<OpsCenterCache>(OPS_CENTER_CACHE_KEY)
+
 const loading = ref(false)
 const error = ref('')
-const stats = ref<DashboardStats | null>(null)
-const accounts = ref<AccountOpsThresholdAccount[]>([])
-const events = ref<AccountOpsEvent[]>([])
-const settings = ref<AccountOpsSettings | null>(null)
+const stats = ref<DashboardStats | null>(cachedOpsCenter?.stats ?? null)
+const accounts = ref<AccountOpsThresholdAccount[]>(!observer.value ? (cachedOpsCenter?.accounts ?? []) : [])
+const events = ref<AccountOpsEvent[]>(!observer.value ? (cachedOpsCenter?.events ?? []) : [])
+const settings = ref<AccountOpsSettings | null>(!observer.value ? (cachedOpsCenter?.settings ?? null) : null)
+const hasLoadedOnce = ref(Boolean(cachedOpsCenter && (observer.value ? cachedOpsCenter.stats : cachedOpsCenter.accounts !== undefined)))
 let alive = true
 let polling = false
 let timer: number | undefined
 let sequence = 0
 
-const observer = computed(() => auth.isAdminObserver)
 const balanceTotals = computed(() => summarizeBalances(accounts.value))
 const accountsWithBalance = computed(() => accounts.value.filter(account => typeof account.balance === 'number' && Number.isFinite(account.balance)).length)
 const attentionAll = computed(() => buildAttentionItems(accounts.value, events.value, 100, t))
 const attention = computed(() => attentionAll.value.slice(0, 8))
+const showAttentionSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || attention.value.length > 0
+})
 const hasCriticalAttention = computed(() => attentionAll.value.some(item => item.severity === 'critical'))
 const healthStatUi = computed(() => {
   const s = stats.value
@@ -345,29 +362,42 @@ function assignIfChanged<T>(target: { value: T }, next: T) {
 async function load(silent = false) {
   if (loading.value || (silent && polling)) return
   const current = ++sequence
+  const cacheGen = getViewCacheGeneration()
+  const isObserverSnapshot = observer.value
   if (silent) polling = true
   else loading.value = true
   const problems: string[] = []
   const jobs: Promise<void>[] = []
   jobs.push(getStats()
-    .then(value => { if (alive && current === sequence) assignIfChanged(stats, value) })
+    .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(stats, value) })
     .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadOverviewFailed'))) }))
-  if (!observer.value) {
+  if (!isObserverSnapshot) {
     jobs.push(getAccountOpsThresholdAccounts()
-      .then(value => { if (alive && current === sequence) assignIfChanged(accounts, value) })
+      .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(accounts, value) })
       .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadAssetsFailed'))) }))
     jobs.push(getAccountOpsEvents()
-      .then(value => { if (alive && current === sequence) assignIfChanged(events, value.items) })
+      .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(events, value.items) })
       .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadAlertsFailed'))) }))
     jobs.push(getAccountOpsSettings()
-      .then(value => { if (alive && current === sequence) assignIfChanged(settings, value) })
+      .then(value => { if (alive && current === sequence && isViewCacheGenerationCurrent(cacheGen)) assignIfChanged(settings, value) })
       .catch(err => { problems.push(extractApiErrorMessage(err, t('opsCenter.loadSettingsFailed'))) }))
   }
   try {
     await Promise.allSettled(jobs)
-    if (!alive || current !== sequence) return
+    if (!alive || current !== sequence || !isViewCacheGenerationCurrent(cacheGen)) return
+    hasLoadedOnce.value = true
     const nextError = problems.join(' · ')
     if (error.value !== nextError) error.value = nextError
+    if (stats.value || (!isObserverSnapshot && (accounts.value.length > 0 || events.value.length > 0 || settings.value))) {
+      setViewCache<OpsCenterCache>(OPS_CENTER_CACHE_KEY, isObserverSnapshot
+        ? { stats: stats.value }
+        : {
+            stats: stats.value,
+            accounts: accounts.value,
+            events: events.value,
+            settings: settings.value,
+          }, { generation: cacheGen })
+    }
   } finally {
     if (silent) polling = false
     else if (alive && current === sequence) loading.value = false
@@ -375,7 +405,7 @@ async function load(silent = false) {
 }
 function refresh() { void load(false) }
 onMounted(() => {
-  void load(false)
+  void load(hasLoadedOnce.value)
   timer = window.setInterval(() => {
     if (document.visibilityState === 'visible' && !loading.value && !polling) void load(true)
   }, 60_000)

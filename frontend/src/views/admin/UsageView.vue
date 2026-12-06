@@ -36,7 +36,7 @@
             :model-stats="requestedModelStats"
             :upstream-model-stats="upstreamModelStats"
             :mapping-model-stats="mappingModelStats"
-            :loading="modelStatsLoading"
+            :loading="showModelStatsLoading"
             :show-source-toggle="true"
             :show-metric-toggle="true"
             :start-date="startDate"
@@ -47,7 +47,7 @@
           <GroupDistributionChart
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
-            :loading="chartsLoading"
+            :loading="showChartsLoading"
             :show-metric-toggle="true"
             :start-date="startDate"
             :end-date="endDate"
@@ -62,7 +62,7 @@
             :endpoint-stats="inboundEndpointStats"
             :upstream-endpoint-stats="upstreamEndpointStats"
             :endpoint-path-stats="endpointPathStats"
-            :loading="endpointStatsLoading"
+            :loading="showEndpointStatsLoading"
             :show-source-toggle="true"
             :show-metric-toggle="true"
             :title="t('usage.endpointDistribution')"
@@ -71,7 +71,7 @@
             :filters="breakdownFilters"
             :enable-breakdown="!isObserver"
           />
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+          <TokenUsageTrend :trend-data="trendData" :loading="showChartsLoading" />
         </div>
       </section>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
@@ -148,7 +148,7 @@
             :observer="isObserver"
             flat
             :data="usageLogs"
-            :loading="loading"
+            :loading="tableLoading"
             :columns="visibleColumns"
             @requestIdClick="handleRequestIdClick"
             :server-side-sort="true"
@@ -218,6 +218,8 @@ import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { useAuthStore } from '@/stores/auth'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatReasoningEffort } from '@/utils/format'
 import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
@@ -245,9 +247,41 @@ const isObserver = computed(() => authStore.isAdminObserver)
 type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
+interface AdminUsageInitCache {
+  logs?: AdminUsageLog[]
+  total?: number
+  pageSize: number
+  stats?: AdminUsageStatsResponse | null
+  requestedModels?: ModelStat[]
+  trendData?: TrendDataPoint[]
+  groupStats?: GroupStat[]
+}
+
+const USAGE_CACHE_KEY = 'admin:usage:init'
+
 const route = useRoute()
-const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
-const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
+const hasRouteQueryFilters = Boolean(route.query.user_id || route.query.start_date || route.query.end_date)
+const initialPageSize = getPersistedPageSize()
+const cachedUsageInit = !hasRouteQueryFilters
+  ? getViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY)
+  : undefined
+const hydratedUsageCache = Boolean(cachedUsageInit && cachedUsageInit.pageSize === initialPageSize)
+const hydratedUsageLogs = Boolean(hydratedUsageCache && cachedUsageInit?.logs !== undefined)
+
+const usageStats = ref<AdminUsageStatsResponse | null>(hydratedUsageCache ? (cachedUsageInit?.stats ?? null) : null)
+const usageLogs = ref<AdminUsageLog[]>(hydratedUsageLogs ? (cachedUsageInit?.logs ?? []) : [])
+const loading = ref(false)
+const exporting = ref(false)
+const hasLoadedLogsOnce = ref(hydratedUsageLogs)
+const hasLoadedChartsOnce = ref(Boolean(hydratedUsageCache && (cachedUsageInit?.trendData !== undefined || cachedUsageInit?.groupStats !== undefined)))
+const trendData = ref<TrendDataPoint[]>(hydratedUsageCache ? (cachedUsageInit?.trendData ?? []) : [])
+const requestedModelStats = ref<ModelStat[]>(hydratedUsageCache ? (cachedUsageInit?.requestedModels ?? []) : [])
+const upstreamModelStats = ref<ModelStat[]>([])
+const mappingModelStats = ref<ModelStat[]>([])
+const groupStats = ref<GroupStat[]>(hydratedUsageCache ? (cachedUsageInit?.groupStats ?? []) : [])
+const chartsLoading = ref(false)
+const modelStatsLoading = ref(false)
+const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const modelDistributionSource = ref<ModelDistributionSource>('requested')
 const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
@@ -258,11 +292,35 @@ const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
-const inboundEndpointStats = ref<EndpointStat[]>([])
-const upstreamEndpointStats = ref<EndpointStat[]>([])
-const endpointPathStats = ref<EndpointStat[]>([])
+const inboundEndpointStats = ref<EndpointStat[]>(hydratedUsageCache ? (cachedUsageInit?.stats?.endpoints ?? []) : [])
+const upstreamEndpointStats = ref<EndpointStat[]>(hydratedUsageCache ? (cachedUsageInit?.stats?.upstream_endpoints ?? []) : [])
+const endpointPathStats = ref<EndpointStat[]>(hydratedUsageCache ? (cachedUsageInit?.stats?.endpoint_paths ?? []) : [])
 const endpointStatsLoading = ref(false)
-let abortController: AbortController | null = null; let exportAbortController: AbortController | null = null
+
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedLogsOnce.value || usageLogs.value.length > 0,
+})
+const showChartsLoading = useDelayedLoading(chartsLoading, {
+  delayMs: 180,
+  hasData: () => hasLoadedChartsOnce.value || trendData.value.length > 0 || groupStats.value.length > 0,
+})
+const showModelStatsLoading = useDelayedLoading(modelStatsLoading, {
+  delayMs: 180,
+  hasData: () =>
+    requestedModelStats.value.length > 0 ||
+    upstreamModelStats.value.length > 0 ||
+    mappingModelStats.value.length > 0,
+})
+const showEndpointStatsLoading = useDelayedLoading(endpointStatsLoading, {
+  delayMs: 180,
+  hasData: () => usageStats.value !== null,
+})
+let abortController: AbortController | null = null
+let silentAbortController: AbortController | null = null
+let exportAbortController: AbortController | null = null
+let chartInitTimer: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
 let chartReqSeq = 0
 let statsReqSeq = 0
 let modelStatsReqSeq = 0
@@ -338,12 +396,17 @@ const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
 }
 const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
+const isDefaultDateRange = ref(true)
 const buildInitialFilters = (): AdminUsageQueryParams => ({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, start_date: startDate.value, end_date: endDate.value })
 // filters = 已生效条件（表格/统计/图表/导出/清理都只读它）；draftFilters = 面板草稿。
 // 面板上的每次改动只落草稿，点「查询」才复制成 filters 并请求，避免改一个条件就打一轮接口。
 const filters = ref<AdminUsageQueryParams>(buildInitialFilters())
 const draftFilters = ref<AdminUsageQueryParams>(buildInitialFilters())
-const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
+const pagination = reactive({
+  page: 1,
+  page_size: initialPageSize,
+  total: hydratedUsageLogs ? (cachedUsageInit?.total ?? 0) : 0,
+})
 const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
@@ -368,9 +431,11 @@ const applyRouteQueryFilters = () => {
 
   if (queryStartDate) {
     startDate.value = queryStartDate
+    isDefaultDateRange.value = false
   }
   if (queryEndDate) {
     endDate.value = queryEndDate
+    isDefaultDateRange.value = false
   }
 
   filters.value = {
@@ -408,6 +473,7 @@ const loadRouteUserFilterLabel = async () => {
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
+  isDefaultDateRange.value = false
   startDate.value = range.startDate
   endDate.value = range.endDate
   // 时间范围是独立的即时控件（页头也有同款），切换即生效；草稿只同步日期，不影响其它未提交的草稿条件。
@@ -489,35 +555,97 @@ const toggleInflight = () => {
   inflightOpen.value = !inflightOpen.value
   if (inflightOpen.value) void loadInflight(false)
 }
+const isDefaultUsageQuery = () => (
+  isDefaultDateRange.value &&
+  pagination.page === 1 &&
+  sortState.sort_by === 'created_at' &&
+  sortState.sort_order === 'desc' &&
+  !filters.value.user_id &&
+  !filters.value.api_key_id &&
+  !filters.value.account_id &&
+  !filters.value.group_id &&
+  !filters.value.model &&
+  !filters.value.request_id &&
+  filters.value.request_type == null &&
+  filters.value.stream == null &&
+  filters.value.native_compaction_v2 == null &&
+  filters.value.billing_type == null &&
+  !filters.value.billing_mode &&
+  filters.value.upstream_model_mismatch == null
+)
+
+const persistUsageCache = (
+  cacheGen: number,
+  wasDefaultQuery: boolean,
+  patch: Partial<AdminUsageInitCache>
+) => {
+  if (unmounted || !wasDefaultQuery || !isDefaultUsageQuery() || !isViewCacheGenerationCurrent(cacheGen)) return
+  const existing = getViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY)
+  const targetPageSize = patch.pageSize ?? pagination.page_size
+  const base: AdminUsageInitCache =
+    existing && existing.pageSize === targetPageSize
+      ? { ...existing }
+      : { pageSize: targetPageSize }
+  if (patch.logs !== undefined) base.logs = patch.logs
+  if (patch.total !== undefined) base.total = patch.total
+  if (patch.stats !== undefined) base.stats = patch.stats
+  if (patch.requestedModels !== undefined) base.requestedModels = patch.requestedModels
+  if (patch.trendData !== undefined) base.trendData = patch.trendData
+  if (patch.groupStats !== undefined) base.groupStats = patch.groupStats
+  setViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY, base, { generation: cacheGen })
+}
+
 const loadLogs = async (silent = false) => {
   if (silent && loading.value) return
   const generation = silent ? logsGeneration : ++logsGeneration
-  if (!silent) {
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
+  const reqPageSize = pagination.page_size
+  let c: AbortController
+  if (silent) {
+    silentAbortController?.abort()
+    silentAbortController = new AbortController()
+    c = silentAbortController
+  } else {
+    silentAbortController?.abort()
+    silentAbortController = null
     abortController?.abort()
     abortController = new AbortController()
+    c = abortController
     loading.value = true
   }
-  const c = silent ? new AbortController() : abortController!
   try {
     const res = await adminAPI.usage.list(
-      buildUsageListParams(pagination.page, pagination.page_size, false),
+      buildUsageListParams(pagination.page, reqPageSize, false),
       { signal: c.signal }
     )
-    if (generation !== logsGeneration || c.signal.aborted) return
+    if (unmounted || generation !== logsGeneration || c.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     usageLogs.value = res.items
     pagination.total = res.total
+    hasLoadedLogsOnce.value = true
+    persistUsageCache(cacheGen, wasDefaultQuery, {
+      logs: res.items,
+      total: res.total,
+      pageSize: reqPageSize,
+    })
     if (inflightOpen.value) void loadInflight(false)
   } catch (error: any) {
-    if (!silent && !c.signal.aborted) {
+    if (!unmounted && !silent && !c.signal.aborted && isViewCacheGenerationCurrent(cacheGen)) {
       console.error('Failed to load usage logs:', error)
       appStore.showError(error?.message || t('common.error'))
     }
   } finally {
-    if (!silent && abortController === c) loading.value = false
+    if (silent) {
+      if (silentAbortController === c) silentAbortController = null
+    } else if (abortController === c) {
+      loading.value = false
+    }
   }
 }
 const loadStats = async (force = false) => {
   const seq = ++statsReqSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
   endpointStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -527,13 +655,14 @@ const loadStats = async (force = false) => {
       stream: legacyStream === null ? undefined : legacyStream,
       ...(force ? { nocache: 1 } : {}),
     })
-    if (seq !== statsReqSeq) return
+    if (unmounted || seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     usageStats.value = s
     inboundEndpointStats.value = s.endpoints || []
     upstreamEndpointStats.value = s.upstream_endpoints || []
     endpointPathStats.value = s.endpoint_paths || []
+    persistUsageCache(cacheGen, wasDefaultQuery, { stats: s })
   } catch (error) {
-    if (seq !== statsReqSeq) return
+    if (unmounted || seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Failed to load usage stats:', error)
     inboundEndpointStats.value = []
     upstreamEndpointStats.value = []
@@ -556,6 +685,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
   }
 
   const seq = ++modelStatsReqSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
   modelStatsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -577,11 +708,12 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
 
-    if (seq !== modelStatsReqSeq) return
+    if (unmounted || seq !== modelStatsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
 
     const models = response.models || []
     if (source === 'requested') {
       requestedModelStats.value = models
+      persistUsageCache(cacheGen, wasDefaultQuery, { requestedModels: models })
     } else if (source === 'upstream') {
       upstreamModelStats.value = models
     } else {
@@ -589,7 +721,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     }
     loadedModelSources[source] = true
   } catch (error) {
-    if (seq !== modelStatsReqSeq) return
+    if (unmounted || seq !== modelStatsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Failed to load model stats:', error)
     if (source === 'requested') {
       requestedModelStats.value = []
@@ -606,6 +738,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
 
 const loadChartData = async () => {
   const seq = ++chartReqSeq
+  const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultUsageQuery()
   chartsLoading.value = true
   try {
     const requestType = filters.value.request_type
@@ -630,9 +764,14 @@ const loadChartData = async () => {
       include_group_stats: true,
       include_users_trend: false
     })
-    if (seq !== chartReqSeq) return
+    if (unmounted || seq !== chartReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
+    hasLoadedChartsOnce.value = true
+    persistUsageCache(cacheGen, wasDefaultQuery, {
+      trendData: trendData.value,
+      groupStats: groupStats.value,
+    })
   } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
 }
 // 「查询」按钮 / 筛选输入框回车：把草稿整份复制为生效条件（新对象，之后再改草稿不会污染已生效值），
@@ -693,6 +832,7 @@ const refreshData = () => {
 }
 const resetFilters = () => {
   const range = getLast24HoursRangeDates()
+  isDefaultDateRange.value = true
   startDate.value = range.start
   endDate.value = range.end
   const defaults: AdminUsageQueryParams = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
@@ -1069,16 +1209,26 @@ const columnMenuItems = computed<DropdownMenuItem[]>(() => (
 onMounted(() => {
   applyRouteQueryFilters()
   void loadRouteUserFilterLabel()
-  loadLogs()
+  loadLogs(hydratedUsageLogs)
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
-  window.setTimeout(() => {
-    void loadChartData()
+  chartInitTimer = setTimeout(() => {
+    chartInitTimer = null
+    if (!unmounted) void loadChartData()
   }, 120)
   loadSavedColumns()
   loadSavedErrColumns()
 })
-onUnmounted(() => { abortController?.abort(); exportAbortController?.abort() })
+onUnmounted(() => {
+  unmounted = true
+  if (chartInitTimer !== null) {
+    clearTimeout(chartInitTimer)
+    chartInitTimer = null
+  }
+  abortController?.abort()
+  silentAbortController?.abort()
+  exportAbortController?.abort()
+})
 
 watch(modelDistributionSource, (source) => {
   void loadModelStats(source)

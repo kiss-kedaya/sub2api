@@ -3,9 +3,24 @@
  * 提供全局 mock 和测试工具
  */
 import { config } from '@vue/test-utils'
-import { vi } from 'vitest'
+import { afterEach, beforeEach, vi } from 'vitest'
 import { _api as iconifyApi } from '@iconify/vue'
 import { defineComponent, h, type ConcreteComponent } from 'vue'
+import { clearViewCache, setViewCacheScope } from '@/utils/viewCache'
+import { resetRouteDataPrefetchCooldowns } from '@/router/routePrefetchRegistry'
+
+// Keep per-test SWR cache and prefetch throttle state isolated across suites.
+beforeEach(() => {
+  if (typeof setViewCacheScope === 'function') setViewCacheScope('')
+  if (typeof clearViewCache === 'function') clearViewCache()
+  if (typeof resetRouteDataPrefetchCooldowns === 'function') resetRouteDataPrefetchCooldowns()
+})
+
+afterEach(() => {
+  if (typeof setViewCacheScope === 'function') setViewCacheScope('')
+  if (typeof clearViewCache === 'function') clearViewCache()
+  if (typeof resetRouteDataPrefetchCooldowns === 'function') resetRouteDataPrefetchCooldowns()
+})
 
 // Nuxt UI icons (UIcon) load through @iconify/vue. Specs do not install the bundled icon set,
 // so a missing icon would be fetched from api.iconify.design. Keep specs offline, as the app

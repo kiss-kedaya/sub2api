@@ -1456,4 +1456,54 @@ describe('PaymentView key rotation gate', () => {
     expect(nav.attributes('active')).toBe('payment')
     expect(nav.attributes('redeemenabled')).toBe('true')
   })
+
+  it('keeps header/method nav visible on cold load, delays skeleton 180ms, and hydrates warm revisits at 0ms', async () => {
+    vi.useFakeTimers()
+    let coldWrapper: ReturnType<typeof shallowMount> | null = null
+    let warmWrapper: ReturnType<typeof shallowMount> | null = null
+    try {
+      routeState.path = '/purchase'
+      routeState.query = {}
+      let resolveCold!: (value: ReturnType<typeof checkoutInfoFixture>) => void
+      getCheckoutInfo.mockReset().mockImplementationOnce(
+        () => new Promise(resolve => { resolveCold = resolve }),
+      )
+
+      const stubs = {
+        AppLayout: { template: '<div><slot /></div>' },
+        UButton: { template: '<button type="button"><slot /></button>' },
+        Button: { template: '<button type="button"><slot /></button>' },
+        BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+        Teleport: true,
+        Transition: false,
+      }
+
+      coldWrapper = shallowMount(PaymentView, { global: { stubs } })
+      // Chrome stays visible immediately; skeleton must not flash before 180ms.
+      expect(coldWrapper.find('user-page-header-stub').exists()).toBe(true)
+      expect(coldWrapper.find('recharge-method-nav-stub').exists()).toBe(true)
+      expect(coldWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(180)
+      expect(coldWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(true)
+
+      resolveCold(checkoutInfoFixture())
+      await flushPromises()
+      expect(coldWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+      coldWrapper.unmount()
+      coldWrapper = null
+
+      // Warm revisit: hydrates synchronously from viewCache with zero skeleton even while refresh stays pending.
+      getCheckoutInfo.mockReset().mockImplementationOnce(() => new Promise(() => {}))
+      warmWrapper = shallowMount(PaymentView, { global: { stubs } })
+      expect(warmWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+      expect(warmWrapper.text()).toContain('payment.createOrder')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(warmWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+    } finally {
+      coldWrapper?.unmount()
+      warmWrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
 })

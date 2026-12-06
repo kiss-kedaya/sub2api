@@ -19,17 +19,17 @@
             :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
             :title="t('common.refresh')"
             :aria-label="t('common.refresh')"
-            @click="loadDashboard"
+            @click="loadDashboard()"
           />
         </template>
       </AdminPageHeader>
 
-      <div v-if="loading" class="flex items-center justify-center py-12">
+      <div v-if="showInitialLoading" class="flex items-center justify-center py-12">
         <LoadingSpinner />
       </div>
       <template v-else-if="stats">
         <OrderStatsCards :stats="stats" />
-        <DailyRevenueChart :data="stats.daily_series || []" :loading="loading" />
+        <DailyRevenueChart :data="stats.daily_series || []" :loading="showChartLoading" />
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <UCard :ui="{ header: 'p-4 sm:px-6', body: 'p-4 sm:p-6' }">
             <template #header>
@@ -85,15 +85,34 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import OrderStatsCards from '@/components/admin/payment/OrderStatsCards.vue'
 import DailyRevenueChart from '@/components/admin/payment/DailyRevenueChart.vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 
+interface AdminPaymentDashboardCache {
+  days: number
+  stats: DashboardStats
+}
+
+const PAYMENT_DASHBOARD_CACHE_KEY = 'admin:payment-dashboard:init'
 const { t } = useI18n()
 const appStore = useAppStore()
 
 const DAYS_OPTIONS = [7, 30, 90] as const
 const days = ref<number>(30)
 const daysTabs = computed(() => DAYS_OPTIONS.map((d) => ({ label: d + t('payment.admin.daySuffix'), value: String(d) })))
+const cachedPaymentDashboard = getViewCache<AdminPaymentDashboardCache>(PAYMENT_DASHBOARD_CACHE_KEY)
 const loading = ref(false)
-const stats = ref<DashboardStats | null>(null)
+const stats = ref<DashboardStats | null>(
+  cachedPaymentDashboard && cachedPaymentDashboard.days === days.value ? cachedPaymentDashboard.stats : null,
+)
+const showInitialLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => Boolean(stats.value),
+})
+const showChartLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => Boolean(stats.value),
+})
 
 function methodColor(type: string): string {
   const c: Record<string, string> = {
@@ -120,18 +139,38 @@ function formatMoney(currency: string, amount: number): string {
   return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
 }
 
-async function loadDashboard() {
-  loading.value = true
+let dashboardRequestSeq = 0
+
+async function loadDashboard(silent = false) {
+  const seq = ++dashboardRequestSeq
+  const cacheGen = getViewCacheGeneration()
+  const requestedDays = days.value
+  const isSilent = silent === true && Boolean(stats.value)
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
-    const res = await adminPaymentAPI.getDashboard(days.value)
+    const res = await adminPaymentAPI.getDashboard(requestedDays)
+    if (seq !== dashboardRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     stats.value = res.data
+    if (requestedDays === 30) {
+      setViewCache<AdminPaymentDashboardCache>(PAYMENT_DASHBOARD_CACHE_KEY, {
+        days: requestedDays,
+        stats: res.data,
+      }, { generation: cacheGen })
+    }
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    if (seq !== dashboardRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (!isSilent) {
+      appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    }
   } finally {
-    loading.value = false
+    if (seq === dashboardRequestSeq) {
+      loading.value = false
+    }
   }
 }
 
-watch(days, () => loadDashboard())
-onMounted(() => loadDashboard())
+watch(days, () => void loadDashboard(false))
+onMounted(() => void loadDashboard(Boolean(stats.value)))
 </script>

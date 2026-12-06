@@ -3,7 +3,11 @@ import { getAppRuntimeContext } from '@runtime/context'
 import { registerGlobalErrorTranslator } from '@/utils/ticketErrors'
 import { registerStepUpTranslator } from '@/utils/stepUpErrors'
 import { registerPasskeyTranslator } from '@/utils/passkeyErrors'
-import { registerLocaleScopeLoader, type LocaleScope } from './scopes'
+import {
+  registerLocaleScopeLoadedChecker,
+  registerLocaleScopeLoader,
+  type LocaleScope
+} from './scopes'
 
 export type { LocaleScope } from './scopes'
 
@@ -219,14 +223,32 @@ async function loadSingleScope(
   }
 }
 
+export function hasLoadedLocaleScopes(scopes: LocaleScope[], locale: LocaleCode = getLocale()): boolean {
+  if (scopes.length === 0) return true
+  const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
+  const state = getInstanceState(instance)
+  const loadedForLocale = state.loadedScopes.get(locale)
+  if (!loadedForLocale) return false
+  for (const scope of scopes) {
+    if (!loadedForLocale.has(scope)) return false
+  }
+  return true
+}
+
 export async function loadLocaleScopes(scopes: LocaleScope[], locale: LocaleCode = getLocale()): Promise<void> {
   if (scopes.length === 0) return
   const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
   const state = getInstanceState(instance)
+  const loadedForLocale = state.loadedScopes.get(locale)
+  const missing: LocaleScope[] = []
   for (const scope of scopes) {
     state.activeScopes.add(scope)
+    if (!loadedForLocale?.has(scope)) {
+      missing.push(scope)
+    }
   }
-  await Promise.all(scopes.map((scope) => loadSingleScope(instance, state, locale, scope)))
+  if (missing.length === 0) return
+  await Promise.all(missing.map((scope) => loadSingleScope(instance, state, locale, scope)))
 }
 
 export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
@@ -240,6 +262,7 @@ export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
 }
 
 registerLocaleScopeLoader((scopes) => loadLocaleScopes(scopes))
+registerLocaleScopeLoadedChecker((scopes) => hasLoadedLocaleScopes(scopes))
 
 export async function initI18n(): Promise<void> {
   const current = getLocale()
