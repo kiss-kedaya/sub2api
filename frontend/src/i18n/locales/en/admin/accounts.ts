@@ -1008,6 +1008,10 @@ export default {
         'Model IDs were synced, but no capability metadata could be updated.',
       syncUpstreamModelsMetadataPartial:
         'Some model capabilities were updated; remaining models are still incomplete.',
+      syncUpstreamModelsPlatformMismatch:
+        'Upstream returned models (e.g. {sample}) that do not match platform {platform}. Verify the upstream API key is bound to the right group.',
+      syncUpstreamModelsReenterKeyForBaseUrl:
+        'Base URL was changed; re-enter the upstream API key (or save first) before syncing upstream models.',
       clearAllModels: 'Clear all models',
       customModelName: 'Custom model name',
       enterCustomModelName: 'Enter custom model name',

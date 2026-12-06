@@ -348,7 +348,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -368,6 +368,8 @@
                 :model-value="modelMappingFromKeys"
                 :platform="account?.platform || 'anthropic'"
                 :account-id="account?.id"
+                :sync-credentials="editSyncCredentials"
+                :sync-blocked-reason="editSyncBlockedReason"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -545,7 +547,7 @@
   
               <!-- Whitelist Mode -->
               <div v-if="modelRestrictionMode === 'whitelist'">
-                <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+                <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
               <ModelWhitelistAutoSyncPanel
                 v-if="account?.type === 'apikey'"
                 v-model:enabled="modelAutoSyncEnabled"
@@ -576,6 +578,8 @@
                   :model-value="modelMappingFromKeys"
                   :platform="account?.platform || 'anthropic'"
                   :account-id="account?.id"
+                  :sync-credentials="editSyncCredentials"
+                  :sync-blocked-reason="editSyncBlockedReason"
                   @upstream-models="importUpstreamModelsToMapping"
                 />
   
@@ -750,7 +754,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -770,6 +774,8 @@
                 :model-value="modelMappingFromKeys"
                 :platform="account?.platform || 'anthropic'"
                 :account-id="account?.id"
+                :sync-credentials="editSyncCredentials"
+                :sync-blocked-reason="editSyncBlockedReason"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -841,6 +847,8 @@
               :model-value="antigravityMappingFromKeys"
               platform="antigravity"
               :account-id="account?.id"
+              :sync-credentials="editSyncCredentials"
+              :sync-blocked-reason="editSyncBlockedReason"
               @upstream-models="importUpstreamModelsToAntigravityMapping"
             />
   
@@ -3512,6 +3520,91 @@ const defaultBaseUrl = computed(() => {
     return defaultCNBaseUrl(props.account.platform, editAccountMode.value, editApiProtocol.value)
   }
   return 'https://api.anthropic.com'
+})
+
+const resolveEditSyncEndpointConfig = (): {
+  base_url?: string
+  api_protocol?: string
+  api_base_urls?: Record<string, string>
+  account_mode?: string
+} => {
+  const acc = props.account
+  if (!acc) return { base_url: undefined }
+  if (isAdaptiveProtocolAccount.value && isAdaptiveProtocolPlatform(acc.platform)) {
+    if (editApiProtocol.value === 'adaptive') {
+      const defaults = defaultCNAdaptiveBaseUrls(acc.platform, editAccountMode.value)
+      const protocolBaseUrls: Record<string, string> = {}
+      for (const item of editAdaptiveProtocolOptions.value) {
+        const val = (editAdaptiveBaseUrls.value[item.value] || defaults[item.value] || '').trim()
+        if (val) protocolBaseUrls[item.value] = val
+      }
+      return {
+        base_url: protocolBaseUrls.chat_completions || protocolBaseUrls.responses || editBaseUrl.value.trim() || undefined,
+        api_protocol: editApiProtocol.value,
+        api_base_urls: Object.keys(protocolBaseUrls).length > 0 ? protocolBaseUrls : undefined,
+        ...(isCNApiKeyAccount.value ? { account_mode: editAccountMode.value } : {})
+      }
+    }
+    return {
+      base_url: editBaseUrl.value.trim() || undefined,
+      api_protocol: editApiProtocol.value,
+      ...(isCNApiKeyAccount.value ? { account_mode: editAccountMode.value } : {})
+    }
+  }
+  return {
+    base_url: editBaseUrl.value.trim() || undefined
+  }
+}
+
+const editSyncCredentials = computed(() => {
+  const acc = props.account
+  if (!acc || (acc.type !== 'apikey' && acc.type !== 'upstream' && acc.type !== 'cloudflare')) {
+    return undefined
+  }
+  // Only route edit-time sync to preview when the user entered a NEW unsaved key;
+  // a revealed-but-untouched saved key must stay bound to saved-account sync.
+  if (!hasPendingApiKeyEdit.value) return undefined
+  const key = editApiKey.value.trim()
+  const endpointCfg = resolveEditSyncEndpointConfig()
+  const savedCloudflareAccountID =
+    typeof acc.credentials?.account_id === 'string' ? acc.credentials.account_id.trim() : ''
+  const cloudflareAccountID = editCloudflareAccountID.value.trim() || savedCloudflareAccountID
+  return {
+    platform: acc.platform,
+    type: acc.type,
+    api_key: key,
+    ...(acc.type === 'cloudflare'
+      ? (cloudflareAccountID ? { account_id: cloudflareAccountID } : {})
+      : endpointCfg),
+    ...(acc.platform === 'anthropic' && acc.type === 'apikey'
+      ? { anthropic_apikey_auth_scheme: anthropicAPIKeyAuthScheme.value }
+      : {}),
+    ...(form.proxy_id ? { proxy_id: form.proxy_id } : {})
+  }
+})
+
+const editSyncBlockedReason = computed(() => {
+  const acc = props.account
+  if (!acc || (acc.type !== 'apikey' && acc.type !== 'upstream' && acc.type !== 'cloudflare')) {
+    return undefined
+  }
+  if (hasPendingApiKeyEdit.value) return undefined
+  const storedBaseUrl = typeof acc.credentials?.base_url === 'string' ? acc.credentials.base_url.trim() : ''
+  const endpointCfg = resolveEditSyncEndpointConfig()
+  const nextBaseUrl = (endpointCfg.base_url ?? '').trim()
+  if (storedBaseUrl && nextBaseUrl && nextBaseUrl !== storedBaseUrl) {
+    return t('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
+  }
+  if (endpointCfg.api_base_urls) {
+    const storedMap = (acc.credentials?.api_base_urls as Record<string, unknown> | undefined) ?? {}
+    for (const [proto, nextVal] of Object.entries(endpointCfg.api_base_urls)) {
+      const storedVal = typeof storedMap[proto] === 'string' ? storedMap[proto].trim() : ''
+      if (storedVal && nextVal && nextVal !== storedVal) {
+        return t('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
+      }
+    }
+  }
+  return undefined
 })
 
 const mixedChannelWarningMessageText = computed(() => {

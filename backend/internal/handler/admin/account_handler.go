@@ -3281,14 +3281,17 @@ func (h *AccountHandler) SyncUpstreamModels(c *gin.Context) {
 // POST /api/v1/admin/accounts/models/sync-upstream-preview
 func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 	var req struct {
-		Platform     string            `json:"platform" binding:"required"`
-		Type         string            `json:"type" binding:"required"`
-		BaseURL      string            `json:"base_url"`
-		AccountID    string            `json:"account_id"`
-		APIKey       string            `json:"api_key" binding:"required"`
-		APIProtocol  string            `json:"api_protocol"`
-		APIBaseURLs  map[string]string `json:"api_base_urls"`
-		ModelMapping map[string]string `json:"model_mapping"`
+		Platform                  string            `json:"platform" binding:"required"`
+		Type                      string            `json:"type" binding:"required"`
+		BaseURL                   string            `json:"base_url"`
+		AccountID                 string            `json:"account_id"`
+		APIKey                    string            `json:"api_key" binding:"required"`
+		APIProtocol               string            `json:"api_protocol"`
+		APIBaseURLs               map[string]string `json:"api_base_urls"`
+		AccountMode               string            `json:"account_mode"`
+		AnthropicAPIKeyAuthScheme string            `json:"anthropic_apikey_auth_scheme"`
+		ProxyID                   *int64            `json:"proxy_id"`
+		ModelMapping              map[string]string `json:"model_mapping"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
@@ -3317,11 +3320,34 @@ func (h *AccountHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 	if len(apiBaseURLs) > 0 {
 		credentials["api_base_urls"] = apiBaseURLs
 	}
+	if mode := strings.TrimSpace(req.AccountMode); mode != "" {
+		credentials["account_mode"] = mode
+	}
+
+	var extra map[string]any
+	if scheme := strings.TrimSpace(req.AnthropicAPIKeyAuthScheme); scheme == "authorization_bearer" || scheme == "x_api_key" {
+		extra = map[string]any{"anthropic_apikey_auth_scheme": scheme}
+	}
 
 	tempAccount := &service.Account{
 		Platform:    req.Platform,
 		Type:        req.Type,
 		Credentials: credentials,
+		Extra:       extra,
+	}
+	if req.ProxyID != nil && *req.ProxyID > 0 {
+		if h.adminService == nil {
+			response.InternalError(c, "Proxy service is not configured")
+			return
+		}
+		proxy, err := h.adminService.GetProxy(c.Request.Context(), *req.ProxyID)
+		if err != nil || proxy == nil {
+			response.BadRequest(c, "Invalid proxy ID")
+			return
+		}
+		proxyID := *req.ProxyID
+		tempAccount.ProxyID = &proxyID
+		tempAccount.Proxy = proxy
 	}
 
 	if h.accountTestService == nil {
