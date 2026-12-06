@@ -1017,10 +1017,10 @@ func lockAndMergeAccountProbeExtra(
 	paramBaseURL := "(CASE WHEN credentials ? '_sealed' THEN " + paramSealed + " ->> 'base_url' ELSE " + paramPlain + " ->> 'base_url' END)"
 	rows, err := client.QueryContext(ctx, `
 		SELECT
-			(CASE WHEN credentials ? '_sealed'
+			(platform = $2 AND type = $3 AND (CASE WHEN credentials ? '_sealed'
 				THEN credentials = `+paramSealed+`
 				ELSE credentials = `+paramPlain+`
-			END),
+			END)),
 			COALESCE(
 				platform IN (`+ollamaCloudUsagePlatformsSQL+`)
 				AND $2 IN (`+ollamaCloudUsagePlatformsSQL+`)
@@ -1199,7 +1199,8 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	probeExplicitlyDisabled := probeEnabledPresent && !probeEnabled
-	if identityUnchanged && !probeExplicitlyDisabled {
+	extraOriginsUnchanged := !service.UpstreamExtraOriginsChanged(currentExtra, extra)
+	if identityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
 		if snapshot, ok, err := decodeAccountExtraJSON(currentSnapshot); err != nil {
 			return nil, err
 		} else if ok {
@@ -1207,7 +1208,7 @@ func lockAndMergeAccountProbeExtra(
 		}
 	}
 	delete(extra, service.UpstreamBalanceAlertStateExtraKey)
-	if identityUnchanged && !probeExplicitlyDisabled {
+	if identityUnchanged && ollamaProxyIdentityUnchanged && extraOriginsUnchanged && !probeExplicitlyDisabled {
 		if cfg, ok := service.UpstreamBalanceAlertConfigFromExtra(extra); ok && cfg.Enabled {
 			if existingState, exists := currentExtra[service.UpstreamBalanceAlertStateExtraKey]; exists && existingState != nil {
 				extra[service.UpstreamBalanceAlertStateExtraKey] = existingState
@@ -3714,6 +3715,14 @@ func (r *accountRepository) UpdateUpstreamBalanceAlertState(
 	if err != nil {
 		return err
 	}
+	var observedAt any
+	if rawObs := strings.TrimSpace(state.ObservedAt); rawObs != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, rawObs); parseErr == nil {
+			observedAt = parsed.UTC()
+		} else if parsed, parseErr := time.Parse(time.RFC3339, rawObs); parseErr == nil {
+			observedAt = parsed.UTC()
+		}
+	}
 	client := clientFromContext(ctx, r.client)
 	result, err := client.ExecContext(ctx, `
 		UPDATE accounts
@@ -3724,8 +3733,16 @@ func (r *accountRepository) UpdateUpstreamBalanceAlertState(
 			AND type = $4
 			AND credentials = `+credentialsCASMatchSQL("credentials", "$5")+`
 			AND extra #>> '{`+service.UpstreamBalanceAlertExtraKey+`,enabled}' = 'true'
+			AND (
+				$6::timestamptz IS NULL
+				OR CASE
+					WHEN COALESCE(extra #>> '{`+service.UpstreamBalanceAlertStateExtraKey+`,observed_at}', '') ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$'
+						THEN (extra #>> '{`+service.UpstreamBalanceAlertStateExtraKey+`,observed_at}')::timestamptz <= $6::timestamptz
+					ELSE TRUE
+				END
+			)
 			AND deleted_at IS NULL
-	`, string(payload), account.ID, account.Platform, account.Type, string(credentials))
+	`, string(payload), account.ID, account.Platform, account.Type, string(credentials), observedAt)
 	if err != nil {
 		return err
 	}

@@ -1982,6 +1982,7 @@
                 v-if="account?.type === 'apikey'"
                 v-model:config="upstreamBalanceAlertConfig"
                 :state="upstreamBalanceAlertState"
+                :unit="upstreamBalanceAlertUnit"
               />
 
               <OllamaCloudUsageSettings
@@ -2960,6 +2961,13 @@ const initialHadUpstreamBalanceAlert = ref(false)
 const upstreamBalanceAlertState = computed<UpstreamBalanceAlertState | null>(() => {
   const raw = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_balance_alert_state
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamBalanceAlertState) : null
+})
+const upstreamBalanceAlertUnit = computed<string | undefined>(() => {
+  const probe = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_billing_probe as
+    | { balance?: { data?: { unit?: unknown } } }
+    | undefined
+  const raw = probe?.balance?.data?.unit
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
 })
 const upstreamRateGuardSellingPreview = computed<{ minRate: number; groupName: string } | null>(() => {
   const selectedIds = new Set(form.group_ids)

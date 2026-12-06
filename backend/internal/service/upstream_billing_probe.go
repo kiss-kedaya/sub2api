@@ -193,8 +193,9 @@ type UpstreamBillingProbeResult struct {
 // account table's background refresh. It intentionally excludes credentials,
 // runtime counters, and usage data from the response.
 type UpstreamBillingRateSnapshotItem struct {
-	AccountID int64                         `json:"account_id"`
-	Snapshot  *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	AccountID         int64                         `json:"account_id"`
+	Snapshot          *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	BalanceAlertState *UpstreamBalanceAlertState    `json:"balance_alert_state,omitempty"`
 }
 
 // BuildUpstreamBillingRateSnapshotItems projects account rows into the
@@ -204,15 +205,18 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 	items := make([]UpstreamBillingRateSnapshotItem, 0, len(accounts))
 	for _, account := range accounts {
 		var snapshot *UpstreamBillingProbeSnapshot
+		var alertState *UpstreamBalanceAlertState
 		// The billing endpoint is supported by every API-key platform; limiting
 		// this projection to OpenAI would make the background refresh erase the
 		// other platforms' persisted snapshots from the table.
 		if account.Type == AccountTypeAPIKey {
 			snapshot = decodeUpstreamBillingProbeSnapshot(account.Extra)
+			alertState = UpstreamBalanceAlertStateFromExtra(account.Extra)
 		}
 		items = append(items, UpstreamBillingRateSnapshotItem{
-			AccountID: account.ID,
-			Snapshot:  snapshot,
+			AccountID:         account.ID,
+			Snapshot:          snapshot,
+			BalanceAlertState: alertState,
 		})
 	}
 	return items
@@ -1020,7 +1024,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		)
 	}
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, now)
-	s.evaluateUpstreamBalanceAlert(ctx, account, snapshot, now)
+	s.evaluateUpstreamBalanceAlert(ctx, account, snapshot, s.currentTime().UTC())
 	return snapshot, nil
 }
 

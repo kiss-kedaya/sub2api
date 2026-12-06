@@ -2238,4 +2238,32 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
+  it('passes live probe balance unit to UpstreamBalanceAlertCard when alert state is absent', async () => {
+    const account = buildAccount()
+    account.extra = {
+      upstream_billing_probe: {
+        status: 'ok',
+        last_attempt_at: '2026-12-06T10:00:00Z',
+        next_probe_at: '2026-12-06T10:30:00Z',
+        balance: {
+          status: 'ok',
+          last_attempt_at: '2026-12-06T10:00:00Z',
+          data: { remaining: 88, unit: 'CNY' }
+        }
+      },
+      upstream_balance_alert: {
+        enabled: true,
+        threshold: 25,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        custom_emails: []
+      }
+    }
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="upstream-balance-alert-card"]').text()).toContain('< ¥25')
+    wrapper.unmount()
+  })
+
 })

@@ -683,7 +683,7 @@
                 :title="balanceAlertArmedTooltip(row)"
                 :data-testid="`self-operated-account-balance-alert-badge-${row.id}`"
               >
-                &lt; {{ formatBalanceAlertAmount(row.extra.upstream_balance_alert.threshold, row.extra.upstream_balance_alert_state?.unit) }}
+                &lt; {{ formatBalanceAlertAmount(row.extra.upstream_balance_alert.threshold, resolveBalanceAlertUnit(row)) }}
               </UBadge>
             </div>
           </template>
@@ -1293,6 +1293,7 @@
           v-if="accountForm.type === 'apikey'"
           v-model:config="accountForm.upstream_balance_alert"
           :state="editingAccountBalanceAlertState"
+          :unit="editingAccountBalanceAlertUnit"
           :disabled="readOnly"
           i18n-prefix="subsiteAdmin.selfOperated.accounts.balanceAlert"
         />
@@ -1919,6 +1920,19 @@ const editingAccountBalanceAlertState = computed<UpstreamBalanceAlertState | nul
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamBalanceAlertState) : null
 })
 
+const editingAccountBalanceAlertUnit = computed<string | undefined>(() => {
+  const raw = editingAccount.value?.extra?.upstream_billing_probe?.balance?.data?.unit
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
+})
+
+function resolveBalanceAlertUnit(row?: SubsiteSelfOperatedAccount | null): string | undefined {
+  const fromState = row?.extra?.upstream_balance_alert_state?.unit
+  if (typeof fromState === 'string' && fromState.trim()) return fromState.trim()
+  const fromProbe = row?.extra?.upstream_billing_probe?.balance?.data?.unit
+  if (typeof fromProbe === 'string' && fromProbe.trim()) return fromProbe.trim()
+  return undefined
+}
+
 function formatBalanceAlertAmount(value: number, unit?: string): string {
   const formatted = Number(value.toFixed(4)).toString()
   const u = (unit || 'USD').trim().toUpperCase()
@@ -1932,7 +1946,7 @@ function balanceAlertTooltip(row: SubsiteSelfOperatedAccount): string {
   const state = row.extra?.upstream_balance_alert_state
   const threshold =
     cfg?.threshold != null && Number.isFinite(cfg.threshold)
-      ? formatBalanceAlertAmount(cfg.threshold, state?.unit)
+      ? formatBalanceAlertAmount(cfg.threshold, resolveBalanceAlertUnit(row))
       : '-'
   const time = state?.last_notified_at ? formatDateTime(state.last_notified_at) : '-'
   return t('subsiteAdmin.selfOperated.accounts.balanceAlert.tableAlertingTooltip', { threshold, time })
@@ -1940,10 +1954,9 @@ function balanceAlertTooltip(row: SubsiteSelfOperatedAccount): string {
 
 function balanceAlertArmedTooltip(row: SubsiteSelfOperatedAccount): string {
   const cfg = row.extra?.upstream_balance_alert
-  const state = row.extra?.upstream_balance_alert_state
   const threshold =
     cfg?.threshold != null && Number.isFinite(cfg.threshold)
-      ? formatBalanceAlertAmount(cfg.threshold, state?.unit)
+      ? formatBalanceAlertAmount(cfg.threshold, resolveBalanceAlertUnit(row))
       : '-'
   return t('subsiteAdmin.selfOperated.accounts.balanceAlert.tableArmedTooltip', { threshold })
 }
@@ -2650,7 +2663,11 @@ async function refreshUpstreamBillingRates() {
         if (!item) return acc
         const nextSnapshot = item.snapshot ?? null
         const prevSnapshot = acc.extra?.upstream_billing_probe ?? null
-        if (JSON.stringify(prevSnapshot) === JSON.stringify(nextSnapshot)) return acc
+        const nextAlertState = item.balance_alert_state ?? null
+        const prevAlertState = acc.extra?.upstream_balance_alert_state ?? null
+        const snapshotChanged = JSON.stringify(prevSnapshot) !== JSON.stringify(nextSnapshot)
+        const alertStateChanged = JSON.stringify(prevAlertState) !== JSON.stringify(nextAlertState)
+        if (!snapshotChanged && !alertStateChanged) return acc
         if (
           acc.extra?.upstream_billing_rate_sync_enabled === true &&
           nextSnapshot?.synced_rate_multiplier !== prevSnapshot?.synced_rate_multiplier
@@ -2660,6 +2677,8 @@ async function refreshUpstreamBillingRates() {
         const nextExtra = { ...(acc.extra ?? {}) }
         if (nextSnapshot) nextExtra.upstream_billing_probe = nextSnapshot
         else delete nextExtra.upstream_billing_probe
+        if (nextAlertState) nextExtra.upstream_balance_alert_state = nextAlertState
+        else delete nextExtra.upstream_balance_alert_state
         changed = true
         return {
           ...acc,

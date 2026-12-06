@@ -49,3 +49,16 @@ func (c *redisBalanceNotifyCooldownCache) AcquireCooldown(ctx context.Context, k
 	}
 	return res[0] == 1, time.Duration(res[1]) * time.Millisecond, nil
 }
+
+// HasCooldown reports whether a cluster cooldown key currently exists in Redis
+// without creating or extending it.
+func (c *redisBalanceNotifyCooldownCache) HasCooldown(ctx context.Context, key string) (bool, error) {
+	if c == nil || c.rdb == nil {
+		return false, nil
+	}
+	n, err := c.rdb.Exists(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}

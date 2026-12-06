@@ -550,3 +550,98 @@ func updatedAccountRows(id int64, extra string) *sqlmock.Rows {
 		nil, nil, nil, service.QuotaDimensionGlobal, nil,
 	)
 }
+
+func TestLockAndMergeAccountProbeExtraAlertStateOriginReset(t *testing.T) {
+	alertConfig := map[string]any{
+		"enabled":          true,
+		"threshold":        20.0,
+		"cooldown_minutes": 60,
+		"notify_email":     true,
+		"notify_bark":      true,
+	}
+	tests := []struct {
+		name             string
+		currentExtraJSON []byte
+		inputExtra       map[string]any
+		wantState        bool
+		wantSnapshot     bool
+	}{
+		{
+			name:             "changing custom_base_url origin clears alert state and snapshot even with unchanged credentials",
+			currentExtraJSON: []byte(`{"custom_base_url":"https://relay-a.example.com/v1","upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z"}}`),
+			inputExtra: map[string]any{
+				"custom_base_url":                    "https://relay-b.example.com/v1",
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:    false,
+			wantSnapshot: false,
+		},
+		{
+			name:             "enabling custom_base_url_enabled clears alert state even with unchanged credentials",
+			currentExtraJSON: []byte(`{"custom_base_url":"https://relay-a.example.com","custom_base_url_enabled":false,"upstream_balance_alert_state":{"alerting":true}}`),
+			inputExtra: map[string]any{
+				"custom_base_url":                    "https://relay-a.example.com",
+				"custom_base_url_enabled":            true,
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:    false,
+			wantSnapshot: false,
+		},
+		{
+			name:             "same normalized custom_base_url origin preserves alert state on ordinary edit",
+			currentExtraJSON: []byte(`{"custom_base_url":"https://relay-a.example.com/v1","upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z"}}`),
+			inputExtra: map[string]any{
+				"custom_base_url":                    "https://RELAY-A.EXAMPLE.COM:443/v2",
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:    true,
+			wantSnapshot: true,
+		},
+		{
+			name:             "ordinary metadata edit without origin change preserves alert state",
+			currentExtraJSON: []byte(`{"upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z"}}`),
+			inputExtra: map[string]any{
+				"notes_flag":                         true,
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:    true,
+			wantSnapshot: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+				WithArgs(int64(45), service.PlatformAnthropic, service.AccountTypeAPIKey, mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-must-not-leak"}), nil).
+				WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+					AddRow(true, false, true, []byte(`true`), nil, []byte(`{"status":"ok"}`), nil, nil, nil, tt.currentExtraJSON, nil, false, ""))
+
+			account := &service.Account{
+				ID:          45,
+				Platform:    service.PlatformAnthropic,
+				Type:        service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+				Extra:       tt.inputExtra,
+			}
+			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+			require.NoError(t, err)
+			if tt.wantState {
+				require.Contains(t, got, service.UpstreamBalanceAlertStateExtraKey)
+			} else {
+				require.NotContains(t, got, service.UpstreamBalanceAlertStateExtraKey)
+			}
+			if tt.wantSnapshot {
+				require.Contains(t, got, service.UpstreamBillingProbeExtraKey)
+			} else {
+				require.NotContains(t, got, service.UpstreamBillingProbeExtraKey)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +38,9 @@ const (
 	upstreamBalanceAlertMaxEmailLen            = 254
 	upstreamBalanceAlertMaxLastErrorRunes      = 200
 	upstreamBalanceAlertCooldownKeyPrefix      = "upstream_bal_alert:cd:"
+	upstreamBalanceAlertLeaseKeyPrefix         = "upstream_bal_alert:lease:"
 	upstreamBalanceAlertRecoveryKeyPrefix      = "upstream_bal_alert:rec:"
+	upstreamBalanceAlertDeliveryLeaseTTL       = 30 * time.Second
 	upstreamBalanceAlertRecoveryDedupeTTL      = 5 * time.Minute
 	upstreamBalanceAlertCooldownTimeout        = 2 * time.Second
 	upstreamBalanceAlertDeliveryTimeout        = 15 * time.Second
@@ -81,11 +85,19 @@ type UpstreamBalanceAlertConfig struct {
 // accounts.extra.upstream_balance_alert_state.
 type UpstreamBalanceAlertState struct {
 	Alerting        bool     `json:"alerting"`
+	RecoveryPending bool     `json:"recovery_pending,omitempty"`
 	LastNotifiedAt  string   `json:"last_notified_at,omitempty"`
 	LastBalance     *float64 `json:"last_balance,omitempty"`
 	Unit            string   `json:"unit,omitempty"`
+	ObservedAt      string   `json:"observed_at,omitempty"`
 	LastRecoveredAt string   `json:"last_recovered_at,omitempty"`
 	LastError       string   `json:"last_error,omitempty"`
+}
+
+// balanceNotifyCooldownChecker optionally inspects whether a cooldown key is already
+// active without acquiring or extending it (implemented by redisBalanceNotifyCooldownCache).
+type balanceNotifyCooldownChecker interface {
+	HasCooldown(ctx context.Context, key string) (bool, error)
 }
 
 // upstreamBalanceAlertStateWriter atomically updates only upstream_balance_alert_state
@@ -151,6 +163,9 @@ func (s *UpstreamBalanceAlertState) toExtraMap() map[string]any {
 	out := map[string]any{
 		"alerting": s.Alerting,
 	}
+	if s.RecoveryPending {
+		out["recovery_pending"] = true
+	}
 	if strings.TrimSpace(s.LastNotifiedAt) != "" {
 		out["last_notified_at"] = strings.TrimSpace(s.LastNotifiedAt)
 	}
@@ -159,6 +174,9 @@ func (s *UpstreamBalanceAlertState) toExtraMap() map[string]any {
 	}
 	if strings.TrimSpace(s.Unit) != "" {
 		out["unit"] = strings.TrimSpace(s.Unit)
+	}
+	if strings.TrimSpace(s.ObservedAt) != "" {
+		out["observed_at"] = strings.TrimSpace(s.ObservedAt)
 	}
 	if strings.TrimSpace(s.LastRecoveredAt) != "" {
 		out["last_recovered_at"] = strings.TrimSpace(s.LastRecoveredAt)
@@ -461,8 +479,10 @@ func UpstreamBalanceAlertStateFromExtra(extra map[string]any) *UpstreamBalanceAl
 	}
 	state := &UpstreamBalanceAlertState{}
 	state.Alerting, _ = raw["alerting"].(bool)
+	state.RecoveryPending, _ = raw["recovery_pending"].(bool)
 	state.LastNotifiedAt, _ = raw["last_notified_at"].(string)
 	state.Unit, _ = raw["unit"].(string)
+	state.ObservedAt, _ = raw["observed_at"].(string)
 	state.LastRecoveredAt, _ = raw["last_recovered_at"].(string)
 	state.LastError, _ = raw["last_error"].(string)
 	if value, present := raw["last_balance"]; present && value != nil {
@@ -524,7 +544,7 @@ func shouldTriggerUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, balance f
 }
 
 func shouldRecoverUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, state *UpstreamBalanceAlertState, balance float64) bool {
-	if state == nil || !state.Alerting || math.IsNaN(balance) || math.IsInf(balance, 0) {
+	if state == nil || (!state.Alerting && !state.RecoveryPending) || math.IsNaN(balance) || math.IsInf(balance, 0) {
 		return false
 	}
 	if balance <= 0 {
@@ -661,6 +681,55 @@ func (s *UpstreamBillingProbeService) resolveUpstreamBalanceAlertAudience(
 	}, true
 }
 
+func isWithinUpstreamBalanceAlertCooldown(state *UpstreamBalanceAlertState, now time.Time, cooldown time.Duration) bool {
+	if state == nil || strings.TrimSpace(state.LastNotifiedAt) == "" {
+		return false
+	}
+	lastAt, err := parseUpstreamBalanceAlertTime(state.LastNotifiedAt)
+	if err != nil {
+		return false
+	}
+	elapsed := now.Sub(lastAt)
+	return elapsed >= 0 && elapsed < cooldown
+}
+
+func upstreamBalanceAlertObservedAt(snapshot *UpstreamBillingProbeSnapshot, now time.Time) time.Time {
+	if snapshot != nil && snapshot.Balance != nil && snapshot.Balance.ReceivedAt != nil && !snapshot.Balance.ReceivedAt.IsZero() {
+		return snapshot.Balance.ReceivedAt.UTC()
+	}
+	return now.UTC()
+}
+
+func upstreamBalanceAlertIdentityFingerprint(account *Account) string {
+	identity := upstreamBillingProbeIdentity(account)
+	if identity == nil {
+		identity = map[string]any{}
+	}
+	if account != nil {
+		if extraOrigins := extractExtraURLOrigins(account.Extra); len(extraOrigins) > 0 {
+			identity["extra_origins"] = extraOrigins
+		}
+		if rawCustom, ok := account.Credentials["custom_base_url"].(string); ok {
+			if orig := normalizedCredOrigin(rawCustom); orig != "" {
+				identity["cred_custom_base_url"] = orig
+			}
+		}
+		if rawURLs, ok := account.Credentials["api_base_urls"]; ok && rawURLs != nil {
+			identity["api_base_urls"] = rawURLs
+		}
+	}
+	raw, err := json.Marshal(identity)
+	if err != nil {
+		return "unknown"
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+func upstreamBalanceAlertRedisKey(prefix string, accountID int64, identityFP string) string {
+	return prefix + strconv.FormatInt(accountID, 10) + ":" + identityFP
+}
+
 func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 	ctx context.Context,
 	account *Account,
@@ -680,6 +749,8 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 	}
 
 	roundedBalance := roundUpstreamBalanceAlertValue(balance)
+	observedAtTime := upstreamBalanceAlertObservedAt(snapshot, now)
+	observedAt := observedAtTime.Format(time.RFC3339Nano)
 	state := UpstreamBalanceAlertStateFromExtra(account.Extra)
 	if state == nil {
 		state = &UpstreamBalanceAlertState{}
@@ -692,79 +763,101 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 	}
 
 	cooldown := time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
-	if trigger && state.LastNotifiedAt != "" {
-		if lastAt, err := parseUpstreamBalanceAlertTime(state.LastNotifiedAt); err == nil {
-			if elapsed := now.Sub(lastAt); elapsed >= 0 && elapsed < cooldown {
-				return
-			}
-		}
+	// Fast-path skip only when already alerting (with no pending recovery) inside persisted cooldown.
+	if trigger && state.Alerting && !state.RecoveryPending && isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) {
+		return
 	}
 
 	// Reload fresh account state right before delivery so a concurrent config disable
-	// or credential swap cannot send a stale alert or clobber newer state.
+	// or credential/origin swap cannot send a stale alert or clobber newer state.
 	evalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertDeliveryTimeout)
 	defer cancel()
 
 	currentAccount := account
 	if s.accountRepo != nil {
-		if fresh, err := s.accountRepo.GetByID(evalCtx, account.ID); err == nil && fresh != nil {
-			if !fresh.IsActive() {
+		fresh, err := s.accountRepo.GetByID(evalCtx, account.ID)
+		if err != nil || fresh == nil {
+			slog.Warn("upstream_balance_alert_reload_failed",
+				"account_id", account.ID, "error", err)
+			return
+		}
+		if !fresh.IsActive() {
+			return
+		}
+		// Guard against evaluating a probe snapshot captured before credentials/origin changed.
+		if !reflect.DeepEqual(upstreamBillingProbeIdentity(fresh), upstreamBillingProbeIdentity(account)) ||
+			UpstreamExtraOriginsChanged(account.Extra, fresh.Extra) {
+			return
+		}
+		freshCfg, freshHasCfg := UpstreamBalanceAlertConfigFromExtra(fresh.Extra)
+		if !freshHasCfg || !freshCfg.Enabled {
+			return
+		}
+		cfg = freshCfg
+		currentAccount = fresh
+		freshState := UpstreamBalanceAlertStateFromExtra(fresh.Extra)
+		if freshState == nil {
+			freshState = &UpstreamBalanceAlertState{}
+		}
+		state = freshState
+		if state.ObservedAt != "" {
+			if existingObs, err := parseUpstreamBalanceAlertTime(state.ObservedAt); err == nil && existingObs.After(observedAtTime) {
 				return
 			}
-			// Guard against evaluating a probe snapshot captured before credentials/origin changed.
-			if !reflect.DeepEqual(upstreamBillingProbeIdentity(fresh), upstreamBillingProbeIdentity(account)) {
-				return
-			}
-			freshCfg, freshHasCfg := UpstreamBalanceAlertConfigFromExtra(fresh.Extra)
-			if !freshHasCfg || !freshCfg.Enabled {
-				return
-			}
-			cfg = freshCfg
-			currentAccount = fresh
-			freshState := UpstreamBalanceAlertStateFromExtra(fresh.Extra)
-			if freshState == nil {
-				freshState = &UpstreamBalanceAlertState{}
-			}
-			state = freshState
-			trigger = shouldTriggerUpstreamBalanceAlert(cfg, balance)
-			recover = !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
-			if !trigger && !recover {
-				return
-			}
-			cooldown = time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
-			if trigger && state.LastNotifiedAt != "" {
-				if lastAt, err := parseUpstreamBalanceAlertTime(state.LastNotifiedAt); err == nil {
-					if elapsed := now.Sub(lastAt); elapsed >= 0 && elapsed < cooldown {
-						return
-					}
+		}
+		trigger = shouldTriggerUpstreamBalanceAlert(cfg, balance)
+		recover = !trigger && shouldRecoverUpstreamBalanceAlert(cfg, state, balance)
+		if !trigger && !recover {
+			return
+		}
+		cooldown = time.Duration(clampUpstreamBalanceAlertCooldown(cfg.CooldownMinutes)) * time.Minute
+	}
+
+	identityFP := upstreamBalanceAlertIdentityFingerprint(currentAccount)
+
+	if trigger {
+		cdKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID, identityFP)
+		suppressed := isWithinUpstreamBalanceAlertCooldown(state, now, cooldown) ||
+			s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID)
+		if suppressed {
+			if !state.Alerting || state.RecoveryPending {
+				nextState := *state
+				balCopy := roundedBalance
+				nextState.Alerting = true
+				nextState.RecoveryPending = false
+				nextState.LastBalance = &balCopy
+				nextState.Unit = unit
+				nextState.ObservedAt = observedAt
+				if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+					slog.Warn("upstream_balance_alert_state_persist_failed",
+						"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
 				}
 			}
-		}
-	}
-
-	audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
-	if !allowed || audience == nil {
-		return
-	}
-
-	if trigger {
-		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID, cooldown) {
 			return
 		}
-	} else if recover {
-		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL) {
+
+		audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
+		if !allowed || audience == nil {
 			return
 		}
-	}
 
-	deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, recover)
+		leaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP)
+		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, leaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			return
+		}
 
-	nextState := *state
-	balCopy := roundedBalance
-	nextState.LastBalance = &balCopy
-	nextState.Unit = unit
-	if trigger {
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, false)
+		if deliveredAny {
+			s.acquireUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID, cooldown)
+		}
+
+		nextState := *state
+		balCopy := roundedBalance
+		nextState.LastBalance = &balCopy
+		nextState.Unit = unit
+		nextState.ObservedAt = observedAt
 		nextState.Alerting = true
+		nextState.RecoveryPending = false
 		if deliveredAny {
 			nextState.LastNotifiedAt = now.UTC().Format(time.RFC3339)
 		}
@@ -773,19 +866,70 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		} else {
 			nextState.LastError = ""
 		}
-	} else if recover {
+
+		if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+			slog.Warn("upstream_balance_alert_state_persist_failed",
+				"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+		}
+		return
+	}
+
+	if recover {
+		audience, allowed := s.resolveUpstreamBalanceAlertAudience(evalCtx, currentAccount, cfg)
+		if !allowed || audience == nil {
+			return
+		}
+
+		recKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertRecoveryKeyPrefix, currentAccount.ID, identityFP)
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
+			if state.Alerting && strings.TrimSpace(state.LastRecoveredAt) != "" {
+				nextState := *state
+				balCopy := roundedBalance
+				nextState.Alerting = false
+				nextState.RecoveryPending = false
+				nextState.LastBalance = &balCopy
+				nextState.Unit = unit
+				nextState.ObservedAt = observedAt
+				if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+					slog.Warn("upstream_balance_alert_state_persist_failed",
+						"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+				}
+			}
+			return
+		}
+
+		recLeaseKey := upstreamBalanceAlertRedisKey(upstreamBalanceAlertLeaseKeyPrefix, currentAccount.ID, identityFP) + ":rec"
+		if !s.acquireUpstreamBalanceAlertCooldown(evalCtx, recLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL) {
+			return
+		}
+
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, true)
+		if deliveredAny {
+			s.acquireUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL)
+		}
+
+		nextState := *state
+		balCopy := roundedBalance
+		nextState.LastBalance = &balCopy
+		nextState.Unit = unit
+		nextState.ObservedAt = observedAt
 		nextState.Alerting = false
-		nextState.LastRecoveredAt = now.UTC().Format(time.RFC3339)
+		if deliveredAny {
+			nextState.RecoveryPending = false
+			nextState.LastRecoveredAt = now.UTC().Format(time.RFC3339)
+		} else {
+			nextState.RecoveryPending = true
+		}
 		if deliveryErr != nil {
 			nextState.LastError = sanitizeUpstreamBalanceAlertError(deliveryErr.Error())
 		} else {
 			nextState.LastError = ""
 		}
-	}
 
-	if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
-		slog.Warn("upstream_balance_alert_state_persist_failed",
-			"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+		if err := s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState); err != nil {
+			slog.Warn("upstream_balance_alert_state_persist_failed",
+				"account_id", currentAccount.ID, "alerting", nextState.Alerting, "error", err)
+		}
 	}
 }
 
@@ -800,14 +944,33 @@ func parseUpstreamBalanceAlertTime(raw string) (time.Time, error) {
 	return time.Parse(time.RFC3339, trimmed)
 }
 
-func (s *UpstreamBillingProbeService) acquireUpstreamBalanceAlertCooldown(ctx context.Context, keyPrefix string, accountID int64, cooldown time.Duration) bool {
+func (s *UpstreamBillingProbeService) hasUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64) bool {
+	cache := s.getCooldownCache()
+	if cache == nil {
+		return false
+	}
+	checker, ok := cache.(balanceNotifyCooldownChecker)
+	if !ok {
+		return false
+	}
+	cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
+	defer cancel()
+	active, err := checker.HasCooldown(cdCtx, key)
+	if err != nil {
+		slog.Warn("upstream_balance_alert_cooldown_check_failed",
+			"account_id", accountID, "error", err)
+		return false
+	}
+	return active
+}
+
+func (s *UpstreamBillingProbeService) acquireUpstreamBalanceAlertCooldown(ctx context.Context, key string, accountID int64, cooldown time.Duration) bool {
 	cache := s.getCooldownCache()
 	if cache == nil {
 		return true
 	}
 	cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
 	defer cancel()
-	key := keyPrefix + strconv.FormatInt(accountID, 10)
 	acquired, _, err := cache.AcquireCooldown(cdCtx, key, cooldown)
 	if err != nil {
 		slog.Warn("upstream_balance_alert_cooldown_cache_unavailable",

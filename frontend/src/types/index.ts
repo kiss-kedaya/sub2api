@@ -1488,6 +1488,7 @@ export interface UpstreamBillingProbeResult {
 export interface UpstreamBillingRateSnapshotItem {
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot | null
+  balance_alert_state?: UpstreamBalanceAlertState | null
 }
 
 export interface UpstreamBillingRatesResponse {
@@ -1577,9 +1578,11 @@ export interface UpstreamBalanceAlertConfig {
 
 export interface UpstreamBalanceAlertState {
   alerting: boolean
+  recovery_pending?: boolean
   last_notified_at?: string
   last_balance?: number | null
   unit?: string
+  observed_at?: string
   last_recovered_at?: string
   last_error?: string
 }

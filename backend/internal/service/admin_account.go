@@ -693,6 +693,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		}
 	}
 	previousProbeIdentity := upstreamBillingProbeIdentity(account)
+	previousExtraOrigins := extractExtraURLOrigins(account.Extra)
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
 	// 安全/身份不变量(影子账号):通用更新路径被 edit/re-auth/refresh/batch 共用,
 	// 必须在此守住,否则仅在创建时的保证可被这些路径绕过。
@@ -854,7 +855,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			delete(account.Extra, UpstreamBillingRateSyncEnabledExtraKey)
 		}
 	}
-	if account.Extra != nil && ((requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account)) {
+	if account.Extra != nil && (originsMapsDiffer(previousExtraOrigins, extractExtraURLOrigins(account.Extra)) || (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account)) {
 		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 	}
 	if account.Extra != nil {

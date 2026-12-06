@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,48 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/stretchr/testify/require"
 )
+
+type memoryBalanceCooldownCache struct {
+	mu       sync.Mutex
+	now      func() time.Time
+	entries  map[string]time.Time
+	acquired []string
+	ttls     []time.Duration
+}
+
+func newMemoryBalanceCooldownCache(nowFn func() time.Time) *memoryBalanceCooldownCache {
+	return &memoryBalanceCooldownCache{
+		now:     nowFn,
+		entries: make(map[string]time.Time),
+	}
+}
+
+func (c *memoryBalanceCooldownCache) HasCooldown(_ context.Context, key string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	exp, ok := c.entries[key]
+	if !ok {
+		return false, nil
+	}
+	if !c.now().Before(exp) {
+		delete(c.entries, key)
+		return false, nil
+	}
+	return true, nil
+}
+
+func (c *memoryBalanceCooldownCache) AcquireCooldown(_ context.Context, key string, ttl time.Duration) (bool, time.Duration, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.acquired = append(c.acquired, key)
+	c.ttls = append(c.ttls, ttl)
+	now := c.now()
+	if exp, ok := c.entries[key]; ok && now.Before(exp) {
+		return false, exp.Sub(now), nil
+	}
+	c.entries[key] = now.Add(ttl)
+	return true, ttl, nil
+}
 
 type spyUpstreamBalancePushNotifier struct {
 	mu         sync.Mutex
@@ -176,20 +219,7 @@ func (h *balanceAlertProbeHTTPStub) DoWithTLS(req *http.Request, _ string, _ int
 }
 
 func formatFloatForTest(v float64) string {
-	return strings.TrimRight(strings.TrimRight(
-		strings.ReplaceAll(time.Duration(0).String(), "0s", "")+
-			func() string {
-				if v == 0 {
-					return "0"
-				}
-				return strings.TrimSpace(
-					func() string {
-						raw := roundUpstreamBalanceAlertValue(v)
-						return strings.TrimPrefix(formatUpstreamBalanceAlertAmount(raw, "USD"), "$")
-					}(),
-				)
-			}(),
-		"0"), ".")
+	return strconv.FormatFloat(roundUpstreamBalanceAlertValue(v), 'f', -1, 64)
 }
 
 func TestValidateUpstreamBalanceAlertExtra(t *testing.T) {
@@ -467,8 +497,15 @@ func TestUpstreamBalanceAlertPlatformProbeCooldownAndRecovery(t *testing.T) {
 	require.Nil(t, emailSpy.calls[0].subsiteTenant)
 	require.Contains(t, emailSpy.calls[0].body, "$4.5")
 	require.Contains(t, emailSpy.calls[0].body, "$10")
-	require.Equal(t, []string{"upstream_bal_alert:cd:10"}, cdSpy.keys)
-	require.Equal(t, []time.Duration{60 * time.Minute}, cdSpy.ttls)
+	fp := upstreamBalanceAlertIdentityFingerprint(repo.accounts[10])
+	require.Equal(t, []string{
+		"upstream_bal_alert:lease:10:" + fp,
+		"upstream_bal_alert:cd:10:" + fp,
+	}, cdSpy.keys)
+	require.Equal(t, []time.Duration{
+		upstreamBalanceAlertDeliveryLeaseTTL,
+		60 * time.Minute,
+	}, cdSpy.ttls)
 
 	saved, err := repo.GetByID(context.Background(), 10)
 	require.NoError(t, err)
@@ -914,4 +951,561 @@ func TestUpstreamBalanceAlertRunDueScheduledProbe(t *testing.T) {
 	require.Empty(t, pushSpy.adminCalls)
 	require.Len(t, pushSpy.userCalls, 1)
 	require.Equal(t, int64(901), pushSpy.userCalls[0].userID)
+}
+
+type newAPIAdvancingClockHTTPStub struct {
+	onBalance func()
+}
+
+func (h *newAPIAdvancingClockHTTPStub) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	return h.DoWithTLS(req, "", 0, 0, nil)
+}
+
+func (h *newAPIAdvancingClockHTTPStub) DoWithTLS(req *http.Request, _ string, _ int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	switch {
+	case strings.HasSuffix(req.URL.Path, "/v1/sub2api/billing"):
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Header:     http.Header{"X-New-Api-Version": []string{"0.9.0"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":"not found"}`)),
+		}, nil
+	case strings.Contains(req.URL.Path, "/api/usage/token"):
+		if h.onBalance != nil {
+			h.onBalance()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}, "X-New-Api-Version": []string{"0.9.0"}},
+			Body:       io.NopCloser(strings.NewReader(`{"code":true,"data":{"object":"token_usage","total_granted":5000000,"total_used":4500000,"total_available":500000,"unlimited_quota":false,"user_quota":{"total_available":500000,"total_used":4500000}}}`)),
+		}, nil
+	case strings.Contains(req.URL.Path, "/api/status"):
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"success":true,"data":{"quota_per_unit":500000}}`)),
+		}, nil
+	default:
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(`{}`)),
+		}, nil
+	}
+}
+
+func TestUpstreamBalanceAlertUncachedNewAPIProbeWithAdvancingClock(t *testing.T) {
+	current := time.Date(2026, 12, 6, 15, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	repo := &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{
+			401: {
+				ID:       401,
+				Name:     "New API Relay",
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Credentials: map[string]any{
+					"api_key":  "test-key-must-not-leak",
+					"base_url": "https://newapi-relay.example.com",
+				},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBalanceAlertExtraKey: map[string]any{
+						"enabled":          true,
+						"threshold":        10.0,
+						"cooldown_minutes": 60,
+						"notify_email":     false,
+						"notify_bark":      true,
+					},
+				},
+			},
+		},
+	}
+	httpStub := &newAPIAdvancingClockHTTPStub{
+		onBalance: func() {
+			mu.Lock()
+			current = current.Add(2 * time.Second)
+			mu.Unlock()
+		},
+	}
+	testSvc := &AccountTestService{
+		httpUpstream: httpStub,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+	}
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		current = current.Add(1 * time.Second)
+		return current
+	}
+	pushSpy := &spyUpstreamBalancePushNotifier{}
+	svc.SetPushNotifier(pushSpy)
+
+	snap, err := svc.ProbeAccount(context.Background(), 401)
+	require.NoError(t, err)
+	require.NotNil(t, snap)
+	require.Equal(t, UpstreamKindNewAPI, snap.UpstreamKind)
+	require.Len(t, pushSpy.adminCalls, 1, "uncached New API probe must evaluate with post-probe currentTime so opsFresh succeeds")
+
+	saved, err := repo.GetByID(context.Background(), 401)
+	require.NoError(t, err)
+	state := UpstreamBalanceAlertStateFromExtra(saved.Extra)
+	require.NotNil(t, state)
+	require.True(t, state.Alerting)
+	require.NotEmpty(t, state.ObservedAt)
+	require.NotNil(t, state.LastBalance)
+	require.Equal(t, 1.0, *state.LastBalance)
+}
+
+func TestUpstreamBalanceAlertTotalFailureDoesNotLockFullCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	repo := &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{
+			402: {
+				ID:       402,
+				Name:     "Email-Only Relay",
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Credentials: map[string]any{
+					"api_key":  "test-key-must-not-leak",
+					"base_url": "https://relay-email.example.com",
+				},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBalanceAlertExtraKey: map[string]any{
+						"enabled":          true,
+						"threshold":        10.0,
+						"cooldown_minutes": 10080, // 7 days
+						"notify_email":     true,
+						"notify_bark":      false,
+						"custom_emails":    []string{"ops@example.com"},
+					},
+				},
+			},
+		},
+	}
+	httpStub := &balanceAlertProbeHTTPStub{remaining: 3.0, unit: "USD"}
+	testSvc := &AccountTestService{
+		httpUpstream: httpStub,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+	}
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.now = func() time.Time { return now }
+
+	emailSpy := &spyUpstreamBalanceEmailSender{err: errors.New("smtp connection refused")}
+	cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+	svc.emailSender = emailSpy
+	svc.SetCooldownCache(cdCache)
+
+	// 1. First probe fails Email delivery: must NOT commit 7-day cooldown, only 30s lease.
+	_, err := svc.ProbeAccount(context.Background(), 402)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 1)
+
+	fp := upstreamBalanceAlertIdentityFingerprint(repo.accounts[402])
+	hasCD, err := cdCache.HasCooldown(context.Background(), "upstream_bal_alert:cd:402:"+fp)
+	require.NoError(t, err)
+	require.False(t, hasCD, "total delivery failure must not commit full 7-day cooldown")
+
+	saved, err := repo.GetByID(context.Background(), 402)
+	require.NoError(t, err)
+	state := UpstreamBalanceAlertStateFromExtra(saved.Extra)
+	require.NotNil(t, state)
+	require.True(t, state.Alerting)
+	require.Empty(t, state.LastNotifiedAt)
+	require.Contains(t, state.LastError, "smtp connection refused")
+
+	// 2. Within 30s delivery lease: deduplicated without immediate retry storm.
+	now = now.Add(10 * time.Second)
+	_, err = svc.ProbeAccount(context.Background(), 402)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 1)
+
+	// 3. After 30s lease expires (well inside 7-day window): retry succeeds and commits full cooldown.
+	now = now.Add(25 * time.Second)
+	emailSpy.err = nil
+	_, err = svc.ProbeAccount(context.Background(), 402)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 2)
+
+	hasCD, err = cdCache.HasCooldown(context.Background(), "upstream_bal_alert:cd:402:"+fp)
+	require.NoError(t, err)
+	require.True(t, hasCD, "successful delivery must commit full cooldown")
+
+	saved2, err := repo.GetByID(context.Background(), 402)
+	require.NoError(t, err)
+	state2 := UpstreamBalanceAlertStateFromExtra(saved2.Extra)
+	require.NotNil(t, state2)
+	require.NotEmpty(t, state2.LastNotifiedAt)
+	require.Empty(t, state2.LastError)
+}
+
+func TestUpstreamBalanceAlertCooldownScopedToUpstreamIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	repo := &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{
+			403: {
+				ID:       403,
+				Name:     "Rotatable Key Relay",
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Credentials: map[string]any{
+					"api_key":  "test-key-identity-alpha",
+					"base_url": "https://rotatable.example.com",
+				},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBalanceAlertExtraKey: map[string]any{
+						"enabled":          true,
+						"threshold":        10.0,
+						"cooldown_minutes": 60,
+						"notify_email":     false,
+						"notify_bark":      true,
+					},
+				},
+			},
+		},
+	}
+	httpStub := &balanceAlertProbeHTTPStub{remaining: 2.0, unit: "USD"}
+	testSvc := &AccountTestService{
+		httpUpstream: httpStub,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+	}
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.now = func() time.Time { return now }
+
+	pushSpy := &spyUpstreamBalancePushNotifier{}
+	cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+	svc.SetPushNotifier(pushSpy)
+	svc.SetCooldownCache(cdCache)
+
+	// Key A triggers low alert and sets A's Redis cooldown.
+	_, err := svc.ProbeAccount(context.Background(), 403)
+	require.NoError(t, err)
+	require.Len(t, pushSpy.adminCalls, 1)
+	fpA := upstreamBalanceAlertIdentityFingerprint(repo.accounts[403])
+
+	// Repeated probe with Key A shares cooldown even if state were absent -> suppressed.
+	now = now.Add(5 * time.Minute)
+	repo.mu.Lock()
+	delete(repo.accounts[403].Extra, UpstreamBalanceAlertStateExtraKey)
+	repo.mu.Unlock()
+	_, err = svc.ProbeAccount(context.Background(), 403)
+	require.NoError(t, err)
+	require.Len(t, pushSpy.adminCalls, 1)
+
+	// Rotate to Key B while Key A's 60m Redis cooldown is still active -> fresh fingerprint, alert fires immediately!
+	now = now.Add(5 * time.Minute)
+	repo.mu.Lock()
+	repo.accounts[403].Credentials["api_key"] = "test-key-identity-beta"
+	delete(repo.accounts[403].Extra, UpstreamBalanceAlertStateExtraKey)
+	repo.mu.Unlock()
+	fpB := upstreamBalanceAlertIdentityFingerprint(repo.accounts[403])
+	require.NotEqual(t, fpA, fpB)
+
+	_, err = svc.ProbeAccount(context.Background(), 403)
+	require.NoError(t, err)
+	require.Len(t, pushSpy.adminCalls, 2, "rotated key B must not be blocked by key A's Redis cooldown")
+}
+
+type failOnSecondGetAccountRepo struct {
+	*upstreamBillingProbeAccountRepo
+	mu        sync.Mutex
+	getCalls  int
+	secondErr error
+	returnNil bool
+}
+
+func (r *failOnSecondGetAccountRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
+	r.mu.Lock()
+	r.getCalls++
+	call := r.getCalls
+	r.mu.Unlock()
+	if call >= 2 {
+		if r.returnNil {
+			return nil, nil
+		}
+		return nil, r.secondErr
+	}
+	return r.upstreamBillingProbeAccountRepo.GetByID(ctx, id)
+}
+
+func TestUpstreamBalanceAlertFailClosedOnReloadError(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		secondErr error
+		returnNil bool
+	}{
+		{name: "reload returns error", secondErr: errors.New("db timeout")},
+		{name: "reload returns nil account", returnNil: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+			baseRepo := &upstreamBillingProbeAccountRepo{
+				accounts: map[int64]*Account{
+					404: {
+						ID:       404,
+						Name:     "Reload Fail Relay",
+						Platform: PlatformOpenAI,
+						Type:     AccountTypeAPIKey,
+						Status:   StatusActive,
+						Credentials: map[string]any{
+							"api_key":  "test-key-must-not-leak",
+							"base_url": "https://reload-fail.example.com",
+						},
+						Extra: map[string]any{
+							UpstreamBillingProbeEnabledExtraKey: true,
+							UpstreamBalanceAlertExtraKey: map[string]any{
+								"enabled":          true,
+								"threshold":        10.0,
+								"cooldown_minutes": 60,
+								"notify_email":     true,
+								"notify_bark":      true,
+								"custom_emails":    []string{"ops@example.com"},
+							},
+						},
+					},
+				},
+			}
+			flakyRepo := &failOnSecondGetAccountRepo{
+				upstreamBillingProbeAccountRepo: baseRepo,
+				secondErr:                       tc.secondErr,
+				returnNil:                       tc.returnNil,
+			}
+			httpStub := &balanceAlertProbeHTTPStub{remaining: 1.0, unit: "USD"}
+			testSvc := &AccountTestService{
+				httpUpstream: httpStub,
+				cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+			}
+			svc := NewUpstreamBillingProbeService(flakyRepo, testSvc, nil)
+			svc.now = func() time.Time { return now }
+			pushSpy := &spyUpstreamBalancePushNotifier{}
+			emailSpy := &spyUpstreamBalanceEmailSender{}
+			svc.SetPushNotifier(pushSpy)
+			svc.emailSender = emailSpy
+
+			_, err := svc.ProbeAccount(context.Background(), 404)
+			require.NoError(t, err)
+			require.Empty(t, pushSpy.adminCalls, "must fail closed when reload fails")
+			require.Empty(t, emailSpy.calls, "must fail closed when reload fails")
+		})
+	}
+}
+
+func TestUpstreamBalanceAlertCooldownSuppressedReAlertStillPersistsAlerting(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	repo := &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{
+			405: {
+				ID:       405,
+				Name:     "Flapping Relay",
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Credentials: map[string]any{
+					"api_key":  "test-key-must-not-leak",
+					"base_url": "https://flap.example.com",
+				},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBalanceAlertExtraKey: map[string]any{
+						"enabled":          true,
+						"threshold":        10.0,
+						"cooldown_minutes": 60,
+						"notify_email":     false,
+						"notify_bark":      true,
+					},
+				},
+			},
+		},
+	}
+	httpStub := &balanceAlertProbeHTTPStub{remaining: 4.0, unit: "USD"}
+	testSvc := &AccountTestService{
+		httpUpstream: httpStub,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+	}
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.now = func() time.Time { return now }
+	pushSpy := &spyUpstreamBalancePushNotifier{}
+	cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+	svc.SetPushNotifier(pushSpy)
+	svc.SetCooldownCache(cdCache)
+
+	// 10:00 low -> alerts
+	_, err := svc.ProbeAccount(context.Background(), 405)
+	require.NoError(t, err)
+	require.Len(t, pushSpy.adminCalls, 1)
+	firstNotifiedAt := UpstreamBalanceAlertStateFromExtra(repo.accounts[405].Extra).LastNotifiedAt
+	require.NotEmpty(t, firstNotifiedAt)
+
+	// 10:05 recovers -> Alerting=false
+	now = now.Add(5 * time.Minute)
+	httpStub.mu.Lock()
+	httpStub.remaining = 25.0
+	httpStub.mu.Unlock()
+	_, err = svc.ProbeAccount(context.Background(), 405)
+	require.NoError(t, err)
+	require.Len(t, pushSpy.adminCalls, 2)
+	require.False(t, UpstreamBalanceAlertStateFromExtra(repo.accounts[405].Extra).Alerting)
+
+	// 10:10 drops again inside 60m cooldown -> no notification, but Alerting=true persisted!
+	now = now.Add(5 * time.Minute)
+	httpStub.mu.Lock()
+	httpStub.remaining = 3.5
+	httpStub.mu.Unlock()
+	_, err = svc.ProbeAccount(context.Background(), 405)
+	require.NoError(t, err)
+	require.Len(t, pushSpy.adminCalls, 2, "re-alert inside cooldown must not deliver duplicate notification")
+
+	state := UpstreamBalanceAlertStateFromExtra(repo.accounts[405].Extra)
+	require.NotNil(t, state)
+	require.True(t, state.Alerting, "Alerting=true must still be persisted when cooldown suppresses delivery")
+	require.Equal(t, firstNotifiedAt, state.LastNotifiedAt, "LastNotifiedAt must remain unchanged when suppressed")
+	require.NotNil(t, state.LastBalance)
+	require.Equal(t, 3.5, *state.LastBalance)
+	require.Equal(t, now.UTC().Format(time.RFC3339Nano), state.ObservedAt)
+}
+
+func TestUpstreamBalanceAlertFailedRecoveryRemainsRetryable(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	repo := &upstreamBillingProbeAccountRepo{
+		accounts: map[int64]*Account{
+			406: {
+				ID:       406,
+				Name:     "Recovery Retry Relay",
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Credentials: map[string]any{
+					"api_key":  "test-key-must-not-leak",
+					"base_url": "https://recovery-retry.example.com",
+				},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey: true,
+					UpstreamBalanceAlertExtraKey: map[string]any{
+						"enabled":          true,
+						"threshold":        10.0,
+						"cooldown_minutes": 60,
+						"notify_email":     true,
+						"notify_bark":      false,
+						"custom_emails":    []string{"ops@example.com"},
+					},
+					UpstreamBalanceAlertStateExtraKey: map[string]any{
+						"alerting":         true,
+						"last_notified_at": "2026-12-06T09:00:00Z",
+						"last_balance":     2.0,
+						"unit":             "USD",
+					},
+				},
+			},
+		},
+	}
+	httpStub := &balanceAlertProbeHTTPStub{remaining: 30.0, unit: "USD"}
+	testSvc := &AccountTestService{
+		httpUpstream: httpStub,
+		cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+	}
+	svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+	svc.now = func() time.Time { return now }
+	emailSpy := &spyUpstreamBalanceEmailSender{err: errors.New("smtp unavailable")}
+	cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+	svc.emailSender = emailSpy
+	svc.SetCooldownCache(cdCache)
+
+	// 1. Recovery delivery fails -> Alerting=false, RecoveryPending=true, LastRecoveredAt empty.
+	_, err := svc.ProbeAccount(context.Background(), 406)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 1)
+	state1 := UpstreamBalanceAlertStateFromExtra(repo.accounts[406].Extra)
+	require.NotNil(t, state1)
+	require.False(t, state1.Alerting)
+	require.True(t, state1.RecoveryPending)
+	require.Empty(t, state1.LastRecoveredAt)
+	require.Contains(t, state1.LastError, "smtp unavailable")
+
+	// 2. After 30s recovery lease expires, healthy probe retries recovery and succeeds!
+	now = now.Add(1 * time.Minute)
+	emailSpy.err = nil
+	_, err = svc.ProbeAccount(context.Background(), 406)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 2)
+	require.Contains(t, emailSpy.calls[1].subject, "Recovered")
+	state2 := UpstreamBalanceAlertStateFromExtra(repo.accounts[406].Extra)
+	require.NotNil(t, state2)
+	require.False(t, state2.Alerting)
+	require.False(t, state2.RecoveryPending)
+	require.NotEmpty(t, state2.LastRecoveredAt)
+	require.Empty(t, state2.LastError)
+
+	// 3. Later healthy probe does not re-send recovery.
+	now = now.Add(10 * time.Minute)
+	_, err = svc.ProbeAccount(context.Background(), 406)
+	require.NoError(t, err)
+	require.Len(t, emailSpy.calls, 2)
+}
+
+func TestUpstreamBalanceAlertSkipsStaleObservationAndProjectsSnapshotItem(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 10, 0, 0, time.UTC)
+	newerObs := time.Date(2026, 12, 6, 12, 5, 0, 0, time.UTC)
+	olderRecv := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	freshUntil := now.Add(30 * time.Minute)
+
+	acc := &Account{
+		ID:       407,
+		Name:     "Monotonic Relay",
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"api_key":  "test-key-must-not-leak",
+			"base_url": "https://monotonic.example.com",
+		},
+		Extra: map[string]any{
+			UpstreamBalanceAlertExtraKey: map[string]any{
+				"enabled":          true,
+				"threshold":        10.0,
+				"cooldown_minutes": 60,
+				"notify_email":     false,
+				"notify_bark":      true,
+			},
+			UpstreamBalanceAlertStateExtraKey: map[string]any{
+				"alerting":          false,
+				"last_balance":      40.0,
+				"unit":              "USD",
+				"observed_at":       newerObs.Format(time.RFC3339Nano),
+				"last_recovered_at": newerObs.Format(time.RFC3339),
+			},
+		},
+	}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{407: acc}}
+	svc := NewUpstreamBillingProbeService(repo, nil, nil)
+	pushSpy := &spyUpstreamBalancePushNotifier{}
+	svc.SetPushNotifier(pushSpy)
+
+	staleSnap := &UpstreamBillingProbeSnapshot{
+		Status:       UpstreamBillingProbeStatusOK,
+		UpstreamKind: UpstreamKindSub2API,
+		Balance: &UpstreamBalanceSnapshot{
+			Status:     UpstreamBillingProbeStatusOK,
+			Data:       map[string]any{"remaining": 1.0, "unit": "USD"},
+			ReceivedAt: &olderRecv,
+			FreshUntil: &freshUntil,
+		},
+	}
+	svc.evaluateUpstreamBalanceAlert(context.Background(), acc, staleSnap, now)
+	require.Empty(t, pushSpy.adminCalls, "stale observation must not fire notification")
+	state := UpstreamBalanceAlertStateFromExtra(repo.accounts[407].Extra)
+	require.NotNil(t, state)
+	require.False(t, state.Alerting)
+	require.Equal(t, 40.0, *state.LastBalance)
+
+	// Finding 12: BuildUpstreamBillingRateSnapshotItems projects balance_alert_state for API-key accounts.
+	items := BuildUpstreamBillingRateSnapshotItems([]Account{*repo.accounts[407]})
+	require.Len(t, items, 1)
+	require.NotNil(t, items[0].BalanceAlertState)
+	require.False(t, items[0].BalanceAlertState.Alerting)
+	require.Equal(t, newerObs.Format(time.RFC3339Nano), items[0].BalanceAlertState.ObservedAt)
 }

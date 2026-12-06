@@ -1458,11 +1458,17 @@ const applyUpstreamBillingRateSnapshots = async (
     if (!item) return account
     const nextSnapshot = item.snapshot ?? null
     const previousSnapshot = account.extra?.upstream_billing_probe ?? null
-    if (JSON.stringify(previousSnapshot) === JSON.stringify(nextSnapshot)) return account
+    const nextAlertState = item.balance_alert_state ?? null
+    const previousAlertState = account.extra?.upstream_balance_alert_state ?? null
+    const snapshotChanged = JSON.stringify(previousSnapshot) !== JSON.stringify(nextSnapshot)
+    const alertStateChanged = JSON.stringify(previousAlertState) !== JSON.stringify(nextAlertState)
+    if (!snapshotChanged && !alertStateChanged) return account
 
     const nextExtra = { ...(account.extra ?? {}) }
     if (nextSnapshot) nextExtra.upstream_billing_probe = nextSnapshot
     else delete nextExtra.upstream_billing_probe
+    if (nextAlertState) nextExtra.upstream_balance_alert_state = nextAlertState
+    else delete nextExtra.upstream_balance_alert_state
     const nextAccount = {
       ...account,
       ...(typeof nextSnapshot?.synced_rate_multiplier === 'number'

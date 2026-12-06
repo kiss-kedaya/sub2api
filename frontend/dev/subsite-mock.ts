@@ -4152,6 +4152,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
           items: paged.items.map((acc) => ({
             account_id: acc.id,
             snapshot: acc.extra?.upstream_billing_probe ? clone(acc.extra.upstream_billing_probe) : null,
+            ...(acc.extra?.upstream_balance_alert_state
+              ? { balance_alert_state: clone(acc.extra.upstream_balance_alert_state) }
+              : {}),
           })),
           total: paged.total,
           page: paged.page,

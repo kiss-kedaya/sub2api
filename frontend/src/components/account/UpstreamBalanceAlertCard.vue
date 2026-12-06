@@ -28,7 +28,7 @@
                 type="number"
                 min="0"
                 max="10000000"
-                step="0.01"
+                step="any"
                 :disabled="disabled"
                 :placeholder="t(`${i18nPrefix}.thresholdPlaceholder`)"
                 data-testid="upstream-balance-alert-threshold"
@@ -221,11 +221,13 @@ const props = withDefaults(
   defineProps<{
     config: UpstreamBalanceAlertConfig
     state?: UpstreamBalanceAlertState | null
+    unit?: string | null
     disabled?: boolean
     i18nPrefix?: string
   }>(),
   {
     state: null,
+    unit: null,
     disabled: false,
     i18nPrefix: 'admin.accounts.upstreamBalanceAlert',
   },
@@ -282,11 +284,18 @@ const cooldownOptions = computed(() => {
     }))
 })
 
+const effectiveUnit = computed(() => {
+  const fromState = typeof props.state?.unit === 'string' ? props.state.unit.trim() : ''
+  if (fromState) return fromState
+  const fromProp = typeof props.unit === 'string' ? props.unit.trim() : ''
+  return fromProp || undefined
+})
+
 const summaryText = computed(() => {
   if (!props.config.enabled) return undefined
   const parts: string[] = []
   if (props.config.threshold != null && Number.isFinite(props.config.threshold)) {
-    parts.push(`< ${formatAmount(props.config.threshold, props.state?.unit)}`)
+    parts.push(`< ${formatAmount(props.config.threshold, effectiveUnit.value)}`)
   }
   parts.push(formatCooldownLabel(effectiveCooldownMinutes.value))
   return parts.join(' · ')
@@ -296,11 +305,11 @@ const alertingDescription = computed(() => {
   if (!props.state?.alerting) return ''
   const balanceStr =
     props.state.last_balance != null && Number.isFinite(props.state.last_balance)
-      ? formatAmount(props.state.last_balance, props.state.unit)
+      ? formatAmount(props.state.last_balance, effectiveUnit.value)
       : '-'
   const thresholdStr =
     props.config.threshold != null && Number.isFinite(props.config.threshold)
-      ? formatAmount(props.config.threshold, props.state.unit)
+      ? formatAmount(props.config.threshold, effectiveUnit.value)
       : '-'
   const timeSuffix = props.state.last_notified_at
     ? ` (${formatDateTime(props.state.last_notified_at)})`

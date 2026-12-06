@@ -1579,4 +1579,120 @@ describe('SubsiteSelfOperatedPanel', () => {
     expect(sentPayload?.extra?.upstream_balance_alert_state).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('uses live probe unit on armed badge and refreshes balance_alert_state during background polling', async () => {
+    vi.useFakeTimers()
+    try {
+      const cnyArmedAccount = {
+        id: 9410,
+        name: 'CNY Armed Self-Op',
+        platform: 'anthropic',
+        type: 'apikey',
+        credentials: { base_url: 'https://cny-relay.example.test' },
+        extra: {
+          upstream_billing_probe_enabled: true,
+          upstream_billing_probe: {
+            status: 'ok',
+            last_attempt_at: '2026-12-06T10:00:00Z',
+            next_probe_at: '2026-12-06T10:30:00Z',
+            balance: {
+              status: 'ok',
+              last_attempt_at: '2026-12-06T10:00:00Z',
+              data: { remaining: 80, unit: 'CNY' },
+            },
+          },
+          upstream_balance_alert: {
+            enabled: true,
+            threshold: 50,
+            cooldown_minutes: 60,
+            notify_email: true,
+            notify_bark: true,
+          },
+        },
+        concurrency: 10,
+        priority: 50,
+        rate_multiplier: 1,
+        status: 'active',
+        schedulable: true,
+        group_ids: [],
+        created_at: '2026-10-01T00:00:00Z',
+        updated_at: '2026-10-01T00:00:00Z',
+      }
+      apiMock.listSelfOperatedAccounts.mockResolvedValue({
+        items: [cnyArmedAccount],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+      })
+      apiMock.getSelfOperatedUpstreamBillingRatesWithEtag
+        .mockResolvedValueOnce({
+          notModified: false,
+          etag: '"poll-alerting"',
+          data: {
+            total: 1,
+            page: 1,
+            page_size: 20,
+            items: [
+              {
+                account_id: 9410,
+                snapshot: cnyArmedAccount.extra.upstream_billing_probe,
+                balance_alert_state: {
+                  alerting: true,
+                  last_balance: 12,
+                  unit: 'CNY',
+                  last_notified_at: '2026-12-06T10:05:00Z',
+                },
+              },
+            ],
+          },
+        })
+        .mockResolvedValueOnce({
+          notModified: false,
+          etag: '"poll-recovered"',
+          data: {
+            total: 1,
+            page: 1,
+            page_size: 20,
+            items: [
+              {
+                account_id: 9410,
+                snapshot: cnyArmedAccount.extra.upstream_billing_probe,
+                balance_alert_state: {
+                  alerting: false,
+                  last_balance: 95,
+                  unit: 'CNY',
+                  last_recovered_at: '2026-12-06T10:10:00Z',
+                },
+              },
+            ],
+          },
+        })
+
+      const wrapper = mountPanel()
+      await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+      await flushPromises()
+      await wrapper.get('[data-testid="self-operated-subtab-accounts"]').trigger('click')
+      await flushPromises()
+
+      // Before any alert state exists, armed badge must format threshold with probe unit (CNY -> ¥50).
+      expect(wrapper.get('[data-testid="self-operated-account-balance-alert-badge-9410"]').text()).toContain('¥50')
+      expect(wrapper.find('[data-testid="self-operated-account-balance-alerting-9410"]').exists()).toBe(false)
+
+      // Poll #1 delivers balance_alert_state.alerting=true -> switches to alerting badge without reloading accounts.
+      await vi.advanceTimersByTimeAsync(30_000)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="self-operated-account-balance-alerting-9410"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="self-operated-account-balance-alert-badge-9410"]').exists()).toBe(false)
+
+      // Poll #2 delivers balance_alert_state.alerting=false -> returns to armed badge (¥50).
+      await vi.advanceTimersByTimeAsync(30_000)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="self-operated-account-balance-alerting-9410"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="self-operated-account-balance-alert-badge-9410"]').text()).toContain('¥50')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

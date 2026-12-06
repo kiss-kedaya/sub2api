@@ -349,6 +349,12 @@ func selfOperatedExtraOriginsChanged(existing, incoming map[string]any) bool {
 	return originsMapsDiffer(extractExtraURLOrigins(existing), extractExtraURLOrigins(incoming))
 }
 
+// UpstreamExtraOriginsChanged reports whether the normalized extra origin fields
+// (custom_base_url / custom_base_url_enabled) differ between two complete extra maps.
+func UpstreamExtraOriginsChanged(existing, next map[string]any) bool {
+	return originsMapsDiffer(extractExtraURLOrigins(existing), extractExtraURLOrigins(next))
+}
+
 func hasSelfOperatedSensitiveCred(creds map[string]any) bool {
 	if len(creds) == 0 {
 		return false

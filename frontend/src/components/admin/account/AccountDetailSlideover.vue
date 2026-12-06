@@ -121,7 +121,7 @@
                   <span v-if="balanceAlertInfo.state?.last_notified_at" class="text-muted">
                     {{ t('admin.accounts.upstreamBalanceAlert.lastNotified', { time: formatDateTime(balanceAlertInfo.state.last_notified_at) }) }}
                   </span>
-                  <span v-else-if="balanceAlertInfo.state?.last_recovered_at" class="text-muted">
+                  <span v-if="balanceAlertInfo.state?.last_recovered_at" class="text-muted">
                     {{ t('admin.accounts.upstreamBalanceAlert.lastRecovered', { time: formatDateTime(balanceAlertInfo.state.last_recovered_at) }) }}
                   </span>
                   <UBadge
@@ -288,14 +288,18 @@ const balanceAlertInfo = computed(() => {
   const cfg = props.account?.extra?.upstream_balance_alert
   const state = props.account?.extra?.upstream_balance_alert_state ?? null
   const enabled = cfg?.enabled === true
-  const unit = (state?.unit || 'USD').trim().toUpperCase()
+  const probeUnit = typeof props.account?.extra?.upstream_billing_probe?.balance?.data?.unit === 'string'
+    ? props.account.extra.upstream_billing_probe.balance.data.unit.trim()
+    : ''
+  const rawUnit = state?.unit?.trim() || probeUnit || 'USD'
+  const unit = rawUnit.toUpperCase()
   const rawThreshold = typeof cfg?.threshold === 'number' && Number.isFinite(cfg.threshold) ? cfg.threshold : 0
   const formattedThreshold = Number(rawThreshold.toFixed(4)).toString()
   const thresholdText = unit === 'USD' || unit === ''
     ? `$${formattedThreshold}`
     : unit === 'CNY' || unit === 'RMB'
       ? `¥${formattedThreshold}`
-      : `${formattedThreshold} ${state?.unit || unit}`
+      : `${formattedThreshold} ${rawUnit}`
   const cooldownMinutes = typeof cfg?.cooldown_minutes === 'number' && Number.isFinite(cfg.cooldown_minutes) && cfg.cooldown_minutes >= 5
     ? Math.round(cfg.cooldown_minutes)
     : 60

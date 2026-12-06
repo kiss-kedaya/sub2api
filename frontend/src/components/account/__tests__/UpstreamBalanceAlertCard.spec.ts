@@ -69,6 +69,7 @@ const AlertStub = defineComponent({
 function mountCard(props: {
   config: UpstreamBalanceAlertConfig
   state?: UpstreamBalanceAlertState | null
+  unit?: string | null
   disabled?: boolean
   i18nPrefix?: string
 }) {
@@ -181,5 +182,26 @@ describe('UpstreamBalanceAlertCard', () => {
     expect(activeBanner.text()).toContain('$4.25')
     expect(activeBanner.text()).toContain('$20')
     expect(wrapper.get('[data-testid="upstream-balance-alert-error-banner"]').text()).toContain('smtp timeout')
+  })
+
+  it('uses step="any" for 4-decimal thresholds and falls back to live probe unit when state is absent', async () => {
+    const wrapper = mountCard({
+      config: {
+        enabled: true,
+        threshold: 20,
+        cooldown_minutes: 60,
+        notify_email: true,
+        notify_bark: true,
+        custom_emails: [],
+      },
+      unit: 'CNY',
+    })
+
+    const thresholdEl = wrapper.get('[data-testid="upstream-balance-alert-threshold"]')
+    expect(thresholdEl.attributes('step')).toBe('any')
+    expect(wrapper.get('[data-test="setting-row"]').attributes('data-summary')).toContain('< ¥20')
+
+    await thresholdEl.setValue('0.001')
+    expect(wrapper.emitted('update:config')?.[0]?.[0]).toMatchObject({ threshold: 0.001 })
   })
 })
