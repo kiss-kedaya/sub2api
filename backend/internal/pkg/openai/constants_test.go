@@ -66,3 +66,15 @@ func TestGPT61SolIdentityAndEffort(t *testing.T) {
 	}
 	require.Contains(t, CodexBaseInstructionsForModel("gpt-6.1-sol"), "based on GPT-6")
 }
+
+func TestGPT62OfficialMetadataAndInstructions(t *testing.T) {
+	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra"} {
+		require.Contains(t, DefaultModelIDs(), model)
+		require.Equal(t, model, GPT62ModelID(model))
+		require.Equal(t, model, GPT62ModelID("openai/"+model+"-ultra"))
+		require.NotEmpty(t, CodexOfficialModelMetadata(model))
+		instructions := CodexBaseInstructionsForModel(model)
+		require.Contains(t, instructions, "You are Codex, an agent based on GPT-6")
+		require.NotContains(t, instructions, "based on GPT-5")
+	}
+}
