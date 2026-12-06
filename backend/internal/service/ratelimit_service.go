@@ -469,7 +469,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(responseBody))
-	if isUpstreamRouteNotFound(statusCode, responseBody) {
+	if isUpstreamRouteNotFound(statusCode, responseBody) || isUpstreamCorruptedGzipRequestBody400(statusCode, responseBody) {
 		return false
 	}
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)

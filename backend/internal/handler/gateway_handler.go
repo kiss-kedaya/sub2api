@@ -2565,6 +2565,15 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
 		return
 	}
+	if service.IsUpstreamCorruptedGzipRequestBody400(statusCode, responseBody) {
+		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
+		msg := strings.TrimSpace(failoverErr.ClientMessage)
+		if msg == "" {
+			msg = service.UpstreamCorruptedGzipClientMessage
+		}
+		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", msg, streamStarted)
+		return
+	}
 	// Some OpenAI-compatible providers encode a temporarily exhausted group as
 	// HTTP 403/FORBIDDEN. Do not mislabel that request-scoped capacity signal as
 	// a credential error after failover has exhausted the group; preserve the
