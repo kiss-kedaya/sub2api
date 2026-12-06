@@ -112,9 +112,10 @@ func (b AnthropicContentBlock) MarshalJSON() ([]byte, error) {
 
 // AnthropicImageSource describes the source data for an image content block.
 type AnthropicImageSource struct {
-	Type      string `json:"type"` // "base64"
-	MediaType string `json:"media_type"`
-	Data      string `json:"data"`
+	Type      string `json:"type"` // "base64" | "url"
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+	URL       string `json:"url,omitempty"`
 }
 
 // AnthropicTool describes a tool available to the model.
@@ -523,12 +524,44 @@ type ResponsesContentPart struct {
 	Type                  string                 `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
 	Text                  string                 `json:"text,omitempty"`
 	Refusal               string                 `json:"refusal,omitempty"`
-	ImageURL              string                 `json:"image_url,omitempty"` // data URI for input_image
+	ImageURL              string                 `json:"image_url,omitempty"` // data URI or HTTP(S) URL for input_image
 
 	// input_file fields.
 	Filename string `json:"filename,omitempty"`
 	FileData string `json:"file_data,omitempty"` // data URI
 	FileID   string `json:"file_id,omitempty"`
+}
+
+// UnmarshalJSON accepts both string and {"url": "..."} forms of image_url so
+// multimodal input_image parts from OpenAI-compatible SDKs are never dropped.
+func (p *ResponsesContentPart) UnmarshalJSON(data []byte) error {
+	type alias ResponsesContentPart
+	var wire struct {
+		*alias
+		ImageURL json.RawMessage `json:"image_url,omitempty"`
+	}
+	*p = ResponsesContentPart{}
+	wire.alias = (*alias)(p)
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	rawURL := bytes.TrimSpace(wire.ImageURL)
+	if len(rawURL) == 0 || bytes.Equal(rawURL, []byte("null")) {
+		return nil
+	}
+	var asString string
+	if err := json.Unmarshal(rawURL, &asString); err == nil {
+		p.ImageURL = asString
+		return nil
+	}
+	var asObj struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(rawURL, &asObj); err == nil && asObj.URL != "" {
+		p.ImageURL = asObj.URL
+		return nil
+	}
+	return nil
 }
 
 // ResponsesTool describes a tool in the Responses API.
@@ -1038,6 +1071,23 @@ type ChatContentPart struct {
 type ChatImageURL struct {
 	URL    string `json:"url"`
 	Detail string `json:"detail,omitempty"` // "auto" | "low" | "high"
+}
+
+// UnmarshalJSON tolerates plain string image_url values in addition to the
+// canonical {"url": "...", "detail": "..."} object form.
+func (u *ChatImageURL) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err == nil {
+		*u = ChatImageURL{URL: raw}
+		return nil
+	}
+	type alias ChatImageURL
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*u = ChatImageURL(decoded)
+	return nil
 }
 
 // ChatFile contains the payload of a "file" content part (e.g. PDF input).

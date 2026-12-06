@@ -489,7 +489,7 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 					Text:                  p.Text,
 				})
 			}
-		case "image_url":
+		case "image_url", "input_image":
 			if p.ImageURL != nil && p.ImageURL.URL != "" && !isEmptyBase64DataURI(p.ImageURL.URL) {
 				responseParts = append(responseParts, ResponsesContentPart{
 					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),

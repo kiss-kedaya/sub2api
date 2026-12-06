@@ -14,7 +14,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -73,6 +75,11 @@ type OpenAIImagesUpload struct {
 	Height      int
 }
 
+type openAIImagesInputRef struct {
+	URL    string
+	Upload *OpenAIImagesUpload
+}
+
 type OpenAIImagesRequest struct {
 	Endpoint           string
 	ContentType        string
@@ -104,11 +111,53 @@ type OpenAIImagesRequest struct {
 	MaskImageURL       string
 	Uploads            []OpenAIImagesUpload
 	MaskUpload         *OpenAIImagesUpload
+	orderedInputs      []openAIImagesInputRef
 	Body               []byte
 	bodyHash           string
 	// extraModelPrefixes 记录解析时的 gateway.openai_images_extra_model_prefixes，
 	// 供 RequiredCapabilityForModel 在渠道映射后继续识别厂商生图模型。
 	extraModelPrefixes []string
+}
+
+// orderedInputImageURLs returns all input images as URLs/data-URIs in the exact
+// order they appeared in the inbound request (preserving mixed multipart upload
+// and URL ordering). For struct literals constructed directly in tests without
+// going through the parser, it falls back to InputImageURLs followed by Uploads.
+func (r *OpenAIImagesRequest) orderedInputImageURLs() ([]string, error) {
+	if r == nil {
+		return nil, nil
+	}
+	if len(r.orderedInputs) > 0 {
+		out := make([]string, 0, len(r.orderedInputs))
+		for _, item := range r.orderedInputs {
+			if item.Upload != nil {
+				dataURL, err := openAIImageUploadToDataURL(*item.Upload)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, dataURL)
+				continue
+			}
+			if trimmed := strings.TrimSpace(item.URL); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+		return out, nil
+	}
+	out := make([]string, 0, len(r.InputImageURLs)+len(r.Uploads))
+	for _, imageURL := range r.InputImageURLs {
+		if trimmed := strings.TrimSpace(imageURL); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	for _, upload := range r.Uploads {
+		dataURL, err := openAIImageUploadToDataURL(upload)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, dataURL)
+	}
+	return out, nil
 }
 
 func (r *OpenAIImagesRequest) ModerationBody() []byte {
@@ -176,6 +225,32 @@ func (u OpenAIImagesUpload) ModerationDataURL() string {
 
 func (r *OpenAIImagesRequest) IsEdits() bool {
 	return r != nil && r.Endpoint == openAIImagesEditsEndpoint
+}
+
+func (r *OpenAIImagesRequest) HasInputImages() bool {
+	return r != nil && (len(r.InputImageURLs) > 0 || len(r.Uploads) > 0)
+}
+
+func isOfficialOpenAIImagesBaseURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Hostname(), "api.openai.com")
+}
+
+func newOfficialOpenAIMultipartURLImagesError() *OpenAIImagesUpstreamError {
+	return &OpenAIImagesUpstreamError{
+		StatusCode: http.StatusBadRequest,
+		ErrorType:  "invalid_request_error",
+		Code:       "unsupported_multipart_image_url",
+		Param:      "image",
+		Message:    "official OpenAI multipart /v1/images/edits does not support URL text fields; use application/json with images[].image_url or upload image files",
+	}
 }
 
 func (r *OpenAIImagesRequest) StickySessionSeed() string {
@@ -284,7 +359,11 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	req.Moderation = strings.TrimSpace(gjson.GetBytes(body, "moderation").String())
 	req.InputFidelity = strings.TrimSpace(gjson.GetBytes(body, "input_fidelity").String())
 	req.Style = strings.TrimSpace(gjson.GetBytes(body, "style").String())
-	req.HasMask = gjson.GetBytes(body, "mask").Exists()
+	if maskRaw := gjson.GetBytes(body, "mask"); maskRaw.Exists() && maskRaw.Type != gjson.Null {
+		if maskRaw.Type != gjson.String || strings.TrimSpace(maskRaw.String()) != "" {
+			req.HasMask = true
+		}
+	}
 	if outputCompression := gjson.GetBytes(body, "output_compression"); outputCompression.Exists() {
 		if outputCompression.Type != gjson.Number {
 			return fmt.Errorf("invalid output_compression field type")
@@ -313,37 +392,286 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 	if hasFrameDuration {
 		req.FrameDurationMS = &frameDuration
 	}
-	if req.IsEdits() {
-		images := gjson.GetBytes(body, "images")
-		if images.Exists() {
-			if !images.IsArray() {
-				return fmt.Errorf("invalid images field type")
-			}
-			for _, item := range images.Array() {
-				if imageURL := strings.TrimSpace(item.Get("image_url").String()); imageURL != "" {
-					req.InputImageURLs = append(req.InputImageURLs, imageURL)
-					continue
-				}
-				if item.Get("file_id").Exists() {
-					return fmt.Errorf("images[].file_id is not supported (use images[].image_url instead)")
-				}
-			}
-		}
-		if maskImageURL := strings.TrimSpace(gjson.GetBytes(body, "mask.image_url").String()); maskImageURL != "" {
-			req.MaskImageURL = maskImageURL
-			req.HasMask = true
-		}
-		if gjson.GetBytes(body, "mask.file_id").Exists() {
-			return fmt.Errorf("mask.file_id is not supported (use mask.image_url instead)")
-		}
-		if len(req.InputImageURLs) == 0 {
-			return fmt.Errorf("images[].image_url is required")
-		}
+	if err := parseOpenAIImagesJSONImageRefs(body, req); err != nil {
+		return err
+	}
+	if req.IsEdits() && len(req.InputImageURLs) == 0 {
+		return fmt.Errorf("images[].image_url is required")
 	}
 	req.HasNativeOptions = hasOpenAINativeImageOptions(func(path string) bool {
 		return gjson.GetBytes(body, path).Exists()
 	})
 	return nil
+}
+
+func parseOpenAIImagesJSONImageRefs(body []byte, req *OpenAIImagesRequest) error {
+	for _, field := range []string{"images", "image", "reference_images", "input_images", "input_image"} {
+		val := gjson.GetBytes(body, field)
+		if !val.Exists() || val.Type == gjson.Null {
+			continue
+		}
+		before := len(req.InputImageURLs)
+		if err := appendOpenAIImagesJSONRefValue(val, field == "images", &req.InputImageURLs); err != nil {
+			return err
+		}
+		for _, u := range req.InputImageURLs[before:] {
+			req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{URL: u})
+		}
+	}
+	if maskVal := gjson.GetBytes(body, "mask"); maskVal.Exists() && maskVal.Type != gjson.Null {
+		maskURL, hasFileID := extractOpenAIImagesJSONImageRef(maskVal)
+		if maskURL != "" {
+			req.MaskImageURL = maskURL
+			req.HasMask = true
+		} else if hasFileID {
+			return fmt.Errorf("mask.file_id is not supported (use mask.image_url instead)")
+		}
+	}
+	return nil
+}
+
+var openAIImagesJSONAliasFields = []string{"image", "reference_images", "input_images", "input_image"}
+
+// normalizeOpenAIImagesAPIKeyJSONImageRefs canonicalizes non-standard JSON
+// reference-image aliases (e.g. reference_images, image, string images[],
+// nested image_url.url, b64_json) into OpenAI's documented images[].image_url
+// and mask.image_url shape before forwarding to an API-key upstream. Canonical
+// bodies are returned byte-for-byte untouched.
+func normalizeOpenAIImagesAPIKeyJSONImageRefs(body []byte, parsed *OpenAIImagesRequest) ([]byte, error) {
+	if parsed == nil || parsed.Multipart || !gjson.ValidBytes(body) {
+		return body, nil
+	}
+	needsImagesNorm := false
+	if len(parsed.InputImageURLs) > 0 {
+		for _, alias := range openAIImagesJSONAliasFields {
+			if v := gjson.GetBytes(body, alias); v.Exists() && v.Type != gjson.Null {
+				needsImagesNorm = true
+				break
+			}
+		}
+		if !needsImagesNorm {
+			imagesVal := gjson.GetBytes(body, "images")
+			if !imagesVal.Exists() || !imagesVal.IsArray() {
+				needsImagesNorm = true
+			} else {
+				for _, item := range imagesVal.Array() {
+					if !item.IsObject() || item.Get("image_url").Type != gjson.String || strings.TrimSpace(item.Get("image_url").String()) == "" {
+						needsImagesNorm = true
+						break
+					}
+				}
+			}
+		}
+	}
+	needsMaskNorm := false
+	if strings.TrimSpace(parsed.MaskImageURL) != "" {
+		maskVal := gjson.GetBytes(body, "mask")
+		if !maskVal.IsObject() || maskVal.Get("image_url").Type != gjson.String || strings.TrimSpace(maskVal.Get("image_url").String()) == "" {
+			needsMaskNorm = true
+		}
+	}
+	if !needsImagesNorm && !needsMaskNorm {
+		return body, nil
+	}
+	out := body
+	var err error
+	if needsImagesNorm {
+		canonical := make([]map[string]string, 0, len(parsed.InputImageURLs))
+		for _, u := range parsed.InputImageURLs {
+			if trimmed := strings.TrimSpace(u); trimmed != "" {
+				canonical = append(canonical, map[string]string{"image_url": trimmed})
+			}
+		}
+		out, err = sjson.SetBytes(out, "images", canonical)
+		if err != nil {
+			return nil, fmt.Errorf("normalize image request images: %w", err)
+		}
+		for _, alias := range openAIImagesJSONAliasFields {
+			if gjson.GetBytes(out, alias).Exists() {
+				out, err = sjson.DeleteBytes(out, alias)
+				if err != nil {
+					return nil, fmt.Errorf("remove image request %s alias: %w", alias, err)
+				}
+			}
+		}
+	}
+	if needsMaskNorm {
+		out, err = sjson.SetBytes(out, "mask", map[string]string{"image_url": strings.TrimSpace(parsed.MaskImageURL)})
+		if err != nil {
+			return nil, fmt.Errorf("normalize image request mask: %w", err)
+		}
+	}
+	return out, nil
+}
+
+func appendOpenAIImagesJSONRefValue(val gjson.Result, strictArrayOrRef bool, dst *[]string) error {
+	switch {
+	case val.IsArray():
+		for _, item := range val.Array() {
+			imageURL, hasFileID := extractOpenAIImagesJSONImageRef(item)
+			if imageURL != "" {
+				*dst = append(*dst, imageURL)
+				continue
+			}
+			if hasFileID {
+				return fmt.Errorf("images[].file_id is not supported (use images[].image_url instead)")
+			}
+		}
+	case val.Type == gjson.String || val.IsObject():
+		imageURL, hasFileID := extractOpenAIImagesJSONImageRef(val)
+		if imageURL != "" {
+			*dst = append(*dst, imageURL)
+			return nil
+		}
+		if hasFileID {
+			return fmt.Errorf("images[].file_id is not supported (use images[].image_url instead)")
+		}
+	default:
+		if strictArrayOrRef {
+			return fmt.Errorf("invalid images field type")
+		}
+	}
+	return nil
+}
+
+func extractOpenAIImagesJSONImageRef(item gjson.Result) (string, bool) {
+	if !item.Exists() || item.Type == gjson.Null {
+		return "", false
+	}
+	if item.Type == gjson.String {
+		return strings.TrimSpace(item.String()), false
+	}
+	if !item.IsObject() {
+		return "", false
+	}
+	if nested := item.Get("image_url"); nested.Exists() && nested.Type != gjson.Null {
+		switch {
+		case nested.Type == gjson.String:
+			if v := strings.TrimSpace(nested.String()); v != "" {
+				return v, false
+			}
+		case nested.IsObject():
+			if v := strings.TrimSpace(nested.Get("url").String()); v != "" {
+				return v, false
+			}
+		}
+	}
+	if urlVal := item.Get("url"); urlVal.Type == gjson.String {
+		if v := strings.TrimSpace(urlVal.String()); v != "" {
+			return v, false
+		}
+	}
+	if b64Val := item.Get("b64_json"); b64Val.Type == gjson.String {
+		if raw := strings.TrimSpace(b64Val.String()); raw != "" {
+			if strings.HasPrefix(strings.ToLower(raw), "data:") {
+				return raw, false
+			}
+			mimeType := detectBase64ImageMIMEType(raw, "image/png")
+			return "data:" + mimeType + ";base64," + raw, false
+		}
+	}
+	if item.Get("file_id").Exists() && item.Get("file_id").Type != gjson.Null {
+		return "", true
+	}
+	return "", false
+}
+
+func isOpenAIImagesMultipartImageField(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "image", "images", "reference_image", "reference_images", "input_image", "input_images":
+		return true
+	default:
+		return strings.HasPrefix(lower, "image[") ||
+			strings.HasPrefix(lower, "images[") ||
+			strings.HasPrefix(lower, "reference_images[") ||
+			strings.HasPrefix(lower, "input_images[")
+	}
+}
+
+func detectBase64ImageMIMEType(rawB64 string, fallback string) string {
+	trimmed := strings.TrimSpace(rawB64)
+	if trimmed == "" {
+		return fallback
+	}
+	// Decode up to 512 bytes (684 base64 chars, rounded to a multiple of 4) for http.DetectContentType.
+	prefix := trimmed
+	if len(prefix) > 768 {
+		prefix = prefix[:768]
+	}
+	prefix = strings.ReplaceAll(prefix, "\r", "")
+	prefix = strings.ReplaceAll(prefix, "\n", "")
+	prefix = strings.ReplaceAll(prefix, " ", "")
+	if rem := len(prefix) % 4; rem != 0 {
+		prefix = prefix[:len(prefix)-rem]
+	}
+	if len(prefix) == 0 {
+		return fallback
+	}
+	decoded, err := base64.StdEncoding.DecodeString(prefix)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(prefix, "="))
+	}
+	if err != nil || len(decoded) == 0 {
+		return fallback
+	}
+	detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(decoded), ";")[0]))
+	if strings.HasPrefix(detected, "image/") || detected == "application/pdf" {
+		return detected
+	}
+	return fallback
+}
+
+func inferImageMIMETypeFromURL(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(path.Ext(parsed.Path)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".bmp":
+		return "image/bmp"
+	case ".avif":
+		return "image/avif"
+	default:
+		return ""
+	}
+}
+
+func multipartUploadFromRawBytes(fieldName, defaultBase, partContentType string, data []byte) (OpenAIImagesUpload, bool) {
+	if len(data) == 0 {
+		return OpenAIImagesUpload{}, false
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(partContentType, ";")[0]))
+	if !strings.HasPrefix(ct, "image/") {
+		sniffed := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
+		if !strings.HasPrefix(sniffed, "image/") {
+			return OpenAIImagesUpload{}, false
+		}
+		ct = sniffed
+	}
+	ext := ".png"
+	switch ct {
+	case "image/jpeg":
+		ext = ".jpg"
+	case "image/webp":
+		ext = ".webp"
+	case "image/gif":
+		ext = ".gif"
+	}
+	return OpenAIImagesUpload{
+		FieldName:   fieldName,
+		FileName:    defaultBase + ext,
+		ContentType: ct,
+		Data:        data,
+	}, true
 }
 
 // parseOpenAIImagesJSONIntField reads an optional integer field of a JSON image request.
@@ -420,16 +748,19 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			continue
 		}
 
-		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize))
+		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize+1))
 		_ = part.Close()
 		if err != nil {
 			return fmt.Errorf("read multipart field %s: %w", name, err)
 		}
+		if int64(len(data)) > openAIImageMaxUploadPartSize {
+			return fmt.Errorf("multipart field %s exceeds maximum size of %d bytes", name, openAIImageMaxUploadPartSize)
+		}
 
 		fileName := strings.TrimSpace(part.FileName())
+		partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
 		if fileName != "" {
-			partContentType := strings.TrimSpace(part.Header.Get("Content-Type"))
-			if name == "mask" && len(data) > 0 {
+			if strings.EqualFold(name, "mask") && len(data) > 0 {
 				req.HasMask = true
 				width, height := parseOpenAIImageDimensions(part.Header)
 				maskUpload := OpenAIImagesUpload{
@@ -442,16 +773,67 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 				}
 				req.MaskUpload = &maskUpload
 			}
-			if name == "image" || strings.HasPrefix(name, "image[") {
+			if isOpenAIImagesMultipartImageField(name) {
 				width, height := parseOpenAIImageDimensions(part.Header)
-				req.Uploads = append(req.Uploads, OpenAIImagesUpload{
+				upload := OpenAIImagesUpload{
 					FieldName:   name,
 					FileName:    fileName,
 					ContentType: partContentType,
 					Data:        data,
 					Width:       width,
 					Height:      height,
-				})
+				}
+				req.Uploads = append(req.Uploads, upload)
+				uploadCopy := upload
+				req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{Upload: &uploadCopy})
+			}
+			continue
+		}
+
+		if strings.EqualFold(name, "mask") || strings.EqualFold(name, "mask_image_url") {
+			if upload, ok := multipartUploadFromRawBytes(name, "mask", partContentType, data); ok {
+				req.HasMask = true
+				req.MaskUpload = &upload
+				continue
+			}
+			value := strings.TrimSpace(string(data))
+			if value != "" {
+				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+					maskURL, hasFileID := extractOpenAIImagesJSONImageRef(gjson.Parse(value))
+					if maskURL != "" {
+						req.MaskImageURL = maskURL
+						req.HasMask = true
+					} else if hasFileID {
+						return fmt.Errorf("mask.file_id is not supported (use mask.image_url instead)")
+					}
+				} else {
+					req.MaskImageURL = value
+					req.HasMask = true
+				}
+			}
+			continue
+		}
+		if isOpenAIImagesMultipartImageField(name) || strings.EqualFold(name, "image_url") {
+			if upload, ok := multipartUploadFromRawBytes(name, "image", partContentType, data); ok {
+				req.Uploads = append(req.Uploads, upload)
+				uploadCopy := upload
+				req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{Upload: &uploadCopy})
+				continue
+			}
+			value := strings.TrimSpace(string(data))
+			if value != "" {
+				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+					before := len(req.InputImageURLs)
+					if err := appendOpenAIImagesJSONRefValue(gjson.Parse(value), false, &req.InputImageURLs); err != nil {
+						return err
+					}
+					for _, u := range req.InputImageURLs[before:] {
+						req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{URL: u})
+					}
+				} else {
+					req.InputImageURLs = append(req.InputImageURLs, value)
+					req.orderedInputs = append(req.orderedInputs, openAIImagesInputRef{URL: value})
+				}
 			}
 			continue
 		}
@@ -536,7 +918,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		}
 	}
 
-	if len(req.Uploads) == 0 && req.IsEdits() {
+	if len(req.Uploads) == 0 && len(req.InputImageURLs) == 0 && req.IsEdits() {
 		return fmt.Errorf("image file is required")
 	}
 	return nil
@@ -802,13 +1184,42 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		writeOpenAIImagesUpstreamErrorResponse(c, upErr)
 		return nil, upErr
 	}
-	forwardBody, forwardContentType, err := rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
+	forwardBody, forwardContentType := body, parsed.ContentType
+	if !parsed.ExplicitModel || strings.TrimSpace(parsed.Model) != strings.TrimSpace(upstreamModel) {
+		var rewriteErr error
+		forwardBody, forwardContentType, rewriteErr = rewriteOpenAIImagesModel(body, parsed.ContentType, upstreamModel)
+		if rewriteErr != nil {
+			return nil, rewriteErr
+		}
+	}
+	forwardBody, err := normalizeOpenAIImagesAnimationFields(forwardBody, forwardContentType)
 	if err != nil {
 		return nil, err
 	}
-	forwardBody, err = normalizeOpenAIImagesAnimationFields(forwardBody, forwardContentType)
-	if err != nil {
-		return nil, err
+	upstreamEndpoint := parsed.Endpoint
+	officialOpenAI := isOfficialOpenAIImagesBaseURL(account.GetOpenAIBaseURL())
+	switch {
+	case parsed.IsEdits():
+		if officialOpenAI && parsed.Multipart && len(parsed.InputImageURLs) > 0 {
+			upErr := newOfficialOpenAIMultipartURLImagesError()
+			writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+			return nil, upErr
+		}
+		forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
+		if err != nil {
+			return nil, err
+		}
+	case parsed.Endpoint == openAIImagesGenerationsEndpoint && parsed.HasInputImages() && officialOpenAI:
+		if parsed.Multipart && len(parsed.InputImageURLs) > 0 {
+			upErr := newOfficialOpenAIMultipartURLImagesError()
+			writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+			return nil, upErr
+		}
+		forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
+		if err != nil {
+			return nil, err
+		}
+		upstreamEndpoint = openAIImagesEditsEndpoint
 	}
 	// 上游请求与客户端脱钩（取 token、建请求、账号侧副作用、计费都要在客户端走后继续），
 	// 但「等响应头」和「读响应体」仍跟着客户端：客户端一走就立刻关上游（老板 2026-11-06
@@ -823,7 +1234,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err != nil {
 		return nil, err
 	}
-	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
+	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, upstreamEndpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -885,7 +1296,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	imageCount := parsed.N
 	var firstTokenMs *int
 	if parsed.Stream && isEventStreamResponse(resp.Header) {
-		streamUsage, streamCount, streamSizes, ttft, err := s.handleOpenAIImagesStreamingResponse(resp, c, startTime)
+		translateEditToGeneration := parsed.Endpoint == openAIImagesGenerationsEndpoint && upstreamEndpoint == openAIImagesEditsEndpoint
+		streamUsage, streamCount, streamSizes, ttft, err := s.handleOpenAIImagesStreamingResponseWithOptions(resp, c, startTime, nil, translateEditToGeneration)
 		if err != nil {
 			if streamCount > 0 {
 				return &OpenAIForwardResult{
@@ -1163,6 +1575,25 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	return usage, extractOpenAIImageCountFromJSONBytes(body), collectOpenAIResponseImageOutputSizesFromJSONBytes(body), nil
 }
 
+func writeOpenAIImagesMultilineSSEEvent(c *gin.Context, flusher http.Flusher, eventName string, payload []byte) error {
+	if strings.TrimSpace(eventName) != "" {
+		if _, err := fmt.Fprintf(c.Writer, "event: %s\n", eventName); err != nil {
+			return err
+		}
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\r", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		if _, err := fmt.Fprintf(c.Writer, "data: %s\n", line); err != nil {
+			return err
+		}
+	}
+	if _, err := c.Writer.Write([]byte("\n")); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
+}
+
 func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	resp *http.Response,
 	c *gin.Context,
@@ -1173,6 +1604,17 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	if len(directRequests) > 0 {
 		direct = directRequests[0]
 	}
+	return s.handleOpenAIImagesStreamingResponseWithOptions(resp, c, startTime, direct, false)
+}
+
+func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponseWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	startTime time.Time,
+	direct *OpenAIImagesRequest,
+	translateEditToGenerationEvents bool,
+) (OpenAIUsage, int, []string, *int, error) {
+	rawPassthrough := direct == nil && !translateEditToGenerationEvents
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
@@ -1197,6 +1639,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	seenSSEData := false
 	fallbackTooLarge := false
 	var sseData openAISSEDataAccumulator
+	currentEventName := ""
 	pendingErrorHeader := ""
 	financialTerminal := false
 	var streamErr error
@@ -1242,7 +1685,56 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		mergeOpenAIUsage(&usage, dataBytes)
 		imageCounter.AddSSEData(dataBytes)
-		if direct == nil || string(dataBytes) == "[DONE]" {
+		if direct == nil {
+			if !translateEditToGenerationEvents {
+				return
+			}
+			if string(dataBytes) == "[DONE]" {
+				if !clientDisconnected {
+					if _, writeErr := c.Writer.Write([]byte("data: [DONE]\n\n")); writeErr != nil {
+						markClientDisconnected()
+					} else {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+				}
+				return
+			}
+			eventType := ""
+			if gjson.ValidBytes(dataBytes) {
+				jsonType := strings.TrimSpace(gjson.GetBytes(dataBytes, "type").String())
+				if strings.HasPrefix(jsonType, "image_edit.") {
+					jsonType = strings.Replace(jsonType, "image_edit.", "image_generation.", 1)
+					dataBytes, _ = sjson.SetBytes(dataBytes, "type", jsonType)
+				}
+				var compacted bytes.Buffer
+				if json.Compact(&compacted, dataBytes) == nil {
+					dataBytes = compacted.Bytes()
+				}
+				eventType = jsonType
+			}
+			if eventType == "" && currentEventName != "" {
+				eventType = currentEventName
+				if strings.HasPrefix(eventType, "image_edit.") {
+					eventType = strings.Replace(eventType, "image_edit.", "image_generation.", 1)
+				}
+			}
+			if !clientDisconnected {
+				if bytes.ContainsAny(dataBytes, "\r\n") {
+					if err := writeOpenAIImagesMultilineSSEEvent(c, flusher, eventType, dataBytes); err != nil {
+						markClientDisconnected()
+					} else {
+						lastDownstreamWriteAt = time.Now()
+					}
+				} else if err := s.writeOpenAIImagesStreamEvent(c, flusher, eventType, dataBytes); err != nil {
+					markClientDisconnected()
+				} else {
+					lastDownstreamWriteAt = time.Now()
+				}
+			}
+			return
+		}
+		if string(dataBytes) == "[DONE]" {
 			return
 		}
 		if directUsage, ok := codexDirectImagesUsage(dataBytes); ok {
@@ -1260,9 +1752,13 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		eventType := gjson.GetBytes(dataBytes, "type").String()
 		// The native edit endpoint still names its events image_generation.*;
-		// keep the edit event names clients already use.
+		// keep the edit event names clients already use, and vice versa when a
+		// generations request with reference images was routed to /images/edits.
 		if strings.HasPrefix(eventType, "image_generation.") && direct.IsEdits() {
 			eventType = strings.Replace(eventType, "image_generation.", "image_edit.", 1)
+			dataBytes, _ = sjson.SetBytes(dataBytes, "type", eventType)
+		} else if strings.HasPrefix(eventType, "image_edit.") && !direct.IsEdits() {
+			eventType = strings.Replace(eventType, "image_edit.", "image_generation.", 1)
 			dataBytes, _ = sjson.SetBytes(dataBytes, "type", eventType)
 		}
 		if direct.ResponseFormat == "url" {
@@ -1288,6 +1784,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 
 	flushSSEEvent := func() {
 		sseData.Flush(processSSEData)
+		currentEventName = ""
 	}
 
 	processLine := func(line []byte) {
@@ -1306,7 +1803,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 		}
 		if pendingErrorHeader != "" {
-			line = append([]byte(pendingErrorHeader), line...)
+			if rawPassthrough {
+				line = append([]byte(pendingErrorHeader), line...)
+			} else {
+				currentEventName = "error"
+			}
 			pendingErrorHeader = ""
 		}
 		if len(line) == 0 {
@@ -1316,7 +1817,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 		}
-		if !clientDisconnected && direct == nil {
+		if !clientDisconnected && rawPassthrough {
 			if _, writeErr := c.Writer.Write(line); writeErr != nil {
 				markClientDisconnected()
 			} else {
@@ -1326,8 +1827,41 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 
 		trimmedLine := strings.TrimRight(string(line), "\r\n")
+		if translateEditToGenerationEvents && direct == nil {
+			if strings.HasPrefix(trimmedLine, ":") {
+				if !clientDisconnected {
+					if _, writeErr := c.Writer.Write(line); writeErr != nil {
+						markClientDisconnected()
+					} else {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+				}
+				return
+			}
+			if strings.HasPrefix(trimmedLine, "event:") {
+				currentEventName = strings.TrimSpace(strings.TrimPrefix(trimmedLine, "event:"))
+				return
+			}
+			if data, ok := extractOpenAISSEDataLine(trimmedLine); ok && strings.TrimSpace(data) == "[DONE]" {
+				flushSSEEvent()
+				seenSSEData = true
+				if !clientDisconnected {
+					if _, writeErr := c.Writer.Write([]byte("data: [DONE]\n\n")); writeErr != nil {
+						markClientDisconnected()
+					} else {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+				}
+				return
+			}
+		}
 		if _, ok := extractOpenAISSEDataLine(trimmedLine); ok || strings.TrimSpace(trimmedLine) == "" {
 			sseData.AddLine(trimmedLine, processSSEData)
+			if strings.TrimSpace(trimmedLine) == "" {
+				currentEventName = ""
+			}
 			return
 		}
 		if !seenSSEData && !fallbackTooLarge {
@@ -1347,6 +1881,14 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		if seenSSEData || fallbackBody.Len() == 0 {
 			return
+		}
+		if translateEditToGenerationEvents && !clientDisconnected {
+			if _, writeErr := c.Writer.Write(fallbackBody.Bytes()); writeErr != nil {
+				markClientDisconnected()
+			} else {
+				flusher.Flush()
+				lastDownstreamWriteAt = time.Now()
+			}
 		}
 		body := bytes.TrimSpace(fallbackBody.Bytes())
 		if len(body) == 0 {
@@ -1892,7 +2434,14 @@ func downloadOpenAIImageBytes(ctx context.Context, client *req.Client, headers h
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, newOpenAIImageStatusError(resp, "download image bytes failed", errorBodyReadLimit)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, openAIImageMaxDownloadBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, openAIImageMaxDownloadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > openAIImageMaxDownloadBytes {
+		return nil, fmt.Errorf("downloaded image exceeds %d bytes", openAIImageMaxDownloadBytes)
+	}
+	return data, nil
 }
 
 type openAIImageStatusError struct {

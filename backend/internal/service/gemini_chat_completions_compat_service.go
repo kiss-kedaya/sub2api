@@ -47,12 +47,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 		mappedModel = account.GetMappedModel(originalModel)
 	}
 
-	responsesReq, err := apicompat.ChatCompletionsToResponses(&ccReq)
-	if err != nil {
-		return nil, s.writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
-	}
-
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(responsesReq, &apicompat.ResponsesToAnthropicOptions{
+	anthropicReq, err := apicompat.ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &apicompat.ChatCompletionsToResponsesOptions{
 		TargetModel: mappedModel,
 	})
 	if err != nil {

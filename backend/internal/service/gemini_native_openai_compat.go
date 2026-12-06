@@ -358,7 +358,16 @@ func geminiNativeRequestToChatCompletionsWithOptions(model string, body []byte, 
 			if inline := firstExistingGJSON(part, "inlineData", "inline_data"); inline.IsObject() {
 				mimeType := strings.TrimSpace(firstNonEmptyGJSONString(inline, "mimeType", "mime_type"))
 				data := strings.TrimSpace(inline.Get("data").String())
-				if mimeType != "" && data != "" {
+				if parsedMime, parsedData, ok := parseBase64DataURI(data); ok {
+					if mimeType == "" {
+						mimeType = parsedMime
+					}
+					data = parsedData
+				}
+				if data != "" {
+					if mimeType == "" {
+						mimeType = detectBase64ImageMIMEType(data, "image/png")
+					}
 					dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, data)
 					if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 						orderedParts = append(orderedParts, map[string]any{
@@ -381,14 +390,37 @@ func geminiNativeRequestToChatCompletionsWithOptions(model string, body []byte, 
 				fileURI := strings.TrimSpace(firstNonEmptyGJSONString(fileData, "fileUri", "file_uri"))
 				lowerURI := strings.ToLower(fileURI)
 				if fileURI != "" {
-					if strings.HasPrefix(strings.ToLower(mimeType), "image/") &&
-						(strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://") || strings.HasPrefix(lowerURI, "data:")) {
-						orderedParts = append(orderedParts, map[string]any{
-							"type":      "image_url",
-							"image_url": map[string]any{"url": fileURI},
-						})
+					if parsedMime, parsedData, ok := parseBase64DataURI(fileURI); ok {
+						if mimeType == "" {
+							mimeType = parsedMime
+						}
+						dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, parsedData)
+						if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+							orderedParts = append(orderedParts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": dataURI},
+							})
+						} else {
+							orderedParts = append(orderedParts, map[string]any{
+								"type": "file",
+								"file": map[string]any{"file_data": dataURI},
+							})
+						}
 						hasMedia = true
 						continue
+					}
+					if strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://") {
+						if mimeType == "" {
+							mimeType = inferImageMIMETypeFromURL(fileURI)
+						}
+						if mimeType == "" || strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+							orderedParts = append(orderedParts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": fileURI},
+							})
+							hasMedia = true
+							continue
+						}
 					}
 					return nil, fmt.Errorf("unsupported Gemini fileData reference (mimeType=%q) on OpenAI-compatible upstream; use inlineData or a native Gemini upstream", mimeType)
 				}
@@ -1039,14 +1071,21 @@ func extractGeminiPartsFromChatMessage(msg gjson.Result, finish string) []map[st
 				if t := item.Get("text").String(); t != "" {
 					parts = append(parts, map[string]any{"text": t})
 				}
-			case "image_url":
-				if mime, b64, ok := parseBase64DataURI(item.Get("image_url.url").String()); ok {
-					parts = append(parts, map[string]any{
-						"inlineData": map[string]any{
-							"mimeType": mime,
-							"data":     b64,
-						},
-					})
+			case "image_url", "input_image":
+				if rawURL := extractOpenAIChatImageRef(item); rawURL != "" {
+					if part := geminiPartFromImageRef(rawURL); part != nil {
+						parts = append(parts, part)
+					}
+				}
+			}
+		}
+	}
+
+	if msgImages := msg.Get("images"); msgImages.IsArray() {
+		for _, item := range msgImages.Array() {
+			if rawURL := extractOpenAIChatImageRef(item); rawURL != "" {
+				if part := geminiPartFromImageRef(rawURL); part != nil {
+					parts = append(parts, part)
 				}
 			}
 		}
@@ -1092,12 +1131,66 @@ func extractGeminiPartsFromChatMessage(msg gjson.Result, finish string) []map[st
 	return parts
 }
 
+func extractOpenAIChatImageRef(item gjson.Result) string {
+	if !item.Exists() || item.Type == gjson.Null {
+		return ""
+	}
+	if item.Type == gjson.String {
+		return strings.TrimSpace(item.String())
+	}
+	if !item.IsObject() {
+		return ""
+	}
+	if imgURL := item.Get("image_url"); imgURL.Exists() && imgURL.Type != gjson.Null {
+		switch {
+		case imgURL.Type == gjson.String:
+			if v := strings.TrimSpace(imgURL.String()); v != "" {
+				return v
+			}
+		case imgURL.IsObject():
+			if v := strings.TrimSpace(imgURL.Get("url").String()); v != "" {
+				return v
+			}
+		}
+	}
+	if urlVal := item.Get("url"); urlVal.Type == gjson.String {
+		return strings.TrimSpace(urlVal.String())
+	}
+	return ""
+}
+
+func geminiPartFromImageRef(rawURL string) map[string]any {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil
+	}
+	if mime, b64, ok := parseBase64DataURI(rawURL); ok {
+		return map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mime,
+				"data":     b64,
+			},
+		}
+	}
+	lower := strings.ToLower(rawURL)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		fd := map[string]any{"fileUri": rawURL}
+		if inferred := inferImageMIMETypeFromURL(rawURL); inferred != "" {
+			fd["mimeType"] = inferred
+		}
+		return map[string]any{"fileData": fd}
+	}
+	return nil
+}
+
 func parseBase64DataURI(raw string) (mimeType string, data string, ok bool) {
-	if !strings.HasPrefix(raw, "data:") {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:") || !strings.EqualFold(trimmed[:len("data:")], "data:") {
 		return "", "", false
 	}
-	rest := strings.TrimPrefix(raw, "data:")
-	semi := strings.Index(rest, ";base64,")
+	rest := trimmed[len("data:"):]
+	lowerRest := strings.ToLower(rest)
+	semi := strings.Index(lowerRest, ";base64,")
 	if semi <= 0 {
 		return "", "", false
 	}

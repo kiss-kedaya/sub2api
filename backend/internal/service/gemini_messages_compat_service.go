@@ -4357,20 +4357,20 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							},
 						},
 					})
-				case "image":
-					if src, ok := bm["source"].(map[string]any); ok {
-						if srcType, _ := src["type"].(string); srcType == "base64" {
-							mediaType, _ := src["media_type"].(string)
-							data, _ := src["data"].(string)
-							if mediaType != "" && data != "" {
-								parts = append(parts, map[string]any{
-									"inlineData": map[string]any{
-										"mimeType": mediaType,
-										"data":     data,
-									},
-								})
+					if innerBlocks, ok := bm["content"].([]any); ok {
+						for _, inner := range innerBlocks {
+							innerMap, ok := inner.(map[string]any)
+							if !ok || innerMap["type"] != "image" {
+								continue
+							}
+							if part := claudeImageBlockToGeminiPart(innerMap); part != nil {
+								parts = append(parts, part)
 							}
 						}
+					}
+				case "image":
+					if part := claudeImageBlockToGeminiPart(bm); part != nil {
+						parts = append(parts, part)
 					}
 				default:
 					// best-effort: preserve unknown blocks as text
@@ -4389,6 +4389,98 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 		})
 	}
 	return out, nil
+}
+
+// parseBase64DataURILenient parses both canonical data:<mime>;base64,<payload>
+// and empty-MIME data:;base64,<payload> URIs, sniffing the MIME type from the
+// decoded prefix when omitted.
+func parseBase64DataURILenient(raw string) (mimeType string, data string, ok bool) {
+	if m, d, parsed := parseBase64DataURI(raw); parsed {
+		return m, d, true
+	}
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:") || !strings.EqualFold(trimmed[:len("data:")], "data:") {
+		return "", "", false
+	}
+	rest := trimmed[len("data:"):]
+	lowerRest := strings.ToLower(rest)
+	semi := strings.Index(lowerRest, ";base64,")
+	if semi < 0 || strings.TrimSpace(rest[:semi]) != "" {
+		return "", "", false
+	}
+	payload := strings.TrimSpace(rest[semi+len(";base64,"):])
+	if payload == "" {
+		return "", "", false
+	}
+	return detectBase64ImageMIMEType(payload, "image/png"), payload, true
+}
+
+func claudeImageBlockToGeminiPart(bm map[string]any) map[string]any {
+	src, ok := bm["source"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	srcType, _ := src["type"].(string)
+	switch strings.ToLower(strings.TrimSpace(srcType)) {
+	case "base64":
+		mediaType, _ := src["media_type"].(string)
+		data, _ := src["data"].(string)
+		mediaType = strings.TrimSpace(mediaType)
+		data = strings.TrimSpace(data)
+		if parsedMime, parsedData, ok := parseBase64DataURILenient(data); ok {
+			if mediaType == "" {
+				mediaType = parsedMime
+			}
+			data = parsedData
+		} else if len(data) >= len("data:") && strings.EqualFold(data[:len("data:")], "data:") {
+			return nil
+		}
+		if data == "" {
+			return nil
+		}
+		if mediaType == "" {
+			mediaType = detectBase64ImageMIMEType(data, "image/png")
+		}
+		return map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mediaType,
+				"data":     data,
+			},
+		}
+	case "url":
+		rawURL, _ := src["url"].(string)
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return nil
+		}
+		if parsedMime, parsedData, ok := parseBase64DataURILenient(rawURL); ok {
+			return map[string]any{
+				"inlineData": map[string]any{
+					"mimeType": parsedMime,
+					"data":     parsedData,
+				},
+			}
+		}
+		lowerURL := strings.ToLower(rawURL)
+		if strings.HasPrefix(lowerURL, "https://") || strings.HasPrefix(lowerURL, "http://") {
+			mimeType, _ := src["media_type"].(string)
+			mimeType = strings.TrimSpace(mimeType)
+			if mimeType == "" {
+				mimeType = inferImageMIMETypeFromURL(rawURL)
+			}
+			if mimeType == "" {
+				// Vertex AI requires FileData.mimeType; default safely without outbound probing.
+				mimeType = "image/jpeg"
+			}
+			return map[string]any{
+				"fileData": map[string]any{
+					"mimeType": mimeType,
+					"fileUri":  rawURL,
+				},
+			}
+		}
+	}
+	return nil
 }
 
 func extractClaudeContentText(v any) string {

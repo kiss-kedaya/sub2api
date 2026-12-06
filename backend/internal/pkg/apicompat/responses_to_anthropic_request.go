@@ -915,23 +915,38 @@ func fromResponsesCallIDToAnthropic(id string) string {
 	return id
 }
 
-// dataURIToAnthropicImageSource parses a data URI into an AnthropicImageSource.
+// dataURIToAnthropicImageSource parses a data URI or HTTP(S) image URL into an
+// AnthropicImageSource so URL-referenced images are not silently dropped.
 func dataURIToAnthropicImageSource(dataURI string) *AnthropicImageSource {
-	if !strings.HasPrefix(dataURI, "data:") {
+	trimmed := strings.TrimSpace(dataURI)
+	if trimmed == "" {
+		return nil
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		return &AnthropicImageSource{
+			Type: "url",
+			URL:  trimmed,
+		}
+	}
+	if !strings.HasPrefix(lower, "data:") {
 		return nil
 	}
 	// Format: data:<media_type>;base64,<data>
-	rest := strings.TrimPrefix(dataURI, "data:")
+	rest := trimmed[len("data:"):]
 	semicolonIdx := strings.Index(rest, ";")
 	if semicolonIdx < 0 {
 		return nil
 	}
-	mediaType := rest[:semicolonIdx]
+	mediaType := strings.TrimSpace(rest[:semicolonIdx])
 	rest = rest[semicolonIdx+1:]
-	if !strings.HasPrefix(rest, "base64,") {
+	if len(rest) < len("base64,") || !strings.EqualFold(rest[:len("base64,")], "base64,") {
 		return nil
 	}
-	data := strings.TrimPrefix(rest, "base64,")
+	data := strings.TrimSpace(rest[len("base64,"):])
+	if data == "" {
+		return nil
+	}
 	return &AnthropicImageSource{
 		Type:      "base64",
 		MediaType: mediaType,
