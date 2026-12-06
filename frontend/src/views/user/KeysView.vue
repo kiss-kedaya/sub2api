@@ -2158,6 +2158,13 @@ const batchRotateSealing = ref(false)
 const batchRotateSealError = ref('')
 const batchRotateSealStatus = ref<Record<number, 'sealed' | 'failed' | 'skipped'>>({})
 
+let keysMutationVersion = 0
+const markKeysMutated = (invalidateDashboard = false) => {
+  keysMutationVersion += 1
+  invalidateViewCache('user:keys')
+  if (invalidateDashboard) invalidateViewCache('user:dashboard')
+}
+
 // A bulk edit never touches a row we cannot see: reload the current page after
 // the modal reports back, so group moves and status flips are visible at once.
 const handleBulkEditApplied = async (result: { updated: number; failed: number }) => {
@@ -2167,7 +2174,7 @@ const handleBulkEditApplied = async (result: { updated: number; failed: number }
   } else {
     appStore.showError(t('keys.bulkEdit.appliedPartial', { updated: result.updated, failed: result.failed }))
   }
-  invalidateViewCache('user:keys')
+  markKeysMutated()
   await loadApiKeys()
   void syncRotationRemediation()
 }
@@ -2873,6 +2880,7 @@ const loadApiKeys = async (silent = false) => {
   abortController = controller
   const { signal } = controller
   const cacheGen = getViewCacheGeneration()
+  const startMutationVersion = keysMutationVersion
   if (!isSilent) {
     loading.value = true
   }
@@ -2883,7 +2891,7 @@ const loadApiKeys = async (silent = false) => {
         page_size: pagination.value.page_size,
         ...activeListFilters(),
       })
-      if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
+      if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
       apiKeys.value = response.items
       hasLoadedKeysOnce.value = true
       pruneSelection()
@@ -2898,7 +2906,7 @@ const loadApiKeys = async (silent = false) => {
     const response = await keysAPI.list(pagination.value.page, pagination.value.page_size, activeListFilters(), {
       signal
     })
-    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
+    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
     apiKeys.value = response.items
     hasLoadedKeysOnce.value = true
     pruneSelection()
@@ -2932,7 +2940,7 @@ const loadApiKeys = async (silent = false) => {
       const keyIds = response.items.map((k) => k.id)
       try {
         const usageResponse = await usageAPI.getDashboardApiKeysUsage(keyIds, { signal })
-        if (signal.aborted) return
+        if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
         usageStats.value = usageResponse.stats
       } catch (e) {
         if (!isAbortError(e)) {
@@ -2942,7 +2950,7 @@ const loadApiKeys = async (silent = false) => {
       // 一屏概览的近 24h 调用/消耗：一次批量查询，按 id 合并回列表行。
       try {
         const overviewResponse = await keysAPI.getOverview(keyIds)
-        if (signal.aborted) return
+        if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen) || startMutationVersion !== keysMutationVersion) return
         const next: Record<number, ApiKeyOverview24h> = {}
         overviewResponse.items.forEach((item) => {
           next[item.id] = item
@@ -3275,7 +3283,7 @@ const rotateKeyValue = async (key: ApiKey) => {
     }
     const payload = verification === ROTATE_VERIFY_NO_FACTOR ? undefined : verification
     const updated = await keysAPI.rotateKey(key.id, payload)
-    invalidateViewCache('user:keys')
+    markKeysMutated()
     const { key: rotatedSecret, ...rotatedMasked } = updated
     const merged = mergeKeyLocally(rotatedMasked as ApiKey)
     // 轮换后旧明文立即作废：先删掉内存里的旧条目，再用新明文覆盖同一 id。
@@ -3344,8 +3352,7 @@ const toggleKeyStatus = async (key: ApiKey) => {
   const newStatus = key.status === 'active' ? 'inactive' : 'active'
   try {
     const updated = await keysAPI.toggleStatus(key.id, newStatus)
-    invalidateViewCache('user:keys')
-    invalidateViewCache('user:dashboard')
+    markKeysMutated(true)
     const merged = mergeKeyLocally(updated)
     if (merged && !matchesActiveFilters(merged)) {
       // The row no longer belongs under the active status filter; drop it locally.
@@ -3448,7 +3455,7 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
     key.group_id = newGroupId
     key.group_ids = newGroupId == null ? [] : [newGroupId]
     const updated = await keysAPI.update(key.id, { group_id: newGroupId })
-    invalidateViewCache('user:keys')
+    markKeysMutated()
     // Merge the response so the row and its group badge update in place.
     mergeKeyLocally(updated)
     appStore.showSuccess(t('keys.groupChangedSuccess'))
@@ -3802,7 +3809,7 @@ const handleSubmit = async () => {
         updates.status = formData.value.status
       }
       const updated = await keysAPI.update(selectedKey.value.id, updates)
-      invalidateViewCache('user:keys')
+      markKeysMutated()
       if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
         mergeKeyLocally(updated)
       }
@@ -3830,8 +3837,7 @@ const handleSubmit = async () => {
         }
       )
       // 明文只在当次响应里：列表行只放脱敏视图，明文交给回执弹窗。
-      invalidateViewCache('user:keys')
-      invalidateViewCache('user:dashboard')
+      markKeysMutated(true)
       const { key: createdSecret, ...createdMasked } = created
       const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
       if (createdSecret) {
@@ -3901,13 +3907,13 @@ const handleDelete = async () => {
   // Optimistic: drop the row immediately and keep a snapshot for rollback.
   showDeleteDialog.value = false
   selectedKey.value = null
+  keysMutationVersion += 1
   const removed = removeKeysLocally([key.id])
   applyTotalDelta(-removed.length)
 
   try {
     await keysAPI.delete(key.id)
-    invalidateViewCache('user:keys')
-    invalidateViewCache('user:dashboard')
+    markKeysMutated(true)
     ephemeralKeys.forget(key.id)
     appStore.showSuccess(t('keys.keyDeletedSuccess'))
     if (scopeGen === keyScopeGeneration && keyScopeTeamId.value === null) {
@@ -3998,7 +4004,7 @@ const handleBatchRotate = async () => {
     // batchRotateFactors 为空，服务端会显式放行并记 skipped_no_factor。
     const verification = batchRotateVerificationPayload.value ?? verificationPayload.value
     const result = await keysAPI.batchRotateKeys(ids, verification ?? undefined)
-    invalidateViewCache('user:keys')
+    markKeysMutated()
     batchRotateResult.value = result
     // 成功条目的新明文只进内存 store（与单条轮换一致），刷新/登出即失效。
     result.results.forEach((item) => {
@@ -4134,13 +4140,13 @@ const handleBulkDelete = async () => {
   if (ids.length === 0) return
   const scopeGen = keyScopeGeneration
 
+  keysMutationVersion += 1
   const removed = removeKeysLocally(ids)
   applyTotalDelta(-removed.length)
 
   try {
     const result = await keysAPI.deleteMany(ids)
-    invalidateViewCache('user:keys')
-    invalidateViewCache('user:dashboard')
+    markKeysMutated(true)
     const isSamePersonalScope = scopeGen === keyScopeGeneration && keyScopeTeamId.value === null
     if (result.failed.length === 0) {
       result.succeeded.forEach((id) => ephemeralKeys.forget(id))
@@ -4229,7 +4235,7 @@ const resetQuotaUsed = async () => {
   showResetQuotaDialog.value = false
   try {
     const updatedKey = await keysAPI.update(key.id, { reset_quota: true })
-    invalidateViewCache('user:keys')
+    markKeysMutated()
     appStore.showSuccess(t('keys.quotaResetSuccess'))
     key.quota_used = updatedKey.quota_used
     if (key.status !== updatedKey.status) {
@@ -4262,7 +4268,7 @@ const resetRateLimitUsage = async () => {
   try {
     const target = selectedKey.value
     const updated = await keysAPI.update(target.id, { reset_rate_limit_usage: true })
-    invalidateViewCache('user:keys')
+    markKeysMutated()
     appStore.showSuccess(t('keys.rateLimitResetSuccess'))
     // Patch only this key instead of reloading the whole page.
     if (mergeKeyLocally(updated)) return

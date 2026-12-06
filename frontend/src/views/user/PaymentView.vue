@@ -570,6 +570,7 @@ const errorMessage = ref('')
 const errorHintMessage = ref('')
 const activeTab = ref<'recharge' | 'rechargeCenter' | 'subscription'>('recharge')
 let userSwitchedTab = false
+let subscriptionDeepLinkApplied = false
 let disposed = false
 
 function onSelectPaymentTab(val: string) {
@@ -1585,7 +1586,8 @@ function selectPreferredMethod() {
   selectedMethod.value = sorted[0]
 }
 
-function resolveLandingTab() {
+function resolveLandingTab(options?: { allowSubscriptionDeepLink?: boolean }) {
+  const allowDeepLink = options?.allowSubscriptionDeepLink !== false
   // The administrator-managed default tab decides where the page lands. An
   // explicit balance deep link (?tab=recharge) or a resumed balance payment
   // still wins, as does the legacy subscription deep link below.
@@ -1603,14 +1605,16 @@ function resolveLandingTab() {
   // The visible navigation no longer exposes this tab; normal users use Recharge Center.
   if (route.query.tab === 'subscription') {
     activeTab.value = 'subscription'
-    if (route.query.group) {
+    if (allowDeepLink && !subscriptionDeepLinkApplied && route.query.group) {
       const groupId = Number(route.query.group)
       const groupPlans = checkout.value.plans.filter(p => p.group_id === groupId)
       if (groupPlans.length === 1) {
         selectedPlan.value = groupPlans[0]
+        subscriptionDeepLinkApplied = true
       } else if (groupPlans.length > 1) {
         renewGroupId.value = groupId
         showRenewalModal.value = true
+        subscriptionDeepLinkApplied = true
       }
     }
   }
@@ -1630,6 +1634,10 @@ onMounted(async () => {
     if (disposed || !isViewCacheGenerationCurrent(cacheGen)) return
     setViewCache(PURCHASE_CACHE_KEY, res.data, { generation: cacheGen })
     checkout.value = res.data
+    if (selectedPlan.value) {
+      const refreshedPlan = res.data.plans.find(plan => plan.id === selectedPlan.value!.id)
+      if (refreshedPlan) selectedPlan.value = refreshedPlan
+    }
     hasLoadedOnce.value = true
     selectPreferredMethod()
     if (typeof window !== 'undefined') {
@@ -1659,8 +1667,18 @@ onMounted(async () => {
     }
     await resumeWechatPaymentFromQuery()
     if (disposed) return
-    if (!hadCached || !userSwitchedTab || paymentPhase.value === 'paying' || Boolean(route.query.tab)) {
-      resolveLandingTab()
+    const activeTabStillValid =
+      activeTab.value === 'subscription'
+        ? route.query.tab === 'subscription'
+        : availableTabKeys.value.includes(activeTab.value)
+    if (
+      !hadCached ||
+      !userSwitchedTab ||
+      !activeTabStillValid ||
+      paymentPhase.value === 'paying' ||
+      (Boolean(route.query.tab) && route.query.tab !== 'subscription')
+    ) {
+      resolveLandingTab({ allowSubscriptionDeepLink: !hadCached || !subscriptionDeepLinkApplied })
     }
   } catch (err: unknown) {
     if (!disposed && !hasLoadedOnce.value) {

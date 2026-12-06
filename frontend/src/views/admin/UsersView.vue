@@ -1351,9 +1351,14 @@ const fetchUsers = async (silent = false) => {
       }
     }
 
+    const wasDefaultQuery = isDefaultUsersQuery(attrFilters)
+    const reqPageSize = pagination.page_size
+    const reqSortBy = sortState.sort_by
+    const reqSortOrder = sortState.sort_order
+
     const response = await adminAPI.users.list(
       pagination.page,
-      pagination.page_size,
+      reqPageSize,
       {
         role: filters.role as any,
         status: filters.status as any,
@@ -1368,9 +1373,9 @@ const fetchUsers = async (silent = false) => {
         include_platform_quotas: hasVisiblePlatformQuotaColumn.value,
         // Hide-by-default column: skip the per-page MAX(usage_logs.created_at)
         // query unless the column is visible or the user is sorting by it.
-        include_last_used_at: !hiddenColumns.has('last_used_at') || sortState.sort_by === 'last_used_at',
-        sort_by: sortState.sort_by,
-        sort_order: sortState.sort_order
+        include_last_used_at: !hiddenColumns.has('last_used_at') || reqSortBy === 'last_used_at',
+        sort_by: reqSortBy,
+        sort_order: reqSortOrder
       },
       { signal }
     )
@@ -1381,14 +1386,14 @@ const fetchUsers = async (silent = false) => {
     pagination.total = response.total
     pagination.pages = response.pages
     hasLoadedOnce.value = true
-    if (isDefaultUsersQuery(attrFilters)) {
+    if (wasDefaultQuery && isDefaultUsersQuery(attrFilters)) {
       setViewCache<AdminUsersInitCache>(USERS_CACHE_KEY, {
         items: response.items,
         total: response.total,
         pages: response.pages,
-        pageSize: pagination.page_size,
-        sortBy: sortState.sort_by,
-        sortOrder: sortState.sort_order
+        pageSize: reqPageSize,
+        sortBy: reqSortBy,
+        sortOrder: reqSortOrder
       }, { generation: cacheGen })
     }
     // 清空上一页二级数据，避免同 ID 更新或请求失败时短暂展示过期数字。

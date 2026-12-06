@@ -248,8 +248,8 @@ type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 interface AdminUsageInitCache {
-  logs: AdminUsageLog[]
-  total: number
+  logs?: AdminUsageLog[]
+  total?: number
   pageSize: number
   stats?: AdminUsageStatsResponse | null
   requestedModels?: ModelStat[]
@@ -265,19 +265,20 @@ const initialPageSize = getPersistedPageSize()
 const cachedUsageInit = !hasRouteQueryFilters
   ? getViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY)
   : undefined
-const hydratedUsageLogs = Boolean(cachedUsageInit && cachedUsageInit.pageSize === initialPageSize)
+const hydratedUsageCache = Boolean(cachedUsageInit && cachedUsageInit.pageSize === initialPageSize)
+const hydratedUsageLogs = Boolean(hydratedUsageCache && cachedUsageInit?.logs !== undefined)
 
-const usageStats = ref<AdminUsageStatsResponse | null>(hydratedUsageLogs ? (cachedUsageInit?.stats ?? null) : null)
+const usageStats = ref<AdminUsageStatsResponse | null>(hydratedUsageCache ? (cachedUsageInit?.stats ?? null) : null)
 const usageLogs = ref<AdminUsageLog[]>(hydratedUsageLogs ? (cachedUsageInit?.logs ?? []) : [])
 const loading = ref(false)
 const exporting = ref(false)
 const hasLoadedLogsOnce = ref(hydratedUsageLogs)
-const hasLoadedChartsOnce = ref(Boolean(hydratedUsageLogs && (cachedUsageInit?.trendData !== undefined || cachedUsageInit?.groupStats !== undefined)))
-const trendData = ref<TrendDataPoint[]>(hydratedUsageLogs ? (cachedUsageInit?.trendData ?? []) : [])
-const requestedModelStats = ref<ModelStat[]>(hydratedUsageLogs ? (cachedUsageInit?.requestedModels ?? []) : [])
+const hasLoadedChartsOnce = ref(Boolean(hydratedUsageCache && (cachedUsageInit?.trendData !== undefined || cachedUsageInit?.groupStats !== undefined)))
+const trendData = ref<TrendDataPoint[]>(hydratedUsageCache ? (cachedUsageInit?.trendData ?? []) : [])
+const requestedModelStats = ref<ModelStat[]>(hydratedUsageCache ? (cachedUsageInit?.requestedModels ?? []) : [])
 const upstreamModelStats = ref<ModelStat[]>([])
 const mappingModelStats = ref<ModelStat[]>([])
-const groupStats = ref<GroupStat[]>(hydratedUsageLogs ? (cachedUsageInit?.groupStats ?? []) : [])
+const groupStats = ref<GroupStat[]>(hydratedUsageCache ? (cachedUsageInit?.groupStats ?? []) : [])
 const chartsLoading = ref(false)
 const modelStatsLoading = ref(false)
 const granularity = ref<'day' | 'hour'>('hour')
@@ -291,9 +292,9 @@ const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
-const inboundEndpointStats = ref<EndpointStat[]>(hydratedUsageLogs ? (cachedUsageInit?.stats?.endpoints ?? []) : [])
-const upstreamEndpointStats = ref<EndpointStat[]>(hydratedUsageLogs ? (cachedUsageInit?.stats?.upstream_endpoints ?? []) : [])
-const endpointPathStats = ref<EndpointStat[]>(hydratedUsageLogs ? (cachedUsageInit?.stats?.endpoint_paths ?? []) : [])
+const inboundEndpointStats = ref<EndpointStat[]>(hydratedUsageCache ? (cachedUsageInit?.stats?.endpoints ?? []) : [])
+const upstreamEndpointStats = ref<EndpointStat[]>(hydratedUsageCache ? (cachedUsageInit?.stats?.upstream_endpoints ?? []) : [])
+const endpointPathStats = ref<EndpointStat[]>(hydratedUsageCache ? (cachedUsageInit?.stats?.endpoint_paths ?? []) : [])
 const endpointStatsLoading = ref(false)
 
 const tableLoading = useDelayedLoading(loading, {
@@ -573,17 +574,25 @@ const isDefaultUsageQuery = () => (
   filters.value.upstream_model_mismatch == null
 )
 
-const persistUsageCache = (cacheGen: number, wasDefaultQuery: boolean) => {
-  if (unmounted || !wasDefaultQuery || !isDefaultUsageQuery() || !hasLoadedLogsOnce.value || !isViewCacheGenerationCurrent(cacheGen)) return
-  setViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY, {
-    logs: usageLogs.value,
-    total: pagination.total,
-    pageSize: pagination.page_size,
-    stats: usageStats.value,
-    requestedModels: requestedModelStats.value,
-    trendData: trendData.value,
-    groupStats: groupStats.value,
-  }, { generation: cacheGen })
+const persistUsageCache = (
+  cacheGen: number,
+  wasDefaultQuery: boolean,
+  patch: Partial<AdminUsageInitCache>
+) => {
+  if (unmounted || !wasDefaultQuery || !isDefaultUsageQuery() || !isViewCacheGenerationCurrent(cacheGen)) return
+  const existing = getViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY)
+  const targetPageSize = patch.pageSize ?? pagination.page_size
+  const base: AdminUsageInitCache =
+    existing && existing.pageSize === targetPageSize
+      ? { ...existing }
+      : { pageSize: targetPageSize }
+  if (patch.logs !== undefined) base.logs = patch.logs
+  if (patch.total !== undefined) base.total = patch.total
+  if (patch.stats !== undefined) base.stats = patch.stats
+  if (patch.requestedModels !== undefined) base.requestedModels = patch.requestedModels
+  if (patch.trendData !== undefined) base.trendData = patch.trendData
+  if (patch.groupStats !== undefined) base.groupStats = patch.groupStats
+  setViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY, base, { generation: cacheGen })
 }
 
 const loadLogs = async (silent = false) => {
@@ -591,6 +600,7 @@ const loadLogs = async (silent = false) => {
   const generation = silent ? logsGeneration : ++logsGeneration
   const cacheGen = getViewCacheGeneration()
   const wasDefaultQuery = isDefaultUsageQuery()
+  const reqPageSize = pagination.page_size
   let c: AbortController
   if (silent) {
     silentAbortController?.abort()
@@ -606,14 +616,18 @@ const loadLogs = async (silent = false) => {
   }
   try {
     const res = await adminAPI.usage.list(
-      buildUsageListParams(pagination.page, pagination.page_size, false),
+      buildUsageListParams(pagination.page, reqPageSize, false),
       { signal: c.signal }
     )
     if (unmounted || generation !== logsGeneration || c.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) return
     usageLogs.value = res.items
     pagination.total = res.total
     hasLoadedLogsOnce.value = true
-    persistUsageCache(cacheGen, wasDefaultQuery)
+    persistUsageCache(cacheGen, wasDefaultQuery, {
+      logs: res.items,
+      total: res.total,
+      pageSize: reqPageSize,
+    })
     if (inflightOpen.value) void loadInflight(false)
   } catch (error: any) {
     if (!unmounted && !silent && !c.signal.aborted && isViewCacheGenerationCurrent(cacheGen)) {
@@ -646,7 +660,7 @@ const loadStats = async (force = false) => {
     inboundEndpointStats.value = s.endpoints || []
     upstreamEndpointStats.value = s.upstream_endpoints || []
     endpointPathStats.value = s.endpoint_paths || []
-    persistUsageCache(cacheGen, wasDefaultQuery)
+    persistUsageCache(cacheGen, wasDefaultQuery, { stats: s })
   } catch (error) {
     if (unmounted || seq !== statsReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     console.error('Failed to load usage stats:', error)
@@ -699,7 +713,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     const models = response.models || []
     if (source === 'requested') {
       requestedModelStats.value = models
-      persistUsageCache(cacheGen, wasDefaultQuery)
+      persistUsageCache(cacheGen, wasDefaultQuery, { requestedModels: models })
     } else if (source === 'upstream') {
       upstreamModelStats.value = models
     } else {
@@ -754,7 +768,10 @@ const loadChartData = async () => {
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
     hasLoadedChartsOnce.value = true
-    persistUsageCache(cacheGen, wasDefaultQuery)
+    persistUsageCache(cacheGen, wasDefaultQuery, {
+      trendData: trendData.value,
+      groupStats: groupStats.value,
+    })
   } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
 }
 // 「查询」按钮 / 筛选输入框回车：把草稿整份复制为生效条件（新对象，之后再改草稿不会污染已生效值），

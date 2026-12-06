@@ -18,7 +18,13 @@
         @refresh="manualReload"
       />
 
+      <div
+        v-if="loading && !hasLoadedOnce && !showGridLoading"
+        class="min-h-64"
+        aria-busy="true"
+      />
       <MonitorCardGrid
+        v-else
         class="signal-channel-card-grid"
         :items="items"
         :window="currentWindow"

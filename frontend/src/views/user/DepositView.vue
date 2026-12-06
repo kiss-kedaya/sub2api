@@ -1298,6 +1298,9 @@ watch([current, qrCanvas], () => {
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('focus', onWindowFocus)
+  if (networkStatuses.value.length > 0) {
+    applyNetworkStatuses(networkStatuses.value)
+  }
   void load(Boolean(cachedInfo))
 })
 

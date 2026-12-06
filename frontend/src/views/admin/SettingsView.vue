@@ -7593,6 +7593,7 @@ const registrationEmailSuffixWhitelistTags = ref<string[]>([]);
 const registrationEmailSuffixWhitelistDraft = ref("");
 const forwardedClientIpHeaderDraft = ref("");
 const tablePageSizeOptionsInput = ref("10, 20, 50, 100");
+const loadedTablePageSizeOptionsInput = ref("10, 20, 50, 100");
 
 // Admin API Key 状态
 const adminApiKeyLoading = ref(true);
@@ -9643,6 +9644,7 @@ function applySettingsToForm(rawSettings: SystemSettings) {
       ? settings.table_page_size_options
       : [10, 20, 50, 100],
   );
+  loadedTablePageSizeOptionsInput.value = tablePageSizeOptionsInput.value;
   registrationEmailSuffixWhitelistDraft.value = "";
   form.smtp_password = "";
   smtpPasswordManuallyEdited.value = false;
@@ -9749,6 +9751,9 @@ function applySettingsToForm(rawSettings: SystemSettings) {
 }
 
 function hasUnsavedSettingsEdits(): boolean {
+  if (tablePageSizeOptionsInput.value !== loadedTablePageSizeOptionsInput.value) {
+    return true;
+  }
   const currentPayload = buildSettingsPayload();
   return Object.entries(currentPayload).some(
     ([key, value]) =>
@@ -10453,6 +10458,7 @@ async function saveSettings() {
         ? updated.table_page_size_options
         : [10, 20, 50, 100],
     );
+    loadedTablePageSizeOptionsInput.value = tablePageSizeOptionsInput.value;
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
     smtpPasswordManuallyEdited.value = false;
@@ -11680,6 +11686,9 @@ if (cachedInitialSettings) {
 
 onMounted(() => {
   loadSettings(hasHydratedSettings.value);
+  if (hasHydratedSettings.value && form.affiliate_enabled) {
+    void loadAffiliateUsers();
+  }
   loadSubscriptionGroups();
   loadAdminApiKey();
   loadUpstreamBillingProbeSettings();

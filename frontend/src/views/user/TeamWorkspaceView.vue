@@ -3153,12 +3153,15 @@ async function handleSaveSettings(): Promise<void> {
     }
 
     await teamsAPI.updateTeam(targetTeamId, payload)
-    dirtySettingsFields.clear()
-    settingsBaseline = null
     invalidateViewCache('user:teams')
+    const isStillActiveVisit = !isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId
+    if (isStillActiveVisit) {
+      dirtySettingsFields.clear()
+      settingsBaseline = null
+    }
     appStore.showSuccess(t('teams.settings.saved'))
     const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
-    if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
+    if (isStillActiveVisit) {
       followUps.push(loadTeamDetailOnly(targetTeamId, visit, false))
     }
     await Promise.allSettled(followUps)
