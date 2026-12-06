@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -8,6 +9,30 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/stretchr/testify/require"
 )
+
+func extractCodexModelEfforts(t *testing.T, model map[string]any) []string {
+	t.Helper()
+	rawLevels, ok := model["supported_reasoning_levels"].([]any)
+	require.True(t, ok, "supported_reasoning_levels must be an array")
+	efforts := make([]string, 0, len(rawLevels))
+	for _, item := range rawLevels {
+		m, ok := item.(map[string]any)
+		require.True(t, ok)
+		effort, ok := m["effort"].(string)
+		require.True(t, ok)
+		efforts = append(efforts, effort)
+	}
+	return efforts
+}
+
+func extractCodexModelInstructionsTemplate(t *testing.T, model map[string]any) (map[string]any, string) {
+	t.Helper()
+	msgs, ok := model["model_messages"].(map[string]any)
+	require.True(t, ok, "model_messages must be an object")
+	tmpl, ok := msgs["instructions_template"].(string)
+	require.True(t, ok, "instructions_template must be a string")
+	return msgs, tmpl
+}
 
 func TestCodexModels_GPT62SynthesizedOfficial0174Metadata(t *testing.T) {
 	wantEfforts := []string{"low", "medium", "high", "xhigh", "max", "ultra"}
@@ -23,20 +48,9 @@ func TestCodexModels_GPT62SynthesizedOfficial0174Metadata(t *testing.T) {
 			require.Equal(t, "low", parsed["default_reasoning_level"])
 			require.Equal(t, "0.166.0", parsed["minimal_client_version"])
 			require.Equal(t, []any{"text", "image"}, parsed["input_modalities"])
+			require.Equal(t, wantEfforts, extractCodexModelEfforts(t, parsed))
 
-			rawLevels, ok := parsed["supported_reasoning_levels"].([]any)
-			require.True(t, ok)
-			gotEfforts := make([]string, 0, len(rawLevels))
-			for _, item := range rawLevels {
-				m, ok := item.(map[string]any)
-				require.True(t, ok)
-				gotEfforts = append(gotEfforts, m["effort"].(string))
-			}
-			require.Equal(t, wantEfforts, gotEfforts)
-
-			msgs, ok := parsed["model_messages"].(map[string]any)
-			require.True(t, ok)
-			tmpl, _ := msgs["instructions_template"].(string)
+			_, tmpl := extractCodexModelInstructionsTemplate(t, parsed)
 			require.True(t, strings.HasPrefix(tmpl, "You are Codex, an agent based on GPT-6."), "got prefix=%q", tmpl[:min(len(tmpl), 80)])
 			require.Greater(t, len(tmpl), 24000)
 			require.NotContains(t, tmpl, "based on GPT-5")
@@ -73,7 +87,7 @@ func TestCodexModels_GPT62RepairsDegradedUpstreamAndPreservesHealthyUpstream(t *
 				{
 					"slug": "gpt-6.2-astra",
 					"display_name": "gpt-6.2-astra",
-					"default_reasoning_level": "none",
+					"default_reasoning_level": "high",
 					"supported_reasoning_levels": [{"effort": "none", "description": "No reasoning"}],
 					"model_messages": {
 						"instructions_template": "You are Codex, a coding agent based on GPT-5. Legacy prompt."
@@ -97,15 +111,9 @@ func TestCodexModels_GPT62RepairsDegradedUpstreamAndPreservesHealthyUpstream(t *
 		for _, m := range env.Models {
 			require.Equal(t, "low", m["default_reasoning_level"])
 			require.Equal(t, "0.166.0", m["minimal_client_version"])
-			rawLevels := m["supported_reasoning_levels"].([]any)
-			gotEfforts := make([]string, 0, len(rawLevels))
-			for _, item := range rawLevels {
-				gotEfforts = append(gotEfforts, item.(map[string]any)["effort"].(string))
-			}
-			require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, gotEfforts)
+			require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, extractCodexModelEfforts(t, m))
 
-			msgs := m["model_messages"].(map[string]any)
-			tmpl := msgs["instructions_template"].(string)
+			msgs, tmpl := extractCodexModelInstructionsTemplate(t, m)
 			require.Contains(t, tmpl, "You are Codex, an agent based on GPT-6.")
 			require.NotContains(t, tmpl, "based on GPT-5")
 			if m["slug"] == "gpt-6.2-sol" {
@@ -145,8 +153,8 @@ func TestCodexModels_GPT62RepairsDegradedUpstreamAndPreservesHealthyUpstream(t *
 		require.Len(t, env.Models, 2)
 		for _, m := range env.Models {
 			require.Equal(t, "low", m["default_reasoning_level"])
-			require.Len(t, m["supported_reasoning_levels"].([]any), 6)
-			tmpl := m["model_messages"].(map[string]any)["instructions_template"].(string)
+			require.Len(t, extractCodexModelEfforts(t, m), 6)
+			_, tmpl := extractCodexModelInstructionsTemplate(t, m)
 			require.Contains(t, tmpl, "based on GPT-6")
 		}
 	})
@@ -183,8 +191,9 @@ func TestCodexModels_GPT62RepairsDegradedUpstreamAndPreservesHealthyUpstream(t *
 		m := env.Models[0]
 		require.Equal(t, "medium", m["default_reasoning_level"])
 		require.Equal(t, "0.174.0", m["minimal_client_version"])
-		require.Len(t, m["supported_reasoning_levels"].([]any), 3)
-		require.Equal(t, customGPT6Template, m["model_messages"].(map[string]any)["instructions_template"])
+		require.Equal(t, []string{"medium", "high", "ultra"}, extractCodexModelEfforts(t, m))
+		_, tmpl := extractCodexModelInstructionsTemplate(t, m)
+		require.Equal(t, customGPT6Template, tmpl)
 	})
 
 	t.Run("repairs_degraded_default_level_without_overwriting_valid_non_low_subset", func(t *testing.T) {
@@ -214,6 +223,125 @@ func TestCodexModels_GPT62RepairsDegradedUpstreamAndPreservesHealthyUpstream(t *
 		require.NoError(t, json.Unmarshal(out, &env))
 		m := env.Models[0]
 		require.Equal(t, "medium", m["default_reasoning_level"])
-		require.Len(t, m["supported_reasoning_levels"].([]any), 2)
+		require.Equal(t, []string{"medium", "high"}, extractCodexModelEfforts(t, m))
+	})
+}
+
+type gpt62CodexModelsAccountRepoStub struct {
+	AccountRepository
+	accounts []Account
+}
+
+func (s *gpt62CodexModelsAccountRepoStub) ListSchedulableByGroupID(_ context.Context, _ int64) ([]Account, error) {
+	return s.accounts, nil
+}
+
+func (s *gpt62CodexModelsAccountRepoStub) ListModelAvailabilityCandidates(_ context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
+	return s.accounts, nil
+}
+
+func TestBuildGroupConfiguredCodexModelsManifest_GPT62DisablesResponsesLiteForRelayAPIKeyAndPreservesConflicts(t *testing.T) {
+	t.Run("relay_apikey_group_manifest_disables_use_responses_lite", func(t *testing.T) {
+		group := &Group{
+			ID:       901,
+			Platform: PlatformOpenAI,
+		}
+		relayAcc := Account{
+			ID:          1,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":       "test-key-must-not-leak",
+				"base_url":      "https://relay.example.com/v1",
+				"model_mapping": map[string]any{"gpt-6.2-sol": "gpt-6.2-sol"},
+			},
+		}
+		svc := &OpenAIGatewayService{
+			accountRepo: &gpt62CodexModelsAccountRepoStub{accounts: []Account{relayAcc}},
+		}
+		manifest, ok, err := svc.BuildGroupConfiguredCodexModelsManifest(context.Background(), group, "")
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		var env struct {
+			Models []map[string]any `json:"models"`
+		}
+		require.NoError(t, json.Unmarshal(manifest.Body, &env))
+		require.Len(t, env.Models, 1)
+		require.Equal(t, "gpt-6.2-sol", env.Models[0]["slug"])
+		require.Equal(t, false, env.Models[0]["use_responses_lite"], "relay API-key group manifest must disable Responses Lite for GPT-6.2")
+		require.Equal(t, "low", env.Models[0]["default_reasoning_level"])
+		require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, extractCodexModelEfforts(t, env.Models[0]))
+	})
+
+	t.Run("preserves_reasoning_conflict_empty_list_in_group_manifest", func(t *testing.T) {
+		group := &Group{
+			ID:       902,
+			Platform: PlatformOpenAI,
+		}
+		reasoningTrue := true
+		accA := Account{
+			ID:          10,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":       "test-key-must-not-leak-a",
+				"base_url":      "https://relay-a.example.com/v1",
+				"model_mapping": map[string]any{"gpt-6.2-sol": "gpt-6.2-sol"},
+			},
+			Extra: map[string]any{},
+		}
+		accA.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+			Models: map[string]UpstreamModelMetadata{
+				"gpt-6.2-sol": {
+					ID:                       "gpt-6.2-sol",
+					Reasoning:                &reasoningTrue,
+					DefaultReasoningLevel:    "medium",
+					SupportedReasoningLevels: []string{"medium"},
+				},
+			},
+		})
+		accB := Account{
+			ID:          11,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":       "test-key-must-not-leak-b",
+				"base_url":      "https://relay-b.example.com/v1",
+				"model_mapping": map[string]any{"gpt-6.2-sol": "gpt-6.2-sol"},
+			},
+			Extra: map[string]any{},
+		}
+		accB.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+			Models: map[string]UpstreamModelMetadata{
+				"gpt-6.2-sol": {
+					ID:                       "gpt-6.2-sol",
+					Reasoning:                &reasoningTrue,
+					DefaultReasoningLevel:    "high",
+					SupportedReasoningLevels: []string{"high"},
+				},
+			},
+		})
+		svc := &OpenAIGatewayService{
+			accountRepo: &gpt62CodexModelsAccountRepoStub{accounts: []Account{accA, accB}},
+		}
+		manifest, ok, err := svc.BuildGroupConfiguredCodexModelsManifest(context.Background(), group, "")
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		var env struct {
+			Models []map[string]any `json:"models"`
+		}
+		require.NoError(t, json.Unmarshal(manifest.Body, &env))
+		require.Len(t, env.Models, 1)
+		require.Empty(t, extractCodexModelEfforts(t, env.Models[0]), "intentional reasoningConflict empty intersection must not be refilled")
+		_, hasDefault := env.Models[0]["default_reasoning_level"]
+		require.False(t, hasDefault)
 	})
 }

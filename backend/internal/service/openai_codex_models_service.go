@@ -150,11 +150,12 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
-	body, _, err = mergeConfiguredCodexModelsManifest(
+	body, _, err = mergeConfiguredCodexModelsManifestWithOptions(
 		body,
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		false,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
@@ -1345,6 +1346,22 @@ func mergeConfiguredCodexModelsManifest(
 	selectedModels []string,
 	filterBySelection bool,
 ) ([]byte, bool, error) {
+	return mergeConfiguredCodexModelsManifestWithOptions(
+		body,
+		configuredModels,
+		selectedModels,
+		filterBySelection,
+		true,
+	)
+}
+
+func mergeConfiguredCodexModelsManifestWithOptions(
+	body []byte,
+	configuredModels []string,
+	selectedModels []string,
+	filterBySelection bool,
+	repairUpstreamDegraded bool,
+) ([]byte, bool, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, false, err
@@ -1401,7 +1418,7 @@ func mergeConfiguredCodexModelsManifest(
 			rawModel = visibleModel
 			changed = changed || visibilityChanged
 		}
-		if openai.GPT62ModelID(descriptor.Slug) != "" {
+		if repairUpstreamDegraded && openai.GPT62ModelID(descriptor.Slug) != "" {
 			repairedModel, repaired, err := repairDegradedGPT62CodexModelRaw(descriptor.Slug, rawModel)
 			if err != nil {
 				return nil, false, err
@@ -2643,10 +2660,11 @@ func repairDegradedGPT62CodexModelFields(current, defaults map[string]json.RawMe
 				changed = true
 			}
 		}
-		if defLevel, ok := defaults["default_reasoning_level"]; ok && len(bytes.TrimSpace(defLevel)) > 0 &&
-			isDegradedGPT62DefaultReasoningLevel(current["default_reasoning_level"]) {
-			current["default_reasoning_level"] = defLevel
-			changed = true
+		if defLevel, ok := defaults["default_reasoning_level"]; ok && len(bytes.TrimSpace(defLevel)) > 0 {
+			if !bytes.Equal(bytes.TrimSpace(current["default_reasoning_level"]), bytes.TrimSpace(defLevel)) {
+				current["default_reasoning_level"] = defLevel
+				changed = true
+			}
 		}
 	} else if isDegradedGPT62DefaultReasoningLevel(current["default_reasoning_level"]) {
 		if preferred := pickValidGPT62DefaultReasoningLevel(current["supported_reasoning_levels"]); preferred != "" {
@@ -2858,6 +2876,9 @@ func (d configuredCodexModelDescriptor) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for key, value := range official {
+		if key == "default_reasoning_level" && d.DefaultReasoningLevel == nil {
+			continue
+		}
 		if _, exists := fields[key]; !exists {
 			fields[key] = value
 		}
