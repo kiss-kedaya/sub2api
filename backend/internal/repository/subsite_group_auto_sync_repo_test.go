@@ -111,7 +111,7 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("InsertGroupConfigsIfAbsent deduplicates pairs and uses ON CONFLICT DO NOTHING", func(t *testing.T) {
+	t.Run("InsertGroupConfigsIfAbsent deduplicates pairs, rechecks live SQL eligibility, and uses ON CONFLICT DO NOTHING", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
@@ -119,11 +119,11 @@ func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
 
 		mock.ExpectBegin()
 		mock.ExpectExec(regexp.QuoteMeta(
-			`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7), ($8, $9, $10, $11, $12, $13, $14) ON CONFLICT (subsite_id, group_id) DO NOTHING`,
+			`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) SELECT v.subsite_id, v.group_id, v.enabled, v.display_name, v.description, v.rate_multiplier, v.sort_order FROM (VALUES ($1::bigint, $2::bigint, $3::boolean, $4::text, $5::text, $6::double precision, $7::integer), ($8::bigint, $9::bigint, $10::boolean, $11::text, $12::text, $13::double precision, $14::integer)) AS v(subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) JOIN subsites s ON s.id = v.subsite_id AND s.status = 'active' AND s.group_auto_sync_rule @> '{"enabled": true}'::jsonb JOIN groups g ON g.id = v.group_id AND g.deleted_at IS NULL AND g.status = 'active' AND g.subsite_distributable = TRUE AND COALESCE(g.subscription_type, '') <> 'subscription' AND g.subsite_id IS NULL WHERE (NOT g.is_exclusive OR EXISTS (SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id = s.owner_user_id AND uag.group_id = g.id)) ON CONFLICT (subsite_id, group_id) DO NOTHING`,
 		)).WithArgs(
 			int64(1), int64(10), true, "", "", 1.2, 0,
 			int64(1), int64(11), false, "", "", 0.9, 0,
-		).WillReturnResult(sqlmock.NewResult(0, 1)) // 1 conflicted and was preserved, 1 inserted
+		).WillReturnResult(sqlmock.NewResult(0, 1)) // 1 conflicted/ineligible skipped, 1 inserted
 		mock.ExpectCommit()
 
 		inserted, err := repo.InsertGroupConfigsIfAbsent(ctx, []*service.SubsiteGroupConfig{

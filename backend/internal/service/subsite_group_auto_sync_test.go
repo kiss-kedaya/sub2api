@@ -9,6 +9,7 @@ import (
 	"math"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -453,7 +454,7 @@ func TestAutoSyncDistributableGroups_FailClosedOnOwnerLookupError(t *testing.T) 
 
 	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
 	inserted, err := subSvc.AutoSyncDistributableGroupsForEligibleSubsites(ctx, []int64{10, 20})
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "db timeout", "must surface lookup failure so callers can schedule bounded retry")
 	require.Equal(t, 1, inserted, "public group still syncs while exclusive group fails closed")
 	_, hasPublic := repo.configs[1][10]
 	_, hasExclusive := repo.configs[1][20]
@@ -508,6 +509,18 @@ func TestAdminDistributableGroupUpdatesTriggerAutoSync(t *testing.T) {
 	_, has52 := repo.configs[1][52]
 	require.False(t, has52)
 	require.GreaterOrEqual(t, bus.count(), 2)
+
+	// 3. Updating ONLY subsite_min_rate_multiplier on an already-distributable group (true -> true)
+	// must NOT re-trigger auto-sync.
+	opsBefore := repo.insertIfAbsentOps
+	newFloor := 1.25
+	_, err = consoleSvc.AdminUpdateDistributableGroup(ctx, 50, true, &newFloor)
+	require.NoError(t, err)
+	_, err = consoleSvc.AdminBatchUpdateDistributableGroups(ctx, []SubsiteDistributableGroupBatchUpdateItem{
+		{GroupID: 51, SubsiteDistributable: true, SubsiteMinRateMultiplier: &newFloor},
+	})
+	require.NoError(t, err)
+	require.Equal(t, opsBefore, repo.insertIfAbsentOps, "true -> true floor edits must not re-trigger auto-sync")
 }
 
 func TestUpdateOwnerGroupAutoSyncRule_ApplyExistingAndAuditLog(t *testing.T) {
@@ -610,6 +623,36 @@ func TestUpdateOwnerGroupAutoSyncRule_RecordsAuditEvenWhenApplyExistingFails(t *
 	require.Equal(t, 0, repo.auditLogs[0].DetailJSON["synced_count"])
 }
 
+func TestUpdateOwnerGroupAutoSyncRule_SkipsApplyExistingWhenSubsiteInactive(t *testing.T) {
+	ctx := context.Background()
+	repo := newAutoSyncTestRepo()
+	sub := &Subsite{
+		ID:          9,
+		OwnerUserID: 900,
+		Status:      SubsiteStatusSuspended,
+	}
+	repo.subsites[9] = sub
+	repo.distGroups = []SubsiteDistributableGroup{
+		{ID: 101, Name: "Fresh Group", Status: StatusActive, RateMultiplier: 1.0, SubsiteDistributable: true},
+	}
+
+	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	res, err := consoleSvc.UpdateOwnerGroupAutoSyncRule(ctx, sub, SubsiteGroupAutoSyncRuleUpdateInput{
+		Enabled:       true,
+		Visibility:    SubsiteAutoSyncVisibilityShow,
+		PricingMode:   SubsiteAutoSyncPricingModePercent,
+		PricingValue:  10,
+		ApplyExisting: true,
+		ActorUserID:   900,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 0, res.SyncedCount)
+	require.Equal(t, 0, repo.insertIfAbsentOps)
+	require.Empty(t, repo.configs[9])
+}
+
 func TestAutoSyncSubsiteForOwnerExclusiveGrant(t *testing.T) {
 	ctx := context.Background()
 	repo := newAutoSyncTestRepo()
@@ -624,20 +667,62 @@ func TestAutoSyncSubsiteForOwnerExclusiveGrant(t *testing.T) {
 			PricingValue: 0.25,
 		},
 	}
-	repo.ownerAllowed[501] = []int64{88}
+	repo.ownerAllowed[501] = []int64{87, 88}
 	repo.distGroups = []SubsiteDistributableGroup{
+		{ID: 87, Name: "Public Group", Status: StatusActive, RateMultiplier: 1.0, IsExclusive: false, SubsiteDistributable: true},
 		{ID: 88, Name: "Granted Exclusive", Status: StatusActive, RateMultiplier: 1.5, IsExclusive: true, SubsiteDistributable: true},
 		{ID: 89, Name: "Not Granted Exclusive", Status: StatusActive, RateMultiplier: 1.5, IsExclusive: true, SubsiteDistributable: true},
 	}
 
 	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
-	inserted, err := subSvc.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, 501, []int64{88, 89})
+	inserted, err := subSvc.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, 501, []int64{87, 88, 89})
 	require.NoError(t, err)
 	require.Equal(t, 1, inserted)
 	require.InDelta(t, 1.75, repo.configs[1][88].RateMultiplier, 1e-9)
 	require.True(t, repo.configs[1][88].Enabled)
+	_, has87 := repo.configs[1][87]
+	require.False(t, has87, "public groups must never be synced by exclusive-grant trigger")
 	_, has89 := repo.configs[1][89]
 	require.False(t, has89)
+}
+
+func TestTriggerAutoSyncDistributableGroups_RetriesTransientFailureInBackground(t *testing.T) {
+	ctx := context.Background()
+	repo := newAutoSyncTestRepo()
+	repo.subsites[1] = &Subsite{
+		ID:          1,
+		OwnerUserID: 601,
+		Status:      SubsiteStatusActive,
+		GroupAutoSyncRule: SubsiteGroupAutoSyncRule{
+			Enabled:      true,
+			Visibility:   SubsiteAutoSyncVisibilityShow,
+			PricingMode:  SubsiteAutoSyncPricingModePercent,
+			PricingValue: 10,
+		},
+	}
+	repo.ownerAllowed[601] = []int64{20}
+	repo.distGroups = []SubsiteDistributableGroup{
+		{ID: 20, Name: "Exclusive Retry", Status: StatusActive, RateMultiplier: 2.0, IsExclusive: true, SubsiteDistributable: true},
+	}
+	repo.batchAllowedErr = errors.New("transient db blip")
+
+	subSvc := NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	subSvc.autoSyncRetryBackoffs = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 15 * time.Millisecond}
+	t.Cleanup(subSvc.Stop)
+
+	subSvc.TriggerAutoSyncDistributableGroups(ctx, []int64{20}, "test-retry")
+
+	// Clear transient error so a background retry attempt succeeds.
+	repo.mu.Lock()
+	repo.batchAllowedErr = nil
+	repo.mu.Unlock()
+
+	require.Eventually(t, func() bool {
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+		cfg, ok := repo.configs[1][20]
+		return ok && cfg.Enabled && math.Abs(cfg.RateMultiplier-2.2) < 1e-9
+	}, time.Second, 5*time.Millisecond)
 }
 
 func TestSubsiteToTenant_ZeroTraceOmitsGroupAutoSyncRule(t *testing.T) {

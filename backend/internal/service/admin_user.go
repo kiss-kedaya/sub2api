@@ -370,9 +370,7 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 			}
 		}
 		if addedGroupIDs := addedInt64IDs(oldAllowedGroups, user.AllowedGroups); len(addedGroupIDs) > 0 {
-			if _, syncErr := s.subsiteService.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, user.ID, addedGroupIDs); syncErr != nil {
-				logger.LegacyPrintf("service.admin", "failed to auto-sync subsite exclusive groups for owner: owner_user_id=%d err=%v", user.ID, syncErr)
-			}
+			s.subsiteService.TriggerAutoSyncForOwnerExclusiveGrant(ctx, user.ID, addedGroupIDs, "UpdateUser")
 		}
 	}
 

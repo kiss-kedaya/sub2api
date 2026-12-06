@@ -842,9 +842,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		s.refreshCompositeRouteCache(ctx, group.ID)
 	}
 	if s.subsiteService != nil && group.SubsiteDistributable && group.Status == StatusActive && !group.IsSubscriptionType() && (group.SubsiteID == nil || *group.SubsiteID == 0) {
-		if _, syncErr := s.subsiteService.AutoSyncDistributableGroupsForEligibleSubsites(ctx, []int64{group.ID}); syncErr != nil {
-			logger.LegacyPrintf("service.admin", "failed to auto-sync subsite groups after CreateGroup: group_id=%d err=%v", group.ID, syncErr)
-		}
+		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{group.ID}, "CreateGroup")
 	}
 
 	return group, nil
@@ -1428,9 +1426,7 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			(previousIsExclusive && !group.IsExclusive) ||
 			strings.EqualFold(strings.TrimSpace(previousSubscriptionType), SubscriptionTypeSubscription)
 		if becameEligible {
-			if _, syncErr := s.subsiteService.AutoSyncDistributableGroupsForEligibleSubsites(ctx, []int64{id}); syncErr != nil {
-				logger.LegacyPrintf("service.admin", "failed to auto-sync subsite groups after UpdateGroup: group_id=%d err=%v", id, syncErr)
-			}
+			s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{id}, "UpdateGroup")
 		}
 	}
 
@@ -2014,9 +2010,7 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 			}
 		}
 		if newGroupID > 0 {
-			if _, syncErr := s.subsiteService.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, userID, []int64{newGroupID}); syncErr != nil {
-				logger.LegacyPrintf("service.admin", "failed to auto-sync subsite exclusive group after ReplaceUserGroup: owner_user_id=%d new_group_id=%d err=%v", userID, newGroupID, syncErr)
-			}
+			s.subsiteService.TriggerAutoSyncForOwnerExclusiveGrant(ctx, userID, []int64{newGroupID}, "ReplaceUserGroup")
 		}
 	}
 

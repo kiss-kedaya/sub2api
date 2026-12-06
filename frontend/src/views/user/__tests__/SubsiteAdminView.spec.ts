@@ -3265,11 +3265,9 @@ describe('SubsiteAdminView', () => {
     await wrapper.find('[data-testid="auto-sync-pricing-value"]').setValue('35')
     await wrapper.find('[data-testid="auto-sync-save-btn"]').trigger('click')
 
-    // Trigger refresh while save is in flight.
-    const refreshBtn = wrapper.findAll('button').find((b) => b.text().includes('common.refresh'))
-    if (refreshBtn) {
-      await refreshBtn.trigger('click')
-    }
+    // Trigger refresh directly via data-testid while save is in flight.
+    await wrapper.get('[data-testid="subsite-refresh-btn"]').trigger('click')
+    expect(resolveStaleRefresh).toBeTypeOf('function')
 
     resolveSave({
       rule: {
@@ -3288,24 +3286,22 @@ describe('SubsiteAdminView', () => {
       (wrapper.find('[data-testid="auto-sync-pricing-value"]').element as HTMLInputElement).value,
     ).toBe('35')
 
-    if (resolveStaleRefresh) {
-      resolveStaleRefresh({
-        items: [],
-        auto_sync_rule: {
-          enabled: false,
-          visibility: 'show',
-          pricing_mode: 'percent',
-          pricing_value: 0,
-        },
-      })
-      await flushPromises()
-      expect(wrapper.find('[data-testid="auto-sync-status-badge"]').text()).toContain(
-        'subsiteAdmin.pricing.autoSync.statusOn',
-      )
-      expect(
-        (wrapper.find('[data-testid="auto-sync-pricing-value"]').element as HTMLInputElement).value,
-      ).toBe('35')
-    }
+    resolveStaleRefresh({
+      items: [],
+      auto_sync_rule: {
+        enabled: false,
+        visibility: 'show',
+        pricing_mode: 'percent',
+        pricing_value: 0,
+      },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auto-sync-status-badge"]').text()).toContain(
+      'subsiteAdmin.pricing.autoSync.statusOn',
+    )
+    expect(
+      (wrapper.find('[data-testid="auto-sync-pricing-value"]').element as HTMLInputElement).value,
+    ).toBe('35')
     wrapper.unmount()
   })
 })

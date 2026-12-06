@@ -825,6 +825,13 @@ type SubsiteService struct {
 	spreadRetryCh          chan pendingSubsiteSpreadCredit
 	spreadCreditRetryWait  time.Duration
 	spreadCreditSyncBudget time.Duration
+
+	autoSyncRetryMu       sync.Mutex
+	autoSyncRetrySem      chan struct{}
+	autoSyncRetryCtx      context.Context
+	autoSyncRetryCancel   context.CancelFunc
+	autoSyncRetryStopped  bool
+	autoSyncRetryBackoffs []time.Duration
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
@@ -1473,6 +1480,8 @@ func (s *SubsiteService) Stop() {
 		case <-time.After(3 * time.Second):
 		}
 	}
+
+	s.stopAutoSyncRetries()
 }
 
 // --- Hot-path Cached Resolution (0 PG queries on cache hit, negative-cached) ---

@@ -5362,6 +5362,7 @@ const autoSyncRuleLoaded = ref(false)
 const autoSyncRuleLoading = ref(false)
 const autoSyncRuleLoadFailed = ref(false)
 const savingAutoSyncRule = ref(false)
+let groupsReadSeq = 0
 let autoSyncRuleGen = 0
 let autoSyncRuleReadSeq = 0
 const unconfiguredGroupsCount = computed(() =>
@@ -5394,13 +5395,18 @@ async function reconcileAutoSyncRuleFromServer() {
 }
 
 async function loadGroups() {
+  const groupsSeq = ++groupsReadSeq
   const readGen = autoSyncRuleGen
   const readSeq = ++autoSyncRuleReadSeq
   groupsLoading.value = true
   autoSyncRuleLoading.value = true
   try {
     const res = await subsiteAdminAPI.listGroups()
-    groups.value = res.items
+    if (groupsSeq === groupsReadSeq) {
+      groups.value = res.items
+      groupsLoaded.value = true
+      syncOverviewActiveGroupsCount()
+    }
     if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
       if (res.auto_sync_rule) {
         autoSyncRule.value = res.auto_sync_rule
@@ -5423,15 +5429,17 @@ async function loadGroups() {
         }
       }
     }
-    groupsLoaded.value = true
-    syncOverviewActiveGroupsCount()
   } catch (error) {
     if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
       autoSyncRuleLoadFailed.value = true
     }
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    if (groupsSeq === groupsReadSeq) {
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
   } finally {
-    groupsLoading.value = false
+    if (groupsSeq === groupsReadSeq) {
+      groupsLoading.value = false
+    }
     if (readSeq === autoSyncRuleReadSeq) {
       autoSyncRuleLoading.value = false
     }

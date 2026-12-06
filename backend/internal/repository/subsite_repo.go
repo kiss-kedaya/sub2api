@@ -1355,14 +1355,14 @@ func (r *subsiteRepository) InsertGroupConfigsIfAbsent(ctx context.Context, cfgs
 		chunk := deduped[start:end]
 
 		var sb strings.Builder
-		sb.WriteString(`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) VALUES `)
+		_, _ = sb.WriteString(`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) SELECT v.subsite_id, v.group_id, v.enabled, v.display_name, v.description, v.rate_multiplier, v.sort_order FROM (VALUES `)
 		args := make([]any, 0, len(chunk)*7)
 		for i, cfg := range chunk {
 			if i > 0 {
-				sb.WriteString(", ")
+				_, _ = sb.WriteString(", ")
 			}
 			base := i*7 + 1
-			_, _ = fmt.Fprintf(&sb, "($%d, $%d, $%d, $%d, $%d, $%d, $%d)",
+			_, _ = fmt.Fprintf(&sb, "($%d::bigint, $%d::bigint, $%d::boolean, $%d::text, $%d::text, $%d::double precision, $%d::integer)",
 				base, base+1, base+2, base+3, base+4, base+5, base+6)
 			args = append(args,
 				cfg.SubsiteID,
@@ -1374,7 +1374,7 @@ func (r *subsiteRepository) InsertGroupConfigsIfAbsent(ctx context.Context, cfgs
 				cfg.SortOrder,
 			)
 		}
-		sb.WriteString(` ON CONFLICT (subsite_id, group_id) DO NOTHING`)
+		_, _ = sb.WriteString(`) AS v(subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) JOIN subsites s ON s.id = v.subsite_id AND s.status = 'active' AND s.group_auto_sync_rule @> '{"enabled": true}'::jsonb JOIN groups g ON g.id = v.group_id AND g.deleted_at IS NULL AND g.status = 'active' AND g.subsite_distributable = TRUE AND COALESCE(g.subscription_type, '') <> 'subscription' AND g.subsite_id IS NULL WHERE (NOT g.is_exclusive OR EXISTS (SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id = s.owner_user_id AND uag.group_id = g.id)) ON CONFLICT (subsite_id, group_id) DO NOTHING`)
 
 		res, execErr := tx.ExecContext(ctx, sb.String(), args...)
 		if execErr != nil {

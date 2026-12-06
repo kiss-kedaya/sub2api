@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/shopspring/decimal"
@@ -23,6 +24,9 @@ const (
 	// subsiteAutoSyncMaxPercent bounds percent markup so 1 + percent/100 stays finite
 	// and never overflows decimal/PostgreSQL numeric columns while keeping pricing uncapped.
 	subsiteAutoSyncMaxPercent = subsiteMaxDBRateMultiplier * 100
+
+	subsiteAutoSyncRetryMaxConcurrent = 8
+	subsiteAutoSyncRetryAttemptBudget = 15 * time.Second
 )
 
 var (
@@ -250,10 +254,10 @@ func cleanPositiveUniqueIDs(ids []int64) []int64 {
 	return out
 }
 
-func (s *SubsiteService) loadOwnerAllowedGroupsForAutoSync(ctx context.Context, ownerUserIDs []int64) map[int64]map[int64]struct{} {
+func (s *SubsiteService) loadOwnerAllowedGroupsForAutoSync(ctx context.Context, ownerUserIDs []int64) (map[int64]map[int64]struct{}, error) {
 	uniqueOwners := cleanPositiveUniqueIDs(ownerUserIDs)
 	if s == nil || s.repo == nil || len(uniqueOwners) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	if batchReader, ok := s.repo.(subsiteUsersAllowedGroupsBatchReader); ok {
@@ -261,7 +265,7 @@ func (s *SubsiteService) loadOwnerAllowedGroupsForAutoSync(ctx context.Context, 
 		if err != nil {
 			slog.Warn("subsite auto-sync: failed to batch-load owner allowed groups; skipping exclusive groups fail-closed",
 				"owner_count", len(uniqueOwners), "error", err)
-			return nil
+			return nil, err
 		}
 		res := make(map[int64]map[int64]struct{}, len(uniqueOwners))
 		for _, uid := range uniqueOwners {
@@ -274,16 +278,18 @@ func (s *SubsiteService) loadOwnerAllowedGroupsForAutoSync(ctx context.Context, 
 			}
 			res[uid] = set
 		}
-		return res
+		return res, nil
 	}
 
 	if reader, ok := s.repo.(subsiteOwnerAllowedGroupsReader); ok {
 		res := make(map[int64]map[int64]struct{}, len(uniqueOwners))
+		var lookupErr error
 		for _, uid := range uniqueOwners {
 			gids, err := reader.GetUserAllowedGroupIDs(ctx, uid)
 			if err != nil {
 				slog.Warn("subsite auto-sync: failed to load owner allowed groups; skipping exclusive groups for owner fail-closed",
 					"owner_user_id", uid, "error", err)
+				lookupErr = errors.Join(lookupErr, err)
 				continue
 			}
 			set := make(map[int64]struct{}, len(gids))
@@ -294,10 +300,118 @@ func (s *SubsiteService) loadOwnerAllowedGroupsForAutoSync(ctx context.Context, 
 			}
 			res[uid] = set
 		}
-		return res
+		return res, lookupErr
 	}
 
-	return nil
+	return nil, nil
+}
+
+func (s *SubsiteService) stopAutoSyncRetries() {
+	if s == nil {
+		return
+	}
+	s.autoSyncRetryMu.Lock()
+	s.autoSyncRetryStopped = true
+	cancel := s.autoSyncRetryCancel
+	s.autoSyncRetryCancel = nil
+	s.autoSyncRetryMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *SubsiteService) scheduleAutoSyncRetry(trigger string, fn func(ctx context.Context) (int, error)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.autoSyncRetryMu.Lock()
+	if s.autoSyncRetryStopped {
+		s.autoSyncRetryMu.Unlock()
+		return
+	}
+	if s.autoSyncRetrySem == nil {
+		s.autoSyncRetrySem = make(chan struct{}, subsiteAutoSyncRetryMaxConcurrent)
+	}
+	if s.autoSyncRetryCtx == nil {
+		s.autoSyncRetryCtx, s.autoSyncRetryCancel = context.WithCancel(context.Background())
+	}
+	sem := s.autoSyncRetrySem
+	retryParentCtx := s.autoSyncRetryCtx
+	backoffs := append([]time.Duration(nil), s.autoSyncRetryBackoffs...)
+	s.autoSyncRetryMu.Unlock()
+
+	if len(backoffs) == 0 {
+		backoffs = []time.Duration{1 * time.Second, 3 * time.Second, 7 * time.Second}
+	}
+
+	select {
+	case sem <- struct{}{}:
+	default:
+		slog.Warn("subsite auto-sync retry dropped: retry worker budget saturated", "trigger", trigger)
+		return
+	}
+
+	go func() {
+		defer func() { <-sem }()
+		for attempt, wait := range backoffs {
+			if wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-retryParentCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			} else if retryParentCtx.Err() != nil {
+				return
+			}
+
+			attemptCtx, cancel := context.WithTimeout(retryParentCtx, subsiteAutoSyncRetryAttemptBudget)
+			_, err := fn(attemptCtx)
+			cancel()
+			if err == nil {
+				return
+			}
+			slog.Warn("subsite auto-sync retry attempt failed",
+				"trigger", trigger, "attempt", attempt+1, "max_attempts", len(backoffs), "error", err)
+		}
+	}()
+}
+
+// TriggerAutoSyncDistributableGroups executes auto-sync synchronously and schedules
+// a bounded background retry (1s/3s/7s, max 3 attempts) if the initial attempt
+// encounters a transient failure. Safe because InsertGroupConfigsIfAbsent rechecks
+// live eligibility atomically and uses ON CONFLICT DO NOTHING.
+func (s *SubsiteService) TriggerAutoSyncDistributableGroups(ctx context.Context, groupIDs []int64, trigger string) {
+	cleaned := cleanPositiveUniqueIDs(groupIDs)
+	if s == nil || len(cleaned) == 0 {
+		return
+	}
+	if _, err := s.AutoSyncDistributableGroupsForEligibleSubsites(ctx, cleaned); err != nil {
+		slog.Warn("subsite auto-sync failed; scheduling bounded background retry",
+			"trigger", trigger, "group_ids", cleaned, "error", err)
+		copied := append([]int64(nil), cleaned...)
+		s.scheduleAutoSyncRetry(trigger, func(retryCtx context.Context) (int, error) {
+			return s.AutoSyncDistributableGroupsForEligibleSubsites(retryCtx, copied)
+		})
+	}
+}
+
+// TriggerAutoSyncForOwnerExclusiveGrant executes exclusive-grant auto-sync and
+// schedules a bounded background retry on transient failure.
+func (s *SubsiteService) TriggerAutoSyncForOwnerExclusiveGrant(ctx context.Context, ownerUserID int64, addedGroupIDs []int64, trigger string) {
+	cleaned := cleanPositiveUniqueIDs(addedGroupIDs)
+	if s == nil || ownerUserID <= 0 || len(cleaned) == 0 {
+		return
+	}
+	if _, err := s.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, ownerUserID, cleaned); err != nil {
+		slog.Warn("subsite exclusive-grant auto-sync failed; scheduling bounded background retry",
+			"trigger", trigger, "owner_user_id", ownerUserID, "group_ids", cleaned, "error", err)
+		copied := append([]int64(nil), cleaned...)
+		s.scheduleAutoSyncRetry(trigger, func(retryCtx context.Context) (int, error) {
+			return s.AutoSyncSubsiteForOwnerExclusiveGrant(retryCtx, ownerUserID, copied)
+		})
+	}
 }
 
 // AutoSyncDistributableGroupsForEligibleSubsites inserts subsite_group_configs rows
@@ -364,13 +478,16 @@ func (s *SubsiteService) AutoSyncDistributableGroupsForEligibleSubsites(ctx cont
 		return 0, nil
 	}
 
-	var ownerAllowedByUser map[int64]map[int64]struct{}
+	var (
+		ownerAllowedByUser map[int64]map[int64]struct{}
+		allowedLookupErr   error
+	)
 	if hasExclusive {
 		ownerIDs := make([]int64, 0, len(eligibleSubsites))
 		for _, sub := range eligibleSubsites {
 			ownerIDs = append(ownerIDs, sub.OwnerUserID)
 		}
-		ownerAllowedByUser = s.loadOwnerAllowedGroupsForAutoSync(ctx, ownerIDs)
+		ownerAllowedByUser, allowedLookupErr = s.loadOwnerAllowedGroupsForAutoSync(ctx, ownerIDs)
 	}
 
 	cfgs := make([]*SubsiteGroupConfig, 0, len(eligibleSubsites)*len(targetGroups))
@@ -400,17 +517,17 @@ func (s *SubsiteService) AutoSyncDistributableGroupsForEligibleSubsites(ctx cont
 		}
 	}
 	if len(cfgs) == 0 {
-		return 0, nil
+		return 0, allowedLookupErr
 	}
 
 	inserted, err := autoSyncRepo.InsertGroupConfigsIfAbsent(ctx, cfgs)
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(err, allowedLookupErr)
 	}
 	if inserted > 0 {
 		s.InvalidateCaches(ctx)
 	}
-	return inserted, nil
+	return inserted, allowedLookupErr
 }
 
 // AutoSyncSubsiteForOwnerExclusiveGrant syncs newly granted distributable
@@ -450,19 +567,15 @@ func (s *SubsiteService) AutoSyncSubsiteForOwnerExclusiveGrant(ctx context.Conte
 		targetIDSet[gid] = struct{}{}
 	}
 	targetGroups := make([]SubsiteDistributableGroup, 0, len(cleanedGroupIDs))
-	hasExclusive := false
 	for _, g := range distGroups {
 		if _, wanted := targetIDSet[g.ID]; !wanted {
 			continue
 		}
-		if g.ID <= 0 || !g.SubsiteDistributable || (g.Status != "" && g.Status != StatusActive) {
+		if g.ID <= 0 || !g.SubsiteDistributable || !g.IsExclusive || (g.Status != "" && g.Status != StatusActive) {
 			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(g.SubscriptionType), SubscriptionTypeSubscription) {
 			continue
-		}
-		if g.IsExclusive {
-			hasExclusive = true
 		}
 		targetGroups = append(targetGroups, g)
 	}
@@ -470,22 +583,17 @@ func (s *SubsiteService) AutoSyncSubsiteForOwnerExclusiveGrant(ctx context.Conte
 		return 0, nil
 	}
 
-	var ownerAllowedSet map[int64]struct{}
-	if hasExclusive {
-		ownerAllowedByUser := s.loadOwnerAllowedGroupsForAutoSync(ctx, []int64{ownerUserID})
-		ownerAllowedSet = ownerAllowedByUser[ownerUserID]
+	ownerAllowedByUser, allowedLookupErr := s.loadOwnerAllowedGroupsForAutoSync(ctx, []int64{ownerUserID})
+	ownerAllowedSet := ownerAllowedByUser[ownerUserID]
+	if allowedLookupErr != nil || ownerAllowedSet == nil {
+		return 0, allowedLookupErr
 	}
 
 	enabled := rule.Visibility == SubsiteAutoSyncVisibilityShow
 	cfgs := make([]*SubsiteGroupConfig, 0, len(targetGroups))
 	for _, g := range targetGroups {
-		if g.IsExclusive {
-			if ownerAllowedSet == nil {
-				continue
-			}
-			if _, allowed := ownerAllowedSet[g.ID]; !allowed {
-				continue
-			}
+		if _, allowed := ownerAllowedSet[g.ID]; !allowed {
+			continue
 		}
 		floor := ComputeSubsiteFloorRate(g.RateMultiplier, g.SubsiteMinRateMultiplier)
 		cfgs = append(cfgs, &SubsiteGroupConfig{
@@ -562,10 +670,12 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 	if updatedSub != nil {
 		rule = NormalizeSubsiteGroupAutoSyncRule(updatedSub.GroupAutoSyncRule)
 		subsite.GroupAutoSyncRule = rule
+		subsite.Status = updatedSub.Status
 	} else {
 		subsite.GroupAutoSyncRule = rule
 	}
 
+	shouldApplyExisting := rule.Enabled && input.ApplyExisting && subsite.Status == SubsiteStatusActive
 	syncedCount := 0
 	var applyErr error
 	// Rule has committed to DB; always invalidate caches and record the audit log
@@ -585,7 +695,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 			"apply_existing": input.ApplyExisting,
 			"synced_count":   syncedCount,
 		}
-		if rule.Enabled && input.ApplyExisting {
+		if shouldApplyExisting {
 			if applyErr != nil {
 				detail["apply_status"] = "failed"
 				detail["apply_error"] = SanitizeSubsitePlainText(applyErr.Error(), 240)
@@ -605,7 +715,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupAutoSyncRule(
 		)
 	}()
 
-	if rule.Enabled && input.ApplyExisting {
+	if shouldApplyExisting {
 		distGroups, distErr := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 		if distErr != nil {
 			applyErr = distErr
