@@ -335,7 +335,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	subsiteSecurityRepository := repository.NewSubsiteSecurityRepository(db, secretEncryptor)
 	subsiteSecurityVersionStore := repository.NewSubsiteSecurityVersionStore(redisClient)
 	subsiteSecurityService := service.ProvideSubsiteSecurityService(subsiteSecurityRepository, subsiteService, settingService, emailService, turnstileService, aliyunCaptchaService, subsiteSecurityVersionStore)
-	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, groupRepository, accountTestService, settingService, leaderLockCache, db, accountOpsService)
+	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, groupRepository, accountTestService, settingService, leaderLockCache, db, accountOpsService, emailService, subsiteService, userRepository)
 	subsiteConsoleService := service.ProvideSubsiteConsoleService(subsiteService, userRepository, apiKeyRepository, announcementService, authService, emailService, totpService, billingCacheService, apiKeyAuthCacheInvalidator, settingService, subsiteSecurityService, groupWatchService, accountRepository, groupRepository, schedulerSnapshotService, accountTestService, upstreamBillingProbeService, rateLimitService, paymentService)
 	subsiteHandler := admin.NewSubsiteHandler(subsiteConsoleService)
 	teamHandler := admin.NewTeamHandler(teamService, usageService)
@@ -386,7 +386,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	batchImageCleanupService := service.ProvideBatchImageCleanupService(batchImageRepository, accountRepository, configConfig)
 	batchImageHandler := handler.ProvideBatchImageHandler(batchImagePublicService, batchImageDownloadService, batchImageCleanupService, openAIGatewayHandler)
 	cnProviderBalanceCheckService := service.ProvideCNProviderBalanceCheckService(accountRepository, cnProviderBalanceService, cnProviderQuotaService, configConfig)
-	userBarkService := provideNotificationRuntime(db, secretEncryptor, redisClient, balanceNotifyService, cnProviderBalanceCheckService, groupWatchService, userService)
+	userBarkService := provideNotificationRuntime(db, secretEncryptor, redisClient, balanceNotifyService, cnProviderBalanceCheckService, groupWatchService, userService, upstreamBillingProbeService)
 	mainLocalCryptoRuntime := provideLocalCryptoRuntime(configConfig, db, client, settingService, paymentService, userBarkService, totpService, emailService, redisClient)
 	cryptoHandler := mainLocalCryptoRuntime.CryptoHandler
 	cryptoDepositHandler := mainLocalCryptoRuntime.CryptoDepositHandler

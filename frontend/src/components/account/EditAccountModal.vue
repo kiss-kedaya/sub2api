@@ -1978,6 +1978,12 @@
                 :selling-rate-preview="upstreamRateGuardSellingPreview"
               />
 
+              <UpstreamBalanceAlertCard
+                v-if="account?.type === 'apikey'"
+                v-model:config="upstreamBalanceAlertConfig"
+                :state="upstreamBalanceAlertState"
+              />
+
               <OllamaCloudUsageSettings
                 v-if="account?.ollama_cloud_usage?.eligible"
                 :account="account"
@@ -2459,7 +2465,9 @@ import type {
   ModelWhitelistAutoSyncRunResult,
   ModelWhitelistAutoSyncState,
   UpstreamRateGuardConfig,
-  UpstreamRateGuardPause
+  UpstreamRateGuardPause,
+  UpstreamBalanceAlertConfig,
+  UpstreamBalanceAlertState
 } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ApiKeyFieldActions from '@/components/account/ApiKeyFieldActions.vue'
@@ -2486,6 +2494,7 @@ import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import ModelWhitelistAutoSyncPanel from '@/components/account/ModelWhitelistAutoSyncPanel.vue'
 import UpstreamRateGuardCard from '@/components/account/UpstreamRateGuardCard.vue'
+import UpstreamBalanceAlertCard from '@/components/account/UpstreamBalanceAlertCard.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
@@ -2936,6 +2945,21 @@ const upstreamRateGuardPause = computed<UpstreamRateGuardPause | null>(() => {
   if (props.account?.schedulable !== false) return null
   const raw = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_rate_guard_pause
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamRateGuardPause) : null
+})
+
+const defaultUpstreamBalanceAlertConfig = (): UpstreamBalanceAlertConfig => ({
+  enabled: false,
+  threshold: null,
+  cooldown_minutes: 60,
+  notify_email: true,
+  notify_bark: true,
+  custom_emails: []
+})
+const upstreamBalanceAlertConfig = ref<UpstreamBalanceAlertConfig>(defaultUpstreamBalanceAlertConfig())
+const initialHadUpstreamBalanceAlert = ref(false)
+const upstreamBalanceAlertState = computed<UpstreamBalanceAlertState | null>(() => {
+  const raw = (props.account?.extra as Record<string, unknown> | undefined)?.upstream_balance_alert_state
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamBalanceAlertState) : null
 })
 const upstreamRateGuardSellingPreview = computed<{ minRate: number; groupName: string } | null>(() => {
   const selectedIds = new Set(form.group_ids)
@@ -3795,6 +3819,23 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     }
   } else {
     upstreamRateGuardConfig.value = defaultUpstreamRateGuardConfig()
+  }
+
+  const rawBalanceAlert = extra?.upstream_balance_alert as Record<string, unknown> | undefined
+  initialHadUpstreamBalanceAlert.value = Boolean(rawBalanceAlert && typeof rawBalanceAlert === 'object')
+  if (rawBalanceAlert && typeof rawBalanceAlert === 'object') {
+    upstreamBalanceAlertConfig.value = {
+      enabled: rawBalanceAlert.enabled === true,
+      threshold: typeof rawBalanceAlert.threshold === 'number' && Number.isFinite(rawBalanceAlert.threshold) ? rawBalanceAlert.threshold : null,
+      cooldown_minutes: typeof rawBalanceAlert.cooldown_minutes === 'number' && Number.isFinite(rawBalanceAlert.cooldown_minutes) ? rawBalanceAlert.cooldown_minutes : 60,
+      notify_email: rawBalanceAlert.notify_email !== false,
+      notify_bark: rawBalanceAlert.notify_bark !== false,
+      custom_emails: Array.isArray(rawBalanceAlert.custom_emails)
+        ? rawBalanceAlert.custom_emails.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        : []
+    }
+  } else {
+    upstreamBalanceAlertConfig.value = defaultUpstreamBalanceAlertConfig()
   }
 
   // Load OpenAI passthrough toggle (OpenAI OAuth/SetupToken/API Key)
@@ -5531,6 +5572,42 @@ const handleSubmit = async () => {
       updatePayload.extra = {
         ...currentExtra,
         upstream_rate_guard: payloadGuard,
+      }
+    }
+
+    if (props.account?.type === 'apikey' && (upstreamBalanceAlertConfig.value.enabled || initialHadUpstreamBalanceAlert.value)) {
+      const alertCfg = upstreamBalanceAlertConfig.value
+      const notifyEmail = alertCfg.notify_email !== false
+      const notifyBark = alertCfg.notify_bark !== false
+      if (alertCfg.enabled) {
+        if (alertCfg.threshold == null || !Number.isFinite(alertCfg.threshold) || alertCfg.threshold < 0 || alertCfg.threshold > 10000000) {
+          appStore.showError(t('admin.accounts.upstreamBalanceAlert.thresholdRequired'))
+          return
+        }
+        if (!notifyEmail && !notifyBark) {
+          appStore.showError(t('admin.accounts.upstreamBalanceAlert.channelRequired'))
+          return
+        }
+      }
+      const currentExtra = { ...((updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}) }
+      delete currentExtra.upstream_balance_alert_state
+      const payloadAlert: Record<string, unknown> = {
+        enabled: alertCfg.enabled,
+        cooldown_minutes: typeof alertCfg.cooldown_minutes === 'number' && Number.isFinite(alertCfg.cooldown_minutes)
+          ? Math.max(5, Math.min(10080, Math.round(alertCfg.cooldown_minutes)))
+          : 60,
+        notify_email: notifyEmail,
+        notify_bark: notifyBark,
+      }
+      if (alertCfg.threshold != null && Number.isFinite(alertCfg.threshold) && alertCfg.threshold >= 0) {
+        payloadAlert.threshold = alertCfg.threshold
+      }
+      if (Array.isArray(alertCfg.custom_emails) && alertCfg.custom_emails.length > 0) {
+        payloadAlert.custom_emails = alertCfg.custom_emails
+      }
+      updatePayload.extra = {
+        ...currentExtra,
+        upstream_balance_alert: payloadAlert,
       }
     }
 

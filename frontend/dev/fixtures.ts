@@ -318,6 +318,22 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
         preview: true,
         plan_type: index % 2 === 0 ? 'team' : 'pro',
         ...(upstreamBillingProbe ? { upstream_billing_probe: upstreamBillingProbe as never, upstream_billing_probe_enabled: true } : {}),
+        ...(index === 1 ? {
+          upstream_balance_alert: {
+            enabled: true,
+            threshold: 50,
+            cooldown_minutes: 60,
+            notify_email: true,
+            notify_bark: true,
+            custom_emails: ['ops@example.com'],
+          },
+          upstream_balance_alert_state: {
+            alerting: true,
+            last_notified_at: at(-18 * 60_000),
+            last_balance: 12.5,
+            unit: 'USD',
+          },
+        } : {}),
       },
       scheduler_score: { base_score: 0.91 - (index % 7) * 0.07, sticky_weighted_enabled: true },
     }

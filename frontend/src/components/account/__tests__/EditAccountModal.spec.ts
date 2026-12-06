@@ -2197,4 +2197,45 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
+  it('hydrates and submits upstream_balance_alert config while stripping server state', async () => {
+    updateAccountMock.mockReset().mockResolvedValue(buildAccount())
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const account = buildAccount()
+    account.extra = {
+      upstream_balance_alert: {
+        enabled: true,
+        threshold: 25,
+        cooldown_minutes: 120,
+        notify_email: true,
+        notify_bark: false,
+        custom_emails: ['ops@example.com']
+      },
+      upstream_balance_alert_state: {
+        alerting: true,
+        last_balance: 5,
+        unit: 'USD',
+        last_notified_at: '2026-12-06T10:00:00Z'
+      }
+    }
+    const wrapper = mountModal(account)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="upstream-balance-alert-card"]').exists()).toBe(true)
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.upstream_balance_alert).toEqual({
+      enabled: true,
+      threshold: 25,
+      cooldown_minutes: 120,
+      notify_email: true,
+      notify_bark: false,
+      custom_emails: ['ops@example.com']
+    })
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.upstream_balance_alert_state).toBeUndefined()
+    wrapper.unmount()
+  })
+
 })

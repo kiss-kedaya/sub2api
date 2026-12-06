@@ -183,6 +183,8 @@ func managedAccountExtraKeysPreservedOnUpdate() []string {
 		ModelWhitelistAutoSyncStateExtraKey,
 		UpstreamRateGuardExtraKey,
 		UpstreamRateGuardPauseExtraKey,
+		UpstreamBalanceAlertExtraKey,
+		UpstreamBalanceAlertStateExtraKey,
 	}
 }
 
@@ -192,12 +194,21 @@ func preserveManagedAccountExtra(account *Account, normalizedExtra map[string]an
 	if account == nil || normalizedExtra == nil {
 		return
 	}
+	delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
 	for _, key := range managedAccountExtraKeysPreservedOnUpdate() {
 		// Explicitly supplied administrator configs are intentional updates.
 		// Preserve runtime snapshots and server-owned pause markers, while
 		// honoring explicit edits to opt-in policy keys.
-		if key == ModelWhitelistAutoSyncExtraKey || key == UpstreamRateGuardExtraKey {
+		if key == ModelWhitelistAutoSyncExtraKey || key == UpstreamRateGuardExtraKey || key == UpstreamBalanceAlertExtraKey {
 			if _, provided := normalizedExtra[key]; provided {
+				continue
+			}
+		}
+		if key == UpstreamBalanceAlertStateExtraKey {
+			// Only preserve runtime alert state while the effective config stays enabled;
+			// disabling or clearing upstream_balance_alert resets alerting state cleanly.
+			cfg, ok := UpstreamBalanceAlertConfigFromExtra(normalizedExtra)
+			if !ok || !cfg.Enabled {
 				continue
 			}
 		}

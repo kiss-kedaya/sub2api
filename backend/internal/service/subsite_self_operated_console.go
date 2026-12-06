@@ -654,6 +654,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 		stripSelfOperatedManagedExtraKeys(extra)
+		if err := ValidateUpstreamBalanceAlertExtra(extra); err != nil {
+			return nil, err
+		}
 	}
 
 	probeEnabled := input.ProbeEnabled
@@ -891,6 +894,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			requestedProbeEnabledUpdate = &enabled
 		}
 		stripSelfOperatedManagedExtraKeys(clonedExtra)
+		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
+			return nil, err
+		}
 		preserveManagedAccountExtra(account, clonedExtra)
 		account.Extra = clonedExtra
 	}
@@ -925,6 +931,7 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	}
 	if !reflect.DeepEqual(previousProbeIdentity, upstreamBillingProbeIdentity(account)) && account.Extra != nil {
 		delete(account.Extra, UpstreamBillingProbeExtraKey)
+		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 		if !isUpstreamBillingProbeAccount(account) {
 			delete(account.Extra, UpstreamBillingProbeEnabledExtraKey)
 			delete(account.Extra, UpstreamBillingRateSyncEnabledExtraKey)
@@ -932,6 +939,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			requestedProbeEnabledUpdate = &disabled
 			requestedRateSyncEnabledUpdate = &disabled
 		}
+	}
+	if account.Extra != nil && (originsChanged || (requestedProbeEnabledUpdate != nil && !*requestedProbeEnabledUpdate) || !isUpstreamBillingProbeAccount(account)) {
+		delete(account.Extra, UpstreamBalanceAlertStateExtraKey)
 	}
 	if input.Concurrency != nil {
 		account.Concurrency = *input.Concurrency
@@ -2365,6 +2375,7 @@ func stripSelfOperatedManagedExtraKeys(extra map[string]any) {
 	delete(extra, OpenAIAutoResetCreditStateExtraKey)
 	delete(extra, ModelWhitelistAutoSyncExtraKey)
 	delete(extra, ModelWhitelistAutoSyncStateExtraKey)
+	delete(extra, UpstreamBalanceAlertStateExtraKey)
 }
 
 // --- R4: Self-Operated Account Test, Model Sync & Safe Billing Probe ---

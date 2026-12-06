@@ -654,13 +654,38 @@
           </template>
 
           <template #cell-upstream_balance="{ row }">
-            <UpstreamBalanceCell
-              :account="toBillingCellAccount(row)"
-              :now="upstreamBillingNow"
-              :probing="probingUpstreamBilling.has(row.id)"
-              :read-only="readOnly"
-              @probe="handleProbeUpstreamBilling(row)"
-            />
+            <div class="flex flex-col items-end gap-1">
+              <UpstreamBalanceCell
+                :account="toBillingCellAccount(row)"
+                :now="upstreamBillingNow"
+                :probing="probingUpstreamBilling.has(row.id)"
+                :read-only="readOnly"
+                @probe="handleProbeUpstreamBilling(row)"
+              />
+              <UBadge
+                v-if="row.extra?.upstream_balance_alert_state?.alerting"
+                color="warning"
+                variant="subtle"
+                size="xs"
+                icon="i-lucide-triangle-alert"
+                :title="balanceAlertTooltip(row)"
+                :data-testid="`self-operated-account-balance-alerting-${row.id}`"
+              >
+                {{ t('subsiteAdmin.selfOperated.accounts.balanceAlert.tableAlertingBadge') }}
+              </UBadge>
+              <UBadge
+                v-else-if="row.extra?.upstream_balance_alert?.enabled && row.extra?.upstream_balance_alert?.threshold != null"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                icon="i-lucide-bell"
+                class="tabular-nums"
+                :title="balanceAlertArmedTooltip(row)"
+                :data-testid="`self-operated-account-balance-alert-badge-${row.id}`"
+              >
+                &lt; {{ formatBalanceAlertAmount(row.extra.upstream_balance_alert.threshold, row.extra.upstream_balance_alert_state?.unit) }}
+              </UBadge>
+            </div>
           </template>
 
           <template #cell-groups="{ row }">
@@ -1264,6 +1289,14 @@
           </UFormField>
         </div>
 
+        <UpstreamBalanceAlertCard
+          v-if="accountForm.type === 'apikey'"
+          v-model:config="accountForm.upstream_balance_alert"
+          :state="editingAccountBalanceAlertState"
+          :disabled="readOnly"
+          i18n-prefix="subsiteAdmin.selfOperated.accounts.balanceAlert"
+        />
+
         <UFormField :label="t('subsiteAdmin.selfOperated.accounts.notesLabel')">
           <UInput v-model.trim="accountForm.notes" class="w-full" maxlength="300" />
         </UFormField>
@@ -1533,6 +1566,7 @@ import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import UpstreamBillingRateCell from '@/components/account/UpstreamBillingRateCell.vue'
 import UpstreamBalanceCell from '@/components/account/UpstreamBalanceCell.vue'
+import UpstreamBalanceAlertCard from '@/components/account/UpstreamBalanceAlertCard.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
@@ -1554,7 +1588,8 @@ import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useClipboard } from '@/composables/useClipboard'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore } from '@/stores'
-import type { Account, Group, GroupPlatform } from '@/types'
+import type { Account, Group, GroupPlatform, UpstreamBalanceAlertConfig, UpstreamBalanceAlertState } from '@/types'
+import { formatDateTime } from '@/utils/format'
 import type { BatchTestAccount } from '@/utils/accountModelTest'
 import { formatMultiplier } from '@/utils/formatters'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
@@ -1869,6 +1904,50 @@ const pendingBatchConfirm = ref<PendingSelfOperatedBatchConfirm | null>(null)
 const accountDialogOpen = ref(false)
 const editingAccount = ref<SubsiteSelfOperatedAccount | null>(null)
 const pendingDeleteAccount = ref<SubsiteSelfOperatedAccount | null>(null)
+const defaultBalanceAlertConfig = (): UpstreamBalanceAlertConfig => ({
+  enabled: false,
+  threshold: null,
+  cooldown_minutes: 60,
+  notify_email: true,
+  notify_bark: true,
+  custom_emails: [],
+})
+
+const initialHadBalanceAlert = ref(false)
+const editingAccountBalanceAlertState = computed<UpstreamBalanceAlertState | null>(() => {
+  const raw = editingAccount.value?.extra?.upstream_balance_alert_state
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UpstreamBalanceAlertState) : null
+})
+
+function formatBalanceAlertAmount(value: number, unit?: string): string {
+  const formatted = Number(value.toFixed(4)).toString()
+  const u = (unit || 'USD').trim().toUpperCase()
+  if (u === 'USD' || u === '') return `$${formatted}`
+  if (u === 'CNY' || u === 'RMB') return `¥${formatted}`
+  return `${formatted} ${unit}`
+}
+
+function balanceAlertTooltip(row: SubsiteSelfOperatedAccount): string {
+  const cfg = row.extra?.upstream_balance_alert
+  const state = row.extra?.upstream_balance_alert_state
+  const threshold =
+    cfg?.threshold != null && Number.isFinite(cfg.threshold)
+      ? formatBalanceAlertAmount(cfg.threshold, state?.unit)
+      : '-'
+  const time = state?.last_notified_at ? formatDateTime(state.last_notified_at) : '-'
+  return t('subsiteAdmin.selfOperated.accounts.balanceAlert.tableAlertingTooltip', { threshold, time })
+}
+
+function balanceAlertArmedTooltip(row: SubsiteSelfOperatedAccount): string {
+  const cfg = row.extra?.upstream_balance_alert
+  const state = row.extra?.upstream_balance_alert_state
+  const threshold =
+    cfg?.threshold != null && Number.isFinite(cfg.threshold)
+      ? formatBalanceAlertAmount(cfg.threshold, state?.unit)
+      : '-'
+  return t('subsiteAdmin.selfOperated.accounts.balanceAlert.tableArmedTooltip', { threshold })
+}
+
 const accountForm = reactive({
   name: '',
   platform: 'anthropic',
@@ -1884,6 +1963,7 @@ const accountForm = reactive({
   schedulable: true,
   upstream_billing_probe_enabled: false,
   upstream_billing_rate_sync_enabled: false,
+  upstream_balance_alert: defaultBalanceAlertConfig(),
 })
 
 const effectiveAccountRateSyncLocked = computed(
@@ -3072,6 +3152,8 @@ function openCreateAccountDialog() {
   accountForm.schedulable = true
   accountForm.upstream_billing_probe_enabled = false
   accountForm.upstream_billing_rate_sync_enabled = false
+  accountForm.upstream_balance_alert = defaultBalanceAlertConfig()
+  initialHadBalanceAlert.value = false
   initialEditProbeEnabled.value = false
   initialEditRateSyncEnabled.value = false
   accountDialogOpen.value = true
@@ -3101,6 +3183,28 @@ function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
   const rateSyncEnabled = account.extra?.upstream_billing_rate_sync_enabled === true
   accountForm.upstream_billing_probe_enabled = probeEnabled
   accountForm.upstream_billing_rate_sync_enabled = rateSyncEnabled
+  const rawBalanceAlert = account.extra?.upstream_balance_alert
+  initialHadBalanceAlert.value = Boolean(rawBalanceAlert && typeof rawBalanceAlert === 'object')
+  if (rawBalanceAlert && typeof rawBalanceAlert === 'object') {
+    accountForm.upstream_balance_alert = {
+      enabled: rawBalanceAlert.enabled === true,
+      threshold:
+        typeof rawBalanceAlert.threshold === 'number' && Number.isFinite(rawBalanceAlert.threshold)
+          ? rawBalanceAlert.threshold
+          : null,
+      cooldown_minutes:
+        typeof rawBalanceAlert.cooldown_minutes === 'number' && Number.isFinite(rawBalanceAlert.cooldown_minutes)
+          ? rawBalanceAlert.cooldown_minutes
+          : 60,
+      notify_email: rawBalanceAlert.notify_email !== false,
+      notify_bark: rawBalanceAlert.notify_bark !== false,
+      custom_emails: Array.isArray(rawBalanceAlert.custom_emails)
+        ? rawBalanceAlert.custom_emails.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        : [],
+    }
+  } else {
+    accountForm.upstream_balance_alert = defaultBalanceAlertConfig()
+  }
   initialEditProbeEnabled.value = probeEnabled
   initialEditRateSyncEnabled.value = rateSyncEnabled
   accountDialogOpen.value = true
@@ -3156,6 +3260,47 @@ async function handleSaveAccount(options?: { openTestAfterSave?: boolean } | Eve
   }
 
   const modelMapping = buildModelMappingPayload()
+
+  let balanceAlertPayload: Record<string, unknown> | undefined
+  if (
+    accountForm.type === 'apikey' &&
+    (accountForm.upstream_balance_alert.enabled || (editingAccount.value && initialHadBalanceAlert.value))
+  ) {
+    const cfg = accountForm.upstream_balance_alert
+    const notifyEmail = cfg.notify_email !== false
+    const notifyBark = cfg.notify_bark !== false
+    if (cfg.enabled) {
+      if (
+        cfg.threshold == null ||
+        !Number.isFinite(cfg.threshold) ||
+        cfg.threshold < 0 ||
+        cfg.threshold > 10000000
+      ) {
+        appStore.showError(t('subsiteAdmin.selfOperated.accounts.balanceAlert.thresholdRequired'))
+        return
+      }
+      if (!notifyEmail && !notifyBark) {
+        appStore.showError(t('subsiteAdmin.selfOperated.accounts.balanceAlert.channelRequired'))
+        return
+      }
+    }
+    balanceAlertPayload = {
+      enabled: cfg.enabled,
+      cooldown_minutes:
+        typeof cfg.cooldown_minutes === 'number' && Number.isFinite(cfg.cooldown_minutes)
+          ? Math.max(5, Math.min(10080, Math.round(cfg.cooldown_minutes)))
+          : 60,
+      notify_email: notifyEmail,
+      notify_bark: notifyBark,
+    }
+    if (cfg.threshold != null && Number.isFinite(cfg.threshold) && cfg.threshold >= 0) {
+      balanceAlertPayload.threshold = cfg.threshold
+    }
+    if (Array.isArray(cfg.custom_emails) && cfg.custom_emails.length > 0) {
+      balanceAlertPayload.custom_emails = cfg.custom_emails
+    }
+  }
+
   savingAccount.value = true
   try {
     let createdAccount: SubsiteSelfOperatedAccount | null = null
@@ -3164,11 +3309,24 @@ async function handleSaveAccount(options?: { openTestAfterSave?: boolean } | Eve
         accountForm.type === 'apikey' &&
         (accountForm.upstream_billing_probe_enabled !== initialEditProbeEnabled.value ||
           accountForm.upstream_billing_rate_sync_enabled !== initialEditRateSyncEnabled.value)
+      let updateExtra: Record<string, unknown> | undefined
+      if (balanceAlertPayload) {
+        const preservedExtra: Record<string, unknown> = { ...(editingAccount.value.extra ?? {}) }
+        delete preservedExtra.upstream_billing_probe
+        delete preservedExtra.upstream_billing_probe_enabled
+        delete preservedExtra.upstream_billing_rate_sync_enabled
+        delete preservedExtra.upstream_balance_alert_state
+        updateExtra = {
+          ...preservedExtra,
+          upstream_balance_alert: balanceAlertPayload,
+        }
+      }
       await subsiteAdminAPI.updateSelfOperatedAccount(editingAccount.value.id, {
         name: accountForm.name.trim(),
         type: accountForm.type,
         ...(Object.keys(creds).length > 0 ? { credentials: creds } : {}),
         ...(isModelMappingDirty() ? { model_mapping: modelMapping } : {}),
+        ...(updateExtra ? { extra: updateExtra } : {}),
         concurrency: accountForm.concurrency,
         priority: accountForm.priority,
         ...(effectiveAccountRateSyncLocked.value
@@ -3191,6 +3349,7 @@ async function handleSaveAccount(options?: { openTestAfterSave?: boolean } | Eve
         type: accountForm.type,
         credentials: creds,
         ...(Object.keys(modelMapping).length > 0 ? { model_mapping: modelMapping } : {}),
+        ...(balanceAlertPayload ? { extra: { upstream_balance_alert: balanceAlertPayload } } : {}),
         concurrency: accountForm.concurrency,
         priority: accountForm.priority,
         rate_multiplier: accountForm.rate_multiplier,

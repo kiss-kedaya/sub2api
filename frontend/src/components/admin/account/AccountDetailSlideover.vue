@@ -90,6 +90,51 @@
                 </div>
                 <UpstreamBalanceCell :account="account" :now="now" align="start" @probe="emit('probe-upstream-billing', account)" />
               </section>
+              <section class="space-y-1.5" data-testid="account-detail-upstream-balance-alert">
+                <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.upstreamBalanceAlert.detailTitle') }}</h4>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <UBadge
+                    v-if="balanceAlertInfo.alerting"
+                    color="warning"
+                    variant="subtle"
+                    size="sm"
+                    icon="i-lucide-triangle-alert"
+                    data-testid="account-detail-upstream-balance-alert-alerting"
+                  >
+                    {{ t('admin.accounts.upstreamBalanceAlert.statusAlerting') }}
+                  </UBadge>
+                  <UBadge
+                    :color="balanceAlertInfo.enabled ? 'primary' : 'neutral'"
+                    variant="subtle"
+                    size="sm"
+                    data-testid="account-detail-upstream-balance-alert-status"
+                  >
+                    {{
+                      balanceAlertInfo.enabled
+                        ? t('admin.accounts.upstreamBalanceAlert.statusArmed', {
+                            threshold: balanceAlertInfo.thresholdText,
+                            cooldown: balanceAlertInfo.cooldownText
+                          })
+                        : t('admin.accounts.upstreamBalanceAlert.statusDisabled')
+                    }}
+                  </UBadge>
+                  <span v-if="balanceAlertInfo.state?.last_notified_at" class="text-muted">
+                    {{ t('admin.accounts.upstreamBalanceAlert.lastNotified', { time: formatDateTime(balanceAlertInfo.state.last_notified_at) }) }}
+                  </span>
+                  <span v-else-if="balanceAlertInfo.state?.last_recovered_at" class="text-muted">
+                    {{ t('admin.accounts.upstreamBalanceAlert.lastRecovered', { time: formatDateTime(balanceAlertInfo.state.last_recovered_at) }) }}
+                  </span>
+                  <UBadge
+                    v-if="balanceAlertInfo.state?.last_error"
+                    color="error"
+                    variant="subtle"
+                    size="sm"
+                    :title="balanceAlertInfo.state.last_error"
+                  >
+                    {{ t('admin.accounts.upstreamBalanceAlert.lastErrorTitle') }}
+                  </UBadge>
+                </div>
+              </section>
               <USeparator />
               <section class="space-y-1.5" data-testid="account-detail-model-auto-sync">
                 <h4 class="text-xs font-medium text-muted">{{ t('admin.accounts.modelAutoSync.statusTitle') }}</h4>
@@ -235,6 +280,35 @@ const modelAutoSyncInfo = computed(() => {
   return {
     enabled: cfg ? cfg.enabled !== false : true,
     intervalHours: typeof cfg?.interval_hours === 'number' && cfg.interval_hours > 0 ? cfg.interval_hours : null,
+    state
+  }
+})
+
+const balanceAlertInfo = computed(() => {
+  const cfg = props.account?.extra?.upstream_balance_alert
+  const state = props.account?.extra?.upstream_balance_alert_state ?? null
+  const enabled = cfg?.enabled === true
+  const unit = (state?.unit || 'USD').trim().toUpperCase()
+  const rawThreshold = typeof cfg?.threshold === 'number' && Number.isFinite(cfg.threshold) ? cfg.threshold : 0
+  const formattedThreshold = Number(rawThreshold.toFixed(4)).toString()
+  const thresholdText = unit === 'USD' || unit === ''
+    ? `$${formattedThreshold}`
+    : unit === 'CNY' || unit === 'RMB'
+      ? `¥${formattedThreshold}`
+      : `${formattedThreshold} ${state?.unit || unit}`
+  const cooldownMinutes = typeof cfg?.cooldown_minutes === 'number' && Number.isFinite(cfg.cooldown_minutes) && cfg.cooldown_minutes >= 5
+    ? Math.round(cfg.cooldown_minutes)
+    : 60
+  const cooldownText = cooldownMinutes >= 1440 && cooldownMinutes % 1440 === 0
+    ? t('admin.accounts.upstreamBalanceAlert.cooldownDays', { count: cooldownMinutes / 1440 })
+    : cooldownMinutes >= 60 && cooldownMinutes % 60 === 0
+      ? t('admin.accounts.upstreamBalanceAlert.cooldownHours', { count: cooldownMinutes / 60 })
+      : t('admin.accounts.upstreamBalanceAlert.cooldownMinutes', { count: cooldownMinutes })
+  return {
+    enabled,
+    alerting: state?.alerting === true,
+    thresholdText,
+    cooldownText,
     state
   }
 })
