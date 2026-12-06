@@ -100,7 +100,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	sessionHash := h.gatewayService.GenerateSessionHash(c, body)
 	requestStart := time.Now()
 	account, err := h.gatewayService.SelectAccountForTokenCount(
-		c.Request.Context(),
+		service.WithChannelPricingRequestedModel(c.Request.Context(), reqModel),
 		apiKey.GroupID,
 		sessionHash,
 		routingModel,
@@ -247,7 +247,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 		effectiveModel = strings.TrimSpace(channelMapping.MappedModel)
 	}
 	routingModel := service.NormalizeOpenAICompatRequestedModel(effectiveModel)
-	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, effectiveModel)
+	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", parsedReq.Stream))
 
 	setOpsRequestContext(c, reqModel, false)
@@ -276,7 +276,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 		currentRoutingModel = preferredMappedModel
 	}
 	account, err := h.gatewayService.SelectAccountForTokenCount(
-		c.Request.Context(),
+		service.WithChannelPricingRequestedModel(c.Request.Context(), reqModel),
 		apiKey.GroupID,
 		sessionHash,
 		currentRoutingModel,

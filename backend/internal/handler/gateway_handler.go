@@ -3001,8 +3001,9 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
-	// 选择支持该模型的账号
-	account, err := h.gatewayService.SelectAccountForModel(c.Request.Context(), apiKey.GroupID, sessionHash, routingModel)
+	// 选择支持该模型的账号；透传原始模型供 billing_model_source=requested 的渠道限制校验使用。
+	selectCtx := service.WithChannelPricingRequestedModel(c.Request.Context(), parsedReq.Model)
+	account, err := h.gatewayService.SelectAccountForModel(selectCtx, apiKey.GroupID, sessionHash, routingModel)
 	if err != nil {
 		reqLog.Warn("gateway.count_tokens_select_account_failed", zap.Error(err))
 		cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, routingModel, parsedReq.Model, service.PlatformAnthropic)
@@ -3025,23 +3026,16 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	if channelMapping.Mapped && routingModel != parsedReq.Model {
 		parsedReq.Model = routingModel
 		if err := parsedReq.ReplaceBody(h.gatewayService.ReplaceModelInBody(parsedReq.Body.Bytes(), routingModel)); err != nil {
-			h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 			return
 		}
 	}
 
-	// 转发请求（不记录使用量）
+	// 转发请求（不记录使用量；SelectAccountForModel 不注册 max_sessions 会话槽，不得调用 ReleaseAccountSession）
 	if err := h.gatewayService.ForwardCountTokens(c.Request.Context(), c, account, parsedReq); err != nil {
 		reqLog.Error("gateway.count_tokens_forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 		// 错误响应已在 ForwardCountTokens 中处理
-		// 上游未服务该会话，立即释放选号时注册的会话槽（客户端可能已断开，用独立 ctx）
-		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 		return
-	}
-	// 上游/平台不支持 count_tokens（返回 404 且 err==nil）时同样释放选号注册的会话槽，避免耗尽 max_sessions。
-	if c.Writer.Status() == http.StatusNotFound {
-		h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionHash)
 	}
 }
 

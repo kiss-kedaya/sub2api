@@ -180,6 +180,16 @@ func TestCheckChannelPricingRestriction_Requested_Allowed(t *testing.T) {
 	gid := int64(10)
 	require.False(t, svc.checkChannelPricingRestriction(context.Background(), &gid, "claude-sonnet-4-5"),
 		"requested model IS in pricing → allowed")
+
+	// When account selection receives a channel-mapped routing model (e.g. count_tokens),
+	// WithChannelPricingRequestedModel preserves billing_model_source=requested lookup on the original model.
+	ctx := WithChannelPricingRequestedModel(context.Background(), "claude-sonnet-4-5")
+	require.False(t, svc.checkChannelPricingRestriction(ctx, &gid, "claude-sonnet-4-5-20250929"),
+		"mapped routing model must check original requested model from context → allowed")
+
+	oaSvc := &OpenAIGatewayService{channelService: channelSvc}
+	require.False(t, oaSvc.checkChannelPricingRestriction(ctx, &gid, "claude-sonnet-4-5-20250929"),
+		"OpenAI selector must also check original requested model from context → allowed")
 }
 
 func TestCheckChannelPricingRestriction_Upstream_SkipsPreCheck(t *testing.T) {
