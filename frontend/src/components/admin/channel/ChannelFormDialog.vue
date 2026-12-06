@@ -306,7 +306,7 @@
                   size="xs"
                   data-testid="sync-upstream-time-pricing-btn"
                   :loading="syncingTimePricingSectionUids.has(section._uid)"
-                  :disabled="syncingTimePricingSectionUids.has(section._uid)"
+                  :disabled="submitting || syncingTimePricingSectionUids.has(section._uid)"
                   :label="syncingTimePricingSectionUids.has(section._uid) ? t('admin.channels.form.syncingUpstreamTimePricing') : t('admin.channels.form.syncUpstreamTimePricing')"
                   @click="syncUpstreamTimePricing(section._uid)"
                 />
@@ -871,12 +871,29 @@ function resolveUpstreamTimePricingForModel(
       }
     }
     if (matched) return matched
+  } else {
+    // Match concrete local model name against upstream wildcard keys (longest prefix wins).
+    let bestPrefixLen = -1
+    let bestWildcard: ChannelTimePricing | null = null
+    for (const [k, tp] of normalizedLookup.entries()) {
+      if (!k.endsWith('*') || k.length <= 1) continue
+      const prefix = k.slice(0, -1)
+      if (norm.startsWith(prefix) && prefix.length > bestPrefixLen) {
+        bestPrefixLen = prefix.length
+        bestWildcard = tp
+      }
+    }
+    if (bestWildcard) return bestWildcard
   }
   return defaultTP
 }
 
+function canonicalGroupSelectionKey(groupIds: number[]): string {
+  return [...new Set(groupIds)].sort((a, b) => a - b).join(',')
+}
+
 async function syncUpstreamTimePricing(sectionUid: string) {
-  if (!props.adapter.syncUpstreamTimePricing) return
+  if (!props.adapter.syncUpstreamTimePricing || submitting.value) return
   const targetSection = form.platforms.find(s => s._uid === sectionUid)
   if (!targetSection || !targetSection.enabled || syncingTimePricingSectionUids.has(sectionUid)) return
   if (targetSection.group_ids.length === 0) {
@@ -886,6 +903,7 @@ async function syncUpstreamTimePricing(sectionUid: string) {
 
   const sessionToken = dialogSessionToken.value
   const platform = targetSection.platform
+  const requestedGroupsKey = canonicalGroupSelectionKey(targetSection.group_ids)
   const existingModels: string[] = []
   for (const entry of targetSection.model_pricing) {
     for (const m of entry.models) {
@@ -901,11 +919,13 @@ async function syncUpstreamTimePricing(sectionUid: string) {
       group_ids: [...targetSection.group_ids],
       models: existingModels,
     })
-    if (sessionToken !== dialogSessionToken.value || !props.show) return
+    if (sessionToken !== dialogSessionToken.value || !props.show || submitting.value) return
     const currentSection = form.platforms.find(
       s => s._uid === sectionUid && s.platform === platform && s.enabled,
     )
     if (!currentSection) return
+    // Discard stale sync result if the selected group set changed while in flight.
+    if (canonicalGroupSelectionKey(currentSection.group_ids) !== requestedGroupsKey) return
 
     const matchedEntries = Object.entries(result.matched_models || {}).filter(
       ([, tp]) => tp && Array.isArray(tp.periods) && tp.periods.length > 0,
@@ -926,6 +946,13 @@ async function syncUpstreamTimePricing(sectionUid: string) {
       return
     }
 
+    if (currentSection.model_pricing.length === 0) {
+      // Never synthesize blank token entries with null base/image prices (which
+      // would override LiteLLM image prices to zero); ask user to add models first.
+      appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNeedModels'))
+      return
+    }
+
     const normalizedLookup = new Map<string, ChannelTimePricing>()
     for (const [model, tp] of matchedEntries) {
       const key = normalizeTimePricingModelKey(model)
@@ -935,94 +962,50 @@ async function syncUpstreamTimePricing(sectionUid: string) {
     }
 
     let updatedRuleCount = 0
-
-    if (currentSection.model_pricing.length === 0) {
-      if (matchedEntries.length === 0) {
-        appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNeedModels'))
-        return
+    const nextEntries: PricingFormEntry[] = []
+    for (const entry of currentSection.model_pricing) {
+      if (entry.models.length === 0) {
+        nextEntries.push(entry)
+        continue
       }
-      const groupedBySig = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
-      for (const [model, tp] of matchedEntries) {
+      const matchedBuckets = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
+      const unmatchedModels: string[] = []
+      for (const model of entry.models) {
+        const tp = resolveUpstreamTimePricingForModel(model, normalizedLookup, defaultTP)
+        if (!tp) {
+          unmatchedModels.push(model)
+          continue
+        }
         const sig = canonicalTimePricingSignature(tp)
-        const bucket = groupedBySig.get(sig)
+        const bucket = matchedBuckets.get(sig)
         if (bucket) {
           bucket.models.push(model)
         } else {
-          groupedBySig.set(sig, { tp, models: [model] })
+          matchedBuckets.set(sig, { tp, models: [model] })
         }
       }
-      for (const bucket of groupedBySig.values()) {
-        currentSection.model_pricing.push({
-          _uid: createDraftUid('pricing'),
-          models: bucket.models,
-          billing_mode: 'token',
-          pricing_currency: isDomesticChannelPlatform(currentSection.platform) || form.domestic_default_pricing_enabled ? 'CNY' : 'USD',
-          cny_exchange_rate: null,
-          input_price: null,
-          output_price: null,
-          cache_write_price: null,
-          cache_write_1h_price: null,
-          cache_write_12h_price: null,
-          cache_read_price: null,
-          fast_multiplier: null,
-          flex_multiplier: null,
-          ultrafast_multiplier: null,
-          max_reasoning_effort_multiplier: null,
-          image_input_price: null,
-          image_output_price: null,
-          per_request_price: null,
-          intervals: [],
-          time_pricing: apiTimePricingToForm(bucket.tp),
-          video_pricing: createDefaultVideoPricingForm(),
+      if (matchedBuckets.size === 0) {
+        nextEntries.push(entry)
+        continue
+      }
+      if (matchedBuckets.size === 1 && unmatchedModels.length === 0) {
+        const onlyBucket = [...matchedBuckets.values()][0]
+        nextEntries.push({
+          ...entry,
+          time_pricing: apiTimePricingToForm(onlyBucket.tp),
         })
         updatedRuleCount++
+        continue
       }
-    } else {
-      const nextEntries: PricingFormEntry[] = []
-      for (const entry of currentSection.model_pricing) {
-        if (entry.models.length === 0) {
-          nextEntries.push(entry)
-          continue
-        }
-        const matchedBuckets = new Map<string, { tp: ChannelTimePricing; models: string[] }>()
-        const unmatchedModels: string[] = []
-        for (const model of entry.models) {
-          const tp = resolveUpstreamTimePricingForModel(model, normalizedLookup, defaultTP)
-          if (!tp) {
-            unmatchedModels.push(model)
-            continue
-          }
-          const sig = canonicalTimePricingSignature(tp)
-          const bucket = matchedBuckets.get(sig)
-          if (bucket) {
-            bucket.models.push(model)
-          } else {
-            matchedBuckets.set(sig, { tp, models: [model] })
-          }
-        }
-        if (matchedBuckets.size === 0) {
-          nextEntries.push(entry)
-          continue
-        }
-        if (matchedBuckets.size === 1 && unmatchedModels.length === 0) {
-          const onlyBucket = [...matchedBuckets.values()][0]
-          nextEntries.push({
-            ...entry,
-            time_pricing: apiTimePricingToForm(onlyBucket.tp),
-          })
-          updatedRuleCount++
-          continue
-        }
-        if (unmatchedModels.length > 0) {
-          nextEntries.push(clonePricingEntryWithModels(entry, unmatchedModels))
-        }
-        for (const bucket of matchedBuckets.values()) {
-          nextEntries.push(clonePricingEntryWithModels(entry, bucket.models, bucket.tp))
-          updatedRuleCount++
-        }
+      if (unmatchedModels.length > 0) {
+        nextEntries.push(clonePricingEntryWithModels(entry, unmatchedModels))
       }
-      currentSection.model_pricing = nextEntries
+      for (const bucket of matchedBuckets.values()) {
+        nextEntries.push(clonePricingEntryWithModels(entry, bucket.models, bucket.tp))
+        updatedRuleCount++
+      }
     }
+    currentSection.model_pricing = nextEntries
 
     if (updatedRuleCount === 0) {
       appStore.showError(t('admin.channels.form.syncUpstreamTimePricingNoModelMatch'))
@@ -1748,7 +1731,7 @@ function closeDialog() {
 }
 
 async function handleSubmit() {
-  if (submitting.value || props.readOnly) return
+  if (submitting.value || props.readOnly || syncingTimePricingSectionUids.size > 0) return
   if (!form.name.trim()) {
     activeTab.value = 'basic'
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))

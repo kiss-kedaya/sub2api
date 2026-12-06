@@ -618,11 +618,14 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	return ch.Clone(), nil
 }
 
-const maxBillingInfoModelTimePricingEntries = 100
+const (
+	maxBillingInfoModelTimePricingEntries = 100
+	maxBillingInfoModelTimePricingBytes   = 48 * 1024
+)
 
 // GetGroupModelTimePricing 返回指定分组在活跃渠道下生效的模型级分时倍率映射。
-// 仅返回校验通过且包含非空时段的规则；按模型名小写去重并限制返回条目上限，
-// 供 /v1/sub2api/billing 向已鉴权下游站点同步上游峰谷定价使用。
+// 仅返回校验通过且包含非空时段的规则；按模型名小写去重并限制返回条目与序列化字节上限，
+// 供 /v1/sub2api/billing?include_time_pricing=1 向已鉴权下游站点同步上游峰谷定价使用。
 func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID int64, platform string) map[string]*ChannelTimePricing {
 	if s == nil || groupID <= 0 {
 		return nil
@@ -633,6 +636,7 @@ func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID i
 	}
 	platformNorm := strings.ToLower(strings.TrimSpace(platform))
 	out := make(map[string]*ChannelTimePricing)
+	estimatedBytes := 2
 	for i := range ch.ModelPricing {
 		entry := &ch.ModelPricing[i]
 		entryPlatform := strings.ToLower(strings.TrimSpace(entry.Platform))
@@ -659,6 +663,11 @@ func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID i
 			if _, exists := out[model]; exists {
 				continue
 			}
+			entryBytes := len(model) + len(tp.Timezone) + len(tp.Periods)*64 + 48
+			if estimatedBytes+entryBytes > maxBillingInfoModelTimePricingBytes {
+				return out
+			}
+			estimatedBytes += entryBytes
 			out[model] = cloneChannelTimePricing(tp)
 		}
 	}

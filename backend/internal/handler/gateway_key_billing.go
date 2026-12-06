@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -82,13 +83,23 @@ func (h *GatewayHandler) KeyBillingInfo(c *gin.Context) {
 	}
 
 	resp := buildKeyBillingInfoWithBaseRate(apiKey, baseGroupRate, resolvedRate, timezone.Now())
-	if h.gatewayService != nil && h.gatewayService.ChannelService() != nil && apiKey.GroupID != nil {
-		if modelTP := h.gatewayService.ChannelService().GetGroupModelTimePricing(
-			c.Request.Context(),
-			*apiKey.GroupID,
-			apiKey.Group.Platform,
-		); len(modelTP) > 0 {
-			resp.ModelTimePricing = modelTP
+	if (c.Query("include_time_pricing") == "1" || strings.EqualFold(c.Query("include_time_pricing"), "true")) &&
+		h.gatewayService != nil && h.gatewayService.ChannelService() != nil && apiKey.GroupID != nil {
+		requestedPlatform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
+		lookupPlatform := apiKey.Group.Platform
+		if strings.EqualFold(apiKey.Group.Platform, service.PlatformComposite) && requestedPlatform != "" {
+			lookupPlatform = requestedPlatform
+		} else if requestedPlatform != "" && !strings.EqualFold(requestedPlatform, apiKey.Group.Platform) {
+			lookupPlatform = ""
+		}
+		if lookupPlatform != "" {
+			if modelTP := h.gatewayService.ChannelService().GetGroupModelTimePricing(
+				c.Request.Context(),
+				*apiKey.GroupID,
+				lookupPlatform,
+			); len(modelTP) > 0 {
+				resp.ModelTimePricing = modelTP
+			}
 		}
 	}
 	resp.Object = keySelfServiceObjectName(c, "account.key_billing", "sub2api.key_billing")

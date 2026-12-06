@@ -72,7 +72,7 @@ func newSyncTimePricingTestService(
 		cfg: &config.Config{
 			Security: config.SecurityConfig{
 				URLAllowlist: config.URLAllowlistConfig{
-					Enabled:          false,
+					Enabled:           false,
 					AllowPrivateHosts: false,
 				},
 			},
@@ -156,7 +156,7 @@ func TestSyncChannelUpstreamTimePricing_FromBillingProbe(t *testing.T) {
 	require.Contains(t, res.MatchedModels, "deepseek-chat")
 	require.Len(t, res.MatchedModels["deepseek-chat"].Periods, 1)
 	require.Equal(t, 0.5, res.MatchedModels["deepseek-chat"].Periods[0].Multiplier)
-	require.Equal(t, []string{"https://relay.example.com/v1/sub2api/billing"}, requestedURLs)
+	require.Equal(t, []string{"https://relay.example.com/v1/sub2api/billing?include_time_pricing=1&platform=deepseek"}, requestedURLs)
 }
 
 func TestSyncChannelUpstreamTimePricing_FallbackToModelPlazaWithoutCredentials(t *testing.T) {
@@ -258,6 +258,10 @@ func TestSyncChannelUpstreamTimePricing_FallbackToModelPlazaWithoutCredentials(t
 }
 
 func TestSyncChannelUpstreamTimePricing_EnforcesTenantIsolationAndSSRF(t *testing.T) {
+	prevAllowPrivate := accountTestAllowPrivateTargets.Load()
+	SetAccountTestAllowPrivateTargetsForTest(false)
+	t.Cleanup(func() { SetAccountTestAllowPrivateTargetsForTest(prevAllowPrivate) })
+
 	sub72 := int64(72)
 	sub99 := int64(99)
 	groupRepo := &syncTimePricingGroupRepo{
@@ -274,7 +278,7 @@ func TestSyncChannelUpstreamTimePricing_EnforcesTenantIsolationAndSSRF(t *testin
 		Status:    StatusActive,
 		SubsiteID: &sub72,
 		Credentials: map[string]any{
-			"base_url": "http://127.0.0.1:8080/v1",
+			"base_url": "https://127.0.0.1:8443/v1",
 			"api_key":  "test-key-must-not-leak",
 		},
 	}

@@ -21,6 +21,7 @@ const (
 	upstreamTimePricingSyncMaxModels    = 500
 	upstreamTimePricingSyncMaxAccounts  = 8
 	upstreamTimePricingSyncTotalTimeout = 25 * time.Second
+	upstreamBillingSyncMaxBodyBytes     = 256 * 1024
 	upstreamModelPlazaSyncMaxBodyBytes  = 4 * 1024 * 1024
 	defaultUpstreamTimePricingTimezone  = "Asia/Shanghai"
 )
@@ -72,18 +73,34 @@ type upstreamModelPlazaModel struct {
 	TimePricing *ChannelTimePricing `json:"time_pricing"`
 }
 
+// resolveUpstreamAccountBaseURL resolves the custom relay base URL for both
+// AccountTypeAPIKey and AccountTypeUpstream accounts (Account.GetBaseURL returns
+// empty for AccountTypeUpstream).
+func resolveUpstreamAccountBaseURL(acc *Account) string {
+	if acc == nil {
+		return ""
+	}
+	if base := strings.TrimSpace(acc.GetBaseURL()); base != "" {
+		return base
+	}
+	if acc.Type == AccountTypeUpstream {
+		return strings.TrimSpace(acc.GetCredential("base_url"))
+	}
+	return ""
+}
+
 // SyncChannelUpstreamTimePricing queries upstream relays bound to the selected
 // channel groups and extracts validated peak/valley time pricing schedules.
 //
 // Resolution order per upstream account:
-//  1. Live GET /v1/sub2api/billing (with stored account API key, falling back
-//     to persisted probe snapshot if live request fails) for model_time_pricing
-//     and group-level peak_rate_* config.
-//  2. Fallback public GET /api/v1/model-plaza (without credentials) to read
-//     model-level time_pricing and group peak_rate_* on older Sub2API relays.
+//  1. Live GET /v1/sub2api/billing?include_time_pricing=1&platform=... (HTTPS-only
+//     with stored account API key, falling back to persisted probe snapshot if live
+//     request fails) for model_time_pricing and group-level peak_rate_* config.
+//  2. Fallback public GET /api/v1/model-plaza (credential-free and without account
+//     header overrides) when billing did not cover all requested models.
 //
-// All outbound requests go through accountTestService.validateUpstreamBaseURLForAccount
-// and fetchUpstreamProbeBody(FollowingRedirects) with WithHTTPUpstreamPublicHostsOnly.
+// All outbound requests acquire the shared probeSlots concurrency budget and pass
+// through accountTestService.validateUpstreamBaseURLForAccount + public-host checks.
 func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	ctx context.Context,
 	input SyncChannelUpstreamTimePricingInput,
@@ -138,6 +155,16 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 	syncCtx, cancel := context.WithTimeout(ctx, upstreamTimePricingSyncTotalTimeout)
 	defer cancel()
 
+	// Share probeSlots concurrency budget across overlapping sync requests.
+	if s.probeSlots != nil {
+		select {
+		case s.probeSlots <- struct{}{}:
+			defer func() { <-s.probeSlots }()
+		case <-syncCtx.Done():
+			return nil, syncCtx.Err()
+		}
+	}
+
 	seenBillingTargets := make(map[string]struct{})
 	plazaCache := make(map[string][]upstreamModelPlazaGroup)
 	plazaFetched := make(map[string]bool)
@@ -153,13 +180,16 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 		result.Warnings = append(result.Warnings, code)
 	}
 
+	allMatchedModels := make(map[string]*ChannelTimePricing)
+	allowInsecureHTTP := s.accountTestService.cfg != nil && s.accountTestService.cfg.Security.URLAllowlist.AllowPrivateHosts
+
 	for i := range candidates {
 		if syncCtx.Err() != nil {
 			addWarning("sync_timeout")
 			break
 		}
 		acc := candidates[i]
-		baseURL := strings.TrimSpace(acc.GetBaseURL())
+		baseURL := resolveUpstreamAccountBaseURL(acc)
 		if baseURL == "" || upstreamBillingProbeTargetIsOfficialAPI(baseURL) {
 			continue
 		}
@@ -190,54 +220,70 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 			accSource         string
 		)
 
-		// 1. Live /v1/sub2api/billing probe (deduplicated per origin + key hash).
+		// 1. Live /v1/sub2api/billing?include_time_pricing=1 probe (HTTPS-only when sending key).
 		if apiKey != "" {
-			keyHash := upstreamTimePricingKeyHash(apiKey)
-			billingTargetKey := origin + "|" + keyHash + "|" + proxyURL
-			if _, seen := seenBillingTargets[billingTargetKey]; !seen {
-				seenBillingTargets[billingTargetKey] = struct{}{}
-				target := upstreamBillingProbeTarget{apiKey: apiKey, proxyURL: proxyURL}
-				billingURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
-				billingRes := s.fetchUpstreamProbeBody(syncCtx, acc, target, billingURL, upstreamBillingProbeMaxBodyBytes)
-				var parsedData map[string]any
-				if upstreamProbeAnswered(billingRes) {
-					if data, parseErr := parseUpstreamBillingProbeResponse(billingRes.body); parseErr == nil {
-						parsedData = data
-					}
+			billingBaseURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
+			billingParsed, parseErr := url.Parse(billingBaseURL)
+			if parseErr != nil || (!allowInsecureHTTP && !strings.EqualFold(billingParsed.Scheme, "https")) {
+				addWarning("insecure_upstream_scheme")
+			} else {
+				q := billingParsed.Query()
+				q.Set("include_time_pricing", "1")
+				if platform != "" && platform != PlatformComposite {
+					q.Set("platform", platform)
 				}
-				// Graceful fallback to last persisted OK probe snapshot when live call fails.
-				if parsedData == nil {
-					if prev := decodeUpstreamBillingProbeSnapshot(acc.Extra); prev != nil && prev.Status == UpstreamBillingProbeStatusOK && prev.Data != nil {
-						parsedData = prev.Data
-					}
-				}
-				if parsedData != nil {
-					if rate, ok := resolveAccountExtraNumber(parsedData, "group_rate_multiplier"); ok && rate > 0 {
-						declaredGroupRate = rate
-						hasDeclaredRate = true
-					}
-					if mtp := decodeModelTimePricingFromMap(parsedData["model_time_pricing"]); len(mtp) > 0 {
-						for model, tp := range mtp {
-							accMatchedModels[model] = tp
+				billingParsed.RawQuery = q.Encode()
+				billingURL := billingParsed.String()
+				keyHash := upstreamTimePricingKeyHash(apiKey)
+				billingTargetKey := billingURL + "|" + keyHash + "|" + proxyURL
+				if _, seen := seenBillingTargets[billingTargetKey]; !seen {
+					seenBillingTargets[billingTargetKey] = struct{}{}
+					target := upstreamBillingProbeTarget{apiKey: apiKey, proxyURL: proxyURL}
+					billingRes := s.fetchUpstreamProbeBody(syncCtx, acc, target, billingURL, upstreamBillingSyncMaxBodyBytes)
+					var parsedData map[string]any
+					if upstreamProbeAnswered(billingRes) {
+						if data, parseRespErr := parseUpstreamBillingSyncResponse(billingRes.body); parseRespErr == nil {
+							parsedData = data
 						}
-						accSource = "billing_probe"
 					}
-					if peakTP := extractPeakRateFromBillingData(parsedData); peakTP != nil {
-						accDefaultTP = peakTP
-						if accSource == "" {
-							accSource = "group_peak_rate"
+					// Graceful fallback to last persisted OK probe snapshot when live call fails.
+					if parsedData == nil {
+						if prev := decodeUpstreamBillingProbeSnapshot(acc.Extra); prev != nil && prev.Status == UpstreamBillingProbeStatusOK && prev.Data != nil {
+							parsedData = prev.Data
+						}
+					}
+					if parsedData != nil {
+						if rate, ok := resolveAccountExtraNumber(parsedData, "group_rate_multiplier"); ok && rate > 0 {
+							declaredGroupRate = rate
+							hasDeclaredRate = true
+						}
+						if mtp := decodeModelTimePricingFromMap(parsedData["model_time_pricing"]); len(mtp) > 0 {
+							for model, tp := range mtp {
+								accMatchedModels[model] = tp
+							}
+							accSource = "billing_probe"
+						}
+						if peakTP := extractPeakRateFromBillingData(parsedData); peakTP != nil {
+							accDefaultTP = peakTP
+							if accSource == "" {
+								accSource = "group_peak_rate"
+							}
 						}
 					}
 				}
 			}
 		}
 
-		// 2. Fallback: public /api/v1/model-plaza without credentials (deduplicated per origin).
-		if len(accMatchedModels) == 0 {
+		// 2. Fallback: public /api/v1/model-plaza without credentials or account header overrides
+		// whenever billing did not already cover every requested model.
+		if !billingCoversRequestedModels(accMatchedModels, requestedModels) {
 			plazaKey := origin + "|" + proxyURL
 			if !plazaFetched[plazaKey] {
 				plazaFetched[plazaKey] = true
-				publicTarget := upstreamBillingProbeTarget{proxyURL: proxyURL}
+				publicTarget := upstreamBillingProbeTarget{
+					proxyURL:            proxyURL,
+					skipHeaderOverrides: true,
+				}
 				plazaURL := upstreamSiteRootURL(normalizedBaseURL, "/api/v1/model-plaza")
 				plazaRes := s.fetchUpstreamProbeBodyFollowingRedirects(
 					syncCtx, acc, publicTarget, plazaURL, upstreamModelPlazaSyncMaxBodyBytes,
@@ -249,14 +295,21 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 				}
 			}
 			if groups := plazaCache[plazaKey]; len(groups) > 0 {
-				plazaModels, plazaDefault := extractTimePricingFromPlazaGroups(
+				plazaModels, plazaDefault, missingTZ := extractTimePricingFromPlazaGroups(
 					groups, platform, declaredGroupRate, hasDeclaredRate, requestedModels,
 				)
+				if missingTZ {
+					addWarning("missing_upstream_timezone")
+				}
 				if len(plazaModels) > 0 {
 					for model, tp := range plazaModels {
-						accMatchedModels[model] = tp
+						if _, exists := accMatchedModels[model]; !exists {
+							accMatchedModels[model] = tp
+						}
 					}
-					accSource = "model_plaza"
+					if accSource == "" || accSource == "group_peak_rate" {
+						accSource = "model_plaza"
+					}
 				}
 				if plazaDefault != nil && accDefaultTP == nil {
 					accDefaultTP = plazaDefault
@@ -270,11 +323,8 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 		// Merge results without overwriting earlier higher-priority matches.
 		if len(accMatchedModels) > 0 {
 			for model, tp := range accMatchedModels {
-				if len(result.MatchedModels) >= upstreamTimePricingSyncMaxModels {
-					break
-				}
-				if _, exists := result.MatchedModels[model]; !exists {
-					result.MatchedModels[model] = cloneChannelTimePricing(tp)
+				if _, exists := allMatchedModels[model]; !exists {
+					allMatchedModels[model] = cloneChannelTimePricing(tp)
 				}
 			}
 			if result.Source == "none" || result.Source == "group_peak_rate" {
@@ -295,6 +345,7 @@ func (s *UpstreamBillingProbeService) SyncChannelUpstreamTimePricing(
 		}
 	}
 
+	result.MatchedModels = capMatchedTimePricingModels(allMatchedModels, requestedModels, upstreamTimePricingSyncMaxModels)
 	return result, nil
 }
 
@@ -304,8 +355,12 @@ func (s *UpstreamBillingProbeService) collectUpstreamTimePricingCandidates(
 	platform string,
 	subsiteID *int64,
 ) ([]*Account, error) {
+	type rankedCandidate struct {
+		acc       Account
+		isSub2API bool
+	}
 	seenIDs := make(map[int64]struct{})
-	var raw []Account
+	var raw []rankedCandidate
 	for _, gid := range groupIDs {
 		accounts, err := s.accountRepo.ListByGroup(ctx, gid)
 		if err != nil {
@@ -333,26 +388,27 @@ func (s *UpstreamBillingProbeService) collectUpstreamTimePricingCandidates(
 				!strings.EqualFold(acc.Platform, platform) && !strings.EqualFold(acc.Platform, PlatformComposite) {
 				continue
 			}
-			baseURL := strings.TrimSpace(acc.GetBaseURL())
+			baseURL := resolveUpstreamAccountBaseURL(&acc)
 			if baseURL == "" || upstreamBillingProbeTargetIsOfficialAPI(baseURL) {
 				continue
 			}
 			seenIDs[acc.ID] = struct{}{}
-			raw = append(raw, acc)
+			raw = append(raw, rankedCandidate{
+				acc:       acc,
+				isSub2API: isRecognizedSub2APIAccount(&acc),
+			})
 		}
 	}
 
 	// Prefer accounts already recognized as Sub2API, then by priority/ID for deterministic order.
 	sort.Slice(raw, func(i, j int) bool {
-		iSub2 := isRecognizedSub2APIAccount(&raw[i])
-		jSub2 := isRecognizedSub2APIAccount(&raw[j])
-		if iSub2 != jSub2 {
-			return iSub2
+		if raw[i].isSub2API != raw[j].isSub2API {
+			return raw[i].isSub2API
 		}
-		if raw[i].Priority != raw[j].Priority {
-			return raw[i].Priority < raw[j].Priority
+		if raw[i].acc.Priority != raw[j].acc.Priority {
+			return raw[i].acc.Priority < raw[j].acc.Priority
 		}
-		return raw[i].ID < raw[j].ID
+		return raw[i].acc.ID < raw[j].acc.ID
 	})
 
 	if len(raw) > upstreamTimePricingSyncMaxAccounts {
@@ -362,7 +418,7 @@ func (s *UpstreamBillingProbeService) collectUpstreamTimePricingCandidates(
 	// Reload full account record when proxy_id is set without preloaded Proxy struct.
 	out := make([]*Account, 0, len(raw))
 	for i := range raw {
-		acc := raw[i]
+		acc := raw[i].acc
 		if acc.ProxyID != nil && acc.Proxy == nil {
 			loaded, err := s.accountRepo.GetByID(ctx, acc.ID)
 			if err == nil && loaded != nil {
@@ -385,6 +441,147 @@ func isRecognizedSub2APIAccount(acc *Account) bool {
 	}
 	snap := decodeUpstreamBillingProbeSnapshot(acc.Extra)
 	return snap != nil && snap.UpstreamKind == UpstreamKindSub2API
+}
+
+// parseUpstreamBillingSyncResponse parses /v1/sub2api/billing for schedule sync,
+// accepting supported overnight peak windows (start > end) via wraparound check
+// while keeping full multiplier consistency validation.
+func parseUpstreamBillingSyncResponse(body []byte) (map[string]any, error) {
+	if data, err := parseUpstreamBillingProbeResponse(body); err == nil {
+		return data, nil
+	}
+	var response upstreamBillingProbeResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, err
+	}
+	if response.Object != "sub2api.key_billing" || response.SchemaVersion != 1 || response.BillingScope != "token" {
+		return nil, fmt.Errorf("unexpected billing response schema")
+	}
+	if response.GroupRateMultiplier == nil || response.ResolvedRateMultiplier == nil ||
+		response.PeakRateEnabled == nil || response.EffectiveRateMultiplier == nil {
+		return nil, fmt.Errorf("incomplete billing response")
+	}
+	for _, value := range []float64{
+		*response.GroupRateMultiplier,
+		*response.ResolvedRateMultiplier,
+		*response.EffectiveRateMultiplier,
+	} {
+		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			return nil, fmt.Errorf("invalid billing multiplier")
+		}
+	}
+	observedAt, err := time.Parse(time.RFC3339Nano, response.ObservedAt)
+	if err != nil || observedAt.IsZero() {
+		return nil, fmt.Errorf("invalid observed_at")
+	}
+	expectedResolved := *response.GroupRateMultiplier
+	if response.UserRateMultiplier != nil {
+		if *response.UserRateMultiplier < 0 || math.IsNaN(*response.UserRateMultiplier) || math.IsInf(*response.UserRateMultiplier, 0) {
+			return nil, fmt.Errorf("invalid user billing multiplier")
+		}
+		expectedResolved = *response.UserRateMultiplier
+	}
+	if !equalBillingMultiplier(*response.ResolvedRateMultiplier, expectedResolved) {
+		return nil, fmt.Errorf("inconsistent resolved billing multiplier")
+	}
+	data := map[string]any{
+		"object":                    response.Object,
+		"schema_version":            response.SchemaVersion,
+		"billing_scope":             response.BillingScope,
+		"group_rate_multiplier":     *response.GroupRateMultiplier,
+		"resolved_rate_multiplier":  *response.ResolvedRateMultiplier,
+		"peak_rate_enabled":         *response.PeakRateEnabled,
+		"effective_rate_multiplier": *response.EffectiveRateMultiplier,
+		"observed_at":               observedAt.UTC().Format(time.RFC3339Nano),
+	}
+	if response.UserRateMultiplier != nil {
+		data["user_rate_multiplier"] = *response.UserRateMultiplier
+	}
+	if *response.PeakRateEnabled {
+		if response.PeakStart == nil || response.PeakEnd == nil || response.Timezone == nil ||
+			response.PeakRateMultiplier == nil || response.AppliedPeakMultiplier == nil ||
+			*response.PeakStart == "" || *response.PeakEnd == "" || *response.Timezone == "" ||
+			*response.PeakRateMultiplier < 0 || *response.AppliedPeakMultiplier < 0 ||
+			math.IsNaN(*response.PeakRateMultiplier) || math.IsInf(*response.PeakRateMultiplier, 0) ||
+			math.IsNaN(*response.AppliedPeakMultiplier) || math.IsInf(*response.AppliedPeakMultiplier, 0) {
+			return nil, fmt.Errorf("incomplete peak billing response")
+		}
+		appliedPeak, ok := upstreamBillingPeakMultiplierWithOvernightAt(
+			*response.PeakStart, *response.PeakEnd, *response.Timezone, *response.PeakRateMultiplier, observedAt,
+		)
+		if !ok {
+			return nil, fmt.Errorf("invalid peak billing response")
+		}
+		if !equalBillingMultiplier(*response.AppliedPeakMultiplier, appliedPeak) {
+			return nil, fmt.Errorf("inconsistent applied peak multiplier")
+		}
+		if !equalBillingMultiplier(*response.EffectiveRateMultiplier, *response.ResolvedRateMultiplier*appliedPeak) {
+			return nil, fmt.Errorf("inconsistent effective billing multiplier")
+		}
+		data["peak_start"] = *response.PeakStart
+		data["peak_end"] = *response.PeakEnd
+		data["peak_rate_multiplier"] = *response.PeakRateMultiplier
+		data["applied_peak_multiplier"] = *response.AppliedPeakMultiplier
+		data["timezone"] = *response.Timezone
+	} else {
+		if response.AppliedPeakMultiplier != nil && !equalBillingMultiplier(*response.AppliedPeakMultiplier, 1) {
+			return nil, fmt.Errorf("inconsistent applied peak multiplier")
+		}
+		if !equalBillingMultiplier(*response.EffectiveRateMultiplier, *response.ResolvedRateMultiplier) {
+			return nil, fmt.Errorf("inconsistent effective billing multiplier")
+		}
+	}
+	if sanitizedTP := sanitizeUpstreamModelTimePricingRaw(response.ModelTimePricing); len(sanitizedTP) > 0 {
+		data["model_time_pricing"] = sanitizedTP
+	}
+	return data, nil
+}
+
+func upstreamBillingPeakMultiplierWithOvernightAt(start, end, timezoneName string, peakMultiplier float64, now time.Time) (float64, bool) {
+	startMinute, validStart := parseMinutes(start)
+	endMinute, validEnd := parseMinutes(end)
+	if !validStart || !validEnd || startMinute == endMinute ||
+		peakMultiplier < 0 || math.IsNaN(peakMultiplier) || math.IsInf(peakMultiplier, 0) {
+		return 0, false
+	}
+	location, err := time.LoadLocation(timezoneName)
+	if err != nil {
+		return 0, false
+	}
+	local := now.In(location)
+	minute := local.Hour()*60 + local.Minute()
+	if startMinute < endMinute {
+		if minute >= startMinute && minute < endMinute {
+			return peakMultiplier, true
+		}
+		return 1, true
+	}
+	if minute >= startMinute || minute < endMinute {
+		return peakMultiplier, true
+	}
+	return 1, true
+}
+
+// sanitizeUpstreamModelTimePricingRaw decodes each model schedule independently
+// so one malformed optional entry never fails core billing response parsing.
+func sanitizeUpstreamModelTimePricingRaw(raw json.RawMessage) map[string]*ChannelTimePricing {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil || len(rawMap) == 0 {
+		return nil
+	}
+	parsed := make(map[string]*ChannelTimePricing, len(rawMap))
+	for k, entryRaw := range rawMap {
+		var tp ChannelTimePricing
+		if err := json.Unmarshal(entryRaw, &tp); err != nil {
+			continue
+		}
+		parsed[k] = &tp
+	}
+	return sanitizeUpstreamModelTimePricing(parsed)
 }
 
 func sanitizeUpstreamModelTimePricing(raw map[string]*ChannelTimePricing) map[string]*ChannelTimePricing {
@@ -466,7 +663,7 @@ func channelTimePricingFromPeakRate(startRaw, endRaw, tzRaw string, multiplier f
 	}
 	tz := strings.TrimSpace(tzRaw)
 	if tz == "" {
-		tz = defaultUpstreamTimePricingTimezone
+		return nil
 	}
 	startSec, err1 := timewindow.ParseClock(start, false)
 	endSec, err2 := timewindow.ParseClock(end, true)
@@ -539,11 +736,7 @@ func decodeModelTimePricingFromMap(raw any) map[string]*ChannelTimePricing {
 	if err != nil {
 		return nil
 	}
-	var parsed map[string]*ChannelTimePricing
-	if err := json.Unmarshal(encoded, &parsed); err != nil {
-		return nil
-	}
-	return sanitizeUpstreamModelTimePricing(parsed)
+	return sanitizeUpstreamModelTimePricingRaw(encoded)
 }
 
 func parseUpstreamModelPlazaGroups(body []byte) ([]upstreamModelPlazaGroup, error) {
@@ -566,7 +759,7 @@ func extractTimePricingFromPlazaGroups(
 	declaredGroupRate float64,
 	hasDeclaredRate bool,
 	requestedModels map[string]struct{},
-) (map[string]*ChannelTimePricing, *ChannelTimePricing) {
+) (map[string]*ChannelTimePricing, *ChannelTimePricing, bool) {
 	type scoredGroup struct {
 		group       upstreamModelPlazaGroup
 		modelTP     map[string]*ChannelTimePricing
@@ -577,6 +770,7 @@ func extractTimePricingFromPlazaGroups(
 	}
 
 	var scored []scoredGroup
+	missingTZ := false
 	for idx, g := range groups {
 		gPlatform := strings.ToLower(strings.TrimSpace(g.Platform))
 		if platform != "" && platform != PlatformComposite && gPlatform != "" &&
@@ -605,7 +799,11 @@ func extractTimePricingFromPlazaGroups(
 
 		var groupPeakTP *ChannelTimePricing
 		if g.PeakRateEnabled {
-			groupPeakTP = channelTimePricingFromPeakRate(g.PeakStart, g.PeakEnd, g.Timezone, g.PeakRateMultiplier)
+			if strings.TrimSpace(g.Timezone) == "" {
+				missingTZ = true
+			} else {
+				groupPeakTP = channelTimePricingFromPeakRate(g.PeakStart, g.PeakEnd, g.Timezone, g.PeakRateMultiplier)
+			}
 		}
 		if len(modelTP) == 0 && groupPeakTP == nil {
 			continue
@@ -620,9 +818,6 @@ func extractTimePricingFromPlazaGroups(
 		}
 		score += overlap * 10
 		rateMatch := hasDeclaredRate && declaredGroupRate > 0 && math.Abs(g.RateMultiplier-declaredGroupRate) <= 1e-4
-		if rateMatch {
-			score += 100
-		}
 
 		scored = append(scored, scoredGroup{
 			group:       g,
@@ -635,7 +830,19 @@ func extractTimePricingFromPlazaGroups(
 	}
 
 	if len(scored) == 0 {
-		return nil, nil
+		return nil, nil, missingTZ
+	}
+
+	// Filter by declared group rate BEFORE heuristic ranking so non-matching
+	// groups can never outrank or interrupt eligible rate-matched groups.
+	var rateMatched []scoredGroup
+	for _, sg := range scored {
+		if sg.rateMatch {
+			rateMatched = append(rateMatched, sg)
+		}
+	}
+	if len(rateMatched) > 0 {
+		scored = rateMatched
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
@@ -645,15 +852,9 @@ func extractTimePricingFromPlazaGroups(
 		return scored[i].index < scored[j].index
 	})
 
-	// If any group matched the exact upstream declared group_rate_multiplier,
-	// restrict extraction to rate-matched groups to avoid cross-group pollution.
-	hasRateMatch := scored[0].rateMatch
 	matchedModels := make(map[string]*ChannelTimePricing)
 	var defaultTP *ChannelTimePricing
 	for _, sg := range scored {
-		if hasRateMatch && !sg.rateMatch {
-			break
-		}
 		for model, tp := range sg.modelTP {
 			if _, exists := matchedModels[model]; !exists {
 				matchedModels[model] = cloneChannelTimePricing(tp)
@@ -663,7 +864,106 @@ func extractTimePricingFromPlazaGroups(
 			defaultTP = cloneChannelTimePricing(sg.groupPeakTP)
 		}
 	}
-	return matchedModels, defaultTP
+	return matchedModels, defaultTP, missingTZ
+}
+
+func billingCoversRequestedModels(matched map[string]*ChannelTimePricing, requested map[string]struct{}) bool {
+	if len(matched) == 0 {
+		return false
+	}
+	if len(requested) == 0 {
+		return true
+	}
+	normMatched := make([]string, 0, len(matched))
+	exactSet := make(map[string]struct{}, len(matched))
+	for m := range matched {
+		norm := normalizeChannelPricingModelName(m)
+		if norm == "" {
+			continue
+		}
+		exactSet[norm] = struct{}{}
+		normMatched = append(normMatched, norm)
+	}
+	for req := range requested {
+		if _, ok := exactSet[req]; ok {
+			continue
+		}
+		covered := false
+		if strings.HasSuffix(req, "*") && len(req) > 1 {
+			prefix := strings.TrimSuffix(req, "*")
+			for _, candidate := range normMatched {
+				if strings.HasPrefix(candidate, prefix) {
+					covered = true
+					break
+				}
+			}
+		} else {
+			for _, candidate := range normMatched {
+				if strings.HasSuffix(candidate, "*") && len(candidate) > 1 &&
+					strings.HasPrefix(req, strings.TrimSuffix(candidate, "*")) {
+					covered = true
+					break
+				}
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
+}
+
+func capMatchedTimePricingModels(
+	all map[string]*ChannelTimePricing,
+	requested map[string]struct{},
+	limit int,
+) map[string]*ChannelTimePricing {
+	if len(all) <= limit {
+		return all
+	}
+	keys := make([]string, 0, len(all))
+	for k := range all {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	isRequested := func(model string) bool {
+		if len(requested) == 0 {
+			return false
+		}
+		norm := normalizeChannelPricingModelName(model)
+		if _, ok := requested[norm]; ok {
+			return true
+		}
+		for req := range requested {
+			if strings.HasSuffix(req, "*") && len(req) > 1 && strings.HasPrefix(norm, strings.TrimSuffix(req, "*")) {
+				return true
+			}
+			if strings.HasSuffix(norm, "*") && len(norm) > 1 && strings.HasPrefix(req, strings.TrimSuffix(norm, "*")) {
+				return true
+			}
+		}
+		return false
+	}
+
+	out := make(map[string]*ChannelTimePricing, limit)
+	for _, k := range keys {
+		if len(out) >= limit {
+			break
+		}
+		if isRequested(k) {
+			out[k] = all[k]
+		}
+	}
+	for _, k := range keys {
+		if len(out) >= limit {
+			break
+		}
+		if _, exists := out[k]; !exists {
+			out[k] = all[k]
+		}
+	}
+	return out
 }
 
 func normalizeClockToHHMMSS(raw string, isEnd bool) (string, bool) {

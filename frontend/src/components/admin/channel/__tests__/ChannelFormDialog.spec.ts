@@ -430,7 +430,7 @@ describe('ChannelFormDialog regressions', () => {
     wrapper.unmount()
   })
 
-  it('syncs upstream peak/valley time pricing into matching model entries and submits them', async () => {
+  it('syncs upstream peak/valley time pricing, splits mixed entries, and preserves base prices', async () => {
     const updateChannel = vi.fn().mockResolvedValue(makeChannel())
     const syncUpstreamTimePricing = vi.fn().mockResolvedValue({
       matched_models: {
@@ -454,7 +454,7 @@ describe('ChannelFormDialog regressions', () => {
         model_pricing: [
           {
             platform: 'anthropic',
-            models: ['claude-sonnet-4.5'],
+            models: ['claude-sonnet-4.5', 'claude-haiku-4.5'],
             billing_mode: 'token',
             input_price: 3e-6,
             output_price: 15e-6,
@@ -478,14 +478,22 @@ describe('ChannelFormDialog regressions', () => {
     expect(syncUpstreamTimePricing).toHaveBeenCalledWith({
       platform: 'anthropic',
       group_ids: [11],
-      models: ['claude-sonnet-4.5'],
+      models: ['claude-sonnet-4.5', 'claude-haiku-4.5'],
     })
     expect(showSuccess).toHaveBeenCalled()
 
     await wrapper.get('#channel-form').trigger('submit')
     await flushPromises()
     const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
-    expect(payload.model_pricing?.[0].time_pricing).toEqual({
+    expect(payload.model_pricing).toHaveLength(2)
+    expect(payload.model_pricing?.[0].models).toEqual(['claude-haiku-4.5'])
+    expect(payload.model_pricing?.[0].input_price).toBe(3e-6)
+    expect(payload.model_pricing?.[0].output_price).toBe(15e-6)
+    expect(payload.model_pricing?.[0].time_pricing).toBeNull()
+    expect(payload.model_pricing?.[1].models).toEqual(['claude-sonnet-4.5'])
+    expect(payload.model_pricing?.[1].input_price).toBe(3e-6)
+    expect(payload.model_pricing?.[1].output_price).toBe(15e-6)
+    expect(payload.model_pricing?.[1].time_pricing).toEqual({
       timezone: 'Asia/Shanghai',
       weekdays_only: true,
       periods: [{ start_time: '00:30:00', end_time: '08:30:00', multiplier: 0.5 }],
