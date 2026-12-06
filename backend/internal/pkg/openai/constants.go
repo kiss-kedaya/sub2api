@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Model represents an OpenAI model
@@ -91,6 +92,60 @@ var instructionsGPT6Astra string
 //
 //go:embed codex_gpt61_sol.json
 var CodexGPT61SolMetadata []byte
+
+// CodexGPT62SolMetadata is the complete official descriptor from openai/codex
+// rust-v0.174.0, codex-rs/models-manager/models.json.
+//
+//go:embed codex_gpt62_sol.json
+var CodexGPT62SolMetadata []byte
+
+// CodexGPT62AstraMetadata is the complete official descriptor from openai/codex
+// rust-v0.174.0, codex-rs/models-manager/models.json.
+//
+//go:embed codex_gpt62_astra.json
+var CodexGPT62AstraMetadata []byte
+
+var (
+	codexOfficialInstructionsOnce     sync.Once
+	codexGPT61SolInstructionsTemplate string
+	codexGPT62SolInstructionsTemplate string
+	codexGPT62AstraInstructionsTmpl   string
+)
+
+func extractOfficialInstructionsTemplate(raw []byte) string {
+	var metadata struct {
+		ModelMessages struct {
+			InstructionsTemplate string `json:"instructions_template"`
+		} `json:"model_messages"`
+	}
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		panic(err)
+	}
+	return metadata.ModelMessages.InstructionsTemplate
+}
+
+func initCodexOfficialInstructions() {
+	codexOfficialInstructionsOnce.Do(func() {
+		codexGPT61SolInstructionsTemplate = extractOfficialInstructionsTemplate(CodexGPT61SolMetadata)
+		codexGPT62SolInstructionsTemplate = extractOfficialInstructionsTemplate(CodexGPT62SolMetadata)
+		codexGPT62AstraInstructionsTmpl = extractOfficialInstructionsTemplate(CodexGPT62AstraMetadata)
+	})
+}
+
+// CodexOfficialModelMetadata returns the embedded official Codex model manifest
+// descriptor for models whose complete 0.174.0+ metadata is bundled.
+func CodexOfficialModelMetadata(model string) []byte {
+	switch GPT62ModelID(model) {
+	case "gpt-6.2-sol":
+		return CodexGPT62SolMetadata
+	case "gpt-6.2-astra":
+		return CodexGPT62AstraMetadata
+	}
+	if IsGPT61SolModelSpelling(model) {
+		return CodexGPT61SolMetadata
+	}
+	return nil
+}
 
 // latestCodexInstructions 返回当前已知最新版本的 Codex base instructions，
 // 当前为 GPT-5.5；若 5.5 prompt 意外为空则回退到 DefaultInstructions 保证非空。
@@ -195,16 +250,19 @@ func CanonicalizeOpenAIModelAliasSpelling(model string) string {
 func CodexBaseInstructionsForModel(model string) string {
 	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
 	switch {
+	case GPT62ModelID(canonical) == "gpt-6.2-sol":
+		initCodexOfficialInstructions()
+		if strings.TrimSpace(codexGPT62SolInstructionsTemplate) != "" {
+			return codexGPT62SolInstructionsTemplate
+		}
+	case GPT62ModelID(canonical) == "gpt-6.2-astra":
+		initCodexOfficialInstructions()
+		if strings.TrimSpace(codexGPT62AstraInstructionsTmpl) != "" {
+			return codexGPT62AstraInstructionsTmpl
+		}
 	case IsGPT61SolModelSpelling(canonical):
-		var metadata struct {
-			ModelMessages struct {
-				InstructionsTemplate string `json:"instructions_template"`
-			} `json:"model_messages"`
-		}
-		if err := json.Unmarshal(CodexGPT61SolMetadata, &metadata); err != nil {
-			panic(err)
-		}
-		return metadata.ModelMessages.InstructionsTemplate
+		initCodexOfficialInstructions()
+		return codexGPT61SolInstructionsTemplate
 	case canonical == "gpt-6" || canonical == "gpt-6-astra" || strings.HasPrefix(canonical, "gpt-6-astra-"):
 		if v := strings.TrimSpace(instructionsGPT6Astra); v != "" {
 			return instructionsGPT6Astra
@@ -256,7 +314,7 @@ func GPT62ModelID(model string) string {
 			continue
 		}
 		switch suffix {
-		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "openai-compact":
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "openai-compact":
 			return base
 		}
 	}
