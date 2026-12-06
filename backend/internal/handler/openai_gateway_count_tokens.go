@@ -15,8 +15,6 @@ import (
 	"go.uber.org/zap"
 )
 
-const countTokensMaxLocalBodyBytes = 8 << 20
-
 // ResponsesInputTokens handles native OpenAI POST
 // /v1/responses/input_tokens requests without routing them through the normal
 // Responses generation and usage-recording pipeline.
