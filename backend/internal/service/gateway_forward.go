@@ -765,12 +765,17 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 						return ""
 					}(),
 				})
-				return nil, &UpstreamFailoverError{
+				failoverErr := &UpstreamFailoverError{
 					StatusCode:             resp.StatusCode,
 					ResponseBody:           respBody,
 					ResponseHeaders:        resp.Header.Clone(),
 					RetryableOnSameAccount: PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody),
 				}
+				if isUpstreamCorruptedGzipRequestBody400(resp.StatusCode, respBody) {
+					failoverErr.ClientStatusCode = http.StatusBadGateway
+					failoverErr.ClientMessage = UpstreamCorruptedGzipClientMessage
+				}
+				return nil, failoverErr
 			}
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
 		}
@@ -808,7 +813,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			}
 			if isUpstreamCorruptedGzipRequestBody400(resp.StatusCode, respBody) {
 				failoverErr.ClientStatusCode = http.StatusBadGateway
-				failoverErr.ClientMessage = "Upstream request failed"
+				failoverErr.ClientMessage = UpstreamCorruptedGzipClientMessage
 			}
 			return nil, failoverErr
 		}

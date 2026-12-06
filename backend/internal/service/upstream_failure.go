@@ -117,6 +117,16 @@ func ClassifyUpstreamFailure(statusCode int, headers http.Header, body []byte, e
 	}
 }
 
+// UpstreamCorruptedGzipClientMessage is the sanitized client error message when
+// every eligible upstream returns a corrupted gzip-as-JSON 400 error.
+const UpstreamCorruptedGzipClientMessage = "Upstream request failed"
+
+// IsUpstreamCorruptedGzipRequestBody400 reports whether an upstream HTTP 400
+// response indicates its JSON parser choked on raw gzip magic bytes (0x1f 0x8b).
+func IsUpstreamCorruptedGzipRequestBody400(statusCode int, body []byte) bool {
+	return isUpstreamCorruptedGzipRequestBody400(statusCode, body)
+}
+
 // isUpstreamCorruptedGzipRequestBody400 reports an upstream HTTP 400 whose JSON
 // parser choked on raw gzip magic bytes (0x1f 0x8b). Because sub2api validates
 // and serializes plaintext JSON before forwarding (and http_upstream_request_gzip

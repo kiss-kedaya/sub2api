@@ -594,7 +594,7 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.Scope = GatewayFailureScopeAccount
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
-		failoverErr.ClientMessage = "Upstream request failed"
+		failoverErr.ClientMessage = UpstreamCorruptedGzipClientMessage
 	} else if requestBodyBudget {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = true
