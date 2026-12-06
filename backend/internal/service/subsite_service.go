@@ -44,32 +44,33 @@ const (
 // --- Domain Models (M1–M4) ---
 
 type Subsite struct {
-	ID                      int64      `json:"id"`
-	OwnerUserID             int64      `json:"owner_user_id"`
-	OwnerEmail              string     `json:"owner_email,omitempty"`
-	OwnerUsername           string     `json:"owner_username,omitempty"`
-	Status                  string     `json:"status"`
-	SiteName                string     `json:"site_name"`
-	SiteSubtitle            string     `json:"site_subtitle"`
-	LogoURL                 string     `json:"logo_url"`
-	ContactURL              string     `json:"contact_url"`
-	FooterText              string     `json:"footer_text"`
-	ModelPlazaDescription   string     `json:"model_plaza_description"`
-	ShowMainAnnouncements   bool       `json:"show_main_announcements"`
-	AutoApproveDomains      bool       `json:"auto_approve_domains"`
-	RebateMode              string     `json:"rebate_mode"`
-	InviteRebateEnabled     *bool      `json:"invite_rebate_enabled,omitempty"`
-	InviteRebateRatePercent *float64   `json:"invite_rebate_rate_percent,omitempty"`
-	MaxMarkupRatio          float64    `json:"max_markup_ratio"`
-	CommissionFreezeDays    int        `json:"commission_freeze_days"`
-	DailyTransferLimit      float64    `json:"daily_transfer_limit"`
-	AdminNote               string     `json:"admin_note"`
-	ApprovedAt              *time.Time `json:"approved_at,omitempty"`
-	ApprovedBy              *int64     `json:"approved_by,omitempty"`
-	SuspendedAt             *time.Time `json:"suspended_at,omitempty"`
-	ClosedAt                *time.Time `json:"closed_at,omitempty"`
-	CreatedAt               time.Time  `json:"created_at"`
-	UpdatedAt               time.Time  `json:"updated_at"`
+	ID                        int64      `json:"id"`
+	OwnerUserID               int64      `json:"owner_user_id"`
+	OwnerEmail                string     `json:"owner_email,omitempty"`
+	OwnerUsername             string     `json:"owner_username,omitempty"`
+	Status                    string     `json:"status"`
+	SiteName                  string     `json:"site_name"`
+	SiteSubtitle              string     `json:"site_subtitle"`
+	LogoURL                   string     `json:"logo_url"`
+	ContactURL                string     `json:"contact_url"`
+	FooterText                string     `json:"footer_text"`
+	ModelPlazaDescription     string     `json:"model_plaza_description"`
+	ShowMainAnnouncements     bool       `json:"show_main_announcements"`
+	UsageRankingPublicEnabled bool       `json:"usage_ranking_public_enabled"`
+	AutoApproveDomains        bool       `json:"auto_approve_domains"`
+	RebateMode                string     `json:"rebate_mode"`
+	InviteRebateEnabled       *bool      `json:"invite_rebate_enabled,omitempty"`
+	InviteRebateRatePercent   *float64   `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio            float64    `json:"max_markup_ratio"`
+	CommissionFreezeDays      int        `json:"commission_freeze_days"`
+	DailyTransferLimit        float64    `json:"daily_transfer_limit"`
+	AdminNote                 string     `json:"admin_note"`
+	ApprovedAt                *time.Time `json:"approved_at,omitempty"`
+	ApprovedBy                *int64     `json:"approved_by,omitempty"`
+	SuspendedAt               *time.Time `json:"suspended_at,omitempty"`
+	ClosedAt                  *time.Time `json:"closed_at,omitempty"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	UpdatedAt                 time.Time  `json:"updated_at"`
 }
 
 func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
@@ -77,25 +78,27 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		return nil
 	}
 	showMain := s.ShowMainAnnouncements
+	usageRankingPublic := s.UsageRankingPublicEnabled
 	return &SubsiteTenant{
-		ID:                      s.ID,
-		OwnerUserID:             s.OwnerUserID,
-		Status:                  s.Status,
-		Domain:                  domain,
-		DomainStatus:            domainStatus,
-		SiteName:                s.SiteName,
-		SiteSubtitle:            s.SiteSubtitle,
-		LogoURL:                 s.LogoURL,
-		ContactURL:              s.ContactURL,
-		FooterText:              s.FooterText,
-		ModelPlazaDescription:   s.ModelPlazaDescription,
-		ShowMainAnnouncements:   &showMain,
-		RebateMode:              s.RebateMode,
-		InviteRebateEnabled:     s.IsInviteRebateEnabled(),
-		InviteRebateRatePercent: s.InviteRebateRatePercent,
-		MaxMarkupRatio:          s.MaxMarkupRatio,
-		CommissionFreezeDays:    s.CommissionFreezeDays,
-		DailyTransferLimit:      s.DailyTransferLimit,
+		ID:                        s.ID,
+		OwnerUserID:               s.OwnerUserID,
+		Status:                    s.Status,
+		Domain:                    domain,
+		DomainStatus:              domainStatus,
+		SiteName:                  s.SiteName,
+		SiteSubtitle:              s.SiteSubtitle,
+		LogoURL:                   s.LogoURL,
+		ContactURL:                s.ContactURL,
+		FooterText:                s.FooterText,
+		ModelPlazaDescription:     s.ModelPlazaDescription,
+		ShowMainAnnouncements:     &showMain,
+		UsageRankingPublicEnabled: &usageRankingPublic,
+		RebateMode:                s.RebateMode,
+		InviteRebateEnabled:       s.IsInviteRebateEnabled(),
+		InviteRebateRatePercent:   s.InviteRebateRatePercent,
+		MaxMarkupRatio:            s.MaxMarkupRatio,
+		CommissionFreezeDays:      s.CommissionFreezeDays,
+		DailyTransferLimit:        s.DailyTransferLimit,
 	}
 }
 
@@ -400,13 +403,14 @@ type SubsiteRedeemCodeFilter struct {
 }
 
 type SubsiteBrandUpdateInput struct {
-	SiteName              *string
-	SiteSubtitle          *string
-	LogoURL               *string
-	ContactURL            *string
-	FooterText            *string
-	ModelPlazaDescription *string
-	ShowMainAnnouncements *bool
+	SiteName                  *string
+	SiteSubtitle              *string
+	LogoURL                   *string
+	ContactURL                *string
+	FooterText                *string
+	ModelPlazaDescription     *string
+	ShowMainAnnouncements     *bool
+	UsageRankingPublicEnabled *bool
 }
 
 type SubsiteAdminConfigUpdateInput struct {
@@ -2058,8 +2062,15 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 		v := *input.ShowMainAnnouncements
 		sanitized.ShowMainAnnouncements = &v
 	}
+	if input.UsageRankingPublicEnabled != nil {
+		v := *input.UsageRankingPublicEnabled
+		sanitized.UsageRankingPublicEnabled = &v
+	}
 	sub, err := s.repo.UpdateSubsiteBranding(ctx, subsiteID, sanitized)
 	if err != nil {
+		if !errors.Is(err, ErrSubsiteNotFound) {
+			s.InvalidateCaches(ctx)
+		}
 		return nil, err
 	}
 	s.InvalidateCaches(ctx)

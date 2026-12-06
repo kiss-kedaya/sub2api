@@ -205,6 +205,11 @@ type UserBreakdownDimension struct {
 	BillingType        *int8  // filter by billing_type (non-nil to enable)
 	// SortBy 指定排序列(空 = 默认按 actual_cost)。合法值由 repo 层 allowlist 校验。
 	SortBy string
+	// Tenant isolation scopes (mutually exclusive):
+	// UserSubsiteID > 0 restricts aggregation to users belonging to that subsite.
+	// MainSiteOnly restricts aggregation to main-site users (u.subsite_id IS NULL).
+	UserSubsiteID *int64
+	MainSiteOnly  bool
 }
 
 // APIKeyUsageTrendPoint represents API key usage trend data point

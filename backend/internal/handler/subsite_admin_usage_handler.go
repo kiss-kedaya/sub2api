@@ -614,6 +614,87 @@ func (h *SubsiteAdminHandler) GetUsageModels(c *gin.Context) {
 	})
 }
 
+// SubsiteUserBreakdownItemDTO mirrors admin user breakdown without exposing
+// upstream wholesale account_cost to subsite owners.
+type SubsiteUserBreakdownItemDTO struct {
+	UserID       int64   `json:"user_id"`
+	Email        string  `json:"email"`
+	Requests     int64   `json:"requests"`
+	InputTokens  int64   `json:"input_tokens"`
+	OutputTokens int64   `json:"output_tokens"`
+	CacheTokens  int64   `json:"cache_tokens"`
+	TotalTokens  int64   `json:"total_tokens"`
+	Cost         float64 `json:"cost"`
+	ActualCost   float64 `json:"actual_cost"`
+}
+
+// GetUsageUserBreakdown GET /api/v1/subsite-admin/usage/dashboard/user-breakdown
+func (h *SubsiteAdminHandler) GetUsageUserBreakdown(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	if h.usageSvc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	filters, startTime, endTime, valid := h.resolveSubsiteUsageChartFilters(c, subsite)
+	if !valid {
+		return
+	}
+	subID := subsite.ID
+	sortBy := strings.TrimSpace(c.Query("sort_by"))
+	if sortBy == "" {
+		sortBy = "total_tokens"
+	}
+	limit := 50
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+
+	dim := usagestats.UserBreakdownDimension{
+		GroupID:            filters.GroupID,
+		Model:              filters.Model,
+		ModelType:          usagestats.ModelSourceRequested,
+		UserID:             filters.UserID,
+		APIKeyID:           filters.APIKeyID,
+		AccountID:          0,
+		RequestType:        filters.RequestType,
+		Stream:             filters.Stream,
+		NativeCompactionV2: filters.NativeCompactionV2,
+		BillingType:        filters.BillingType,
+		SortBy:             sortBy,
+		UserSubsiteID:      &subID,
+	}
+
+	stats, err := h.usageSvc.GetUserBreakdownStats(c.Request.Context(), startTime, endTime, dim, limit)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	out := make([]SubsiteUserBreakdownItemDTO, 0, len(stats))
+	for _, item := range stats {
+		out = append(out, SubsiteUserBreakdownItemDTO{
+			UserID:       item.UserID,
+			Email:        item.Email,
+			Requests:     item.Requests,
+			InputTokens:  item.InputTokens,
+			OutputTokens: item.OutputTokens,
+			CacheTokens:  item.CacheTokens,
+			TotalTokens:  item.TotalTokens,
+			Cost:         item.Cost,
+			ActualCost:   item.ActualCost,
+		})
+	}
+	response.Success(c, gin.H{
+		"users":      out,
+		"start_date": startTime.Format("2006-01-02"),
+		"end_date":   endTime.Add(-time.Second).Format("2006-01-02"),
+	})
+}
+
 // ListUsage GET /api/v1/subsite-admin/usage
 func (h *SubsiteAdminHandler) ListUsage(c *gin.Context) {
 	subsite, _, ok := h.requireSubsite(c)

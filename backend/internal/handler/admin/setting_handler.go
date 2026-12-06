@@ -444,6 +444,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		AccountSchedulingThresholds: settings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  settings.AllowUserViewErrorRequests,
+		UsageUserRankingEnabled:     settings.UsageUserRankingEnabled,
 		TeamsEnabled:                settings.TeamsEnabled,
 		SubsiteEnabled:              settings.SubsiteEnabled,
 	}

@@ -154,12 +154,15 @@
       </UCard>
 
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div v-if="errorViewEnabled" class="usage-tabs rounded-lg" role="tablist">
+        <div v-if="errorViewEnabled || usageRankingEnabled" class="usage-tabs rounded-lg" role="tablist">
           <button type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'usage'" @click="activeTab = 'usage'">
             {{ t('usage.tabs.usage') }}
           </button>
-          <button type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'errors'" @click="switchToErrors">
+          <button v-if="errorViewEnabled" type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'errors'" @click="switchToErrors">
             {{ t('usage.tabs.errors') }}
+          </button>
+          <button v-if="usageRankingEnabled" type="button" role="tab" data-testid="usage-tab-ranking" class="usage-tab rounded-md" :aria-selected="activeTab === 'ranking'" @click="switchToRanking">
+            {{ t('usage.tabs.ranking') }}
           </button>
         </div>
         <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -183,7 +186,7 @@
             :aria-label="t('common.reset')"
             @click="resetFilters"
           />
-          <div class="relative" ref="columnDropdownRef">
+          <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
             <UButton
               color="neutral"
               variant="outline"
@@ -220,7 +223,7 @@
               </div>
             </Teleport>
           </div>
-          <UButton v-if="activeTab !== 'errors'" icon="i-lucide-download" class="min-h-11 sm:min-h-0" :disabled="exporting" @click="exportToCSV">{{ t(exportWaiting ? 'usage.exportWaiting' : exporting ? 'usage.exporting' : 'usage.exportCsv') }}</UButton>
+          <UButton v-if="activeTab === 'usage'" icon="i-lucide-download" class="min-h-11 sm:min-h-0" :disabled="exporting" @click="exportToCSV">{{ t(exportWaiting ? 'usage.exportWaiting' : exporting ? 'usage.exporting' : 'usage.exportCsv') }}</UButton>
         </div>
       </div>
 
@@ -273,7 +276,7 @@
       </template>
 
       <UserErrorRequestsTable
-        v-else-if="errorViewEnabled"
+        v-else-if="activeTab === 'errors' && errorViewEnabled"
         :rows="errorRows"
         :total="errorTotal"
         :loading="errorLoading"
@@ -285,6 +288,23 @@
         @update:pageSize="onErrorPageSize"
         @ipGeoBatchFailed="handleIpGeoBatchFailed"
       />
+
+      <UCard
+        v-else-if="activeTab === 'ranking' && usageRankingEnabled && rankingMounted"
+        class="shadow-xs dark:shadow-none"
+        :ui="{ body: 'p-0' }"
+        data-testid="user-usage-ranking-card"
+      >
+        <UserTokenRanking
+          ref="rankingRef"
+          :masked="true"
+          :start-date="startDate"
+          :end-date="endDate"
+          :filters="rankingFilters"
+          :model="filters.model || undefined"
+          :fetch-fn="fetchUserUsageRanking"
+        />
+      </UCard>
     </div>
   </AppLayout>
 
@@ -311,6 +331,8 @@ import GroupDistributionChart from '@/components/charts/GroupDistributionChart.v
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
+import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
+import type { UserBreakdownParams } from '@/api/admin/dashboard'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
@@ -506,8 +528,11 @@ const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
-const activeTab = ref<'usage' | 'errors'>('usage')
+const activeTab = ref<'usage' | 'errors' | 'ranking'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
+const usageRankingEnabled = computed(() => appStore.cachedPublicSettings?.usage_user_ranking_enabled ?? false)
+const rankingMounted = ref(false)
+const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
 
 const filters = ref<UsageQueryParams>({
   start_date: startDate.value,
@@ -805,6 +830,7 @@ const refreshData = () => {
   void loadModelStats()
   void loadChartData()
   if (activeTab.value === 'errors') void loadErrors()
+  if (activeTab.value === 'ranking' && rankingMounted.value) void rankingRef.value?.reload?.()
 }
 
 const loadScopedTeamKeys = async (teamId: number) => {
@@ -1333,6 +1359,35 @@ const switchToErrors = () => {
   activeTab.value = 'errors'
   if (errorRows.value.length === 0) void loadErrors()
 }
+
+const rankingFilters = computed<Record<string, unknown>>(() => {
+  const out: Record<string, unknown> = {}
+  if (filters.value.group_id != null && Number(filters.value.group_id) > 0) {
+    out.group_id = Number(filters.value.group_id)
+  }
+  return out
+})
+
+const fetchUserUsageRanking = (params: UserBreakdownParams) =>
+  usageAPI.getDashboardRanking({
+    start_date: params.start_date,
+    end_date: params.end_date,
+    group_id: params.group_id,
+    model: params.model,
+    sort_by: params.sort_by === 'cost' ? 'actual_cost' : params.sort_by,
+    limit: params.limit,
+  })
+
+const switchToRanking = () => {
+  rankingMounted.value = true
+  activeTab.value = 'ranking'
+}
+
+watch(usageRankingEnabled, (enabled) => {
+  if (!enabled && activeTab.value === 'ranking') {
+    activeTab.value = 'usage'
+  }
+})
 
 onMounted(() => {
   loadSavedColumns()

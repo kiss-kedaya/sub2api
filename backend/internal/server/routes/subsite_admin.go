@@ -133,6 +133,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	usage.GET("/stats", h.SubsiteAdmin.GetUsageStats)
 	usage.GET("/dashboard/trend", h.SubsiteAdmin.GetUsageTrend)
 	usage.GET("/dashboard/models", h.SubsiteAdmin.GetUsageModels)
+	usage.GET("/dashboard/user-breakdown", h.SubsiteAdmin.GetUsageUserBreakdown)
 	usage.GET("/export", stepUp, h.SubsiteAdmin.ExportUsage)
 	usage.GET("/users", h.SubsiteAdmin.SearchUsageUsers)
 	usage.GET("/api-keys", h.SubsiteAdmin.SearchUsageAPIKeys)

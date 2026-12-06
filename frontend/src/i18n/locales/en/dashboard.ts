@@ -858,6 +858,22 @@ export default {
       detailCoordinates: 'Coordinates',
     },
     tabs: { usage: 'Usage', errors: 'Error Requests', ranking: 'User Ranking' },
+    ranking: {
+      subtitle: 'Privacy-masked usage ranking for the selected time range and filters (peer account details are hidden)',
+      selfBadge: 'You',
+      selfRankSummary: 'Your rank: #{rank}',
+      userCount: '{count} ranked',
+      empty: 'No ranking data for the selected range',
+      columns: {
+        user: 'User (Masked)',
+        requests: 'Requests',
+        inputTokens: 'Input Tokens',
+        outputTokens: 'Output Tokens',
+        cacheTokens: 'Cache Tokens',
+        totalTokens: 'Total Tokens',
+        cost: 'Spend'
+      }
+    },
     errors: {
       time: 'Time', model: 'Model', endpoint: 'Endpoint', status: 'Status',
       category: 'Category', platform: 'Platform', message: 'Message',

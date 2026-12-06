@@ -794,6 +794,10 @@ const AdminAPIKeyPrefix = "admin-"
 // their own failed requests on the usage page. Default false (opt-in).
 const SettingKeyAllowUserViewErrorRequests = "allow_user_view_error_requests"
 
+// SettingKeyUsageUserRankingEnabled controls whether end users can view a
+// privacy-masked usage leaderboard on the usage page. Default false (opt-in).
+const SettingKeyUsageUserRankingEnabled = "usage_user_ranking_enabled"
+
 // SettingKeySubsiteCnameTarget stores the platform-wide CNAME target domain for
 // custom subsite domains. Empty value falls back to cfg.Subsite.CnameTarget.
 const SettingKeySubsiteCnameTarget = "subsite_cname_target"
