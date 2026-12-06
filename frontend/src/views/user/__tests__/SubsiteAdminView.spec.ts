@@ -25,6 +25,8 @@ const {
     checkDomainHTTPS: vi.fn(),
     deleteDomain: vi.fn(),
     listGroups: vi.fn(),
+    getGroupAutoSyncRule: vi.fn(),
+    updateGroupAutoSyncRule: vi.fn(),
     listAssignableGroups: vi.fn(),
     updateGroup: vi.fn(),
     batchUpdateGroups: vi.fn(),

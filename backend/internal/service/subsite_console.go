@@ -2596,6 +2596,12 @@ func (s *SubsiteConsoleService) AdminUpdateDistributableGroup(ctx context.Contex
 			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
 		}
 	}
+	if distributable {
+		if _, syncErr := s.AutoSyncDistributableGroupsForEligibleSubsites(ctx, []int64{groupID}); syncErr != nil {
+			slog.Warn("subsite auto-sync after AdminUpdateDistributableGroup failed",
+				"group_id", groupID, "error", syncErr)
+		}
+	}
 	all, err := repo.ListAllGroupsForSubsiteAdmin(ctx)
 	if err != nil {
 		return nil, err
@@ -2684,6 +2690,18 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 		}
 		for _, uid := range revokedUserIDs {
 			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
+		}
+	}
+	enabledGroupIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		if item.SubsiteDistributable {
+			enabledGroupIDs = append(enabledGroupIDs, item.GroupID)
+		}
+	}
+	if len(enabledGroupIDs) > 0 {
+		if _, syncErr := s.AutoSyncDistributableGroupsForEligibleSubsites(ctx, enabledGroupIDs); syncErr != nil {
+			slog.Warn("subsite auto-sync after AdminBatchUpdateDistributableGroups failed",
+				"group_ids", enabledGroupIDs, "error", syncErr)
 		}
 	}
 	return repo.ListAllGroupsForSubsiteAdmin(ctx)

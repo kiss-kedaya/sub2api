@@ -88,6 +88,26 @@ func (r *routeTestSubsiteRepo) ListSubsitePaymentOrders(_ context.Context, _ int
 	return nil, &pagination.PaginationResult{}, nil
 }
 
+func (r *routeTestSubsiteRepo) UpdateSubsiteGroupAutoSyncRule(_ context.Context, subsiteID int64, rule service.SubsiteGroupAutoSyncRule) (*service.Subsite, error) {
+	if r.subsite == nil || r.subsite.ID != subsiteID {
+		return nil, service.ErrSubsiteNotFound
+	}
+	r.subsite.GroupAutoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(rule)
+	cp := *r.subsite
+	return &cp, nil
+}
+
+func (r *routeTestSubsiteRepo) ListActiveAutoSyncSubsites(_ context.Context) ([]service.Subsite, error) {
+	if r.subsite != nil && r.subsite.Status == service.SubsiteStatusActive && r.subsite.GroupAutoSyncRule.Enabled {
+		return []service.Subsite{*r.subsite}, nil
+	}
+	return nil, nil
+}
+
+func (r *routeTestSubsiteRepo) InsertGroupConfigsIfAbsent(_ context.Context, _ []*service.SubsiteGroupConfig) (int, error) {
+	return 0, nil
+}
+
 type routeTestSecurityRepo struct {
 	mu  sync.Mutex
 	cfg *service.SubsiteSecurityConfig
@@ -217,7 +237,7 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 		return w
 	}
 
-	// 1. All 4 security mutations enforce step-up!
+	// 1. All 4 security mutations and auto-sync rule update enforce step-up!
 	allowStepUp = false
 	for _, tc := range []struct {
 		method string
@@ -228,14 +248,29 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 		{http.MethodPut, "/api/v1/subsite-admin/security/oauth", map[string]any{"oauth_providers": map[string]any{"github": map[string]any{"mode": "disabled"}}}},
 		{http.MethodPut, "/api/v1/subsite-admin/security/smtp", map[string]any{"smtp_mode": "disabled"}},
 		{http.MethodPost, "/api/v1/subsite-admin/security/smtp/test", map[string]any{}},
+		{http.MethodPut, "/api/v1/subsite-admin/groups/auto-sync-rule", map[string]any{"enabled": true, "visibility": "show", "pricing_mode": "percent", "pricing_value": 15}},
 	} {
 		w := doReq(tc.method, tc.path, tc.body)
 		require.Equal(t, http.StatusForbidden, w.Code, tc.path)
 		require.Contains(t, w.Body.String(), "STEP_UP_REQUIRED")
 	}
 
+	// GET /groups/auto-sync-rule works without step-up.
+	wAutoGet := doReq(http.MethodGet, "/api/v1/subsite-admin/groups/auto-sync-rule", nil)
+	require.Equal(t, http.StatusOK, wAutoGet.Code)
+	require.Contains(t, wAutoGet.Body.String(), `"enabled":false`)
+
 	// 2. With step-up granted, updates succeed via both `oauth_providers` and `providers`, and GET redacts all secrets!
 	allowStepUp = true
+	wAutoPut := doReq(http.MethodPut, "/api/v1/subsite-admin/groups/auto-sync-rule", map[string]any{
+		"enabled":        true,
+		"visibility":     "show",
+		"pricing_mode":   "percent",
+		"pricing_value":  20,
+		"apply_existing": false,
+	})
+	require.Equal(t, http.StatusOK, wAutoPut.Code)
+	require.Contains(t, wAutoPut.Body.String(), `"pricing_value":20`)
 	w := doReq(http.MethodPut, "/api/v1/subsite-admin/security/captcha", map[string]any{
 		"captcha_provider":     "turnstile",
 		"turnstile_site_key":   "pub-turnstile-site",
@@ -379,6 +414,7 @@ func TestSubsiteAdminRoutes_NilStepUpFailsClosed503(t *testing.T) {
 		{http.MethodGet, "/api/v1/subsite-admin/usage/export"},
 		{http.MethodPost, "/api/v1/subsite-admin/balance-transfers"},
 		{http.MethodPost, "/api/v1/subsite-admin/self-operated/groups"},
+		{http.MethodPut, "/api/v1/subsite-admin/groups/auto-sync-rule"},
 	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(tc.method, tc.path, bytes.NewReader([]byte(`{}`)))

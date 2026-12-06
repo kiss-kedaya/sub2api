@@ -888,10 +888,62 @@ func (h *SubsiteAdminHandler) ListGroups(c *gin.Context) {
 	for _, v := range views {
 		items = append(items, toSubsiteGroupConfigDTO(v))
 	}
+	autoSyncRule, ruleErr := h.consoleSvc.GetOwnerGroupAutoSyncRule(c.Request.Context(), subsite)
+	if ruleErr != nil {
+		autoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(subsite.GroupAutoSyncRule)
+	}
 	response.Success(c, gin.H{
 		"items":            items,
 		"max_markup_ratio": subsite.MaxMarkupRatio,
+		"auto_sync_rule":   autoSyncRule,
 	})
+}
+
+// GetGroupAutoSyncRule GET /api/v1/subsite-admin/groups/auto-sync-rule
+func (h *SubsiteAdminHandler) GetGroupAutoSyncRule(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	rule, err := h.consoleSvc.GetOwnerGroupAutoSyncRule(c.Request.Context(), subsite)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, rule)
+}
+
+// UpdateGroupAutoSyncRule PUT /api/v1/subsite-admin/groups/auto-sync-rule
+func (h *SubsiteAdminHandler) UpdateGroupAutoSyncRule(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled       bool    `json:"enabled"`
+		Visibility    string  `json:"visibility"`
+		PricingMode   string  `json:"pricing_mode"`
+		PricingValue  float64 `json:"pricing_value"`
+		ApplyExisting bool    `json:"apply_existing"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.UpdateOwnerGroupAutoSyncRule(c.Request.Context(), subsite, service.SubsiteGroupAutoSyncRuleUpdateInput{
+		Enabled:       req.Enabled,
+		Visibility:    req.Visibility,
+		PricingMode:   req.PricingMode,
+		PricingValue:  req.PricingValue,
+		ApplyExisting: req.ApplyExisting,
+		ActorUserID:   actorID,
+		ClientIP:      ip.GetClientIP(c),
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
 
 // ListAssignableGroups GET /api/v1/subsite-admin/assignable-groups

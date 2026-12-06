@@ -1,0 +1,143 @@
+//go:build unit
+
+package repository
+
+import (
+	"context"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
+)
+
+func TestSubsiteRepo_GroupAutoSyncMethods(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	t.Run("UpdateSubsiteGroupAutoSyncRule persists JSONB and reloads normalized rule", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+		ruleJSON := `{"enabled":true,"visibility":"show","pricing_mode":"percent","pricing_value":20}`
+		mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsites SET group_auto_sync_rule = $1::jsonb, updated_at = NOW() WHERE id = $2`)).
+			WithArgs(ruleJSON, int64(7)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(regexp.QuoteMeta(`FROM subsites s`)).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "owner_user_id", "email", "username", "status",
+				"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
+				"model_plaza_description", "show_main_announcements", "usage_ranking_public_enabled", "auto_approve_domains",
+				"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
+				"max_markup_ratio", "commission_freeze_days",
+				"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
+				"approved_at", "approved_by", "suspended_at", "closed_at",
+				"created_at", "updated_at",
+			}).AddRow(
+				int64(7), int64(70), "owner@example.test", "owner70", service.SubsiteStatusActive,
+				"Sub7", "", "", "", "", "", true, false, false,
+				service.SubsiteRebateModeHybrid, true, nil, 3.0, 7,
+				1000.0, []byte(ruleJSON), "",
+				nil, nil, nil, nil, now, now,
+			))
+
+		updated, err := repo.UpdateSubsiteGroupAutoSyncRule(ctx, 7, service.SubsiteGroupAutoSyncRule{
+			Enabled:      true,
+			Visibility:   service.SubsiteAutoSyncVisibilityShow,
+			PricingMode:  service.SubsiteAutoSyncPricingModePercent,
+			PricingValue: 20,
+		})
+		require.NoError(t, err)
+		require.True(t, updated.GroupAutoSyncRule.Enabled)
+		require.Equal(t, service.SubsiteAutoSyncVisibilityShow, updated.GroupAutoSyncRule.Visibility)
+		require.Equal(t, service.SubsiteAutoSyncPricingModePercent, updated.GroupAutoSyncRule.PricingMode)
+		require.InDelta(t, 20.0, updated.GroupAutoSyncRule.PricingValue, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ListActiveAutoSyncSubsites queries active enabled subsites only", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+		ruleJSON := `{"enabled":true,"visibility":"hide","pricing_mode":"fixed_delta","pricing_value":0.1}`
+		mock.ExpectQuery(regexp.QuoteMeta(`WHERE s.status = $1 AND s.group_auto_sync_rule @> '{"enabled": true}'::jsonb ORDER BY s.id ASC`)).
+			WithArgs(service.SubsiteStatusActive).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "owner_user_id", "email", "username", "status",
+				"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
+				"model_plaza_description", "show_main_announcements", "usage_ranking_public_enabled", "auto_approve_domains",
+				"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
+				"max_markup_ratio", "commission_freeze_days",
+				"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
+				"approved_at", "approved_by", "suspended_at", "closed_at",
+				"created_at", "updated_at",
+			}).AddRow(
+				int64(11), int64(110), "a@example.test", "a", service.SubsiteStatusActive,
+				"Sub11", "", "", "", "", "", true, false, false,
+				service.SubsiteRebateModeHybrid, true, nil, 3.0, 7,
+				1000.0, []byte(ruleJSON), "",
+				nil, nil, nil, nil, now, now,
+			))
+
+		list, err := repo.ListActiveAutoSyncSubsites(ctx)
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+		require.Equal(t, int64(11), list[0].ID)
+		require.True(t, list[0].GroupAutoSyncRule.Enabled)
+		require.Equal(t, service.SubsiteAutoSyncVisibilityHide, list[0].GroupAutoSyncRule.Visibility)
+		require.InDelta(t, 0.1, list[0].GroupAutoSyncRule.PricingValue, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("InsertGroupConfigsIfAbsent deduplicates pairs and uses ON CONFLICT DO NOTHING", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(regexp.QuoteMeta(
+			`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) VALUES ($1, $2, $3, $4, $5, $6, $7), ($8, $9, $10, $11, $12, $13, $14) ON CONFLICT (subsite_id, group_id) DO NOTHING`,
+		)).WithArgs(
+			int64(1), int64(10), true, "", "", 1.2, 0,
+			int64(1), int64(11), false, "", "", 0.9, 0,
+		).WillReturnResult(sqlmock.NewResult(0, 1)) // 1 conflicted and was preserved, 1 inserted
+		mock.ExpectCommit()
+
+		inserted, err := repo.InsertGroupConfigsIfAbsent(ctx, []*service.SubsiteGroupConfig{
+			{SubsiteID: 1, GroupID: 10, Enabled: true, RateMultiplier: 1.2},
+			{SubsiteID: 1, GroupID: 10, Enabled: false, RateMultiplier: 9.9}, // duplicate pair ignored
+			{SubsiteID: 1, GroupID: 11, Enabled: false, RateMultiplier: 0.9},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, inserted)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("ListUsersAllowedGroupIDs batch loads owner exclusive permissions", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewSubsiteRepository(db).(*subsiteRepository)
+
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY($1::bigint[]) ORDER BY user_id ASC, group_id ASC`)).
+			WithArgs(pq.Array([]int64{101, 102})).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "group_id"}).
+				AddRow(int64(101), int64(20)).
+				AddRow(int64(101), int64(25)))
+
+		got, err := repo.ListUsersAllowedGroupIDs(ctx, []int64{101, 102, 101})
+		require.NoError(t, err)
+		require.Equal(t, []int64{20, 25}, got[101])
+		require.Empty(t, got[102])
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

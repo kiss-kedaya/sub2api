@@ -841,6 +841,11 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if group.Platform == PlatformComposite {
 		s.refreshCompositeRouteCache(ctx, group.ID)
 	}
+	if s.subsiteService != nil && group.SubsiteDistributable && group.Status == StatusActive && !group.IsSubscriptionType() && (group.SubsiteID == nil || *group.SubsiteID == 0) {
+		if _, syncErr := s.subsiteService.AutoSyncDistributableGroupsForEligibleSubsites(ctx, []int64{group.ID}); syncErr != nil {
+			logger.LegacyPrintf("service.admin", "failed to auto-sync subsite groups after CreateGroup: group_id=%d err=%v", group.ID, syncErr)
+		}
+	}
 
 	return group, nil
 }
@@ -1022,6 +1027,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
 	previousPlatform := group.Platform
 	previousIsExclusive := group.IsExclusive
+	previousStatus := group.Status
+	previousSubscriptionType := group.SubscriptionType
 	// 在就地修改字段前保留改价对比快照，供落库成功后通知分组订阅用户。
 	beforePricing := SnapshotGroupPricing(group)
 
@@ -1414,6 +1421,16 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			}
 		} else {
 			s.subsiteService.InvalidateCaches(ctx)
+		}
+	}
+	if s.subsiteService != nil && group.SubsiteDistributable && group.Status == StatusActive && !group.IsSubscriptionType() && (group.SubsiteID == nil || *group.SubsiteID == 0) {
+		becameEligible := previousStatus != StatusActive ||
+			(previousIsExclusive && !group.IsExclusive) ||
+			strings.EqualFold(strings.TrimSpace(previousSubscriptionType), SubscriptionTypeSubscription)
+		if becameEligible {
+			if _, syncErr := s.subsiteService.AutoSyncDistributableGroupsForEligibleSubsites(ctx, []int64{id}); syncErr != nil {
+				logger.LegacyPrintf("service.admin", "failed to auto-sync subsite groups after UpdateGroup: group_id=%d err=%v", id, syncErr)
+			}
 		}
 	}
 
@@ -1994,6 +2011,11 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 		} else if s.authCacheInvalidator != nil {
 			for _, uid := range revokedUsers {
 				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
+			}
+		}
+		if newGroupID > 0 {
+			if _, syncErr := s.subsiteService.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, userID, []int64{newGroupID}); syncErr != nil {
+				logger.LegacyPrintf("service.admin", "failed to auto-sync subsite exclusive group after ReplaceUserGroup: owner_user_id=%d new_group_id=%d err=%v", userID, newGroupID, syncErr)
 			}
 		}
 	}

@@ -90,6 +90,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 
 	// Distributable Groups & L1 Pricing
 	group.GET("/groups", h.SubsiteAdmin.ListGroups)
+	group.GET("/groups/auto-sync-rule", h.SubsiteAdmin.GetGroupAutoSyncRule)
+	group.PUT("/groups/auto-sync-rule", stepUp, h.SubsiteAdmin.UpdateGroupAutoSyncRule)
 	group.GET("/assignable-groups", h.SubsiteAdmin.ListAssignableGroups)
 	group.PUT("/groups/batch", h.SubsiteAdmin.BatchUpdateGroups)
 	group.PUT("/groups/:group_id", h.SubsiteAdmin.UpdateGroup)

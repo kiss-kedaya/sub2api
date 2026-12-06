@@ -65,6 +65,7 @@
     "PUT /subsite-admin/affiliate-config :: src/api/subsiteAdmin.ts#updateAffiliateConfig",
     "PUT /subsite-admin/announcements/${id} :: src/api/subsiteAdmin.ts#updateAnnouncement",
     "PUT /subsite-admin/brand :: src/api/subsiteAdmin.ts#updateBrand",
+    "PUT /subsite-admin/groups/auto-sync-rule :: src/api/subsiteAdmin.ts#updateGroupAutoSyncRule",
     "PUT /subsite-admin/groups/${groupId} :: src/api/subsiteAdmin.ts#updateGroup",
     "PUT /subsite-admin/security/captcha :: src/api/subsiteAdmin.ts#updateSecurityCaptcha",
     "PUT /subsite-admin/security/oauth :: src/api/subsiteAdmin.ts#updateSecurityOAuth",

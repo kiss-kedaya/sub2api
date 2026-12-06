@@ -2164,6 +2164,14 @@
               </div>
             </div>
 
+            <SubsiteAutoSyncRuleBar
+              :rule="autoSyncRule"
+              :unconfigured-count="unconfiguredGroupsCount"
+              :disabled="isSubsiteReadOnly"
+              :saving="savingAutoSyncRule"
+              @save="handleSaveAutoSyncRule"
+            />
+
             <div
               v-if="groups.length > 0"
               class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3.5"
@@ -3847,6 +3855,7 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAffiliatePanel from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
 import SubsiteAnnouncementsPanel from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
+import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
 import SubsiteBonusCodesPanel from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
 import SubsiteClawbackDialog, { type SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
@@ -3899,9 +3908,11 @@ import {
   type SubsiteDomainCNAMECheckResult,
   type SubsiteDownstreamUser,
   type SubsiteDownstreamUserApiKey,
+  type SubsiteGroupAutoSyncRule,
   type SubsiteGroupConfig,
   type SubsiteOverview,
   type SubsiteRedeemCode,
+  type UpdateSubsiteGroupAutoSyncRuleRequest,
 } from '@/api/subsiteAdmin'
 import {
   cleanSubsiteDomainCandidate,
@@ -5341,17 +5352,59 @@ async function loadAssignableGroups(force = false) {
   }
 }
 
+const autoSyncRule = ref<SubsiteGroupAutoSyncRule>({
+  enabled: false,
+  visibility: 'show',
+  pricing_mode: 'percent',
+  pricing_value: 0,
+})
+const savingAutoSyncRule = ref(false)
+const unconfiguredGroupsCount = computed(() =>
+  groups.value.filter((g) => g.configured === false).length,
+)
+
 async function loadGroups() {
   groupsLoading.value = true
   try {
     const res = await subsiteAdminAPI.listGroups()
     groups.value = res.items
+    if (res.auto_sync_rule) {
+      autoSyncRule.value = res.auto_sync_rule
+    }
     groupsLoaded.value = true
     syncOverviewActiveGroupsCount()
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
     groupsLoading.value = false
+  }
+}
+
+async function handleSaveAutoSyncRule(payload: UpdateSubsiteGroupAutoSyncRuleRequest) {
+  if (savingAutoSyncRule.value || isSubsiteReadOnly.value) return
+  savingAutoSyncRule.value = true
+  try {
+    const res = await subsiteAdminAPI.updateGroupAutoSyncRule(payload)
+    if (res?.rule) {
+      autoSyncRule.value = res.rule
+    }
+    if (res?.synced_count && res.synced_count > 0) {
+      await loadGroups()
+      appStore.showSuccess(
+        t('subsiteAdmin.pricing.autoSync.savedWithSynced', { count: res.synced_count }),
+      )
+    } else {
+      appStore.showSuccess(
+        autoSyncRule.value.enabled
+          ? t('subsiteAdmin.pricing.autoSync.savedEnabled')
+          : t('subsiteAdmin.pricing.autoSync.savedDisabled'),
+      )
+    }
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingAutoSyncRule.value = false
   }
 }
 

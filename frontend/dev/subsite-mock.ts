@@ -457,6 +457,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
     active_subsites_count: idx < 4 ? 1 : 0,
   }))
 
+  let autoSyncRule: {
+    enabled: boolean
+    visibility: 'show' | 'hide'
+    pricing_mode: 'percent' | 'fixed_delta' | 'floor'
+    pricing_value: number
+  } = {
+    enabled: false,
+    visibility: 'show',
+    pricing_mode: 'percent',
+    pricing_value: 0,
+  }
+
   const subsiteGroups: SubsiteGroupConfig[] = distributableGroups
     .filter((g) => g.subsite_distributable)
     .map((g, idx) => {
@@ -2266,7 +2278,56 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[]) {
         return { message: 'deleted' }
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/groups') {
-        return { items: clone(subsiteGroups), max_markup_ratio: s.max_markup_ratio }
+        return {
+          items: clone(subsiteGroups),
+          max_markup_ratio: s.max_markup_ratio,
+          auto_sync_rule: clone(autoSyncRule),
+        }
+      }
+      if (method === 'GET' && path === '/api/v1/subsite-admin/groups/auto-sync-rule') {
+        return clone(autoSyncRule)
+      }
+      if (method === 'PUT' && path === '/api/v1/subsite-admin/groups/auto-sync-rule') {
+        const visibility = body.visibility === 'hide' ? 'hide' : 'show'
+        const pricingMode =
+          body.pricing_mode === 'fixed_delta' || body.pricing_mode === 'floor'
+            ? body.pricing_mode
+            : 'percent'
+        const rawVal = Number(body.pricing_value ?? 0)
+        if (!Number.isFinite(rawVal) || rawVal < 0 || (pricingMode === 'fixed_delta' && rawVal > 999999)) {
+          throw new PreviewError(400, '自动同步规则参数无效')
+        }
+        autoSyncRule = {
+          enabled: Boolean(body.enabled),
+          visibility,
+          pricing_mode: pricingMode,
+          pricing_value: pricingMode === 'floor' ? 0 : rawVal,
+        }
+        let syncedCount = 0
+        if (autoSyncRule.enabled && Boolean(body.apply_existing)) {
+          const now = new Date().toISOString()
+          for (const g of subsiteGroups) {
+            if (g.configured) continue
+            const floor = g.floor_rate_multiplier
+            let rate = floor
+            if (autoSyncRule.pricing_mode === 'percent') {
+              rate = Math.round(Math.max(floor, floor * (1 + autoSyncRule.pricing_value / 100)) * 10000) / 10000
+            } else if (autoSyncRule.pricing_mode === 'fixed_delta') {
+              rate = Math.round(Math.max(floor, floor + autoSyncRule.pricing_value) * 10000) / 10000
+            }
+            g.enabled = autoSyncRule.visibility === 'show'
+            g.configured = true
+            g.rate_multiplier = Math.min(999999, Math.max(floor, rate))
+            g.updated_at = now
+            syncedCount++
+          }
+        }
+        recordAudit(s.id, 'group_auto_sync_rule.update', 'subsite', String(s.id), {
+          ...autoSyncRule,
+          apply_existing: Boolean(body.apply_existing),
+          synced_count: syncedCount,
+        })
+        return { rule: clone(autoSyncRule), synced_count: syncedCount }
       }
       if (method === 'PUT' && path === '/api/v1/subsite-admin/groups/batch') {
         const items = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : []

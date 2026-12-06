@@ -369,6 +369,11 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
 			}
 		}
+		if addedGroupIDs := addedInt64IDs(oldAllowedGroups, user.AllowedGroups); len(addedGroupIDs) > 0 {
+			if _, syncErr := s.subsiteService.AutoSyncSubsiteForOwnerExclusiveGrant(ctx, user.ID, addedGroupIDs); syncErr != nil {
+				logger.LegacyPrintf("service.admin", "failed to auto-sync subsite exclusive groups for owner: owner_user_id=%d err=%v", user.ID, syncErr)
+			}
+		}
 	}
 
 	concurrencyDiff := user.Concurrency - oldConcurrency
@@ -413,6 +418,34 @@ func sameInt64Set(a, b []int64) bool {
 		counts[v]--
 	}
 	return true
+}
+
+func addedInt64IDs(before, after []int64) []int64 {
+	if len(after) == 0 {
+		return nil
+	}
+	existing := make(map[int64]struct{}, len(before))
+	for _, id := range before {
+		if id > 0 {
+			existing[id] = struct{}{}
+		}
+	}
+	seen := make(map[int64]struct{}, len(after))
+	added := make([]int64, 0)
+	for _, id := range after {
+		if id <= 0 {
+			continue
+		}
+		if _, had := existing[id]; had {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		added = append(added, id)
+	}
+	return added
 }
 
 func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
