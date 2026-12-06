@@ -243,6 +243,16 @@ func isOfficialOpenAIImagesBaseURL(raw string) bool {
 	return strings.EqualFold(parsed.Hostname(), "api.openai.com")
 }
 
+func newOfficialOpenAIMultipartURLImagesError() *OpenAIImagesUpstreamError {
+	return &OpenAIImagesUpstreamError{
+		StatusCode: http.StatusBadRequest,
+		ErrorType:  "invalid_request_error",
+		Code:       "unsupported_multipart_image_url",
+		Param:      "image",
+		Message:    "official OpenAI multipart /v1/images/edits does not support URL text fields; use application/json with images[].image_url or upload image files",
+	}
+}
+
 func (r *OpenAIImagesRequest) StickySessionSeed() string {
 	if r == nil {
 		return ""
@@ -1187,13 +1197,24 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		return nil, err
 	}
 	upstreamEndpoint := parsed.Endpoint
+	officialOpenAI := isOfficialOpenAIImagesBaseURL(account.GetOpenAIBaseURL())
 	switch {
 	case parsed.IsEdits():
+		if officialOpenAI && parsed.Multipart && len(parsed.InputImageURLs) > 0 {
+			upErr := newOfficialOpenAIMultipartURLImagesError()
+			writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+			return nil, upErr
+		}
 		forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
 		if err != nil {
 			return nil, err
 		}
-	case parsed.Endpoint == openAIImagesGenerationsEndpoint && parsed.HasInputImages() && isOfficialOpenAIImagesBaseURL(account.GetOpenAIBaseURL()):
+	case parsed.Endpoint == openAIImagesGenerationsEndpoint && parsed.HasInputImages() && officialOpenAI:
+		if parsed.Multipart && len(parsed.InputImageURLs) > 0 {
+			upErr := newOfficialOpenAIMultipartURLImagesError()
+			writeOpenAIImagesUpstreamErrorResponse(c, upErr)
+			return nil, upErr
+		}
 		forwardBody, err = normalizeOpenAIImagesAPIKeyJSONImageRefs(forwardBody, parsed)
 		if err != nil {
 			return nil, err
@@ -1275,7 +1296,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	imageCount := parsed.N
 	var firstTokenMs *int
 	if parsed.Stream && isEventStreamResponse(resp.Header) {
-		streamUsage, streamCount, streamSizes, ttft, err := s.handleOpenAIImagesStreamingResponse(resp, c, startTime)
+		translateEditToGeneration := parsed.Endpoint == openAIImagesGenerationsEndpoint && upstreamEndpoint == openAIImagesEditsEndpoint
+		streamUsage, streamCount, streamSizes, ttft, err := s.handleOpenAIImagesStreamingResponseWithOptions(resp, c, startTime, nil, translateEditToGeneration)
 		if err != nil {
 			if streamCount > 0 {
 				return &OpenAIForwardResult{
@@ -1553,6 +1575,25 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	return usage, extractOpenAIImageCountFromJSONBytes(body), collectOpenAIResponseImageOutputSizesFromJSONBytes(body), nil
 }
 
+func writeOpenAIImagesMultilineSSEEvent(c *gin.Context, flusher http.Flusher, eventName string, payload []byte) error {
+	if strings.TrimSpace(eventName) != "" {
+		if _, err := fmt.Fprintf(c.Writer, "event: %s\n", eventName); err != nil {
+			return err
+		}
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\r", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		if _, err := fmt.Fprintf(c.Writer, "data: %s\n", line); err != nil {
+			return err
+		}
+	}
+	if _, err := c.Writer.Write([]byte("\n")); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
+}
+
 func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	resp *http.Response,
 	c *gin.Context,
@@ -1563,6 +1604,17 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	if len(directRequests) > 0 {
 		direct = directRequests[0]
 	}
+	return s.handleOpenAIImagesStreamingResponseWithOptions(resp, c, startTime, direct, false)
+}
+
+func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponseWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	startTime time.Time,
+	direct *OpenAIImagesRequest,
+	translateEditToGenerationEvents bool,
+) (OpenAIUsage, int, []string, *int, error) {
+	rawPassthrough := direct == nil && !translateEditToGenerationEvents
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {
@@ -1587,6 +1639,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 	seenSSEData := false
 	fallbackTooLarge := false
 	var sseData openAISSEDataAccumulator
+	currentEventName := ""
 	pendingErrorHeader := ""
 	financialTerminal := false
 	var streamErr error
@@ -1632,7 +1685,56 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		mergeOpenAIUsage(&usage, dataBytes)
 		imageCounter.AddSSEData(dataBytes)
-		if direct == nil || string(dataBytes) == "[DONE]" {
+		if direct == nil {
+			if !translateEditToGenerationEvents {
+				return
+			}
+			if string(dataBytes) == "[DONE]" {
+				if !clientDisconnected {
+					if _, writeErr := c.Writer.Write([]byte("data: [DONE]\n\n")); writeErr != nil {
+						markClientDisconnected()
+					} else {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+				}
+				return
+			}
+			eventType := ""
+			if gjson.ValidBytes(dataBytes) {
+				jsonType := strings.TrimSpace(gjson.GetBytes(dataBytes, "type").String())
+				if strings.HasPrefix(jsonType, "image_edit.") {
+					jsonType = strings.Replace(jsonType, "image_edit.", "image_generation.", 1)
+					dataBytes, _ = sjson.SetBytes(dataBytes, "type", jsonType)
+				}
+				var compacted bytes.Buffer
+				if json.Compact(&compacted, dataBytes) == nil {
+					dataBytes = compacted.Bytes()
+				}
+				eventType = jsonType
+			}
+			if eventType == "" && currentEventName != "" {
+				eventType = currentEventName
+				if strings.HasPrefix(eventType, "image_edit.") {
+					eventType = strings.Replace(eventType, "image_edit.", "image_generation.", 1)
+				}
+			}
+			if !clientDisconnected {
+				if bytes.ContainsAny(dataBytes, "\r\n") {
+					if err := writeOpenAIImagesMultilineSSEEvent(c, flusher, eventType, dataBytes); err != nil {
+						markClientDisconnected()
+					} else {
+						lastDownstreamWriteAt = time.Now()
+					}
+				} else if err := s.writeOpenAIImagesStreamEvent(c, flusher, eventType, dataBytes); err != nil {
+					markClientDisconnected()
+				} else {
+					lastDownstreamWriteAt = time.Now()
+				}
+			}
+			return
+		}
+		if string(dataBytes) == "[DONE]" {
 			return
 		}
 		if directUsage, ok := codexDirectImagesUsage(dataBytes); ok {
@@ -1650,9 +1752,13 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		eventType := gjson.GetBytes(dataBytes, "type").String()
 		// The native edit endpoint still names its events image_generation.*;
-		// keep the edit event names clients already use.
+		// keep the edit event names clients already use, and vice versa when a
+		// generations request with reference images was routed to /images/edits.
 		if strings.HasPrefix(eventType, "image_generation.") && direct.IsEdits() {
 			eventType = strings.Replace(eventType, "image_generation.", "image_edit.", 1)
+			dataBytes, _ = sjson.SetBytes(dataBytes, "type", eventType)
+		} else if strings.HasPrefix(eventType, "image_edit.") && !direct.IsEdits() {
+			eventType = strings.Replace(eventType, "image_edit.", "image_generation.", 1)
 			dataBytes, _ = sjson.SetBytes(dataBytes, "type", eventType)
 		}
 		if direct.ResponseFormat == "url" {
@@ -1678,6 +1784,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 
 	flushSSEEvent := func() {
 		sseData.Flush(processSSEData)
+		currentEventName = ""
 	}
 
 	processLine := func(line []byte) {
@@ -1696,7 +1803,11 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			}
 		}
 		if pendingErrorHeader != "" {
-			line = append([]byte(pendingErrorHeader), line...)
+			if rawPassthrough {
+				line = append([]byte(pendingErrorHeader), line...)
+			} else {
+				currentEventName = "error"
+			}
 			pendingErrorHeader = ""
 		}
 		if len(line) == 0 {
@@ -1706,7 +1817,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
 		}
-		if !clientDisconnected && direct == nil {
+		if !clientDisconnected && rawPassthrough {
 			if _, writeErr := c.Writer.Write(line); writeErr != nil {
 				markClientDisconnected()
 			} else {
@@ -1716,8 +1827,41 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 
 		trimmedLine := strings.TrimRight(string(line), "\r\n")
+		if translateEditToGenerationEvents && direct == nil {
+			if strings.HasPrefix(trimmedLine, ":") {
+				if !clientDisconnected {
+					if _, writeErr := c.Writer.Write(line); writeErr != nil {
+						markClientDisconnected()
+					} else {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+				}
+				return
+			}
+			if strings.HasPrefix(trimmedLine, "event:") {
+				currentEventName = strings.TrimSpace(strings.TrimPrefix(trimmedLine, "event:"))
+				return
+			}
+			if data, ok := extractOpenAISSEDataLine(trimmedLine); ok && strings.TrimSpace(data) == "[DONE]" {
+				flushSSEEvent()
+				seenSSEData = true
+				if !clientDisconnected {
+					if _, writeErr := c.Writer.Write([]byte("data: [DONE]\n\n")); writeErr != nil {
+						markClientDisconnected()
+					} else {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+				}
+				return
+			}
+		}
 		if _, ok := extractOpenAISSEDataLine(trimmedLine); ok || strings.TrimSpace(trimmedLine) == "" {
 			sseData.AddLine(trimmedLine, processSSEData)
+			if strings.TrimSpace(trimmedLine) == "" {
+				currentEventName = ""
+			}
 			return
 		}
 		if !seenSSEData && !fallbackTooLarge {
@@ -1737,6 +1881,14 @@ func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(
 		}
 		if seenSSEData || fallbackBody.Len() == 0 {
 			return
+		}
+		if translateEditToGenerationEvents && !clientDisconnected {
+			if _, writeErr := c.Writer.Write(fallbackBody.Bytes()); writeErr != nil {
+				markClientDisconnected()
+			} else {
+				flusher.Flush()
+				lastDownstreamWriteAt = time.Now()
+			}
 		}
 		body := bytes.TrimSpace(fallbackBody.Bytes())
 		if len(body) == 0 {

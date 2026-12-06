@@ -751,4 +751,162 @@ func TestOpenAIImages_PreservesMultipartMixedOrderUnquotesJSONStringAndNormalize
 		require.NoError(t, err)
 		require.Equal(t, string(body), string(out))
 	})
+
+	t.Run("official OpenAI multipart generations rejects URL text fields before upstream and forwards file uploads to edits", func(t *testing.T) {
+		accOfficial := &Account{
+			ID:          32,
+			Name:        "official-openai",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key", "base_url": "https://api.openai.com/v1"},
+		}
+
+		// 1. Multipart URL text field on /v1/images/generations -> 400 before upstream.
+		var urlBuf bytes.Buffer
+		wURL := multipart.NewWriter(&urlBuf)
+		require.NoError(t, wURL.WriteField("model", "gpt-image-2.6"))
+		require.NoError(t, wURL.WriteField("prompt", "keep sticker"))
+		require.NoError(t, wURL.WriteField("reference_images", "https://example.com/ref.png"))
+		require.NoError(t, wURL.Close())
+
+		reqURL := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(urlBuf.Bytes()))
+		reqURL.Header.Set("Content-Type", wURL.FormDataContentType())
+		recURL := httptest.NewRecorder()
+		cURL, _ := gin.CreateTestContext(recURL)
+		cURL.Request = reqURL
+		cURL.Set("api_key", &APIKey{ID: 12})
+
+		upstreamURL := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svcURL := newOpenAIImagesTestService(upstreamURL)
+		parsedURL, err := svcURL.ParseOpenAIImagesRequest(cURL, urlBuf.Bytes())
+		require.NoError(t, err)
+		res, err := svcURL.ForwardImages(context.Background(), cURL, accOfficial, urlBuf.Bytes(), parsedURL, "")
+		require.Nil(t, res)
+		var upErr *OpenAIImagesUpstreamError
+		require.ErrorAs(t, err, &upErr)
+		require.Equal(t, http.StatusBadRequest, upErr.StatusCode)
+		require.Equal(t, http.StatusBadRequest, recURL.Code)
+		require.Nil(t, upstreamURL.lastReq, "must fail closed before calling official OpenAI upstream")
+
+		// 2. Multipart URL text field directly on /v1/images/edits -> 400 before upstream as well.
+		reqEditURL := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(urlBuf.Bytes()))
+		reqEditURL.Header.Set("Content-Type", wURL.FormDataContentType())
+		recEditURL := httptest.NewRecorder()
+		cEditURL, _ := gin.CreateTestContext(recEditURL)
+		cEditURL.Request = reqEditURL
+		cEditURL.Set("api_key", &APIKey{ID: 13})
+
+		upstreamEditURL := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svcEditURL := newOpenAIImagesTestService(upstreamEditURL)
+		parsedEditURL, err := svcEditURL.ParseOpenAIImagesRequest(cEditURL, urlBuf.Bytes())
+		require.NoError(t, err)
+		res, err = svcEditURL.ForwardImages(context.Background(), cEditURL, accOfficial, urlBuf.Bytes(), parsedEditURL, "")
+		require.Nil(t, res)
+		require.Equal(t, http.StatusBadRequest, recEditURL.Code)
+		require.Nil(t, upstreamEditURL.lastReq)
+
+		// 3. Multipart real file upload on /v1/images/generations -> forwards normally to /v1/images/edits.
+		var fileBuf bytes.Buffer
+		wFile := multipart.NewWriter(&fileBuf)
+		require.NoError(t, wFile.WriteField("model", "gpt-image-2.6"))
+		require.NoError(t, wFile.WriteField("prompt", "edit uploaded sticker"))
+		part, err := wFile.CreateFormFile("image", "sticker.png")
+		require.NoError(t, err)
+		_, err = part.Write(testTinyPNGBytes)
+		require.NoError(t, err)
+		require.NoError(t, wFile.Close())
+
+		reqFile := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(fileBuf.Bytes()))
+		reqFile.Header.Set("Content-Type", wFile.FormDataContentType())
+		cFile, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cFile.Request = reqFile
+		cFile.Set("api_key", &APIKey{ID: 14})
+
+		upstreamFile := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+		svcFile := newOpenAIImagesTestService(upstreamFile)
+		parsedFile, err := svcFile.ParseOpenAIImagesRequest(cFile, fileBuf.Bytes())
+		require.NoError(t, err)
+		res, err = svcFile.ForwardImages(context.Background(), cFile, accOfficial, fileBuf.Bytes(), parsedFile, "")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.NotNil(t, upstreamFile.lastReq)
+		require.Equal(t, "https://api.openai.com/v1/images/edits", upstreamFile.lastReq.URL.String())
+	})
+
+	t.Run("official OpenAI streaming generations->edits translates image_edit.* events to image_generation.* while real edits keeps image_edit.*", func(t *testing.T) {
+		accOfficial := &Account{
+			ID:          33,
+			Name:        "official-openai",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-key", "base_url": "https://api.openai.com/v1"},
+		}
+		upstreamSSE := ": keepalive\n" +
+			"event: image_edit.partial_image\n" +
+			"data: {\"type\":\"image_edit.partial_image\",\n" +
+			"data: \"partial_image_index\":0,\"b64_json\":\"cGFydA==\"}\n\n" +
+			"event: image_edit.completed\n" +
+			"data: {\"type\":\"image_edit.completed\",\"b64_json\":\"aW1hZ2U=\",\"usage\":{\"input_tokens\":101,\"output_tokens\":202,\"output_tokens_details\":{\"image_tokens\":202}}}\n\n" +
+			"data: [DONE]\n\n"
+
+		// 1. /v1/images/generations + reference_images + stream=true -> routes to /v1/images/edits and translates events back to image_generation.*
+		genBody := []byte(`{"model":"gpt-image-2.6","prompt":"keep sticker","stream":true,"reference_images":["https://example.com/ref.png"]}`)
+		reqGen := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(genBody))
+		reqGen.Header.Set("Content-Type", "application/json")
+		recGen := httptest.NewRecorder()
+		cGen, _ := gin.CreateTestContext(recGen)
+		cGen.Request = reqGen
+		cGen.Set("api_key", &APIKey{ID: 15})
+
+		upstreamGen := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamSSE)),
+		}}
+		svcGen := newOpenAIImagesTestService(upstreamGen)
+		parsedGen, err := svcGen.ParseOpenAIImagesRequest(cGen, genBody)
+		require.NoError(t, err)
+		resGen, err := svcGen.ForwardImages(context.Background(), cGen, accOfficial, genBody, parsedGen, "")
+		require.NoError(t, err)
+		require.NotNil(t, resGen)
+		require.Equal(t, "https://api.openai.com/v1/images/edits", upstreamGen.lastReq.URL.String())
+		require.Equal(t, 1, resGen.ImageCount)
+		require.Equal(t, 101, resGen.Usage.InputTokens)
+		require.Equal(t, 202, resGen.Usage.ImageOutputTokens)
+
+		genOut := recGen.Body.String()
+		require.Contains(t, genOut, ": keepalive\n")
+		require.Contains(t, genOut, "event: image_generation.partial_image\n")
+		require.Contains(t, genOut, "data: {\"type\":\"image_generation.partial_image\",\"partial_image_index\":0,\"b64_json\":\"cGFydA==\"}\n\n")
+		require.Contains(t, genOut, "event: image_generation.completed\n")
+		require.Contains(t, genOut, `"type":"image_generation.completed"`)
+		require.Contains(t, genOut, "data: [DONE]\n\n")
+		require.NotContains(t, genOut, "image_edit.")
+
+		// 2. Real /v1/images/edits + stream=true keeps image_edit.* untouched.
+		editBody := []byte(`{"model":"gpt-image-2.6","prompt":"edit sticker","stream":true,"images":[{"image_url":"https://example.com/ref.png"}]}`)
+		reqEdit := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(editBody))
+		reqEdit.Header.Set("Content-Type", "application/json")
+		recEdit := httptest.NewRecorder()
+		cEdit, _ := gin.CreateTestContext(recEdit)
+		cEdit.Request = reqEdit
+		cEdit.Set("api_key", &APIKey{ID: 16})
+
+		upstreamEdit := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(upstreamSSE)),
+		}}
+		svcEdit := newOpenAIImagesTestService(upstreamEdit)
+		parsedEdit, err := svcEdit.ParseOpenAIImagesRequest(cEdit, editBody)
+		require.NoError(t, err)
+		resEdit, err := svcEdit.ForwardImages(context.Background(), cEdit, accOfficial, editBody, parsedEdit, "")
+		require.NoError(t, err)
+		require.NotNil(t, resEdit)
+		require.Equal(t, 1, resEdit.ImageCount)
+		editOut := recEdit.Body.String()
+		require.Contains(t, editOut, "event: image_edit.partial_image\n")
+		require.Contains(t, editOut, "event: image_edit.completed\n")
+		require.NotContains(t, editOut, "image_generation.")
+	})
 }
