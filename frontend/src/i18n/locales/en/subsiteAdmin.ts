@@ -1601,7 +1601,12 @@ export default {
       description: 'Inspect availability, TTFT latency, error breakdown, and user usage rankings for your self-operated groups.',
       emptyNoGroupsTitle: 'No Self-Operated Groups Yet',
       emptyNoGroupsDescription: 'Create a self-operated group and bind upstream accounts first to view real-time health metrics and error details.',
-      emptyNoGroupsAction: 'Go to Self-Operated Groups'
+      emptyNoGroupsAction: 'Go to Self-Operated Groups',
+      customerVisibleLabel: 'Show on Customer Monitor Page',
+      customerVisibleHint: 'When enabled, your subsite customers can view authorized self-operated channels on the Channel Status page.',
+      customerVisibleSavedOn: 'Enabled: self-operated channels are now visible on the customer monitor page',
+      customerVisibleSavedOff: 'Disabled: self-operated channels are now hidden from the customer monitor page',
+      customerVisibleSaveFailed: 'Failed to update customer monitor visibility'
     }
   },
   usage: {

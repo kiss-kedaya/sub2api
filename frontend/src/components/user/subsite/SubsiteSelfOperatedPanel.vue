@@ -779,13 +779,35 @@
 
     <!-- ==================== SUBTAB D: SELF-OPERATED CHANNEL MONITOR ==================== -->
     <div v-else-if="activeSubtab === 'monitor'" class="surface-card overflow-hidden p-4 sm:p-5">
-      <div class="mb-4">
-        <h2 class="text-base font-semibold text-highlighted">
-          {{ t('subsiteAdmin.selfOperated.monitor.title') }}
-        </h2>
-        <p class="mt-1 text-xs leading-5 text-muted">
-          {{ t('subsiteAdmin.selfOperated.monitor.description') }}
-        </p>
+      <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-highlighted">
+            {{ t('subsiteAdmin.selfOperated.monitor.title') }}
+          </h2>
+          <p class="mt-1 text-xs leading-5 text-muted">
+            {{ t('subsiteAdmin.selfOperated.monitor.description') }}
+          </p>
+        </div>
+        <div
+          class="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-default bg-elevated/50 px-3.5 py-2.5 sm:justify-start"
+          data-testid="self-operated-monitor-customer-visible-card"
+        >
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-highlighted">
+              {{ t('subsiteAdmin.selfOperated.monitor.customerVisibleLabel') }}
+            </div>
+            <p class="text-[11px] leading-4 text-muted">
+              {{ t('subsiteAdmin.selfOperated.monitor.customerVisibleHint') }}
+            </p>
+          </div>
+          <USwitch
+            :model-value="showSelfOperatedMonitorToCustomers"
+            :disabled="readOnly || savingMonitorCustomerVisibility"
+            :aria-label="t('subsiteAdmin.selfOperated.monitor.customerVisibleLabel')"
+            data-testid="self-operated-monitor-customer-visible-switch"
+            @update:model-value="toggleMonitorCustomerVisibility"
+          />
+        </div>
       </div>
       <MonitorDashboardPanel
         ref="monitorPanelRef"
@@ -1590,6 +1612,9 @@ const batchProbingBilling = ref(false)
 const pendingAnomalyOverride = ref<PendingAnomalyOverride | null>(null)
 const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
 const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
+const showSelfOperatedMonitorToCustomers = ref(true)
+const monitorCustomerVisibilityLoaded = ref(false)
+const savingMonitorCustomerVisibility = ref(false)
 let upstreamBillingAbortController: AbortController | null = null
 let upstreamBillingTimer: ReturnType<typeof setInterval> | null = null
 let upstreamBillingEpoch = 0
@@ -2509,6 +2534,43 @@ async function refreshUpstreamBillingRates() {
   }
 }
 
+async function loadMonitorCustomerVisibility() {
+  if (monitorCustomerVisibilityLoaded.value || typeof subsiteAdminAPI.getBrand !== 'function') return
+  try {
+    const brand = await subsiteAdminAPI.getBrand()
+    if (brand && typeof brand.show_self_operated_monitor === 'boolean') {
+      showSelfOperatedMonitorToCustomers.value = brand.show_self_operated_monitor
+    }
+    monitorCustomerVisibilityLoaded.value = true
+  } catch {
+    // Non-blocking: monitor panel still loads with default true state.
+  }
+}
+
+async function toggleMonitorCustomerVisibility(next: boolean) {
+  if (props.readOnly || savingMonitorCustomerVisibility.value || typeof subsiteAdminAPI.updateBrand !== 'function') return
+  const prev = showSelfOperatedMonitorToCustomers.value
+  showSelfOperatedMonitorToCustomers.value = next
+  savingMonitorCustomerVisibility.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateBrand({ show_self_operated_monitor: next })
+    showSelfOperatedMonitorToCustomers.value = updated?.show_self_operated_monitor ?? next
+    monitorCustomerVisibilityLoaded.value = true
+    appStore.showSuccess(
+      showSelfOperatedMonitorToCustomers.value
+        ? t('subsiteAdmin.selfOperated.monitor.customerVisibleSavedOn')
+        : t('subsiteAdmin.selfOperated.monitor.customerVisibleSavedOff'),
+    )
+  } catch (err) {
+    showSelfOperatedMonitorToCustomers.value = prev
+    appStore.showError(
+      extractSubsiteErrorMessage(err, t('subsiteAdmin.selfOperated.monitor.customerVisibleSaveFailed'), t),
+    )
+  } finally {
+    savingMonitorCustomerVisibility.value = false
+  }
+}
+
 async function switchSubtab(next: SelfOperatedSubtab) {
   if (activeSubtab.value !== next) {
     invalidateUpstreamBillingPolls(false)
@@ -2516,6 +2578,7 @@ async function switchSubtab(next: SelfOperatedSubtab) {
   activeSubtab.value = next
   if (next === 'groups' && !groupsLoaded.value) await loadGroups()
   else if (next === 'accounts' && !accountsLoaded.value) await loadAccounts()
+  else if (next === 'monitor') void loadMonitorCustomerVisibility()
 }
 
 async function ensureLoaded() {

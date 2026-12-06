@@ -56,6 +56,7 @@ type Subsite struct {
 	FooterText              string     `json:"footer_text"`
 	ModelPlazaDescription   string     `json:"model_plaza_description"`
 	ShowMainAnnouncements   bool       `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor bool       `json:"show_self_operated_monitor"`
 	AutoApproveDomains      bool       `json:"auto_approve_domains"`
 	RebateMode              string     `json:"rebate_mode"`
 	InviteRebateEnabled     *bool      `json:"invite_rebate_enabled,omitempty"`
@@ -77,6 +78,7 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		return nil
 	}
 	showMain := s.ShowMainAnnouncements
+	showSelfOpMonitor := s.ShowSelfOperatedMonitor
 	return &SubsiteTenant{
 		ID:                      s.ID,
 		OwnerUserID:             s.OwnerUserID,
@@ -90,6 +92,7 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		FooterText:              s.FooterText,
 		ModelPlazaDescription:   s.ModelPlazaDescription,
 		ShowMainAnnouncements:   &showMain,
+		ShowSelfOperatedMonitor: &showSelfOpMonitor,
 		RebateMode:              s.RebateMode,
 		InviteRebateEnabled:     s.IsInviteRebateEnabled(),
 		InviteRebateRatePercent: s.InviteRebateRatePercent,
@@ -400,13 +403,14 @@ type SubsiteRedeemCodeFilter struct {
 }
 
 type SubsiteBrandUpdateInput struct {
-	SiteName              *string
-	SiteSubtitle          *string
-	LogoURL               *string
-	ContactURL            *string
-	FooterText            *string
-	ModelPlazaDescription *string
-	ShowMainAnnouncements *bool
+	SiteName                *string
+	SiteSubtitle            *string
+	LogoURL                 *string
+	ContactURL              *string
+	FooterText              *string
+	ModelPlazaDescription   *string
+	ShowMainAnnouncements   *bool
+	ShowSelfOperatedMonitor *bool
 }
 
 type SubsiteAdminConfigUpdateInput struct {
@@ -1884,18 +1888,19 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 	}
 
 	sub := &Subsite{
-		OwnerUserID:           ownerUserID,
-		Status:                SubsiteStatusPending,
-		SiteName:              cleanName,
-		SiteSubtitle:          cleanSubtitle,
-		ContactURL:            cleanContact,
-		FooterText:            cleanFooter,
-		ShowMainAnnouncements: true,
-		AutoApproveDomains:    true,
-		RebateMode:            SubsiteDefaultRebateMode,
-		MaxMarkupRatio:        SubsiteDefaultMaxMarkupRatio,
-		CommissionFreezeDays:  SubsiteDefaultCommissionFreezeDay,
-		DailyTransferLimit:    SubsiteDefaultDailyTransferLimit,
+		OwnerUserID:             ownerUserID,
+		Status:                  SubsiteStatusPending,
+		SiteName:                cleanName,
+		SiteSubtitle:            cleanSubtitle,
+		ContactURL:              cleanContact,
+		FooterText:              cleanFooter,
+		ShowMainAnnouncements:   true,
+		ShowSelfOperatedMonitor: true,
+		AutoApproveDomains:      true,
+		RebateMode:              SubsiteDefaultRebateMode,
+		MaxMarkupRatio:          SubsiteDefaultMaxMarkupRatio,
+		CommissionFreezeDays:    SubsiteDefaultCommissionFreezeDay,
+		DailyTransferLimit:      SubsiteDefaultDailyTransferLimit,
 	}
 	if err := s.clearOwnerPriorSubsiteMembership(ctx, ownerUserID); err != nil {
 		return nil, err
@@ -2057,6 +2062,10 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 	if input.ShowMainAnnouncements != nil {
 		v := *input.ShowMainAnnouncements
 		sanitized.ShowMainAnnouncements = &v
+	}
+	if input.ShowSelfOperatedMonitor != nil {
+		v := *input.ShowSelfOperatedMonitor
+		sanitized.ShowSelfOperatedMonitor = &v
 	}
 	sub, err := s.repo.UpdateSubsiteBranding(ctx, subsiteID, sanitized)
 	if err != nil {

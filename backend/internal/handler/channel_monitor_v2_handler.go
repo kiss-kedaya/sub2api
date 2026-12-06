@@ -14,8 +14,9 @@ import (
 )
 
 type ChannelMonitorV2Handler struct {
-	service       *service.ChannelMonitorV2Service
-	apiKeyService channelMonitorV2GroupAuthorizer
+	service        *service.ChannelMonitorV2Service
+	apiKeyService  channelMonitorV2GroupAuthorizer
+	subsiteService *service.SubsiteService
 }
 
 type channelMonitorV2GroupAuthorizer interface {
@@ -23,11 +24,32 @@ type channelMonitorV2GroupAuthorizer interface {
 }
 
 func NewChannelMonitorV2Handler(svc *service.ChannelMonitorV2Service, apiKeyService *service.APIKeyService) *ChannelMonitorV2Handler {
-	var authorizer channelMonitorV2GroupAuthorizer
+	var (
+		authorizer channelMonitorV2GroupAuthorizer
+		subsiteSvc *service.SubsiteService
+	)
 	if apiKeyService != nil {
 		authorizer = apiKeyService
+		subsiteSvc = apiKeyService.SubsiteService()
 	}
-	return &ChannelMonitorV2Handler{service: svc, apiKeyService: authorizer}
+	return &ChannelMonitorV2Handler{
+		service:        svc,
+		apiKeyService:  authorizer,
+		subsiteService: subsiteSvc,
+	}
+}
+
+func (h *ChannelMonitorV2Handler) shouldShowSelfOperatedMonitor(ctx context.Context, subsiteID int64) bool {
+	if subsiteID <= 0 {
+		return false
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID == subsiteID && tenant.ShowSelfOperatedMonitor != nil {
+		return *tenant.ShowSelfOperatedMonitor
+	}
+	if h.subsiteService != nil {
+		return h.subsiteService.ShouldShowSelfOperatedMonitorForSubsite(ctx, subsiteID)
+	}
+	return true
 }
 
 // channelMonitorV2IsAdmin is true when the request already passed admin auth
@@ -263,6 +285,12 @@ func (h *ChannelMonitorV2Handler) authorizedQualityGroup(c *gin.Context) (int64,
 	}
 	for i := range groups {
 		if groups[i].ID == groupID {
+			if groups[i].SubsiteID != nil && *groups[i].SubsiteID > 0 {
+				if !h.shouldShowSelfOperatedMonitor(c.Request.Context(), *groups[i].SubsiteID) {
+					response.Error(c, http.StatusForbidden, "group not available")
+					return 0, false
+				}
+			}
 			return groupID, true
 		}
 	}
@@ -320,10 +348,45 @@ func (h *ChannelMonitorV2Handler) scopeFilterWithDisplayNames(c *gin.Context, fi
 	filter.RestrictGroups = true
 	filter.AllowedGroupIDs = make([]int64, 0, len(groups))
 	displayNames := make(map[int64]string, len(groups))
+	ctx := c.Request.Context()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		tid := tenant.ID
+		filter.SubsiteID = &tid
+	}
+	extraPlatformSet := make(map[string]struct{})
+	selfOpAllowedCache := make(map[int64]bool)
 	for i := range groups {
-		filter.AllowedGroupIDs = append(filter.AllowedGroupIDs, groups[i].ID)
-		if name := strings.TrimSpace(groups[i].Name); name != "" {
-			displayNames[groups[i].ID] = name
+		g := groups[i]
+		if g.SubsiteID != nil && *g.SubsiteID > 0 {
+			subID := *g.SubsiteID
+			allowed, checked := selfOpAllowedCache[subID]
+			if !checked {
+				allowed = h.shouldShowSelfOperatedMonitor(ctx, subID)
+				selfOpAllowedCache[subID] = allowed
+			}
+			if !allowed {
+				continue
+			}
+			if filter.SubsiteID == nil {
+				idCopy := subID
+				filter.SubsiteID = &idCopy
+			}
+			filter.ExtraAllowedGroupIDs = append(filter.ExtraAllowedGroupIDs, g.ID)
+			platform := strings.ToLower(strings.TrimSpace(g.Platform))
+			if platform != "" && platform != service.PlatformComposite {
+				if _, exists := extraPlatformSet[platform]; !exists {
+					extraPlatformSet[platform] = struct{}{}
+					filter.ExtraAllowedPlatforms = append(filter.ExtraAllowedPlatforms, platform)
+				}
+			}
+			if name := strings.TrimSpace(g.Name); name != "" {
+				displayNames[g.ID] = name
+			}
+			continue
+		}
+		filter.AllowedGroupIDs = append(filter.AllowedGroupIDs, g.ID)
+		if name := strings.TrimSpace(g.Name); name != "" {
+			displayNames[g.ID] = name
 		}
 	}
 	return displayNames, true

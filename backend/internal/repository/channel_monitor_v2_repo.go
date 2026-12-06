@@ -917,6 +917,9 @@ func channelMonitorV2ScopedGroupIDs(filter service.ChannelMonitorV2Filter, cfg s
 		} else {
 			groups = append([]int64(nil), filter.AllowedGroupIDs...)
 		}
+		if filter.SubsiteID != nil && *filter.SubsiteID > 0 && len(filter.ExtraAllowedGroupIDs) > 0 {
+			groups = unionChannelMonitorV2Int64(groups, filter.ExtraAllowedGroupIDs)
+		}
 		if len(groups) == 0 {
 			return nil, true
 		}
@@ -932,6 +935,33 @@ func channelMonitorV2ScopedGroupIDs(filter service.ChannelMonitorV2Filter, cfg s
 		}
 	}
 	return groups, false
+}
+
+func unionChannelMonitorV2Int64(a, b []int64) []int64 {
+	seen := make(map[int64]struct{}, len(a)+len(b))
+	out := make([]int64, 0, len(a)+len(b))
+	for _, id := range a {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, id := range b {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 func channelMonitorV2RestrictedGroupScopeEmpty(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) bool {

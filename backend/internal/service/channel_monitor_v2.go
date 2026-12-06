@@ -88,6 +88,14 @@ type ChannelMonitorV2Filter struct {
 	// represented by an empty slice.
 	AllowedGroupIDs []int64
 	RestrictGroups  bool
+	// ExtraAllowedGroupIDs carries tenant-owned self-operated groups that are
+	// unioned AFTER intersecting AllowedGroupIDs with main-site cfg.GroupIDs.
+	// Honored only when RestrictGroups && SubsiteID != nil && *SubsiteID > 0.
+	ExtraAllowedGroupIDs []int64
+	// ExtraAllowedPlatforms lists normalized platforms for ExtraAllowedGroupIDs
+	// so self-operated groups remain visible even if a platform is not enabled in
+	// main-site global monitor settings.
+	ExtraAllowedPlatforms []string
 	// SubsiteID scopes user-facing drilldowns (e.g. Users) and cache keys to a
 	// specific subsite tenant.
 	SubsiteID *int64
@@ -604,20 +612,72 @@ func (s *ChannelMonitorV2Service) getEnabledConfig(ctx context.Context) (*Channe
 }
 
 // getConfigForFilter resolves the effective monitor config for a query.
-// Standard platform callers require main-site cfg.Enabled=true and use global platforms.
-// Tenant-scoped self-operated callers (BypassGlobalEnabled=true) bypass main-site
+func (s *ChannelMonitorV2Service) getConfigForFilter(ctx context.Context, filter ChannelMonitorV2Filter) (*ChannelMonitorV2Config, error) {
+	cfg, _, err := s.resolveConfigAndFilter(ctx, filter)
+	return cfg, err
+}
+
+// resolveConfigAndFilter resolves the effective monitor config and normalized filter.
+// Standard platform callers require main-site cfg.Enabled=true and use global platforms,
+// except that subsite end-users with ExtraAllowedGroupIDs (self-operated channels when
+// show_self_operated_monitor=true) merge their ExtraAllowedPlatforms into effective
+// platforms and remain served even when main-site cfg.Enabled=false (dropping main-site
+// AllowedGroupIDs so main-site groups stay hidden).
+// Tenant-scoped self-operated admin callers (BypassGlobalEnabled=true) bypass main-site
 // cfg.Enabled and cfg.Platforms, computing platforms strictly from AllowedPlatforms
 // while failing closed unless RestrictGroups, BypassGlobalGroupFilter, and SubsiteID are set.
-func (s *ChannelMonitorV2Service) getConfigForFilter(ctx context.Context, filter ChannelMonitorV2Filter) (*ChannelMonitorV2Config, error) {
+func (s *ChannelMonitorV2Service) resolveConfigAndFilter(ctx context.Context, filter ChannelMonitorV2Filter) (*ChannelMonitorV2Config, ChannelMonitorV2Filter, error) {
 	if !filter.BypassGlobalEnabled {
-		return s.getEnabledConfig(ctx)
+		hasExtraSelfOp := filter.RestrictGroups &&
+			filter.SubsiteID != nil && *filter.SubsiteID > 0 &&
+			len(filter.ExtraAllowedGroupIDs) > 0
+		if !hasExtraSelfOp {
+			cfg, err := s.getEnabledConfig(ctx)
+			return cfg, filter, err
+		}
+		rawCfg, err := s.GetConfig(ctx)
+		if err != nil {
+			return nil, filter, err
+		}
+		extraPlatforms := normalizeStringSet(filter.ExtraAllowedPlatforms)
+		if rawCfg == nil || !rawCfg.Enabled {
+			// Main-site monitor is disabled: serve ONLY the subsite's self-operated
+			// groups and platforms; never expose main-site distributed groups.
+			effectiveFilter := filter
+			effectiveFilter.AllowedGroupIDs = nil
+			var cfg ChannelMonitorV2Config
+			if rawCfg != nil {
+				cfg = cloneChannelMonitorV2Config(*rawCfg)
+			} else {
+				cfg = ChannelMonitorV2Config{
+					RefreshIntervalSeconds: 60,
+					HealthThresholds:       DefaultChannelMonitorV2HealthThresholds(),
+					IgnoredErrorCategories: []string{},
+				}
+			}
+			cfg.Enabled = true
+			cfg.GroupIDs = nil
+			platforms := make([]ChannelMonitorV2PlatformConfig, 0, len(extraPlatforms))
+			for _, p := range extraPlatforms {
+				platforms = append(platforms, ChannelMonitorV2PlatformConfig{
+					Platform: p,
+					Enabled:  true,
+					Models:   nil,
+				})
+			}
+			cfg.Platforms = platforms
+			return &cfg, effectiveFilter, nil
+		}
+		cfg := cloneChannelMonitorV2Config(*rawCfg)
+		mergeExtraMonitorPlatforms(&cfg, extraPlatforms)
+		return &cfg, filter, nil
 	}
 	if !filter.RestrictGroups || !filter.BypassGlobalGroupFilter || filter.SubsiteID == nil || *filter.SubsiteID <= 0 {
-		return nil, ErrChannelMonitorDisabled
+		return nil, filter, ErrChannelMonitorDisabled
 	}
 	rawCfg, err := s.GetConfig(ctx)
 	if err != nil {
-		return nil, err
+		return nil, filter, err
 	}
 	var cfg ChannelMonitorV2Config
 	if rawCfg != nil {
@@ -641,7 +701,36 @@ func (s *ChannelMonitorV2Service) getConfigForFilter(ctx context.Context, filter
 		})
 	}
 	cfg.Platforms = platforms
-	return &cfg, nil
+	return &cfg, filter, nil
+}
+
+func mergeExtraMonitorPlatforms(cfg *ChannelMonitorV2Config, extraPlatforms []string) {
+	if cfg == nil || len(extraPlatforms) == 0 {
+		return
+	}
+	indexByPlatform := make(map[string]int, len(cfg.Platforms))
+	for i := range cfg.Platforms {
+		indexByPlatform[strings.ToLower(strings.TrimSpace(cfg.Platforms[i].Platform))] = i
+	}
+	for _, p := range extraPlatforms {
+		norm := strings.ToLower(strings.TrimSpace(p))
+		if norm == "" || norm == PlatformComposite {
+			continue
+		}
+		if idx, exists := indexByPlatform[norm]; exists {
+			cfg.Platforms[idx].Enabled = true
+			// Clear model allowlist when self-operated groups exist on this platform so
+			// self-operated models are never hidden behind main-site model pickers.
+			cfg.Platforms[idx].Models = nil
+		} else {
+			indexByPlatform[norm] = len(cfg.Platforms)
+			cfg.Platforms = append(cfg.Platforms, ChannelMonitorV2PlatformConfig{
+				Platform: norm,
+				Enabled:  true,
+				Models:   nil,
+			})
+		}
+	}
 }
 
 func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelMonitorV2Config, expectedVersion int, actorID int64) (*ChannelMonitorV2Config, error) {
@@ -689,7 +778,7 @@ func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, mode
 }
 
 func (s *ChannelMonitorV2Service) Dimensions(ctx context.Context, filter ChannelMonitorV2Filter) (*ChannelMonitorV2Dimensions, error) {
-	cfg, err := s.getConfigForFilter(ctx, filter)
+	cfg, filter, err := s.resolveConfigAndFilter(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -707,7 +796,7 @@ func (s *ChannelMonitorV2Service) Dimensions(ctx context.Context, filter Channel
 }
 
 func (s *ChannelMonitorV2Service) Snapshot(ctx context.Context, filter ChannelMonitorV2Filter, admin bool) (*ChannelMonitorV2Snapshot, error) {
-	cfg, err := s.getConfigForFilter(ctx, filter)
+	cfg, filter, err := s.resolveConfigAndFilter(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -725,7 +814,7 @@ func (s *ChannelMonitorV2Service) Snapshot(ctx context.Context, filter ChannelMo
 }
 
 func (s *ChannelMonitorV2Service) Models(ctx context.Context, filter ChannelMonitorV2Filter, admin bool) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error) {
-	cfg, err := s.getConfigForFilter(ctx, filter)
+	cfg, filter, err := s.resolveConfigAndFilter(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -749,7 +838,7 @@ func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMoni
 	if !groupBy.Valid() {
 		return nil, fmt.Errorf("%w: %s", ErrChannelMonitorV2InvalidGroupBy, groupBy)
 	}
-	cfg, err := s.getConfigForFilter(ctx, filter)
+	cfg, filter, err := s.resolveConfigAndFilter(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -913,7 +1002,7 @@ func (s *ChannelMonitorV2Service) Errors(ctx context.Context, filter ChannelMoni
 // Non-admin callers receive category rates + ignored flags only: absolute Count
 // is zeroed and Details (upstream messages / status codes / volume) are omitted.
 func (s *ChannelMonitorV2Service) ErrorsForViewer(ctx context.Context, filter ChannelMonitorV2Filter, admin bool) (*ChannelMonitorV2List[ChannelMonitorV2ErrorRow], error) {
-	cfg, err := s.getConfigForFilter(ctx, filter)
+	cfg, filter, err := s.resolveConfigAndFilter(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -1012,7 +1101,7 @@ func redactChannelMonitorV2Metric(m *ChannelMonitorV2Metric, hideThroughput bool
 }
 
 func (s *ChannelMonitorV2Service) Users(ctx context.Context, filter ChannelMonitorV2Filter, viewerID int64, admin bool) (*ChannelMonitorV2List[ChannelMonitorV2UserRow], error) {
-	cfg, err := s.getConfigForFilter(ctx, filter)
+	cfg, filter, err := s.resolveConfigAndFilter(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -1704,6 +1793,7 @@ func buildChannelMonitorV2DimensionsCacheKey(filter ChannelMonitorV2Filter, cfg 
 				BypassGlobalGroupFilter: filter.BypassGlobalGroupFilter,
 				BypassGlobalEnabled:     filter.BypassGlobalEnabled,
 				AllowedPlatforms:        filter.AllowedPlatforms,
+				ExtraAllowedPlatforms:   filter.ExtraAllowedPlatforms,
 				Start:                   filter.Start,
 				End:                     filter.End,
 				Bucket:                  filter.Bucket,
@@ -1714,6 +1804,8 @@ func buildChannelMonitorV2DimensionsCacheKey(filter ChannelMonitorV2Filter, cfg 
 	catalogFilter := ChannelMonitorV2Filter{
 		RestrictGroups:          filter.RestrictGroups,
 		AllowedGroupIDs:         filter.AllowedGroupIDs,
+		ExtraAllowedGroupIDs:    filter.ExtraAllowedGroupIDs,
+		ExtraAllowedPlatforms:   filter.ExtraAllowedPlatforms,
 		SubsiteID:               filter.SubsiteID,
 		BypassGlobalGroupFilter: filter.BypassGlobalGroupFilter,
 		BypassGlobalEnabled:     filter.BypassGlobalEnabled,
@@ -1746,6 +1838,19 @@ func intersectSortedInt64(a, b []int64) []int64 {
 	return out
 }
 
+func unionSortedInt64(a, b []int64) []int64 {
+	if len(a) == 0 {
+		return b
+	}
+	if len(b) == 0 {
+		return a
+	}
+	merged := make([]int64, 0, len(a)+len(b))
+	merged = append(merged, a...)
+	merged = append(merged, b...)
+	return normalizeInt64Set(merged)
+}
+
 func channelMonitorV2CanonicalScopedGroups(filter ChannelMonitorV2Filter, cfg ChannelMonitorV2Config) ([]int64, bool) {
 	var groups []int64
 	if !filter.BypassGlobalGroupFilter {
@@ -1757,6 +1862,9 @@ func channelMonitorV2CanonicalScopedGroups(filter ChannelMonitorV2Filter, cfg Ch
 			groups = intersectSortedInt64(groups, allowed)
 		} else {
 			groups = allowed
+		}
+		if filter.SubsiteID != nil && *filter.SubsiteID > 0 && len(filter.ExtraAllowedGroupIDs) > 0 {
+			groups = unionSortedInt64(groups, normalizeInt64Set(filter.ExtraAllowedGroupIDs))
 		}
 		if len(groups) == 0 {
 			return nil, true
@@ -1828,6 +1936,15 @@ func buildChannelMonitorV2CacheKey(
 	buf = append(buf, "|ap:"...)
 	if filter.BypassGlobalEnabled {
 		for _, p := range normalizeStringSet(filter.AllowedPlatforms) {
+			buf = strconv.AppendInt(buf, int64(len(p)), 10)
+			buf = append(buf, ':')
+			buf = append(buf, p...)
+			buf = append(buf, ';')
+		}
+	}
+	if len(filter.ExtraAllowedPlatforms) > 0 && filter.SubsiteID != nil && *filter.SubsiteID > 0 {
+		buf = append(buf, "|ep:"...)
+		for _, p := range normalizeStringSet(filter.ExtraAllowedPlatforms) {
 			buf = strconv.AppendInt(buf, int64(len(p)), 10)
 			buf = append(buf, ':')
 			buf = append(buf, p...)

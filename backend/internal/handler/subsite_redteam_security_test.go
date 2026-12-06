@@ -114,6 +114,9 @@ func (r *rtSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, input
 	if input.ShowMainAnnouncements != nil {
 		s.ShowMainAnnouncements = *input.ShowMainAnnouncements
 	}
+	if input.ShowSelfOperatedMonitor != nil {
+		s.ShowSelfOperatedMonitor = *input.ShowSelfOperatedMonitor
+	}
 	cp := *s
 	return &cp, nil
 }

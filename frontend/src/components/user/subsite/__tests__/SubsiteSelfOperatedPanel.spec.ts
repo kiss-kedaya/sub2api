@@ -47,6 +47,20 @@ const {
     deleteSelfOperatedChannel: vi.fn(),
     getSelfOperatedChannelModelPricing: vi.fn(),
     syncSelfOperatedChannelPricingModels: vi.fn(),
+    getBrand: vi.fn().mockResolvedValue({
+      site_name: 'Sub72',
+      logo_url: '',
+      contact_url: '',
+      footer_text: '',
+      show_self_operated_monitor: true,
+    }),
+    updateBrand: vi.fn().mockResolvedValue({
+      site_name: 'Sub72',
+      logo_url: '',
+      contact_url: '',
+      footer_text: '',
+      show_self_operated_monitor: false,
+    }),
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
@@ -569,14 +583,20 @@ describe('SubsiteSelfOperatedPanel', () => {
     await (wrapper.vm as { refresh: () => Promise<void> }).refresh()
     expect(channelPanelRefreshMock).toHaveBeenCalledTimes(1)
 
-    // R5 Monitor subtab scope, refresh(), & empty-action back to groups
+    // R5 Monitor subtab scope, customer visibility toggle, refresh(), & empty-action back to groups
     await wrapper.get('[data-testid="self-operated-subtab-monitor"]').trigger('click')
+    await flushPromises()
     const monPanel = wrapper.get('[data-testid="subsite-monitor-panel-stub"]')
     expect(monPanel.attributes('data-scope')).toBe('subsite')
     expect(monPanel.attributes('data-throughput')).toBe('true')
     expect(monPanel.attributes('data-user-ranking')).toBe('true')
     expect(monPanel.attributes('data-error-details')).toBe('true')
     expect(monPanel.attributes('data-sync-query')).toBe('false')
+    expect(apiMock.getBrand).toHaveBeenCalledTimes(1)
+    const customerVisibleSwitch = wrapper.get('[data-testid="self-operated-monitor-customer-visible-switch"]')
+    await customerVisibleSwitch.trigger('click')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenCalledWith({ show_self_operated_monitor: false })
     await (wrapper.vm as { refresh: () => Promise<void> }).refresh()
     expect(monitorPanelReloadMock).toHaveBeenCalledWith(false)
     await wrapper.get('[data-testid="monitor-empty-cta"]').trigger('click')

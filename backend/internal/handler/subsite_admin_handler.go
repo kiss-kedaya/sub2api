@@ -70,22 +70,23 @@ func (h *SubsiteAdminHandler) SettingService() *service.SettingService {
 // --- DTOs matching frontend/src/api/subsiteAdmin.ts 100% ---
 
 type subsiteProfileDTO struct {
-	ID                    int64     `json:"id"`
-	OwnerUserID           int64     `json:"owner_user_id"`
-	Status                string    `json:"status"`
-	SiteName              string    `json:"site_name"`
-	SiteSubtitle          string    `json:"site_subtitle"`
-	LogoURL               string    `json:"logo_url"`
-	ContactURL            string    `json:"contact_url"`
-	FooterText            string    `json:"footer_text"`
-	ModelPlazaDescription string    `json:"model_plaza_description"`
-	ShowMainAnnouncements bool      `json:"show_main_announcements"`
-	RebateMode            string    `json:"rebate_mode"`
-	MaxMarkupRatio        float64   `json:"max_markup_ratio"`
-	CommissionFreezeDays  int       `json:"commission_freeze_days"`
-	DailyTransferLimit    float64   `json:"daily_transfer_limit"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	ID                      int64     `json:"id"`
+	OwnerUserID             int64     `json:"owner_user_id"`
+	Status                  string    `json:"status"`
+	SiteName                string    `json:"site_name"`
+	SiteSubtitle            string    `json:"site_subtitle"`
+	LogoURL                 string    `json:"logo_url"`
+	ContactURL              string    `json:"contact_url"`
+	FooterText              string    `json:"footer_text"`
+	ModelPlazaDescription   string    `json:"model_plaza_description"`
+	ShowMainAnnouncements   bool      `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor bool      `json:"show_self_operated_monitor"`
+	RebateMode              string    `json:"rebate_mode"`
+	MaxMarkupRatio          float64   `json:"max_markup_ratio"`
+	CommissionFreezeDays    int       `json:"commission_freeze_days"`
+	DailyTransferLimit      float64   `json:"daily_transfer_limit"`
+	CreatedAt               time.Time `json:"created_at"`
+	UpdatedAt               time.Time `json:"updated_at"`
 }
 
 type subsiteWalletDTO struct {
@@ -138,13 +139,14 @@ type subsiteOverviewDTO struct {
 }
 
 type subsiteBrandDTO struct {
-	SiteName              string `json:"site_name"`
-	SiteSubtitle          string `json:"site_subtitle"`
-	LogoURL               string `json:"logo_url"`
-	ContactURL            string `json:"contact_url"`
-	FooterText            string `json:"footer_text"`
-	ModelPlazaDescription string `json:"model_plaza_description"`
-	ShowMainAnnouncements bool   `json:"show_main_announcements"`
+	SiteName                string `json:"site_name"`
+	SiteSubtitle            string `json:"site_subtitle"`
+	LogoURL                 string `json:"logo_url"`
+	ContactURL              string `json:"contact_url"`
+	FooterText              string `json:"footer_text"`
+	ModelPlazaDescription   string `json:"model_plaza_description"`
+	ShowMainAnnouncements   bool   `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor bool   `json:"show_self_operated_monitor"`
 }
 
 type subsiteDomainDTO struct {
@@ -399,22 +401,23 @@ func toSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) subsiteDoma
 
 func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 	return subsiteProfileDTO{
-		ID:                    s.ID,
-		OwnerUserID:           s.OwnerUserID,
-		Status:                s.Status,
-		SiteName:              s.SiteName,
-		SiteSubtitle:          s.SiteSubtitle,
-		LogoURL:               s.LogoURL,
-		ContactURL:            s.ContactURL,
-		FooterText:            s.FooterText,
-		ModelPlazaDescription: s.ModelPlazaDescription,
-		ShowMainAnnouncements: s.ShowMainAnnouncements,
-		RebateMode:            s.RebateMode,
-		MaxMarkupRatio:        s.MaxMarkupRatio,
-		CommissionFreezeDays:  s.CommissionFreezeDays,
-		DailyTransferLimit:    s.DailyTransferLimit,
-		CreatedAt:             s.CreatedAt,
-		UpdatedAt:             s.UpdatedAt,
+		ID:                      s.ID,
+		OwnerUserID:             s.OwnerUserID,
+		Status:                  s.Status,
+		SiteName:                s.SiteName,
+		SiteSubtitle:            s.SiteSubtitle,
+		LogoURL:                 s.LogoURL,
+		ContactURL:              s.ContactURL,
+		FooterText:              s.FooterText,
+		ModelPlazaDescription:   s.ModelPlazaDescription,
+		ShowMainAnnouncements:   s.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor: s.ShowSelfOperatedMonitor,
+		RebateMode:              s.RebateMode,
+		MaxMarkupRatio:          s.MaxMarkupRatio,
+		CommissionFreezeDays:    s.CommissionFreezeDays,
+		DailyTransferLimit:      s.DailyTransferLimit,
+		CreatedAt:               s.CreatedAt,
+		UpdatedAt:               s.UpdatedAt,
 	}
 }
 
@@ -636,13 +639,14 @@ func (h *SubsiteAdminHandler) GetBrand(c *gin.Context) {
 		return
 	}
 	response.Success(c, subsiteBrandDTO{
-		SiteName:              subsite.SiteName,
-		SiteSubtitle:          subsite.SiteSubtitle,
-		LogoURL:               subsite.LogoURL,
-		ContactURL:            subsite.ContactURL,
-		FooterText:            subsite.FooterText,
-		ModelPlazaDescription: subsite.ModelPlazaDescription,
-		ShowMainAnnouncements: subsite.ShowMainAnnouncements,
+		SiteName:                subsite.SiteName,
+		SiteSubtitle:            subsite.SiteSubtitle,
+		LogoURL:                 subsite.LogoURL,
+		ContactURL:              subsite.ContactURL,
+		FooterText:              subsite.FooterText,
+		ModelPlazaDescription:   subsite.ModelPlazaDescription,
+		ShowMainAnnouncements:   subsite.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor: subsite.ShowSelfOperatedMonitor,
 	})
 }
 
@@ -653,26 +657,28 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		return
 	}
 	var req struct {
-		SiteName              *string `json:"site_name"`
-		SiteSubtitle          *string `json:"site_subtitle"`
-		LogoURL               *string `json:"logo_url"`
-		ContactURL            *string `json:"contact_url"`
-		FooterText            *string `json:"footer_text"`
-		ModelPlazaDescription *string `json:"model_plaza_description"`
-		ShowMainAnnouncements *bool   `json:"show_main_announcements"`
+		SiteName                *string `json:"site_name"`
+		SiteSubtitle            *string `json:"site_subtitle"`
+		LogoURL                 *string `json:"logo_url"`
+		ContactURL              *string `json:"contact_url"`
+		FooterText              *string `json:"footer_text"`
+		ModelPlazaDescription   *string `json:"model_plaza_description"`
+		ShowMainAnnouncements   *bool   `json:"show_main_announcements"`
+		ShowSelfOperatedMonitor *bool   `json:"show_self_operated_monitor"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	updated, err := h.consoleSvc.SubsiteService().UpdateSubsiteBranding(c.Request.Context(), subsite.ID, service.SubsiteBrandUpdateInput{
-		SiteName:              req.SiteName,
-		SiteSubtitle:          req.SiteSubtitle,
-		LogoURL:               req.LogoURL,
-		ContactURL:            req.ContactURL,
-		FooterText:            req.FooterText,
-		ModelPlazaDescription: req.ModelPlazaDescription,
-		ShowMainAnnouncements: req.ShowMainAnnouncements,
+		SiteName:                req.SiteName,
+		SiteSubtitle:            req.SiteSubtitle,
+		LogoURL:                 req.LogoURL,
+		ContactURL:              req.ContactURL,
+		FooterText:              req.FooterText,
+		ModelPlazaDescription:   req.ModelPlazaDescription,
+		ShowMainAnnouncements:   req.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor: req.ShowSelfOperatedMonitor,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -681,17 +687,19 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.brand.update", "subsite", strconv.FormatInt(subsite.ID, 10), map[string]any{
 		"site_name":                   updated.SiteName,
 		"show_main_announcements":     updated.ShowMainAnnouncements,
+		"show_self_operated_monitor":  updated.ShowSelfOperatedMonitor,
 		"model_plaza_description_len": len([]rune(updated.ModelPlazaDescription)),
 	}, ip.GetClientIP(c))
 
 	response.Success(c, subsiteBrandDTO{
-		SiteName:              updated.SiteName,
-		SiteSubtitle:          updated.SiteSubtitle,
-		LogoURL:               updated.LogoURL,
-		ContactURL:            updated.ContactURL,
-		FooterText:            updated.FooterText,
-		ModelPlazaDescription: updated.ModelPlazaDescription,
-		ShowMainAnnouncements: updated.ShowMainAnnouncements,
+		SiteName:                updated.SiteName,
+		SiteSubtitle:            updated.SiteSubtitle,
+		LogoURL:                 updated.LogoURL,
+		ContactURL:              updated.ContactURL,
+		FooterText:              updated.FooterText,
+		ModelPlazaDescription:   updated.ModelPlazaDescription,
+		ShowMainAnnouncements:   updated.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor: updated.ShowSelfOperatedMonitor,
 	})
 }
 

@@ -59,6 +59,7 @@ export interface SubsiteProfile {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  show_self_operated_monitor?: boolean
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number
@@ -123,6 +124,7 @@ export interface SubsiteBrandConfig {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  show_self_operated_monitor?: boolean
 }
 
 export interface SubsiteDomain {
@@ -578,7 +580,7 @@ export async function getBrand(): Promise<SubsiteBrandConfig> {
   return data
 }
 
-export async function updateBrand(payload: SubsiteBrandConfig): Promise<SubsiteBrandConfig> {
+export async function updateBrand(payload: Partial<SubsiteBrandConfig>): Promise<SubsiteBrandConfig> {
   const { data } = await apiClient.put<SubsiteBrandConfig>('/subsite-admin/brand', payload)
   return data
 }
