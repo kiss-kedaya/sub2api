@@ -1181,8 +1181,9 @@
           <ModelWhitelistSelector
             v-model="previewSyncedModels"
             :platform="accountForm.platform"
-            :account-id="editingAccount?.id"
-            :sync-credentials="editingAccount ? undefined : previewSyncCredentials"
+            :account-id="hasUnsavedSyncKey ? undefined : editingAccount?.id"
+            :sync-credentials="effectiveAccountSyncCredentials"
+            :sync-blocked-reason="editSyncBlockedReason"
             :sync-upstream-models-fn="subsiteAdminAPI.syncSelfOperatedAccountModels"
             :sync-upstream-preview-fn="subsiteAdminAPI.syncSelfOperatedAccountModelsPreview"
           />
@@ -1862,12 +1863,70 @@ const effectiveAccountRateSyncLocked = computed(
   () => accountForm.type === 'apikey' && accountForm.upstream_billing_rate_sync_enabled,
 )
 
-const previewSyncCredentials = computed(() => ({
-  platform: accountForm.platform,
-  type: accountForm.type,
-  api_key: accountForm.apiKey.trim() || accountForm.token.trim(),
-  base_url: accountForm.baseUrl.trim() || undefined,
-}))
+function parseExtraSyncFields(): {
+  api_key?: string
+  base_url?: string
+  account_id?: string
+  api_protocol?: string
+  api_base_urls?: Record<string, string>
+} {
+  const raw = accountForm.extraCredsJson.trim()
+  if (!raw) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const obj = parsed as Record<string, unknown>
+    const out: {
+      api_key?: string
+      base_url?: string
+      account_id?: string
+      api_protocol?: string
+      api_base_urls?: Record<string, string>
+    } = {}
+    if (typeof obj.api_key === 'string' && obj.api_key.trim()) out.api_key = obj.api_key.trim()
+    if (typeof obj.base_url === 'string' && obj.base_url.trim()) out.base_url = obj.base_url.trim()
+    if (typeof obj.account_id === 'string' && obj.account_id.trim()) out.account_id = obj.account_id.trim()
+    if (typeof obj.api_protocol === 'string' && obj.api_protocol.trim()) out.api_protocol = obj.api_protocol.trim()
+    if (obj.api_base_urls && typeof obj.api_base_urls === 'object' && !Array.isArray(obj.api_base_urls)) {
+      const urls: Record<string, string> = {}
+      for (const [k, v] of Object.entries(obj.api_base_urls as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.trim()) urls[k.trim()] = v.trim()
+      }
+      if (Object.keys(urls).length > 0) out.api_base_urls = urls
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+const previewSyncCredentials = computed(() => {
+  const extra = parseExtraSyncFields()
+  return {
+    platform: accountForm.platform,
+    type: accountForm.type,
+    api_key: accountForm.apiKey.trim() || accountForm.token.trim() || extra.api_key || '',
+    base_url: accountForm.baseUrl.trim() || extra.base_url || undefined,
+    ...(extra.account_id ? { account_id: extra.account_id } : {}),
+    ...(extra.api_protocol ? { api_protocol: extra.api_protocol } : {}),
+    ...(extra.api_base_urls ? { api_base_urls: extra.api_base_urls } : {}),
+  }
+})
+
+const hasUnsavedSyncKey = computed(() => Boolean(previewSyncCredentials.value.api_key))
+
+const effectiveAccountSyncCredentials = computed(() => {
+  if (!editingAccount.value) return previewSyncCredentials.value
+  return hasUnsavedSyncKey.value ? previewSyncCredentials.value : undefined
+})
+
+const editSyncBlockedReason = computed(() => {
+  if (!editingAccount.value || hasUnsavedSyncKey.value) return undefined
+  if (accountForm.baseUrl.trim() !== initialEditBaseUrl.value) {
+    return t('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
+  }
+  return undefined
+})
 
 function handleFormProbeToggle(val: boolean) {
   accountForm.upstream_billing_probe_enabled = Boolean(val)

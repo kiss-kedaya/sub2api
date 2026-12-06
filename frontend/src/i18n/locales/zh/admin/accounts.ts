@@ -1084,6 +1084,8 @@ export default {
       syncUpstreamModelsError: '同步上游模型失败：{message}',
       syncUpstreamModelsMetadataIncomplete: '模型 ID 已同步，但未能更新任何能力元数据。',
       syncUpstreamModelsMetadataPartial: '已更新部分模型的能力元数据；其余模型能力仍不完整。',
+      syncUpstreamModelsPlatformMismatch: '上游返回的模型（如 {sample}）与当前平台 {platform} 不匹配，请核对上游 API Key 是否绑定了正确分组。',
+      syncUpstreamModelsReenterKeyForBaseUrl: '你已修改 Base URL，请重新填写上游 API Key（或先保存）后再同步上游模型。',
       clearAllModels: '清除所有模型',
       customModelName: '自定义模型名称',
       enterCustomModelName: '输入自定义模型名称',

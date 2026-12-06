@@ -348,7 +348,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -368,6 +368,8 @@
                 :model-value="modelMappingFromKeys"
                 :platform="account?.platform || 'anthropic'"
                 :account-id="account?.id"
+                :sync-credentials="editSyncCredentials"
+                :sync-blocked-reason="editSyncBlockedReason"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -545,7 +547,7 @@
   
               <!-- Whitelist Mode -->
               <div v-if="modelRestrictionMode === 'whitelist'">
-                <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+                <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
               <ModelWhitelistAutoSyncPanel
                 v-if="account?.type === 'apikey'"
                 v-model:enabled="modelAutoSyncEnabled"
@@ -576,6 +578,8 @@
                   :model-value="modelMappingFromKeys"
                   :platform="account?.platform || 'anthropic'"
                   :account-id="account?.id"
+                  :sync-credentials="editSyncCredentials"
+                  :sync-blocked-reason="editSyncBlockedReason"
                   @upstream-models="importUpstreamModelsToMapping"
                 />
   
@@ -750,7 +754,7 @@
   
             <!-- Whitelist Mode -->
             <div v-if="modelRestrictionMode === 'whitelist'">
-              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" @upstream-models="importUpstreamModelsToMapping" />
+              <ModelWhitelistSelector v-model="allowedModels" :platform="account?.platform || 'anthropic'" :account-id="account?.id" :sync-credentials="editSyncCredentials" :sync-blocked-reason="editSyncBlockedReason" @upstream-models="importUpstreamModelsToMapping" />
               <p class="text-xs text-muted">
                 {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
                 <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -770,6 +774,8 @@
                 :model-value="modelMappingFromKeys"
                 :platform="account?.platform || 'anthropic'"
                 :account-id="account?.id"
+                :sync-credentials="editSyncCredentials"
+                :sync-blocked-reason="editSyncBlockedReason"
                 @upstream-models="importUpstreamModelsToMapping"
               />
   
@@ -841,6 +847,8 @@
               :model-value="antigravityMappingFromKeys"
               platform="antigravity"
               :account-id="account?.id"
+              :sync-credentials="editSyncCredentials"
+              :sync-blocked-reason="editSyncBlockedReason"
               @upstream-models="importUpstreamModelsToAntigravityMapping"
             />
   
@@ -2631,6 +2639,36 @@ const submitting = ref(false)
 const editBaseUrl = ref('https://api.anthropic.com')
 const editApiKey = ref('')
 const editCloudflareAccountID = ref('')
+
+const editSyncCredentials = computed(() => {
+  const acc = props.account
+  if (!acc || (acc.type !== 'apikey' && acc.type !== 'upstream' && acc.type !== 'cloudflare')) {
+    return undefined
+  }
+  const key = editApiKey.value.trim()
+  if (!key) return undefined
+  return {
+    platform: acc.platform,
+    type: acc.type,
+    api_key: key,
+    base_url: editBaseUrl.value.trim() || undefined,
+    ...(editCloudflareAccountID.value.trim() ? { account_id: editCloudflareAccountID.value.trim() } : {})
+  }
+})
+
+const editSyncBlockedReason = computed(() => {
+  const acc = props.account
+  if (!acc || (acc.type !== 'apikey' && acc.type !== 'upstream' && acc.type !== 'cloudflare')) {
+    return undefined
+  }
+  if (editApiKey.value.trim()) return undefined
+  const storedBaseUrl = typeof acc.credentials?.base_url === 'string' ? acc.credentials.base_url.trim() : ''
+  const nextBaseUrl = editBaseUrl.value.trim()
+  if (storedBaseUrl && nextBaseUrl && nextBaseUrl !== storedBaseUrl) {
+    return t('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
+  }
+  return undefined
+})
 
 // ── API Key 明文回读（眼睛 / 复制）──
 // 明文只能由后端在 step-up 2FA 有效期内下发；这里不缓存到 store、不写日志。
