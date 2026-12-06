@@ -13,7 +13,7 @@
           v-model:searchQuery="params.search"
           :filters="params"
           :groups="groups"
-          @update:filters="(newFilters) => Object.assign(params, newFilters)"
+          @update:filters="handleFiltersUpdate"
           @change="debouncedReload"
           @update:searchQuery="debouncedReload"
         >
@@ -50,6 +50,21 @@
                     </span>
                   </UButton>
                 </UDropdownMenu>
+
+                <!-- Group by upstream view toggle (#942) -->
+                <UButton
+                  :color="groupByUpstream ? 'primary' : 'neutral'"
+                  :variant="groupByUpstream ? 'soft' : 'outline'"
+                  icon="i-lucide-folder-tree"
+                  class="max-md:px-2"
+                  :title="t('admin.accounts.upstreamGrouping.toggleHint')"
+                  :aria-label="t('admin.accounts.upstreamGrouping.toggle')"
+                  :aria-pressed="groupByUpstream"
+                  data-test="account-upstream-group-toggle"
+                  @click="toggleGroupByUpstream"
+                >
+                  <span class="hidden md:inline">{{ t('admin.accounts.upstreamGrouping.toggle') }}</span>
+                </UButton>
 
                 <!-- Column visibility, like the template's "Display" menu -->
                 <UDropdownMenu
@@ -108,12 +123,13 @@
         />
       </template>
       <template #table>
-        <div ref="accountTableRef" class="accounts-table-stage">
+        <div ref="accountTableRef" class="accounts-table-stage" :class="{ 'accounts-table-stage--grouped': groupByUpstream && !tableLoading && accounts.length > 0 }">
+        <DefineAccountTable v-slot="{ rows, embedded }">
         <DataTable
-          ref="dataTableRef"
+          :ref="embedded ? undefined : bindDataTableRef"
           :columns="cols"
-          :data="accounts"
-          :loading="tableLoading"
+          :data="rows"
+          :loading="embedded ? false : tableLoading"
           row-key="id"
           :server-side-sort="true"
           @sort="handleSort"
@@ -122,14 +138,14 @@
           :sort-storage-key="ACCOUNT_SORT_STORAGE_KEY"
           :estimate-row-height="156"
           :overscan="5"
-          :virtualize-threshold="20"
+          :virtualize-threshold="embedded ? 1000 : 20"
         >
           <template #header-select>
             <UCheckbox
-              :model-value="headerSelectState"
+              :model-value="embedded ? getRowsSelectState(rows) : headerSelectState"
               :aria-label="t('common.selectAll')"
               @click.stop
-              @update:model-value="toggleSelectAllVisible"
+              @update:model-value="embedded ? toggleSelectRows(rows) : toggleSelectAllVisible($event)"
             />
           </template>
           <template #cell-select="{ row }">
@@ -432,6 +448,136 @@
             </div>
           </template>
         </DataTable>
+        </DefineAccountTable>
+
+        <template v-if="groupByUpstream && !tableLoading && accounts.length > 0">
+          <div class="accounts-upstream-groups" data-test="accounts-upstream-groups">
+            <div class="accounts-upstream-toolbar" data-test="upstream-group-toolbar">
+              <div class="flex min-w-0 items-center gap-2 text-xs text-muted">
+                <UIcon name="i-lucide-layers" class="size-4 shrink-0 text-primary" />
+                <span class="min-w-0 wrap-anywhere">
+                  <template v-if="activeUpstreamHostFilter">
+                    {{ t('admin.accounts.upstreamGrouping.filteredScopeSummary', { host: activeUpstreamHostFilterLabel, total: pagination.total }) }}
+                  </template>
+                  <template v-else-if="pagination.total > accounts.length">
+                    {{ t('admin.accounts.upstreamGrouping.pageScopeSummary', { groups: upstreamGroups.length, shown: accounts.length, total: pagination.total }) }}
+                  </template>
+                  <template v-else>
+                    {{ t('admin.accounts.upstreamGrouping.allScopeSummary', { groups: upstreamGroups.length, total: accounts.length }) }}
+                  </template>
+                </span>
+              </div>
+              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                <UButton
+                  v-if="activeUpstreamHostFilter"
+                  color="primary"
+                  variant="soft"
+                  size="xs"
+                  icon="i-lucide-x"
+                  data-test="upstream-group-clear-filter"
+                  :label="t('admin.accounts.upstreamGrouping.clearFilter')"
+                  @click="clearUpstreamHostFilter"
+                />
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :icon="allUpstreamGroupsCollapsed ? 'i-lucide-chevrons-down-up' : 'i-lucide-chevrons-up-down'"
+                  data-test="upstream-group-collapse-all"
+                  :label="allUpstreamGroupsCollapsed ? t('admin.accounts.upstreamGrouping.expandAll') : t('admin.accounts.upstreamGrouping.collapseAll')"
+                  @click="toggleCollapseAllUpstreamGroups"
+                />
+              </div>
+            </div>
+
+            <section
+              v-for="group in upstreamGroups"
+              :key="group.key"
+              class="accounts-upstream-group-card"
+              data-test="upstream-group-card"
+              :data-upstream-key="group.key"
+            >
+              <header
+                class="accounts-upstream-group-header"
+                :class="{ 'border-b border-default': !collapsedUpstreamGroups.has(group.key) }"
+              >
+                <div class="flex min-w-[200px] flex-1 items-center gap-2">
+                  <UCheckbox
+                    :model-value="getRowsSelectState(group.accounts)"
+                    :aria-label="t('admin.accounts.upstreamGrouping.selectGroup')"
+                    data-test="upstream-group-select"
+                    class="shrink-0"
+                    @click.stop
+                    @update:model-value="toggleSelectRows(group.accounts)"
+                  />
+                  <button
+                    type="button"
+                    class="group flex min-w-0 items-center gap-2 rounded-md py-0.5 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                    :aria-expanded="!collapsedUpstreamGroups.has(group.key)"
+                    data-test="upstream-group-header-toggle"
+                    @click="toggleUpstreamGroupCollapse(group.key)"
+                  >
+                    <UIcon
+                      name="i-lucide-chevron-right"
+                      class="size-4 shrink-0 text-muted transition-transform duration-150"
+                      :class="{ 'rotate-90': !collapsedUpstreamGroups.has(group.key) }"
+                    />
+                    <UIcon
+                      :name="group.isDefault ? 'i-lucide-cloud' : 'i-lucide-globe'"
+                      class="size-4 shrink-0 text-muted transition-colors group-hover:text-primary"
+                    />
+                    <span
+                      class="min-w-0 truncate text-sm font-semibold text-highlighted"
+                      :class="{ 'font-mono': !group.isDefault }"
+                      :title="group.isDefault ? t('admin.accounts.upstreamGrouping.defaultHost') : group.host"
+                    >
+                      {{ group.isDefault ? t('admin.accounts.upstreamGrouping.defaultHost') : group.host }}
+                    </span>
+                  </button>
+                  <UpstreamKindBadge v-if="group.upstreamKind" :kind="group.upstreamKind" class="shrink-0" />
+                  <a
+                    v-if="group.origin"
+                    :href="group.origin"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-accented/50 hover:text-primary"
+                    :title="t('admin.accounts.upstreamGrouping.openUpstream')"
+                    :aria-label="`${t('admin.accounts.upstreamGrouping.openUpstream')}: ${group.host}`"
+                    @click.stop
+                  >
+                    <UIcon name="i-lucide-external-link" class="size-3.5" />
+                  </a>
+                </div>
+
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">
+                    {{ t('admin.accounts.upstreamGrouping.accountCount', { count: group.accounts.length }) }}
+                  </UBadge>
+                  <UBadge v-if="group.activeCount > 0" color="success" variant="subtle" size="sm" class="tabular-nums">
+                    {{ t('admin.accounts.upstreamGrouping.healthyCount', { count: group.activeCount }) }}
+                  </UBadge>
+                  <UBadge v-if="group.issueCount > 0" color="error" variant="subtle" size="sm" class="tabular-nums">
+                    {{ t('admin.accounts.upstreamGrouping.issueCount', { count: group.issueCount }) }}
+                  </UBadge>
+                  <UButton
+                    size="xs"
+                    :color="activeUpstreamHostFilter === group.key ? 'primary' : 'neutral'"
+                    :variant="activeUpstreamHostFilter === group.key ? 'soft' : 'outline'"
+                    :icon="activeUpstreamHostFilter === group.key ? 'i-lucide-filter-x' : 'i-lucide-filter'"
+                    data-test="upstream-group-filter"
+                    :label="activeUpstreamHostFilter === group.key ? t('admin.accounts.upstreamGrouping.clearFilter') : t('admin.accounts.upstreamGrouping.onlyThisUpstream')"
+                    @click.stop="toggleUpstreamHostFilter(group.key)"
+                  />
+                </div>
+              </header>
+
+              <div v-if="!collapsedUpstreamGroups.has(group.key)" class="accounts-upstream-group-body">
+                <ReuseAccountTable :rows="group.accounts" :embedded="true" />
+              </div>
+            </section>
+          </div>
+        </template>
+        <ReuseAccountTable v-else :rows="accounts" :embedded="false" />
         </div>
       </template>
       <template #pagination>
@@ -531,7 +677,12 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch, defineAsyncComponent } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { createReusableTemplate, useIntervalFn } from '@vueuse/core'
+import {
+  UPSTREAM_DEFAULT_GROUP_KEY,
+  groupAccountsByUpstream,
+  type UpstreamAccountGroup
+} from '@/utils/accountUpstreamGroup'
 import { useI18n } from 'vue-i18n'
 import { useRouter, useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -631,6 +782,33 @@ const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): Admin
 }
 const accountTableRef = ref<HTMLElement | null>(null)
 const dataTableRef = ref<InstanceType<typeof DataTable> | null>(null)
+const bindDataTableRef = (el: unknown) => {
+  dataTableRef.value = (el as InstanceType<typeof DataTable> | null) ?? null
+}
+const [DefineAccountTable, ReuseAccountTable] = createReusableTemplate<{
+  rows: AccountListItem[]
+  embedded?: boolean
+}>()
+
+const UPSTREAM_GROUPING_STORAGE_KEY = 'admin_accounts_group_by_upstream'
+const loadUpstreamGroupingPreference = (): boolean => {
+  try {
+    return localStorage.getItem(UPSTREAM_GROUPING_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const groupByUpstream = ref<boolean>(loadUpstreamGroupingPreference())
+const collapsedUpstreamGroups = reactive<Set<string>>(new Set())
+
+const toggleGroupByUpstream = () => {
+  groupByUpstream.value = !groupByUpstream.value
+  try {
+    localStorage.setItem(UPSTREAM_GROUPING_STORAGE_KEY, groupByUpstream.value ? '1' : '0')
+  } catch {
+    // ignore storage errors in restricted environments
+  }
+}
 type AccountBulkEditTarget =
   | {
       mode: 'selected'
@@ -1226,7 +1404,8 @@ const isDefaultAccountsQuery = () => (
   !params.status &&
   !params.privacy_mode &&
   !params.group &&
-  !params.search
+  !params.search &&
+  !(params as Record<string, unknown>).upstream_host
 )
 
 const persistAccountsCache = (cacheGen: number) => {
@@ -1413,6 +1592,7 @@ const reload = async () => {
 
 const buildUpstreamBillingRateFilters = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
+  const upstreamHost = typeof rawParams.upstream_host === 'string' ? rawParams.upstream_host : ''
   return {
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
@@ -1420,6 +1600,7 @@ const buildUpstreamBillingRateFilters = () => {
     group: typeof rawParams.group === 'string' ? rawParams.group : '',
     search: typeof rawParams.search === 'string' ? rawParams.search : '',
     privacy_mode: typeof rawParams.privacy_mode === 'string' ? rawParams.privacy_mode : '',
+    ...(upstreamHost ? { upstream_host: upstreamHost } : {}),
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
   }
@@ -2507,6 +2688,7 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
 const buildBulkEditFilterSnapshot = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
   const sortOrder: AccountSortOrder = rawParams.sort_order === 'desc' ? 'desc' : 'asc'
+  const upstreamHost = typeof rawParams.upstream_host === 'string' ? rawParams.upstream_host : ''
   return {
     platform: typeof rawParams.platform === 'string' ? rawParams.platform : '',
     type: typeof rawParams.type === 'string' ? rawParams.type : '',
@@ -2514,8 +2696,98 @@ const buildBulkEditFilterSnapshot = () => {
     group: typeof rawParams.group === 'string' ? rawParams.group : '',
     search: typeof rawParams.search === 'string' ? rawParams.search : '',
     privacy_mode: typeof rawParams.privacy_mode === 'string' ? rawParams.privacy_mode : '',
+    ...(upstreamHost ? { upstream_host: upstreamHost } : {}),
     sort_by: typeof rawParams.sort_by === 'string' ? rawParams.sort_by : '',
     sort_order: sortOrder
+  }
+}
+
+const upstreamGroups = computed<UpstreamAccountGroup<AccountListItem>[]>(() =>
+  groupAccountsByUpstream(accounts.value, upstreamBillingNow.value)
+)
+
+const activeUpstreamHostFilter = computed<string>(() => {
+  const value = (params as Record<string, unknown>).upstream_host
+  return typeof value === 'string' ? value : ''
+})
+
+const activeUpstreamHostFilterLabel = computed<string>(() => {
+  if (!activeUpstreamHostFilter.value) return ''
+  return activeUpstreamHostFilter.value === UPSTREAM_DEFAULT_GROUP_KEY
+    ? t('admin.accounts.upstreamGrouping.defaultHost')
+    : activeUpstreamHostFilter.value
+})
+
+const allUpstreamGroupsCollapsed = computed<boolean>(() =>
+  upstreamGroups.value.length > 0 &&
+  upstreamGroups.value.every(group => collapsedUpstreamGroups.has(group.key))
+)
+
+const toggleUpstreamGroupCollapse = (key: string) => {
+  if (collapsedUpstreamGroups.has(key)) {
+    collapsedUpstreamGroups.delete(key)
+  } else {
+    collapsedUpstreamGroups.add(key)
+  }
+}
+
+const toggleCollapseAllUpstreamGroups = () => {
+  if (allUpstreamGroupsCollapsed.value) {
+    collapsedUpstreamGroups.clear()
+    return
+  }
+  for (const group of upstreamGroups.value) {
+    collapsedUpstreamGroups.add(group.key)
+  }
+}
+
+const handleFiltersUpdate = (newFilters: Record<string, unknown>) => {
+  Object.assign(params, newFilters)
+  if (!(params as Record<string, unknown>).upstream_host) {
+    delete (params as Record<string, unknown>).upstream_host
+  }
+}
+
+const toggleUpstreamHostFilter = (hostKey: string) => {
+  const mutableParams = params as Record<string, unknown>
+  if (mutableParams.upstream_host === hostKey) {
+    delete mutableParams.upstream_host
+  } else {
+    mutableParams.upstream_host = hostKey
+    collapsedUpstreamGroups.delete(hostKey)
+  }
+  clearSelection()
+  void reload()
+}
+
+const clearUpstreamHostFilter = () => {
+  const mutableParams = params as Record<string, unknown>
+  if (!mutableParams.upstream_host) return
+  delete mutableParams.upstream_host
+  clearSelection()
+  void reload()
+}
+
+const getRowsSelectState = (rows: readonly AccountListItem[]): boolean | 'indeterminate' => {
+  if (rows.length === 0) return false
+  let selectedCount = 0
+  for (const row of rows) {
+    if (selectedSet.value.has(row.id)) selectedCount += 1
+  }
+  if (selectedCount === 0) return false
+  if (selectedCount === rows.length) return true
+  return 'indeterminate'
+}
+
+const toggleSelectRows = (rows: readonly AccountListItem[]) => {
+  if (rows.length === 0) return
+  const allSelected = rows.every(row => selectedSet.value.has(row.id))
+  if (allSelected) {
+    removeSelectedAccounts(rows.map(row => row.id))
+  } else {
+    for (const row of rows) {
+      select(row.id)
+    }
   }
 }
 
@@ -3226,6 +3498,67 @@ onUnmounted(() => {
   flex-direction: column;
   overflow: hidden;
   border-radius: 12px;
+}
+
+.accounts-table-stage--grouped {
+  border-radius: 0;
+}
+
+.accounts-upstream-groups {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+
+.accounts-upstream-toolbar {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-border);
+  background: color-mix(in srgb, var(--ui-bg-elevated) 65%, transparent);
+  padding: 8px 12px;
+}
+
+.accounts-upstream-group-card {
+  display: flex;
+  flex-shrink: 0;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-bg);
+}
+
+.accounts-upstream-group-header {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  background: color-mix(in srgb, var(--ui-bg-elevated) 60%, transparent);
+  padding: 10px 14px;
+}
+
+.accounts-upstream-group-body {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+@media (max-width: 767px) {
+  .accounts-upstream-group-body {
+    padding: 10px;
+  }
 }
 
 /* Footer: selected count + selection helpers above the pager, like the template's

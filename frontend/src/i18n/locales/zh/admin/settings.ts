@@ -595,14 +595,16 @@ export default {
         accountSchedulingThresholdsRangeHint: '整数 1–100（百分比）。仅 OpenAI / Anthropic / Grok。'
       },
       upstreamBillingProbe: {
-        title: '上游倍率自动探测',
-        description: '定期获取 API Key 账号所连接上游 Sub2API 站点声明的计费倍率；只有另行开启“同步上游声明倍率”的账号才会更新账号倍率。',
+        title: '上游倍率与余额自动探测',
+        description: '定期获取 API Key 账号所连接上游站点的计费倍率与余额；同一上游共享钱包在周期内仅读取一次，同域名多密钥按序错峰探测。只有另行开启“同步上游声明倍率”的账号才会更新账号倍率。',
         enabled: '启用全局自动探测',
-        enabledHint: '开启后，仅对账号自身已启用自动检测的账号执行定时探测；关闭后停止所有定时探测，手动探测不受影响。',
-        intervalMinutes: '探测周期（分钟）',
-        intervalHint: '范围 5–1440 分钟。成功探测结果的有效期为两个探测周期。',
-        saved: '上游倍率自动探测设置已保存',
-        saveFailed: '保存上游倍率自动探测设置失败'
+        enabledHint: '开启后，对已启用或未关闭自动检测的 API Key 账号执行定时探测；关闭后停止所有定时探测，手动探测不受影响。',
+        intervalMinutes: '倍率探测间隔（分钟）',
+        intervalHint: '范围 5–1440 分钟。控制上游声明倍率的自动探测周期，成功结果有效期为两个周期。',
+        balanceIntervalMinutes: '余额读取间隔（分钟）',
+        balanceIntervalHint: '范围 5–1440 分钟。控制上游余额的自动读取周期；同一上游共享钱包在周期内仅读取一次并安全复用钱包余额。',
+        saved: '上游倍率与余额自动探测设置已保存',
+        saveFailed: '保存上游倍率与余额自动探测设置失败'
       },
       modelWhitelistAutoSync: {
         title: '上游模型自动同步',

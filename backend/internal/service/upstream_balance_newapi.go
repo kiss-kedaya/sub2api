@@ -256,8 +256,7 @@ func (s *UpstreamBillingProbeService) parseNewAPIBalance(ctx context.Context, a 
 	if err == nil {
 		// Bind this observation to the authenticated request route. Legacy
 		// snapshots carry no proof and cannot authorize cross-account reuse.
-		id := upstreamNewAPIResponseIdentity(a, target, base, false)
-		data["wallet_route_identity"] = fmt.Sprintf("v2:%x", id)
+		data["wallet_route_identity"] = upstreamWalletRouteProof(a, target, base)
 	}
 	return data, err
 }

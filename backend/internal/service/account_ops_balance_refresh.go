@@ -78,7 +78,7 @@ func (s *AccountOpsService) opsRefreshNativeBalances(ctx context.Context, member
 		now := s.balanceProbe.currentTime()
 		item := opsBalanceAccount(a, now)
 		if item.BalanceStatus == "ok" || item.BalanceStatus == "unlimited" || item.BalanceStatus == "forbidden" {
-			if snap := decodeUpstreamBillingProbeSnapshot(a.Extra); snap != nil && upstreamBillingProbeNotDueYet(snap, now) {
+			if snap := decodeUpstreamBillingProbeSnapshot(a.Extra); snap != nil && (upstreamBillingProbeNotDueYet(snap, now) || upstreamBalanceSnapshotNotDueYet(snap.Balance, now)) {
 				seen[group.ID] = true
 				continue
 			}
@@ -87,7 +87,7 @@ func (s *AccountOpsService) opsRefreshNativeBalances(ctx context.Context, member
 			if snap.Balance != nil && now.Sub(snap.Balance.LastAttemptAt) < time.Minute {
 				continue
 			}
-			if upstreamBillingProbeNotDueYet(snap, now) && snap.Balance != nil &&
+			if (upstreamBillingProbeNotDueYet(snap, now) || upstreamBalanceSnapshotNotDueYet(snap.Balance, now)) && snap.Balance != nil &&
 				(snap.Balance.LastError != "" ||
 					snap.Balance.Status == UpstreamBillingProbeStatusPending ||
 					snap.Balance.Status == UpstreamBillingProbeStatusOK) {

@@ -1384,13 +1384,22 @@ func (s *adminServiceImpl) resolveBulkUpdateTargetIDs(ctx context.Context, filte
 		groupID = parsedGroupID
 	}
 
+	listCtx := ctx
+	if rawHost := strings.TrimSpace(filters.UpstreamHost); rawHost != "" {
+		upstreamHost := NormalizeAccountUpstreamHostFilter(rawHost)
+		if upstreamHost == "" {
+			return nil, infraerrors.BadRequest("INVALID_UPSTREAM_HOST_FILTER", "invalid upstream_host filter")
+		}
+		listCtx = WithAccountListUpstreamHost(listCtx, upstreamHost)
+	}
+
 	const pageSize = 500
 	page := 1
 	accountIDs := make([]int64, 0, pageSize)
 
 	for {
 		accounts, total, err := s.ListAccounts(
-			ctx,
+			listCtx,
 			page,
 			pageSize,
 			filters.Platform,

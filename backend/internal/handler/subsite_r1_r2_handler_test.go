@@ -187,6 +187,19 @@ func (r *r1r2HandlerAccountRepo) GetByID(_ context.Context, id int64) (*service.
 	return nil, service.ErrAccountNotFound
 }
 
+func (r *r1r2HandlerAccountRepo) GetByIDs(_ context.Context, ids []int64) ([]*service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]*service.Account, 0, len(ids))
+	for _, id := range ids {
+		if a, ok := r.accounts[id]; ok && a != nil {
+			cp := *a
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
 func (r *r1r2HandlerAccountRepo) Update(_ context.Context, acc *service.Account) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

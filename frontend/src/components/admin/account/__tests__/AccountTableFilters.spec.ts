@@ -129,4 +129,39 @@ describe('AccountTableFilters', () => {
     })
     expect(wrapper.emitted('change')).toHaveLength(1)
   })
+
+  it('renders and resets upstream_host when present in filters', async () => {
+    const wrapper = mount(AccountTableFilters, {
+      props: {
+        searchQuery: 'retained search',
+        filters: {
+          ...filters(),
+          upstream_host: 'relay-a.example.com'
+        },
+        groups: [{ id: 12, name: 'Core pool' } as any]
+      },
+      global: { stubs }
+    })
+
+    expect(wrapper.find('[data-filter-key="upstream_host"]').exists()).toBe(true)
+    await wrapper.get('[data-filter-key="upstream_host"]').trigger('click')
+    expect(wrapper.emitted('update:filters')?.[0]?.[0]).toMatchObject({
+      upstream_host: '',
+      platform: 'openai'
+    })
+
+    await wrapper.get('[data-test="reset-account-filters"]').trigger('click')
+    expect(wrapper.emitted('update:filters')?.[1]?.[0]).toEqual({
+      search: 'retained search',
+      platform: '',
+      type: '',
+      status: '',
+      privacy_mode: '',
+      group: '',
+      upstream_host: '',
+      page: 4,
+      external_scope: 'retained'
+    })
+    wrapper.unmount()
+  })
 })

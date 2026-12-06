@@ -127,7 +127,10 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import type { AdminGroup } from '@/types'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 
-const FILTER_KEYS = ['platform', 'type', 'status', 'privacy_mode', 'group'] as const
+import { UPSTREAM_DEFAULT_GROUP_KEY } from '@/utils/accountUpstreamGroup'
+
+const MANAGED_FILTER_KEYS = ['platform', 'type', 'status', 'privacy_mode', 'group'] as const
+const FILTER_KEYS = [...MANAGED_FILTER_KEYS, 'upstream_host'] as const
 type FilterKey = (typeof FILTER_KEYS)[number]
 // Filters that live in the collapsible row (platform and status sit in the toolbar).
 const PANEL_FILTER_KEYS: readonly FilterKey[] = ['type', 'privacy_mode', 'group']
@@ -182,7 +185,13 @@ const filterDefinitions = computed(() => ({
   type: { label: t('admin.accounts.columns.type'), options: tOpts.value },
   status: { label: t('admin.accounts.columns.status'), options: sOpts.value },
   privacy_mode: { label: t('admin.accounts.setPrivacy'), options: privacyOpts.value },
-  group: { label: t('admin.accounts.columns.groups'), options: gOpts.value }
+  group: { label: t('admin.accounts.columns.groups'), options: gOpts.value },
+  upstream_host: {
+    label: t('admin.accounts.upstreamGrouping.filterLabel'),
+    options: [
+      { value: UPSTREAM_DEFAULT_GROUP_KEY, label: t('admin.accounts.upstreamGrouping.defaultHost') }
+    ]
+  }
 }))
 
 const activeFilters = computed(() => FILTER_KEYS.flatMap((key) => {
@@ -225,10 +234,14 @@ const clearFilter = (key: FilterKey) => {
 }
 
 const resetFilters = () => {
-  emit('update:filters', {
+  const nextFilters: Record<string, any> = {
     ...props.filters,
-    ...Object.fromEntries(FILTER_KEYS.map((key) => [key, '']))
-  })
+    ...Object.fromEntries(MANAGED_FILTER_KEYS.map((key) => [key, '']))
+  }
+  if ('upstream_host' in props.filters) {
+    nextFilters.upstream_host = ''
+  }
+  emit('update:filters', nextFilters)
   emit('change')
   nextTick(focusToggle)
 }

@@ -3468,6 +3468,25 @@
                     />
                   </template>
                 </SettingRow>
+                <SettingRow
+                  v-if="upstreamBillingProbeForm.enabled"
+                  :label="t('admin.settings.upstreamBillingProbe.balanceIntervalMinutes')"
+                  :hint="t('admin.settings.upstreamBillingProbe.balanceIntervalHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <UInput
+                      id="upstream-billing-probe-balance-interval"
+                      v-model.number="upstreamBillingProbeForm.balance_interval_minutes"
+                      type="number"
+                      min="5"
+                      max="1440"
+                      data-testid="upstream-billing-probe-balance-interval"
+                      @keydown.enter.prevent="saveUpstreamBillingProbeSettings"
+                      class="w-32"
+                    />
+                  </template>
+                </SettingRow>
               </SettingGroup>
             </SettingPanel>
           </SettingsSection>
@@ -7617,6 +7636,7 @@ const upstreamBillingProbeSaving = ref(false);
 const upstreamBillingProbeForm = reactive({
   enabled: true,
   interval_minutes: 30,
+  balance_interval_minutes: 30,
 });
 
 // Model whitelist auto-sync global settings (#872)
@@ -10732,10 +10752,12 @@ function copyNewKey() {
 async function loadUpstreamBillingProbeSettings() {
   upstreamBillingProbeLoading.value = true;
   try {
-    Object.assign(
-      upstreamBillingProbeForm,
-      await adminAPI.accounts.getUpstreamBillingProbeSettings(),
-    );
+    const loaded = await adminAPI.accounts.getUpstreamBillingProbeSettings();
+    Object.assign(upstreamBillingProbeForm, {
+      ...loaded,
+      balance_interval_minutes:
+        loaded.balance_interval_minutes ?? loaded.interval_minutes ?? 30,
+    });
   } catch (_error: unknown) {
     // Keep defaults when this optional setting cannot be loaded.
   } finally {
@@ -10749,7 +10771,11 @@ async function saveUpstreamBillingProbeSettings() {
     const updated = await adminAPI.accounts.updateUpstreamBillingProbeSettings({
       ...upstreamBillingProbeForm,
     });
-    Object.assign(upstreamBillingProbeForm, updated);
+    Object.assign(upstreamBillingProbeForm, {
+      ...updated,
+      balance_interval_minutes:
+        updated.balance_interval_minutes ?? updated.interval_minutes ?? 30,
+    });
     appStore.showSuccess(t("admin.settings.upstreamBillingProbe.saved"));
   } catch (error: unknown) {
     appStore.showError(
