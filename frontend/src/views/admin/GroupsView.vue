@@ -153,7 +153,7 @@
         <DataTable
           :columns="columns"
           :data="groups"
-          :loading="loading"
+          :loading="tableLoading"
           row-key="id"
           selectable
           :selected-keys="selectedGroupIds"
@@ -3792,6 +3792,8 @@ import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
 import { adminAPI } from "@/api/admin";
 import type { GroupUsageSummary } from "@/api/admin/groups";
+import { getViewCache, invalidateViewCache, setViewCache } from "@/utils/viewCache";
+import { useDelayedLoading } from "@/composables/useDelayedLoading";
 import type {
   AdminGroup,
   CodexModelsManifestConfig,
@@ -4458,10 +4460,26 @@ const copyAccountsGroupOptionsForEdit = computed(() => {
   }));
 });
 
+interface AdminGroupsInitCache {
+  items: AdminGroup[];
+  total: number;
+  pages: number;
+  pageSize: number;
+  sortBy: string;
+  sortOrder: "asc" | "desc";
+}
+
+const GROUPS_CACHE_KEY = "admin:groups:init";
+
 const groups = ref<AdminGroup[]>([]);
 const selectedGroupIds = ref<Array<string | number>>([]);
 const bulkDeleting = ref(false);
 const loading = ref(false);
+const hasLoadedOnce = ref(false);
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || groups.value.length > 0,
+});
 const usageMap = shallowRef<Map<number, GroupUsageSummary> | null>(null);
 const usageLoading = ref(false);
 const usageSummaryFailed = ref(false);
@@ -5498,14 +5516,25 @@ const cancelUnsupportedLive = () => {
   pendingLiveForm.value = null;
 };
 
-const loadGroups = async () => {
+const isDefaultGroupsQuery = () =>
+  pagination.page === 1 &&
+  !searchQuery.value.trim() &&
+  !filters.platform &&
+  !filters.status &&
+  !filters.is_exclusive &&
+  !filters.redact_upstream_errors;
+
+const fetchGroups = async (silent = false) => {
   if (abortController) {
     abortController.abort();
   }
   const currentController = new AbortController();
   abortController = currentController;
   const { signal } = currentController;
-  loading.value = true;
+  const isSilent = silent === true && hasLoadedOnce.value;
+  if (!isSilent) {
+    loading.value = true;
+  }
   try {
     const response = await adminAPI.groups.list(
       pagination.page,
@@ -5528,13 +5557,24 @@ const loadGroups = async () => {
     if (signal.aborted) return;
     if (response.pages > 0 && pagination.page > response.pages) {
       pagination.page = response.pages;
-      void loadGroups();
+      void fetchGroups(false);
       return;
     }
     groups.value = response.items;
     selectedGroupIds.value = [];
     pagination.total = response.total;
     pagination.pages = response.pages;
+    hasLoadedOnce.value = true;
+    if (isDefaultGroupsQuery()) {
+      setViewCache<AdminGroupsInitCache>(GROUPS_CACHE_KEY, {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        pageSize: pagination.page_size,
+        sortBy: sortState.sort_by,
+        sortOrder: sortState.sort_order,
+      });
+    }
     void loadUsageSummary();
     if (hasVisibleCapacityColumn.value) {
       loadCapacitySummary();
@@ -5547,7 +5587,9 @@ const loadGroups = async () => {
     ) {
       return;
     }
-    appStore.showError(t("admin.groups.failedToLoad"));
+    if (!isSilent) {
+      appStore.showError(t("admin.groups.failedToLoad"));
+    }
     console.error("Error loading groups:", error);
   } finally {
     if (abortController === currentController && !signal.aborted) {
@@ -5555,6 +5597,8 @@ const loadGroups = async () => {
     }
   }
 };
+
+const loadGroups = () => fetchGroups(false);
 
 const formatCost = (cost: number): string => {
   if (cost >= 1000) return cost.toFixed(0);
@@ -6067,6 +6111,7 @@ const handleCreateGroup = async () => {
         }
       : requestData;
     await adminAPI.groups.create(payload);
+    invalidateViewCache("admin:groups");
     appStore.showSuccess(t("admin.groups.groupCreated"));
     closeCreateModal();
     void refreshGroups();
@@ -6524,6 +6569,7 @@ const handleUpdateGroup = async () => {
       editingGroup.value.id,
       requestData,
     );
+    invalidateViewCache("admin:groups");
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     const updatedGroupId = editingGroup.value.id;
     closeEditModal();
@@ -6578,6 +6624,7 @@ const handleDuplicate = async (group: AdminGroup) => {
   duplicatingGroupIds.add(group.id);
   try {
     const duplicate = await adminAPI.groups.duplicate(group.id);
+    invalidateViewCache("admin:groups");
     appStore.showSuccess(
       t("admin.groups.duplicateSuccess", { name: duplicate.name }),
     );
@@ -6890,6 +6937,7 @@ const confirmDelete = async () => {
   const snapshot = removeGroupsOptimistically([target.id]);
   try {
     await adminAPI.groups.delete(target.id);
+    invalidateViewCache("admin:groups");
     appStore.showSuccess(t("admin.groups.groupDeleted"));
   } catch (error: any) {
     restoreGroupsOptimistically(snapshot);
@@ -6917,6 +6965,7 @@ const handleBulkDelete = async () => {
   clearGroupSelection();
   try {
     const result = await adminAPI.groups.batchDelete(ids);
+    invalidateViewCache("admin:groups");
     if (result.failed > 0) {
       const failedIDs = new Set(result.failed_ids);
       const failedRows = snapshot.filter((entry) =>
@@ -7155,6 +7204,7 @@ const saveSortOrder = async () => {
       sort_order: index * 10,
     }));
     await adminAPI.groups.updateSortOrder(updates);
+    invalidateViewCache("admin:groups");
     appStore.showSuccess(t("admin.groups.sortOrderUpdated"));
     closeSortModal();
     loadGroups();
@@ -7168,8 +7218,21 @@ const saveSortOrder = async () => {
   }
 };
 
+const cachedInitialGroups = getViewCache<AdminGroupsInitCache>(GROUPS_CACHE_KEY);
+if (
+  cachedInitialGroups &&
+  cachedInitialGroups.pageSize === pagination.page_size &&
+  cachedInitialGroups.sortBy === sortState.sort_by &&
+  cachedInitialGroups.sortOrder === sortState.sort_order
+) {
+  groups.value = cachedInitialGroups.items;
+  pagination.total = cachedInitialGroups.total;
+  pagination.pages = cachedInitialGroups.pages;
+  hasLoadedOnce.value = true;
+}
+
 onMounted(() => {
-  loadGroups();
+  void fetchGroups(hasLoadedOnce.value);
   if (!authStore.isSimpleMode) {
     void loadLiveCapability();
     loadModelAllowlistCandidates("create", 0, createForm.platform);

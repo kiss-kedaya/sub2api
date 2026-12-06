@@ -56,7 +56,7 @@
       </div>
 
       <!-- Initial Loading Skeleton -->
-      <div v-else-if="loading && !status" class="space-y-4" data-testid="subsite-apply-loading">
+      <div v-else-if="showSkeleton" class="space-y-4" data-testid="subsite-apply-loading">
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div v-for="n in 2" :key="n" class="surface-card space-y-3 p-5">
             <Skeleton variant="text" width="44%" height="14px" />
@@ -70,6 +70,8 @@
           <Skeleton variant="text" width="100%" height="96px" />
         </div>
       </div>
+
+      <div v-else-if="loading && !status" class="min-h-48" aria-busy="true" />
 
       <!-- Load Failure Banner -->
       <UAlert
@@ -511,7 +513,9 @@ import {
   type SubsiteApplicationStatusView,
 } from '@/api/subsiteApplication'
 import { setSubsiteApplicationStatusCache } from '@/composables/useSubsiteApplicationAccess'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import {
   extractSubsiteErrorMessage,
   formatSubsiteDateTime,
@@ -526,10 +530,19 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const { refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 
-const loading = ref(false)
+const SUBSITE_APPLY_CACHE_KEY = 'user:subsite-apply:status'
+const cachedStatus = (!appStore.isSubsite && !authStore.isSubsiteUser)
+  ? getViewCache<SubsiteApplicationStatusView>(SUBSITE_APPLY_CACHE_KEY)
+  : undefined
+
+const loading = ref(!cachedStatus && !appStore.isSubsite && !authStore.isSubsiteUser)
 const submitting = ref(false)
 const loadError = ref('')
-const status = ref<SubsiteApplicationStatusView | null>(null)
+const status = ref<SubsiteApplicationStatusView | null>(cachedStatus ?? null)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => status.value !== null,
+})
 let statusRequestId = 0
 
 const form = reactive({
@@ -575,20 +588,25 @@ const submitButtonLabel = computed(() => {
       })
 })
 
-async function loadStatus() {
+async function loadStatus(silent = false) {
+  const isSilent = silent === true
   if (appStore.isSubsite || authStore.isSubsiteUser) {
+    loading.value = false
     return
   }
   const requestId = ++statusRequestId
-  loading.value = true
+  if (!isSilent) {
+    loading.value = true
+  }
   loadError.value = ''
   try {
     const view = await getMySubsiteApplication()
     if (requestId !== statusRequestId) return
     status.value = view
+    setViewCache(SUBSITE_APPLY_CACHE_KEY, view)
     setSubsiteApplicationStatusCache(authStore.user?.id ?? null, view)
   } catch (error) {
-    if (requestId === statusRequestId) {
+    if (requestId === statusRequestId && (!isSilent || !status.value)) {
       loadError.value = extractSubsiteErrorMessage(error, t('subsiteApply.alerts.loadFailed'), t)
     }
   } finally {
@@ -614,6 +632,10 @@ async function handleSubmit() {
     statusRequestId += 1
     loading.value = false
     status.value = nextView
+    setViewCache(SUBSITE_APPLY_CACHE_KEY, nextView)
+    invalidateViewCache('user:subsite-admin')
+    invalidateViewCache('user:dashboard')
+    invalidateViewCache('user:billing')
     setSubsiteApplicationStatusCache(authStore.user?.id ?? null, nextView)
     form.site_name = ''
     form.apply_reason = ''
@@ -643,6 +665,6 @@ async function handleSubmit() {
 }
 
 onMounted(() => {
-  void loadStatus()
+  void loadStatus(Boolean(cachedStatus))
 })
 </script>

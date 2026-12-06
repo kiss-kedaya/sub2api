@@ -65,21 +65,22 @@ describe('useNavigationLoading', () => {
     })
   })
 
-  describe('快速导航（< 100ms）防闪烁', () => {
+  describe('快速导航（< 180ms）防闪烁', () => {
     it('快速导航不应触发显示加载指示器', () => {
       const { isLoading, startNavigation, endNavigation, ANTI_FLICKER_DELAY } = useNavigationLoading()
 
       startNavigation()
 
-      // 在防闪烁延迟之前结束导航
-      vi.advanceTimersByTime(ANTI_FLICKER_DELAY - 50)
+      // 在防闪烁延迟之前结束导航（例如 160ms）
+      vi.advanceTimersByTime(ANTI_FLICKER_DELAY - 20)
+      expect(isLoading.value).toBe(false)
       endNavigation()
 
       // 不应该显示加载指示器
       expect(isLoading.value).toBe(false)
 
       // 即使继续等待也不应该显示
-      vi.advanceTimersByTime(100)
+      vi.advanceTimersByTime(200)
       expect(isLoading.value).toBe(false)
     })
   })
@@ -168,9 +169,9 @@ describe('useNavigationLoading', () => {
   })
 
   describe('ANTI_FLICKER_DELAY 常量', () => {
-    it('应该为 100ms', () => {
+    it('应该为 180ms', () => {
       const { ANTI_FLICKER_DELAY } = useNavigationLoading()
-      expect(ANTI_FLICKER_DELAY).toBe(100)
+      expect(ANTI_FLICKER_DELAY).toBe(180)
     })
   })
 })

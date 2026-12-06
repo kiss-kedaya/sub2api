@@ -53,7 +53,7 @@
 
       <!-- Structural Skeleton -->
       <div
-        v-if="loading && !team"
+        v-if="showSkeleton"
         class="space-y-4"
         role="status"
         aria-busy="true"
@@ -70,6 +70,8 @@
         </div>
         <div class="h-64 animate-pulse rounded-xl bg-elevated/60 ring ring-default motion-reduce:animate-none"></div>
       </div>
+
+      <div v-else-if="loading && !team" class="min-h-64" aria-busy="true" />
 
       <!-- Load Error Retry State -->
       <UAlert
@@ -1857,6 +1859,8 @@ import { keysAPI } from '@/api/keys'
 import { userGroupsAPI } from '@/api/groups'
 import { teamsAPI } from '@/api/teams'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import type {
   ApiKey,
@@ -1909,10 +1913,17 @@ const teamId = computed(() => {
 const currentUserId = computed(() => authStore.user?.id ?? 0)
 const apiBaseUrl = computed(() => appStore.apiBaseUrl || appStore.cachedPublicSettings?.api_base_url || '')
 
-const loading = ref(true)
+const teamDetailCacheKey = (id: number) => `user:teams:detail:${id}`
+const initialCachedTeam = teamId.value > 0 ? getViewCache<TeamDetail>(teamDetailCacheKey(teamId.value)) : undefined
+
+const loading = ref(!initialCachedTeam)
 const refreshing = ref(false)
 const loadError = ref('')
-const team = ref<TeamDetail | null>(null)
+const team = ref<TeamDetail | null>(initialCachedTeam ?? null)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => team.value !== null,
+})
 
 const isOwner = computed(() => team.value?.my_role === 'owner')
 const isAdminOrOwner = computed(() => team.value?.my_role === 'owner' || team.value?.my_role === 'admin')
@@ -2925,6 +2936,9 @@ async function handleDeposit(): Promise<void> {
       password: !verification && depositForm.password ? depositForm.password : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (session === depositDialogSession) {
       depositDialogOpen.value = false
       depositDialogTeamId.value = null
@@ -2981,6 +2995,9 @@ async function handleWithdraw(): Promise<void> {
       password: !verification && withdrawForm.password ? withdrawForm.password : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (session === withdrawDialogSession) {
       withdrawDialogOpen.value = false
       withdrawDialogTeamId.value = null
@@ -3083,6 +3100,7 @@ async function handleSaveSettings(): Promise<void> {
     }
 
     await teamsAPI.updateTeam(targetTeamId, payload)
+    invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.settings.saved'))
     const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
     if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
@@ -3104,6 +3122,7 @@ async function handleLeaveTeam(): Promise<void> {
   const visit = workspaceVisitSeq
   try {
     await teamsAPI.leaveTeam(targetTeamId)
+    invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.settings.leftSuccess'))
     if (!isUnmounted && visit === workspaceVisitSeq) {
       confirmLeaveOpen.value = false
@@ -3159,6 +3178,7 @@ async function handleTransferOwnership(): Promise<void> {
       password: !verification && transferForm.password ? transferForm.password : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
     appStore.showSuccess(t('teams.settings.transferSuccess'))
     const followUps: Promise<unknown>[] = [teamsStore.fetchMyTeams(true)]
     if (!isUnmounted && visit === workspaceVisitSeq && teamId.value === targetTeamId) {
@@ -3201,6 +3221,9 @@ async function handleDissolveTeam(): Promise<void> {
       password: !verification && dissolvePassword.value ? dissolvePassword.value : undefined,
       verification,
     })
+    invalidateViewCache('user:teams')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (!isUnmounted && visit === workspaceVisitSeq) {
       dissolveDialogOpen.value = false
     }
@@ -3235,6 +3258,7 @@ async function loadTeamDetailOnly(
   if (!targetTeamId || targetTeamId !== teamId.value || expectedVisit !== workspaceVisitSeq) return
   const seq = ++detailReqSeq
   const detail = await teamsAPI.getTeamDetail(targetTeamId)
+  setViewCache(teamDetailCacheKey(targetTeamId), detail)
   if (isUnmounted || seq !== detailReqSeq || expectedVisit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
   team.value = detail
   syncSettingsForm(detail)
@@ -3258,7 +3282,8 @@ async function ensureTabLoaded(tab: WorkspaceTab): Promise<void> {
   }
 }
 
-async function loadTeamData(): Promise<void> {
+async function loadTeamData(silent = false): Promise<void> {
+  const isSilent = silent === true
   const targetTeamId = teamId.value
   const seq = ++loadTeamDataReqSeq
   const visit = workspaceVisitSeq
@@ -3267,7 +3292,9 @@ async function loadTeamData(): Promise<void> {
     loadError.value = t('teams.workspace.invalidId')
     return
   }
-  loading.value = true
+  if (!isSilent) {
+    loading.value = true
+  }
   loadError.value = ''
   try {
     await Promise.all([
@@ -3280,7 +3307,9 @@ async function loadTeamData(): Promise<void> {
     await ensureTabLoaded(activeTab.value)
   } catch (err) {
     if (seq !== loadTeamDataReqSeq || visit !== workspaceVisitSeq || teamId.value !== targetTeamId) return
-    loadError.value = extractTeamErrorMessage(err, t('teams.workspace.loadFailed'))
+    if (!isSilent || !team.value) {
+      loadError.value = extractTeamErrorMessage(err, t('teams.workspace.loadFailed'))
+    }
   } finally {
     if (seq === loadTeamDataReqSeq) {
       loading.value = false
@@ -3410,7 +3439,15 @@ watch(
   (nextId, prevId) => {
     if (nextId !== prevId) {
       resetWorkspaceStateForTeamSwitch()
-      void loadTeamData()
+      const cachedNext = teamId.value > 0 ? getViewCache<TeamDetail>(teamDetailCacheKey(teamId.value)) : undefined
+      if (cachedNext) {
+        team.value = cachedNext
+        syncSettingsForm(cachedNext)
+        loading.value = false
+        void loadTeamData(true)
+      } else {
+        void loadTeamData()
+      }
     }
   },
 )
@@ -3428,7 +3465,10 @@ watch(
 )
 
 onMounted(() => {
-  void loadTeamData()
+  if (initialCachedTeam) {
+    syncSettingsForm(initialCachedTeam)
+  }
+  void loadTeamData(Boolean(initialCachedTeam))
 })
 
 onUnmounted(() => {

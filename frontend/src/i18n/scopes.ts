@@ -1,11 +1,23 @@
 export type LocaleScope = 'console' | 'docs' | 'monitor' | 'partnerNav' | 'admin' | 'subsiteAdmin'
 
 type LocaleScopeLoader = (scopes: LocaleScope[]) => Promise<void>
+type LocaleScopeLoadedChecker = (scopes: LocaleScope[]) => boolean
 
 let registeredLoader: LocaleScopeLoader | null = null
+let registeredLoadedChecker: LocaleScopeLoadedChecker | null = null
 
 export function registerLocaleScopeLoader(loader: LocaleScopeLoader): void {
   registeredLoader = loader
+}
+
+export function registerLocaleScopeLoadedChecker(checker: LocaleScopeLoadedChecker): void {
+  registeredLoadedChecker = checker
+}
+
+export function areLocaleScopesLoaded(scopes: LocaleScope[]): boolean {
+  if (scopes.length === 0) return true
+  if (!registeredLoadedChecker) return false
+  return registeredLoadedChecker(scopes)
 }
 
 function matchesRoutePrefix(path: string, prefixes: readonly string[]): boolean {
@@ -73,5 +85,6 @@ export function resolveRouteLocaleScopes(
 
 export async function ensureLocaleScopes(scopes: LocaleScope[]): Promise<void> {
   if (scopes.length === 0 || !registeredLoader) return
+  if (registeredLoadedChecker?.(scopes)) return
   await registeredLoader(scopes)
 }

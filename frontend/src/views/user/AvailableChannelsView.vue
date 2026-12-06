@@ -46,7 +46,7 @@
             class="signal-channel-table"
             :columns="columnLabels"
             :rows="filteredChannels"
-            :loading="loading"
+            :loading="showTableLoading"
             :user-group-rates="userGroupRates"
             pricing-key-prefix="availableChannels.pricing"
             :no-pricing-label="t('availableChannels.noPricing')"
@@ -70,14 +70,26 @@ import AvailableChannelsTable from '@/components/channels/AvailableChannelsTable
 import userChannelsAPI, { type UserAvailableChannel } from '@/api/channels'
 import userGroupsAPI from '@/api/groups'
 import { useAppStore } from '@/stores/app'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 const { t } = useI18n()
 const appStore = useAppStore()
 
-const channels = ref<UserAvailableChannel[]>([])
-const userGroupRates = ref<Record<number, number>>({})
+const AVAILABLE_CHANNELS_CACHE_KEY = 'user:available-channels:list'
+const GROUPS_RATES_CACHE_KEY = 'user:groups:rates'
+const cachedChannels = getViewCache<UserAvailableChannel[]>(AVAILABLE_CHANNELS_CACHE_KEY)
+const cachedRates = getViewCache<Record<number, number>>(GROUPS_RATES_CACHE_KEY)
+
+const channels = ref<UserAvailableChannel[]>(cachedChannels ?? [])
+const userGroupRates = ref<Record<number, number>>(cachedRates ?? {})
+const hasLoadedOnce = ref(Boolean(cachedChannels))
 const loading = ref(false)
+const showTableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value,
+})
 const searchQuery = ref('')
 
 const columnLabels = computed(() => ({
@@ -114,8 +126,11 @@ const filteredChannels = computed(() => {
     .filter((ch): ch is UserAvailableChannel => ch !== null)
 })
 
-async function loadChannels() {
-  loading.value = true
+async function loadChannels(silent = false) {
+  const isSilent = silent === true
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     // 渠道列表和用户专属倍率并发拉取。专属倍率失败不阻塞渠道展示——
     // 失败时只是无法渲染专属倍率角标，降级为仅显示默认倍率。
@@ -128,12 +143,19 @@ async function loadChannels() {
     ])
     channels.value = list
     userGroupRates.value = rates
+    hasLoadedOnce.value = true
+    setViewCache(AVAILABLE_CHANNELS_CACHE_KEY, list)
+    setViewCache(GROUPS_RATES_CACHE_KEY, rates)
   } catch (err: unknown) {
-    appStore.showError(extractApiErrorMessage(err, t('common.error')))
+    if (!isSilent || !hasLoadedOnce.value) {
+      appStore.showError(extractApiErrorMessage(err, t('common.error')))
+    }
   } finally {
     loading.value = false
   }
 }
 
-onMounted(loadChannels)
+onMounted(() => {
+  void loadChannels(Boolean(cachedChannels))
+})
 </script>

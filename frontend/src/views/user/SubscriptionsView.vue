@@ -4,7 +4,7 @@
       <UserPageHeader flush :title="t('userSubscriptions.title')" :description="t('userSubscriptions.description')" />
       <!-- Loading State -->
       <div
-        v-if="loading"
+        v-if="showSkeleton"
         class="signal-subscriptions-grid"
         role="status"
         aria-busy="true"
@@ -13,6 +13,8 @@
       >
         <div v-for="i in 2" :key="i" class="h-56 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
       </div>
+
+      <div v-else-if="loading && !hasLoadedOnce" class="min-h-56" aria-busy="true" />
 
       <!-- Error State -->
       <UAlert
@@ -26,7 +28,7 @@
         data-testid="subscriptions-error"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="loadSubscriptions">
+          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="loadSubscriptions()">
             {{ t('common.refresh') }}
           </UButton>
         </template>
@@ -284,6 +286,8 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { formatDateTimeToMinute } from '@/utils/format'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/peak-rate'
 import { platformBorderClass, platformBadgeClass, platformButtonClass, platformLabel } from '@/utils/platformColors'
 import {
@@ -307,8 +311,16 @@ const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
 
-const subscriptions = ref<UserSubscription[]>([])
-const loading = ref(true)
+const SUBSCRIPTIONS_CACHE_KEY = 'user:subscriptions:list'
+const cachedSubscriptions = getViewCache<UserSubscription[]>(SUBSCRIPTIONS_CACHE_KEY)
+
+const subscriptions = ref<UserSubscription[]>(cachedSubscriptions ?? [])
+const hasLoadedOnce = ref(Boolean(cachedSubscriptions))
+const loading = ref(!cachedSubscriptions)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value,
+})
 const loadError = ref(false)
 
 function subscriptionHasPeakRate(subscription: UserSubscription): boolean {
@@ -319,15 +331,23 @@ function subscriptionPeakRateLabel(subscription: UserSubscription): string {
   return formatPeakRateWindow(subscription.group, serverTimezoneLabel(appStore.cachedPublicSettings?.server_utc_offset))
 }
 
-async function loadSubscriptions() {
+async function loadSubscriptions(silent = false) {
+  const isSilent = silent === true
   try {
-    loading.value = true
+    if (!isSilent) {
+      loading.value = true
+    }
     loadError.value = false
-    subscriptions.value = await subscriptionsAPI.getMySubscriptions()
+    const next = await subscriptionsAPI.getMySubscriptions()
+    subscriptions.value = next
+    hasLoadedOnce.value = true
+    setViewCache(SUBSCRIPTIONS_CACHE_KEY, next)
   } catch (error) {
     console.error('Failed to load subscriptions:', error)
-    loadError.value = true
-    appStore.showError(t('userSubscriptions.failedToLoad'))
+    if (!isSilent || !hasLoadedOnce.value) {
+      loadError.value = true
+      appStore.showError(t('userSubscriptions.failedToLoad'))
+    }
   } finally {
     loading.value = false
   }
@@ -423,7 +443,7 @@ function formatResetTime(windowStart: string | null, windowHours: number): strin
 }
 
 onMounted(() => {
-  loadSubscriptions()
+  void loadSubscriptions(Boolean(cachedSubscriptions))
 })
 </script>
 

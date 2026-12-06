@@ -3,7 +3,7 @@
     <div class="signal-account-page signal-affiliate space-y-6">
       <UserPageHeader flush :title="t('affiliate.title')" :description="t('affiliate.description')" />
       <div
-        v-if="loading"
+        v-if="showSkeleton"
         class="space-y-6"
         role="status"
         aria-busy="true"
@@ -330,6 +330,8 @@ import type { UserAffiliateCode, UserAffiliateDetail } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { formatCurrency, formatDateTime } from '@/utils/format'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -338,10 +340,17 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 const { copyToClipboard } = useClipboard()
 
-const loading = ref(true)
+const AFFILIATE_CACHE_KEY = 'user:affiliate:detail'
+const cachedDetail = getViewCache<UserAffiliateDetail>(AFFILIATE_CACHE_KEY)
+
+const loading = ref(!cachedDetail)
 const loadError = ref(false)
 const transferring = ref(false)
-const detail = ref<UserAffiliateDetail | null>(null)
+const detail = ref<UserAffiliateDetail | null>(cachedDetail ?? null)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => detail.value !== null,
+})
 const newCode = ref('')
 const adding = ref(false)
 const deletingId = ref<number | null>(null)
@@ -378,19 +387,24 @@ function formatCount(value: number): string {
 }
 
 async function loadAffiliateDetail(silent = false): Promise<void> {
-  if (!silent) {
+  const isSilent = silent === true
+  if (!isSilent) {
     loading.value = true
   }
   loadError.value = false
   try {
-    detail.value = await userAPI.getAffiliateDetail()
+    const next = await userAPI.getAffiliateDetail()
+    detail.value = next
+    setViewCache(AFFILIATE_CACHE_KEY, next)
   } catch (error) {
     if (!detail.value) {
       loadError.value = true
     }
-    appStore.showError(extractApiErrorMessage(error, t('affiliate.loadFailed')))
+    if (!isSilent || !detail.value) {
+      appStore.showError(extractApiErrorMessage(error, t('affiliate.loadFailed')))
+    }
   } finally {
-    if (!silent) {
+    if (!isSilent) {
       loading.value = false
     }
   }
@@ -425,6 +439,7 @@ async function addCode(): Promise<void> {
   adding.value = true
   try {
     await userAPI.createUserAffiliateCode(code)
+    invalidateViewCache('user:affiliate')
     newCode.value = ''
     appStore.showSuccess(t('affiliate.customCodes.createSuccess'))
     await loadAffiliateDetail(true)
@@ -445,6 +460,7 @@ async function confirmRemoveCode(): Promise<void> {
   deletingId.value = item.id
   try {
     await userAPI.deleteUserAffiliateCode(item.id)
+    invalidateViewCache('user:affiliate')
     pendingDelete.value = null
     appStore.showSuccess(t('affiliate.customCodes.deleteSuccess'))
     await loadAffiliateDetail(true)
@@ -460,6 +476,9 @@ async function transferQuota(): Promise<void> {
   transferring.value = true
   try {
     const resp = await userAPI.transferAffiliateQuota()
+    invalidateViewCache('user:affiliate')
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     appStore.showSuccess(t('affiliate.transfer.success', { amount: formatCurrency(resp.transferred_quota) }))
     await Promise.all([
       loadAffiliateDetail(true),
@@ -473,7 +492,7 @@ async function transferQuota(): Promise<void> {
 }
 
 onMounted(() => {
-  void loadAffiliateDetail()
+  void loadAffiliateDetail(Boolean(cachedDetail))
 })
 </script>
 

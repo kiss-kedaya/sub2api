@@ -184,7 +184,7 @@
         <DataTable
           :columns="columns"
           :data="sortedUsers"
-          :loading="loading"
+          :loading="tableLoading"
           row-key="id"
           selectable
           :selected-keys="selectedIds"
@@ -450,8 +450,8 @@
       @confirm="confirmBulkDelete"
       @cancel="bulkDeleteIds = []"
     />
-    <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="loadUsers" />
-    <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
+    <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="handleUserMutationSuccess" />
+    <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="handleUserMutationSuccess" />
     <BulkEditUserModal
       :show="showBulkEditModal"
       :selected-ids="selectedIds"
@@ -462,13 +462,13 @@
       :show="showPlatformQuotaModal"
       :user="platformQuotaUser"
       @close="closePlatformQuotaModal"
-      @success="loadUsers"
+      @success="handleUserMutationSuccess"
     />
     <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
-    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
-    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
+    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="handleUserMutationSuccess" />
+    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleUserMutationSuccess" />
     <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
-    <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
+    <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="handleUserMutationSuccess" />
     <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
     <UserReset2FAModal
       :show="showReset2FAModal"
@@ -486,6 +486,8 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
@@ -751,8 +753,36 @@ const columns = computed<Column[]>(() =>
   )
 )
 
+interface AdminUsersInitCache {
+  items: AdminUser[]
+  total: number
+  pages: number
+  pageSize: number
+  sortBy: string
+  sortOrder: 'asc' | 'desc'
+}
+
+const USERS_CACHE_KEY = 'admin:users:init'
+
+const hasSavedUserFiltersInStorage = (): boolean => {
+  try {
+    const raw = localStorage.getItem('user-filter-values')
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (parsed.role || parsed.status || parsed.group) return true
+    if (typeof parsed.apiKeyGroup === 'number') return true
+    if (parsed.attributes && typeof parsed.attributes === 'object') {
+      return Object.values(parsed.attributes as Record<string, unknown>).some((value) => Boolean(value))
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 const users = ref<AdminUser[]>([])
 const loading = ref(false)
+const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
 const USER_SORT_STORAGE_KEY = 'admin-users-table-sort'
 const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' } => {
@@ -773,6 +803,10 @@ const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' }
   }
 }
 const sortState = reactive(loadInitialSortState())
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || users.value.length > 0
+})
 
 // Groups data for the groups column and the existing "authorised group" filter (active only)
 const allGroups = ref<AdminGroup[]>([])
@@ -1283,16 +1317,30 @@ const reloadAttributeDefinitions = async () => {
 // Handle attributes modal close - reload definitions and users
 const handleAttributesModalClose = async () => {
   showAttributesModal.value = false
+  invalidateViewCache('admin:users')
   await reloadAttributeDefinitions()
   loadUsers()
 }
 
-const loadUsers = async () => {
+const isDefaultUsersQuery = (attrFilters: Record<number, string>) => (
+  pagination.page === 1 &&
+  !searchQuery.value &&
+  !filters.role &&
+  !filters.status &&
+  !filters.group &&
+  filters.apiKeyGroup == null &&
+  Object.keys(attrFilters).length === 0
+)
+
+const fetchUsers = async (silent = false) => {
   abortController?.abort()
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
-  loading.value = true
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     // Build attribute filters from active filters
     const attrFilters: Record<number, string> = {}
@@ -1331,9 +1379,22 @@ const loadUsers = async () => {
     users.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
+    hasLoadedOnce.value = true
+    if (isDefaultUsersQuery(attrFilters)) {
+      setViewCache<AdminUsersInitCache>(USERS_CACHE_KEY, {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        pageSize: pagination.page_size,
+        sortBy: sortState.sort_by,
+        sortOrder: sortState.sort_order
+      })
+    }
     // 清空上一页二级数据，避免同 ID 更新或请求失败时短暂展示过期数字。
-    usageStats.value = {}
-    userAttributeValues.value = {}
+    if (!isSilent) {
+      usageStats.value = {}
+      userAttributeValues.value = {}
+    }
     // 配额随列表响应一起到达，不再逐行发请求。
     platformQuotaStats.value = collectInlinePlatformQuotas(response.items)
 
@@ -1351,8 +1412,10 @@ const loadUsers = async () => {
     if (errorInfo?.name === 'AbortError' || errorInfo?.name === 'CanceledError' || errorInfo?.code === 'ERR_CANCELED') {
       return
     }
-    const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
-    appStore.showError(message)
+    if (!isSilent) {
+      const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
+      appStore.showError(message)
+    }
     console.error('Error loading users:', error)
   } finally {
     if (abortController === currentAbortController) {
@@ -1361,7 +1424,15 @@ const loadUsers = async () => {
   }
 }
 
+const loadUsers = () => fetchUsers(false)
+
+const handleUserMutationSuccess = () => {
+  invalidateViewCache('admin:users')
+  void loadUsers()
+}
+
 const handleBulkLimitsSuccess = async () => {
+  invalidateViewCache('admin:users')
   clearSelection()
   await loadUsers()
 }
@@ -1460,6 +1531,7 @@ const handleToggleStatus = async (user: AdminUser) => {
   try {
     // 启停账号属账号安全敏感操作：后端要求 step-up 二次验证，这里负责弹码并重试。
     await stepUp.run(() => adminAPI.users.toggleStatus(user.id, newStatus))
+    invalidateViewCache('admin:users')
     appStore.showSuccess(
       newStatus === 'active' ? t('admin.users.userEnabled') : t('admin.users.userDisabled')
     )
@@ -1523,6 +1595,7 @@ const closeReset2FAModal = () => {
 
 // 重置成功后刷新列表：2FA 状态变了，行上的数据要重新取。
 const handleReset2FASuccess = () => {
+  invalidateViewCache('admin:users')
   loadUsers()
 }
 
@@ -1536,6 +1609,7 @@ const confirmDelete = async () => {
   if (!user) return
   try {
     await stepUp.run(() => adminAPI.users.delete(user.id))
+    invalidateViewCache('admin:users')
     appStore.showSuccess(t('common.success'))
     showDeleteDialog.value = false
     deletingUser.value = null
@@ -1588,6 +1662,7 @@ const confirmBulkDelete = async () => {
   }
   removeSelectedIds(deletedIds)
   if (deletedIds.length > 0) {
+    invalidateViewCache('admin:users')
     appStore.showSuccess(t('admin.users.bulkDelete.success', { count: deletedIds.length }))
     pagination.page = 1
   }
@@ -1638,12 +1713,28 @@ const handleWithdrawFromHistory = () => {
   }
 }
 
+const cachedInitialUsers = !hasSavedUserFiltersInStorage()
+  ? getViewCache<AdminUsersInitCache>(USERS_CACHE_KEY)
+  : undefined
+if (
+  cachedInitialUsers &&
+  cachedInitialUsers.pageSize === pagination.page_size &&
+  cachedInitialUsers.sortBy === sortState.sort_by &&
+  cachedInitialUsers.sortOrder === sortState.sort_order
+) {
+  users.value = cachedInitialUsers.items
+  pagination.total = cachedInitialUsers.total
+  pagination.pages = cachedInitialUsers.pages
+  platformQuotaStats.value = collectInlinePlatformQuotas(cachedInitialUsers.items)
+  hasLoadedOnce.value = true
+}
+
 onMounted(() => {
   loadSavedFilters()
   loadSavedColumns()
   // 属性定义与用户列表并行：首屏不再等一个次要请求。
   void ensureAttributeDefinitions()
-  loadUsers()
+  void fetchUsers(hasLoadedOnce.value)
   if (hasVisibleGroupsColumn.value || visibleFilters.has('group')) {
     loadAllGroups()
   }

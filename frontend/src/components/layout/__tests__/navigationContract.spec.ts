@@ -31,13 +31,16 @@ describe('navigation contract', () => {
     expect(read('../AppLayout.vue')).toContain('CONSOLE_SHELL_KEY')
   })
 
-  it('wraps the resolved page, not <RouterView>, in the page transition', () => {
+  it('wraps the resolved page, not <RouterView>, in the instant page transition', () => {
     const app = read('../../../App.vue')
+    const routeTransition = read('../RoutePageTransition.vue')
+    const routeTransitionCode = routeTransition.replace(/<!--[\s\S]*?-->/g, '')
     // vue-router 5 rejects <router-view> directly inside <transition> (R0060); that
     // shape is what stranded pages at opacity 0 after a few sidebar jumps.
     expect(app).not.toContain('<slot><RouterView /></slot>')
     expect(app).toContain('<RoutePageTransition />')
-    expect(read('../RoutePageTransition.vue')).toContain('<RouterView v-slot="{ Component, route: current }">')
-    expect(read('../RoutePageTransition.vue')).toContain('mode="out-in"')
+    expect(routeTransitionCode).toContain('<RouterView v-slot="{ Component, route: current }">')
+    expect(routeTransitionCode).not.toContain('mode="out-in"')
+    expect(routeTransitionCode).toContain('@leave="onInstantLeave"')
   })
 })

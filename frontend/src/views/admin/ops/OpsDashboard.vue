@@ -8,7 +8,7 @@
         {{ errorMessage }}
       </div>
 
-      <OpsDashboardSkeleton v-if="loading && !hasLoadedOnce" :fullscreen="isFullscreen" />
+      <OpsDashboardSkeleton v-if="showInitialSkeleton" :fullscreen="isFullscreen" />
 
       <OpsDashboardHeader
         v-else-if="opsEnabled"
@@ -40,14 +40,14 @@
       />
 
       <!-- Row: Concurrency + Throughput -->
-      <div v-if="opsEnabled && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6 lg:grid-cols-4">
+      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-6 lg:grid-cols-4">
         <div class="lg:col-span-1 min-h-[360px]">
           <OpsConcurrencyCard :platform-filter="platform" :group-id-filter="groupId" :refresh-token="dashboardRefreshToken" />
         </div>
         <div class="lg:col-span-1 h-[360px]">
           <OpsSwitchRateTrendChart
             :points="switchTrend?.points ?? []"
-            :loading="loadingSwitchTrend"
+            :loading="showSwitchTrendLoading"
             :time-range="switchTrendTimeRange"
             :fullscreen="isFullscreen"
           />
@@ -57,7 +57,7 @@
             :points="throughputTrend?.points ?? []"
             :by-platform="throughputTrend?.by_platform ?? []"
             :top-groups="throughputTrend?.top_groups ?? []"
-            :loading="loadingTrend"
+            :loading="showTrendLoading"
             :time-range="timeRange"
             :fullscreen="isFullscreen"
             @select-platform="handleThroughputSelectPlatform"
@@ -68,16 +68,16 @@
       </div>
 
       <!-- Row: Visual Analysis (baseline 3-up grid) -->
-      <div v-if="opsEnabled && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6 md:grid-cols-3">
-        <OpsLatencyChart :latency-data="latencyHistogram" :loading="loadingLatency" />
+      <div v-if="opsEnabled && hasLoadedOnce" class="grid grid-cols-1 gap-6 md:grid-cols-3">
+        <OpsLatencyChart :latency-data="latencyHistogram" :loading="showLatencyLoading" />
         <OpsErrorDistributionChart
           :data="errorDistribution"
-          :loading="loadingErrorDistribution"
+          :loading="showErrorDistributionLoading"
           @open-details="openErrorDetails('request')"
         />
         <OpsErrorTrendChart
           :points="errorTrend?.points ?? []"
-          :loading="loadingErrorTrend"
+          :loading="showErrorTrendLoading"
           :time-range="timeRange"
           @open-request-errors="openErrorDetails('request')"
           @open-upstream-errors="openErrorDetails('upstream')"
@@ -85,7 +85,7 @@
       </div>
 
       <!-- Row: OpenAI Token Stats -->
-      <div v-if="opsEnabled && showOpenAITokenStats && !(loading && !hasLoadedOnce)" class="grid grid-cols-1 gap-6">
+      <div v-if="opsEnabled && showOpenAITokenStats && hasLoadedOnce" class="grid grid-cols-1 gap-6">
         <OpsOpenAITokenStatsCard
           :platform-filter="platform"
           :group-id-filter="groupId"
@@ -94,11 +94,11 @@
       </div>
 
       <!-- Alert Events -->
-      <OpsAlertEventsCard v-if="opsEnabled && showAlertEvents && !(loading && !hasLoadedOnce)" />
+      <OpsAlertEventsCard v-if="opsEnabled && showAlertEvents && hasLoadedOnce" />
 
       <!-- System Logs -->
       <OpsSystemLogTable
-        v-if="opsEnabled && !(loading && !hasLoadedOnce)"
+        v-if="opsEnabled && hasLoadedOnce"
         :platform-filter="platform"
         :refresh-token="dashboardRefreshToken"
       />
@@ -157,6 +157,8 @@ import {
   type OpsMetricThresholds
 } from '@/api/admin/ops'
 import { useAdminSettingsStore, useAppStore } from '@/stores'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import OpsDashboardHeader from './components/OpsDashboardHeader.vue'
 import OpsDashboardSkeleton from './components/OpsDashboardSkeleton.vue'
 import OpsConcurrencyCard from './components/OpsConcurrencyCard.vue'
@@ -392,6 +394,83 @@ const showAlertRulesCard = ref(route.query.alertRules === '1')
 
 applyRouteQueryToState()
 
+interface OpsDashboardCache {
+  overview: OpsDashboardOverview | null
+  throughputTrend: OpsThroughputTrendResponse | null
+  errorTrend: OpsErrorTrendResponse | null
+  switchTrend?: OpsThroughputTrendResponse | null
+  latencyHistogram?: OpsLatencyHistogramResponse | null
+  errorDistribution?: OpsErrorDistributionResponse | null
+  thresholds?: OpsMetricThresholds | null
+  timeRange: TimeRange
+  queryMode: QueryMode
+}
+
+const OPS_CACHE_KEY = 'admin:ops:init'
+
+const isDefaultOpsScope = () => {
+  const defaultMode = allowedQueryModes.has((adminSettingsStore.opsQueryModeDefault || 'auto') as QueryMode)
+    ? ((adminSettingsStore.opsQueryModeDefault || 'auto') as QueryMode)
+    : 'auto'
+  return timeRange.value === '1h' && !platform.value && groupId.value === null && queryMode.value === defaultMode
+}
+
+const cachedOps = opsEnabled.value && isDefaultOpsScope()
+  ? getViewCache<OpsDashboardCache>(OPS_CACHE_KEY)
+  : undefined
+
+if (cachedOps && cachedOps.overview && cachedOps.timeRange === timeRange.value && cachedOps.queryMode === queryMode.value) {
+  overview.value = cachedOps.overview
+  throughputTrend.value = cachedOps.throughputTrend ?? null
+  errorTrend.value = cachedOps.errorTrend ?? null
+  if (cachedOps.switchTrend !== undefined) switchTrend.value = cachedOps.switchTrend
+  if (cachedOps.latencyHistogram !== undefined) latencyHistogram.value = cachedOps.latencyHistogram
+  if (cachedOps.errorDistribution !== undefined) errorDistribution.value = cachedOps.errorDistribution
+  if (cachedOps.thresholds !== undefined) metricThresholds.value = cachedOps.thresholds
+  hasLoadedOnce.value = true
+  loading.value = false
+}
+
+const showInitialSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value
+})
+const showSwitchTrendLoading = useDelayedLoading(loadingSwitchTrend, {
+  delayMs: 180,
+  hasData: () => switchTrend.value !== null
+})
+const showTrendLoading = useDelayedLoading(loadingTrend, {
+  delayMs: 180,
+  hasData: () => throughputTrend.value !== null
+})
+const showLatencyLoading = useDelayedLoading(loadingLatency, {
+  delayMs: 180,
+  hasData: () => latencyHistogram.value !== null
+})
+const showErrorDistributionLoading = useDelayedLoading(loadingErrorDistribution, {
+  delayMs: 180,
+  hasData: () => errorDistribution.value !== null
+})
+const showErrorTrendLoading = useDelayedLoading(loadingErrorTrend, {
+  delayMs: 180,
+  hasData: () => errorTrend.value !== null
+})
+
+function persistOpsCache() {
+  if (!opsEnabled.value || !isDefaultOpsScope() || !overview.value) return
+  setViewCache<OpsDashboardCache>(OPS_CACHE_KEY, {
+    overview: overview.value,
+    throughputTrend: throughputTrend.value,
+    errorTrend: errorTrend.value,
+    switchTrend: switchTrend.value,
+    latencyHistogram: latencyHistogram.value,
+    errorDistribution: errorDistribution.value,
+    thresholds: metricThresholds.value,
+    timeRange: timeRange.value,
+    queryMode: queryMode.value
+  })
+}
+
 // Auto refresh settings
 const showAlertEvents = ref(true)
 const showOpenAITokenStats = ref(false)
@@ -486,6 +565,7 @@ function onCustomTimeRangeChange(startTime: string, endTime: string) {
 }
 
 async function onSettingsSaved() {
+  invalidateViewCache('admin:ops')
   await loadDashboardAdvancedSettings()
   loadThresholds()
   fetchData()
@@ -607,6 +687,7 @@ async function refreshSwitchTrendWithCancel(fetchSeq: number, signal: AbortSigna
     const data = await opsAPI.getThroughputTrend(buildSwitchTrendParams(), { signal })
     if (fetchSeq !== dashboardFetchSeq) return false
     switchTrend.value = data
+    persistOpsCache()
     return true
   } catch (err: any) {
     if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
@@ -660,6 +741,7 @@ async function refreshCoreSnapshotWithCancel(fetchSeq: number, signal: AbortSign
     overview.value = data.overview
     throughputTrend.value = data.throughput_trend
     errorTrend.value = data.error_trend
+    persistOpsCache()
     return true
   } catch (err: any) {
     if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return false
@@ -687,6 +769,7 @@ async function refreshLatencyHistogramWithCancel(fetchSeq: number, signal: Abort
     const data = await opsAPI.getLatencyHistogram(buildApiParams(), { signal })
     if (fetchSeq !== dashboardFetchSeq) return
     latencyHistogram.value = data
+    persistOpsCache()
   } catch (err: any) {
     if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return
     if (!silent || latencyHistogram.value === null) {
@@ -733,6 +816,7 @@ async function refreshErrorDistributionWithCancel(fetchSeq: number, signal: Abor
     const data = await opsAPI.getErrorDistribution(buildApiParams(), { signal })
     if (fetchSeq !== dashboardFetchSeq) return
     errorDistribution.value = data
+    persistOpsCache()
   } catch (err: any) {
     if (fetchSeq !== dashboardFetchSeq || isCanceledRequest(err)) return
     if (!silent || errorDistribution.value === null) {
@@ -855,8 +939,10 @@ onMounted(async () => {
   // Fullscreen mode: listen for ESC key
   window.addEventListener('keydown', handleKeydown)
 
+  const hydratedFromCache = hasLoadedOnce.value
   await adminSettingsStore.fetch()
   if (!adminSettingsStore.opsMonitoringEnabled) {
+    invalidateViewCache('admin:ops')
     await router.replace('/admin/settings')
     return
   }
@@ -868,7 +954,7 @@ onMounted(async () => {
   await loadDashboardAdvancedSettings()
 
   if (opsEnabled.value) {
-    await fetchData()
+    await fetchData(hydratedFromCache)
   }
 
   // Start auto refresh if enabled
@@ -881,6 +967,7 @@ async function loadThresholds() {
   try {
     const thresholds = await opsAPI.getMetricThresholds()
     metricThresholds.value = thresholds || null
+    persistOpsCache()
   } catch (err) {
     console.warn('[OpsDashboard] Failed to load thresholds', err)
     metricThresholds.value = null

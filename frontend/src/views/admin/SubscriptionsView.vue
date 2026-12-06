@@ -113,7 +113,7 @@
         <DataTable
           :columns="columns"
           :data="subscriptions"
-          :loading="loading"
+          :loading="tableLoading"
           :server-side-sort="true"
           default-sort-key="created_at"
           default-sort-order="desc"
@@ -555,6 +555,8 @@ import type { SimpleUser } from '@/api/admin/usage'
 import type { Column } from '@/components/common/types'
 import { formatDateTimeToMinute } from '@/utils/format'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -794,9 +796,26 @@ const statusOptions = computed(() => [
   { value: 'revoked', label: t('admin.subscriptions.status.revoked'), icon: 'i-lucide-ban', iconClass: 'text-error' }
 ])
 
+interface AdminSubscriptionsInitCache {
+  items: UserSubscription[]
+  total: number
+  pages: number
+  pageSize: number
+  status?: string
+  sortBy: string
+  sortOrder: 'asc' | 'desc'
+}
+
+const SUBSCRIPTIONS_CACHE_KEY = 'admin:subscriptions:init'
+
 const subscriptions = ref<UserSubscription[]>([])
 const groups = ref<Group[]>([])
 const loading = ref(false)
+const hasLoadedOnce = ref(false)
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || subscriptions.value.length > 0
+})
 let abortController: AbortController | null = null
 
 // Toolbar user filter (fuzzy search -> select user_id)
@@ -992,15 +1011,25 @@ const applyFilters = () => {
   loadSubscriptions()
 }
 
-const loadSubscriptions = async () => {
+const isDefaultSubscriptionsQuery = () => (
+  pagination.page === 1 &&
+  filters.status === 'active' &&
+  !filters.group_id &&
+  !filters.platform &&
+  !filters.user_id
+)
+
+const fetchSubscriptions = async (silent = false) => {
   if (abortController) {
     abortController.abort()
   }
   const requestController = new AbortController()
   abortController = requestController
   const { signal } = requestController
-
-  loading.value = true
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     const response = await adminAPI.subscriptions.list(
       pagination.page,
@@ -1021,11 +1050,25 @@ const loadSubscriptions = async () => {
     subscriptions.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
+    hasLoadedOnce.value = true
+    if (isDefaultSubscriptionsQuery()) {
+      setViewCache<AdminSubscriptionsInitCache>(SUBSCRIPTIONS_CACHE_KEY, {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        pageSize: pagination.page_size,
+        status: filters.status,
+        sortBy: sortState.sort_by,
+        sortOrder: sortState.sort_order
+      })
+    }
   } catch (error: any) {
     if (signal.aborted || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') {
       return
     }
-    appStore.showError(t('admin.subscriptions.failedToLoad'))
+    if (!isSilent) {
+      appStore.showError(t('admin.subscriptions.failedToLoad'))
+    }
     console.error('Error loading subscriptions:', error)
   } finally {
     if (abortController === requestController) {
@@ -1034,6 +1077,8 @@ const loadSubscriptions = async () => {
     }
   }
 }
+
+const loadSubscriptions = () => fetchSubscriptions(false)
 
 const loadGroups = async () => {
   try {
@@ -1200,6 +1245,7 @@ const handleAssignSubscription = async () => {
       })
     )
     if (!assigned) return
+    invalidateViewCache('admin:subscriptions')
     appStore.showSuccess(t('admin.subscriptions.subscriptionAssigned'))
     closeAssignModal()
     loadSubscriptions()
@@ -1243,6 +1289,7 @@ const handleExtendSubscription = async () => {
       })
     )
     if (!adjusted) return
+    invalidateViewCache('admin:subscriptions')
     appStore.showSuccess(t('admin.subscriptions.subscriptionAdjusted'))
     closeExtendModal()
     loadSubscriptions()
@@ -1266,6 +1313,7 @@ const confirmRevoke = async () => {
   try {
     const revoked = await withStepUp(() => adminAPI.subscriptions.revoke(target.id))
     if (!revoked) return
+    invalidateViewCache('admin:subscriptions')
     appStore.showSuccess(t('admin.subscriptions.subscriptionRevoked'))
     showRevokeDialog.value = false
     revokingSubscription.value = null
@@ -1288,6 +1336,7 @@ const confirmRestore = async () => {
   try {
     const restored = await withStepUp(() => adminAPI.subscriptions.restore(target.id))
     if (!restored) return
+    invalidateViewCache('admin:subscriptions')
     appStore.showSuccess(t('admin.subscriptions.subscriptionRestored'))
     showRestoreDialog.value = false
     restoringSubscription.value = null
@@ -1312,6 +1361,7 @@ const confirmResetQuota = async () => {
       adminAPI.subscriptions.resetQuota(resettingSubscription.value!.id, { daily: true, weekly: true, monthly: true })
     )
     if (!reset) return
+    invalidateViewCache('admin:subscriptions')
     appStore.showSuccess(t('admin.subscriptions.quotaResetSuccess'))
     showResetQuotaConfirm.value = false
     resettingSubscription.value = null
@@ -1445,10 +1495,24 @@ const handleClickOutside = (event: MouseEvent) => {
   }
 }
 
+const cachedInitialSubscriptions = getViewCache<AdminSubscriptionsInitCache>(SUBSCRIPTIONS_CACHE_KEY)
+if (
+  cachedInitialSubscriptions &&
+  cachedInitialSubscriptions.pageSize === pagination.page_size &&
+  (cachedInitialSubscriptions.status ?? 'active') === filters.status &&
+  cachedInitialSubscriptions.sortBy === sortState.sort_by &&
+  cachedInitialSubscriptions.sortOrder === sortState.sort_order
+) {
+  subscriptions.value = cachedInitialSubscriptions.items
+  pagination.total = cachedInitialSubscriptions.total
+  pagination.pages = cachedInitialSubscriptions.pages
+  hasLoadedOnce.value = true
+}
+
 onMounted(() => {
   loadUserColumnMode()
   loadSavedColumns()
-  loadSubscriptions()
+  void fetchSubscriptions(hasLoadedOnce.value)
   loadGroups()
   document.addEventListener('click', handleClickOutside)
   window.addEventListener('resize', updateAllOpenUserDropdowns)

@@ -36,7 +36,7 @@
             :model-stats="requestedModelStats"
             :upstream-model-stats="upstreamModelStats"
             :mapping-model-stats="mappingModelStats"
-            :loading="modelStatsLoading"
+            :loading="showModelStatsLoading"
             :show-source-toggle="true"
             :show-metric-toggle="true"
             :start-date="startDate"
@@ -47,7 +47,7 @@
           <GroupDistributionChart
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
-            :loading="chartsLoading"
+            :loading="showChartsLoading"
             :show-metric-toggle="true"
             :start-date="startDate"
             :end-date="endDate"
@@ -62,7 +62,7 @@
             :endpoint-stats="inboundEndpointStats"
             :upstream-endpoint-stats="upstreamEndpointStats"
             :endpoint-path-stats="endpointPathStats"
-            :loading="endpointStatsLoading"
+            :loading="showEndpointStatsLoading"
             :show-source-toggle="true"
             :show-metric-toggle="true"
             :title="t('usage.endpointDistribution')"
@@ -71,7 +71,7 @@
             :filters="breakdownFilters"
             :enable-breakdown="!isObserver"
           />
-          <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" />
+          <TokenUsageTrend :trend-data="trendData" :loading="showChartsLoading" />
         </div>
       </section>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
@@ -148,7 +148,7 @@
             :observer="isObserver"
             flat
             :data="usageLogs"
-            :loading="loading"
+            :loading="tableLoading"
             :columns="visibleColumns"
             @requestIdClick="handleRequestIdClick"
             :server-side-sort="true"
@@ -218,6 +218,8 @@ import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'; import { adminAPI } from '@/api/admin'; import { adminUsageAPI } from '@/api/admin/usage'
 import { useAuthStore } from '@/stores/auth'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 import { formatReasoningEffort } from '@/utils/format'
 import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
@@ -245,9 +247,40 @@ const isObserver = computed(() => authStore.isAdminObserver)
 type DistributionMetric = 'tokens' | 'actual_cost'
 type EndpointSource = 'inbound' | 'upstream' | 'path'
 type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
+interface AdminUsageInitCache {
+  logs: AdminUsageLog[]
+  total: number
+  pageSize: number
+  stats?: AdminUsageStatsResponse | null
+  requestedModels?: ModelStat[]
+  trendData?: TrendDataPoint[]
+  groupStats?: GroupStat[]
+}
+
+const USAGE_CACHE_KEY = 'admin:usage:init'
+
 const route = useRoute()
-const usageStats = ref<AdminUsageStatsResponse | null>(null); const usageLogs = ref<AdminUsageLog[]>([]); const loading = ref(false); const exporting = ref(false)
-const trendData = ref<TrendDataPoint[]>([]); const requestedModelStats = ref<ModelStat[]>([]); const upstreamModelStats = ref<ModelStat[]>([]); const mappingModelStats = ref<ModelStat[]>([]); const groupStats = ref<GroupStat[]>([]); const chartsLoading = ref(false); const modelStatsLoading = ref(false); const granularity = ref<'day' | 'hour'>('hour')
+const hasRouteQueryFilters = Boolean(route.query.user_id || route.query.start_date || route.query.end_date)
+const initialPageSize = getPersistedPageSize()
+const cachedUsageInit = !hasRouteQueryFilters
+  ? getViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY)
+  : undefined
+const hydratedUsageLogs = Boolean(cachedUsageInit && cachedUsageInit.pageSize === initialPageSize)
+
+const usageStats = ref<AdminUsageStatsResponse | null>(hydratedUsageLogs ? (cachedUsageInit?.stats ?? null) : null)
+const usageLogs = ref<AdminUsageLog[]>(hydratedUsageLogs ? (cachedUsageInit?.logs ?? []) : [])
+const loading = ref(false)
+const exporting = ref(false)
+const hasLoadedLogsOnce = ref(hydratedUsageLogs)
+const hasLoadedChartsOnce = ref(Boolean(hydratedUsageLogs && (cachedUsageInit?.trendData !== undefined || cachedUsageInit?.groupStats !== undefined)))
+const trendData = ref<TrendDataPoint[]>(hydratedUsageLogs ? (cachedUsageInit?.trendData ?? []) : [])
+const requestedModelStats = ref<ModelStat[]>(hydratedUsageLogs ? (cachedUsageInit?.requestedModels ?? []) : [])
+const upstreamModelStats = ref<ModelStat[]>([])
+const mappingModelStats = ref<ModelStat[]>([])
+const groupStats = ref<GroupStat[]>(hydratedUsageLogs ? (cachedUsageInit?.groupStats ?? []) : [])
+const chartsLoading = ref(false)
+const modelStatsLoading = ref(false)
+const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const modelDistributionSource = ref<ModelDistributionSource>('requested')
 const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
@@ -258,10 +291,30 @@ const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionSource = ref<EndpointSource>('inbound')
-const inboundEndpointStats = ref<EndpointStat[]>([])
-const upstreamEndpointStats = ref<EndpointStat[]>([])
-const endpointPathStats = ref<EndpointStat[]>([])
+const inboundEndpointStats = ref<EndpointStat[]>(hydratedUsageLogs ? (cachedUsageInit?.stats?.endpoints ?? []) : [])
+const upstreamEndpointStats = ref<EndpointStat[]>(hydratedUsageLogs ? (cachedUsageInit?.stats?.upstream_endpoints ?? []) : [])
+const endpointPathStats = ref<EndpointStat[]>(hydratedUsageLogs ? (cachedUsageInit?.stats?.endpoint_paths ?? []) : [])
 const endpointStatsLoading = ref(false)
+
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedLogsOnce.value || usageLogs.value.length > 0,
+})
+const showChartsLoading = useDelayedLoading(chartsLoading, {
+  delayMs: 180,
+  hasData: () => hasLoadedChartsOnce.value || trendData.value.length > 0 || groupStats.value.length > 0,
+})
+const showModelStatsLoading = useDelayedLoading(modelStatsLoading, {
+  delayMs: 180,
+  hasData: () =>
+    requestedModelStats.value.length > 0 ||
+    upstreamModelStats.value.length > 0 ||
+    mappingModelStats.value.length > 0,
+})
+const showEndpointStatsLoading = useDelayedLoading(endpointStatsLoading, {
+  delayMs: 180,
+  hasData: () => usageStats.value !== null,
+})
 let abortController: AbortController | null = null; let exportAbortController: AbortController | null = null
 let chartReqSeq = 0
 let statsReqSeq = 0
@@ -338,12 +391,17 @@ const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
 }
 const defaultRange = getLast24HoursRangeDates()
 const startDate = ref(defaultRange.start); const endDate = ref(defaultRange.end)
+const isDefaultDateRange = ref(true)
 const buildInitialFilters = (): AdminUsageQueryParams => ({ user_id: undefined, model: undefined, group_id: undefined, request_type: undefined, native_compaction_v2: null, billing_type: null, start_date: startDate.value, end_date: endDate.value })
 // filters = 已生效条件（表格/统计/图表/导出/清理都只读它）；draftFilters = 面板草稿。
 // 面板上的每次改动只落草稿，点「查询」才复制成 filters 并请求，避免改一个条件就打一轮接口。
 const filters = ref<AdminUsageQueryParams>(buildInitialFilters())
 const draftFilters = ref<AdminUsageQueryParams>(buildInitialFilters())
-const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
+const pagination = reactive({
+  page: 1,
+  page_size: initialPageSize,
+  total: hydratedUsageLogs ? (cachedUsageInit?.total ?? 0) : 0,
+})
 const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc'
@@ -368,9 +426,11 @@ const applyRouteQueryFilters = () => {
 
   if (queryStartDate) {
     startDate.value = queryStartDate
+    isDefaultDateRange.value = false
   }
   if (queryEndDate) {
     endDate.value = queryEndDate
+    isDefaultDateRange.value = false
   }
 
   filters.value = {
@@ -408,6 +468,7 @@ const loadRouteUserFilterLabel = async () => {
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
+  isDefaultDateRange.value = false
   startDate.value = range.startDate
   endDate.value = range.endDate
   // 时间范围是独立的即时控件（页头也有同款），切换即生效；草稿只同步日期，不影响其它未提交的草稿条件。
@@ -489,6 +550,38 @@ const toggleInflight = () => {
   inflightOpen.value = !inflightOpen.value
   if (inflightOpen.value) void loadInflight(false)
 }
+const isDefaultUsageQuery = () => (
+  isDefaultDateRange.value &&
+  pagination.page === 1 &&
+  sortState.sort_by === 'created_at' &&
+  sortState.sort_order === 'desc' &&
+  !filters.value.user_id &&
+  !filters.value.api_key_id &&
+  !filters.value.account_id &&
+  !filters.value.group_id &&
+  !filters.value.model &&
+  !filters.value.request_id &&
+  filters.value.request_type == null &&
+  filters.value.stream == null &&
+  filters.value.native_compaction_v2 == null &&
+  filters.value.billing_type == null &&
+  !filters.value.billing_mode &&
+  filters.value.upstream_model_mismatch == null
+)
+
+const persistUsageCache = () => {
+  if (!isDefaultUsageQuery() || !hasLoadedLogsOnce.value) return
+  setViewCache<AdminUsageInitCache>(USAGE_CACHE_KEY, {
+    logs: usageLogs.value,
+    total: pagination.total,
+    pageSize: pagination.page_size,
+    stats: usageStats.value,
+    requestedModels: requestedModelStats.value,
+    trendData: trendData.value,
+    groupStats: groupStats.value,
+  })
+}
+
 const loadLogs = async (silent = false) => {
   if (silent && loading.value) return
   const generation = silent ? logsGeneration : ++logsGeneration
@@ -506,6 +599,8 @@ const loadLogs = async (silent = false) => {
     if (generation !== logsGeneration || c.signal.aborted) return
     usageLogs.value = res.items
     pagination.total = res.total
+    hasLoadedLogsOnce.value = true
+    persistUsageCache()
     if (inflightOpen.value) void loadInflight(false)
   } catch (error: any) {
     if (!silent && !c.signal.aborted) {
@@ -532,6 +627,7 @@ const loadStats = async (force = false) => {
     inboundEndpointStats.value = s.endpoints || []
     upstreamEndpointStats.value = s.upstream_endpoints || []
     endpointPathStats.value = s.endpoint_paths || []
+    persistUsageCache()
   } catch (error) {
     if (seq !== statsReqSeq) return
     console.error('Failed to load usage stats:', error)
@@ -582,6 +678,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
     const models = response.models || []
     if (source === 'requested') {
       requestedModelStats.value = models
+      persistUsageCache()
     } else if (source === 'upstream') {
       upstreamModelStats.value = models
     } else {
@@ -633,6 +730,8 @@ const loadChartData = async () => {
     if (seq !== chartReqSeq) return
     trendData.value = snapshot.trend || []
     groupStats.value = snapshot.groups || []
+    hasLoadedChartsOnce.value = true
+    persistUsageCache()
   } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
 }
 // 「查询」按钮 / 筛选输入框回车：把草稿整份复制为生效条件（新对象，之后再改草稿不会污染已生效值），
@@ -693,6 +792,7 @@ const refreshData = () => {
 }
 const resetFilters = () => {
   const range = getLast24HoursRangeDates()
+  isDefaultDateRange.value = true
   startDate.value = range.start
   endDate.value = range.end
   const defaults: AdminUsageQueryParams = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
@@ -1069,7 +1169,7 @@ const columnMenuItems = computed<DropdownMenuItem[]>(() => (
 onMounted(() => {
   applyRouteQueryFilters()
   void loadRouteUserFilterLabel()
-  loadLogs()
+  loadLogs(hydratedUsageLogs)
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
   window.setTimeout(() => {

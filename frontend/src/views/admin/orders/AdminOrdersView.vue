@@ -32,7 +32,7 @@
       </PageToolbar>
 
       <!-- Table: view + the one action the order state allows -->
-      <OrderTable :orders="orders" :loading="ordersLoading" show-user>
+      <OrderTable :orders="orders" :loading="tableLoading" show-user>
         <template #actions="{ row }">
           <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
             <AdminRowAction :label="t('common.view')" icon="eye" @click="showOrderDetail(row)" />
@@ -239,6 +239,8 @@ import OrderTable from '@/components/payment/OrderTable.vue'
 import { currencySymbol } from '@/components/payment/currency'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 
 interface AuditLog {
   id: number
@@ -253,11 +255,29 @@ const appStore = useAppStore()
 // 退款/退款确认会改变资金状态：后端要求 step-up 二次验证，这里负责弹码并重试一次。
 const stepUp = useStepUp()
 
+interface AdminOrdersInitCache {
+  items: PaymentOrder[]
+  total: number
+  pageSize: number
+}
+
+const ORDERS_CACHE_KEY = 'admin:orders:init'
+const cachedOrders = getViewCache<AdminOrdersInitCache>(ORDERS_CACHE_KEY)
+
 const ordersLoading = ref(false)
-const orders = ref<PaymentOrder[]>([])
+const hasLoadedOnce = ref(Boolean(cachedOrders))
+const orders = ref<PaymentOrder[]>(cachedOrders?.items ?? [])
 const orderSearch = ref('')
 const orderFilters = reactive({ status: '', payment_type: '', order_type: '' })
-const orderPagination = reactive({ page: 1, page_size: 20, total: 0 })
+const orderPagination = reactive({
+  page: 1,
+  page_size: cachedOrders?.pageSize ?? 20,
+  total: cachedOrders?.total ?? 0,
+})
+const tableLoading = useDelayedLoading(ordersLoading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || orders.value.length > 0,
+})
 const selectedOrder = ref<PaymentOrder | null>(null)
 const showDetailDialog = ref(false)
 const showRefundDialog = ref(false)
@@ -288,8 +308,19 @@ function debounceLoadOrders() {
   debounceTimer = setTimeout(() => loadOrders(), 300)
 }
 
-async function loadOrders() {
-  ordersLoading.value = true
+const isDefaultOrdersQuery = () => (
+  orderPagination.page === 1 &&
+  !orderSearch.value &&
+  !orderFilters.status &&
+  !orderFilters.payment_type &&
+  !orderFilters.order_type
+)
+
+async function fetchOrders(silent = false) {
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    ordersLoading.value = true
+  }
   try {
     const res = await adminPaymentAPI.getOrders({
       page: orderPagination.page, page_size: orderPagination.page_size,
@@ -299,10 +330,24 @@ async function loadOrders() {
     orders.value = res.data.items || []
     orderPagination.total = res.data.total || 0
     if (res.data.page_size > 0) orderPagination.page_size = res.data.page_size
+    hasLoadedOnce.value = true
+    if (isDefaultOrdersQuery()) {
+      setViewCache<AdminOrdersInitCache>(ORDERS_CACHE_KEY, {
+        items: orders.value,
+        total: orderPagination.total,
+        pageSize: orderPagination.page_size,
+      })
+    }
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
-  } finally { ordersLoading.value = false }
+    if (!isSilent) {
+      appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    }
+  } finally {
+    ordersLoading.value = false
+  }
 }
+
+function loadOrders() { return fetchOrders(false) }
 
 function handleOrderPageChange(page: number) { orderPagination.page = page; loadOrders() }
 function handleOrderPageSizeChange(size: number) { orderPagination.page_size = size; orderPagination.page = 1; loadOrders() }
@@ -349,12 +394,12 @@ async function showOrderDetail(order: PaymentOrder) {
 }
 
 async function handleCancelOrder(order: PaymentOrder) {
-  try { await adminPaymentAPI.cancelOrder(order.id); appStore.showSuccess(t('payment.admin.orderCancelled')); loadOrders() }
+  try { await adminPaymentAPI.cancelOrder(order.id); invalidateViewCache('admin:orders'); appStore.showSuccess(t('payment.admin.orderCancelled')); loadOrders() }
   catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
 }
 
 async function handleRetryOrder(order: PaymentOrder) {
-  try { await adminPaymentAPI.retryRecharge(order.id); appStore.showSuccess(t('payment.admin.retrySuccess')); loadOrders() }
+  try { await adminPaymentAPI.retryRecharge(order.id); invalidateViewCache('admin:orders'); appStore.showSuccess(t('payment.admin.retrySuccess')); loadOrders() }
   catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
 }
 
@@ -412,6 +457,7 @@ async function handleRejectRefund() {
       }),
     )
     appStore.showSuccess(t('payment.admin.rejectRefundSuccess'))
+    invalidateViewCache('admin:orders')
     closeRejectRefundDialog()
     await loadOrders()
   } catch (err: unknown) {
@@ -453,12 +499,14 @@ async function handleRefund(data: { amount: number; reason: string; deduct_balan
       }),
     )
     if (res.data.success) {
+      invalidateViewCache('admin:orders')
       appStore.showSuccess(t('payment.admin.refundSuccess'))
       closeRefundDialog()
       loadOrders()
       return
     }
     if (isRefundPendingWarning(res.data.warning)) {
+      invalidateViewCache('admin:orders')
       appStore.showSuccess(t('payment.admin.refundPending'))
       closeRefundDialog()
       loadOrders()
@@ -492,8 +540,10 @@ async function handleQueryRefund(order: PaymentOrder) {
   try {
     const res = await stepUp.run(() => adminPaymentAPI.queryRefund(order.id))
     if (res.data.success) {
+      invalidateViewCache('admin:orders')
       appStore.showSuccess(t('payment.admin.refundSuccess'))
     } else if (isRefundPendingWarning(res.data.warning)) {
+      invalidateViewCache('admin:orders')
       appStore.showSuccess(t('payment.admin.refundPending'))
     } else {
       appStore.showError(res.data.warning || t('common.error'))
@@ -520,5 +570,5 @@ async function handleQueryRefund(order: PaymentOrder) {
 
 function formatDateTime(dateStr: string): string { return formatOrderDateTime(dateStr) }
 
-onMounted(() => loadOrders())
+onMounted(() => void fetchOrders(hasLoadedOnce.value))
 </script>

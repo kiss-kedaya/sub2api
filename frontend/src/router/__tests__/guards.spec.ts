@@ -603,5 +603,51 @@ describe('路由守卫逻辑', () => {
       await router.push('/admin/subsites')
       expect(router.currentRoute.value.path).toBe('/dashboard')
     })
+
+    it('skips redundant locale-scope and public-settings fetches when already loaded and fresh', async () => {
+      const { useAppStore } = await import('@/stores/app')
+      const { registerLocaleScopeLoadedChecker, registerLocaleScopeLoader } = await import('@/i18n/scopes')
+      const { getPublicSettings } = await import('@/api/auth')
+
+      const mockLoader = vi.fn().mockResolvedValue(undefined)
+      const mockChecker = vi.fn().mockReturnValue(true)
+      registerLocaleScopeLoader(mockLoader)
+      registerLocaleScopeLoadedChecker(mockChecker)
+
+      try {
+        const appStore = useAppStore()
+        appStore.publicSettingsLoaded = true
+        appStore.cachedPublicSettings = {
+          payment_enabled: true,
+          crypto_enabled: true,
+          backend_mode_enabled: false,
+        } as never
+
+        const authStore = useAuthStore()
+        authStore.token = 'demo-token'
+        authStore.user = { id: 10, role: 'user', email: 'u@example.test' } as never
+
+        const router = createRouter({
+          history: createMemoryHistory(),
+          routes: [
+            { path: '/dashboard', component: { template: '<div />' }, meta: { requiresAuth: true } },
+            { path: '/purchase', component: { template: '<div />' }, meta: { requiresAuth: true, requiresPayment: true } },
+          ],
+        })
+        installNavigationGuards(router, false)
+
+        vi.mocked(getPublicSettings).mockClear()
+        await router.push('/dashboard')
+        await router.push('/purchase')
+
+        expect(router.currentRoute.value.path).toBe('/purchase')
+        expect(mockChecker).toHaveBeenCalled()
+        expect(mockLoader).not.toHaveBeenCalled()
+        expect(getPublicSettings).not.toHaveBeenCalled()
+      } finally {
+        registerLocaleScopeLoader(async () => undefined)
+        registerLocaleScopeLoadedChecker(() => false)
+      }
+    })
   })
 })

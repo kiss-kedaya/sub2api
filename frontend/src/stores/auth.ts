@@ -4,14 +4,16 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly, onScopeDispose } from 'vue'
+import { ref, computed, readonly, onScopeDispose, watch } from 'vue'
 import { getAppRuntimeContext } from '@runtime/context'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
 import { clearUserDialogDrafts, setDialogDraftUserIdResolver } from '@/composables/useDialogDraft'
 import { resetKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
+import { resetRouteDataPrefetchCooldowns } from '@/router/routePrefetchRegistry'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { hasSubsiteHandoffTarget } from '@/utils/oauthCallback'
+import { clearViewCache, setViewCacheScope } from '@/utils/viewCache'
 import type {
   User,
   LoginRequest,
@@ -156,6 +158,32 @@ export const useAuthStore = defineStore('auth', () => {
   // every dialog spec), so the resolver is pushed into it here instead.
   setDialogDraftUserIdResolver(() => user.value?.id ?? null)
 
+  function computeViewCacheScope(currentUser: User | null): string {
+    if (!currentUser || typeof currentUser !== 'object' || currentUser.id == null) return ''
+    const origin = typeof window !== 'undefined' && window.location ? window.location.origin : 'ssr'
+    return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}`
+  }
+
+  function syncViewCacheScope(currentUser: User | null): void {
+    const scope = computeViewCacheScope(currentUser)
+    setViewCacheScope(scope)
+    if (!scope) {
+      clearViewCache()
+    }
+  }
+
+  // Keep viewCache strictly isolated per user/role/origin even if `user` changes reactively.
+  watch(
+    () => computeViewCacheScope(user.value),
+    (nextScope) => {
+      setViewCacheScope(nextScope)
+      if (!nextScope) {
+        clearViewCache()
+      }
+    },
+    { flush: 'sync' }
+  )
+
   // ==================== Computed ====================
 
   const isAuthenticated = computed(() => {
@@ -195,6 +223,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function checkAuth(): void {
     if (getAppRuntimeContext()?.cookieSession) {
+      if (user.value) syncViewCacheScope(user.value)
       if (cookieSession.value && typeof window !== 'undefined') startAutoRefresh()
       return
     }
@@ -209,6 +238,7 @@ export const useAuthStore = defineStore('auth', () => {
       try {
         token.value = savedToken
         user.value = JSON.parse(savedUser)
+        syncViewCacheScope(user.value)
         refreshTokenValue.value = savedRefreshToken
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
@@ -493,10 +523,12 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
-    // Clear in-memory key plaintexts and today-spend cache before adopting a fresh
-    // session payload (including the cookieSession early return below).
+    // Clear in-memory key plaintexts, today-spend cache, and view SWR cache before
+    // adopting a fresh session payload (including the cookieSession early return below).
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    clearViewCache()
+    resetRouteDataPrefetchCooldowns()
     // A fresh login payload is authoritative; never answer from a window that
     // belonged to the previous session.
     resetSessionRefreshState()
@@ -507,6 +539,7 @@ export const useAuthStore = defineStore('auth', () => {
       tokenExpiresAt.value = null
       if (response.user.run_mode) runMode.value = response.user.run_mode
       user.value = response.user
+      syncViewCacheScope(user.value)
       clearPendingAuthSession()
       startAutoRefresh()
       return
@@ -526,6 +559,7 @@ export const useAuthStore = defineStore('auth', () => {
     }
     const { run_mode: _run_mode, ...userData } = response.user
     user.value = userData
+    syncViewCacheScope(user.value)
 
     // Persist to localStorage
     localStorage.setItem(AUTH_TOKEN_KEY, response.access_token)
@@ -571,6 +605,9 @@ export const useAuthStore = defineStore('auth', () => {
   async function setToken(newToken: string): Promise<User> {
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    setViewCacheScope('')
+    clearViewCache()
+    resetRouteDataPrefetchCooldowns()
     if (getAppRuntimeContext()?.cookieSession) return adoptCookieSession()
 
     // Clear any previous state first (avoid mixing sessions)
@@ -622,6 +659,9 @@ export const useAuthStore = defineStore('auth', () => {
   async function adoptCookieSession(): Promise<User> {
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    setViewCacheScope('')
+    clearViewCache()
+    resetRouteDataPrefetchCooldowns()
     stopAutoRefresh()
     stopTokenRefresh()
     const adoptionGen = resetSessionRefreshState()
@@ -684,8 +724,10 @@ export const useAuthStore = defineStore('auth', () => {
    * called afterwards to clear server-side OAuth / crypto-grant state.
    */
   async function logout(options?: { revokeAllDevices?: boolean }): Promise<void> {
-    // Signing out drops this account's dialog drafts too, so a shared browser never shows
-    // the previous operator's half-typed form to the next one.
+    // Signing out drops this account's dialog drafts and view SWR cache immediately so
+    // a shared browser never shows the previous account's data even while logout API calls run.
+    clearViewCache()
+    resetRouteDataPrefetchCooldowns()
     const signingOutUserId = user.value?.id ?? null
     const revokeAllDevices = options?.revokeAllDevices !== false
     if (revokeAllDevices) {
@@ -747,6 +789,7 @@ export const useAuthStore = defineStore('auth', () => {
         }
         const { run_mode: _run_mode, ...userData } = response.data
         user.value = userData
+        syncViewCacheScope(userData)
         lastRefreshAt = Date.now()
         userRefreshFailed.value = false
         // The next background refresh is measured from this one, whoever asked for it.
@@ -790,6 +833,9 @@ export const useAuthStore = defineStore('auth', () => {
     // Created / rotated key plaintexts live in memory only; signing out drops them.
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
+    setViewCacheScope('')
+    clearViewCache()
+    resetRouteDataPrefetchCooldowns()
     // Stop auto-refresh
     stopAutoRefresh()
     // Stop token refresh

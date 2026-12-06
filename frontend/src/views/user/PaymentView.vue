@@ -1,22 +1,8 @@
 <template>
   <AppLayout>
     <div :class="['signal-payment mx-auto w-full', activeTab === 'rechargeCenter' ? 'max-w-[1440px]' : 'max-w-5xl']">
-      <div
-        v-if="loading"
-        class="space-y-4 py-2"
-        role="status"
-        aria-busy="true"
-        :aria-label="t('common.loading')"
-        data-testid="payment-skeleton"
-      >
-        <div class="h-10 w-56 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
-        <div class="pay-layout">
-          <div class="h-96 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
-          <div class="h-80 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
-        </div>
-      </div>
       <!-- 密钥轮换门禁：后端对 /payment/orders* 全部返回 403 KEY_ROTATION_REQUIRED -->
-      <template v-else-if="keyRotationRequired">
+      <template v-if="keyRotationRequired">
         <KeyRotationGateNotice :status="keyRotationStatus" />
       </template>
       <template v-else>
@@ -52,6 +38,25 @@
             <span aria-hidden="true">→</span>
           </router-link>
         </div>
+        <div
+          v-if="showSkeleton"
+          class="space-y-4 py-2"
+          role="status"
+          aria-busy="true"
+          :aria-label="t('common.loading')"
+          data-testid="payment-skeleton"
+        >
+          <div class="pay-layout">
+            <div class="h-96 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+            <div class="h-80 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default"></div>
+          </div>
+        </div>
+        <div
+          v-else-if="loading && !hasLoadedOnce"
+          class="min-h-64"
+          aria-busy="true"
+        />
+        <template v-else>
         <!-- Tab Switcher (hide during payment and subscription confirm) -->
         <p
           v-if="isAdmin && tabs.length > 1 && paymentPhase === 'select' && !selectedPlan"
@@ -69,7 +74,7 @@
           :set-default-label="t('payment.tabAdmin.setDefault')"
           @reorder="onTabsReorder"
           @set-default="onSetDefaultTab"
-          @update:model-value="activeTab = $event === 'rechargeCenter' ? 'rechargeCenter' : 'recharge'"
+          @update:model-value="onSelectPaymentTab"
         />
         <!-- Payment in progress (shared by recharge and subscription) -->
         <template v-if="paymentPhase === 'paying'">
@@ -408,6 +413,7 @@
             <div v-if="checkout.help_text" class="markdown-body w-full overflow-x-auto wrap-break-word" v-html="renderedHelpText"></div>
           </div>
         </div>
+        </template>
       </template>
     </div>
     <!-- Renewal Plan Selection Modal -->
@@ -492,6 +498,8 @@ import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { hasWechatResumeQuery, parseWechatResumeRoute, stripWechatResumeQuery } from './paymentWechatResume'
 
 const i18n = useI18n()
@@ -543,11 +551,25 @@ function subscriptionPeakRateLabel(sub: { group?: PeakRateFields | null }): stri
   return formatPeakRateWindow(sub.group, serverTimezoneLabel(appStore.cachedPublicSettings?.server_utc_offset))
 }
 
-const loading = ref(true)
+const PURCHASE_CACHE_KEY = 'user:purchase:init'
+const cachedCheckout = getViewCache<CheckoutInfoResponse>(PURCHASE_CACHE_KEY)
+const hasLoadedOnce = ref(Boolean(cachedCheckout))
+const loading = ref(!cachedCheckout)
+const showSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value,
+})
 const submitting = ref(false)
 const errorMessage = ref('')
 const errorHintMessage = ref('')
 const activeTab = ref<'recharge' | 'rechargeCenter' | 'subscription'>('recharge')
+let userSwitchedTab = false
+let disposed = false
+
+function onSelectPaymentTab(val: string) {
+  userSwitchedTab = true
+  activeTab.value = val === 'rechargeCenter' ? 'rechargeCenter' : 'recharge'
+}
 // Administrator-managed tab layout. Local overrides are applied optimistically so
 // a drag or "set default" takes effect immediately, then persisted server-side.
 const PAYMENT_TAB_KEYS = ['rechargeCenter', 'recharge'] as const
@@ -718,7 +740,11 @@ function onPaymentDone() {
   const wasSubscription = paymentState.value.orderType === 'subscription'
   resetPayment()
   selectedPlan.value = null
+  invalidateViewCache('user:purchase')
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
   if (wasSubscription) {
+    invalidateViewCache('user:subscriptions')
     subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})
   }
 }
@@ -726,8 +752,12 @@ function onPaymentDone() {
 async function onPaymentSuccess() {
   const completedPayment = { ...paymentState.value }
   removeRecoverySnapshot()
+  invalidateViewCache('user:purchase')
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
   authStore.refreshUser({ force: true })
   if (paymentState.value.orderType === 'subscription') {
+    invalidateViewCache('user:subscriptions')
     subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})
   }
   await redirectToPaymentResult(completedPayment)
@@ -735,13 +765,17 @@ async function onPaymentSuccess() {
 
 function onPaymentSettled() {
   removeRecoverySnapshot()
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
 }
 
 // All checkout data from single API call
-const checkout = ref<CheckoutInfoResponse>({
-  methods: {}, global_min: 0, global_max: 0,
-  plans: [], balance_disabled: false, balance_recharge_multiplier: 1, subscription_usd_to_cny_rate: 0, recharge_fee_rate: 0, help_text: '', help_image_url: '', stripe_publishable_key: '',
-})
+const checkout = ref<CheckoutInfoResponse>(
+  cachedCheckout ?? {
+    methods: {}, global_min: 0, global_max: 0,
+    plans: [], balance_disabled: false, balance_recharge_multiplier: 1, subscription_usd_to_cny_rate: 0, recharge_fee_rate: 0, help_text: '', help_image_url: '', stripe_publishable_key: '',
+  },
+)
 
 const renderedHelpText = computed(() => sanitizeMarkdownHtml(
   marked.parse(checkout.value.help_text || '', { async: false, gfm: true, breaks: false }),
@@ -813,6 +847,7 @@ async function persistTabLayout(nextOrder: string[], nextDefault: string) {
         payment_default_tab: nextDefault,
       })
     )
+    invalidateViewCache('user:purchase')
   } catch (err: unknown) {
     tabOrderOverride.value = previousOrder
     defaultTabOverride.value = previousDefault
@@ -1216,6 +1251,8 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     }
 
     const result = await paymentStore.createOrder(payload) as CreateOrderResult & { resume_token?: string }
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     const openWindow = (url: string) => {
       const win = window.open(url, 'paymentPopup', getPaymentPopupFeatures())
       if (!win || win.closed) {
@@ -1440,6 +1477,8 @@ async function attemptMobileQrFallback(err: unknown, context: MobileQrFallbackCo
       isWechatBrowser: false,
     })
     const result = await paymentStore.createOrder(payload) as CreateOrderResult & { resume_token?: string }
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     const stripeMethod = visibleMethod === 'wxpay' ? 'wechat_pay' : 'alipay'
     const stripeRouteUrl = result.client_secret
       ? router.resolve({
@@ -1528,20 +1567,64 @@ async function resumeWechatPaymentFromQuery() {
   }
 }
 
+function selectPreferredMethod() {
+  if (!enabledMethods.value.length) return
+  if (selectedMethod.value && enabledMethods.value.includes(selectedMethod.value)) return
+  const order: readonly string[] = METHOD_ORDER
+  const sorted = [...enabledMethods.value].sort((a, b) => {
+    const ai = order.indexOf(a)
+    const bi = order.indexOf(b)
+    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
+  })
+  selectedMethod.value = sorted[0]
+}
+
+function resolveLandingTab() {
+  // The administrator-managed default tab decides where the page lands. An
+  // explicit balance deep link (?tab=recharge) or a resumed balance payment
+  // still wins, as does the legacy subscription deep link below.
+  const wantsBalance = (route.query.tab === 'recharge' || paymentPhase.value === 'paying')
+    && !checkout.value.balance_disabled
+    && enabledMethods.value.length > 0
+  if (wantsBalance) {
+    activeTab.value = 'recharge'
+  } else if (defaultTab.value) {
+    activeTab.value = defaultTab.value
+  } else if (availableTabKeys.value.length > 0) {
+    activeTab.value = availableTabKeys.value[0]
+  }
+  // Preserve legacy subscription deep links for payment callbacks and old renewal URLs.
+  // The visible navigation no longer exposes this tab; normal users use Recharge Center.
+  if (route.query.tab === 'subscription') {
+    activeTab.value = 'subscription'
+    if (route.query.group) {
+      const groupId = Number(route.query.group)
+      const groupPlans = checkout.value.plans.filter(p => p.group_id === groupId)
+      if (groupPlans.length === 1) {
+        selectedPlan.value = groupPlans[0]
+      } else if (groupPlans.length > 1) {
+        renewGroupId.value = groupId
+        showRenewalModal.value = true
+      }
+    }
+  }
+}
+
+if (cachedCheckout) {
+  selectPreferredMethod()
+  resolveLandingTab()
+}
+
 onMounted(async () => {
   document.addEventListener('fullscreenchange', handleRechargeCenterFullscreenChange)
+  const hadCached = hasLoadedOnce.value
   try {
     const res = await paymentAPI.getCheckoutInfo()
+    setViewCache(PURCHASE_CACHE_KEY, res.data)
+    if (disposed) return
     checkout.value = res.data
-    if (enabledMethods.value.length) {
-      const order: readonly string[] = METHOD_ORDER
-      const sorted = [...enabledMethods.value].sort((a, b) => {
-        const ai = order.indexOf(a)
-        const bi = order.indexOf(b)
-        return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
-      })
-      selectedMethod.value = sorted[0]
-    }
+    hasLoadedOnce.value = true
+    selectPreferredMethod()
     if (typeof window !== 'undefined') {
       if (hasWechatResumeQuery(route.query)) {
         removeRecoverySnapshot()
@@ -1568,36 +1651,19 @@ onMounted(async () => {
       }
     }
     await resumeWechatPaymentFromQuery()
-    // The administrator-managed default tab decides where the page lands. An
-    // explicit balance deep link (?tab=recharge) or a resumed balance payment
-    // still wins, as does the legacy subscription deep link below.
-    const wantsBalance = (route.query.tab === 'recharge' || paymentPhase.value === 'paying')
-      && !checkout.value.balance_disabled
-      && enabledMethods.value.length > 0
-    if (wantsBalance) {
-      activeTab.value = 'recharge'
-    } else if (defaultTab.value) {
-      activeTab.value = defaultTab.value
-    } else if (availableTabKeys.value.length > 0) {
-      activeTab.value = availableTabKeys.value[0]
+    if (disposed) return
+    if (!hadCached || !userSwitchedTab || paymentPhase.value === 'paying' || Boolean(route.query.tab)) {
+      resolveLandingTab()
     }
-    // Preserve legacy subscription deep links for payment callbacks and old renewal URLs.
-    // The visible navigation no longer exposes this tab; normal users use Recharge Center.
-    if (route.query.tab === 'subscription') {
-      activeTab.value = 'subscription'
-      if (route.query.group) {
-        const groupId = Number(route.query.group)
-        const groupPlans = checkout.value.plans.filter(p => p.group_id === groupId)
-        if (groupPlans.length === 1) {
-          selectedPlan.value = groupPlans[0]
-        } else if (groupPlans.length > 1) {
-          renewGroupId.value = groupId
-          showRenewalModal.value = true
-        }
-      }
+  } catch (err: unknown) {
+    if (!disposed && !hasLoadedOnce.value) {
+      appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
     }
-  } catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
-  finally { loading.value = false }
+  } finally {
+    if (!disposed) {
+      loading.value = false
+    }
+  }
   // Fetch active subscriptions (uses cache, non-blocking)
   subscriptionStore.fetchActiveSubscriptions().catch(() => {})
   if (teamsEnabled.value && teamsStore) {
@@ -1606,6 +1672,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   document.removeEventListener('fullscreenchange', handleRechargeCenterFullscreenChange)
   clearRechargeCenterLoadTimer()
 })

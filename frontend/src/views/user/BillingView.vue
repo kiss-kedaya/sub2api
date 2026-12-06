@@ -230,9 +230,11 @@
           </div>
         </div>
 
-        <div v-if="loadingRecharges" class="space-y-2.5">
+        <div v-if="showRechargesSkeleton" class="space-y-2.5">
           <div v-for="i in 2" :key="i" class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
         </div>
+
+        <div v-else-if="loadingRecharges && !rechargesHydrated" class="min-h-24" aria-busy="true" />
 
         <div
           v-else-if="visibleRechargeItems.length === 0 && rechargesError"
@@ -454,9 +456,11 @@
           </div>
         </div>
 
-        <div v-if="loadingInvoices" class="space-y-2.5">
+        <div v-if="showInvoicesSkeleton" class="space-y-2.5">
           <div class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
         </div>
+
+        <div v-else-if="loadingInvoices && !invoicesHydrated" class="min-h-14" aria-busy="true" />
 
         <div
           v-else-if="invoiceRecords.length === 0 && invoicesError"
@@ -593,9 +597,11 @@
           </div>
         </div>
 
-        <div v-if="loadingLedger" class="space-y-2.5">
+        <div v-if="showLedgerSkeleton" class="space-y-2.5">
           <div v-for="i in 2" :key="i" class="h-14 animate-pulse motion-reduce:animate-none rounded-xl bg-elevated/60" />
         </div>
+
+        <div v-else-if="loadingLedger && !ledgerHydrated" class="min-h-24" aria-busy="true" />
 
         <div
           v-else-if="filteredLedgerItems.length === 0 && ledgerSectionError"
@@ -970,8 +976,10 @@ import { invoiceAPI } from '@/api/invoice'
 import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { redeemAPI, type RedeemHistoryItem } from '@/api/redeem'
 import { getDepositHistory, type DepositRecord } from '@/api/crypto'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import { useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { formatDateTime } from '@/utils/format'
@@ -1072,9 +1080,61 @@ const billingRechargeChannels = computed(() => {
   return items
 })
 
-const loadingRecharges = ref(false)
-const loadingInvoices = ref(false)
-const loadingLedger = ref(false)
+const BILLING_ORDERS_CACHE_KEY = 'user:billing:orders'
+const BILLING_LEDGER_ORDERS_CACHE_KEY = 'user:billing:ledgerOrders'
+const BILLING_REDEEM_CACHE_KEY = 'user:billing:redeem'
+const BILLING_INVOICES_CACHE_KEY = 'user:billing:invoices'
+const BILLING_REFUND_PROVIDERS_CACHE_KEY = 'user:billing:refundProviders'
+const DEPOSIT_HISTORY_CACHE_KEY = 'user:deposit:history'
+
+interface CachedOrdersPage {
+  items: PaymentOrder[]
+  total: number
+  page_size: number
+}
+interface CachedRedeemPage {
+  items: RedeemHistoryItem[]
+  total: number
+}
+interface CachedInvoicesPage {
+  items: InvoiceRequest[]
+  total: number
+  page_size: number
+}
+
+const cachedOrders = paymentEnabled.value ? getViewCache<CachedOrdersPage>(BILLING_ORDERS_CACHE_KEY) : undefined
+const cachedLedgerOrders = paymentEnabled.value ? getViewCache<CachedOrdersPage>(BILLING_LEDGER_ORDERS_CACHE_KEY) : undefined
+const cachedRefundProviders = paymentEnabled.value ? getViewCache<string[]>(BILLING_REFUND_PROVIDERS_CACHE_KEY) : undefined
+const cachedCryptoDeposits = cryptoEnabled.value ? getViewCache<DepositRecord[]>(DEPOSIT_HISTORY_CACHE_KEY) : undefined
+const cachedRedeem = !authStore.isSimpleMode ? getViewCache<CachedRedeemPage>(BILLING_REDEEM_CACHE_KEY) : undefined
+const cachedInvoices = invoiceEnabled.value ? getViewCache<CachedInvoicesPage>(BILLING_INVOICES_CACHE_KEY) : undefined
+
+const rechargesHydrated = ref(
+  (!paymentEnabled.value || Boolean(cachedOrders)) &&
+  (!cryptoEnabled.value || Boolean(cachedCryptoDeposits)),
+)
+const invoicesHydrated = ref(!invoiceEnabled.value || Boolean(cachedInvoices))
+const ledgerHydrated = ref(
+  (!paymentEnabled.value || Boolean(cachedLedgerOrders)) &&
+  (authStore.isSimpleMode || Boolean(cachedRedeem)) &&
+  (!cryptoEnabled.value || Boolean(cachedCryptoDeposits)),
+)
+
+const loadingRecharges = ref(!rechargesHydrated.value)
+const loadingInvoices = ref(!invoicesHydrated.value)
+const loadingLedger = ref(!ledgerHydrated.value)
+const showRechargesSkeleton = useDelayedLoading(loadingRecharges, {
+  delayMs: 180,
+  hasData: () => rechargesHydrated.value,
+})
+const showInvoicesSkeleton = useDelayedLoading(loadingInvoices, {
+  delayMs: 180,
+  hasData: () => invoicesHydrated.value,
+})
+const showLedgerSkeleton = useDelayedLoading(loadingLedger, {
+  delayMs: 180,
+  hasData: () => ledgerHydrated.value,
+})
 const actionLoading = ref(false)
 const rechargesExpanded = ref(false)
 const highlightEligibleRows = ref(false)
@@ -1085,25 +1145,39 @@ const ledgerOrdersError = ref('')
 const redeemError = ref('')
 const invoicesError = ref('')
 
-const orders = ref<PaymentOrder[]>([])
-const ledgerOrders = ref<PaymentOrder[]>([])
-const ledgerOrderPagination = reactive({ page: 1, page_size: 20, total: 0 })
+const orders = ref<PaymentOrder[]>(cachedOrders?.items ?? [])
+const ledgerOrders = ref<PaymentOrder[]>(
+  (cachedLedgerOrders?.items ?? []).filter((o) => !isCryptoPaymentOrder(o) && o.status === 'COMPLETED'),
+)
+const ledgerOrderPagination = reactive({
+  page: 1,
+  page_size: cachedLedgerOrders?.page_size ?? 20,
+  total: cachedLedgerOrders?.total ?? 0,
+})
 const orderStatusFilter = ref('')
-const orderPagination = reactive({ page: 1, page_size: 20, total: 0 })
-const refundEligibleProviders = ref<Set<string>>(new Set())
+const orderPagination = reactive({
+  page: 1,
+  page_size: cachedOrders?.page_size ?? 20,
+  total: cachedOrders?.total ?? 0,
+})
+const refundEligibleProviders = ref<Set<string>>(new Set(cachedRefundProviders ?? []))
 const verifyingOrderId = ref<number | null>(null)
 const detailOrder = ref<PaymentOrder | null>(null)
 const cancelTargetId = ref<number | null>(null)
 const refundTarget = ref<PaymentOrder | null>(null)
 const refundReason = ref('')
 
-const cryptoDeposits = ref<DepositRecord[]>([])
-const redeemItems = ref<RedeemHistoryItem[]>([])
-const redeemPagination = reactive({ page: 1, page_size: 20, total: 0 })
+const cryptoDeposits = ref<DepositRecord[]>(cachedCryptoDeposits ?? [])
+const redeemItems = ref<RedeemHistoryItem[]>(cachedRedeem?.items ?? [])
+const redeemPagination = reactive({ page: 1, page_size: 20, total: cachedRedeem?.total ?? 0 })
 
-const invoiceRecords = ref<InvoiceRequest[]>([])
+const invoiceRecords = ref<InvoiceRequest[]>(cachedInvoices?.items ?? [])
 const invoiceStatusFilter = ref('')
-const invoicePagination = reactive({ page: 1, page_size: 10, total: 0 })
+const invoicePagination = reactive({
+  page: 1,
+  page_size: cachedInvoices?.page_size ?? 10,
+  total: cachedInvoices?.total ?? 0,
+})
 const detailInvoice = ref<InvoiceRequest | null>(null)
 const syncingInvoiceId = ref<number | null>(null)
 const downloadingKey = ref<string | null>(null)
@@ -1650,6 +1724,7 @@ async function handleSyncMyInvoice(invoiceId: number) {
   syncingInvoiceId.value = invoiceId
   try {
     const res = await invoiceAPI.syncMyInvoice(invoiceId)
+    invalidateViewCache('user:billing')
     const idx = invoiceRecords.value.findIndex((i) => i.id === invoiceId)
     if (idx >= 0) invoiceRecords.value[idx] = res.data
     if (detailInvoice.value?.id === invoiceId) detailInvoice.value = res.data
@@ -1800,7 +1875,9 @@ async function loadRefundEligibility() {
   if (!paymentEnabled.value || typeof paymentAPI.getRefundEligibleProviders !== 'function') return
   try {
     const res = await paymentAPI.getRefundEligibleProviders()
-    refundEligibleProviders.value = new Set(res.data?.provider_instance_ids || [])
+    const ids = res.data?.provider_instance_ids || []
+    setViewCache(BILLING_REFUND_PROVIDERS_CACHE_KEY, ids)
+    refundEligibleProviders.value = new Set(ids)
   } catch {
     // Ignore — default to hiding refund button.
   }
@@ -1811,6 +1888,8 @@ async function handleVerifyOrder(order: PaymentOrder) {
   verifyingOrderId.value = order.id
   try {
     const res = await paymentAPI.verifyOrder(order.out_trade_no)
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     if (res.data?.status === 'COMPLETED') {
       appStore.showSuccess(t('billing.rechargeRecords.verifySuccess'))
       await Promise.all([
@@ -1860,6 +1939,7 @@ async function confirmCancel() {
   actionLoading.value = true
   try {
     await paymentAPI.cancelOrder(cancelTargetId.value)
+    invalidateViewCache('user:billing')
     appStore.showSuccess(t('billing.rechargeRecords.cancelSuccess'))
     cancelTargetId.value = null
     await fetchOrdersPage()
@@ -1880,6 +1960,8 @@ async function confirmRefund() {
   actionLoading.value = true
   try {
     await paymentAPI.requestRefund(refundTarget.value.id, { reason: refundReason.value.trim() })
+    invalidateViewCache('user:billing')
+    invalidateViewCache('user:dashboard')
     appStore.showSuccess(t('billing.rechargeRecords.refundSuccess'))
     refundTarget.value = null
     refundReason.value = ''
@@ -1981,6 +2063,13 @@ async function fetchOrdersPage(manageLoading = true) {
     if ((res.data?.page_size ?? 0) > 0) {
       orderPagination.page_size = res.data.page_size
     }
+    if (orderPagination.page === 1 && !orderStatusFilter.value) {
+      setViewCache(BILLING_ORDERS_CACHE_KEY, {
+        items: nextOrders,
+        total: orderPagination.total,
+        page_size: orderPagination.page_size,
+      })
+    }
     for (const o of orders.value) {
       if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {
         delete selectedOrdersMap[o.id]
@@ -2019,7 +2108,9 @@ async function fetchCryptoDeposits() {
   try {
     const list = await getDepositHistory()
     if (isStale()) return
-    cryptoDeposits.value = Array.isArray(list) ? list : []
+    const nextDeposits = Array.isArray(list) ? list : []
+    cryptoDeposits.value = nextDeposits
+    setViewCache(DEPOSIT_HISTORY_CACHE_KEY, nextDeposits)
   } catch (err: unknown) {
     if (!isStale()) {
       cryptoDeposits.value = []
@@ -2049,8 +2140,15 @@ async function fetchRedeemPage(manageLoading = true) {
   try {
     const res = await redeemAPI.getHistory(redeemPagination.page, redeemPagination.page_size)
     if (isStale()) return
-    redeemItems.value = Array.isArray(res?.items) ? res.items : []
+    const nextRedeemItems = Array.isArray(res?.items) ? res.items : []
+    redeemItems.value = nextRedeemItems
     redeemPagination.total = Number(res?.total ?? 0)
+    if (redeemPagination.page === 1 && redeemPagination.page_size === 20) {
+      setViewCache(BILLING_REDEEM_CACHE_KEY, {
+        items: nextRedeemItems,
+        total: redeemPagination.total,
+      })
+    }
     for (const r of redeemItems.value) {
       if (selectedRedeemMap[r.id] && !canSelectRedeemForInvoice(r)) {
         delete selectedRedeemMap[r.id]
@@ -2068,13 +2166,15 @@ async function fetchRedeemPage(manageLoading = true) {
   }
 }
 
-async function fetchMyInvoices() {
+async function fetchMyInvoices(silent = false) {
+  const isSilent = silent === true
   const reqSeq = ++invoiceRequestSeq
   if (!invoiceEnabled.value) {
     invoiceRecords.value = []
     invoicePagination.total = 0
     invoicesError.value = ''
     loadingInvoices.value = false
+    invoicesHydrated.value = true
     return
   }
   const gen = billingLoadGeneration
@@ -2084,7 +2184,9 @@ async function fetchMyInvoices() {
     gen !== billingLoadGeneration ||
     reqSeq !== invoiceRequestSeq ||
     (authStore.user?.id ?? null) !== accountId
-  loadingInvoices.value = true
+  if (!isSilent) {
+    loadingInvoices.value = true
+  }
   invoicesError.value = ''
   try {
     const params: { page: number; page_size: number; status?: string } = {
@@ -2096,18 +2198,29 @@ async function fetchMyInvoices() {
     }
     const res = await invoiceAPI.listMyInvoices(params)
     if (isStale()) return
-    invoiceRecords.value = Array.isArray(res.data?.items) ? res.data.items : []
+    const nextInvoices = Array.isArray(res.data?.items) ? res.data.items : []
+    invoiceRecords.value = nextInvoices
     invoicePagination.total = Number(res.data?.total ?? 0)
     if ((res.data?.page_size ?? 0) > 0) {
       invoicePagination.page_size = res.data.page_size
     }
+    if (invoicePagination.page === 1 && !invoiceStatusFilter.value) {
+      setViewCache(BILLING_INVOICES_CACHE_KEY, {
+        items: nextInvoices,
+        total: invoicePagination.total,
+        page_size: invoicePagination.page_size,
+      })
+    }
   } catch (err: unknown) {
     if (!isStale()) {
-      invoiceRecords.value = []
-      invoicesError.value = formatLoadError(err, 'invoice.errors')
+      if (!isSilent || invoiceRecords.value.length === 0) {
+        invoiceRecords.value = []
+        invoicesError.value = formatLoadError(err, 'invoice.errors')
+      }
     }
   } finally {
     if (!isStale()) {
+      invoicesHydrated.value = true
       loadingInvoices.value = false
     }
   }
@@ -2221,6 +2334,13 @@ async function fetchLedgerOrders() {
     if ((res.data?.page_size ?? 0) > 0) {
       ledgerOrderPagination.page_size = res.data.page_size
     }
+    if (ledgerOrderPagination.page === 1) {
+      setViewCache(BILLING_LEDGER_ORDERS_CACHE_KEY, {
+        items: completed,
+        total: ledgerOrderPagination.total,
+        page_size: ledgerOrderPagination.page_size,
+      })
+    }
     for (const o of ledgerOrders.value) {
       if (selectedOrdersMap[o.id] && !canSelectOrderForInvoice(o)) {
         delete selectedOrdersMap[o.id]
@@ -2237,6 +2357,9 @@ async function handleInvoiceSubmitted(created: InvoiceRequest) {
   applyModalOpen.value = false
   clearSelection()
   detailInvoice.value = created
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
+  invalidateViewCache('user:redeem')
   await Promise.all([
     fetchOrdersPage(),
     fetchLedgerOrders(),
@@ -2246,11 +2369,11 @@ async function handleInvoiceSubmitted(created: InvoiceRequest) {
   ])
 }
 
-async function loadBillingData() {
+async function loadBillingData(options: { silentRecharges?: boolean; silentLedger?: boolean; silentInvoices?: boolean } = {}) {
   billingLoadGeneration += 1
   const accountId = authStore.user?.id ?? null
-  const rechargesToken = beginRechargesLoad()
-  const ledgerToken = beginLedgerLoad()
+  const rechargesToken = options.silentRecharges ? null : beginRechargesLoad()
+  const ledgerToken = options.silentLedger ? null : beginLedgerLoad()
 
   const tasks: Promise<void>[] = []
 
@@ -2266,13 +2389,22 @@ async function loadBillingData() {
 
   tasks.push(fetchCryptoDeposits())
   tasks.push(fetchRedeemPage(false))
-  tasks.push(fetchMyInvoices())
+  tasks.push(fetchMyInvoices(options.silentInvoices === true))
 
   try {
     await Promise.allSettled(tasks)
   } finally {
-    endRechargesLoad(rechargesToken)
-    endLedgerLoad(ledgerToken)
+    if (!disposed) {
+      rechargesHydrated.value = true
+      ledgerHydrated.value = true
+      invoicesHydrated.value = true
+    }
+    if (rechargesToken !== null) {
+      endRechargesLoad(rechargesToken)
+    }
+    if (ledgerToken !== null) {
+      endLedgerLoad(ledgerToken)
+    }
   }
 }
 
@@ -2287,6 +2419,7 @@ watch(
   (nextId, prevId) => {
     if (nextId === prevId) return
     billingLoadGeneration += 1
+    invalidateViewCache('user:billing')
     clearSelection()
     orders.value = []
     ledgerOrders.value = []
@@ -2312,6 +2445,9 @@ watch(
     refundTarget.value = null
     activeRechargesLoads.clear()
     activeLedgerLoads.clear()
+    rechargesHydrated.value = false
+    invoicesHydrated.value = false
+    ledgerHydrated.value = false
     loadingRecharges.value = false
     loadingInvoices.value = false
     loadingLedger.value = false
@@ -2322,7 +2458,11 @@ watch(
 )
 
 onMounted(() => {
-  void loadBillingData()
+  void loadBillingData({
+    silentRecharges: rechargesHydrated.value,
+    silentLedger: ledgerHydrated.value,
+    silentInvoices: invoicesHydrated.value,
+  })
 })
 
 onBeforeUnmount(() => {

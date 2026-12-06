@@ -13,7 +13,7 @@
         the content used to slice the cache-detail popover that opens out of the 总 Token cell.
       -->
       <div class="usage-stats-strip rounded-lg shadow-xs ring ring-default dark:shadow-none">
-        <UsageStatsCards class="signal-usage-metrics" :stats="usageStats" :loading="statsLoading" :show-account-cost="false" :strike-standard-cost="true" />
+        <UsageStatsCards class="signal-usage-metrics" :stats="usageStats" :loading="showStatsLoading" :show-account-cost="false" :strike-standard-cost="true" />
       </div>
 
       <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-3 sm:px-4 sm:py-3' }">
@@ -41,7 +41,7 @@
           <div class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:items-center">
             <span class="shrink-0 text-sm font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
             <div class="min-w-0 sm:w-36">
-              <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+              <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
             </div>
           </div>
         </div>
@@ -62,7 +62,7 @@
           v-model:metric="modelDistributionMetric"
           :model-stats="requestedModelStats"
           :animation-duration="chartAnimationDuration"
-          :loading="modelStatsLoading"
+          :loading="showModelStatsLoading"
           :show-source-toggle="false"
           :show-metric-toggle="true"
           :enable-breakdown="false"
@@ -74,7 +74,7 @@
           v-model:metric="groupDistributionMetric"
           :group-stats="groupStats"
           :animation-duration="chartAnimationDuration"
-          :loading="chartsLoading"
+          :loading="showChartsLoading"
           :show-metric-toggle="true"
           :enable-breakdown="false"
           :show-account-cost="false"
@@ -88,7 +88,7 @@
           :animation-duration="chartAnimationDuration"
           :upstream-endpoint-stats="upstreamEndpointStats"
           :endpoint-path-stats="endpointPathStats"
-          :loading="endpointStatsLoading"
+          :loading="showEndpointStatsLoading"
           :show-source-toggle="false"
           :show-metric-toggle="true"
           :enable-breakdown="false"
@@ -96,7 +96,7 @@
           :start-date="startDate"
           :end-date="endDate"
         />
-        <TokenUsageTrend :trend-data="trendData" :loading="chartsLoading" :animation-duration="chartAnimationDuration" />
+        <TokenUsageTrend :trend-data="trendData" :loading="showChartsLoading" :animation-duration="chartAnimationDuration" />
       </div>
 
       <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-4 sm:p-5' }">
@@ -249,7 +249,7 @@
         </InflightUsagePanel>
         <UsageTable
           :data="usageLogs"
-          :loading="loading"
+          :loading="showTableLoading"
           :columns="visibleColumns"
           :server-side-sort="true"
           :show-account-billing="false"
@@ -313,6 +313,8 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 import { formatReasoningEffort } from '@/utils/format'
 import { collectUsageForExport, isUsageExportRateLimited, UsageExportChangedError } from '@/utils/usageExport'
 import { isUsageStatsBusyError, usageStatsBusyRetryDelayMs } from '@/utils/usageStatsBusy'
@@ -502,6 +504,68 @@ const endDate = ref(defaultRange.end)
 const granularity = ref<'day' | 'hour'>(getGranularityForRange(startDate.value, endDate.value))
 const dateRangeRef = ref<InstanceType<typeof DateRangePicker> | null>(null)
 
+const USAGE_SUMMARY_CACHE_KEY = 'user:usage:summary'
+const USAGE_LOGS_CACHE_KEY = 'user:usage:logs'
+const USAGE_MODELS_CACHE_KEY = 'user:usage:models'
+const USAGE_CHARTS_CACHE_KEY = 'user:usage:charts'
+const USAGE_ENDPOINTS_CACHE_KEY = 'user:usage:endpoints'
+const GROUPS_AVAILABLE_CACHE_KEY = 'user:groups:available'
+
+interface CachedUsageSummary { start_date: string; end_date: string; stats: UsageStatsResponse }
+interface CachedUsageLogs { start_date: string; end_date: string; page_size: number; items: UsageLog[]; total: number }
+interface CachedUsageModels { start_date: string; end_date: string; models: ModelStat[] }
+interface CachedUsageCharts { start_date: string; end_date: string; granularity: string; trend: TrendDataPoint[]; groups: GroupStat[] }
+interface CachedUsageEndpoints { start_date: string; end_date: string; endpoints: EndpointStat[] }
+
+const persistedPageSize = getPersistedPageSize()
+const cachedSummary = getViewCache<CachedUsageSummary>(USAGE_SUMMARY_CACHE_KEY)
+const cachedLogs = getViewCache<CachedUsageLogs>(USAGE_LOGS_CACHE_KEY)
+const cachedModels = getViewCache<CachedUsageModels>(USAGE_MODELS_CACHE_KEY)
+const cachedCharts = getViewCache<CachedUsageCharts>(USAGE_CHARTS_CACHE_KEY)
+const cachedEndpoints = getViewCache<CachedUsageEndpoints>(USAGE_ENDPOINTS_CACHE_KEY)
+const cachedGroups = getViewCache<Group[]>(GROUPS_AVAILABLE_CACHE_KEY)
+
+const summaryMatched = cachedSummary && cachedSummary.start_date === startDate.value && cachedSummary.end_date === endDate.value
+const logsMatched = cachedLogs && cachedLogs.start_date === startDate.value && cachedLogs.end_date === endDate.value && cachedLogs.page_size === persistedPageSize
+const modelsMatched = cachedModels && cachedModels.start_date === startDate.value && cachedModels.end_date === endDate.value
+const chartsMatched = cachedCharts && cachedCharts.start_date === startDate.value && cachedCharts.end_date === endDate.value && cachedCharts.granularity === granularity.value
+const endpointsMatched = cachedEndpoints && cachedEndpoints.start_date === startDate.value && cachedEndpoints.end_date === endDate.value
+
+if (summaryMatched) usageStats.value = cachedSummary.stats
+if (logsMatched) usageLogs.value = cachedLogs.items
+if (modelsMatched) requestedModelStats.value = cachedModels.models
+if (chartsMatched) {
+  trendData.value = cachedCharts.trend
+  groupStats.value = cachedCharts.groups
+}
+if (endpointsMatched) inboundEndpointStats.value = cachedEndpoints.endpoints
+
+const hasLoadedLogsOnce = ref(Boolean(logsMatched))
+const hasLoadedModelsOnce = ref(Boolean(modelsMatched))
+const hasLoadedChartsOnce = ref(Boolean(chartsMatched))
+const hasLoadedEndpointsOnce = ref(Boolean(endpointsMatched))
+
+const showTableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedLogsOnce.value,
+})
+const showStatsLoading = useDelayedLoading(statsLoading, {
+  delayMs: 180,
+  hasData: () => usageStats.value !== null,
+})
+const showModelStatsLoading = useDelayedLoading(modelStatsLoading, {
+  delayMs: 180,
+  hasData: () => hasLoadedModelsOnce.value,
+})
+const showChartsLoading = useDelayedLoading(chartsLoading, {
+  delayMs: 180,
+  hasData: () => hasLoadedChartsOnce.value,
+})
+const showEndpointStatsLoading = useDelayedLoading(endpointStatsLoading, {
+  delayMs: 180,
+  hasData: () => hasLoadedEndpointsOnce.value,
+})
+
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
 const groupDistributionMetric = ref<DistributionMetric>('tokens')
 const endpointDistributionMetric = ref<DistributionMetric>('tokens')
@@ -520,8 +584,8 @@ const filters = ref<UsageQueryParams>({
 
 const pagination = reactive({
   page: 1,
-  page_size: getPersistedPageSize(),
-  total: 0,
+  page_size: persistedPageSize,
+  total: logsMatched ? cachedLogs.total : 0,
 })
 const sortState = reactive({
   sort_by: 'created_at',
@@ -561,8 +625,23 @@ const billingModeOptions = computed<SelectOption[]>(() => [
 const apiKeys = ref<ApiKey[]>([])
 const teamApiKeys = ref<TeamAPIKey[]>([])
 let teamKeysReqSeq = 0
-const groups = ref<Group[]>([])
-const modelOptionValues = ref<string[]>([])
+const groups = ref<Group[]>(cachedGroups ?? [])
+const modelOptionValues = ref<string[]>(
+  modelsMatched
+    ? Array.from(new Set(cachedModels.models.map((m) => m.model).filter(Boolean))).sort()
+    : [],
+)
+
+const isDefaultUsageQuery = () =>
+  selectedTeamId.value === null &&
+  !filters.value.api_key_id &&
+  !filters.value.model &&
+  !filters.value.group_id &&
+  !filters.value.request_type &&
+  filters.value.native_compaction_v2 == null &&
+  filters.value.billing_type == null &&
+  filters.value.billing_mode == null &&
+  !filters.value.request_id?.trim()
 
 const scopedApiKeys = computed<ApiKey[]>(() =>
   selectedTeamId.value !== null ? teamApiKeys.value : apiKeys.value,
@@ -666,6 +745,16 @@ const loadLogs = async (silent = false) => {
     if (!controller.signal.aborted) {
       usageLogs.value = res.items
       pagination.total = res.total
+      hasLoadedLogsOnce.value = true
+      if (pagination.page === 1 && isDefaultUsageQuery() && sortState.sort_by === 'created_at' && sortState.sort_order === 'desc') {
+        setViewCache(USAGE_LOGS_CACHE_KEY, {
+          start_date: startDate.value,
+          end_date: endDate.value,
+          page_size: pagination.page_size,
+          items: res.items,
+          total: res.total,
+        })
+      }
       if (inflightOpen.value) void loadInflight(false)
     }
   } catch (error: any) {
@@ -680,89 +769,137 @@ const loadLogs = async (silent = false) => {
 }
 // The cards only need the totals, the endpoint chart needs the endpoint text of every row. Asking for them
 // separately lets the cards show up without waiting for the slow half.
-const loadSummary = async () => {
+const loadSummary = async (silent = false) => {
+  const isSilent = silent === true
   const seq = ++summaryReqSeq
-  statsLoading.value = true
+  const requestedStart = startDate.value
+  const requestedEnd = endDate.value
+  const cacheable = isDefaultUsageQuery()
+  if (!isSilent) statsLoading.value = true
   try {
     const stats = await usageAPI.getStats({ ...normalizedFilters.value, scope: 'summary' })
     if (seq !== summaryReqSeq) return
     usageStats.value = stats
+    if (cacheable) {
+      setViewCache(USAGE_SUMMARY_CACHE_KEY, { start_date: requestedStart, end_date: requestedEnd, stats })
+    }
   } catch (error) {
     if (seq !== summaryReqSeq) return
-    if (deferWhenStatsBusy(error, 'summary', loadSummary)) return
+    if (deferWhenStatsBusy(error, 'summary', () => loadSummary(isSilent))) return
     console.error('Failed to load usage summary:', error)
   } finally {
     if (seq === summaryReqSeq) statsLoading.value = false
   }
 }
 
-const loadEndpointStats = async () => {
+const loadEndpointStats = async (silent = false) => {
+  const isSilent = silent === true
   const seq = ++statsReqSeq
-  endpointStatsLoading.value = true
+  const requestedStart = startDate.value
+  const requestedEnd = endDate.value
+  const cacheable = isDefaultUsageQuery()
+  if (!isSilent) endpointStatsLoading.value = true
   try {
     const stats = await usageAPI.getStats({ ...normalizedFilters.value, scope: 'endpoints' })
     if (seq !== statsReqSeq) return
-    inboundEndpointStats.value = stats.endpoints || []
+    const nextEndpoints = stats.endpoints || []
+    inboundEndpointStats.value = nextEndpoints
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
+    hasLoadedEndpointsOnce.value = true
+    if (cacheable) {
+      setViewCache(USAGE_ENDPOINTS_CACHE_KEY, { start_date: requestedStart, end_date: requestedEnd, endpoints: nextEndpoints })
+    }
   } catch (error) {
     if (seq !== statsReqSeq) return
-    if (deferWhenStatsBusy(error, 'endpoints', loadEndpointStats)) return
+    if (deferWhenStatsBusy(error, 'endpoints', () => loadEndpointStats(isSilent))) return
     console.error('Failed to load endpoint stats:', error)
-    inboundEndpointStats.value = []
-    upstreamEndpointStats.value = []
-    endpointPathStats.value = []
+    if (!isSilent || !hasLoadedEndpointsOnce.value) {
+      inboundEndpointStats.value = []
+      upstreamEndpointStats.value = []
+      endpointPathStats.value = []
+    }
   } finally {
     if (seq === statsReqSeq) endpointStatsLoading.value = false
   }
 }
 
-const loadStats = () => {
-  void loadSummary()
-  void loadEndpointStats()
+const loadStats = (silentSummary = false, silentEndpoints = false) => {
+  void loadSummary(silentSummary)
+  void loadEndpointStats(silentEndpoints)
 }
 
-const loadModelStats = async () => {
+const loadModelStats = async (silent = false) => {
+  const isSilent = silent === true
   const seq = ++modelStatsReqSeq
-  modelStatsLoading.value = true
+  const requestedStart = startDate.value
+  const requestedEnd = endDate.value
+  const cacheable = isDefaultUsageQuery()
+  if (!isSilent) modelStatsLoading.value = true
   try {
     const response = await usageAPI.getDashboardModels({
       ...normalizedFilters.value,
       model_source: 'requested',
     })
     if (seq !== modelStatsReqSeq) return
-    requestedModelStats.value = response.models || []
-    refreshModelOptions(response.models || [])
+    const nextModels = response.models || []
+    requestedModelStats.value = nextModels
+    hasLoadedModelsOnce.value = true
+    refreshModelOptions(nextModels)
+    if (cacheable) {
+      setViewCache(USAGE_MODELS_CACHE_KEY, { start_date: requestedStart, end_date: requestedEnd, models: nextModels })
+    }
   } catch (error) {
     if (seq !== modelStatsReqSeq) return
-    if (deferWhenStatsBusy(error, 'models', loadModelStats)) return
+    if (deferWhenStatsBusy(error, 'models', () => loadModelStats(isSilent))) return
     console.error('Failed to load model stats:', error)
-    requestedModelStats.value = []
+    if (!isSilent || !hasLoadedModelsOnce.value) {
+      requestedModelStats.value = []
+    }
   } finally {
     if (seq === modelStatsReqSeq) modelStatsLoading.value = false
   }
 }
 
-const loadChartData = async () => {
+const loadChartData = async (silent = false) => {
+  const isSilent = silent === true
   const seq = ++chartReqSeq
-  chartsLoading.value = true
+  const requestedStart = startDate.value
+  const requestedEnd = endDate.value
+  const requestedGranularity = granularity.value
+  const cacheable = isDefaultUsageQuery()
+  if (!isSilent) chartsLoading.value = true
   try {
     const snapshot = await usageAPI.getDashboardSnapshotV2({
       ...normalizedFilters.value,
-      granularity: granularity.value,
+      granularity: requestedGranularity,
       include_trend: true,
       include_model_stats: false,
       include_group_stats: true,
     })
     if (seq !== chartReqSeq) return
-    trendData.value = snapshot.trend || []
-    groupStats.value = snapshot.groups || []
+    const nextTrend = snapshot.trend || []
+    const nextGroups = snapshot.groups || []
+    trendData.value = nextTrend
+    groupStats.value = nextGroups
+    hasLoadedChartsOnce.value = true
+    if (cacheable) {
+      setViewCache(USAGE_CHARTS_CACHE_KEY, {
+        start_date: requestedStart,
+        end_date: requestedEnd,
+        granularity: requestedGranularity,
+        trend: nextTrend,
+        groups: nextGroups,
+      })
+    }
   } catch (error) {
     if (seq !== chartReqSeq) return
-    if (deferWhenStatsBusy(error, 'charts', loadChartData)) return
+    if (deferWhenStatsBusy(error, 'charts', () => loadChartData(isSilent))) return
     console.error('Failed to load chart data:', error)
-    trendData.value = []
-    groupStats.value = []
+    if (!isSilent || !hasLoadedChartsOnce.value) {
+      trendData.value = []
+      groupStats.value = []
+    }
   } finally {
     if (seq === chartReqSeq) chartsLoading.value = false
   }
@@ -852,6 +989,10 @@ const clearUsageStateForScopeSwitch = () => {
   inboundEndpointStats.value = []
   upstreamEndpointStats.value = []
   endpointPathStats.value = []
+  hasLoadedLogsOnce.value = false
+  hasLoadedModelsOnce.value = false
+  hasLoadedChartsOnce.value = false
+  hasLoadedEndpointsOnce.value = false
 
   inflightLoading.value = false
   inflightLoaded.value = false
@@ -1270,6 +1411,7 @@ const loadFilterOptions = async () => {
     ])
     apiKeys.value = keys
     groups.value = availableGroups
+    setViewCache(GROUPS_AVAILABLE_CACHE_KEY, availableGroups)
   } catch (error) {
     console.error('Failed to load usage filter options:', error)
   }
@@ -1344,7 +1486,10 @@ onMounted(() => {
   if (teamsEnabled.value && teamsStore) {
     void teamsStore.fetchMyTeams().catch(() => {})
   }
-  refreshData()
+  void loadLogs(Boolean(logsMatched))
+  loadStats(Boolean(summaryMatched), Boolean(endpointsMatched))
+  void loadModelStats(Boolean(modelsMatched))
+  void loadChartData(Boolean(chartsMatched))
 })
 
 onUnmounted(() => {

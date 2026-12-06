@@ -77,7 +77,7 @@
         </div>
         <!-- 首屏骨架：地址/二维码和右侧说明的版式先占位，避免白屏后整块跳变。 -->
         <div
-          v-if="loading"
+          v-if="showDepositSkeleton"
           class="deposit-view__layout"
           role="status"
           aria-busy="true"
@@ -104,10 +104,11 @@
             </div>
           </aside>
         </div>
+        <div v-else-if="loading && !info" class="min-h-64" aria-busy="true" />
         <div v-else-if="loadError" class="card deposit-view__empty" role="alert">
           <strong>{{ t('deposit.loadFailed') }}</strong>
           <p>{{ t('deposit.loadFailedHint') }}</p>
-          <UButton color="neutral" variant="outline" @click="load">{{ t('deposit.retry') }}</UButton>
+          <UButton color="neutral" variant="outline" @click="load()">{{ t('deposit.retry') }}</UButton>
         </div>
         <div v-else-if="!info || !anyDepositEnabled" class="card deposit-view__empty">
           <Icon name="wallet" size="md" />
@@ -264,7 +265,7 @@
           :title="t('deposit.history')"
           :subtitle="canPollHistory ? (pendingRows.length ? t('deposit.autoRefreshPending') : t('deposit.autoRefresh')) : ''"
           :items="historyItems"
-          :loading="initialHistoryLoading"
+          :loading="showHistoryLoading"
           :skeleton-rows="3"
           :show-icon="false"
           :animate-items="true"
@@ -406,7 +407,9 @@ import {
 } from '@/api/crypto'
 import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
 import { useClipboard } from '@/composables/useClipboard'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { explorerTxURL } from '@/utils/cryptoExplorer'
@@ -480,14 +483,29 @@ interface AssetOption {
   reference_price_usd?: string | null
 }
 
-const info = ref<DepositInfo | null>(null)
-const history = ref<DepositRecord[]>([])
-const loading = ref(true)
-const initialHistoryLoading = ref(true)
-const historyLoadedOnce = ref(false)
+const DEPOSIT_INFO_CACHE_KEY = 'user:deposit:info'
+const DEPOSIT_HISTORY_CACHE_KEY = 'user:deposit:history'
+const DEPOSIT_NETWORK_CACHE_KEY = 'user:deposit:network'
+const cachedInfo = getViewCache<DepositInfo>(DEPOSIT_INFO_CACHE_KEY)
+const cachedHistory = getViewCache<DepositRecord[]>(DEPOSIT_HISTORY_CACHE_KEY)
+const cachedNetwork = getViewCache<DepositNetworkStatus[]>(DEPOSIT_NETWORK_CACHE_KEY)
+
+const info = ref<DepositInfo | null>(cachedInfo ?? null)
+const history = ref<DepositRecord[]>(cachedHistory ?? [])
+const loading = ref(!cachedInfo)
+const initialHistoryLoading = ref(!cachedHistory)
+const historyLoadedOnce = ref(Boolean(cachedHistory))
+const showDepositSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => info.value !== null,
+})
+const showHistoryLoading = useDelayedLoading(initialHistoryLoading, {
+  delayMs: 180,
+  hasData: () => historyLoadedOnce.value,
+})
 const manualRefreshingHistory = ref(false)
 const freshRecordIds = ref<Set<string>>(new Set())
-const selectedChain = ref('')
+const selectedChain = ref(cachedInfo?.chains?.[0]?.chain ?? '')
 const selectedAsset = ref('')
 const copied = ref(false)
 const copyError = ref(false)
@@ -545,7 +563,9 @@ const qrCanvas = ref<HTMLCanvasElement | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 
 const current = computed(() => info.value?.chains.find((c) => c.chain === selectedChain.value))
-const networkStatuses = shallowRef<DepositNetworkStatus[]>([])
+const networkStatuses = shallowRef<DepositNetworkStatus[]>(
+  cachedNetwork ? pruneNetworkStatuses(cachedNetwork, Date.now()).rows : []
+)
 const networkStatusRequest = shallowRef<AbortController | null>(null)
 let networkExpiryTimer: ReturnType<typeof setTimeout> | null = null
 // Only rows the backend still vouches for: an expired row is not evidence and
@@ -1022,6 +1042,8 @@ function announceCredited(previous: DepositRecord[], next: DepositRecord[]) {
   const wasPending = new Set(previous.filter(r => r.status === 'pending' && r.tx_hash).map(depositKey))
   const landed = next.filter(r => r.status === 'credited' && r.tx_hash && wasPending.has(depositKey(r)))
   if (!landed.length) return
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
   for (const r of landed.filter(hasKnownCredit)) appStore.showSuccess(t('deposit.creditedToast', { amount: fmtCredited(r.credited) }))
   void authStore.refreshUser({ force: true }).catch(() => undefined)
 }
@@ -1050,6 +1072,7 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
   if (options.manual) manualRefreshingHistory.value = true
   try {
     const next = await getDepositHistory()
+    setViewCache(DEPOSIT_HISTORY_CACHE_KEY, next)
     if (disposed || depositBlocked.value) return
     const hadLoaded = historyLoadedOnce.value
     historyLoadedOnce.value = true
@@ -1061,8 +1084,12 @@ async function refreshHistory(options: { manual?: boolean } = {}) {
     history.value = next
     if (addedKeys.length) markFreshRecords(addedKeys)
   } catch (error) {
-    if (isKeyRotationRequiredError(error)) keyRotationDenied.value = true
-    else historyError.value = true
+    if (isKeyRotationRequiredError(error)) {
+      keyRotationDenied.value = true
+      invalidateViewCache('user:deposit')
+    } else {
+      historyError.value = true
+    }
   } finally {
     historyInFlight = false
     initialHistoryLoading.value = false
@@ -1102,6 +1129,7 @@ async function refreshNetworkStatuses() {
   networkStatusRequest.value = request
   try {
     const next = await getDepositNetworkStatus(request.signal)
+    if (next.length) setViewCache(DEPOSIT_NETWORK_CACHE_KEY, next)
     if (!disposed && !depositBlocked.value && !request.signal.aborted) acceptNetworkStatuses(next)
   } catch (error) {
     if (disposed || request.signal.aborted) return
@@ -1149,6 +1177,7 @@ async function refreshDepositRate() {
   rateRefreshInFlight = true
   try {
     const next = await getDepositInfo()
+    setViewCache(DEPOSIT_INFO_CACHE_KEY, next)
     if (disposed || depositBlocked.value) return
     info.value = next
     if (!next.chains.some(c => c.chain === selectedChain.value)) {
@@ -1175,24 +1204,37 @@ function onVisibilityChange() {
   if (canPollHistory.value) void refreshHistory()
 }
 
-async function load() {
+async function load(silent = false) {
+  const isSilent = silent === true
   stopPolling()
   stopRateRefresh()
-  loading.value = true
+  if (!isSilent) {
+    loading.value = true
+  }
   loadError.value = false
   void refreshNetworkStatuses()
   try {
-    info.value = await getDepositInfo()
+    const next = await getDepositInfo()
+    setViewCache(DEPOSIT_INFO_CACHE_KEY, next)
+    if (disposed) return
+    info.value = next
     if (!info.value.chains.some(c => c.chain === selectedChain.value)) {
       selectedChain.value = info.value.chains[0]?.chain ?? ''
     }
   } catch (error) {
-    info.value = null
-    if (isKeyRotationRequiredError(error)) keyRotationDenied.value = true
-    else loadError.value = true
+    if (disposed) return
+    if (isKeyRotationRequiredError(error)) {
+      info.value = null
+      keyRotationDenied.value = true
+      invalidateViewCache('user:deposit')
+    } else if (!isSilent || !info.value) {
+      info.value = null
+      loadError.value = true
+    }
   } finally {
-    loading.value = false
+    if (!disposed) loading.value = false
   }
+  if (disposed) return
   scheduleRateRefresh()
   // Wait for deposit-info to reach the existing gate before reading history.
   // Skip HD deposit-history fetch when landing directly in Shared-Address mode.
@@ -1212,6 +1254,7 @@ watch(activeDepositMode, (mode) => {
 
 watch(depositBlocked, (blocked) => {
   if (blocked) {
+    invalidateViewCache('user:deposit')
     stopPolling()
     stopRateRefresh()
     resetNetworkStatuses()
@@ -1241,7 +1284,7 @@ watch([current, qrCanvas], () => {
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('focus', onWindowFocus)
-  void load()
+  void load(Boolean(cachedInfo))
 })
 
 onUnmounted(() => {

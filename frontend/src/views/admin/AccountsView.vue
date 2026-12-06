@@ -26,7 +26,7 @@
               v-on="bulkActionListeners"
             />
             <AccountTableActions
-              :loading="loading"
+              :loading="loading && !initialSilentRefresh"
               @refresh="handleManualRefresh"
             >
               <template #after>
@@ -113,7 +113,7 @@
           ref="dataTableRef"
           :columns="cols"
           :data="accounts"
-          :loading="loading"
+          :loading="tableLoading"
           row-key="id"
           :server-side-sort="true"
           @sort="handleSort"
@@ -575,6 +575,8 @@ import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { shouldConfirmImmediateSchedulableToggle } from '@/utils/schedulableTimerState'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 // 弹窗只在点开时才需要：异步组件 + 模板里的 v-if 一起用，才能既拆出
 // AccountsView 的 829KB 主块，又不让它们在页面挂载时就预取。
@@ -1184,6 +1186,62 @@ const {
   }
 })
 
+interface AdminAccountsInitCache {
+  items: AccountListItem[]
+  total: number
+  pages: number
+  pageSize: number
+  sortBy: string
+  sortOrder: AccountSortOrder
+  includeSchedulerScore?: string
+}
+
+const ACCOUNTS_CACHE_KEY = 'admin:accounts:init'
+const hasLoadedOnce = ref(false)
+const initialSilentRefresh = ref(false)
+
+const cachedInitialAccounts = getViewCache<AdminAccountsInitCache>(ACCOUNTS_CACHE_KEY)
+if (
+  cachedInitialAccounts &&
+  cachedInitialAccounts.pageSize === pagination.page_size &&
+  cachedInitialAccounts.sortBy === sortState.sort_by &&
+  cachedInitialAccounts.sortOrder === sortState.sort_order &&
+  (cachedInitialAccounts.includeSchedulerScore ?? '0') === (shouldIncludeSchedulerScore() ? '1' : '0')
+) {
+  accounts.value = cachedInitialAccounts.items
+  pagination.total = cachedInitialAccounts.total
+  pagination.pages = cachedInitialAccounts.pages
+  hasLoadedOnce.value = true
+}
+
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || accounts.value.length > 0
+})
+
+const isDefaultAccountsQuery = () => (
+  pagination.page === 1 &&
+  !params.platform &&
+  !params.type &&
+  !params.status &&
+  !params.privacy_mode &&
+  !params.group &&
+  !params.search
+)
+
+const persistAccountsCache = () => {
+  if (!isDefaultAccountsQuery()) return
+  setViewCache<AdminAccountsInitCache>(ACCOUNTS_CACHE_KEY, {
+    items: accounts.value,
+    total: pagination.total,
+    pages: pagination.pages,
+    pageSize: pagination.page_size,
+    sortBy: sortState.sort_by,
+    sortOrder: sortState.sort_order,
+    includeSchedulerScore: shouldIncludeSchedulerScore() ? '1' : '0'
+  })
+}
+
 const customUsageAccount = ref<AccountListItem | null>(null)
 // The balance query configuration still lives in the account action menu, so
 // the modal keeps its saved toast. The list column it used to render is gone:
@@ -1328,6 +1386,8 @@ const load = async (options: AccountLoadOptions = {}) => {
   pendingTodayStatsRefresh.value = false
   requestParams.lite = '1'
   await baseLoad()
+  hasLoadedOnce.value = true
+  persistAccountsCache()
   await Promise.all([
     options.refreshTodayStats !== false ? refreshTodayStatsBatch() : Promise.resolve(),
     refreshTimerSummariesBatch()
@@ -1335,12 +1395,15 @@ const load = async (options: AccountLoadOptions = {}) => {
 }
 
 const reload = async () => {
+  invalidateViewCache('admin:accounts')
   bumpListMutationEpoch()
   syncAccountListDerivedParams()
   hasPendingListSync.value = false
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = false
   await baseReload()
+  hasLoadedOnce.value = true
+  persistAccountsCache()
   await Promise.all([refreshTodayStatsBatch(), refreshTimerSummariesBatch()])
 }
 
@@ -2287,6 +2350,7 @@ const handleBulkProbeUpstreamBilling = async () => {
 }
 const updateSchedulableInList = (accountIds: number[], schedulable: boolean) => {
   if (accountIds.length === 0) return
+  invalidateViewCache('admin:accounts')
   bumpListMutationEpoch()
   const idSet = new Set(accountIds)
   // Both callers are explicit operator switches; mirror the server-side
@@ -2394,6 +2458,7 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
     && !(await confirm(t('admin.accounts.timer.bulkOverrideConfirm')))) return
   try {
     const result = await adminAPI.accounts.bulkUpdate(accountIds, { schedulable })
+    invalidateViewCache('admin:accounts')
     timerRefreshKey.value++
     void refreshTimerSummariesBatch()
     const { successIds, failedIds, successCount, failedCount, hasIds, hasCounts } = normalizeBulkSchedulableResult(result, accountIds)
@@ -2584,6 +2649,7 @@ const syncPaginationAfterLocalRemoval = () => {
 }
 
 const patchAccountInList = (updatedAccount: Account) => {
+  invalidateViewCache('admin:accounts')
   const index = accounts.value.findIndex(account => account.id === updatedAccount.id)
   if (index === -1) return
   bumpListMutationEpoch()
@@ -3024,7 +3090,10 @@ onMounted(async () => {
     }
   }
 
-  load()
+  initialSilentRefresh.value = hasLoadedOnce.value
+  void load().finally(() => {
+    initialSilentRefresh.value = false
+  })
   loadUpstreamBillingProbeGlobalState()
   const [proxiesResult, groupsResult] = await Promise.allSettled([
     adminAPI.proxies.getAll(),

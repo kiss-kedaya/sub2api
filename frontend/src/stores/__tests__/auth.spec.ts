@@ -3,6 +3,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+import { clearViewCache, getViewCache, setViewCache } from '@/utils/viewCache'
 
 let runtimeCookieSession = false
 
@@ -1140,6 +1141,47 @@ describe('useAuthStore', () => {
       expect(store.user?.id).toBe(4)
       expect(store.cookieSession).toBe(true)
       expect(store.isAuthenticated).toBe(true)
+    })
+
+    it('syncs viewCache scope across login, refresh, role change, user switch, and clears on logout/clearAuth', async () => {
+      clearViewCache()
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      setViewCache('user:purchase:init', { plans: ['pro'] })
+      expect(getViewCache('user:purchase:init')).toEqual({ plans: ['pro'] })
+
+      // Same user & role refresh preserves warm viewCache entries.
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 150 } })
+      await store.refreshUser({ force: true })
+      expect(getViewCache('user:purchase:init')).toEqual({ plans: ['pro'] })
+
+      // Role change during refresh immediately wipes viewCache.
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, role: 'admin' } })
+      await store.refreshUser({ force: true })
+      expect(getViewCache('user:purchase:init')).toBeUndefined()
+
+      // Logout clears viewCache immediately.
+      setViewCache('admin:dashboard:init', { active: 12 })
+      expect(getViewCache('admin:dashboard:init')).toEqual({ active: 12 })
+      await store.logout()
+      expect(getViewCache('admin:dashboard:init')).toBeUndefined()
+
+      // Switching directly to another user via setAuthFromResponse wipes prior cache.
+      setViewCache('user:keys:init', ['stale'])
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 99, username: 'other' },
+      })
+      expect(getViewCache('user:keys:init')).toBeUndefined()
+
+      // clearAuth wipes viewCache immediately.
+      setViewCache('user:keys:init', ['active'])
+      store.clearAuth()
+      expect(getViewCache('user:keys:init')).toBeUndefined()
     })
   })
 })

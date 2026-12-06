@@ -160,9 +160,11 @@
         </header>
         <div class="px-5 py-4 sm:px-6" :aria-busy="loadingHistory" data-testid="redeem-history">
           <!-- Loading State -->
-          <div v-if="loadingHistory && history.length === 0" class="flex items-center justify-center py-8">
+          <div v-if="showHistorySpinner" class="flex items-center justify-center py-8">
             <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin motion-reduce:animate-none text-muted" />
           </div>
+
+          <div v-else-if="loadingHistory && history.length === 0 && !hasLoadedHistoryOnce" class="min-h-24" />
 
           <!-- History List -->
           <ul v-else-if="history.length > 0" class="-my-1 divide-y divide-default">
@@ -396,8 +398,10 @@ import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import RechargeMethodNav from '@/components/payment/RechargeMethodNav.vue'
 import { isKeyRotationRequiredError } from '@/api/keyRotationGate'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { useKeyRotationGate } from '@/composables/useKeyRotationGate'
 import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
+import { getViewCache, invalidateViewCache, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import { extractApiErrorCode, localizeStepUpErrorCode } from '@/utils/apiError'
 
@@ -456,8 +460,22 @@ const redeemSubscriptionDays = computed(() => {
 })
 
 // History data
-const history = ref<RedeemHistoryItem[]>([])
+const REDEEM_HISTORY_CACHE_KEY = 'user:redeem:history'
+interface CachedRedeemHistory {
+  page_size: number
+  items: RedeemHistoryItem[]
+  total: number
+}
+const cachedHistory = getViewCache<CachedRedeemHistory>(REDEEM_HISTORY_CACHE_KEY)
+const historyMatched = cachedHistory && cachedHistory.page_size === 20
+
+const history = ref<RedeemHistoryItem[]>(historyMatched ? cachedHistory.items : [])
+const hasLoadedHistoryOnce = ref(Boolean(historyMatched))
 const loadingHistory = ref(false)
+const showHistorySpinner = useDelayedLoading(loadingHistory, {
+  delayMs: 180,
+  hasData: () => history.value.length > 0 || hasLoadedHistoryOnce.value,
+})
 const historyPage = ref(1)
 const historyPageSize = ref(20)
 const historyPageSizeOptions = [
@@ -465,10 +483,10 @@ const historyPageSizeOptions = [
   { value: 50, label: '50' },
   { value: 100, label: '100' }
 ]
-const historyTotal = ref(0)
+const historyTotal = ref(historyMatched ? cachedHistory.total : 0)
 let historyRequest = 0
 let loadedHistoryPageSize = 20
-const contactInfo = ref('')
+const contactInfo = ref(appStore.cachedPublicSettings?.contact_info || '')
 
 // Helper functions for history display
 const isBalanceType = (type: string) => {
@@ -550,10 +568,13 @@ const refreshAccountAfterRedeem = async (type: RedeemCode['type']) => {
   }
 }
 
-const fetchHistory = async (page = 1) => {
+const fetchHistory = async (page = 1, silent = false) => {
+  const isSilent = silent === true
   const request = ++historyRequest
   const pageSize = historyPageSize.value
-  loadingHistory.value = true
+  if (!isSilent) {
+    loadingHistory.value = true
+  }
   try {
     const result = await redeemAPI.getHistory(page, pageSize)
     if (request !== historyRequest) return
@@ -562,11 +583,19 @@ const fetchHistory = async (page = 1) => {
     historyPage.value = page
     historyPageSize.value = pageSize
     loadedHistoryPageSize = pageSize
+    hasLoadedHistoryOnce.value = true
+    if (page === 1 && pageSize === 20) {
+      setViewCache(REDEEM_HISTORY_CACHE_KEY, {
+        page_size: pageSize,
+        items: result.items,
+        total: result.total,
+      })
+    }
   } catch (error) {
     if (request !== historyRequest) return
     historyPageSize.value = loadedHistoryPageSize
     // 门禁拦截由页面上的整改卡片表达，不再叠加“加载失败”的误导性提示。
-    if (!isKeyRotationRequiredError(error)) {
+    if (!isKeyRotationRequiredError(error) && (!isSilent || !hasLoadedHistoryOnce.value)) {
       appStore.showError(t('redeem.historyLoadFailed'))
       console.error('Failed to fetch history:', error)
     }
@@ -637,6 +666,10 @@ const handleRedeem = async () => {
   }
   redeemCode.value = ''
   showRedeemResult.value = true
+  invalidateViewCache('user:redeem')
+  invalidateViewCache('user:billing')
+  invalidateViewCache('user:dashboard')
+  invalidateViewCache('user:subscriptions')
   appStore.showSuccess(t('redeem.codeRedeemSuccess'))
 
   try {
@@ -658,7 +691,7 @@ const handleRedeem = async () => {
 }
 
 onMounted(async () => {
-  fetchHistory()
+  void fetchHistory(1, Boolean(historyMatched))
   if (teamsEnabled.value && teamsStore) {
     void teamsStore.fetchMyTeams().catch(() => {})
   }
