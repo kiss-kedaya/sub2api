@@ -1088,6 +1088,12 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 		query += fmt.Sprintf(" AND ul.billing_type = $%d", len(args)+1)
 		args = append(args, *dim.BillingType)
 	}
+	if dim.UserSubsiteID != nil && *dim.UserSubsiteID > 0 {
+		query += fmt.Sprintf(" AND u.subsite_id = $%d", len(args)+1)
+		args = append(args, *dim.UserSubsiteID)
+	} else if dim.MainSiteOnly {
+		query += " AND ul.user_id IS NOT NULL AND u.id IS NOT NULL AND u.subsite_id IS NULL"
+	}
 
 	// ORDER BY 列来自固定 allowlist(非用户原样字符串),避免 SQL 注入。
 	orderBy := "actual_cost"
@@ -1095,7 +1101,7 @@ func (r *usageLogRepository) GetUserBreakdownStats(ctx context.Context, startTim
 	case "total_tokens", "input_tokens", "output_tokens", "cache_tokens", "requests", "cost", "actual_cost":
 		orderBy = dim.SortBy
 	}
-	query += " GROUP BY ul.user_id, u.email ORDER BY " + orderBy + " DESC"
+	query += " GROUP BY ul.user_id, u.email ORDER BY " + orderBy + " DESC, ul.user_id ASC"
 	if limit > 0 {
 		query += fmt.Sprintf(" LIMIT %d", limit)
 	}

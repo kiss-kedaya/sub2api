@@ -44,6 +44,42 @@
 
     <section class="card rounded-xl overflow-visible">
       <div class="overflow-visible rounded-t-xl border-b border-gray-200/70 dark:border-dark-700/70">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200/70 px-4 py-2.5 dark:border-dark-700/70 sm:px-5">
+          <div class="inline-flex rounded-lg bg-elevated p-0.5" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              data-testid="subsite-usage-tab-logs"
+              class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+              :class="activeTab === 'usage' ? 'bg-default text-highlighted shadow-xs ring ring-default' : 'text-muted hover:text-highlighted'"
+              :aria-selected="activeTab === 'usage'"
+              @click="activeTab = 'usage'"
+            >
+              {{ t('subsiteAdmin.usage.tabs.usage') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="subsite-usage-tab-ranking"
+              class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+              :class="activeTab === 'ranking' ? 'bg-default text-highlighted shadow-xs ring ring-default' : 'text-muted hover:text-highlighted'"
+              :aria-selected="activeTab === 'ranking'"
+              @click="switchToRanking"
+            >
+              {{ t('subsiteAdmin.usage.tabs.ranking') }}
+            </button>
+          </div>
+          <div class="flex items-center gap-2" data-testid="subsite-usage-ranking-public-toggle">
+            <span class="text-xs text-muted">{{ t('subsiteAdmin.usage.rankingPublicLabel') }}</span>
+            <USwitch
+              :model-value="rankingPublicEnabled"
+              :disabled="savingRankingPublic"
+              :aria-label="t('subsiteAdmin.usage.rankingPublicLabel')"
+              data-testid="subsite-usage-ranking-public-switch"
+              @update:model-value="toggleRankingPublic"
+            />
+          </div>
+        </div>
         <UsageFilters
           ref="usageFiltersRef"
           v-model="draftFilters"
@@ -82,7 +118,7 @@
         </UsageFilters>
       </div>
 
-      <div class="rounded-b-xl">
+      <div v-show="activeTab === 'usage'" class="rounded-b-xl">
         <UsageTable
           flat
           :data="usageLogs"
@@ -110,6 +146,18 @@
           />
         </div>
       </div>
+
+      <div v-if="rankingMounted" v-show="activeTab === 'ranking'" class="rounded-b-xl" data-testid="subsite-usage-ranking-panel">
+        <UserTokenRanking
+          ref="rankingRef"
+          :start-date="startDate"
+          :end-date="endDate"
+          :filters="rankingFilters"
+          :model="filters.model || undefined"
+          :fetch-fn="fetchSubsiteUserBreakdown"
+          @select-user="handleRankingSelectUser"
+        />
+      </div>
     </section>
   </div>
 </template>
@@ -128,6 +176,8 @@ import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
+import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
+import type { UserBreakdownParams } from '@/api/admin/dashboard'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -441,8 +491,100 @@ const onGranularityChange = () => {
   void loadCharts()
 }
 
+const activeTab = ref<'usage' | 'ranking'>('usage')
+const rankingMounted = ref(false)
+const rankingRef = ref<InstanceType<typeof UserTokenRanking> | null>(null)
+const rankingPublicEnabled = ref(false)
+const rankingPublicLoaded = ref(false)
+const savingRankingPublic = ref(false)
+let rankingPublicSeq = 0
+
+const rankingFilters = computed<Record<string, unknown>>(() => {
+  const out: Record<string, unknown> = {}
+  if (filters.value.user_id != null) out.user_id = filters.value.user_id
+  if (filters.value.api_key_id != null) out.api_key_id = filters.value.api_key_id
+  if (filters.value.group_id != null) out.group_id = filters.value.group_id
+  if (filters.value.request_type != null) out.request_type = filters.value.request_type
+  if (filters.value.billing_type != null) out.billing_type = filters.value.billing_type
+  return out
+})
+
+const fetchSubsiteUserBreakdown = (params: UserBreakdownParams) =>
+  subsiteAdminAPI.getUsageUserBreakdown({
+    start_date: params.start_date,
+    end_date: params.end_date,
+    timezone: browserTimezone,
+    user_id: params.user_id,
+    api_key_id: params.api_key_id,
+    group_id: params.group_id,
+    model: params.model,
+    request_type: params.request_type,
+    billing_type: params.billing_type,
+    sort_by: params.sort_by,
+    limit: params.limit,
+  })
+
+const loadRankingPublicSetting = async () => {
+  if (rankingPublicLoaded.value || typeof subsiteAdminAPI.getBrand !== 'function') return
+  const seq = ++rankingPublicSeq
+  try {
+    const brand = await subsiteAdminAPI.getBrand()
+    if (seq !== rankingPublicSeq) return
+    if (brand && typeof brand.usage_ranking_public_enabled === 'boolean') {
+      rankingPublicEnabled.value = brand.usage_ranking_public_enabled
+    }
+    rankingPublicLoaded.value = true
+  } catch {
+    // Non-blocking: default stays false.
+  }
+}
+
+const toggleRankingPublic = async (next: boolean) => {
+  if (savingRankingPublic.value || typeof subsiteAdminAPI.updateBrand !== 'function') return
+  const saveSeq = ++rankingPublicSeq
+  const prev = rankingPublicEnabled.value
+  rankingPublicEnabled.value = next
+  savingRankingPublic.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateBrand({ usage_ranking_public_enabled: next })
+    if (saveSeq !== rankingPublicSeq) return
+    rankingPublicEnabled.value = updated?.usage_ranking_public_enabled ?? next
+    rankingPublicLoaded.value = true
+    appStore.showSuccess(
+      rankingPublicEnabled.value
+        ? t('subsiteAdmin.usage.rankingPublicSavedOn')
+        : t('subsiteAdmin.usage.rankingPublicSavedOff'),
+    )
+  } catch (error: any) {
+    if (saveSeq === rankingPublicSeq) {
+      rankingPublicEnabled.value = prev
+    }
+    if (isStepUpCancelled(error)) return
+    appStore.showError(error?.message || t('subsiteAdmin.usage.rankingPublicSaveFailed'))
+  } finally {
+    savingRankingPublic.value = false
+  }
+}
+
+const switchToRanking = () => {
+  rankingMounted.value = true
+  activeTab.value = 'ranking'
+}
+
+const handleRankingSelectUser = (userId: number) => {
+  if (userId <= 0) return
+  draftFilters.value.user_id = userId
+  filters.value.user_id = userId
+  activeTab.value = 'usage'
+  pagination.page = 1
+  void loadAll()
+}
+
 const loadAll = async () => {
   await Promise.all([loadLogs(), loadStats(), loadCharts()])
+  if (rankingMounted.value && activeTab.value === 'ranking') {
+    void rankingRef.value?.reload?.()
+  }
 }
 
 const applyFilters = () => {
@@ -538,6 +680,7 @@ const handleExportCsv = async () => {
 
 onMounted(() => {
   void loadAll()
+  void loadRankingPublicSetting()
 })
 
 defineExpose({

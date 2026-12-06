@@ -4564,6 +4564,14 @@
                   <Toggle v-model="form.allow_user_view_error_requests" />
                 </template>
               </SettingRow>
+              <SettingRow
+                :label="t('admin.settings.usage_user_ranking.label')"
+                :hint="t('admin.settings.usage_user_ranking.description')"
+                :on="form.usage_user_ranking_enabled">
+                <template #control>
+                  <Toggle v-model="form.usage_user_ranking_enabled" />
+                </template>
+              </SettingRow>
             </SettingGroup>
           </SettingPanel>
         </SettingsSection>
@@ -8511,6 +8519,8 @@ const form = reactive<SettingsForm>({
   subsite_enabled: true,
   // Allow user view error requests
   allow_user_view_error_requests: false,
+  // Allow user view masked usage ranking
+  usage_user_ranking_enabled: false,
 });
 
 // 人机验证 UI 状态：单卡片「总开关 + 服务商单选」，落库仍是三个独立
@@ -10178,6 +10188,7 @@ function buildSettingsPayload(): UpdateSettingsRequest {
       teams_enabled: form.teams_enabled,
       subsite_enabled: form.subsite_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
+      usage_user_ranking_enabled: form.usage_user_ranking_enabled,
     };
 
     // 仅当 openai_fast_policy_settings 已成功从后端加载时才回写，

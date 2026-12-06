@@ -1617,6 +1617,14 @@ export default {
     granularityHour: '按小时',
     chartsTitle: '用量趋势与模型分布',
     ownerCost: '成本',
+    tabs: {
+      usage: '用量明细',
+      ranking: '用户排行',
+    },
+    rankingPublicLabel: '向客户展示脱敏排行',
+    rankingPublicSavedOn: '已开启：本站客户可在用量页查看脱敏用户排行',
+    rankingPublicSavedOff: '已关闭：客户用量页将隐藏用户排行',
+    rankingPublicSaveFailed: '保存脱敏排行展示设置失败',
     columns: {
       user: '用户',
       apiKey: 'API Key',

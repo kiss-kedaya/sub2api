@@ -436,6 +436,9 @@ type SystemSettings struct {
 	// 允许终端用户在用量页查看自己的失败请求
 	AllowUserViewErrorRequests bool `json:"allow_user_view_error_requests"`
 
+	// 允许终端用户在用量页查看脱敏用户排行
+	UsageUserRankingEnabled bool `json:"usage_user_ranking_enabled"`
+
 	// 团队协作功能开关（默认开启）
 	TeamsEnabled bool `json:"teams_enabled"`
 
@@ -531,6 +534,8 @@ type PublicSettings struct {
 	RiskControlEnabled bool `json:"risk_control_enabled"`
 
 	AllowUserViewErrorRequests bool `json:"allow_user_view_error_requests"`
+
+	UsageUserRankingEnabled bool `json:"usage_user_ranking_enabled"`
 
 	TeamsEnabled bool `json:"teams_enabled"`
 

@@ -134,6 +134,8 @@ type UsageHandler struct {
 	channelService    *service.ChannelService
 	snapshotV2Cache   *userSnapshotV2Cache
 	snapshotCacheOnce sync.Once
+	rankingCache      *userUsageRankingCache
+	rankingCacheOnce  sync.Once
 }
 
 func (h *UsageHandler) getSnapshotV2Cache() *userSnapshotV2Cache {

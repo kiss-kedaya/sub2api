@@ -1583,6 +1583,7 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/settings/public') {
           return {
             ...settings,
+            usage_user_ranking_enabled: true,
             affiliate_enabled: settings.affiliate_enabled && subsiteMock.getAffiliateEnabled(),
             subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled(),
           }
@@ -3495,6 +3496,20 @@ export function createMockApi(now = new Date()) {
             rpm: recent.total_requests / 5, tpm: recent.total_tokens / 5, by_platform: byPlatform }
         }
         if (['/api/v1/usage/dashboard/trend', '/api/v1/usage/dashboard/models', '/api/v1/usage/dashboard/snapshot-v2'].includes(path)) return charts(query)
+        if (path === '/api/v1/usage/dashboard/ranking') {
+          const start = query.get('start_date') || new Date(now.getTime() - 6 * 86_400_000).toISOString().slice(0, 10)
+          const end = query.get('end_date') || now.toISOString().slice(0, 10)
+          return {
+            self_rank: 2,
+            start_date: start,
+            end_date: end,
+            users: [
+              { rank: 1, display_label: 'a***e@e***.test', is_self: false, requests: 186, input_tokens: 420_000, output_tokens: 185_000, cache_tokens: 92_000, total_tokens: 697_000, actual_cost: 12.48 },
+              { rank: 2, display_label: 'c***w@e***.test', is_self: true, requests: 94, input_tokens: 210_000, output_tokens: 88_000, cache_tokens: 41_000, total_tokens: 339_000, actual_cost: 5.92 },
+              { rank: 3, display_label: 'd***v@e***.test', is_self: false, requests: 52, input_tokens: 118_000, output_tokens: 46_000, cache_tokens: 19_000, total_tokens: 183_000, actual_cost: 3.15 },
+            ],
+          }
+        }
         const daily = path.match(/^\/api\/v1\/user\/api-keys\/(\d+)\/usage\/daily$/)
         if (daily) {
           const days = integer(query.get('days'), 30, 90)

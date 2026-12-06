@@ -78,4 +78,48 @@ describe('UserTokenRanking', () => {
     expect(getUserBreakdown).toHaveBeenCalledTimes(2)
     expect(getUserBreakdown).toHaveBeenLastCalledWith(expect.objectContaining({ user_id: 9 }))
   })
+
+  it('supports masked customer mode with custom fetchFn, self badge, and no click emission', async () => {
+    const fetchFn = vi.fn().mockResolvedValue({
+      self_rank: 2,
+      users: [
+        {
+          rank: 1,
+          display_label: 'w***e@s***.com',
+          is_self: false,
+          requests: 20,
+          input_tokens: 1000,
+          output_tokens: 500,
+          cache_tokens: 100,
+          total_tokens: 1600,
+          actual_cost: 2.5,
+        },
+        {
+          rank: 2,
+          display_label: 'v***r@k***.test',
+          is_self: true,
+          requests: 5,
+          input_tokens: 200,
+          output_tokens: 100,
+          cache_tokens: 50,
+          total_tokens: 350,
+          actual_cost: 0.4,
+        },
+      ],
+    })
+
+    const wrapper = mountRanking({ masked: true, fetchFn })
+    await flushPromises()
+
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(getUserBreakdown).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('w***e@s***.com')
+    expect(wrapper.text()).toContain('v***r@k***.test')
+    expect(wrapper.find('[data-testid="usage-ranking-self-badge"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="usage-ranking-self-rank"]').exists()).toBe(true)
+
+    const rows = wrapper.findAll('tbody tr')
+    await rows[0].trigger('click')
+    expect(wrapper.emitted('select-user')).toBeUndefined()
+  })
 })

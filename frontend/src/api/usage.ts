@@ -420,6 +420,43 @@ export async function getMyErrorDetail(id: number): Promise<UserErrorRequestDeta
   return data
 }
 
+export interface UserUsageRankingItem {
+  rank: number
+  display_label: string
+  is_self: boolean
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  actual_cost: number
+}
+
+export interface UserUsageRankingParams {
+  start_date?: string
+  end_date?: string
+  group_id?: number
+  model?: string
+  sort_by?: 'total_tokens' | 'input_tokens' | 'output_tokens' | 'cache_tokens' | 'requests' | 'actual_cost'
+  limit?: number
+}
+
+export interface UserUsageRankingResponse {
+  users: UserUsageRankingItem[]
+  self_rank: number | null
+  start_date: string
+  end_date: string
+}
+
+export async function getDashboardRanking(
+  params: UserUsageRankingParams = {}
+): Promise<UserUsageRankingResponse> {
+  const { data } = await apiClient.get<UserUsageRankingResponse>('/usage/dashboard/ranking', {
+    params
+  })
+  return data
+}
+
 export const usageAPI = {
   list,
   query,
@@ -431,6 +468,7 @@ export const usageAPI = {
   getDashboardStats,
   getDashboardTrend,
   getDashboardModels,
+  getDashboardRanking,
   getMyApiKeyDailyUsage,
   getMyApiKeyUsage,
   getDashboardSnapshotV2,

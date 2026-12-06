@@ -59,6 +59,7 @@ export interface SubsiteProfile {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  usage_ranking_public_enabled?: boolean
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number
@@ -123,6 +124,7 @@ export interface SubsiteBrandConfig {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  usage_ranking_public_enabled?: boolean
 }
 
 export interface SubsiteDomain {
@@ -578,7 +580,7 @@ export async function getBrand(): Promise<SubsiteBrandConfig> {
   return data
 }
 
-export async function updateBrand(payload: SubsiteBrandConfig): Promise<SubsiteBrandConfig> {
+export async function updateBrand(payload: Partial<SubsiteBrandConfig>): Promise<SubsiteBrandConfig> {
   const { data } = await apiClient.put<SubsiteBrandConfig>('/subsite-admin/brand', payload)
   return data
 }
@@ -1923,6 +1925,39 @@ export async function getUsageModels(
   return data
 }
 
+export interface SubsiteUserBreakdownItem {
+  user_id: number
+  email: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  cost: number
+  actual_cost: number
+}
+
+export interface SubsiteUsageUserBreakdownParams extends SubsiteUsageChartParams {
+  sort_by?: string
+  limit?: number
+}
+
+export interface SubsiteUsageUserBreakdownResponse {
+  users: SubsiteUserBreakdownItem[]
+  start_date: string
+  end_date: string
+}
+
+export async function getUsageUserBreakdown(
+  params: SubsiteUsageUserBreakdownParams,
+): Promise<SubsiteUsageUserBreakdownResponse> {
+  const { data } = await apiClient.get<SubsiteUsageUserBreakdownResponse>(
+    '/subsite-admin/usage/dashboard/user-breakdown',
+    { params },
+  )
+  return data
+}
+
 export async function exportUsageCsv(params: SubsiteUsageQueryParams): Promise<Blob> {
   const { data } = await apiClient.get<Blob>('/subsite-admin/usage/export', {
     params,
@@ -2294,6 +2329,7 @@ export const subsiteAdminAPI = {
   getUsageStats,
   getUsageTrend,
   getUsageModels,
+  getUsageUserBreakdown,
   exportUsageCsv,
   searchUsageUsers,
   searchUsageApiKeys,

@@ -274,6 +274,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky:         "",
 
 		SettingKeyAllowUserViewErrorRequests: "false",
+		SettingKeyUsageUserRankingEnabled:    "false",
 		SettingKeyTeamsEnabled:               "true",
 		SettingKeySubsiteEnabled:             "true",
 	}
@@ -1037,6 +1038,7 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	}
 
 	result.AllowUserViewErrorRequests = settings[SettingKeyAllowUserViewErrorRequests] == "true" // default false
+	result.UsageUserRankingEnabled = settings[SettingKeyUsageUserRankingEnabled] == "true"       // default false
 	result.TeamsEnabled = !isFalseSettingValue(settings[SettingKeyTeamsEnabled])                 // default true
 	result.SubsiteEnabled = !isFalseSettingValue(settings[SettingKeySubsiteEnabled])             // default true
 

@@ -1617,6 +1617,14 @@ export default {
     granularityHour: 'Hourly',
     chartsTitle: 'Usage Trend & Model Distribution',
     ownerCost: 'Cost',
+    tabs: {
+      usage: 'Usage Logs',
+      ranking: 'User Ranking',
+    },
+    rankingPublicLabel: 'Show Masked Ranking to Customers',
+    rankingPublicSavedOn: 'Enabled: customers can view the privacy-masked usage ranking',
+    rankingPublicSavedOff: 'Disabled: usage ranking is hidden from customers',
+    rankingPublicSaveFailed: 'Failed to update customer ranking visibility',
     columns: {
       user: 'User',
       apiKey: 'API Key',
