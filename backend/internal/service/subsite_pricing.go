@@ -795,24 +795,227 @@ func (s *SubsiteService) GetModelPlazaDescriptionForSubsite(ctx context.Context,
 	return snap.subsite.ModelPlazaDescription, true
 }
 
-// SettleConsumptionSpread records idempotent frozen spread commission (when the
-// user belongs to an active subsite and paid above platform floor) and accumulates
-// hourly/daily subsite usage rollups. Strictly fail-safe: errors are logged and
-// never fail or double-charge the user's primary billing.
-func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input SubsiteSpreadSettlementInput) {
+const (
+	subsiteSpreadCreditAttemptTimeout = 5 * time.Second
+	subsiteSpreadCreditSyncBudget     = 3 * time.Second
+	subsiteSpreadCreditMaxAttempts    = 3
+	subsiteSpreadCreditBaseBackoff    = 100 * time.Millisecond
+	subsiteSpreadAsyncMaxAttempts     = 5
+	subsiteSpreadAsyncBaseBackoff     = 2 * time.Second
+	subsiteSpreadAsyncQueueCapacity   = 512
+)
+
+type pendingSubsiteSpreadCredit struct {
+	creditInput SubsiteCommissionCreditInput
+	usageDelta  SubsiteUsageDeltaInput
+	attempts    int
+	nextAttempt time.Time
+}
+
+func (s *SubsiteService) spreadSyncBudget() time.Duration {
+	if s != nil {
+		s.spreadRetryMu.Lock()
+		override := s.spreadCreditSyncBudget
+		s.spreadRetryMu.Unlock()
+		if override > 0 {
+			return override
+		}
+	}
+	return subsiteSpreadCreditSyncBudget
+}
+
+func (s *SubsiteService) spreadRetryBackoff(attempt int, defaultBase time.Duration) time.Duration {
+	base := defaultBase
+	if s != nil {
+		s.spreadRetryMu.Lock()
+		override := s.spreadCreditRetryWait
+		s.spreadRetryMu.Unlock()
+		if override > 0 {
+			base = override
+		}
+	}
+	if attempt <= 0 {
+		return base
+	}
+	shift := attempt
+	if shift > 4 {
+		shift = 4
+	}
+	return base << shift
+}
+
+func (s *SubsiteService) startSpreadRetryWorker() {
 	if s == nil || s.repo == nil {
 		return
+	}
+	s.spreadRetryMu.Lock()
+	if s.spreadRetryCancel != nil {
+		s.spreadRetryMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	ch := make(chan pendingSubsiteSpreadCredit, subsiteSpreadAsyncQueueCapacity)
+	s.spreadRetryCancel = cancel
+	s.spreadRetryDone = done
+	s.spreadRetryCh = ch
+	s.spreadRetryMu.Unlock()
+
+	go func() {
+		defer close(done)
+		pending := make([]pendingSubsiteSpreadCredit, 0, 16)
+		var timer *time.Timer
+		stopTimer := func() {
+			if timer == nil {
+				return
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		defer stopTimer()
+
+		for {
+			var timerCh <-chan time.Time
+			if len(pending) > 0 {
+				earliest := pending[0].nextAttempt
+				for i := 1; i < len(pending); i++ {
+					if pending[i].nextAttempt.Before(earliest) {
+						earliest = pending[i].nextAttempt
+					}
+				}
+				wait := time.Until(earliest)
+				if wait < 0 {
+					wait = 0
+				}
+				if timer == nil {
+					timer = time.NewTimer(wait)
+				} else {
+					stopTimer()
+					timer.Reset(wait)
+				}
+				timerCh = timer.C
+			}
+
+			select {
+			case <-ctx.Done():
+				return
+			case item := <-ch:
+				if len(pending) >= subsiteSpreadAsyncQueueCapacity {
+					slog.Error("subsite spread commission async retry queue full; dropping entry",
+						"subsite_id", item.creditInput.SubsiteID,
+						"source_type", item.creditInput.SourceType,
+						"source_ref_id", item.creditInput.SourceRefID)
+					continue
+				}
+				item.nextAttempt = time.Now().Add(s.spreadRetryBackoff(0, subsiteSpreadAsyncBaseBackoff))
+				pending = append(pending, item)
+			case <-timerCh:
+				now := time.Now()
+				kept := pending[:0]
+				for _, item := range pending {
+					if item.nextAttempt.After(now) {
+						kept = append(kept, item)
+						continue
+					}
+					attemptCtx, cancelAttempt := context.WithTimeout(ctx, subsiteSpreadCreditAttemptTimeout)
+					if snap, snapErr := s.loadPricingSnapshot(attemptCtx, item.creditInput.SubsiteID); snapErr == nil && snap != nil && snap.found && snap.subsite != nil {
+						if snap.subsite.Status != SubsiteStatusActive {
+							cancelAttempt()
+							continue
+						}
+					}
+					inserted, err := s.repo.CreditFrozenCommissionAtomic(attemptCtx, item.creditInput)
+					cancelAttempt()
+					if err == nil && inserted {
+						s.recordSubsiteUsageRollupDeltas(ctx, item.usageDelta)
+					}
+					if ctx.Err() != nil {
+						return
+					}
+					if err == nil {
+						continue
+					}
+					item.attempts++
+					if item.attempts >= subsiteSpreadAsyncMaxAttempts {
+						slog.Error("subsite spread commission async retry exhausted",
+							"subsite_id", item.creditInput.SubsiteID,
+							"source_type", item.creditInput.SourceType,
+							"source_ref_id", item.creditInput.SourceRefID,
+							"attempts", item.attempts,
+							"error", err)
+						continue
+					}
+					slog.Warn("subsite spread commission async retry failed; rescheduling",
+						"subsite_id", item.creditInput.SubsiteID,
+						"source_type", item.creditInput.SourceType,
+						"source_ref_id", item.creditInput.SourceRefID,
+						"attempt", item.attempts,
+						"error", err)
+					item.nextAttempt = time.Now().Add(s.spreadRetryBackoff(item.attempts, subsiteSpreadAsyncBaseBackoff))
+					kept = append(kept, item)
+				}
+				pending = kept
+			}
+		}
+	}()
+}
+
+func (s *SubsiteService) enqueuePendingSpreadCredit(item pendingSubsiteSpreadCredit) bool {
+	if s == nil {
+		return false
+	}
+	s.spreadRetryMu.Lock()
+	ch := s.spreadRetryCh
+	s.spreadRetryMu.Unlock()
+	if ch == nil {
+		return false
+	}
+	select {
+	case ch <- item:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *SubsiteService) recordSubsiteUsageRollupDeltas(baseCtx context.Context, delta SubsiteUsageDeltaInput) {
+	if s == nil || s.repo == nil {
+		return
+	}
+	rollupCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), subsiteSpreadCreditAttemptTimeout)
+	defer cancel()
+	if err := s.repo.UpsertUsageHourlyDelta(rollupCtx, delta); err != nil {
+		slog.Warn("subsite hourly usage rollup failed", "subsite_id", delta.SubsiteID, "error", err)
+	}
+	if err := s.repo.UpsertUsageDailyDelta(rollupCtx, delta); err != nil {
+		slog.Warn("subsite daily usage rollup failed", "subsite_id", delta.SubsiteID, "error", err)
+	}
+}
+
+// SettleConsumptionSpread records idempotent frozen spread commission (when the
+// user belongs to an active subsite and paid above platform floor) and accumulates
+// hourly/daily subsite usage rollups only after the credit succeeds.
+// Failed positive-spread credits are retried with bounded backoff, optionally
+// queued for async recovery when the background worker is active, and returned
+// to the caller so durable settlement workers never treat a failed credit as done.
+func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input SubsiteSpreadSettlementInput) error {
+	if s == nil || s.repo == nil {
+		return nil
 	}
 	userID := input.UserID
 	if userID <= 0 && input.User != nil {
 		userID = input.User.ID
 	}
 	if userID <= 0 {
-		return
+		return nil
 	}
 	sourceRefID := strings.TrimSpace(input.SourceRefID)
 	if sourceRefID == "" {
-		return
+		return nil
 	}
 	sourceType := strings.TrimSpace(input.SourceType)
 	if sourceType == "" {
@@ -820,10 +1023,14 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 	}
 	if input.SelfOperated && strings.TrimSpace(input.SelfOperatedFundingMode) == SubsiteFundingModeBonusOnly {
 		// bonus_only consumption is already recorded in subsite_bonus_ledger; 0% platform cut, 0% owner commission.
-		return
+		return nil
 	}
 
-	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	settleCtx, cancel := context.WithTimeout(baseCtx, subsiteSpreadCreditAttemptTimeout)
 	defer cancel()
 
 	var subsiteID *int64
@@ -835,17 +1042,17 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 		v := *input.TeamSubsiteID
 		subsiteID = &v
 	} else if input.IsTeamScope {
-		return
+		return nil
 	} else if input.User != nil && input.User.SubsiteID != nil && *input.User.SubsiteID > 0 {
 		v := *input.User.SubsiteID
 		subsiteID = &v
 	} else if input.User != nil && input.User.SubsiteID == nil && (input.User.Email != "" || input.User.Role != "") {
-		return
+		return nil
 	} else {
 		var err error
 		subsiteID, err = s.GetUserSubsiteIDCached(settleCtx, userID)
 		if err != nil || subsiteID == nil || *subsiteID <= 0 {
-			return
+			return nil
 		}
 	}
 
@@ -863,7 +1070,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 	if input.SelfOperated {
 		snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID)
 		if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-			return
+			return nil
 		}
 		res = SubsiteRateResolution{
 			Applied:       true,
@@ -876,7 +1083,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 		// was priced — NEVER re-read live subsite markup at async settlement time.
 		snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID)
 		if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-			return
+			return nil
 		}
 		res = SubsiteRateResolution{
 			Applied:           true,
@@ -895,7 +1102,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			// subsites drop rollups and suspended/non-distributable subsites stay zero-spread.
 			snap, err := s.loadPricingSnapshot(settleCtx, *subsiteID)
 			if err != nil || snap == nil || !snap.found || snap.subsite == nil {
-				return
+				return nil
 			}
 			res = SubsiteRateResolution{
 				SubsiteID:         subsiteID,
@@ -916,7 +1123,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 
 	// Closed subsites no longer accumulate spread or subsite usage metrics.
 	if res.SubsiteStatus == SubsiteStatusClosed {
-		return
+		return nil
 	}
 
 	var billedDec, platformDec, spreadDec decimal.Decimal
@@ -982,8 +1189,27 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 		}
 	}
 
-	// Credit frozen spread idempotently. If this request was already credited
-	// (inserted == false), skip duplicate rollup accumulation too.
+	occurredAt := input.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = time.Now().UTC()
+	}
+	tokens := input.Tokens
+	if tokens < 0 {
+		tokens = 0
+	}
+	delta := SubsiteUsageDeltaInput{
+		SubsiteID:    *subsiteID,
+		BucketTime:   occurredAt,
+		Requests:     1,
+		Tokens:       tokens,
+		BilledAmount: billedDec,
+		PlatformCost: platformDec,
+		SpreadAmount: spreadDec,
+	}
+
+	// Credit frozen spread idempotently with bounded retries. Usage rollups are
+	// written strictly after the credit succeeds (and skipped when already
+	// credited, inserted == false).
 	if spreadDec.IsPositive() {
 		uid := userID
 		var gidPtr *int64
@@ -1004,7 +1230,7 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 				}
 			}
 		}
-		inserted, err := s.repo.CreditFrozenCommissionAtomic(settleCtx, SubsiteCommissionCreditInput{
+		creditInput := SubsiteCommissionCreditInput{
 			SubsiteID:    *subsiteID,
 			SourceType:   sourceType,
 			SourceRefID:  sourceRefID,
@@ -1016,42 +1242,76 @@ func (s *SubsiteService) SettleConsumptionSpread(ctx context.Context, input Subs
 			SpreadAmount: spreadDec,
 			FreezeDays:   res.FreezeDays,
 			Note:         ledgerNote,
-		})
-		if err != nil {
-			slog.Warn("subsite spread commission credit failed",
-				"subsite_id", *subsiteID, "user_id", userID, "source_type", sourceType, "source_ref_id", sourceRefID, "error", err)
-			return
+			OccurredAt:   occurredAt,
+		}
+		var (
+			inserted  bool
+			creditErr error
+		)
+		syncCtx, cancelSync := context.WithTimeout(baseCtx, s.spreadSyncBudget())
+		defer cancelSync()
+	syncRetryLoop:
+		for attempt := 0; attempt < subsiteSpreadCreditMaxAttempts; attempt++ {
+			if attempt > 0 {
+				delay := s.spreadRetryBackoff(attempt-1, subsiteSpreadCreditBaseBackoff)
+				timer := time.NewTimer(delay)
+				select {
+				case <-syncCtx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					if creditErr == nil {
+						creditErr = syncCtx.Err()
+					}
+					break syncRetryLoop
+				case <-timer.C:
+				}
+			}
+			if syncCtx.Err() != nil {
+				if creditErr == nil {
+					creditErr = syncCtx.Err()
+				}
+				break
+			}
+			inserted, creditErr = s.repo.CreditFrozenCommissionAtomic(syncCtx, creditInput)
+			if creditErr == nil {
+				break
+			}
+			slog.Warn("subsite spread commission credit attempt failed",
+				"subsite_id", *subsiteID,
+				"user_id", userID,
+				"source_type", sourceType,
+				"source_ref_id", sourceRefID,
+				"attempt", attempt+1,
+				"max_attempts", subsiteSpreadCreditMaxAttempts,
+				"error", creditErr)
+		}
+		if creditErr != nil {
+			queued := s.enqueuePendingSpreadCredit(pendingSubsiteSpreadCredit{
+				creditInput: creditInput,
+				usageDelta:  delta,
+			})
+			slog.Error("subsite spread commission credit failed after retries",
+				"subsite_id", *subsiteID,
+				"user_id", userID,
+				"source_type", sourceType,
+				"source_ref_id", sourceRefID,
+				"async_retry_queued", queued,
+				"error", creditErr)
+			return fmt.Errorf("credit subsite spread commission: %w", creditErr)
 		}
 		if !inserted {
-			return
+			return nil
 		}
 	} else if input.SkipRollupWhenNoSpread {
-		return
+		return nil
 	}
 
-	occurredAt := input.OccurredAt
-	if occurredAt.IsZero() {
-		occurredAt = time.Now().UTC()
-	}
-	tokens := input.Tokens
-	if tokens < 0 {
-		tokens = 0
-	}
-	delta := SubsiteUsageDeltaInput{
-		SubsiteID:    *subsiteID,
-		BucketTime:   occurredAt,
-		Requests:     1,
-		Tokens:       tokens,
-		BilledAmount: billedDec,
-		PlatformCost: platformDec,
-		SpreadAmount: spreadDec,
-	}
-	if err := s.repo.UpsertUsageHourlyDelta(settleCtx, delta); err != nil {
-		slog.Warn("subsite hourly usage rollup failed", "subsite_id", *subsiteID, "error", err)
-	}
-	if err := s.repo.UpsertUsageDailyDelta(settleCtx, delta); err != nil {
-		slog.Warn("subsite daily usage rollup failed", "subsite_id", *subsiteID, "error", err)
-	}
+	s.recordSubsiteUsageRollupDeltas(baseCtx, delta)
+	return nil
 }
 
 // RecordRechargeRollup accumulates a completed payment order's recharge amount

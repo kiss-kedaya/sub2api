@@ -67,7 +67,9 @@ type OpsRepository interface {
 	// over usage_logs, bounded by the caller's window.
 	GetLatencyPercentiles(ctx context.Context, filter *OpsDashboardFilter, start, end time.Time) (*OpsLatencyPercentiles, error)
 
-	// Pre-aggregation (hourly/daily) used for long-window dashboard performance.
+	// Pre-aggregation (minute/hourly/daily) used for dashboard and alert query performance.
+	UpsertMinuteTrafficMetrics(ctx context.Context, startTime, endTime time.Time) error
+	GetLatestMinuteBucketStart(ctx context.Context) (time.Time, bool, error)
 	UpsertHourlyMetrics(ctx context.Context, startTime, endTime time.Time) error
 	UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error
 	GetLatestHourlyBucketStart(ctx context.Context) (time.Time, bool, error)

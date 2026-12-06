@@ -79,6 +79,12 @@ func TestDefaultCriticalExcludeTableData_Invariants(t *testing.T) {
 		"public.channel_monitor_v2_metrics_1m",
 		"public.ops_error_logs",
 		"public.ops_system_logs",
+		"public.ops_traffic_metrics_1m",
+		"public.usage_api_key_hourly",
+		"public.usage_api_key_daily",
+		"public.usage_account_hourly",
+		"public.usage_subsite_hourly",
+		"public.usage_subsite_hourly_invalidations",
 	} {
 		require.Contains(t, seen, mustExclude, "expected high-volume table %q to be excluded", mustExclude)
 	}

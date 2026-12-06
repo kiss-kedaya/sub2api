@@ -309,7 +309,13 @@ func (s *BatchImageSettlementService) Settle(ctx context.Context, batchID string
 			}
 			settleInput.SpreadEligible = *job.SubsiteSpreadEligible
 		}
-		s.SubsiteService.SettleConsumptionSpread(ctx, settleInput)
+		if err := s.SubsiteService.SettleConsumptionSpread(ctx, settleInput); err != nil {
+			logger.L().Error("batch_image.subsite_spread_settlement_failed",
+				zap.String("batch_id", job.BatchID),
+				zap.String("request_id", result.RequestID),
+				zap.Int64("user_id", job.UserID),
+				zap.Error(err))
+		}
 	}
 
 	return result, nil

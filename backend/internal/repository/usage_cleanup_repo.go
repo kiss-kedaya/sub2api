@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -390,6 +391,8 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 
 	var deleted int64
 	var earliestDeletedAt time.Time
+	var affectedMinuteBuckets []time.Time
+	seenMinuteBuckets := make(map[int64]struct{})
 	for rows.Next() {
 		var deletedAt time.Time
 		if err := rows.Scan(&deletedAt); err != nil {
@@ -399,6 +402,12 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 		deleted++
 		if earliestDeletedAt.IsZero() || deletedAt.Before(earliestDeletedAt) {
 			earliestDeletedAt = deletedAt
+		}
+		bucket := utcFloorToMinute(deletedAt)
+		bucketKey := bucket.Unix()
+		if _, exists := seenMinuteBuckets[bucketKey]; !exists {
+			seenMinuteBuckets[bucketKey] = struct{}{}
+			affectedMinuteBuckets = append(affectedMinuteBuckets, bucket)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -411,6 +420,12 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 
 	if deleted > 0 {
 		if err := invalidateGroupUsageRollupsAt(ctx, tx, earliestDeletedAt); err != nil {
+			return rollback(err)
+		}
+		sort.Slice(affectedMinuteBuckets, func(i, j int) bool {
+			return affectedMinuteBuckets[i].Before(affectedMinuteBuckets[j])
+		})
+		if err := invalidateOpsTraffic1mBucketsInTx(ctx, tx, affectedMinuteBuckets); err != nil {
 			return rollback(err)
 		}
 	}

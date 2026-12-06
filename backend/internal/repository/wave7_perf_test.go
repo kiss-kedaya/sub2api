@@ -129,7 +129,7 @@ func TestWave7OpsThroughputTrend_ParallelMainAndPlatformBreakdown(t *testing.T) 
 
 	start := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
 	end := start.Add(2 * time.Minute)
-	filter := &service.OpsDashboardFilter{StartTime: start, EndTime: end}
+	filter := &service.OpsDashboardFilter{StartTime: start, EndTime: end, QueryMode: service.OpsQueryModeRaw}
 
 	mock.ExpectQuery(`WITH usage_buckets AS`).
 		WillReturnRows(sqlmock.NewRows([]string{"bucket", "request_count", "token_consumed", "switch_count"}).

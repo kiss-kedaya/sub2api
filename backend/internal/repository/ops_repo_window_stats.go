@@ -34,6 +34,26 @@ func (r *opsRepository) getWindowStatsWithMode(ctx context.Context, filter *serv
 		return nil, fmt.Errorf("window too large")
 	}
 
+	if filter.QueryMode != service.OpsQueryModeRaw {
+		var out *service.OpsWindowStats
+		if err := r.withOpsReadOnlySnapshot(ctx, func(snap *opsRepository) error {
+			win, ok, err := snap.resolveOpsTraffic1mCoverage(ctx, start, end, true)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+			out, err = snap.getWindowStatsFromMinuteRollup(ctx, filter, win)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if out != nil {
+			return out, nil
+		}
+	}
+
 	var (
 		successCount  int64
 		tokenConsumed int64
@@ -58,6 +78,62 @@ func (r *opsRepository) getWindowStatsWithMode(ctx context.Context, filter *serv
 		StartTime: start,
 		EndTime:   end,
 
+		SuccessCount:    successCount,
+		ErrorCountTotal: errorTotal,
+		TokenConsumed:   tokenConsumed,
+	}, nil
+}
+
+func (r *opsRepository) getWindowStatsFromMinuteRollup(
+	ctx context.Context,
+	filter *service.OpsDashboardFilter,
+	win opsTraffic1mWindow,
+) (*service.OpsWindowStats, error) {
+	scopeWhere, scopeArgs, _ := buildOpsTraffic1mScopeWhere(filter.Platform, filter.GroupID, win.rollupStart, win.rollupEnd, 1)
+	q := `
+SELECT
+  COALESCE(SUM(success_count), 0)::bigint,
+  COALESCE(SUM(error_count_total), 0)::bigint,
+  COALESCE(SUM(token_consumed), 0)::bigint
+FROM ops_traffic_metrics_1m
+WHERE ` + scopeWhere
+
+	var successCount, errorTotal, tokenConsumed int64
+	if err := r.querier().QueryRowContext(ctx, q, scopeArgs...).Scan(&successCount, &errorTotal, &tokenConsumed); err != nil {
+		return nil, err
+	}
+
+	if win.hasRawHead() {
+		headSuccess, headTokens, err := r.queryUsageCounts(ctx, filter, win.start, win.rollupStart)
+		if err != nil {
+			return nil, err
+		}
+		headErrors, _, _, _, _, _, err := r.queryErrorCounts(ctx, filter, win.start, win.rollupStart)
+		if err != nil {
+			return nil, err
+		}
+		successCount += headSuccess
+		tokenConsumed += headTokens
+		errorTotal += headErrors
+	}
+
+	if win.hasRawTail() {
+		tailSuccess, tailTokens, err := r.queryUsageCounts(ctx, filter, win.rollupEnd, win.end)
+		if err != nil {
+			return nil, err
+		}
+		tailErrors, _, _, _, _, _, err := r.queryErrorCounts(ctx, filter, win.rollupEnd, win.end)
+		if err != nil {
+			return nil, err
+		}
+		successCount += tailSuccess
+		tokenConsumed += tailTokens
+		errorTotal += tailErrors
+	}
+
+	return &service.OpsWindowStats{
+		StartTime:       win.start,
+		EndTime:         win.end,
 		SuccessCount:    successCount,
 		ErrorCountTotal: errorTotal,
 		TokenConsumed:   tokenConsumed,

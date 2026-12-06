@@ -67,6 +67,11 @@ func TestOpsRepositoryGetBillingAnomalySnapshotPopulatesAllFields(t *testing.T) 
 	end := start.Add(5 * time.Minute)
 	prevStart := start.Add(-5 * time.Minute)
 
+	mock.ExpectBegin()
+	mock.ExpectQuery(`FROM ops_traffic_metrics_1m`).
+		WithArgs(prevStart, end).
+		WillReturnRows(sqlmock.NewRows([]string{"covered_minutes", "max_bucket_start"}).AddRow(int64(0), nil))
+	mock.ExpectRollback()
 	mock.ExpectQuery(`(?s)FROM usage_logs\s+WHERE created_at >= \$3 AND created_at < \$2`).
 		WithArgs(start, end, prevStart).
 		WillReturnRows(sqlmock.NewRows([]string{

@@ -15,13 +15,22 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 	"github.com/shopspring/decimal"
 )
 
 type subsiteRepository struct {
-	db *sql.DB
+	db    *sql.DB
+	clock func() time.Time
+}
+
+func (r *subsiteRepository) now() time.Time {
+	if r != nil && r.clock != nil {
+		return r.clock()
+	}
+	return time.Now()
 }
 
 // NewSubsiteRepository creates the pure database/sql repository for all subsite M1–M4 tables and scoped helpers.
@@ -133,17 +142,167 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-		subsite.OwnerUserID,
-	); err != nil {
+	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, subsite.OwnerUserID); err != nil {
 		return fmt.Errorf("clear owner prior subsite_id: %w", err)
+	} else if cleared {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
+			return fmt.Errorf("invalidate subsite usage rollups on create: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit create subsite: %w", err)
 	}
 	return nil
+}
+
+// clearUserSubsiteIDInTx clears users.subsite_id for userID and returns the
+// prior non-NULL subsite_id so rollup invalidation only touches the affected
+// subsite rather than wiping unrelated subsites' historical rollups.
+func clearUserSubsiteIDInTx(ctx context.Context, tx *sql.Tx, userID int64) (int64, bool, error) {
+	if tx == nil || userID <= 0 {
+		return 0, false, nil
+	}
+	var oldSubsiteID int64
+	err := tx.QueryRowContext(ctx,
+		`UPDATE users u
+		    SET subsite_id = NULL, updated_at = NOW()
+		   FROM (SELECT id, subsite_id FROM users WHERE id = $1 AND subsite_id IS NOT NULL) prev
+		  WHERE u.id = prev.id
+		 RETURNING prev.subsite_id`,
+		userID,
+	).Scan(&oldSubsiteID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return oldSubsiteID, oldSubsiteID > 0, nil
+}
+
+// invalidateSubsiteUsageRollupsForSubsitesTx atomically records a per-subsite
+// membership invalidation marker (bucket_start = TIMESTAMPTZ 'epoch', tx_xid =
+// pg_current_xact_id()) in usage_subsite_hourly_invalidations inside the
+// caller's membership-change transaction (CWE-863 defense).
+//
+// Ordering relies strictly on PostgreSQL MVCC transaction visibility
+// (pg_visible_in_snapshot) rather than wall-clock timestamps, so membership
+// changes always force raw fallback for hours covered before the change even
+// after a backward database clock step. Unrelated subsites keep using their
+// historical rollups, and membership transactions never block on long-running
+// reporting rebuilds.
+func invalidateSubsiteUsageRollupsForSubsitesTx(ctx context.Context, tx *sql.Tx, subsiteIDs []int64) error {
+	if tx == nil || len(subsiteIDs) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(subsiteIDs))
+	sids := make([]int64, 0, len(subsiteIDs))
+	for _, sid := range subsiteIDs {
+		if sid <= 0 {
+			continue
+		}
+		if _, ok := seen[sid]; ok {
+			continue
+		}
+		seen[sid] = struct{}{}
+		sids = append(sids, sid)
+	}
+	if len(sids) == 0 {
+		return nil
+	}
+	sort.Slice(sids, func(i, j int) bool { return sids[i] < sids[j] })
+
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_subsite_hourly_invalidate"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO usage_subsite_hourly_invalidations (subsite_id, bucket_start, tx_xid, updated_at)
+		SELECT sid, TIMESTAMPTZ 'epoch', pg_current_xact_id(), NOW()
+		FROM unnest($1::bigint[]) WITH ORDINALITY AS t(sid, ord)
+		ORDER BY ord ASC
+		ON CONFLICT (subsite_id, bucket_start)
+		DO UPDATE SET
+			tx_xid = EXCLUDED.tx_xid,
+			updated_at = EXCLUDED.updated_at
+	`, pq.Array(sids)); err != nil {
+		if isMissingRelationOrColumnError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_invalidate")
+			return err
+		}
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_invalidate")
+	return err
+}
+
+func isConsumptionLedgerSourceType(sourceType string) bool {
+	switch strings.TrimSpace(sourceType) {
+	case service.SubsiteLedgerSourceUsage,
+		service.SubsiteLedgerSourceMedia,
+		service.SubsiteLedgerSourceBatchImage,
+		service.SubsiteLedgerSourceVideo,
+		service.SubsiteLedgerSourceWS,
+		service.SubsiteLedgerSourceTool:
+		return true
+	default:
+		return false
+	}
+}
+
+// recordSubsiteUsageRollupHourInvalidationTx records the committing
+// transaction's xid8 for the consumption credit's local hour bucket(s) in
+// usage_subsite_hourly_invalidations without acquiring any reporting advisory
+// locks or touching coverage/rollup tables.
+//
+// Because the row-level ON CONFLICT DO UPDATE serializes writers of the same
+// (subsite_id, bucket_start) in commit order and records pg_current_xact_id(),
+// ANY subsite rollup snapshot captured before this transaction commits will
+// evaluate pg_visible_in_snapshot(tx_xid, subsite_snapshot) = false — closing
+// both the open-to-closed hour boundary race and late-credit staleness without
+// letting reporting rebuilds block or veto financial commission credits.
+func recordSubsiteUsageRollupHourInvalidationTx(ctx context.Context, tx *sql.Tx, subsiteID int64, occurredAt time.Time) error {
+	if tx == nil || subsiteID <= 0 || occurredAt.IsZero() {
+		return nil
+	}
+	tsUTC := occurredAt.UTC()
+	hourFloor := floorLocalHour(tsUTC)
+	tzName := timezone.Name()
+
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT usage_subsite_hourly_hour_invalidate"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO usage_subsite_hourly_invalidations (subsite_id, bucket_start, tx_xid, updated_at)
+		SELECT $1, b, pg_current_xact_id(), NOW()
+		FROM (
+			SELECT DISTINCT b
+			FROM (
+				VALUES
+					(date_trunc('hour', $2::timestamptz AT TIME ZONE $3) AT TIME ZONE $3),
+					($4::timestamptz)
+			) AS v(b)
+			ORDER BY b ASC
+		) buckets
+		ON CONFLICT (subsite_id, bucket_start)
+		DO UPDATE SET
+			tx_xid = EXCLUDED.tx_xid,
+			updated_at = EXCLUDED.updated_at
+	`, subsiteID, tsUTC, tzName, hourFloor); err != nil {
+		if isMissingRelationOrColumnError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT usage_subsite_hourly_hour_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate")
+			return err
+		}
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT usage_subsite_hourly_hour_invalidate")
+	return err
 }
 
 func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64) error {
@@ -168,11 +327,12 @@ func (r *subsiteRepository) ClearUserSubsiteID(ctx context.Context, userID int64
 	if err := detachUserFromSubsiteTeamsTx(ctx, tx, userID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-		userID,
-	); err != nil {
+	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, userID); err != nil {
 		return fmt.Errorf("clear user subsite_id: %w", err)
+	} else if cleared {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
+			return fmt.Errorf("invalidate subsite usage rollups on clear: %w", err)
+		}
 	}
 	return tx.Commit()
 }
@@ -510,11 +670,12 @@ func (r *subsiteRepository) UpdateSubsiteStatus(ctx context.Context, id int64, s
 		if err := detachUserFromSubsiteTeamsTx(ctx, tx, ownerUserID); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-			ownerUserID,
-		); err != nil {
+		if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, ownerUserID); err != nil {
 			return nil, fmt.Errorf("clear owner prior subsite_id on activate: %w", err)
+		} else if cleared {
+			if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
+				return nil, fmt.Errorf("invalidate subsite usage rollups on activate: %w", err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, updateQuery, args...); err != nil {
 			return nil, fmt.Errorf("update subsite status: %w", err)
@@ -1267,6 +1428,25 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Enforce subsite closure / active-status policy atomically inside the
+	// credit transaction so neither initial credits nor delayed async retries
+	// can write ledger/wallet/invalidation rows for a closed or inactive subsite.
+	var subsiteStatus string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT status FROM subsites WHERE id = $1 FOR SHARE`,
+		input.SubsiteID,
+	).Scan(&subsiteStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("load subsite status for commission credit: %w", err)
+	}
+	isConsumption := isConsumptionLedgerSourceType(input.SourceType)
+	if subsiteStatus == service.SubsiteStatusClosed ||
+		(isConsumption && subsiteStatus != service.SubsiteStatusActive) {
+		return false, nil
+	}
+
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`,
 		input.SubsiteID,
@@ -1274,7 +1454,11 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		return false, err
 	}
 
-	now := time.Now().UTC()
+	now := r.now().UTC()
+	occurredAt := input.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = now
+	}
 	status := service.SubsiteLedgerStatusFrozen
 	var thawAt, thawedAt *time.Time
 	if input.FreezeDays <= 0 {
@@ -1319,6 +1503,17 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		).Scan(&frozenRaw, &availRaw, &earnedRaw, &debtRaw); err != nil {
 			return false, err
 		}
+		if isConsumption {
+			reversed, revErr := hasPriorSubsiteRefundReversalTx(
+				ctx, tx, input.SubsiteID, input.UserID, input.OrderID, fundingScope, input.SourceRefID, input.Note, occurredAt,
+			)
+			if revErr != nil {
+				return false, fmt.Errorf("check prior refund reversal: %w", revErr)
+			}
+			if reversed {
+				return false, nil
+			}
+		}
 		frozen := subsiteParseDecimal(frozenRaw)
 		avail := subsiteParseDecimal(availRaw)
 		earned := subsiteParseDecimal(earnedRaw).Add(spread)
@@ -1344,12 +1539,164 @@ func (r *subsiteRepository) CreditFrozenCommissionAtomic(ctx context.Context, in
 		); err != nil {
 			return false, err
 		}
+	} else if isConsumption {
+		reversed, revErr := hasPriorSubsiteRefundReversalTx(
+			ctx, tx, input.SubsiteID, input.UserID, input.OrderID, fundingScope, input.SourceRefID, input.Note, occurredAt,
+		)
+		if revErr != nil {
+			return false, fmt.Errorf("check prior refund reversal: %w", revErr)
+		}
+		if reversed {
+			return false, nil
+		}
+	}
+
+	if isConsumption {
+		if err := recordSubsiteUsageRollupHourInvalidationTx(ctx, tx, input.SubsiteID, occurredAt); err != nil {
+			return false, fmt.Errorf("record subsite usage rollup hour invalidation on commission credit: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func extractSubsiteTeamIDFromNote(note string) int64 {
+	trimmed := strings.TrimSpace(note)
+	if !strings.HasPrefix(trimmed, "team:") {
+		return 0
+	}
+	rest := strings.TrimPrefix(trimmed, "team:")
+	if idx := strings.IndexByte(rest, ';'); idx >= 0 {
+		rest = rest[:idx]
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+// hasPriorSubsiteRefundReversalTx reports whether a completed refund or
+// commission reversal already supersedes a delayed consumption spread credit
+// (direct ref/order reversal, user refund_reversal created at/after occurredAt,
+// refunded personal order covering occurredAt even when prior spread was zero,
+// or refunded team-funder order/reversal for team-scoped credits).
+func hasPriorSubsiteRefundReversalTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	subsiteID int64,
+	userID *int64,
+	orderID *int64,
+	fundingScope string,
+	sourceRefID string,
+	note string,
+	occurredAt time.Time,
+) (bool, error) {
+	var userIDArg any
+	if userID != nil && *userID > 0 {
+		userIDArg = *userID
+	}
+	var orderIDArg any
+	if orderID != nil && *orderID > 0 {
+		orderIDArg = *orderID
+	}
+	var teamIDArg any
+	if fundingScope == service.SubsiteCommissionFundingScopeTeam {
+		if teamID := extractSubsiteTeamIDFromNote(note); teamID > 0 {
+			teamIDArg = teamID
+		}
+	}
+	var exists bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			  FROM subsite_commission_ledger
+			 WHERE source_type = $1
+			   AND source_ref_id = $2
+		) OR (
+			$11::bigint IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				  FROM subsite_commission_ledger
+				 WHERE subsite_id = $4
+				   AND order_id = $11
+				   AND status = $5
+				   AND source_type = $1
+			)
+		) OR (
+			$3::bigint IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				  FROM subsite_commission_ledger
+				 WHERE subsite_id = $4
+				   AND user_id = $3
+				   AND status = $5
+				   AND source_type = $1
+				   AND funding_scope = $6
+				   AND created_at >= $7
+			)
+		) OR (
+			$3::bigint IS NOT NULL
+			AND $6 = $8
+			AND EXISTS (
+				SELECT 1
+				  FROM payment_orders po
+				 WHERE po.user_id = $3
+				   AND po.status IN ($9, $10)
+				   AND COALESCE(po.refund_at, po.updated_at) >= $7
+				   AND po.created_at <= $7
+			)
+		) OR (
+			$12::bigint IS NOT NULL
+			AND EXISTS (
+				SELECT 1
+				  FROM team_wallet_ledger twl
+				 WHERE twl.team_id = $12
+				   AND twl.action = 'deposit'
+				   AND twl.created_at <= $7
+				   AND (
+					EXISTS (
+						SELECT 1
+						  FROM subsite_commission_ledger rl
+						 WHERE rl.subsite_id = $4
+						   AND rl.user_id = twl.actor_user_id
+						   AND rl.status = $5
+						   AND rl.source_type = $1
+						   AND rl.funding_scope = $6
+						   AND rl.created_at >= $7
+					)
+					OR EXISTS (
+						SELECT 1
+						  FROM payment_orders po
+						 WHERE po.user_id = twl.actor_user_id
+						   AND po.status IN ($9, $10)
+						   AND COALESCE(po.refund_at, po.updated_at) >= $7
+						   AND po.created_at <= $7
+					)
+				   )
+			)
+		)
+	`,
+		service.SubsiteLedgerSourceRefundReversal,
+		sourceRefID,
+		userIDArg,
+		subsiteID,
+		service.SubsiteLedgerStatusReversed,
+		fundingScope,
+		occurredAt.UTC(),
+		service.SubsiteCommissionFundingScopePersonal,
+		service.OrderStatusRefunded,
+		service.OrderStatusPartiallyRefunded,
+		orderIDArg,
+		teamIDArg,
+	).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 
 func (r *subsiteRepository) ThawDueCommissionsAtomic(ctx context.Context, now time.Time, batchLimit int) (*service.SubsiteThawResult, error) {
@@ -3353,7 +3700,13 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 	if r == nil || r.db == nil || userID <= 0 || subsiteID <= 0 {
 		return false, nil
 	}
-	res, err := r.db.ExecContext(ctx,
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin bind user subsite tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE users SET subsite_id = $2, updated_at = NOW()
 		  WHERE id = $1 AND subsite_id IS NULL AND deleted_at IS NULL`,
 		userID, subsiteID,
@@ -3362,6 +3715,14 @@ func (r *subsiteRepository) BindUserSubsiteIfEmpty(ctx context.Context, userID, 
 		return false, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{subsiteID}); err != nil {
+			return false, fmt.Errorf("invalidate subsite usage rollups on bind: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit bind user subsite tx: %w", err)
+	}
 	return n > 0, nil
 }
 
@@ -6117,11 +6478,12 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		return nil, nil, err
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE users SET subsite_id = NULL, updated_at = NOW() WHERE id = $1 AND subsite_id IS NOT NULL`,
-		applicantID,
-	); err != nil {
+	if oldSubsiteID, cleared, err := clearUserSubsiteIDInTx(ctx, tx, applicantID); err != nil {
 		return nil, nil, fmt.Errorf("clear owner prior subsite_id on approve: %w", err)
+	} else if cleared {
+		if err := invalidateSubsiteUsageRollupsForSubsitesTx(ctx, tx, []int64{oldSubsiteID}); err != nil {
+			return nil, nil, fmt.Errorf("invalidate subsite usage rollups on approve: %w", err)
+		}
 	}
 
 	res, err := tx.ExecContext(ctx,

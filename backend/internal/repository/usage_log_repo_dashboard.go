@@ -1047,13 +1047,13 @@ func (r *usageLogRepository) getAPIKeyDashboardStatsUncached(ctx context.Context
 
 func (r *usageLogRepository) getAPIKeyDashboardStatsUncachedWithMode(ctx context.Context, apiKeyID int64, parallel bool) (*UserDashboardStats, error) {
 	stats := &UserDashboardStats{}
-	today := timezone.Today()
+	now := r.dashboardNow()
+	today := timezone.StartOfDay(now)
 
 	// API Key 维度不需要统计 key 数量，设为 1
 	stats.TotalAPIKeys = 1
 	stats.ActiveAPIKeys = 1
 
-	now := timezone.Now()
 	windowStart := dashboardSubjectWindowStart(now, today)
 
 	var rpm, tpm int64
@@ -1247,6 +1247,15 @@ func (r *usageLogRepository) fillSubjectDashboardUsageFromWindow(ctx context.Con
 	if idColumn != "user_id" && idColumn != "api_key_id" {
 		return errors.New("unsupported dashboard usage id column")
 	}
+	if idColumn == "api_key_id" && r.rollupReadEnabled.Load() {
+		usedRollup, err := r.fillAPIKeyDashboardUsageFromRollups(ctx, stats, id, windowStart, today)
+		if err != nil {
+			return err
+		}
+		if usedRollup {
+			return nil
+		}
+	}
 	query := `
 		SELECT
 			COUNT(*) as total_requests,
@@ -1293,4 +1302,208 @@ func (r *usageLogRepository) fillSubjectDashboardUsageFromWindow(ctx context.Con
 	stats.TotalTokens = stats.TotalInputTokens + stats.TotalOutputTokens + stats.TotalCacheCreationTokens + stats.TotalCacheReadTokens
 	stats.TodayTokens = stats.TodayInputTokens + stats.TodayOutputTokens + stats.TodayCacheCreationTokens + stats.TodayCacheReadTokens
 	return nil
+}
+
+func (r *usageLogRepository) fillAPIKeyDashboardUsageFromRollups(ctx context.Context, stats *UserDashboardStats, apiKeyID int64, windowStart, today time.Time) (bool, error) {
+	if r == nil || r.sql == nil || !r.rollupReadEnabled.Load() {
+		return false, nil
+	}
+	var (
+		acc             UserDashboardStats
+		totalDurationMs int64
+		durationCount   int64
+		covered         bool
+	)
+	if err := r.withReadOnlySnapshot(ctx, func(snap *usageLogRepository) error {
+		now := snap.dashboardNow().UTC()
+		window, ok := snap.getDimensionCoverageWindow(ctx, windowStart, now, rollupCoverageColAPIKey)
+		if !ok {
+			return nil
+		}
+
+		split := splitCoveredDailyAndHourly(window.from, window.cutoff)
+		if split.hasDaily {
+			var (
+				reqs, inTok, outTok, ccTok, crTok, durMs, durCnt int64
+				cost, actual                                     float64
+			)
+			const dailyQuery = `
+				SELECT
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(total_duration_ms), 0)::bigint,
+					COALESCE(SUM(duration_count), 0)::bigint
+				FROM usage_api_key_daily
+				WHERE api_key_id = $1
+				  AND bucket_date >= $2::date
+				  AND bucket_date < $3::date
+			`
+			if err := scanSingleRow(
+				ctx, snap.sql, dailyQuery, []any{apiKeyID, split.dailyStartDate, split.dailyEndDate},
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs, &durCnt,
+			); err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			acc.TotalRequests += reqs
+			acc.TotalInputTokens += inTok
+			acc.TotalOutputTokens += outTok
+			acc.TotalCacheCreationTokens += ccTok
+			acc.TotalCacheReadTokens += crTok
+			acc.TotalCost += cost
+			acc.TotalActualCost += actual
+			totalDurationMs += durMs
+			durationCount += durCnt
+		}
+
+		for _, hr := range split.hourlyRanges {
+			var (
+				reqs, inTok, outTok, ccTok, crTok, durMs, durCnt int64
+				cost, actual                                     float64
+				tReqs, tInTok, tOutTok, tCCTok, tCRTok           int64
+				tCost, tActual                                   float64
+			)
+			const hourlyQuery = `
+				SELECT
+					COALESCE(SUM(total_requests), 0)::bigint,
+					COALESCE(SUM(input_tokens), 0)::bigint,
+					COALESCE(SUM(output_tokens), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens), 0)::bigint,
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(total_duration_ms), 0)::bigint,
+					COALESCE(SUM(duration_count), 0)::bigint,
+					COALESCE(SUM(total_requests) FILTER (WHERE bucket_start >= $4), 0)::bigint,
+					COALESCE(SUM(input_tokens) FILTER (WHERE bucket_start >= $4), 0)::bigint,
+					COALESCE(SUM(output_tokens) FILTER (WHERE bucket_start >= $4), 0)::bigint,
+					COALESCE(SUM(cache_creation_tokens) FILTER (WHERE bucket_start >= $4), 0)::bigint,
+					COALESCE(SUM(cache_read_tokens) FILTER (WHERE bucket_start >= $4), 0)::bigint,
+					COALESCE(SUM(total_cost) FILTER (WHERE bucket_start >= $4), 0),
+					COALESCE(SUM(actual_cost) FILTER (WHERE bucket_start >= $4), 0)
+				FROM usage_api_key_hourly
+				WHERE api_key_id = $1
+				  AND bucket_start >= $2
+				  AND bucket_start < $3
+			`
+			if err := scanSingleRow(
+				ctx, snap.sql, hourlyQuery, []any{apiKeyID, hr.start, hr.end, today},
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs, &durCnt,
+				&tReqs, &tInTok, &tOutTok, &tCCTok, &tCRTok, &tCost, &tActual,
+			); err != nil {
+				if isMissingRelationOrColumnError(err) {
+					return nil
+				}
+				return err
+			}
+			acc.TotalRequests += reqs
+			acc.TotalInputTokens += inTok
+			acc.TotalOutputTokens += outTok
+			acc.TotalCacheCreationTokens += ccTok
+			acc.TotalCacheReadTokens += crTok
+			acc.TotalCost += cost
+			acc.TotalActualCost += actual
+			totalDurationMs += durMs
+			durationCount += durCnt
+			acc.TodayRequests += tReqs
+			acc.TodayInputTokens += tInTok
+			acc.TodayOutputTokens += tOutTok
+			acc.TodayCacheCreationTokens += tCCTok
+			acc.TodayCacheReadTokens += tCRTok
+			acc.TodayCost += tCost
+			acc.TodayActualCost += tActual
+		}
+
+		for _, raw := range window.rawRangesForEnd(time.Time{}) {
+			var (
+				reqs, inTok, outTok, ccTok, crTok, durMs, durCnt int64
+				cost, actual                                     float64
+				tReqs, tInTok, tOutTok, tCCTok, tCRTok           int64
+				tCost, tActual                                   float64
+			)
+			rawQuery := `
+				SELECT
+					COUNT(*),
+					COALESCE(SUM(input_tokens), 0),
+					COALESCE(SUM(output_tokens), 0),
+					COALESCE(SUM(cache_creation_tokens), 0),
+					COALESCE(SUM(cache_read_tokens), 0),
+					COALESCE(SUM(total_cost), 0),
+					COALESCE(SUM(actual_cost), 0),
+					COALESCE(SUM(COALESCE(duration_ms, 0)), 0),
+					COUNT(duration_ms),
+					COUNT(*) FILTER (WHERE created_at >= $3),
+					COALESCE(SUM(input_tokens) FILTER (WHERE created_at >= $3), 0),
+					COALESCE(SUM(output_tokens) FILTER (WHERE created_at >= $3), 0),
+					COALESCE(SUM(cache_creation_tokens) FILTER (WHERE created_at >= $3), 0),
+					COALESCE(SUM(cache_read_tokens) FILTER (WHERE created_at >= $3), 0),
+					COALESCE(SUM(total_cost) FILTER (WHERE created_at >= $3), 0),
+					COALESCE(SUM(actual_cost) FILTER (WHERE created_at >= $3), 0)
+				FROM usage_logs
+				WHERE api_key_id = $1 AND created_at >= $2`
+			args := []any{apiKeyID, raw.start, today}
+			if !raw.end.IsZero() {
+				rawQuery += " AND created_at < $4"
+				args = append(args, raw.end)
+			}
+			if err := scanSingleRow(
+				ctx, snap.sql, rawQuery, args,
+				&reqs, &inTok, &outTok, &ccTok, &crTok, &cost, &actual, &durMs, &durCnt,
+				&tReqs, &tInTok, &tOutTok, &tCCTok, &tCRTok, &tCost, &tActual,
+			); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			acc.TotalRequests += reqs
+			acc.TotalInputTokens += inTok
+			acc.TotalOutputTokens += outTok
+			acc.TotalCacheCreationTokens += ccTok
+			acc.TotalCacheReadTokens += crTok
+			acc.TotalCost += cost
+			acc.TotalActualCost += actual
+			totalDurationMs += durMs
+			durationCount += durCnt
+			acc.TodayRequests += tReqs
+			acc.TodayInputTokens += tInTok
+			acc.TodayOutputTokens += tOutTok
+			acc.TodayCacheCreationTokens += tCCTok
+			acc.TodayCacheReadTokens += tCRTok
+			acc.TodayCost += tCost
+			acc.TodayActualCost += tActual
+		}
+		covered = true
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if !covered {
+		return false, nil
+	}
+
+	stats.TotalRequests = acc.TotalRequests
+	stats.TotalInputTokens = acc.TotalInputTokens
+	stats.TotalOutputTokens = acc.TotalOutputTokens
+	stats.TotalCacheCreationTokens = acc.TotalCacheCreationTokens
+	stats.TotalCacheReadTokens = acc.TotalCacheReadTokens
+	stats.TotalTokens = acc.TotalInputTokens + acc.TotalOutputTokens + acc.TotalCacheCreationTokens + acc.TotalCacheReadTokens
+	stats.TotalCost = acc.TotalCost
+	stats.TotalActualCost = acc.TotalActualCost
+	stats.TodayRequests = acc.TodayRequests
+	stats.TodayInputTokens = acc.TodayInputTokens
+	stats.TodayOutputTokens = acc.TodayOutputTokens
+	stats.TodayCacheCreationTokens = acc.TodayCacheCreationTokens
+	stats.TodayCacheReadTokens = acc.TodayCacheReadTokens
+	stats.TodayTokens = acc.TodayInputTokens + acc.TodayOutputTokens + acc.TodayCacheCreationTokens + acc.TodayCacheReadTokens
+	stats.TodayCost = acc.TodayCost
+	stats.TodayActualCost = acc.TodayActualCost
+	if durationCount > 0 {
+		stats.AverageDurationMs = float64(totalDurationMs) / float64(durationCount)
+	}
+	return true, nil
 }

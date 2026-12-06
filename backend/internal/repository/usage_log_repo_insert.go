@@ -164,11 +164,19 @@ func (r *usageLogRepository) Create(ctx context.Context, log *service.UsageLog) 
 	}
 
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		return r.createSingle(ctx, tx.Client(), log)
+		inserted, err := r.createSingle(ctx, tx.Client(), log)
+		if err == nil && inserted {
+			r.scheduleLateUsageInvalidationAfterTx(tx, log.CreatedAt)
+		}
+		return inserted, err
 	}
 	requestID := strings.TrimSpace(log.RequestID)
 	if requestID == "" {
-		return r.createSingle(ctx, r.sql, log)
+		inserted, err := r.createSingle(ctx, r.sql, log)
+		if err == nil && inserted {
+			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
+		}
+		return inserted, err
 	}
 	log.RequestID = requestID
 	return r.createBatched(ctx, log)
@@ -180,7 +188,10 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 	}
 
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		_, err := r.createSingle(ctx, tx.Client(), log)
+		inserted, err := r.createSingle(ctx, tx.Client(), log)
+		if err == nil && inserted {
+			r.scheduleLateUsageInvalidationAfterTx(tx, log.CreatedAt)
+		}
 		return err
 	}
 	if r.db == nil {
@@ -190,7 +201,10 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 
 	r.ensureBestEffortBatcher()
 	if r.bestEffortBatchCh == nil {
-		_, err := r.createSingle(ctx, r.sql, log)
+		inserted, err := r.createSingle(ctx, r.sql, log)
+		if err == nil && inserted {
+			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
+		}
 		return err
 	}
 
@@ -337,7 +351,11 @@ func (r *usageLogRepository) createBatched(ctx context.Context, log *service.Usa
 	}
 	r.ensureCreateBatcher()
 	if r.createBatchCh == nil {
-		return r.createSingle(ctx, r.sql, log)
+		inserted, err := r.createSingle(ctx, r.sql, log)
+		if err == nil && inserted {
+			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
+		}
+		return inserted, err
 	}
 
 	req := usageLogCreateRequest{
@@ -512,6 +530,18 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 					fallback = append(fallback, requestsByKey[key]...)
 				}
 			} else {
+				var lateInserted []time.Time
+				now := r.dashboardNow().UTC()
+				for _, key := range uniqueOrder {
+					if insertedMap[key] {
+						if state, hasState := stateMap[key]; hasState && r.isLateUsageTimestamp(now, state.CreatedAt) {
+							lateInserted = append(lateInserted, state.CreatedAt)
+						}
+					}
+				}
+				if len(lateInserted) > 0 {
+					r.invalidateLateUsageRollupsBatch(context.Background(), db, lateInserted)
+				}
 				for _, key := range uniqueOrder {
 					reqs := requestsByKey[key]
 					state, hasState := stateMap[key]
@@ -538,6 +568,18 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 				}
 			}
 		} else {
+			var lateInserted []time.Time
+			now := r.dashboardNow().UTC()
+			for _, key := range uniqueOrder {
+				if insertedMap[key] {
+					if state, ok := stateMap[key]; ok && r.isLateUsageTimestamp(now, state.CreatedAt) {
+						lateInserted = append(lateInserted, state.CreatedAt)
+					}
+				}
+			}
+			if len(lateInserted) > 0 {
+				r.invalidateLateUsageRollupsBatch(context.Background(), db, lateInserted)
+			}
 			for _, key := range uniqueOrder {
 				reqs := requestsByKey[key]
 				state, ok := stateMap[key]
@@ -571,6 +613,9 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 		fallbackCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		inserted, err := r.createSingle(fallbackCtx, db, req.log)
 		cancel()
+		if err == nil && inserted {
+			r.invalidateLateUsageRollupsBatch(context.Background(), db, []time.Time{req.log.CreatedAt})
+		}
 		completeUsageLogCreateRequest(req, usageLogCreateResult{inserted: inserted, err: err})
 	}
 }
@@ -628,14 +673,27 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 			singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
 			if singleErr != nil {
 				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
-			} else if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-				r.bestEffortRecent.SetDefault(group.key, struct{}{})
+			} else {
+				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+					r.bestEffortRecent.SetDefault(group.key, struct{}{})
+				}
+				r.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{group.prepared.createdAt})
 			}
 			for _, req := range group.reqs {
 				sendUsageLogBestEffortResult(req.resultCh, singleErr)
 			}
 		}
 		return
+	}
+	var lateTimes []time.Time
+	now := r.dashboardNow().UTC()
+	for _, group := range groupOrder {
+		if r.isLateUsageTimestamp(now, group.prepared.createdAt) {
+			lateTimes = append(lateTimes, group.prepared.createdAt)
+		}
+	}
+	if len(lateTimes) > 0 {
+		r.invalidateLateUsageRollupsBatch(ctx, db, lateTimes)
 	}
 	for _, group := range groupOrder {
 		if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {

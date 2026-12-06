@@ -646,7 +646,7 @@ func TestSubsiteR4_SettleConsumptionSpread_BonusOnlySkipped_BalanceOnly96Percent
 	grp := &Group{ID: gid, SubsiteID: &subID, RateMultiplier: 1.0}
 
 	// 1. bonus_only -> completely skipped (0 platform cut, 0 commission, 0 ledger row)
-	subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    u,
 		UserID:                  101,
 		Group:                   grp,
@@ -659,13 +659,13 @@ func TestSubsiteR4_SettleConsumptionSpread_BonusOnlySkipped_BalanceOnly96Percent
 		AppliedEffectiveRate:    1.0,
 		SelfOperated:            true,
 		SelfOperatedFundingMode: SubsiteFundingModeBonusOnly,
-	})
+	}))
 	require.Empty(t, advRepo.creditCalls)
 	require.Empty(t, advRepo.hourlyCalls)
 	require.Empty(t, advRepo.dailyCalls)
 
 	// 2. balance_only -> bypasses wholesale spread, applies exact 4% platform cut + 96% owner commission with freeze_days
-	subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    u,
 		UserID:                  101,
 		Group:                   grp,
@@ -678,7 +678,7 @@ func TestSubsiteR4_SettleConsumptionSpread_BonusOnlySkipped_BalanceOnly96Percent
 		AppliedEffectiveRate:    1.0,
 		SelfOperated:            true,
 		SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
-	})
+	}))
 	require.Len(t, advRepo.creditCalls, 1)
 	credit := advRepo.creditCalls[0]
 	require.Equal(t, SubsiteLedgerSourceUsage, credit.SourceType)

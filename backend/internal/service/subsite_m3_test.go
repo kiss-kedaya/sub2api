@@ -268,7 +268,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 	group := &Group{ID: 8, RateMultiplier: 1.0, SubsiteDistributable: true}
 
 	// Normal billable usage -> credits frozen spread (base=1.0, billed=2.0, floor=1.0 -> spread=1.0) + rollups
-	svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:            user,
 		Group:           group,
 		GroupID:         &gid,
@@ -278,7 +278,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 		BilledAmountUSD: 2.0,
 		Tokens:          1500,
 		OccurredAt:      time.Now().UTC(),
-	})
+	}))
 	require.Len(t, repo.creditInputs, 1)
 	require.Equal(t, "1", repo.creditInputs[0].SpreadAmount.String())
 	require.Equal(t, 14, repo.creditInputs[0].FreezeDays)
@@ -286,7 +286,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 	require.Len(t, repo.dailyDeltas, 1)
 
 	// Subscription usage -> skipped completely
-	svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:           user,
 		Group:          group,
 		GroupID:        &gid,
@@ -294,7 +294,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 		SourceRefID:    "req-sub-002",
 		BaseCostUSD:    1.0,
 		IsSubscription: true,
-	})
+	}))
 	require.Len(t, repo.creditInputs, 1)
 }
 

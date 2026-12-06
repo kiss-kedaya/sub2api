@@ -934,7 +934,7 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		teamID = cloneInt64Pointer(p.APIKey.TeamID)
 	}
 	collectedUSD := resolveSubsiteSpreadCollectedAmount(result, billedUSD, p.IsSubscriptionBill)
-	deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	if err := deps.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    p.User,
 		UserID:                  p.User.ID,
 		IsTeamScope:             teamID != nil,
@@ -956,7 +956,12 @@ func settleSubsiteSpreadForUsage(ctx context.Context, requestID string, usageLog
 		SpreadEligible:          p.SubsiteSpreadEligible,
 		SelfOperated:            selfOperated,
 		SelfOperatedFundingMode: selfOperatedMode,
-	})
+	}); err != nil {
+		logger.L().Error("gateway_usage_billing.subsite_spread_settlement_failed",
+			zap.String("request_id", requestID),
+			zap.Int64("user_id", p.User.ID),
+			zap.Error(err))
+	}
 }
 
 func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult, balancePreauthorized bool) {

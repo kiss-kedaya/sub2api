@@ -293,6 +293,23 @@ func TestPgDumperRestoreKillsPsqlBeforeEOFOnRejection(t *testing.T) {
 	require.False(t, committed, "rejected EOF-finalized restore must never let psql observe EOF and commit")
 }
 
+func TestPgDumperRestoreClearsSubsiteSnapshotsInSameTransaction(t *testing.T) {
+	capturedPath := filepath.Join(t.TempDir(), "captured.sql")
+	dumper, _ := newTestPgDumper(t, func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		cmd := pgDumperHelperCommand(ctx, "restore-capture-stdin")
+		cmd.Env = append(cmd.Env, "SUB2API_PG_DUMP_COMMIT_MARKER="+capturedPath)
+		return cmd
+	})
+
+	require.NoError(t, dumper.Restore(context.Background(), strings.NewReader("SELECT 1;\n")))
+	captured, err := os.ReadFile(capturedPath)
+	require.NoError(t, err)
+	sqlText := string(captured)
+	require.Contains(t, sqlText, "SELECT 1;\n")
+	require.Contains(t, sqlText, "UPDATE public.usage_dashboard_hourly_dimension_coverage")
+	require.Contains(t, sqlText, "SET subsite_snapshot = NULL")
+}
+
 func TestPgDumperHelperProcess(t *testing.T) {
 	mode := os.Getenv("SUB2API_PG_DUMP_TEST_HELPER")
 	if mode == "" {
@@ -309,6 +326,11 @@ func TestPgDumperHelperProcess(t *testing.T) {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		if marker := os.Getenv("SUB2API_PG_DUMP_COMMIT_MARKER"); marker != "" {
 			_ = os.WriteFile(marker, []byte("COMMITTED"), 0o600)
+		}
+	case "restore-capture-stdin":
+		raw, _ := io.ReadAll(os.Stdin)
+		if marker := os.Getenv("SUB2API_PG_DUMP_COMMIT_MARKER"); marker != "" {
+			_ = os.WriteFile(marker, raw, 0o600)
 		}
 	default:
 		os.Exit(2)

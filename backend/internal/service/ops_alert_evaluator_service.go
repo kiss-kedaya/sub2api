@@ -710,7 +710,7 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 		EndTime:   end,
 		Platform:  platform,
 		GroupID:   groupID,
-		QueryMode: OpsQueryModeRaw,
+		QueryMode: OpsQueryModeAuto,
 	})
 	if err != nil {
 		return 0, false
@@ -1049,7 +1049,7 @@ func (s *OpsAlertEvaluatorService) computeLatencyPercentileMetric(
 		EndTime:   end,
 		Platform:  platform,
 		GroupID:   groupID,
-		QueryMode: OpsQueryModeRaw,
+		QueryMode: OpsQueryModeAuto,
 	}, start, end)
 	if err != nil {
 		logger.LegacyPrintf("service.ops_alert_evaluator",
@@ -1060,29 +1060,82 @@ func (s *OpsAlertEvaluatorService) computeLatencyPercentileMetric(
 		return 0, false
 	}
 
-	switch strings.TrimSpace(rule.MetricType) {
-	case OpsMetricP95LatencyMs:
-		if percentiles.SampleCount <= 0 {
-			return 0, false
-		}
-		return percentiles.P95Ms, true
-	case OpsMetricP99LatencyMs:
-		if percentiles.SampleCount <= 0 {
-			return 0, false
-		}
-		return percentiles.P99Ms, true
-	case OpsMetricP95FirstTokenMs:
-		if percentiles.FirstTokenSampleCount <= 0 {
-			return 0, false
-		}
-		return percentiles.FirstTokenP95Ms, true
-	case OpsMetricP99FirstTokenMs:
-		if percentiles.FirstTokenSampleCount <= 0 {
-			return 0, false
-		}
-		return percentiles.FirstTokenP99Ms, true
+	value, lower, upper, ok := extractLatencyPercentileWithBounds(rule.MetricType, percentiles)
+	if !ok {
+		return 0, false
 	}
-	return 0, false
+
+	// Two-phase exact filter: when the rollup histogram bucket interval straddles
+	// the rule threshold, fall back to OpsQueryModeRaw so alert decisions match
+	// exact PostgreSQL PERCENTILE_CONT with zero false positives/negatives.
+	if percentiles.Approximate && percentileBoundsStraddleRule(value, lower, upper, rule.Operator, rule.Threshold) {
+		exact, exactErr := s.opsRepo.GetLatencyPercentiles(ctx, &OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			Platform:  platform,
+			GroupID:   groupID,
+			QueryMode: OpsQueryModeRaw,
+		}, start, end)
+		if exactErr != nil {
+			logger.LegacyPrintf("service.ops_alert_evaluator",
+				"[OpsAlertEvaluator] exact latency percentiles fallback failed (metric=%q): %v", rule.MetricType, exactErr)
+			return 0, false
+		}
+		exactVal, _, _, exactOK := extractLatencyPercentileWithBounds(rule.MetricType, exact)
+		if !exactOK {
+			return 0, false
+		}
+		return exactVal, true
+	}
+
+	return value, true
+}
+
+func extractLatencyPercentileWithBounds(metricType string, p *OpsLatencyPercentiles) (value, lower, upper float64, ok bool) {
+	if p == nil {
+		return 0, 0, 0, false
+	}
+	switch strings.TrimSpace(metricType) {
+	case OpsMetricP95LatencyMs:
+		if p.SampleCount <= 0 {
+			return 0, 0, 0, false
+		}
+		return p.P95Ms, p.P95LowerMs, p.P95UpperMs, true
+	case OpsMetricP99LatencyMs:
+		if p.SampleCount <= 0 {
+			return 0, 0, 0, false
+		}
+		return p.P99Ms, p.P99LowerMs, p.P99UpperMs, true
+	case OpsMetricP95FirstTokenMs:
+		if p.FirstTokenSampleCount <= 0 {
+			return 0, 0, 0, false
+		}
+		return p.FirstTokenP95Ms, p.FirstTokenP95LowerMs, p.FirstTokenP95UpperMs, true
+	case OpsMetricP99FirstTokenMs:
+		if p.FirstTokenSampleCount <= 0 {
+			return 0, 0, 0, false
+		}
+		return p.FirstTokenP99Ms, p.FirstTokenP99LowerMs, p.FirstTokenP99UpperMs, true
+	default:
+		return 0, 0, 0, false
+	}
+}
+
+func percentileBoundsStraddleRule(value, lower, upper float64, operator string, threshold float64) bool {
+	if math.IsNaN(value) || math.IsNaN(lower) || math.IsNaN(upper) || upper < lower {
+		return true
+	}
+	if value < lower || value > upper {
+		return true
+	}
+	switch strings.TrimSpace(operator) {
+	case ">", ">=", "<", "<=":
+		return compareMetric(lower, operator, threshold) != compareMetric(upper, operator, threshold)
+	case "==", "!=":
+		return lower <= threshold && threshold <= upper && lower < upper
+	default:
+		return false
+	}
 }
 
 func compareMetric(value float64, operator string, threshold float64) bool {

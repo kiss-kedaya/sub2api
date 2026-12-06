@@ -199,12 +199,14 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	}
 	isSubBill := cmd.SubscriptionID != nil && cmd.BalanceCost <= 0
 	spreadSettled := false
+	var spreadErr error
 	settleCachedSpread := func(skipRollupWhenNoSpread bool) {
 		if result == nil || s.subsiteService == nil || isBonusOnly {
 			return
 		}
 		collectedUSD := resolveSubsiteSpreadCollectedAmount(result, intent.Usage.ActualCost, isSubBill)
-		s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		spreadSettled = true
+		if err := s.subsiteService.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			UserID:                  cmd.UserID,
 			IsTeamScope:             cmd.TeamID != nil && *cmd.TeamID > 0,
 			TeamID:                  cloneInt64Pointer(cmd.TeamID),
@@ -225,8 +227,9 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			SelfOperated:            intent.SubsiteSelfOperated,
 			SelfOperatedFundingMode: intent.SubsiteFundingMode,
 			SkipRollupWhenNoSpread:  skipRollupWhenNoSpread,
-		})
-		spreadSettled = true
+		}); err != nil {
+			spreadErr = err
+		}
 	}
 	if isBonusOnly {
 		if guard, ok := BalancePreauthorizationGuardFromContext(ctx); ok {
@@ -279,8 +282,16 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 			applyPreauthFinalizedCollection(result, cmd.BalanceCost, live, hasLive)
 		}
 	}
-	if !spreadSettled && result != nil && (result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending)) {
-		settleCachedSpread(false)
+	if !spreadSettled && result != nil {
+		if result.Applied || (cmd.BalancePreauthorized && result.BalanceFinalizationPending) {
+			settleCachedSpread(false)
+		} else if !cmd.BalancePreauthorized {
+			// Retry of a non-preauthorized charge whose balance deduction already committed
+			// (Applied=false), e.g., after a transient spread credit failure on Attempt 1:
+			// idempotently settle any uncredited spread commission before CompleteCharge
+			// without duplicating zero-spread usage rollups.
+			settleCachedSpread(true)
+		}
 	}
 	if s.billingCacheService != nil && !isBonusOnly {
 		if !cmd.BalancePreauthorized {
@@ -320,6 +331,9 @@ func (s *GatewayService) ApplyCachedContentCharge(ctx context.Context, intent *M
 	usage := intent.Usage
 	if _, err := s.usageLogRepo.Create(ctx, &usage); err != nil {
 		return err
+	}
+	if spreadErr != nil {
+		return spreadErr
 	}
 	return nil
 }
