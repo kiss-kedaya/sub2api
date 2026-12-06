@@ -841,6 +841,9 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	if group.Platform == PlatformComposite {
 		s.refreshCompositeRouteCache(ctx, group.ID)
 	}
+	if s.subsiteService != nil && group.SubsiteDistributable && group.Status == StatusActive && !group.IsSubscriptionType() && (group.SubsiteID == nil || *group.SubsiteID == 0) {
+		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{group.ID}, "CreateGroup")
+	}
 
 	return group, nil
 }
@@ -1022,6 +1025,8 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	// 渠道缓存里存了 groupID → platform 的映射，改了平台要让它失效（见函数末尾）
 	previousPlatform := group.Platform
 	previousIsExclusive := group.IsExclusive
+	previousStatus := group.Status
+	previousSubscriptionType := group.SubscriptionType
 	// 在就地修改字段前保留改价对比快照，供落库成功后通知分组订阅用户。
 	beforePricing := SnapshotGroupPricing(group)
 
@@ -1414,6 +1419,14 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			}
 		} else {
 			s.subsiteService.InvalidateCaches(ctx)
+		}
+	}
+	if s.subsiteService != nil && group.SubsiteDistributable && group.Status == StatusActive && !group.IsSubscriptionType() && (group.SubsiteID == nil || *group.SubsiteID == 0) {
+		becameEligible := previousStatus != StatusActive ||
+			(previousIsExclusive && !group.IsExclusive) ||
+			strings.EqualFold(strings.TrimSpace(previousSubscriptionType), SubscriptionTypeSubscription)
+		if becameEligible {
+			s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{id}, "UpdateGroup")
 		}
 	}
 
@@ -1995,6 +2008,9 @@ func (s *adminServiceImpl) ReplaceUserGroup(ctx context.Context, userID, oldGrou
 			for _, uid := range revokedUsers {
 				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
 			}
+		}
+		if newGroupID > 0 {
+			s.subsiteService.TriggerAutoSyncForOwnerExclusiveGrant(ctx, userID, []int64{newGroupID}, "ReplaceUserGroup")
 		}
 	}
 

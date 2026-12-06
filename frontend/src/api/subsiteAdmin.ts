@@ -193,6 +193,25 @@ export interface SubsiteGroupConfig {
   updated_at?: string
 }
 
+export type SubsiteGroupAutoSyncVisibility = 'show' | 'hide'
+export type SubsiteGroupAutoSyncPricingMode = 'percent' | 'fixed_delta' | 'floor'
+
+export interface SubsiteGroupAutoSyncRule {
+  enabled: boolean
+  visibility: SubsiteGroupAutoSyncVisibility
+  pricing_mode: SubsiteGroupAutoSyncPricingMode
+  pricing_value: number
+}
+
+export interface UpdateSubsiteGroupAutoSyncRuleRequest extends SubsiteGroupAutoSyncRule {
+  apply_existing?: boolean
+}
+
+export interface UpdateSubsiteGroupAutoSyncRuleResponse {
+  rule: SubsiteGroupAutoSyncRule
+  synced_count: number
+}
+
 export interface SubsiteAssignableGroup {
   group_id: number
   group_name: string
@@ -626,17 +645,42 @@ export async function deleteDomain(id: number): Promise<{ message: string }> {
   return data
 }
 
-export async function listGroups(): Promise<{ items: SubsiteGroupConfig[]; max_markup_ratio?: number }> {
-  const { data } = await apiClient.get<{ items?: SubsiteGroupConfig[]; max_markup_ratio?: number } | SubsiteGroupConfig[]>(
-    '/subsite-admin/groups',
-  )
+export async function listGroups(): Promise<{
+  items: SubsiteGroupConfig[]
+  max_markup_ratio?: number
+  auto_sync_rule?: SubsiteGroupAutoSyncRule
+}> {
+  const { data } = await apiClient.get<
+    | {
+        items?: SubsiteGroupConfig[]
+        max_markup_ratio?: number
+        auto_sync_rule?: SubsiteGroupAutoSyncRule
+      }
+    | SubsiteGroupConfig[]
+  >('/subsite-admin/groups')
   if (Array.isArray(data)) {
     return { items: data }
   }
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     max_markup_ratio: data?.max_markup_ratio,
+    auto_sync_rule: data?.auto_sync_rule,
   }
+}
+
+export async function getGroupAutoSyncRule(): Promise<SubsiteGroupAutoSyncRule> {
+  const { data } = await apiClient.get<SubsiteGroupAutoSyncRule>('/subsite-admin/groups/auto-sync-rule')
+  return data
+}
+
+export async function updateGroupAutoSyncRule(
+  payload: UpdateSubsiteGroupAutoSyncRuleRequest,
+): Promise<UpdateSubsiteGroupAutoSyncRuleResponse> {
+  const { data } = await apiClient.put<UpdateSubsiteGroupAutoSyncRuleResponse>(
+    '/subsite-admin/groups/auto-sync-rule',
+    payload,
+  )
+  return data
 }
 
 export async function listAssignableGroups(): Promise<{ items: SubsiteAssignableGroup[] }> {
@@ -2256,6 +2300,8 @@ export const subsiteAdminAPI = {
   checkDomainHTTPS,
   deleteDomain,
   listGroups,
+  getGroupAutoSyncRule,
+  updateGroupAutoSyncRule,
   listAssignableGroups,
   updateGroup,
   batchUpdateGroups,

@@ -44,34 +44,35 @@ const (
 // --- Domain Models (M1–M4) ---
 
 type Subsite struct {
-	ID                        int64      `json:"id"`
-	OwnerUserID               int64      `json:"owner_user_id"`
-	OwnerEmail                string     `json:"owner_email,omitempty"`
-	OwnerUsername             string     `json:"owner_username,omitempty"`
-	Status                    string     `json:"status"`
-	SiteName                  string     `json:"site_name"`
-	SiteSubtitle              string     `json:"site_subtitle"`
-	LogoURL                   string     `json:"logo_url"`
-	ContactURL                string     `json:"contact_url"`
-	FooterText                string     `json:"footer_text"`
-	ModelPlazaDescription     string     `json:"model_plaza_description"`
-	ShowMainAnnouncements     bool       `json:"show_main_announcements"`
-	ShowSelfOperatedMonitor   bool       `json:"show_self_operated_monitor"`
-	UsageRankingPublicEnabled bool       `json:"usage_ranking_public_enabled"`
-	AutoApproveDomains        bool       `json:"auto_approve_domains"`
-	RebateMode                string     `json:"rebate_mode"`
-	InviteRebateEnabled       *bool      `json:"invite_rebate_enabled,omitempty"`
-	InviteRebateRatePercent   *float64   `json:"invite_rebate_rate_percent,omitempty"`
-	MaxMarkupRatio            float64    `json:"max_markup_ratio"`
-	CommissionFreezeDays      int        `json:"commission_freeze_days"`
-	DailyTransferLimit        float64    `json:"daily_transfer_limit"`
-	AdminNote                 string     `json:"admin_note"`
-	ApprovedAt                *time.Time `json:"approved_at,omitempty"`
-	ApprovedBy                *int64     `json:"approved_by,omitempty"`
-	SuspendedAt               *time.Time `json:"suspended_at,omitempty"`
-	ClosedAt                  *time.Time `json:"closed_at,omitempty"`
-	CreatedAt                 time.Time  `json:"created_at"`
-	UpdatedAt                 time.Time  `json:"updated_at"`
+	ID                        int64                    `json:"id"`
+	OwnerUserID               int64                    `json:"owner_user_id"`
+	OwnerEmail                string                   `json:"owner_email,omitempty"`
+	OwnerUsername             string                   `json:"owner_username,omitempty"`
+	Status                    string                   `json:"status"`
+	SiteName                  string                   `json:"site_name"`
+	SiteSubtitle              string                   `json:"site_subtitle"`
+	LogoURL                   string                   `json:"logo_url"`
+	ContactURL                string                   `json:"contact_url"`
+	FooterText                string                   `json:"footer_text"`
+	ModelPlazaDescription     string                   `json:"model_plaza_description"`
+	ShowMainAnnouncements     bool                     `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor   bool                     `json:"show_self_operated_monitor"`
+	UsageRankingPublicEnabled bool                     `json:"usage_ranking_public_enabled"`
+	AutoApproveDomains        bool                     `json:"auto_approve_domains"`
+	RebateMode                string                   `json:"rebate_mode"`
+	InviteRebateEnabled       *bool                    `json:"invite_rebate_enabled,omitempty"`
+	InviteRebateRatePercent   *float64                 `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio            float64                  `json:"max_markup_ratio"`
+	CommissionFreezeDays      int                      `json:"commission_freeze_days"`
+	DailyTransferLimit        float64                  `json:"daily_transfer_limit"`
+	GroupAutoSyncRule         SubsiteGroupAutoSyncRule `json:"group_auto_sync_rule"`
+	AdminNote                 string                   `json:"admin_note"`
+	ApprovedAt                *time.Time               `json:"approved_at,omitempty"`
+	ApprovedBy                *int64                   `json:"approved_by,omitempty"`
+	SuspendedAt               *time.Time               `json:"suspended_at,omitempty"`
+	ClosedAt                  *time.Time               `json:"closed_at,omitempty"`
+	CreatedAt                 time.Time                `json:"created_at"`
+	UpdatedAt                 time.Time                `json:"updated_at"`
 }
 
 func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
@@ -824,6 +825,13 @@ type SubsiteService struct {
 	spreadRetryCh          chan pendingSubsiteSpreadCredit
 	spreadCreditRetryWait  time.Duration
 	spreadCreditSyncBudget time.Duration
+
+	autoSyncRetryMu       sync.Mutex
+	autoSyncRetrySem      chan struct{}
+	autoSyncRetryCtx      context.Context
+	autoSyncRetryCancel   context.CancelFunc
+	autoSyncRetryStopped  bool
+	autoSyncRetryBackoffs []time.Duration
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
@@ -1472,6 +1480,8 @@ func (s *SubsiteService) Stop() {
 		case <-time.After(3 * time.Second):
 		}
 	}
+
+	s.stopAutoSyncRetries()
 }
 
 // --- Hot-path Cached Resolution (0 PG queries on cache hit, negative-cached) ---

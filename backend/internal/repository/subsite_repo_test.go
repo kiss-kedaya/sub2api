@@ -448,11 +448,11 @@ func TestSubsiteRepo_P2_2_CloseSubsiteAtomicSingleTxExcludesAdmins(t *testing.T)
 			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
 			"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "usage_ranking_public_enabled", "auto_approve_domains",
 			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
-			"max_markup_ratio", "commission_freeze_days", "daily_transfer_limit",
+			"max_markup_ratio", "commission_freeze_days", "daily_transfer_limit", "group_auto_sync_rule",
 			"admin_note", "approved_at", "approved_by", "suspended_at", "closed_at", "created_at", "updated_at",
 		}).AddRow(int64(3), int64(30), "o@e.test", "o", service.SubsiteStatusClosed,
 			"Site", "", "", "", "", "", true, true, false, false,
-			service.SubsiteRebateModeSpreadOnly, false, nil, 3.0, 7, 1000.0,
+			service.SubsiteRebateModeSpreadOnly, false, nil, 3.0, 7, 1000.0, []byte(`{}`),
 			"violation", nil, nil, nil, now, now, now))
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_domains`)).
 		WithArgs(int64(3)).
@@ -958,7 +958,7 @@ func TestSubsiteRepo_UpdateSubsiteAdminConfig_UpdatesSiteName(t *testing.T) {
 			"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "usage_ranking_public_enabled", "auto_approve_domains",
 			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 			"max_markup_ratio", "commission_freeze_days",
-			"daily_transfer_limit", "admin_note",
+			"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
 			"approved_at", "approved_by", "suspended_at", "closed_at",
 			"created_at", "updated_at",
 		}).AddRow(
@@ -966,7 +966,7 @@ func TestSubsiteRepo_UpdateSubsiteAdminConfig_UpdatesSiteName(t *testing.T) {
 			newName, "", "", "", "", "",
 			true, true, false, autoApprove,
 			mode, true, nil, 3.0, 7,
-			1000.0, "",
+			1000.0, []byte(`{}`), "",
 			nil, nil, nil, nil,
 			now, now,
 		))

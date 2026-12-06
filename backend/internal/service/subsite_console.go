@@ -2596,6 +2596,9 @@ func (s *SubsiteConsoleService) AdminUpdateDistributableGroup(ctx context.Contex
 			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
 		}
 	}
+	if !matchedGroup.SubsiteDistributable && distributable {
+		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{groupID}, "AdminUpdateDistributableGroup")
+	}
 	all, err := repo.ListAllGroupsForSubsiteAdmin(ctx)
 	if err != nil {
 		return nil, err
@@ -2685,6 +2688,15 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 		for _, uid := range revokedUserIDs {
 			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
 		}
+	}
+	enabledGroupIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		if item.SubsiteDistributable && !groupsByID[item.GroupID].SubsiteDistributable {
+			enabledGroupIDs = append(enabledGroupIDs, item.GroupID)
+		}
+	}
+	if len(enabledGroupIDs) > 0 {
+		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, enabledGroupIDs, "AdminBatchUpdateDistributableGroups")
 	}
 	return repo.ListAllGroupsForSubsiteAdmin(ctx)
 }

@@ -38,6 +38,8 @@ func NewSubsiteRepository(db *sql.DB) service.SubsiteRepository {
 	return &subsiteRepository{db: db}
 }
 
+var _ service.SubsiteGroupAutoSyncRepository = (*subsiteRepository)(nil)
+
 func isPGUniqueViolation(err error) bool {
 	var pqErr *pq.Error
 	return errors.As(err, &pqErr) && pqErr.Code == "23505"
@@ -516,11 +518,13 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 	var approvedBy sql.NullInt64
 	var inviteRebateEnabled bool
 	var inviteRebateRate sql.NullFloat64
+	var groupAutoSyncRuleRaw []byte
 	err := scanner.Scan(
 		&s.ID, &s.OwnerUserID, &s.OwnerEmail, &s.OwnerUsername, &s.Status,
 		&s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText,
 		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains,
 		&s.RebateMode, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
+		&groupAutoSyncRuleRaw,
 		&s.AdminNote, &approvedAt, &approvedBy, &suspendedAt, &closedAt,
 		&s.CreatedAt, &s.UpdatedAt,
 	)
@@ -530,6 +534,11 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 		}
 		return nil, err
 	}
+	var parsedRule service.SubsiteGroupAutoSyncRule
+	if len(groupAutoSyncRuleRaw) > 0 {
+		_ = json.Unmarshal(groupAutoSyncRuleRaw, &parsedRule)
+	}
+	s.GroupAutoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(parsedRule)
 	s.InviteRebateEnabled = &inviteRebateEnabled
 	if inviteRebateRate.Valid {
 		v := inviteRebateRate.Float64
@@ -560,7 +569,8 @@ const subsiteSelectCols = `
 	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
 	       s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 	       s.max_markup_ratio::double precision, s.commission_freeze_days,
-	       s.daily_transfer_limit::double precision, s.admin_note,
+	       s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
+	       s.admin_note,
 	       s.approved_at, s.approved_by, s.suspended_at, s.closed_at,
 	       s.created_at, s.updated_at
 	  FROM subsites s
@@ -629,6 +639,66 @@ func (r *subsiteRepository) UpdateSubsiteBranding(ctx context.Context, id int64,
 		return nil, service.ErrSubsiteNotFound
 	}
 	return r.GetSubsiteByID(ctx, id)
+}
+
+func (r *subsiteRepository) UpdateSubsiteGroupAutoSyncRule(ctx context.Context, subsiteID int64, rule service.SubsiteGroupAutoSyncRule) (*service.Subsite, error) {
+	if r == nil || r.db == nil || subsiteID <= 0 {
+		return nil, service.ErrSubsiteNotFound
+	}
+	normalized := service.NormalizeSubsiteGroupAutoSyncRule(rule)
+	rawJSON, err := json.Marshal(normalized)
+	if err != nil {
+		return nil, fmt.Errorf("marshal group_auto_sync_rule: %w", err)
+	}
+	sub, err := scanSubsiteRow(r.db.QueryRowContext(ctx,
+		`UPDATE subsites s
+		    SET group_auto_sync_rule = $1::jsonb, updated_at = NOW()
+		  WHERE s.id = $2
+		  RETURNING s.id, s.owner_user_id,
+		            COALESCE((SELECT u.email FROM users u WHERE u.id = s.owner_user_id), ''),
+		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
+		            s.status,
+		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
+		            s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
+		            s.max_markup_ratio::double precision, s.commission_freeze_days,
+		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
+		            s.admin_note,
+		            s.approved_at, s.approved_by, s.suspended_at, s.closed_at,
+		            s.created_at, s.updated_at`,
+		string(rawJSON), subsiteID,
+	))
+	if err != nil {
+		if errors.Is(err, service.ErrSubsiteNotFound) {
+			return nil, service.ErrSubsiteNotFound
+		}
+		return nil, fmt.Errorf("update subsite group_auto_sync_rule: %w", err)
+	}
+	return sub, nil
+}
+
+func (r *subsiteRepository) ListActiveAutoSyncSubsites(ctx context.Context) ([]service.Subsite, error) {
+	if r == nil || r.db == nil {
+		return []service.Subsite{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx,
+		subsiteSelectCols+` WHERE s.status = $1 AND s.group_auto_sync_rule @> '{"enabled": true}'::jsonb ORDER BY s.id ASC`,
+		service.SubsiteStatusActive,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.Subsite, 0)
+	for rows.Next() {
+		item, scanErr := scanSubsiteRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
 }
 
 func (r *subsiteRepository) UpdateSubsiteStatus(ctx context.Context, id int64, status string, actorID *int64, adminNote *string) (*service.Subsite, error) {
@@ -1242,6 +1312,83 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 		}
 	}
 	return tx.Commit()
+}
+
+func (r *subsiteRepository) InsertGroupConfigsIfAbsent(ctx context.Context, cfgs []*service.SubsiteGroupConfig) (int, error) {
+	if r == nil || r.db == nil || len(cfgs) == 0 {
+		return 0, nil
+	}
+	type pair struct {
+		subsiteID int64
+		groupID   int64
+	}
+	seen := make(map[pair]struct{}, len(cfgs))
+	deduped := make([]*service.SubsiteGroupConfig, 0, len(cfgs))
+	for _, cfg := range cfgs {
+		if cfg == nil || cfg.SubsiteID <= 0 || cfg.GroupID <= 0 {
+			continue
+		}
+		k := pair{subsiteID: cfg.SubsiteID, groupID: cfg.GroupID}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		deduped = append(deduped, cfg)
+	}
+	if len(deduped) == 0 {
+		return 0, nil
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	const batchSize = 200
+	totalInserted := 0
+	for start := 0; start < len(deduped); start += batchSize {
+		end := start + batchSize
+		if end > len(deduped) {
+			end = len(deduped)
+		}
+		chunk := deduped[start:end]
+
+		var sb strings.Builder
+		_, _ = sb.WriteString(`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) SELECT v.subsite_id, v.group_id, v.enabled, v.display_name, v.description, v.rate_multiplier, v.sort_order FROM (VALUES `)
+		args := make([]any, 0, len(chunk)*7)
+		for i, cfg := range chunk {
+			if i > 0 {
+				_, _ = sb.WriteString(", ")
+			}
+			base := i*7 + 1
+			_, _ = fmt.Fprintf(&sb, "($%d::bigint, $%d::bigint, $%d::boolean, $%d::text, $%d::text, $%d::double precision, $%d::integer)",
+				base, base+1, base+2, base+3, base+4, base+5, base+6)
+			args = append(args,
+				cfg.SubsiteID,
+				cfg.GroupID,
+				cfg.Enabled,
+				cfg.DisplayName,
+				cfg.Description,
+				cfg.RateMultiplier,
+				cfg.SortOrder,
+			)
+		}
+		_, _ = sb.WriteString(`) AS v(subsite_id, group_id, enabled, display_name, description, rate_multiplier, sort_order) JOIN subsites s ON s.id = v.subsite_id AND s.status = 'active' AND s.group_auto_sync_rule @> '{"enabled": true}'::jsonb JOIN groups g ON g.id = v.group_id AND g.deleted_at IS NULL AND g.status = 'active' AND g.subsite_distributable = TRUE AND COALESCE(g.subscription_type, '') <> 'subscription' AND g.subsite_id IS NULL WHERE (NOT g.is_exclusive OR EXISTS (SELECT 1 FROM user_allowed_groups uag WHERE uag.user_id = s.owner_user_id AND uag.group_id = g.id)) ON CONFLICT (subsite_id, group_id) DO NOTHING`)
+
+		res, execErr := tx.ExecContext(ctx, sb.String(), args...)
+		if execErr != nil {
+			return 0, execErr
+		}
+		if affected, affErr := res.RowsAffected(); affErr == nil && affected > 0 {
+			totalInserted += int(affected)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return totalInserted, nil
 }
 
 func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, groupID int64) (*service.SubsiteGroupConfig, error) {
@@ -4096,6 +4243,46 @@ func (r *subsiteRepository) GetUserAllowedGroupIDs(ctx context.Context, userID i
 	return out, rows.Err()
 }
 
+func (r *subsiteRepository) ListUsersAllowedGroupIDs(ctx context.Context, userIDs []int64) (map[int64][]int64, error) {
+	out := make(map[int64][]int64)
+	if r == nil || r.db == nil || len(userIDs) == 0 {
+		return out, nil
+	}
+	seen := make(map[int64]struct{}, len(userIDs))
+	cleaned := make([]int64, 0, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if _, ok := seen[uid]; ok {
+			continue
+		}
+		seen[uid] = struct{}{}
+		cleaned = append(cleaned, uid)
+	}
+	if len(cleaned) == 0 {
+		return out, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT user_id, group_id FROM user_allowed_groups WHERE user_id = ANY($1::bigint[]) ORDER BY user_id ASC, group_id ASC`,
+		pq.Array(cleaned),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var uid, gid int64
+		if err := rows.Scan(&uid, &gid); err != nil {
+			return nil, err
+		}
+		out[uid] = append(out[uid], gid)
+	}
+	return out, rows.Err()
+}
+
 func (r *subsiteRepository) SetSubsiteUserAllowedGroups(ctx context.Context, subsiteID, userID int64, groupIDs []int64, restrictPublicGroups bool) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -5930,7 +6117,8 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.auto_approve_domains,
 		            s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
-		            s.daily_transfer_limit::double precision, s.admin_note,
+		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
+		            s.admin_note,
 		            s.approved_at, s.approved_by, s.suspended_at, s.closed_at,
 		            s.created_at, s.updated_at`,
 		service.SubsiteStatusClosed, adminNote, subsiteID,

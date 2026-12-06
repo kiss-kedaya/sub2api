@@ -69,13 +69,13 @@ func TestSubsiteRepository_InviteRebateConfigAndUserRates(t *testing.T) {
 			"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "usage_ranking_public_enabled", "auto_approve_domains",
 			"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 			"max_markup_ratio", "commission_freeze_days",
-			"daily_transfer_limit", "admin_note",
+			"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
 			"approved_at", "approved_by", "suspended_at", "closed_at",
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(9), int64(42), "owner@example.test", "owner42", service.SubsiteStatusActive,
 			"Site", "", "", "", "", "", true, true, false, false,
-			service.SubsiteRebateModeHybrid, false, 12.5, 3.0, 7, 1000.0, "",
+			service.SubsiteRebateModeHybrid, false, 12.5, 3.0, 7, 1000.0, []byte(`{}`), "",
 			nil, nil, nil, nil, now, now,
 		))
 
