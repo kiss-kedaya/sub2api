@@ -1116,3 +1116,64 @@ func TestChannelMonitorV2IgnoredErrorCountsPruneUnusedDimensions(t *testing.T) {
 		require.Equal(t, int64(3), byDimBucket[key][start])
 	})
 }
+
+func TestChannelMonitorV2DualScopeIsolatesDistributedFromSelfOperatedPolicies(t *testing.T) {
+	sub72 := int64(72)
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:  true,
+		GroupIDs: []int64{10, 11},
+		Platforms: []service.ChannelMonitorV2PlatformConfig{
+			{Platform: "anthropic", Enabled: true, Models: []string{"claude-sonnet-4-5"}},
+			{Platform: "grok", Enabled: false, Models: []string{"grok-4"}},
+		},
+	}
+	filter := service.ChannelMonitorV2Filter{
+		Start:                 time.Unix(1, 0),
+		End:                   time.Unix(2, 0),
+		RestrictGroups:        true,
+		SubsiteID:             &sub72,
+		AllowedGroupIDs:       []int64{10, 11}, // 10 = distributed grok, 11 = distributed anthropic
+		ExtraAllowedGroupIDs:  []int64{901, 902},
+		ExtraAllowedPlatforms: []string{"grok", "anthropic"},
+	}
+
+	// SQL WHERE must keep distributed groups bound to main-site enabled platforms (anthropic only)
+	// and apply extra platforms (grok + anthropic) strictly to self-operated groups [901, 902].
+	where, args := channelMonitorV2Where(filter, cfg, "m")
+	require.Contains(t, where, "((m.platform = ANY($3) AND m.group_id = ANY($4)) OR (m.platform = ANY($5) AND m.group_id = ANY($6)))")
+	require.Len(t, args, 6)
+	require.Equal(t, pq.Array([]string{"anthropic"}), args[2])
+	require.Equal(t, pq.Array([]int64{10, 11}), args[3])
+	require.Equal(t, pq.Array([]string{"anthropic", "grok"}), args[4])
+	require.Equal(t, pq.Array([]int64{901, 902}), args[5])
+
+	// Model display & filtering: distributed group 11 still collapses unlisted models to __other__,
+	// whereas self-operated group 902 / 901 keep real model names.
+	require.Equal(t, service.ChannelMonitorV2OtherModel, channelMonitorV2DisplayModelForGroup(filter, cfg, "anthropic", 11, "claude-haiku-4-5"))
+	require.Equal(t, "claude-haiku-4-5", channelMonitorV2DisplayModelForGroup(filter, cfg, "anthropic", 902, "claude-haiku-4-5"))
+	require.Equal(t, "grok-3", channelMonitorV2DisplayModelForGroup(filter, cfg, "grok", 901, "grok-3"))
+	require.Equal(t, "claude-sonnet-4-5", channelMonitorV2DisplayModelForGroup(filter, cfg, "anthropic", 11, "claude-sonnet-4-5"))
+
+	haikuFilter := filter
+	haikuFilter.Models = []string{"claude-haiku-4-5"}
+	require.False(t, channelMonitorV2ModelSelectedForGroup(haikuFilter, cfg, "anthropic", 11, "claude-haiku-4-5"))
+	require.True(t, channelMonitorV2ModelSelectedForGroup(haikuFilter, cfg, "anthropic", 902, "claude-haiku-4-5"))
+
+	otherFilter := filter
+	otherFilter.Models = []string{service.ChannelMonitorV2OtherModel}
+	require.True(t, channelMonitorV2ModelSelectedForGroup(otherFilter, cfg, "anthropic", 11, "claude-haiku-4-5"))
+	require.False(t, channelMonitorV2ModelSelectedForGroup(otherFilter, cfg, "anthropic", 902, "claude-haiku-4-5"))
+
+	// Matrix seeding must NOT seed distributed Grok group 10 (Grok disabled globally),
+	// while seeding distributed Anthropic group 11 and self-operated Grok group 901.
+	accs := seedChannelMonitorV2MatrixAccumulators(filter, cfg, service.ChannelMonitorV2GroupByPlatformGroup, map[int64]channelMonitorV2GroupInfo{
+		10:  {name: "Dist Grok", platform: "grok"},
+		11:  {name: "Dist Anthropic", platform: "anthropic"},
+		901: {name: "Self Grok", platform: "grok"},
+		902: {name: "Self Anthropic", platform: "anthropic"},
+	})
+	require.NotContains(t, accs, channelMonitorV2MatrixKey{platform: "grok", groupID: 10})
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: "anthropic", groupID: 11})
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: "grok", groupID: 901})
+	require.Contains(t, accs, channelMonitorV2MatrixKey{platform: "anthropic", groupID: 902})
+}

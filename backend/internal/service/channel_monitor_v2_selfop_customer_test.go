@@ -66,7 +66,7 @@ func TestChannelMonitorV2ResolveConfigAndFilter_SubsiteSelfOperatedPlatformsAndD
 		ExtraAllowedPlatforms: []string{PlatformGrok},
 	}
 
-	t.Run("merges extra platforms when main-site monitor enabled", func(t *testing.T) {
+	t.Run("preserves main-site platform and model policy when main-site monitor enabled", func(t *testing.T) {
 		repo := &stubMonitorV2ConfigRepo{
 			cfg: &ChannelMonitorV2Config{
 				Enabled:  true,
@@ -83,13 +83,20 @@ func TestChannelMonitorV2ResolveConfigAndFilter_SubsiteSelfOperatedPlatformsAndD
 		require.True(t, cfg.Enabled)
 		require.Equal(t, []int64{10}, effFilter.AllowedGroupIDs)
 		require.Equal(t, []int64{901}, effFilter.ExtraAllowedGroupIDs)
+		require.Equal(t, []string{PlatformGrok}, effFilter.ExtraAllowedPlatforms)
 
+		// Shared cfg must keep main-site platform enablement & model allowlists intact
+		// so distributed groups are never widened by self-operated overrides.
 		foundGrok := false
 		for _, p := range cfg.Platforms {
 			if p.Platform == PlatformGrok {
 				foundGrok = true
+				require.False(t, p.Enabled)
+				require.Equal(t, []string{"grok-4"}, p.Models)
+			}
+			if p.Platform == PlatformAnthropic {
 				require.True(t, p.Enabled)
-				require.Empty(t, p.Models)
+				require.Equal(t, []string{"claude-sonnet-4-5"}, p.Models)
 			}
 		}
 		require.True(t, foundGrok)
@@ -142,5 +149,14 @@ func TestChannelMonitorV2CacheKeys_IsolateExtraSelfOperatedScope(t *testing.T) {
 	require.NotEqual(t,
 		buildChannelMonitorV2DimensionsCacheKey(withSelfOp, cfg),
 		buildChannelMonitorV2DimensionsCacheKey(withoutSelfOp, cfg),
+	)
+
+	// Same total union [10, 901] but different main-vs-extra split must produce distinct cache keys.
+	swappedSplit := withSelfOp
+	swappedSplit.AllowedGroupIDs = []int64{10, 901}
+	swappedSplit.ExtraAllowedGroupIDs = nil
+	require.NotEqual(t,
+		buildChannelMonitorV2CacheKey("models", false, withSelfOp, cfg, "", 0),
+		buildChannelMonitorV2CacheKey("models", false, swappedSplit, cfg, "", 0),
 	)
 }

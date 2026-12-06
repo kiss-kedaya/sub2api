@@ -1615,6 +1615,7 @@ const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(n
 const showSelfOperatedMonitorToCustomers = ref(true)
 const monitorCustomerVisibilityLoaded = ref(false)
 const savingMonitorCustomerVisibility = ref(false)
+let monitorCustomerVisibilitySeq = 0
 let upstreamBillingAbortController: AbortController | null = null
 let upstreamBillingTimer: ReturnType<typeof setInterval> | null = null
 let upstreamBillingEpoch = 0
@@ -2536,8 +2537,10 @@ async function refreshUpstreamBillingRates() {
 
 async function loadMonitorCustomerVisibility() {
   if (monitorCustomerVisibilityLoaded.value || typeof subsiteAdminAPI.getBrand !== 'function') return
+  const seq = ++monitorCustomerVisibilitySeq
   try {
     const brand = await subsiteAdminAPI.getBrand()
+    if (seq !== monitorCustomerVisibilitySeq) return
     if (brand && typeof brand.show_self_operated_monitor === 'boolean') {
       showSelfOperatedMonitorToCustomers.value = brand.show_self_operated_monitor
     }
@@ -2549,11 +2552,14 @@ async function loadMonitorCustomerVisibility() {
 
 async function toggleMonitorCustomerVisibility(next: boolean) {
   if (props.readOnly || savingMonitorCustomerVisibility.value || typeof subsiteAdminAPI.updateBrand !== 'function') return
+  // Invalidate any in-flight initial GET so a delayed read can never overwrite a newer save.
+  const saveSeq = ++monitorCustomerVisibilitySeq
   const prev = showSelfOperatedMonitorToCustomers.value
   showSelfOperatedMonitorToCustomers.value = next
   savingMonitorCustomerVisibility.value = true
   try {
     const updated = await subsiteAdminAPI.updateBrand({ show_self_operated_monitor: next })
+    if (saveSeq !== monitorCustomerVisibilitySeq) return
     showSelfOperatedMonitorToCustomers.value = updated?.show_self_operated_monitor ?? next
     monitorCustomerVisibilityLoaded.value = true
     appStore.showSuccess(
@@ -2562,7 +2568,9 @@ async function toggleMonitorCustomerVisibility(next: boolean) {
         : t('subsiteAdmin.selfOperated.monitor.customerVisibleSavedOff'),
     )
   } catch (err) {
-    showSelfOperatedMonitorToCustomers.value = prev
+    if (saveSeq === monitorCustomerVisibilitySeq) {
+      showSelfOperatedMonitorToCustomers.value = prev
+    }
     appStore.showError(
       extractSubsiteErrorMessage(err, t('subsiteAdmin.selfOperated.monitor.customerVisibleSaveFailed'), t),
     )

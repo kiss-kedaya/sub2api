@@ -2069,6 +2069,11 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 	}
 	sub, err := s.repo.UpdateSubsiteBranding(ctx, subsiteID, sanitized)
 	if err != nil {
+		if !errors.Is(err, ErrSubsiteNotFound) {
+			// The UPDATE may have committed before a transient post-update read-back
+			// failure; flush caches defensively so no stale visibility decision survives.
+			s.InvalidateCaches(ctx)
+		}
 		return nil, err
 	}
 	s.InvalidateCaches(ctx)

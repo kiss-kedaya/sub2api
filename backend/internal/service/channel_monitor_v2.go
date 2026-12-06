@@ -611,18 +611,13 @@ func (s *ChannelMonitorV2Service) getEnabledConfig(ctx context.Context) (*Channe
 	return cfg, nil
 }
 
-// getConfigForFilter resolves the effective monitor config for a query.
-func (s *ChannelMonitorV2Service) getConfigForFilter(ctx context.Context, filter ChannelMonitorV2Filter) (*ChannelMonitorV2Config, error) {
-	cfg, _, err := s.resolveConfigAndFilter(ctx, filter)
-	return cfg, err
-}
-
 // resolveConfigAndFilter resolves the effective monitor config and normalized filter.
 // Standard platform callers require main-site cfg.Enabled=true and use global platforms,
 // except that subsite end-users with ExtraAllowedGroupIDs (self-operated channels when
-// show_self_operated_monitor=true) merge their ExtraAllowedPlatforms into effective
-// platforms and remain served even when main-site cfg.Enabled=false (dropping main-site
-// AllowedGroupIDs so main-site groups stay hidden).
+// show_self_operated_monitor=true) keep main-site cfg untouched for distributed groups
+// (applying ExtraAllowedPlatforms & unrestricted model visibility only to ExtraAllowedGroupIDs
+// in the repository layer) and remain served even when main-site cfg.Enabled=false
+// (dropping main-site AllowedGroupIDs so main-site groups stay hidden).
 // Tenant-scoped self-operated admin callers (BypassGlobalEnabled=true) bypass main-site
 // cfg.Enabled and cfg.Platforms, computing platforms strictly from AllowedPlatforms
 // while failing closed unless RestrictGroups, BypassGlobalGroupFilter, and SubsiteID are set.
@@ -668,8 +663,11 @@ func (s *ChannelMonitorV2Service) resolveConfigAndFilter(ctx context.Context, fi
 			cfg.Platforms = platforms
 			return &cfg, effectiveFilter, nil
 		}
+		// Keep main-site platform enablement and model allowlists intact on cfg so
+		// distributed groups retain main-site policy; the repository applies
+		// ExtraAllowedPlatforms and unrestricted model display strictly to
+		// ExtraAllowedGroupIDs.
 		cfg := cloneChannelMonitorV2Config(*rawCfg)
-		mergeExtraMonitorPlatforms(&cfg, extraPlatforms)
 		return &cfg, filter, nil
 	}
 	if !filter.RestrictGroups || !filter.BypassGlobalGroupFilter || filter.SubsiteID == nil || *filter.SubsiteID <= 0 {
@@ -702,35 +700,6 @@ func (s *ChannelMonitorV2Service) resolveConfigAndFilter(ctx context.Context, fi
 	}
 	cfg.Platforms = platforms
 	return &cfg, filter, nil
-}
-
-func mergeExtraMonitorPlatforms(cfg *ChannelMonitorV2Config, extraPlatforms []string) {
-	if cfg == nil || len(extraPlatforms) == 0 {
-		return
-	}
-	indexByPlatform := make(map[string]int, len(cfg.Platforms))
-	for i := range cfg.Platforms {
-		indexByPlatform[strings.ToLower(strings.TrimSpace(cfg.Platforms[i].Platform))] = i
-	}
-	for _, p := range extraPlatforms {
-		norm := strings.ToLower(strings.TrimSpace(p))
-		if norm == "" || norm == PlatformComposite {
-			continue
-		}
-		if idx, exists := indexByPlatform[norm]; exists {
-			cfg.Platforms[idx].Enabled = true
-			// Clear model allowlist when self-operated groups exist on this platform so
-			// self-operated models are never hidden behind main-site model pickers.
-			cfg.Platforms[idx].Models = nil
-		} else {
-			indexByPlatform[norm] = len(cfg.Platforms)
-			cfg.Platforms = append(cfg.Platforms, ChannelMonitorV2PlatformConfig{
-				Platform: norm,
-				Enabled:  true,
-				Models:   nil,
-			})
-		}
-	}
 }
 
 func (s *ChannelMonitorV2Service) UpdateConfig(ctx context.Context, cfg ChannelMonitorV2Config, expectedVersion int, actorID int64) (*ChannelMonitorV2Config, error) {
@@ -1940,6 +1909,13 @@ func buildChannelMonitorV2CacheKey(
 			buf = append(buf, ':')
 			buf = append(buf, p...)
 			buf = append(buf, ';')
+		}
+	}
+	if len(filter.ExtraAllowedGroupIDs) > 0 && filter.SubsiteID != nil && *filter.SubsiteID > 0 {
+		buf = append(buf, "|eg:"...)
+		for _, id := range normalizeInt64Set(filter.ExtraAllowedGroupIDs) {
+			buf = strconv.AppendInt(buf, id, 10)
+			buf = append(buf, ',')
 		}
 	}
 	if len(filter.ExtraAllowedPlatforms) > 0 && filter.SubsiteID != nil && *filter.SubsiteID > 0 {

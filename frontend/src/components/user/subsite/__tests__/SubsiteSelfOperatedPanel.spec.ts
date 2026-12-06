@@ -606,6 +606,41 @@ describe('SubsiteSelfOperatedPanel', () => {
     wrapper.unmount()
   })
 
+  it('prevents a delayed initial getBrand response from overwriting a saved customer visibility toggle', async () => {
+    let resolveDelayedBrand!: (value: { show_self_operated_monitor: boolean }) => void
+    apiMock.getBrand.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelayedBrand = resolve
+        }),
+    )
+    apiMock.updateBrand.mockResolvedValueOnce({ show_self_operated_monitor: false })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Switch to monitor tab: initial getBrand is now in-flight (not yet resolved).
+    await wrapper.get('[data-testid="self-operated-subtab-monitor"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.getBrand).toHaveBeenCalledTimes(1)
+
+    // User toggles customer visibility OFF before the initial GET finishes.
+    const toggle = wrapper.get('[data-testid="self-operated-monitor-customer-visible-switch"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenCalledWith({ show_self_operated_monitor: false })
+    expect(toggle.attributes('aria-checked')).toBe('false')
+
+    // Delayed initial GET now resolves with stale `true`: saved `false` must remain displayed.
+    resolveDelayedBrand({ show_self_operated_monitor: true })
+    await flushPromises()
+    expect(toggle.attributes('aria-checked')).toBe('false')
+
+    wrapper.unmount()
+  })
+
   it('discards stale background billing polls and their ETag after a foreground probe supersedes them', async () => {
     vi.useFakeTimers()
     try {
