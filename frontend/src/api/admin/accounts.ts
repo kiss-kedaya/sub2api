@@ -685,6 +685,9 @@ export interface SyncUpstreamPreviewParams {
   api_key: string
   api_protocol?: string
   api_base_urls?: Record<string, string>
+  account_mode?: string
+  anthropic_apikey_auth_scheme?: string
+  proxy_id?: number | null
   model_mapping?: Record<string, string>
 }
 

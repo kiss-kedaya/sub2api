@@ -278,6 +278,23 @@ function detectUpstreamPlatformMismatch(expectedPlatforms: string[], models: str
   return foreignMatch ?? null
 }
 
+let syncRequestSeq = 0
+
+function currentSyncDraftSignature(): string {
+  const creds = props.syncCredentials
+  return JSON.stringify({
+    accountId: props.accountId ?? null,
+    platform: creds?.platform ?? null,
+    type: creds?.type ?? null,
+    apiKey: creds?.api_key?.trim() ?? '',
+    baseUrl: creds?.base_url?.trim() ?? '',
+    accountID: creds?.account_id?.trim() ?? '',
+    apiProtocol: creds?.api_protocol?.trim() ?? '',
+    apiBaseUrls: creds?.api_base_urls ?? null,
+    proxyId: (creds as SyncUpstreamPreviewParams | undefined)?.proxy_id ?? null,
+  })
+}
+
 const syncUpstreamModels = async () => {
   if (isSyncingUpstream.value) return
   if (props.syncBlockedReason) {
@@ -287,6 +304,8 @@ const syncUpstreamModels = async () => {
   const hasPreviewKey = Boolean(props.syncCredentials?.api_key?.trim())
   if (!hasPreviewKey && !props.accountId && !props.syncCredentials) return
 
+  const reqSeq = ++syncRequestSeq
+  const draftSignatureAtStart = currentSyncDraftSignature()
   isSyncingUpstream.value = true
   try {
     let result
@@ -300,6 +319,11 @@ const syncUpstreamModels = async () => {
         ? props.syncUpstreamModelsFn(props.accountId)
         : accountsAPI.syncUpstreamModels(props.accountId))
     } else {
+      return
+    }
+
+    // Discard stale response if user edited credentials/endpoint while preview was in flight.
+    if (reqSeq !== syncRequestSeq || currentSyncDraftSignature() !== draftSignatureAtStart) {
       return
     }
 

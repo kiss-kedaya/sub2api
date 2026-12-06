@@ -1902,18 +1902,27 @@ function parseExtraSyncFields(): {
 
 const previewSyncCredentials = computed(() => {
   const extra = parseExtraSyncFields()
+  const savedAccountIDValue = editingAccount.value?.credentials?.account_id
+  const savedAccountID = typeof savedAccountIDValue === 'string' ? savedAccountIDValue.trim() : ''
+  const accountID = extra.account_id || savedAccountID
   return {
     platform: accountForm.platform,
     type: accountForm.type,
     api_key: accountForm.apiKey.trim() || accountForm.token.trim() || extra.api_key || '',
     base_url: accountForm.baseUrl.trim() || extra.base_url || undefined,
-    ...(extra.account_id ? { account_id: extra.account_id } : {}),
+    ...(accountID ? { account_id: accountID } : {}),
     ...(extra.api_protocol ? { api_protocol: extra.api_protocol } : {}),
     ...(extra.api_base_urls ? { api_base_urls: extra.api_base_urls } : {}),
   }
 })
 
-const hasUnsavedSyncKey = computed(() => Boolean(previewSyncCredentials.value.api_key))
+const isPreviewSyncAccountType = computed(
+  () => accountForm.type === 'apikey' || accountForm.type === 'upstream' || accountForm.type === 'cloudflare',
+)
+
+const hasUnsavedSyncKey = computed(
+  () => isPreviewSyncAccountType.value && Boolean(previewSyncCredentials.value.api_key),
+)
 
 const effectiveAccountSyncCredentials = computed(() => {
   if (!editingAccount.value) return previewSyncCredentials.value
@@ -1921,7 +1930,7 @@ const effectiveAccountSyncCredentials = computed(() => {
 })
 
 const editSyncBlockedReason = computed(() => {
-  if (!editingAccount.value || hasUnsavedSyncKey.value) return undefined
+  if (!editingAccount.value || !isPreviewSyncAccountType.value || hasUnsavedSyncKey.value) return undefined
   if (accountForm.baseUrl.trim() !== initialEditBaseUrl.value) {
     return t('admin.accounts.syncUpstreamModelsReenterKeyForBaseUrl')
   }

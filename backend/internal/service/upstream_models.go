@@ -1873,6 +1873,10 @@ func (s *AccountTestService) buildGrokUpstreamModelsRequest(ctx context.Context,
 		if err != nil {
 			return nil, newUpstreamModelSyncConfigError("Invalid Grok base URL", err)
 		}
+		allowInsecureHTTP := s.cfg != nil && s.cfg.Security.URLAllowlist.AllowPrivateHosts
+		if parsedURL, parseErr := url.Parse(validatedBaseURL); parseErr != nil || (!allowInsecureHTTP && !strings.EqualFold(parsedURL.Scheme, "https")) {
+			return nil, newUpstreamModelSyncConfigError("Grok base URL must use HTTPS", nil)
+		}
 		normalizedBaseURL = validatedBaseURL
 	case AccountTypeOAuth:
 		if s.grokTokenProvider == nil {

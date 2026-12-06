@@ -1654,4 +1654,23 @@ func TestSyncUpstreamModelCatalogGrokFlexiblePayloadsAndModelsDevMatching(t *tes
 		require.Equal(t, "https://relay.example.test/v1/models", upstream.requests[0].URL.String())
 		require.Equal(t, "Bearer test-grok-upstream-key", upstream.requests[0].Header.Get("Authorization"))
 	})
+
+	t.Run("rejects plaintext http base URL for credentialed Grok model sync", func(t *testing.T) {
+		upstream := &httpUpstreamRecorder{}
+		svc := &AccountTestService{
+			httpUpstream: upstream,
+			cfg:          upstreamModelSyncTestConfig(),
+		}
+		account := &Account{
+			Platform: PlatformGrok,
+			Type:     AccountTypeUpstream,
+			Credentials: map[string]any{
+				"api_key":  "test-grok-upstream-key",
+				"base_url": "http://relay.example.test",
+			},
+		}
+		_, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+		require.Error(t, err)
+		require.Empty(t, upstream.requests)
+	})
 }
