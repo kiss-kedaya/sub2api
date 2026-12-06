@@ -1116,7 +1116,7 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	if isOpenAIRequestBodyTooLargeError(statusCode, "", responseBody) {
 		return true
 	}
-	if isUpstreamRouteNotFound(statusCode, responseBody) {
+	if isUpstreamRouteNotFound(statusCode, responseBody) || isUpstreamCorruptedGzipRequestBody400(statusCode, responseBody) {
 		return true
 	}
 	if account != nil && account.IsPoolMode() && account.IsPoolModeRetryableStatus(statusCode) {

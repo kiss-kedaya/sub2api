@@ -304,13 +304,18 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 					return ""
 				}(),
 			})
-			return nil, &UpstreamFailoverError{
+			failoverErr := &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
 				ResponseBody:           respBody,
 				ResponseHeaders:        resp.Header.Clone(),
 				RetryableOnSameAccount: PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody),
 				AnthropicPassthrough:   true,
 			}
+			if isUpstreamCorruptedGzipRequestBody400(resp.StatusCode, respBody) {
+				failoverErr.ClientStatusCode = http.StatusBadGateway
+				failoverErr.ClientMessage = "Upstream request failed"
+			}
+			return nil, failoverErr
 		}
 		return s.handleErrorResponse(ctx, resp, c, account, input.RequestModel)
 	}

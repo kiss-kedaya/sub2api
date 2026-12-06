@@ -560,7 +560,7 @@ func newOpenAIUpstreamFailoverError(
 	// rotation, but never the same-account retry, and never blame the account.
 	requestBodyBudget := IsUpstreamRequestBodyBudgetExhausted(responseBody)
 	class := ClassifyUpstreamFailure(statusCode, responseHeaders, responseBody, nil)
-	if isUpstreamRouteNotFound(statusCode, responseBody) {
+	if isUpstreamRouteNotFound(statusCode, responseBody) || isUpstreamCorruptedGzipRequestBody400(statusCode, responseBody) {
 		retryableOnSameAccount = false
 		requestScopedCapacity = false
 	}
@@ -588,7 +588,14 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.ClientStatusCode = http.StatusRequestEntityTooLarge
 		failoverErr.ClientMessage = OpenAIRequestBodyTooLargeClientMessage
 	}
-	if requestBodyBudget {
+	if isUpstreamCorruptedGzipRequestBody400(statusCode, responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadGateway
+		failoverErr.ClientMessage = "Upstream request failed"
+	} else if requestBodyBudget {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = true
 		failoverErr.Scope = GatewayFailureScopeRequest

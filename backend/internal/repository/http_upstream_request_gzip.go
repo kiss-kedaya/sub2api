@@ -620,6 +620,33 @@ func looksLikeUnsupportedGzipBadRequest(body []byte) bool {
 	return false
 }
 
+func peekGzipBadRequestBodyForClassifier(resp *http.Response, rawPrefix []byte) ([]byte, bool) {
+	if resp == nil || len(rawPrefix) == 0 {
+		return nil, false
+	}
+	ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	switch ce {
+	case "", "identity":
+		return rawPrefix, true
+	case "gzip", "x-gzip":
+		gz, err := gzip.NewReader(bytes.NewReader(rawPrefix))
+		if err != nil {
+			return nil, false
+		}
+		defer func() { _ = gz.Close() }()
+		decoded, err := io.ReadAll(io.LimitReader(gz, upstreamRequestGzipErrorPeekBytes+1))
+		if err != nil || len(decoded) == 0 || len(decoded) > upstreamRequestGzipErrorPeekBytes {
+			return nil, false
+		}
+		return decoded, true
+	default:
+		// Non-gzip compressed 400 responses (br/zstd/deflate) contain arbitrary
+		// binary bytes that could false-positive raw 0x1f checks; skip fallback
+		// classification and preserve the compressed stream losslessly.
+		return nil, false
+	}
+}
+
 func shouldFallbackGzipResponse(resp *http.Response) bool {
 	if resp == nil {
 		return false
@@ -636,8 +663,10 @@ func shouldFallbackGzipResponse(resp *http.Response) bool {
 		// is <= upstreamRequestGzipErrorPeekBytes (4096 bytes); larger validation responses
 		// are restored losslessly without replay or cooldown.
 		prefix, err := io.ReadAll(io.LimitReader(origBody, upstreamRequestGzipErrorPeekBytes+1))
-		if err == nil && len(prefix) > 0 && len(prefix) <= upstreamRequestGzipErrorPeekBytes && looksLikeUnsupportedGzipBadRequest(prefix) {
-			return true
+		if err == nil && len(prefix) > 0 && len(prefix) <= upstreamRequestGzipErrorPeekBytes {
+			if inspectBody, ok := peekGzipBadRequestBodyForClassifier(resp, prefix); ok && looksLikeUnsupportedGzipBadRequest(inspectBody) {
+				return true
+			}
 		}
 		if err != nil {
 			resp.Body = &gzipPeekMultiReadCloser{

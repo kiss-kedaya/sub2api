@@ -678,6 +678,102 @@ func TestHTTPUpstreamRequestGzip_FallbackOn501AndGzip400PreservesNormal400Lossle
 		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"failed to decompress request body"}`)))
 		require.True(t, looksLikeUnsupportedGzipBadRequest([]byte(`{"error":"gunzip failed"}`)))
 	})
+
+	t.Run("gzip_compressed_400_response_body_avoids_false_positive_and_detects_real_gzip_error", func(t *testing.T) {
+		var mode atomic.Int32 // 0 = gzipped normal 400, 1 = gzipped x1f 400
+		var gzipHits, plainHits atomic.Int32
+		normal400 := `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens exceeded"}}`
+		x1f400 := `{"error":{"code":400,"message":"请求体 JSON 格式错误: invalid character '\\x1f' looking for beginning of value"}}`
+
+		gzipBytes := func(src string) []byte {
+			var buf bytes.Buffer
+			gw := gzip.NewWriter(&buf)
+			_, _ = gw.Write([]byte(src))
+			_ = gw.Close()
+			return buf.Bytes()
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Encoding", "gzip")
+				w.WriteHeader(http.StatusBadRequest)
+				if mode.Load() == 0 {
+					_, _ = w.Write(gzipBytes(normal400))
+				} else {
+					_, _ = w.Write(gzipBytes(x1f400))
+				}
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":"gzip-resp-fallback"}`))
+		}))
+		defer srv.Close()
+
+		parsedURL, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		svc := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipHosts:    []string{parsedURL.Host},
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		})
+
+		// 1. Gzip-compressed normal 400 response must NOT trigger fallback or host cooldown,
+		// and its decompressed response body must remain intact.
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		req1.Header.Set("Accept-Encoding", "gzip")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusBadRequest, resp1.StatusCode)
+		gotNormal, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, normal400, string(gotNormal))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(0), plainHits.Load())
+
+		// 1b. Direct shouldFallbackGzipResponse on an unstripped Content-Encoding: gzip 400
+		// must decompress before inspecting (no false-positive on raw 0x1f gzip header).
+		rawNormalGz := gzipBytes(normal400)
+		directNormal := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Encoding": {"gzip"}},
+			Body:       io.NopCloser(bytes.NewReader(rawNormalGz)),
+		}
+		require.False(t, shouldFallbackGzipResponse(directNormal))
+		restoredGz, err := io.ReadAll(directNormal.Body)
+		require.NoError(t, err)
+		require.Equal(t, rawNormalGz, restoredGz)
+
+		directX1F := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Encoding": {"gzip"}},
+			Body:       io.NopCloser(bytes.NewReader(gzipBytes(x1f400))),
+		}
+		require.True(t, shouldFallbackGzipResponse(directX1F))
+
+		// 2. Gzip-compressed 400 response whose decompressed JSON reports invalid character '\x1f'
+		// MUST still trigger plaintext fallback and host cooldown.
+		mode.Store(1)
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		req2.Header.Set("Accept-Encoding", "gzip")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		gotOK, err := io.ReadAll(resp2.Body)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusOK, resp2.StatusCode)
+		require.Equal(t, `{"ok":"gzip-resp-fallback"}`, string(gotOK))
+		require.Equal(t, int32(2), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+	})
 }
 
 func TestHTTPUpstreamRequestGzip_ConcurrentRaceSafety(t *testing.T) {

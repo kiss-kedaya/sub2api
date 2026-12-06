@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/util/httputil"
+	"github.com/tidwall/gjson"
 )
 
 // UpstreamFailureKind is the single taxonomy used by failover, cooldown,
@@ -85,6 +86,9 @@ func ClassifyUpstreamFailure(statusCode int, headers http.Header, body []byte, e
 		if isUpstreamBillingAccountFrozen(body) || isUpstreamUsageLimitExhausted(body) {
 			return UpstreamFailureClass{Kind: UpstreamFailureAuth, Failover: true, PunishAccount: true}
 		}
+		if isUpstreamCorruptedGzipRequestBody400(statusCode, body) {
+			return UpstreamFailureClass{Kind: UpstreamFailureServer, Failover: true}
+		}
 		if isGoogleProjectConfigError(strings.ToLower(extractUpstreamErrorMessage(body))) {
 			return UpstreamFailureClass{Kind: UpstreamFailureCompat, Failover: true, SameAccountRetry: true}
 		}
@@ -111,6 +115,39 @@ func ClassifyUpstreamFailure(statusCode int, headers http.Header, body []byte, e
 		}
 		return UpstreamFailureClass{Kind: UpstreamFailureNone}
 	}
+}
+
+// isUpstreamCorruptedGzipRequestBody400 reports an upstream HTTP 400 whose JSON
+// parser choked on raw gzip magic bytes (0x1f 0x8b). Because sub2api validates
+// and serializes plaintext JSON before forwarding (and http_upstream_request_gzip
+// transparently replays plaintext if this gateway compressed the request), a 400
+// reporting 0x1f/0x8b JSON corruption means an upstream intermediary compressed
+// the body without its backend gunzipping it. Never blame the client or disable
+// the account; rotate immediately to the next eligible account.
+func isUpstreamCorruptedGzipRequestBody400(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest || len(body) == 0 {
+		return false
+	}
+	msg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	if msg == "" && !gjson.ValidBytes(body) {
+		msg = strings.TrimSpace(string(body))
+	}
+	if msg == "" {
+		return false
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "invalid character") &&
+		(strings.Contains(lower, `\x1f`) || strings.Contains(lower, `\u001f`) || strings.IndexByte(lower, 0x1f) >= 0) {
+		return true
+	}
+	if strings.Contains(lower, "decode byte 0x8b") {
+		return true
+	}
+	if (strings.Contains(lower, "unexpected token") || strings.Contains(lower, "unexpected character")) &&
+		(strings.Contains(lower, `\x1f`) || strings.Contains(lower, `\u001f`) || strings.IndexByte(lower, 0x1f) >= 0) {
+		return true
+	}
+	return false
 }
 
 // Match the standard proxy error page, not arbitrary HTML resource errors or

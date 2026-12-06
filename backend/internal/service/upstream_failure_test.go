@@ -169,3 +169,50 @@ func TestClassifyUpstreamFailure_BillingAccountFrozen(t *testing.T) {
 	require.False(t, class.SameAccountRetry)
 	require.True(t, ShouldFailoverUpstreamResponse(http.StatusBadRequest, nil, body, false))
 }
+
+func TestClassifyUpstreamFailure_CorruptedGzip400FailoverAndNoFalsePositive(t *testing.T) {
+	positiveBodies := []string{
+		`{"error":{"code":400,"message":"请求体 JSON 格式错误: invalid character '\\x1f' looking for beginning of value","param":"","type":"invalid_request_error"}}`,
+		`{"error":{"code":400,"message":"请求体 JSON 格式错误: invalid character '\\x1f' looking for beginning of value (request id: 202612060514441446840758268d9d6VMfQCbxz)","param":"","type":"invalid_request_error"}}`,
+		`{"error":{"message":"'utf-8' codec can't decode byte 0x8b in position 1: invalid start byte"}}`,
+		`{"error":{"message":"Unexpected token '\u001f', \"\u001f...\" is not valid JSON"}}`,
+		`invalid character '\x1f' looking for beginning of value`,
+	}
+	account := &Account{Platform: "deepseek", Type: AccountTypeAPIKey}
+	openaiSvc := &OpenAIGatewayService{}
+	gwSvc := &GatewayService{}
+
+	for _, raw := range positiveBodies {
+		body := []byte(raw)
+		class := ClassifyUpstreamFailure(http.StatusBadRequest, nil, body, nil)
+		require.Equal(t, UpstreamFailureServer, class.Kind, raw)
+		require.True(t, class.Failover, raw)
+		require.False(t, class.SameAccountRetry, raw)
+		require.False(t, class.PunishAccount, raw)
+		require.True(t, ShouldFailoverUpstreamResponse(http.StatusBadRequest, nil, body, false), raw)
+		require.True(t, openaiSvc.shouldFailoverOpenAIUpstreamResponse(account, http.StatusBadRequest, "", body), raw)
+		require.True(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusBadRequest, body), raw)
+		require.True(t, gwSvc.shouldFailoverUpstreamResponse(http.StatusBadRequest, nil, body), raw)
+
+		foErr := newOpenAIUpstreamFailoverError(http.StatusBadRequest, nil, body, "", true)
+		require.False(t, foErr.RetryableOnSameAccount, raw)
+		require.False(t, foErr.RequestScopedTransient, raw)
+		require.Equal(t, http.StatusBadGateway, foErr.ClientStatusCode, raw)
+		require.True(t, foErr.ShouldRetryNextAccount(), raw)
+	}
+
+	// Normal 400s and random request IDs containing "x1F" must NEVER trip corrupted-gzip failover.
+	negativeBodies := []string{
+		`{"error":{"message":"invalid character '}' looking for beginning of value"}}`,
+		`{"error":{"message":"max_tokens exceeded (request id: 202612060410109523766788268d9d6RZ8x1Fii)"}}`,
+		`{"error":{"message":"Invalid request parameters."}}`,
+	}
+	for _, raw := range negativeBodies {
+		body := []byte(raw)
+		class := ClassifyUpstreamFailure(http.StatusBadRequest, nil, body, nil)
+		require.Equal(t, UpstreamFailureClient, class.Kind, raw)
+		require.False(t, class.Failover, raw)
+		require.False(t, openaiSvc.shouldFailoverOpenAIUpstreamResponse(account, http.StatusBadRequest, "", body), raw)
+		require.False(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusBadRequest, body), raw)
+	}
+}
