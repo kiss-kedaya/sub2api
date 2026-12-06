@@ -82,7 +82,7 @@ describe('DateRangePicker', () => {
     expect(label.attributes('title')).toBe(label.text())
   })
 
-  it('emits range updates with last24Hours preset when applied', async () => {
+  it('immediately applies and closes when a quick preset is clicked', async () => {
     const now = new Date()
     const today = formatLocalDate(now)
 
@@ -108,8 +108,10 @@ describe('DateRangePicker', () => {
     expect(document.body.querySelector('[data-test="date-range-panel"] [data-slot="grid"]')).not.toBeNull()
 
     await last24!.trigger('click')
-    expect(last24!.attributes('aria-pressed')).toBe('true')
-    await applyButton().trigger('click')
+    await flushPromises()
+
+    // Quick preset applies immediately and closes the panel.
+    expect(document.body.querySelector('[data-test="date-range-panel"]')).toBeNull()
 
     const nowAfterClick = new Date()
     const yesterdayAfterClick = new Date(nowAfterClick.getTime() - 24 * 60 * 60 * 1000)
@@ -125,6 +127,45 @@ describe('DateRangePicker', () => {
         preset: 'last24Hours'
       }
     ])
+
+    // Reopening shows the selected preset marked active.
+    await openPicker(wrapper)
+    expect(presetButton('Last 24 Hours')?.attributes('aria-pressed')).toBe('true')
+  })
+
+  it('keeps trigger label truthful while editing a draft and resets draft on dismiss', async () => {
+    const wrapper = mount(DateRangePicker, {
+      attachTo: document.body,
+      props: {
+        startDate: '2026-05-01',
+        endDate: '2026-05-03'
+      },
+      global: {
+        stubs: {
+          Icon: true
+        }
+      }
+    })
+
+    const initialLabel = wrapper.get('[data-test="date-range-trigger"] span.truncate').text()
+    await openPicker(wrapper)
+    const inputs = bodyFindAll<HTMLInputElement>('[data-test="date-range-panel"] input')
+    await inputs[0].setValue('2026-05-02')
+    await flushPromises()
+
+    // Draft edit must not mutate the trigger label or emit change before Apply.
+    expect(wrapper.get('[data-test="date-range-trigger"] span.truncate').text()).toBe(initialLabel)
+    expect(wrapper.emitted('change')).toBeUndefined()
+
+    // Dismiss popover via trigger toggle without clicking Apply.
+    await wrapper.find('[data-test="date-range-trigger"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('change')).toBeUndefined()
+
+    // Reopening shows the committed startDate restored instead of the discarded draft.
+    await openPicker(wrapper)
+    const reopenedInputs = bodyFindAll<HTMLInputElement>('[data-test="date-range-panel"] input')
+    expect(reopenedInputs[0].element.value).toBe('2026-05-01')
   })
 })
 
@@ -177,7 +218,7 @@ describe('DateRangePicker second precision', () => {
     const wrapper = mountSeconds()
     await openPicker(wrapper)
     await presetButton('Last 24 Hours')!.trigger('click')
-    await applyButton().trigger('click')
+    await flushPromises()
     expect(wrapper.emitted('change')?.[0]).toEqual([{
       startDate: '2026-10-02T15:20:37', endDate: '2026-10-03T15:20:37', preset: 'last24Hours',
     }])
@@ -214,6 +255,43 @@ describe('DateRangePicker refreshActivePreset', () => {
 
     expect((wrapper.vm as any).refreshActivePreset()).toBeNull()
     expect(wrapper.emitted('change')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('advances a relative day preset across midnight when refreshed', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 6, 23, 55, 0))
+    const wrapper = mount(DateRangePicker, {
+      props: { startDate: '2026-12-06', endDate: '2026-12-06' },
+      global: { stubs: { Icon: true } },
+    })
+    await wrapper.vm.$nextTick()
+
+    vi.setSystemTime(new Date(2026, 11, 7, 2, 9, 0))
+    expect((wrapper.vm as any).refreshActivePreset()).toEqual({
+      startDate: '2026-12-07',
+      endDate: '2026-12-07',
+    })
+    wrapper.unmount()
+  })
+
+  it('resets preset label explicitly even when dates collide (e.g. thisMonth vs last24Hours on the 2nd)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 2, 10, 0, 0))
+    const wrapper = mount(DateRangePicker, {
+      attachTo: document.body,
+      props: { startDate: '2026-12-01', endDate: '2026-12-02' },
+      global: { stubs: { Icon: true } },
+    })
+    await openPicker(wrapper)
+    await presetButton('This Month')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="date-range-trigger"]').text()).toContain('This Month')
+
+    const reset = (wrapper.vm as any).resetToPreset('last24Hours')
+    await flushPromises()
+    expect(reset).toEqual({ startDate: '2026-12-01', endDate: '2026-12-02' })
+    expect(wrapper.get('[data-test="date-range-trigger"]').text()).toContain('Last 24 Hours')
     wrapper.unmount()
   })
 })

@@ -2,7 +2,15 @@ package service
 
 import (
 	"net/http"
+	"sort"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
+)
+
+const (
+	anthropicSigSelfHeaderLower = "x-anthropic-sig-self"
+	anthropicSigSelfHeaderWire  = "X-Anthropic-sig-self"
 )
 
 // headerWireCasing 定义每个白名单 header 在真实 Claude CLI 抓包中的准确大小写。
@@ -42,6 +50,9 @@ var headerWireCasing = map[string]string{
 	"x-claude-code-session-id": "X-Claude-Code-Session-Id",
 	"x-client-request-id":      "x-client-request-id",
 	"content-length":           "content-length",
+
+	// Anthropic 自定义透传头（客户端显式携带时按文档大小写透传）
+	anthropicSigSelfHeaderLower: anthropicSigSelfHeaderWire,
 }
 
 // headerWireOrder 定义真实 Claude CLI 发送 header 的顺序（基于抓包）。
@@ -142,6 +153,82 @@ func getHeaderRaw(h http.Header, key string) string {
 	}
 	// 3. canonical fallback
 	return h.Get(key)
+}
+
+// sanitizeAnthropicSigSelfHeaderValue validates a client-supplied X-Anthropic-sig-self
+// header value. Any CR/LF, ASCII control character, non-printable byte, or overlong
+// value is flagged unsafe so header injection payloads are dropped outright.
+func sanitizeAnthropicSigSelfHeaderValue(raw string) (value string, valid bool, unsafe bool) {
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b < 0x20 || b >= 0x7f {
+			return "", false, true
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	if len(trimmed) > maxHeaderOverrideValueLength || !httpguts.ValidHeaderFieldValue(trimmed) {
+		return "", false, true
+	}
+	return trimmed, true, false
+}
+
+// extractAnthropicSigSelfHeaderValue reads X-Anthropic-sig-self from src using
+// case-insensitive key matching. Returns ("", false) when absent, empty, or unsafe.
+func extractAnthropicSigSelfHeaderValue(src http.Header) (string, bool) {
+	if len(src) == 0 {
+		return "", false
+	}
+	var keys []string
+	for k := range src {
+		if strings.EqualFold(strings.TrimSpace(k), anthropicSigSelfHeaderLower) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return "", false
+	}
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
+	selected := ""
+	for _, k := range keys {
+		for _, raw := range src[k] {
+			val, ok, unsafe := sanitizeAnthropicSigSelfHeaderValue(raw)
+			if unsafe {
+				return "", false
+			}
+			if ok && selected == "" {
+				selected = val
+			}
+		}
+	}
+	if selected == "" {
+		return "", false
+	}
+	return selected, true
+}
+
+// copyAnthropicSigSelfHeader forwards a client-supplied X-Anthropic-sig-self
+// header (matched case-insensitively) to dst using consistent wire casing
+// ("X-Anthropic-sig-self"). Empty/unsafe values are dropped and no default value
+// is ever injected.
+func copyAnthropicSigSelfHeader(dst, src http.Header) {
+	if dst == nil {
+		return
+	}
+	val, ok := extractAnthropicSigSelfHeaderValue(src)
+	if !ok {
+		return
+	}
+	for existing := range dst {
+		if strings.EqualFold(strings.TrimSpace(existing), anthropicSigSelfHeaderLower) {
+			delete(dst, existing)
+		}
+	}
+	setHeaderRaw(dst, anthropicSigSelfHeaderWire, val)
 }
 
 // sortHeadersByWireOrder 按照真实 Claude CLI 的 header 顺序返回排序后的 key 列表。

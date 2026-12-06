@@ -106,6 +106,7 @@ func TestCORS_AllowedOrigin_HasAllowHeaders(t *testing.T) {
 				"允许的 origin 应收到 Allow-Headers")
 			assert.Contains(t, w.Header().Get("Access-Control-Allow-Headers"), "X-Admin-UI-Request")
 			assert.Contains(t, w.Header().Get("Access-Control-Allow-Headers"), "X-User-UI-Request")
+			assert.Contains(t, w.Header().Get("Access-Control-Allow-Headers"), "X-Anthropic-sig-self")
 			assert.NotEmpty(t, w.Header().Get("Access-Control-Allow-Methods"),
 				"允许的 origin 应收到 Allow-Methods")
 			assert.Contains(t, w.Header().Get("Access-Control-Expose-Headers"), "Server-Timing")
@@ -199,6 +200,31 @@ func TestCORS_PreflightAllowedOrigin_ReturnsNoContent(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, w.Code,
 		"允许的 origin 的 preflight 请求应返回 204")
+}
+
+func TestCORS_PreflightAllowsAnthropicSigSelfHeader(t *testing.T) {
+	for name, cfg := range map[string]config.CORSConfig{
+		"explicit_origin": {AllowedOrigins: []string{"https://allowed.example.com"}},
+		"wildcard":        {AllowedOrigins: []string{"*"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodOptions, "/v1/messages", nil)
+			c.Request.Header.Set("Origin", "https://allowed.example.com")
+			c.Request.Header.Set("Access-Control-Request-Method", http.MethodPost)
+			c.Request.Header.Set("Access-Control-Request-Headers", "X-Anthropic-sig-self")
+
+			CORS(cfg)(c)
+
+			assert.Equal(t, http.StatusNoContent, w.Code)
+			allowed := map[string]bool{}
+			for _, h := range strings.Split(w.Header().Get("Access-Control-Allow-Headers"), ",") {
+				allowed[strings.ToLower(strings.TrimSpace(h))] = true
+			}
+			assert.True(t, allowed["x-anthropic-sig-self"], "Access-Control-Allow-Headers must include X-Anthropic-sig-self")
+		})
+	}
 }
 
 func TestCORS_WildcardOrigin_AllowsAny(t *testing.T) {

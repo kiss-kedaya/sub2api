@@ -3,6 +3,7 @@
   <PageToolbar>
     <template #left>
       <DateRangePicker
+        ref="dateRangeRef"
         class="dash-range -ms-1"
         trigger-class="max-sm:h-9 max-sm:min-h-9 max-sm:bg-default max-sm:ring-default"
         :start-date="startDate"
@@ -31,7 +32,7 @@
         :title="refreshLabel"
         :aria-label="refreshLabel"
         :disabled="refreshing"
-        @click="emit('refresh')"
+        @click="onRefresh"
       />
     </template>
   </PageToolbar>
@@ -40,10 +41,11 @@
 <script setup lang="ts">
 // Dashboard filters in the frame's toolbar row (the template's UDashboardToolbar):
 // date range and granularity as quiet ghost controls on the left, refresh on the right.
+import { ref } from 'vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 
-defineProps<{
+const props = defineProps<{
   startDate: string
   endDate: string
   granularity: string
@@ -62,10 +64,31 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
+const dateRangeRef = ref<InstanceType<typeof DateRangePicker> | null>(null)
+
+function refreshActivePreset() {
+  return dateRangeRef.value?.refreshActivePreset?.() ?? null
+}
+
+function resetToPreset(presetValue: string) {
+  return dateRangeRef.value?.resetToPreset?.(presetValue) ?? null
+}
+
+function onRefresh() {
+  const refreshed = refreshActivePreset()
+  if (refreshed) {
+    if (refreshed.startDate !== props.startDate) emit('update:startDate', refreshed.startDate)
+    if (refreshed.endDate !== props.endDate) emit('update:endDate', refreshed.endDate)
+  }
+  emit('refresh')
+}
+
 function onGranularity(value: unknown) {
   emit('update:granularity', String(value))
   emit('granularityChange', String(value))
 }
+
+defineExpose({ refreshActivePreset, resetToPreset })
 </script>
 
 <style scoped>

@@ -393,3 +393,109 @@ func TestDashboardService_AggDisabled_UsesUsageLogsFallback(t *testing.T) {
 	require.False(t, repo.rangeEnd.IsZero())
 	require.Equal(t, truncateToDayUTC(repo.rangeEnd.AddDate(0, 0, -7)), repo.rangeStart)
 }
+
+func TestDashboardService_RefreshDashboardStats_BypassesFreshCacheAndDebounces(t *testing.T) {
+	var storedMu sync.Mutex
+	staleEntry := dashboardStatsCacheEntry{
+		Stats:     &usagestats.DashboardStats{TotalUsers: 10, TodayRequests: 1},
+		UpdatedAt: time.Now().Unix(),
+	}
+	raw, err := json.Marshal(staleEntry)
+	require.NoError(t, err)
+	stored := string(raw)
+
+	cache := &dashboardCacheStub{
+		get: func(ctx context.Context) (string, error) {
+			storedMu.Lock()
+			defer storedMu.Unlock()
+			return stored, nil
+		},
+		set: func(ctx context.Context, data string, ttl time.Duration) error {
+			storedMu.Lock()
+			defer storedMu.Unlock()
+			stored = data
+			return nil
+		},
+	}
+	repo := &usageRepoStub{
+		stats: &usagestats.DashboardStats{TotalUsers: 99, TodayRequests: 42},
+	}
+	aggRepo := &dashboardAggregationRepoStub{watermark: time.Now().UTC()}
+	cfg := &config.Config{
+		Dashboard: config.DashboardCacheConfig{Enabled: true},
+		DashboardAgg: config.DashboardAggregationConfig{
+			Enabled: true,
+		},
+	}
+	svc := NewDashboardService(repo, aggRepo, cache, cfg)
+	svc.manualRefreshCooldown = 40 * time.Millisecond
+
+	// Normal read returns fresh cached value.
+	gotCached, err := svc.GetDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(10), gotCached.TotalUsers)
+	require.Equal(t, int32(0), atomic.LoadInt32(&repo.calls))
+
+	// Manual refresh bypasses fresh cache, fetches from repo, and updates cache.
+	gotFresh, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(99), gotFresh.TotalUsers)
+	require.Equal(t, int64(42), gotFresh.TodayRequests)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+	require.Equal(t, int32(1), atomic.LoadInt32(&cache.setCalls))
+
+	// Rapid second manual refresh within cooldown reuses the freshly saved cache.
+	gotDebounced, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(99), gotDebounced.TotalUsers)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+
+	// After cooldown expires, manual refresh queries repo again.
+	time.Sleep(50 * time.Millisecond)
+	repo.stats = &usagestats.DashboardStats{TotalUsers: 120, TodayRequests: 55}
+	gotAgain, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(120), gotAgain.TotalUsers)
+	require.Equal(t, int32(2), atomic.LoadInt32(&repo.calls))
+}
+
+func TestDashboardService_RefreshDashboardStats_CooldownReusesInMemoryResultWhenRedisSetFails(t *testing.T) {
+	staleEntry := dashboardStatsCacheEntry{
+		Stats:     &usagestats.DashboardStats{TotalUsers: 10, TodayRequests: 1},
+		UpdatedAt: time.Now().Unix(),
+	}
+	raw, err := json.Marshal(staleEntry)
+	require.NoError(t, err)
+
+	cache := &dashboardCacheStub{
+		get: func(ctx context.Context) (string, error) {
+			return string(raw), nil
+		},
+		set: func(ctx context.Context, data string, ttl time.Duration) error {
+			return errors.New("redis write failed")
+		},
+	}
+	repo := &usageRepoStub{
+		stats: &usagestats.DashboardStats{TotalUsers: 88, TodayRequests: 25},
+	}
+	aggRepo := &dashboardAggregationRepoStub{watermark: time.Now().UTC()}
+	cfg := &config.Config{
+		Dashboard: config.DashboardCacheConfig{Enabled: true},
+		DashboardAgg: config.DashboardAggregationConfig{
+			Enabled: true,
+		},
+	}
+	svc := NewDashboardService(repo, aggRepo, cache, cfg)
+	svc.manualRefreshCooldown = time.Second
+
+	first, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(88), first.TotalUsers)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+
+	// Even though Redis SET failed and still holds stale 10, cooldown returns fresh 88.
+	second, err := svc.RefreshDashboardStats(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(88), second.TotalUsers)
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+}

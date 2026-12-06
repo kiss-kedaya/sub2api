@@ -258,6 +258,10 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 
 	applyExtendedCacheTTLBetaHeader(req.Header, body)
 
+	if c != nil && c.Request != nil {
+		copyAnthropicSigSelfHeader(req.Header, c.Request.Header)
+	}
+
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -91,6 +92,11 @@ func keyAggregateTTL(apiKeyID int64, start, end time.Time) time.Duration {
 // usageStatsCache is a best-effort, short-TTL Redis cache in front of the
 // dashboard and usage aggregation queries. Every method is safe to call on a
 // nil receiver via the helpers below: a nil cache means "query the database".
+type usageStatsRefreshGenEntry struct {
+	gen uint64
+	at  time.Time
+}
+
 type usageStatsCache struct {
 	rdb      *redis.Client
 	ttl      time.Duration
@@ -100,7 +106,42 @@ type usageStatsCache struct {
 	gate *usageStatsGate
 	// skipUntil is the Unix-nano deadline observed after a Redis failure. It is
 	// written from request goroutines, so it uses atomics.
-	skipUntil atomic.Int64
+	skipUntil      atomic.Int64
+	refreshMu      sync.RWMutex
+	refreshGen     map[string]usageStatsRefreshGenEntry
+	nextRefreshGen atomic.Uint64
+}
+
+func (c *usageStatsCache) currentRefreshGen(redisKey string) uint64 {
+	if c == nil || redisKey == "" {
+		return 0
+	}
+	c.refreshMu.RLock()
+	gen := c.refreshGen[redisKey].gen
+	c.refreshMu.RUnlock()
+	return gen
+}
+
+func (c *usageStatsCache) bumpRefreshGen(redisKey string) uint64 {
+	if c == nil || redisKey == "" {
+		return 0
+	}
+	gen := c.nextRefreshGen.Add(1)
+	now := time.Now()
+	c.refreshMu.Lock()
+	if c.refreshGen == nil {
+		c.refreshGen = make(map[string]usageStatsRefreshGenEntry)
+	}
+	if len(c.refreshGen) > 512 {
+		for k, entry := range c.refreshGen {
+			if now.Sub(entry.at) >= 2*time.Minute {
+				delete(c.refreshGen, k)
+			}
+		}
+	}
+	c.refreshGen[redisKey] = usageStatsRefreshGenEntry{gen: gen, at: now}
+	c.refreshMu.Unlock()
+	return gen
 }
 
 // newUsageStatsCache returns nil when caching is disabled, so callers keep the
@@ -323,24 +364,31 @@ func loadUsageStatsCachedWithFreshMaxAge[T any](
 	if redisKey == "" {
 		return load(ctx)
 	}
+	bypass := usagestats.ShouldBypassUsageStatsCache(ctx)
 	sfKey := redisKey
-	if maxAge > 0 {
+	if bypass {
+		sfKey = "refresh:" + redisKey
+	} else if maxAge > 0 {
 		sfKey = redisKey + ":fresh"
 	}
 	// Only the waiter uses the request deadline. Disconnecting one caller must
 	// neither cancel the shared database query nor prevent populating Redis.
 	ch := cache.sf.DoChan(sfKey, func() (any, error) {
 		base := context.WithoutCancel(ctx)
-		if raw, ok := cache.getIfFresh(base, redisKey, key.TTL, maxAge); ok {
-			var value T
-			if json.Unmarshal(raw, &value) == nil {
-				return usageStatsCacheResult[T]{raw: raw}, nil
+		var startGen uint64
+		if !bypass {
+			startGen = cache.currentRefreshGen(redisKey)
+			if raw, ok := cache.getIfFresh(base, redisKey, key.TTL, maxAge); ok {
+				var value T
+				if json.Unmarshal(raw, &value) == nil {
+					return usageStatsCacheResult[T]{raw: raw}, nil
+				}
+				// A corrupt or older payload is treated as a miss, never as an error.
 			}
-			// A corrupt or older payload is treated as a miss, never as an error.
-		}
-		if failure, ok := cache.failures.Get(redisKey); ok {
-			if err, valid := failure.(error); valid {
-				return nil, err
+			if failure, ok := cache.failures.Get(redisKey); ok {
+				if err, valid := failure.(error); valid {
+					return nil, err
+				}
 			}
 		}
 		// Past this point the aggregate really runs on the database, so this is where the cap applies (a hit
@@ -361,6 +409,9 @@ func loadUsageStatsCachedWithFreshMaxAge[T any](
 			cache.rememberFailure(redisKey, loadErr, loadCtx.Err(), key.timeoutMemory())
 			return nil, loadErr
 		}
+		if bypass && cache.failures != nil {
+			cache.failures.Delete(redisKey)
+		}
 		// Publish bytes, not shared pointers: user handlers redact admin-only
 		// fields in place, and each waiter must own its result.
 		raw, marshalErr := json.Marshal(value)
@@ -368,7 +419,16 @@ func loadUsageStatsCachedWithFreshMaxAge[T any](
 			return usageStatsCacheResult[T]{value: value}, nil
 		}
 		// base, not loadCtx: a scan that used up its budget still produced a good answer worth keeping.
-		cache.set(base, redisKey, raw, key.TTL)
+		// Protect Redis from stale normal misses overwriting a concurrent refresh.
+		if bypass {
+			cache.bumpRefreshGen(redisKey)
+			cache.set(base, redisKey, raw, key.TTL)
+		} else if cache.currentRefreshGen(redisKey) == startGen {
+			if maxAge > 0 {
+				cache.bumpRefreshGen(redisKey)
+			}
+			cache.set(base, redisKey, raw, key.TTL)
+		}
 		return usageStatsCacheResult[T]{raw: raw}, nil
 	})
 	select {
