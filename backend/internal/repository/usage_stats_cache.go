@@ -296,6 +296,22 @@ func loadUsageStatsCachedWithTimeout[T any](
 	loadTimeout time.Duration,
 	load func(context.Context) (T, error),
 ) (T, error) {
+	return loadUsageStatsCachedWithFreshMaxAge(cache, ctx, key, loadTimeout, 0, load)
+}
+
+// loadUsageStatsCachedWithFreshMaxAge behaves like loadUsageStatsCachedWithTimeout
+// except that when maxAge > 0 a cached Redis entry is only reused if its age is
+// strictly below maxAge (measured from remaining PTTL against the configured TTL).
+// Older entries are refreshed through singleflight + concurrency gate and written
+// back to Redis with the full configured TTL.
+func loadUsageStatsCachedWithFreshMaxAge[T any](
+	cache *usageStatsCache,
+	ctx context.Context,
+	key usageStatsCacheKey,
+	loadTimeout time.Duration,
+	maxAge time.Duration,
+	load func(context.Context) (T, error),
+) (T, error) {
 	if err := ctx.Err(); err != nil {
 		var zero T
 		return zero, err
@@ -307,11 +323,15 @@ func loadUsageStatsCachedWithTimeout[T any](
 	if redisKey == "" {
 		return load(ctx)
 	}
+	sfKey := redisKey
+	if maxAge > 0 {
+		sfKey = redisKey + ":fresh"
+	}
 	// Only the waiter uses the request deadline. Disconnecting one caller must
 	// neither cancel the shared database query nor prevent populating Redis.
-	ch := cache.sf.DoChan(redisKey, func() (any, error) {
+	ch := cache.sf.DoChan(sfKey, func() (any, error) {
 		base := context.WithoutCancel(ctx)
-		if raw, ok := cache.get(base, redisKey); ok {
+		if raw, ok := cache.getIfFresh(base, redisKey, key.TTL, maxAge); ok {
 			var value T
 			if json.Unmarshal(raw, &value) == nil {
 				return usageStatsCacheResult[T]{raw: raw}, nil
@@ -419,6 +439,50 @@ func (c *usageStatsCache) get(ctx context.Context, key string) ([]byte, bool) {
 		if !errors.Is(err, redis.Nil) && ctx.Err() == nil {
 			c.pause(err)
 		}
+		return nil, false
+	}
+	return raw, true
+}
+
+// getIfFresh reuses a cached Redis entry when maxAge <= 0 (normal full-TTL cache)
+// or when the entry was stored less than maxAge ago (inferred from remaining PTTL
+// in a single pipelined round trip, without changing the cached JSON schema).
+func (c *usageStatsCache) getIfFresh(ctx context.Context, key string, keyTTL, maxAge time.Duration) ([]byte, bool) {
+	if maxAge <= 0 {
+		return c.get(ctx, key)
+	}
+	if c.paused() || ctx.Err() != nil {
+		return nil, false
+	}
+	configuredTTL := max(c.ttl, keyTTL)
+	if configuredTTL <= 0 {
+		return nil, false
+	}
+	opCtx, cancel := context.WithTimeout(ctx, usageStatsCacheOpTimeout)
+	defer cancel()
+	pipe := c.rdb.Pipeline()
+	getCmd := pipe.Get(opCtx, key)
+	pttlCmd := pipe.PTTL(opCtx, key)
+	_, err := pipe.Exec(opCtx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		if ctx.Err() == nil {
+			c.pause(err)
+		}
+		return nil, false
+	}
+	raw, getErr := getCmd.Bytes()
+	if getErr != nil {
+		if !errors.Is(getErr, redis.Nil) && ctx.Err() == nil {
+			c.pause(getErr)
+		}
+		return nil, false
+	}
+	pttl, pttlErr := pttlCmd.Result()
+	if pttlErr != nil || pttl <= 0 {
+		return nil, false
+	}
+	age := configuredTTL - pttl
+	if age < 0 || age >= maxAge {
 		return nil, false
 	}
 	return raw, true

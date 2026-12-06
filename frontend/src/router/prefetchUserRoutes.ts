@@ -14,6 +14,7 @@
 import { getActivePinia } from 'pinia'
 import { registerRouteDataPrefetcher } from '@/router/routePrefetchRegistry'
 import { prefetchViewCache } from '@/utils/viewCache'
+import { fetchUserDashboardStats } from '@/composables/useTodaySpendSummary'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useSubscriptionStore } from '@/stores/subscriptions'
@@ -240,7 +241,7 @@ export function registerUserRoutePrefetchers(): void {
     const end_date = formatDateLocalInput(new Date())
 
     await Promise.allSettled([
-      prefetchViewCache('user:dashboard:stats', () => usageAPI.getDashboardStats()),
+      prefetchViewCache('user:dashboard:stats', () => fetchUserDashboardStats(stores.authStore.user?.id)),
       prefetchViewCache('user:dashboard:charts', async () => {
         const res = await usageAPI.getDashboardSnapshotV2({
           start_date,

@@ -14,6 +14,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/repository" //nolint:depguard // 端到端夹具：要真实的仓库（聚合缓存 + 超预算映射）才能证明 handler 层看到的是 429 而不是 500。
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -87,4 +88,60 @@ func TestUserDashboardStatsOverBudgetIsBusyNotAServerError(t *testing.T) {
 			}
 		})
 	}
+}
+
+type freshDashboardStatsRepoStub struct {
+	service.UsageLogRepository
+	normalCalls int
+	freshCalls  int
+	normalCost  float64
+	freshCost   float64
+}
+
+func (r *freshDashboardStatsRepoStub) GetUserDashboardStats(_ context.Context, _ int64) (*usagestats.UserDashboardStats, error) {
+	r.normalCalls++
+	return &usagestats.UserDashboardStats{TodayActualCost: r.normalCost}, nil
+}
+
+func (r *freshDashboardStatsRepoStub) GetUserDashboardStatsFresh(_ context.Context, _ int64) (*usagestats.UserDashboardStats, error) {
+	r.freshCalls++
+	return &usagestats.UserDashboardStats{TodayActualCost: r.freshCost}, nil
+}
+
+func TestUserDashboardStatsFreshQueryAndNoCacheHeader(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &freshDashboardStatsRepoStub{normalCost: 1.82, freshCost: 1.86}
+	h := NewUsageHandler(service.NewUsageService(repo, nil, nil, nil), nil, nil, nil)
+
+	call := func(target string, cacheControl string) usagestats.UserDashboardStats {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+		if cacheControl != "" {
+			c.Request.Header.Set("Cache-Control", cacheControl)
+		}
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 42})
+		h.DashboardStats(c)
+		require.Equal(t, http.StatusOK, w.Code)
+		var env struct {
+			Data usagestats.UserDashboardStats `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+		return env.Data
+	}
+
+	gotNormal := call("/api/v1/usage/dashboard/stats", "")
+	require.InDelta(t, 1.82, gotNormal.TodayActualCost, 1e-9)
+	require.Equal(t, 1, repo.normalCalls)
+	require.Equal(t, 0, repo.freshCalls)
+
+	gotFreshQuery := call("/api/v1/usage/dashboard/stats?fresh=1", "")
+	require.InDelta(t, 1.86, gotFreshQuery.TodayActualCost, 1e-9)
+	require.Equal(t, 1, repo.normalCalls)
+	require.Equal(t, 1, repo.freshCalls)
+
+	gotNoCache := call("/api/v1/usage/dashboard/stats", "no-cache")
+	require.InDelta(t, 1.86, gotNoCache.TodayActualCost, 1e-9)
+	require.Equal(t, 1, repo.normalCalls)
+	require.Equal(t, 2, repo.freshCalls)
 }

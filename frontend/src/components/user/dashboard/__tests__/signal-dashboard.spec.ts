@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, ref } from 'vue'
+import { defineComponent, reactive, ref } from 'vue'
 import type { UserDashboardStats } from '@/api/usage'
 import type { PlatformQuotaItem, UsageLog } from '@/types'
 
@@ -9,6 +9,13 @@ const canUseBatchImage = ref(false)
 const push = vi.fn()
 const refreshBatchImageAccess = vi.fn()
 const refreshUser = vi.fn()
+const mockAuthState = reactive({
+  user: { id: 7, balance: 1234.567 },
+  isSimpleMode: false,
+  userSyncSeq: 0,
+  lastUserSyncWalletChanged: false,
+  refreshUser,
+})
 const getDashboardStats = vi.fn()
 const getDashboardTrend = vi.fn()
 const getDashboardModels = vi.fn()
@@ -29,7 +36,7 @@ vi.mock('@/composables/useBatchImageAccess', () => ({
   useBatchImageAccess: () => ({ canUseBatchImage, refreshBatchImageAccess }),
 }))
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ user: { balance: 1234.567 }, isSimpleMode: false, refreshUser }),
+  useAuthStore: () => mockAuthState,
 }))
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ siteName: 'AI API Gateway' }) }))
 vi.mock('@/api/usage', () => ({
@@ -61,6 +68,7 @@ import Models from '../UserDashboardModels.vue'
 import Recent from '../UserDashboardRecentUsage.vue'
 import Actions from '../UserDashboardQuickActions.vue'
 import Dashboard from '@/views/user/DashboardView.vue'
+import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 
 const stats: UserDashboardStats = {
   total_api_keys: 8, active_api_keys: 6,
@@ -88,6 +96,10 @@ const log = (id = 1): UsageLog => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetTodaySpendCache()
+  mockAuthState.user = { id: 7, balance: 1234.567 }
+  mockAuthState.userSyncSeq = 0
+  mockAuthState.lastUserSyncWalletChanged = false
   preferredMotion.value = 'no-preference'
   canUseBatchImage.value = false
   getDashboardStats.mockResolvedValue(stats)
@@ -412,6 +424,65 @@ describe('User dashboard data loading', () => {
     expect(queryUsage).toHaveBeenCalledTimes(2)
     expect(queryUsage.mock.calls[1][0].start_date).toBe('2026-09-15')
     expect(wrapper.getComponent({ name: 'UserDashboardRecentUsage' }).props('data')[0].id).not.toBe(99)
+    wrapper.unmount()
+  })
+
+  it('silently refreshes dashboard stats and shared today spend when authStore syncs a balance change', async () => {
+    const wrapper = renderDashboard()
+    await flushPromises()
+    expect(getDashboardStats).toHaveBeenCalledTimes(1)
+    expect(refreshUser).toHaveBeenCalledTimes(1)
+    expect(useTodaySpendSummary().todayCost.value).toBe(stats.today_actual_cost)
+
+    const updatedStats: UserDashboardStats = { ...stats, today_actual_cost: 3.75, today_cost: 4.1 }
+    getDashboardStats.mockResolvedValueOnce(updatedStats)
+
+    // Simulate background / tab-focus balance refresh completing in authStore.
+    mockAuthState.user = { id: 7, balance: 1232.05 }
+    mockAuthState.lastUserSyncWalletChanged = true
+    mockAuthState.userSyncSeq += 1
+    await flushPromises()
+
+    expect(getDashboardStats).toHaveBeenCalledTimes(2)
+    expect(getDashboardStats).toHaveBeenNthCalledWith(2, { fresh: true })
+    // Must NOT call refreshUser again when triggered by userSyncSeq (no loop).
+    expect(refreshUser).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="dashboard-skeleton"]').exists()).toBe(false)
+    expect(useTodaySpendSummary().todayCost.value).toBe(3.75)
+
+    // Manual toolbar refresh requests fresh stats and forced user refresh.
+    getDashboardStats.mockResolvedValueOnce({ ...updatedStats, today_actual_cost: 4.0 })
+    const toolbar = wrapper.getComponent({ name: 'DashboardToolbar' })
+    toolbar.vm.$emit('refresh')
+    await flushPromises()
+    expect(getDashboardStats).toHaveBeenCalledTimes(3)
+    expect(getDashboardStats).toHaveBeenNthCalledWith(3, { fresh: true })
+    expect(refreshUser).toHaveBeenNthCalledWith(2, { force: true })
+    expect(useTodaySpendSummary().todayCost.value).toBe(4.0)
+    wrapper.unmount()
+  })
+
+  it('queues a silent fresh stats follow-up when a wallet change arrives while non-fresh stats are inflight', async () => {
+    let resolveInitialStats!: (value: UserDashboardStats) => void
+    getDashboardStats
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInitialStats = resolve }))
+      .mockResolvedValueOnce({ ...stats, today_actual_cost: 2.9 })
+    refreshUser.mockImplementationOnce(async () => {
+      mockAuthState.user = { id: 7, balance: 1230.0 }
+      mockAuthState.lastUserSyncWalletChanged = true
+      mockAuthState.userSyncSeq += 1
+    })
+
+    const wrapper = renderDashboard()
+    await flushPromises()
+    expect(getDashboardStats).toHaveBeenCalledTimes(1)
+
+    resolveInitialStats(stats)
+    await flushPromises()
+
+    expect(getDashboardStats).toHaveBeenCalledTimes(2)
+    expect(getDashboardStats).toHaveBeenNthCalledWith(2, { fresh: true })
+    expect(useTodaySpendSummary().todayCost.value).toBe(2.9)
     wrapper.unmount()
   })
 })

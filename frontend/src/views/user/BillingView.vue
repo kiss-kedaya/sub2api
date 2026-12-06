@@ -2491,6 +2491,17 @@ watch(
   },
 )
 
+watch(
+  () => authStore.userSyncSeq ?? 0,
+  (seq, prevSeq) => {
+    if (seq <= 0 || seq === prevSeq) return
+    const accountId = authStore.user?.id ?? null
+    if (accountId == null) return
+    const walletChanged = Boolean(authStore.lastUserSyncWalletChanged)
+    void refreshTodaySpend(accountId, { force: walletChanged, fresh: walletChanged })
+  },
+)
+
 onMounted(() => {
   void loadBillingData({
     silentRecharges: rechargesHydrated.value,

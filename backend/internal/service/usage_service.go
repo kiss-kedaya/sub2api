@@ -298,6 +298,28 @@ func (s *UsageService) GetUserDashboardStats(ctx context.Context, userID int64) 
 	return stats, nil
 }
 
+// GetUserDashboardStatsFresh returns per-user dashboard summary stats while allowing
+// today's usage slice to refresh past the default cache TTL (bounded by the repository's
+// short fresh reuse window; closed historical days remain cached).
+func (s *UsageService) GetUserDashboardStatsFresh(ctx context.Context, userID int64) (*usagestats.UserDashboardStats, error) {
+	type freshUserDashboardStatsRepo interface {
+		GetUserDashboardStatsFresh(ctx context.Context, userID int64) (*usagestats.UserDashboardStats, error)
+	}
+	var (
+		stats *usagestats.UserDashboardStats
+		err   error
+	)
+	if freshRepo, ok := s.usageRepo.(freshUserDashboardStatsRepo); ok {
+		stats, err = freshRepo.GetUserDashboardStatsFresh(ctx, userID)
+	} else {
+		stats, err = s.usageRepo.GetUserDashboardStats(ctx, userID)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get user dashboard stats: %w", err)
+	}
+	return stats, nil
+}
+
 // GetAPIKeyDashboardStats returns dashboard summary stats filtered by API Key.
 func (s *UsageService) GetAPIKeyDashboardStats(ctx context.Context, apiKeyID int64) (*usagestats.UserDashboardStats, error) {
 	if s == nil || s.usageRepo == nil || apiKeyID <= 0 {

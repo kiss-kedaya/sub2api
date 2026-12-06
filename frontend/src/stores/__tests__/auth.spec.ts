@@ -898,6 +898,34 @@ describe('useAuthStore', () => {
         await preCommitForced
         expect(store.user?.balance).toBe(25)
       })
+
+      it('tracks userSyncSeq and lastUserSyncWalletChanged only on real server refreshes', async () => {
+        const store = await signIn()
+        const initialSeq = store.userSyncSeq
+
+        mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: fakeUser.balance } })
+        await store.refreshUser({ force: true })
+        expect(store.userSyncSeq).toBe(initialSeq + 1)
+        expect(store.lastUserSyncWalletChanged).toBe(false)
+
+        // Inside 5s reuse window: no server request -> userSyncSeq must not advance.
+        await store.refreshUser()
+        expect(store.userSyncSeq).toBe(initialSeq + 1)
+
+        // Wallet balance changes -> advances userSyncSeq and flags wallet change.
+        mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: fakeUser.balance - 0.14 } })
+        await store.refreshUser({ force: true })
+        expect(store.userSyncSeq).toBe(initialSeq + 2)
+        expect(store.lastUserSyncWalletChanged).toBe(true)
+
+        // Subsite bonus balance change also sets lastUserSyncWalletChanged.
+        mockGetCurrentUser.mockResolvedValueOnce({
+          data: { ...fakeUser, balance: fakeUser.balance - 0.14, bonus_balance: 8.5 },
+        })
+        await store.refreshUser({ force: true })
+        expect(store.userSyncSeq).toBe(initialSeq + 3)
+        expect(store.lastUserSyncWalletChanged).toBe(true)
+      })
     })
   })
 

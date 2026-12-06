@@ -735,10 +735,20 @@ type PlatformDashboardStats = usagestats.PlatformDashboardStats
 
 // GetUserDashboardStats 获取用户专属的仪表盘统计
 func (r *usageLogRepository) GetUserDashboardStats(ctx context.Context, userID int64) (*UserDashboardStats, error) {
-	return r.getUserDashboardStatsWithMode(ctx, userID, canParallelizeWave7SQLExecutor(r.sql))
+	return r.getUserDashboardStatsWithFreshness(ctx, userID, canParallelizeWave7SQLExecutor(r.sql), 0)
+}
+
+// GetUserDashboardStatsFresh 获取用户专属的仪表盘统计，并允许今日分片在短冷却窗后穿透 60s 缓存
+// （历史封闭天仍继续复用 26h 缓存，避免重复扫描多天 usage_logs）。
+func (r *usageLogRepository) GetUserDashboardStatsFresh(ctx context.Context, userID int64) (*UserDashboardStats, error) {
+	return r.getUserDashboardStatsWithFreshness(ctx, userID, canParallelizeWave7SQLExecutor(r.sql), userDashboardTodayFreshWindow)
 }
 
 func (r *usageLogRepository) getUserDashboardStatsWithMode(ctx context.Context, userID int64, parallel bool) (*UserDashboardStats, error) {
+	return r.getUserDashboardStatsWithFreshness(ctx, userID, parallel, 0)
+}
+
+func (r *usageLogRepository) getUserDashboardStatsWithFreshness(ctx context.Context, userID int64, parallel bool, todayFreshMaxAge time.Duration) (*UserDashboardStats, error) {
 	now := r.dashboardNow()
 	today := timezone.StartOfDay(now)
 
@@ -785,7 +795,7 @@ func (r *usageLogRepository) getUserDashboardStatsWithMode(ctx context.Context, 
 		keyCountTask,
 		func(taskCtx context.Context) error {
 			var err error
-			usage, err = r.userDashboardUsageWithMode(taskCtx, userID, now, today, parallel)
+			usage, err = r.userDashboardUsageWithMode(taskCtx, userID, now, today, parallel, todayFreshMaxAge)
 			if err != nil {
 				// A slow database is not a broken one: the load budget running out answers 429 + Retry-After like the gate.
 				return userDashboardBusy(err)

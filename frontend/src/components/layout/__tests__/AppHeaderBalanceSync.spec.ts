@@ -6,7 +6,9 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import UApp from '@nuxt/ui/components/App.vue'
 import { authAPI } from '@/api'
+import { usageAPI } from '@/api/usage'
 import { FLASH_CYCLE_MS } from '@/composables/useBalanceSyncIndicator'
+import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
 import { useAppStore, useAuthStore, useSubscriptionStore } from '@/stores'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import AppLayout from '../AppLayout.vue'
@@ -90,6 +92,7 @@ function deferredMe() {
 describe('balance chip in the header: refresh light', () => {
   beforeEach(() => {
     localStorage.clear()
+    resetTodaySpendCache()
     // Only the timers the chip uses are faked; flushPromises keeps working.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   })
@@ -207,5 +210,42 @@ describe('balance chip in the header: refresh light', () => {
     await flushPromises()
     expect(wrapper!.find('.header-balance').exists()).toBe(true)
     expect(value()).toBe('$20.00')
+  })
+
+  it('refreshes sidebar today-used alongside balance when /auth/me reports updated spend', async () => {
+    const statsSpy = vi
+      .spyOn(usageAPI, 'getDashboardStats')
+      .mockResolvedValueOnce({ today_actual_cost: 1.82 } as never)
+      .mockResolvedValueOnce({ today_actual_cost: 1.86 } as never)
+      .mockResolvedValueOnce({ today_actual_cost: 1.86 } as never)
+
+    const { auth } = await renderShell()
+    expect(wrapper!.get('[data-testid="sidebar-balance-value"]').text()).toBe('$20.00')
+    expect(wrapper!.get('[data-testid="sidebar-today-used-value"]').text()).toBe('$1.82')
+    expect(statsSpy).toHaveBeenCalledTimes(1)
+    expect(statsSpy).toHaveBeenNthCalledWith(1, { fresh: true })
+
+    // Balance drops via /auth/me -> sidebar immediately refreshes today-used with fresh=true.
+    const me = deferredMe()
+    const pending = auth.refreshUser({ force: true })
+    me.answer(19.96)
+    await pending
+    await flushPromises()
+
+    expect(wrapper!.get('[data-testid="sidebar-balance-value"]').text()).toBe('$19.96')
+    expect(wrapper!.get('[data-testid="sidebar-today-used-value"]').text()).toBe('$1.86')
+    expect(statsSpy).toHaveBeenCalledTimes(2)
+    expect(statsSpy).toHaveBeenNthCalledWith(2, { fresh: true })
+
+    // Idle refresh past 5s with unchanged balance -> uses normal cached stats without fresh=true.
+    await vi.advanceTimersByTimeAsync(6000)
+    const idleMe = deferredMe()
+    const idlePending = auth.refreshUser()
+    idleMe.answer(19.96)
+    await idlePending
+    await flushPromises()
+
+    expect(statsSpy).toHaveBeenCalledTimes(3)
+    expect(statsSpy).toHaveBeenNthCalledWith(3)
   })
 })
