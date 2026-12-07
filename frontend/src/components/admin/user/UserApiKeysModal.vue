@@ -225,6 +225,15 @@ const loadGroups = async () => {
   }
 }
 
+// UPopover handles placement, outside clicks and Escape; only one key's picker is open at a time.
+const openGroupSelector = (key: ApiKey) => {
+  groupSelectorKeyId.value = key.id
+}
+
+const closeGroupSelector = () => {
+  groupSelectorKeyId.value = null
+}
+
 watch(
   [() => props.show, () => props.user?.id],
   ([show], _, onCleanup) => {
@@ -240,16 +249,6 @@ watch(
   },
   { immediate: true }
 )
-
-
-// UPopover handles placement, outside clicks and Escape; only one key's picker is open at a time.
-const openGroupSelector = (key: ApiKey) => {
-  groupSelectorKeyId.value = key.id
-}
-
-const closeGroupSelector = () => {
-  groupSelectorKeyId.value = null
-}
 
 /**
  * 候选分组数量：后端 route_group_count 优先；旧服务不返回时按 group_ids 去重，

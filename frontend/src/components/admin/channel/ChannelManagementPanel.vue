@@ -350,6 +350,8 @@
       :adapter="adapter"
       :groups="allGroups"
       :groups-loading="groupsLoading"
+      :groups-ready="groupsReady"
+      :groups-version="groupsVersion"
       :all-channels-for-conflict="allChannelsForConflict"
       :web-search-global-enabled="webSearchGlobalEnabled"
       :read-only="readOnly"
@@ -565,6 +567,8 @@ const batchConfirmButtonText = computed(() => {
 const allGroups = ref<ChannelGroupOption[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
+const groupsReady = ref(false)
+const groupsVersion = ref(0)
 const groupsLoadError = ref('')
 const allChannelsForConflict = ref<Channel[]>([])
 
@@ -688,6 +692,7 @@ async function openCreateDialog() {
   if (props.readOnly) return
   const seq = ++dialogOpenSeq
   editingChannel.value = null
+  groupsReady.value = false
   showDialog.value = true
   const [groupsOk] = await Promise.all([
     loadGroups({ notifyOnError: true }),
@@ -696,13 +701,17 @@ async function openCreateDialog() {
   if (seq !== dialogOpenSeq) return
   if (!groupsOk) {
     showDialog.value = false
+    return
   }
+  groupsVersion.value += 1
+  groupsReady.value = true
 }
 
 async function openEditDialog(channel: Channel, reservedSeq?: number) {
   if (props.readOnly) return
   const seq = reservedSeq ?? ++dialogOpenSeq
   editingChannel.value = channel
+  groupsReady.value = false
   showDialog.value = true
   const [groupsOk] = await Promise.all([
     loadGroups({ notifyOnError: true }),
@@ -712,11 +721,15 @@ async function openEditDialog(channel: Channel, reservedSeq?: number) {
   if (!groupsOk) {
     showDialog.value = false
     editingChannel.value = null
+    return
   }
+  groupsVersion.value += 1
+  groupsReady.value = true
 }
 
 function closeDialog() {
   dialogOpenSeq++
+  groupsReady.value = false
   showDialog.value = false
   editingChannel.value = null
 }

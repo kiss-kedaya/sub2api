@@ -273,8 +273,8 @@
     <SubsiteAccountBatchEditModal
       v-if="batchEditModalOpen"
       :show="batchEditModalOpen"
-      :account-ids="selectedIds"
-      :selected-platforms="selectedAccountPlatforms"
+      :account-ids="batchEditIds"
+      :selected-platforms="batchEditPlatforms"
       :groups="normalizedGroups"
       :read-only="readOnly"
       @close="batchEditModalOpen = false"
@@ -363,7 +363,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
@@ -514,7 +514,7 @@ const allSubsiteGroups = ref<SubsiteSelfOperatedGroup[]>([])
 const groupsLoaded = ref(false)
 
 const effectiveGroups = computed<SubsiteSelfOperatedGroup[]>(() =>
-  allSubsiteGroups.value.length > 0 ? allSubsiteGroups.value : props.groups,
+  groupsLoaded.value ? allSubsiteGroups.value : props.groups,
 )
 const normalizedGroups = computed<(Group & { account_count?: number })[]>(() =>
   effectiveGroups.value.map(normalizeSubsiteGroupToGroup),
@@ -530,19 +530,6 @@ const groupsById = computed(() => {
   return map
 })
 
-watch(
-  () => [props.groups, props.groupsTotal] as const,
-  ([next, nextTotal]) => {
-    if (Array.isArray(next) && next.length > 0 && (!groupsLoaded.value || next.length >= nextTotal)) {
-      allSubsiteGroups.value = [...next]
-      if (nextTotal > 0 && next.length >= nextTotal) {
-        groupsLoaded.value = true
-      }
-    }
-  },
-  { immediate: true },
-)
-
 async function loadSubsiteGroupsPool() {
   if (typeof subsiteAdminAPI.listSelfOperatedGroups !== 'function') return
   try {
@@ -554,9 +541,7 @@ async function loadSubsiteGroupsPool() {
     allSubsiteGroups.value = items
     groupsLoaded.value = true
   } catch {
-    if (allSubsiteGroups.value.length === 0 && props.groups.length > 0) {
-      allSubsiteGroups.value = [...props.groups]
-    }
+    // Keep provisional props.groups until an unfiltered fetch succeeds.
   }
 }
 
@@ -668,11 +653,18 @@ const accountTypeFilterOptions = computed<SelectOption[]>(() => [
 ])
 
 // Selection state
+const SUBSITE_ACCOUNT_BATCH_CHUNK_SIZE = 100
 const selectedIds = ref<number[]>([])
 const selectingAllResults = ref(false)
+let selectAllSeq = 0
 const allResultsSelected = computed(
   () => total.value > 0 && selectedIds.value.length >= total.value,
 )
+
+function invalidateSelectAll() {
+  selectAllSeq++
+  selectingAllResults.value = false
+}
 
 const selectedAccountPlatforms = computed<string[]>(() => {
   const byId = new Map(accounts.value.map((a) => [a.id, a.platform]))
@@ -723,26 +715,39 @@ function selectCurrentPage() {
 }
 
 function clearSelection() {
+  invalidateSelectAll()
   selectedIds.value = []
 }
 
 async function selectAllMatchingResults() {
   if (props.readOnly || selectingAllResults.value || !adapter.listAccounts) return
+  const seq = ++selectAllSeq
+  const querySnapshot = currentListFilters()
   selectingAllResults.value = true
   try {
     const allItems = await fetchPaginatedItems(
       async (p, ps) => {
-        const res = await adapter.listAccounts!(p, ps, currentListFilters())
+        if (seq !== selectAllSeq) {
+          return { items: [], total: 0, page: p, page_size: ps, pages: 0 }
+        }
+        const res = await adapter.listAccounts!(p, ps, querySnapshot)
+        if (seq !== selectAllSeq) {
+          return { items: [], total: 0, page: p, page_size: ps, pages: 0 }
+        }
         return { items: res.items, total: res.total, page: p, page_size: ps, pages: Math.ceil(res.total / ps) }
       },
       100,
       1000,
     )
+    if (seq !== selectAllSeq) return
     selectedIds.value = Array.from(new Set(allItems.map((item) => item.id)))
   } catch (error) {
+    if (seq !== selectAllSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    selectingAllResults.value = false
+    if (seq === selectAllSeq) {
+      selectingAllResults.value = false
+    }
   }
 }
 
@@ -752,6 +757,8 @@ const editModalOpen = ref(false)
 const editLoading = ref(false)
 const editingAccount = ref<Account | null>(null)
 const batchEditModalOpen = ref(false)
+const batchEditIds = ref<number[]>([])
+const batchEditPlatforms = ref<string[]>([])
 const testingAccount = ref<BatchTestAccount | null>(null)
 const batchTestModalOpen = ref(false)
 const batchTestAccounts = ref<BatchTestAccount[]>([])
@@ -776,6 +783,7 @@ const pendingDeleteAccount = ref<Account | null>(null)
 const pendingTempUnschedAccount = ref<Account | null>(null)
 
 interface PendingAccountBatchConfirm {
+  ids: number[]
   action: SubsiteSelfOperatedAccountBatchAction
   schedulable?: boolean
   title: string
@@ -855,6 +863,7 @@ async function loadAccounts() {
 }
 
 function handleFiltersUpdate(next: Record<string, any>) {
+  invalidateSelectAll()
   filters.platform = typeof next.platform === 'string' ? next.platform : ''
   filters.type = typeof next.type === 'string' ? next.type : ''
   filters.status = typeof next.status === 'string' ? next.status : ''
@@ -863,11 +872,13 @@ function handleFiltersUpdate(next: Record<string, any>) {
 }
 
 function handleFiltersChange() {
+  invalidateSelectAll()
   page.value = 1
   void loadAccounts()
 }
 
 function handleSearchInput(val: string) {
+  invalidateSelectAll()
   filters.search = val
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
@@ -895,6 +906,7 @@ function handlePageSizeChange(nextSize: number) {
 }
 
 function handleToggleUpstreamHostFilter(hostKey: string) {
+  invalidateSelectAll()
   filters.upstream_host = filters.upstream_host === hostKey ? '' : hostKey
   page.value = 1
   void loadAccounts()
@@ -902,6 +914,7 @@ function handleToggleUpstreamHostFilter(hostKey: string) {
 
 function handleClearUpstreamHostFilter() {
   if (!filters.upstream_host) return
+  invalidateSelectAll()
   filters.upstream_host = ''
   page.value = 1
   void loadAccounts()
@@ -968,6 +981,8 @@ async function handleAccountUpdated(updated: Account) {
 
 function openBatchEditDialog() {
   if (props.readOnly || selectedIds.value.length === 0) return
+  batchEditIds.value = [...selectedIds.value]
+  batchEditPlatforms.value = [...selectedAccountPlatforms.value]
   batchEditModalOpen.value = true
   void loadSubsiteGroupsPool()
 }
@@ -1180,10 +1195,12 @@ function requestAccountBatch(
   action: SubsiteSelfOperatedAccountBatchAction,
   schedulable?: boolean,
 ) {
-  const count = selectedIds.value.length
+  const ids = [...selectedIds.value]
+  const count = ids.length
   if (count === 0 || props.readOnly) return
   if (action === 'enable') {
     pendingBatchConfirm.value = {
+      ids,
       action,
       title: t('subsiteAdmin.batch.confirmEnableTitle'),
       message: t('subsiteAdmin.batch.confirmEnableMessage', { count }),
@@ -1193,6 +1210,7 @@ function requestAccountBatch(
   }
   if (action === 'disable') {
     pendingBatchConfirm.value = {
+      ids,
       action,
       title: t('subsiteAdmin.batch.confirmDisableTitle'),
       message: t('subsiteAdmin.batch.confirmDisableMessage', { count }),
@@ -1202,6 +1220,7 @@ function requestAccountBatch(
   }
   if (action === 'set_schedulable') {
     pendingBatchConfirm.value = {
+      ids,
       action,
       schedulable,
       title: t('subsiteAdmin.batch.confirmSchedulableTitle'),
@@ -1217,6 +1236,7 @@ function requestAccountBatch(
   }
   if (action === 'clear_error') {
     pendingBatchConfirm.value = {
+      ids,
       action,
       title: t('subsiteAdmin.batch.confirmClearErrorTitle'),
       message: t('subsiteAdmin.batch.confirmClearErrorMessage', { count }),
@@ -1225,6 +1245,7 @@ function requestAccountBatch(
     return
   }
   pendingBatchConfirm.value = {
+    ids,
     action: 'delete',
     title: t('subsiteAdmin.batch.confirmDeleteTitle'),
     message: t('subsiteAdmin.batch.confirmDeleteMessage', { count }),
@@ -1235,23 +1256,48 @@ function requestAccountBatch(
 
 async function confirmBatchOperation() {
   const pending = pendingBatchConfirm.value
-  if (!pending || props.readOnly) return
+  if (!pending || pending.ids.length === 0 || props.readOnly) return
   pendingBatchConfirm.value = null
   batchRunning.value = true
+  const aggregated: SubsiteBatchResult = {
+    total: 0,
+    success_count: 0,
+    failed_count: 0,
+    success_ids: [],
+    failed_ids: [],
+    results: [],
+  }
   try {
-    const result = await subsiteAdminAPI.batchSelfOperatedAccounts({
-      ids: selectedIds.value,
-      action: pending.action,
-      schedulable: pending.schedulable,
-    })
-    notifySubsiteBatchResult(result, appStore, t)
-    if (result.success_ids.length > 0) {
-      const doneSet = new Set(result.success_ids)
+    for (let offset = 0; offset < pending.ids.length; offset += SUBSITE_ACCOUNT_BATCH_CHUNK_SIZE) {
+      const chunk = pending.ids.slice(offset, offset + SUBSITE_ACCOUNT_BATCH_CHUNK_SIZE)
+      const result = await subsiteAdminAPI.batchSelfOperatedAccounts({
+        ids: chunk,
+        action: pending.action,
+        schedulable: pending.schedulable,
+      })
+      aggregated.total += result.total ?? chunk.length
+      aggregated.success_count += result.success_count ?? 0
+      aggregated.failed_count += result.failed_count ?? 0
+      if (Array.isArray(result.success_ids)) aggregated.success_ids.push(...result.success_ids)
+      if (Array.isArray(result.failed_ids)) aggregated.failed_ids.push(...result.failed_ids)
+      if (result.results?.length) {
+        aggregated.results!.push(...result.results)
+      }
+    }
+    notifySubsiteBatchResult(aggregated, appStore, t)
+    if (aggregated.success_ids.length > 0) {
+      const doneSet = new Set(aggregated.success_ids)
       selectedIds.value = selectedIds.value.filter((id) => !doneSet.has(id))
     }
     emit('accounts-mutated')
     await loadAccounts()
   } catch (error) {
+    if (aggregated.success_ids.length > 0) {
+      const doneSet = new Set(aggregated.success_ids)
+      selectedIds.value = selectedIds.value.filter((id) => !doneSet.has(id))
+      emit('accounts-mutated')
+      await loadAccounts()
+    }
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
@@ -1628,6 +1674,7 @@ onMounted(() => {
 onUnmounted(() => {
   accountsLoadSeq++
   editLoadSeq++
+  invalidateSelectAll()
   idlePrewarm.cancel()
   invalidateUpstreamBillingPolls(false)
   if (searchTimer) {

@@ -4,6 +4,9 @@ import {
   getCurrentInstance,
   h,
   onUnmounted,
+  ref,
+  shallowRef,
+  watch,
   type AsyncComponentLoader,
   type Component,
 } from 'vue'
@@ -111,6 +114,17 @@ export function defineAsyncModal<T extends Component = Component>(
     },
   }
 
+  const emitCloseFromAttrs = (attrs: Record<string, unknown>) => {
+    const onClose = attrs.onClose as (() => void) | undefined
+    onClose?.()
+    const onUpdateShow = attrs['onUpdate:show'] as ((value: boolean) => void) | undefined
+    onUpdateShow?.(false)
+    const onUpdateOpen = attrs['onUpdate:open'] as ((value: boolean) => void) | undefined
+    onUpdateOpen?.(false)
+    const onUpdateModelValue = attrs['onUpdate:modelValue'] as ((value: boolean) => void) | undefined
+    onUpdateModelValue?.(false)
+  }
+
   const loadingComponent = defineComponent({
     name: options.name ? `${options.name}Shell` : 'AsyncDialogShellWrapper',
     inheritAttrs: false,
@@ -123,25 +137,74 @@ export function defineAsyncModal<T extends Component = Component>(
           loadingTextKey: options.loadingTextKey,
           width: options.width ?? 'wide',
           testId: options.shellTestId,
-          onClose: () => {
-            const onClose = attrs.onClose as (() => void) | undefined
-            onClose?.()
-            const onUpdateShow = attrs['onUpdate:show'] as ((value: boolean) => void) | undefined
-            onUpdateShow?.(false)
-            const onUpdateOpen = attrs['onUpdate:open'] as ((value: boolean) => void) | undefined
-            onUpdateOpen?.(false)
-            const onUpdateModelValue = attrs['onUpdate:modelValue'] as ((value: boolean) => void) | undefined
-            onUpdateModelValue?.(false)
-          },
+          onClose: () => emitCloseFromAttrs(attrs),
         })
     },
   })
 
-  const component = defineAsyncComponent<T>({
-    loader: memoizedLoader,
-    loadingComponent,
-    delay: options.delay ?? 0,
-  })
+  const component = defineComponent({
+    name: options.name ?? 'AsyncModalHost',
+    inheritAttrs: false,
+    setup(_props, { attrs, slots }) {
+      const attempt = ref(0)
+      const loadFailed = ref(false)
+
+      const buildInnerAsync = () =>
+        defineAsyncComponent<T>({
+          loader: () =>
+            Promise.resolve(memoizedLoader())
+              .then((mod) => {
+                loadFailed.value = false
+                return mod
+              })
+              .catch((error) => {
+                loadFailed.value = true
+                throw error
+              }),
+          loadingComponent,
+          errorComponent: defineComponent({
+            name: options.name ? `${options.name}ErrorShell` : 'AsyncDialogErrorShellWrapper',
+            inheritAttrs: false,
+            setup(_errProps, { attrs: errAttrs }) {
+              return () =>
+                h(AsyncDialogShell, {
+                  show: Boolean(errAttrs.show ?? errAttrs.open ?? errAttrs.modelValue),
+                  title: options.title,
+                  titleKey: options.titleKey,
+                  width: options.width ?? 'wide',
+                  testId: options.shellTestId,
+                  error: true,
+                  onClose: () => emitCloseFromAttrs(errAttrs),
+                  onRetry: retryLoad,
+                })
+            },
+          }),
+          delay: options.delay ?? 0,
+        })
+
+      const innerComponent = shallowRef<Component>(buildInnerAsync())
+
+      function retryLoad() {
+        if (!resolved) {
+          inflight = null
+        }
+        loadFailed.value = false
+        attempt.value += 1
+        innerComponent.value = buildInnerAsync()
+      }
+
+      watch(
+        () => Boolean(attrs.show ?? attrs.open ?? attrs.modelValue),
+        (open, prevOpen) => {
+          if (open && !prevOpen && loadFailed.value) {
+            retryLoad()
+          }
+        },
+      )
+
+      return () => h(innerComponent.value, { ...attrs, key: attempt.value }, slots)
+    },
+  }) as unknown as T
 
   return {
     component,

@@ -468,7 +468,7 @@
     />
     <UserApiKeysModal v-if="showApiKeysModal" :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
     <UserAllowedGroupsModal v-if="showAllowedGroupsModal" :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="handleUserMutationSuccess" />
-    <UserBalanceModal v-if="showBalanceModal" :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleUserMutationSuccess" />
+    <UserBalanceModal v-if="hasOpenedBalanceModal || showBalanceModal" :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleUserMutationSuccess" />
     <UserBalanceHistoryModal v-if="showBalanceHistoryModal" :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
     <GroupReplaceModal v-if="showGroupReplaceModal" :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="handleUserMutationSuccess" />
     <UserAttributesConfigModal v-if="showAttributesModal" :show="showAttributesModal" @close="handleAttributesModalClose" />
@@ -1332,6 +1332,7 @@ const reset2FAUser = ref<AdminUser | null>(null)
 
 // Balance (Deposit/Withdraw) modal state
 const showBalanceModal = ref(false)
+const hasOpenedBalanceModal = ref(false)
 const balanceUser = ref<AdminUser | null>(null)
 const balanceOperation = ref<'add' | 'subtract'>('add')
 
@@ -1739,12 +1740,14 @@ const confirmBulkDelete = async () => {
 const handleDeposit = (user: AdminUser) => {
   balanceUser.value = user
   balanceOperation.value = 'add'
+  hasOpenedBalanceModal.value = true
   showBalanceModal.value = true
 }
 
 const handleWithdraw = (user: AdminUser) => {
   balanceUser.value = user
   balanceOperation.value = 'subtract'
+  hasOpenedBalanceModal.value = true
   showBalanceModal.value = true
 }
 

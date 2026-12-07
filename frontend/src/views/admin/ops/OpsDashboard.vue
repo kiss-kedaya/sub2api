@@ -112,7 +112,7 @@
         </BaseDialog>
 
         <OpsErrorDetailsModal
-          v-if="showErrorDetails"
+          v-if="hasOpenedErrorDetails || showErrorDetails"
           :show="showErrorDetails"
           :time-range="timeRange"
           :custom-start-time="customStartTime"
@@ -128,7 +128,7 @@
         <OpsErrorDetailModal v-if="showErrorModal" v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="errorDetailsType" :back-to-list="detailReturnTarget !== null" @back="handleBackToList" />
 
         <OpsRequestDetailsModal
-          v-if="showRequestDetails"
+          v-if="hasOpenedRequestDetails || showRequestDetails"
           v-model="showRequestDetails"
           :time-range="timeRange"
           :preset="requestDetailsPreset"
@@ -399,9 +399,19 @@ const selectedErrorId = ref<number | null>(null)
 const showErrorModal = ref(false)
 
 const showErrorDetails = ref(false)
+const hasOpenedErrorDetails = ref(false)
 const errorDetailsType = ref<'request' | 'upstream'>('request')
 
 const showRequestDetails = ref(false)
+const hasOpenedRequestDetails = ref(false)
+
+watch(showErrorDetails, (open) => {
+  if (open) hasOpenedErrorDetails.value = true
+}, { immediate: true })
+
+watch(showRequestDetails, (open) => {
+  if (open) hasOpenedRequestDetails.value = true
+}, { immediate: true })
 const requestDetailsPreset = ref<OpsRequestDetailsPreset>({
   title: '',
   kind: 'all',

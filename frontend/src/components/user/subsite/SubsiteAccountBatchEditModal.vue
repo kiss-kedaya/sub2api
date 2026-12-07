@@ -262,17 +262,41 @@ async function handleSubmit() {
     updates.group_ids = form.group_ids.map(Number)
   }
 
+  const CHUNK_SIZE = 100
+  const targetIds = [...props.accountIds]
+  const aggregated: SubsiteBatchResult = {
+    total: 0,
+    success_count: 0,
+    failed_count: 0,
+    success_ids: [],
+    failed_ids: [],
+    results: [],
+  }
   submitting.value = true
   try {
-    const result = await subsiteAdminAPI.batchSelfOperatedAccounts({
-      ids: props.accountIds,
-      action: 'batch_update',
-      updates,
-    })
-    notifySubsiteBatchResult(result, appStore, t)
-    emit('updated', result)
+    for (let offset = 0; offset < targetIds.length; offset += CHUNK_SIZE) {
+      const chunk = targetIds.slice(offset, offset + CHUNK_SIZE)
+      const result = await subsiteAdminAPI.batchSelfOperatedAccounts({
+        ids: chunk,
+        action: 'batch_update',
+        updates,
+      })
+      aggregated.total += result.total ?? chunk.length
+      aggregated.success_count += result.success_count ?? 0
+      aggregated.failed_count += result.failed_count ?? 0
+      if (Array.isArray(result.success_ids)) aggregated.success_ids.push(...result.success_ids)
+      if (Array.isArray(result.failed_ids)) aggregated.failed_ids.push(...result.failed_ids)
+      if (result.results?.length) {
+        aggregated.results!.push(...result.results)
+      }
+    }
+    notifySubsiteBatchResult(aggregated, appStore, t)
+    emit('updated', aggregated)
     emit('close')
   } catch (error) {
+    if (aggregated.success_ids.length > 0) {
+      emit('updated', aggregated)
+    }
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {

@@ -5,7 +5,25 @@
     :width="width"
     @close="handleClose"
   >
-    <div :data-testid="testId" class="space-y-6">
+    <div v-if="error" :data-testid="`${testId}-error`" class="space-y-4 py-2">
+      <p class="text-sm text-error">{{ t('common.unknownError') }}</p>
+      <div class="flex items-center justify-end gap-2">
+        <UButton
+          color="neutral"
+          variant="subtle"
+          :label="t('common.close')"
+          @click="handleClose"
+        />
+        <UButton
+          color="primary"
+          variant="solid"
+          :label="t('common.tryAgain')"
+          data-testid="async-dialog-retry"
+          @click="emit('retry')"
+        />
+      </div>
+    </div>
+    <div v-else :data-testid="testId" class="space-y-6">
       <div class="flex items-center gap-3">
         <USkeleton class="size-9 rounded-full" />
         <div class="flex-1 space-y-2">
@@ -40,6 +58,7 @@ interface Props {
   loadingTextKey?: string
   width?: DialogWidth
   testId?: string
+  error?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -51,10 +70,12 @@ const props = withDefaults(defineProps<Props>(), {
   loadingTextKey: '',
   width: 'wide',
   testId: 'async-dialog-shell',
+  error: false,
 })
 
 const emit = defineEmits<{
   close: []
+  retry: []
   'update:show': [value: boolean]
   'update:open': [value: boolean]
   'update:modelValue': [value: boolean]

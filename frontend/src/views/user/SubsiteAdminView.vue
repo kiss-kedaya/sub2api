@@ -3773,10 +3773,26 @@
         <p class="text-xs text-muted">
           {{ t('subsiteAdmin.batch.setAllowedGroupsHint', { count: userSelection.selectedCount.value }) }}
         </p>
+        <div
+          v-if="usersBatchGroupsLoadError"
+          class="flex items-center justify-between gap-2 rounded-lg border border-error/30 bg-error/5 px-3 py-2 text-xs text-error"
+          data-testid="users-batch-groups-load-error"
+        >
+          <span>{{ t('common.unknownError') }}</span>
+          <UButton
+            size="xs"
+            color="error"
+            variant="soft"
+            :label="t('common.tryAgain')"
+            data-testid="users-batch-groups-retry"
+            @click="reloadUsersBatchGroupsOptions"
+          />
+        </div>
         <UFormField :label="t('subsiteAdmin.users.allowedGroupsLabel')">
           <Select
             v-model="usersBatchAllowedGroups"
             multiple
+            :disabled="usersBatchGroupsLoading || !usersBatchGroupsReady"
             :options="assignableGroupSelectOptions"
             :placeholder="t('subsiteAdmin.batch.setAllowedGroupsPlaceholder')"
             data-testid="users-batch-allowed-groups-select"
@@ -3785,12 +3801,13 @@
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="usersBatchGroupsDialogOpen = false" />
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeUsersBatchGroupsDialog" />
           <UButton
             type="submit"
             form="subsite-users-batch-groups-form"
             color="primary"
-            :loading="batchRunningUsers"
+            :loading="batchRunningUsers || usersBatchGroupsLoading"
+            :disabled="batchRunningUsers || usersBatchGroupsLoading || !usersBatchGroupsReady"
             :label="t('common.confirm')"
             data-testid="users-batch-groups-submit"
           />
@@ -3816,7 +3833,7 @@
     />
 
     <SubsiteClawbackDialog
-      v-if="clawbackModalOpen"
+      v-if="hasOpenedClawbackModal || clawbackModalOpen"
       :show="clawbackModalOpen"
       :user="clawbackTargetUser"
       :read-only="isSubsiteReadOnly"
@@ -5350,28 +5367,30 @@ const assignableGroupSelectOptions = computed(() =>
   }),
 )
 
-async function loadAssignableGroups(force = false) {
-  if (assignableGroupsLoaded.value && !force) return
+async function loadAssignableGroups(force = false): Promise<boolean> {
+  if (assignableGroupsLoaded.value && !force) return true
   if (typeof subsiteAdminAPI.listAssignableGroups !== 'function') {
     if (!groupsLoaded.value) {
-      await loadGroups()
+      return await loadGroups()
     }
-    return
+    return true
   }
   const requestSeq = ++assignableGroupsRequestSeq
   try {
     const res = await subsiteAdminAPI.listAssignableGroups()
-    if (requestSeq !== assignableGroupsRequestSeq) return
+    if (requestSeq !== assignableGroupsRequestSeq) return false
     assignableGroups.value = res.items
     assignableGroupsLoaded.value = true
+    return true
   } catch (error) {
-    if (requestSeq !== assignableGroupsRequestSeq) return
+    if (requestSeq !== assignableGroupsRequestSeq) return false
     // Fallback to already-loaded distributable groups when assignable-groups endpoint fails transiently
     if (!groupsLoaded.value) {
       await loadGroups()
     } else {
       appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
     }
+    return false
   }
 }
 
@@ -5417,17 +5436,19 @@ async function reconcileAutoSyncRuleFromServer() {
   }
 }
 
-async function loadGroups() {
+async function loadGroups(): Promise<boolean> {
   const groupsSeq = ++groupsReadSeq
   const readGen = autoSyncRuleGen
   const readSeq = ++autoSyncRuleReadSeq
   groupsLoading.value = true
   autoSyncRuleLoading.value = true
+  let succeeded = false
   try {
     const res = await subsiteAdminAPI.listGroups()
     if (groupsSeq === groupsReadSeq) {
       groups.value = res.items
       groupsLoaded.value = true
+      succeeded = true
       syncOverviewActiveGroupsCount()
     }
     if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
@@ -5467,6 +5488,7 @@ async function loadGroups() {
       autoSyncRuleLoading.value = false
     }
   }
+  return succeeded
 }
 
 async function handleSaveAutoSyncRule(payload: UpdateSubsiteGroupAutoSyncRuleRequest) {
@@ -5862,10 +5884,12 @@ async function loadUsers() {
 }
 
 const clawbackModalOpen = ref(false)
+const hasOpenedClawbackModal = ref(false)
 const clawbackTargetUser = ref<SubsiteDownstreamUser | null>(null)
 
 function openClawbackModal(user: SubsiteDownstreamUser | null) {
   clawbackTargetUser.value = user
+  hasOpenedClawbackModal.value = true
   clawbackModalOpen.value = true
 }
 
@@ -6459,6 +6483,10 @@ const usersBatchDisableDialogOpen = ref(false)
 const usersBatchDisableReason = ref('')
 const usersBatchGroupsDialogOpen = ref(false)
 const usersBatchAllowedGroups = ref<number[]>([])
+const usersBatchGroupsLoading = ref(false)
+const usersBatchGroupsReady = ref(false)
+const usersBatchGroupsLoadError = ref(false)
+let usersBatchGroupsOpenSeq = 0
 
 function requestUsersBatchEnable() {
   if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
@@ -6514,18 +6542,48 @@ async function confirmUsersBatchDisable() {
   }
 }
 
+async function reloadUsersBatchGroupsOptions() {
+  const seq = ++usersBatchGroupsOpenSeq
+  usersBatchGroupsLoading.value = true
+  usersBatchGroupsReady.value = false
+  usersBatchGroupsLoadError.value = false
+  const [groupsOk, assignableOk] = await Promise.all([
+    !groupsLoaded.value ? loadGroups() : Promise.resolve(true),
+    loadAssignableGroups(true),
+  ])
+  if (seq !== usersBatchGroupsOpenSeq) return
+  usersBatchGroupsLoading.value = false
+  if (groupsOk && assignableOk) {
+    usersBatchGroupsReady.value = true
+  } else {
+    usersBatchGroupsLoadError.value = true
+  }
+}
+
 function openUsersBatchGroupsDialog() {
   if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
   usersBatchAllowedGroups.value = []
   usersBatchGroupsDialogOpen.value = true
-  void Promise.all([
-    !groupsLoaded.value ? loadGroups() : Promise.resolve(),
-    loadAssignableGroups(true),
-  ])
+  void reloadUsersBatchGroupsOptions()
+}
+
+function closeUsersBatchGroupsDialog() {
+  usersBatchGroupsOpenSeq++
+  usersBatchGroupsDialogOpen.value = false
+  usersBatchGroupsLoading.value = false
+  usersBatchGroupsReady.value = false
+  usersBatchGroupsLoadError.value = false
 }
 
 async function confirmUsersBatchAllowedGroups() {
-  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  if (
+    isSubsiteReadOnly.value ||
+    userSelection.selectedCount.value === 0 ||
+    usersBatchGroupsLoading.value ||
+    !usersBatchGroupsReady.value
+  ) {
+    return
+  }
   batchRunningUsers.value = true
   try {
     const res = await subsiteAdminAPI.batchUpdateUsers({
@@ -6533,7 +6591,7 @@ async function confirmUsersBatchAllowedGroups() {
       action: 'set_allowed_groups',
       allowed_groups: [...usersBatchAllowedGroups.value],
     })
-    usersBatchGroupsDialogOpen.value = false
+    closeUsersBatchGroupsDialog()
     notifySubsiteBatchResult(res, appStore, t)
     if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
     await loadUsers()

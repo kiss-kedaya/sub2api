@@ -9,20 +9,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	agentSetupPromptDefaultSiteName = "AI API Gateway"
-	agentSetupPromptCacheControl    = "public, max-age=300"
-	agentSetupPromptSettingsTimeout = 2 * time.Second
+	agentSetupPromptDefaultSiteName   = "AI API Gateway"
+	agentSetupPromptCacheControl      = "public, max-age=300"
+	agentSetupPromptFallbackCacheCtrl = "private, no-store"
+	agentSetupPromptSettingsTimeout   = 2 * time.Second
 )
 
 // AgentSetupPromptSettingsReader abstracts public branding reads for /agent-setup/prompt.md.
 type AgentSetupPromptSettingsReader interface {
 	GetPublicSettings(ctx context.Context) (*service.PublicSettings, error)
+	GetFrontendURL(ctx context.Context) string
 }
 
 // AgentSetupPromptHandler serves the tenant-aware Markdown onboarding prompt
@@ -41,10 +44,14 @@ func NewAgentSetupPromptHandler(settings AgentSetupPromptSettingsReader) *AgentS
 // multi-tenant white-label isolation (Vary: Host, zero main-site leakage on subsites).
 func (h *AgentSetupPromptHandler) Get(c *gin.Context) {
 	middleware.AppendVaryHeader(c, "Host")
-	c.Header("Cache-Control", agentSetupPromptCacheControl)
 	c.Header("X-Content-Type-Options", "nosniff")
 
-	siteName, origin := h.resolveTenantIdentity(c)
+	siteName, origin, requestDerived := h.resolveTenantIdentity(c)
+	if requestDerived {
+		c.Header("Cache-Control", agentSetupPromptFallbackCacheCtrl)
+	} else {
+		c.Header("Cache-Control", agentSetupPromptCacheControl)
+	}
 	body := renderAgentSetupPromptMarkdown(siteName, origin)
 
 	if c.Request != nil && c.Request.Method == http.MethodHead {
@@ -56,7 +63,7 @@ func (h *AgentSetupPromptHandler) Get(c *gin.Context) {
 	c.Data(http.StatusOK, "text/markdown; charset=utf-8", []byte(body))
 }
 
-func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteName, origin string) {
+func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteName, origin string, requestDerived bool) {
 	if c != nil && c.Request != nil {
 		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
 			domain := sanitizeAgentPromptHost(tenant.Domain)
@@ -68,9 +75,9 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 				name = agentSetupPromptDefaultSiteName
 			}
 			if domain != "" {
-				return name, "https://" + domain
+				return name, "https://" + domain, false
 			}
-			return name, resolveRequestOriginForPrompt(c)
+			return name, resolveRequestOriginForPrompt(c), true
 		}
 	}
 
@@ -80,9 +87,12 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 		defer cancel()
 		if pub, err := h.settings.GetPublicSettings(ctx); err == nil && pub != nil {
 			siteName = sanitizeAgentPromptSiteName(pub.SiteName)
-			if o := extractOriginForAgentPrompt(pub.DocURL); o != "" {
+			if o := extractOriginForAgentPrompt(pub.APIBaseURL); o != "" {
 				configuredOrigin = o
-			} else if o := extractOriginForAgentPrompt(pub.APIBaseURL); o != "" {
+			}
+		}
+		if configuredOrigin == "" {
+			if o := extractOriginForAgentPrompt(h.settings.GetFrontendURL(ctx)); o != "" {
 				configuredOrigin = o
 			}
 		}
@@ -91,6 +101,7 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 	origin = configuredOrigin
 	if origin == "" {
 		origin = resolveRequestOriginForPrompt(c)
+		requestDerived = true
 	}
 	if siteName == "" {
 		if parsed, err := url.Parse(origin); err == nil && parsed.Host != "" {
@@ -100,7 +111,7 @@ func (h *AgentSetupPromptHandler) resolveTenantIdentity(c *gin.Context) (siteNam
 	if siteName == "" {
 		siteName = agentSetupPromptDefaultSiteName
 	}
-	return siteName, origin
+	return siteName, origin, requestDerived
 }
 
 func sanitizeAgentPromptSiteName(raw string) string {
@@ -182,7 +193,7 @@ func resolveRequestOriginForPrompt(c *gin.Context) string {
 		return "https://your-gateway.example.com"
 	}
 	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")), "https") {
+	if ip.IsContextHTTPS(c) {
 		scheme = "https"
 	}
 	return scheme + "://" + host

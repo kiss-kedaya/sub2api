@@ -1,4 +1,4 @@
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineAsyncModal, useIdleModalPrewarm } from '../useAsyncModal'
@@ -26,6 +26,13 @@ const BaseDialogStub = defineComponent({
 const USkeletonStub = defineComponent({
   name: 'USkeleton',
   template: '<div class="skeleton-stub" />',
+})
+
+const UButtonStub = defineComponent({
+  name: 'UButton',
+  props: { label: { type: String, default: '' } },
+  emits: ['click'],
+  template: '<button type="button" @click="$emit(\'click\')">{{ label }}<slot /></button>',
 })
 
 const originalRequestIdleCallback = (window as Window & { requestIdleCallback?: unknown }).requestIdleCallback
@@ -148,6 +155,85 @@ describe('useAsyncModal', () => {
 
     rightClickModal.prefetchHandlers.pointerdown({ pointerType: 'mouse', button: 0 } as PointerEvent)
     expect(rightClickLoader).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers a mounted async modal after import failure via retry button and via close/reopen', async () => {
+    const RealModal = defineComponent({
+      name: 'RecoveredModal',
+      props: { show: Boolean },
+      template: '<div v-if="show" data-testid="recovered-modal">recovered</div>',
+    })
+
+    // Case 1: explicit retry button click
+    const retryLoader = vi
+      .fn<() => Promise<ReturnType<typeof defineComponent>>>()
+      .mockRejectedValueOnce(new Error('chunk 404'))
+      .mockResolvedValueOnce(RealModal)
+    const retryModal = defineAsyncModal(retryLoader, {
+      name: 'RetryModal',
+      shellTestId: 'retry-shell',
+    })
+    const RetryHost = defineComponent({
+      setup() {
+        const Comp = retryModal.component
+        return () => h(Comp, { show: true })
+      },
+    })
+    const retryWrapper = mount(RetryHost, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          USkeleton: USkeletonStub,
+          UButton: UButtonStub,
+        },
+      },
+    })
+    await flushPromises()
+    expect(retryLoader).toHaveBeenCalledTimes(1)
+    expect(retryWrapper.find('[data-testid="retry-shell-error"]').exists()).toBe(true)
+
+    await retryWrapper.get('[data-testid="async-dialog-retry"]').trigger('click')
+    await flushPromises()
+    expect(retryLoader).toHaveBeenCalledTimes(2)
+    expect(retryWrapper.find('[data-testid="recovered-modal"]').exists()).toBe(true)
+    retryWrapper.unmount()
+
+    // Case 2: persistently mounted modal (like ConnectHubView) recovers on close -> reopen
+    const reopenLoader = vi
+      .fn<() => Promise<ReturnType<typeof defineComponent>>>()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(RealModal)
+    const reopenModal = defineAsyncModal(reopenLoader, {
+      name: 'ReopenModal',
+      shellTestId: 'reopen-shell',
+    })
+    const showRef = ref(true)
+    const ReopenHost = defineComponent({
+      setup() {
+        const Comp = reopenModal.component
+        return () => h(Comp, { show: showRef.value })
+      },
+    })
+    const reopenWrapper = mount(ReopenHost, {
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          USkeleton: USkeletonStub,
+          UButton: UButtonStub,
+        },
+      },
+    })
+    await flushPromises()
+    expect(reopenLoader).toHaveBeenCalledTimes(1)
+    expect(reopenWrapper.find('[data-testid="reopen-shell-error"]').exists()).toBe(true)
+
+    showRef.value = false
+    await nextTick()
+    showRef.value = true
+    await flushPromises()
+    expect(reopenLoader).toHaveBeenCalledTimes(2)
+    expect(reopenWrapper.find('[data-testid="recovered-modal"]').exists()).toBe(true)
+    reopenWrapper.unmount()
   })
 
   it('staggers idle modal prewarm, skips saveData, and cancels idle handles on unmount', async () => {

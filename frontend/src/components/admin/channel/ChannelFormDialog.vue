@@ -514,8 +514,8 @@
         <UButton
           type="submit"
           form="channel-form"
-          :disabled="submitting || readOnly"
-          :loading="submitting"
+          :disabled="submitting || readOnly || groupsLoading || !groupsReady"
+          :loading="submitting || groupsLoading || !groupsReady"
           :label="submitting
             ? t('common.submitting', 'Submitting...')
             : channel
@@ -579,11 +579,15 @@ const props = withDefaults(defineProps<{
   adapter: ChannelsAdapter
   groups: ChannelGroupOption[]
   groupsLoading?: boolean
+  groupsReady?: boolean
+  groupsVersion?: number
   allChannelsForConflict: Channel[]
   webSearchGlobalEnabled?: boolean
   readOnly?: boolean
 }>(), {
   groupsLoading: false,
+  groupsReady: true,
+  groupsVersion: 0,
   webSearchGlobalEnabled: false,
   readOnly: false,
 })
@@ -1792,7 +1796,7 @@ async function initFormFromChannel(channel: Channel | null) {
   }
 }
 
-let hydratedGroupsCount = 0
+let hydratedGroupsVersion: number | null = null
 let globalListenersAttached = false
 
 function attachGlobalListeners() {
@@ -1816,11 +1820,11 @@ watch(
   ([show, channel]) => {
     if (show) {
       attachGlobalListeners()
-      hydratedGroupsCount = props.groups.length
+      hydratedGroupsVersion = props.groupsReady ? props.groupsVersion : null
       void initFormFromChannel(channel)
     } else {
       detachGlobalListeners()
-      hydratedGroupsCount = 0
+      hydratedGroupsVersion = null
       resetForm()
     }
   },
@@ -1828,11 +1832,11 @@ watch(
 )
 
 watch(
-  () => props.groups,
-  (groups) => {
-    if (!props.show || !props.channel) return
-    if (hydratedGroupsCount === 0 && groups.length > 0) {
-      hydratedGroupsCount = groups.length
+  [() => props.groupsReady, () => props.groupsVersion, () => props.groups],
+  ([ready, version]) => {
+    if (!props.show || !props.channel || !ready) return
+    if (hydratedGroupsVersion !== version) {
+      hydratedGroupsVersion = version
       const sessionToken = dialogSessionToken.value
       form.platforms = apiToForm(props.channel)
       if (allowAccountStatsRules.value) {
@@ -1848,7 +1852,7 @@ function closeDialog() {
 }
 
 async function handleSubmit() {
-  if (submitting.value || props.readOnly || syncingTimePricingSectionUids.size > 0) return
+  if (submitting.value || props.readOnly || props.groupsLoading || !props.groupsReady || syncingTimePricingSectionUids.size > 0) return
   if (!form.name.trim()) {
     activeTab.value = 'basic'
     appStore.showError(t('admin.channels.nameRequired', 'Please enter a channel name'))
