@@ -3509,7 +3509,8 @@ const accountStatsBreakdownQuery = `
 		COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
 		COALESCE(SUM(input_tokens::bigint + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS total_tokens,
 		COALESCE(SUM(total_cost), 0) AS cost,
-		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS actual_cost
+		COALESCE(SUM(actual_cost), 0) AS actual_cost,
+		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS account_cost
 	FROM usage_logs
 	WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
 	GROUP BY GROUPING SETS (
@@ -3547,8 +3548,9 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 			totalTokens  int64
 			cost         float64
 			actualCost   float64
+			accountCost  float64
 		)
-		if err = rows.Scan(&dim, &key, &requests, &inputTokens, &outputTokens, &cacheCreate, &cacheRead, &totalTokens, &cost, &actualCost); err != nil {
+		if err = rows.Scan(&dim, &key, &requests, &inputTokens, &outputTokens, &cacheCreate, &cacheRead, &totalTokens, &cost, &actualCost, &accountCost); err != nil {
 			return out, err
 		}
 		switch dim {
@@ -3563,7 +3565,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 				TotalTokens:         totalTokens,
 				Cost:                cost,
 				ActualCost:          actualCost,
-				AccountCost:         actualCost,
+				AccountCost:         accountCost,
 			})
 		case accountStatsDimInboundEndpoint:
 			out.endpoints = append(out.endpoints, EndpointStat{
@@ -3572,6 +3574,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 				TotalTokens: totalTokens,
 				Cost:        cost,
 				ActualCost:  actualCost,
+				AccountCost: accountCost,
 			})
 		case accountStatsDimUpstreamEndpoint:
 			out.upstreamEndpoints = append(out.upstreamEndpoints, EndpointStat{
@@ -3580,6 +3583,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 				TotalTokens: totalTokens,
 				Cost:        cost,
 				ActualCost:  actualCost,
+				AccountCost: accountCost,
 			})
 		}
 	}
