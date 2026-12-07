@@ -89,7 +89,13 @@ func tryModelFilePricing(billingService *BillingService, model string, tokens Us
 		PricingAt:       pricingAt,
 		Resolver:        NewModelPricingResolver(nil, billingService),
 	})
-	if err != nil || breakdown == nil || breakdown.TotalCost <= 0 {
+	if err != nil || breakdown == nil || breakdown.TotalCost < 0 {
+		return nil
+	}
+	if breakdown.TotalCost == 0 &&
+		tokens.InputTokens == 0 && tokens.OutputTokens == 0 &&
+		tokens.CacheCreationTokens == 0 && tokens.CacheReadTokens == 0 &&
+		tokens.ImageOutputTokens == 0 {
 		return nil
 	}
 	return &breakdown.TotalCost

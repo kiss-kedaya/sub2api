@@ -730,7 +730,7 @@ func diffGroups(got, want []usagestats.GroupStat, omitAccountCost bool) string {
 	return ""
 }
 
-func diffEndpoints(name string, got, want []EndpointStat) string {
+func diffEndpoints(name string, got, want []EndpointStat, omitAccountCost bool) string {
 	index := func(rows []EndpointStat) map[string]EndpointStat {
 		m := make(map[string]EndpointStat, len(rows))
 		for _, row := range rows {
@@ -748,7 +748,8 @@ func diffEndpoints(name string, got, want []EndpointStat) string {
 			return fmt.Sprintf("%s endpoint %q missing", name, key)
 		}
 		if gotRow.Requests != wantRow.Requests || gotRow.TotalTokens != wantRow.TotalTokens ||
-			!rollupFloatClose(gotRow.Cost, wantRow.Cost) || !rollupFloatClose(gotRow.ActualCost, wantRow.ActualCost) {
+			!rollupFloatClose(gotRow.Cost, wantRow.Cost) || !rollupFloatClose(gotRow.ActualCost, wantRow.ActualCost) ||
+			(!omitAccountCost && !rollupFloatClose(gotRow.AccountCost, wantRow.AccountCost)) {
 			return fmt.Sprintf("%s endpoint %q: got %+v, want %+v", name, key, gotRow, wantRow)
 		}
 	}
@@ -776,16 +777,16 @@ func diffStats(got, want *UsageStats, scope string, omitAccountCost bool) string
 	if scope == usagestats.StatsScopeSummary {
 		return ""
 	}
-	if diff := diffEndpoints("inbound", got.Endpoints, want.Endpoints); diff != "" {
+	if diff := diffEndpoints("inbound", got.Endpoints, want.Endpoints, omitAccountCost); diff != "" {
 		return diff
 	}
 	if scope == usagestats.StatsScopeEndpoints {
 		return "" // the raw endpoint-only read has no upstream or path breakdown
 	}
-	if diff := diffEndpoints("upstream", got.UpstreamEndpoints, want.UpstreamEndpoints); diff != "" {
+	if diff := diffEndpoints("upstream", got.UpstreamEndpoints, want.UpstreamEndpoints, omitAccountCost); diff != "" {
 		return diff
 	}
-	return diffEndpoints("path", got.EndpointPaths, want.EndpointPaths)
+	return diffEndpoints("path", got.EndpointPaths, want.EndpointPaths, omitAccountCost)
 }
 
 func diffUserTrend(got, want []UserUsageTrendPoint) string {

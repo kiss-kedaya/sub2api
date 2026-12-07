@@ -619,21 +619,28 @@ func mergeMissingAdvancedPricingFields(dst, fb *LiteLLMModelPricing) bool {
 	changed := false
 
 	// Zero-price & partial-quote protection: never let an unpriced $0/$0 entry or
-	// omitted input/output side zero out a known paid model.
-	if !dst.TokenPricingAbsent && dst.InputCostPerToken == 0 && dst.OutputCostPerToken == 0 &&
-		!fb.TokenPricingAbsent && (fb.InputCostPerToken > 0 || fb.OutputCostPerToken > 0) {
-		dst.InputCostPerToken = fb.InputCostPerToken
-		dst.OutputCostPerToken = fb.OutputCostPerToken
-		dst.InputCostPerTokenExplicit = fb.InputCostPerTokenExplicit
-		dst.OutputCostPerTokenExplicit = fb.OutputCostPerTokenExplicit
-		changed = true
-	} else {
-		if !dst.InputCostPerTokenExplicit && dst.InputCostPerToken == 0 && fb.InputCostPerToken > 0 {
+	// omitted input/output side zero out a known paid model, while still honoring
+	// per-field explicit $0 overrides from pricing.override_file.
+	if !dst.TokenPricingAbsent && !fb.TokenPricingAbsent &&
+		dst.InputCostPerToken == 0 && dst.OutputCostPerToken == 0 &&
+		(fb.InputCostPerToken > 0 || fb.OutputCostPerToken > 0) {
+		if !dst.priceOverrides.input && fb.InputCostPerToken > 0 {
 			dst.InputCostPerToken = fb.InputCostPerToken
 			dst.InputCostPerTokenExplicit = fb.InputCostPerTokenExplicit
 			changed = true
 		}
-		if !dst.OutputCostPerTokenExplicit && dst.OutputCostPerToken == 0 && fb.OutputCostPerToken > 0 {
+		if !dst.priceOverrides.output && fb.OutputCostPerToken > 0 {
+			dst.OutputCostPerToken = fb.OutputCostPerToken
+			dst.OutputCostPerTokenExplicit = fb.OutputCostPerTokenExplicit
+			changed = true
+		}
+	} else {
+		if !dst.InputCostPerTokenExplicit && !dst.priceOverrides.input && dst.InputCostPerToken == 0 && fb.InputCostPerToken > 0 {
+			dst.InputCostPerToken = fb.InputCostPerToken
+			dst.InputCostPerTokenExplicit = fb.InputCostPerTokenExplicit
+			changed = true
+		}
+		if !dst.OutputCostPerTokenExplicit && !dst.priceOverrides.output && dst.OutputCostPerToken == 0 && fb.OutputCostPerToken > 0 {
 			dst.OutputCostPerToken = fb.OutputCostPerToken
 			dst.OutputCostPerTokenExplicit = fb.OutputCostPerTokenExplicit
 			changed = true

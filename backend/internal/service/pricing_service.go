@@ -239,9 +239,16 @@ var (
 	}
 )
 
+// tokenPriceOverrides tracks explicit nonnegative rates from pricing.override_file.
+// Keeping provenance with the parsed card avoids rereading the file on billing hot paths.
+type tokenPriceOverrides struct {
+	input, output, cacheRead bool
+}
+
 // LiteLLMModelPricing LiteLLM价格数据结构
 // 只保留我们需要的字段，使用指针来处理可能缺失的值
 type LiteLLMModelPricing struct {
+	priceOverrides                  tokenPriceOverrides
 	CacheStorageCostPerTokenPerHour float64 `json:"cache_storage_cost_per_token_per_hour"`
 	InputCostPerToken               float64 `json:"input_cost_per_token"`
 	InputCostPerTokenExplicit       bool    `json:"-"`
@@ -918,7 +925,7 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 			rawData[modelName] = corrected
 		}
 	}
-	rawData = s.applyPricingOverrides(rawData)
+	rawData, priceOverrides := s.applyPricingOverrides(rawData)
 
 	result := make(map[string]*LiteLLMModelPricing)
 	var orphanCacheTiers, lopsidedLadders []string
@@ -961,6 +968,7 @@ func (s *PricingService) parsePricingData(body []byte) (map[string]*LiteLLMModel
 		}
 
 		pricing := &LiteLLMModelPricing{
+			priceOverrides:        priceOverrides[modelName],
 			LiteLLMProvider:       entry.LiteLLMProvider,
 			Mode:                  entry.Mode,
 			SupportsPromptCaching: entry.SupportsPromptCaching,
@@ -1217,12 +1225,13 @@ func warnOrphanCacheTierFields(entries []string) {
 // 文件的解析都经过 parsePricingData，因此 override 是最高优先级的数据源。这里只修补
 // 已存在的条目：目录/回退里都没有的模型由 mergeOverrideOnlyModels 在两层数据合并后
 // 统一并入——若在此处抢先建条目，纯 override 条目会挡住回退文件中同名完整条目的合并。
-func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessage) map[string]json.RawMessage {
+func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessage) (map[string]json.RawMessage, map[string]tokenPriceOverrides) {
 	overrides := s.loadPricingOverrideEntries()
 	if len(overrides) == 0 {
-		return rawData
+		return rawData, nil
 	}
 	exactApplied := make(map[string]bool, len(overrides))
+	priceOverrides := make(map[string]tokenPriceOverrides, len(overrides))
 	for name, patch := range overrides {
 		base, ok := rawData[name]
 		if !ok {
@@ -1235,6 +1244,7 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 		}
 		rawData[name] = merged
 		exactApplied[name] = true
+		priceOverrides[name] = tokenPriceOverridesFromPatch(patch)
 	}
 	// 大小写无关的回退匹配：例如 models.dev 归一化键为 minimax-m2.7 而 fallback 键为 MiniMax-M2.7，
 	// 确保 null 删除字段在回退层合并时保持最高权威，不被未打补丁的回退条目复活。
@@ -1265,9 +1275,43 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 				break
 			}
 			rawData[target] = merged
+			priceOverrides[target] = mergeTokenPriceOverridesFromPatch(priceOverrides[target], patch)
 		}
 	}
-	return rawData
+	return rawData, priceOverrides
+}
+
+func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
+	return mergeTokenPriceOverridesFromPatch(tokenPriceOverrides{}, patch)
+}
+
+func mergeTokenPriceOverridesFromPatch(base tokenPriceOverrides, patch json.RawMessage) tokenPriceOverrides {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(patch, &fields) != nil {
+		return base
+	}
+	applyField := func(cur bool, field string) bool {
+		raw, ok := fields[field]
+		if !ok {
+			return cur
+		}
+		var rate *float64
+		if json.Unmarshal(raw, &rate) != nil {
+			return cur
+		}
+		if rate == nil {
+			return false
+		}
+		if isValidPricingFloatPtr(rate) {
+			return true
+		}
+		return cur
+	}
+	return tokenPriceOverrides{
+		input:     applyField(base.input, "input_cost_per_token"),
+		output:    applyField(base.output, "output_cost_per_token"),
+		cacheRead: applyField(base.cacheRead, "cache_read_input_token_cost"),
+	}
 }
 
 // loadPricingOverrideEntries 读取 override 文件的原始条目。未配置返回 nil；

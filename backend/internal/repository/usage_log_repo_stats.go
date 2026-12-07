@@ -1467,8 +1467,8 @@ func (r *usageLogRepository) GetGeminiUsageTotalsBatch(ctx context.Context, acco
 			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN 0 ELSE 1 END), 0) AS pro_requests,
 			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) ELSE 0 END), 0) AS flash_tokens,
 			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN 0 ELSE (input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens) END), 0) AS pro_tokens,
-			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN actual_cost ELSE 0 END), 0) AS flash_cost,
-			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN 0 ELSE actual_cost END), 0) AS pro_cost
+			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) ELSE 0 END), 0) AS flash_cost,
+			COALESCE(SUM(CASE WHEN LOWER(COALESCE(model, '')) LIKE '%flash%' OR LOWER(COALESCE(model, '')) LIKE '%lite%' THEN 0 ELSE COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1) END), 0) AS pro_cost
 		FROM usage_logs
 		WHERE account_id = ANY($1) AND created_at >= $2 AND created_at < $3
 		GROUP BY account_id
@@ -2759,8 +2759,7 @@ func (r *usageLogRepository) getStatsWithFiltersRaw(ctx context.Context, filters
 	case usagestats.StatsScopeSummary:
 		return r.queryUsageStatsSummary(ctx, buildWhere(conditions), args, filters.OmitAccountCost)
 	case usagestats.StatsScopeEndpoints:
-		useAccountCost := filters.AccountID > 0 && filters.UserID == 0 && filters.APIKeyID == 0
-		return r.queryUsageStatsEndpoints(ctx, buildWhere(conditions), args, useAccountCost)
+		return r.queryUsageStatsEndpoints(ctx, buildWhere(conditions), args, filters.OmitAccountCost)
 	}
 	return r.queryUsageStatsFull(ctx, filters, conditions, args)
 }
@@ -2867,7 +2866,6 @@ func (r *usageLogRepository) queryUsageStatsFull(ctx context.Context, filters Us
 
 	stats := &UsageStats{}
 	var totalAccountCost float64
-	useAccountCostForEndpoint := filters.AccountID > 0 && filters.UserID == 0 && filters.APIKeyID == 0
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -2900,9 +2898,9 @@ func (r *usageLogRepository) queryUsageStatsFull(ctx context.Context, filters Us
 		}
 
 		totalTokens := inputTokens + outputTokens + cacheCreationTokens + cacheReads
-		endpointActualCost := actualCost
-		if useAccountCostForEndpoint {
-			endpointActualCost = accountCost
+		endpointAccountCost := accountCost
+		if filters.OmitAccountCost {
+			endpointAccountCost = 0
 		}
 
 		switch {
@@ -2920,17 +2918,17 @@ func (r *usageLogRepository) queryUsageStatsFull(ctx context.Context, filters Us
 		case inboundGrouped == 0 && upstreamGrouped == 1:
 			stats.Endpoints = append(stats.Endpoints, EndpointStat{
 				Endpoint: inboundEndpoint.String, Requests: requests, TotalTokens: totalTokens,
-				Cost: cost, ActualCost: endpointActualCost,
+				Cost: cost, ActualCost: actualCost, AccountCost: endpointAccountCost,
 			})
 		case inboundGrouped == 1 && upstreamGrouped == 0:
 			stats.UpstreamEndpoints = append(stats.UpstreamEndpoints, EndpointStat{
 				Endpoint: upstreamEndpoint.String, Requests: requests, TotalTokens: totalTokens,
-				Cost: cost, ActualCost: endpointActualCost,
+				Cost: cost, ActualCost: actualCost, AccountCost: endpointAccountCost,
 			})
 		case inboundGrouped == 0 && upstreamGrouped == 0:
 			stats.EndpointPaths = append(stats.EndpointPaths, EndpointStat{
 				Endpoint: inboundEndpoint.String + " -> " + upstreamEndpoint.String,
-				Requests: requests, TotalTokens: totalTokens, Cost: cost, ActualCost: endpointActualCost,
+				Requests: requests, TotalTokens: totalTokens, Cost: cost, ActualCost: actualCost, AccountCost: endpointAccountCost,
 			})
 		}
 	}
@@ -3006,10 +3004,10 @@ func (r *usageLogRepository) queryUsageStatsSummary(ctx context.Context, whereCl
 // queryUsageStatsEndpoints is the endpoint half of the usage stats: the inbound endpoint breakdown only (the
 // upstream endpoint and path breakdowns are admin-only and not computed). It needs the endpoint text of every row,
 // so it is the part that has to read the table.
-func (r *usageLogRepository) queryUsageStatsEndpoints(ctx context.Context, whereClause string, args []any, useAccountCost bool) (stats *UsageStats, err error) {
-	actualCostExpr := "COALESCE(SUM(actual_cost), 0)"
-	if useAccountCost {
-		actualCostExpr = "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)"
+func (r *usageLogRepository) queryUsageStatsEndpoints(ctx context.Context, whereClause string, args []any, omitAccountCost bool) (stats *UsageStats, err error) {
+	accountCostExpr := "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0)"
+	if omitAccountCost {
+		accountCostExpr = "0::double precision"
 	}
 	query := fmt.Sprintf(`
 		SELECT
@@ -3017,11 +3015,12 @@ func (r *usageLogRepository) queryUsageStatsEndpoints(ctx context.Context, where
 			COUNT(*) AS requests,
 			COALESCE(SUM(input_tokens::bigint + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS total_tokens,
 			COALESCE(SUM(total_cost), 0) AS cost,
-			%s AS actual_cost
+			COALESCE(SUM(actual_cost), 0) AS actual_cost,
+			%s AS account_cost
 		FROM usage_logs
 		%s
 		GROUP BY 1
-	`, actualCostExpr, whereClause)
+	`, accountCostExpr, whereClause)
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -3035,7 +3034,7 @@ func (r *usageLogRepository) queryUsageStatsEndpoints(ctx context.Context, where
 	stats = &UsageStats{}
 	for rows.Next() {
 		var row EndpointStat
-		if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost); err != nil {
+		if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost, &row.AccountCost); err != nil {
 			return nil, err
 		}
 		stats.Endpoints = append(stats.Endpoints, row)
@@ -3065,21 +3064,17 @@ type AccountUsageStatsResponse = usagestats.AccountUsageStatsResponse
 type EndpointStat = usagestats.EndpointStat
 
 func (r *usageLogRepository) getEndpointStatsByColumnWithFilters(ctx context.Context, endpointColumn string, startTime, endTime time.Time, userID, apiKeyID, accountID, groupID int64, model string, modelSource string, requestType *int16, stream *bool, billingType *int8, billingMode string) (results []EndpointStat, err error) {
-	actualCostExpr := "COALESCE(SUM(actual_cost), 0) as actual_cost"
-	if accountID > 0 && userID == 0 && apiKeyID == 0 {
-		actualCostExpr = "COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as actual_cost"
-	}
-
 	query := fmt.Sprintf(`
 		SELECT
 			COALESCE(NULLIF(TRIM(%s), ''), 'unknown') AS endpoint,
 			COUNT(*) AS requests,
 			COALESCE(SUM(input_tokens::bigint + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS total_tokens,
 			COALESCE(SUM(total_cost), 0) as cost,
-			%s
+			COALESCE(SUM(actual_cost), 0) as actual_cost,
+			COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) as account_cost
 		FROM usage_logs
 		WHERE created_at >= $1 AND created_at < $2
-	`, endpointColumn, actualCostExpr)
+	`, endpointColumn)
 
 	args := []any{startTime, endTime}
 	if userID > 0 {
@@ -3121,7 +3116,7 @@ func (r *usageLogRepository) getEndpointStatsByColumnWithFilters(ctx context.Con
 	results = make([]EndpointStat, 0)
 	for rows.Next() {
 		var row EndpointStat
-		if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost); err != nil {
+		if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost, &row.AccountCost); err != nil {
 			return nil, err
 		}
 		results = append(results, row)
@@ -3514,7 +3509,8 @@ const accountStatsBreakdownQuery = `
 		COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
 		COALESCE(SUM(input_tokens::bigint + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS total_tokens,
 		COALESCE(SUM(total_cost), 0) AS cost,
-		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS actual_cost
+		COALESCE(SUM(actual_cost), 0) AS actual_cost,
+		COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS account_cost
 	FROM usage_logs
 	WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
 	GROUP BY GROUPING SETS (
@@ -3552,8 +3548,9 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 			totalTokens  int64
 			cost         float64
 			actualCost   float64
+			accountCost  float64
 		)
-		if err = rows.Scan(&dim, &key, &requests, &inputTokens, &outputTokens, &cacheCreate, &cacheRead, &totalTokens, &cost, &actualCost); err != nil {
+		if err = rows.Scan(&dim, &key, &requests, &inputTokens, &outputTokens, &cacheCreate, &cacheRead, &totalTokens, &cost, &actualCost, &accountCost); err != nil {
 			return out, err
 		}
 		switch dim {
@@ -3568,7 +3565,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 				TotalTokens:         totalTokens,
 				Cost:                cost,
 				ActualCost:          actualCost,
-				AccountCost:         actualCost,
+				AccountCost:         accountCost,
 			})
 		case accountStatsDimInboundEndpoint:
 			out.endpoints = append(out.endpoints, EndpointStat{
@@ -3577,6 +3574,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 				TotalTokens: totalTokens,
 				Cost:        cost,
 				ActualCost:  actualCost,
+				AccountCost: accountCost,
 			})
 		case accountStatsDimUpstreamEndpoint:
 			out.upstreamEndpoints = append(out.upstreamEndpoints, EndpointStat{
@@ -3585,6 +3583,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 				TotalTokens: totalTokens,
 				Cost:        cost,
 				ActualCost:  actualCost,
+				AccountCost: accountCost,
 			})
 		}
 	}

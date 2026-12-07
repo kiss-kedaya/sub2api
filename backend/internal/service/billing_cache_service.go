@@ -1334,7 +1334,7 @@ func (s *BillingCacheService) CheckAPIKeyRouteEligibility(ctx context.Context, u
 	routeUser := *user
 	routeUser.RPMLimit = 0
 	routeUser.UserGroupRPMOverride = nil
-	routeUser.UserGroupRPMOverrideLoaded = false
+	routeUser.UserGroupRPMOverrideGroupID = 0
 	return s.CheckBillingEligibility(ctx, &routeUser, key, group, subscription, platform)
 }
 
@@ -1354,9 +1354,10 @@ func (s *BillingCacheService) checkRPM(ctx context.Context, user *User, group *G
 
 	// ── 第一层：分组级检查（override 或 group.rpm_limit） ──
 	if group != nil {
-		// 解析 override：优先从 auth cache snapshot；只有未确认时才回退 DB。
+		// 解析 override：优先从 auth cache snapshot；仅当 snapshot 明确归属当前分组时复用，
+		// 其余分组（或未确认 GroupID==0）回退 DB 查询，防止跨组串用。
 		var override *int
-		if user.UserGroupRPMOverrideLoaded || user.UserGroupRPMOverride != nil {
+		if group.ID > 0 && user.UserGroupRPMOverrideGroupID == group.ID {
 			override = user.UserGroupRPMOverride
 		} else if s.userGroupRateRepo != nil {
 			dbOverride, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, user.ID, group.ID)

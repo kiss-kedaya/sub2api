@@ -340,32 +340,54 @@ func TestUnalignedWindowReadsBothEdgesFromUsageLogs(t *testing.T) {
 // edge whose merge would add the hours of one endpoint up, so the reader must do it itself.
 func TestRollupEndpointRowsOfDifferentHoursAreAddedUp(t *testing.T) {
 	useRollupTestTimezone(t, "Asia/Shanghai")
-	repo, mock := newRollupReaderMock(t)
 	start := time.Now().UTC().Truncate(time.Hour).Add(-12 * time.Hour)
 	end := start.Add(4 * time.Hour)
-	expectRollupBounds(mock, start, end, "user_endpoint", 7)
 	cols := []string{
 		"bucket_start", "dimension_key", "user_id", "group_id", "endpoint_type",
 		"total_requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
 		"total_cost", "actual_cost", "account_cost", "duration_count", "total_duration_ms",
 	}
-	mock.ExpectQuery("FROM usage_dashboard_hourly_dimensions").WithArgs("user_endpoint", instant(start), instant(end), int64(7)).
-		WillReturnRows(sqlmock.NewRows(cols).
-			AddRow(start, "/v1/messages", int64(7), int64(0), "inbound", int64(3), int64(10), int64(20), int64(0), int64(0), 0.5, 0.4, 0.0, int64(3), int64(300)).
-			AddRow(start.Add(time.Hour), "/v1/messages", int64(7), int64(0), "inbound", int64(4), int64(10), int64(20), int64(0), int64(0), 0.25, 0.2, 0.0, int64(4), int64(400)).
-			AddRow(start.Add(time.Hour), "/v1/responses", int64(7), int64(0), "inbound", int64(1), int64(1), int64(1), int64(0), int64(0), 0.1, 0.1, 0.0, int64(1), int64(10)))
 
-	got, covered, err := repo.GetStatsWithRollups(context.Background(), UsageLogFilters{UserID: 7, StartTime: &start, EndTime: &end, StatsScope: usagestats.StatsScopeEndpoints})
+	for _, tc := range []struct {
+		name               string
+		omitAccountCost    bool
+		wantMsgAccountCost float64
+		wantRspAccountCost float64
+	}{
+		{name: "keeps account cost for admin", omitAccountCost: false, wantMsgAccountCost: 0.9, wantRspAccountCost: 0.15},
+		{name: "zeroes account cost when omitted", omitAccountCost: true, wantMsgAccountCost: 0, wantRspAccountCost: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, mock := newRollupReaderMock(t)
+			expectRollupBounds(mock, start, end, "user_endpoint", 7)
+			mock.ExpectQuery("FROM usage_dashboard_hourly_dimensions").WithArgs("user_endpoint", instant(start), instant(end), int64(7)).
+				WillReturnRows(sqlmock.NewRows(cols).
+					AddRow(start, "/v1/messages", int64(7), int64(0), "inbound", int64(3), int64(10), int64(20), int64(0), int64(0), 0.5, 0.4, 0.6, int64(3), int64(300)).
+					AddRow(start.Add(time.Hour), "/v1/messages", int64(7), int64(0), "inbound", int64(4), int64(10), int64(20), int64(0), int64(0), 0.25, 0.2, 0.3, int64(4), int64(400)).
+					AddRow(start.Add(time.Hour), "/v1/responses", int64(7), int64(0), "inbound", int64(1), int64(1), int64(1), int64(0), int64(0), 0.1, 0.1, 0.15, int64(1), int64(10)))
 
-	require.NoError(t, err)
-	require.True(t, covered)
-	require.Len(t, got.Endpoints, 2, "one entry per endpoint, not one per endpoint and hour")
-	require.Equal(t, "/v1/messages", got.Endpoints[0].Endpoint)
-	require.EqualValues(t, 7, got.Endpoints[0].Requests)
-	require.EqualValues(t, 60, got.Endpoints[0].TotalTokens)
-	require.InDelta(t, 0.75, got.Endpoints[0].Cost, 1e-9)
-	require.Equal(t, "/v1/responses", got.Endpoints[1].Endpoint)
-	require.NoError(t, mock.ExpectationsWereMet())
+			got, covered, err := repo.GetStatsWithRollups(context.Background(), UsageLogFilters{
+				UserID:          7,
+				StartTime:       &start,
+				EndTime:         &end,
+				StatsScope:      usagestats.StatsScopeEndpoints,
+				OmitAccountCost: tc.omitAccountCost,
+			})
+
+			require.NoError(t, err)
+			require.True(t, covered)
+			require.Len(t, got.Endpoints, 2, "one entry per endpoint, not one per endpoint and hour")
+			require.Equal(t, "/v1/messages", got.Endpoints[0].Endpoint)
+			require.EqualValues(t, 7, got.Endpoints[0].Requests)
+			require.EqualValues(t, 60, got.Endpoints[0].TotalTokens)
+			require.InDelta(t, 0.75, got.Endpoints[0].Cost, 1e-9)
+			require.InDelta(t, 0.6, got.Endpoints[0].ActualCost, 1e-9)
+			require.InDelta(t, tc.wantMsgAccountCost, got.Endpoints[0].AccountCost, 1e-9)
+			require.Equal(t, "/v1/responses", got.Endpoints[1].Endpoint)
+			require.InDelta(t, tc.wantRspAccountCost, got.Endpoints[1].AccountCost, 1e-9)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 // A window that holds no whole closed hour never touches the rollups: the caller keeps its plain raw query.

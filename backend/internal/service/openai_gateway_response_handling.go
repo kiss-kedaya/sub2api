@@ -2816,21 +2816,91 @@ func openAIUsageFromGJSON(value gjson.Result) (OpenAIUsage, bool) {
 	}, true
 }
 
+// openAICacheReadTokensFromUsage 单遍扫描 usage 顶层键提取缓存命中 token 数，
+// 零额外切片分配且不重复扫描 JSON：
+//  1. 嵌套 input_tokens_details.cached_tokens / prompt_tokens_details.cached_tokens 优先（即使显式为 0）；
+//  2. 顶层回退按 cache_read_input_tokens > cache_read_tokens > cached_tokens > prompt_cache_hit_tokens（DeepSeek）取首个正值。
 func openAICacheReadTokensFromUsage(value gjson.Result) int {
-	for _, nested := range []gjson.Result{
-		value.Get("input_tokens_details.cached_tokens"),
-		value.Get("prompt_tokens_details.cached_tokens"),
-	} {
-		if nested.Exists() {
-			return max(int(nested.Int()), 0)
-		}
+	if !value.IsObject() {
+		return 0
 	}
-
-	return firstPositiveGJSONInt(
-		value.Get("cache_read_input_tokens"),
-		value.Get("cache_read_tokens"),
-		value.Get("cached_tokens"),
+	var (
+		hasInputNested, hasPromptNested bool
+		inputNested, promptNested       int
+		seenInputDetails                bool
+		seenPromptDetails               bool
+		seenCacheReadInput              bool
+		seenCacheRead                   bool
+		seenCached                      bool
+		seenPromptCacheHit              bool
+		cacheReadInput                  int
+		cacheRead                       int
+		cached                          int
+		promptCacheHit                  int
 	)
+	value.ForEach(func(key, v gjson.Result) bool {
+		switch key.Str {
+		case "input_tokens_details":
+			if !seenInputDetails {
+				seenInputDetails = true
+				if nested := v.Get("cached_tokens"); nested.Exists() {
+					hasInputNested = true
+					inputNested = max(int(nested.Int()), 0)
+					return false // 最高优先级，立即提前结束扫描
+				}
+			}
+		case "prompt_tokens_details":
+			if !seenPromptDetails {
+				seenPromptDetails = true
+				if nested := v.Get("cached_tokens"); nested.Exists() {
+					hasPromptNested = true
+					promptNested = max(int(nested.Int()), 0)
+				}
+			}
+		case "cache_read_input_tokens":
+			if !seenCacheReadInput {
+				seenCacheReadInput = true
+				cacheReadInput = int(v.Int())
+			}
+		case "cache_read_tokens":
+			if !seenCacheRead {
+				seenCacheRead = true
+				cacheRead = int(v.Int())
+			}
+		case "cached_tokens":
+			if !seenCached {
+				seenCached = true
+				cached = int(v.Int())
+			}
+		case "prompt_cache_hit_tokens":
+			// DeepSeek：prompt_tokens = prompt_cache_hit_tokens + prompt_cache_miss_tokens
+			if !seenPromptCacheHit {
+				seenPromptCacheHit = true
+				promptCacheHit = int(v.Int())
+			}
+		}
+		return true
+	})
+
+	if hasInputNested {
+		return inputNested
+	}
+	if hasPromptNested {
+		return promptNested
+	}
+	if cacheReadInput > 0 {
+		return cacheReadInput
+	}
+	if cacheRead > 0 {
+		return cacheRead
+	}
+	if cached > 0 {
+		return cached
+	}
+	if promptCacheHit > 0 {
+		return promptCacheHit
+	}
+	return 0
 }
 
 func openAICacheCreationTokensFromUsage(value gjson.Result) int {

@@ -1097,7 +1097,18 @@ func (r *usageLogRepository) GetStatsWithRollups(ctx context.Context, filters Us
 			return nil, false, nil
 		}
 		for _, m := range endpointMetrics {
-			endpoint := usagestats.EndpointStat{Endpoint: m.DimensionKey, Requests: m.Requests, TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead, Cost: m.Cost, ActualCost: m.ActualCost}
+			accountCost := m.AccountCost
+			if filters.OmitAccountCost {
+				accountCost = 0
+			}
+			endpoint := usagestats.EndpointStat{
+				Endpoint:    m.DimensionKey,
+				Requests:    m.Requests,
+				TotalTokens: m.InputTokens + m.OutputTokens + m.CacheCreation + m.CacheRead,
+				Cost:        m.Cost,
+				ActualCost:  m.ActualCost,
+				AccountCost: accountCost,
+			}
 			switch m.EndpointType {
 			case "inbound":
 				stats.Endpoints = append(stats.Endpoints, endpoint)
@@ -1221,6 +1232,7 @@ func consolidateEndpointStats(values []usagestats.EndpointStat) []usagestats.End
 		row.TotalTokens += value.TotalTokens
 		row.Cost += value.Cost
 		row.ActualCost += value.ActualCost
+		row.AccountCost += value.AccountCost
 		byEndpoint[value.Endpoint] = row
 	}
 	result := make([]usagestats.EndpointStat, 0, len(byEndpoint))

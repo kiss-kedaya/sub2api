@@ -327,8 +327,11 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 		return 0, fmt.Errorf("cleanup filters missing time range")
 	}
 	args = append(args, limit)
+	// 分组日桶失效已由 usage_logs 的 AFTER DELETE 触发器完成（见迁移 352），
+	// 这里不再显式锁定/回写 usage_group_rollup_state，避免删除批次阻塞 usage_logs 写入；
+	// 仅在 *sql.DB 下同事务失效受影响的 ops_traffic_metrics_1m 分钟桶。
 	if db, ok := r.sql.(*sql.DB); ok {
-		return r.deleteUsageLogsBatchWithRollupInvalidation(ctx, db, whereClause, args)
+		return r.deleteUsageLogsBatchWithOps1mInvalidation(ctx, db, whereClause, args)
 	}
 	query := fmt.Sprintf(`
 		WITH target AS (
@@ -337,6 +340,7 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 			WHERE %s
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
 		WHERE id IN (SELECT id FROM target)
@@ -359,19 +363,13 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 	return deleted, nil
 }
 
-func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx context.Context, db *sql.DB, whereClause string, args []any) (int64, error) {
+func (r *usageCleanupRepository) deleteUsageLogsBatchWithOps1mInvalidation(ctx context.Context, db *sql.DB, whereClause string, args []any) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	rollback := func(err error) (int64, error) {
-		_ = tx.Rollback()
-		return 0, err
-	}
+	defer func() { _ = tx.Rollback() }()
 
-	if err := lockGroupUsageRollupState(ctx, tx); err != nil {
-		return rollback(err)
-	}
 	query := fmt.Sprintf(`
 		WITH target AS (
 			SELECT id
@@ -379,6 +377,7 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 			WHERE %s
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+			FOR UPDATE SKIP LOCKED
 		)
 		DELETE FROM usage_logs
 		WHERE id IN (SELECT id FROM target)
@@ -386,23 +385,19 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 	`, whereClause, len(args))
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return rollback(err)
+		return 0, err
 	}
 
 	var deleted int64
-	var earliestDeletedAt time.Time
 	var affectedMinuteBuckets []time.Time
 	seenMinuteBuckets := make(map[int64]struct{})
 	for rows.Next() {
 		var deletedAt time.Time
 		if err := rows.Scan(&deletedAt); err != nil {
 			_ = rows.Close()
-			return rollback(err)
+			return 0, err
 		}
 		deleted++
-		if earliestDeletedAt.IsZero() || deletedAt.Before(earliestDeletedAt) {
-			earliestDeletedAt = deletedAt
-		}
 		bucket := utcFloorToMinute(deletedAt)
 		bucketKey := bucket.Unix()
 		if _, exists := seenMinuteBuckets[bucketKey]; !exists {
@@ -412,21 +407,18 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx 
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return rollback(err)
+		return 0, err
 	}
 	if err := rows.Close(); err != nil {
-		return rollback(err)
+		return 0, err
 	}
 
 	if deleted > 0 {
-		if err := invalidateGroupUsageRollupsAt(ctx, tx, earliestDeletedAt); err != nil {
-			return rollback(err)
-		}
 		sort.Slice(affectedMinuteBuckets, func(i, j int) bool {
 			return affectedMinuteBuckets[i].Before(affectedMinuteBuckets[j])
 		})
 		if err := invalidateOpsTraffic1mBucketsInTx(ctx, tx, affectedMinuteBuckets); err != nil {
-			return rollback(err)
+			return 0, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
