@@ -242,6 +242,27 @@ func (r *m1BatchDeleteAccountRepo) ListSchedulableByGroupIDAndPlatform(_ context
 	return out, nil
 }
 
+func (r *m1BatchDeleteAccountRepo) ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
+	if groupID != nil {
+		return r.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, platforms)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Account
+	for _, a := range r.accounts {
+		if a == nil || !a.Schedulable || a.Status != StatusActive {
+			continue
+		}
+		for _, p := range platforms {
+			if a.Platform == p {
+				out = append(out, *a)
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func (r *m1BatchDeleteAccountRepo) ListSchedulableByGroupIDAndPlatforms(_ context.Context, groupID int64, platforms []string) ([]Account, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

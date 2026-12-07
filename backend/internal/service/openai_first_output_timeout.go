@@ -298,6 +298,31 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	return time.Duration(seconds) * time.Second
 }
 
+const openAIPreOutputTimeoutFailoverTurnKey = "openai_pre_output_timeout_failover_turn"
+
+// claimOpenAIPreOutputTimeoutFailover enforces the request/turn budget of at
+// most one account switch for OpenAI pre-output timeouts (both first-output
+// deadline and pre-output stream idle timeout), preventing 3+ silent accounts
+// from chaining full timeout waits back-to-back.
+func claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
+	if c == nil {
+		return true
+	}
+	currentTurn := 0
+	if raw, ok := c.Get(OpsStreamTurnKey); ok {
+		if turn, ok := raw.(int); ok && turn > 0 {
+			currentTurn = turn
+		}
+	}
+	if raw, ok := c.Get(openAIPreOutputTimeoutFailoverTurnKey); ok {
+		if claimedTurn, ok := raw.(int); ok && claimedTurn == currentTurn {
+			return false
+		}
+	}
+	c.Set(openAIPreOutputTimeoutFailoverTurnKey, currentTurn)
+	return true
+}
+
 // newOpenAIFirstOutputTimeoutError records the timeout as an upstream attempt
 // and returns the failover error. proxyID/proxyName are supplied by the caller
 // because the same deadline is enforced over HTTP and WebSocket transports,
@@ -333,11 +358,16 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	if s.rateLimitService != nil {
 		s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 	}
-	return &UpstreamFailoverError{
-		StatusCode:      http.StatusGatewayTimeout,
-		ResponseBody:    []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
-		ResponseHeaders: responseHeaders.Clone(), SafeToFailoverAfterWrite: true,
+	failoverErr := &UpstreamFailoverError{
+		StatusCode:               http.StatusGatewayTimeout,
+		ResponseBody:             []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
+		ResponseHeaders:          responseHeaders.Clone(),
+		SafeToFailoverAfterWrite: true,
 	}
+	if !claimOpenAIPreOutputTimeoutFailover(c) {
+		failoverErr.NextAccountAction = NextAccountStop
+	}
+	return failoverErr
 }
 
 const (

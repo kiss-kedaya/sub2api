@@ -19,6 +19,8 @@ import (
 const (
 	chatgptCodexAlphaSearchURL   = "https://chatgpt.com/backend-api/codex/alpha/search"
 	openAIPlatformAlphaSearchURL = "https://api.openai.com/v1/alpha/search"
+
+	OpenAIAlphaSearchRejectedReason GatewayFailureReason = "openai_alpha_search_rejected"
 )
 
 // ForwardAlphaSearch proxies Codex standalone web search without binding the
@@ -119,18 +121,25 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		}
 	}
 
+	// API key 中转可能只拒绝独立搜索端点。上面的既有分类（访问状态、transient
+	// 等）保持原有副作用；其余会被直接透传的 400，除 cyber_policy 与上下文
+	// 窗口超限这类请求级错误外，直接换号，不重试同一账号，也不把这次 400
+	// 计入账号健康；耗尽时仍透传最后一次上游响应。
+	if account.Type == AccountTypeAPIKey && resp.StatusCode == http.StatusBadRequest &&
+		!isOpenAIAlphaSearchRequestScoped400(sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody))), respBody) {
+		failoverErr := &UpstreamFailoverError{
+			StatusCode:      resp.StatusCode,
+			ResponseBody:    respBody,
+			ResponseHeaders: resp.Header,
+			Reason:          OpenAIAlphaSearchRejectedReason,
+		}
+		return nil, failoverErr
+	}
+
 	if !account.IsShadow() {
 		s.UpdateCodexUsageSnapshotFromHeaders(ctx, account.ID, resp.Header)
 	}
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
-	}
-	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
+	s.WriteAlphaSearchResponse(c, resp.StatusCode, resp.Header, respBody)
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// 非 2xx（错误/重定向）只在下发时脱敏；不是一次成功的搜索，不计费。
 		return nil, nil
@@ -143,6 +152,19 @@ func (s *OpenAIGatewayService) ForwardAlphaSearch(ctx context.Context, c *gin.Co
 		Duration:        time.Since(upstreamStart),
 		WebSearchCalls:  1,
 	}, nil
+}
+
+// WriteAlphaSearchResponse forwards the selected standalone search response, including an exhausted upstream 400.
+func (s *OpenAIGatewayService) WriteAlphaSearchResponse(c *gin.Context, status int, headers http.Header, body []byte) {
+	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), headers, s.responseHeaderFilter)
+	contentType := headers.Get("Content-Type")
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		defer GuardUpstreamFinancialError(c, status, body)()
+	}
+	c.Data(status, contentType, sanitizeClientUpstreamErrorBodyForContext(c, status, body))
 }
 
 func (s *OpenAIGatewayService) forwardAlphaSearchViaResponsesWebSearch(
@@ -549,12 +571,22 @@ func isOpenAIAlphaSearchEndpointUnsupported(account *Account, statusCode int) bo
 	return statusCode == http.StatusNotFound || statusCode == http.StatusMethodNotAllowed
 }
 
+// isOpenAIAlphaSearchRequestScoped400 reports 400s that blame the request rather
+// than the account/endpoint, which main passes through without rotating.
+func isOpenAIAlphaSearchRequestScoped400(upstreamMessage string, responseBody []byte) bool {
+	if hit, _, _ := detectOpenAICyberPolicy(responseBody); hit {
+		return true
+	}
+	return isOpenAIContextWindowError(upstreamMessage, responseBody)
+}
+
 func shouldApplyOpenAIAlphaSearchAccountErrorSideEffects(statusCode int, upstreamMessage string, responseBody []byte) bool {
 	switch statusCode {
-	case http.StatusUnauthorized, http.StatusNotFound, http.StatusMethodNotAllowed:
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusMethodNotAllowed:
+		// 400：工具端点的参数/能力拒绝不代表账号级故障；
 		// 401：工具端点的 access enforcement 不代表凭据全局失效；
 		// 404/405：端点不存在只说明该上游不支持独立搜索，账号本身健康。
-		// 两类都只换号，不写账号错误状态。
+		// 这几类都只换号或透传，不写账号错误状态。
 		return false
 	case http.StatusForbidden:
 		// 403 只有在明确是账号/工作区访问状态错误（停用、禁用等）时才是账号级证据。

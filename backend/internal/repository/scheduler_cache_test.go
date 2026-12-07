@@ -1,7 +1,9 @@
 package repository
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +41,40 @@ func TestSchedulerMetadataAccountKeepsOpenAISubscriptionIdentity(t *testing.T) {
 
 	require.True(t, metadata.IsOpenAIChatGPTSubscription())
 	require.Empty(t, metadata.GetCredential("access_token"))
+}
+
+func TestSchedulerMetadataAccountKeepsGrokSubscriptionTier(t *testing.T) {
+	jwt := func(tier int) string {
+		return "e30." + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"tier":%d}`, tier))) + ".signature"
+	}
+
+	// Live JWT tier takes precedence over saved credential, without leaking access_token.
+	liveAcc := service.Account{
+		ID:       25,
+		Platform: service.PlatformGrok,
+		Type:     service.AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token":      jwt(7),
+			"subscription_tier": "free",
+		},
+	}
+	metaLive := buildSchedulerMetadataAccount(liveAcc)
+	require.Equal(t, "supergrok_plus", metaLive.Credentials["subscription_tier"])
+	require.Empty(t, metaLive.GetCredential("access_token"))
+
+	// Saved credential fallback when JWT is absent/malformed.
+	savedAcc := service.Account{
+		ID:       26,
+		Platform: service.PlatformGrok,
+		Type:     service.AccountTypeOAuth,
+		Credentials: map[string]any{
+			"access_token":      "invalid",
+			"subscription_tier": "supergrok_plus",
+		},
+	}
+	metaSaved := buildSchedulerMetadataAccount(savedAcc)
+	require.Equal(t, "supergrok_plus", metaSaved.Credentials["subscription_tier"])
+	require.Empty(t, metaSaved.GetCredential("access_token"))
 }
 
 func TestSchedulerMetadataAccountProjectsUpstreamBillingProbe(t *testing.T) {

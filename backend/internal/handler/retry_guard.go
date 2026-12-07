@@ -186,6 +186,21 @@ func (b *failoverBudget) spend(now time.Time) string {
 	return ""
 }
 
+// trySpend consumes one retry attempt only when another attempt is still within
+// budget; when the next attempt would exhaust the budget, it leaves budget
+// untouched so the caller's fallback exhaustion path records and logs the final
+// attempt exactly once.
+func (b *failoverBudget) trySpend(now time.Time) bool {
+	b.ensureInitialized()
+	if b.attempts+1 >= b.settings.maxAttempts {
+		return false
+	}
+	if !b.started.IsZero() && now.Sub(b.started) >= b.settings.maxElapsed {
+		return false
+	}
+	return b.spend(now) == ""
+}
+
 // exhaustedReason 不消耗尝试，只检查预算（选号失败后的退避循环用）。还没有失败过时耗时为 0。
 func (b *failoverBudget) exhaustedReason(now time.Time) string {
 	b.ensureInitialized()

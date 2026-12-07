@@ -665,7 +665,7 @@ func TestSyncPricingModels_ModelsDevCatalogReturnsAllPlatforms(t *testing.T) {
 	expected := map[string][]string{
 		"openai":      {"gpt-5.4"},
 		"anthropic":   {"claude-opus-5-5"},
-		"antigravity": {"claude-opus-5-5"},
+		"antigravity": {"claude-opus-5-5", "gemini-2.5-pro"},
 		"gemini":      {"gemini-2.5-pro"},
 		"grok":        {"grok-4.6"},
 		"kimi":        {"kimi-k3"},

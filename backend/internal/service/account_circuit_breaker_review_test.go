@@ -936,6 +936,26 @@ func (r *breakerSnapshotRepo) ListSchedulableByGroupIDAndPlatform(_ context.Cont
 	return out, nil
 }
 
+func (r *breakerSnapshotRepo) ListSchedulerSnapshotPoolAccounts(_ context.Context, groupID *int64, platforms []string, _ bool) ([]Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Account
+	for _, acc := range r.accounts {
+		if acc.Status != StatusActive || !acc.Schedulable {
+			continue
+		}
+		if len(platforms) > 0 && !slices.Contains(platforms, acc.Platform) {
+			continue
+		}
+		if groupID != nil && !slices.Contains(acc.GroupIDs, *groupID) {
+			continue
+		}
+		out = append(out, *acc)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
 func (r *breakerSnapshotRepo) SetTempUnschedulable(_ context.Context, id int64, until time.Time, reason string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -980,34 +1000,42 @@ func TestCircuitBreakerRecoveryPutsTheAccountBackIntoTheSchedulerBucket(t *testi
 	h.b.SetRecoveryRefresher(repo.RefreshSchedulerAccount)
 
 	bucket := SchedulerBucket{GroupID: 11, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}
-	bucketIDs := func() []int64 {
+	bucketAccounts := func() []Account {
 		_, _, _, writes := cache.bucketState(bucket)
 		require.NotEmpty(t, writes, "the bucket has been rebuilt at least once")
-		last := writes[len(writes)-1].accounts
+		return writes[len(writes)-1].accounts
+	}
+	schedulableBucketIDs := func(now time.Time) []int64 {
+		last := bucketAccounts()
 		ids := make([]int64, 0, len(last))
 		for _, a := range last {
+			if a.TempUnschedulableUntil != nil && a.TempUnschedulableUntil.After(now) {
+				continue
+			}
 			ids = append(ids, a.ID)
 		}
 		return ids
 	}
 
 	require.NoError(t, repo.process(context.Background(), 1))
-	require.Equal(t, []int64{1, 2}, bucketIDs())
+	require.Equal(t, []int64{1, 2}, schedulableBucketIDs(h.clock.Now()))
 
-	// 账号 1 被熔断：写库的同时快照重建，它离开桶。
+	// 账号 1 被熔断：写库的同时快照重建；#8729 保留其在桶内并携带 TempUnschedulableUntil，
+	// 读路径在冷却期内自动过滤，冷却到期后无需重建即可恢复调度。
 	h.feed(1, PlatformOpenAI, 502, 20)
-	require.Equal(t, []int64{2}, bucketIDs(), "a paused account leaves the bucket")
+	require.Len(t, bucketAccounts(), 2, "cooling-down account remains in cached bucket (#8729)")
+	require.Equal(t, []int64{2}, schedulableBucketIDs(h.clock.Now()), "a paused account is excluded from scheduling while cooled down")
 
-	// 冷却到期，但没有任何事件：账号不会自己回到桶里——这正是需要「到期刷新」的原因。
+	// 冷却到期后，即使尚未触发到期刷新，桶内账号 1 也已可调度。
 	h.clock.Advance(60*time.Second + circuitRecoveryGrace)
 	require.False(t, h.b.IsOpen(1))
-	require.Equal(t, []int64{2}, bucketIDs(), "without a refresh event the bucket keeps excluding the account until the next full rebuild")
+	require.Equal(t, []int64{1, 2}, schedulableBucketIDs(h.clock.Now()), "cooldown expiry restores schedulability without waiting for rebuild")
 	require.Empty(t, repo.refreshed)
 
-	// 到期刷新触发：账号 1 回到桶里。
+	// 到期刷新定时器仍会按期触发，保持兜底刷新语义。
 	require.Equal(t, 1, timers.fireAll())
 	require.Equal(t, []int64{1}, repo.refreshed)
-	require.Equal(t, []int64{1, 2}, bucketIDs(), "the cooldown ended and the account is schedulable again within the grace period")
+	require.Equal(t, []int64{1, 2}, schedulableBucketIDs(h.clock.Now()), "the cooldown ended and the account is schedulable again within the grace period")
 }
 
 // ---- token 刷新不得清掉断路器的冷却 ----------------------------------------------------

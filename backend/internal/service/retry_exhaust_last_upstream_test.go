@@ -167,14 +167,13 @@ func TestAntigravitySmartRetryExhausted_UsesLastAttemptStatusAndBody(t *testing.
 
 		res := svc.handleSmartRetry(params, initialResp, initialBody, "https://ag-1.test", 0, []string{"https://ag-1.test"})
 		require.NotNil(t, res)
-		require.Nil(t, res.switchError)
-		require.NotNil(t, res.resp)
-		require.Equal(t, http.StatusTooManyRequests, res.resp.StatusCode)
-		require.Equal(t, "7", res.resp.Header.Get("Retry-After"))
-		body, err := io.ReadAll(res.resp.Body)
-		require.NoError(t, err)
-		require.Contains(t, string(body), "last-retry-rate-limit-detail")
-		require.NotContains(t, string(body), "attempt-0-initial-overload")
+		// Explicit Retry-After on 429 switches/fails over with the actual 429 so
+		// single-account exhaustion does not retry it as a capacity 503.
+		require.NotNil(t, res.switchError)
+		require.Equal(t, http.StatusTooManyRequests, res.switchError.StatusCode)
+		require.Equal(t, "7", res.switchError.ResponseHeaders.Get("Retry-After"))
+		require.Contains(t, string(res.switchError.ResponseBody), "last-retry-rate-limit-detail")
+		require.NotContains(t, string(res.switchError.ResponseBody), "attempt-0-initial-overload")
 	})
 }
 
@@ -211,13 +210,11 @@ func TestAntigravitySingleAccountRetryInPlace_UsesLastAttemptStatusAndBody(t *te
 	svc := &AntigravityGatewayService{}
 	res := svc.handleSingleAccountRetryInPlace(params, initialResp, initialBody, "https://ag-1.test", 1*time.Second, "gemini-3-flash")
 	require.NotNil(t, res)
-	require.NotNil(t, res.resp)
-	require.Equal(t, http.StatusTooManyRequests, res.resp.StatusCode)
-	require.Equal(t, "13", res.resp.Header.Get("Retry-After"))
-	body, err := io.ReadAll(res.resp.Body)
-	require.NoError(t, err)
-	require.Contains(t, string(body), "retry-3-final-429-exhausted")
-	require.NotContains(t, string(body), "initial-503-before-inplace")
+	require.NotNil(t, res.switchError)
+	require.Equal(t, http.StatusTooManyRequests, res.switchError.StatusCode)
+	require.Equal(t, "13", res.switchError.ResponseHeaders.Get("Retry-After"))
+	require.Contains(t, string(res.switchError.ResponseBody), "retry-3-final-429-exhausted")
+	require.NotContains(t, string(res.switchError.ResponseBody), "initial-503-before-inplace")
 }
 
 func TestGatewayService_HandleRetryExhaustedError_ReturnsLastUpstreamError(t *testing.T) {

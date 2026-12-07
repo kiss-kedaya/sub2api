@@ -452,10 +452,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		fableCreditsRequired := s.persistAnthropicFableCreditsRequired(ctx, account, headers, responseBody, firstRequestedModel(requestedModel))
 		// 7d_oi 是 Fable 模型专属的 7d 窗口：只标记模型级限流，账号对其他模型仍可调度。
 		fableLimited := s.persistAnthropicFableWindowLimit(ctx, account, headers)
-		if s.persistAnthropicExhaustedWindowLimit(ctx, account, headers) {
-			return false
-		}
-		if fableCreditsRequired || fableLimited {
+		exhausted := s.persistAnthropicExhaustedWindowLimit(ctx, account, headers)
+		if exhausted || fableCreditsRequired || fableLimited {
+			// 429 也携带最新用量；在窗口限流分支提前返回前保留耗尽时的周额度。
+			s.writePassiveUsageNow(ctx, account.ID, headers)
 			return false
 		}
 	}
@@ -475,6 +475,11 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 	if upstreamMsg != "" {
 		upstreamMsg = truncateForLog([]byte(upstreamMsg), 512)
+	}
+	if account.IsBedrock() {
+		if handled, disable := s.handleBedrockUpstreamError(ctx, account, statusCode, upstreamMsg, firstRequestedModel(requestedModel)); handled {
+			return disable
+		}
 	}
 
 	switch statusCode {
@@ -1577,7 +1582,40 @@ func (s *RateLimitService) persistAnthropicExhaustedWindowLimit(ctx context.Cont
 const (
 	anthropicFableWindowReason          = "anthropic_7d_oi_window_exhausted"
 	anthropicFableCreditsRequiredReason = "anthropic_fable_credits_required"
+
+	// anthropicFableWindowRecoveredUtilization 是判定 7d_oi 窗口已恢复的用量上限。
+	anthropicFableWindowRecoveredUtilization = 0.95
 )
+
+// recoverAnthropicFableWindowLimit 在上游明确回报 7d_oi 用量已回落到耗尽线以下时，
+// 撤销此前由窗口耗尽写入的 claude-fable-5 模型级限流（仅清单个 scope，不影响 credits_required 或其他模型）。
+func recoverAnthropicFableWindowLimit(ctx context.Context, repo AccountRepository, account *Account, utilization float64) bool {
+	if repo == nil || account == nil || account.ID <= 0 {
+		return false
+	}
+	if utilization < 0 || utilization >= anthropicFableWindowRecoveredUtilization {
+		return false
+	}
+	if !account.isRateLimitActiveForKey(anthropicFableRateLimitKey) {
+		return false
+	}
+	if account.modelRateLimitReason(anthropicFableRateLimitKey) != anthropicFableWindowReason {
+		return false
+	}
+	if err := repo.ClearModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey); err != nil {
+		slog.Warn("anthropic_fable_window_recovery_clear_failed",
+			"account_id", account.ID,
+			"utilization", utilization,
+			"error", err)
+		return false
+	}
+	clearAccountModelRateLimitSnapshot(account, anthropicFableRateLimitKey)
+	slog.Info("anthropic_fable_window_recovered",
+		"account_id", account.ID,
+		"scope", anthropicFableRateLimitKey,
+		"utilization", utilization)
+	return true
+}
 
 // persistAnthropicFableCreditsRequired handles Anthropic's credits_required
 // response for Fable. Although the upstream status is 429, this response only
@@ -1676,10 +1714,6 @@ func (s *RateLimitService) persistAnthropicFableWindowLimit(ctx context.Context,
 	if limit == nil {
 		return false
 	}
-	// 429 响应头本身携带最新的窗口用量（7d_oi utilization=1.0）。限流期内
-	// Fable 请求不再调度到该账号，若不在此处采样，7d F 进度条会冻结在
-	// 限流前的旧值直到窗口重置。之后不会再有响应来补这一次，所以绕过去抖强制写。
-	s.writePassiveUsageNow(ctx, account.ID, headers)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey, limit.resetAt, limit.reason); err != nil {
 		slog.Warn("anthropic_fable_window_rate_limit_set_failed",
 			"account_id", account.ID,
@@ -2043,6 +2077,8 @@ func (s *RateLimitService) handle529(ctx context.Context, account *Account) {
 func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Account, headers http.Header) {
 	status := headers.Get("anthropic-ratelimit-unified-5h-status")
 	if status == "" {
+		// Ultra 等账号可能仅返回周窗口；不能因缺少 5h 状态而丢弃真实的 7d 用量。
+		s.samplePassiveUsageWithoutFiveHour(ctx, account, headers)
 		return
 	}
 
@@ -2092,9 +2128,11 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 	// 不去抖就是每个响应整行重写两次。
 	id := account.ID
 	writeWindow := s.sessionWindowWrites.Allow(id, newSessionWindowWrite(windowStart, windowEnd, status))
-	// 窗口重置时清除旧的 utilization 和被动采样数据，避免残留上个窗口的数据
+	// 窗口重置时清除上个 5h 窗口的 utilization；周窗口只清除已过期的周读数。
 	clearSamples := writeWindow && windowEnd != nil && needInitWindow
+	var rolloverClears map[string]any
 	if clearSamples {
+		rolloverClears = rolloverPassiveUsageClears(account.Extra, time.Now())
 		// 清空之后的第一次采样必须落库，不能被「和上次差不多」挡掉
 		s.passiveUsageWrites.Forget(id)
 	}
@@ -2116,14 +2154,7 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 		accepted := s.accountWrites.Go(ctx, id, func(ctx context.Context) {
 			// 三步在同一个闭包里按顺序执行：清空必须先于采样写入，否则新采样会被清掉。
 			if clearSamples {
-				_ = s.accountRepo.UpdateExtra(ctx, id, map[string]any{
-					"session_window_utilization":      nil,
-					"passive_usage_7d_utilization":    nil,
-					"passive_usage_7d_reset":          nil,
-					"passive_usage_7d_oi_utilization": nil,
-					"passive_usage_7d_oi_reset":       nil,
-					"passive_usage_sampled_at":        nil,
-				})
+				_ = s.accountRepo.UpdateExtra(ctx, id, rolloverClears)
 			}
 			if writeWindow {
 				if err := s.accountRepo.UpdateSessionWindow(ctx, id, windowStart, windowEnd, status); err != nil {
@@ -2144,12 +2175,69 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 		}
 	}
 
+	if hasSample && sample.util7dOI.ok && !isAnthropicWindowRejected(headers, "7d_oi") && !isAnthropicWindowExceeded(headers, "7d_oi") {
+		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, sample.util7dOI.v)
+	}
+
 	// 如果状态为allowed且之前有限流，说明窗口已重置，清除限流状态
 	if status == "allowed" && account.IsRateLimited() {
 		if err := s.ClearRateLimit(ctx, account.ID); err != nil {
 			slog.Warn("rate_limit_clear_failed", "account_id", account.ID, "error", err)
 		}
 	}
+}
+
+// samplePassiveUsageWithoutFiveHour 仅在响应缺少 5h 状态头时采样周窗口用量，并检查 Fable 恢复。
+func (s *RateLimitService) samplePassiveUsageWithoutFiveHour(ctx context.Context, account *Account, headers http.Header) {
+	if s == nil || account == nil {
+		return
+	}
+	sample, hasSample := parsePassiveUsageSample(headers)
+	if !hasSample {
+		return
+	}
+	id := account.ID
+	if s.passiveUsageWrites.Allow(id, sample) {
+		forget := func() { s.passiveUsageWrites.Forget(id) }
+		accepted := s.accountWrites.Go(ctx, id, func(ctx context.Context) {
+			if err := s.accountRepo.UpdateExtra(ctx, id, sample.extraUpdates(time.Now())); err != nil {
+				slog.Warn("passive_usage_update_failed", "account_id", id, "error", err)
+				s.passiveUsageWrites.Forget(id)
+			}
+		}, forget)
+		if !accepted {
+			forget()
+		}
+	}
+	if sample.util7dOI.ok && !isAnthropicWindowRejected(headers, "7d_oi") && !isAnthropicWindowExceeded(headers, "7d_oi") {
+		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, sample.util7dOI.v)
+	}
+}
+
+// passiveWeeklyUsageWindows lists the sampled weekly windows as utilization/reset Extra keys.
+var passiveWeeklyUsageWindows = [...][2]string{
+	{"passive_usage_7d_utilization", "passive_usage_7d_reset"},
+	{"passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset"},
+}
+
+// rolloverPassiveUsageClears returns the Extra updates for a 5h window rollover.
+// The 5h utilization always belongs to the previous window, while weekly
+// readings are kept as long as their own reset timestamp is still in the future.
+func rolloverPassiveUsageClears(extra map[string]any, now time.Time) map[string]any {
+	updates := map[string]any{"session_window_utilization": nil}
+	kept := false
+	for _, keys := range passiveWeeklyUsageWindows {
+		if reset := parseExtraFloat64(extra[keys[1]]); reset > 0 && time.Unix(int64(reset), 0).After(now) {
+			kept = true
+			continue
+		}
+		updates[keys[0]] = nil
+		updates[keys[1]] = nil
+	}
+	if !kept {
+		updates["passive_usage_sampled_at"] = nil
+	}
+	return updates
 }
 
 // writeRejectedSessionWindow 是 429 路径：把库里的会话窗口写成 rejected。与后台异步写入互斥，
@@ -2713,6 +2801,72 @@ func parseRetryAfterResetTime(headers http.Header, now time.Time) *time.Time {
 	return nil
 }
 
+func parseRetryAfterSecondsOrDate(raw string) (time.Duration, bool) {
+	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
+		return time.Duration(seconds * float64(time.Second)), true
+	}
+	if resetAt, err := http.ParseTime(raw); err == nil {
+		if delay := time.Until(resetAt); delay > 0 {
+			return delay, true
+		}
+	}
+	return 0, false
+}
+
+func parseRetryAfterMilliseconds(raw string) (time.Duration, bool) {
+	if millis, err := strconv.ParseFloat(raw, 64); err == nil && millis > 0 {
+		return time.Duration(millis * float64(time.Millisecond)), true
+	}
+	return 0, false
+}
+
+// parseUpstreamRetryAfterDelay extracts the first positive retry delay hint from
+// HTTP headers (Retry-After / Retry-After-Ms) or structured JSON error headers.
+func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Duration, bool) {
+	if headers != nil {
+		if raw := strings.TrimSpace(headers.Get("Retry-After")); raw != "" {
+			if d, ok := parseRetryAfterSecondsOrDate(raw); ok {
+				return d, true
+			}
+		}
+		if raw := strings.TrimSpace(headers.Get("Retry-After-Ms")); raw != "" {
+			if d, ok := parseRetryAfterMilliseconds(raw); ok {
+				return d, true
+			}
+		}
+	}
+	if len(body) == 0 {
+		return 0, false
+	}
+	for _, spec := range [...]struct {
+		path string
+		ms   bool
+	}{
+		{"error.headers.retry-after", false},
+		{"response.error.headers.retry-after", false},
+		{"error.headers.retry-after-ms", true},
+		{"response.error.headers.retry-after-ms", true},
+	} {
+		raw := strings.TrimSpace(gjson.GetBytes(body, spec.path).String())
+		if raw == "" {
+			continue
+		}
+		var (
+			d  time.Duration
+			ok bool
+		)
+		if spec.ms {
+			d, ok = parseRetryAfterMilliseconds(raw)
+		} else {
+			d, ok = parseRetryAfterSecondsOrDate(raw)
+		}
+		if ok && d > 0 {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
 func parseOpenAIImageTryAgainCooldown(body []byte) time.Duration {
 	if len(body) == 0 {
 		return 0
@@ -2778,6 +2932,16 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 	}
 	if shouldSkipCodexPlanGatedImageModelCooldown(ctx, reason, requestedModel, modelKey) {
 		return true
+	}
+	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
+		// Pool mode only skips the default cooldown. An explicitly configured
+		// temporary-unschedulable rule still applies, matching HandleUpstreamError.
+		ruleCtx := withTempUnschedulableModel(ctx, []string{requestedModel})
+		if statusCode != http.StatusUnauthorized && s.tryTempUnschedulable(ruleCtx, account, statusCode, responseBody) {
+			return true
+		}
+		slog.Info("upstream_model_not_found_pool_mode_cooldown_skipped", "account_id", account.ID, "model", modelKey, "reason", reason)
+		return false
 	}
 	resetAt := time.Now().Add(cooldown)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, resetAt, reason); err != nil {

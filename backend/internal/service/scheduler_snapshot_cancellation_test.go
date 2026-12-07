@@ -114,7 +114,7 @@ func (r *schedulerSharedFallbackRepo) ListSchedulableUngroupedByPlatform(ctx con
 	r.once.Do(func() { close(r.started) })
 	select {
 	case <-r.release:
-		return []Account{{ID: 42, Platform: PlatformOpenAI, Status: StatusActive}}, nil
+		return []Account{{ID: 42, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true}}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

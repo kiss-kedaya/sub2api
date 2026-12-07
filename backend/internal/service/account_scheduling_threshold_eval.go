@@ -356,9 +356,23 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 	if account == nil || len(account.Extra) == 0 {
 		return nil
 	}
-	return []*accountSchedulingThresholdCandidate{
+	candidates := []*accountSchedulingThresholdCandidate{
 		cnThresholdCandidate(account.Extra, provider, "5h"),
 		cnThresholdCandidate(account.Extra, provider, "weekly"),
+	}
+	if cnQuotaHasMonthlyWindow(provider) {
+		candidates = append(candidates, cnThresholdCandidate(account.Extra, provider, "monthly"))
+	}
+	return candidates
+}
+
+// cnQuotaHasMonthlyWindow 报告供应商的额度快照是否含月度窗口（Command Code 与 Kimi 新套餐）。
+func cnQuotaHasMonthlyWindow(provider string) bool {
+	switch provider {
+	case PlatformCommandCode, PlatformKimi:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -371,6 +385,9 @@ func cnThresholdCandidate(extra map[string]any, provider, window string) *accoun
 	case "weekly":
 		usedKey = cnExtraKey(provider, cnExtraSuffixWeeklyUsed)
 		resetKey = cnExtraKey(provider, cnExtraSuffixWeeklyReset)
+	case "monthly":
+		usedKey = cnExtraKey(provider, cnExtraSuffixMonthlyUsed)
+		resetKey = cnExtraKey(provider, cnExtraSuffixMonthlyReset)
 	default:
 		return nil
 	}

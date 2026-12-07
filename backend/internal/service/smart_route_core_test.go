@@ -35,6 +35,10 @@ func newSmartRouteCoreSnapshot(groups []*Group, accounts ...*Account) (*Schedule
 		snapshotAccounts: accounts, accountsByID: make(map[int64]*Account),
 	}}
 	for _, account := range accounts {
+		if account != nil && account.Status == "" {
+			account.Status = StatusActive
+			account.Schedulable = true
+		}
 		cache.accountsByID[account.ID] = account
 	}
 	snapshot := &SchedulerSnapshotService{cache: cache, cfg: &config.Config{}}

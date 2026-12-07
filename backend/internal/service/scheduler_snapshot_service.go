@@ -726,18 +726,21 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 		return nil, useMixed, ctxErr
 	}
 	accounts, _ := value.([]Account)
+	if len(accounts) == 0 {
+		return []Account{}, useMixed, nil
+	}
 	if readOnly {
-		if len(accounts) == 0 {
-			return []Account{}, useMixed, nil
+		out := make([]Account, 0, len(accounts))
+		for i := range accounts {
+			if accounts[i].IsSchedulable() {
+				out = append(out, accounts[i])
+			}
 		}
-		out := make([]Account, len(accounts))
-		copy(out, accounts)
 		return out, useMixed, nil
 	}
 	// singleflight publishes the same result value to every waiter. Keep that
-	// shared value immutable: gateway request paths may update nested Extra or
-	// Credentials values while handling rate limits and token refreshes.
-	return cloneSnapshotAccounts(accounts), useMixed, nil
+	// shared value immutable and filter out timed-blocked accounts on read.
+	return cloneSchedulableSnapshotAccounts(accounts), useMixed, nil
 }
 
 // publishSnapshot wraps the fenced cache write so successful local rebuilds
@@ -823,13 +826,15 @@ func prepareDecodedSnapshotAccountsFromSlice(accounts []Account) []*Account {
 	return out
 }
 
-func cloneSnapshotAccounts(accounts []Account) []Account {
+func cloneSchedulableSnapshotAccounts(accounts []Account) []Account {
 	if len(accounts) == 0 {
-		return nil
+		return []Account{}
 	}
-	out := make([]Account, len(accounts))
+	out := make([]Account, 0, len(accounts))
 	for i := range accounts {
-		out[i] = cloneSnapshotAccount(&accounts[i])
+		if accounts[i].IsSchedulable() {
+			out = append(out, cloneSnapshotAccount(&accounts[i]))
+		}
 	}
 	return out
 }
@@ -2620,6 +2625,15 @@ func (s *SchedulerSnapshotService) shouldLogOutboxLagWarning(active bool) bool {
 	return shouldLog
 }
 
+// schedulerSnapshotPoolLister is an optional AccountRepository extension that
+// loads full Account records (credentials, extra, proxy, groups, status,
+// schedulable, cooldown timestamps) for the persistently configured pool
+// including cooling-down accounts. Repositories that do not implement it (such
+// as legacy unit-test stubs) fall back to the ListSchedulable* methods.
+type schedulerSnapshotPoolLister interface {
+	ListSchedulerSnapshotPoolAccounts(ctx context.Context, groupID *int64, platforms []string, includeAllGroups bool) ([]Account, error)
+}
+
 func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
 	if s.accountRepo == nil {
 		return nil, ErrSchedulerCacheNotReady
@@ -2627,6 +2641,30 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	groupID := bucket.GroupID
 	if s.isRunModeSimple() {
 		groupID = 0
+	}
+	if poolLister, ok := s.accountRepo.(schedulerSnapshotPoolLister); ok {
+		var groupIDPtr *int64
+		if groupID > 0 {
+			groupIDPtr = &groupID
+		}
+		platforms := []string{bucket.Platform}
+		if useMixed {
+			platforms = append(platforms, PlatformAntigravity)
+		}
+		// Cache the configured pool (active + schedulable) including cooling-down
+		// accounts so timed blocks expire automatically without waiting for rebuild.
+		accounts, err := poolLister.ListSchedulerSnapshotPoolAccounts(ctx, groupIDPtr, platforms, s.isRunModeSimple())
+		if err != nil || !useMixed {
+			return accounts, err
+		}
+		filtered := make([]Account, 0, len(accounts))
+		for _, acc := range accounts {
+			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+				continue
+			}
+			filtered = append(filtered, acc)
+		}
+		return filtered, nil
 	}
 
 	if useMixed {
@@ -2835,7 +2873,7 @@ func derefAccountsReadOnly(accounts []*Account) []Account {
 	}
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
-		if account == nil {
+		if account == nil || !account.IsSchedulable() {
 			continue
 		}
 		out = append(out, *account)
@@ -2849,7 +2887,7 @@ func derefAccounts(accounts []*Account) []Account {
 	}
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
-		if account == nil {
+		if account == nil || !account.IsSchedulable() {
 			continue
 		}
 		out = append(out, cloneSnapshotAccount(account))

@@ -94,6 +94,26 @@ func (r schedulerGroupAwareOpenAIAccountRepo) ListSchedulableUngroupedByPlatform
 	return result, nil
 }
 
+func (r schedulerGroupAwareOpenAIAccountRepo) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeAllGroups bool) ([]Account, error) {
+	var result []Account
+	for _, acc := range r.accounts {
+		matchedPlatform := len(platforms) == 0
+		for _, platform := range platforms {
+			if acc.Platform == platform {
+				matchedPlatform = true
+				break
+			}
+		}
+		if !matchedPlatform {
+			continue
+		}
+		if includeAllGroups || openAIStickyAccountMatchesGroup(&acc, groupID) {
+			result = append(result, acc)
+		}
+	}
+	return result, nil
+}
+
 type schedulerTestConcurrencyCache struct {
 	ConcurrencyCache
 	loadBatchErr    error
