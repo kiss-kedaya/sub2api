@@ -460,10 +460,12 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 	balanceAborted := false
 	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
 	if err != nil {
-		if streamResult == nil || (!streamResult.balanceAborted && !isBalanceHoldTopUpError(err)) {
+		isBalanceAbort := isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.balanceAborted)
+		hasObservedWork := antigravityStreamHasSettledWork(streamResult, err, 0)
+		if !isBalanceAbort && !hasObservedWork {
 			return nil, err
 		}
-		balanceAborted = true
+		balanceAborted = isBalanceAbort
 		responseErr = err
 	}
 	if streamResult.usage == nil {
@@ -483,6 +485,17 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 			call.request.originalBody,
 			streamResult.hasFinalOutput,
 			call.request.originalModel,
+		)
+	} else if responseErr != nil {
+		// Attached client hit an upstream deadline after output was observed:
+		// preserve observed usage and metered output without applying
+		// client-disconnect input estimation.
+		preserveAntigravityMeteredOutput(
+			streamResult.usage,
+			streamResult.outputTokens,
+			call.request.originalBody,
+			0,
+			streamResult.hasFinalOutput,
 		)
 	}
 

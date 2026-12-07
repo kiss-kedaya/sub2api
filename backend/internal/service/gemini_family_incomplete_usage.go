@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptrace"
 	"strings"
@@ -306,6 +307,31 @@ func (a *geminiUpstreamAttempt) dispatched() bool {
 		return a.written.Load()
 	}
 	return true
+}
+
+// geminiClientCancelError reports whether err is a cancellation caused by the
+// departed client (as opposed to an upstream timeout or transport fault such as
+// ResponseHeaderTimeout, dial/read i/o timeout, EOF, or connection reset that
+// raced with client cancellation).
+func geminiClientCancelError(ctx context.Context, c *gin.Context, err error) bool {
+	if err == nil || !geminiClientGoneCtx(ctx, c) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) ||
+			(c != nil && c.Request != nil && errors.Is(c.Request.Context().Err(), context.DeadlineExceeded))
+	}
+	return false
+}
+
+// geminiClientCancelDispatched reports whether attempt was dispatched to the
+// upstream and failed specifically because the client context ended (never for
+// an upstream timeout or transport error that raced with client cancellation).
+func geminiClientCancelDispatched(ctx context.Context, c *gin.Context, err error, attempt *geminiUpstreamAttempt) bool {
+	return geminiClientCancelError(ctx, c, err) && attempt.dispatched()
 }
 
 // geminiClientErr resolves a non-nil cancellation error when geminiClientGoneCtx

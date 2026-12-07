@@ -897,7 +897,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				if clientErr == nil && c != nil && c.Request != nil {
 					clientErr = c.Request.Context().Err()
 				}
-				if attemptTrace.dispatched() {
+				if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
 					return geminiClientGoneForwardResult(
 						"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, req.Stream, startTime,
 					), clientErr
@@ -1587,7 +1587,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 				if clientErr == nil && c != nil && c.Request != nil {
 					clientErr = c.Request.Context().Err()
 				}
-				if action != "countTokens" && attemptTrace.dispatched() {
+				if action != "countTokens" && geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
 					return geminiClientGoneForwardResult(
 						"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, startTime,
 					), clientErr

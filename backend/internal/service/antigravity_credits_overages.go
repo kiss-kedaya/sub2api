@@ -205,7 +205,7 @@ func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
 		return &creditsOveragesRetryResult{
 			handled:    true,
 			err:        geminiClientErr(p.ctx, p.c, err),
-			dispatched: creditsAttemptTrace.dispatched(),
+			dispatched: geminiClientCancelDispatched(p.ctx, p.c, err, creditsAttemptTrace),
 		}
 	}
 	if err == nil && creditsResp != nil && creditsResp.StatusCode < 400 {

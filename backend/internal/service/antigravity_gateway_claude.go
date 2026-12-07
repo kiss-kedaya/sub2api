@@ -510,7 +510,8 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
-			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err, 0)
+			if !isBalanceAbort && !hasObservedWork && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -556,6 +557,11 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 			event = "antigravity_usage.balance_abort_estimated"
 		}
 		applyIncompleteGeminiUsageWithCap(event, account, billingModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+	} else if responseErr != nil && !nonBillableUpstreamError {
+		// Attached client hit an upstream read error/deadline after output was
+		// observed: preserve observed usage and metered output without charging
+		// client-disconnect input estimates.
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
 	}
 
 	return &ForwardResult{

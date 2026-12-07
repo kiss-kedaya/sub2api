@@ -15,6 +15,26 @@ import (
 // context.Canceled) still holds.
 var errOpenAIRequestNotSent = errors.New("openai upstream request not sent: client already gone")
 
+// isOpenAIClientCancelError reports whether err reflects cancellation from
+// clientCtx rather than an upstream timeout or transport fault (e.g.
+// ResponseHeaderTimeout, errOpenAIUpstreamWaitLimit, dial/read i/o timeout,
+// EOF, or connection reset) that raced with client cancellation.
+func isOpenAIClientCancelError(clientCtx context.Context, err error) bool {
+	if err == nil || clientCtx == nil || clientCtx.Err() == nil {
+		return false
+	}
+	if errors.Is(err, errOpenAIUpstreamWaitLimit) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.Is(clientCtx.Err(), context.DeadlineExceeded)
+	}
+	return false
+}
+
 // openAIClientErr returns ctx.Err() safely when ctx may be nil (e.g. unit tests
 // invoking gateway methods without an attached gin HTTP request).
 func openAIClientErr(ctx context.Context) error {
@@ -85,9 +105,10 @@ func (s *OpenAIGatewayService) doOpenAIRequestWithHeaderCancel(clientCtx context
 			_ = resp.Body.Close()
 		}
 		// On a real net/http.Transport (GetConn fired), if cancellation interrupted
-		// DNS/TCP/TLS dial before the request finished writing onto the wire, do not
-		// bill the client for an undelivered request.
-		if clientCtx.Err() != nil && sawTransport.Load() && !wroteRequest.Load() {
+		// DNS/TCP/TLS dial before the request finished writing onto the wire, or if
+		// the upstream itself failed/timed out rather than being canceled by the
+		// client, do not bill the client as departed-after-dispatch.
+		if clientCtx.Err() != nil && ((sawTransport.Load() && !wroteRequest.Load()) || !isOpenAIClientCancelError(clientCtx, err)) {
 			return nil, errors.Join(err, errOpenAIRequestNotSent)
 		}
 		return nil, err

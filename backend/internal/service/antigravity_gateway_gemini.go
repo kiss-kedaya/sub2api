@@ -227,7 +227,7 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 							if clientErr == nil && c != nil && c.Request != nil {
 								clientErr = c.Request.Context().Err()
 							}
-							if fallbackTrace.dispatched() {
+							if geminiClientCancelDispatched(ctx, c, err, fallbackTrace) {
 								return geminiClientGoneForwardResult(
 									"antigravity_usage.client_gone_estimated", account, body, originalModel, fallbackModel, stream, startTime,
 								), clientErr
@@ -480,7 +480,8 @@ handleSuccess:
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
-			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err, observedGeminiImageOutputs(c))
+			if !isBalanceAbort && !hasObservedWork && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -527,13 +528,18 @@ handleSuccess:
 			event = "antigravity_usage.balance_abort_estimated"
 		}
 		applyIncompleteGeminiUsageWithCap(event, account, forwardedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, originalModel)
+	} else if responseErr != nil && !nonBillableUpstreamError {
+		// Attached client hit an upstream read error/deadline after output was
+		// observed: preserve observed usage and metered output without charging
+		// client-disconnect input estimates.
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput)
 	}
 
 	// 判断是否为图片生成模型
 	imageCount := 0
 	if nonBillableUpstreamError {
 		imageCount = 0
-	} else if clientDisconnect || balanceAborted {
+	} else if clientDisconnect || balanceAborted || responseErr != nil {
 		// The model-name floor of one image only applies when the request completed;
 		// an interrupted stream bills only images actually observed before abort.
 		imageCount = observedGeminiImageOutputs(c)

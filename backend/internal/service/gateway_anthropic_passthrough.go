@@ -798,7 +798,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					markClientGone("request context ended")
 					return goneResult(ev.err)
 				}
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+				// 客户端未断开却收到 context.DeadlineExceeded：属于上游/传输超时而非客户端断开，
+				// 交由下方 stream read error 处理（clientDisconnect=false，零产出不估算扣费）。
+				if errors.Is(ev.err, context.Canceled) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
 				}
 				if errors.Is(ev.err, bufio.ErrTooLong) {

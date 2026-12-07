@@ -137,15 +137,53 @@ func (cw *antigravityClientWriter) markDisconnected() {
 	logger.LegacyPrintf("service.antigravity_gateway", "Client disconnected during streaming (%s)", cw.prefix)
 }
 
+// antigravityStreamHasSettledWork reports whether a failed stream already
+// observed upstream-reported usage, delivered metered output tokens, or
+// recorded image outputs to the client, so mid-stream upstream deadlines/read
+// errors preserve settled work while failover errors and zero-output upstream
+// failures stay unbilled.
+func antigravityStreamHasSettledWork(res *antigravityStreamResult, err error, observedImages int) bool {
+	var failoverErr *UpstreamFailoverError
+	if errors.As(err, &failoverErr) {
+		return false
+	}
+	if observedImages > 0 {
+		return true
+	}
+	if res == nil {
+		return false
+	}
+	return res.usage.hasObservedTokens() || res.outputTokens > 0
+}
+
+// preserveAntigravityMeteredOutput records already-delivered metered output
+// tokens on an attached client's mid-stream upstream error without inventing
+// client-disconnect input estimates.
+func preserveAntigravityMeteredOutput(usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool) {
+	if usage == nil || usage.ImageOutputTokens > 0 || outputTokens <= 0 {
+		return
+	}
+	reqMax := requestedMaxOutputTokens
+	if reqMax <= 0 {
+		reqMax = extractRequestedMaxOutputTokens(requestBody)
+	}
+	effectiveCap := resolveIncompleteOutputTokenCap(reqMax, 0)
+	clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
+	if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
+		usage.OutputTokens = clamped
+	}
+}
+
 // handleStreamReadError 处理上游读取错误的通用逻辑。
 // 返回 (clientDisconnect, handled)：handled=true 表示错误已处理，调用方应返回已收集的 usage。
+// 客户端仍在线时的 context.DeadlineExceeded 属于上游超时，绝不归类为 clientDisconnect。
 func handleStreamReadError(err error, clientDisconnected bool, prefix string) (disconnect bool, handled bool) {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		logger.LegacyPrintf("service.antigravity_gateway", "Context canceled during streaming (%s), returning collected usage", prefix)
-		return true, true
-	}
 	if clientDisconnected {
 		logger.LegacyPrintf("service.antigravity_gateway", "Upstream read error after client disconnect (%s): %v, returning collected usage", prefix, err)
+		return true, true
+	}
+	if errors.Is(err, context.Canceled) {
+		logger.LegacyPrintf("service.antigravity_gateway", "Context canceled during streaming (%s), returning collected usage", prefix)
 		return true, true
 	}
 	return false, false
@@ -277,6 +315,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 		errorEventSent = true
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
+		MarkResponseCommitted(c)
 	}
 
 	for {
@@ -312,7 +351,13 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
 				}
 				sendErrorEvent("stream_read_error")
-				return nil, ev.err
+				return &antigravityStreamResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					outputTokens:             meter.tokens(),
+					hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+				}, ev.err
 			}
 
 			line := ev.line
@@ -1531,6 +1576,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 		errorEventSent = true
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: {\"error\":\"%s\"}\n\n", reason)
 		flusher.Flush()
+		MarkResponseCommitted(c)
 	}
 
 	// finishUsage 是获取 processor 最终 usage 的辅助函数
@@ -1662,7 +1708,14 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 					return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, ev.err
 				}
 				sendErrorEvent("stream_read_error")
-				return nil, fmt.Errorf("stream read error: %w", ev.err)
+				u := finishUsage()
+				return &antigravityStreamResult{
+					usage:                    u,
+					firstTokenMs:             firstTokenMs,
+					outputTokens:             meter.tokens(),
+					hasFinalOutput:           sawFinishReason && u.OutputTokens > 0,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+				}, fmt.Errorf("stream read error: %w", ev.err)
 			}
 
 			lastDataAt = time.Now()

@@ -277,7 +277,9 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 					markClientGone("request context ended")
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 				}
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+				// 客户端未断开却收到 context.DeadlineExceeded：属于上游/传输超时而非客户端断开，
+				// 交由下方 bedrock stream read error 处理（clientDisconnect=false）。
+				if errors.Is(ev.err, context.Canceled) {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 				}
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("bedrock stream read error: %w", ev.err)

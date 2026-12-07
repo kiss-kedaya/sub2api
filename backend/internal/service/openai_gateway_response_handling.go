@@ -1113,8 +1113,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
 		// /v1/responses 的 SSE 事件必须符合 OpenAI 协议；这里不注入自定义 error event，避免下游 SDK 解析失败。
-		if errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded) {
-			if ctx.Err() == nil && (c.Request == nil || c.Request.Context().Err() == nil) && !clientDisconnected {
+		// 但若客户端仍在线且尚未向客户端写出任何输出，上游自身的 DeadlineExceeded 应交由下方走 failover 换号。
+		clientCtxEnded := ctx.Err() != nil || (c != nil && c.Request != nil && c.Request.Context().Err() != nil)
+		if errors.Is(scanErr, context.Canceled) ||
+			(errors.Is(scanErr, context.DeadlineExceeded) && (clientDisconnected || clientCtxEnded || openAIStreamClientOutputStarted(c, clientOutputStarted) || eventShouldFlush)) {
+			if !clientCtxEnded && !clientDisconnected {
 				s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, false)
 			}
 			if eventShouldFlush {

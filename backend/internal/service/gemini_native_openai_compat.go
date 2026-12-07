@@ -116,7 +116,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if clientErr == nil && c != nil && c.Request != nil {
 				clientErr = c.Request.Context().Err()
 			}
-			if attemptTrace.dispatched() {
+			if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
 				return geminiClientGoneForwardResult(
 					"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, start,
 				), clientErr
