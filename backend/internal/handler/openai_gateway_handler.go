@@ -3944,6 +3944,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return nil, service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
 				}
+				if service.IsExplicitImageGenerationIntent(nil, "/v1/responses", model, payload) &&
+					len(apiKey.CandidateGroupIDs()) <= 1 &&
+					!service.GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
+					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, service.ImageGenerationPermissionMessage(), nil)
+				}
 				effectiveModel := model
 				if snap := turnChannelMapping.Load(); snap != nil && snap.turn == turn && strings.TrimSpace(snap.mapping.MappedModel) != "" {
 					effectiveModel = strings.TrimSpace(snap.mapping.MappedModel)

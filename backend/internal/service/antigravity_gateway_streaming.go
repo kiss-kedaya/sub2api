@@ -512,7 +512,11 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
-	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(resp.Body, resolveUpstreamResponseReadLimit(s.settingService.cfg)))
+	totalReadLimit := resolveUpstreamResponseReadLimit(nil)
+	if s.settingService != nil {
+		totalReadLimit = resolveUpstreamResponseReadLimit(s.settingService.cfg)
+	}
+	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(resp.Body, totalReadLimit), totalReadLimit))
 	maxLineSize := defaultMaxLineSize
 	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize
@@ -1099,7 +1103,11 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
-	scanner := bufio.NewScanner(resp.Body)
+	totalReadLimit := resolveUpstreamResponseReadLimit(nil)
+	if s.settingService != nil {
+		totalReadLimit = resolveUpstreamResponseReadLimit(s.settingService.cfg)
+	}
+	scanner := bufio.NewScanner(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(resp.Body, totalReadLimit), totalReadLimit))
 	maxLineSize := defaultMaxLineSize
 	if s.settingService.cfg != nil && s.settingService.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.settingService.cfg.Gateway.MaxLineSize

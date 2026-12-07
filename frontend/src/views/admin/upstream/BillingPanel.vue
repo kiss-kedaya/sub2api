@@ -74,8 +74,8 @@
       :title="t('upstreamChannels.billing.paymentCreated')"
     >
       <div class="mt-1 space-y-1 text-sm">
-        <p v-if="launch.pay_url" class="wrap-anywhere">
-          <a :href="launch.pay_url" target="_blank" rel="noopener noreferrer" class="underline">{{ launch.pay_url }}</a>
+        <p v-if="safeLaunchPayUrl" class="wrap-anywhere">
+          <a :href="safeLaunchPayUrl" target="_blank" rel="noopener noreferrer" class="underline">{{ safeLaunchPayUrl }}</a>
         </p>
         <p v-if="launch.qr_code" class="wrap-anywhere text-xs">{{ t('upstreamChannels.billing.qrPayload') }}: {{ launch.qr_code }}</p>
         <p v-if="launch.expires_at" class="text-xs tabular-nums text-muted">
@@ -269,6 +269,7 @@ import Select from '@/components/common/Select.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
+import { sanitizePaymentPayUrl } from '@/components/payment/paymentFlow'
 import {
   channelRechargeInfo,
   channelSubscriptionInfo,
@@ -299,6 +300,7 @@ const submitting = ref(false)
 const error = ref('')
 const notice = ref('')
 const launch = ref<UpstreamPaymentLaunch | null>(null)
+const safeLaunchPayUrl = computed(() => sanitizePaymentPayUrl(launch.value?.pay_url))
 
 const info = ref<UpstreamRechargeInfo | null>(null)
 const rechargeAmount = ref(0)

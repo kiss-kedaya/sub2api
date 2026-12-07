@@ -166,6 +166,8 @@ func TestForwardDeepSeekToolsRejectsSearchProviderThatIsNotPublic(t *testing.T) 
 				require.NoError(t, err)
 				require.Len(t, upstream.requests, 1)
 				require.Equal(t, tc.base+"/v1/tools/search", upstream.lastReq.URL.String())
+				require.True(t, HTTPUpstreamPublicHostsOnly(upstream.lastReq.Context()), "independent search provider must enforce dial-time SafeDialContext")
+				require.True(t, HTTPUpstreamRedirectsDisabled(upstream.lastReq.Context()), "independent search provider must disable redirects")
 				return
 			}
 			require.ErrorIs(t, err, errTestTargetNotAllowed)
@@ -173,6 +175,45 @@ func TestForwardDeepSeekToolsRejectsSearchProviderThatIsNotPublic(t *testing.T) 
 			require.Zero(t, recorder.Body.Len(), "nothing may be written to the client for a rejected target")
 		})
 	}
+}
+
+func TestForwardDeepSeekToolsIndependentProviderDoesNotUseAccountProxy(t *testing.T) {
+	restrictAccountTestTargets(t)
+	gin.SetMode(gin.TestMode)
+	public := netip.MustParseAddr(publicExampleAddr)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	body := []byte(`{"query":"probe"}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/tools/search", bytes.NewReader(body))
+
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"results":[{"title":"t"}]}`)),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	proxyID := int64(99)
+	account := &Account{
+		ID:       8,
+		Platform: PlatformDeepseek,
+		Type:     AccountTypeAPIKey,
+		ProxyID:  &proxyID,
+		Proxy:    &Proxy{ID: proxyID, Protocol: "http", Host: "proxy.account.test", Port: 8080},
+		Credentials: map[string]any{
+			"api_key":  "model-account-key",
+			"base_url": "https://api.deepseek.com",
+		},
+	}
+	base := "https://search.partner.test"
+	groupKey := "search-only-key"
+	group := &Group{ID: 36, SearchProviderBaseURL: &base, SearchProviderAPIKey: &groupKey}
+	ctx := urlvalidator.WithResolver(context.Background(), resolverTo(public))
+
+	_, err := svc.ForwardDeepSeekTools(ctx, c, account, group, DeepSeekToolsPathSearch, "", body)
+	require.NoError(t, err)
+	require.Empty(t, upstream.lastProxyURL, "independent search provider must not tunnel via unrelated account proxy")
+	require.True(t, HTTPUpstreamPublicHostsOnly(upstream.lastReq.Context()))
+	require.True(t, HTTPUpstreamRedirectsDisabled(upstream.lastReq.Context()))
 }
 
 // 模型同步/账号测试的私网放行判定：只有「allowlist 开启且 allow_private_hosts=true」

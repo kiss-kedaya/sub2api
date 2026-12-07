@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -156,4 +157,32 @@ func TestConfigureAccountVerificationBudgetsToleratesMissingPieces(t *testing.T)
 
 	// 没装配校验服务的 APIKey handler（旧测试 / 嵌入方）：设置预算是空操作。
 	configureAccountVerificationBudgets(&handler.Handlers{APIKey: handler.NewAPIKeyHandler(nil, nil)}, client)
+}
+
+func TestConfigureAccountVerificationBudgetsWiresPasskeyPasswordBudget(t *testing.T) {
+	redisServer := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	cfg := &config.Config{WebAuthn: config.WebAuthnConfig{
+		Enabled:       true,
+		RPDisplayName: "Sub2API",
+		RPID:          "sub2api.example.com",
+		RPOrigins:     []string{"https://sub2api.example.com"},
+	}}
+	passkeySvc, err := service.NewPasskeyService(cfg, nil, nil, newBudgetWiringUsers(t, "correct-password"))
+	require.NoError(t, err)
+	passkeyHandler := handler.NewPasskeyHandler(passkeySvc, nil, nil)
+
+	configureAccountVerificationBudgets(&handler.Handlers{Passkey: passkeyHandler}, client)
+
+	ctx := context.Background()
+	for i := 1; i <= 5; i++ {
+		err = passkeySvc.Delete(ctx, 11, 99, "wrong-password")
+		require.ErrorIs(t, err, service.ErrPasswordIncorrect, "guess %d", i)
+		time.Sleep(25 * time.Millisecond)
+	}
+	err = passkeySvc.Delete(ctx, 11, 99, "correct-password")
+	require.ErrorIs(t, err, service.ErrAPIKeyPasswordRateLimited,
+		"6th passkey password attempt must be rate-limited even with the right password")
 }

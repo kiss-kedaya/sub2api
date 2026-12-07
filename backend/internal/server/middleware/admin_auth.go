@@ -47,6 +47,15 @@ func adminAuth(
 	cfg *config.Config,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// Defense-in-depth: platform admin endpoints must never be reachable on active
+		// subsite custom domains (which arrive via Caddy edge bypassing main-site WAF).
+		if c != nil && c.Request != nil {
+			if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.ID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
+
 		// WebSocket upgrade requests cannot set Authorization headers in browsers.
 		// For admin WebSocket endpoints (e.g. Ops realtime), allow passing the JWT via
 		// Sec-WebSocket-Protocol (subprotocol list) using a prefixed token item:

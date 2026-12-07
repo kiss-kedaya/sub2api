@@ -3119,8 +3119,8 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToWSResponseCreate(
 	if len(frame) == 0 {
 		return frame, nil, nil
 	}
-	if !gjson.ValidBytes(frame) {
-		return frame, nil, nil
+	if conflictErr := validateOpenAIWSFrameConflicts(frame); conflictErr != nil {
+		return frame, nil, conflictErr
 	}
 	frameType := strings.TrimSpace(gjson.GetBytes(frame, "type").String())
 	// Strict match: only response.create is policy-checked. Empty / other

@@ -2856,6 +2856,33 @@ func (s *AuthService) RevokeAccessTokensBefore(ctx context.Context, userID int64
 	return store.RevokeAccessTokensBefore(ctx, userID, before, accessTokenRevocationTTL)
 }
 
+// ActiveSessionFamilyIDs returns deduplicated active refresh-session family IDs
+// owned by userID (best-effort; never scans Redis). Used when revoking per-session
+// step-up grants across all active browser sessions after credential removal.
+func (s *AuthService) ActiveSessionFamilyIDs(ctx context.Context, userID int64) []string {
+	if s == nil || s.refreshTokenCache == nil || userID <= 0 {
+		return nil
+	}
+	hashes, err := s.refreshTokenCache.GetUserTokenHashes(ctx, userID)
+	if err != nil || len(hashes) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(hashes))
+	families := make([]string, 0, len(hashes))
+	for _, hash := range hashes {
+		data, err := s.refreshTokenCache.GetRefreshToken(ctx, hash)
+		if err != nil || data == nil || data.UserID != userID || data.FamilyID == "" {
+			continue
+		}
+		if _, dup := seen[data.FamilyID]; dup {
+			continue
+		}
+		seen[data.FamilyID] = struct{}{}
+		families = append(families, data.FamilyID)
+	}
+	return families
+}
+
 // IsAccessTokenRevoked reports whether the token's iat falls at or before the
 // last "revoke all sessions" instant. Read errors fail open (the token already
 // passed signature/expiry/version checks); an outage must not lock everyone out.

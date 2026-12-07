@@ -92,8 +92,10 @@ const PAYMENT_POPUP_PREFERRED_HEIGHT = 900
 
 /** Build a window.open features string sized to fit within the current screen
  * while preferring the above dimensions. Centers the popup on the available
- * work area so nothing is clipped on smaller laptop displays. */
-export function getPaymentPopupFeatures(): string {
+ * work area so nothing is clipped on smaller laptop displays.
+ * Pass `{ isolated: true }` for third-party external payment popups to sever
+ * `window.opener` and omit `Referer` (`noopener,noreferrer`). */
+export function getPaymentPopupFeatures(options: { isolated?: boolean } = {}): string {
   const screen = typeof window !== 'undefined' ? window.screen : null
   const availW = screen?.availWidth ?? PAYMENT_POPUP_PREFERRED_WIDTH
   const availH = screen?.availHeight ?? PAYMENT_POPUP_PREFERRED_HEIGHT
@@ -101,7 +103,8 @@ export function getPaymentPopupFeatures(): string {
   const height = Math.min(PAYMENT_POPUP_PREFERRED_HEIGHT, availH - 40)
   const left = Math.max(0, Math.floor((availW - width) / 2))
   const top = Math.max(0, Math.floor((availH - height) / 2))
-  return `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
+  const base = `width=${width},height=${height},left=${left},top=${top},scrollbars=yes,resizable=yes`
+  return options.isolated ? `${base},noopener,noreferrer` : base
 }
 
 /** Webhook paths for each provider (relative to origin). */

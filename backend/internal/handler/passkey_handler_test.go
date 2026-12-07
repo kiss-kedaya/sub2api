@@ -366,3 +366,168 @@ func TestPasskeyDeleteSkipsStepUpWhenTOTPDisabled(t *testing.T) {
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.True(t, fixture.repo.deleteCalled)
 }
+
+type passkeyPersonalKeyRevokerStub struct {
+	revokedUserIDs []int64
+}
+
+func (r *passkeyPersonalKeyRevokerStub) Delete(_ context.Context, userID int64) (bool, error) {
+	r.revokedUserIDs = append(r.revokedUserIDs, userID)
+	return true, nil
+}
+
+type passkeyRevokingTotpCacheStub struct {
+	*twoFactorGrantCacheStub
+	revokedStepUpUserID   int64
+	revokedStepUpSessions []string
+}
+
+func (c *passkeyRevokingTotpCacheStub) RevokeStepUpGrantsForUser(_ context.Context, userID int64, sessionKeys []string) (int64, error) {
+	c.revokedStepUpUserID = userID
+	c.revokedStepUpSessions = append([]string(nil), sessionKeys...)
+	return int64(len(sessionKeys) + 1), nil
+}
+
+type passkeySessionFamilyCacheStub struct {
+	service.RefreshTokenCache
+	hashes []string
+	tokens map[string]*service.RefreshTokenData
+}
+
+func (c *passkeySessionFamilyCacheStub) GetUserTokenHashes(context.Context, int64) ([]string, error) {
+	return c.hashes, nil
+}
+
+func (c *passkeySessionFamilyCacheStub) GetRefreshToken(_ context.Context, hash string) (*service.RefreshTokenData, error) {
+	return c.tokens[hash], nil
+}
+
+type passkeyPasswordLimiterStub struct {
+	allowed    bool
+	retryAfter time.Duration
+	err        error
+	checkCalls int
+	resetCalls int
+}
+
+func (l *passkeyPasswordLimiterStub) Check(context.Context, int64) (bool, time.Duration, error) {
+	l.checkCalls++
+	return l.allowed, l.retryAfter, l.err
+}
+
+func (l *passkeyPasswordLimiterStub) Reset(context.Context, int64) {
+	l.resetCalls++
+}
+
+func TestPasskeyDeleteRevokesPersonalKeyTwoFactorAndStepUpGrants(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	user, _, encryptor := newTwoFactorGrantTestUser(t, 7, "correct-password", true)
+	cfg := &config.Config{WebAuthn: config.WebAuthnConfig{
+		Enabled:       true,
+		RPDisplayName: "Sub2API",
+		RPID:          "sub2api.example.com",
+		RPOrigins:     []string{"https://sub2api.example.com"},
+	}}
+	settings := service.NewSettingService(&passkeySwitchSettingRepo{value: "true"}, cfg)
+	userRepo := &twoFactorGrantUserRepo{user: user}
+	cache := &passkeyRevokingTotpCacheStub{twoFactorGrantCacheStub: newTwoFactorGrantCacheStub()}
+	totpSvc := service.NewTotpService(userRepo, encryptor, cache, settings, nil, nil)
+	userSvc := service.NewUserService(userRepo, nil, nil, nil)
+	repo := &passkeyGateRepoStub{}
+	passkeys, err := service.NewPasskeyService(cfg, repo, &passkeyBeginSessionStoreStub{}, userRepo)
+	require.NoError(t, err)
+
+	refreshCache := &passkeySessionFamilyCacheStub{
+		hashes: []string{"h1", "h2"},
+		tokens: map[string]*service.RefreshTokenData{
+			"h1": {UserID: user.ID, FamilyID: "fam-other-device"},
+			"h2": {UserID: user.ID + 1, FamilyID: "fam-foreign-user"},
+		},
+	}
+	personalKeyRevoker := &passkeyPersonalKeyRevokerStub{}
+	authSvc := service.NewAuthService(nil, userRepo, nil, refreshCache, cfg, settings, nil, nil, nil, nil, nil, nil, nil)
+	authSvc.SetPersonalAPIKeyRevoker(personalKeyRevoker)
+
+	h := NewPasskeyHandler(passkeys, authSvc, settings)
+	h.SetStepUpDependencies(totpSvc, userSvc)
+
+	ginContext, recorder := newPasskeyAuthenticatedContext(
+		user.ID, http.MethodDelete, "/api/v1/user/passkeys/3",
+		`{"password":"correct-password"}`, gin.Params{{Key: "id", Value: "3"}})
+	ginContext.Set(middleware2.ContextKeySessionID, "fam-current-browser")
+
+	binding := service.TwoFactorGrantBinding{
+		IP:        ip.GetClientIP(ginContext),
+		UserAgent: ginContext.GetHeader("User-Agent"),
+	}
+	grant, err := totpSvc.IssueTwoFactorGrant(
+		ginContext.Request.Context(), user.ID, service.TwoFactorGrantScopePassword, service.FactorTOTP, binding)
+	require.NoError(t, err)
+	ginContext.Request.AddCookie(&http.Cookie{Name: service.TwoFactorGrantCookieName, Value: grant.Token})
+
+	h.Delete(ginContext)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.True(t, repo.deleteCalled)
+	require.Equal(t, []int64{user.ID}, personalKeyRevoker.revokedUserIDs, "passkey deletion must revoke uak_")
+	require.Empty(t, cache.records, "passkey deletion must revoke all 2FA grants for the user")
+	require.Equal(t, user.ID, cache.revokedStepUpUserID)
+	require.Contains(t, cache.revokedStepUpSessions, "fam-current-browser")
+	require.Contains(t, cache.revokedStepUpSessions, "fam-other-device")
+	require.NotContains(t, cache.revokedStepUpSessions, "fam-foreign-user")
+
+	var clearedGrantCookie bool
+	for _, cookie := range recorder.Result().Cookies() {
+		if cookie.Name == service.TwoFactorGrantCookieName && cookie.MaxAge < 0 {
+			clearedGrantCookie = true
+		}
+	}
+	require.True(t, clearedGrantCookie, "response must clear existing 2FA grant cookie")
+}
+
+func TestPasskeyPasswordVerificationEnforcesAttemptBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fixture := newPasskeyGateFixture(t, false)
+	limiter := &passkeyPasswordLimiterStub{allowed: false, retryAfter: 45 * time.Second}
+	fixture.handler.SetPasswordAttemptLimiter(limiter)
+
+	// Exhausted budget blocks BeginRegistration even with the right password.
+	ginContext, recorder := newPasskeyAuthenticatedContext(
+		fixture.user.ID, http.MethodPost, "/api/v1/user/passkeys/register/begin",
+		`{"password":"correct-password"}`, nil)
+	fixture.handler.BeginRegistration(ginContext)
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "VERIFY_PASSWORD_RATE_LIMITED")
+	require.Contains(t, recorder.Body.String(), `"retry_after":"45"`)
+	require.False(t, fixture.repo.handleCalled)
+	require.Equal(t, 1, limiter.checkCalls)
+
+	// Exhausted budget also blocks Delete even with the right password.
+	delCtx, delRec := newPasskeyAuthenticatedContext(
+		fixture.user.ID, http.MethodDelete, "/api/v1/user/passkeys/3",
+		`{"password":"correct-password"}`, gin.Params{{Key: "id", Value: "3"}})
+	fixture.handler.Delete(delCtx)
+	require.Equal(t, http.StatusTooManyRequests, delRec.Code)
+	require.Contains(t, delRec.Body.String(), "VERIFY_PASSWORD_RATE_LIMITED")
+	require.False(t, fixture.repo.deleteCalled)
+
+	// Limiter storage failure fails closed (503).
+	limiter.err = errors.New("redis unavailable")
+	failCtx, failRec := newPasskeyAuthenticatedContext(
+		fixture.user.ID, http.MethodDelete, "/api/v1/user/passkeys/3",
+		`{"password":"correct-password"}`, gin.Params{{Key: "id", Value: "3"}})
+	fixture.handler.Delete(failCtx)
+	require.Equal(t, http.StatusServiceUnavailable, failRec.Code)
+	require.False(t, fixture.repo.deleteCalled)
+
+	// When allowed and password matches, budget is reset.
+	limiter.err = nil
+	limiter.allowed = true
+	okCtx, okRec := newPasskeyAuthenticatedContext(
+		fixture.user.ID, http.MethodDelete, "/api/v1/user/passkeys/3",
+		`{"password":"correct-password"}`, gin.Params{{Key: "id", Value: "3"}})
+	fixture.handler.Delete(okCtx)
+	require.Equal(t, http.StatusOK, okRec.Code)
+	require.True(t, fixture.repo.deleteCalled)
+	require.Equal(t, 1, limiter.resetCalls)
+}

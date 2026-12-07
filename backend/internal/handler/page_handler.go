@@ -33,6 +33,10 @@ func NewPageHandler(dataDir string, settingService *service.SettingService) *Pag
 // GetPageContent serves raw markdown content for a given slug.
 // GET /api/v1/pages/:slug
 func (h *PageHandler) GetPageContent(c *gin.Context) {
+	if isActiveSubsiteRequest(c) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "page not found"})
+		return
+	}
 	slug := c.Param("slug")
 	if !validSlugPattern.MatchString(slug) || len(slug) > 64 {
 		response.BadRequest(c, "Invalid page slug")
@@ -75,6 +79,10 @@ func (h *PageHandler) GetPageContent(c *gin.Context) {
 // ListPages returns available page slugs.
 // GET /api/v1/pages
 func (h *PageHandler) ListPages(c *gin.Context) {
+	if isActiveSubsiteRequest(c) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "page not found"})
+		return
+	}
 	entries, err := os.ReadDir(h.pagesDir)
 	if err != nil {
 		response.Success(c, []string{})
@@ -98,6 +106,10 @@ func (h *PageHandler) ListPages(c *gin.Context) {
 // GET /api/v1/pages/:slug/images/*filename
 // No JWT required (browser img tags can't carry tokens), but visibility is checked.
 func (h *PageHandler) ServePageImage(c *gin.Context) {
+	if isActiveSubsiteRequest(c) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
 	slug := c.Param("slug")
 	filename := c.Param("filename")
 	filename = strings.TrimPrefix(filename, "/")
@@ -256,12 +268,22 @@ func (h *PageHandler) checkImageSlugVisibility(c *gin.Context, slug string) bool
 	return visibility != "admin"
 }
 
+func isActiveSubsiteRequest(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	tenant, ok := service.SubsiteTenantFromContext(c.Request.Context())
+	return ok && tenant != nil && tenant.ID > 0
+}
+
 // RegisterPageRoutes registers page routes on a router group.
 func RegisterPageRoutes(v1 *gin.RouterGroup, dataDir string, jwtAuth gin.HandlerFunc, adminAuth gin.HandlerFunc, settingService *service.SettingService, panelRateLimiter *middleware2.PanelRateLimiter) {
 	h := NewPageHandler(dataDir, settingService)
 
-	// Authenticated page content (JWT / personal API key + backend-mode guard + panel rate limit + visibility check)
+	// Main-site-only custom markdown pages & images: subsite hosts return a neutral 404
+	// before auth so main-site pages/images never leak onto white-label subsites.
 	pages := v1.Group("/pages")
+	pages.Use(middleware2.NewMainSiteOnlyMiddleware())
 	pages.Use(jwtAuth)
 	pages.Use(middleware2.BackendModeUserGuard(settingService))
 	if panelRateLimiter != nil {
@@ -273,12 +295,14 @@ func RegisterPageRoutes(v1 *gin.RouterGroup, dataDir string, jwtAuth gin.Handler
 
 	// Images: no JWT (browser img tags can't carry tokens), visibility check in handler
 	pageImages := v1.Group("/pages")
+	pageImages.Use(middleware2.NewMainSiteOnlyMiddleware())
 	{
 		pageImages.GET("/:slug/images/*filename", h.ServePageImage)
 	}
 
 	// Admin-only: list all available pages
 	adminPages := v1.Group("/pages")
+	adminPages.Use(middleware2.NewMainSiteOnlyMiddleware())
 	adminPages.Use(adminAuth)
 	adminPages.Use(middleware2.AdminComplianceGuard(settingService))
 	{

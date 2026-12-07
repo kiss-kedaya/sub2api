@@ -476,6 +476,8 @@ import {
   buildCreateOrderPayload,
   clearPaymentRecoverySnapshot,
   decidePaymentLaunch,
+  isSameOriginPaymentUrl,
+  sanitizePaymentPayUrl,
   getVisibleMethods,
   normalizeVisibleMethod,
   readPaymentRecoverySnapshot,
@@ -1260,10 +1262,19 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     const result = await paymentStore.createOrder(payload) as CreateOrderResult & { resume_token?: string }
     invalidateViewCache('user:billing')
     invalidateViewCache('user:dashboard')
-    const openWindow = (url: string) => {
-      const win = window.open(url, 'paymentPopup', getPaymentPopupFeatures())
+    const openWindow = (url: string, options: { isolated?: boolean } = {}) => {
+      const safeUrl = sanitizePaymentPayUrl(url, { allowPaymentRoute: true })
+      if (!safeUrl) return
+      const isolate = options.isolated ?? !isSameOriginPaymentUrl(safeUrl)
+      if (isolate) {
+        // External checkout popups open with noopener,noreferrer to prevent
+        // reverse tabnabbing against the authenticated /purchase tab.
+        window.open(safeUrl, 'paymentPopup', getPaymentPopupFeatures({ isolated: true }))
+        return
+      }
+      const win = window.open(safeUrl, 'paymentPopup', getPaymentPopupFeatures())
       if (!win || win.closed) {
-        window.location.href = url
+        window.location.href = safeUrl
       }
     }
     const visibleMethod = normalizeVisibleMethod(requestType) || requestType
@@ -1325,15 +1336,17 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     persistRecoverySnapshot(decision.recovery)
 
     if (decision.kind === 'stripe_popup') {
-      openWindow(decision.paymentState.payUrl)
+      openWindow(decision.paymentState.payUrl, { isolated: false })
       return
     }
     if (decision.kind === 'stripe_route') {
-      window.location.href = decision.paymentState.payUrl
+      const safeUrl = sanitizePaymentPayUrl(decision.paymentState.payUrl, { allowPaymentRoute: true })
+      if (safeUrl) window.location.href = safeUrl
       return
     }
     if (decision.kind === 'airwallex_route') {
-      window.location.href = decision.paymentState.payUrl
+      const safeUrl = sanitizePaymentPayUrl(decision.paymentState.payUrl, { allowPaymentRoute: true })
+      if (safeUrl) window.location.href = safeUrl
       return
     }
     if (decision.kind === 'wechat_jsapi' && decision.jsapi) {
@@ -1379,11 +1392,16 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
       return
     }
     if (decision.kind === 'redirect_waiting' && decision.paymentState.payUrl) {
-      if (isMobileDevice()) {
-        window.location.href = decision.paymentState.payUrl
+      const safeUrl = sanitizePaymentPayUrl(decision.paymentState.payUrl)
+      if (!safeUrl) {
+        applyScenarioError({ reason: 'UNHANDLED_PAYMENT_SCENARIO' }, visibleMethod)
         return
       }
-      openWindow(decision.paymentState.payUrl)
+      if (isMobileDevice()) {
+        window.location.href = safeUrl
+        return
+      }
+      openWindow(safeUrl, { isolated: true })
     }
   } catch (err: unknown) {
     // 403 KEY_ROTATION_REQUIRED：整改卡片已由全局事件驱动展示，

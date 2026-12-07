@@ -126,8 +126,34 @@ describe('PaymentStatusPanel', () => {
     expect(openSpy).toHaveBeenCalledWith(
       'https://pay.example.com/session/42',
       'paymentPopup',
-      expect.any(String),
+      expect.stringContaining('noopener,noreferrer'),
     )
+
+    openSpy.mockRestore()
+  })
+
+  it('hides reopen button and refuses window.open when payUrl has an unsafe scheme', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 43,
+        qrCode: 'https://pay.example.com/qr/43',
+        payUrl: 'javascript:alert(1)',
+        expiresAt: '2099-01-01T12:30:00Z',
+        paymentType: 'alipay',
+        orderType: 'balance',
+      },
+      global: {
+        stubs: {
+          Icon: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('payment.qr.openPayWindow')
+    expect(openSpy).not.toHaveBeenCalled()
 
     openSpy.mockRestore()
   })

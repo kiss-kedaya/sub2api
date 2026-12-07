@@ -8,15 +8,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,7 +39,10 @@ func newTestEPUSDT(t *testing.T, server *httptest.Server) *EPUSDT {
 	})
 	require.NoError(t, err)
 	prov.config["apiBase"] = server.URL
-	prov.httpClient = server.Client()
+	prov.outboundPolicy = urlvalidator.OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: false}
+	client := server.Client()
+	client.CheckRedirect = prov.httpClient.CheckRedirect
+	prov.httpClient = client
 	return prov
 }
 
@@ -198,6 +204,61 @@ func TestEPUSDTRejectsUntrustedPaymentURLAndRefund(t *testing.T) {
 	require.ErrorContains(t, err, "host mismatch")
 	_, err = prov.Refund(context.Background(), payment.RefundRequest{TradeNo: "trade-123"})
 	require.ErrorContains(t, err, "not supported")
+}
+
+func TestNewEPUSDTRejectsPrivateAPIBase(t *testing.T) {
+	cases := []string{
+		"https://127.0.0.1:8443",
+		"https://169.254.169.254",
+		"https://10.0.0.1",
+		"https://100.100.100.200",
+		"https://localhost",
+		"https://[::1]",
+		"https://user:pass@ep.example.test",
+	}
+	for _, apiBase := range cases {
+		_, err := NewEPUSDT("test", map[string]string{
+			"pid":       "1000",
+			"secretKey": epusdtTestSecret,
+			"apiBase":   apiBase,
+			"notifyUrl": "https://shop.example.test/callback",
+			"returnUrl": "https://shop.example.test",
+			"token":     "USDT",
+			"network":   "bsc",
+			"currency":  "CNY",
+		})
+		require.Error(t, err, "apiBase=%s should be rejected", apiBase)
+	}
+}
+
+func TestEPUSDTRefusesRedirectAndRuntimePrivateTarget(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		_, _ = w.Write([]byte(`{"status_code":200,"message":"success","data":{"trade_id":"t","status":2}}`))
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	prov := newTestEPUSDT(t, redirector)
+	require.NotNil(t, prov.httpClient.CheckRedirect)
+	require.True(t, errors.Is(prov.httpClient.CheckRedirect(&http.Request{}, nil), http.ErrUseLastResponse))
+
+	_, err := prov.CreatePayment(context.Background(), payment.CreatePaymentRequest{OrderID: "order-redir", Amount: "1.00"})
+	require.Error(t, err)
+	_, err = prov.QueryOrder(context.Background(), "trade-redir")
+	require.Error(t, err)
+	require.Zero(t, targetHits.Load(), "EPUSDT must never follow 3xx redirects")
+
+	// With default production policy (AllowPrivate=false), runtime doJSON must
+	// reject private targets even if config was mutated after construction.
+	prov.outboundPolicy.AllowPrivate = false
+	_, err = prov.QueryOrder(context.Background(), "trade-private")
+	require.Error(t, err)
 }
 
 func expectedEPUSDTSignature(values map[string]any, secret string) string {

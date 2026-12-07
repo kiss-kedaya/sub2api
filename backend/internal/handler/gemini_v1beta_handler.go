@@ -1097,8 +1097,11 @@ func writeUpstreamResponse(c *gin.Context, res *service.UpstreamHTTPResult) {
 		return
 	}
 	for k, vv := range res.Headers {
-		// Avoid overriding content-length and hop-by-hop headers.
-		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Transfer-Encoding") || strings.EqualFold(k, "Connection") {
+		// Avoid overriding content-length, hop-by-hop, and private upstream auth challenge headers.
+		if strings.EqualFold(k, "Content-Length") ||
+			strings.EqualFold(k, "Transfer-Encoding") ||
+			strings.EqualFold(k, "Connection") ||
+			strings.EqualFold(k, "Www-Authenticate") {
 			continue
 		}
 		if strings.EqualFold(k, "X-Request-Id") {
@@ -1118,7 +1121,17 @@ func writeUpstreamResponse(c *gin.Context, res *service.UpstreamHTTPResult) {
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	c.Data(res.StatusCode, contentType, res.Body)
+	body := res.Body
+	if res.StatusCode >= 400 {
+		defer service.GuardUpstreamFinancialError(c, res.StatusCode, body)()
+		body = service.SanitizeClientUpstreamErrorBodyForContext(c, res.StatusCode, body)
+		mediaType := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+		if mediaType != "application/json" && mediaType != "application/problem+json" && mediaType != "text/plain" {
+			contentType = "application/json"
+		}
+		c.Writer.Header().Set("Content-Type", contentType)
+	}
+	c.Data(res.StatusCode, contentType, body)
 }
 
 func shouldFallbackGeminiModels(res *service.UpstreamHTTPResult) bool {
@@ -1128,7 +1141,11 @@ func shouldFallbackGeminiModels(res *service.UpstreamHTTPResult) bool {
 	if res.StatusCode != http.StatusUnauthorized && res.StatusCode != http.StatusForbidden {
 		return false
 	}
-	if strings.Contains(strings.ToLower(res.Headers.Get("Www-Authenticate")), "insufficient_scope") {
+	wwwAuth := res.WWWAuthenticate
+	if wwwAuth == "" {
+		wwwAuth = res.Headers.Get("Www-Authenticate")
+	}
+	if strings.Contains(strings.ToLower(wwwAuth), "insufficient_scope") {
 		return true
 	}
 	if strings.Contains(strings.ToLower(string(res.Body)), "insufficient authentication scopes") {

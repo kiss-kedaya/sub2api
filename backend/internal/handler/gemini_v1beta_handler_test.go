@@ -206,9 +206,40 @@ func TestShouldFallbackGeminiModel_DelegatesScopeFallback(t *testing.T) {
 	t.Parallel()
 
 	res := &service.UpstreamHTTPResult{
-		StatusCode: http.StatusForbidden,
-		Headers:    http.Header{"Www-Authenticate": []string{"Bearer error=\"insufficient_scope\""}},
-		Body:       []byte("insufficient authentication scopes"),
+		StatusCode:      http.StatusForbidden,
+		WWWAuthenticate: `Bearer error="insufficient_scope"`,
+		Body:            []byte("insufficient authentication scopes"),
 	}
 	require.True(t, shouldFallbackGeminiModel("gemini-future-model", res))
+}
+
+func TestWriteUpstreamResponse_StripsWWWAuthenticateAndRedactsErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1beta/models", nil)
+	c.Set(string(middleware.ContextKeyAPIKey), &service.APIKey{
+		ID: 1,
+		Group: &service.Group{
+			ID:                   10,
+			RedactUpstreamErrors: true,
+		},
+	})
+
+	res := &service.UpstreamHTTPResult{
+		StatusCode:      http.StatusUnauthorized,
+		WWWAuthenticate: `Bearer realm="https://internal.upstream.test/oauth"`,
+		Headers: http.Header{
+			"Www-Authenticate": []string{`Bearer realm="https://internal.upstream.test/oauth"`},
+			"Content-Type":     []string{"text/html; charset=utf-8"},
+		},
+		Body: []byte(`{"error":{"message":"dial tcp 10.254.0.9:443 failed for https://internal.upstream.test/v1beta/models"}}`),
+	}
+	writeUpstreamResponse(c, res)
+
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	require.Empty(t, rec.Header().Get("Www-Authenticate"), "private Www-Authenticate header must never reach clients")
+	require.Equal(t, "application/json", rec.Header().Get("Content-Type"), "error content-type must be clamped away from text/html")
+	require.NotContains(t, rec.Body.String(), "10.254.0.9")
+	require.NotContains(t, rec.Body.String(), "internal.upstream.test")
 }

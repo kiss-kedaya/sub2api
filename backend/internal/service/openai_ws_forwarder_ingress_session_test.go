@@ -4763,3 +4763,240 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_InvalidEncrypted
 	require.Equal(t, "rs_1", gjson.Get(secondUpstream, "input.0.id").String())
 	require.Equal(t, "again", gjson.Get(secondUpstream, "input.2.text").String())
 }
+
+func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_RejectsDuplicateKeysBeforeCodexBridgeUnmarshal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+	groupID := int64(99)
+	apiKey := &APIKey{
+		ID:      101,
+		UserID:  1,
+		GroupID: &groupID,
+		Group: &Group{
+			ID:                   groupID,
+			AllowImageGeneration: true,
+		},
+	}
+	account := &Account{
+		ID:          199,
+		Name:        "openai-codex-bridge-dup-key-guard",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"access_token": "test-token",
+		},
+		Extra: map[string]any{
+			"openai_oauth_responses_websockets_v2_enabled": true,
+			"codex_image_generation_bridge":                true,
+		},
+	}
+
+	runSession := func(t *testing.T, frames []string) (error, int) {
+		t.Helper()
+		captureConn := &openAIWSCaptureConn{
+			events: [][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_dup_guard_1","model":"gpt-5.4-mini","usage":{"input_tokens":1,"output_tokens":1}}}`),
+				[]byte(`{"type":"response.completed","response":{"id":"resp_dup_guard_2","model":"gpt-5.4-pro","usage":{"input_tokens":1,"output_tokens":1}}}`),
+			},
+		}
+		captureDialer := &openAIWSCaptureDialer{conn: captureConn}
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(captureDialer)
+
+		svc := &OpenAIGatewayService{
+			cfg:              cfg,
+			httpUpstream:     &httpUpstreamRecorder{},
+			cache:            &stubGatewayCache{},
+			openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+			toolCorrector:    NewCodexToolCorrector(),
+			openaiWSPool:     pool,
+		}
+
+		serverErrCh := make(chan error, 1)
+		wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := coderws.Accept(w, r, &coderws.AcceptOptions{
+				CompressionMode: coderws.CompressionContextTakeover,
+			})
+			if err != nil {
+				serverErrCh <- err
+				return
+			}
+			defer func() {
+				_ = conn.CloseNow()
+			}()
+
+			rec := httptest.NewRecorder()
+			ginCtx, _ := gin.CreateTestContext(rec)
+			req := r.Clone(r.Context())
+			req.Header = req.Header.Clone()
+			req.Header.Set("User-Agent", "codex_cli_rs/0.98.0")
+			ginCtx.Request = req
+			ginCtx.Set("api_key", apiKey)
+
+			readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			msgType, firstMessage, readErr := conn.Read(readCtx)
+			cancel()
+			if readErr != nil {
+				serverErrCh <- readErr
+				return
+			}
+			if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
+				serverErrCh <- errors.New("unsupported websocket client message type")
+				return
+			}
+
+			serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "test-token", firstMessage, nil)
+		}))
+		defer wsServer.Close()
+
+		dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+		clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+		cancelDial()
+		require.NoError(t, err)
+		defer func() {
+			_ = clientConn.CloseNow()
+		}()
+
+		for idx, frame := range frames {
+			writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
+			err = clientConn.Write(writeCtx, coderws.MessageText, []byte(frame))
+			cancelWrite()
+			require.NoError(t, err)
+			if idx < len(frames)-1 {
+				readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+				msgType, msg, readErr := clientConn.Read(readCtx)
+				cancelRead()
+				require.NoError(t, readErr)
+				require.Equal(t, coderws.MessageText, msgType)
+				require.Equal(t, "response.completed", gjson.GetBytes(msg, "type").String())
+			}
+		}
+
+		select {
+		case serverErr := <-serverErrCh:
+			captureConn.mu.Lock()
+			writes := len(captureConn.writes)
+			captureConn.mu.Unlock()
+			return serverErr, writes
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout waiting for ingress websocket rejection")
+			return nil, 0
+		}
+	}
+
+	t.Run("turn1 duplicate type rejected before routing", func(t *testing.T) {
+		err, writes := runSession(t, []string{
+			`{"type":"noop","type":"response.create","model":"gpt-5.4-mini","service_tier":"priority","input":[{"type":"input_text","text":"hi"}]}`,
+		})
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+		require.Contains(t, closeErr.Reason(), "type")
+		require.Equal(t, 0, writes)
+	})
+
+	t.Run("turn2 duplicate model rejected before codex bridge json.Marshal collapse", func(t *testing.T) {
+		err, writes := runSession(t, []string{
+			`{"type":"response.create","model":"gpt-5.4-mini","input":[{"type":"input_text","text":"turn1"}]}`,
+			`{"type":"response.create","model":"gpt-5.4-mini","model":"gpt-5.4-pro","input":[{"type":"input_text","text":"turn2"}]}`,
+		})
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+		require.ErrorIs(t, err, ErrDuplicateModelField)
+		require.Equal(t, 1, writes, "turn2 with duplicate model must never reach upstream")
+	})
+
+	t.Run("turn2 duplicate session key rejected", func(t *testing.T) {
+		err, writes := runSession(t, []string{
+			`{"type":"response.create","model":"gpt-5.4-mini","input":[{"type":"input_text","text":"turn1"}]}`,
+			`{"type":"response.create","model":"gpt-5.4-mini","session":{"model":"gpt-5.4-mini"},"session":{"model":"gpt-5.4-pro"},"input":[{"type":"input_text","text":"turn2"}]}`,
+		})
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+		require.Contains(t, closeErr.Reason(), "session")
+		require.Equal(t, 1, writes)
+	})
+}
+
+func TestApplyOpenAIFastPolicyToWSResponseCreate_RejectsInvalidAndConflictingFrames(t *testing.T) {
+	settings := &OpenAIFastPolicySettings{
+		Rules: []OpenAIFastPolicyRule{{
+			ServiceTier:    OpenAIFastTierPriority,
+			Action:         BetaPolicyActionBlock,
+			Scope:          BetaPolicyScopeAll,
+			ErrorMessage:   "ws fast blocked",
+			ModelWhitelist: []string{"gpt-5.5"},
+			FallbackAction: BetaPolicyActionPass,
+		}},
+	}
+	svc := newOpenAIGatewayServiceWithSettings(t, settings)
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	cases := []struct {
+		name       string
+		frame      string
+		wantReason string
+		wantDupMod bool
+	}{
+		{
+			name:       "invalid json",
+			frame:      `{"type":"response.create",`,
+			wantReason: "invalid websocket request payload",
+		},
+		{
+			name:       "duplicate type smuggling response.create",
+			frame:      `{"type":"noop","type":"response.create","model":"gpt-5.5","service_tier":"priority"}`,
+			wantReason: `"type"`,
+		},
+		{
+			name:       "duplicate service_tier",
+			frame:      `{"type":"response.create","model":"gpt-5.5","service_tier":"default","service_tier":"priority"}`,
+			wantReason: `"service_tier"`,
+		},
+		{
+			name:       "duplicate model",
+			frame:      `{"type":"response.create","model":"gpt-5.4-mini","model":"gpt-5.5","service_tier":"priority"}`,
+			wantReason: ErrDuplicateModelField.Error(),
+			wantDupMod: true,
+		},
+		{
+			name:       "duplicate session.model",
+			frame:      `{"type":"session.update","session":{"model":"gpt-5.4-mini","model":"gpt-5.5"}}`,
+			wantReason: `"session.model"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, blocked, err := svc.applyOpenAIFastPolicyToWSResponseCreate(context.Background(), account, "gpt-5.5", []byte(tc.frame))
+			require.Nil(t, blocked)
+			var closeErr *OpenAIWSClientCloseError
+			require.ErrorAs(t, err, &closeErr)
+			require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+			require.Contains(t, closeErr.Reason(), tc.wantReason)
+			if tc.wantDupMod {
+				require.ErrorIs(t, err, ErrDuplicateModelField)
+			}
+		})
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const (
@@ -28,9 +29,10 @@ const (
 )
 
 type EPUSDT struct {
-	instanceID string
-	config     map[string]string
-	httpClient *http.Client
+	instanceID     string
+	config         map[string]string
+	httpClient     *http.Client
+	outboundPolicy urlvalidator.OutboundPolicy
 }
 
 type epusdtEnvelope struct {
@@ -51,7 +53,18 @@ type epusdtStatusData struct {
 	Status  int    `json:"status"`
 }
 
+func epusdtDefaultOutboundPolicy() urlvalidator.OutboundPolicy {
+	return urlvalidator.OutboundPolicy{
+		AllowPrivate:      allowPrivatePaymentOutboundForTest.Load(),
+		AllowInsecureHTTP: false,
+	}
+}
+
 func NewEPUSDT(instanceID string, config map[string]string) (*EPUSDT, error) {
+	return newEPUSDTWithPolicy(instanceID, config, epusdtDefaultOutboundPolicy())
+}
+
+func newEPUSDTWithPolicy(instanceID string, config map[string]string, policy urlvalidator.OutboundPolicy) (*EPUSDT, error) {
 	cfg := cloneStringMap(config)
 	for _, key := range []string{"pid", "secretKey", "apiBase", "notifyUrl", "returnUrl", "token", "network", "currency"} {
 		if strings.TrimSpace(cfg[key]) == "" {
@@ -59,7 +72,7 @@ func NewEPUSDT(instanceID string, config map[string]string) (*EPUSDT, error) {
 		}
 	}
 
-	base, err := normalizeEPUSDTURL(cfg["apiBase"], "apiBase")
+	base, err := normalizeEPUSDTAPIBase(cfg["apiBase"], policy)
 	if err != nil {
 		return nil, err
 	}
@@ -95,10 +108,25 @@ func NewEPUSDT(instanceID string, config map[string]string) (*EPUSDT, error) {
 	cfg["currency"] = currency
 
 	return &EPUSDT{
-		instanceID: instanceID,
-		config:     cfg,
-		httpClient: &http.Client{Timeout: epusdtHTTPTimeout},
+		instanceID:     instanceID,
+		config:         cfg,
+		httpClient:     newPaymentProviderHTTPClient(policy, epusdtHTTPTimeout),
+		outboundPolicy: policy,
 	}, nil
+}
+
+func normalizeEPUSDTAPIBase(raw string, policy urlvalidator.OutboundPolicy) (string, error) {
+	base, err := normalizeEPUSDTURL(raw, "apiBase")
+	if err != nil {
+		return "", err
+	}
+	normalized, err := urlvalidator.ValidateHTTPURL(base, policy.AllowInsecureHTTP, urlvalidator.ValidationOptions{
+		AllowPrivate: policy.AllowPrivate,
+	})
+	if err != nil {
+		return "", fmt.Errorf("epusdt apiBase is not allowed: %w", err)
+	}
+	return normalized, nil
 }
 
 func normalizeEPUSDTURL(raw, field string) (string, error) {
@@ -349,6 +377,12 @@ func (e *EPUSDT) normalizePaymentURL(raw string) (string, error) {
 }
 
 func (e *EPUSDT) doJSON(ctx context.Context, method, path string, payload any, out any) error {
+	endpoint := e.config["apiBase"] + path
+	if !e.outboundPolicy.AllowPrivate {
+		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, e.outboundPolicy); err != nil {
+			return fmt.Errorf("epusdt outbound target not allowed: %w", err)
+		}
+	}
 	var body io.Reader
 	if payload != nil {
 		encoded, err := json.Marshal(payload)
@@ -358,14 +392,18 @@ func (e *EPUSDT) doJSON(ctx context.Context, method, path string, payload any, o
 		body = bytes.NewReader(encoded)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, e.config["apiBase"]+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return err
 	}
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := e.httpClient.Do(req)
+	client := e.httpClient
+	if client == nil {
+		client = newPaymentProviderHTTPClient(e.outboundPolicy, epusdtHTTPTimeout)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

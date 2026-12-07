@@ -886,6 +886,22 @@ func (s *TotpService) StepUpGrantRemaining(ctx context.Context, userID int64, se
 	return s.cache.StepUpGrantRemaining(ctx, userID, sessionKey, factor)
 }
 
+// RevokeStepUpGrantsForSessions 撤销该用户在指定会话族（以及遗留 u<uid> 键）下的全部因子 step-up 授权。
+// Passkey 删除等凭据安全状态变更后调用，防止旧会话继续使用未过期的 5 分钟 step-up 授权窗口。
+func (s *TotpService) RevokeStepUpGrantsForSessions(ctx context.Context, userID int64, sessionKeys []string) error {
+	if s == nil || userID <= 0 || s.cache == nil {
+		return nil
+	}
+	revoker, ok := any(s.cache).(StepUpGrantRevoker)
+	if !ok {
+		return nil
+	}
+	if _, err := revoker.RevokeStepUpGrantsForUser(ctx, userID, sessionKeys); err != nil {
+		return fmt.Errorf("revoke step-up grants: %w", err)
+	}
+	return nil
+}
+
 // CreateLoginSession creates a temporary login session for 2FA
 func (s *TotpService) CreateLoginSession(ctx context.Context, userID int64, email string) (string, error) {
 	return s.createLoginSession(ctx, userID, email, nil)

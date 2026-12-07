@@ -129,27 +129,23 @@ func IsExplicitImageGenerationIntent(c *gin.Context, endpoint string, requestedM
 		}
 		return false
 	}
-	var modelSeen, toolsSeen, toolChoiceSeen bool
 	imageIntent := false
 	parseRawJSONView(body).ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
+		switch strings.ToLower(key.Str) {
 		case "model":
-			if !modelSeen {
-				modelSeen = true
-				imageIntent = isOpenAIImageGenerationModel(strings.TrimSpace(value.String()))
+			if isOpenAIImageGenerationModel(strings.TrimSpace(value.String())) {
+				imageIntent = true
 			}
 		case "tools":
-			if !toolsSeen {
-				toolsSeen = true
-				imageIntent = openAIJSONToolsContainNativeImageGeneration(value)
+			if openAIJSONToolsContainNativeImageGeneration(value) {
+				imageIntent = true
 			}
 		case "tool_choice":
-			if !toolChoiceSeen {
-				toolChoiceSeen = true
-				imageIntent = openAIJSONToolChoiceSelectsExplicitImageGeneration(value)
+			if openAIJSONToolChoiceSelectsExplicitImageGeneration(value) {
+				imageIntent = true
 			}
 		}
-		return !imageIntent && (!modelSeen || !toolsSeen || !toolChoiceSeen)
+		return !imageIntent
 	})
 	return imageIntent
 }
@@ -177,29 +173,25 @@ func isExplicitGrokImageGenerationIntent(endpoint string, requestedModel string,
 		return false
 	}
 
-	var modelSeen, toolsSeen, toolChoiceSeen bool
 	imageIntent := false
 	parseRawJSONView(body).ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
+		switch strings.ToLower(key.Str) {
 		case "model":
-			if !modelSeen {
-				modelSeen = true
-				imageIntent = isOpenAIImageGenerationModel(strings.TrimSpace(value.String()))
+			if isOpenAIImageGenerationModel(strings.TrimSpace(value.String())) {
+				imageIntent = true
 			}
 		case "tools":
-			if !toolsSeen {
-				toolsSeen = true
-				// Grok removes namespace catalogs before forwarding. Native
-				// image_generation remains an explicit capability request.
-				imageIntent = openAIJSONToolsContainNativeImageGeneration(value)
+			// Grok removes namespace catalogs before forwarding. Native
+			// image_generation remains an explicit capability request.
+			if openAIJSONToolsContainNativeImageGeneration(value) {
+				imageIntent = true
 			}
 		case "tool_choice":
-			if !toolChoiceSeen {
-				toolChoiceSeen = true
-				imageIntent = openAIJSONToolChoiceSelectsExplicitImageGeneration(value)
+			if openAIJSONToolChoiceSelectsExplicitImageGeneration(value) {
+				imageIntent = true
 			}
 		}
-		return !imageIntent && (!modelSeen || !toolsSeen || !toolChoiceSeen)
+		return !imageIntent
 	})
 	return imageIntent
 }

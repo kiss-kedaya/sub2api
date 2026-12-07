@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 func TestNormalizeEasyPayAPIBase(t *testing.T) {
@@ -291,15 +292,15 @@ func TestEasyPaySupportedTypesIncludeCustomMethods(t *testing.T) {
 func newTestEasyPay(t *testing.T, apiBase string) *EasyPay {
 	t.Helper()
 
-	provider, err := NewEasyPay("test-instance", map[string]string{
+	provider, err := newEasyPayWithPolicy("test-instance", map[string]string{
 		"pid":       "pid-1",
 		"pkey":      "pkey-1",
 		"apiBase":   apiBase,
 		"notifyUrl": "https://example.com/notify",
 		"returnUrl": "https://example.com/return",
-	})
+	}, urlvalidator.OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true})
 	if err != nil {
-		t.Fatalf("NewEasyPay: %v", err)
+		t.Fatalf("newEasyPayWithPolicy: %v", err)
 	}
 	return provider
 }

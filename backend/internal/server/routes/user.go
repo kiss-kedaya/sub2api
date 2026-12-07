@@ -147,10 +147,10 @@ func RegisterUserRoutes(
 			passkeys := user.Group("/passkeys")
 			{
 				passkeys.GET("", h.Passkey.List)
-				passkeys.POST("/register/begin", h.Passkey.BeginRegistration)
+				passkeys.POST("/register/begin", panelRateLimiter.KeyVerification(), h.Passkey.BeginRegistration)
 				passkeys.POST("/register/finish", h.Passkey.FinishRegistration)
 				passkeys.PATCH("/:id", h.Passkey.Rename)
-				passkeys.DELETE("/:id", h.Passkey.Delete)
+				passkeys.DELETE("/:id", panelRateLimiter.KeyVerification(), h.Passkey.Delete)
 			}
 
 			if h.Subsite != nil {

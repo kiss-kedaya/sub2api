@@ -18,10 +18,17 @@ import (
 // 目的是把帧检查的成本压在固定几个顶层键上，不引入整帧任意深度扫描
 // （WS 单帧上限 64MB，且每 turn 都要检查）。
 
-// wsBillingConflictTopLevelKeys 是 WS 帧里按 gjson 首个值做计费/策略判断、
-// 且随后被原样转发给上游的顶层键。model 不在其中：它由 FromBodyCandidates +
-// ConflictingModelCandidates 覆盖（含大小写变体与 session.model）。
+// wsBillingConflictTopLevelKeys 是 WS 帧里按 gjson 首个值做帧分类、路由、策略或计费判断、
+// 且随后被原样转发给上游（或仅 sjson 改写首个键）的顶层键。
+// 包含 type / model / tools / tool_choice / session 与计费档位键：
+// 任何重复声明（含同值重复、大小写变体、首值为 null/数字等非字符串）均立即拒绝，
+// 防止网关首值解析与上游末值解析分叉。
 var wsBillingConflictTopLevelKeys = []string{
+	"type",
+	"model",
+	"tools",
+	"tool_choice",
+	"session",
 	"service_tier",
 	"speed",
 	"reasoning",
@@ -37,15 +44,27 @@ func isWSBillingConflictKey(name string) bool {
 	return false
 }
 
-// wsBillingConflictNestedKeys 是上述顶层键内部同样会被 gjson 单独读取的成员：
-// reasoning.effort / output_config.effort 决定推理等级倍率。
-var wsBillingConflictNestedKeys = []string{"effort"}
+// wsBillingConflictNestedKeysFor 返回上述顶层对象内部同样会被 gjson 单独读取的成员：
+//   - reasoning / output_config: effort 决定推理等级倍率
+//   - session: model / tools / tool_choice / service_tier / speed / reasoning / output_config
+//     在 session.update 帧里决定会话级模型、能力与计费策略
+func wsBillingConflictNestedKeysFor(foldedTopKey string) []string {
+	switch foldedTopKey {
+	case "reasoning", "output_config":
+		return []string{"effort"}
+	case "session":
+		return []string{"model", "tools", "tool_choice", "service_tier", "speed", "reasoning", "output_config"}
+	default:
+		return nil
+	}
+}
 
-// ConflictingWSBillingField 检查 Responses WebSocket 帧里计费/策略相关字段的
-// 重复声明。返回首个冲突字段的路径（如 service_tier、reasoning.effort）。
+// ConflictingWSBillingField 检查 Responses WebSocket 帧里帧类型、模型、工具、会话与计费/策略
+// 相关字段的重复声明。返回首个冲突字段的路径（如 type、model、tools、session.model、
+// service_tier、reasoning.effort）。
 //
-// 语义与 HTTP 入口的 ConflictingField 对齐：同名字段重复即拒绝（即便取值相同，
-// 因为网关的 sjson 改写只改首个，改写后两者就不再相同）；大小写不敏感。
+// 语义与 HTTP 入口的 ConflictingField 对齐：同名字段重复即拒绝（即便取值相同或首值为非字符串，
+// 因为网关的 gjson 仅读首个且 sjson 改写只改首个，改写后或转发后与上游末值绑定分叉）；大小写不敏感。
 func ConflictingWSBillingField(body []byte) (string, bool) {
 	if len(body) == 0 {
 		return "", false
@@ -73,11 +92,15 @@ func ConflictingWSBillingField(body []byte) (string, bool) {
 		if !value.IsObject() {
 			return true
 		}
+		nestedKeys := wsBillingConflictNestedKeysFor(folded)
+		if len(nestedKeys) == 0 {
+			return true
+		}
 		var nestedSeen map[string]struct{}
 		value.ForEach(func(nestedKey, _ gjson.Result) bool {
 			nestedName := nestedKey.String()
 			matched := false
-			for _, candidate := range wsBillingConflictNestedKeys {
+			for _, candidate := range nestedKeys {
 				if strings.EqualFold(nestedName, candidate) {
 					matched = true
 					break
@@ -87,7 +110,7 @@ func ConflictingWSBillingField(body []byte) (string, bool) {
 				return true
 			}
 			if nestedSeen == nil {
-				nestedSeen = make(map[string]struct{}, len(wsBillingConflictNestedKeys))
+				nestedSeen = make(map[string]struct{}, len(nestedKeys))
 			}
 			foldedNested := strings.ToLower(nestedName)
 			if _, dup := nestedSeen[foldedNested]; dup {

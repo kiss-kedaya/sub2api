@@ -171,6 +171,14 @@ func TestSecurityHeaders(t *testing.T) {
 			{http.MethodPost, "/v1/messages"},
 			{http.MethodGet, "/api/v1/users"},
 			{http.MethodPost, "/api/v1/auth/logout"},
+			{http.MethodGet, "/videos/vid_1/content"},
+			{http.MethodPost, "/messages"},
+			{http.MethodPost, "/chat/completions"},
+			{http.MethodGet, "/models"},
+			{http.MethodPost, "/backend-api/codex/responses"},
+			{http.MethodPost, "/anthropic/v1/messages"},
+			{http.MethodPost, "/embeddings"},
+			{http.MethodPost, "/web_search"},
 		} {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)

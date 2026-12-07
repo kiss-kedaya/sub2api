@@ -189,6 +189,21 @@ func TestSanitizeCreatePaymentResponseDetailsRemovesNULBytes(t *testing.T) {
 	if resp.ClientSecret != "secret\x00unchanged" {
 		t.Fatalf("client_secret = %q, should not be touched by payment detail sanitization", resp.ClientSecret)
 	}
+
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"data:text/html,boom",
+		"file:///etc/passwd",
+		"https://alipay.example@evil.example/pay",
+		"https://pay.example.com/a\\b",
+		"https://pay.example.com/a\nb",
+	} {
+		unsafe := &payment.CreatePaymentResponse{PayURL: bad}
+		sanitizeCreatePaymentResponseDetails(unsafe)
+		if unsafe.PayURL != "" {
+			t.Fatalf("expected unsafe pay_url %q to be stripped, got %q", bad, unsafe.PayURL)
+		}
+	}
 }
 
 func TestValidateSelectedCreateOrderAmountCurrencyRejectsFractionalZeroDecimal(t *testing.T) {

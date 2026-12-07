@@ -95,8 +95,9 @@ func RegisterPaymentRoutes(
 		v1.POST("/payments/callback", panelRateLimiter.PublicIP(), webhookHandler.EPUSDTWebhook)
 	}
 
-	// --- Admin payment endpoints (admin auth) ---
+	// --- Admin payment endpoints (admin auth, main-site only) ---
 	adminGroup := v1.Group("/admin/payment")
+	adminGroup.Use(middleware.NewMainSiteOnlyMiddleware())
 	adminGroup.Use(gin.HandlerFunc(adminAuth))
 	adminGroup.Use(middleware.TablePagination(settingService))
 	adminGroup.Use(panelRateLimiter.Global())

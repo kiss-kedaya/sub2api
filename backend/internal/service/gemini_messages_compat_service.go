@@ -1269,7 +1269,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	} else {
 		if useUpstreamStream {
 			collectCtx, _ := balancePreauthorizationGuardForRequest(ctx, c)
-			collected, usageObj, stats, err := collectGeminiSSEObservedWithLimit(collectCtx, resp.Body, true, resolveGeminiSSELineLimit(s.cfg), nil)
+			collected, usageObj, stats, err := collectGeminiSSEObservedWithLimits(collectCtx, resp.Body, true, resolveGeminiSSELineLimit(s.cfg), resolveUpstreamResponseReadLimit(s.cfg), nil)
 			if stats.dataEvents == 0 && !stats.fallback.Truncated() {
 				stats.errorSignal, _ = detectGeminiResponseSignalInBody(stats.fallback.Bytes())
 				stats.nonBillableUpstreamError = stats.errorSignal.Kind == geminiSignalError
@@ -1920,7 +1920,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		if useUpstreamStream {
 			var best geminiResponseSignal
 			collectCtx, _ := balancePreauthorizationGuardForRequest(ctx, c)
-			collected, usageObj, stats, err := collectGeminiSSEObservedWithLimit(collectCtx, resp.Body, isOAuth, resolveGeminiSSELineLimit(s.cfg), func(rawBytes []byte) {
+			collected, usageObj, stats, err := collectGeminiSSEObservedWithLimits(collectCtx, resp.Body, isOAuth, resolveGeminiSSELineLimit(s.cfg), resolveUpstreamResponseReadLimit(s.cfg), func(rawBytes []byte) {
 				if observeGrounding != nil {
 					observeGrounding(rawBytes)
 				}
@@ -3000,8 +3000,46 @@ func collectGeminiSSEObservedWithContext(ctx context.Context, body io.Reader, is
 }
 
 func collectGeminiSSEObservedWithLimit(ctx context.Context, body io.Reader, isOAuth bool, maxLineSize int, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
+	return collectGeminiSSEObservedWithLimits(ctx, body, isOAuth, maxLineSize, resolveUpstreamResponseReadLimit(nil), observe)
+}
+
+var errUpstreamStreamCollectTooLarge = errors.New("upstream stream response exceeds total size limit")
+
+type boundedTotalBytesReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+}
+
+func newBoundedTotalBytesReader(r io.Reader, limit int64) io.Reader {
+	if r == nil || limit <= 0 {
+		return r
+	}
+	return &boundedTotalBytesReader{r: r, limit: limit}
+}
+
+func (b *boundedTotalBytesReader) Read(p []byte) (int, error) {
+	if b.read > b.limit {
+		return 0, errUpstreamStreamCollectTooLarge
+	}
+	remaining := b.limit - b.read + 1
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	if b.read > b.limit {
+		return 0, errUpstreamStreamCollectTooLarge
+	}
+	return n, err
+}
+
+func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isOAuth bool, maxLineSize int, maxTotalBytes int64, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
 	streamBalanceGuard, _ := BalancePreauthorizationGuardFromContext(ctx)
-	reader := bufio.NewReader(body)
+	if maxTotalBytes <= 0 {
+		maxTotalBytes = resolveUpstreamResponseReadLimit(nil)
+	}
+	reader := bufio.NewReader(newUpstreamErrorFrameReader(newBoundedTotalBytesReader(body, maxTotalBytes), maxTotalBytes))
 	var parser openAICompatSSEFrameParser
 	var last map[string]any
 	var lastWithParts map[string]any
@@ -3251,9 +3289,10 @@ func estimateTokensForText(s string) int {
 }
 
 type UpstreamHTTPResult struct {
-	StatusCode int
-	Headers    http.Header
-	Body       []byte
+	StatusCode      int
+	Headers         http.Header
+	WWWAuthenticate string
+	Body            []byte
 }
 
 func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, account *Account, upstreamRequestID string, observeGrounding func([]byte)) (*ClaudeUsage, error) {
@@ -3795,13 +3834,11 @@ func (s *GeminiMessagesCompatService) ForwardAIStudioGET(ctx context.Context, ac
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	wwwAuthenticate := resp.Header.Get("Www-Authenticate")
 	filteredHeaders := responseheaders.FilterHeaders(resp.Header, s.responseHeaderFilter)
-	if wwwAuthenticate != "" {
-		filteredHeaders.Set("Www-Authenticate", wwwAuthenticate)
-	}
 	return &UpstreamHTTPResult{
-		StatusCode: resp.StatusCode,
-		Headers:    filteredHeaders,
-		Body:       body,
+		StatusCode:      resp.StatusCode,
+		Headers:         filteredHeaders,
+		WWWAuthenticate: wwwAuthenticate,
+		Body:            body,
 	}, nil
 }
 

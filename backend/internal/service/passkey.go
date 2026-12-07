@@ -163,8 +163,19 @@ type PasskeyService struct {
 	repo     PasskeyRepository
 	sessions PasskeySessionStore
 	userRepo UserRepository
+	// passwordLimiter 限制 Passkey 注册/删除时的账号密码校验尝试频率（按用户 ID），
+	// 与 API Key 登录密码校验共用失败预算，避免持会话者把 Passkey 入口当成无限密码 oracle。
+	passwordLimiter APIKeyPasswordAttemptLimiter
 	// idSpace 缓存「现网最大用户 ID 的 2 的幂上界」，只给登录首步伪装 token 估算用户 ID 段（见 passkey_login_disguise.go）。
 	idSpace disguiseIDSpaceCache
+}
+
+// SetPasswordAttemptLimiter 注入按用户维度的密码校验失败预算（由 router 装配）。
+func (s *PasskeyService) SetPasswordAttemptLimiter(limiter APIKeyPasswordAttemptLimiter) {
+	if s == nil {
+		return
+	}
+	s.passwordLimiter = limiter
 }
 
 func NewPasskeyService(
@@ -214,12 +225,32 @@ func (s *PasskeyService) requireEnabled() error {
 // account password so a hijacked session cannot silently add or remove
 // passkeys. The password is used instead of TOTP step-up so the guard also
 // works on deployments without a TOTP encryption key configured.
-func verifyPasskeyPassword(user *User, password string) error {
+//
+// When a per-user password attempt limiter is configured, the attempt budget is
+// checked before bcrypt (fail-closed on limiter errors) and reset on success so
+// Passkey enrollment/deletion cannot be abused as an unlimited password oracle.
+func (s *PasskeyService) verifyPasskeyPassword(ctx context.Context, user *User, password string) error {
 	if password == "" {
 		return ErrPasswordRequired
 	}
-	if user == nil || !user.CheckPassword(password) {
+	if user == nil {
 		return ErrPasswordIncorrect
+	}
+	limiter := s.passwordLimiter
+	if limiter != nil {
+		allowed, retryAfter, err := limiter.Check(ctx, user.ID)
+		if err != nil {
+			return ErrAPIKeyVerificationUnavailable
+		}
+		if !allowed {
+			return apiKeyPasswordRateLimited(retryAfter)
+		}
+	}
+	if !user.CheckPassword(password) {
+		return ErrPasswordIncorrect
+	}
+	if limiter != nil {
+		limiter.Reset(ctx, user.ID)
 	}
 	return nil
 }
@@ -266,7 +297,7 @@ func (s *PasskeyService) BeginRegistration(
 	if !user.IsActive() {
 		return nil, "", ErrUserNotActive
 	}
-	if err = verifyPasskeyPassword(user, password); err != nil {
+	if err = s.verifyPasskeyPassword(ctx, user, password); err != nil {
 		return nil, "", err
 	}
 
@@ -545,7 +576,7 @@ func (s *PasskeyService) Delete(ctx context.Context, userID, credentialID int64,
 	if err != nil {
 		return err
 	}
-	if err = verifyPasskeyPassword(user, password); err != nil {
+	if err = s.verifyPasskeyPassword(ctx, user, password); err != nil {
 		return err
 	}
 	return s.repo.Delete(ctx, userID, credentialID)

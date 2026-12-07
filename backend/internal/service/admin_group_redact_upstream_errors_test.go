@@ -115,3 +115,53 @@ func TestAdminListGroupsWithFiltersForwardsRedactFilter(t *testing.T) {
 	require.NotNil(t, repo.capturedFilters.RedactUpstreamErrors)
 	require.True(t, *repo.capturedFilters.RedactUpstreamErrors)
 }
+
+func TestAdminGroupSearchProviderBaseURLValidationAndOriginKeyBinding(t *testing.T) {
+	repo := &groupRepoStubForAdmin{}
+	svc := &adminServiceImpl{groupRepo: repo}
+
+	// Private/non-https search_provider_base_url rejected on create.
+	for _, bad := range []string{"http://127.0.0.1:8080", "https://169.254.169.254/latest", "file:///etc/passwd", "https://user:pass@search.example.com"} {
+		badURL := bad
+		_, err := svc.CreateGroup(context.Background(), &CreateGroupInput{
+			Name: "ds-bad", Platform: PlatformDeepseek, RateMultiplier: 1,
+			SearchProviderBaseURL: &badURL,
+		})
+		require.Error(t, err, "expected invalid search_provider_base_url %q to be rejected", bad)
+	}
+
+	// Changing search_provider_base_url origin without clearing/replacing stored key must fail.
+	oldBase := "https://search-a.example.com/v1"
+	oldKey := "test-search-provider-secret"
+	repoUpdate := &groupRepoStubForAdmin{getByID: &Group{
+		ID: 44, Name: "ds-group", Platform: PlatformDeepseek, Status: StatusActive,
+		SearchProviderBaseURL: &oldBase,
+		SearchProviderAPIKey:  &oldKey,
+	}}
+	svcUpdate := &adminServiceImpl{groupRepo: repoUpdate}
+
+	newOrigin := "https://search-b.example.com/v1"
+	_, err := svcUpdate.UpdateGroup(context.Background(), 44, &UpdateGroupInput{
+		SearchProviderBaseURL: &newOrigin,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "search_provider_api_key")
+
+	// Same-origin path update may keep stored key.
+	sameOriginNewPath := "https://search-a.example.com/v2"
+	updated, err := svcUpdate.UpdateGroup(context.Background(), 44, &UpdateGroupInput{
+		SearchProviderBaseURL: &sameOriginNewPath,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, updated.SearchProviderAPIKey)
+	require.Equal(t, oldKey, *updated.SearchProviderAPIKey)
+
+	// Origin change with explicit new key succeeds.
+	newKey := "test-search-provider-secret-v2"
+	updated2, err := svcUpdate.UpdateGroup(context.Background(), 44, &UpdateGroupInput{
+		SearchProviderBaseURL: &newOrigin,
+		SearchProviderAPIKey:  &newKey,
+	})
+	require.NoError(t, err)
+	require.Equal(t, newKey, *updated2.SearchProviderAPIKey)
+}

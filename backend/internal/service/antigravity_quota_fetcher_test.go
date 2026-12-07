@@ -579,6 +579,16 @@ func TestExtractValidationURL(t *testing.T) {
 			body:     `validation required: https://accounts.google.com/verify?a=1\u0026b=2`,
 			expected: "https://accounts.google.com/verify?a=1&b=2",
 		},
+		{
+			name:     "rejects javascript scheme in structured validation_url",
+			body:     `{"error":{"details":[{"metadata":{"validation_url":"javascript:alert(1)","appeal_url":"data:text/html,boom"}}]}}`,
+			expected: "",
+		},
+		{
+			name:     "rejects userinfo phishing validation_url",
+			body:     `{"error":{"details":[{"metadata":{"validation_url":"https://accounts.google.com@evil.example/verify"}}]}}`,
+			expected: "",
+		},
 	}
 
 	for _, tt := range tests {

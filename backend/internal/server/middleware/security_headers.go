@@ -324,12 +324,35 @@ func isAPIRoutePath(c *gin.Context) bool {
 		return false
 	}
 	path := c.Request.URL.Path
-	return strings.HasPrefix(path, "/api/") ||
+	if strings.HasPrefix(path, "/api/") ||
 		strings.HasPrefix(path, "/v1/") ||
 		strings.HasPrefix(path, "/v1beta/") ||
 		strings.HasPrefix(path, "/antigravity/") ||
-		strings.HasPrefix(path, "/responses") ||
-		strings.HasPrefix(path, "/images")
+		strings.HasPrefix(path, "/anthropic/") ||
+		strings.HasPrefix(path, "/backend-api/") {
+		return true
+	}
+	for _, prefix := range []string{
+		"/responses",
+		"/images",
+		"/videos",
+		"/messages",
+		"/chat/completions",
+		"/models",
+		"/custom-voices",
+		"/tts",
+		"/stt",
+		"/embeddings",
+		"/alpha/search",
+		"/web_search",
+		"/x_search",
+		"/realtime",
+	} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // enhanceCSPPolicy 确保 CSP 策略包含 nonce 支持和运行时组件必需域名。

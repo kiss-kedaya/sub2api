@@ -143,6 +143,7 @@ func TestCredentialRevealingReadsRequireStepUp(t *testing.T) {
 		"/api/v1/admin/accounts/data",
 		"/api/v1/admin/backups/:id/download-url",
 		"/api/v1/admin/backups/s3-config",
+		"/api/v1/admin/plugins/:id/config",
 		"/api/v1/admin/users/:id/api-keys",
 		"/api/v1/admin/groups/:id/api-keys",
 		"/api/v1/admin/debug-dumps/:name",
@@ -530,6 +531,7 @@ func TestLowRiskAdminProbesDoNotCrossSensitiveBoundaries(t *testing.T) {
 		{"GET", "/api/v1/admin/accounts/data"},
 		{"GET", "/api/v1/admin/proxies/data"},
 		{"GET", "/api/v1/admin/backups/s3-config"},
+		{"GET", "/api/v1/admin/plugins/:id/config"},
 		{"GET", "/api/v1/admin/debug-dumps/:name"},
 		{"GET", "/api/v1/admin/users/:id/api-keys"},
 		{"GET", "/api/v1/admin/groups/:id/api-keys"},
@@ -623,6 +625,77 @@ func TestSixHardenedAdminRouteFamiliesRequireStepUpForMutationsOnly(t *testing.T
 		}
 		if IsStepUpRequired("GET", f.readPath) {
 			t.Fatalf("GET %s 不应要求 step-up", f.readPath)
+		}
+	}
+}
+
+// 上游 OAuth 凭据家族（openai / gemini / antigravity / grok）的所有变更类操作必须
+// 命中 provider-credential-mutation 并要求 step-up，同时被 SensitiveResourceFor 识别；
+// 对应的只读 GET 保持 secret_free。回归防止前缀尾斜杠导致 pathHasPrefix 失效。
+func TestProviderCredentialMutationsRequireStepUpAndMarkSensitiveResource(t *testing.T) {
+	families := []struct {
+		mutationPaths []string
+		readPath      string
+	}{
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/openai/exchange-code",
+				"/api/v1/admin/openai/refresh-token",
+				"/api/v1/admin/openai/accounts/:id/refresh",
+				"/api/v1/admin/openai/create-from-oauth",
+				"/api/v1/admin/openai/create-from-codex-pat",
+			},
+			readPath: "/api/v1/admin/openai/accounts/:id/quota",
+		},
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/gemini/oauth/auth-url",
+				"/api/v1/admin/gemini/oauth/exchange-code",
+			},
+			readPath: "/api/v1/admin/gemini/oauth/capabilities",
+		},
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/antigravity/oauth/auth-url",
+				"/api/v1/admin/antigravity/oauth/exchange-code",
+				"/api/v1/admin/antigravity/oauth/refresh-token",
+			},
+			readPath: "/api/v1/admin/antigravity/oauth/status",
+		},
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/grok/oauth/exchange-code",
+				"/api/v1/admin/grok/oauth/refresh-token",
+				"/api/v1/admin/grok/oauth/sso-token",
+				"/api/v1/admin/grok/oauth/password",
+				"/api/v1/admin/grok/sso-to-oauth",
+				"/api/v1/admin/grok/accounts/:id/refresh",
+			},
+			readPath: "/api/v1/admin/grok/oauth/capabilities",
+		},
+	}
+	for _, f := range families {
+		for _, path := range f.mutationPaths {
+			for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+				resolved, ok := Resolve(method, path)
+				if !ok {
+					t.Fatalf("%s %s 未归类", method, path)
+				}
+				if resolved.Class != ClassStepUpRequired || resolved.Resource != ResourceUpstreamAccounts {
+					t.Fatalf("%s %s 必须要求 step-up（upstream_accounts），实际 %+v", method, path, resolved)
+				}
+				if IsMachineAllowlisted(method, path) {
+					t.Fatalf("%s %s 不得进入机器白名单", method, path)
+				}
+			}
+			res, sensitive := SensitiveResourceFor(path)
+			if !sensitive || res != ResourceUpstreamAccounts {
+				t.Fatalf("SensitiveResourceFor(%s) 应返回 upstream_accounts，实际 %q ok=%v", path, res, sensitive)
+			}
+		}
+		read, ok := Resolve("GET", f.readPath)
+		if !ok || read.Class != ClassSecretFree {
+			t.Fatalf("GET %s 应保持 secret_free，实际 %+v ok=%v", f.readPath, read, ok)
 		}
 	}
 }
