@@ -2002,11 +2002,15 @@ export default {
       viewStats: '查看统计',
       usageStatistics: '使用统计',
       last30DaysUsage: '近30天使用统计（日均基于实际使用天数）',
+      lastNDaysUsage: '近{days}天使用统计（日均基于实际使用天数）',
       stats: {
+        rangeDays: '近{days}天',
         totalCost: '30天总费用',
+        totalCostWindow: '{days}天总费用',
         accumulatedCost: '累计成本',
         standardCost: '标准计费',
         totalRequests: '30天总请求',
+        totalRequestsWindow: '{days}天总请求',
         totalCalls: '累计调用次数',
         avgDailyCost: '日均费用',
         basedOnActualDays: '基于 {days} 天实际使用',
@@ -2021,6 +2025,7 @@ export default {
         date: '日期',
         accumulatedTokens: '累计 Token',
         totalTokens: '30天总计',
+        totalTokensWindow: '{days}天总计',
         dailyAvgTokens: '日均 Token',
         performance: '性能',
         avgResponseTime: '平均响应',
@@ -2030,7 +2035,13 @@ export default {
         todayTokens: '今日 Token',
         todayCost: '今日费用',
         usageTrend: '30天费用与请求趋势',
-        noData: '该账号暂无使用数据'
+        usageTrendWindow: '{days}天费用与请求趋势',
+        noData: '该账号暂无使用数据',
+        loadFailed: '加载使用统计失败',
+        timeoutTitle: '近{days}天使用统计查询超时',
+        timeoutDescription: '该账号在所选时间窗口内请求量较大，请重试或切换更短的时间范围。',
+        retry: '重试',
+        retryWith7Days: '改看近7天'
       },
       balanceAlert: {
         title: '余额告危通知',

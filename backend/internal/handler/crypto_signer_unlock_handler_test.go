@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -147,4 +148,68 @@ func TestAdminSweepReadinessWithoutAServiceIsUnavailable(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	newSweepReadinessTestRouter(h).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/sweep/readiness", nil))
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+}
+
+type fakePoolTopUpper struct {
+	status *addresses.PoolStatus
+	err    error
+	count  int
+	calls  int
+}
+
+func (f *fakePoolTopUpper) TopUpAddressPool(_ context.Context, count int) (*addresses.PoolStatus, error) {
+	f.calls++
+	f.count = count
+	return f.status, f.err
+}
+
+func newPoolTopUpTestRouter(h *CryptoHandler) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(cryptoConfigTestIdentity)
+	router.POST("/pool/top-up", h.AdminTopUpPool)
+	return router
+}
+
+func TestAdminTopUpPoolDefaultsTo500AndMapsSignerErrors(t *testing.T) {
+	fake := &fakePoolTopUpper{status: &addresses.PoolStatus{
+		Free:         map[string]int64{addresses.FamilyEVM: 500, addresses.FamilySolana: 661},
+		LowWatermark: 10,
+	}}
+	router := newPoolTopUpTestRouter(&CryptoHandler{poolTopUpper: fake})
+
+	req := httptest.NewRequest(http.MethodPost, "/pool/top-up", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, 1, fake.calls)
+	require.Equal(t, cryptopay.SignerPoolTarget, fake.count)
+	require.Contains(t, rec.Body.String(), `"evm":500`)
+
+	// Out-of-range count is rejected before touching the service.
+	reqBad := httptest.NewRequest(http.MethodPost, "/pool/top-up", strings.NewReader(`{"count":501}`))
+	reqBad.Header.Set("Content-Type", "application/json")
+	recBad := httptest.NewRecorder()
+	router.ServeHTTP(recBad, reqBad)
+	require.Equal(t, http.StatusBadRequest, recBad.Code, recBad.Body.String())
+	require.Equal(t, 1, fake.calls)
+
+	// Locked signer maps to stable 409 CRYPTO_SIGNER_SHARE_REQUIRED.
+	fake.err = wallet.ErrSignerShareRequired
+	reqLocked := httptest.NewRequest(http.MethodPost, "/pool/top-up", strings.NewReader(`{"count":500}`))
+	reqLocked.Header.Set("Content-Type", "application/json")
+	recLocked := httptest.NewRecorder()
+	router.ServeHTTP(recLocked, reqLocked)
+	require.Equal(t, http.StatusConflict, recLocked.Code, recLocked.Body.String())
+	require.Contains(t, recLocked.Body.String(), "CRYPTO_SIGNER_SHARE_REQUIRED")
+
+	// Concurrent sweep maps to 409 CRYPTO_SWEEP_BUSY.
+	fake.err = cryptopay.ErrSweepBusy
+	reqBusy := httptest.NewRequest(http.MethodPost, "/pool/top-up", strings.NewReader(`{"count":500}`))
+	reqBusy.Header.Set("Content-Type", "application/json")
+	recBusy := httptest.NewRecorder()
+	router.ServeHTTP(recBusy, reqBusy)
+	require.Equal(t, http.StatusConflict, recBusy.Code, recBusy.Body.String())
+	require.Contains(t, recBusy.Body.String(), "CRYPTO_SWEEP_BUSY")
 }

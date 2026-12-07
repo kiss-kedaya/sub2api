@@ -138,11 +138,24 @@ func (s *Service) GetOrAssign(ctx context.Context, userID int64) (map[string]str
 	return out, nil
 }
 
-// topUp derives one batch starting after the current maximum index and
-// stores it for both families.
+// maxTopUpBatch matches wallet.Manager.Derive's single-call ceiling (500).
+const maxTopUpBatch = 500
+
+// topUp derives one default maintenance batch starting after the current
+// maximum index and stores it for both families.
 func (s *Service) topUp(ctx context.Context) error {
+	return s.topUpCount(ctx, s.topUpBatch)
+}
+
+// topUpCount derives exactly count addresses (1..maxTopUpBatch) starting after
+// the current maximum index and stores them for both families in a single
+// derivation call.
+func (s *Service) topUpCount(ctx context.Context, count int) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
+	}
+	if count <= 0 || count > maxTopUpBatch {
+		return fmt.Errorf("invalid pool top-up count %d", count)
 	}
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
@@ -160,12 +173,12 @@ func (s *Service) topUp(ctx context.Context) error {
 	if maxIndex < 0 {
 		start = hotWalletIndex + 1
 	}
-	derived, err := s.deriver.Derive(ctx, start, uint32(s.topUpBatch))
+	derived, err := s.deriver.Derive(ctx, start, uint32(count))
 	if err != nil {
 		return err
 	}
-	if len(derived) != s.topUpBatch {
-		return fmt.Errorf("deriver returned %d addresses, expected %d", len(derived), s.topUpBatch)
+	if len(derived) != count {
+		return fmt.Errorf("deriver returned %d addresses, expected %d", len(derived), count)
 	}
 	evm := make([]string, 0, len(derived))
 	solana := make([]string, 0, len(derived))
@@ -231,15 +244,26 @@ func (s *Service) TopUpTo(ctx context.Context, target int64) error {
 			if err != nil {
 				return err
 			}
-			if count >= target {
+			deficit := target - count
+			if deficit <= 0 {
 				break
 			}
-			if err := s.topUp(ctx); err != nil {
+			batch := int(deficit)
+			if batch > maxTopUpBatch {
+				batch = maxTopUpBatch
+			}
+			if err := s.topUpCount(ctx, batch); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// TopUpBy appends exactly count new free addresses (1..500) to both chain
+// families in a single derivation call.
+func (s *Service) TopUpBy(ctx context.Context, count int) error {
+	return s.topUpCount(ctx, count)
 }
 
 // ListByUser exposes the user's assignments to the HTTP layer.

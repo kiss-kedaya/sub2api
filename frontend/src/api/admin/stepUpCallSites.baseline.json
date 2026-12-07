@@ -124,6 +124,7 @@
     "POST /admin/crypto/scan/run :: src/api/admin/crypto.ts#startCryptoScan",
     "POST /admin/crypto/sweep/run${scope ?  :: src/api/admin/crypto.ts#startSweep",
     "POST /admin/crypto/rpc/test :: src/api/admin/crypto.ts#testRPCEndpoint",
+    "POST /admin/crypto/pool/top-up :: src/api/admin/crypto.ts#topUpAddressPool",
     "PUT /admin/crypto/config :: src/api/admin/crypto.ts#updateCryptoConfig",
     "POST /admin/crypto/security/verify :: src/api/admin/crypto.ts#verifyCryptoSecurity",
     "POST /admin/crypto/signer/resplit :: src/api/admin/cryptoSigner.ts#resplitSignerShards",

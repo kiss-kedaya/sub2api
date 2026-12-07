@@ -836,6 +836,20 @@ export async function getPoolStatus(): Promise<PoolStatus> {
   return data.data
 }
 
+// topUpAddressPool derives count new free deposit addresses (default/max 500)
+// while the wallet vault is unlocked and returns the refreshed pool counts.
+export async function topUpAddressPool(
+  count = 500,
+  verification?: CryptoVerification
+): Promise<PoolStatus> {
+  const { data } = await apiClient.post(
+    '/admin/crypto/pool/top-up',
+    { count },
+    cryptoRequestOptions(verification)
+  )
+  return data.data
+}
+
 // getHotWalletStatus reports gas readiness per chain.
 export async function getHotWalletStatus(): Promise<HotWalletStatus[]> {
   const { data } = await apiClient.get('/admin/crypto/hot-wallet', cryptoRequestOptions())

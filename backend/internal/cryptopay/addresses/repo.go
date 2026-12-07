@@ -10,6 +10,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 )
@@ -74,21 +76,42 @@ func (r *Repo) MaxDerivationIndex(ctx context.Context) (int64, error) {
 	return maxIndex.Int64, nil
 }
 
+const insertPoolBatchChunkSize = 500
+
 // InsertPoolBatch inserts derived addresses for one family; existing
 // (family, index) rows are skipped so re-running a batch is safe.
 func (r *Repo) InsertPoolBatch(ctx context.Context, family string, start int64, addresses []string) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
-	for i, address := range addresses {
-		index := start + int64(i)
-		_, err := r.db.ExecContext(ctx,
-			`INSERT INTO crypto_address_pool (chain_family, derivation_index, address, status)
-			 VALUES ($1, $2, $3, 'free')
-			 ON CONFLICT (chain_family, derivation_index) DO NOTHING`,
-			family, index, address)
-		if err != nil {
-			return fmt.Errorf("insert pool row %d: %w", index, err)
+	if len(addresses) == 0 {
+		return nil
+	}
+	for offset := 0; offset < len(addresses); offset += insertPoolBatchChunkSize {
+		end := offset + insertPoolBatchChunkSize
+		if end > len(addresses) {
+			end = len(addresses)
+		}
+		chunk := addresses[offset:end]
+		var sb strings.Builder
+		_, _ = sb.WriteString("INSERT INTO crypto_address_pool (chain_family, derivation_index, address, status) VALUES ")
+		args := make([]any, 0, 1+len(chunk)*2)
+		args = append(args, family)
+		for i, address := range chunk {
+			if i > 0 {
+				_ = sb.WriteByte(',')
+			}
+			idxPos := 2 + i*2
+			_, _ = sb.WriteString("($1,$")
+			_, _ = sb.WriteString(strconv.Itoa(idxPos))
+			_, _ = sb.WriteString(",$")
+			_, _ = sb.WriteString(strconv.Itoa(idxPos + 1))
+			_, _ = sb.WriteString(",'free')")
+			args = append(args, start+int64(offset+i), address)
+		}
+		_, _ = sb.WriteString(" ON CONFLICT (chain_family, derivation_index) DO NOTHING")
+		if _, err := r.db.ExecContext(ctx, sb.String(), args...); err != nil {
+			return fmt.Errorf("insert pool batch [%d..%d]: %w", start+int64(offset), start+int64(end-1), err)
 		}
 	}
 	return nil

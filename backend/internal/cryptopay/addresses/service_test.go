@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -337,4 +338,75 @@ func TestEnsurePoolTopsUpBelowWatermark(t *testing.T) {
 	if evm < svc.lowWatermark {
 		t.Fatalf("pool not topped up: %d", evm)
 	}
+}
+
+func TestTopUpToDerivesUpTo500InOneBatch(t *testing.T) {
+	store := newFakeStore()
+	wallet := &fakeDeriver{}
+	svc := NewService(store, wallet)
+	ctx := t.Context()
+
+	// Seed an asymmetric pool (49 EVM, 210 Solana) matching production after a
+	// single 50-batch user top-up; TopUpTo(500) must derive the exact deficit
+	// (451) in one Derive call rather than ten 50-address rounds.
+	require.NoError(t, store.InsertPoolBatch(ctx, FamilyEVM, 1, makeTestAddresses("0xevm", 49)))
+	require.NoError(t, store.InsertPoolBatch(ctx, FamilySolana, 1, makeTestAddresses("sol", 210)))
+
+	require.NoError(t, svc.TopUpTo(ctx, 500))
+	require.Equal(t, 1, wallet.calls)
+
+	evmFree, err := store.FreePoolCount(ctx, FamilyEVM)
+	require.NoError(t, err)
+	solFree, err := store.FreePoolCount(ctx, FamilySolana)
+	require.NoError(t, err)
+	require.Equal(t, int64(500), evmFree)
+	require.Equal(t, int64(661), solFree)
+}
+
+func TestTopUpByAdds500InSingleDeriveAndValidatesBounds(t *testing.T) {
+	store := newFakeStore()
+	wallet := &fakeDeriver{}
+	svc := NewService(store, wallet)
+	ctx := t.Context()
+
+	require.Error(t, svc.TopUpBy(ctx, 0))
+	require.Error(t, svc.TopUpBy(ctx, maxTopUpBatch+1))
+	require.Zero(t, wallet.calls)
+
+	require.NoError(t, svc.TopUpBy(ctx, 500))
+	require.Equal(t, 1, wallet.calls)
+
+	st, err := svc.PoolStatus(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(500), st.Free[FamilyEVM])
+	require.Equal(t, int64(500), st.Free[FamilySolana])
+
+	require.NoError(t, svc.TopUpBy(ctx, 500))
+	require.Equal(t, 2, wallet.calls)
+	st, err = svc.PoolStatus(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), st.Free[FamilyEVM])
+	require.Equal(t, int64(1000), st.Free[FamilySolana])
+}
+
+func TestInsertPoolBatchMultiRowInsert(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	repo := NewRepo(db)
+	mock.ExpectExec(`INSERT INTO crypto_address_pool \(chain_family, derivation_index, address, status\) VALUES \(\$1,\$2,\$3,'free'\),\(\$1,\$4,\$5,'free'\),\(\$1,\$6,\$7,'free'\) ON CONFLICT \(chain_family, derivation_index\) DO NOTHING`).
+		WithArgs(FamilyEVM, int64(10), "0xaaa", int64(11), "0xbbb", int64(12), "0xccc").
+		WillReturnResult(sqlmock.NewResult(0, 3))
+
+	require.NoError(t, repo.InsertPoolBatch(t.Context(), FamilyEVM, 10, []string{"0xaaa", "0xbbb", "0xccc"}))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func makeTestAddresses(prefix string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%s%08d", prefix, i+1)
+	}
+	return out
 }

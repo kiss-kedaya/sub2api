@@ -945,9 +945,27 @@
                         <p class="text-sm font-semibold text-highlighted">{{ t('admin.crypto.healthTitle') }}</p>
                         <p class="text-xs text-muted">{{ t('admin.crypto.healthDesc') }}</p>
                       </div>
-                      <div class="flex items-center gap-3">
+                      <div class="flex flex-wrap items-center gap-2">
                         <span v-if="healthError" class="text-sm text-error">{{ healthError }}</span>
-                        <UButton color="neutral" variant="outline" size="sm" class="w-fit" :disabled="loadingHealth || !walletCanDerive" @click="loadHealth">{{ t('common.refresh') }}</UButton>
+                        <UButton
+                          color="primary"
+                          variant="soft"
+                          size="sm"
+                          icon="i-lucide-plus"
+                          class="w-fit"
+                          data-testid="crypto-pool-topup"
+                          :loading="toppingUpPool"
+                          :disabled="toppingUpPool || loadingHealth || !walletOk || !walletConfigured || walletSecurityLocked"
+                          @click="() => topUpPool(500)"
+                        >{{ t('admin.crypto.poolTopUpAction', { count: 500 }) }}</UButton>
+                        <UButton
+                          color="neutral"
+                          variant="outline"
+                          size="sm"
+                          class="w-fit"
+                          :disabled="toppingUpPool || loadingHealth || !walletOk"
+                          @click="() => loadHealth()"
+                        >{{ t('common.refresh') }}</UButton>
                       </div>
                     </div>
                     <UPageGrid v-if="Object.keys(poolStatus?.free ?? {}).length || hotWallets.length" class="gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -957,17 +975,30 @@
                         variant="subtle"
                         :title="`${t('admin.crypto.poolFree')} · ${family}`"
                         :ui="statCardUi"
+                        class="min-w-0 overflow-hidden"
                       >
-                        <div class="flex items-center gap-2">
+                        <div class="flex min-w-0 flex-wrap items-center gap-2">
                           <span class="text-2xl font-semibold tabular-nums text-highlighted">{{ count }}</span>
                           <UBadge v-if="count <= (poolStatus?.low_watermark ?? 0)" color="warning" variant="subtle">{{ t('admin.crypto.poolLow') }}</UBadge>
                         </div>
                       </UPageCard>
-                      <UPageCard v-for="hw in hotWallets" :key="`hw-${hw.chain}`" variant="subtle" :title="`${hw.symbol} · ${hw.chain}`" :ui="statCardUi">
-                        <p class="text-xs text-muted">{{ t('admin.crypto.hotGasWallet') }} · <span class="font-mono">{{ short(hw.address) }}</span></p>
-                        <div class="flex items-center gap-2">
-                          <span class="text-2xl font-semibold tabular-nums" :class="hw.error ? 'text-warning text-base' : 'text-highlighted'">
-                            {{ hw.error ? t(hw.error_code === 'RPC_DISCOVERY_PENDING' ? 'admin.crypto.rpcDiscovering' : 'admin.crypto.hotWalletUnreachable') : hw.balance }}
+                      <UPageCard
+                        v-for="hw in hotWallets"
+                        :key="`hw-${hw.chain}`"
+                        variant="subtle"
+                        :title="`${hw.symbol} · ${hw.chain}`"
+                        :ui="statCardUi"
+                        class="min-w-0 overflow-hidden"
+                      >
+                        <p class="truncate text-xs text-muted" :title="hw.address">{{ t('admin.crypto.hotGasWallet') }} · <span class="font-mono">{{ short(hw.address) }}</span></p>
+                        <div class="flex min-w-0 flex-wrap items-center gap-2">
+                          <span
+                            class="min-w-0 max-w-full break-all font-semibold tabular-nums"
+                            :class="hw.error ? 'text-base text-warning' : 'text-xl sm:text-2xl text-highlighted'"
+                            :title="hw.error ? undefined : `${hw.balance} ${hw.symbol}`"
+                            data-testid="crypto-hot-wallet-balance"
+                          >
+                            {{ hw.error ? t(hw.error_code === 'RPC_DISCOVERY_PENDING' ? 'admin.crypto.rpcDiscovering' : 'admin.crypto.hotWalletUnreachable') : formatCryptoBalance(hw.balance) }}
                           </span>
                           <UBadge v-if="!hw.error && !hw.enough" color="warning" variant="subtle">{{ t('admin.crypto.gasInsufficient') }}</UBadge>
                         </div>
@@ -1463,6 +1494,7 @@ import {
   getHotWalletAddress,
   getHotWalletStatus,
   getPoolStatus,
+  topUpAddressPool,
   getWalletStatus,
   getSweepPlan,
   getSweepReadiness,
@@ -1522,6 +1554,7 @@ import {
   CRYPTO_STAT_CARD_UI,
   CRYPTO_TABLE_UI,
   enabledSharedChains,
+  formatCryptoBalance,
   normalizeSharedAddressConfig,
   validateSharedAddressConfig
 } from '@/utils/cryptoSharedConfig'
@@ -1810,6 +1843,7 @@ const somePendingSelected = computed(() => selectedDeposits.value.length > 0 && 
 const poolStatus = ref<PoolStatus | null>(null)
 const hotWallets = ref<HotWalletStatus[]>([])
 const loadingHealth = ref(false)
+const toppingUpPool = ref(false)
 const healthError = ref('')
 const exporting = ref(false)
 
@@ -3219,6 +3253,9 @@ function onUnlockedSweepCompleted(): void {
   walletSignerLocked.value = false
   if (signerStatus.value) signerStatus.value = { ...signerStatus.value, locked: false }
   signerWindowExpired.value = false
+  if (poolStatus.value !== null || activeTab.value === 'config') {
+    void loadHealth()
+  }
   void refreshSweepState().then(() => focusSweepRunButton())
 }
 
@@ -3322,16 +3359,16 @@ function gotoDepositPage(page: number) {
 }
 
 async function loadHealth() {
-  if (loadingHealth.value) return
+  if (loadingHealth.value || toppingUpPool.value) return
   loadingHealth.value = true
   healthError.value = ''
   try {
     const pool = await getPoolStatus()
+    poolStatus.value = pool
     let hot: HotWalletStatus[] = []
-    if (walletCanDerive.value) {
+    if (walletCanDerive.value || (walletOk.value && walletConfigured.value && !walletSecurityLocked.value)) {
       hot = await getHotWalletStatus()
     }
-    poolStatus.value = pool
     hotWallets.value = hot
   } catch (err: unknown) {
     // The hot wallet may simply be unset: that is a configuration state,
@@ -3340,6 +3377,52 @@ async function loadHealth() {
     hotWallets.value = []
   } finally {
     loadingHealth.value = false
+  }
+}
+
+async function topUpPool(count = 500) {
+  if (toppingUpPool.value) return
+  if (signerLocked.value) {
+    appStore.showWarning(t('admin.crypto.poolTopUpSignerLocked'))
+    return
+  }
+  toppingUpPool.value = true
+  healthError.value = ''
+  let updated: PoolStatus | null = null
+  let shareRequired = false
+  try {
+    const completed = await withCryptoVerification(
+      t('admin.crypto.poolTopUpVerify', { count }),
+      async (verification) => {
+        try {
+          updated = await topUpAddressPool(count, verification)
+        } catch (error) {
+          if (isShareRequiredError(error)) {
+            shareRequired = true
+            return
+          }
+          throw error
+        }
+      }
+    )
+    if (shareRequired) {
+      walletSignerLocked.value = true
+      appStore.showWarning(t('admin.crypto.poolTopUpSignerLocked'))
+    } else if (completed && updated) {
+      poolStatus.value = updated
+      appStore.showSuccess(t('admin.crypto.poolTopUpDone', { count }))
+    }
+  } catch (err: unknown) {
+    if (isShareRequiredError(err)) {
+      walletSignerLocked.value = true
+      appStore.showWarning(t('admin.crypto.poolTopUpSignerLocked'))
+      return
+    }
+    const message = extractApiErrorMessage(err, t('admin.crypto.poolTopUpFailed'))
+    healthError.value = message
+    appStore.showError(message)
+  } finally {
+    toppingUpPool.value = false
   }
 }
 
@@ -3430,6 +3513,9 @@ async function onSignerUnlocked(next: SignerShardStatus): Promise<void> {
   walletSignerLocked.value = next.locked
   signerWindowExpired.value = false
   await refreshSweepState()
+  if (poolStatus.value !== null || activeTab.value === 'config') {
+    void loadHealth()
+  }
   // The signer card already raised the unlock toast; do not double-toast here.
   if (!routed) {
     switchTab('sweep')

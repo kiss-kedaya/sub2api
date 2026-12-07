@@ -3145,6 +3145,14 @@ const (
 	// production, so the budget leaves room for the main aggregate on top while
 	// keeping the whole response under the ~100s edge (Cloudflare) request limit.
 	accountUsageStatsDBTimeout = 5 * time.Second
+	// accountStatsCoverageProbeTimeout caps the optional rollup coverage check so
+	// a lock/stall on usage_dashboard_hourly_dimension_coverage cannot exhaust the
+	// 5s request budget before the raw fallback gets to run.
+	accountStatsCoverageProbeTimeout = time.Second
+	// accountStatsCoverageProbeStatementTimeoutSQL enforces an in-band PostgreSQL
+	// statement timeout during the optional coverage probe (shorter than the Go
+	// probe timeout so PG cancels cleanly without waiting on out-of-band cancel).
+	accountStatsCoverageProbeStatementTimeoutSQL = "SET LOCAL statement_timeout = '800ms'"
 	// accountUsageStatsStatementTimeoutSQL bounds PostgreSQL's per-statement
 	// execution for interactive admin account stats loads (<5s guardrail).
 	// Keeping this below the Go budget means PostgreSQL cancels a slow scan and
@@ -3191,7 +3199,83 @@ func (r *usageLogRepository) runAccountStatsReadOnlyTx(ctx context.Context, db *
 	if _, err := tx.ExecContext(ctx, accountUsageStatsStatementTimeoutSQL); err != nil {
 		return fmt.Errorf("set account usage stats statement timeout: %w", err)
 	}
-	return fn(&usageLogRepository{client: r.client, sql: tx})
+	return fn(&usageLogRepository{client: r.client, sql: tx, clock: r.clock})
+}
+
+func (r *usageLogRepository) runAccountStatsCoveredSnapshotTx(
+	ctx context.Context,
+	db *sql.DB,
+	startTime, endTime time.Time,
+	coverageCol string,
+	fn func(snap *usageLogRepository, window rollupWindow) error,
+) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin account usage stats snapshot transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, accountStatsCoverageProbeStatementTimeoutSQL); err != nil {
+		return fmt.Errorf("set account usage stats coverage probe timeout: %w", err)
+	}
+	scoped := &usageLogRepository{client: r.client, sql: tx, clock: r.clock}
+	scoped.rollupReadEnabled.Store(r.rollupReadEnabled.Load())
+	scoped.rollupStalenessNanos.Store(r.rollupStalenessNanos.Load())
+
+	probeCtx, cancelProbe := context.WithTimeout(ctx, accountStatsCoverageProbeTimeout)
+	window, ok, txAborted := scoped.getDimensionCoverageWindowChecked(probeCtx, startTime, endTime, coverageCol)
+	cancelProbe()
+	if !ok || txAborted {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, accountUsageStatsStatementTimeoutSQL); err != nil {
+		return fmt.Errorf("set account usage stats snapshot timeout: %w", err)
+	}
+	return fn(scoped, window)
+}
+
+func (r *usageLogRepository) loadAccountUsageHistoryWithFallback(ctx context.Context, db *sql.DB, accountID int64, startTime, endTime time.Time) ([]AccountUsageHistory, AccountUsageSummary, error) {
+	if r.rollupReadEnabled.Load() {
+		history, summary, covered, err := r.queryAccountUsageHistoryWithRollups(ctx, db, accountID, startTime, endTime)
+		if err != nil {
+			return nil, AccountUsageSummary{}, err
+		}
+		if covered {
+			return history, summary, nil
+		}
+	}
+	var (
+		history []AccountUsageHistory
+		summary AccountUsageSummary
+	)
+	if err := r.runAccountStatsReadOnlyTx(ctx, db, func(scoped *usageLogRepository) error {
+		var qErr error
+		history, summary, qErr = scoped.queryAccountUsageHistory(ctx, accountID, startTime, endTime)
+		return qErr
+	}); err != nil {
+		return nil, AccountUsageSummary{}, err
+	}
+	return history, summary, nil
+}
+
+func (r *usageLogRepository) loadAccountStatsBreakdownWithFallback(ctx context.Context, db *sql.DB, accountID int64, startTime, endTime time.Time) (accountStatsBreakdown, error) {
+	if r.rollupReadEnabled.Load() {
+		breakdown, covered, err := r.getAccountStatsBreakdownWithRollups(ctx, db, accountID, startTime, endTime)
+		if err != nil {
+			return emptyAccountStatsBreakdown(), err
+		}
+		if covered {
+			return breakdown, nil
+		}
+	}
+	var breakdown accountStatsBreakdown
+	if err := r.runAccountStatsReadOnlyTx(ctx, db, func(scoped *usageLogRepository) error {
+		var qErr error
+		breakdown, qErr = scoped.getAccountStatsBreakdown(ctx, accountID, startTime, endTime)
+		return qErr
+	}); err != nil {
+		return emptyAccountStatsBreakdown(), err
+	}
+	return breakdown, nil
 }
 
 func (r *usageLogRepository) loadAccountUsageStatsWithMode(ctx context.Context, accountID int64, startTime, endTime time.Time, parallel bool) (*AccountUsageStatsResponse, error) {
@@ -3202,6 +3286,27 @@ func (r *usageLogRepository) loadAccountUsageStatsWithMode(ctx context.Context, 
 		return r.queryAccountUsageStats(ctx, accountID, startTime, endTime)
 	}
 	if !parallel {
+		if r.rollupReadEnabled.Load() {
+			history, summary, err := r.loadAccountUsageHistoryWithFallback(ctx, db, accountID, startTime, endTime)
+			if err != nil {
+				return nil, err
+			}
+			breakdown, breakdownErr := r.loadAccountStatsBreakdownWithFallback(ctx, db, accountID, startTime, endTime)
+			if breakdownErr != nil {
+				if usagestats.IsStatsTimeout(breakdownErr) {
+					return nil, breakdownErr
+				}
+				logger.LegacyPrintf("repository.usage_log", "getAccountStatsBreakdown failed in GetAccountUsageStats: %v", breakdownErr)
+				breakdown = emptyAccountStatsBreakdown()
+			}
+			return &AccountUsageStatsResponse{
+				History:           history,
+				Summary:           summary,
+				Models:            breakdown.models,
+				Endpoints:         breakdown.endpoints,
+				UpstreamEndpoints: breakdown.upstreamEndpoints,
+			}, nil
+		}
 		var resp *AccountUsageStatsResponse
 		if err := r.runAccountStatsReadOnlyTx(ctx, db, func(scoped *usageLogRepository) error {
 			var qErr error
@@ -3216,27 +3321,16 @@ func (r *usageLogRepository) loadAccountUsageStatsWithMode(ctx context.Context, 
 	var (
 		history   []AccountUsageHistory
 		summary   AccountUsageSummary
-		breakdown = accountStatsBreakdown{
-			models:            make([]ModelStat, 0),
-			endpoints:         make([]EndpointStat, 0),
-			upstreamEndpoints: make([]EndpointStat, 0),
-		}
+		breakdown = emptyAccountStatsBreakdown()
 	)
 	if err := runWave8Tasks(ctx, true,
 		func(taskCtx context.Context) error {
-			return r.runAccountStatsReadOnlyTx(taskCtx, db, func(scoped *usageLogRepository) error {
-				var qErr error
-				history, summary, qErr = scoped.queryAccountUsageHistory(taskCtx, accountID, startTime, endTime)
-				return qErr
-			})
+			var qErr error
+			history, summary, qErr = r.loadAccountUsageHistoryWithFallback(taskCtx, db, accountID, startTime, endTime)
+			return qErr
 		},
 		func(taskCtx context.Context) error {
-			var localBreakdown accountStatsBreakdown
-			breakdownErr := r.runAccountStatsReadOnlyTx(taskCtx, db, func(scoped *usageLogRepository) error {
-				var qErr error
-				localBreakdown, qErr = scoped.getAccountStatsBreakdown(taskCtx, accountID, startTime, endTime)
-				return qErr
-			})
+			localBreakdown, breakdownErr := r.loadAccountStatsBreakdownWithFallback(taskCtx, db, accountID, startTime, endTime)
 			if breakdownErr != nil {
 				// A timed-out breakdown is the one error the admin can act on (narrow the
 				// window), so it must surface instead of hiding behind an empty chart.
@@ -3365,6 +3459,11 @@ func (r *usageLogRepository) queryAccountUsageHistory(ctx context.Context, accou
 		return nil, AccountUsageSummary{}, err
 	}
 
+	summary = buildAccountUsageSummary(daysCount, history, totalDurationMs, durationCount)
+	return history, summary, nil
+}
+
+func buildAccountUsageSummary(daysCount int, history []AccountUsageHistory, totalDurationMs, durationCount int64) AccountUsageSummary {
 	var totalAccountCost, totalUserCost, totalStandardCost float64
 	var totalRequests, totalTokens int64
 	var highestCostDay, highestRequestDay *AccountUsageHistory
@@ -3395,7 +3494,7 @@ func (r *usageLogRepository) queryAccountUsageHistory(ctx context.Context, accou
 		avgDuration = float64(totalDurationMs) / float64(durationCount)
 	}
 
-	summary = AccountUsageSummary{
+	summary := AccountUsageSummary{
 		Days:              daysCount,
 		ActualDaysUsed:    actualDaysUsed,
 		TotalCost:         totalAccountCost,
@@ -3462,7 +3561,139 @@ func (r *usageLogRepository) queryAccountUsageHistory(ctx context.Context, accou
 		}
 	}
 
-	return history, summary, nil
+	return summary
+}
+
+func (r *usageLogRepository) queryAccountUsageHistoryWithRollups(ctx context.Context, db *sql.DB, accountID int64, startTime, endTime time.Time) ([]AccountUsageHistory, AccountUsageSummary, bool, error) {
+	if r == nil || db == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+		return nil, AccountUsageSummary{}, false, nil
+	}
+	daysCount := int(endTime.Sub(startTime).Hours()/24) + 1
+	if daysCount <= 0 {
+		daysCount = 30
+	}
+	tzName := timezone.Name()
+
+	var (
+		history []AccountUsageHistory
+		summary AccountUsageSummary
+		covered bool
+	)
+	err := r.runAccountStatsCoveredSnapshotTx(ctx, db, startTime, endTime, rollupCoverageColAccount, func(snap *usageLogRepository, window rollupWindow) error {
+
+		byDate := make(map[string]AccountUsageHistory)
+		var totalDurationMs, durationCount int64
+		mergeRow := func(date string, requests, tokens int64, cost, accountCost, userCost float64, durSum, durCnt int64) {
+			row := byDate[date]
+			row.Date = date
+			row.Requests += requests
+			row.Tokens += tokens
+			row.Cost += cost
+			row.ActualCost += accountCost
+			row.UserCost += userCost
+			byDate[date] = row
+			totalDurationMs += durSum
+			durationCount += durCnt
+		}
+
+		rows, qErr := snap.sql.QueryContext(ctx, `
+			SELECT
+				((bucket_start AT TIME ZONE $4)::date)::text AS date,
+				COALESCE(SUM(total_requests), 0)::bigint AS requests,
+				COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0)::bigint AS tokens,
+				COALESCE(SUM(total_cost), 0) AS cost,
+				COALESCE(SUM(account_cost), 0) AS actual_cost,
+				COALESCE(SUM(actual_cost), 0) AS user_cost,
+				COALESCE(SUM(total_duration_ms), 0)::bigint AS duration_sum,
+				COALESCE(SUM(duration_count), 0)::bigint AS duration_count
+			FROM usage_account_hourly
+			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+			GROUP BY 1
+			ORDER BY 1 ASC
+		`, accountID, window.from, window.cutoff, tzName)
+		if qErr != nil {
+			if isMissingRelationOrColumnError(qErr) {
+				return nil
+			}
+			return qErr
+		}
+		for rows.Next() {
+			var date string
+			var requests, tokens, durSum, durCnt int64
+			var cost, accountCost, userCost float64
+			if scanErr := rows.Scan(&date, &requests, &tokens, &cost, &accountCost, &userCost, &durSum, &durCnt); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			mergeRow(date, requests, tokens, cost, accountCost, userCost, durSum, durCnt)
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return rowsErr
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return closeErr
+		}
+
+		for _, raw := range window.rawRangesForEnd(endTime) {
+			rawRows, rawErr := snap.sql.QueryContext(ctx, `
+				SELECT
+					((created_at AT TIME ZONE $4)::date)::text AS date,
+					COUNT(*) AS requests,
+					COALESCE(SUM(input_tokens::bigint + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS tokens,
+					COALESCE(SUM(total_cost), 0) AS cost,
+					COALESCE(SUM(COALESCE(account_stats_cost, total_cost) * COALESCE(account_rate_multiplier, 1)), 0) AS actual_cost,
+					COALESCE(SUM(actual_cost), 0) AS user_cost,
+					COALESCE(SUM(COALESCE(duration_ms, 0)), 0) AS duration_sum,
+					COUNT(duration_ms) AS duration_count
+				FROM usage_logs
+				WHERE account_id = $1 AND created_at >= $2 AND created_at < $3
+				GROUP BY 1
+				ORDER BY 1 ASC
+			`, accountID, raw.start, raw.end, tzName)
+			if rawErr != nil {
+				return rawErr
+			}
+			for rawRows.Next() {
+				var date string
+				var requests, tokens, durSum, durCnt int64
+				var cost, accountCost, userCost float64
+				if scanErr := rawRows.Scan(&date, &requests, &tokens, &cost, &accountCost, &userCost, &durSum, &durCnt); scanErr != nil {
+					_ = rawRows.Close()
+					return scanErr
+				}
+				mergeRow(date, requests, tokens, cost, accountCost, userCost, durSum, durCnt)
+			}
+			if rowsErr := rawRows.Err(); rowsErr != nil {
+				_ = rawRows.Close()
+				return rowsErr
+			}
+			if closeErr := rawRows.Close(); closeErr != nil {
+				return closeErr
+			}
+		}
+
+		dates := make([]string, 0, len(byDate))
+		for date := range byDate {
+			dates = append(dates, date)
+		}
+		sort.Strings(dates)
+		outHistory := make([]AccountUsageHistory, 0, len(dates))
+		for _, date := range dates {
+			row := byDate[date]
+			t, _ := time.Parse("2006-01-02", date)
+			row.Label = t.Format("01/02")
+			outHistory = append(outHistory, row)
+		}
+		history = outHistory
+		summary = buildAccountUsageSummary(daysCount, outHistory, totalDurationMs, durationCount)
+		covered = true
+		return nil
+	})
+	if err != nil {
+		return nil, AccountUsageSummary{}, false, err
+	}
+	return history, summary, covered, nil
 }
 
 const (
@@ -3478,6 +3709,193 @@ type accountStatsBreakdown struct {
 	models            []ModelStat
 	endpoints         []EndpointStat
 	upstreamEndpoints []EndpointStat
+}
+
+func emptyAccountStatsBreakdown() accountStatsBreakdown {
+	return accountStatsBreakdown{
+		models:            make([]ModelStat, 0),
+		endpoints:         make([]EndpointStat, 0),
+		upstreamEndpoints: make([]EndpointStat, 0),
+	}
+}
+
+func sortAccountStatsBreakdown(out *accountStatsBreakdown) {
+	// Keep the ordering the three former statements produced: models by tokens
+	// (the SQL ordered them that way) and endpoints by request count.
+	sort.Slice(out.models, func(i, j int) bool {
+		if out.models[i].TotalTokens != out.models[j].TotalTokens {
+			return out.models[i].TotalTokens > out.models[j].TotalTokens
+		}
+		return out.models[i].Model < out.models[j].Model
+	})
+	sortEndpointStats := func(items []EndpointStat) {
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].Requests != items[j].Requests {
+				return items[i].Requests > items[j].Requests
+			}
+			return items[i].Endpoint < items[j].Endpoint
+		})
+	}
+	sortEndpointStats(out.endpoints)
+	sortEndpointStats(out.upstreamEndpoints)
+}
+
+func (r *usageLogRepository) getAccountStatsBreakdownWithRollups(ctx context.Context, db *sql.DB, accountID int64, startTime, endTime time.Time) (accountStatsBreakdown, bool, error) {
+	if r == nil || db == nil || !r.rollupReadEnabled.Load() || !endTime.After(startTime) {
+		return emptyAccountStatsBreakdown(), false, nil
+	}
+	var (
+		out     = emptyAccountStatsBreakdown()
+		covered bool
+	)
+	err := r.runAccountStatsCoveredSnapshotTx(ctx, db, startTime, endTime, rollupCoverageColAccountDim, func(snap *usageLogRepository, window rollupWindow) error {
+
+		modelsByKey := make(map[string]ModelStat)
+		inEpByKey := make(map[string]EndpointStat)
+		upEpByKey := make(map[string]EndpointStat)
+
+		mergeModel := func(m ModelStat) {
+			cur := modelsByKey[m.Model]
+			cur.Model = m.Model
+			cur.Requests += m.Requests
+			cur.InputTokens += m.InputTokens
+			cur.OutputTokens += m.OutputTokens
+			cur.CacheCreationTokens += m.CacheCreationTokens
+			cur.CacheReadTokens += m.CacheReadTokens
+			cur.TotalTokens += m.TotalTokens
+			cur.Cost += m.Cost
+			cur.ActualCost += m.ActualCost
+			cur.AccountCost += m.AccountCost
+			modelsByKey[m.Model] = cur
+		}
+		mergeEndpoint := func(dst map[string]EndpointStat, e EndpointStat) {
+			cur := dst[e.Endpoint]
+			cur.Endpoint = e.Endpoint
+			cur.Requests += e.Requests
+			cur.TotalTokens += e.TotalTokens
+			cur.Cost += e.Cost
+			cur.ActualCost += e.ActualCost
+			cur.AccountCost += e.AccountCost
+			dst[e.Endpoint] = cur
+		}
+
+		rows, qErr := snap.sql.QueryContext(ctx, `
+			SELECT
+				dimension_type,
+				dimension_key,
+				COALESCE(SUM(total_requests), 0)::bigint,
+				COALESCE(SUM(input_tokens), 0)::bigint,
+				COALESCE(SUM(output_tokens), 0)::bigint,
+				COALESCE(SUM(cache_creation_tokens), 0)::bigint,
+				COALESCE(SUM(cache_read_tokens), 0)::bigint,
+				COALESCE(SUM(total_cost), 0),
+				COALESCE(SUM(actual_cost), 0),
+				COALESCE(SUM(account_cost), 0)
+			FROM usage_account_hourly_dimensions
+			WHERE account_id = $1 AND bucket_start >= $2 AND bucket_start < $3
+			GROUP BY dimension_type, dimension_key
+		`, accountID, window.from, window.cutoff)
+		if qErr != nil {
+			if isMissingRelationOrColumnError(qErr) {
+				return nil
+			}
+			return qErr
+		}
+		for rows.Next() {
+			var (
+				dimType      string
+				key          string
+				requests     int64
+				inputTokens  int64
+				outputTokens int64
+				cacheCreate  int64
+				cacheRead    int64
+				cost         float64
+				actualCost   float64
+				accountCost  float64
+			)
+			if scanErr := rows.Scan(&dimType, &key, &requests, &inputTokens, &outputTokens, &cacheCreate, &cacheRead, &cost, &actualCost, &accountCost); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			totalTokens := inputTokens + outputTokens + cacheCreate + cacheRead
+			switch dimType {
+			case "model":
+				mergeModel(ModelStat{
+					Model:               key,
+					Requests:            requests,
+					InputTokens:         inputTokens,
+					OutputTokens:        outputTokens,
+					CacheCreationTokens: cacheCreate,
+					CacheReadTokens:     cacheRead,
+					TotalTokens:         totalTokens,
+					Cost:                cost,
+					ActualCost:          actualCost,
+					AccountCost:         accountCost,
+				})
+			case "inbound_endpoint":
+				mergeEndpoint(inEpByKey, EndpointStat{
+					Endpoint:    key,
+					Requests:    requests,
+					TotalTokens: totalTokens,
+					Cost:        cost,
+					ActualCost:  actualCost,
+					AccountCost: accountCost,
+				})
+			case "upstream_endpoint":
+				mergeEndpoint(upEpByKey, EndpointStat{
+					Endpoint:    key,
+					Requests:    requests,
+					TotalTokens: totalTokens,
+					Cost:        cost,
+					ActualCost:  actualCost,
+					AccountCost: accountCost,
+				})
+			}
+		}
+		if rowsErr := rows.Err(); rowsErr != nil {
+			_ = rows.Close()
+			return rowsErr
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return closeErr
+		}
+
+		for _, raw := range window.rawRangesForEnd(endTime) {
+			part, rawErr := snap.getAccountStatsBreakdown(ctx, accountID, raw.start, raw.end)
+			if rawErr != nil {
+				return rawErr
+			}
+			for _, m := range part.models {
+				mergeModel(m)
+			}
+			for _, e := range part.endpoints {
+				mergeEndpoint(inEpByKey, e)
+			}
+			for _, e := range part.upstreamEndpoints {
+				mergeEndpoint(upEpByKey, e)
+			}
+		}
+
+		merged := emptyAccountStatsBreakdown()
+		for _, m := range modelsByKey {
+			merged.models = append(merged.models, m)
+		}
+		for _, e := range inEpByKey {
+			merged.endpoints = append(merged.endpoints, e)
+		}
+		for _, e := range upEpByKey {
+			merged.upstreamEndpoints = append(merged.upstreamEndpoints, e)
+		}
+		sortAccountStatsBreakdown(&merged)
+		out = merged
+		covered = true
+		return nil
+	})
+	if err != nil {
+		return emptyAccountStatsBreakdown(), false, err
+	}
+	return out, covered, nil
 }
 
 // accountStatsBreakdownQuery aggregates the three dimensions the account page
@@ -3591,25 +4009,7 @@ func (r *usageLogRepository) getAccountStatsBreakdown(ctx context.Context, accou
 		return out, err
 	}
 
-	// Keep the ordering the three former statements produced: models by tokens
-	// (the SQL ordered them that way) and endpoints by request count.
-	sort.Slice(out.models, func(i, j int) bool {
-		if out.models[i].TotalTokens != out.models[j].TotalTokens {
-			return out.models[i].TotalTokens > out.models[j].TotalTokens
-		}
-		return out.models[i].Model < out.models[j].Model
-	})
-	sortEndpointStats := func(items []EndpointStat) {
-		sort.Slice(items, func(i, j int) bool {
-			if items[i].Requests != items[j].Requests {
-				return items[i].Requests > items[j].Requests
-			}
-			return items[i].Endpoint < items[j].Endpoint
-		})
-	}
-	sortEndpointStats(out.endpoints)
-	sortEndpointStats(out.upstreamEndpoints)
-
+	sortAccountStatsBreakdown(&out)
 	return out, nil
 }
 

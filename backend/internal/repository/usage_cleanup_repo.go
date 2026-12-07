@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 type usageCleanupRepository struct {
@@ -329,47 +330,65 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 	args = append(args, limit)
 	// 分组日桶失效已由 usage_logs 的 AFTER DELETE 触发器完成（见迁移 352），
 	// 这里不再显式锁定/回写 usage_group_rollup_state，避免删除批次阻塞 usage_logs 写入；
-	// 仅在 *sql.DB 下同事务失效受影响的 ops_traffic_metrics_1m 分钟桶。
+	// 同事务原子失效受影响的 ops_traffic_metrics_1m 分钟桶和
+	// usage_dashboard_hourly_dimension_coverage 小时覆盖标记，避免清理后聚合读继续命中过期小时。
 	if db, ok := r.sql.(*sql.DB); ok {
-		return r.deleteUsageLogsBatchWithOps1mInvalidation(ctx, db, whereClause, args)
+		return r.deleteUsageLogsBatchWithRollupInvalidation(ctx, db, whereClause, args)
 	}
-	query := fmt.Sprintf(`
-		WITH target AS (
-			SELECT id
-			FROM usage_logs
-			WHERE %s
-			ORDER BY created_at ASC, id ASC
-			LIMIT $%d
-			FOR UPDATE SKIP LOCKED
-		)
-		DELETE FROM usage_logs
-		WHERE id IN (SELECT id FROM target)
-		RETURNING created_at
-	`, whereClause, len(args))
-
-	rows, err := r.sql.QueryContext(ctx, query, args...)
+	if tx, ok := r.sql.(*sql.Tx); ok {
+		return deleteUsageLogsBatchInTx(ctx, tx, whereClause, args)
+	}
+	deleted, _, affectedHourBuckets, err := runDeleteUsageLogsBatchQuery(ctx, r.sql, whereClause, args)
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	var deleted int64
-	for rows.Next() {
-		deleted++
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
+	if deleted > 0 && len(affectedHourBuckets) > 0 {
+		if _, err := r.sql.ExecContext(ctx, dashboardHourlyCoverageDeleteBucketsSQL, pq.Array(affectedHourBuckets)); err != nil && !isMissingRelationError(err) {
+			return 0, err
+		}
 	}
 	return deleted, nil
 }
 
-func (r *usageCleanupRepository) deleteUsageLogsBatchWithOps1mInvalidation(ctx context.Context, db *sql.DB, whereClause string, args []any) (int64, error) {
+const dashboardHourlyCoverageDeleteBucketsSQL = `
+DELETE FROM usage_dashboard_hourly_dimension_coverage
+WHERE bucket_start = ANY($1::timestamptz[])
+`
+
+func (r *usageCleanupRepository) deleteUsageLogsBatchWithRollupInvalidation(ctx context.Context, db *sql.DB, whereClause string, args []any) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	deleted, err := deleteUsageLogsBatchInTx(ctx, tx, whereClause, args)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+func deleteUsageLogsBatchInTx(ctx context.Context, tx *sql.Tx, whereClause string, args []any) (int64, error) {
+	deleted, affectedMinuteBuckets, affectedHourBuckets, err := runDeleteUsageLogsBatchQuery(ctx, tx, whereClause, args)
+	if err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		if err := invalidateOpsTraffic1mBucketsInTx(ctx, tx, affectedMinuteBuckets); err != nil {
+			return 0, err
+		}
+		if err := invalidateDashboardHourlyCoverageInTx(ctx, tx, affectedHourBuckets); err != nil {
+			return 0, err
+		}
+	}
+	return deleted, nil
+}
+
+func runDeleteUsageLogsBatchQuery(ctx context.Context, exec sqlExecutor, whereClause string, args []any) (int64, []time.Time, []time.Time, error) {
 	query := fmt.Sprintf(`
 		WITH target AS (
 			SELECT id
@@ -383,48 +402,71 @@ func (r *usageCleanupRepository) deleteUsageLogsBatchWithOps1mInvalidation(ctx c
 		WHERE id IN (SELECT id FROM target)
 		RETURNING created_at
 	`, whereClause, len(args))
-	rows, err := tx.QueryContext(ctx, query, args...)
+	rows, err := exec.QueryContext(ctx, query, args...)
 	if err != nil {
-		return 0, err
+		return 0, nil, nil, err
 	}
 
 	var deleted int64
 	var affectedMinuteBuckets []time.Time
+	var affectedHourBuckets []time.Time
 	seenMinuteBuckets := make(map[int64]struct{})
+	seenHourBuckets := make(map[int64]struct{})
 	for rows.Next() {
 		var deletedAt time.Time
 		if err := rows.Scan(&deletedAt); err != nil {
 			_ = rows.Close()
-			return 0, err
+			return 0, nil, nil, err
 		}
 		deleted++
-		bucket := utcFloorToMinute(deletedAt)
-		bucketKey := bucket.Unix()
-		if _, exists := seenMinuteBuckets[bucketKey]; !exists {
-			seenMinuteBuckets[bucketKey] = struct{}{}
-			affectedMinuteBuckets = append(affectedMinuteBuckets, bucket)
+		minBucket := utcFloorToMinute(deletedAt)
+		minKey := minBucket.Unix()
+		if _, exists := seenMinuteBuckets[minKey]; !exists {
+			seenMinuteBuckets[minKey] = struct{}{}
+			affectedMinuteBuckets = append(affectedMinuteBuckets, minBucket)
+		}
+		hourBucket := floorLocalHour(deletedAt)
+		hourKey := hourBucket.Unix()
+		if _, exists := seenHourBuckets[hourKey]; !exists {
+			seenHourBuckets[hourKey] = struct{}{}
+			affectedHourBuckets = append(affectedHourBuckets, hourBucket)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, err
+		return 0, nil, nil, err
 	}
 	if err := rows.Close(); err != nil {
-		return 0, err
+		return 0, nil, nil, err
 	}
+	sort.Slice(affectedMinuteBuckets, func(i, j int) bool {
+		return affectedMinuteBuckets[i].Before(affectedMinuteBuckets[j])
+	})
+	sort.Slice(affectedHourBuckets, func(i, j int) bool {
+		return affectedHourBuckets[i].Before(affectedHourBuckets[j])
+	})
+	return deleted, affectedMinuteBuckets, affectedHourBuckets, nil
+}
 
-	if deleted > 0 {
-		sort.Slice(affectedMinuteBuckets, func(i, j int) bool {
-			return affectedMinuteBuckets[i].Before(affectedMinuteBuckets[j])
-		})
-		if err := invalidateOpsTraffic1mBucketsInTx(ctx, tx, affectedMinuteBuckets); err != nil {
-			return 0, err
+func invalidateDashboardHourlyCoverageInTx(ctx context.Context, tx *sql.Tx, hourBuckets []time.Time) error {
+	if tx == nil || len(hourBuckets) == 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT dashboard_hourly_coverage_invalidate"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, dashboardHourlyCoverageDeleteBucketsSQL, pq.Array(hourBuckets)); err != nil {
+		if isMissingRelationError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT dashboard_hourly_coverage_invalidate"); rbErr != nil {
+				return rbErr
+			}
+			_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT dashboard_hourly_coverage_invalidate")
+			return err
 		}
+		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return deleted, nil
+	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT dashboard_hourly_coverage_invalidate")
+	return err
 }
 
 func buildUsageCleanupWhere(filters service.UsageCleanupFilters) (string, []any) {

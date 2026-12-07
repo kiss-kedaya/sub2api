@@ -41,8 +41,9 @@ export const CRYPTO_TABLE_UI = {
 } as const
 
 export const CRYPTO_STAT_CARD_UI = {
-  container: 'gap-y-1.5',
-  wrapper: 'items-start',
+  container: 'min-w-0 gap-y-1.5',
+  wrapper: 'min-w-0 items-start',
+  body: 'min-w-0 w-full',
   leading: 'icon-orb-primary',
   title: 'font-normal text-muted text-xs uppercase'
 } as const
@@ -96,6 +97,33 @@ export function sharedOrderStatusMeta(status: string): SharedOrderStatusMeta {
 export function shortHex(value: string, head = 8, tail = 6): string {
   if (!value) return '—'
   return value.length > head + tail + 2 ? `${value.slice(0, head)}…${value.slice(-tail)}` : value
+}
+
+const DECIMAL_BALANCE_RE = /^([+-]?)(\d+)(?:\.(\d+))?$/
+
+/**
+ * Formats high-precision on-chain balances (e.g. 18-decimal native gas) for
+ * compact UI cards using pure string truncation (never rounds up gas readiness
+ * and never loses precision via parseFloat):
+ *   - |value| >= 1: up to 4 fractional digits, trailing zeros trimmed
+ *   - 0 < |value| < 1: up to 6 fractional digits, trailing zeros trimmed
+ *   - 0 < |value| < 1e-6: '<0.000001' so non-zero dust never reads as 0
+ */
+export function formatCryptoBalance(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return '—'
+  const match = DECIMAL_BALANCE_RE.exec(trimmed)
+  if (!match) return trimmed
+  const sign = match[1] === '-' ? '-' : ''
+  const intPart = match[2].replace(/^0+(?=\d)/, '')
+  const fracRaw = (match[3] ?? '').replace(/0+$/, '')
+  if (intPart === '0' && !fracRaw) return '0'
+  const maxDecimals = intPart === '0' ? 6 : 4
+  const truncated = fracRaw.slice(0, maxDecimals).replace(/0+$/, '')
+  if (intPart === '0' && !truncated) {
+    return sign ? '-<0.000001' : '<0.000001'
+  }
+  return truncated ? `${sign}${intPart}.${truncated}` : `${sign}${intPart}`
 }
 
 export function fmtCryptoTime(value?: string | null): string {

@@ -8,16 +8,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 )
 
-// signerPoolTarget is how many free deposit addresses per family are
+// SignerPoolTarget is how many free deposit addresses per family are
 // pre-generated while the data key is available. A locked v3 vault cannot
 // derive new addresses, so this pool is what keeps deposits flowing between
 // operator unlocks. It is intentionally larger than the maintenance top-up
 // batch (50).
-const signerPoolTarget = 500
+const SignerPoolTarget = 500
+const signerPoolTarget = SignerPoolTarget
 
 // SignerSetupRequest is the service-level shard setup payload. DataKey is the
 // browser-generated vault key and is used only for the one migration window.
@@ -150,6 +153,10 @@ func (s *Service) UnlockSignerWindow(ctx context.Context, share string) (*wallet
 	if err := manager.UnlockSigner(ctx, share); err != nil {
 		return nil, err
 	}
+	// Immediately prewarm the deposit address pool up to SignerPoolTarget (500)
+	// while the data key is resident, so an operator unlocking after the pool
+	// drained does not have to run a sweep before addresses are replenished.
+	s.topUpAddressPoolIfUnlocked(ctx)
 	status, err := manager.ShardStatus(ctx)
 	if err != nil {
 		return nil, err
@@ -391,8 +398,45 @@ func (s *Service) unsealForAutoGas(ctx context.Context) (func(), error) {
 	return manager.LockSigner, nil
 }
 
-// topUpAddressPoolIfUnlocked keeps the pool warm after any unlocked sweep.
-// It never fails the sweep; a dry pool is surfaced by PoolStatus.
+// TopUpAddressPool derives count new free addresses (default/max 500) for both
+// families while the vault is unlocked and returns the refreshed pool counts.
+func (s *Service) TopUpAddressPool(ctx context.Context, count int) (*addresses.PoolStatus, error) {
+	if err := mode.CheckWritable(); err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		count = SignerPoolTarget
+	}
+	if count < 1 || count > SignerPoolTarget {
+		return nil, fmt.Errorf("invalid pool top-up count %d", count)
+	}
+	if s == nil || s.addresses == nil {
+		return nil, errors.New("address pool unavailable")
+	}
+	manager, err := s.walletManager()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.lockSweepWithin(ctx); err != nil {
+		return nil, err
+	}
+	defer s.sweepMu.Unlock()
+	locked, err := manager.SignerLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if locked {
+		return nil, wallet.ErrSignerShareRequired
+	}
+	if err := s.addresses.TopUpBy(ctx, count); err != nil {
+		return nil, err
+	}
+	return s.addresses.PoolStatus(ctx)
+}
+
+// topUpAddressPoolIfUnlocked keeps the pool warm after any unlocked sweep or
+// manual signer unlock. It never fails the caller; a dry pool is surfaced by
+// PoolStatus.
 func (s *Service) topUpAddressPoolIfUnlocked(ctx context.Context) {
 	if s.addresses == nil {
 		return

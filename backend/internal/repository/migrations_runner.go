@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/migrations"
+	"github.com/lib/pq"
 )
 
 // schemaMigrationsTableDDL 定义迁移记录表的 DDL。
@@ -100,6 +101,8 @@ const channelsSubsiteIDIndexesMigration = "403_channels_subsite_id_indexes_notx.
 const channelsMainNameUniqueIndex = "idx_channels_main_name_unique"
 const channelsSubsiteNameUniqueIndex = "idx_channels_subsite_name_unique"
 const channelsSubsiteIDIndex = "idx_channels_subsite_id"
+const usageLogsAccountCreatedIndexMigration = "433_usage_logs_account_created_index_notx.sql"
+const usageLogsAccountCreatedIndex = "idx_usage_logs_account_created_at"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -470,6 +473,18 @@ func applyNonTransactionalMigration(ctx context.Context, lockConn *sql.Conn, nam
 	if err := prepareNonTransactionalMigration(ctx, lockConn, name); err != nil {
 		return fmt.Errorf("prepare migration %s: %w", name, err)
 	}
+	if name == usageLogsAccountCreatedIndexMigration {
+		partitioned, partErr := isTablePartitioned(ctx, lockConn, "usage_logs")
+		if partErr != nil {
+			return fmt.Errorf("check partitioned layout for migration %s: %w", name, partErr)
+		}
+		if partitioned {
+			if err := applyPartitionedUsageLogsAccountCreatedIndex(ctx, lockConn); err != nil {
+				return fmt.Errorf("apply partitioned migration %s: %w", name, err)
+			}
+			return nil
+		}
+	}
 
 	// Execute separately: multiple CONCURRENTLY statements in one Exec would
 	// share an implicit transaction and PostgreSQL would reject them.
@@ -565,9 +580,190 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 			}
 		}
 		return nil
+	case usageLogsAccountCreatedIndexMigration:
+		partitioned, err := isTablePartitioned(ctx, db, "usage_logs")
+		if err != nil {
+			return err
+		}
+		if partitioned {
+			// A partially attached partitioned parent index (relkind = 'I') has
+			// indisvalid = false and cannot be dropped with DROP INDEX CONCURRENTLY;
+			// applyPartitionedUsageLogsAccountCreatedIndex repairs per-partition
+			// invalid child indexes instead.
+			return nil
+		}
+		return dropInvalidIndexIfPresent(ctx, db, usageLogsAccountCreatedIndex)
 	default:
 		return nil
 	}
+}
+
+func isTablePartitioned(ctx context.Context, db migrationConnection, tableName string) (bool, error) {
+	var partitioned bool
+	err := db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM pg_partitioned_table pt
+			JOIN pg_class c ON c.oid = pt.partrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema()
+			  AND c.relname = $1
+		)
+	`, tableName).Scan(&partitioned)
+	return partitioned, err
+}
+
+// applyPartitionedUsageLogsAccountCreatedIndex builds idx_usage_logs_account_created_at
+// safely on a partitioned usage_logs table without running CONCURRENTLY on the
+// partitioned parent:
+//  1. When usage_logs has zero leaf partitions, drop any stale invalid parent
+//     index and create a valid parent index directly (metadata-only, instant)
+//     so future partitions created by createUsageLogsPartition inherit it.
+//  2. When leaf partitions exist and any lack an attached valid child index,
+//     create an ON ONLY parent index, then for each unattached partition drop
+//     any leftover invalid child index, build CONCURRENTLY on that partition,
+//     and ATTACH PARTITION to the parent index (PostgreSQL flips the parent
+//     index valid once every partition is attached, and future partitions
+//     created via CREATE TABLE ... PARTITION OF inherit it automatically).
+func applyPartitionedUsageLogsAccountCreatedIndex(ctx context.Context, db migrationConnection) error {
+	rows, err := db.QueryContext(ctx, `
+		SELECT
+			c.relname,
+			EXISTS (
+				SELECT 1
+				FROM pg_index pi
+				JOIN pg_inherits ii ON ii.inhrelid = pi.indexrelid
+				JOIN pg_class parent_idx ON parent_idx.oid = ii.inhparent
+				JOIN pg_namespace parent_ns ON parent_ns.oid = parent_idx.relnamespace
+				WHERE pi.indrelid = c.oid
+				  AND pi.indisvalid
+				  AND parent_ns.nspname = current_schema()
+				  AND parent_idx.relname = $1
+			) AS has_attached_index
+		FROM pg_inherits i
+		JOIN pg_class c ON c.oid = i.inhrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_class p ON p.oid = i.inhparent
+		JOIN pg_namespace pn ON pn.oid = p.relnamespace
+		WHERE pn.nspname = current_schema()
+		  AND p.relname = 'usage_logs'
+		  AND n.nspname = current_schema()
+		  AND c.relkind = 'r'
+		ORDER BY c.relname ASC
+	`, usageLogsAccountCreatedIndex)
+	if err != nil {
+		return fmt.Errorf("list usage_logs partitions: %w", err)
+	}
+	var (
+		totalPartitions   int
+		missingPartitions []string
+	)
+	for rows.Next() {
+		var (
+			partName         string
+			hasAttachedIndex bool
+		)
+		if scanErr := rows.Scan(&partName, &hasAttachedIndex); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan usage_logs partition: %w", scanErr)
+		}
+		totalPartitions++
+		if !hasAttachedIndex {
+			missingPartitions = append(missingPartitions, partName)
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate usage_logs partitions: %w", rowsErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return fmt.Errorf("close usage_logs partitions: %w", closeErr)
+	}
+
+	if totalPartitions == 0 {
+		// On a partitioned table with 0 partitions, ON ONLY would leave the parent
+		// index indisvalid=false permanently. Repair any stale invalid parent index
+		// and create a valid metadata-only parent index directly.
+		invalid, invErr := indexIsInvalid(ctx, db, usageLogsAccountCreatedIndex)
+		if invErr != nil {
+			return fmt.Errorf("check invalid parent index %s: %w", usageLogsAccountCreatedIndex, invErr)
+		}
+		if invalid {
+			if _, err := db.ExecContext(ctx, fmt.Sprintf(
+				"DROP INDEX IF EXISTS %s",
+				pq.QuoteIdentifier(usageLogsAccountCreatedIndex),
+			)); err != nil {
+				return fmt.Errorf("drop invalid parent index %s: %w", usageLogsAccountCreatedIndex, err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(
+			"CREATE INDEX IF NOT EXISTS %s ON usage_logs (account_id, created_at)",
+			pq.QuoteIdentifier(usageLogsAccountCreatedIndex),
+		)); err != nil {
+			return fmt.Errorf("create partitioned parent index %s: %w", usageLogsAccountCreatedIndex, err)
+		}
+		return nil
+	}
+
+	if len(missingPartitions) == 0 {
+		return nil
+	}
+
+	if _, err := db.ExecContext(ctx, fmt.Sprintf(
+		"CREATE INDEX IF NOT EXISTS %s ON ONLY usage_logs (account_id, created_at)",
+		pq.QuoteIdentifier(usageLogsAccountCreatedIndex),
+	)); err != nil {
+		return fmt.Errorf("create partitioned parent index %s: %w", usageLogsAccountCreatedIndex, err)
+	}
+
+	for _, partName := range missingPartitions {
+		childIdx := partitionedUsageLogsAccountChildIndexName(partName)
+		if err := dropInvalidIndexIfPresent(ctx, db, childIdx); err != nil {
+			return err
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(
+			"CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON %s (account_id, created_at)",
+			pq.QuoteIdentifier(childIdx),
+			pq.QuoteIdentifier(partName),
+		)); err != nil {
+			return fmt.Errorf("create concurrent index %s on partition %s: %w", childIdx, partName, err)
+		}
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(
+			"ALTER INDEX %s ATTACH PARTITION %s",
+			pq.QuoteIdentifier(usageLogsAccountCreatedIndex),
+			pq.QuoteIdentifier(childIdx),
+		)); err != nil {
+			return fmt.Errorf("attach index %s to %s: %w", childIdx, usageLogsAccountCreatedIndex, err)
+		}
+	}
+	return nil
+}
+
+func partitionedUsageLogsAccountChildIndexName(partName string) string {
+	candidate := "idx_" + partName + "_account_created_at"
+	if len(candidate) <= 63 && isSimplePGIdentifier(candidate) {
+		return candidate
+	}
+	sum := sha256.Sum256([]byte(candidate))
+	return "idx_ul_ac_" + hex.EncodeToString(sum[:8])
+}
+
+func isSimplePGIdentifier(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if !isLower && !isDigit && c != '_' {
+			return false
+		}
+		if i == 0 && isDigit {
+			return false
+		}
+	}
+	return true
 }
 
 func preparePaymentOrdersOutTradeNoUniqueMigration(ctx context.Context, db migrationConnection) error {
@@ -641,7 +837,7 @@ func indexIsInvalid(ctx context.Context, db migrationConnection, indexName strin
 			FROM pg_class idx
 			JOIN pg_namespace ns ON ns.oid = idx.relnamespace
 			JOIN pg_index i ON i.indexrelid = idx.oid
-			WHERE ns.nspname = 'public'
+			WHERE ns.nspname = current_schema()
 			  AND idx.relname = $1
 			  AND NOT i.indisvalid
 		)
