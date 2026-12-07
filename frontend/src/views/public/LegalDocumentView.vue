@@ -61,13 +61,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import { useI18n } from 'vue-i18n'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { getLocale } from '@/i18n'
 import { LEGAL_UPDATED_AT, interpolateLegalMarkdown, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
+import { applyRouteSeoMeta, expandSeoDescription } from '@/router/seo'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
@@ -162,6 +163,23 @@ const renderedHtml = computed(() => {
   const html = marked.parse(content) as string
   return sanitizeMarkdownHtml(html)
 })
+
+watch([currentDocument, activeId, siteName, isAdminComplianceDocument], () => {
+  if (typeof document === 'undefined') return
+  const docTitle = currentDocument.value?.title?.trim() || t('legal.notFound')
+  const title = `${docTitle} - ${siteName.value}`
+  document.title = title
+  const canonicalDocId = resolveLegalDocumentId(documentId.value)
+  const indexable = Boolean(currentDocument.value && canonicalDocId && !isAdminComplianceDocument.value)
+  applyRouteSeoMeta({
+    title,
+    description: expandSeoDescription('', docTitle, siteName.value),
+    canonicalPath: indexable && canonicalDocId ? `/legal/${canonicalDocId}` : undefined,
+    indexable,
+    siteName: siteName.value,
+    ogType: 'website',
+  })
+}, { immediate: true })
 
 onMounted(async () => {
   try {

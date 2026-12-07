@@ -4,6 +4,7 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import type { CustomMenuItem } from '@/types'
 import { resolveRouteDocumentTitle } from './title'
+import { syncRouteSeo } from './seo'
 
 /**
  * Read admin-only custom menu items from Pinia's state map without statically
@@ -22,7 +23,10 @@ export function readLoadedAdminCustomMenuItems(): CustomMenuItem[] {
  * The navigation guard, the locale switch, the App shell and the boot sequence all call this, so they cannot drift apart.
  * Safe to call again whenever its inputs change (messages arrived, settings arrived, locale switched).
  */
-export function applyDocumentTitle(route: Pick<RouteLocationNormalizedLoaded, 'name' | 'params' | 'meta'>): void {
+export function applyDocumentTitle(
+  route: Pick<RouteLocationNormalizedLoaded, 'name' | 'params' | 'meta'> &
+    Partial<Pick<RouteLocationNormalizedLoaded, 'path' | 'query'>>,
+): void {
   if (typeof document === 'undefined') return
   const appStore = useAppStore()
   const authStore = useAuthStore()
@@ -30,5 +34,7 @@ export function applyDocumentTitle(route: Pick<RouteLocationNormalizedLoaded, 'n
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
     ...(authStore.isAdmin ? readLoadedAdminCustomMenuItems() : []),
   ]
-  document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
+  const resolvedTitle = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
+  document.title = resolvedTitle
+  syncRouteSeo(route, appStore.siteName, appStore.cachedPublicSettings?.site_subtitle, resolvedTitle)
 }
