@@ -460,19 +460,23 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 	balanceAborted := false
 	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
 	if err != nil {
-		if streamResult == nil || (!streamResult.balanceAborted && !isBalanceHoldTopUpError(err)) {
+		isBalanceAbort := isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.balanceAborted)
+		hasObservedWork := antigravityStreamHasSettledWork(streamResult, err)
+		if !isBalanceAbort && !hasObservedWork {
 			return nil, err
 		}
-		balanceAborted = true
+		balanceAborted = isBalanceAbort
 		responseErr = err
 	}
 	if streamResult.usage == nil {
 		streamResult.usage = &ClaudeUsage{}
 	}
-	if streamResult.clientDisconnect || balanceAborted {
+	if streamResult.clientDisconnect || balanceAborted || (responseErr != nil && streamResult.outputTokens > 0) {
 		event := "antigravity_usage.client_gone_estimated"
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
+		} else if !streamResult.clientDisconnect {
+			event = "antigravity_usage.incomplete_stream_estimated"
 		}
 		applyIncompleteGeminiUsage(
 			event,

@@ -340,42 +340,78 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	}
 }
 
+const (
+	openAIFirstOutputWinnerPending int32 = 0
+	openAIFirstOutputWinnerTimer   int32 = 1
+	openAIFirstOutputWinnerClient  int32 = 2
+)
+
 type openAIFirstOutputHeaderGuard struct {
-	cancel  context.CancelFunc
-	release context.CancelFunc
-	timer   *time.Timer
-	fired   chan struct{}
-	once    sync.Once
+	clientCtx  context.Context
+	cancel     context.CancelFunc
+	release    context.CancelFunc
+	timer      *time.Timer
+	fired      chan struct{}
+	stopClient func() bool
+	winner     atomic.Int32
+	once       sync.Once
 }
 
 func newOpenAIFirstOutputHeaderGuard(
 	ctx context.Context,
+	clientCtx context.Context,
 	release context.CancelFunc,
 	deadline time.Time,
 ) (context.Context, *openAIFirstOutputHeaderGuard) {
 	guardedCtx, cancel := context.WithCancel(ctx)
-	guard := &openAIFirstOutputHeaderGuard{cancel: cancel, release: release, fired: make(chan struct{})}
+	guard := &openAIFirstOutputHeaderGuard{
+		clientCtx: clientCtx,
+		cancel:    cancel,
+		release:   release,
+		fired:     make(chan struct{}),
+	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}
 	guard.timer = time.AfterFunc(remaining, func() {
+		if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerTimer) {
+			cancel()
+		}
 		close(guard.fired)
-		cancel()
 	})
+	if clientCtx != nil {
+		guard.stopClient = context.AfterFunc(clientCtx, func() {
+			if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient) {
+				guard.timer.Stop()
+			}
+		})
+	}
 	return guardedCtx, guard
 }
 
 func (g *openAIFirstOutputHeaderGuard) stopHeaderWait() bool {
+	if g.stopClient != nil {
+		g.stopClient()
+	}
+	if g.clientCtx != nil && g.clientCtx.Err() != nil {
+		g.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient)
+	}
 	if g.timer.Stop() {
 		return false
 	}
+	if g.winner.Load() == openAIFirstOutputWinnerClient {
+		return false
+	}
 	<-g.fired
-	return true
+	return g.winner.Load() == openAIFirstOutputWinnerTimer
 }
 
 func (g *openAIFirstOutputHeaderGuard) close() {
 	g.once.Do(func() {
+		if g.stopClient != nil {
+			g.stopClient()
+		}
 		g.timer.Stop()
 		g.cancel()
 		g.release()

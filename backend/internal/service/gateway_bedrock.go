@@ -174,8 +174,10 @@ func (s *GatewayService) forwardBedrock(
 		// 请求体已去掉 model，估算用客户端原始请求体）。
 		outputTokens, inputTokens := applyIncompleteAnthropicStreamUsageWithCap(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, incompleteOutputCap, reqModel, resp.Header.Get("x-request-id"), err)
 		if err != nil {
-			// 估算出了东西、上游显式报错保留诊断用量、或流式预扣补扣中止时带结果返回；其余读错误保持原行为。
-			if outputTokens > 0 || inputTokens > 0 || isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.nonBillableUpstreamError) {
+			// 估算出了东西、上游已上报真实 usage、上游显式报错保留诊断用量、或流式预扣补扣中止时带结果返回；
+			// 无任何已观测/估算 usage 的读错误由 partialStreamUsageResult 返回 nil，保持不计费。
+			if outputTokens > 0 || inputTokens > 0 || isBalanceHoldTopUpError(err) ||
+				(streamResult != nil && (streamResult.nonBillableUpstreamError || streamResult.usage.hasObservedTokens())) {
 				if partial := partialStreamUsageResult(c, resp, streamResult, reqModel, mappedModel, startTime, err); partial != nil {
 					return partial, err
 				}

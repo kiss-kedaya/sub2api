@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,36 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+type manualDeadlineContext struct {
+	context.Context
+	done    chan struct{}
+	expired atomic.Bool
+	once    sync.Once
+}
+
+func newManualDeadlineContext() (*manualDeadlineContext, func()) {
+	c := &manualDeadlineContext{
+		Context: context.Background(),
+		done:    make(chan struct{}),
+	}
+	trigger := func() {
+		c.once.Do(func() {
+			c.expired.Store(true)
+			close(c.done)
+		})
+	}
+	return c, trigger
+}
+
+func (c *manualDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *manualDeadlineContext) Err() error {
+	if c.expired.Load() {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
 
 type timeoutErrReader struct {
 	payload []byte
@@ -196,8 +228,7 @@ func TestOpenAIHeaderCancel_UpstreamTimeoutAndTransportFaultRaceNotBilled(t *tes
 		{
 			name: "genuine client deadline exceeded stays billable",
 			cancelClient: func() (context.Context, func()) {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
-				return ctx, cancel
+				return newManualDeadlineContext()
 			},
 			sendErr:        context.DeadlineExceeded,
 			wantNotSentTag: false,
@@ -209,20 +240,19 @@ func TestOpenAIHeaderCancel_UpstreamTimeoutAndTransportFaultRaceNotBilled(t *tes
 			clientCtx, cancel := tc.cancelClient()
 			defer cancel()
 
+			stubEntered := false
 			svc := &OpenAIGatewayService{
 				cfg: &config.Config{},
 				httpUpstream: headerCancelUpstreamFunc(func(req *http.Request) (*http.Response, error) {
-					if tc.name == "genuine client deadline exceeded stays billable" {
-						<-clientCtx.Done()
-					} else {
-						cancel()
-						<-req.Context().Done()
-					}
+					stubEntered = true
+					cancel()
+					<-req.Context().Done()
 					return nil, tc.sendErr
 				}),
 			}
 			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.4","input":"hello"}`))
 			_, err := svc.doOpenAIUpstreamWithHeaderCancel(clientCtx, req, "", &Account{ID: 1})
+			require.True(t, stubEntered, "client context must stay live until the upstream stub is entered")
 			require.Error(t, err)
 			if tc.wantNotSentTag {
 				require.ErrorIs(t, err, errOpenAIRequestNotSent)
@@ -317,5 +347,130 @@ func TestAntigravityAndGemini_UpstreamTimeoutNotMisclassifiedAsClientDisconnect(
 		<-dlCtx.Done()
 		dlCall := &anthropicUpstreamCall{clients: []context.Context{dlCtx}}
 		require.True(t, dlCall.departedClient(context.DeadlineExceeded))
+	})
+}
+
+func TestBedrockStreaming_ReportedUsagePreservedAndZeroUsageDroppedOnUpstreamDeadline(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"X-Request-Id": []string{"req_br_1"}}}
+	deadlineErr := errors.Join(errors.New("bedrock stream read error"), context.DeadlineExceeded)
+
+	withUsage := &streamingResult{
+		usage:            &ClaudeUsage{InputTokens: 100, OutputTokens: 20},
+		incompleteStream: true,
+		clientDisconnect: false,
+	}
+	partial := partialStreamUsageResult(c, resp, withUsage, "claude-opus-5-5", "anthropic.claude-opus-5-5", time.Now(), deadlineErr)
+	require.NotNil(t, partial, "reported Bedrock usage must be retained when upstream times out mid-stream")
+	require.Equal(t, 100, partial.Usage.InputTokens)
+	require.Equal(t, 20, partial.Usage.OutputTokens)
+	require.False(t, partial.ClientDisconnect)
+
+	zeroUsage := &streamingResult{
+		usage:            &ClaudeUsage{},
+		incompleteStream: true,
+		clientDisconnect: false,
+	}
+	require.Nil(t, partialStreamUsageResult(c, resp, zeroUsage, "claude-opus-5-5", "anthropic.claude-opus-5-5", time.Now(), deadlineErr), "zero-usage Bedrock deadline error must stay unbilled")
+}
+
+func TestAntigravityStreaming_UpstreamDeadlinePreservesObservedUsageWithoutClientDisconnect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &AntigravityGatewayService{
+		settingService: &SettingService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}},
+	}
+
+	t.Run("gemini stream deadline with reported usage keeps usage and non-disconnect state", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body: &timeoutErrReader{
+				payload: []byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello world\"}]}}],\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":20}}}\n\n"),
+				err:     context.DeadlineExceeded,
+			},
+		}
+		res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect)
+		require.True(t, antigravityStreamHasSettledWork(res, err))
+		require.Equal(t, 100, res.usage.InputTokens)
+		require.Equal(t, 20, res.usage.OutputTokens)
+		require.True(t, IsResponseCommitted(c))
+	})
+
+	t.Run("gemini stream deadline with zero output stays unbilled", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       &timeoutErrReader{err: context.DeadlineExceeded},
+		}
+		res, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect)
+		require.False(t, antigravityStreamHasSettledWork(res, err))
+		require.True(t, IsResponseCommitted(c))
+	})
+
+	t.Run("claude stream deadline with reported usage keeps usage and non-disconnect state", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body: &timeoutErrReader{
+				payload: []byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello from claude\"}]}}],\"usageMetadata\":{\"promptTokenCount\":120,\"candidatesTokenCount\":15}}}\n\n"),
+				err:     context.DeadlineExceeded,
+			},
+		}
+		res, err := svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotNil(t, res)
+		require.False(t, res.clientDisconnect)
+		require.True(t, antigravityStreamHasSettledWork(res, err))
+		require.Equal(t, 120, res.usage.InputTokens)
+		require.Equal(t, 15, res.usage.OutputTokens)
+		require.True(t, IsResponseCommitted(c))
+	})
+}
+
+func TestOpenAIFirstOutputHeaderGuard_ArbitratesClientCancelVsTimer(t *testing.T) {
+	t.Run("client cancel before timer fires keeps stopHeaderWait false", func(t *testing.T) {
+		clientCtx, clientCancel := context.WithCancel(context.Background())
+		upstreamCtx, release := detachUpstreamContext(context.Background())
+		_, guard := newOpenAIFirstOutputHeaderGuard(upstreamCtx, clientCtx, release, time.Now().Add(150*time.Millisecond))
+		defer guard.close()
+
+		clientCancel()
+		// Wait past the original timer deadline to prove the timer cannot overwrite client cancellation.
+		time.Sleep(180 * time.Millisecond)
+		require.False(t, guard.stopHeaderWait(), "confirmed client cancel must not be overwritten by a later header timer")
+	})
+
+	t.Run("timer firing before client cancel keeps stopHeaderWait true", func(t *testing.T) {
+		clientCtx, clientCancel := context.WithCancel(context.Background())
+		defer clientCancel()
+		upstreamCtx, release := detachUpstreamContext(context.Background())
+		guardedCtx, guard := newOpenAIFirstOutputHeaderGuard(upstreamCtx, clientCtx, release, time.Now().Add(10*time.Millisecond))
+		defer guard.close()
+
+		<-guardedCtx.Done()
+		clientCancel()
+		require.True(t, guard.stopHeaderWait(), "header timeout firing first must win over a subsequent client cancel")
 	})
 }

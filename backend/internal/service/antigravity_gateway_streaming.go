@@ -137,6 +137,21 @@ func (cw *antigravityClientWriter) markDisconnected() {
 	logger.LegacyPrintf("service.antigravity_gateway", "Client disconnected during streaming (%s)", cw.prefix)
 }
 
+// antigravityStreamHasSettledWork reports whether a failed stream already
+// observed upstream-reported usage or delivered metered output tokens to the
+// client, so mid-stream upstream deadlines/read errors preserve settled work
+// while failover errors and zero-output upstream failures stay unbilled.
+func antigravityStreamHasSettledWork(res *antigravityStreamResult, err error) bool {
+	if res == nil {
+		return false
+	}
+	var failoverErr *UpstreamFailoverError
+	if errors.As(err, &failoverErr) {
+		return false
+	}
+	return res.usage.hasObservedTokens() || res.outputTokens > 0
+}
+
 // handleStreamReadError 处理上游读取错误的通用逻辑。
 // 返回 (clientDisconnect, handled)：handled=true 表示错误已处理，调用方应返回已收集的 usage。
 // 客户端仍在线时的 context.DeadlineExceeded 属于上游超时，绝不归类为 clientDisconnect。
@@ -314,7 +329,13 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
 				}
 				sendErrorEvent("stream_read_error")
-				return nil, ev.err
+				return &antigravityStreamResult{
+					usage:                    usage,
+					firstTokenMs:             firstTokenMs,
+					outputTokens:             meter.tokens(),
+					hasFinalOutput:           sawFinishReason && usage.OutputTokens > 0,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+				}, ev.err
 			}
 
 			line := ev.line
@@ -1665,7 +1686,14 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 					return &antigravityStreamResult{usage: convertUsage(nil), firstTokenMs: firstTokenMs}, ev.err
 				}
 				sendErrorEvent("stream_read_error")
-				return nil, fmt.Errorf("stream read error: %w", ev.err)
+				u := finishUsage()
+				return &antigravityStreamResult{
+					usage:                    u,
+					firstTokenMs:             firstTokenMs,
+					outputTokens:             meter.tokens(),
+					hasFinalOutput:           sawFinishReason && u.OutputTokens > 0,
+					nonBillableUpstreamError: nonBillableUpstreamError,
+				}, fmt.Errorf("stream read error: %w", ev.err)
 			}
 
 			lastDataAt = time.Now()
