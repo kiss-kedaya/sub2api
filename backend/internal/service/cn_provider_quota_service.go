@@ -389,13 +389,8 @@ const (
 //
 // 两者同时出现时 used_ratio 优先（比 counts 更贴近官方口径），顶层 usage 仅兜底；
 // usages.limit_5h 只在 limits[] 没有 detail 时补位，避免重复产出 5h 档。
-func parseKimiUsageTiers(body []byte) []CNQuotaTier {
-	tiers, _ := parseKimiUsageTiersDetailed(body)
-	return tiers
-}
-
-// parseKimiUsageTiersDetailed 同时返回「字段存在但校验失败（invalid）」的窗口集合，
-// 供 clearAbsentCNQuotaWindows 区分真正缺席（可清旧快照）与报文畸形（必须保留旧快照）。
+// 同时返回「字段存在但校验失败（invalid）」的窗口集合，供 clearAbsentCNQuotaWindows
+// 区分真正缺席（可清旧快照）与报文畸形（必须保留旧快照）。
 func parseKimiUsageTiersDetailed(body []byte) ([]CNQuotaTier, map[string]bool) {
 	var tiers []CNQuotaTier
 	var invalidWindows map[string]bool

@@ -13,6 +13,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 )
 
+func parseKimiUsageTiers(body []byte) []CNQuotaTier {
+	tiers, _ := parseKimiUsageTiersDetailed(body)
+	return tiers
+}
+
 // TestCNExtraKey 验证 provider 维度的 Extra 快照键由前缀 + 后缀拼接。
 func TestCNExtraKey(t *testing.T) {
 	t.Parallel()
