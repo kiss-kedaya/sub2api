@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,4 +344,95 @@ func TestGroupQualityCheckService_DisableClearsPausesAndReenables(t *testing.T) 
 	require.NoError(t, err)
 	require.Equal(t, []int64{1, 2}, accountRepo.cleared, "only quality-paused accounts are cleared")
 	require.Equal(t, []int64{1}, accountRepo.enabled, "a paused quality account is handed back to the scheduler")
+}
+
+type countingGroupQualityCheckRepo struct {
+	*stubGroupQualityCheckRepo
+	listAllCalls atomic.Int64
+	recentCalls  atomic.Int64
+	listDelay    time.Duration
+}
+
+func (r *countingGroupQualityCheckRepo) ListAllSettings(ctx context.Context) ([]*GroupQualityCheckSettings, error) {
+	r.listAllCalls.Add(1)
+	if r.listDelay > 0 {
+		time.Sleep(r.listDelay)
+	}
+	return r.stubGroupQualityCheckRepo.ListAllSettings(ctx)
+}
+
+func (r *countingGroupQualityCheckRepo) ListRecentResults(ctx context.Context, groupID int64, since time.Time, limit int) ([]*GroupQualityCheckResult, error) {
+	r.recentCalls.Add(1)
+	return r.stubGroupQualityCheckRepo.ListRecentResults(ctx, groupID, since, limit)
+}
+
+func TestGroupQualityCheckService_ListGroupStatuses_CachesWithSingleflightAndInvalidatesOnWrite(t *testing.T) {
+	base := newStubGroupQualityCheckRepo()
+	now := time.Date(2026, time.December, 7, 10, 0, 0, 0, time.UTC)
+	base.settings[1] = &GroupQualityCheckSettings{GroupID: 1, Enabled: true}
+	base.addResult(1, 101, "success", now.Add(-5*time.Minute))
+
+	repo := &countingGroupQualityCheckRepo{
+		stubGroupQualityCheckRepo: base,
+		listDelay:                 25 * time.Millisecond,
+	}
+	svc := NewGroupQualityCheckService(repo, nil)
+	var currentTime atomic.Value
+	currentTime.Store(now)
+	svc.now = func() time.Time { return currentTime.Load().(time.Time) }
+
+	// 1. Concurrent cold requests coalesce via singleflight into a single repo query.
+	const callers = 12
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			statuses, err := svc.ListGroupStatuses(context.Background())
+			if err == nil && (statuses[1] == nil || statuses[1].Status != "healthy") {
+				errs <- errors.New("unexpected status")
+				return
+			}
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.Equal(t, int64(1), repo.listAllCalls.Load(), "singleflight must coalesce concurrent misses")
+	require.Equal(t, int64(1), repo.recentCalls.Load())
+
+	// 2. Subsequent reads within 30s TTL hit cache with 0 DB calls; mutating returned copy does not poison cache.
+	statuses, err := svc.ListGroupStatuses(context.Background())
+	require.NoError(t, err)
+	statuses[1].Status = "mutated"
+	ro, err := svc.ListGroupStatusesReadOnly(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "healthy", ro[1].Status)
+	require.Equal(t, int64(1), repo.listAllCalls.Load())
+
+	// 3. SetGroupEnabled immediately invalidates cache and bumps StatusesCacheVersion.
+	vBefore := svc.StatusesCacheVersion()
+	repo.listDelay = 0
+	_, err = svc.SetGroupEnabled(context.Background(), 1, false)
+	require.NoError(t, err)
+	require.Greater(t, svc.StatusesCacheVersion(), vBefore)
+
+	afterDisable, err := svc.ListGroupStatuses(context.Background())
+	require.NoError(t, err)
+	require.False(t, afterDisable[1].Enabled)
+	require.Equal(t, "unknown", afterDisable[1].Status)
+	require.Equal(t, int64(2), repo.listAllCalls.Load(), "SetGroupEnabled must invalidate cache immediately")
+
+	// 4. Advancing clock beyond 30s TTL triggers a fresh load.
+	currentTime.Store(now.Add(31 * time.Second))
+	_, err = svc.ListGroupStatuses(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(3), repo.listAllCalls.Load())
 }

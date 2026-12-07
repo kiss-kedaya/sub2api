@@ -180,7 +180,7 @@ error_agg AS (
     CASE WHEN GROUPING(group_id) = 1 THEN 0::bigint ELSE group_id END AS group_id,
     COUNT(*) FILTER (WHERE client_status_code >= 400)::bigint AS error_count_total,
     COUNT(*) FILTER (WHERE client_status_code >= 400 AND is_business_limited)::bigint AS business_limited_count,
-    COUNT(*) FILTER (WHERE client_status_code >= 400 AND NOT is_business_limited)::bigint AS error_count_sla,
+    COUNT(*) FILTER (WHERE client_status_code >= 400 AND NOT is_business_limited AND NOT (COALESCE(error_owner, '') = 'client' AND client_status_code < 500))::bigint AS error_count_sla,
     COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND effective_status_code NOT IN (429, 529))::bigint AS upstream_error_count_excl_429_529,
     COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND effective_status_code = 429)::bigint AS upstream_429_count,
     COUNT(*) FILTER (WHERE error_owner = 'provider' AND NOT is_business_limited AND effective_status_code = 529)::bigint AS upstream_529_count,

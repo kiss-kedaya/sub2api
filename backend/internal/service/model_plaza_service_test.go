@@ -1351,3 +1351,44 @@ func TestApplyDefaultModelWhitelistAutoSyncOnCreate(t *testing.T) {
 	resOAuth := applyDefaultModelWhitelistAutoSyncOnCreate(AccountTypeOAuth, creds3, nil)
 	require.Nil(t, resOAuth)
 }
+
+func TestModelPlazaService_ListGroupsReadOnly_ZeroCopyAndVersionInvalidation(t *testing.T) {
+	var listCalls int
+	chRepo := &mockChannelRepository{
+		listAllFn: func(ctx context.Context) ([]Channel, error) {
+			listCalls++
+			return []Channel{plazaPricedChannel(1, "chA", []int64{10}, "anthropic", "claude-sonnet")}, nil
+		},
+	}
+	grpRepo := &stubGroupRepoForAvailable{
+		activeGroups: []Group{{ID: 10, Name: "g-main", Platform: "anthropic", RateMultiplier: 1}},
+	}
+	svc := NewModelPlazaService(chRepo, grpRepo, nil, nil, nil)
+	v0 := svc.CacheVersion()
+
+	ro1, err := svc.ListGroupsReadOnly(context.Background())
+	require.NoError(t, err)
+	require.Len(t, ro1, 1)
+	require.Equal(t, 1, listCalls)
+	require.Equal(t, v0, svc.CacheVersion(), "cold cache fill must not bump CacheVersion")
+
+	ro2, err := svc.ListGroupsReadOnly(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, listCalls, "warm read must not query repository")
+	require.Same(t, &ro1[0], &ro2[0], "ListGroupsReadOnly must return cached slice without deep cloning")
+
+	// ListGroups still returns an independent defensive copy.
+	cloned, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.NotSame(t, &ro1[0], &cloned[0])
+	cloned[0].Name = "mutated"
+	require.Equal(t, "g-main", ro1[0].Name)
+
+	// InvalidateCache bumps version and clears snapshot.
+	svc.InvalidateCache()
+	require.Greater(t, svc.CacheVersion(), v0)
+	ro3, err := svc.ListGroupsReadOnly(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 2, listCalls)
+	require.NotSame(t, &ro1[0], &ro3[0])
+}

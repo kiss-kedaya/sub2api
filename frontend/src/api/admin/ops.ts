@@ -681,6 +681,7 @@ export type MetricType =
   | 'error_rate'
   | 'upstream_error_rate'
   | 'gateway_5xx'
+  | 'gateway_5xx_rate'
   | 'upstream_5xx'
   | 'upstream_5xx_spike_ratio'
   | 'cpu_usage_percent'

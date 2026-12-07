@@ -91,6 +91,52 @@ type opsBillingWindowKey struct {
 	endUnix   int64
 }
 
+type opsWindowScopeKey struct {
+	startUnixNano int64
+	endUnixNano   int64
+	platform      string
+	hasGroup      bool
+	groupID       int64
+}
+
+func makeOpsWindowScopeKey(start, end time.Time, platform string, groupID *int64) opsWindowScopeKey {
+	k := opsWindowScopeKey{
+		startUnixNano: start.UTC().UnixNano(),
+		endUnixNano:   end.UTC().UnixNano(),
+		platform:      strings.TrimSpace(platform),
+	}
+	if groupID != nil && *groupID > 0 {
+		k.hasGroup = true
+		k.groupID = *groupID
+	}
+	return k
+}
+
+type opsLatencyCacheKey struct {
+	scope     opsWindowScopeKey
+	queryMode OpsQueryMode
+}
+
+type opsError5xxCacheKey struct {
+	scope         opsWindowScopeKey
+	bucketSeconds int
+}
+
+type opsDashboardOverviewResult struct {
+	overview *OpsDashboardOverview
+	err      error
+}
+
+type opsLatencyPercentilesResult struct {
+	percentiles *OpsLatencyPercentiles
+	err         error
+}
+
+type opsError5xxBucketsResult struct {
+	buckets []*OpsError5xxBucket
+	err     error
+}
+
 type opsBillingSnapshotResult struct {
 	snapshot *BillingAnomalySnapshot
 	err      error
@@ -101,14 +147,19 @@ type opsBillingInt64Result struct {
 	err error
 }
 
-// opsBillingEvalCache 在单次 evaluateOnce() 周期内复用同窗计费快照与存量计数，
-// 避免多条共享窗口的告警规则重复扫描 usage_logs 或重复统计存量表。
-type opsBillingEvalCache struct {
+// opsEvalRoundCache 在单次 evaluateOnce() 周期内复用同窗计费快照、存量计数、
+// DashboardOverview、LatencyPercentiles 与 5xx 分源桶查询，避免多条共享时间窗的
+// 告警规则在单轮评估中重复打库。
+type opsEvalRoundCache struct {
 	snapshots        map[opsBillingWindowKey]opsBillingSnapshotResult
 	negBalanceLoaded bool
 	negBalance       opsBillingInt64Result
 	stuckHoldsLoaded bool
 	stuckHolds       opsBillingInt64Result
+
+	overviews map[opsWindowScopeKey]opsDashboardOverviewResult
+	latencies map[opsLatencyCacheKey]opsLatencyPercentilesResult
+	error5xx  map[opsError5xxCacheKey]opsError5xxBucketsResult
 }
 
 type opsAlertRuleState struct {
@@ -264,7 +315,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	// Cleanup stale state for removed rules.
 	s.pruneRuleStates(rules)
 
-	billingCache := &opsBillingEvalCache{}
+	evalCache := &opsEvalRoundCache{}
 	for _, rule := range rules {
 		if rule == nil || !rule.Enabled || rule.ID <= 0 {
 			continue
@@ -280,7 +331,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		windowStart := safeEnd.Add(-time.Duration(windowMinutes) * time.Minute)
 		windowEnd := safeEnd
 
-		metricValue, ok := s.computeRuleMetric(ctx, rule, systemMetrics, windowStart, windowEnd, scopePlatform, scopeGroupID, billingCache)
+		metricValue, ok := s.computeRuleMetric(ctx, rule, systemMetrics, windowStart, windowEnd, scopePlatform, scopeGroupID, evalCache)
 		if !ok {
 			s.resetRuleState(rule.ID, now)
 			continue
@@ -525,20 +576,20 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 	end time.Time,
 	platform string,
 	groupID *int64,
-	billingCaches ...*opsBillingEvalCache,
+	evalCaches ...*opsEvalRoundCache,
 ) (float64, bool) {
-	var billingCache *opsBillingEvalCache
-	if len(billingCaches) > 0 {
-		billingCache = billingCaches[0]
+	var evalCache *opsEvalRoundCache
+	if len(evalCaches) > 0 {
+		evalCache = evalCaches[0]
 	}
 	if rule == nil {
 		return 0, false
 	}
-	// 延迟分位数指标：读 usage_logs 做精确分位数，窗口封顶。
+	// 延迟分位数指标：读 usage_logs / 1m rollup 做分位数，窗口封顶并单轮同窗复用。
 	switch strings.TrimSpace(rule.MetricType) {
 	case OpsMetricP95LatencyMs, OpsMetricP99LatencyMs,
 		OpsMetricP95FirstTokenMs, OpsMetricP99FirstTokenMs:
-		return s.computeLatencyPercentileMetric(ctx, rule, start, end, platform, groupID)
+		return s.computeLatencyPercentileMetric(ctx, rule, start, end, platform, groupID, evalCache)
 	}
 
 	// 部署一致性指标：读主机层脚本写出的状态文件，同样只读。
@@ -557,13 +608,13 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 		OpsMetricBillingStuckHolds,
 		OpsMetricBillingZeroCostRequestsDelta,
 		OpsMetricBillingNegativeBalanceUsersDelta:
-		return s.computeBillingAnomalyMetricWithCache(ctx, rule, start, end, billingCache)
+		return s.computeBillingAnomalyMetricWithCache(ctx, rule, start, end, evalCache)
 	}
 
-	// 5xx 分源计数指标：只读 ops_error_logs 聚合，不走 dashboard overview。
-	// gateway_5xx 只统计网关自产，upstream_5xx 统计上游透传（渠道健康趋势）。
+	// 5xx 分源计数/比率指标：gateway_5xx / gateway_5xx_rate 只统计网关自产，
+	// upstream_5xx 统计上游透传（渠道健康趋势），均复用单轮缓存。
 	if isOpsError5xxMetricType(rule.MetricType) {
-		return s.computeError5xxMetric(ctx, rule, start, end, platform, groupID)
+		return s.computeError5xxMetric(ctx, rule, start, end, platform, groupID, evalCache)
 	}
 
 	switch strings.TrimSpace(rule.MetricType) {
@@ -705,13 +756,7 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 		return float64(n), true
 	}
 
-	overview, err := s.opsRepo.GetDashboardOverview(ctx, &OpsDashboardFilter{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  platform,
-		GroupID:   groupID,
-		QueryMode: OpsQueryModeAuto,
-	})
+	overview, err := s.getDashboardOverviewCached(ctx, start, end, platform, groupID, evalCache)
 	if err != nil {
 		return 0, false
 	}
@@ -740,10 +785,109 @@ func (s *OpsAlertEvaluatorService) computeRuleMetric(
 	}
 }
 
+func (s *OpsAlertEvaluatorService) getDashboardOverviewCached(
+	ctx context.Context,
+	start, end time.Time,
+	platform string,
+	groupID *int64,
+	cache *opsEvalRoundCache,
+) (*OpsDashboardOverview, error) {
+	if cache != nil {
+		key := makeOpsWindowScopeKey(start, end, platform, groupID)
+		if cached, ok := cache.overviews[key]; ok {
+			return cached.overview, cached.err
+		}
+		overview, err := s.opsRepo.GetDashboardOverview(ctx, &OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			Platform:  platform,
+			GroupID:   groupID,
+			QueryMode: OpsQueryModeAuto,
+		})
+		if cache.overviews == nil {
+			cache.overviews = make(map[opsWindowScopeKey]opsDashboardOverviewResult, 4)
+		}
+		cache.overviews[key] = opsDashboardOverviewResult{overview: overview, err: err}
+		return overview, err
+	}
+	return s.opsRepo.GetDashboardOverview(ctx, &OpsDashboardFilter{
+		StartTime: start,
+		EndTime:   end,
+		Platform:  platform,
+		GroupID:   groupID,
+		QueryMode: OpsQueryModeAuto,
+	})
+}
+
+func (s *OpsAlertEvaluatorService) getError5xxBucketsCached(
+	ctx context.Context,
+	start, end time.Time,
+	bucketSeconds int,
+	platform string,
+	groupID *int64,
+	cache *opsEvalRoundCache,
+) ([]*OpsError5xxBucket, error) {
+	if cache != nil {
+		key := opsError5xxCacheKey{
+			scope:         makeOpsWindowScopeKey(start, end, platform, groupID),
+			bucketSeconds: bucketSeconds,
+		}
+		if cached, ok := cache.error5xx[key]; ok {
+			return cached.buckets, cached.err
+		}
+		buckets, err := s.opsRepo.CountErrorLogs5xxBySource(ctx, start, end, bucketSeconds, platform, groupID)
+		if cache.error5xx == nil {
+			cache.error5xx = make(map[opsError5xxCacheKey]opsError5xxBucketsResult, 4)
+		}
+		cache.error5xx[key] = opsError5xxBucketsResult{buckets: buckets, err: err}
+		return buckets, err
+	}
+	return s.opsRepo.CountErrorLogs5xxBySource(ctx, start, end, bucketSeconds, platform, groupID)
+}
+
+func (s *OpsAlertEvaluatorService) getLatencyPercentilesCached(
+	ctx context.Context,
+	start, end time.Time,
+	platform string,
+	groupID *int64,
+	mode OpsQueryMode,
+	cache *opsEvalRoundCache,
+) (*OpsLatencyPercentiles, error) {
+	if cache != nil {
+		key := opsLatencyCacheKey{
+			scope:     makeOpsWindowScopeKey(start, end, platform, groupID),
+			queryMode: mode,
+		}
+		if cached, ok := cache.latencies[key]; ok {
+			return cached.percentiles, cached.err
+		}
+		percentiles, err := s.opsRepo.GetLatencyPercentiles(ctx, &OpsDashboardFilter{
+			StartTime: start,
+			EndTime:   end,
+			Platform:  platform,
+			GroupID:   groupID,
+			QueryMode: mode,
+		}, start, end)
+		if cache.latencies == nil {
+			cache.latencies = make(map[opsLatencyCacheKey]opsLatencyPercentilesResult, 4)
+		}
+		cache.latencies[key] = opsLatencyPercentilesResult{percentiles: percentiles, err: err}
+		return percentiles, err
+	}
+	return s.opsRepo.GetLatencyPercentiles(ctx, &OpsDashboardFilter{
+		StartTime: start,
+		EndTime:   end,
+		Platform:  platform,
+		GroupID:   groupID,
+		QueryMode: mode,
+	}, start, end)
+}
+
 // computeError5xxMetric 计算 5xx 分源指标（只读聚合）。
 //
 // 指标定义：
 //   - gateway_5xx：窗口内 status_code>=500 且 error_source<>upstream_http 的条数；
+//   - gateway_5xx_rate：gateway_5xx / (success_count + error_count_sla) * 100（带低样本护栏）；
 //   - upstream_5xx：窗口内 status_code>=500 且 error_source=upstream_http 的条数；
 //   - upstream_5xx_spike_ratio：当前 5 分钟桶上游 5xx / 前 30 分钟中位数的倍数。
 //
@@ -754,6 +898,7 @@ func (s *OpsAlertEvaluatorService) computeError5xxMetric(
 	start, end time.Time,
 	platform string,
 	groupID *int64,
+	evalCache *opsEvalRoundCache,
 ) (float64, bool) {
 	if s == nil || s.opsRepo == nil || rule == nil {
 		return 0, false
@@ -769,7 +914,7 @@ func (s *OpsAlertEvaluatorService) computeError5xxMetric(
 		bucketSeconds = opsError5xxSpikeBucketSeconds
 		bucketCount = 1 + opsError5xxSpikeBaselineBucket
 	} else {
-		// 计数指标：整个规则窗口作为一个桶；窗口过大时按上限截断（保留最近一段）。
+		// 计数/比率指标：整个规则窗口作为一个桶；窗口过大时按上限截断（保留最近一段）。
 		if end.Sub(start) > opsError5xxMaxWindow {
 			start = end.Add(-opsError5xxMaxWindow)
 			bucketSeconds = int(end.Sub(start).Seconds())
@@ -787,7 +932,38 @@ func (s *OpsAlertEvaluatorService) computeError5xxMetric(
 	}
 	rangeStart := end.Add(-time.Duration(bucketCount*bucketSeconds) * time.Second)
 
-	buckets, err := s.opsRepo.CountErrorLogs5xxBySource(ctx, rangeStart, end, bucketSeconds, platform, groupID)
+	if metricType == OpsMetricGateway5xxRate {
+		overview, err := s.getDashboardOverviewCached(ctx, rangeStart, end, platform, groupID, evalCache)
+		if err != nil {
+			logger.LegacyPrintf("service.ops_alert_evaluator",
+				"[OpsAlertEvaluator] gateway_5xx_rate overview query failed: %v", err)
+			return 0, false
+		}
+		samples := opsOverviewSLASampleCount(overview)
+		if samples < opsGateway5xxRateMinSamples {
+			return 0, false
+		}
+		buckets, err := s.getError5xxBucketsCached(ctx, rangeStart, end, bucketSeconds, platform, groupID, evalCache)
+		if err != nil {
+			logger.LegacyPrintf("service.ops_alert_evaluator",
+				"[OpsAlertEvaluator] 5xx source split query failed (metric=%q): %v", metricType, err)
+			return 0, false
+		}
+		var gateway int64
+		for _, bucket := range buckets {
+			if bucket != nil {
+				gateway += bucket.Gateway5xx
+			}
+		}
+		rate, ok := computeGateway5xxRate(gateway, samples)
+		if !ok {
+			return 0, false
+		}
+		s.setMetricDetail(rule.ID, opsGateway5xxRateMetricDetail(buckets, samples, rate))
+		return rate, true
+	}
+
+	buckets, err := s.getError5xxBucketsCached(ctx, rangeStart, end, bucketSeconds, platform, groupID, evalCache)
 	if err != nil {
 		logger.LegacyPrintf("service.ops_alert_evaluator",
 			"[OpsAlertEvaluator] 5xx source split query failed (metric=%q): %v", metricType, err)
@@ -812,7 +988,7 @@ func (s *OpsAlertEvaluatorService) computeBillingAnomalyMetricWithCache(
 	ctx context.Context,
 	rule *OpsAlertRule,
 	start, end time.Time,
-	billingCache *opsBillingEvalCache,
+	billingCache *opsEvalRoundCache,
 ) (float64, bool) {
 	if s == nil || s.opsRepo == nil || rule == nil {
 		return 0, false
@@ -896,7 +1072,7 @@ func (s *OpsAlertEvaluatorService) computeBillingAnomalyMetricWithCache(
 func (s *OpsAlertEvaluatorService) getBillingAnomalySnapshot(
 	ctx context.Context,
 	start, end time.Time,
-	cache *opsBillingEvalCache,
+	cache *opsEvalRoundCache,
 ) (*BillingAnomalySnapshot, error) {
 	if cache != nil {
 		key := opsBillingWindowKey{startUnix: start.Unix(), endUnix: end.Unix()}
@@ -916,7 +1092,7 @@ func (s *OpsAlertEvaluatorService) getBillingAnomalySnapshot(
 func (s *OpsAlertEvaluatorService) getBillingNegativeBalanceUsers(
 	ctx context.Context,
 	reader OpsBillingStockReader,
-	cache *opsBillingEvalCache,
+	cache *opsEvalRoundCache,
 ) (int64, error) {
 	if cache != nil && cache.negBalanceLoaded {
 		return cache.negBalance.val, cache.negBalance.err
@@ -932,7 +1108,7 @@ func (s *OpsAlertEvaluatorService) getBillingNegativeBalanceUsers(
 func (s *OpsAlertEvaluatorService) getBillingStuckHolds(
 	ctx context.Context,
 	reader OpsBillingStockReader,
-	cache *opsBillingEvalCache,
+	cache *opsEvalRoundCache,
 ) (int64, error) {
 	if cache != nil && cache.stuckHoldsLoaded {
 		return cache.stuckHolds.val, cache.stuckHolds.err
@@ -1031,6 +1207,7 @@ func (s *OpsAlertEvaluatorService) computeLatencyPercentileMetric(
 	start, end time.Time,
 	platform string,
 	groupID *int64,
+	evalCache *opsEvalRoundCache,
 ) (float64, bool) {
 	if s == nil || s.opsRepo == nil || rule == nil {
 		return 0, false
@@ -1044,13 +1221,7 @@ func (s *OpsAlertEvaluatorService) computeLatencyPercentileMetric(
 			"[OpsAlertEvaluator] latency percentile %q window clamped to %s", rule.MetricType, opsLatencyPercentileMaxWindow)
 	}
 
-	percentiles, err := s.opsRepo.GetLatencyPercentiles(ctx, &OpsDashboardFilter{
-		StartTime: start,
-		EndTime:   end,
-		Platform:  platform,
-		GroupID:   groupID,
-		QueryMode: OpsQueryModeAuto,
-	}, start, end)
+	percentiles, err := s.getLatencyPercentilesCached(ctx, start, end, platform, groupID, OpsQueryModeAuto, evalCache)
 	if err != nil {
 		logger.LegacyPrintf("service.ops_alert_evaluator",
 			"[OpsAlertEvaluator] latency percentiles failed (metric=%q): %v", rule.MetricType, err)
@@ -1069,13 +1240,7 @@ func (s *OpsAlertEvaluatorService) computeLatencyPercentileMetric(
 	// the rule threshold, fall back to OpsQueryModeRaw so alert decisions match
 	// exact PostgreSQL PERCENTILE_CONT with zero false positives/negatives.
 	if percentiles.Approximate && percentileBoundsStraddleRule(value, lower, upper, rule.Operator, rule.Threshold) {
-		exact, exactErr := s.opsRepo.GetLatencyPercentiles(ctx, &OpsDashboardFilter{
-			StartTime: start,
-			EndTime:   end,
-			Platform:  platform,
-			GroupID:   groupID,
-			QueryMode: OpsQueryModeRaw,
-		}, start, end)
+		exact, exactErr := s.getLatencyPercentilesCached(ctx, start, end, platform, groupID, OpsQueryModeRaw, evalCache)
 		if exactErr != nil {
 			logger.LegacyPrintf("service.ops_alert_evaluator",
 				"[OpsAlertEvaluator] exact latency percentiles fallback failed (metric=%q): %v", rule.MetricType, exactErr)

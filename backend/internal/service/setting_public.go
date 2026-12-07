@@ -10,9 +10,81 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
+
+// SettingCacheVersionProvider is an optional extension implemented by SettingRepository
+// to expose a monotonically increasing mutation version for downstream snapshot caches.
+type SettingCacheVersionProvider interface {
+	CacheVersion() uint64
+}
+
+type cachedLoginAgreement struct {
+	rawDocs   string
+	updatedAt string
+	docs      []LoginAgreementDocument
+	revision  string
+}
+
+var lastLoginAgreementCache atomic.Pointer[cachedLoginAgreement]
+
+func parseLoginAgreementDocumentsAndRevision(rawDocs, updatedAt string) ([]LoginAgreementDocument, string) {
+	trimmedUpdatedAt := strings.TrimSpace(updatedAt)
+	if cached := lastLoginAgreementCache.Load(); cached != nil &&
+		cached.rawDocs == rawDocs &&
+		cached.updatedAt == trimmedUpdatedAt {
+		return append([]LoginAgreementDocument(nil), cached.docs...), cached.revision
+	}
+	docs := parseLoginAgreementDocuments(rawDocs)
+	revision := buildLoginAgreementRevisionNormalized(trimmedUpdatedAt, docs)
+	lastLoginAgreementCache.Store(&cachedLoginAgreement{
+		rawDocs:   rawDocs,
+		updatedAt: trimmedUpdatedAt,
+		docs:      docs,
+		revision:  revision,
+	})
+	return append([]LoginAgreementDocument(nil), docs...), revision
+}
+
+// PublicSettingsCacheToken returns a composite cache token for the current request
+// context: (repoVersion, subsiteSecToken, cacheable).
+//   - cacheable is true only when settingRepo implements SettingCacheVersionProvider,
+//     ensuring unit-test stubs mutated in place are never shadowed by stale snapshots.
+//   - On active subsite tenants, subsiteSecToken incorporates SubsiteSecurityService's
+//     local generation (and distributed versionStore version when configured) so subsite
+//     OAuth/Captcha/SMTP changes invalidate immediately.
+func (s *SettingService) PublicSettingsCacheToken(ctx context.Context) (repoVersion uint64, subsiteSecToken string, cacheable bool) {
+	if s == nil || s.settingRepo == nil {
+		return 0, "", false
+	}
+	vp, ok := s.settingRepo.(SettingCacheVersionProvider)
+	if !ok || vp == nil {
+		return 0, "", false
+	}
+	repoVersion = vp.CacheVersion()
+
+	if tenant, hasTenant := SubsiteTenantFromContext(ctx); hasTenant && tenant != nil && tenant.IsActive() {
+		if secSvc, ok := s.subsiteSecurityReader.(*SubsiteSecurityService); ok && secSvc != nil {
+			localGen := strconv.FormatUint(secSvc.currentLocalGen(), 10)
+			if secSvc.versionStore != nil {
+				if distVer, hasDist := secSvc.versionStore.GetVersion(ctx, tenant.ID); hasDist && distVer != "" {
+					subsiteSecToken = localGen + ":" + distVer
+				} else {
+					subsiteSecToken = localGen
+				}
+			} else {
+				subsiteSecToken = localGen
+			}
+		} else if s.subsiteSecurityReader != nil {
+			// Unversioned custom SubsiteSecurityReader (e.g., unit test stub):
+			// avoid caching across unknown external security mutations.
+			return repoVersion, "", false
+		}
+	}
+	return repoVersion, subsiteSecToken, true
+}
 
 // buildSubsiteAPIBaseURL constructs a subsite's public API base URL using the
 // subsite's own domain while preserving the main site's configured path suffix
@@ -170,16 +242,19 @@ func marshalLoginAgreementDocuments(docs []LoginAgreementDocument) (string, erro
 }
 
 func buildLoginAgreementRevision(updatedAt string, docs []LoginAgreementDocument) string {
-	normalized := normalizeLoginAgreementDocuments(docs)
+	return buildLoginAgreementRevisionNormalized(strings.TrimSpace(updatedAt), normalizeLoginAgreementDocuments(docs))
+}
+
+func buildLoginAgreementRevisionNormalized(trimmedUpdatedAt string, normalized []LoginAgreementDocument) string {
 	payload, err := json.Marshal(struct {
 		UpdatedAt string                   `json:"updated_at"`
 		Documents []LoginAgreementDocument `json:"documents"`
 	}{
-		UpdatedAt: strings.TrimSpace(updatedAt),
+		UpdatedAt: trimmedUpdatedAt,
 		Documents: normalized,
 	})
 	if err != nil {
-		payload = []byte(strings.TrimSpace(updatedAt))
+		payload = []byte(trimmedUpdatedAt)
 	}
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])[:16]
@@ -362,10 +437,23 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		settings[SettingKeyTableDefaultPageSize],
 		settings[SettingKeyTablePageSizeOptions],
 	)
-	loginAgreementDocuments := parseLoginAgreementDocuments(settings[SettingKeyLoginAgreementDocuments])
-	loginAgreementUpdatedAt := strings.TrimSpace(settings[SettingKeyLoginAgreementUpdatedAt])
-	if loginAgreementUpdatedAt == "" {
-		loginAgreementUpdatedAt = defaultLoginAgreementDate
+	tenant, hasTenant := SubsiteTenantFromContext(ctx)
+	activeSubsite := hasTenant && tenant != nil && tenant.IsActive()
+
+	var (
+		loginAgreementDocuments []LoginAgreementDocument
+		loginAgreementUpdatedAt string
+		loginAgreementRevision  string
+	)
+	if !activeSubsite {
+		loginAgreementUpdatedAt = strings.TrimSpace(settings[SettingKeyLoginAgreementUpdatedAt])
+		if loginAgreementUpdatedAt == "" {
+			loginAgreementUpdatedAt = defaultLoginAgreementDate
+		}
+		loginAgreementDocuments, loginAgreementRevision = parseLoginAgreementDocumentsAndRevision(
+			settings[SettingKeyLoginAgreementDocuments],
+			loginAgreementUpdatedAt,
+		)
 	}
 
 	var balanceLowNotifyThreshold float64
@@ -388,7 +476,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		LoginAgreementEnabled:               settings[SettingKeyLoginAgreementEnabled] == "true" && len(loginAgreementDocuments) > 0,
 		LoginAgreementMode:                  normalizeLoginAgreementMode(settings[SettingKeyLoginAgreementMode]),
 		LoginAgreementUpdatedAt:             loginAgreementUpdatedAt,
-		LoginAgreementRevision:              buildLoginAgreementRevision(loginAgreementUpdatedAt, loginAgreementDocuments),
+		LoginAgreementRevision:              loginAgreementRevision,
 		LoginAgreementDocuments:             loginAgreementDocuments,
 		TurnstileEnabled:                    settings[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSiteKey:                    settings[SettingKeyTurnstileSiteKey],
@@ -467,7 +555,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SiteTheme: parseSiteThemeSettings(settings),
 	}
 
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+	if activeSubsite {
 		// Project neutral white-label tenant fields and keep all subsite_* /
 		// oauth_custom_providers / version fields stripped from subsite payloads.
 		pub.TenantIsolated = true

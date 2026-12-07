@@ -1,8 +1,13 @@
 package handler
 
 import (
+	"context"
+	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -10,7 +15,29 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 )
+
+const defaultPlazaAnonSnapshotTTL = 30 * time.Second
+
+type plazaAnonCacheKey struct {
+	tenantKey    string
+	tenantDomain string
+	tenantDesc   string
+	mainDesc     string
+	plazaVersion uint64
+	gqcVersion   uint64
+}
+
+func (k plazaAnonCacheKey) flightKey() string {
+	return fmt.Sprintf("%s|%s|%d|%d|%s|%s",
+		k.tenantKey, k.tenantDomain, k.plazaVersion, k.gqcVersion, k.tenantDesc, k.mainDesc)
+}
+
+type cachedPlazaSnapshot struct {
+	snap      *precompressedJSONSnapshot
+	expiresAt time.Time
+}
 
 // ModelPlazaHandler 处理「模型广场」查询。
 //
@@ -24,6 +51,12 @@ type ModelPlazaHandler struct {
 	apiKeyService  *service.APIKeyService
 	settingService *service.SettingService
 	gqcService     *service.GroupQualityCheckService
+
+	anonCacheMu  sync.RWMutex
+	anonCache    map[plazaAnonCacheKey]*cachedPlazaSnapshot
+	anonCacheSF  singleflight.Group
+	anonCacheTTL time.Duration
+	now          func() time.Time
 }
 
 // NewModelPlazaHandler 创建模型广场 handler。
@@ -38,6 +71,90 @@ func NewModelPlazaHandler(
 		apiKeyService:  apiKeyService,
 		settingService: settingService,
 		gqcService:     gqcService,
+		anonCacheTTL:   defaultPlazaAnonSnapshotTTL,
+	}
+}
+
+func (h *ModelPlazaHandler) clock() time.Time {
+	if h != nil && h.now != nil {
+		return h.now()
+	}
+	return time.Now()
+}
+
+func (h *ModelPlazaHandler) effectiveAnonCacheTTL() time.Duration {
+	if h == nil || h.anonCacheTTL < 0 {
+		return 0
+	}
+	if h.anonCacheTTL == 0 {
+		return defaultPlazaAnonSnapshotTTL
+	}
+	return h.anonCacheTTL
+}
+
+func (h *ModelPlazaHandler) gqcStatusesVersion() uint64 {
+	if h == nil || h.gqcService == nil {
+		return 0
+	}
+	return h.gqcService.StatusesCacheVersion()
+}
+
+func buildPlazaAnonCacheKey(
+	tenant *service.SubsiteTenant,
+	mainDescription string,
+	plazaVersion uint64,
+	gqcVersion uint64,
+) plazaAnonCacheKey {
+	if tenant != nil && tenant.IsActive() {
+		return plazaAnonCacheKey{
+			tenantKey:    "subsite:" + strconv.FormatInt(tenant.ID, 10),
+			tenantDomain: strings.TrimSpace(tenant.Domain),
+			tenantDesc:   tenant.ModelPlazaDescription,
+			plazaVersion: plazaVersion,
+			gqcVersion:   gqcVersion,
+		}
+	}
+	return plazaAnonCacheKey{
+		tenantKey:    "main",
+		mainDesc:     mainDescription,
+		plazaVersion: plazaVersion,
+		gqcVersion:   gqcVersion,
+	}
+}
+
+func (h *ModelPlazaHandler) getCachedAnonSnapshot(key plazaAnonCacheKey, now time.Time) (*precompressedJSONSnapshot, bool) {
+	h.anonCacheMu.RLock()
+	entry, ok := h.anonCache[key]
+	h.anonCacheMu.RUnlock()
+	if !ok || entry == nil || entry.snap == nil || !now.Before(entry.expiresAt) {
+		return nil, false
+	}
+	return entry.snap, true
+}
+
+func (h *ModelPlazaHandler) setCachedAnonSnapshot(key plazaAnonCacheKey, snap *precompressedJSONSnapshot, now time.Time, ttl time.Duration) {
+	if ttl <= 0 || snap == nil {
+		return
+	}
+	h.anonCacheMu.Lock()
+	defer h.anonCacheMu.Unlock()
+	if h.anonCache == nil {
+		h.anonCache = make(map[plazaAnonCacheKey]*cachedPlazaSnapshot, 8)
+	} else if len(h.anonCache) >= defaultPublicSnapshotCacheMaxEntries {
+		for existingKey, existing := range h.anonCache {
+			if existing == nil || !now.Before(existing.expiresAt) ||
+				existingKey.plazaVersion != key.plazaVersion ||
+				existingKey.gqcVersion != key.gqcVersion {
+				delete(h.anonCache, existingKey)
+			}
+		}
+		if len(h.anonCache) >= defaultPublicSnapshotCacheMaxEntries {
+			h.anonCache = make(map[plazaAnonCacheKey]*cachedPlazaSnapshot, 8)
+		}
+	}
+	h.anonCache[key] = &cachedPlazaSnapshot{
+		snap:      snap,
+		expiresAt: now.Add(ttl),
 	}
 }
 
@@ -161,6 +278,80 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		return
 	}
 
+	middleware.AppendVaryHeader(c, "Host")
+	middleware.AppendVaryHeader(c, "Authorization")
+	middleware.AppendVaryHeader(c, "Accept-Encoding")
+
+	ctx := c.Request.Context()
+	tenant, _ := service.SubsiteTenantFromContext(ctx)
+
+	// 匿名视图：按租户（main vs subsite:<id>）缓存 30s 预序列化 + 预压缩快照，
+	// 支持 If-None-Match -> 304 与 Accept-Encoding: gzip，热路径 0 DB 查询。
+	if !authed {
+		ttl := h.effectiveAnonCacheTTL()
+		if ttl > 0 && h.plazaService.CacheEnabled() {
+			plazaVer := h.plazaService.CacheVersion()
+			gqcVer := h.gqcStatusesVersion()
+			key := buildPlazaAnonCacheKey(tenant, rt.Description, plazaVer, gqcVer)
+			now := h.clock()
+			if snap, ok := h.getCachedAnonSnapshot(key, now); ok {
+				c.Header("Cache-Control", "public, max-age=30")
+				writePrecompressedJSONSnapshot(c, snap)
+				return
+			}
+			ch := h.anonCacheSF.DoChan(key.flightKey(), func() (any, error) {
+				if snap, ok := h.getCachedAnonSnapshot(key, h.clock()); ok {
+					return snap, nil
+				}
+				loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPublicSnapshotBuildLoadTimeout)
+				defer cancel()
+				payload, degraded, loadErr := h.buildAnonymousPlazaResponse(loadCtx, rt, tenant)
+				if loadErr != nil {
+					return nil, loadErr
+				}
+				snap, snapErr := buildPrecompressedJSONSnapshot(payload)
+				if snapErr != nil {
+					return nil, snapErr
+				}
+				if !degraded &&
+					h.plazaService.CacheVersion() == plazaVer &&
+					h.gqcStatusesVersion() == gqcVer {
+					h.setCachedAnonSnapshot(key, snap, h.clock(), ttl)
+				}
+				return snap, nil
+			})
+			select {
+			case <-ctx.Done():
+				response.ErrorFrom(c, ctx.Err())
+				return
+			case res := <-ch:
+				if res.Err != nil {
+					response.ErrorFrom(c, res.Err)
+					return
+				}
+				snap, ok := res.Val.(*precompressedJSONSnapshot)
+				if !ok || snap == nil {
+					response.InternalError(c, "Failed to build model plaza snapshot")
+					return
+				}
+				c.Header("Cache-Control", "public, max-age=30")
+				writePrecompressedJSONSnapshot(c, snap)
+				return
+			}
+		}
+
+		payload, _, err := h.buildAnonymousPlazaResponse(ctx, rt, tenant)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		c.Header("Cache-Control", "public, max-age=30")
+		writeDynamicJSONWithETagAndGzip(c, payload)
+		return
+	}
+
+	c.Header("Cache-Control", "private, no-cache")
+
 	var (
 		groups               []service.PlazaGroup
 		allowedGroups        map[int64]struct{}
@@ -168,16 +359,16 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		userRates            map[int64]float64
 		qualityStatuses      map[int64]*service.GroupQualityStatus
 	)
-	g, gctx := errgroup.WithContext(c.Request.Context())
+	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		res, loadErr := h.plazaService.ListGroups(gctx)
+		res, loadErr := h.plazaService.ListGroupsReadOnly(gctx)
 		if loadErr != nil {
 			return loadErr
 		}
 		groups = res
 		return nil
 	})
-	if authed && h.apiKeyService != nil {
+	if h.apiKeyService != nil {
 		g.Go(func() error {
 			// 可见性数据拿不到时不能静默降级成匿名视图（会错漏专属分组），直接报错。
 			allowed, restrict, loadErr := h.apiKeyService.GetUserGroupVisibility(gctx, subject.UserID)
@@ -202,7 +393,7 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	if h.gqcService != nil {
 		g.Go(func() error {
 			// 降智检测状态仅是展示增强；服务未注入或查询失败时降级为不带徽章。
-			statuses, loadErr := h.gqcService.ListGroupStatuses(gctx)
+			statuses, loadErr := h.gqcService.ListGroupStatusesReadOnly(gctx)
 			if loadErr != nil {
 				slog.Warn("model_plaza_quality_statuses_failed", "error", loadErr)
 				return nil
@@ -216,27 +407,74 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 		return
 	}
 
+	payload := h.assemblePlazaResponse(ctx, rt, tenant, subject.UserID, groups, allowedGroups, restrictPublicGroups, userRates, qualityStatuses)
+	writeDynamicJSONWithETagAndGzip(c, payload)
+}
+
+func (h *ModelPlazaHandler) buildAnonymousPlazaResponse(
+	ctx context.Context,
+	rt service.ModelPlazaRuntime,
+	tenant *service.SubsiteTenant,
+) (modelPlazaResponse, bool, error) {
+	var (
+		groups          []service.PlazaGroup
+		qualityStatuses map[int64]*service.GroupQualityStatus
+		gqcDegraded     bool
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		res, loadErr := h.plazaService.ListGroupsReadOnly(gctx)
+		if loadErr != nil {
+			return loadErr
+		}
+		groups = res
+		return nil
+	})
+	if h.gqcService != nil {
+		g.Go(func() error {
+			statuses, loadErr := h.gqcService.ListGroupStatusesReadOnly(gctx)
+			if loadErr != nil {
+				slog.Warn("model_plaza_quality_statuses_failed", "error", loadErr)
+				gqcDegraded = true
+				return nil
+			}
+			qualityStatuses = statuses
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return modelPlazaResponse{}, false, err
+	}
+	return h.assemblePlazaResponse(ctx, rt, tenant, 0, groups, nil, false, nil, qualityStatuses), gqcDegraded, nil
+}
+
+func (h *ModelPlazaHandler) assemblePlazaResponse(
+	ctx context.Context,
+	rt service.ModelPlazaRuntime,
+	tenant *service.SubsiteTenant,
+	userID int64,
+	groups []service.PlazaGroup,
+	allowedGroups map[int64]struct{},
+	restrictPublicGroups bool,
+	userRates map[int64]float64,
+	qualityStatuses map[int64]*service.GroupQualityStatus,
+) modelPlazaResponse {
 	visible := filterPlazaVisibleGroups(groups, allowedGroups, restrictPublicGroups)
 	description := rt.Description
 	descriptionIsSubsite := false
-	tenant, _ := service.SubsiteTenantFromContext(c.Request.Context())
 	if h.apiKeyService != nil {
-		var userID int64
-		if authed {
-			userID = subject.UserID
-		}
 		visible, userRates = h.apiKeyService.FilterAndOverlaySubsitePlazaGroups(
-			c.Request.Context(),
+			ctx,
 			userID,
 			tenant,
 			visible,
 			allowedGroups,
 			userRates,
 		)
-		if customDesc, ok := h.apiKeyService.ResolveSubsitePlazaDescription(c.Request.Context(), userID, tenant); ok {
+		if customDesc, ok := h.apiKeyService.ResolveSubsitePlazaDescription(ctx, userID, tenant); ok {
 			description = customDesc
 			descriptionIsSubsite = true
-		} else if h.apiKeyService.IsSubsiteScopedPlazaView(c.Request.Context(), userID, tenant) {
+		} else if h.apiKeyService.IsSubsiteScopedPlazaView(ctx, userID, tenant) {
 			// Active subsite or subsite-attributed user with empty subsite description
 			// must NEVER fall back to main-site Model Plaza copy (which may contain main brand/URLs).
 			description = ""
@@ -254,11 +492,11 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	for i := range visible {
 		out = append(out, toModelPlazaGroupDTO(&visible[i], userRates, qualityStatuses))
 	}
-	response.Success(c, modelPlazaResponse{
+	return modelPlazaResponse{
 		Description:       description,
 		CustomDescription: descriptionIsSubsite,
 		Groups:            out,
-	})
+	}
 }
 
 // AdminGet 返回全部活跃分组与模型的实收定价，不做用户可见性裁剪。
@@ -275,7 +513,7 @@ func (h *ModelPlazaHandler) AdminGet(c *gin.Context) {
 	)
 	g, gctx := errgroup.WithContext(c.Request.Context())
 	g.Go(func() error {
-		res, loadErr := h.plazaService.ListGroups(gctx)
+		res, loadErr := h.plazaService.ListGroupsReadOnly(gctx)
 		if loadErr != nil {
 			return loadErr
 		}
@@ -285,7 +523,7 @@ func (h *ModelPlazaHandler) AdminGet(c *gin.Context) {
 	if h.gqcService != nil {
 		g.Go(func() error {
 			// 降智检测状态仅是展示增强；查询失败时降级为不带徽章。
-			statuses, loadErr := h.gqcService.ListGroupStatuses(gctx)
+			statuses, loadErr := h.gqcService.ListGroupStatusesReadOnly(gctx)
 			if loadErr != nil {
 				slog.Warn("admin_model_plaza_quality_statuses_failed", "error", loadErr)
 				return nil

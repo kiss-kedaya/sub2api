@@ -203,3 +203,86 @@ func TestSettingService_SubsiteAPIBaseURLMatchesMainSitePathSuffix(t *testing.T)
 		})
 	}
 }
+
+type versionedSettingPublicTestRepo struct {
+	*settingPublicRepoStub
+	version uint64
+}
+
+func (r *versionedSettingPublicTestRepo) CacheVersion() uint64 { return r.version }
+
+func TestSettingService_PublicSettingsCacheToken_SubsiteSecurityInvalidation(t *testing.T) {
+	ctx := context.Background()
+	repo := &versionedSettingPublicTestRepo{
+		settingPublicRepoStub: &settingPublicRepoStub{values: map[string]string{}},
+		version:               7,
+	}
+	secRepo := newStubSubsiteSecurityRepo()
+	subRepo := &secAuditCaptureRepo{
+		subsites: map[int64]*Subsite{
+			10: {ID: 10, OwnerUserID: 500, Status: SubsiteStatusActive, SiteName: "Sub Ten"},
+		},
+		domains: map[int64]string{10: "sub10.example.test"},
+	}
+	subSvc := NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, nil)
+	secSvc := NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
+	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSubsiteSecurityReader(secSvc)
+
+	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+		ID:           10,
+		Status:       SubsiteStatusActive,
+		Domain:       "sub10.example.test",
+		DomainStatus: SubsiteDomainStatusActive,
+		SiteName:     "Sub Ten",
+	})
+
+	v1, secTok1, ok1 := svc.PublicSettingsCacheToken(subCtx)
+	require.True(t, ok1)
+	require.Equal(t, uint64(7), v1)
+	require.NotEmpty(t, secTok1)
+
+	// Subsite security mutation bumps localGen -> token changes immediately.
+	_, err := secSvc.UpdateCaptchaConfig(ctx, 10, 500, SubsiteCaptchaUpdateInput{
+		CaptchaProvider:       SubsiteCaptchaProviderAliyun,
+		AliyunSceneID:         "sub10-scene",
+		AliyunPrefix:          "sub10-prefix",
+		AliyunRegion:          AliyunCaptchaRegionSGP,
+		AliyunAccessKeyID:     "sub10-ak",
+		AliyunAccessKeySecret: "sub10-sk",
+	}, "198.51.100.1")
+	require.NoError(t, err)
+
+	v2, secTok2, ok2 := svc.PublicSettingsCacheToken(subCtx)
+	require.True(t, ok2)
+	require.Equal(t, uint64(7), v2)
+	require.NotEqual(t, secTok1, secTok2, "subsite security update must rotate cache token immediately")
+
+	// Non-versioned plain repo stub returns cacheable=false so in-place map mutations stay visible.
+	plainSvc := NewSettingService(&settingPublicRepoStub{values: map[string]string{}}, &config.Config{})
+	_, _, plainOK := plainSvc.PublicSettingsCacheToken(ctx)
+	require.False(t, plainOK)
+}
+
+func TestParseLoginAgreementDocumentsAndRevision_CachesAndInvalidates(t *testing.T) {
+	raw1 := `[{"id":"terms","title":"Terms V1","content_md":"hello world"}]`
+	docs1, rev1 := parseLoginAgreementDocumentsAndRevision(raw1, "2026-12-01")
+	require.Len(t, docs1, 1)
+	require.Equal(t, "Terms V1", docs1[0].Title)
+	require.NotEmpty(t, rev1)
+
+	// Mutating returned slice must not poison the cached slice.
+	docs1[0].Title = "mutated"
+	docs1Again, rev1Again := parseLoginAgreementDocumentsAndRevision(raw1, "2026-12-01")
+	require.Equal(t, "Terms V1", docs1Again[0].Title)
+	require.Equal(t, rev1, rev1Again)
+
+	// Changing either updatedAt or rawDocs recomputes immediately.
+	_, revDateChanged := parseLoginAgreementDocumentsAndRevision(raw1, "2026-12-07")
+	require.NotEqual(t, rev1, revDateChanged)
+
+	raw2 := `[{"id":"terms","title":"Terms V2","content_md":"updated"}]`
+	docs2, rev2 := parseLoginAgreementDocumentsAndRevision(raw2, "2026-12-07")
+	require.Equal(t, "Terms V2", docs2[0].Title)
+	require.NotEqual(t, revDateChanged, rev2)
+}
